@@ -1,0 +1,473 @@
+<template>
+  <el-select
+    ref="selectRef"
+    v-model="selectedModel"
+    class="modelSelect"
+    fitInputWidth
+    :size="size"
+    :loading="loading"
+    :disabled="disabled"
+    :placeholder="placeholder"
+    :aria-label="ariaLabel"
+    :noDataText="noDataText"
+    :placement="placement"
+    :popperOptions="selectPopperOptions"
+    popperClass="codaModelSelectPopper"
+    @change="handleModelChange"
+    @visibleChange="handleVisibleChange">
+    <template v-if="selectedModel || $slots.prefix" #prefix>
+      <modelIcon v-if="selectedModel" :model="iconModel || selectedModel" :size="15" />
+      <slot v-else name="prefix" />
+    </template>
+    <template #label="{ label }">
+      <span class="modelSelectLabel">
+        <span ref="selectedTextRef" class="modelScrollText">{{ label }}</span>
+      </span>
+    </template>
+    <el-option-group v-for="group in modelGroups" :key="group.id" :label="group.label">
+      <el-option
+        v-for="item in group.models"
+        :key="item.modelId"
+        :label="item.label"
+        :value="item.modelId">
+        <div
+          class="modelOptionRow"
+          @mouseenter="showDetail(item, $event)"
+          @mouseleave="scheduleHideDetail">
+          <modelIcon :model="iconModel || item.modelId" :size="16" />
+          <span class="modelOptionName">
+            <span class="modelScrollText">{{ item.label }}</span>
+          </span>
+        </div>
+      </el-option>
+    </el-option-group>
+  </el-select>
+  <teleport to="body">
+    <div
+      v-if="detailVisible && hoveredDetail"
+      ref="detailPanelRef"
+      class="codaModelDetailPopover"
+      :style="detailPositionStyle"
+      @mouseenter="cancelHideDetail"
+      @mouseleave="scheduleHideDetail">
+      <div class="modelDetailCard">
+        <div class="modelDetailHeader">
+          <strong class="modelDetailTitle">{{ hoveredDetail.label }}</strong>
+          <span class="modelTypeBadge">{{ hoveredDetail.typeLabel }}</span>
+        </div>
+        <div v-if="hoveredDetail.badges.length" class="modelBadgeList">
+          <span v-for="badge in hoveredDetail.badges" :key="badge" class="modelCapabilityBadge">{{ badge }}</span>
+        </div>
+        <div v-if="hoveredDetail.specs.length" class="modelDetailSection">
+          <div v-for="spec in hoveredDetail.specs" :key="spec.label" class="modelDetailRow">
+            <span class="detailLabel">{{ spec.label }}</span>
+            <span class="detailValue">{{ spec.value }}</span>
+          </div>
+        </div>
+        <div v-if="hoveredDetail.pricingRows.length" class="modelDetailSection pricingSection">
+          <div class="sectionTitle">价格与倍率</div>
+          <div v-for="row in hoveredDetail.pricingRows" :key="row.label" class="modelDetailRow">
+            <span class="detailLabel">{{ row.label }}</span>
+            <span class="detailValue pricingValue">{{ row.value }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </teleport>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ElOption, ElOptionGroup, ElSelect } from "element-plus";
+import { modelIcon } from "@coda/model-icons";
+import { buildModelTooltipDetail, groupNodeModels, readNodeModelId, type SelectableModelItem } from "../groupNodeModels";
+
+const props = withDefaults(defineProps<{
+  models: readonly SelectableModelItem[];
+  loading?: boolean;
+  disabled?: boolean;
+  placeholder?: string;
+  ariaLabel?: string;
+  noDataText?: string;
+  placement?: "top" | "top-start" | "top-end" | "bottom" | "bottom-start" | "bottom-end";
+  size?: "" | "default" | "small" | "large";
+  // 统一使用指定品牌图标，未设置时按各模型 ID 匹配。
+  iconModel?: string;
+}>(), {
+  loading: false,
+  disabled: false,
+  placeholder: "选择模型",
+  ariaLabel: "选择模型",
+  noDataText: "当前站点没有可用模型",
+  placement: "top-start",
+  size: undefined,
+});
+const emit = defineEmits<{ visibleChange: [visible: boolean]; change: [value: string] }>();
+const selectedModel = defineModel<string>({ default: "" });
+const selectRef = ref<InstanceType<typeof ElSelect>>();
+const selectedTextRef = ref<HTMLElement>();
+const detailPanelRef = ref<HTMLElement>();
+const selectPopperOptions = { strategy: "fixed" as const };
+const modelGroups = computed(() => groupNodeModels(props.models));
+const hoveredModel = ref<SelectableModelItem>();
+const detailVisible = ref(false);
+const detailPosition = ref({ left: 0, top: 0 });
+const detailPositionStyle = computed(() => ({
+  left: `${detailPosition.value.left}px`,
+  top: `${detailPosition.value.top}px`,
+}));
+let activeRowEl: HTMLElement | null = null;
+let activePopperEl: HTMLElement | null = null;
+let hideTimer: ReturnType<typeof setTimeout> | undefined;
+let overflowFrame = 0;
+let resizeObserver: ResizeObserver | undefined;
+
+const hoveredDetail = computed(() => hoveredModel.value ? buildModelTooltipDetail(hoveredModel.value) : undefined);
+
+function normalizeSelectedModel() {
+  const normalized = readNodeModelId(selectedModel.value);
+  if (normalized !== selectedModel.value) selectedModel.value = normalized;
+}
+
+function updateOverflowElement(textEl: HTMLElement | null | undefined) {
+  if (!textEl) return;
+  const viewportEl = textEl.parentElement;
+  if (!viewportEl) return;
+  const overflow = Math.ceil(textEl.scrollWidth - viewportEl.clientWidth);
+  if (overflow > 2) {
+    textEl.style.setProperty("--scrollDistance", `-${overflow}px`);
+    textEl.style.setProperty("--scrollDuration", `${Math.max(3.5, Math.min(10, overflow / 16)).toFixed(2)}s`);
+    textEl.classList.add("isOverflowing");
+  } else {
+    textEl.classList.remove("isOverflowing");
+    textEl.style.removeProperty("--scrollDistance");
+    textEl.style.removeProperty("--scrollDuration");
+  }
+}
+
+function refreshOverflowAnimations() {
+  cancelAnimationFrame(overflowFrame);
+  overflowFrame = requestAnimationFrame(() => {
+    updateOverflowElement(selectedTextRef.value);
+    for (const element of document.querySelectorAll<HTMLElement>(".codaModelSelectPopper .modelScrollText")) {
+      updateOverflowElement(element);
+    }
+  });
+}
+
+function updateDetailPosition() {
+  if (!activeRowEl || !activePopperEl) return;
+  const popperRect = activePopperEl.getBoundingClientRect();
+  const rowRect = activeRowEl.getBoundingClientRect();
+  const cardWidth = detailPanelRef.value?.offsetWidth || 248;
+  const cardHeight = detailPanelRef.value?.offsetHeight || 220;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const gap = 10;
+  const margin = 14;
+
+  let left = popperRect.left - cardWidth - gap;
+  if (left < margin && popperRect.right + gap + cardWidth <= vw - margin) {
+    left = popperRect.right + gap;
+  } else {
+    left = Math.max(margin, left);
+  }
+
+  const rawTop = Math.max(popperRect.top, Math.min(rowRect.top, popperRect.bottom - rowRect.height));
+  const maxTop = Math.max(margin, vh - cardHeight - margin);
+  const top = Math.max(margin, Math.min(rawTop, maxTop));
+
+  detailPosition.value = { left: Math.round(left), top: Math.round(top) };
+}
+
+function cancelHideDetail() {
+  if (hideTimer !== undefined) {
+    clearTimeout(hideTimer);
+    hideTimer = undefined;
+  }
+}
+
+function showDetail(item: SelectableModelItem, event: MouseEvent) {
+  cancelHideDetail();
+  const target = event.currentTarget as HTMLElement | null;
+  updateOverflowElement(target?.querySelector<HTMLElement>(".modelScrollText"));
+  activeRowEl = (target?.closest(".el-select-dropdown__item") as HTMLElement | null) ?? target;
+  activePopperEl = (target?.closest(".codaModelSelectPopper") as HTMLElement | null) ?? activeRowEl;
+  hoveredModel.value = item;
+  detailVisible.value = true;
+  updateDetailPosition();
+  void nextTick(updateDetailPosition);
+}
+
+function scheduleHideDetail() {
+  cancelHideDetail();
+  hideTimer = setTimeout(() => {
+    detailVisible.value = false;
+  }, 80);
+}
+
+function handleModelChange(value: string) {
+  emit("change", value);
+  void nextTick(refreshOverflowAnimations);
+}
+
+function handleVisibleChange(visible: boolean) {
+  if (!visible) {
+    cancelHideDetail();
+    detailVisible.value = false;
+    hoveredModel.value = undefined;
+    activeRowEl = null;
+    activePopperEl = null;
+  } else {
+    void nextTick(refreshOverflowAnimations);
+  }
+  emit("visibleChange", visible);
+}
+
+watch(selectedModel, () => {
+  normalizeSelectedModel();
+  void nextTick(refreshOverflowAnimations);
+}, { immediate: true });
+
+watch(() => props.models, () => {
+  normalizeSelectedModel();
+  void nextTick(refreshOverflowAnimations);
+}, { deep: true });
+
+onMounted(() => {
+  refreshOverflowAnimations();
+  if (typeof ResizeObserver !== "undefined" && selectRef.value?.$el instanceof HTMLElement) {
+    resizeObserver = new ResizeObserver(refreshOverflowAnimations);
+    resizeObserver.observe(selectRef.value.$el);
+  }
+});
+
+onBeforeUnmount(() => {
+  cancelHideDetail();
+  cancelAnimationFrame(overflowFrame);
+  resizeObserver?.disconnect();
+});
+</script>
+
+<style lang="scss">
+@keyframes modelNameAutoScroll {
+  0%,
+  18% {
+    transform: translateX(0);
+  }
+  50%,
+  68% {
+    transform: translateX(var(--scrollDistance, 0px));
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+.modelSelect {
+  min-width: 0;
+  max-width: 100%;
+  .el-select__wrapper { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; }
+  .el-select__selection {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .el-select__selected-item.el-select__placeholder {
+    position: relative;
+    top: auto;
+    transform: none;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+
+    .modelSelectLabel {
+      display: block;
+      width: 100%;
+      overflow: hidden;
+      text-overflow: clip;
+      white-space: nowrap;
+
+      .modelScrollText {
+        display: inline-block;
+        white-space: nowrap;
+
+        &.isOverflowing {
+          animation: modelNameAutoScroll var(--scrollDuration, 5s) ease-in-out infinite;
+        }
+      }
+    }
+  }
+}
+
+.codaModelSelectPopper {
+  .el-select-dropdown {
+    max-width: 100%;
+  }
+
+  .el-select-group__title {
+    display: flex;
+    align-items: center;
+    height: 28px !important;
+    padding-inline: var(--uiMenuItemPaddingX, 9px) !important;
+    font-size: var(--uiFontCaption, 11px) !important;
+    line-height: var(--uiLineCaption, 16px) !important;
+    font-weight: 500;
+    color: var(--uiTextTertiary, var(--el-text-color-secondary)) !important;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .el-select-dropdown__item {
+    padding-inline: var(--uiMenuItemPaddingX, 9px) !important;
+    overflow: hidden;
+    text-overflow: clip;
+
+    .modelOptionRow {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace8, 8px);
+      width: 100%;
+      min-width: 0;
+      height: 100%;
+
+      > svg,
+      > .modelIcon {
+        flex-shrink: 0;
+      }
+
+      .modelOptionName {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: clip;
+
+        .modelScrollText {
+          display: inline-block;
+          white-space: nowrap;
+
+          &.isOverflowing {
+            animation: modelNameAutoScroll var(--scrollDuration, 5s) ease-in-out infinite;
+          }
+        }
+      }
+    }
+  }
+}
+
+.codaModelDetailPopover {
+  position: fixed;
+  z-index: var(--uiZNotification, 2100);
+  width: 248px;
+  max-height: calc(100dvh - 28px);
+  padding: 12px 14px;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 0;
+  border-radius: var(--uiRadiusMd, 12px);
+  background: var(--uiBgElevated, var(--el-bg-color-overlay));
+  box-shadow: var(--uiShadowFloat, var(--el-box-shadow-light));
+  pointer-events: auto;
+
+  .modelDetailCard {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--el-text-color-regular);
+
+    .modelDetailHeader {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+
+      .modelDetailTitle {
+        min-width: 0;
+        color: var(--el-text-color-primary);
+        font-size: 13px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+
+      .modelTypeBadge {
+        flex-shrink: 0;
+        padding: 1px 6px;
+        border-radius: var(--el-border-radius-small);
+        background: var(--el-color-primary-light-9);
+        color: var(--el-color-primary);
+        font-size: 11px;
+        font-weight: 500;
+      }
+    }
+
+    .modelBadgeList {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+
+      .modelCapabilityBadge {
+        padding: 1px 6px;
+        border-radius: var(--el-border-radius-small);
+        background: var(--el-fill-color);
+        color: var(--el-text-color-secondary);
+        font-size: 11px;
+      }
+    }
+
+    .modelDetailSection {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-top: 8px;
+      border-top: 1px solid var(--el-border-color-lighter);
+
+      .sectionTitle {
+        margin-bottom: 2px;
+        color: var(--el-text-color-secondary);
+        font-size: 11px;
+        font-weight: 500;
+      }
+
+      .modelDetailRow {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 10px;
+
+        .detailLabel {
+          flex-shrink: 0;
+          color: var(--el-text-color-secondary);
+        }
+
+        .detailValue {
+          min-width: 0;
+          color: var(--el-text-color-primary);
+          text-align: right;
+          overflow-wrap: anywhere;
+          font-variant-numeric: tabular-nums;
+
+          &.pricingValue {
+            color: var(--el-color-primary);
+            font-weight: 500;
+          }
+        }
+      }
+    }
+  }
+}
+</style>

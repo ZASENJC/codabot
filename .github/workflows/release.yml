@@ -1,0 +1,217 @@
+name: Release Coda Bot
+run-name: Release Coda Bot ${{ github.event_name == 'push' && github.ref_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 发布版本号（如 2.1.0 或 2.1.0-rc.1）
+        type: string
+        required: true
+      ref:
+        description: 留空使用当前选择的版本；签名构建要求与所选工作流版本为同一提交
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coda-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 构建所有平台版本
+    uses: ./.github/workflows/debug.yml
+    with:
+      target: all
+      ref: ${{ inputs.ref || github.sha }}
+      version: ${{ inputs.version || github.ref_name }}
+      generatePatch: ${{ !contains(inputs.version || github.ref_name, '-') }}
+      androidRelease: true
+    secrets:
+      MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_NOTARIZATION_KEY_ID: ${{ secrets.MACOS_NOTARIZATION_KEY_ID }}
+      MACOS_NOTARIZATION_ISSUER_ID: ${{ secrets.MACOS_NOTARIZATION_ISSUER_ID }}
+      MACOS_NOTARIZATION_KEY_BASE64: ${{ secrets.MACOS_NOTARIZATION_KEY_BASE64 }}
+
+  release:
+    name: 发布 GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 校验更新源发布配置
+        if: ${{ !contains(needs.build.outputs.version, '-') }}
+        env:
+          signingKey: ${{ secrets.CODA_UPDATE_SIGNING_KEY }}
+          publicKeys: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
+          s3Endpoint: ${{ vars.CODA_UPDATE_S3_ENDPOINT }}
+          s3Target: ${{ vars.CODA_UPDATE_S3_TARGET }}
+          s3AccessKeyId: ${{ secrets.CODA_UPDATE_S3_ACCESS_KEY_ID }}
+          s3SecretAccessKey: ${{ secrets.CODA_UPDATE_S3_SECRET_ACCESS_KEY }}
+          mirrorRepository: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
+          mirrorToken: ${{ secrets.CODA_UPDATE_GITHUB_TOKEN }}
+        run: |
+          # 正式版必须同时签名并推送主源，发布前统一检查，避免只发出一半。
+          missing=""
+          for name in signingKey publicKeys s3Endpoint s3Target s3AccessKeyId s3SecretAccessKey; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$mirrorRepository" ] && [ -z "$mirrorToken" ]; then missing="$missing mirrorToken"; fi
+          if [ -n "$missing" ]; then echo "::error::缺少更新源发布配置：$missing（变量与 Secret 名称见 docs/development.md）"; exit 1; fi
+          case "$s3Target" in s3://*) ;; *) echo "::error::CODA_UPDATE_S3_TARGET 须为 s3://<桶>/<目录>"; exit 1 ;; esac
+          if [ -z "$mirrorRepository" ]; then echo "::warning::未配置 CODA_UPDATE_GITHUB_REPOSITORY，本次不发布 GitHub 备源。"; fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+      - name: 校验已有版本标签
+        env:
+          GH_TOKEN: ${{ github.token }}
+          releaseVersion: ${{ needs.build.outputs.version }}
+          buildCommit: ${{ needs.build.outputs.commit }}
+        run: |
+          node --input-type=module <<'JS'
+          const tag = `refs/tags/v${process.env.releaseVersion}`;
+          const api = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}`;
+          const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json" };
+          let response = await fetch(`${api}/git/ref/tags/v${process.env.releaseVersion}`, {
+            headers,
+            signal: AbortSignal.timeout(30000),
+          });
+          if (response.status !== 404) {
+            if (!response.ok) throw new Error(`读取版本标签失败（HTTP ${response.status}）`);
+            let { object } = await response.json();
+            while (object.type === "tag") {
+              response = await fetch(`${api}/git/tags/${object.sha}`, { headers, signal: AbortSignal.timeout(30000) });
+              if (!response.ok) throw new Error(`解析版本标签失败（HTTP ${response.status}）`);
+              ({ object } = await response.json());
+            }
+            if (object.type !== "commit" || object.sha !== process.env.buildCommit) throw new Error(`${tag} 与构建提交不一致，请使用新版本号或选择该标签对应的代码。`);
+          }
+          JS
+      - name: 下载各平台产物
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coda-${{ needs.build.outputs.version }}-*
+          path: artifacts
+          merge-multiple: true
+      - name: 生成下载说明
+        env:
+          releaseVersion: ${{ needs.build.outputs.version }}
+          mirrorRepository: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readdirSync, writeFileSync } from "node:fs";
+
+          const files = readdirSync("artifacts");
+          const version = process.env.releaseVersion;
+          const findInstaller = (label, matches) => {
+            const names = files.filter(matches);
+            if (names.length !== 1) throw new Error(`${label} 安装包数量应为 1，实际为 ${names.length}`);
+            return names[0];
+          };
+          const windows = findInstaller("Windows", name => name === `coda-${version}-Setup.exe`);
+          const macArm = findInstaller("macOS ARM64", name => name.endsWith(".dmg") && name.includes("arm64"));
+          const macIntel = findInstaller("macOS x64", name => name.endsWith(".dmg") && name.includes("x64"));
+          const android = findInstaller("Android ARM64", name => name === `coda-${version}-android-arm64.apk`);
+          // 主仓库与 GitHub 备源各用自己的下载地址。
+          const writeBody = (repository, fileName) => {
+          const baseUrl = `${process.env.GITHUB_SERVER_URL}/${repository}/releases/download/v${version}`;
+          const download = name => `${baseUrl}/${encodeURIComponent(name)}`;
+          writeFileSync(fileName, [
+            "## 📦 下载指南",
+            "",
+            "选择你的设备对应的安装包，点击即可下载：",
+            "",
+            "| 你的设备 | 下载 |",
+            "| --- | --- |",
+            `| 💻 Windows（64 位） | [⬇️ 下载 Windows 安装包](${download(windows)}) |`,
+            `| 🍎 Mac（M 系列芯片） | [⬇️ 下载 M 系列 Mac 安装包](${download(macArm)}) |`,
+            `| 🍎 Mac（Intel 芯片） | [⬇️ 下载 Intel Mac 安装包](${download(macIntel)}) |`,
+            `| 📱 Android（ARM64，Android 8 及以上） | [⬇️ 下载 Android APK](${download(android)}) |`,
+            "",
+            "> 💡 手动安装请选择上表中的链接。下方其他文件供软件自动更新使用。",
+            "",
+            "## 🚀 安装说明",
+            "",
+            "- 💻 **Windows**：双击下载的安装包，按提示完成安装。",
+            "- 🍎 **Mac**：打开下载的安装包，将 `coda.app` 拖入“应用程序”，再从“应用程序”打开。",
+            "- 📱 **Android**：在手机上打开 APK，按系统提示允许此来源安装应用。后续版本可直接覆盖安装。",
+            "",
+            "M 系列 Mac 安装包已完成 Developer ID 签名与 Apple 公证。首次打开时，macOS 仍可能提示确认打开从互联网下载的应用。",
+            "",
+            "---",
+            "",
+          ].join("\n"));
+          };
+          writeBody(process.env.GITHUB_REPOSITORY, "releaseBody.md");
+          if (process.env.mirrorRepository) writeBody(process.env.mirrorRepository, "mirrorReleaseBody.md");
+          JS
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !contains(needs.build.outputs.version, '-') }}
+        with:
+          bun-version-file: package.json
+      - name: 安装签名脚本依赖
+        if: ${{ !contains(needs.build.outputs.version, '-') }}
+        # ACT: 签名只需工作区源码与 Node 内置模块，跳过依赖安装脚本。
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: 签名更新清单
+        if: ${{ !contains(needs.build.outputs.version, '-') }}
+        env:
+          CODA_UPDATE_SIGNING_KEY: ${{ secrets.CODA_UPDATE_SIGNING_KEY }}
+          CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
+        run: bun run sign:update artifacts
+      - name: 发布安装包及更新文件
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ needs.build.outputs.commit }}
+          name: Coda Bot ${{ needs.build.outputs.version }}
+          prerelease: ${{ contains(needs.build.outputs.version, '-') }}
+          make_latest: ${{ !contains(needs.build.outputs.version, '-') && 'true' || 'false' }}
+          body_path: releaseBody.md
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: artifacts/*
+      - name: 发布到主更新源
+        if: ${{ !contains(needs.build.outputs.version, '-') }}
+        timeout-minutes: 60
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CODA_UPDATE_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CODA_UPDATE_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 不支持 AWS CLI 新版默认附加的校验和头。
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          s3Endpoint: ${{ vars.CODA_UPDATE_S3_ENDPOINT }}
+          s3Target: ${{ vars.CODA_UPDATE_S3_TARGET }}
+        run: |
+          set -euo pipefail
+          upload() { aws s3 cp "artifacts/$1" "${s3Target%/}/$1" --endpoint-url "$s3Endpoint" --cache-control "$2" --only-show-errors; }
+          # 先传安装包、完整包与补丁，再传签名，最后切换清单；旧补丁保留供多跳升级。
+          for path in artifacts/*; do
+            name="${path##*/}"
+            case "$name" in *-update.json|*-update.sig.json) ;; *) upload "$name" no-cache ;; esac
+          done
+          for path in artifacts/*-update.sig.json; do upload "${path##*/}" no-store; done
+          for path in artifacts/*-update.json; do upload "${path##*/}" no-store; done
+          echo "主更新源已发布 $(ls artifacts | wc -l) 个文件"
+      - name: 发布到 GitHub 备源
+        if: ${{ !contains(needs.build.outputs.version, '-') && vars.CODA_UPDATE_GITHUB_REPOSITORY != '' }}
+        timeout-minutes: 60
+        env:
+          GH_TOKEN: ${{ secrets.CODA_UPDATE_GITHUB_TOKEN }}
+          mirrorRepository: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
+          releaseVersion: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          # 先建草稿上传全部文件，再一次性设为 latest，客户端不会读到缺文件的发布。
+          gh release create "v$releaseVersion" artifacts/* --repo "$mirrorRepository" --title "Coda Bot $releaseVersion" --notes-file mirrorReleaseBody.md --draft
+          gh release edit "v$releaseVersion" --repo "$mirrorRepository" --draft=false --latest

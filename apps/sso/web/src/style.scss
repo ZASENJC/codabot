@@ -1,0 +1,685 @@
+:root {
+  color-scheme: light;
+  --uiBgCanvas: #F7F7F8;
+  --uiBgSurface: #FFFFFF;
+  --uiBgNode: #FFFFFF;
+  --uiBgElevated: #FFFFFF;
+  --uiFillSubtle: rgba(24, 24, 27, 0.035);
+  --uiFillDefault: rgba(24, 24, 27, 0.06);
+  --uiFillStrong: rgba(24, 24, 27, 0.09);
+
+  --uiTextPrimary: #18181B;
+  --uiTextSecondary: #52525B;
+  --uiTextTertiary: #6B6B74;
+  --uiTextDisabled: #A1A1AA;
+  --uiOnNodeSolid: #18181B;
+  --uiBorderControl: #85858E;
+  --uiBorderDefault: #E0E0E4;
+  --uiBorderSubtle: #ECECEF;
+
+  --uiBrand: #FF3D24;
+  --uiBrandFill: #D02E19;
+  --uiBrandFillHover: #BD2815;
+  --uiBrandFillPressed: #B32512;
+  --uiBrandText: #D02E19;
+  --uiBrandTint: #FFF4F2;
+  --uiBrandTintStrong: #FEE9E5;
+
+  --uiDangerTint: #FFEFF0;
+  --uiDangerTintHover: #FEDFE2;
+  --uiDangerText: #A6344C;
+  --uiDangerIcon: #D14A65;
+  --uiWarningTint: #FEF2E1;
+  --uiWarningText: #855904;
+  --uiWarningIcon: #AB7302;
+  --uiSuccessTint: #E8F9EB;
+  --uiSuccessText: #057836;
+  --uiSuccessIcon: #059A46;
+  --uiInfoTint: #EBF5FF;
+  --uiInfoText: #0465AF;
+  --uiInfoIcon: #0683DF;
+  --uiScrim: rgba(0, 0, 0, 0.32);
+
+  --uiFontSans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI VariableText", "Segoe UI", system-ui, "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --uiFontMono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --uiSpace2: 2px;
+  --uiSpace4: 4px;
+  --uiSpace6: 6px;
+  --uiSpace8: 8px;
+  --uiSpace12: 12px;
+  --uiSpace16: 16px;
+  --uiSpace20: 20px;
+  --uiSpace24: 24px;
+  --uiSpace32: 32px;
+  --uiSpace40: 40px;
+  --uiSpace48: 48px;
+  --uiSpace64: 64px;
+  --uiMenuItemPaddingX: 9px;
+
+  --uiRadiusSm: 8px;
+  --uiRadiusMd: 12px;
+  --uiRadiusLg: 18px;
+  --uiRadiusFull: 9999px;
+
+  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.05), 0 6px 16px rgba(24, 24, 27, 0.05);
+  --uiShadowFloat: 0 2px 6px rgba(24, 24, 27, 0.06), 0 8px 20px rgba(24, 24, 27, 0.06);
+  --uiShadowMenu: 0 4px 12px rgba(24, 24, 27, 0.08), 0 16px 36px rgba(24, 24, 27, 0.10);
+  --uiShadowDialog: 0 12px 32px rgba(24, 24, 27, 0.14), 0 32px 64px rgba(24, 24, 27, 0.14);
+
+  --uiDurationInstant: 80ms;
+  --uiDurationFast: 140ms;
+  --uiDurationBase: 200ms;
+  --uiDurationSlow: 280ms;
+  --uiEaseStandard: cubic-bezier(0.2, 0, 0, 1);
+
+  font-family: var(--uiFontSans);
+  color: var(--uiTextPrimary);
+  background: var(--uiBgCanvas);
+}
+
+:root[data-theme="dark"], html.dark {
+  color-scheme: dark;
+  --uiBgCanvas: #0D0D0F;
+  --uiBgSurface: #161618;
+  --uiBgNode: #1E1E21;
+  --uiBgElevated: #1E1E21;
+  --uiFillSubtle: rgba(255, 255, 255, 0.05);
+  --uiFillDefault: rgba(255, 255, 255, 0.08);
+  --uiFillStrong: rgba(255, 255, 255, 0.12);
+
+  --uiTextPrimary: #F4F4F5;
+  --uiTextSecondary: #B4B4BC;
+  --uiTextTertiary: #9A9AA3;
+  --uiTextDisabled: #5C5C64;
+  --uiBorderControl: #6E6E77;
+  --uiBorderDefault: #2E2E33;
+  --uiBorderSubtle: #222225;
+
+  --uiBrand: #FF3D24;
+  --uiBrandFill: #D02E19;
+  --uiBrandFillHover: #DA311B;
+  --uiBrandFillPressed: #C62B17;
+  --uiBrandText: #FF806B;
+  --uiBrandTint: #3B1C17;
+  --uiBrandTintStrong: #4C221B;
+
+  --uiDangerTint: #3B1D22;
+  --uiDangerTintHover: #4D252B;
+  --uiDangerText: #F7A3AD;
+  --uiDangerIcon: #EA808F;
+  --uiWarningTint: #382811;
+  --uiWarningText: #E4B572;
+  --uiWarningIcon: #D49838;
+  --uiSuccessTint: #153320;
+  --uiSuccessText: #8ED09C;
+  --uiSuccessIcon: #62BB78;
+  --uiInfoTint: #152D42;
+  --uiInfoText: #8CC3FC;
+  --uiInfoIcon: #60AAF3;
+  --uiScrim: rgba(0, 0, 0, 0.56);
+
+  --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
+  --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
+  --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
+  --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: dark;
+    --uiBgCanvas: #0D0D0F;
+    --uiBgSurface: #161618;
+    --uiBgNode: #1E1E21;
+    --uiBgElevated: #1E1E21;
+    --uiFillSubtle: rgba(255, 255, 255, 0.05);
+    --uiFillDefault: rgba(255, 255, 255, 0.08);
+    --uiFillStrong: rgba(255, 255, 255, 0.12);
+    --uiTextPrimary: #F4F4F5;
+    --uiTextSecondary: #B4B4BC;
+    --uiTextTertiary: #9A9AA3;
+    --uiTextDisabled: #5C5C64;
+    --uiBorderControl: #6E6E77;
+    --uiBorderDefault: #2E2E33;
+    --uiBorderSubtle: #222225;
+    --uiBrand: #FF3D24;
+    --uiBrandFill: #D02E19;
+    --uiBrandFillHover: #DA311B;
+    --uiBrandFillPressed: #C62B17;
+    --uiBrandText: #FF806B;
+    --uiBrandTint: #3B1C17;
+    --uiBrandTintStrong: #4C221B;
+    --uiDangerTint: #3B1D22;
+    --uiDangerTintHover: #4D252B;
+    --uiDangerText: #F7A3AD;
+    --uiDangerIcon: #EA808F;
+    --uiWarningTint: #382811;
+    --uiWarningText: #E4B572;
+    --uiWarningIcon: #D49838;
+    --uiSuccessTint: #153320;
+    --uiSuccessText: #8ED09C;
+    --uiSuccessIcon: #62BB78;
+    --uiInfoTint: #152D42;
+    --uiInfoText: #8CC3FC;
+    --uiInfoIcon: #60AAF3;
+    --uiScrim: rgba(0, 0, 0, 0.56);
+    --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
+    --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
+    --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
+    --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+  }
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+html { background: var(--uiBgCanvas); }
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--uiBgCanvas);
+  font-size: 14px;
+  line-height: 1.5;
+}
+button, input, select, textarea { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+#app { min-height: 100dvh; }
+
+button {
+  cursor: pointer;
+  border: none;
+  border-radius: var(--uiRadiusFull);
+  padding: var(--uiSpace8) var(--uiSpace16);
+  min-height: 36px;
+  color: var(--uiTextPrimary);
+  background: var(--uiFillDefault);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace6);
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+button:hover:not(:disabled), button:focus-visible:not(:disabled) {
+  outline: none;
+  background: var(--uiFillStrong);
+  color: var(--uiTextPrimary);
+}
+
+button:disabled, input:disabled, select:disabled, textarea:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--uiBrand);
+  outline-offset: 2px;
+}
+
+.primaryButton {
+  background: var(--uiBrandFill);
+  color: #FFFFFF;
+}
+
+.primaryButton:hover:not(:disabled), .primaryButton:focus-visible:not(:disabled) {
+  background: var(--uiBrandFillHover);
+  color: #FFFFFF;
+}
+
+.primaryButton:active:not(:disabled) {
+  background: var(--uiBrandFillPressed);
+  color: #FFFFFF;
+}
+
+.dangerButton {
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+}
+
+.dangerButton svg {
+  color: var(--uiDangerIcon);
+  flex-shrink: 0;
+}
+
+.dangerButton:hover:not(:disabled), .dangerButton:focus-visible:not(:disabled) {
+  background: var(--uiDangerTintHover);
+  color: var(--uiDangerText);
+}
+
+.ghostButton {
+  background: transparent;
+  color: var(--uiTextSecondary);
+}
+
+.ghostButton:hover:not(:disabled), .ghostButton:focus-visible:not(:disabled) {
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+}
+
+input, select, textarea {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  border-radius: var(--uiRadiusFull);
+  color: var(--uiTextPrimary);
+  background: var(--uiFillDefault);
+  caret-color: var(--uiBrand);
+  padding: var(--uiSpace8) var(--uiSpace16);
+  min-height: 40px;
+  font-size: 14px;
+  line-height: 20px;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+}
+
+textarea {
+  border-radius: var(--uiRadiusMd);
+  padding: var(--uiSpace12);
+  resize: vertical;
+  min-height: 96px;
+}
+
+input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) {
+  background: var(--uiFillStrong);
+}
+
+input:focus, select:focus, textarea:focus,
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none;
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowNode);
+}
+
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] {
+  background: var(--uiDangerTint);
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+  line-height: 20px;
+  min-width: 0;
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+}
+
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+  min-width: 0;
+}
+
+h1, h2, h3, p { margin: 0; }
+h1 { color: var(--uiTextPrimary); font-size: 24px; font-weight: 600; line-height: 1.35; }
+h2 { color: var(--uiTextPrimary); font-size: 18px; font-weight: 600; line-height: 1.45; }
+h3 { color: var(--uiTextPrimary); font-size: 15px; font-weight: 600; line-height: 1.5; }
+a { color: var(--uiBrandText); text-decoration: none; overflow-wrap: anywhere; }
+a:hover, a:focus-visible { outline: none; text-decoration: underline; }
+.actionLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: var(--uiSpace8) var(--uiSpace16);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+.actionLink:hover, .actionLink:focus-visible {
+  outline: none;
+  background: var(--uiFillStrong);
+  color: var(--uiTextPrimary);
+  text-decoration: none;
+}
+ul, ol { padding: 0; margin: 0; list-style: none; }
+.mutedText { color: var(--uiTextSecondary); font-size: 13px; line-height: 1.6; }
+
+.ssoPage {
+  width: 100%;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--uiSpace32) var(--uiSpace16);
+}
+
+.authCard {
+  width: 100%;
+  max-width: 460px;
+  padding: var(--uiSpace32);
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowNode);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace24);
+}
+
+.accountShell {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: var(--uiSpace32) var(--uiSpace24) var(--uiSpace48);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace20);
+}
+
+.panelCard {
+  background: var(--uiBgSurface);
+  border-radius: var(--uiRadiusMd);
+  padding: var(--uiSpace24);
+  box-shadow: var(--uiShadowNode);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace20);
+}
+
+.panelHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--uiSpace16);
+  flex-wrap: wrap;
+}
+
+.panelHeader > div:first-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.accountNav {
+  display: flex;
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace4);
+  overflow-x: auto;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+}
+
+.accountNav a {
+  flex: 1 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: var(--uiSpace6) var(--uiSpace16);
+  border-radius: var(--uiRadiusFull);
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+  white-space: nowrap;
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+.accountNav a:hover,
+.accountNav a:focus-visible {
+  background: var(--uiFillStrong);
+  color: var(--uiTextPrimary);
+  text-decoration: none;
+}
+
+.accountNav a[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.accountNav a[aria-disabled="true"]:not(.activeAccountLink):hover {
+  background: transparent;
+  color: var(--uiTextSecondary);
+}
+
+.accountNav .activeAccountLink,
+.accountNav .activeAccountLink:hover,
+.accountNav .activeAccountLink:focus-visible {
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowNode);
+  color: var(--uiTextPrimary);
+  font-weight: 600;
+}
+
+.brandMark {
+  color: var(--uiBrandText);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 20px;
+}
+
+.authCard > header:not(.panelHeader) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.segmentedBar {
+  display: flex;
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace4);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+}
+
+.segmentedBar button {
+  flex: 1;
+  min-height: 30px;
+  padding: var(--uiSpace6) var(--uiSpace12);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+}
+
+.segmentedBar .activeSegment {
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  box-shadow: var(--uiShadowNode);
+  font-weight: 600;
+}
+
+.inlineRow {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--uiSpace12);
+}
+
+.inlineRow > label {
+  flex: 1;
+}
+
+.buttonRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+}
+
+.errorBanner, .infoBanner, .successBanner {
+  padding: var(--uiSpace12) var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  font-size: 13px;
+  line-height: 1.6;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  overflow-wrap: anywhere;
+}
+
+.errorBanner {
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+}
+
+.errorBanner svg, .fieldError svg {
+  color: var(--uiDangerIcon);
+  flex-shrink: 0;
+  margin-top: var(--uiSpace2);
+}
+
+.fieldError {
+  color: var(--uiDangerText);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace6);
+}
+
+.infoBanner {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.successBanner {
+  background: var(--uiSuccessTint);
+  color: var(--uiSuccessText);
+}
+
+.codeBadge {
+  display: inline-block;
+  font-family: var(--uiFontMono);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: var(--uiSpace6) var(--uiSpace12);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextPrimary);
+  overflow-wrap: anywhere;
+}
+
+.codeGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--uiSpace8);
+}
+
+.dialogScrim {
+  position: fixed;
+  inset: 0;
+  background: var(--uiScrim);
+  display: grid;
+  place-items: center;
+  padding: var(--uiSpace16);
+  z-index: 100;
+}
+
+.dialogSurface {
+  width: 100%;
+  max-width: 400px;
+  max-height: calc(100dvh - var(--uiSpace32));
+  overflow-y: auto;
+  background: var(--uiBgElevated);
+  border-radius: var(--uiRadiusLg);
+  padding: var(--uiSpace20);
+  box-shadow: var(--uiShadowDialog);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+}
+
+.editorDialogSurface {
+  max-width: 560px;
+  gap: var(--uiSpace20);
+}
+
+.dialogHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 28px;
+  gap: var(--uiSpace8);
+}
+
+.dialogHeader h3 {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.iconCloseButton {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+}
+
+@media (max-width: 760px) {
+  button, input, select, textarea, .segmentedBar button, .iconCloseButton, .actionLink, .accountNav a {
+    min-height: 44px;
+  }
+  .iconCloseButton {
+    width: 44px;
+    height: 44px;
+  }
+  .ssoPage {
+    padding: var(--uiSpace16) var(--uiSpace12);
+  }
+  .authCard {
+    padding: var(--uiSpace24) var(--uiSpace20);
+    gap: var(--uiSpace20);
+  }
+  .accountShell {
+    padding: var(--uiSpace16) var(--uiSpace12) var(--uiSpace32);
+    gap: var(--uiSpace16);
+  }
+  .panelCard {
+    padding: var(--uiSpace20);
+  }
+  .inlineRow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .inlineRow > button {
+    align-self: flex-start;
+  }
+  .dialogScrim {
+    align-items: end;
+    padding: 0;
+  }
+  .dialogSurface {
+    position: relative;
+    max-width: 100%;
+    max-height: 92dvh;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    padding-bottom: calc(var(--uiSpace20) + env(safe-area-inset-bottom, 0px));
+  }
+  .dialogSurface::before {
+    content: "";
+    position: absolute;
+    top: var(--uiSpace8);
+    left: 50%;
+    width: 36px;
+    height: 4px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBorderControl);
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+}

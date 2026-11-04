@@ -1,0 +1,349 @@
+<template>
+  <section class="botCreate" aria-label="新建 Coda" :data-member-drop="canGroup ? '' : undefined">
+    <div class="hero">
+      <span class="halo" aria-hidden="true" />
+      <span class="heroFrame" data-rise>
+        <botAvatar :key="isGroup ? 'group' : 'single'" class="heroFace" :neutral="!isGroup" :members="isGroup ? pickedMembers : undefined" follow size="var(--heroSize)" />
+      </span>
+      <form class="nameForm" @submit.prevent="submit" @keydown.esc.prevent="cancel">
+        <div class="nameField">
+          <div class="modelSlot" @keydown.esc.stop>
+            <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" compact :active="appMode === 'bot'" :disabled="saving" />
+          </div>
+          <input
+            ref="nameInput"
+            v-model="name"
+            maxlength="40"
+            enterkeyhint="done"
+            aria-label="名称，名称就是它的角色"
+            :placeholder="isGroup ? '群聊名称，比如：选题会' : '它的角色，比如：数据调研'"
+            :disabled="saving" />
+          <button type="submit" class="submit" :class="{ ready: canSubmit }" :disabled="!canSubmit" :aria-busy="saving" aria-label="创建">
+            <icon-loader-2 v-if="saving" class="spin" :size="18" aria-hidden="true" />
+            <icon-arrow-up v-else :size="18" stroke="2.2" aria-hidden="true" />
+          </button>
+        </div>
+        <div v-if="canGroup" ref="picker" class="memberPicker" :class="{ dropReady, dropOver }" role="group" aria-labelledby="memberPickerLabel">
+          <span id="memberPickerLabel" class="pickerLabel">{{ pickedMembers.length === 1 ? "再选一位就是群聊" : "选择或拖动卡片到此处，创建群聊" }}</span>
+          <transition-group tag="div" name="chip" class="chips">
+            <button
+              v-for="(bot, index) in memberChoices"
+              :key="bot.file"
+              type="button"
+              class="chip"
+              :class="{ on: pickedMembers.includes(bot.file), spill: index >= shownChips }"
+              :aria-pressed="pickedMembers.includes(bot.file)"
+              :disabled="saving || (!pickedMembers.includes(bot.file) && pickedMembers.length >= maxMembers)"
+              @click="toggle(bot.file)">
+              <botAvatar :file="bot.file" :size="24" />
+              <span>{{ bot.name }}</span>
+            </button>
+            <span v-if="shownChips < memberChoices.length" key="more" class="more" :style="{ width: `${moreWidth}px` }" aria-hidden="true">…</span>
+          </transition-group>
+        </div>
+      </form>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { ElMessage } from "element-plus";
+import { IconArrowUp, IconLoader2 } from "@tabler/icons-vue";
+import { appMode } from "@/lib/appMode";
+import modelPopover from "@/components/modelPopover.vue";
+import botAvatar from "./botAvatar.vue";
+import { draggingFiles, dropKey } from "./cardDrag";
+import { botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, type BotSummary } from "./botState";
+
+// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；选两位以上已有的 bot（或把底部卡牌拖进来）就是群聊。Esc 取消。
+const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
+const name = ref("");
+const selectedModel = ref("");
+const reasoningEffort = ref("");
+const saving = ref(false);
+const nameInput = ref<HTMLInputElement>();
+const singles = computed(() => bots.value.filter(bot => !bot.members).sort((left, right) => byCreation(right, left)));
+const canGroup = computed(() => singles.value.length >= 2);
+// 成员只排一行、与名称框同宽：已选的排最前（拖进来的也看得见），其余从新到旧。
+const memberChoices = computed(() => [
+  ...pickedMembers.value.flatMap(file => singles.value.filter(bot => bot.file === file)),
+  ...singles.value.filter(bot => !pickedMembers.value.includes(bot.file)),
+]);
+const isGroup = computed(() => pickedMembers.value.length >= 2);
+const canSubmit = computed(() => name.value.trim().length > 0 && pickedMembers.value.length !== 1 && !saving.value);
+const dropReady = computed(() => draggingFiles.value.some(canPickMember));
+const dropOver = computed(() => dropKey.value === "members");
+
+// 选中状态与卡牌栏共享，离开新建页即清空。
+onBeforeUnmount(() => { pickedMembers.value = []; });
+
+// 按宽度算出一行放得下几位（放不下时留出省略号的位置）：其余的排到省略号之后，换到被裁掉的第二行并隐藏。
+// 不用 text-overflow 截断：Chromium 截断时仍会画出头像这类自带图层的子元素。
+const picker = ref<HTMLElement>();
+const shownChips = ref(Number.POSITIVE_INFINITY);
+const moreWidth = 20;
+function fitChips() {
+  const row = picker.value?.querySelector<HTMLElement>(".chips");
+  if (!row) return;
+  const widths = [...row.querySelectorAll<HTMLElement>(".chip")].map(chip => chip.offsetWidth);
+  const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+  if (widths.reduce((sum, width) => sum + width + gap, -gap) <= row.clientWidth) {
+    shownChips.value = widths.length;
+    return;
+  }
+  let used = moreWidth;
+  let count = 0;
+  while (count < widths.length && used + gap + widths[count] <= row.clientWidth) used += gap + widths[count++];
+  shownChips.value = count;
+}
+const pickerObserver = new ResizeObserver(fitChips);
+watch(picker, (element, previous) => {
+  if (previous) pickerObserver.unobserve(previous);
+  if (element) pickerObserver.observe(element);
+}, { flush: "post" });
+watch(memberChoices, fitChips, { flush: "post" });
+onBeforeUnmount(() => pickerObserver.disconnect());
+
+// 这一层隐藏时无法聚焦，切回 Coda 时再让焦点落到名称框。
+watch(() => appMode.value === "bot", async active => {
+  if (!active) return;
+  await nextTick();
+  nameInput.value?.focus({ preventScroll: true });
+}, { immediate: true });
+
+function toggle(file: string) {
+  pickedMembers.value = pickedMembers.value.includes(file) ? pickedMembers.value.filter(item => item !== file) : [...pickedMembers.value, file];
+}
+
+function cancel() {
+  if (saving.value) return;
+  name.value = "";
+  pickedMembers.value = [];
+  emit("cancel");
+}
+
+async function submit() {
+  if (!canSubmit.value) return;
+  saving.value = true;
+  try {
+    const bot = await botRequest<BotSummary>("post", "/api/bot/create", {
+      name: name.value.trim(),
+      modelId: selectedModel.value || undefined,
+      thinkingLevel: reasoningEffort.value || undefined,
+      ...(isGroup.value ? { members: pickedMembers.value } : {}),
+    });
+    emit("created", bot);
+  } catch (error) {
+    ElMessage.error(errorMessage(error, isGroup.value ? "新建群聊失败" : "新建 Coda 失败"));
+    nameInput.value?.focus();
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+
+<style scoped lang="scss">
+.botCreate {
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+
+  .hero {
+    position: relative;
+    display: flex;
+    justify-content: center;
+  }
+
+  .halo {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 480px;
+    height: 480px;
+    margin: -240px 0 0 -240px;
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--uiBrandTintStrong) 0%, transparent 62%);
+    opacity: 0.6;
+    pointer-events: none;
+    transition: transform 900ms var(--uiEaseStandard), opacity 600ms var(--uiEaseStandard);
+  }
+
+  .heroFrame {
+    position: relative;
+    display: flex;
+    padding: var(--uiSpace12);
+
+    .heroFace { animation: facePop 420ms var(--spring); }
+  }
+
+  &:hover .halo { transform: scale(1.15); opacity: 0.9; }
+
+  .nameForm {
+    position: absolute;
+    top: calc(100% + var(--uiSpace16));
+    left: 50%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--uiSpace16);
+    width: min(440px, 86vw);
+    transform: translateX(-50%);
+  }
+
+  .nameField {
+    position: relative;
+    width: 100%;
+
+    // 与对话输入框相同的模型图标，展开时盖在名称框上。
+    .modelSlot {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 12;
+      width: 32px;
+      height: 32px;
+    }
+
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      height: 52px;
+      padding: 0 56px;
+      border: none;
+      border-radius: var(--uiRadiusFull);
+      outline: none;
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      font: inherit;
+      font-size: var(--uiFontTitle);
+      text-align: center;
+      transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+      &::placeholder { color: var(--uiTextTertiary); }
+      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
+    }
+
+    .submit {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      border: none;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillStrong);
+      color: var(--uiTextDisabled);
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 420ms var(--spring);
+
+      &.ready { background: var(--uiBrandFill); color: #FFFFFF; }
+      &.ready:hover { background: var(--uiBrandFillHover); transform: translateY(-2px); }
+      &:disabled { cursor: default; }
+      &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+
+      .spin { animation: spin 0.9s linear infinite; }
+    }
+  }
+
+  .memberPicker {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--uiSpace8);
+    width: 100%;
+
+    // 拖动单个 Coda 的卡牌时提示投放区（伸出到四周，不改变成员行的宽度），指针移到新建页上方时加深。
+    &::before {
+      content: "";
+      position: absolute;
+      inset: calc(var(--uiSpace8) * -1) calc(var(--uiSpace12) * -1);
+      border: 1.5px dashed transparent;
+      border-radius: var(--uiRadiusLg);
+      pointer-events: none;
+      transition: border-color var(--uiDurationBase) var(--uiEaseStandard), background-color var(--uiDurationBase) var(--uiEaseStandard);
+    }
+
+    &.dropReady::before { border-color: var(--uiBorderDefault); }
+    &.dropOver::before { border-color: var(--uiBrand); background: var(--uiBrandTint); }
+    &.dropReady .pickerLabel, &.dropOver .pickerLabel { color: var(--uiBrandText); }
+
+    .pickerLabel {
+      position: relative;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      transition: color var(--uiDurationBase) var(--uiEaseStandard);
+    }
+
+    // 只显示第一行：行距大于上下留白，第二行整行落在裁切区外。上下留白容纳选中后抬起的 2px。
+    .chips {
+      --chipHeight: 36px;
+      position: relative;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: var(--uiSpace8) var(--uiSpace6);
+      box-sizing: border-box;
+      width: 100%;
+      height: calc(var(--chipHeight) + var(--uiSpace4) * 2);
+      padding: var(--uiSpace4) 0;
+      overflow: hidden;
+    }
+
+    .more {
+      order: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: var(--chipHeight);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontBodySm);
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      max-width: 160px;
+      height: var(--chipHeight);
+      padding: 0 var(--uiSpace12) 0 var(--uiSpace6);
+      border: none;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 360ms var(--spring);
+
+      // 放不下的排在省略号之后；隐藏后不可聚焦，但仍可从底部卡牌栏拖进来。
+      &.spill { order: 2; visibility: hidden; }
+      span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      &:hover { background: var(--uiFillDefault); }
+      &.on { background: var(--uiBrandTintStrong); color: var(--uiBrandText); transform: translateY(-2px); }
+      &:disabled { opacity: 0.4; cursor: default; }
+      // 行两端会裁切，焦点环画在内侧。
+      &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+    }
+  }
+}
+
+@keyframes facePop {
+  from { transform: scale(0.7); }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .botCreate .heroFrame .heroFace, .botCreate .halo { transition: none; animation: none; }
+}
+</style>

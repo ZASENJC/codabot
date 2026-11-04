@@ -1,0 +1,254 @@
+import axios from "axios";
+import { normalizeLocale } from "@coda/i18n";
+import { computed, nextTick, ref, watch } from "vue";
+import { ElMessage } from "element-plus";
+import { invalidateNodeModels, type NodeModelPricing } from "@coda/nodes-scaffold/nodeAi";
+import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isShortcutAllowed, normalizeShortcut, type CanvasShortcuts } from "@/lib/canvasShortcuts";
+import { normalizeNodeMenu, type StoredNodeMenuItem } from "@coda/contracts/nodeMenu";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { readAccount, selectedSite } from "@/lib/cloudClient";
+import { useWorkspaceStore } from "@/stores/workspace";
+import "element-plus/es/components/message/style/css";
+
+export const settings = ref<Record<string, unknown>>({});
+// ACT: 页面在 loadSettings 完成后才挂载，加载标记仅保留在设置初始化与自动保存内部。
+let settingsReady = false;
+let saveQueue = Promise.resolve();
+let applyingSettings = false;
+
+export const settingsStorage = {
+  getItem(key: string) {
+    const stores = settings.value.stores as Record<string, unknown> | undefined;
+    if (stores && Object.hasOwn(stores, key)) return JSON.stringify(stores[key]);
+    // ACT: 只迁移当前来源可读取的旧缓存，保留原值；不同端口的 localStorage 不能互读。
+    const value = localStorage.getItem(key);
+    if (value !== null) settingsStorage.setItem(key, value);
+    return value;
+  },
+  setItem(key: string, value: string) {
+    settings.value.stores = { ...(settings.value.stores as Record<string, unknown> | undefined), [key]: JSON.parse(value) };
+  },
+};
+
+export const defaultUiSettings = { theme: "dark", language: "system", fontScale: 100, mobileScale: 75 };
+export const uiSettings = computed(() => {
+  const raw = settings.value.ui;
+  const ui = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return {
+    language: normalizeLocale(ui.language) ?? "system" as const,
+    theme: ui.theme === "light" || ui.theme === "dark" || ui.theme === "system" ? ui.theme : defaultUiSettings.theme,
+    fontScale: typeof ui.fontScale === "number" && Number.isFinite(ui.fontScale) ? Math.min(125, Math.max(85, ui.fontScale)) : defaultUiSettings.fontScale,
+    mobileScale: typeof ui.mobileScale === "number" && Number.isFinite(ui.mobileScale) ? Math.min(100, Math.max(50, ui.mobileScale)) : defaultUiSettings.mobileScale,
+  };
+});
+
+export function updateUiSettings(patch: Partial<typeof defaultUiSettings>) {
+  const current = settings.value.ui;
+  settings.value = { ...settings.value, ui: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
+}
+
+const systemTheme = typeof window === "undefined" ? undefined : window.matchMedia("(prefers-color-scheme: dark)");
+const systemDark = ref(systemTheme?.matches ?? false);
+systemTheme?.addEventListener("change", event => { systemDark.value = event.matches; });
+export const darkTheme = computed(() => uiSettings.value.theme === "system" ? systemDark.value : uiSettings.value.theme === "dark");
+
+// 主题切换圆形扩散动效：以触发点为圆心写入 --themeX/--themeY/--themeR，样式见 App.vue。
+export function changeTheme(theme: string, point = { x: innerWidth / 2, y: innerHeight / 2 }) {
+  const root = document.documentElement;
+  root.style.setProperty("--themeX", `${point.x}px`);
+  root.style.setProperty("--themeY", `${point.y}px`);
+  root.style.setProperty("--themeR", `${Math.hypot(Math.max(point.x, innerWidth - point.x), Math.max(point.y, innerHeight - point.y))}px`);
+  if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    updateUiSettings({ theme });
+    return;
+  }
+  document.startViewTransition(async () => {
+    updateUiSettings({ theme });
+    await nextTick();
+  });
+}
+
+export const generalSettings = computed(() => {
+  const raw = settings.value.general;
+  const general = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const shortcuts = general.canvasShortcuts && typeof general.canvasShortcuts === "object" && !Array.isArray(general.canvasShortcuts)
+    ? general.canvasShortcuts as Record<string, unknown> : {};
+  const savedBindings = new Map(canvasShortcutFields.flatMap(field => {
+    const value = shortcuts[field.id];
+    const binding = typeof value === "string" ? normalizeShortcut(value) : undefined;
+    return binding !== undefined && isShortcutAllowed(field, binding) ? [[field.id, binding] as const] : [];
+  }));
+  return {
+    nodeMenu: normalizeNodeMenu(general.nodeMenu),
+    canvasCompositingEnabled: general.canvasCompositingEnabled === true,
+    canvasEdgeAnimationEnabled: general.canvasEdgeAnimationEnabled !== false,
+    canvasEdgeColorMode: general.canvasEdgeColorMode === "none" || general.canvasEdgeColorMode === "custom" ? general.canvasEdgeColorMode : "theme",
+    canvasEdgeColor: typeof general.canvasEdgeColor === "string" && /^#[\da-f]{6}$/i.test(general.canvasEdgeColor) ? general.canvasEdgeColor : "#ff3d24",
+    canvasShortcuts: Object.fromEntries(canvasShortcutFields.map(field => {
+      if (savedBindings.has(field.id)) return [field.id, savedBindings.get(field.id)];
+      const binding = defaultCanvasShortcuts[field.id];
+      const conflicts = canvasShortcutFields.some(other => other.gesture === field.gesture
+        && getShortcutBindings(savedBindings.get(other.id) ?? "").some(value => getShortcutBindings(binding).includes(value)));
+      return [field.id, conflicts ? "" : binding];
+    })) as CanvasShortcuts,
+  };
+});
+
+export function updateGeneralSettings(patch: Omit<Partial<typeof generalSettings.value>, "nodeMenu"> & { nodeMenu?: StoredNodeMenuItem[] }) {
+  const current = settings.value.general;
+  settings.value = { ...settings.value, general: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
+}
+
+// 字符潮汐背景参数，键名与 glyphTide 选项一致；glyphSize 同时决定字符格宽与字号。
+export const tideSettingFields = [
+  { id: "rest", label: "静止亮度", min: 0, max: 0.2, step: 0.01, unit: "" },
+  { id: "windSpeed", label: "风速", min: 0, max: 300, step: 1, unit: "px/s" },
+  { id: "gustSize", label: "阵风范围", min: 40, max: 800, step: 10, unit: "px" },
+  { id: "peak", label: "阵风对比度", min: 0, max: 1, step: 0.01, unit: "" },
+  { id: "flick", label: "字符闪烁", min: 0, max: 4, step: 0.1, unit: "" },
+  { id: "friction", label: "边缘光照", min: 0, max: 1, step: 0.05, unit: "" },
+  { id: "ripple", label: "涟漪强度", min: 0, max: 2, step: 0.1, unit: "" },
+  { id: "glyphSize", label: "字符尺寸", min: 4, max: 12, step: 0.5, unit: "px" },
+] as const;
+export type TideSettings = Record<(typeof tideSettingFields)[number]["id"], number>;
+export const defaultTideSettings: TideSettings = { rest: 0, windSpeed: 112, gustSize: 120, peak: 0.32, flick: 1, friction: 1, ripple: 1, glyphSize: 6.5 };
+export const tideSettings = computed(() => {
+  const raw = settings.value.tide;
+  const tide = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return Object.fromEntries(tideSettingFields.map(field => {
+    const value = tide[field.id];
+    return [field.id, typeof value === "number" && Number.isFinite(value) ? Math.min(field.max, Math.max(field.min, value)) : defaultTideSettings[field.id]];
+  })) as TideSettings;
+});
+
+export function updateTideSettings(patch: Partial<TideSettings>) {
+  const current = settings.value.tide;
+  settings.value = { ...settings.value, tide: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
+}
+
+export const privacySettings = computed(() => {
+  const raw = settings.value.privacy;
+  const privacy = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return {
+    dataCollectionEnabled: privacy.dataCollectionEnabled !== false,
+    anonymousId: typeof privacy.anonymousId === "string" ? privacy.anonymousId : "",
+  };
+});
+
+export type ModelPricing = NodeModelPricing;
+
+export type ResolvedAiModel = {
+  providerLabel: string; modelId: string; label: string;
+  streaming?: boolean; toolCalls?: boolean;
+  contextWindow?: number; maxOutputTokens?: number; reasoningLevels: ThinkingLevel[];
+  category?: string; categoryOrder?: number; group?: string; groups?: string[]; vendor?: string;
+  pricing?: ModelPricing;
+};
+const availableModels = ref<ResolvedAiModel[]>([]);
+export const modelChoices = computed(() => availableModels.value.map(model => ({
+  ...model,
+  value: model.modelId,
+})));
+export const aiModelGroups = computed(() => {
+  const groups = new Map<string, { id: string; label: string; order: number; firstIndex: number; models: (ResolvedAiModel & { id: string })[] }>();
+  availableModels.value.forEach((model, index) => {
+    const label = model.category?.trim() || model.providerLabel?.trim() || model.group?.trim() || model.vendor?.trim() || "站点模型";
+    const order = typeof model.categoryOrder === "number" && Number.isFinite(model.categoryOrder) ? model.categoryOrder : Infinity;
+    let bucket = groups.get(label);
+    if (!bucket) {
+      bucket = { id: label, label, order, firstIndex: index, models: [] };
+      groups.set(label, bucket);
+    } else if (order < bucket.order) {
+      bucket.order = order;
+    }
+    bucket.models.push({ ...model, id: model.modelId });
+  });
+  return [...groups.values()]
+    .sort((left, right) => left.order - right.order || left.firstIndex - right.firstIndex)
+    .map(({ id, label, models }) => ({ id, label, models }));
+});
+
+function applyAiModels(models: ResolvedAiModel[]) {
+  availableModels.value = models;
+}
+
+let aiModelGeneration = 0;
+export function effectiveCloudSite() {
+  const workspace = useWorkspaceStore();
+  // 桌面来源工程不绑定账号，跟随当前登录租户；线上来源工程固定为清单绑定的租户。
+  if (!workspace.editing || workspace.isDesktopProject) return selectedSite();
+  return workspace.manifest?.siteId ?? workspace.project?.siteId ?? selectedSite();
+}
+
+export async function refreshAiModels() {
+  const generation = ++aiModelGeneration;
+  const siteId = effectiveCloudSite();
+  availableModels.value = [];
+  invalidateNodeModels("language");
+  invalidateNodeModels("media");
+  const account = await readAccount(siteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }));
+  const userId = account.signedIn ? account.user?.id : undefined;
+  const { data } = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
+    params: { siteId },
+    headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
+  });
+  if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
+  const current = await readAccount(siteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }));
+  const currentUserId = current.signedIn ? current.user?.id : undefined;
+  if (generation !== aiModelGeneration || effectiveCloudSite() !== siteId || currentUserId !== userId) return;
+  applyAiModels(data.data);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("coda:cloud-site-changed", () => { void refreshAiModels().catch(() => {}); });
+  window.addEventListener("coda:account-authenticated", () => { void refreshAiModels().catch(() => {}); });
+}
+
+export async function loadSettings() {
+  if (settingsReady) return;
+  const { data } = await axios.get("/api/settings/get", { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
+  if (settingsReady) return;
+  if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) {
+    throw new Error("读取设置失败");
+  }
+  settings.value = data.data;
+  // 等初始化引发的监听执行完，再允许自动保存。
+  await nextTick();
+  settingsReady = true;
+}
+
+export function saveSettings(update?: (current: Record<string, unknown>) => Record<string, unknown> | undefined) {
+  // ACT: 队列内读取最新配置再计算变更，确认成功后发布；仅协调当前页面的保存。
+  const saving = saveQueue.then(async () => {
+    const patch = update?.(settings.value);
+    if (update && !patch) return false;
+    const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
+    const { data } = await axios.put<{ code: number; data: { nodeMenu?: StoredNodeMenuItem[] | null } | null }>(
+      "/api/settings/save", { settings: { ...settings.value, ...patch } }, { headers: { "x-coda-workspace": "1" } },
+    );
+    if (data.code !== 200) throw new Error("保存设置失败");
+    if (patch) {
+      applyingSettings = true;
+      try { settings.value = { ...settings.value, ...patch }; }
+      finally { applyingSettings = false; }
+    }
+    if (data.data && Object.hasOwn(data.data, "nodeMenu")
+      && requestedNodeMenu === JSON.stringify((settings.value.general as { nodeMenu?: unknown } | undefined)?.nodeMenu)
+      && requestedNodeMenu !== JSON.stringify(data.data.nodeMenu ?? undefined)) {
+      applyingSettings = true;
+      try {
+        const general = { ...(settings.value.general as Record<string, unknown> | undefined) };
+        if (data.data.nodeMenu?.length) general.nodeMenu = data.data.nodeMenu;
+        else delete general.nodeMenu;
+        settings.value = { ...settings.value, general };
+      } finally { applyingSettings = false; }
+    }
+    return true;
+  });
+  saveQueue = saving.then(() => {}, () => {});
+  return saving;
+}
+
+watch(settings, () => {
+  if (!settingsReady || applyingSettings) return;
+  void saveSettings().catch(() => { ElMessage.error("设置保存失败，请稍后重试"); });
+}, { deep: true, flush: "sync" });

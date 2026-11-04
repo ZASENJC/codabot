@@ -1,0 +1,44 @@
+import type { AgentToolCall, AgentStats, AgentContext, AgentSubAgent, AgentMention } from "@coda/contracts/agent/types";
+
+export type AgentAttachment = { name: string; path: string; mimeType: string; file?: File };
+
+export type AgentMessagePart =
+  | { id: string; type: "text"; content: string }
+  | { id: string; type: "thinking"; content: string; collapsed?: boolean; duration?: number }
+  | { id: string; type: "tool"; tool: AgentToolCall; collapsed?: boolean };
+
+export type AgentMessage = {
+  id: string;
+  entryId?: string;
+  replyTo?: string;
+  role: "user" | "assistant";
+  content: string;
+  attachments?: AgentAttachment[];
+  mentions?: AgentMention[];
+  parts?: AgentMessagePart[];
+  streaming?: boolean;
+  error?: string;
+  report?: { file: string; name: string };
+  // bot：不是主人亲自发送的消息（其他 bot、群聊主持、例行任务）的来源。
+  relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };
+  at?: string;
+};
+
+// bot 会话开场：按名称生成的开场白与启动推荐，生成中或失败时只带状态。
+export type AgentIntro = { greeting?: string; suggestions?: string[]; loading?: boolean; error?: string };
+
+export type AgentHistory = { file: string; name: string; modified: string; messageCount: number };
+
+export type AgentConversation = {
+  file: string;
+  name: string;
+  messages: AgentMessage[];
+  providerId?: string;
+  modelId?: string;
+  thinkingLevel?: string;
+  stats?: AgentStats;
+  contextUsage?: AgentContext;
+  parentFile?: string;
+  subAgents?: AgentSubAgent[];
+  running?: boolean;
+};

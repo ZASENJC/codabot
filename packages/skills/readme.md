@@ -1,0 +1,9 @@
+# 内置技能目录（`packages/skills`）
+
+本目录存放随桌面服务端打包发布的内置 Agent 技能资源（构建时复制到 `build/skills/`），每个子目录通过 `SKILL.md` 与 `references/` 提供对应创作领域的分步规范（各子目录均无独立的 `readme.md`）。
+
+| 子目录 | 技能名 | 职责 |
+| --- | --- | --- |
+| `canvas` | `canvas` | 工作台操作手册（`./canvas/SKILL.md`），规范通过工作台工具查询、增删改连节点、整理视口与调用节点函数的操作流程 |
+| `episodeWorkflow` | `episodeWorkflow` | 分集制作流程（`./episodeWorkflow/SKILL.md`），融合编剧方法、12 类叙事技法与 11 种美术风格知识，维护剧本、资产与分集工作台 |
+| `workflow` | `workflow` | 视频制作工作流（`./workflow/SKILL.md`），将创意、小说或定稿剧本在当前工作台中制作成文本、图片资产和视频片段（含内嵌 Seedance 分段提示词规范） |

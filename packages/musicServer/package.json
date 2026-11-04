@@ -1,0 +1,27 @@
+{
+  "name": "@coda/music-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./config": "./src/config.ts",
+    "./lyricsAssets": "./src/lyricsAssets.ts",
+    "./catalog": "./src/catalog.ts",
+    "./netease": "./src/netease.ts",
+    "./modelCatalog": "./src/modelCatalog.ts",
+    "./identity": "./src/identity.ts",
+    "./bilibili": "./src/bilibili.ts",
+    "./partner": "./src/partner.ts",
+    "./runtime": "./src/runtime.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@coda/identity": "workspace:*",
+    "@coda/media": "workspace:*",
+    "@coda/music": "workspace:*",
+    "@coda/providers": "workspace:*",
+    "zod": "^4.6.2"
+  }
+}

@@ -1,0 +1,210 @@
+<template>
+  <component v-if="renderer" :is="renderer" :tool="tool" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
+  <el-text v-if="rendererError" type="danger">工具界面加载失败，请停止后重试：{{ rendererError }}</el-text>
+  <div v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)" class="messageReasoning toolCall">
+    <button
+      type="button"
+      class="reasoningToggle"
+      :aria-expanded="!collapsed"
+      @click="collapsed = !collapsed">
+      <component :is="collapsed ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+      <span class="toolHeader" :data-status="tool.status">
+        <icon-tool :size="14" />
+        <span class="toolName">{{ renderer ? "操作工具" : tool.name || "工具调用" }}</span>
+        <span class="toolState">{{ tool.name === 'subAgent' && tool.status === 'success' ? '调用已返回' : toolStatusLabels[tool.status] }}</span>
+      </span>
+    </button>
+    <div v-if="!collapsed" class="toolDetails">
+      <template v-for="(data, index) in [args, result]" :key="index">
+        <template v-if="data">
+          <span class="toolLabel">
+            {{ index === 0 ? "参数" : "结果" }}
+            <el-button v-if="!data.markdown" text size="small" :icon="IconCopy" :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)" />
+          </span>
+          <messageMarkdown v-if="data.markdown" class="toolData" :class="{ toolError: index === 1 && tool.status === 'error' }" :content="data.markdown" :directory="directory" :codeOptions="toolCodeOptions" />
+          <pre v-else class="toolData toolPlain" :class="{ toolError: index === 1 && tool.status === 'error' }" tabindex="0" :aria-label="index === 0 ? '工具参数' : '工具结果'">{{ data.content }}</pre>
+        </template>
+      </template>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
+import { loadToolComponent } from "@coda/tools-scaffold/client";
+import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
+import type { AgentToolCall } from "@coda/contracts/agent/types";
+import { botTools, harnessTools } from "@coda/bot";
+import messageMarkdown from "@/components/messageMarkdown.vue";
+import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
+import botToolLine from "@/components/bot/botToolLine.vue";
+import permissionCard from "@/components/bot/permissionCard.vue";
+import { useAgentScope } from "./scope";
+
+// bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
+const botLineTools = new Set<string>(Object.values(botTools));
+
+const { tool, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
+const emit = defineEmits<{ copy: [content: string] }>();
+// bot 的对话里只保留工具自己的界面（任务卡、状态行、提问表单）；通用的工具行收进输入框上方的进度。
+const scope = useAgentScope();
+const renderer = shallowRef<Component>();
+const rendererError = ref("");
+watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previous, onCleanup) => {
+  let active = true;
+  onCleanup(() => { active = false; });
+  renderer.value = undefined;
+  rendererError.value = "";
+  if (name === "subAgent") return;
+  // 自动审查拦下的操作先显示授权卡，由主人允许或拒绝。
+  if (tool.question?.permission) { renderer.value = permissionCard; return; }
+  if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
+  if (botLineTools.has(name)) { renderer.value = botToolLine; return; }
+  try {
+    const component = await loadToolComponent(name);
+    if (active) {
+      renderer.value = component;
+      if (!component && tool.status === "running" && tool.question?.callId) rendererError.value = "该工具未提供可用的交互组件";
+    }
+  } catch (error) {
+    if (active) rendererError.value = error instanceof Error ? error.message : String(error);
+  }
+}, { immediate: true });
+onErrorCaptured(error => {
+  if (!renderer.value) return;
+  renderer.value = undefined;
+  rendererError.value = error.message;
+  return false;
+});
+const collapsed = defineModel<boolean>("collapsed", { default: true });
+const toolStatusLabels = { running: "调用中…", success: "已完成", error: "调用失败", interrupted: "已中断" };
+const toolCodeOptions = { maxHeight: 240, lineNumbers: false };
+const args = computed(() => formatToolData(tool.args));
+const result = computed(() => formatToolData(tool.result));
+
+function formatToolData(value: unknown) {
+  if (value === undefined) return;
+  try {
+    const content = JSON.stringify(typeof value === "string" ? JSON.parse(value) : value, null, 2) ?? "";
+    // ACT: 超过 16K 字符只渲染完整文本，限制高亮与 token DOM 开销；更大数据量可改为虚拟行。
+    return { content, markdown: content.length <= 16_384 ? `~~~json\n${content}\n~~~` : undefined };
+  } catch {
+    return { content: String(value), markdown: undefined };
+  }
+}
+</script>
+
+<style scoped lang="scss">
+.toolCall {
+  min-width: 0;
+
+  .reasoningToggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+
+    &:hover,
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillDefault);
+    }
+
+    .expandIcon {
+      flex-shrink: 0;
+      color: var(--uiTextSecondary);
+    }
+  }
+
+  .toolHeader {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--uiTextSecondary);
+
+    .toolName {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .toolState {
+      flex-shrink: 0;
+      font-size: var(--uiFontLabel);
+    }
+
+    &[data-status="error"] .toolState { color: var(--uiDangerText); }
+  }
+
+  .toolDetails {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 6px 0 4px 20px;
+    font-size: var(--uiFontLabel);
+
+    .toolLabel {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--uiTextSecondary);
+    }
+
+    .toolData {
+      margin: 0 0 6px;
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontLabel);
+      line-height: 1.5;
+
+      :deep([data-stream-markdown="code-block"]) {
+        margin: 0;
+        border-radius: var(--uiRadiusSm);
+      }
+
+      :deep([data-stream-markdown="code-block-content"]) {
+        overscroll-behavior: contain;
+        pre {
+          white-space: pre;
+          overflow-wrap: normal;
+        }
+      }
+
+      &.toolError :deep([data-stream-markdown="code-block"]) { background: var(--uiDangerTint); }
+
+      &.toolPlain {
+        min-width: 0;
+        max-width: 100%;
+        max-height: 240px;
+        padding: 12px;
+        overflow: auto;
+        overscroll-behavior: contain;
+        white-space: pre;
+        overflow-wrap: normal;
+        font-family: var(--uiFontMono);
+        color: var(--uiTextPrimary);
+        background: var(--uiFillSubtle);
+        border: none;
+        border-radius: var(--uiRadiusSm);
+
+        &.toolError {
+          background: var(--uiDangerTint);
+          color: var(--uiDangerText);
+        }
+      }
+    }
+  }
+}
+</style>

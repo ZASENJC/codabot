@@ -1,0 +1,22 @@
+{
+  "name": "@coda/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agent/types": "./src/agent/types.ts",
+    "./agent/mentionSources": "./src/agent/mentionSources.ts",
+    "./singleAgent/types": "./src/singleAgent/types.ts",
+    "./desktop": "./src/desktop.ts",
+    "./projectManifest": "./src/projectManifest.ts",
+    "./nodeMenu": "./src/nodeMenu.ts",
+    "./modelReasoning": "./src/modelReasoning.ts",
+    "./customModel": "./src/customModel.ts",
+    "./documentFormats": "./src/documentFormats.ts"
+  },
+  "scripts": { "typecheck": "tsc" },
+  "dependencies": {
+    "@coda/identity": "workspace:*",
+    "@coda/tools-scaffold": "workspace:*"
+  }
+}

@@ -1,0 +1,48 @@
+import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
+import { hostCapabilities, isWeb } from "@/lib/host";
+import { appMode, modeChosen, workRoute } from "@/lib/appMode";
+import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
+import { useWorkspaceStore } from "@/stores/workspace";
+const router = createRouter({
+  history: createWebHashHistory(),
+  routes: [
+    {
+      // 启动时回到上次的模式；还没选过模式时进入首页，由分屏选择。
+      path: "/",
+      redirect: () => modeChosen.value && hostCapabilities.agent && appMode.value === "bot" ? "/coda" : "/home",
+    },
+    {
+      // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个模式；没有本机 Agent 时不能进入。
+      path: "/coda",
+      beforeEnter: () => (!hostCapabilities.agent ? { path: "/home", replace: true } : true),
+      component: { render: () => null },
+    },
+    {
+      path: "/home",
+      component: () => import("@/pages/home/index.vue"),
+    },
+    {
+      path: "/module/:name?",
+      beforeEnter: () => (!hostCapabilities.modules ? { path: "/home", replace: true } : true),
+      component: () => import("@/pages/module/index.vue"),
+    },
+    {
+      path: "/canvas",
+      redirect: "/workspace",
+    },
+    {
+      path: "/workspace",
+      // 线上 Web：项目文件夹未授权（如刷新后）时回到首页，由用户点击项目重新授权。
+      beforeEnter: async () => !isWeb || await isLocalDirectoryAuthorized(useWorkspaceStore().project?.directory) || { path: "/home", replace: true },
+      component: () => import("@/pages/workspace/index.vue"),
+    },
+  ],
+});
+// 在 Coda 时工作台可能留在后台，编辑状态保持不变。
+router.beforeEach(to => { if (to.path !== "/coda") useWorkspaceStore().setEditing(to.path === "/workspace"); });
+router.afterEach((to, _from, failure) => {
+  if (failure || to.path === "/") return;
+  appMode.value = to.path === "/coda" ? "bot" : "harness";
+  if (to.path !== "/coda") workRoute.value = to as RouteLocationNormalizedLoaded;
+});
+export default router;

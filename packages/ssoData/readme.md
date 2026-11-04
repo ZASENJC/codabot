@@ -1,0 +1,33 @@
+# SSO 共享数据
+
+`@coda/sso-data` 为 SSO 服务和模型网关提供共用的数据库、身份核验与积分账本能力。
+
+## 公开入口
+
+| 入口 | 源码 | 职责 |
+| --- | --- | --- |
+| `@coda/sso-data/database` | [src/database.ts](./src/database.ts) | PostgreSQL 连接、迁移和密钥初始化、数据密封与会话存储 |
+| `@coda/sso-data/sites` | [src/sites.ts](./src/sites.ts) | 租户与站点配置、身份提供方及站点模型声明 |
+| `@coda/sso-data/identity` | [src/identity.ts](./src/identity.ts) | 会话核验、租户解析与模型权益 |
+| `@coda/sso-data/accessToken` | [src/accessToken.ts](./src/accessToken.ts) | OIDC 客户端策略及访问令牌核验 |
+| `@coda/sso-data/billing` | [src/billing.ts](./src/billing.ts) | 积分预扣、结算、账本与用量记录 |
+
+## 职责与边界
+
+- 依赖 `@coda/billing`、`@coda/identity`、`@coda/music`、`@coda/providers` 和 `@coda/server-kit`，由 [SSO 服务](../../apps/sso/server)与[模型网关](../../apps/gateway)使用。
+- 数据库使用 Bun 内置 `SQL`；SSO 加载并传入迁移以初始化数据库和密钥，网关不传迁移，只连接已初始化的数据库。
+- 本包提供共享数据能力，不单独启动 HTTP 服务；注册、登录、OIDC 令牌签发与支付回调由 SSO 服务负责。
+- 积分计算规则来自 `@coda/billing`；本包负责与数据库事务关联的账本操作。
+
+## 常用命令
+
+在本包目录执行：
+
+| 命令 | 用途 |
+| --- | --- |
+| `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
+
+## 相关规范
+
+- [仓库模块边界](../../AGENTS.md#模块边界)
+- [Cloud SSO：模块与目录](../../docs/cloudSso.md#2-模块与目录)、[数据库](../../docs/cloudSso.md#9-数据库)

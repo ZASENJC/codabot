@@ -1,0 +1,81 @@
+name: "codasso"
+
+services:
+  database:
+    image: "postgres:16-alpine"
+    init: true
+    restart: "unless-stopped"
+    environment:
+      POSTGRES_USER: "codaSso"
+      POSTGRES_DB: "codaSso"
+      POSTGRES_PASSWORD: "${CODA_SSO_POSTGRES_PASSWORD:?CODA_SSO_POSTGRES_PASSWORD is required}"
+    volumes:
+      - "ssoPostgresData:/var/lib/postgresql/data"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "codaSso", "-d", "codaSso"]
+      interval: "5s"
+      timeout: "5s"
+      retries: 10
+      start_period: "10s"
+
+  sso:
+    build:
+      context: "../../.."
+      dockerfile: "apps/sso/server/dockerfile"
+    init: true
+    restart: "unless-stopped"
+    depends_on:
+      database:
+        condition: "service_healthy"
+    ports:
+      - "127.0.0.1:${CODA_SSO_LOCAL_PORT:-3010}:3010"
+    environment:
+      NODE_ENV: "production"
+      CODA_SSO_PORT: "3010"
+      CODA_SSO_DATABASE_URL: "${CODA_SSO_DATABASE_URL:?CODA_SSO_DATABASE_URL is required}"
+      CODA_SSO_ORIGIN: "${CODA_SSO_ORIGIN:?CODA_SSO_ORIGIN is required}"
+      CODA_GATEWAY_ORIGIN: "${CODA_GATEWAY_ORIGIN:-}"
+      CODA_SSO_TRUSTED_PROXIES: "${CODA_SSO_TRUSTED_PROXIES:-}"
+      CODA_SSO_SECRET: "${CODA_SSO_SECRET:?CODA_SSO_SECRET is required}"
+      CODA_SSO_BOOTSTRAP_ADMIN_EMAIL: "${CODA_SSO_BOOTSTRAP_ADMIN_EMAIL:-}"
+      CODA_SITE_A_ORIGIN: "${CODA_SITE_A_ORIGIN:-https://aitreez.com}"
+      CODA_SITE_A_LABEL: "${CODA_SITE_A_LABEL:-AITREEZ}"
+      CODA_SITE_B_ORIGIN: "${CODA_SITE_B_ORIGIN:?CODA_SITE_B_ORIGIN is required}"
+      CODA_SITE_B_LABEL: "${CODA_SITE_B_LABEL:-🍑Code}"
+      CODA_SITE_A_MUSIC_CLIENT_ID: "${CODA_SITE_A_MUSIC_CLIENT_ID:-}"
+      CODA_SITE_A_MUSIC_CLIENT_SECRET: "${CODA_SITE_A_MUSIC_CLIENT_SECRET:-}"
+      CODA_SITE_B_MUSIC_CLIENT_ID: "${CODA_SITE_B_MUSIC_CLIENT_ID:-}"
+      CODA_SITE_B_MUSIC_CLIENT_SECRET: "${CODA_SITE_B_MUSIC_CLIENT_SECRET:-}"
+      CODA_SITE_B_OIDC_ISSUER: "${CODA_SITE_B_OIDC_ISSUER:-}"
+      CODA_SITE_B_OIDC_CLIENT_ID: "${CODA_SITE_B_OIDC_CLIENT_ID:-}"
+      CODA_SITE_B_OIDC_CLIENT_SECRET: "${CODA_SITE_B_OIDC_CLIENT_SECRET:-}"
+      CODA_CLOUD_DOWNLOAD_ORIGINS: "${CODA_CLOUD_DOWNLOAD_ORIGINS:-}"
+
+  # 模型网关独立进程：直连同一数据库，库结构与密钥由 SSO 启动时初始化，因此等 SSO 就绪后再启动。
+  gateway:
+    build:
+      context: "../../.."
+      dockerfile: "apps/gateway/dockerfile"
+    init: true
+    restart: "unless-stopped"
+    depends_on:
+      sso:
+        condition: "service_healthy"
+    ports:
+      - "127.0.0.1:${CODA_GATEWAY_LOCAL_PORT:-3020}:3020"
+    environment:
+      NODE_ENV: "production"
+      CODA_GATEWAY_PORT: "3020"
+      CODA_GATEWAY_DATABASE_URL: "${CODA_GATEWAY_DATABASE_URL:?CODA_GATEWAY_DATABASE_URL is required}"
+      CODA_SSO_ORIGIN: "${CODA_SSO_ORIGIN:?CODA_SSO_ORIGIN is required}"
+      CODA_GATEWAY_ORIGIN: "${CODA_GATEWAY_ORIGIN:-}"
+      CODA_SSO_TRUSTED_PROXIES: "${CODA_SSO_TRUSTED_PROXIES:-}"
+      CODA_SSO_SECRET: "${CODA_SSO_SECRET:?CODA_SSO_SECRET is required}"
+      CODA_SITE_A_ORIGIN: "${CODA_SITE_A_ORIGIN:-https://aitreez.com}"
+      CODA_SITE_A_LABEL: "${CODA_SITE_A_LABEL:-AITREEZ}"
+      CODA_SITE_B_ORIGIN: "${CODA_SITE_B_ORIGIN:?CODA_SITE_B_ORIGIN is required}"
+      CODA_SITE_B_LABEL: "${CODA_SITE_B_LABEL:-🍑Code}"
+      CODA_CLOUD_DOWNLOAD_ORIGINS: "${CODA_CLOUD_DOWNLOAD_ORIGINS:-}"
+
+volumes:
+  ssoPostgresData:

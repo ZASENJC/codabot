@@ -1,0 +1,22 @@
+{
+  "name": "@coda/sso-data",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./database": "./src/database.ts",
+    "./sites": "./src/sites.ts",
+    "./identity": "./src/identity.ts",
+    "./accessToken": "./src/accessToken.ts",
+    "./billing": "./src/billing.ts"
+  },
+  "scripts": { "typecheck": "tsc" },
+  "dependencies": {
+    "@coda/billing": "workspace:*",
+    "@coda/identity": "workspace:*",
+    "@coda/music": "workspace:*",
+    "@coda/providers": "workspace:*",
+    "@coda/server-kit": "workspace:*",
+    "zod": "^4.6.2"
+  }
+}

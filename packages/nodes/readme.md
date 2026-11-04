@@ -1,0 +1,15 @@
+# 工作台节点插件集合（`packages/nodes`）
+
+本目录是工作台（Canvas）节点插件的容器目录，下辖各个基于 `@coda/nodes-scaffold` 与 `@coda/node-shared` 构建的独立节点子包。
+
+| 子目录 | 包名 | 职责 | 文档 |
+| --- | --- | --- | --- |
+| `audioGenerationNode` | `@coda/node-audio-generation` | 语音合成与音乐创作节点，支持文本与参考素材输入、模型参数配置及模板创作 | [readme.md](./audioGenerationNode/readme.md) |
+| `audioNode` | `@coda/node-audio` | 音频素材节点，用于试听音频、执行音频编辑/转换/变速变调/频谱查看/转文本并提供音频参考输出 | [readme.md](./audioNode/readme.md) |
+| `director3dNode` | `@coda/node-director3d` | 3D 导演台节点，用文字生成三维场景、关节人偶动画与运镜，并通过三维取景输出画面 | [readme.md](./director3dNode/readme.md) |
+| `frameAnalysisNode` | `@coda/node-frame-analysis` | 逐帧拉片节点，按视频镜头切点提取关键帧、分镜视频和原音轨，可选开启 AI 辅助拉片分析 | [readme.md](./frameAnalysisNode/readme.md) |
+| `imageGenerationNode` | `@coda/node-image-generation` | 图片生成节点，根据提示词及参考图片/文本调用图像模型生成角色、场景或分镜图 | [readme.md](./imageGenerationNode/readme.md) |
+| `imageNode` | `@coda/node-image` | 图片素材节点，在工作台中展示、编辑、九宫格切分、局部重绘或全景截取图片并作为参考输出 | [readme.md](./imageNode/readme.md) |
+| `textNode` | `@coda/node-text` | 文本节点，使用 Markdown 编写、保存和调用模型生成剧本、分镜说明或素材分析 | [readme.md](./textNode/readme.md) |
+| `videoGenerationNode` | `@coda/node-video-generation` | 视频生成节点，根据提示词和参考素材执行文生视频、单图、首尾帧或混合参考视频生成 | [readme.md](./videoGenerationNode/readme.md) |
+| `videoNode` | `@coda/node-video` | 视频素材节点，用于导入、播放视频素材并将视频或截取的画面提供给下游节点 | [readme.md](./videoNode/readme.md) |

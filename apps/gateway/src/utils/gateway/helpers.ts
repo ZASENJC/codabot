@@ -1,0 +1,254 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { Request } from "express";
+import type { z } from "zod";
+import { readResponseTextLimited } from "@coda/identity/oidc";
+import { isValidTokenCount } from "@coda/billing";
+import { maxSafeInt32, type ChannelRecord } from "./schemas";
+
+export async function readUpstreamRejection(response: Response) {
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(await readResponseTextLimited(response)) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  } catch {
+    await response.body?.cancel().catch(() => {});
+  }
+  const error = body.error && typeof body.error === "object" && !Array.isArray(body.error) ? body.error as Record<string, unknown> : body;
+  const rawCode = error.code ?? body.code;
+  const code = typeof rawCode === "string" && /^[a-z][a-z0-9_]{2,63}$/.test(rawCode) ? rawCode : undefined;
+  const messageByCode: Record<string, string> = {
+    invalid_request: "上游拒绝了请求参数",
+    invalid_request_error: "上游拒绝了请求参数",
+    task_plugin_hook_failed: "上游视频插件无法处理请求参数",
+    model_not_found: "上游模型暂不可用",
+    insufficient_quota: "上游账户额度不足",
+  };
+  const message = code ? messageByCode[code] : undefined;
+  const noCharge = typeof error.no_charge === "boolean" ? error.no_charge
+    : response.headers.get("x-partner-no-charge") === "true" ? true : undefined;
+  const headerId = response.headers.get("x-oneapi-request-id")?.trim();
+  return {
+    upstreamStatus: response.status,
+    ...(noCharge !== undefined ? { noCharge } : {}),
+    ...(code ? { code } : {}),
+    ...(message ? { message } : {}),
+    ...(headerId && /^[A-Za-z0-9_.:-]{1,128}$/.test(headerId) ? { upstreamRequestId: headerId } : {}),
+  };
+}
+
+export function parseRetryAfterHeader(raw?: string | null): number {
+  const trimmed = raw?.trim() ?? "";
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 3600) return parsed;
+  }
+  return 5;
+}
+
+export function upstreamUnavailable(status = 503, retryAfterHeader?: string | null) {
+  return Object.assign(new Error("服务暂时不可用，请稍后再试"), {
+    status,
+    code: status === 429 ? "rate_limited" : "upstream_unavailable",
+    upstreamNotAccepted: true,
+    ...(status === 429 ? { retryAfterSeconds: parseRetryAfterHeader(retryAfterHeader) } : {}),
+  });
+}
+
+export function upstreamResponseError(status: number, rejectedMessage: string, retryAfterHeader?: string | null) {
+  if (status === 401) return Object.assign(new Error("上游账号登录状态已失效，请重新登录"), { status: 401, code: "invalid_api_key" });
+  if (status === 403) return Object.assign(new Error("上游账号无权执行该请求"), { status: 403, code: "upstream_forbidden" });
+  if (status === 429) {
+    return Object.assign(new Error("上游请求过于频繁，请稍后再试"), {
+      status: 429,
+      code: "rate_limited",
+      retryAfterSeconds: parseRetryAfterHeader(retryAfterHeader),
+    });
+  }
+  if (status >= 400 && status < 500) return Object.assign(new Error(rejectedMessage), { status: 400, code: "upstream_rejected" });
+  return Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502, code: "upstream_error" });
+}
+
+export function parseBodyOrThrow<T>(schema: z.ZodType<T>, rawBody: unknown, message = "请求参数格式无效"): T {
+  const parsed = schema.safeParse(rawBody ?? {});
+  if (!parsed.success) {
+    throw Object.assign(new Error(parsed.error.issues[0]?.message || message), {
+      status: 400,
+      code: "invalid_request",
+    });
+  }
+  return parsed.data;
+}
+
+export function weightedOrder(channels: ChannelRecord[]): ChannelRecord[] {
+  const byPriority = new Map<number, ChannelRecord[]>();
+  for (const ch of channels) {
+    const group = byPriority.get(ch.priority) ?? [];
+    group.push(ch);
+    byPriority.set(ch.priority, group);
+  }
+  const priorities = Array.from(byPriority.keys()).sort((a, b) => b - a);
+  const ordered: ChannelRecord[] = [];
+  for (const prio of priorities) {
+    const pool = [...(byPriority.get(prio) ?? [])];
+    while (pool.length > 0) {
+      const totalWeight = pool.reduce((sum, item) => sum + Math.max(1, item.weight), 0);
+      let pick = Math.random() * totalWeight;
+      let chosenIdx = 0;
+      for (let i = 0; i < pool.length; i++) {
+        pick -= Math.max(1, pool[i]!.weight);
+        if (pick <= 0) {
+          chosenIdx = i;
+          break;
+        }
+      }
+      ordered.push(pool.splice(chosenIdx, 1)[0]!);
+    }
+  }
+  return ordered;
+}
+
+export function canonicalizeValue(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  const rec = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(rec).sort()) {
+    if (rec[key] !== undefined) {
+      sorted[key] = canonicalizeValue(rec[key]);
+    }
+  }
+  return sorted;
+}
+
+export function computeRequestHash(req: Request, modelId: string, body: Record<string, unknown>): string {
+  const rawPath = (req.originalUrl || req.baseUrl || req.path || "").split("?")[0] || "";
+  const normalizedBody: Record<string, unknown> = { ...body };
+  delete normalizedBody.request_id;
+  delete normalizedBody.requestId;
+  delete normalizedBody.modelId;
+  normalizedBody.model = modelId;
+  const payload = canonicalizeValue({
+    path: rawPath,
+    modelId,
+    body: normalizedBody,
+  });
+  return createHash("sha256").update(JSON.stringify(payload), "utf8").digest("hex");
+}
+
+export function containsHttpUrl(value: unknown): boolean {
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    return trimmed.startsWith("http://") || trimmed.startsWith("https://");
+  }
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(containsHttpUrl);
+  return Object.values(value as Record<string, unknown>).some(containsHttpUrl);
+}
+
+export function hasRemoteMultimodalInput(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(hasRemoteMultimodalInput);
+  const rec = value as Record<string, unknown>;
+  const partType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
+  if (
+    (partType && partType !== "text" && partType !== "function" && containsHttpUrl(rec)) ||
+    containsHttpUrl(rec.image_url) ||
+    containsHttpUrl(rec.video_url) ||
+    containsHttpUrl(rec.audio_url) ||
+    containsHttpUrl(rec.file_url) ||
+    containsHttpUrl(rec.input_audio) ||
+    containsHttpUrl(rec.input_video) ||
+    containsHttpUrl(rec.input_image) ||
+    containsHttpUrl(rec.file)
+  ) {
+    return true;
+  }
+  return Object.values(rec).some(hasRemoteMultimodalInput);
+}
+
+export function estimatePromptTokens(body: Record<string, unknown>, contextBudgetTokens = 32768, contextDeclared = false): number {
+  const clone: Record<string, unknown> = { ...body };
+  delete clone.model;
+  delete clone.modelId;
+  delete clone.max_tokens;
+  delete clone.max_completion_tokens;
+  delete clone.stream;
+  delete clone.stream_options;
+  delete clone.request_id;
+  delete clone.requestId;
+  delete clone.n;
+  const rawBytes = Buffer.byteLength(JSON.stringify(clone), "utf8");
+  const estimate = hasRemoteMultimodalInput(clone.messages) ? Math.max(rawBytes, contextBudgetTokens) : Math.max(1, rawBytes);
+  return Math.min(maxSafeInt32, contextDeclared ? Math.min(estimate, contextBudgetTokens) : estimate);
+}
+
+export function sanitizeChatCompletionReceipt(parsed: Record<string, unknown>): Record<string, unknown> {
+  const rawChoices = Array.isArray(parsed.choices) ? parsed.choices : [];
+  const choices = rawChoices.map((c, idx) => {
+    const choice = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+    const msg = (choice.message && typeof choice.message === "object" ? choice.message : {}) as Record<string, unknown>;
+    const cleanMsg: Record<string, unknown> = {
+      role: typeof msg.role === "string" ? msg.role : "assistant",
+      content: typeof msg.content === "string" || msg.content === null ? msg.content : "",
+    };
+    if (typeof msg.reasoning_content === "string") {
+      cleanMsg.reasoning_content = msg.reasoning_content;
+    }
+    if (typeof msg.reasoning === "string") {
+      cleanMsg.reasoning = msg.reasoning;
+    }
+    if (typeof msg.refusal === "string" || msg.refusal === null) {
+      cleanMsg.refusal = msg.refusal;
+    }
+    if (Array.isArray(msg.tool_calls)) {
+      cleanMsg.tool_calls = msg.tool_calls.map(tc => {
+        const t = (tc && typeof tc === "object" ? tc : {}) as Record<string, unknown>;
+        const fn = (t.function && typeof t.function === "object" ? t.function : {}) as Record<string, unknown>;
+        return {
+          ...(typeof t.id === "string" ? { id: t.id } : {}),
+          type: typeof t.type === "string" ? t.type : "function",
+          function: {
+            name: typeof fn.name === "string" ? fn.name : "",
+            arguments: typeof fn.arguments === "string" ? fn.arguments : "",
+          },
+        };
+      });
+    }
+    return {
+      index: typeof choice.index === "number" && Number.isSafeInteger(choice.index) ? choice.index : idx,
+      message: cleanMsg,
+      finish_reason: typeof choice.finish_reason === "string" ? choice.finish_reason : "stop",
+    };
+  });
+  const rawUsage = (parsed.usage && typeof parsed.usage === "object" ? parsed.usage : undefined) as Record<string, unknown> | undefined;
+  const usage = rawUsage && isValidTokenCount(rawUsage.prompt_tokens) && isValidTokenCount(rawUsage.completion_tokens)
+    ? {
+        prompt_tokens: rawUsage.prompt_tokens,
+        completion_tokens: rawUsage.completion_tokens,
+        total_tokens: isValidTokenCount(rawUsage.total_tokens)
+          ? rawUsage.total_tokens
+          : (rawUsage.prompt_tokens as number) + (rawUsage.completion_tokens as number),
+      }
+    : undefined;
+  return {
+    id: typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : `chatcmpl-${randomUUID()}`,
+    object: "chat.completion",
+    created: typeof parsed.created === "number" && Number.isSafeInteger(parsed.created) ? parsed.created : Math.floor(Date.now() / 1000),
+    model: typeof parsed.model === "string" ? parsed.model : "",
+    choices,
+    ...(usage ? { usage } : {}),
+  };
+}
+
+export function normalizeRequestId(req: Request, bodyRequestId?: unknown): string {
+  const headerId = req.get("idempotency-key") || req.get("x-request-id");
+  const candidate = typeof headerId === "string" && headerId.trim()
+    ? headerId.trim()
+    : typeof bodyRequestId === "string" && bodyRequestId.trim()
+      ? bodyRequestId.trim()
+      : randomUUID();
+  if (candidate.length > 128 || !/^[A-Za-z0-9_.:-]+$/.test(candidate)) {
+    throw Object.assign(new Error("requestId 格式无效"), { status: 400, code: "invalid_request_id" });
+  }
+  return candidate;
+}

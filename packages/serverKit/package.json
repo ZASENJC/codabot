@@ -1,0 +1,30 @@
+{
+  "name": "@coda/server-kit",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./routes": "./src/routes.ts",
+    "./i18n": "./src/i18n.ts",
+    "./response": "./src/response.ts",
+    "./middleware": "./src/middleware.ts",
+    "./net": "./src/net.ts",
+    "./rateLimit": "./src/rateLimit.ts",
+    "./platform": "./src/platform.ts",
+    "./files": "./src/files.ts",
+    "./textSnapshot": "./src/textSnapshot.ts",
+    "./plugins": "./src/plugins.ts",
+    "./ai": "./src/ai/index.ts"
+  },
+  "scripts": { "typecheck": "tsc" },
+  "dependencies": {
+    "@earendil-works/pi-ai": "0.85.1",
+    "@coda/file": "workspace:*",
+    "@coda/identity": "workspace:*",
+    "@coda/i18n": "workspace:*",
+    "fast-glob": "^3.3.3",
+    "zod": "^4.6.2"
+  },
+  "peerDependencies": { "express": "^5.2.1" },
+  "devDependencies": { "@types/express": "^5.0.6" }
+}

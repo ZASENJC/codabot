@@ -1,0 +1,1090 @@
+import { constants, createCipheriv, publicEncrypt, randomBytes } from "node:crypto";
+import { z } from "zod";
+import { BillingExprUnsupportedError, billingExprUsesFixed, buildRatioBillingExpr, resolveFixedPrice, resolveTokenPricing } from "./billingExpr";
+import type { IdentityCredentials, IdentityLoginResult, IdentityProfile, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
+
+const userSchema = z.object({ id: z.number().int().positive(), username: z.string().min(1).max(256), display_name: z.string().max(256).optional(), status: z.number().int().optional() });
+const selfSchema = z.object({ id: z.number().int().positive(), status: z.number().int().optional(), group: z.string().max(256).optional(), quota: z.number().int().optional() });
+const userModelsSchema = z.array(z.string().min(1).max(256));
+const pricingPluginVariantSchema = z.object({
+  plugin_key: z.string().max(256).nullish(),
+  plugin_name: z.string().max(256).nullish(),
+  billing_mode: z.string().max(64).nullish(),
+  billing_expr: z.string().max(16384).nullish(),
+  billing_usage_schema: z.record(z.string(), z.unknown()).nullish(),
+});
+const pricingModelSchema = z.object({
+  model_name: z.string().min(1).max(256),
+  quota_type: z.number().int().nullish(),
+  model_ratio: z.number().nullish(),
+  model_price: z.number().nullish(),
+  completion_ratio: z.number().nullish(),
+  cache_ratio: z.number().nullish(),
+  create_cache_ratio: z.number().nullish(),
+  image_ratio: z.number().nullish(),
+  audio_ratio: z.number().nullish(),
+  audio_completion_ratio: z.number().nullish(),
+  display_currency: z.string().max(32).nullish(),
+  vendor_id: z.number().int().nullish(),
+  enable_groups: z.array(z.string().min(1).max(256)).nullish(),
+  billing_mode: z.string().max(64).nullish(),
+  billing_expr: z.string().max(16384).nullish(),
+  billing_usage_schema: z.record(z.string(), z.unknown()).nullish(),
+  billing_plugin_variants: z.array(pricingPluginVariantSchema).nullish(),
+});
+type PricingItem = z.infer<typeof pricingModelSchema>;
+
+// 没有归属上游分类的分组统一归入这个兜底分类（分类 id 为空串）。
+export const uncategorizedCategoryName = "未分类分组";
+
+const isPositive = (value: number | null | undefined): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0;
+
+// 基础价格有效：quota_type=0 要求 model_ratio 为正；按次计费（quota_type=1）要求单价为正。
+// completion_ratio 只对文本 Token 计费有意义（非文本媒体按次折算不需要），其校验在 SSO 同步的 tokens 分支完成。
+function basePriceValid(item: PricingItem): boolean {
+  if (item.quota_type === 0) return isPositive(item.model_ratio);
+  return item.quota_type === 1 && isPositive(item.model_price);
+}
+
+// 价格以上游真实计费为准：tiered_expr 模型取 `billing_expr` 的系数（积分/百万 Token 或固定单价），其余按 model_ratio × 2 折算；
+// 只有 tiered_expr 模型的 model_ratio（常为 37.5 兜底占位）才被忽略，无表达式时 37.5 与其他倍率同样是有效价格。
+// 依赖请求内容或任务用量的表达式（如按秒计费的 MiniMax-H3 系列的 `u("seconds")`）无法在网关求值，回退到上游的按次单价或倍率。
+// 上限：图片、音频分项和 OpenRouter 反推缓存写入不支持，含这些分项的表达式同样回退到基础价。
+type ResolvedSitePrice = Pick<SiteModelPricing, "tokenPrices" | "callPrice" | "effectiveExpr" | "unsupportedReason">;
+
+function resolveSitePriceFromRatios(item: PricingItem): ResolvedSitePrice {
+  if (item.quota_type === 1) {
+    return isPositive(item.model_price) ? { callPrice: item.model_price } : { unsupportedReason: "上游未提供按次调用价格" };
+  }
+  if (item.quota_type !== 0 || !isPositive(item.model_ratio)) return { unsupportedReason: "上游未提供有效的 Token 计费倍率" };
+  if (!isPositive(item.completion_ratio)) return { unsupportedReason: "上游输出补全倍率缺失或非正数" };
+  const effectiveExpr = buildRatioBillingExpr({
+    modelRatio: item.model_ratio,
+    completionRatio: item.completion_ratio,
+    ...(typeof item.cache_ratio === "number" && Number.isFinite(item.cache_ratio) ? { cacheRatio: item.cache_ratio } : {}),
+    ...(typeof item.create_cache_ratio === "number" && Number.isFinite(item.create_cache_ratio) ? { createCacheRatio: item.create_cache_ratio } : {}),
+    claudeFamily: /claude/i.test(item.model_name),
+  });
+  return { tokenPrices: resolveTokenPricing(effectiveExpr).base, effectiveExpr };
+}
+
+function resolveSitePrice(item: PricingItem): ResolvedSitePrice {
+  const expr = item.billing_mode === "tiered_expr" ? item.billing_expr?.trim() : undefined;
+  if (!expr) return resolveSitePriceFromRatios(item);
+  try {
+    if (item.quota_type === 1 || billingExprUsesFixed(expr)) return { callPrice: resolveFixedPrice(expr), effectiveExpr: expr };
+    const { base, longContext, timeBased } = resolveTokenPricing(expr);
+    return { tokenPrices: { ...base, ...(longContext ? { longContext } : {}), ...(timeBased ? { timeBased } : {}) }, effectiveExpr: expr };
+  } catch (error) {
+    if (!(error instanceof BillingExprUnsupportedError)) throw error;
+    const fallback = resolveSitePriceFromRatios(item);
+    return fallback.unsupportedReason ? { unsupportedReason: error.message } : fallback;
+  }
+}
+
+function toPricing(item: PricingItem, groupRatio?: number): SiteModelPricing {
+  const finite = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
+  return {
+    ...resolveSitePrice(item),
+    quotaType: item.quota_type === 1 ? 1 : 0,
+    rawQuotaType: item.quota_type === 0 || item.quota_type === 1 ? item.quota_type : (item.quota_type ?? null),
+    ...(isPositive(item.model_ratio) ? { modelRatio: item.model_ratio } : {}),
+    ...(isPositive(item.completion_ratio) ? { completionRatio: item.completion_ratio } : {}),
+    ...(finite(item.cache_ratio) ? { cacheRatio: item.cache_ratio } : {}),
+    ...(finite(item.create_cache_ratio) ? { createCacheRatio: item.create_cache_ratio } : {}),
+    ...(finite(item.image_ratio) ? { imageRatio: item.image_ratio } : {}),
+    ...(finite(item.audio_ratio) ? { audioRatio: item.audio_ratio } : {}),
+    ...(finite(item.audio_completion_ratio) ? { audioCompletionRatio: item.audio_completion_ratio } : {}),
+    ...(isPositive(item.model_price) ? { modelPrice: item.model_price } : {}),
+    ...(groupRatio !== undefined ? { groupRatio } : {}),
+    // display_currency 只改上游页面的货币符号，不改金额；价格统一以「积分」展示（1 积分 = 1 美元 = 1 人民币 = 500000 quota）。
+    currency: "积分",
+    ...(item.billing_mode?.trim() ? { billingMode: item.billing_mode.trim() } : {}),
+    ...(item.billing_expr?.trim() ? { billingExpr: item.billing_expr.trim() } : {}),
+    ...(item.billing_plugin_variants?.length ? { pluginVariantsCount: item.billing_plugin_variants.length } : {}),
+    ...(item.billing_usage_schema && Object.keys(item.billing_usage_schema).length > 0 ? { hasUsageSchema: true } : {}),
+  };
+}
+
+const pricingCategorySchema = z.object({
+  id: z.string().min(1).max(256),
+  name: z.string().min(1).max(256),
+  order: z.number().nullish(),
+});
+const pricingEnvelopeSchema = z.object({
+  data: z.array(pricingModelSchema).nullish(),
+  group_hierarchy: z.object({
+    categories: z.array(pricingCategorySchema).nullish(),
+    assignments: z.record(z.string(), z.string()).nullish(),
+  }).nullish(),
+  group_ratio: z.record(z.string(), z.number()).nullish(),
+  usable_group: z.record(z.string(), z.string()).nullish(),
+  subscription_groups: z.array(z.string().min(1).max(256)).nullish(),
+  coda_usable_groups: z.array(z.string().min(1).max(256)).nullish(),
+  vendors: z.array(z.object({ id: z.number().int(), name: z.string().min(1).max(256) })).nullish(),
+});
+const userGroupEntrySchema = z.object({
+  ratio: z.union([z.number(), z.string()]).nullish(),
+  desc: z.string().max(512).nullish(),
+  subscription_only: z.boolean().nullish(),
+  is_checkin_currency: z.boolean().nullish(),
+});
+type UserGroupEntry = z.infer<typeof userGroupEntrySchema>;
+const userGroupsSchema = z.record(z.string(), userGroupEntrySchema);
+const userGroupsEnvelopeSchema = z.object({
+  coda_usable_groups: z.array(z.string().min(1).max(256)).nullish(),
+  hierarchy: z.object({
+    categories: z.array(pricingCategorySchema).nullish(),
+    assignments: z.record(z.string(), z.string()).nullish(),
+  }).nullish(),
+});
+
+function parseUserGroupsMap(raw: unknown): Record<string, UserGroupEntry> {
+  const direct = userGroupsSchema.safeParse(raw);
+  if (direct.success) return direct.data;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, UserGroupEntry> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const parsed = userGroupEntrySchema.safeParse(value);
+    if (parsed.success) out[key] = parsed.data;
+  }
+  return out;
+}
+
+function readNumericRatio(value: number | string | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+const relayTokenSchema = z.object({
+  id: z.number().int().positive(), name: z.string().min(1).max(50), key: z.string().max(256), status: z.number().int(),
+  expired_time: z.number().int(), remain_quota: z.number().int(), unlimited_quota: z.boolean(),
+  model_limits_enabled: z.boolean(), model_limits: z.string().max(4096), cross_group_retry: z.boolean(),
+  group: z.string().max(256).optional(),
+  allow_user_quota_query: z.boolean().optional(),
+});
+type RelayTokenRecord = z.infer<typeof relayTokenSchema>;
+const relayTokenPageSchema = z.object({ total: z.number().int().nonnegative(), items: z.array(relayTokenSchema) });
+const relayTokenKeySchema = z.object({ key: z.string().regex(/^[A-Za-z0-9]{48}$/) });
+// 任务名必须可精确搜索：NewAPI 的 search 是 LIKE 匹配，禁用通配符与空白。
+const relayTokenNamePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,49}$/;
+
+// 内部短期凭据最长 60 分钟；NewAPI 的 `expired_time = -1` 表示永久，绝不使用。
+export const relayTokenMaxTtlMs = 60 * 60 * 1000;
+
+export type NewApiVerifyPath = "/api/user/login/2fa" | "/api/user/login/verify";
+
+export const newApiVerifyPaths = ["/api/user/login/2fa", "/api/user/login/verify"] as const satisfies readonly NewApiVerifyPath[];
+
+// 站点级双重验证路径只有这一份白名单：默认官方 `/2fa`，`/verify` 只能显式配置，不自动回退。
+export function resolveNewApiVerifyPath(value: string | undefined): NewApiVerifyPath {
+  const path = value?.trim() || "/api/user/login/2fa";
+  if (!(newApiVerifyPaths as readonly string[]).includes(path)) throw new Error("站点双重验证路径必须是 /api/user/login/2fa 或 /api/user/login/verify");
+  return path as NewApiVerifyPath;
+}
+const bundleSchema = z.object({
+  access_token: z.string().min(1).max(16384), access_expires_at: z.number().int().positive(),
+  session: z.object({ sid: z.string().min(1).max(256), expires_at: z.number().int().positive() }),
+  user: userSchema,
+});
+const challengeSchema = z.object({
+  require_verification: z.literal(true), flow_token: z.string().min(1).max(16384), expires_at: z.number().int().positive(),
+  methods: z.array(z.object({ method: z.string().min(1).max(64), available: z.boolean(), label: z.string().max(256).optional() })).max(20),
+});
+
+export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/login/2fa", fetchRequest = fetch }: {
+  baseUrl: string; verifyPath?: NewApiVerifyPath; fetchRequest?: typeof fetch;
+}): SiteModelProvider {
+  if (!(newApiVerifyPaths as readonly string[]).includes(verifyPath)) throw new Error("站点双重验证路径必须是 /api/user/login/2fa 或 /api/user/login/verify");
+  const url = new URL(baseUrl);
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/" ||
+    (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) {
+    throw new Error("账号站点须为 HTTPS 站点根地址；本机调试可使用 HTTP");
+  }
+  const issuer = url.origin;
+  // 单个 provider 实例内按上游 self.id 串行完整令牌生命周期；键不是 accessToken，也不写入日志。
+  // ACT: 只覆盖同一进程内的调用；多进程/多实例部署不共享此锁，需要外部协调。
+  const relayQueues = new Map<string, Promise<unknown>>();
+
+  function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = relayQueues.get(key) ?? Promise.resolve();
+    // 前一个任务失败不能中断后续排队；这里只等待结算，错误由各自调用方处理。
+    const run = previous.then(task, task);
+    const settled = run.catch(() => {});
+    relayQueues.set(key, settled);
+    void settled.then(() => { if (relayQueues.get(key) === settled) relayQueues.delete(key); });
+    return run;
+  }
+
+  function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+    const result = schema.safeParse(value);
+    if (!result.success) throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+    return result.data;
+  }
+
+  function profile(value: unknown): IdentityProfile {
+    const user = parse(userSchema, value);
+    if (user.status !== undefined && user.status !== 1) throw Object.assign(new Error("账号已停用"), { status: 401 });
+    return { issuer, subject: String(user.id), username: user.username, displayName: user.display_name || user.username };
+  }
+
+  // 按唯一任务名精确查找：search 是 LIKE 匹配，结果必须再按全名过滤，且只处理同名记录。
+  // 只取一页；若上游 total 大于本页条数，说明还有页外记录，不能把本页当全集。
+  async function findRelayTokens(credentials: IdentityCredentials, name: string) {
+    const target = new URL("/api/token/search", issuer);
+    target.searchParams.set("keyword", name);
+    target.searchParams.set("p", "1");
+    target.searchParams.set("size", "100");
+    const { data } = await request(target.pathname + target.search, { credentials });
+    const page = parse(relayTokenPageSchema, data);
+    const items = page.items.filter(item => item.name === name).sort((left, right) => right.id - left.id);
+    // ACT: 有界单页；同名令牌超过一页（或上游关键字匹配超过一页）时拒绝继续，不无限翻页，
+    // 避免拿部分结果当全集去复用或清理。由调用方带 pendingRelayName 如实拒绝。
+    if (page.total > page.items.length) {
+      throw relayFailure("同名内部令牌超出单页查询范围，需先人工清理", 409, {
+        pendingRelayName: name, pendingTotal: page.total, pageItems: page.items.length,
+      });
+    }
+    return items;
+  }
+
+  async function readRelayTokenKey(credentials: IdentityCredentials, id: number) {
+    const key = parse(relayTokenKeySchema, (await request(`/api/token/${id}/key`, { credentials, method: "POST" })).data);
+    return key.key;
+  }
+
+  // 新建与复用共用同一判定：启用、未开启额度查询、真实正额度、严格单模型、非无限、非跨组及匹配分组。
+  function matchesRelayToken(token: RelayTokenRecord, modelId: string, group = "") {
+    return token.status === 1 &&
+      token.allow_user_quota_query !== true &&
+      token.unlimited_quota === false &&
+      token.cross_group_retry === false &&
+      token.model_limits_enabled === true &&
+      token.model_limits === modelId &&
+      (!group || token.group === group) &&
+      Number.isSafeInteger(token.remain_quota) && token.remain_quota > 0;
+  }
+
+  // 复用还要满足：仍在有效期内、未超过允许上限、且不超过本次请求的有效期。
+  function reusableRelayToken(token: RelayTokenRecord, modelId: string, expiresAt: number, now: number, group = "") {
+    const tokenExpiresAt = token.expired_time * 1000;
+    return matchesRelayToken(token, modelId, group) && tokenExpiresAt > now &&
+      tokenExpiresAt <= expiresAt && tokenExpiresAt - now <= relayTokenMaxTtlMs;
+  }
+
+  // 解析模型在当前站点与当前用户下的有效渠道分组（如 AITREEZ 将 default 排除并按 GPT-Plus / 生图专用等分组路由）。
+  async function resolveRelayTokenGroup(credentials: IdentityCredentials, userGroup: string | undefined, modelId: string) {
+    let pricingResult: Awaited<ReturnType<typeof send>> | null = null;
+    let groupsResult: Awaited<ReturnType<typeof send>> | null = null;
+    try {
+      [pricingResult, groupsResult] = await Promise.all([
+        send("/api/pricing", { credentials }).catch(() => null),
+        send("/api/user/self/groups", { credentials }).catch(() => null),
+      ]);
+    } catch { return ""; }
+    const parsedPricing = pricingResult?.ok && pricingResult.parsed && pricingResult.success
+      ? pricingEnvelopeSchema.safeParse(pricingResult.raw) : undefined;
+    const pricingList = parsedPricing?.success ? parsedPricing.data.data : undefined;
+    if (!pricingList?.length) return "";
+    const enableGroups = pricingList.find(item => item.model_name === modelId)?.enable_groups?.map(group => group.trim()).filter(Boolean) ?? [];
+    if (!enableGroups.length) return "";
+    const usableMap = groupsResult?.ok && groupsResult.parsed && groupsResult.success
+      ? parseUserGroupsMap(groupsResult.data) : {};
+    const hasUsableMap = Object.keys(usableMap).length > 0;
+    const parsedGroupsEnvelope = groupsResult?.ok && groupsResult.parsed && groupsResult.success
+      ? userGroupsEnvelopeSchema.safeParse(groupsResult.raw) : undefined;
+    const rawCodaGroups = (parsedPricing?.success ? parsedPricing.data.coda_usable_groups : undefined)
+      ?? (parsedGroupsEnvelope?.success ? parsedGroupsEnvelope.data.coda_usable_groups : undefined);
+    const defaultGroup = userGroup || "default";
+    const isUsableGroup = (group: string) => group !== "auto" && typeof usableMap[group]?.ratio !== "string";
+    const groupRatioOf = (group: string, fallback: number) => readNumericRatio(usableMap[group]?.ratio) ?? fallback;
+
+    if (rawCodaGroups != null) {
+      const codaGroups = rawCodaGroups.map(group => group.trim()).filter(Boolean);
+      const allowed = codaGroups.filter(group => isUsableGroup(group) && enableGroups.includes(group) && (!hasUsableMap || group in usableMap) && groupRatioOf(group, 0) < 999);
+      if (!allowed.length) throw relayFailure("所选模型所属分组未在当前站点对 CODA 开放", 403);
+      const nonSubscription = allowed.filter(group => usableMap[group]?.subscription_only !== true);
+      return nonSubscription[0] ?? allowed[0]!;
+    }
+
+    if (isUsableGroup(defaultGroup) && enableGroups.includes(defaultGroup) && usableMap[defaultGroup]?.subscription_only !== true && groupRatioOf(defaultGroup, 1) < 999) {
+      return "";
+    }
+    const standard = enableGroups.filter(group => isUsableGroup(group) && group in usableMap && usableMap[group]?.subscription_only !== true &&
+      groupRatioOf(group, 1) > 0 && groupRatioOf(group, 1) < 999)
+      .sort((left, right) => groupRatioOf(left, 999) - groupRatioOf(right, 999));
+    if (standard.length) return standard[0]!;
+    const fallback = enableGroups.filter(group => isUsableGroup(group) && group in usableMap && groupRatioOf(group, 0) < 999);
+    return fallback[0] ?? enableGroups.find(isUsableGroup) ?? "";
+  }
+
+  // 并行读取站点 `/api/pricing` 与 `/api/user/self/groups`；两者参与模型过滤，属于授权输入，不缓存。上游未实现时为 null。
+  async function fetchModelMetadataSources(credentials: IdentityCredentials) {
+    const [pricingResult, groupsResult] = await Promise.all([
+      send("/api/pricing", { credentials }).catch(() => null),
+      send("/api/user/self/groups", { credentials }).catch(() => null),
+    ]);
+    return { pricingResult, groupsResult };
+  }
+
+  // 解析站点 `/api/pricing` 与 `/api/user/self/groups` 的分类、分组和价格倍率；上游未实现时静默降级。
+  async function resolveModelMetadata(
+    sources: Awaited<ReturnType<typeof fetchModelMetadataSources>>,
+    userGroup: string | undefined,
+    modelIds: readonly string[],
+    options?: {
+      strictCatalogMode?: boolean;
+      categoryGroups?: Record<string, string[]>;
+    },
+  ): Promise<{
+    modelIds: string[];
+    modelMetadata?: Record<string, SiteModelMetadata>;
+    catalog?: Pick<SiteModelCatalog, "groups" | "categories" | "categoryGroups" | "unresolvedModels">;
+  }> {
+    const strictCatalogMode = options?.strictCatalogMode === true;
+    const savedCategoryGroups = options?.categoryGroups ?? {};
+    try {
+      const { pricingResult, groupsResult } = sources;
+      const parsedPricing = pricingResult?.ok && pricingResult.parsed && pricingResult.success
+        ? pricingEnvelopeSchema.safeParse(pricingResult.raw) : undefined;
+      const parsedGroupsEnvelope = groupsResult?.ok && groupsResult.parsed && groupsResult.success
+        ? userGroupsEnvelopeSchema.safeParse(groupsResult.raw) : undefined;
+      const rawCodaGroups = parsedPricing?.success ? parsedPricing.data.coda_usable_groups : undefined;
+      const fallbackCodaGroups = parsedGroupsEnvelope?.success ? parsedGroupsEnvelope.data.coda_usable_groups : undefined;
+      const configuredCodaGroups = rawCodaGroups ?? fallbackCodaGroups;
+      if (!parsedPricing?.success || parsedPricing.data.data == null || (!strictCatalogMode && parsedPricing.data.data.length === 0)) {
+        if (strictCatalogMode || (configuredCodaGroups != null && configuredCodaGroups.length === 0)) return { modelIds: [] };
+        return { modelIds: [...modelIds] };
+      }
+      const pricingData = parsedPricing.data;
+      const byName = new Map(pricingData.data!.map(item => [item.model_name, item]));
+      const rawHierarchy = pricingData.group_hierarchy ?? (parsedGroupsEnvelope?.success ? parsedGroupsEnvelope.data.hierarchy : undefined);
+      const categoriesById = new Map((rawHierarchy?.categories ?? []).map(item => [
+        item.id,
+        { name: item.name.trim(), order: typeof item.order === "number" ? item.order : undefined },
+      ]));
+      const assignments = rawHierarchy?.assignments ?? {};
+      const vendorsById = new Map((pricingData.vendors ?? []).map(item => [item.id, item.name.trim()]));
+      const vendorOf = (item: PricingItem) =>
+        item.vendor_id !== undefined && item.vendor_id !== null ? vendorsById.get(item.vendor_id) : undefined;
+      const groupRatioMap = pricingData.group_ratio ?? {};
+      const subscriptionSet = new Set(pricingData.subscription_groups ?? []);
+      const userGroups = groupsResult?.ok && groupsResult.parsed && groupsResult.success
+        ? parseUserGroupsMap(groupsResult.data) : {};
+      const hasUserGroups = Object.keys(userGroups).length > 0;
+      const defaultGroup = userGroup || "default";
+      const isAutoGroup = (group: string) => group === "auto" || typeof userGroups[group]?.ratio === "string";
+      const isSubscription = (group: string) => subscriptionSet.has(group) || userGroups[group]?.subscription_only === true;
+      const readGroupRatio = (group: string): number | undefined => {
+        if (isSubscription(group) || isAutoGroup(group)) return undefined;
+        return readNumericRatio(userGroups[group]?.ratio) ?? groupRatioMap[group];
+      };
+      const readGroupLabel = (group: string): string =>
+        userGroups[group]?.desc?.trim() || pricingData.usable_group?.[group]?.trim() || group;
+      const knownNonAutoGroups = [...new Set([
+        ...Object.keys(userGroups),
+        ...Object.keys(pricingData.usable_group ?? {}),
+        ...Object.keys(groupRatioMap),
+      ])].filter(group => group && !isAutoGroup(group));
+      const codaGroups = configuredCodaGroups ? configuredCodaGroups.map(group => group.trim()).filter(Boolean) : undefined;
+      const expandEnableGroups = (item: PricingItem) => {
+        const raw = (item.enable_groups ?? []).map(group => group.trim()).filter(Boolean);
+        return raw.includes("all")
+          ? [...new Set([...raw.filter(g => g !== "all"), ...knownNonAutoGroups])].filter(g => !isAutoGroup(g))
+          : raw.filter(g => !isAutoGroup(g));
+      };
+
+      if (strictCatalogMode) {
+        const allGroupIds = new Set<string>([
+          ...Object.keys(groupRatioMap),
+          ...Object.keys(pricingData.usable_group ?? {}),
+          ...Object.keys(userGroups),
+        ]);
+        for (const item of pricingData.data!) {
+          for (const group of item.enable_groups ?? []) {
+            if (group !== "all") allGroupIds.add(group);
+          }
+        }
+        const selectableGroups = [...allGroupIds].filter(group => {
+          const ratio = readGroupRatio(group);
+          return !!group && !isAutoGroup(group) && !isSubscription(group) &&
+            (codaGroups === undefined || codaGroups.includes(group)) &&
+            (!hasUserGroups || group in userGroups) &&
+            typeof ratio === "number" && Number.isFinite(ratio) && ratio > 0 && ratio < 999;
+        });
+        const selectableSet = new Set(selectableGroups);
+        const categoryKey = (group: string) => {
+          const categoryId = assignments[group];
+          return categoryId && categoriesById.has(categoryId) ? categoryId : "";
+        };
+        const categoryRank = (key: string) => key ? (categoriesById.get(key)?.order ?? Number.MAX_SAFE_INTEGER - 1) : Number.MAX_SAFE_INTEGER;
+        const byCategory = (left: string, right: string) => categoryRank(left) - categoryRank(right) || left.localeCompare(right);
+
+        // 1) 参与目录的模型：在令牌可用模型内、基础价格有效、至少有一个可选分组。
+        const usableByModel = new Map<string, string[]>();
+        const groupModels = new Map<string, Set<string>>();
+        for (const modelId of modelIds) {
+          const item = byName.get(modelId);
+          if (!item || !basePriceValid(item)) continue;
+          const usable = expandEnableGroups(item).filter(group => selectableSet.has(group));
+          if (!usable.length) continue;
+          usableByModel.set(modelId, usable);
+          for (const group of usable) {
+            if (!groupModels.has(group)) groupModels.set(group, new Set());
+            groupModels.get(group)!.add(modelId);
+          }
+        }
+        // 2) 全局冲突图：两个分组只要共享任一模型就互斥，跨分类同样适用。
+        const conflicts = new Map([...groupModels.keys()].map(group => [group, new Set<string>()]));
+        for (const usable of usableByModel.values()) {
+          for (const left of usable) for (const right of usable) if (left !== right) conflicts.get(left)!.add(right);
+        }
+        // 3) 按分类整理选项；先到先得地启用：分类顺序 → 组内顺序（已保存按保存顺序，未保存按下方默认顺序）。
+        const optionsByCategory = new Map<string, string[]>();
+        for (const group of groupModels.keys()) {
+          const key = categoryKey(group);
+          optionsByCategory.set(key, [...(optionsByCategory.get(key) ?? []), group]);
+        }
+        const enabled = new Set<string>();
+        // 已保存但分类下已无任何可选分组的分类也要出报告，让管理员看到并移除失效的保存值。
+        const categoryIds = [...new Set([
+          ...optionsByCategory.keys(),
+          ...Object.keys(savedCategoryGroups).filter(key => savedCategoryGroups[key]?.length),
+        ])].sort(byCategory);
+        const categoryGroups: SiteCatalogCategoryGroup[] = categoryIds.map(categoryId => {
+          const optionIds = (optionsByCategory.get(categoryId) ?? [])
+            .sort((l, r) => readGroupRatio(l)! - readGroupRatio(r)! || l.localeCompare(r));
+          const saved = Object.hasOwn(savedCategoryGroups, categoryId) ? [...new Set(savedCategoryGroups[categoryId])] : undefined;
+          // 已保存的分类（含空数组）严格按保存值，冲突项记入 conflictGroups；
+          // 未保存的分类自动启用：同分类内冲突分组越少越先（专用子分组先于聚合分组），再按倍率、id，
+          // 与已启用分组冲突的直接跳过，不算冲突报告。
+          const sameCategoryConflicts = (group: string) => [...conflicts.get(group)!].filter(other => optionIds.includes(other)).length;
+          const requested = saved ?? [...optionIds].sort((l, r) =>
+            sameCategoryConflicts(l) - sameCategoryConflicts(r) || readGroupRatio(l)! - readGroupRatio(r)! || l.localeCompare(r));
+          const selectedGroups: string[] = [];
+          const conflictGroups: string[] = [];
+          for (const group of requested) {
+            if (!optionIds.includes(group)) continue;
+            if ([...conflicts.get(group)!].some(other => enabled.has(other))) {
+              if (saved) conflictGroups.push(group);
+              continue;
+            }
+            enabled.add(group);
+            selectedGroups.push(group);
+          }
+          const category = categoriesById.get(categoryId);
+          return {
+            categoryId,
+            name: category?.name ?? uncategorizedCategoryName,
+            ...(category?.order !== undefined ? { order: category.order } : {}),
+            selectedGroups,
+            invalidGroups: saved?.filter(group => !optionIds.includes(group)) ?? [],
+            conflictGroups,
+            modelCount: new Set(optionIds.flatMap(group => [...groupModels.get(group)!])).size,
+            options: optionIds.map(id => ({
+              id,
+              label: readGroupLabel(id),
+              ratio: readGroupRatio(id)!,
+              modelCount: groupModels.get(id)!.size,
+              conflicts: [...conflicts.get(id)!].sort(),
+            })),
+          };
+        });
+        // 4) 启用分组两两不重叠，所以每个模型至多命中一个启用分组，它就是该模型的计费分组。
+        const filteredModelIds: string[] = [];
+        const result: Record<string, SiteModelMetadata> = {};
+        const unresolvedModels: SiteModelCatalog["unresolvedModels"] = [];
+        for (const [modelId, usable] of usableByModel) {
+          const group = usable.find(candidate => enabled.has(candidate));
+          if (!group) {
+            unresolvedModels.push({
+              modelId,
+              categoryId: usable.map(categoryKey).sort(byCategory)[0]!,
+              reason: `所属计费分组（${usable.join("、")}）均未启用`,
+            });
+            continue;
+          }
+          const item = byName.get(modelId)!;
+          const ratio = readGroupRatio(group)!;
+          const category = categoriesById.get(categoryKey(group));
+          const vendor = vendorOf(item);
+          filteredModelIds.push(modelId);
+          result[modelId] = {
+            category: category?.name ?? uncategorizedCategoryName,
+            ...(category?.order !== undefined ? { categoryOrder: category.order } : {}),
+            group,
+            groupLabel: readGroupLabel(group),
+            groups: [group],
+            groupRatios: { [group]: ratio },
+            ...(vendor ? { vendor } : {}),
+            pricing: toPricing(item, ratio),
+          };
+        }
+        const groups = selectableGroups.map(id => {
+          const categoryId = assignments[id];
+          const category = categoryId ? categoriesById.get(categoryId) : undefined;
+          return {
+            id,
+            label: readGroupLabel(id),
+            ratio: readGroupRatio(id)!,
+            ...(categoryId ? { categoryId } : {}),
+            ...(category ? { category: category.name, ...(category.order !== undefined ? { categoryOrder: category.order } : {}) } : {}),
+            subscriptionOnly: false,
+          };
+        }).sort((left, right) => left.label.localeCompare(right.label, "zh-CN"));
+        const categories = [...categoriesById.entries()].map(([id, item]) => ({
+          id,
+          name: item.name,
+          ...(item.order !== undefined ? { order: item.order } : {}),
+        })).sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity) || left.name.localeCompare(right.name, "zh-CN"));
+        return {
+          modelIds: filteredModelIds,
+          ...(Object.keys(result).length ? { modelMetadata: result } : {}),
+          catalog: { groups, categories, categoryGroups, unresolvedModels },
+        };
+      }
+
+      // 站点租户（siteA/siteB）实时权益展示：沿用原有站点会话分组选择规则。
+      const filteredModelIds: string[] = [];
+      const result: Record<string, SiteModelMetadata> = {};
+      const resolveCategories = (groups: readonly string[]) => groups.flatMap(group => {
+        const categoryId = assignments[group];
+        const category = categoryId ? categoriesById.get(categoryId) : undefined;
+        return category ? [category] : [];
+      }).sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity));
+
+      for (const modelId of modelIds) {
+        const item = byName.get(modelId);
+        if (!item) {
+          if (codaGroups === undefined && pricingData.data!.length > 0) filteredModelIds.push(modelId);
+          continue;
+        }
+        const enableGroups = expandEnableGroups(item);
+        let candidateGroups: string[] = [];
+        let primaryGroup: string | undefined;
+        if (codaGroups !== undefined) {
+          candidateGroups = codaGroups.filter(group =>
+            !isAutoGroup(group) &&
+            enableGroups.includes(group) &&
+            (!hasUserGroups || group in userGroups) &&
+            (readGroupRatio(group) ?? 1) < 999,
+          );
+          if (!candidateGroups.length) continue;
+        } else {
+          const availableGroups = hasUserGroups
+            ? enableGroups.filter(group => group in userGroups && (readGroupRatio(group) ?? 1) < 999)
+            : enableGroups.filter(group => (readGroupRatio(group) ?? 1) < 999);
+          candidateGroups = availableGroups.length ? availableGroups : enableGroups;
+        }
+
+        const nonSubscriptionCandidates = candidateGroups.filter(group => !isSubscription(group));
+        const subscriptionOnly = candidateGroups.length > 0 && nonSubscriptionCandidates.length === 0;
+        const groupRatios: Record<string, number> = {};
+        for (const group of nonSubscriptionCandidates) {
+          const r = readGroupRatio(group);
+          if (typeof r === "number" && Number.isFinite(r) && r > 0 && r < 999) {
+            groupRatios[group] = r;
+          }
+        }
+
+        const nonSubscriptionAll = enableGroups.filter(group => !isSubscription(group));
+        const pool = nonSubscriptionCandidates.length
+          ? nonSubscriptionCandidates
+          : (nonSubscriptionAll.length ? nonSubscriptionAll : candidateGroups);
+        if (pool.includes(defaultGroup) && !isSubscription(defaultGroup) && (readGroupRatio(defaultGroup) ?? 999) > 0 && (readGroupRatio(defaultGroup) ?? 999) < 999) {
+          primaryGroup = defaultGroup;
+        } else {
+          const standard = pool
+            .filter(group => !isSubscription(group) && (readGroupRatio(group) ?? 0) > 0 && (readGroupRatio(group) ?? 999) < 999)
+            .sort((left, right) => (readGroupRatio(left) ?? 999) - (readGroupRatio(right) ?? 999));
+          primaryGroup = standard[0] ?? pool[0];
+        }
+
+        filteredModelIds.push(modelId);
+        const candidateMatched = resolveCategories(candidateGroups);
+        const matchedCategories = candidateMatched.length ? candidateMatched : resolveCategories(enableGroups);
+        const vendor = vendorOf(item);
+        let category = matchedCategories[0]?.name;
+        let categoryOrder = matchedCategories[0]?.order;
+        if (!category && vendor) {
+          const vendorLower = vendor.toLowerCase();
+          const vendorMatched = [...categoriesById.values()]
+            .filter(entry => entry.name.toLowerCase().includes(vendorLower))
+            .sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))[0];
+          if (vendorMatched) {
+            category = vendorMatched.name;
+            categoryOrder = vendorMatched.order;
+          }
+        }
+        const rawGroupRatio = !subscriptionOnly && primaryGroup
+          ? readGroupRatio(primaryGroup)
+          : undefined;
+        const groupRatio = typeof rawGroupRatio === "number" && Number.isFinite(rawGroupRatio) && rawGroupRatio > 0 && rawGroupRatio < 999 ? rawGroupRatio : undefined;
+        result[modelId] = {
+          ...(category ? { category } : {}),
+          ...(categoryOrder !== undefined ? { categoryOrder } : {}),
+          ...(primaryGroup ? { group: primaryGroup, groupLabel: readGroupLabel(primaryGroup) } : {}),
+          ...(candidateGroups.length ? { groups: [...new Set(candidateGroups)] } : {}),
+          ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
+          ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
+          ...(vendor ? { vendor } : {}),
+          pricing: toPricing(item, groupRatio),
+        };
+      }
+      return {
+        modelIds: filteredModelIds,
+        ...(Object.keys(result).length ? { modelMetadata: result } : {}),
+      };
+    } catch { return { modelIds: strictCatalogMode ? [] : [...modelIds] }; }
+  }
+
+  // 站点自定义货币为积分：1 积分 = 1 美元 = 500000 quota，(quota × 2) ÷ 10^6 精确得到最多 6 位小数。
+  function formatQuotaFromNewApi(rawQuota: number): string {
+    const quota = BigInt(rawQuota);
+    const scaled = (quota < 0n ? -quota : quota) * 2n;
+    const fraction = (scaled % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+    const text = fraction ? `${scaled / 1_000_000n}.${fraction}` : (scaled / 1_000_000n).toString();
+    return quota < 0n ? `-${text}` : text;
+  }
+
+  async function buildEntitlement(
+    self: z.infer<typeof selfSchema>,
+    models: z.infer<typeof userModelsSchema>,
+    sources: Awaited<ReturnType<typeof fetchModelMetadataSources>>,
+  ): Promise<SiteEntitlement> {
+    const modelIds = [...new Set(models)];
+    const group = self.group || "default";
+    const resolved = await resolveModelMetadata(sources, self.group, modelIds);
+    return {
+      status: self.status === 1 ? "active" : "disabled",
+      plan: { code: group, name: group },
+      modelIds: resolved.modelIds,
+      ...(resolved.modelMetadata ? { modelMetadata: resolved.modelMetadata } : {}),
+      quota: self.quota === undefined ? null : { unit: "积分", remaining: formatQuotaFromNewApi(self.quota), resetAt: null },
+      manageUrl: `${issuer}/console`,
+      rechargeUrl: `${issuer}/console/topup`,
+    } satisfies SiteEntitlement;
+  }
+
+  // 先按 HTTP 状态判定：真实 404 或 2xx 且明确 record not found 才算已撤销；
+  // 5xx/429/401/403 与 2xx 的其他业务失败都抛出，不能被消息文本覆盖。
+  async function deleteRelayToken(credentials: IdentityCredentials, id: number) {
+    if (!Number.isSafeInteger(id) || id <= 0) throw relayFailure("内部令牌标识无效", 400);
+    const result = await send(`/api/token/${id}`, { credentials, method: "DELETE" });
+    if (result.status === 404) return;
+    if (result.ok && (result.success || /^record not found$/i.test(result.message.trim()))) return;
+    throw relayFailure(result.status >= 500 ? "账号服务暂时不可用" : "内部令牌撤销失败",
+      result.status >= 500 ? 503 : result.status === 429 ? 429 : result.status === 401 ? 401 : result.status === 403 ? 403 : 502);
+  }
+
+  // 逐个确认撤销，任一失败即抛出；不做无限重试，调用方保留名称与清理上下文。
+  async function revokeAllRelayTokens(credentials: IdentityCredentials, records: readonly RelayTokenRecord[]) {
+    for (const token of records) await deleteRelayToken(credentials, token.id);
+  }
+
+  function relayFailure(message: string, status: number, extra?: Record<string, unknown>) {
+    return Object.assign(new Error(message), { status }, extra);
+  }
+
+  function withCleanupFailure(primary: unknown, cleanup: unknown) {
+    const status = (primary as { status?: number } | undefined)?.status ?? 502;
+    const message = primary instanceof Error ? primary.message : "内部令牌操作失败";
+    return Object.assign(new Error(`${message}；同名令牌清理未完成，需按任务名重试清理`), { status, cause: primary, cleanupError: cleanup });
+  }
+
+  // 创建边界的统一待核实上下文：只补齐缺失的标记，不覆盖内部已经写入的名称或 ID。
+  type RelayPending = { name: string; id?: number; unresolved: boolean };
+
+  function withPendingContext(error: unknown, pending: RelayPending) {
+    const target = error instanceof Error ? error : relayFailure("内部令牌操作失败", 502);
+    const marked = target as { pendingRelayName?: string; pendingRelayId?: number };
+    if (marked.pendingRelayName === undefined) marked.pendingRelayName = pending.name;
+    if (pending.id !== undefined && marked.pendingRelayId === undefined) marked.pendingRelayId = pending.id;
+    return target;
+  }
+
+  async function selfIdentity(credentials: IdentityCredentials) {
+    return parse(selfSchema, (await request("/api/user/self", { credentials })).data);
+  }
+
+  async function readRelayKeyOrCleanup(credentials: IdentityCredentials, id: number, pending: RelayPending) {
+    pending.unresolved = true;
+    try {
+      const key = await readRelayTokenKey(credentials, id);
+      pending.unresolved = false;
+      return key;
+    } catch (error) {
+      pending.unresolved = true;
+      try { await deleteRelayToken(credentials, id); }
+      catch (cleanup) { throw withCleanupFailure(error, cleanup); }
+      // 撤销确认成功，候选已不存在，后续可按未提交处理。
+      pending.unresolved = false;
+      throw error;
+    }
+  }
+
+  async function relayLifecycle(credentials: IdentityCredentials, input: RelayTokenInput, pending: RelayPending): Promise<RelayToken> {
+    // 锁内重新读取当前用户：额度与状态以签发时刻为准，不能沿用排队前的快照。
+    const self = await selfIdentity(credentials);
+    if (self.status !== undefined && self.status !== 1) throw relayFailure("账号已停用", 401);
+    const quota = self.quota;
+    if (quota === undefined || !Number.isSafeInteger(quota) || quota <= 0) throw relayFailure("站点未返回可用额度，暂不能签发内部令牌", 403);
+    const now = Date.now();
+    const expiredTime = Math.floor(input.expiresAt / 1000);
+    if (Math.floor(now / 1000) >= expiredTime) throw relayFailure("内部令牌有效期过短", 400);
+    const tokenGroup = await resolveRelayTokenGroup(credentials, self.group, input.modelId);
+
+    const existing = await findRelayTokens(credentials, input.name);
+    const reusable = existing.find(token => reusableRelayToken(token, input.modelId, input.expiresAt, now, tokenGroup));
+    if (reusable) {
+      // 其他同名记录（含其他有效重复项）先全部撤销，不能只返回其中一条。
+      pending.unresolved = true;
+      pending.id = reusable.id;
+      try { await revokeAllRelayTokens(credentials, existing.filter(token => token.id !== reusable.id)); }
+      catch (error) { throw withCleanupFailure(relayFailure("同名内部令牌存在重复记录，未能清理", 502), error); }
+      pending.unresolved = false;
+      const key = await readRelayKeyOrCleanup(credentials, reusable.id, pending);
+      // 返回前用当前时间再次确认，避免在读取 key 期间过期。
+      if (reusable.expired_time * 1000 > Date.now()) return { id: reusable.id, key, expiresAt: reusable.expired_time * 1000 };
+      pending.unresolved = true;
+      await deleteRelayToken(credentials, reusable.id);
+      pending.unresolved = false;
+    }
+
+    // 只复用确认匹配的记录；其余同名记录必须确认撤销后才能创建。
+    pending.id = undefined;
+    pending.unresolved = true;
+    await revokeAllRelayTokens(credentials, existing);
+    // 提交本身可能已到达上游，保持待核实直到拿到明确结果。
+    pending.unresolved = true;
+    try {
+      await request("/api/token/", { credentials, failureStatus: 400, body: {
+        name: input.name, expired_time: expiredTime, remain_quota: quota, unlimited_quota: false,
+        model_limits_enabled: true, model_limits: input.modelId, cross_group_retry: false, allow_user_quota_query: false,
+        ...(tokenGroup ? { group: tokenGroup } : {}),
+      } });
+    } catch (error) {
+      // 只按上游真实 HTTP 4xx（429 除外）认定明确拒绝；HTTP 200 + success:false 的业务失败
+      // （映射后的 status 是 400）仍可能已创建或状态未知，必须保持待核实。
+      const httpStatus = (error as { httpStatus?: number } | undefined)?.httpStatus;
+      if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429) pending.unresolved = false;
+      throw error;
+    }
+
+    let createdRecords: RelayTokenRecord[];
+    try { createdRecords = await findRelayTokens(credentials, input.name); }
+    catch (error) {
+      // 无法取得 ID 时保留真实状态与非敏感任务名；下一次同名校验会先处理已有记录，不盲目重发。
+      const causeStatus = (error as { status?: number } | undefined)?.status;
+      const status = causeStatus !== undefined && causeStatus >= 400 && causeStatus < 600 ? causeStatus : 502;
+      throw relayFailure("内部令牌签发后状态未知，需按任务名核实后再试", status, { pendingRelayName: input.name, cause: error });
+    }
+    const created = createdRecords.find(token =>
+      matchesRelayToken(token, input.modelId, tokenGroup) && token.remain_quota === quota &&
+      token.expired_time === expiredTime && token.expired_time * 1000 <= input.expiresAt);
+    if (!created) {
+      if (!createdRecords.length) {
+        // 空结果不等于“已确认没有遗留”：提交可能成功但尚未可见，必须标记待核实。
+        throw relayFailure("内部令牌签发后未查到记录，需按任务名核实", 502, { pendingRelayName: input.name });
+      }
+      try { await revokeAllRelayTokens(credentials, createdRecords); }
+      catch (error) { throw withCleanupFailure(relayFailure("站点未按内部令牌约束签发", 502), error); }
+      pending.unresolved = false;
+      throw relayFailure("站点未按内部令牌约束签发", 502);
+    }
+    pending.id = created.id;
+    try { await revokeAllRelayTokens(credentials, createdRecords.filter(token => token.id !== created.id)); }
+    catch (error) { throw withCleanupFailure(relayFailure("同名内部令牌存在重复记录，未能清理", 502), error); }
+
+    const key = await readRelayKeyOrCleanup(credentials, created.id, pending);
+    // 返回前用当前时间确认有效期，过期即撤销，不交出不可用 key。
+    if (created.expired_time * 1000 <= Date.now()) {
+      pending.unresolved = true;
+      try { await deleteRelayToken(credentials, created.id); }
+      catch (cleanup) { throw withCleanupFailure(relayFailure("内部令牌签发后已过期", 502), cleanup); }
+      pending.unresolved = false;
+      throw relayFailure("内部令牌签发后已过期，请重试", 502);
+    }
+    pending.unresolved = false;
+    return { id: created.id, key, expiresAt: created.expired_time * 1000 };
+  }
+
+  async function createRelayToken(credentials: IdentityCredentials, input: RelayTokenInput): Promise<RelayToken> {
+    if (!relayTokenNamePattern.test(input.name)) throw relayFailure("内部令牌名称无效", 400);
+    // model_limits 是逗号分隔列表，模型 ID 不能含逗号或空白。
+    if (!input.modelId || input.modelId.length > 256 || /[,\s]/.test(input.modelId)) throw relayFailure("内部令牌模型无效", 400);
+    const now = Date.now();
+    if (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now || input.expiresAt - now > relayTokenMaxTtlMs) {
+      throw relayFailure("内部令牌有效期必须为未来 60 分钟内", 400);
+    }
+    // 串行键用上游 self.id，只保证同进程内按用户串行；ACT: 不承诺多进程，也不跨站点共享。
+    // ACT: 同一用户并发仍可能触及 NewAPI search 限流（默认 10 次/分钟），此时如实抛 429，不自动重试。
+    const subject = await selfIdentity(credentials);
+    const pending: RelayPending = { name: input.name, unresolved: false };
+    try {
+      return await serialize(`relay:${subject.id}`, () => relayLifecycle(credentials, input, pending));
+    } catch (error) {
+      // 统一在创建边界补齐待核实名称/ID；内部已写入的标记不覆盖。
+      if (pending.unresolved) throw withPendingContext(error, pending);
+      throw error;
+    }
+  }
+
+  // 撤销同样按用户串行，并幂等：真实 404 或明确的 record not found 视为已撤销。
+  async function revokeRelayToken(credentials: IdentityCredentials, id: number): Promise<void> {
+    if (!Number.isSafeInteger(id) || id <= 0) throw relayFailure("内部令牌标识无效", 400);
+    const subject = await selfIdentity(credentials);
+    await serialize(`relay:${subject.id}`, async () => { await deleteRelayToken(credentials, id); });
+  }
+
+  // 名称级确认必须精确检索完整候选集合并逐条撤销；单页不完整或任一删除失败都保留未决。
+  async function revokeRelayTokensByName(credentials: IdentityCredentials, name: string) {
+    if (!relayTokenNamePattern.test(name)) throw relayFailure("内部令牌名称无效", 400);
+    const subject = await selfIdentity(credentials);
+    await serialize(`relay:${subject.id}`, async () => {
+      const records = await findRelayTokens(credentials, name);
+      await revokeAllRelayTokens(credentials, records);
+    });
+  }
+
+  // 上游单次请求：返回原始状态与业务结果，不把业务失败折叠成统一语义；调用方自行决定是否可幂等处理。
+  // 只有 2xx 才要求约定 envelope；非 2xx 一律保留真实 HTTP 状态，空 body 或非 JSON 不得覆盖。
+  async function send(path: string, { body, credentials, turnstileToken, method }: {
+    body?: unknown; credentials?: IdentityCredentials; turnstileToken?: string; method?: "GET" | "POST" | "DELETE";
+  } = {}) {
+    const httpMethod = method ?? (body === undefined ? "GET" : "POST");
+    const target = new URL(path, issuer);
+    if (turnstileToken) target.searchParams.set("turnstile", turnstileToken);
+    const headers: Record<string, string> = { Accept: "application/json", Origin: issuer };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (credentials) {
+      headers.Authorization = `Bearer ${credentials.accessToken}`;
+      if (credentials.sessionId) headers["X-Auth-Session"] = credentials.sessionId;
+      if (credentials.siteUserId) headers["New-Api-User"] = String(credentials.siteUserId);
+      if (credentials.refreshToken && path.startsWith("/api/user/auth/")) headers.Cookie = `new_api_refresh=${credentials.refreshToken}`;
+    }
+    let response: Response;
+    try {
+      response = await fetchRequest(target, { method: httpMethod, headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: "error", signal: AbortSignal.timeout(15000) });
+    } catch { throw Object.assign(new Error("账号服务暂时不可用"), { status: 503 }); }
+    let text = "";
+    try { text = await response.text(); }
+    catch {
+      // 2xx 读不出 body 属协议异常；非 2xx 仍按真实状态返回。
+      if (response.ok) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: response.status });
+    }
+    const envelopeSchema = z.object({ success: z.boolean(), message: z.string().max(1024).optional(), data: z.unknown().optional() });
+    let envelope: { success: boolean; message?: string; data?: unknown } | undefined;
+    let rawBody: unknown;
+    if (text.trim()) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+      if (parsed !== undefined) {
+        rawBody = parsed;
+        const result = envelopeSchema.safeParse(parsed);
+        if (result.success) envelope = result.data;
+      }
+    }
+    if (response.ok && !envelope) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: response.status });
+    return {
+      ok: response.ok, status: response.status, headers: response.headers, parsed: envelope !== undefined,
+      success: envelope?.success === true,
+      message: envelope?.message ?? "",
+      data: envelope?.data,
+      raw: rawBody,
+    };
+  }
+
+  async function request(path: string, { body, credentials, turnstileToken, failureStatus = 401, method }: {
+    body?: unknown; credentials?: IdentityCredentials; turnstileToken?: string; failureStatus?: number; method?: "GET" | "POST" | "DELETE";
+  } = {}) {
+    const result = await send(path, { body, credentials, turnstileToken, method });
+    // 限流等错误上游可能返回空 body，先看 HTTP 状态，避免被误判成响应结构无效。
+    if (!result.ok) {
+      const status = result.status >= 500 ? 503 : result.status;
+      throw Object.assign(new Error(status >= 500 ? "账号服务暂时不可用" : status === 429 ? "请求过于频繁，请稍后再试" : "账号服务拒绝请求，请检查账号及验证信息"), { status, httpStatus: result.status });
+    }
+    // 有 body 但不是约定结构才算协议异常；业务失败仍按调用方声明的状态返回。
+    if (!result.parsed) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: result.status });
+    if (!result.success) {
+      // status 是调用方声明的语义，httpStatus 保留上游真实状态：HTTP 200 + success:false 仍是业务失败，
+      // 不能当成明确的上游 4xx 拒绝。
+      const message = failureStatus >= 500 ? "账号服务暂时不可用"
+        : result.message === "Turnstile token 为空" ? "请先完成人机验证"
+        : result.message === "Turnstile 校验失败，请刷新重试！" ? "人机验证失败，请重新验证后再试"
+        : "账号服务拒绝请求，请检查账号及验证信息";
+      throw Object.assign(new Error(message), { status: failureStatus, httpStatus: result.status });
+    }
+    return { data: result.data, headers: result.headers };
+  }
+
+  function loginResult(result: { data: unknown; headers: Headers }): IdentityLoginResult {
+    const challenge = challengeSchema.safeParse(result.data);
+    if (challenge.success) {
+      const methods = challenge.data.methods.filter(item => item.method === "2fa" && item.available).map(item => ({ id: item.method, label: item.label || "双重验证" }));
+      if (!methods.length) throw Object.assign(new Error("此账号需要在账号站点完成其他登录验证"), { status: 501 });
+      return { kind: "challenge", challenge: { token: challenge.data.flow_token, expiresAt: challenge.data.expires_at * 1000, methods } };
+    }
+    const bundle = parse(bundleSchema, result.data);
+    const cookie = result.headers.getSetCookie().map(value => /^new_api_refresh=([^;]+)/.exec(value)?.[1]).find(Boolean);
+    if (cookie && (!/^[A-Za-z0-9._~-]+$/.test(cookie) || cookie.length > 16384)) throw new Error("账号服务返回的刷新凭据无效");
+    return { kind: "authenticated", profile: profile(bundle.user), credentials: {
+      accessToken: bundle.access_token, expiresAt: bundle.access_expires_at * 1000, sessionId: bundle.session.sid,
+      ...(cookie ? { refreshToken: cookie, refreshExpiresAt: bundle.session.expires_at * 1000 } : {}),
+    } };
+  }
+
+  // 当站点启用绑定域名的 Turnstile 或用户直接输入站点系统访问令牌时，经 `/api/user/self` 校验身份与用户名匹配。
+  async function loginWithAccessToken(username: string, rawToken: string): Promise<IdentityLoginResult | null> {
+    const candidate = rawToken.trim();
+    if (!candidate || candidate.length < 16 || /\s/.test(candidate)) return null;
+    const credentials: IdentityCredentials = { accessToken: candidate, expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000 };
+    const result = await send("/api/user/self", { credentials });
+    if (!result.ok || !result.parsed || !result.success) return null;
+    const parsed = userSchema.safeParse(result.data);
+    if (!parsed.success) return null;
+    const expected = username.trim().toLowerCase();
+    if (parsed.data.username.toLowerCase() !== expected && String(parsed.data.id) !== expected && parsed.data.display_name?.toLowerCase() !== expected) {
+      return null;
+    }
+    return { kind: "authenticated", profile: profile(parsed.data), credentials };
+  }
+
+  return {
+    id: "newApi", issuer,
+    async options() {
+      const { data } = await request("/api/status", { failureStatus: 503 });
+      const settings = parse(z.record(z.string(), z.unknown()), data);
+      return {
+        passwordLogin: settings.password_login_enabled !== false,
+        registration: settings.register_enabled === true && settings.password_register_enabled !== false,
+        emailVerification: settings.email_verification === true,
+        ...(settings.turnstile_check === true && typeof settings.turnstile_site_key === "string" ? { turnstileSiteKey: settings.turnstile_site_key } : {}),
+      };
+    },
+    async login(input) {
+      const { data } = await request("/api/user/login/encryption-key");
+      const key = parse(z.object({ enabled: z.boolean(), kid: z.string().optional(), public_key: z.string().optional() }), data);
+      let password: Record<string, string> = { password: input.password };
+      if (key.enabled) {
+        if (!key.kid || !key.public_key) throw Object.assign(new Error("账号密码加密配置无效"), { status: 502 });
+        const secret = randomBytes(32);
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", secret, nonce);
+        cipher.setAAD(Buffer.from(`password-v2:${key.kid}`));
+        const encrypted = Buffer.concat([cipher.update(input.password, "utf8"), cipher.final(), cipher.getAuthTag()]);
+        const wrapped = publicEncrypt({ key: key.public_key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256", oaepLabel: Buffer.from("password-v2") }, secret);
+        password = { password_encrypted: ["v2", wrapped.toString("base64"), nonce.toString("base64"), encrypted.toString("base64")].join("."), encryption_key_id: key.kid };
+      }
+      try {
+        return loginResult(await request("/api/user/login", { body: { username: input.username, ...password }, turnstileToken: input.turnstileToken }));
+      } catch (error) {
+        if ((error as { status?: number })?.status === 401) {
+          const tokenLogin = await loginWithAccessToken(input.username, input.password).catch(() => null);
+          if (tokenLogin) return tokenLogin;
+        }
+        throw error;
+      }
+    },
+    async verify(challenge, input) {
+      return loginResult(await request(verifyPath, { body: { flow_token: challenge.token, method: input.method, code: input.code } }));
+    },
+    async profile(credentials) { return profile((await request("/api/user/self", { credentials })).data); },
+    async refresh(credentials) {
+      if (!credentials.refreshToken) throw Object.assign(new Error("登录已过期，请重新登录"), { status: 401 });
+      const result = loginResult(await request("/api/user/auth/refresh", { body: {}, credentials }));
+      if (result.kind !== "authenticated") throw Object.assign(new Error("登录刷新失败，请重新登录"), { status: 401 });
+      return result.credentials;
+    },
+    async logout(credentials) { if (credentials.sessionId) await request("/api/user/auth/logout", { body: {}, credentials }); },
+    async register(input) {
+      await request("/api/user/register", { body: { username: input.username, password: input.password, email: input.email, verification_code: input.verificationCode },
+        turnstileToken: input.turnstileToken, failureStatus: 400 });
+    },
+    async sendRegistrationCode(input) {
+      const target = new URL("/api/verification", issuer);
+      target.searchParams.set("email", input.email);
+      await request(target.pathname + target.search, { turnstileToken: input.turnstileToken, failureStatus: 400 });
+    },
+    async entitlement(credentials) {
+      // ACT: `/v1/models` 只接受 sk- 令牌，用户登录 JWT 会被上游拒绝；按用户维度读取的官方接口是 `/api/user/models`。
+      const [selfReply, modelsReply, sources] = await Promise.all([
+        request("/api/user/self", { credentials }),
+        request("/api/user/models", { credentials }),
+        fetchModelMetadataSources(credentials),
+      ]);
+      return buildEntitlement(parse(selfSchema, selfReply.data), parse(userModelsSchema, modelsReply.data), sources);
+    },
+    async entitlementWithProfile(credentials) {
+      const [selfReply, modelsReply, sources] = await Promise.all([
+        request("/api/user/self", { credentials }),
+        request("/api/user/models", { credentials }),
+        fetchModelMetadataSources(credentials),
+      ]);
+      return {
+        profile: profile(selfReply.data),
+        entitlement: await buildEntitlement(parse(selfSchema, selfReply.data), parse(userModelsSchema, modelsReply.data), sources),
+      };
+    },
+    async readCatalog(accessToken, options) {
+      if (accessToken.length < 16 || accessToken.length > 16384 || /\s/.test(accessToken)) {
+        throw Object.assign(new Error("访问令牌格式无效"), { status: 400 });
+      }
+      const credentials: IdentityCredentials = { accessToken, expiresAt: Date.now() + 60 * 60 * 1000 };
+      const [selfReply, modelsReply, pricingResult, groupsResult] = await Promise.all([
+        request("/api/user/self", { credentials }),
+        request("/api/user/models", { credentials }),
+        send("/api/pricing", { credentials }),
+        send("/api/user/self/groups", { credentials }),
+      ]);
+      const self = parse(selfSchema, selfReply.data);
+      if (self.status !== undefined && self.status !== 1) {
+        throw Object.assign(new Error("上游访问令牌所属账号已停用"), { status: 401 });
+      }
+      if (!pricingResult.ok) {
+        const status = pricingResult.status >= 500 ? 503 : pricingResult.status;
+        throw Object.assign(new Error(status >= 500 ? "上游定价服务暂时不可用" : status === 429 ? "上游请求过于频繁，请稍后再试" : "上游拒绝读取定价目录"), { status });
+      }
+      if (!groupsResult.ok) {
+        const status = groupsResult.status >= 500 ? 503 : groupsResult.status;
+        throw Object.assign(new Error(status >= 500 ? "上游分组服务暂时不可用" : status === 429 ? "上游请求过于频繁，请稍后再试" : "上游拒绝读取分组倍率"), { status });
+      }
+      if (!pricingResult.parsed || !pricingResult.success || !groupsResult.parsed || !groupsResult.success) {
+        throw Object.assign(new Error("上游定价或分组接口响应无效"), { status: 502 });
+      }
+      const parsedPricing = pricingEnvelopeSchema.safeParse(pricingResult.raw);
+      if (!parsedPricing.success || parsedPricing.data.data == null) {
+        throw Object.assign(new Error("上游未提供完整的模型定价与分组数据"), { status: 502 });
+      }
+      if (!groupsResult.data || typeof groupsResult.data !== "object" || Array.isArray(groupsResult.data)) {
+        throw Object.assign(new Error("上游未提供完整的模型定价与分组数据"), { status: 502 });
+      }
+      const availableModelIds = parse(userModelsSchema, modelsReply.data);
+      const resolved = await resolveModelMetadata(
+        { pricingResult, groupsResult },
+        undefined,
+        [...new Set(availableModelIds)],
+        {
+          strictCatalogMode: true,
+          categoryGroups: options?.categoryGroups,
+        },
+      );
+      if (!resolved.catalog) {
+        throw Object.assign(new Error("上游未提供完整的模型定价与分组数据"), { status: 502 });
+      }
+      return {
+        userGroup: self.group || "default",
+        availableModelIds,
+        modelIds: resolved.modelIds,
+        modelMetadata: resolved.modelMetadata ?? {},
+        groups: resolved.catalog.groups,
+        categories: resolved.catalog.categories,
+        categoryGroups: resolved.catalog.categoryGroups,
+        unresolvedModels: resolved.catalog.unresolvedModels,
+      } satisfies SiteModelCatalog;
+    },
+    createRelayToken,
+    revokeRelayToken,
+    revokeRelayTokensByName,
+  };
+}

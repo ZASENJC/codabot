@@ -1,0 +1,3697 @@
+<template>
+  <div class="adminShell">
+    <header class="adminTopbar" :inert="anyDialogOpen">
+      <div class="adminTopbarTitle">
+        <p class="brandMark">Coda Bot · 管理后台</p>
+        <h1>统一身份与网关配置中心</h1>
+      </div>
+      <div class="buttonRow">
+        <button type="button" class="ghostButton" :disabled="loading || saving" @click="emit('close')">返回账户中心</button>
+        <button type="button" :disabled="loading || saving" :aria-busy="loading" @click="reloadCurrentSection">刷新当前模块</button>
+      </div>
+    </header>
+
+    <div class="adminBody" :inert="anyDialogOpen">
+      <aside class="adminSidebar">
+        <section class="adminNavCard">
+          <details class="adminNavDisclosure" :open="navOpen" @toggle="handleNavToggle">
+            <summary>模块导航<span class="mutedText">{{ currentSectionMeta.label }}</span></summary>
+            <nav class="adminNavGrid" aria-label="管理后台模块导航">
+              <div v-for="group in navGroups" :key="group.title" class="adminNavGroup">
+                <span class="adminNavGroupLabel">{{ group.title }}</span>
+                <div class="adminNavPills">
+                  <a
+                    v-for="sec in group.items"
+                    :key="sec.id"
+                    :href="`/sso/admin/${sec.id}`"
+                    :class="['navPillButton', { activeNavPill: activeSection === sec.id }]"
+                    :aria-current="activeSection === sec.id ? 'page' : undefined"
+                    :aria-disabled="saving ? 'true' : undefined"
+                    @click="switchSection($event, sec.id)"
+                  >
+                    {{ sec.label }}
+                  </a>
+                </div>
+              </div>
+            </nav>
+          </details>
+        </section>
+      </aside>
+
+      <main class="adminContentGrid">
+        <div v-if="errorMessage && !editorModalOpen" class="errorBanner" role="alert">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span>{{ errorMessage }}</span>
+        </div>
+
+        <div v-if="noticeMessage" class="successBanner" aria-live="polite">
+          <span>{{ noticeMessage }}</span>
+        </div>
+
+        <section
+          v-if="activeSection === 'models'"
+          class="panelCard pricingSyncCard"
+          aria-labelledby="pricingSyncHeading"
+        >
+          <header class="pricingSyncHeader">
+            <h2 id="pricingSyncHeading">定价来源与计费分组</h2>
+            <span :class="['statusBadge', pricingSyncStatusTone]">{{ pricingSyncStatusLabel }}</span>
+          </header>
+
+          <form class="pricingSyncForm" @submit.prevent="submitPricingSourceConfig">
+            <label class="pricingSourceField">
+              <span>来源渠道</span>
+              <select
+                v-model="pricingSourceChannelInput"
+                :disabled="loading || saving || syncingPricingSource"
+                @change="handlePricingSourceChannelSelectChange"
+              >
+                <option value="">未绑定（不提供 Coda Bot 模型）</option>
+                <option
+                  v-for="ch in channelOptions"
+                  :key="ch.id"
+                  :value="ch.id"
+                  :disabled="!ch.enabled || !ch.accessTokenLast4 || ch.accessTokenLast4 === 'invalid'"
+                >
+                  {{ ch.name }}{{ !ch.accessTokenLast4 || ch.accessTokenLast4 === 'invalid' ? ' · 缺少访问令牌' : '' }}{{ !ch.enabled ? ' · 已停用' : '' }}
+                </option>
+              </select>
+            </label>
+            <label class="pricingRateField" title="每 1 美元上游费用折算的积分，默认 1">
+              <span>积分 / 美元</span>
+              <input
+                v-model.trim="pricingSourceRateInput"
+                required
+                inputmode="numeric"
+                pattern="^[1-9][0-9]{0,9}$"
+                :disabled="loading || saving || syncingPricingSource"
+              />
+            </label>
+            <div class="pricingGroupField">
+              <span>计费分组</span>
+              <button
+                type="button"
+                :disabled="loading || saving || syncingPricingSource || loadingPricingGroups || !pricingSourceChannelInput || categoryGroupReports.length === 0"
+                :aria-busy="loadingPricingGroups"
+                @click="openCategoryGroupDialog"
+              >
+                {{ categoryGroupSummary }}
+              </button>
+            </div>
+            <div class="buttonRow pricingSyncActions">
+              <button
+                v-if="hasUnsavedPricingSourceChanges"
+                type="button"
+                class="ghostButton"
+                :disabled="loading || saving || syncingPricingSource"
+                @click="resetPricingSourceDraft"
+              >
+                放弃修改
+              </button>
+              <button
+                v-else-if="pricingSyncState?.sourceChannelId"
+                type="button"
+                :disabled="loading || saving || syncingPricingSource"
+                :aria-busy="syncingPricingSource"
+                @click="triggerSyncPricingNow"
+              >
+                立即同步
+              </button>
+              <button
+                v-if="hasUnsavedPricingSourceChanges"
+                type="submit"
+                class="primaryButton"
+                :disabled="loading || saving || syncingPricingSource || loadingPricingGroups || !/^[1-9][0-9]{0,9}$/.test(pricingSourceRateInput)"
+                :aria-busy="syncingPricingSource"
+              >
+                {{ pricingSourceChannelInput ? "保存并同步" : "解除绑定" }}
+              </button>
+            </div>
+          </form>
+
+          <dl v-if="pricingSyncState?.sourceChannelId" class="pricingSyncMeta">
+            <div>
+              <dt>最近成功同步</dt>
+              <dd>{{ formatDateTimeText(pricingSyncState.lastSuccessAt) }}</dd>
+            </div>
+            <div>
+              <dt>最近尝试</dt>
+              <dd>{{ formatDateTimeText(pricingSyncState.lastAttemptAt) }}</dd>
+            </div>
+            <div>
+              <dt>已列出</dt>
+              <dd>{{ pricingSyncState.counts.listed }}</dd>
+            </div>
+            <div>
+              <dt>可路由</dt>
+              <dd>{{ pricingSyncState.counts.routable }}</dd>
+            </div>
+            <div>
+              <dt>未配渠道</dt>
+              <dd>{{ pricingSyncState.counts.unrouted }}</dd>
+            </div>
+          </dl>
+
+          <div
+            v-if="pricingSyncState?.lastError"
+            :class="pricingSyncState.syncStatus === 'failed' || pricingSyncState.syncStatus === 'sourceInvalid' ? 'errorBanner' : 'infoBanner'"
+            :role="pricingSyncState.syncStatus === 'failed' || pricingSyncState.syncStatus === 'sourceInvalid' ? 'alert' : 'status'"
+          >
+            <span>{{ pricingSyncState.lastError }}</span>
+          </div>
+
+          <p v-if="pricingGroupsError" class="fieldError" role="alert">{{ pricingGroupsError }}</p>
+        </section>
+
+        <section class="panelCard adminMainPane" aria-labelledby="sectionMainHeading">
+          <header class="panelHeader">
+            <div>
+              <h2 id="sectionMainHeading" ref="pageHeadingRef" tabindex="-1">{{ currentSectionMeta.label }}</h2>
+            </div>
+            <div class="buttonRow">
+              <label v-if="activeSection === 'models'" class="modelGroupFilter">
+                <span>按分组筛选</span>
+                <select v-model="modelGroupFilter" :disabled="loading">
+                  <option value="">全部分组（{{ tableRows.length }}）</option>
+                  <option v-for="group in modelGroupOptions" :key="group.id" :value="group.id">{{ group.id }}（{{ group.count }}）</option>
+                </select>
+              </label>
+              <button
+                v-if="supportsCreateNew"
+                type="button"
+                class="primaryButton"
+                :disabled="loading || saving"
+                @click="startCreateNew"
+              >
+                新建{{ currentSectionMeta.shortLabel }}
+              </button>
+              <template v-else-if="activeSection === 'points'">
+                <button type="button" :disabled="loading || saving" @click="openSingletonEditor('adjust')">人工调账</button>
+                <button type="button" class="primaryButton" :disabled="loading || saving" @click="openSingletonEditor('config')">编辑积分规则</button>
+              </template>
+              <button
+                v-else-if="isSingletonSection"
+                type="button"
+                class="primaryButton"
+                :disabled="loading || saving"
+                @click="openSingletonEditor('config')"
+              >
+                编辑配置
+              </button>
+            </div>
+          </header>
+
+          <form v-if="isPaginatedSection" class="filterBar" @submit.prevent="applyFilters">
+            <div v-if="hasFilterControls" class="filterControls">
+              <label v-if="activeSection === 'users'">
+                <span>租户筛选</span>
+                <select v-model="filterTenant" :disabled="loading || saving">
+                  <option value="">全部租户</option>
+                  <option v-for="item in allTenantOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
+                </select>
+              </label>
+              <label v-if="activeSection === 'orders' || activeSection === 'usage' || activeSection === 'ledger'">
+                <span>用户 UUID</span>
+                <input v-model.trim="filterUserId" :disabled="loading || saving" />
+              </label>
+              <label v-if="activeSection === 'orders'">
+                <span>订单状态</span>
+                <input v-model.trim="filterState" :disabled="loading || saving" />
+              </label>
+              <label v-if="activeSection === 'usage'">
+                <span>调用状态</span>
+                <select v-model="filterState" :disabled="loading || saving">
+                  <option value="">全部</option>
+                  <option value="running">running</option>
+                  <option value="succeeded">succeeded</option>
+                  <option value="failed">failed</option>
+                  <option value="cancelled">cancelled</option>
+                  <option value="unknown">unknown</option>
+                </select>
+              </label>
+              <label v-if="activeSection === 'payNotifications'">
+                <span>订单号（32位十六进制）</span>
+                <input v-model.trim="filterOrderId" :disabled="loading || saving" />
+              </label>
+              <div class="buttonRow filterActions">
+                <button type="submit" :disabled="loading || saving">筛选</button>
+                <button type="button" class="ghostButton" :disabled="loading || saving" @click="resetFilters">重置</button>
+              </div>
+            </div>
+            <div class="paginationBar">
+              <span class="pageStatus">第 {{ Math.floor(pageOffset / pageLimit) + 1 }} 页 · 每页 {{ pageLimit }} 条</span>
+              <div class="buttonRow">
+                <button type="button" class="ghostButton" :disabled="loading || saving || pageOffset === 0" @click="changePage(-1)">上一页</button>
+                <button type="button" class="ghostButton" :disabled="loading || saving || tableRows.length < pageLimit" @click="changePage(1)">下一页</button>
+              </div>
+            </div>
+          </form>
+
+          <div v-if="isSingletonSection" class="summaryDlGrid">
+            <button
+              v-for="entry in singletonSummaryEntries"
+              :key="entry.label"
+              type="button"
+              class="summaryCardItem interactiveSummaryCard"
+              :disabled="loading || saving"
+              @click="openSingletonEditor('config')"
+            >
+              <span class="mutedText">{{ entry.label }}</span>
+              <strong class="codeBadge">{{ entry.value }}</strong>
+            </button>
+          </div>
+
+          <div v-else class="tableWrap">
+            <table class="adminTable">
+              <thead>
+                <tr>
+                  <th v-for="col in currentColumns" :key="col.key" scope="col">{{ col.label }}</th>
+                  <th v-if="hasActionColumn" scope="col">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="loading && visibleRows.length === 0">
+                  <td :colspan="currentColumns.length + (hasActionColumn ? 1 : 0)" class="emptyCell">正在加载数据…</td>
+                </tr>
+                <tr v-else-if="visibleRows.length === 0">
+                  <td :colspan="currentColumns.length + (hasActionColumn ? 1 : 0)" class="emptyCell">暂无记录</td>
+                </tr>
+                <tr
+                  v-for="row in visibleRows"
+                  :key="rowKey(row)"
+                  :class="{
+                    editableRow: isEditableListSection || isResolvableUsage(row),
+                    selectedRow: selectedRowKey !== null && selectedRowKey === rowKey(row),
+                  }"
+                  :tabindex="isResolvableUsage(row) ? 0 : undefined"
+                  :title="isResolvableUsage(row) ? '结果未知且不在自动对账中，可人工处置' : undefined"
+                  @click="handleRowClick(row)"
+                  @keydown.enter.self="handleRowClick(row)"
+                >
+                  <td v-for="col in currentColumns" :key="col.key">
+                    <div v-if="col.key === 'modelPricing'" class="stackedCell" :title="`上游原价：${formatCell(row, 'upstreamPricingSummary')}`">
+                      <span>{{ formatCell(row, "rateSummary") }}</span>
+                      <span class="mutedText">{{ formatGroupRatio(row) }}</span>
+                    </div>
+                    <span
+                      v-else-if="col.key === 'modelAvailability'"
+                      :class="['statusBadge', modelAvailability(row).tone]"
+                      :title="modelAvailability(row).title"
+                    >
+                      {{ modelAvailability(row).label }}
+                    </span>
+                    <switchField
+                      v-else-if="col.key === 'modelEnabled'"
+                      class="tableSwitch"
+                      :label="`启用 ${row.label}`"
+                      :modelValue="row.enabled === true"
+                      :disabled="loading || saving"
+                      @click.stop
+                      @update:modelValue="toggleModelEnabled(row, $event)"
+                    />
+                    <span v-else :class="col.mono ? 'codeBadge' : undefined" :title="col.key === 'label' ? String(row.modelId) : undefined">
+                      {{ formatCell(row, col.key) }}
+                    </span>
+                  </td>
+                  <td v-if="hasActionColumn">
+                    <div class="tableActionButtons">
+                      <button v-if="activeSection === 'usage'" type="button" class="ghostButton" @click.stop="openUsageDetail(row)">详情</button>
+                      <button v-else type="button" :disabled="saving" @click.stop="selectRowForEdit(row)">编辑</button>
+                      <button v-if="activeSection === 'channels'" type="button" :disabled="saving || syncingChannel" @click.stop="openChannelSyncModal(row)">同步模型</button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div
+      v-if="editorModalOpen && !isReadOnlySection"
+      class="dialogScrim"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="editorHeading"
+      @click.self="closeEditorModal"
+      @keydown="handleEditorDialogKeydown"
+    >
+      <div ref="editorDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
+        <header class="dialogHeader">
+          <div>
+            <h3 id="editorHeading">{{ editorHeadingText }}</h3>
+            <p v-if="editorSubtext" class="mutedText">{{ editorSubtext }}</p>
+          </div>
+          <button type="button" class="iconCloseButton" :disabled="saving" aria-label="关闭编辑窗口" @click="closeEditorModal">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+
+        <div v-if="errorMessage" class="errorBanner" role="alert">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span>{{ errorMessage }}</span>
+        </div>
+
+        <form v-if="activeSection === 'users'" @submit.prevent="submitSave">
+          <label>
+            <span>用户 ID（只读）</span>
+            <input :value="String(formState.userId ?? '')" disabled />
+          </label>
+          <label>
+            <span>所属租户（只读）</span>
+            <input :value="String(formState.tenant ?? '')" disabled />
+          </label>
+          <label>
+            <span>显示名称</span>
+            <input v-model.trim="formState.displayName" required maxlength="64" :disabled="saving" />
+          </label>
+          <label>
+            <span>账号状态</span>
+            <select v-model="formState.status" :disabled="saving">
+              <option value="active">正常启用（active）</option>
+              <option value="disabled">已停用（disabled）</option>
+            </select>
+          </label>
+          <label>
+            <span>系统角色</span>
+            <select v-model="formState.role" :disabled="saving || formState.tenant !== 'coda'">
+              <option value="user">普通用户（user）</option>
+              <option value="admin">系统管理员（admin）</option>
+            </select>
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存用户变更</button>
+          </div>
+        </form>
+
+        <div v-else-if="activeSection === 'points'" class="dualFormsStack">
+          <div class="segmentedBar" role="tablist" aria-label="积分操作类型">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="pointsEditorMode === 'config'"
+              :class="{ activeSegment: pointsEditorMode === 'config' }"
+              :disabled="saving"
+              @click="pointsEditorMode = 'config'"
+            >
+              积分规则配置
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="pointsEditorMode === 'adjust'"
+              :class="{ activeSegment: pointsEditorMode === 'adjust' }"
+              :disabled="saving"
+              @click="pointsEditorMode = 'adjust'"
+            >
+              Coda Bot 账户人工调账
+            </button>
+          </div>
+
+          <form v-if="pointsEditorMode === 'config'" @submit.prevent="submitPointsConfig">
+            <label>
+              <span>每元兑换积分（正整数）</span>
+              <input v-model.trim="formState.pointsPerYuan" required pattern="^[0-9]{1,19}$" :disabled="saving" />
+            </label>
+            <label>
+              <span>新用户注册赠送积分（非负整数）</span>
+              <input v-model.trim="formState.registerGift" required pattern="^[0-9]{1,16}$" :disabled="saving" />
+            </label>
+            <label>
+              <span>积分有效天数（1–3650，留空为永久）</span>
+              <input v-model.trim="formState.expiryDays" placeholder="留空为永久有效" pattern="^[0-9]{1,4}$" :disabled="saving" />
+            </label>
+            <div class="buttonRow">
+              <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存积分规则</button>
+            </div>
+          </form>
+
+          <form v-else @submit.prevent="submitPointsAdjust">
+            <label>
+              <span>目标用户 UUID</span>
+              <input v-model.trim="adjustState.userId" required :disabled="saving" @input="refreshAdjustRequestId" />
+            </label>
+            <label>
+              <span>积分变动值（正数增加，负数扣减，支持最多 6 位小数）</span>
+              <input v-model.trim="adjustState.delta" required pattern="^-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,6})?$" :disabled="saving" @input="refreshAdjustRequestId" />
+            </label>
+            <label>
+              <span>调账原因备注</span>
+              <input v-model.trim="adjustState.note" required maxlength="256" :disabled="saving" @input="refreshAdjustRequestId" />
+            </label>
+            <label>
+              <span>幂等请求 ID</span>
+              <input :value="adjustState.requestId" disabled />
+            </label>
+            <div class="buttonRow">
+              <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">执行积分调账</button>
+            </div>
+          </form>
+        </div>
+
+        <form v-else-if="activeSection === 'packages'" @submit.prevent="submitSave">
+          <label v-if="formState.id">
+            <span>套餐 ID（只读）</span>
+            <input :value="String(formState.id)" disabled />
+          </label>
+          <label>
+            <span>套餐名称</span>
+            <input v-model.trim="formState.name" required maxlength="64" :disabled="saving" />
+          </label>
+          <label>
+            <span>价格（分，正整数）</span>
+            <input v-model.trim="formState.amountCents" required pattern="^[0-9]{1,14}$" :disabled="saving" />
+          </label>
+          <label>
+            <span>基础积分（正整数）</span>
+            <input v-model.trim="formState.points" required pattern="^[0-9]{1,19}$" :disabled="saving" />
+          </label>
+          <label>
+            <span>赠送积分（非负整数）</span>
+            <input v-model.trim="formState.bonusPoints" required pattern="^[0-9]{1,19}$" :disabled="saving" />
+          </label>
+          <label>
+            <span>排序权重（整数，越小越靠前）</span>
+            <input v-model.number="formState.sortOrder" type="number" min="-100000" max="100000" required :disabled="saving" />
+          </label>
+          <switchField v-model="formState.enabled" label="启用该充值套餐" :disabled="saving" />
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存充值套餐</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'models'" @submit.prevent="submitSave">
+          <label>
+            <span>模型 ID（只读）</span>
+            <input :value="formState.modelId" readonly />
+          </label>
+          <label>
+            <span>模型显示名称</span>
+            <input v-model.trim="formState.label" required maxlength="128" :disabled="saving" />
+          </label>
+          <label>
+            <span>媒体类型</span>
+            <select v-model="formState.mediaType" :disabled="saving || formState.billingMode === 'tokens'">
+              <option value="text">文本（text）</option>
+              <option value="image">图像（image）</option>
+              <option value="video">视频（video）</option>
+              <option value="audio">语音（audio）</option>
+              <option value="music">音乐（music）</option>
+            </select>
+          </label>
+          <label>
+            <span>默认最大输出 Token 数</span>
+            <input v-model.number="formState.defaultMaxTokens" type="number" min="1" max="1048576" required :disabled="saving" />
+          </label>
+          <label>
+            <span>模型能力规格（specs JSON 对象，不含保留字段）</span>
+            <textarea v-model="formState.specsJson" rows="5" :disabled="saving" />
+          </label>
+          <switchField v-model="formState.enabled" label="启用该模型" :disabled="saving" />
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存模型能力与状态</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'channels'" @submit.prevent="submitSave">
+          <label v-if="formState.id">
+            <span>渠道 ID（只读）</span>
+            <input :value="String(formState.id)" disabled />
+          </label>
+          <label>
+            <span>渠道名称</span>
+            <input v-model.trim="formState.name" required maxlength="64" :disabled="saving" />
+          </label>
+          <label>
+            <span>上游服务地址（HTTPS 或本地回环地址）</span>
+            <input v-model.trim="formState.baseUrl" required maxlength="512" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              上游 API Key
+              <template v-if="formState.apiKeyLast4">（当前末尾：{{ formState.apiKeyLast4 }}，留空保持不变）</template>
+              <template v-else>（新建必填，不少于 8 位）</template>
+            </span>
+            <input v-model="formState.apiKey" type="password" autocomplete="new-password" :required="!formState.id" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              访问令牌（用于读取模型、分组与倍率）
+              <template v-if="formState.accessTokenLast4">（当前末尾：{{ formState.accessTokenLast4 }}，留空保持不变）</template>
+              <template v-else>（使用自动配置时必填）</template>
+            </span>
+            <input v-model="formState.accessToken" type="password" autocomplete="new-password" :disabled="saving" />
+          </label>
+          <label>
+            <span>绑定模型（每行一个模型 ID）</span>
+            <textarea v-model="formState.modelsText" rows="4" :disabled="saving" />
+          </label>
+          <div class="inlineRow">
+            <label>
+              <span>权重（1 - 10000）</span>
+              <input v-model.number="formState.weight" type="number" min="1" max="10000" required :disabled="saving" />
+            </label>
+            <label>
+              <span>优先级（-10000 - 10000）</span>
+              <input v-model.number="formState.priority" type="number" min="-10000" max="10000" required :disabled="saving" />
+            </label>
+          </div>
+          <label>
+            <span>媒体下载白名单源地址（每行一个 Origin，可留空）</span>
+            <textarea v-model="formState.downloadOriginsText" rows="3" :disabled="saving" />
+          </label>
+          <switchField v-model="formState.enabled" label="启用该上游渠道" :disabled="saving" />
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存上游渠道</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'mail'" @submit.prevent="submitSave">
+          <label>
+            <span>Resend 接口地址</span>
+            <input v-model.trim="formState.apiBaseUrl" required maxlength="256" :disabled="saving" />
+          </label>
+          <label>
+            <span>发件人地址</span>
+            <input v-model.trim="formState.from" required maxlength="256" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              邮件服务 API Key
+              <template v-if="formState.apiKeyLast4">（当前末尾：{{ formState.apiKeyLast4 }}，留空保持不变）</template>
+              <template v-else>（首次配置必填）</template>
+            </span>
+            <input v-model="formState.apiKey" type="password" autocomplete="new-password" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存邮件配置</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'turnstile'" @submit.prevent="submitSave">
+          <switchField v-model="formState.enabled" label="启用 Cloudflare Turnstile 人机验证" :disabled="saving" />
+          <label>
+            <span>站点公钥（Site Key）</span>
+            <input v-model.trim="formState.siteKey" maxlength="256" :required="Boolean(formState.enabled)" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              站点密钥（Secret Key）
+              <template v-if="formState.secretConfigured">（已配置，留空保持不变）</template>
+              <template v-else>（启用时必填）</template>
+            </span>
+            <input v-model="formState.secretKey" type="password" autocomplete="new-password" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存人机验证配置</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'registration'" @submit.prevent="submitSave">
+          <switchField v-model="formState.enabled" label="允许新用户公开自助注册 Coda Bot 账号" :disabled="saving" />
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存注册开关</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'relay'" @submit.prevent="submitSave">
+          <label>
+            <span>接力链路</span>
+            <select v-model="formState.mode" :disabled="saving">
+              <option value="server">服务器原生链路（Web 工作台转发）</option>
+              <option value="worker">Cloudflare Workers 链路</option>
+            </select>
+          </label>
+          <label>
+            <span>Worker 中继地址（HTTPS 根地址，切到 Worker 链路时必填）</span>
+            <input v-model.trim="formState.workerOrigin" maxlength="256" placeholder="https://relay.example.com" :required="formState.mode === 'worker'" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存接力链路</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'payment'" @submit.prevent="submitSave">
+          <switchField v-model="formState.enabled" label="启用 EZpay 在线支付充值" :disabled="saving" />
+          <label>
+            <span>EZpay 网关地址</span>
+            <input v-model.trim="formState.gatewayOrigin" required maxlength="256" :disabled="saving" />
+          </label>
+          <label>
+            <span>商户号（PID，纯数字）</span>
+            <input v-model.trim="formState.pid" required pattern="^[0-9]{1,32}$" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              商户密钥（Merchant Key）
+              <template v-if="formState.keyLast4">（当前末尾：{{ formState.keyLast4 }}，未改网关与商户号时可留空）</template>
+              <template v-else>（首次配置必填）</template>
+            </span>
+            <input v-model="formState.merchantKey" type="password" autocomplete="new-password" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存支付网关配置</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'clients'" @submit.prevent="submitSave">
+          <label>
+            <span>客户端标识（clientId）</span>
+            <select v-model="formState.clientId" :disabled="saving || Boolean(selectedRowKey)" @change="handleClientIdPresetChange">
+              <option value="codaWorkbench">codaWorkbench（工作台机密客户端）</option>
+              <option value="codaDesktop">codaDesktop（桌面端公共客户端）</option>
+              <option value="newApiSiteA">newApiSiteA（{{ tenantLabels.siteA }}）</option>
+              <option value="newApiSiteB">newApiSiteB（{{ tenantLabels.siteB }}）</option>
+            </select>
+          </label>
+          <label>
+            <span>客户端显示名称</span>
+            <input v-model.trim="formState.name" required maxlength="64" :disabled="saving" />
+          </label>
+          <label>
+            <span>授权回调地址（redirectUris，每行一个 URL）</span>
+            <textarea
+              v-model="formState.redirectUrisText"
+              rows="3"
+              required
+              :disabled="saving || formState.clientId === 'codaDesktop'"
+            />
+          </label>
+          <label>
+            <span>登出回调地址（postLogoutRedirectUris，每行一个 URL，可留空）</span>
+            <textarea v-model="formState.postLogoutRedirectUrisText" rows="3" :disabled="saving" />
+          </label>
+          <fieldset v-if="formState.clientId === 'codaWorkbench' || formState.clientId === 'codaDesktop'">
+            <span class="fieldLegend">允许登录的租户</span>
+            <div class="switchGroup">
+              <switchField
+                v-for="t in allTenantOptions"
+                :key="t.id"
+                :label="t.label"
+                :modelValue="Array.isArray(formState.allowedTenants) && formState.allowedTenants.includes(t.id)"
+                :disabled="saving"
+                @update:modelValue="toggleClientTenant(t.id)"
+              />
+            </div>
+          </fieldset>
+          <p v-else class="mutedText">站点客户端仅允许 Coda Bot 租户与基础权限。</p>
+          <switchField v-model="formState.enabled" label="启用该 OIDC 客户端" :disabled="saving" />
+          <switchField
+            v-if="formState.clientId !== 'codaDesktop'"
+            v-model="formState.rotateSecret"
+            label="轮换并重新签发客户端密钥（保存后将撤销现有授权码与刷新令牌）"
+            :disabled="saving"
+          />
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存客户端配置</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div
+      v-if="usageResolveModalOpen && usageResolveTarget"
+      class="dialogScrim"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="usageResolveHeading"
+      @click.self="closeUsageResolveModal"
+      @keydown="handleUsageResolveKeydown"
+    >
+      <div ref="usageResolveDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
+        <header class="dialogHeader">
+          <div>
+            <h3 id="usageResolveHeading">人工处置未知用量</h3>
+            <p class="mutedText">该记录不在自动对账中，请按上游实际计费情况选择处置方式</p>
+          </div>
+          <button type="button" class="iconCloseButton" :disabled="saving" aria-label="关闭处置窗口" @click="closeUsageResolveModal">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+
+        <div v-if="usageResolveError" class="errorBanner" role="alert">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span>{{ usageResolveError }}</span>
+        </div>
+
+        <dl class="usageResolveSummary">
+          <dt>模型</dt>
+          <dd>{{ usageResolveTarget.modelId }}</dd>
+          <dt>用户 ID</dt>
+          <dd>{{ usageResolveTarget.userId }}</dd>
+          <dt>未知原因</dt>
+          <dd>{{ usageResolveTarget.reconcileReason ?? "-" }}</dd>
+          <dt>请求 ID</dt>
+          <dd>{{ usageResolveTarget.requestId }}</dd>
+        </dl>
+
+        <form :aria-busy="saving" @submit.prevent="submitUsageResolve">
+          <fieldset :disabled="saving">
+            <legend class="usageResolveLegend">处置方式</legend>
+            <label v-for="item in usageResolveChoices" :key="item.value" class="usageResolveChoice">
+              <input v-model="usageResolveDecision" type="radio" name="usageResolveDecision" :value="item.value" />
+              <span>{{ item.label }}</span>
+            </label>
+          </fieldset>
+
+          <label>
+            <span>处置备注（必填，最多 200 字）</span>
+            <textarea v-model.trim="usageResolveNote" required maxlength="200" rows="3" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeUsageResolveModal">取消</button>
+            <button type="submit" class="dangerButton" :disabled="saving || !usageResolveNote" :aria-busy="saving">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              确认处置
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div
+      v-if="usageDetail"
+      class="dialogScrim"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="usageDetailHeading"
+      @click.self="closeUsageDetail"
+      @keydown="handleUsageDetailKeydown"
+    >
+      <div ref="usageDetailDialogRef" class="dialogSurface editorDialogSurface usageDetailDialog" tabindex="-1">
+        <header class="dialogHeader">
+          <div>
+            <h3 id="usageDetailHeading">调用详情</h3>
+            <p class="mutedText">{{ usageDetail.modelId }}</p>
+          </div>
+          <button type="button" class="iconCloseButton" aria-label="关闭调用详情" @click="closeUsageDetail">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <dl class="usageDetailList">
+          <div v-for="entry in usageDetailEntries" :key="entry.label" :class="{ wideEntry: entry.wide }">
+            <dt>{{ entry.label }}</dt>
+            <dd :class="{ monoValue: entry.mono }">{{ entry.value }}</dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+
+    <div
+      v-if="categoryGroupDialogOpen"
+      class="dialogScrim"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="categoryGroupDialogTitle"
+      @click.self="closeCategoryGroupDialog"
+      @keydown="handleCategoryGroupDialogKeydown"
+    >
+      <div ref="categoryGroupDialogRef" class="dialogSurface categoryGroupDialog" tabindex="-1">
+        <header class="dialogHeader groupPickerHeader">
+          <h3 id="categoryGroupDialogTitle">计费分组</h3>
+          <button type="button" class="iconCloseButton" aria-label="关闭计费分组窗口" @click="closeCategoryGroupDialog">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="groupPickerBody">
+          <section
+            v-for="(report, reportIndex) in categoryGroupReports"
+            :key="report.categoryId"
+            class="groupCategory"
+            role="group"
+            :aria-labelledby="`groupCategory${reportIndex}`"
+          >
+            <div class="groupCategoryHead">
+              <h4 :id="`groupCategory${reportIndex}`">{{ report.name }}</h4>
+              <span>{{ report.modelCount }} 个模型</span>
+            </div>
+            <div class="groupOptionGrid">
+              <label
+                v-for="(option, optionIndex) in report.options"
+                :key="option.id"
+                :class="['groupOption', {
+                  groupOptionChecked: isDraftChecked(report.categoryId, option.id),
+                  groupOptionConflict: isDraftChecked(report.categoryId, option.id) && draftBlockers(option).length > 0,
+                }]"
+                :title="option.label"
+              >
+                <input
+                  type="checkbox"
+                  :checked="isDraftChecked(report.categoryId, option.id)"
+                  :disabled="!isDraftChecked(report.categoryId, option.id) && draftBlockers(option).length > 0"
+                  :aria-describedby="draftBlockers(option).length ? `groupHint${reportIndex}x${optionIndex}` : undefined"
+                  @change="toggleDraftGroup(report.categoryId, option.id, ($event.target as HTMLInputElement).checked)"
+                />
+                <span class="groupOptionText">
+                  <span class="groupOptionName">{{ option.id }}</span>
+                  <span class="groupOptionDesc">{{ option.label !== option.id ? `${option.label} · ` : "" }}{{ option.modelCount }} 个模型</span>
+                  <span
+                    v-if="draftBlockers(option).length"
+                    :id="`groupHint${reportIndex}x${optionIndex}`"
+                    class="groupOptionHint"
+                    :role="isDraftChecked(report.categoryId, option.id) ? 'alert' : undefined"
+                  >
+                    与 {{ draftBlockers(option).join("、") }} 模型重叠
+                  </span>
+                </span>
+                <span class="groupOptionRatio">×{{ option.ratio }}</span>
+              </label>
+            </div>
+            <p v-if="draftInvalidGroups(report).length" class="fieldError" role="alert">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              已失效：{{ draftInvalidGroups(report).join("、") }}，确定后移除
+            </p>
+          </section>
+        </div>
+        <footer class="groupPickerFooter">
+          <span>已选 <strong>{{ categoryGroupDraftCount }}</strong> 个分组</span>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" @click="closeCategoryGroupDialog">取消</button>
+            <button type="button" class="primaryButton" :disabled="categoryGroupDraftHasConflict" @click="confirmCategoryGroupDialog">确定</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <div
+      v-if="syncModalOpen"
+      class="dialogScrim"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="syncDialogTitle"
+      @click.self="closeChannelSyncModal"
+      @keydown="handleSyncDialogKeydown"
+    >
+      <div ref="syncDialogRef" class="dialogSurface editorDialogSurface channelSyncDialog" tabindex="-1">
+        <header class="dialogHeader">
+          <div>
+            <h3 id="syncDialogTitle">绑定渠道模型</h3>
+            <p class="mutedText">{{ syncChannelName }}</p>
+          </div>
+          <button type="button" class="iconCloseButton" :disabled="syncingChannel" aria-label="关闭同步窗口" @click="closeChannelSyncModal">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+
+        <div v-if="syncError" class="errorBanner" role="alert">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span>{{ syncError }}</span>
+        </div>
+
+        <div class="buttonRow">
+          <button type="button" :disabled="syncingChannel" :aria-busy="syncingChannel" @click="loadChannelCatalog">重新读取模型</button>
+        </div>
+
+        <div v-if="syncingChannel && !channelCatalog" class="infoBanner" aria-live="polite">正在读取可绑定模型…</div>
+
+        <template v-if="channelCatalog">
+          <div class="syncSummary" aria-live="polite">
+            <strong>{{ availableSyncModelCount }} 个可绑定模型</strong>
+          </div>
+          <switchField
+            :modelValue="allSyncModelsSelected"
+            label="选择全部可绑定模型"
+            :disabled="syncingChannel || availableSyncModelCount === 0"
+            @update:modelValue="toggleAllSyncModels"
+          />
+          <p v-if="availableSyncModelCount === 0" class="mutedText">暂无可绑定模型</p>
+          <div class="syncModelList" aria-label="可绑定模型">
+            <article v-for="model in channelCatalog.models" :key="model.modelId" class="syncModelCard">
+              <switchField
+                v-model="selectedSyncModels[model.modelId]"
+                :label="model.modelId"
+                :disabled="syncingChannel"
+              />
+              <p class="mutedText">{{ model.label }} · {{ model.mediaType }}</p>
+            </article>
+          </div>
+        </template>
+
+        <div class="buttonRow">
+          <button type="button" class="ghostButton" :disabled="syncingChannel" @click="closeChannelSyncModal">取消</button>
+          <button
+            v-if="channelCatalog"
+            type="button"
+            class="primaryButton"
+            :disabled="syncingChannel || selectedSyncModelCount === 0"
+            :aria-busy="syncingChannel"
+            @click="applyChannelSync"
+          >
+            绑定 {{ selectedSyncModelCount }} 个模型
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="issuedSecretModal"
+      class="dialogScrim"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="secretDialogTitle"
+      @keydown="handleDialogKeydown"
+    >
+      <div ref="secretDialogRef" class="dialogSurface" tabindex="-1">
+        <header class="dialogHeader">
+          <h3 id="secretDialogTitle">客户端密钥已签发（仅显示一次）</h3>
+          <button type="button" class="iconCloseButton" aria-label="关闭对话框" @click="closeSecretModal">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <p class="mutedText">
+          客户端 <strong>{{ issuedSecretModal.clientId }}</strong> 的新密钥如下。服务端仅存储单向哈希，关闭窗口后将无法再次查看：
+        </p>
+        <div class="codeBadge">{{ issuedSecretModal.secret }}</div>
+        <div class="buttonRow">
+          <button type="button" class="primaryButton" @click="closeSecretModal">我已安全保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { tenantLabels } from "@coda/identity/types";
+import { ssoAdminApi } from "./adminApi";
+import type {
+  SsoAdminCategoryGroup,
+  SsoAdminCategoryGroupOption,
+  SsoAdminChannelCatalog,
+  SsoAdminChannelItem,
+  SsoAdminClientId,
+  SsoAdminPricingSyncSummary,
+  SsoAdminSection,
+  SsoAdminTokenPriceRates,
+  SsoAdminTokenRates,
+  SsoAdminTenantId,
+  SsoAdminUsageItem,
+} from "./adminApi";
+import { navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
+import switchField from "./switchField.vue";
+import { focusFirstAction, trapDialogKeydown } from "./dialogFocus";
+
+const props = defineProps<{
+  section: SsoAdminSection;
+}>();
+
+const emit = defineEmits<{
+  close: [];
+}>();
+
+type SectionMeta = {
+  id: SsoAdminSection;
+  label: string;
+  shortLabel: string;
+};
+
+type ColumnDef = {
+  key: string;
+  label: string;
+  mono?: boolean;
+};
+
+const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
+  users: { id: "users", label: "用户与权限", shortLabel: "用户" },
+  points: { id: "points", label: "积分规则与调账", shortLabel: "积分" },
+  packages: { id: "packages", label: "充值套餐", shortLabel: "套餐" },
+  models: { id: "models", label: "模型管理", shortLabel: "模型" },
+  channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
+  mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
+  turnstile: { id: "turnstile", label: "人机验证", shortLabel: "Turnstile" },
+  registration: { id: "registration", label: "公开注册开关", shortLabel: "注册" },
+  relay: { id: "relay", label: "跨端接力链路", shortLabel: "接力" },
+  payment: { id: "payment", label: "支付网关", shortLabel: "支付" },
+  clients: { id: "clients", label: "OIDC 客户端", shortLabel: "客户端" },
+  orders: { id: "orders", label: "充值订单流水", shortLabel: "订单" },
+  usage: { id: "usage", label: "模型调用计量", shortLabel: "用量" },
+  ledger: { id: "ledger", label: "钱包积分账本", shortLabel: "账本" },
+  audit: { id: "audit", label: "管理操作审计", shortLabel: "审计" },
+  payNotifications: { id: "payNotifications", label: "支付回调日志", shortLabel: "回调" },
+};
+
+const navGroups: { title: string; items: SectionMeta[] }[] = [
+  {
+    title: "账户与权限",
+    items: [sectionMetaMap.users, sectionMetaMap.registration],
+  },
+  {
+    title: "计费与充值",
+    items: [sectionMetaMap.points, sectionMetaMap.packages, sectionMetaMap.payment],
+  },
+  {
+    title: "模型与渠道",
+    items: [sectionMetaMap.models, sectionMetaMap.channels],
+  },
+  {
+    title: "认证与接入",
+    items: [sectionMetaMap.mail, sectionMetaMap.turnstile, sectionMetaMap.clients, sectionMetaMap.relay],
+  },
+  {
+    title: "审计与流水",
+    items: [sectionMetaMap.orders, sectionMetaMap.usage, sectionMetaMap.ledger, sectionMetaMap.audit, sectionMetaMap.payNotifications],
+  },
+];
+
+const allTenantOptions: { id: SsoAdminTenantId; label: string }[] = [
+  { id: "coda", label: tenantLabels.coda },
+  { id: "siteA", label: tenantLabels.siteA },
+  { id: "siteB", label: tenantLabels.siteB },
+];
+
+const activeSection = ref<SsoAdminSection>(props.section);
+const mobileNav = window.matchMedia("(max-width: 760px)");
+const navOpen = ref(!mobileNav.matches);
+const pageHeadingRef = ref<HTMLElement>();
+const loading = ref(false);
+let sectionLoadRevision = 0;
+const saving = ref(false);
+const errorMessage = ref("");
+const noticeMessage = ref("");
+
+const pageLimit = ref(50);
+const pageOffset = ref(0);
+const filterTenant = ref<"" | SsoAdminTenantId>("");
+const filterUserId = ref("");
+const filterOrderId = ref("");
+const filterState = ref("");
+
+const tableRows = ref<Record<string, unknown>[]>([]);
+const modelGroupFilter = ref("");
+const modelGroupOptions = computed(() => {
+  if (activeSection.value !== "models") return [];
+  const counts = new Map<string, number>();
+  for (const row of tableRows.value) {
+    if (typeof row.pricingGroup === "string" && row.pricingGroup) counts.set(row.pricingGroup, (counts.get(row.pricingGroup) ?? 0) + 1);
+  }
+  return [...counts].map(([id, count]) => ({ id, count })).sort((left, right) => left.id.localeCompare(right.id));
+});
+const visibleRows = computed(() =>
+  activeSection.value === "models" && modelGroupFilter.value
+    ? tableRows.value.filter(row => row.pricingGroup === modelGroupFilter.value)
+    : tableRows.value);
+// 重新加载后所选分组已不存在时回到全部，避免列表被空筛选隐藏。
+watch(modelGroupOptions, options => {
+  if (modelGroupFilter.value && !options.some(group => group.id === modelGroupFilter.value)) modelGroupFilter.value = "";
+});
+const singletonData = ref<Record<string, unknown>>({});
+const selectedRowKey = ref<string | null>(null);
+
+const formState = reactive<Record<string, any>>({});
+const adjustState = reactive({
+  userId: "",
+  delta: "",
+  note: "",
+  requestId: generateUuid(),
+});
+
+const issuedSecretModal = ref<{ clientId: string; secret: string } | null>(null);
+const secretDialogRef = ref<HTMLElement>();
+const anyDialogOpen = computed(() => editorModalOpen.value || syncModalOpen.value || categoryGroupDialogOpen.value || usageResolveModalOpen.value || Boolean(usageDetail.value) || Boolean(issuedSecretModal.value));
+const editorModalOpen = ref(false);
+const pointsEditorMode = ref<"config" | "adjust">("config");
+const editorDialogRef = ref<HTMLElement>();
+const syncModalOpen = ref(false);
+const syncingChannel = ref(false);
+const syncError = ref("");
+const syncChannelId = ref("");
+const syncChannelName = ref("");
+const channelCatalog = ref<SsoAdminChannelCatalog | null>(null);
+const pricingSourceCategoryReports = ref<SsoAdminCategoryGroup[]>([]);
+const pricingGroupsChannelId = ref("");
+const loadingPricingGroups = ref(false);
+const pricingGroupsError = ref("");
+let pricingGroupsRevision = 0;
+const selectedSyncModels = ref<Record<string, boolean>>({});
+const syncDialogRef = ref<HTMLElement>();
+const pricingSyncState = ref<SsoAdminPricingSyncSummary | null>(null);
+const savedPricingSourceBaseline = ref<{
+  sourceChannelId: string;
+  pointsPerUsd: string;
+  categoryGroups: Record<string, string[]>;
+} | null>(null);
+const pricingSourceDraftInitialized = ref(false);
+const channelOptions = ref<SsoAdminChannelItem[]>([]);
+const pricingSourceChannelInput = ref("");
+const pricingSourceRateInput = ref("1");
+const pricingSourceCategoryGroupsInput = ref<Record<string, string[]>>({});
+const categoryGroupDialogOpen = ref(false);
+const categoryGroupDraft = ref<Record<string, string[]>>({});
+const categoryGroupDialogRef = ref<HTMLElement>();
+let lastCategoryGroupTrigger: HTMLElement | null = null;
+const syncingPricingSource = ref(false);
+const usageResolveModalOpen = ref(false);
+const usageResolveTarget = ref<SsoAdminUsageItem | null>(null);
+const usageResolveDecision = ref<"release" | "charge">("release");
+const usageResolveNote = ref("");
+const usageResolveLabels = { release: "释放预扣（退回积分）", charge: "按预扣扣费" } as const;
+// 可选处置由服务端按用量状态给出；提交结果未知的异步任务没有可交付产物，不提供扣费。
+const usageResolveChoices = computed(() => (usageResolveTarget.value?.resolveDecisions ?? []).map(value => ({ value, label: usageResolveLabels[value] })));
+const usageResolveError = ref("");
+const usageResolveDialogRef = ref<HTMLElement>();
+let lastUsageResolveTrigger: HTMLElement | null = null;
+const usageDetail = ref<SsoAdminUsageItem | null>(null);
+const usageDetailDialogRef = ref<HTMLElement>();
+let lastUsageDetailTrigger: HTMLElement | null = null;
+let lastFocusedElement: HTMLElement | null = null;
+let lastEditorTrigger: HTMLElement | null = null;
+let lastSyncTrigger: HTMLElement | null = null;
+
+const currentSectionMeta = computed(() => sectionMetaMap[activeSection.value]);
+
+const isReadOnlySection = computed(() =>
+  ["orders", "usage", "ledger", "audit", "payNotifications"].includes(activeSection.value),
+);
+
+const isSingletonSection = computed(() =>
+  ["points", "mail", "turnstile", "registration", "relay", "payment"].includes(activeSection.value),
+);
+
+const isPaginatedSection = computed(() =>
+  ["users", "orders", "usage", "ledger", "audit", "payNotifications"].includes(activeSection.value),
+);
+
+const isEditableListSection = computed(() =>
+  ["users", "packages", "models", "channels", "clients"].includes(activeSection.value),
+);
+
+const hasActionColumn = computed(() => isEditableListSection.value || activeSection.value === "usage");
+
+const supportsCreateNew = computed(() =>
+  ["packages", "channels", "clients"].includes(activeSection.value),
+);
+
+const hasFilterControls = computed(() =>
+  ["users", "orders", "usage", "ledger", "payNotifications"].includes(activeSection.value),
+);
+
+const availableSyncModelCount = computed(() => channelCatalog.value?.models.length ?? 0);
+const selectedSyncModelCount = computed(() =>
+  (channelCatalog.value?.models ?? []).filter(model => selectedSyncModels.value[model.modelId] === true).length,
+);
+const allSyncModelsSelected = computed(() => {
+  const available = channelCatalog.value?.models ?? [];
+  return available.length > 0 && available.every(model => selectedSyncModels.value[model.modelId] === true);
+});
+const categoryGroupReports = computed<SsoAdminCategoryGroup[]>(() => {
+  const sourceId = pricingSourceChannelInput.value;
+  if (!sourceId) return [];
+  if (sourceId === pricingGroupsChannelId.value) return pricingSourceCategoryReports.value;
+  return sourceId === pricingSyncState.value?.sourceChannelId ? pricingSyncState.value.categoryGroupReports : [];
+});
+// 未保存过的分类沿用服务端默认（selectedGroups）；保存过的（含空数组）严格按保存值。
+function draftGroupsOf(report: SsoAdminCategoryGroup, groups: Record<string, string[]>) {
+  return Object.hasOwn(groups, report.categoryId) ? groups[report.categoryId]! : report.selectedGroups;
+}
+function categoryGroupsKey(groups: Record<string, string[]>) {
+  return JSON.stringify(
+    Object.entries(groups)
+      .map(([id, list]) => [id, [...list].sort()] as const)
+      .sort(([left], [right]) => left.localeCompare(right)),
+  );
+}
+const categoryGroupDraftEnabled = computed(() => new Set(Object.values(categoryGroupDraft.value).flat()));
+function isDraftChecked(categoryId: string, groupId: string) {
+  return categoryGroupDraft.value[categoryId]?.includes(groupId) === true;
+}
+// 与已启用的其他分组共享模型的分组：未勾选时置灰，已勾选时报错。
+function draftBlockers(option: SsoAdminCategoryGroupOption) {
+  return option.conflicts
+    .filter(id => categoryGroupDraftEnabled.value.has(id));
+}
+function draftInvalidGroups(report: SsoAdminCategoryGroup) {
+  return (categoryGroupDraft.value[report.categoryId] ?? []).filter(id => !report.options.some(option => option.id === id));
+}
+const categoryGroupDraftCount = computed(() =>
+  categoryGroupReports.value.reduce((sum, report) => sum + report.options.filter(option => isDraftChecked(report.categoryId, option.id)).length, 0));
+const categoryGroupDraftHasConflict = computed(() =>
+  categoryGroupReports.value.some(report =>
+    report.options.some(option => isDraftChecked(report.categoryId, option.id) && draftBlockers(option).length > 0)));
+function toggleDraftGroup(categoryId: string, groupId: string, checked: boolean) {
+  const current = (categoryGroupDraft.value[categoryId] ?? []).filter(id => id !== groupId);
+  categoryGroupDraft.value = { ...categoryGroupDraft.value, [categoryId]: checked ? [...current, groupId] : current };
+}
+const categoryGroupSummary = computed(() => {
+  if (!pricingSourceChannelInput.value) return "未绑定来源";
+  if (loadingPricingGroups.value) return "读取中…";
+  const reports = categoryGroupReports.value;
+  if (!reports.length) return "无可用分组";
+  const groups = pricingSourceCategoryGroupsInput.value;
+  const enabledCount = reports.reduce((sum, report) =>
+    sum + draftGroupsOf(report, groups).filter(id => report.options.some(option => option.id === id)).length, 0);
+  const enabled = new Set(reports.flatMap(report => draftGroupsOf(report, groups)));
+  const attention = reports.filter(report => {
+    const list = draftGroupsOf(report, groups);
+    return list.some(id => !report.options.some(option => option.id === id)) ||
+      report.options.some(option => list.includes(option.id) && option.conflicts.some(other => enabled.has(other)));
+  }).length;
+  return `${enabledCount} 个分组 · ${reports.length} 个分类${attention ? ` · ${attention} 个需处理` : ""}`;
+});
+const hasUnsavedPricingSourceChanges = computed(() => {
+  const baseline = savedPricingSourceBaseline.value;
+  if (!baseline) return false;
+  return (
+    pricingSourceChannelInput.value.trim() !== baseline.sourceChannelId ||
+    pricingSourceRateInput.value.trim() !== baseline.pointsPerUsd ||
+    categoryGroupsKey(pricingSourceCategoryGroupsInput.value) !== categoryGroupsKey(baseline.categoryGroups)
+  );
+});
+const pricingSyncStatusLabel = computed(() => {
+  const s = pricingSyncState.value?.syncStatus;
+  if (!s || s === "disabled") return "未绑定（无 Coda Bot 模型）";
+  if (s === "syncing" || s === "idle") return "正在同步";
+  if (s === "succeeded") return "已自动同步";
+  if (s === "partial") return "部分同步";
+  if (s === "failed") return "同步失败（保留原价）";
+  if (s === "sourceInvalid") return "来源渠道不可用";
+  return s;
+});
+const pricingSyncStatusTone = computed(() => {
+  const s = pricingSyncState.value?.syncStatus;
+  if (s === "succeeded") return "toneSuccess";
+  if (s === "partial") return "toneWarning";
+  if (s === "syncing" || s === "idle") return "toneInfo";
+  if (s === "failed" || s === "sourceInvalid") return "toneDanger";
+  return "toneNeutral";
+});
+function setNavigationBlocked(blocked: boolean) {
+  setRouterNavigationBlocked(blocked || hasUnsavedPricingSourceChanges.value || loadingPricingGroups.value);
+}
+
+watch(hasUnsavedPricingSourceChanges, () => {
+  setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value || Boolean(issuedSecretModal.value));
+}, { flush: "sync" });
+
+const editorHeadingText = computed(() => {
+  if (activeSection.value === "users") return "编辑用户权限";
+  if (activeSection.value === "points") return pointsEditorMode.value === "adjust" ? "Coda Bot 账户人工调账" : "编辑积分规则";
+  if (isSingletonSection.value) return `配置${currentSectionMeta.value.label}`;
+  return selectedRowKey.value ? `编辑${currentSectionMeta.value.shortLabel}` : `新建${currentSectionMeta.value.shortLabel}`;
+});
+
+const editorSubtext = computed(() => {
+  if (activeSection.value === "relay") return "已在使用的接力会提示重新进入";
+  if (isSingletonSection.value) return "密钥留空则保持不变";
+  return selectedRowKey.value ?? "";
+});
+
+const currentColumns = computed<ColumnDef[]>(() => {
+  switch (activeSection.value) {
+    case "users":
+      return [
+        { key: "username", label: "用户名" },
+        { key: "displayName", label: "显示名称" },
+        { key: "tenant", label: "租户", mono: true },
+        { key: "role", label: "角色", mono: true },
+        { key: "status", label: "状态", mono: true },
+        { key: "balance", label: "积分余额", mono: true },
+        { key: "totpEnabled", label: "TOTP" },
+      ];
+    case "packages":
+      return [
+        { key: "name", label: "名称" },
+        { key: "amountCents", label: "金额(分)", mono: true },
+        { key: "points", label: "基础积分", mono: true },
+        { key: "bonusPoints", label: "赠送积分", mono: true },
+        { key: "totalPoints", label: "总计积分", mono: true },
+        { key: "sortOrder", label: "排序", mono: true },
+        { key: "enabled", label: "状态" },
+      ];
+    case "models":
+      return [
+        { key: "label", label: "模型" },
+        { key: "mediaType", label: "类型" },
+        { key: "billingMode", label: "计费" },
+        { key: "modelPricing", label: "费率 / 分组倍率" },
+        { key: "modelAvailability", label: "可用状态" },
+        { key: "modelEnabled", label: "启用" },
+      ];
+    case "channels":
+      return [
+        { key: "name", label: "渠道名称" },
+        { key: "baseUrl", label: "上游地址", mono: true },
+        { key: "isPricingSource", label: "定价来源" },
+        { key: "apiKeyLast4", label: "API Key 尾号", mono: true },
+        { key: "accessTokenLast4", label: "访问令牌尾号", mono: true },
+        { key: "models", label: "绑定模型数" },
+        { key: "priority", label: "优先级", mono: true },
+        { key: "weight", label: "权重", mono: true },
+        { key: "enabled", label: "状态" },
+      ];
+    case "clients":
+      return [
+        { key: "clientId", label: "客户端 ID", mono: true },
+        { key: "name", label: "名称" },
+        { key: "clientType", label: "类型", mono: true },
+        { key: "secretConfigured", label: "密钥状态" },
+        { key: "redirectUris", label: "回调地址" },
+        { key: "enabled", label: "状态" },
+      ];
+    case "orders":
+      return [
+        { key: "id", label: "订单号", mono: true },
+        { key: "userId", label: "用户 ID", mono: true },
+        { key: "amountCents", label: "金额(分)", mono: true },
+        { key: "points", label: "积分", mono: true },
+        { key: "state", label: "状态", mono: true },
+        { key: "channelTradeNo", label: "渠道单号", mono: true },
+        { key: "createdAt", label: "创建时间" },
+      ];
+    case "usage":
+      return [
+        { key: "modelId", label: "模型", mono: true },
+        { key: "tenant", label: "租户", mono: true },
+        { key: "tokensSummary", label: "输入/输出 Token", mono: true },
+        { key: "cacheRate", label: "缓存率", mono: true },
+        { key: "pointsCharged", label: "扣费积分", mono: true },
+        { key: "platformSubsidyPoints", label: "补贴积分", mono: true },
+        { key: "state", label: "状态", mono: true },
+        { key: "createdAt", label: "时间" },
+      ];
+    case "ledger":
+      return [
+        { key: "userId", label: "用户 ID", mono: true },
+        { key: "type", label: "类型", mono: true },
+        { key: "delta", label: "变动积分", mono: true },
+        { key: "balanceAfter", label: "变动后余额", mono: true },
+        { key: "note", label: "备注" },
+        { key: "createdAt", label: "时间" },
+      ];
+    case "audit":
+      return [
+        { key: "targetType", label: "目标类型", mono: true },
+        { key: "targetId", label: "目标标识", mono: true },
+        { key: "actorId", label: "操作管理员", mono: true },
+        { key: "afterSummary", label: "变更摘要" },
+        { key: "ip", label: "来源 IP", mono: true },
+        { key: "createdAt", label: "时间" },
+      ];
+    case "payNotifications":
+      return [
+        { key: "orderId", label: "订单号", mono: true },
+        { key: "channelTradeNo", label: "渠道流水号", mono: true },
+        { key: "verified", label: "验签结果" },
+        { key: "outcome", label: "处理结果", mono: true },
+        { key: "ip", label: "回调 IP", mono: true },
+        { key: "createdAt", label: "时间" },
+      ];
+    default:
+      return [];
+  }
+});
+
+const singletonSummaryEntries = computed<{ label: string; value: string }[]>(() => {
+  const d = singletonData.value;
+  switch (activeSection.value) {
+    case "points":
+      return [
+        { label: "每元兑换积分", value: String(d.pointsPerYuan ?? "1") },
+        { label: "注册赠送积分", value: String(d.registerGift ?? "0") },
+        { label: "积分过期策略", value: d.expiryDays ? `${d.expiryDays} 天` : "永久有效" },
+      ];
+    case "mail":
+      return [
+        { label: "配置状态", value: d.configured ? "已配置" : "未配置" },
+        { label: "服务商", value: String(d.provider ?? "resend") },
+        { label: "接口地址", value: String(d.apiBaseUrl ?? "-") },
+        { label: "发件人", value: String(d.from || "-") },
+        { label: "API Key 尾号", value: d.apiKeyLast4 ? `****${d.apiKeyLast4}` : "未设置" },
+      ];
+    case "turnstile":
+      return [
+        { label: "启用状态", value: d.enabled ? "已启用" : "未启用" },
+        { label: "Site Key", value: String(d.siteKey || "未设置") },
+        { label: "Secret Key", value: d.secretConfigured ? "已加密存储" : "未设置" },
+      ];
+    case "registration":
+      return [
+        { label: "公开自助注册", value: d.enabled ? "允许注册" : "已关闭注册" },
+      ];
+    case "relay":
+      return [
+        { label: "当前链路", value: d.mode === "worker" ? "Cloudflare Workers" : "服务器原生" },
+        { label: "Worker 中继地址", value: String(d.workerOrigin || "未设置") },
+      ];
+    case "payment":
+      return [
+        { label: "配置状态", value: d.configured ? "已配置" : "未配置" },
+        { label: "支付开关", value: d.enabled ? "已启用" : "已停用" },
+        { label: "网关地址", value: String(d.gatewayOrigin || "-") },
+        { label: "商户号 PID", value: String(d.pid || "-") },
+        { label: "商户密钥尾号", value: d.keyLast4 ? `****${d.keyLast4}` : "未设置" },
+      ];
+    default:
+      return [];
+  }
+});
+
+function generateUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function refreshAdjustRequestId() {
+  adjustState.requestId = generateUuid();
+}
+
+function clearBanners() {
+  errorMessage.value = "";
+  noticeMessage.value = "";
+}
+
+function rowKey(row: Record<string, unknown>): string {
+  return String(row.id ?? row.modelId ?? row.clientId ?? "");
+}
+
+function summarizeObject(obj: unknown): string {
+  if (!obj || typeof obj !== "object") return "-";
+  const entries = Object.entries(obj as Record<string, unknown>).slice(0, 4);
+  if (entries.length === 0) return "-";
+  return entries
+    .map(([k, v]) => `${k}:${Array.isArray(v) ? `[${v.length}]` : String(v)}`)
+    .join(", ");
+}
+
+function formatDateTimeText(raw: string | null | undefined): string {
+  if (!raw) return "从未";
+  return String(raw).replace("T", " ").slice(0, 19);
+}
+
+// 上游基础单价，积分/1M Token（1 积分 = 1 美元），与 AITREEZ 定价页一致（未乘分组倍率）。
+function formatUpstreamRates(rates: SsoAdminTokenPriceRates): string {
+  const parts = [`输入 ${rates.input}`, `输出 ${rates.output}`];
+  if (rates.cacheRead !== undefined) parts.push(`缓存读 ${rates.cacheRead}`);
+  if (rates.cacheWrite !== undefined) parts.push(`缓存写 ${rates.cacheWrite}`);
+  if (rates.cacheWrite1h !== undefined) parts.push(`缓存写1h ${rates.cacheWrite1h}`);
+  return `${parts.join(" / ")} 积分/1M Token`;
+}
+
+const mediaTypeLabels: Record<string, string> = { text: "文本", image: "图像", video: "视频", audio: "语音", music: "音乐" };
+const billingModeLabels: Record<string, string> = { tokens: "按 Token", perCall: "按次", perSecond: "按秒" };
+
+function formatGroupRatio(row: Record<string, unknown>): string {
+  return typeof row.pricingGroupRatio === "number" ? `${row.pricingGroup ?? "分组"} ×${row.pricingGroupRatio}` : "分组倍率未知";
+}
+
+function modelAvailability(row: Record<string, unknown>): { label: string; tone: string; title?: string } {
+  const reason = typeof row.pricingSyncReason === "string" && row.pricingSyncReason ? row.pricingSyncReason : undefined;
+  if (row.enabled !== true) return { label: "已停用", tone: "toneNeutral", title: reason };
+  if (row.hasEnabledChannel !== true) return { label: "未配渠道", tone: "toneWarning", title: reason };
+  if (row.pricingSyncStatus !== "synced") return { label: "沿用旧价", tone: "toneWarning", title: reason };
+  return { label: "可调用", tone: "toneSuccess", title: reason };
+}
+
+// 缓存率 = 缓存读取 Token ÷ 输入 Token（OpenAI 用量语义，输入已含缓存读取）。
+function formatCacheRate(row: Record<string, unknown>): string {
+  const input = Number(row.inputTokens ?? 0);
+  if (!(input > 0)) return "-";
+  return `${Number((Math.min(Number(row.cachedTokens ?? 0), input) / input * 100).toFixed(1))}%`;
+}
+
+function formatCell(row: Record<string, unknown>, key: string): string {
+  if (activeSection.value === "models" && key === "mediaType") return mediaTypeLabels[String(row.mediaType)] ?? String(row.mediaType);
+  if (activeSection.value === "models" && key === "billingMode") return billingModeLabels[String(row.billingMode)] ?? String(row.billingMode);
+  if (key === "cacheRate") return formatCacheRate(row);
+  if (key === "rateSummary") {
+    if (row.billingMode === "tokens") {
+      const input = row.pricingInputPer1mText;
+      const output = row.pricingOutputPer1mText;
+      return `输入 ${typeof input === "string" && input ? input : "未知"} · 输出 ${typeof output === "string" && output ? output : "未知"} 积分/1M`;
+    }
+    if (row.billingMode === "perCall") {
+      const rate = row.pricingPerCallText;
+      return typeof rate === "string" && rate ? `${rate} 积分/次` : "精确费率暂不可用";
+    }
+    return "精确费率暂不可用";
+  }
+  if (key === "upstreamPricingSummary") {
+    const parts: string[] = [];
+    const rates = row.pricingTokenRates as SsoAdminTokenRates | null | undefined;
+    if (row.billingMode === "tokens") {
+      if (rates) {
+        parts.push(formatUpstreamRates(rates.base));
+        if (rates.longContext) parts.push(`长上下文档 ${formatUpstreamRates(rates.longContext)}`);
+        if (rates.timeBased) parts.push("含时段加价，基础价为非高峰价");
+      } else {
+        parts.push("上游计费表达式不可用");
+      }
+    } else if (row.billingMode === "perCall") {
+      if (typeof row.pricingModelPrice === "number") parts.push(`${row.pricingModelPrice} 积分/次`);
+      else if (typeof row.pricingModelRatio === "number") parts.push(`按次倍率 ×${row.pricingModelRatio}（÷500 = ${row.pricingModelRatio / 500} 积分/次）`);
+    }
+    parts.push(typeof row.pricingGroupRatio === "number" ? `计费分组 ${row.pricingGroup ?? ""} ×${row.pricingGroupRatio}` : "计费分组倍率未知");
+    return parts.join(" · ");
+  }
+  if (key === "isPricingSource") {
+    return String(row.id) === pricingSyncState.value?.sourceChannelId ? "定价来源" : "-";
+  }
+  if (key === "tokensSummary") {
+    return `${row.inputTokens ?? 0} / ${row.outputTokens ?? 0}`;
+  }
+  if (key === "afterSummary") {
+    return summarizeObject(row.afterSummary);
+  }
+  const val = row[key];
+  if (val === null || val === undefined || val === "") return "-";
+  if (typeof val === "boolean") {
+    if (key === "enabled") return val ? "已启用" : "已停用";
+    return val ? "是" : "否";
+  }
+  if (Array.isArray(val)) {
+    if (key === "models") return `${val.length} 个模型`;
+    return val.join(", ") || "-";
+  }
+  if (key === "createdAt" || key === "updatedAt") {
+    const str = String(val);
+    return str.replace("T", " ").slice(0, 19);
+  }
+  return String(val);
+}
+
+function replaceFormState(next: Record<string, unknown>) {
+  for (const k of Object.keys(formState)) {
+    delete formState[k];
+  }
+  Object.assign(formState, next);
+}
+
+function initDefaultFormForSection(section: SsoAdminSection) {
+  selectedRowKey.value = null;
+  if (section === "users") {
+    replaceFormState({});
+    return;
+  }
+  if (section === "packages") {
+    replaceFormState({
+      id: "",
+      name: "",
+      amountCents: "",
+      points: "",
+      bonusPoints: "0",
+      sortOrder: 0,
+      enabled: true,
+    });
+    return;
+  }
+  if (section === "models") {
+    replaceFormState({});
+    return;
+  }
+  if (section === "channels") {
+    replaceFormState({
+      id: "",
+      name: "",
+      baseUrl: "",
+      apiKey: "",
+      apiKeyLast4: "",
+      accessToken: "",
+      accessTokenLast4: "",
+      modelsText: "",
+      weight: 1,
+      priority: 0,
+      downloadOriginsText: "",
+      enabled: true,
+    });
+    return;
+  }
+  if (section === "clients") {
+    replaceFormState({
+      clientId: "codaWorkbench",
+      name: "",
+      redirectUrisText: "",
+      postLogoutRedirectUrisText: "",
+      allowedTenants: ["coda", "siteA", "siteB"],
+      enabled: true,
+      rotateSecret: false,
+    });
+  }
+}
+
+function populateSingletonForm(section: SsoAdminSection, data: Record<string, unknown>) {
+  if (section === "points") {
+    replaceFormState({
+      pointsPerYuan: String(data.pointsPerYuan ?? "1"),
+      registerGift: String(data.registerGift ?? "0"),
+      expiryDays: data.expiryDays !== null && data.expiryDays !== undefined ? String(data.expiryDays) : "",
+    });
+  } else if (section === "mail") {
+    replaceFormState({
+      configured: Boolean(data.configured),
+      apiBaseUrl: String(data.apiBaseUrl ?? "https://api.resend.com"),
+      from: String(data.from ?? ""),
+      apiKeyLast4: String(data.apiKeyLast4 ?? ""),
+      apiKey: "",
+    });
+  } else if (section === "turnstile") {
+    replaceFormState({
+      enabled: Boolean(data.enabled),
+      siteKey: String(data.siteKey ?? ""),
+      secretConfigured: Boolean(data.secretConfigured),
+      secretKey: "",
+    });
+  } else if (section === "registration") {
+    replaceFormState({
+      enabled: Boolean(data.enabled),
+    });
+  } else if (section === "relay") {
+    replaceFormState({
+      mode: data.mode === "worker" ? "worker" : "server",
+      workerOrigin: String(data.workerOrigin ?? ""),
+    });
+  } else if (section === "payment") {
+    replaceFormState({
+      configured: Boolean(data.configured),
+      enabled: Boolean(data.enabled),
+      gatewayOrigin: String(data.gatewayOrigin ?? ""),
+      pid: String(data.pid ?? ""),
+      keyLast4: String(data.keyLast4 ?? ""),
+      merchantKey: "",
+    });
+  }
+}
+
+function applyRowToForm(row: Record<string, unknown>) {
+  const key = rowKey(row);
+  selectedRowKey.value = key;
+  const sec = activeSection.value;
+  if (sec === "users") {
+    replaceFormState({
+      userId: String(row.id),
+      tenant: String(row.tenant),
+      displayName: String(row.displayName ?? ""),
+      status: String(row.status ?? "active"),
+      role: String(row.role ?? "user"),
+    });
+  } else if (sec === "packages") {
+    replaceFormState({
+      id: String(row.id),
+      name: String(row.name ?? ""),
+      amountCents: String(row.amountCents ?? ""),
+      points: String(row.points ?? ""),
+      bonusPoints: String(row.bonusPoints ?? "0"),
+      sortOrder: Number(row.sortOrder ?? 0),
+      enabled: Boolean(row.enabled),
+    });
+  } else if (sec === "models") {
+    replaceFormState({
+      modelId: String(row.modelId ?? ""),
+      label: String(row.label ?? ""),
+      mediaType: String(row.mediaType ?? "text"),
+      billingMode: row.billingMode,
+      defaultMaxTokens: Number(row.defaultMaxTokens ?? 4096),
+      specsJson: JSON.stringify(editableModelSpecs(row), null, 2),
+      enabled: Boolean(row.enabled),
+    });
+  } else if (sec === "channels") {
+    const models = Array.isArray(row.models) ? row.models : [];
+    const origins = Array.isArray(row.downloadOrigins) ? row.downloadOrigins : [];
+    replaceFormState({
+      id: String(row.id),
+      name: String(row.name ?? ""),
+      baseUrl: String(row.baseUrl ?? ""),
+      apiKeyLast4: String(row.apiKeyLast4 ?? ""),
+      accessTokenLast4: String(row.accessTokenLast4 ?? ""),
+      apiKey: "",
+      accessToken: "",
+      modelsText: models.join("\n"),
+      weight: Number(row.weight ?? 1),
+      priority: Number(row.priority ?? 0),
+      downloadOriginsText: origins.join("\n"),
+      enabled: Boolean(row.enabled),
+    });
+  } else if (sec === "clients") {
+    const redirects = Array.isArray(row.redirectUris) ? row.redirectUris : [];
+    const postLogouts = Array.isArray(row.postLogoutRedirectUris) ? row.postLogoutRedirectUris : [];
+    const tenants = Array.isArray(row.allowedTenants) ? [...row.allowedTenants] : ["coda"];
+    replaceFormState({
+      clientId: String(row.clientId),
+      name: String(row.name ?? ""),
+      redirectUrisText: redirects.join("\n"),
+      postLogoutRedirectUrisText: postLogouts.join("\n"),
+      allowedTenants: tenants,
+      allowedScopes: Array.isArray(row.allowedScopes) ? [...row.allowedScopes] : [],
+      enabled: Boolean(row.enabled),
+      rotateSecret: false,
+    });
+  }
+}
+
+function editableModelSpecs(row: Record<string, unknown>): Record<string, unknown> {
+  const specs = row.specs && typeof row.specs === "object" && !Array.isArray(row.specs)
+    ? { ...(row.specs as Record<string, unknown>) }
+    : {};
+  delete specs.specPricing;
+  return specs;
+}
+
+async function toggleModelEnabled(row: Record<string, unknown>, enabled: boolean) {
+  if (saving.value) return;
+  clearBanners();
+  saving.value = true;
+  setNavigationBlocked(true);
+  try {
+    await ssoAdminApi.save("models", {
+      modelId: row.modelId,
+      label: row.label,
+      mediaType: row.mediaType,
+      defaultMaxTokens: row.defaultMaxTokens,
+      enabled,
+      specs: editableModelSpecs(row),
+    });
+    await loadSection(true);
+    noticeMessage.value = `已${enabled ? "启用" : "停用"}「${row.label}」。`;
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "更新启用状态失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+const usageDetailEntries = computed<{ label: string; value: string; mono?: boolean; wide?: boolean }[]>(() => {
+  const row = usageDetail.value as unknown as Record<string, unknown> | null;
+  if (!row) return [];
+  const text = (value: unknown) => (value === null || value === undefined || value === "" ? "-" : String(value));
+  return [
+    { label: "状态", value: text(row.state), mono: true },
+    { label: "租户", value: text(row.tenant), mono: true },
+    { label: "媒体类型", value: mediaTypeLabels[String(row.mediaType)] ?? text(row.mediaType) },
+    { label: "输入 Token", value: text(row.inputTokens), mono: true },
+    { label: "输出 Token", value: text(row.outputTokens), mono: true },
+    { label: "缓存读取 Token", value: text(row.cachedTokens), mono: true },
+    { label: "缓存写入 Token", value: text(row.cacheCreationTokens), mono: true },
+    { label: "缓存率", value: formatCacheRate(row), mono: true },
+    { label: "扣费积分", value: text(row.pointsCharged), mono: true },
+    { label: "补贴积分", value: text(row.platformSubsidyPoints), mono: true },
+    { label: "创建时间", value: formatCell(row, "createdAt") },
+    { label: "更新时间", value: formatCell(row, "updatedAt") },
+    ...(row.reconcileReason ? [{ label: "未知原因", value: text(row.reconcileReason), mono: true, wide: true }] : []),
+    { label: "用户 ID", value: text(row.userId), mono: true, wide: true },
+    { label: "请求 ID", value: text(row.requestId), mono: true, wide: true },
+    { label: "记录 ID", value: text(row.id), mono: true, wide: true },
+    { label: "渠道 ID", value: text(row.channelId), mono: true, wide: true },
+  ];
+});
+
+async function openUsageDetail(row: Record<string, unknown>) {
+  lastUsageDetailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  usageDetail.value = row as unknown as SsoAdminUsageItem;
+  await nextTick();
+  focusFirstAction(usageDetailDialogRef.value);
+}
+
+async function closeUsageDetail() {
+  usageDetail.value = null;
+  await nextTick();
+  lastUsageDetailTrigger?.focus();
+}
+
+function handleUsageDetailKeydown(event: KeyboardEvent) {
+  trapDialogKeydown(event, usageDetailDialogRef.value, () => void closeUsageDetail());
+}
+
+async function openEditorModal() {
+  lastEditorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  editorModalOpen.value = true;
+  await nextTick();
+  focusFirstAction(editorDialogRef.value);
+}
+
+async function closeEditorModal() {
+  if (saving.value) return;
+  editorModalOpen.value = false;
+  errorMessage.value = "";
+  await nextTick();
+  lastEditorTrigger?.focus();
+}
+
+function isResolvableUsage(row: Record<string, unknown>) {
+  return activeSection.value === "usage" && row.resolvable === true;
+}
+
+function handleRowClick(row: Record<string, unknown>) {
+  if (saving.value) return;
+  if (isEditableListSection.value) selectRowForEdit(row);
+  else if (isResolvableUsage(row)) void openUsageResolveModal(row);
+}
+
+async function openUsageResolveModal(row: Record<string, unknown>) {
+  clearBanners();
+  lastUsageResolveTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  usageResolveTarget.value = row as unknown as SsoAdminUsageItem;
+  usageResolveDecision.value = "release";
+  usageResolveNote.value = "";
+  usageResolveError.value = "";
+  usageResolveModalOpen.value = true;
+  await nextTick();
+  focusFirstAction(usageResolveDialogRef.value);
+}
+
+async function closeUsageResolveModal() {
+  if (saving.value) return;
+  usageResolveModalOpen.value = false;
+  usageResolveError.value = "";
+  await nextTick();
+  lastUsageResolveTrigger?.focus();
+}
+
+async function submitUsageResolve() {
+  const target = usageResolveTarget.value;
+  if (saving.value || !target) return;
+  usageResolveError.value = "";
+  saving.value = true;
+  setNavigationBlocked(true);
+  usageResolveDialogRef.value?.focus();
+  try {
+    await ssoAdminApi.save("usage", {
+      action: "resolve",
+      usageId: target.id,
+      decision: usageResolveDecision.value,
+      note: usageResolveNote.value.trim(),
+    });
+    usageResolveModalOpen.value = false;
+    noticeMessage.value = "未知用量已处置。";
+    await loadSection(true);
+    await nextTick();
+    if (lastUsageResolveTrigger?.isConnected) lastUsageResolveTrigger.focus();
+    else pageHeadingRef.value?.focus();
+  } catch (err) {
+    usageResolveError.value = err instanceof Error ? err.message : "处置失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+    if (usageResolveModalOpen.value) {
+      await nextTick();
+      focusFirstAction(usageResolveDialogRef.value);
+    }
+  }
+}
+
+function handleUsageResolveKeydown(event: KeyboardEvent) {
+  trapDialogKeydown(event, usageResolveDialogRef.value, () => void closeUsageResolveModal());
+}
+
+function selectRowForEdit(row: Record<string, unknown>) {
+  clearBanners();
+  applyRowToForm(row);
+  void openEditorModal();
+}
+
+function startCreateNew() {
+  if (!supportsCreateNew.value || loading.value || saving.value) return;
+  clearBanners();
+  initDefaultFormForSection(activeSection.value);
+  void openEditorModal();
+}
+
+function openSingletonEditor(mode: "config" | "adjust" = "config") {
+  clearBanners();
+  populateSingletonForm(activeSection.value, singletonData.value);
+  pointsEditorMode.value = mode;
+  void openEditorModal();
+}
+
+function handleClientIdPresetChange() {
+  const cid = formState.clientId as SsoAdminClientId;
+  if (cid === "codaDesktop") {
+    formState.redirectUrisText = "http://127.0.0.1/oidc/callback";
+    formState.allowedTenants = ["coda", "siteA", "siteB"];
+    formState.rotateSecret = false;
+  } else if (cid === "codaWorkbench") {
+    formState.allowedTenants = ["coda", "siteA", "siteB"];
+  } else {
+    formState.allowedTenants = ["coda"];
+  }
+}
+
+function toggleClientTenant(tenantId: SsoAdminTenantId) {
+  const current: SsoAdminTenantId[] = Array.isArray(formState.allowedTenants) ? [...formState.allowedTenants] : [];
+  const idx = current.indexOf(tenantId);
+  if (idx >= 0) {
+    if (current.length > 1) current.splice(idx, 1);
+  } else {
+    current.push(tenantId);
+  }
+  formState.allowedTenants = current;
+}
+
+function splitLines(raw: unknown): string[] {
+  return String(raw ?? "")
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function buildPayloadForSection(section: SsoAdminSection): Record<string, unknown> {
+  switch (section) {
+    case "users":
+      return {
+        userId: String(formState.userId ?? "").trim(),
+        displayName: String(formState.displayName ?? "").trim(),
+        status: formState.status,
+        role: formState.role,
+      };
+    case "packages": {
+      const payload: Record<string, unknown> = {
+        name: String(formState.name ?? "").trim(),
+        amountCents: String(formState.amountCents ?? "").trim(),
+        points: String(formState.points ?? "").trim(),
+        bonusPoints: String(formState.bonusPoints ?? "0").trim(),
+        sortOrder: Math.trunc(Number(formState.sortOrder ?? 0)),
+        enabled: Boolean(formState.enabled),
+      };
+      if (formState.id) payload.id = String(formState.id).trim();
+      return payload;
+    }
+    case "models": {
+      let parsedSpecs: unknown = {};
+      const rawSpecs = String(formState.specsJson ?? "").trim();
+      if (rawSpecs) {
+        try {
+          parsedSpecs = JSON.parse(rawSpecs);
+        } catch {
+          throw new Error("模型能力规格 specs 必须是合法的 JSON 格式");
+        }
+      }
+      if (!parsedSpecs || typeof parsedSpecs !== "object" || Array.isArray(parsedSpecs)) {
+        throw new Error("模型能力规格 specs 必须是一个 JSON 对象");
+      }
+      if (!selectedRowKey.value) throw new Error("请选择服务端提供的模型进行编辑");
+      const specsRecord: Record<string, unknown> = { ...(parsedSpecs as Record<string, unknown>) };
+      if (Object.prototype.hasOwnProperty.call(specsRecord, "specPricing")) {
+        throw new Error("模型能力规格不能包含价格配置");
+      }
+      return {
+        modelId: selectedRowKey.value,
+        label: String(formState.label ?? "").trim(),
+        mediaType: formState.mediaType,
+        defaultMaxTokens: Math.trunc(Number(formState.defaultMaxTokens ?? 4096)),
+        enabled: Boolean(formState.enabled),
+        specs: specsRecord,
+      };
+    }
+    case "channels": {
+      const payload: Record<string, unknown> = {
+        name: String(formState.name ?? "").trim(),
+        baseUrl: String(formState.baseUrl ?? "").trim(),
+        models: splitLines(formState.modelsText),
+        weight: Math.trunc(Number(formState.weight ?? 1)),
+        priority: Math.trunc(Number(formState.priority ?? 0)),
+        downloadOrigins: splitLines(formState.downloadOriginsText),
+        enabled: Boolean(formState.enabled),
+      };
+      if (formState.id) payload.id = String(formState.id).trim();
+      const rawKey = String(formState.apiKey ?? "").trim();
+      if (rawKey) payload.apiKey = rawKey;
+      const rawAccessToken = String(formState.accessToken ?? "").trim();
+      if (rawAccessToken) payload.accessToken = rawAccessToken;
+      return payload;
+    }
+    case "mail": {
+      const payload: Record<string, unknown> = {
+        apiBaseUrl: String(formState.apiBaseUrl ?? "").trim(),
+        from: String(formState.from ?? "").trim(),
+      };
+      const rawKey = String(formState.apiKey ?? "").trim();
+      if (rawKey) payload.apiKey = rawKey;
+      return payload;
+    }
+    case "turnstile": {
+      const payload: Record<string, unknown> = {
+        enabled: Boolean(formState.enabled),
+        siteKey: String(formState.siteKey ?? "").trim(),
+      };
+      const rawSecret = String(formState.secretKey ?? "").trim();
+      if (rawSecret) payload.secretKey = rawSecret;
+      return payload;
+    }
+    case "registration":
+      return {
+        enabled: Boolean(formState.enabled),
+      };
+    case "relay":
+      return {
+        mode: formState.mode === "worker" ? "worker" : "server",
+        workerOrigin: String(formState.workerOrigin ?? "").trim(),
+      };
+    case "payment": {
+      const payload: Record<string, unknown> = {
+        enabled: Boolean(formState.enabled),
+        gatewayOrigin: String(formState.gatewayOrigin ?? "").trim(),
+        pid: String(formState.pid ?? "").trim(),
+      };
+      const rawKey = String(formState.merchantKey ?? "").trim();
+      if (rawKey) payload.merchantKey = rawKey;
+      return payload;
+    }
+    case "clients": {
+      const clientId = formState.clientId as SsoAdminClientId;
+      const payload: Record<string, unknown> = {
+        clientId,
+        name: String(formState.name ?? "").trim(),
+        redirectUris: clientId === "codaDesktop" ? ["http://127.0.0.1/oidc/callback"] : splitLines(formState.redirectUrisText),
+        postLogoutRedirectUris: splitLines(formState.postLogoutRedirectUrisText),
+        enabled: Boolean(formState.enabled),
+        rotateSecret: clientId === "codaDesktop" ? false : Boolean(formState.rotateSecret),
+      };
+      if (clientId === "codaWorkbench" || clientId === "codaDesktop") {
+        payload.allowedScopes = Array.isArray(formState.allowedScopes) && formState.allowedScopes.length ? formState.allowedScopes : ["openid", "profile", "email", "offline_access", "coda.gateway", "coda.workbench"];
+        payload.allowedTenants = Array.isArray(formState.allowedTenants) && formState.allowedTenants.length
+          ? formState.allowedTenants
+          : ["coda"];
+      }
+      return payload;
+    }
+    default:
+      return {};
+  }
+}
+
+async function loadSection(preserveSelection = false) {
+  const revision = ++sectionLoadRevision;
+  loading.value = true;
+  const sec = activeSection.value;
+  const singleton = isSingletonSection.value;
+  try {
+    const [data, extraChannels] = await Promise.all([
+      ssoAdminApi.read<Record<string, any>>(sec, {
+        limit: isPaginatedSection.value ? pageLimit.value : undefined,
+        offset: isPaginatedSection.value ? pageOffset.value : undefined,
+        tenant: sec === "users" && filterTenant.value ? filterTenant.value : undefined,
+        userId: (sec === "orders" || sec === "usage" || sec === "ledger") && filterUserId.value ? filterUserId.value : undefined,
+        state: (sec === "orders" || sec === "usage") && filterState.value ? filterState.value : undefined,
+        orderId: sec === "payNotifications" && filterOrderId.value ? filterOrderId.value : undefined,
+      }),
+      sec === "models" ? ssoAdminApi.read<{ items?: SsoAdminChannelItem[] }>("channels").catch(() => null) : Promise.resolve(null),
+    ]);
+    if (revision !== sectionLoadRevision || sec !== activeSection.value) return;
+    if (data.pricingSync && typeof data.pricingSync === "object") {
+      const ps = data.pricingSync as SsoAdminPricingSyncSummary;
+      const keepDraft = pricingSourceDraftInitialized.value && hasUnsavedPricingSourceChanges.value;
+      pricingSyncState.value = ps;
+      savedPricingSourceBaseline.value = {
+        sourceChannelId: ps.sourceChannelId ?? "",
+        pointsPerUsd: ps.pointsPerUsd || "1",
+        categoryGroups: { ...ps.categoryGroups },
+      };
+      if (!keepDraft) {
+        pricingSourceChannelInput.value = ps.sourceChannelId ?? "";
+        pricingSourceRateInput.value = ps.pointsPerUsd || "1";
+        pricingSourceCategoryGroupsInput.value = { ...ps.categoryGroups };
+        pricingSourceDraftInitialized.value = true;
+      }
+      if (!keepDraft) {
+        pricingGroupsRevision++;
+        pricingGroupsChannelId.value = "";
+        pricingSourceCategoryReports.value = [];
+        loadingPricingGroups.value = false;
+        pricingGroupsError.value = "";
+      }
+    }
+    if (sec === "models" && extraChannels && Array.isArray(extraChannels.items)) {
+      channelOptions.value = extraChannels.items;
+    } else if (sec === "channels" && Array.isArray(data.items)) {
+      channelOptions.value = data.items as SsoAdminChannelItem[];
+    }
+    if (singleton) {
+      singletonData.value = data;
+      tableRows.value = [];
+      populateSingletonForm(sec, data);
+    } else {
+      const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
+      tableRows.value = sec === "models"
+        ? items.filter(item => item.pricingSyncStatus === "synced" || item.pricingSyncStatus === "stale")
+        : items;
+      singletonData.value = {};
+      if (preserveSelection && selectedRowKey.value) {
+        const matched = tableRows.value.find(r => rowKey(r) === selectedRowKey.value);
+        if (matched) {
+          applyRowToForm(matched);
+          return;
+        }
+      }
+      initDefaultFormForSection(sec);
+    }
+  } catch (err) {
+    if (revision === sectionLoadRevision && sec === activeSection.value) {
+      errorMessage.value = err instanceof Error ? err.message : "加载模块数据失败";
+    }
+  } finally {
+    if (revision === sectionLoadRevision) loading.value = false;
+  }
+}
+
+function handleNavToggle(event: Event) {
+  navOpen.value = (event.target as HTMLDetailsElement).open;
+}
+
+function handleViewportChange(event: MediaQueryListEvent) {
+  navOpen.value = !event.matches;
+}
+
+function switchSection(event: MouseEvent, section: SsoAdminSection) {
+  if (saving.value) {
+    event.preventDefault();
+    return;
+  }
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (activeSection.value === section) return;
+  navigate(`/sso/admin/${section}`);
+}
+
+async function reloadCurrentSection() {
+  clearBanners();
+  await loadSection(true);
+}
+
+async function applyFilters() {
+  clearBanners();
+  pageOffset.value = 0;
+  await loadSection(false);
+}
+
+async function resetFilters() {
+  clearBanners();
+  filterTenant.value = "";
+  filterUserId.value = "";
+  filterOrderId.value = "";
+  filterState.value = "";
+  pageOffset.value = 0;
+  await loadSection(false);
+}
+
+async function changePage(deltaPages: number) {
+  const nextOffset = Math.max(0, pageOffset.value + deltaPages * pageLimit.value);
+  if (nextOffset === pageOffset.value) return;
+  clearBanners();
+  pageOffset.value = nextOffset;
+  await loadSection(false);
+}
+
+async function handlePricingSourceChannelSelectChange() {
+  const revision = ++pricingGroupsRevision;
+  const sourceId = pricingSourceChannelInput.value.trim();
+  pricingSourceCategoryGroupsInput.value = {};
+  pricingGroupsChannelId.value = "";
+  pricingSourceCategoryReports.value = [];
+  pricingGroupsError.value = "";
+  loadingPricingGroups.value = false;
+  if (!sourceId) {
+    setNavigationBlocked(false);
+    return;
+  }
+  if (sourceId === pricingSyncState.value?.sourceChannelId) {
+    pricingSourceCategoryGroupsInput.value = { ...savedPricingSourceBaseline.value?.categoryGroups };
+    setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value);
+    return;
+  }
+  loadingPricingGroups.value = true;
+  setNavigationBlocked(true);
+  try {
+    const catalog = await ssoAdminApi.previewChannel(sourceId);
+    if (revision !== pricingGroupsRevision || sourceId !== pricingSourceChannelInput.value) return;
+    pricingSourceCategoryReports.value = catalog.categoryGroups;
+    pricingGroupsChannelId.value = sourceId;
+  } catch (err) {
+    if (revision === pricingGroupsRevision) {
+      pricingGroupsError.value = err instanceof Error ? err.message : "读取计费分组失败，请重新选择渠道重试";
+    }
+  } finally {
+    if (revision === pricingGroupsRevision) {
+      loadingPricingGroups.value = false;
+      setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value);
+    }
+  }
+}
+
+function resetPricingSourceDraft() {
+  pricingGroupsRevision++;
+  pricingGroupsChannelId.value = "";
+  pricingSourceCategoryReports.value = [];
+  loadingPricingGroups.value = false;
+  pricingGroupsError.value = "";
+  const base = savedPricingSourceBaseline.value;
+  const ps = pricingSyncState.value;
+  pricingSourceChannelInput.value = base?.sourceChannelId ?? ps?.sourceChannelId ?? "";
+  pricingSourceRateInput.value = base?.pointsPerUsd ?? ps?.pointsPerUsd ?? "1";
+  pricingSourceCategoryGroupsInput.value = { ...(base?.categoryGroups ?? ps?.categoryGroups) };
+  setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value);
+}
+
+async function submitPricingSourceConfig() {
+  if (loading.value || syncingPricingSource.value || saving.value || loadingPricingGroups.value) return;
+  if (!/^[1-9][0-9]{0,9}$/.test(pricingSourceRateInput.value)) {
+    errorMessage.value = "每 1 美元折算积分必须是 1 到 1000000000 之间的正整数（默认 1，即 1 积分 = 500000 quota）";
+    return;
+  }
+  clearBanners();
+  syncingPricingSource.value = true;
+  setNavigationBlocked(true);
+  try {
+    const sourceId = pricingSourceChannelInput.value.trim() ? pricingSourceChannelInput.value.trim() : null;
+    const categoryGroups = sourceId ? { ...pricingSourceCategoryGroupsInput.value } : {};
+    const res = await ssoAdminApi.setPricingSource(sourceId, pricingSourceRateInput.value, categoryGroups);
+    pricingSyncState.value = res.pricingSync;
+    savedPricingSourceBaseline.value = {
+      sourceChannelId: res.pricingSync.sourceChannelId ?? "",
+      pointsPerUsd: res.pricingSync.pointsPerUsd || "1",
+      categoryGroups: { ...res.pricingSync.categoryGroups },
+    };
+    pricingSourceChannelInput.value = res.pricingSync.sourceChannelId ?? "";
+    pricingSourceRateInput.value = res.pricingSync.pointsPerUsd || "1";
+    pricingSourceCategoryGroupsInput.value = { ...res.pricingSync.categoryGroups };
+    pricingSourceDraftInitialized.value = true;
+    await loadSection(true);
+    if (!sourceId) {
+      noticeMessage.value = "已解除定价来源绑定，当前不提供 Coda Bot 模型。";
+    } else if (res.pricingSync.syncStatus === "succeeded" || res.pricingSync.syncStatus === "partial") {
+      const counts = res.pricingSync.counts;
+      noticeMessage.value = `定价来源与分类计费分组已保存：已列出 ${counts.listed} 个模型，可路由 ${counts.routable} 个，未配渠道 ${counts.unrouted} 个。`;
+    } else {
+      errorMessage.value = res.pricingSync.lastError || "同步默认定价来源失败，已保留最近一次可验证价格";
+    }
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "更新默认定价来源失败";
+  } finally {
+    syncingPricingSource.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+async function triggerSyncPricingNow() {
+  if (syncingPricingSource.value || saving.value || hasUnsavedPricingSourceChanges.value) return;
+  clearBanners();
+  syncingPricingSource.value = true;
+  setNavigationBlocked(true);
+  try {
+    const res = await ssoAdminApi.syncPricingNow();
+    pricingSyncState.value = res.pricingSync;
+    await loadSection(true);
+    if (res.pricingSync.syncStatus === "succeeded" || res.pricingSync.syncStatus === "partial") {
+      const counts = res.pricingSync.counts;
+      noticeMessage.value = `已完成同步：已列出 ${counts.listed} 个模型，可路由 ${counts.routable} 个，未配渠道 ${counts.unrouted} 个。`;
+    } else {
+      errorMessage.value = res.pricingSync.lastError || "立即同步失败，已保留最近一次可验证价格";
+    }
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "立即同步失败";
+  } finally {
+    syncingPricingSource.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+async function openChannelSyncModal(row: Record<string, unknown>) {
+  if (syncingChannel.value) return;
+  const accessTokenLast4 = String(row.accessTokenLast4 ?? "");
+  if (!accessTokenLast4 || accessTokenLast4 === "invalid") {
+    clearBanners();
+    errorMessage.value = "请先点击编辑并保存该渠道的有效访问令牌，再同步模型。";
+    return;
+  }
+  clearBanners();
+  lastSyncTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  syncChannelId.value = String(row.id);
+  syncChannelName.value = String(row.name ?? row.id);
+  selectedRowKey.value = syncChannelId.value;
+  channelCatalog.value = null;
+  selectedSyncModels.value = {};
+  syncError.value = "";
+  syncModalOpen.value = true;
+  await nextTick();
+  focusFirstAction(syncDialogRef.value);
+  await loadChannelCatalog();
+}
+
+async function loadChannelCatalog() {
+  if (syncingChannel.value || !syncModalOpen.value) return;
+  channelCatalog.value = null;
+  selectedSyncModels.value = {};
+  syncingChannel.value = true;
+  syncError.value = "";
+  setNavigationBlocked(true);
+  try {
+    const catalog = await ssoAdminApi.previewChannel(syncChannelId.value);
+    channelCatalog.value = catalog;
+    const selected: Record<string, boolean> = {};
+    for (const model of catalog.models) selected[model.modelId] = true;
+    selectedSyncModels.value = selected;
+  } catch (err) {
+    syncError.value = err instanceof Error ? err.message : "读取可绑定模型失败";
+  } finally {
+    syncingChannel.value = false;
+    setNavigationBlocked(false);
+    await nextTick();
+    if (syncModalOpen.value) focusFirstAction(syncDialogRef.value);
+  }
+}
+
+function toggleAllSyncModels(selected: boolean) {
+  const next = { ...selectedSyncModels.value };
+  for (const model of channelCatalog.value?.models ?? []) {
+    next[model.modelId] = selected;
+  }
+  selectedSyncModels.value = next;
+}
+
+async function applyChannelSync() {
+  if (syncingChannel.value || !channelCatalog.value) return;
+  const modelIds = channelCatalog.value.models.filter(model => selectedSyncModels.value[model.modelId] === true).map(model => model.modelId);
+  if (!modelIds.length) return;
+  syncingChannel.value = true;
+  syncError.value = "";
+  setNavigationBlocked(true);
+  try {
+    const result = await ssoAdminApi.syncChannel(syncChannelId.value, modelIds);
+    syncModalOpen.value = false;
+    noticeMessage.value = `已绑定 ${result.boundCount} 个模型，渠道共绑定 ${result.models.length} 个模型。`;
+    await loadSection(true);
+    await nextTick();
+    lastSyncTrigger?.focus();
+  } catch (err) {
+    syncError.value = err instanceof Error ? err.message : "绑定模型失败";
+  } finally {
+    syncingChannel.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+function openCategoryGroupDialog() {
+  lastCategoryGroupTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  categoryGroupDraft.value = Object.fromEntries(
+    categoryGroupReports.value.map(report => [report.categoryId, [...draftGroupsOf(report, pricingSourceCategoryGroupsInput.value)]]),
+  );
+  categoryGroupDialogOpen.value = true;
+  void nextTick(() => focusFirstAction(categoryGroupDialogRef.value));
+}
+
+async function closeCategoryGroupDialog() {
+  categoryGroupDialogOpen.value = false;
+  await nextTick();
+  lastCategoryGroupTrigger?.focus();
+}
+
+function confirmCategoryGroupDialog() {
+  if (categoryGroupDraftHasConflict.value) return;
+  // 只覆盖弹层中列出的分类；其他已保存分类的选择原样保留。
+  const next = { ...pricingSourceCategoryGroupsInput.value };
+  for (const report of categoryGroupReports.value) {
+    // 整个分类已无可选分组：移除失效的保存值；否则点击确定即显式保存该分类勾选的分组（含空数组）。
+    if (!report.options.length) {
+      delete next[report.categoryId];
+      continue;
+    }
+    const optionIds = report.options.map(option => option.id);
+    next[report.categoryId] = (categoryGroupDraft.value[report.categoryId] ?? []).filter(id => optionIds.includes(id));
+  }
+  pricingSourceCategoryGroupsInput.value = next;
+  void closeCategoryGroupDialog();
+}
+
+function handleCategoryGroupDialogKeydown(event: KeyboardEvent) {
+  trapDialogKeydown(event, categoryGroupDialogRef.value, () => void closeCategoryGroupDialog());
+}
+
+async function closeChannelSyncModal() {
+  if (syncingChannel.value) return;
+  syncModalOpen.value = false;
+  syncError.value = "";
+  await nextTick();
+  lastSyncTrigger?.focus();
+}
+
+function handleSyncDialogKeydown(event: KeyboardEvent) {
+  trapDialogKeydown(event, syncDialogRef.value, () => void closeChannelSyncModal());
+}
+
+async function submitSave() {
+  if (saving.value) return;
+  clearBanners();
+  saving.value = true;
+  setNavigationBlocked(true);
+  const sec = activeSection.value;
+  try {
+    const payload = buildPayloadForSection(sec);
+    const res = await ssoAdminApi.save<Record<string, any>>(sec, payload);
+    const issuedSecret = sec === "clients" && typeof res?.clientSecret === "string" && res.clientSecret
+      ? { clientId: String(res.clientId ?? payload.clientId ?? ""), secret: res.clientSecret }
+      : null;
+    if (res && typeof res === "object") {
+      const savedKey = rowKey(res);
+      if (savedKey) selectedRowKey.value = savedKey;
+    }
+    await loadSection(true);
+    editorModalOpen.value = false;
+    noticeMessage.value = "保存成功。";
+    if (issuedSecret) {
+      lastFocusedElement = lastEditorTrigger;
+      issuedSecretModal.value = issuedSecret;
+      await nextTick();
+      focusFirstAction(secretDialogRef.value);
+    } else {
+      await nextTick();
+      lastEditorTrigger?.focus();
+    }
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "保存失败";
+  } finally {
+    saving.value = false;
+    if (!issuedSecretModal.value) setNavigationBlocked(false);
+  }
+}
+
+async function submitPointsConfig() {
+  if (saving.value) return;
+  clearBanners();
+  saving.value = true;
+  setNavigationBlocked(true);
+  try {
+    const rawExpiry = String(formState.expiryDays ?? "").trim();
+    let expiryDays: number | null = null;
+    if (rawExpiry !== "") {
+      const parsed = Number(rawExpiry);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+        throw new Error("积分有效天数必须是 1 到 3650 之间的正整数，或留空表示永久有效");
+      }
+      expiryDays = parsed;
+    }
+    await ssoAdminApi.save("points", {
+      action: "config",
+      pointsPerYuan: String(formState.pointsPerYuan ?? "").trim(),
+      registerGift: String(formState.registerGift ?? "").trim(),
+      expiryDays,
+    });
+    await loadSection(false);
+    editorModalOpen.value = false;
+    noticeMessage.value = "积分规则配置已保存。";
+    await nextTick();
+    lastEditorTrigger?.focus();
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "保存积分规则失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+async function submitPointsAdjust() {
+  if (saving.value) return;
+  clearBanners();
+  saving.value = true;
+  setNavigationBlocked(true);
+  try {
+    const res = await ssoAdminApi.save<{ balanceAfter: string; delta: string; idempotent: boolean }>("points", {
+      action: "adjust",
+      userId: adjustState.userId.trim(),
+      delta: adjustState.delta.trim(),
+      note: adjustState.note.trim(),
+      requestId: adjustState.requestId,
+    });
+    adjustState.delta = "";
+    adjustState.note = "";
+    adjustState.requestId = generateUuid();
+    editorModalOpen.value = false;
+    noticeMessage.value = `调账已完成，当前积分余额：${res.balanceAfter}${res.idempotent ? "（幂等重放）" : ""}`;
+    await nextTick();
+    lastEditorTrigger?.focus();
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "执行积分调账失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+function handleEditorDialogKeydown(event: KeyboardEvent) {
+  trapDialogKeydown(event, editorDialogRef.value, () => void closeEditorModal());
+}
+
+function handleDialogKeydown(event: KeyboardEvent) {
+  trapDialogKeydown(event, secretDialogRef.value, () => void closeSecretModal());
+}
+
+async function closeSecretModal() {
+  issuedSecretModal.value = null;
+  setNavigationBlocked(false);
+  await nextTick();
+  lastFocusedElement?.focus();
+}
+
+watch(() => props.section, section => {
+  if (activeSection.value === section) return;
+  editorModalOpen.value = false;
+  syncModalOpen.value = false;
+  usageResolveModalOpen.value = false;
+  usageDetail.value = null;
+  channelCatalog.value = null;
+  selectedSyncModels.value = {};
+  pointsEditorMode.value = "config";
+  clearBanners();
+  activeSection.value = section;
+  if (mobileNav.matches) navOpen.value = false;
+  pageOffset.value = 0;
+  filterTenant.value = "";
+  filterUserId.value = "";
+  filterOrderId.value = "";
+  filterState.value = "";
+  modelGroupFilter.value = "";
+  tableRows.value = [];
+  singletonData.value = {};
+  initDefaultFormForSection(section);
+  void loadSection(false);
+  window.scrollTo({ top: 0 });
+  void nextTick(() => pageHeadingRef.value?.focus());
+}, { flush: "sync" });
+
+onMounted(() => {
+  mobileNav.addEventListener("change", handleViewportChange);
+  document.title = `${currentSectionMeta.value.label} · Coda Bot 管理后台`;
+  initDefaultFormForSection(activeSection.value);
+  loadSection(false);
+});
+
+onUnmounted(() => {
+  sectionLoadRevision++;
+  pricingGroupsRevision++;
+  setRouterNavigationBlocked(false);
+  mobileNav.removeEventListener("change", handleViewportChange);
+});
+
+watch(currentSectionMeta, meta => {
+  document.title = `${meta.label} · Coda Bot 管理后台`;
+});
+</script>
+
+<style lang="scss" scoped>
+.adminShell {
+  --adminTopbarHeight: 56px;
+  width: 100%;
+  min-height: 100dvh;
+}
+
+.adminTopbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8) var(--uiSpace16);
+  min-height: var(--adminTopbarHeight);
+  padding: var(--uiSpace8) var(--uiSpace32);
+  background: var(--uiBgSurface);
+  border-bottom: 1px solid var(--uiBorderSubtle);
+}
+
+.adminTopbarTitle {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.adminTopbarTitle h1 {
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.adminBody {
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: var(--uiSpace24) var(--uiSpace32) var(--uiSpace48);
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: var(--uiSpace32);
+  align-items: start;
+}
+
+.adminSidebar {
+  position: sticky;
+  top: calc(var(--adminTopbarHeight) + var(--uiSpace24));
+  align-self: start;
+  max-height: calc(100dvh - var(--adminTopbarHeight) - var(--uiSpace48));
+  overflow-y: auto;
+}
+
+.adminNavCard {
+  padding: 0;
+}
+
+.adminNavDisclosure > summary {
+  display: none;
+}
+
+.adminNavGrid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace24);
+}
+
+.adminNavGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+}
+
+.adminNavGroupLabel {
+  padding: 0 var(--uiSpace12);
+  color: var(--uiTextTertiary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 16px;
+}
+
+.adminNavPills {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+.navPillButton {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: var(--uiSpace8) var(--uiSpace12);
+  border-radius: var(--uiRadiusSm);
+  color: var(--uiTextSecondary);
+  background: transparent;
+  font-size: 13px;
+  line-height: 20px;
+  text-decoration: none;
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+.navPillButton:hover,
+.navPillButton:focus-visible {
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  text-decoration: none;
+}
+
+.activeNavPill {
+  background: var(--uiBrandTint);
+  color: var(--uiBrandText);
+  font-weight: 600;
+}
+
+.activeNavPill:hover,
+.activeNavPill:focus-visible {
+  background: var(--uiBrandTintStrong);
+  color: var(--uiBrandText);
+}
+
+.adminContentGrid {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace20);
+}
+
+.adminMainPane {
+  min-width: 0;
+}
+
+.editorDialogSurface .dialogHeader {
+  align-items: flex-start;
+}
+
+.editorDialogSurface .dialogHeader > div:first-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.filterBar {
+  align-items: stretch;
+  gap: var(--uiSpace16);
+}
+
+.filterControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+}
+
+.filterControls > label {
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+
+.filterActions {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.paginationBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--uiSpace12);
+}
+
+.pageStatus {
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+}
+
+.tableWrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--uiBorderSubtle);
+  border-radius: var(--uiRadiusMd);
+}
+
+.adminTable {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  text-align: left;
+}
+
+.adminTable th,
+.adminTable td {
+  padding: var(--uiSpace12) var(--uiSpace16);
+  border-bottom: 1px solid var(--uiBorderSubtle);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.adminTable th {
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.adminTable td {
+  height: 52px;
+}
+
+.adminTable tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.adminTable tbody tr:hover {
+  background: var(--uiFillSubtle);
+}
+
+.adminTable .codeBadge {
+  display: inline-block;
+  max-width: 280px;
+  padding: var(--uiSpace2) var(--uiSpace6);
+  font-size: 12px;
+  white-space: normal;
+}
+
+.adminTable button {
+  min-height: 30px;
+  padding: var(--uiSpace4) var(--uiSpace12);
+  font-size: 12px;
+}
+
+.tableActionButtons {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+}
+
+.editableRow {
+  cursor: pointer;
+}
+
+.adminTable tbody tr:focus-visible {
+  outline: 2px solid var(--uiBrand);
+  outline-offset: -2px;
+}
+
+.usageResolveSummary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--uiSpace8) var(--uiSpace16);
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.usageResolveSummary dt {
+  color: var(--uiTextSecondary);
+}
+
+.usageResolveSummary dd {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  overflow-wrap: anywhere;
+}
+
+.usageResolveLegend {
+  padding: 0;
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.usageResolveChoice {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--uiSpace8);
+  min-height: 44px;
+  color: var(--uiTextPrimary);
+}
+
+.usageResolveChoice input {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  flex: 0 0 18px;
+  padding: 0;
+  accent-color: var(--uiBrand);
+}
+
+.selectedRow,
+.adminTable tbody .selectedRow:hover {
+  background: var(--uiBrandTint);
+}
+
+.emptyCell {
+  padding: var(--uiSpace32);
+  color: var(--uiTextTertiary);
+  text-align: center;
+}
+
+.summaryDlGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--uiSpace12);
+}
+
+.summaryCardItem {
+  min-width: 0;
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--uiSpace6);
+  text-align: left;
+}
+
+.interactiveSummaryCard:hover:not(:disabled) {
+  background: var(--uiFillDefault);
+}
+
+.summaryCardItem .codeBadge {
+  padding: 0;
+  background: transparent;
+  font-family: var(--uiFontSans);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.switchGroup {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--uiSpace8) var(--uiSpace16);
+}
+
+.channelSyncDialog {
+  max-width: 860px;
+}
+
+.categoryGroupDialog {
+  max-width: 760px;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.groupPickerHeader {
+  padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace16) var(--uiSpace24);
+  border-bottom: 1px solid var(--uiBorderSubtle);
+}
+
+.groupPickerBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--uiSpace20) var(--uiSpace24) var(--uiSpace24);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace24);
+}
+
+.groupCategory {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.groupCategoryHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+}
+
+.groupCategoryHead h4 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--uiTextPrimary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.groupCategoryHead span {
+  flex-shrink: 0;
+  color: var(--uiTextTertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.groupOptionGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--uiSpace8);
+}
+
+.groupOption {
+  min-width: 0;
+  min-height: 64px;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace12) var(--uiSpace16);
+  border: 1px solid transparent;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextPrimary);
+  cursor: pointer;
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), border-color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+.groupOption:hover:not(:has(> input:disabled)) {
+  background: var(--uiFillDefault);
+}
+
+.groupOption:has(> input:focus-visible) {
+  outline: 2px solid var(--uiBrand);
+  outline-offset: 2px;
+}
+
+.groupOptionChecked,
+.groupOptionChecked:hover:not(:has(> input:disabled)) {
+  border-color: var(--uiBorderControl);
+  background: var(--uiBgElevated);
+}
+
+.groupOptionConflict,
+.groupOptionConflict:hover:not(:has(> input:disabled)) {
+  border-color: var(--uiDangerIcon);
+  background: var(--uiDangerTint);
+}
+
+.groupOption:has(> input:disabled) {
+  cursor: not-allowed;
+  color: var(--uiTextDisabled);
+}
+
+.groupOption > input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: var(--uiSpace2) 0 0;
+  padding: 0;
+  accent-color: var(--uiBrandFill);
+  cursor: inherit;
+}
+
+.groupOption > input[type="checkbox"]:disabled {
+  opacity: 0.5;
+}
+
+.groupOptionText {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+.groupOptionName,
+.groupOptionDesc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.groupOptionName {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.groupOptionDesc {
+  color: var(--uiTextSecondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.groupOption:has(> input:disabled) .groupOptionDesc {
+  color: var(--uiTextDisabled);
+}
+
+.groupOptionHint {
+  color: var(--uiTextTertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.groupOptionConflict .groupOptionHint {
+  color: var(--uiDangerText);
+  font-weight: 500;
+}
+
+.groupOptionRatio {
+  padding: var(--uiSpace2) var(--uiSpace8);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBgElevated);
+  color: var(--uiTextSecondary);
+  font-family: var(--uiFontMono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.groupOptionChecked .groupOptionRatio {
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+}
+
+.groupOptionConflict .groupOptionRatio {
+  background: var(--uiBgElevated);
+}
+
+.groupPickerFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace16);
+  padding: var(--uiSpace16) var(--uiSpace24);
+  border-top: 1px solid var(--uiBorderSubtle);
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+}
+
+.groupPickerFooter strong {
+  color: var(--uiTextPrimary);
+  font-variant-numeric: tabular-nums;
+}
+
+.groupPickerFooter .buttonRow {
+  flex-wrap: nowrap;
+}
+
+.pricingSyncCard {
+  gap: var(--uiSpace16);
+}
+
+.pricingSyncHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+}
+
+.pricingSyncForm {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--uiSpace12);
+}
+
+.pricingSourceField {
+  flex: 1 1 240px;
+}
+
+.pricingRateField {
+  flex: 0 0 112px;
+}
+
+.pricingGroupField {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.pricingSyncForm button {
+  white-space: nowrap;
+}
+
+.pricingSyncActions {
+  flex: 0 0 auto;
+  margin-left: auto;
+  flex-wrap: nowrap;
+}
+
+.pricingSyncMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8) var(--uiSpace32);
+  margin: 0;
+  padding-top: var(--uiSpace16);
+  border-top: 1px solid var(--uiBorderSubtle);
+}
+
+.pricingSyncMeta > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--uiSpace8);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.pricingSyncMeta dt {
+  color: var(--uiTextSecondary);
+}
+
+.pricingSyncMeta dd {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.modelGroupFilter {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--uiSpace12);
+  white-space: nowrap;
+}
+
+.modelGroupFilter select {
+  width: auto;
+  min-width: 200px;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  padding: var(--uiSpace2) var(--uiSpace8);
+  border-radius: var(--uiRadiusFull);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.statusBadge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: var(--uiRadiusFull);
+  background: currentColor;
+}
+
+.toneSuccess {
+  background: var(--uiSuccessTint);
+  color: var(--uiSuccessText);
+}
+
+.toneWarning {
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+}
+
+.toneDanger {
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+}
+
+.toneInfo {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.toneNeutral {
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+}
+
+.stackedCell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stackedCell .mutedText {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.tableSwitch {
+  min-height: 0;
+}
+
+.tableSwitch :deep(.switchLabel) {
+  display: none;
+}
+
+.usageDetailDialog {
+  max-width: 600px;
+}
+
+.usageDetailList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--uiSpace12) var(--uiSpace20);
+  margin: 0;
+}
+
+.usageDetailList > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+.usageDetailList dt {
+  color: var(--uiTextSecondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.usageDetailList dd {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.usageDetailList .wideEntry {
+  grid-column: 1 / -1;
+}
+
+.usageDetailList .monoValue {
+  font-family: var(--uiFontMono);
+}
+
+.pricingSyncDisclosure {
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  padding: var(--uiSpace12) var(--uiSpace16);
+}
+
+.pricingSyncDisclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--uiTextPrimary);
+  cursor: pointer;
+}
+
+.pricingSyncDetailsBody {
+  margin-top: var(--uiSpace16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+}
+
+.pricingSyncSubBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+}
+
+.pricingSyncSubBlock h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--uiTextSecondary);
+}
+
+.syncToolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+}
+
+.syncSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+}
+
+.syncCategoryList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+}
+
+.syncGroupTable {
+  max-height: 220px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--uiSpace8);
+}
+
+.syncGroupRow {
+  min-width: 0;
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+}
+
+.syncGroupRow > div:first-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.syncGroupRow .codeBadge {
+  flex-shrink: 0;
+  padding: var(--uiSpace2) var(--uiSpace6);
+  font-size: 11px;
+}
+
+.syncModelGroups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace20);
+}
+
+.syncModelCategory {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.syncModelCategoryHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+}
+
+.syncModelCategoryHeader h4 {
+  margin: 0;
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.syncModelList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--uiSpace12);
+}
+
+.syncModelCard {
+  min-width: 0;
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+}
+
+.syncModelCard :deep(.switchLabel) {
+  overflow-wrap: anywhere;
+}
+
+.syncModelMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--uiSpace6);
+}
+
+.syncModelMeta .codeBadge {
+  padding: var(--uiSpace2) var(--uiSpace6);
+  font-size: 11px;
+}
+
+.fieldLegend {
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+}
+
+.dualFormsStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+}
+
+@media (max-width: 1280px) {
+  .adminTopbar {
+    padding-inline: var(--uiSpace24);
+  }
+
+  .adminBody {
+    padding-inline: var(--uiSpace24);
+    grid-template-columns: 208px minmax(0, 1fr);
+    gap: var(--uiSpace24);
+  }
+}
+
+@media (max-width: 1100px) {
+  .adminBody {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .adminSidebar {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .adminNavGrid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--uiSpace16);
+  }
+}
+
+@media (max-width: 760px) {
+  .adminTopbar {
+    padding: var(--uiSpace8) var(--uiSpace12);
+  }
+
+  .adminTopbar .buttonRow {
+    justify-content: flex-start;
+  }
+
+  .adminBody {
+    padding: var(--uiSpace16) var(--uiSpace12) calc(var(--uiSpace32) + env(safe-area-inset-bottom, 0px));
+    gap: var(--uiSpace16);
+  }
+
+  .adminMainPane {
+    padding: var(--uiSpace20) var(--uiSpace16);
+  }
+
+  .adminNavDisclosure > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace12);
+    min-height: 44px;
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillDefault);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .adminNavDisclosure > summary .mutedText {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .adminNavDisclosure > summary:focus-visible {
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowNode);
+  }
+
+  .adminNavDisclosure[open] > summary {
+    margin-bottom: var(--uiSpace16);
+  }
+
+  .adminNavGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--uiSpace16);
+  }
+
+  .navPillButton {
+    min-height: 44px;
+  }
+
+  .filterControls {
+    padding: var(--uiSpace12);
+  }
+
+  .filterControls > label {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .filterActions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .summaryDlGrid,
+  .syncGroupTable,
+  .syncModelList {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pricingSyncDisclosure > summary {
+    min-height: 44px;
+  }
+
+  .groupOptionGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .groupPickerHeader {
+    padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace12) var(--uiSpace20);
+  }
+
+  .groupPickerBody {
+    padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace20);
+  }
+
+  .groupPickerFooter {
+    padding: var(--uiSpace12) var(--uiSpace20) calc(var(--uiSpace12) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .pricingSourceField,
+  .pricingRateField,
+  .pricingGroupField {
+    flex: 1 1 100%;
+  }
+
+  .pricingSyncActions {
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .syncToolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .syncToolbar > button {
+    justify-self: start;
+  }
+
+  .syncSummary {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .tableActionButtons {
+    flex-wrap: wrap;
+  }
+
+  .adminTable button {
+    min-height: 44px;
+  }
+}
+</style>

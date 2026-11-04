@@ -1,0 +1,55 @@
+# Coda Bot Desktop Shell (`@coda/desktop`)
+
+`@coda/desktop` 是基于 Electrobun 的桌面端原生外壳，负责在单进程内装配并启动 `@coda/server`、管理主窗口 WebView、处理 `coda://` 自定义协议、提供剪贴板与原生另存为对话框，以及执行 macOS / Windows 桌面打包与自动更新。
+
+## 目录结构
+
+`src/` 下的一级目录与文件：
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/update/` | 桌面自动更新实现：`macArchive.ts` 负责 macOS 更新归档校验，`windowsUpdater.ts` 负责 Windows 两阶段更新与启动确认 |
+| `src/index.ts` | Electrobun 主进程入口，初始化数据目录、macOS 应用菜单、内嵌后端服务、主窗口 `BrowserWindow` 并挂载 `app.locals.desktop` |
+| `src/connection.ts` | 本地桌面网关与远程设备互联模式切换（`createDesktopConnection`） |
+| `src/protocol.ts` | 解析并校验 `coda://login`（账号登录回调）与 `coda://install`（插件安装）协议链接 |
+| `src/saveFile.ts` | 调用 macOS `osascript` 或 Windows `saveFileDialog.exe` 弹出系统另存为窗口，并以一次性令牌中转写入 |
+| `src/webviewRuntime.ts` | Windows 下通过 FFI 调用 `ElectrobunCore.dll` 绑定 WebView 运行时本地通信端口 |
+
+其他一级目录：
+
+- `scripts/`：桌面构建与发布脚本（`build.ts`、`prepareMacExtractor.ts`、`macDmg.ts`、`localizeMac.ts`、`macXcrun.ts`、`packageWindows.ts`、`release.ts`、`signUpdate.ts`、`version.ts`）
+- `native/`：Windows 原生辅助程序 C# 源码（`startupLauncher.cs`、`protocolLauncher.cs`、`saveFileDialog.cs`、`updateHelper.cs`）
+- `installer/`：Windows NSIS 安装器脚本与启动/WebView2 检查（`installer.nsi`、`webview2.nsh`、`initializeInstall.ts`、`checkRunning.cs`、`checkWebView2.cs`）
+- `assets/`：桌面应用图标资源
+
+## 模块边界
+
+- **调用关系**：作为桌面客户端宿主运行，进程内调用 [apps/desktop/server](../server/readme.md) 的 `@coda/server/app` 创建应用，静态托管 [apps/desktop/web](../web/readme.md) 构建产物，并通过 `app.locals.desktop` 向 `/api/desktop/*` 路由提供窗口激活、协议分发、剪贴板、目录选择、文件另存为与更新器能力。
+- **依赖的内部包**：`@coda/contracts`、`@coda/file`、`@coda/i18n`、`@coda/server`、`@coda/server-kit`。
+- **明确不做**：不单独实现业务 API 或 Agent 运行时；不把系统另存为对话框选出的绝对路径回传给前端页面（仅返回一次性 token）；不将用户配置与工作区数据保存在随应用更新被替换的目录中。
+
+## 开发与构建命令
+
+在 `apps/desktop/shell` 下执行（或使用 `bun run --cwd apps/desktop/shell <script>`）：
+
+- `bun run dev`：运行 `scripts/build.ts dev`，构建开发插件、前端与 MCP 并启动 Electrobun 开发窗口
+- `bun run build`：运行 `scripts/build.ts build`，构建生产插件、前端、MCP 与桌面客户端包
+- `bun run package`：运行 `scripts/build.ts package`，构建桌面客户端并生成安装包（Windows 下额外执行 `scripts/packageWindows.ts`）
+- `bun run typecheck`：运行 `scripts/build.ts typecheck` 执行 TypeScript 类型检查
+
+仓库根目录对应脚本：`bun run dev:desktop`、`bun run build:desktop`、`bun run package:desktop`、`bun run release:desktop`、`bun run sign:update`、`bun run version`、`bun run typecheck`。Apple Silicon macOS 首次执行生产构建前需显式运行 `bun apps/desktop/shell/scripts/prepareMacExtractor.ts`。
+
+## 关键约定
+
+- **单进程复用后端**：桌面端通过 `@coda/server/app` 在同一进程内复用后端服务，不额外启动 cluster（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录），更新安装不覆盖用户数据（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **构建 Origin 配置**：构建桌面应用时须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`（以及网关与工作台 Origin），不得把 `/sso/` 页面路径当作 Origin 或回退到旧域名（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
+- **本地清理与安装边界**：本地重装与构建清理只限本项目桌面 APP 与构建产物，必须保留数据库、工程、素材、凭据与配置（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
+- **文件操作规范**：自有脚本与运行时代码统一使用 `@coda/file`（及 `@coda/file/bun`）读写磁盘（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。
+
+## 相关文档
+
+- [开发与构建指南](../../../docs/development.md)
+- [模块边界说明](../../../docs/moduleBoundaries.md)
+- [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)
+- [跨端接力与工程清单](../../../docs/crossDeviceHandoff.md)

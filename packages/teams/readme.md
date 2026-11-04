@@ -1,0 +1,7 @@
+# Agent 团队子包目录（`packages/teams`）
+
+本目录存放基于 `@coda/teams-scaffold`（[../teamScaffold/readme.md](../teamScaffold/readme.md)）构建的多成员协作 Agent 团队子包，构建产物输出至 `build/agents/` 供 `subAgent` 工具或 A2A 服务调用。
+
+| 子目录 | 包名 | 职责 | 文档 |
+| --- | --- | --- | --- |
+| `storyboardTeam` | `@coda/team-storyboard` | 分镜创作团队示例，由 `director` 统筹、`writer` 编写、`reviewer` 审阅协同完成文字分镜整理 | [readme.md](./storyboardTeam/readme.md) |

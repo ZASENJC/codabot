@@ -1,0 +1,26 @@
+{
+  "name": "@coda/gateway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "routes": "bun src/core.ts",
+    "dev": "NODE_ENV=dev bun --watch src/index.ts",
+    "build": "bun scripts/build.ts",
+    "start": "bun ../../build/gateway/index.js",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@coda/billing": "workspace:*",
+    "@coda/identity": "workspace:*",
+    "@coda/media": "workspace:*",
+    "@coda/music": "workspace:*",
+    "@coda/providers": "workspace:*",
+    "@coda/server-kit": "workspace:*",
+    "@coda/sso-data": "workspace:*",
+    "express": "^5.2.1",
+    "zod": "^4.6.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6"
+  }
+}

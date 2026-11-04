@@ -1,0 +1,91 @@
+import { musicOperations } from "./operations";
+import { musicModelCapabilitiesSchema } from "./validation";
+import type { MusicModelCapabilities, MusicOperation } from "./types";
+
+export type MusicProfile = {
+  family: string;
+  op: MusicOperation;
+  params: MusicModelCapabilities["supportedParams"];
+  durationMax?: number;
+  customOnly?: boolean;
+  instrumentalOnly?: boolean;
+  simpleMode?: boolean;
+  continueAt?: { required: boolean; min: number; minExclusive: boolean };
+  soundKeys?: string[];
+  grabLyrics?: boolean;
+  modelBound?: boolean;
+};
+
+export const musicProfiles: Record<string, MusicProfile> = {
+  "music-lyria3pro-generate": { family: "l3p", op: "generate", params: ["prompt", "title", "style", "lyrics", "instrumental", "duration", "soundTempo"], durationMax: 240 },
+  "music-lyria35-generate": { family: "l35", op: "generate", params: ["prompt", "title", "style", "lyrics", "instrumental", "duration", "soundTempo"], durationMax: 240 },
+  "music-qw-generate": { family: "qw", op: "generate", params: ["prompt", "title", "style", "lyrics", "instrumental"] },
+  "music-qw-cover": { family: "qw", op: "cover", params: ["prompt", "title", "style", "lyrics", "instrumental"] },
+};
+for (const id of ["music-music3", "music-music3-generate", "music-v3", "music-v3-generate", "music-music3-instrumental", "music-v3-instrumental", "music-minimax", "music-minimax-generate", "music-minimax-instrumental"]) {
+  const instrumentalOnly = id.endsWith("-instrumental");
+  musicProfiles[id] = { family: instrumentalOnly ? "m3i" : "m3", op: "generate", params: ["prompt", "title", "style", "lyrics", "instrumental", "duration"], durationMax: 300, customOnly: true, instrumentalOnly, modelBound: true };
+}
+export const musicBoundVersions: Record<string, string> = {};
+const commonOps: MusicOperation[] = ["generate", "sounds", "extend", "cover", "add_vocals", "add_instrumental", "mashup", "replace_section"];
+const ttapiOps: MusicOperation[] = ["generate", "sounds", "extend", "cover", "inspire"];
+const independentOps: MusicOperation[] = ["lyrics", "boost_style", "vocal_separation", "stem_separation", "stem_extract"];
+const soundKeys = ["Cm", "C#m", "Dm", "D#m", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "A#m", "Bm", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const ttapiSoundKeys = ["C", "C#", "Cm", "C#m", "D", "D#", "Dm", "D#m", "F", "F#", "Fm", "F#m", "G", "G#", "Gm", "G#m", "A", "A#", "Am", "A#m", "B", "B#", "Bm", "B#m"];
+function addProfile(id: string, op: MusicOperation, plugin: "kie" | "ttapi" | "sunoapi") {
+  const spec = musicOperations.find(item => item.op === op)!;
+  const params = [...spec.required, ...spec.optional].filter(p => p !== "mode" && !(p === "soundTempo" && op === "generate") && !(p === "grabLyrics" && plugin === "ttapi")) as MusicModelCapabilities["supportedParams"];
+  musicProfiles[id] = { family: "suno", op, params,
+    ...(plugin === "kie" && op === "generate" ? { simpleMode: false } : {}),
+    ...(plugin === "ttapi" && op === "extend" ? { continueAt: { required: true, min: 1, minExclusive: false } } : {}),
+    ...(op === "sounds" ? { soundKeys: plugin === "ttapi" ? ttapiSoundKeys.filter(key => soundKeys.includes(key)) : soundKeys, grabLyrics: plugin !== "ttapi" } : {}),
+  };
+}
+for (const [family, version] of [["v6", "V6"], ["v6mini", "V6_MINI"], ["v6wild", "V6_WILD"]] as const) {
+  for (const [ops, suffixes] of [[commonOps, ["", "-1", "-3"]], [ttapiOps, ["-2"]]] as const) {
+    for (const op of ops) for (const suffix of suffixes) {
+      const id = `music-${family}-${op.replaceAll("_", "-")}${suffix}`;
+      addProfile(id, op, suffix === "-2" ? "ttapi" : suffix === "-3" ? "sunoapi" : "kie");
+      if (op === "generate") musicProfiles[id] = { ...musicProfiles[id]!, durationMax: 360 };
+      musicBoundVersions[id] = version;
+    }
+  }
+}
+for (const op of independentOps) for (const suffix of ["-1", "-3"]) addProfile(`music-${op.replaceAll("_", "-")}${suffix}`, op, suffix === "-1" ? "kie" : "sunoapi");
+for (const op of ["lyrics", "boost_style", "speech"] as MusicOperation[]) addProfile(`music-${op.replaceAll("_", "-")}-2`, op, "ttapi");
+for (const op of [...ttapiOps, "lyrics", "boost_style", "speech"] as MusicOperation[]) addProfile(`music-${op.replaceAll("_", "-")}`, op, "ttapi");
+for (const id of ["music-lyria3pro-generate", "music-lyria35-generate", "music-qw-generate", "music-qw-cover"]) {
+  musicProfiles[id] = { ...musicProfiles[id]!, modelBound: true };
+  musicProfiles[`${id}-2`] = musicProfiles[id]!;
+}
+
+// 司凤化只允许 V6 系列（V6、V6_MINI、V6_WILD）的固定版本模型；桌面自定义供应商模型按 custom:<供应商 ID>:<上游模型 ID> 取上游模型 ID（与 @coda/contracts/customModel 同一格式，此处不依赖 contracts 以免循环依赖）。
+export function isV6MusicModel(modelId: string) {
+  const upstream = /^custom:[^:\s]+:(.+)$/.exec(modelId)?.[1] ?? modelId;
+  return musicBoundVersions[upstream]?.startsWith("V6") === true;
+}
+
+export function getDirectMusicCapabilities(modelId: string, declaration?: MusicModelCapabilities): MusicModelCapabilities | undefined {
+  const profile = musicProfiles[modelId];
+  if (!profile && !declaration) return undefined;
+  const op = profile?.op;
+  const bounds = op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : op && !["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [1, 1] : [0, 0];
+  const capability = musicModelCapabilitiesSchema.safeParse({
+    ...(declaration ?? {}),
+    modelId,
+    modelFamily: profile?.family ?? declaration!.modelFamily,
+    operations: profile ? [profile.op] : declaration!.operations,
+    supportedParams: profile ? profile.params.filter(param => !declaration || declaration.supportedParams.includes(param)) : declaration!.supportedParams,
+    sources: { min: declaration?.sources.min ?? bounds[0], max: declaration?.sources.max ?? bounds[1], upload: false, work: false },
+    ...(profile?.durationMax ? { durationMax: profile.durationMax, durationInteger: true } : {}),
+    ...(profile?.customOnly ? { customOnly: true } : {}),
+    ...(profile?.instrumentalOnly ? { instrumentalOnly: true } : {}),
+    ...(profile?.simpleMode === false ? { simpleMode: false } : {}),
+    ...(profile?.continueAt ? { continueAt: profile.continueAt } : {}),
+    ...(profile?.soundKeys ? { soundKeys: profile.soundKeys } : {}),
+    ...(profile?.grabLyrics !== undefined ? { grabLyrics: profile.grabLyrics } : {}),
+    ...(musicBoundVersions[modelId] ? { version: musicBoundVersions[modelId] } : {}),
+    routePreference: undefined,
+  });
+  return capability.success ? (capability.data as MusicModelCapabilities) : undefined;
+}
