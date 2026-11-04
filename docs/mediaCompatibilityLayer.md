@@ -1,0 +1,56 @@
+# 视频与音频固定通用端口及独立兼容层规范
+
+本文定义 Coda Bot 视频与音频固定通用端口及独立兼容层模块 `@coda/providers/compat`（位于 `packages/providers/src/compat/`）的架构契约与官方端口映射表。真实付费调用及端到端验证范围以 [NewAPI 接入契约](./newApiIntegration.md) 第 11 节记录为准，未执行的真实付费调用不在本文中标为已实测。
+
+## 1. 架构定位与职责边界
+
+四层架构依次为：**登录鉴权与站内计费层 → 本项目固定通用端口层（`fixedCanonicalPorts`） → 独立兼容层模块 `@coda/providers/compat` → 上游官方端口层（`officialEndpointRegistry`）**。兼容层负责上游地址解析、请求结构转换、上游鉴权注入、响应校验、状态映射和产物归一，不负责用户身份会话、站点扣费账本、S3 素材持久化或工作台节点 UI。
+
+- **在线双站点模式（`mode: "site"`）**：兼容层内置固定双站点默认 `baseUrl`（`siteA` 默认 `https://aitreez.com`，`siteB` 默认 `https://site-b.aitreez.com`，支持 `CODA_SITE_A_ORIGIN` / `CODA_SITE_B_ORIGIN` 覆盖）。Web 端承担 SSO 鉴权与轻量工作台职能；桌面端 APP 在本机进程内加密持有站点会话令牌，发起图片、视频、音频与音乐生成时直接由桌面端本机经 `@coda/providers/compat` 请求对应站点的 `baseUrl`，扣费完全按照用户所在站点内部结算，生成产物直接落盘到本地工作区 `assets/generated/` 与 `.coda.json`。
+- **离线自定义 Provider 模式（`mode: "custom"`，桌面端已开放）**：兼容层 `CompatAuthContext` 原生支持传入 `{ mode: "custom", baseUrl, apiKey, endpointStyle, vendor }`。桌面端在任何登录状态下（未登录、已登录、断网、网关故障）都可直接使用已启用的自定义供应商。模型目录先列账号模型，再追加全部自定义模型；自定义模型的目录标识为 `custom:<供应商 ID>:<上游模型 ID>`（`@coda/contracts/customModel`），与网关模型 ID 互不重叠，同名模型并列显示、互不顶替，选中即决定路由与计费来源，网关故障时不会静默切换。选中自定义模型时只读本机供应商配置，不读取账号会话、不请求网关，也不受工程绑定限制；发往供应商的请求使用上游模型 ID，界面与图标也只显示上游模型 ID。旧媒体任务记录的是上游模型 ID，凭任务保存的 `customProviderId` 恢复。图片、视频、语音与音乐统一走同一媒体提交与任务流程；音频模型带音乐能力档案（`@coda/music`）时按音乐任务执行，否则按语音处理。为让目录标识落在请求校验的 256 字符内，新增模型 ID 上限为 200 字符。
+
+「添加供应商」编辑器顶部推荐 Magpie 本地代理：「一键接入 Magpie」预填名称 `Magpie`、OpenAI 兼容协议与 `http://127.0.0.1:3425/v1`（Magpie 默认本机网关，免 Key，提供对话、图片、视频与语音接口），随即拉取并全选其模型，由用户确认保存；Magpie 未启动时给出提示。供应商未填 API Key 时，拉取模型列表、Agent 对话（OpenAI 兼容与 Anthropic Messages）与媒体请求都不带 `Authorization` / `x-api-key` 头；需要 Key 的上游会直接拒绝（如 HTTP 401），不会收到占位凭据。
+
+## 2. 本项目固定通用端口规范（Canonical Fixed Ports）
+
+以下为内部目标契约，任务标识不包含凭据，提交的 `requestId` 用于关联和幂等；实际幂等能力须由宿主和上游分别保证。所有响应均需验证结构，提交结果不明确时保留未知结果，不自动重发付费请求。
+
+| 能力 | 方法与路径 | 契约 |
+| --- | --- | --- |
+| 图片提交 | `POST /v1/images/generations` | `model`、`prompt`；可选 `size`、`ratio`；兼容数组或对象形 `data`、同条同时含 `url` 与 `b64_json`、单图拆分为 `url` 与 `b64_json` 两项、`revised_prompt` 附加项及 `data:image/*;base64,...` 内联地址，同时存在时优先使用 Base64 |
+| 视频提交 | `POST /v1/video/generations` | `requestId`、`model`、`prompt`；可选 `duration`（秒）、`resolution`、`aspectRatio`、首尾帧及参考素材、音频选项；返回 `taskId` 和状态 |
+| 视频查询 | `GET /v1/video/generations/:taskId` | 返回任务状态、可选进度和脱敏错误 |
+| 视频产物 | `GET /v1/video/generations/:taskId/artifacts` | 返回 `artifacts` 数组；每项含稳定标识、`type: "video"`、MIME，以及受控的 URL 或内联字节引用，可附封面、时长和尺寸 |
+| 视频取消 | `POST /v1/video/generations/:taskId/cancel` | 请求取消；上游不支持时明确返回不支持，不保证撤销费用 |
+| 音频提交 | `POST /v1/audio/generations` | `requestId`、`model`、`kind: "music" \| "speech"`、`prompt`；语音可提供文本、音色和格式，音乐可提供歌词、风格、时长和参考素材；返回 `taskId` 和状态 |
+| 音频查询 | `GET /v1/audio/generations/:taskId` | 返回任务状态、可选进度和脱敏错误 |
+| 音频产物 | `GET /v1/audio/generations/:taskId/artifacts` | 返回文本及多曲目媒体产物数组；音轨含标识、MIME、受控 URL 或内联字节引用，可关联歌词、封面和曲目 ID |
+
+状态统一为 `queued | running | succeeded | failed | cancelled`，未知或无法解析的上游状态不得猜成成功；同步响应可由兼容层归一为已完成任务，具体任务保存由宿主负责。URL 的下载、来源授权、大小和 MIME 校验由宿主执行；日志和对外错误不得泄露密钥或完整签名 URL。上游成功但所需媒体或文本缺失时不得返回完整成功。
+
+## 3. 默认内置厂商与官方端口映射
+
+下表是适配目标清单，具体字段和协议版本需在实现前核实；统一视频、音乐及 NewAPI 路径是网关兼容接口，不应称为厂商官方原生接口。模型能力须显式登记，不能从名称推断。
+
+| 家族与端口 | 请求、轮询和产物映射目标 |
+| --- | --- |
+| Seedance：火山方舟 `POST /api/v3/contents/generations/tasks`、`GET /api/v3/contents/generations/tasks/:taskId` | 由模型和文本/图片等 `content` 组成请求；读取任务 ID 与状态，成功后提取内容中的视频 URL。实际可用字段和内容类型按方舟版本确认。 |
+| Seedance：NewAPI `POST /volcengine/api/v3/contents/generations/tasks`、对应任务查询；统一视频 `POST /v1/videos` 或 `POST /v1/video/generations` | 按网关声明的协议映射模型、提示词、参考图、时长与分辨率；按网关提供的任务查询及产物端点获取 URL，不假设各部署路径一致。 |
+| 海螺 Hailuo：MiniMax `POST /v1/video_generation`、`GET /v1/query/video_generation`、`GET /v1/files/retrieve` | 将模型、提示词、首尾帧等映射到原生请求；按返回的任务标识查询，成功后以文件标识取回下载地址，再归一视频产物。 |
+| 海螺统一视频：`POST /v1/videos` 或 `POST /v1/video/generations` | 使用站点声明的请求字段、查询和产物接口；当前站点既有 `/v1/videos/:task_id` 和 `/v1/tasks/:task_id/artifacts` 协议见 [NewAPI 接入契约](./newApiIntegration.md#51-媒体能力声明)，不能假定所有网关一致。 |
+| Suno：`POST /suno/submit/music`、`POST /suno/submit/lyrics`、`POST /suno/submit/concat`、`GET /suno/fetch/:id` | 依操作映射模型、提示词、歌词、曲目引用或拼接输入；按任务 ID 查询，逐曲目提取音频、封面和歌词。此组为待核实的服务/网关协议路径，不宣称为 Suno 官方公开 API。 |
+| Suno 统一音乐：`POST /music/v1/tasks`、`GET /music/v1/tasks/:taskId`、`GET /music/v1/tasks/:taskId/artifacts` | 映射 `model`、操作、提示词及受支持选项；按 clip 关联音轨、封面、歌词，保留其他产物。伙伴专用来源能力不因路径存在而开放。 |
+| MiniMax Music：`POST /v1/music_generation`、`GET /v1/query/music_generation`、`POST /v1/music_upload` | 映射模型、提示词、歌词、输出格式与受支持的参考音频；按实际 API 版本选择同步结果或支持的任务查询。音频若为 Hex，严格校验并解码为字节；若为 URL，交宿主受控下载。查询与上传路径及字段须先核实，不能假定所有版本提供。 |
+| MiniMax Music 统一音乐：`/music/v1/tasks` 及其任务查询、`/artifacts` | 按已声明操作映射输入与产物；返回的多曲目、文本、音频分别归一，禁止将未知格式当作音频。 |
+| Lyria：Vertex `POST /v1/publishers/google/models/:model:predict`；Gemini `POST /v1beta/models/:model:predict`、`POST /v1beta/models/:model:generateContent` | 将提示词与模型支持的参数映射至 `instances`/`parameters` 或 `contents` 请求；路径可能需要项目、位置或版本前缀。同步结果直接提取，若实际接口返回 Operation 则按其返回的名称和官方协议轮询；按响应实际声明解码 base64 音频或提取受控 URL。各方法及模型的组合须核实，不假定全部支持。 |
+| Lyria 统一音乐：`/music/v1/tasks` 及其任务查询、`/artifacts` | 与统一音乐任务相同，按响应归一文本和音轨；模型和参数支持由站点能力声明决定。 |
+| Seed Audio：`POST /v1/tts/create`、`GET /v1/tts/getAudioStatus` | 映射文本、模型、音色与受支持的参考和时长；按实际协议查询任务并提取音频 URL 或字节。此路径为现有站点协议，不能泛称厂商官方原生端口。 |
+| OpenAI Speech：`POST /v1/audio/speech` | 映射 `model`、`input`、`voice` 和可选 `response_format`；按返回的音频字节和内容类型归一，通常为同步响应，无须虚构轮询。 |
+
+上述查询、取消、上传及输入格式是否存在取决于具体 API 和站点版本。未支持的能力应显式拒绝，不自动切换其他厂商、站点或账户。状态、数据编码及错误字段应按明确版本的协议映射，不用猜测兜底。
+
+## 4. 离线自定义 Provider 接入约定
+
+目标 `CompatAuthContext` 以互斥模式区分：`mode: "site"` 由服务端根据认证会话解析所属站点和会话令牌；`mode: "custom"` 由受信宿主注入用户配置的 `baseUrl`、`apiKey`、`endpointStyle: "official" | "unified"`。节点和任务流仅使用固定通用请求，未来实现该上下文、相应适配器和宿主装配后可复用同一流程，无需修改节点；具体能力仍须由对应适配器支持。
+
+桌面端实现见 `apps/desktop/server/src/utils/desktop/providers.ts`：凭据加密存于 `data/offlineProviders/`，供应商接口仅本机桌面页面可调用。供应商协议可选 `openai`（OpenAI 兼容，覆盖文本与媒体）或 `anthropic`（Anthropic Messages，仅文本；拉取模型列表使用 `x-api-key` 与 `anthropic-version`，Base URL 末尾的 `/v1` 会被去掉）。Anthropic 协议的模型不提供给按 OpenAI Chat Completions 原样转发请求体的 DSH 模块；Agent 与文本节点由 pi-ai 的 `anthropic-messages` 适配器从原始上下文转换，不使用调用方预转换的 OpenAI 消息。自定义异步任务未记录上游任务标识时不做恢复重发；按请求标识恢复音乐任务需要伙伴会话，自定义供应商不支持。不能把浏览器自报地址或用户身份作为授权依据。当前登录会话链路、伙伴音乐来源限制和历史任务只查规则仍按现有文档执行。

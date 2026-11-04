@@ -1,0 +1,56 @@
+# Coda Bot Web (`@coda/web`)
+
+`@coda/web` 是基于 Vue 3、Vite 与 Pinia 的前端应用，由桌面端、Android 端、设备互联与线上 Web 工作台（`--mode web`）共用同一套实现，提供 Coda（Bot 助手）与 Work（节点画布工作台与内置 Agent）双模式界面。
+
+## 目录结构
+
+`src/` 下的一级目录与入口文件：
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/assets/` | 全局样式（`main.scss`）、角色头像（`avatars/`）与静态图标图片资源 |
+| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 模式界面与授权卡）、`settings/`（设置侧栏与各配置面板），以及登录、模型选择、设备互联、更新提示等组件 |
+| `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、浏览器本地目录适配（`localDirectory.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与素材中继（`webSession.ts`、`webRelay.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、模式路由（`appMode.ts`、`modeRoute.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
+| `src/pages/` | 路由页面：`hello/`（首次配置引导）、`home/`（项目列表首页）、`module/`（独立模块页）、`workspace/`（Work 画布工作台页） |
+| `src/router/` | Vue Router 路由表（`index.ts`），管理 `/coda`、`/home`、`/workspace`、`/module/:name?` 与模式状态同步 |
+| `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（当前项目与编辑状态）、`desktopUpdate.ts`（桌面更新状态）、`developer.ts`（开发者选项） |
+| `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
+| `src/main.ts` | 前端启动入口：挂载 `webSession` 拦截器、执行 WebView 内核能力预检、处理线上 Web 未登录门禁并通知桌面宿主就绪 |
+| `src/App.vue` | 根组件：常驻保活 Coda 页面与最后停留的后台 Work 工作台 |
+
+其他目录：`public/` 存放站点与品牌静态图标资源。
+
+## 模块边界
+
+- **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/server](../server/readme.md)、[apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 工作台前端运行；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主做内核预检。
+- **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/ext-scaffold`、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/node-text`、`@coda/node-video`、`@coda/nodes-scaffold`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。
+- **明确不做**：不直接接触 S3 或持有上游站点 Key；桌面端 OIDC 令牌与离线自定义供应商明文 Key 不进入页面或 `localStorage`；不为单端维护分裂的前端代码分支。
+
+## 开发与构建命令
+
+在 `apps/desktop/web` 下执行（或使用 `bun run --cwd apps/desktop/web <script>`）：
+
+- `bun run dev`：启动 Vite 开发服务器（默认代理本地 `127.0.0.1:3000` 的 `/api`、`/mcp`、`/a2a`）
+- `bun run build`：构建桌面与移动端前端产物到 `build/web`
+- `bun run dev:web`：以 `--mode web` 启动线上 Web 工作台开发服务器
+- `bun run build:web`：以 `--mode web` 构建线上 Web 工作台产物到 `build/webWorkbench`
+- `bun run preview`：执行 `vite preview` 预览构建产物
+- `bun run typecheck`：运行 `vue-tsc` 进行类型检查
+
+仓库根目录对应脚本：`bun run dev`、`bun run dev:web`、`bun run dev:webWorkbench`、`bun run build`、`bun run build:webWorkbench`、`bun run typecheck`。
+
+## 关键约定
+
+- **小驼峰与 SFC 顺序**：新建文件与文件夹、自有变量与函数、自有组件标签及组件属性（含第三方组件属性）一律用小驼峰；`.vue` 顶层区块顺序固定为 `<template>` → `<script>` → `<style>`；不手改自动生成的声明文件（见 [AGENTS.md §命名与代码风格](../../../AGENTS.md)）。
+- **工作区文件统一入口**：组件与工具统一使用 `src/lib/workspaceFiles.ts` 的 `useWorkspaceFiles`，线上 Web 由 `src/lib/localDirectory.ts` 在浏览器内适配 File System Access API，调用方不另封装 Axios、不手拼 `/api/workspaces/files/*`、不另写环境分支（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
+- **目录快照与保存边界**：防抖、保存队列和跨 `await` 的多步操作须在开始时取得目录快照并固定目录实例；错误原样抛出，不吞掉写入失败（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
+- **工程清单与云端中继**：清单读写经 `src/lib/projectManifest.ts`，账号状态与联网生产前清单校验经 `src/lib/cloudClient.ts`；线上 Web 生成素材经 `src/lib/webRelay.ts` 中继并落盘到本地 `assets/generated/<assetId>.<ext>`（见 [AGENTS.md §工程清单与工程位置](../../../AGENTS.md)、[AGENTS.md §云端对象存储](../../../AGENTS.md)）。
+- **Coda 与 Work 双模式保活**：Coda（`/coda`）与 Work（`/home`、`/workspace` 等）按路由切换且互不中断，Coda 页首次进入后隐藏保留，切到 Coda 时最后停留的工作台留在后台隐藏保活（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)）。
+
+## 相关文档
+
+- [开发与构建指南](../../../docs/development.md)
+- [模块边界说明](../../../docs/moduleBoundaries.md)
+- [Bot 模式设计](../../../docs/botMode.md)
+- [跨端接力与工程清单](../../../docs/crossDeviceHandoff.md)
+- [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)

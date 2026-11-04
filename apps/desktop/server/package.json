@@ -1,0 +1,58 @@
+{
+  "name": "@coda/server",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./app": "./src/app.ts",
+    "./remoteConnection": "./src/remoteConnection.ts",
+    "./platform": "./src/lib/platform.ts",
+    "./mcp": "./src/utils/mcp/runtime.ts",
+    "./modules": "./src/utils/modules/index.ts",
+    "./mobileLink": "./src/utils/mobileLink/index.ts",
+    "./browser": "./src/utils/browser/index.ts",
+    "./bot": "./src/utils/bot/scheduler.ts"
+  },
+  "scripts": {
+    "routes": "bun src/core.ts",
+    "dev": "NODE_ENV=dev bun --watch src/index.ts",
+    "build": "bun scripts/build.ts",
+    "start": "bun ../../../build/server/index.js",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@coda/contracts": "workspace:*",
+    "@coda/bot": "workspace:*",
+    "@breezystack/lamejs": "^1.2.7",
+    "@earendil-works/pi-ai": "0.85.1",
+    "@earendil-works/pi-coding-agent": "^0.85.1",
+    "@firecrawl/anydoc": "0.2.4",
+    "@firecrawl/anydoc-wasm": "0.2.4",
+    "@coda/ffmpeg": "workspace:*",
+    "@coda/file": "workspace:*",
+    "@coda/i18n": "workspace:*",
+    "@coda/server-kit": "workspace:*",
+    "@coda/mcp": "workspace:*",
+    "@coda/music": "workspace:*",
+    "@coda/music-server": "workspace:*",
+    "@coda/providers": "workspace:*",
+    "@coda/teams-scaffold": "workspace:*",
+    "@coda/tool-asset-operator": "workspace:*",
+    "@coda/tool-browser": "workspace:*",
+    "@coda/tool-canvas": "workspace:*",
+    "@coda/tools-scaffold": "workspace:*",
+    "conf": "^15.1.0",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "fflate": "^0.8.3",
+    "morgan": "^1.12.1",
+    "wavefile": "^11.0.0",
+    "zod": "^4.6.2",
+    "@coda/media": "workspace:*",
+    "@coda/identity": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/morgan": "^1.9.10"
+  }
+}

@@ -1,0 +1,80 @@
+import type { TenantId } from "@coda/identity/types";
+
+export type PluginInstallType = "node" | "tool" | "skill" | "agent" | "ext";
+export type PluginInstallRequest = { type: PluginInstallType; url: string; fileName: string };
+export type AccountLoginRequest = { siteId: TenantId; id: string };
+export type DesktopProtocolRequest =
+  | ({ action: "install" } & PluginInstallRequest)
+  | ({ action: "login" } & AccountLoginRequest);
+
+export type desktopUpdateAttempt = {
+  attemptId: string;
+  runtimeId: string;
+  channel: string;
+  targetVersion: string;
+  targetHash: string;
+  failure?: string;
+};
+
+// 更新签名声明 `<渠道>-<平台>-<架构>-update.sig.json`：payload 为 JSON 原文，signature 为 Ed25519 对其 UTF-8 字节签名的 Base64。
+export type desktopReleaseSignature = { schemaVersion: 1; payload: string; signature: string };
+export type desktopReleasePayload = {
+  identifier: string;
+  channel: string;
+  platform: "win" | "macos";
+  arch: "x64" | "arm64";
+  version: string;
+  hash: string;
+  // 未压缩 tar 的 SHA-256；完整包解压和补丁链得到的是同一个 tar。
+  tarSha256: string;
+};
+
+export type updateSnapshot = {
+  version: string;
+  channel: string;
+  hash: string;
+  latestVersion: string;
+  latestHash: string;
+  error: string;
+  updateAvailable: boolean;
+  updateReady: boolean;
+  updating: boolean;
+  canUpdate: boolean;
+  updateProgress?: { phase: "downloading" | "preparing"; received: number; total?: number };
+  installFailure?: {
+    attemptId: string;
+    targetVersion: string;
+    targetHash: string;
+    currentVersion: string;
+    currentHash: string;
+    message: string;
+    downloadUrl: string;
+  };
+};
+
+export interface DesktopRuntime {
+  openUrl(url: string): void;
+  activateWindow?(): void;
+  showItemInFolder(path: string): void;
+  readClipboardText(): string | null;
+  readClipboardImage(): Uint8Array | null;
+  writeClipboardImage(image: Uint8Array): void;
+  writeClipboardText(text: string): void;
+  selectDirectory(): Promise<string | null>;
+  allowLocalNavigation?(origin: string): () => void;
+  selectSaveFile(fileName: string): Promise<string | null>;
+  saveFile(token: string, content: Uint8Array): Promise<boolean>;
+  ready(failed?: boolean): Promise<void>;
+  openDevTools(): void;
+  updater: {
+    getLocalInfo(): Promise<{ identifier: string; version: string; channel: string; hash: string; baseUrl: string }>;
+    updateInfo(): { version?: string; hash?: string; error?: string; installError?: string; updateAvailable?: boolean; updateReady?: boolean; updateProgress?: updateSnapshot["updateProgress"] } | undefined;
+    checkForUpdate(): Promise<{ error?: string }>;
+    onStatusChange?(callback: ((entry: { status: string; details?: { bytesDownloaded?: number; totalBytes?: number } }) => void) | null): void;
+    confirmStartup?(failed?: boolean): void | Promise<void>;
+    downloadUpdate?(): Promise<void>;
+    applyUpdate?(): Promise<void>;
+    // 核对已下载的待安装包与签名声明的 tarSha256；不一致时丢弃该包并抛错。
+    verifyPrepared?(tarSha256: string): Promise<void>;
+  };
+}

@@ -1,0 +1,122 @@
+import type { SiteEntitlement, TenantId } from "@coda/identity/types";
+
+export type SsoTenantEntry = {
+  id: TenantId;
+  label: string;
+  available: boolean;
+  options: {
+    passwordLogin: boolean;
+    registration: boolean;
+    emailVerification: boolean;
+    turnstileSiteKey?: string;
+    federatedLogin?: boolean;
+  } | null;
+};
+
+export type SsoMe = {
+  id: string;
+  tenant: TenantId;
+  username: string;
+  displayName: string;
+  email: string | null;
+  emailVerified: boolean;
+  role: "user" | "admin";
+  totpEnabled: boolean;
+};
+
+export type SsoLoginReply =
+  | { kind: "authenticated"; tenant: TenantId; expiresAt: number; user: { id: string; username: string; displayName: string } }
+  | { kind: "challenge"; tenant: TenantId; expiresAt: number; methods: { id: string; label: string }[] };
+
+export type SsoConsentInfo = {
+  clientId: string;
+  clientName: string;
+  scope: string[];
+  requireConsent: boolean;
+  consented: boolean;
+  mustPrompt: boolean;
+};
+
+export type SsoUsageState = "running" | "succeeded" | "failed" | "cancelled" | "unknown";
+
+export type SsoUsageItem = {
+  id: string;
+  requestId: string;
+  modelId: string;
+  mediaType: string;
+  state: SsoUsageState;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  cacheCreationTokens: number;
+  pointsCharged: string;
+  platformSubsidyPoints: string;
+  heldPoints: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type SsoUsagePage = {
+  items: SsoUsageItem[];
+  hasMore: boolean;
+  models: string[];
+};
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/sso${path}`, {
+    ...init,
+    credentials: "same-origin",
+    headers: {
+      Accept: "application/json",
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const body = await response.json().catch(() => null) as { code?: number; data?: T; message?: string } | null;
+  if (!response.ok || !body || body.code !== 200) {
+    throw Object.assign(new Error(body?.message || "请求失败"), { status: response.status });
+  }
+  return body.data as T;
+}
+
+export const ssoApi = {
+  listTenants: () => request<SsoTenantEntry[]>("/sites/list"),
+  me: () => request<SsoMe>("/auth/me"),
+  entitlement: () => request<SiteEntitlement>("/account/entitlement"),
+  usage: (query: { offset: number; state?: SsoUsageState; modelId?: string }) => {
+    const params = new URLSearchParams({ offset: String(query.offset) });
+    if (query.state) params.set("state", query.state);
+    if (query.modelId) params.set("modelId", query.modelId);
+    return request<SsoUsagePage>(`/account/usage?${params}`);
+  },
+  login: (input: { tenant_hint: TenantId; username: string; password: string; turnstileToken?: string }) =>
+    request<SsoLoginReply>("/auth/login", { method: "POST", body: JSON.stringify(input) }),
+  startFederatedLogin: (input: { tenant_hint: Exclude<TenantId, "coda">; returnQuery: string }) =>
+    request<{ authorizationUrl: string }>("/sites/federation/start", { method: "POST", body: JSON.stringify(input) }),
+  verify: (input: { tenant_hint: TenantId; method: string; code: string }) =>
+    request<SsoLoginReply>("/auth/verify", { method: "POST", body: JSON.stringify(input) }),
+  sendRegisterCode: (input: { tenant_hint: TenantId; email: string; turnstileToken?: string }) =>
+    request<{ sent: boolean }>("/auth/sendCode", { method: "POST", body: JSON.stringify(input) }),
+  register: (input: { tenant_hint: TenantId; username: string; password: string; email?: string; verificationCode?: string; turnstileToken?: string }) =>
+    request<{ registered: boolean }>("/auth/register", { method: "POST", body: JSON.stringify(input) }),
+  sendResetCode: (input: { email: string; turnstileToken?: string }) =>
+    request<{ sent: boolean }>("/auth/sendResetCode", { method: "POST", body: JSON.stringify(input) }),
+  resetPassword: (input: { email: string; code: string; password: string }) =>
+    request<{ reset: boolean }>("/auth/resetPassword", { method: "POST", body: JSON.stringify(input) }),
+  logout: (logoutTicket?: string) =>
+    request<{ upstreamSignedOut: boolean; redirectTo?: string }>("/auth/logout", {
+      method: "POST",
+      body: JSON.stringify(logoutTicket ? { logoutTicket } : {}),
+    }),
+  oidcInfo: (query: Record<string, string>) => {
+    const qs = new URLSearchParams(query).toString();
+    return request<SsoConsentInfo>(`/oidc/info?${qs}`);
+  },
+  oidcConsent: (decision: "approve" | "deny", authorizeQuery: Record<string, string>) =>
+    request<{ redirectTo: string }>("/oidc/consent", { method: "POST", body: JSON.stringify({ decision, authorizeQuery }) }),
+  setupTotp: () => request<{ secret: string; otpauthUri: string; setupToken: string }>("/account/totp/setup", { method: "POST", body: JSON.stringify({}) }),
+  enableTotp: (input: { setupToken: string; code: string }) =>
+    request<{ recoveryCodes: string[] }>("/account/totp/enable", { method: "POST", body: JSON.stringify(input) }),
+  disableTotp: (input: { password: string; method: "totp" | "recovery"; code: string }) =>
+    request<{ disabled: boolean }>("/account/totp/disable", { method: "POST", body: JSON.stringify(input) }),
+};

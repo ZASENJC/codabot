@@ -1,0 +1,86 @@
+import { z } from "zod";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { harnessTools } from "@coda/bot";
+import { canvasOperations, canvasSchemas, type CanvasOperationName } from "@coda/tool-canvas/runtime";
+import type { AgentEvent } from "@coda/contracts/agent/types";
+import { getKnownProjects } from "@/utils/workspace/projects";
+
+type WorkbenchResult = { result?: unknown; error?: string };
+export type WorkbenchBridge = { call(directory: string, name: CanvasOperationName, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> };
+
+// ACT: 回传只在当前 Server 进程内有效，与 Work 的工作台回传一致；多进程部署需共享请求通道。
+const pendingCalls = new Map<string, (response: WorkbenchResult) => void>();
+const callTimeout = 120000;
+
+// Coda 本轮对话的工作台通道：调用随对话流发给发起这轮对话的页面，由页面在后台的 Work 工作台执行后回传。
+// 页面顺序执行工作台变更，这里也逐条发送，轮到时才开始计时。
+export function createWorkbenchBridge(send: (event: Extract<AgentEvent, { type: "workbenchCall" }>) => void) {
+  const activeCalls = new Set<string>();
+  let queue = Promise.resolve();
+  let disposed = false;
+  const bridge: WorkbenchBridge = {
+    call(directory, name, args, signal) {
+      const pending = queue.then(() => new Promise<unknown>((resolve, reject) => {
+        if (disposed) throw new Error("这轮对话已结束，工作台调用已停止");
+        signal?.throwIfAborted();
+        const callId = crypto.randomUUID();
+        const finish = ({ result, error }: WorkbenchResult) => {
+          if (!pendingCalls.delete(callId)) return;
+          activeCalls.delete(callId);
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", abort);
+          if (error !== undefined) reject(new Error(error || "工作台调用失败"));
+          else resolve(result);
+        };
+        const abort = () => finish({ error: "工作台调用已取消" });
+        const timer = setTimeout(() => finish({ error: "工作台调用超时，请确认 Coda Bot 仍然打开" }), callTimeout);
+        pendingCalls.set(callId, finish);
+        activeCalls.add(callId);
+        signal?.addEventListener("abort", abort, { once: true });
+        try { send({ type: "workbenchCall", callId, directory, name, args }); }
+        catch (error) { finish({ error: (error instanceof Error ? error.message : "") || "发送工作台调用失败" }); }
+      }));
+      queue = pending.then(() => {}, () => {});
+      return pending;
+    },
+  };
+  return {
+    bridge,
+    dispose() {
+      disposed = true;
+      for (const callId of activeCalls) pendingCalls.get(callId)?.({ error: "这轮对话已结束，工作台调用已停止" });
+    },
+  };
+}
+
+// 超时、取消或完成后仍可能收到回传，幂等忽略，不中断整轮对话。
+export function finishWorkbenchCall(callId: string, response: WorkbenchResult) {
+  pendingCalls.get(callId)?.(response);
+}
+
+const operationNames = canvasOperations.map(item => item.name) as [CanvasOperationName, ...CanvasOperationName[]];
+const workbenchSchema = z.strictObject({
+  directory: z.string().min(1).max(4096).describe("目标工程的绝对路径，取自 listProjects 的 directory"),
+  operation: z.enum(operationNames).describe("工作台操作名称"),
+  args: z.record(z.string(), z.unknown()).default({}).describe("该操作的参数，按下方说明填写"),
+});
+
+// 在后台的 Work 工作台里操作最近工程：只接受本机最近打开过、且当前请求有权访问的工程；参数按工作台操作的 schema 校验。
+export function createWorkbenchTool(options: { resolveDirectory(directory: string): Promise<string>; bridge: WorkbenchBridge }): ToolDefinition {
+  const operations = canvasOperations.map(item => `- ${item.name}（${item.label}）：${item.description}\n  args：${JSON.stringify(z.toJSONSchema(item.parameters, { io: "input" }).properties ?? {})}`).join("\n");
+  return {
+    name: harnessTools.workbench,
+    label: "Work 工作台",
+    description: `在后台打开 Work 的最近工程，操作它当前激活的工作台。可用操作：\n${operations}`,
+    promptSnippet: "在 Work 工程的工作台里创作。",
+    parameters: z.toJSONSchema(workbenchSchema, { io: "input", target: "draft-07" }),
+    async execute(_id, params, signal) {
+      const { directory: requested, operation, args } = workbenchSchema.parse(params);
+      const directory = await options.resolveDirectory(requested);
+      if (!getKnownProjects().some(project => project.directory === directory)) throw new Error("只能操作最近打开过的工程，请先用 listProjects 确认目录");
+      const parsed = canvasSchemas[operation].parse(args) as Record<string, unknown>;
+      const result = await options.bridge.call(directory, operation, parsed, signal);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }], details: result ?? null };
+    },
+  };
+}

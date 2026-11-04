@@ -1,0 +1,229 @@
+export interface IdentityProfile {
+  issuer: string;
+  subject: string;
+  username: string;
+  displayName: string;
+  tenant?: TenantId;
+}
+
+export interface IdentityCredentials {
+  accessToken: string;
+  expiresAt: number;
+  refreshToken?: string;
+  refreshExpiresAt?: number;
+  sessionId?: string;
+  // 标准 NewAPI 的系统访问令牌必须同时带 `New-Api-User` 头。
+  siteUserId?: number;
+  // 站点 `sk-` 推理密钥，只供网关转发站点 `/v1`；不得进入页面、响应或日志。
+  apiKey?: string;
+}
+
+export interface IdentityLoginInput {
+  username: string;
+  password: string;
+  turnstileToken?: string;
+}
+
+export interface IdentityRegistrationInput extends IdentityLoginInput {
+  email?: string;
+  verificationCode?: string;
+}
+
+export interface IdentityChallenge {
+  token: string;
+  expiresAt: number;
+  methods: { id: string; label: string }[];
+}
+
+export type IdentityLoginResult = { kind: "authenticated"; credentials: IdentityCredentials; profile: IdentityProfile }
+  | { kind: "challenge"; challenge: IdentityChallenge };
+
+// 站点适配器只负责外部协议；不能从请求的 userId、角色或 Cookie 自行构造已认证身份。
+// 跳转登录：页面不收密码，由宿主跳转到站点所属的 OIDC 身份源，回调后换取站点凭据。
+export type FederatedLoginRequest = { state: string; nonce: string; codeChallenge: string; redirectUri: string };
+export type FederatedLoginCallback = { code: string; codeVerifier: string; nonce: string; redirectUri: string; iss?: string };
+
+export interface IdentityProvider {
+  id: string;
+  issuer: string;
+  options(): Promise<{ passwordLogin: boolean; registration: boolean; emailVerification: boolean; turnstileSiteKey?: string; federatedLogin?: boolean }>;
+  login(input: IdentityLoginInput): Promise<IdentityLoginResult>;
+  verify(challenge: IdentityChallenge, input: { method: string; code: string }): Promise<IdentityLoginResult>;
+  profile(credentials: IdentityCredentials): Promise<IdentityProfile>;
+  refresh(credentials: IdentityCredentials): Promise<IdentityCredentials>;
+  logout(credentials: IdentityCredentials): Promise<void>;
+  register?(input: IdentityRegistrationInput): Promise<void>;
+  sendRegistrationCode?(input: { email: string; turnstileToken?: string }): Promise<void>;
+  federatedAuthorizationUrl?(input: FederatedLoginRequest): Promise<string>;
+  completeFederatedLogin?(input: FederatedLoginCallback): Promise<IdentityLoginResult>;
+}
+
+export interface IdentitySession {
+  id: string;
+  userId: string;
+  profile: IdentityProfile;
+  credentials: IdentityCredentials;
+  expiresAt: number;
+}
+
+export type SiteId = "siteA" | "siteB";
+
+export type TenantId = "coda" | SiteId;
+
+export const tenantLabels: Record<TenantId, string> = { coda: "Coda Bot 账号", siteA: "AITREEZ", siteB: "🍑Code" };
+
+// 单位均为 美元/百万 Token（与 AITREEZ 展示一致），未乘分组倍率。
+export type SiteTokenPriceRates = {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cacheWrite1h?: number;
+};
+
+export type SiteTokenPrices = SiteTokenPriceRates & {
+  // 表达式含 len 分档时，最大输入长度档的单价。
+  longContext?: SiteTokenPriceRates;
+  // 表达式含时段条件，基础单价为非高峰时段价。
+  timeBased?: boolean;
+};
+
+export type SiteModelPricing = {
+  // 真实计费价：tiered_expr 取自 billing_expr，倍率模型由 model_ratio 折算；model_ratio 仅在无表达式时才是价格。
+  tokenPrices?: SiteTokenPrices;
+  // 按次价格（美元/次），未乘分组倍率。
+  callPrice?: number;
+  // 实际用于结算的表达式（倍率模型为等价折算结果）。
+  effectiveExpr?: string;
+  // 上游未配置有效价格或计价方式本系统不支持（如未配置的 37.5 兜底倍率、按秒用量）。
+  unsupportedReason?: string;
+  quotaType: 0 | 1;
+  rawQuotaType?: number | null;
+  modelRatio?: number;
+  completionRatio?: number;
+  cacheRatio?: number;
+  createCacheRatio?: number;
+  imageRatio?: number;
+  audioRatio?: number;
+  audioCompletionRatio?: number;
+  modelPrice?: number;
+  groupRatio?: number;
+  currency?: string;
+  billingMode?: string;
+  billingExpr?: string;
+  pluginVariantsCount?: number;
+  hasUsageSchema?: boolean;
+};
+
+export type SiteModelMetadata = {
+  category?: string;
+  categoryOrder?: number;
+  group?: string;
+  groupLabel?: string;
+  groups?: string[];
+  groupRatios?: Record<string, number>;
+  subscriptionOnly?: boolean;
+  vendor?: string;
+  pricing?: SiteModelPricing;
+  modelSpec?: unknown;
+};
+
+export type SiteEntitlement = {
+  status: "active" | "expired" | "disabled";
+  plan: { code: string; name: string };
+  modelIds: string[];
+  modelMetadata?: Record<string, SiteModelMetadata>;
+  quota: null | { unit: string; remaining: string; resetAt: number | null };
+  manageUrl: string;
+  rechargeUrl: string;
+};
+
+export type SiteModelCatalogGroup = {
+  id: string;
+  label: string;
+  ratio?: number;
+  categoryId?: string;
+  category?: string;
+  categoryOrder?: number;
+  subscriptionOnly: boolean;
+  autoRouting?: boolean;
+};
+
+export type SiteCatalogGroupOption = {
+  id: string;
+  label: string;
+  ratio: number;
+  modelCount: number;
+  // 与本分组至少共享一个模型的其他可选分组 id（跨分类），已排序。
+  conflicts: string[];
+};
+
+export type SiteCatalogCategoryGroup = {
+  // 空串表示未分类分组。
+  categoryId: string;
+  name: string;
+  order?: number;
+  // 实际生效的分组（默认值或保存值，去掉失效与冲突后）。
+  selectedGroups: string[];
+  // 已保存但当前不可选的分组。
+  invalidGroups: string[];
+  // 已保存但与优先级更高的已启用分组共享模型、因此未生效的分组。
+  conflictGroups: string[];
+  modelCount: number;
+  options: SiteCatalogGroupOption[];
+};
+
+export type SiteModelCatalog = {
+  userGroup?: string;
+  availableModelIds: string[];
+  modelIds: string[];
+  modelMetadata: Record<string, SiteModelMetadata>;
+  groups: SiteModelCatalogGroup[];
+  categories: { id: string; name: string; order?: number }[];
+  categoryGroups: SiteCatalogCategoryGroup[];
+  unresolvedModels: { modelId: string; categoryId: string; reason: string }[];
+};
+
+export type SiteCatalogReadOptions = {
+  categoryGroups?: Record<string, string[]>;
+};
+
+export type SiteEntitlementProvider = IdentityProvider & {
+  entitlement?(credentials: IdentityCredentials): Promise<SiteEntitlement>;
+  entitlementWithProfile?(credentials: IdentityCredentials): Promise<{ profile: IdentityProfile; entitlement: SiteEntitlement }>;
+};
+
+// 内部短期凭据只供服务端按任务调用站点模型 API；完整 key 不得进入页面、响应或日志。
+export type RelayToken = { id: number; key: string; expiresAt: number };
+export type RelayTokenInput = { name: string; modelId: string; expiresAt: number };
+
+export type SiteRelayProvider = IdentityProvider & {
+  createRelayToken?(credentials: IdentityCredentials, input: RelayTokenInput): Promise<RelayToken>;
+  revokeRelayToken?(credentials: IdentityCredentials, id: number): Promise<void>;
+  revokeRelayTokensByName?(credentials: IdentityCredentials, name: string): Promise<void>;
+};
+
+// NewAPI 适配器同时提供权益与内部短期凭据；宿主按会话 issuer 反查后再调用。
+export type SiteModelProvider = SiteEntitlementProvider & SiteRelayProvider & {
+  readCatalog?(accessToken: string, options?: SiteCatalogReadOptions): Promise<SiteModelCatalog>;
+};
+
+export interface StoredIdentityChallenge {
+  id: string;
+  issuer: string;
+  challenge: IdentityChallenge;
+  attempts: number;
+}
+
+// 保存上游凭据的实现必须加密；本地会话与预登录凭据只保存摘要。
+export interface IdentityStore {
+  getSession(id: string): Promise<IdentitySession | undefined>;
+  saveSession(session: IdentitySession, create?: boolean): Promise<boolean>;
+  deleteSession(id: string): Promise<void>;
+  getChallenge(id: string): Promise<StoredIdentityChallenge | undefined>;
+  saveChallenge(challenge: StoredIdentityChallenge): Promise<void>;
+  deleteChallenge(id: string): Promise<void>;
+  // 多个进程共用同一存储时实现：加锁读出当前凭据交给 refresh，保存其返回值；refresh 原样返回表示无需刷新。
+  // 会话不存在或已失效返回 undefined。未实现时退回 saveSession，只在本进程内去重。
+  refreshSession?(id: string, refresh: (credentials: IdentityCredentials) => Promise<IdentityCredentials>): Promise<IdentitySession | undefined>;
+}

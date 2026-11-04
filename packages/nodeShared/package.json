@@ -1,0 +1,49 @@
+{
+  "name": "@coda/node-shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./promptInput": "./src/components/promptInput.vue",
+    "./referenceItem": "./src/components/referenceItem.vue",
+    "./mediaHistory": "./src/components/mediaHistory.vue",
+    "./mediaPrice": "./src/components/mediaPrice.vue",
+    "./showNodeError": "./src/showNodeError.ts",
+    "./useNodeReferences": "./src/useNodeReferences.ts",
+    "./useNodeGeneration": "./src/useNodeGeneration.ts",
+    "./usePendingMediaTask": "./src/usePendingMediaTask.ts",
+    "./useAudioTranscription": "./src/useAudioTranscription.ts",
+    "./groupNodeModels": "./src/groupNodeModels.ts",
+    "./modelSelect": "./src/components/modelSelect.vue",
+    "./musicAudioWorkbench": "./src/components/musicAudioWorkbench.vue",
+    "./musicAudioEditor": "./src/components/musicAudioEditor.vue",
+    "./musicAudioConverter": "./src/components/musicAudioConverter.vue",
+    "./musicAudioTransform": "./src/components/musicAudioTransform.vue",
+    "./musicAudioSpectrum": "./src/components/musicAudioSpectrum.vue",
+    "./musicSifengPanel": "./src/components/musicSifengPanel.vue",
+    "./musicSources": "./src/components/musicSources.vue",
+    "./neteaseDialog": "./src/components/neteaseDialog.vue"
+  },
+  "scripts": {
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.42",
+    "@vue-flow/core": "^1.48.2",
+    "element-plus": "^2.14.5"
+  },
+  "dependencies": {
+    "@tabler/icons-vue": "^3.46.0",
+    "@coda/model-icons": "workspace:*",
+    "@coda/music-audio": "workspace:*",
+    "@coda/music": "workspace:*",
+    "vue-draggable-plus": "^0.6.1",
+    "x-sender": "^1.4.6"
+  },
+  "devDependencies": {
+    "@coda/nodes-scaffold": "workspace:*",
+    "typescript": "~6.0.3",
+    "vite": "^8.2.2",
+    "vue-tsc": "^3.3.11"
+  }
+}

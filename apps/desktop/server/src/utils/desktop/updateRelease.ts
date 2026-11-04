@@ -1,0 +1,52 @@
+import { createPublicKey, verify } from "node:crypto";
+import type { KeyObject } from "node:crypto";
+import type { desktopReleasePayload, desktopReleaseSignature } from "@coda/contracts/desktop";
+
+export type verifiedRelease = { baseUrl: string; version: string; hash: string; tarSha256: string };
+
+let publicKeys: KeyObject[] | undefined;
+
+// 公钥只在构建时写入；运行时环境变量不能替换信任根。
+function getPublicKeys() {
+  if (publicKeys) return publicKeys;
+  const keys = (process.env.codaUpdatePublicKeys ?? "").split(",").map(key => key.trim()).filter(Boolean);
+  if (!keys.length) throw new Error("此客户端未配置更新签名公钥，无法验证更新，请下载完整安装包更新。");
+  try {
+    publicKeys = keys.map(x => createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }));
+  } catch {
+    throw new Error("此客户端的更新签名公钥无效，请下载完整安装包更新。");
+  }
+  return publicKeys;
+}
+
+async function readSignature(url: URL): Promise<desktopReleaseSignature> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+  if (!response.ok) throw new Error(`读取更新签名失败：HTTP ${response.status}`);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (response.body) for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > 16384) throw new Error("更新签名文件过大");
+    chunks.push(chunk);
+  }
+  const document = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, size)));
+  if (document?.schemaVersion !== 1 || typeof document.payload !== "string" || typeof document.signature !== "string") throw new Error("更新签名格式无效");
+  return document;
+}
+
+// 签名声明是唯一可信的发布信息；清单只用于驱动 SDK，必须与声明逐项一致。
+export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
+  const keys = getPublicKeys();
+  const platform = process.platform === "win32" ? "win" : "macos";
+  const url = new URL(`${local.channel}-${platform}-${process.arch}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  url.searchParams.set("transaction", crypto.randomUUID());
+  const { payload, signature } = await readSignature(url);
+  const signatureBytes = Buffer.from(signature, "base64");
+  if (!keys.some(key => verify(null, Buffer.from(payload), key, signatureBytes))) throw new Error("更新签名校验失败，已拒绝该更新源");
+  const release: desktopReleasePayload = JSON.parse(payload);
+  if (release.identifier !== local.identifier || release.channel !== local.channel || release.platform !== platform || release.arch !== process.arch
+    || release.version !== target.version || release.hash !== target.hash || typeof release.tarSha256 !== "string" || !/^[a-f0-9]{64}$/.test(release.tarSha256)) {
+    throw new Error("更新签名与更新清单不一致，已拒绝该更新源");
+  }
+  return { baseUrl, version: release.version, hash: release.hash, tarSha256: release.tarSha256 };
+}

@@ -1,0 +1,262 @@
+:root {
+  color-scheme: light;
+  --uiBgCanvas: #F7F7F8;
+  --uiBgSurface: #FFFFFF;
+  --uiBgNode: #FFFFFF;
+  --uiBgElevated: #FFFFFF;
+  --uiFillSubtle: rgba(24, 24, 27, 0.035);
+  --uiFillDefault: rgba(24, 24, 27, 0.06);
+  --uiFillStrong: rgba(24, 24, 27, 0.09);
+
+  --uiTextPrimary: #18181B;
+  --uiTextSecondary: #52525B;
+  --uiTextTertiary: #6B6B74;
+  --uiTextDisabled: #A1A1AA;
+  --uiBorderControl: #85858E;
+  --uiBorderDefault: #E0E0E4;
+  --uiBorderSubtle: #ECECEF;
+
+  --uiBrand: #FF3D24;
+  --uiBrandFill: #D02E19;
+  --uiBrandFillHover: #BD2815;
+  --uiBrandFillPressed: #B32512;
+  --uiBrandText: #D02E19;
+  --uiBrandTint: #FFF4F2;
+  --uiBrandTintStrong: #FEE9E5;
+
+  --uiDangerTint: #FFEFF0;
+  --uiDangerTintHover: #FEDFE2;
+  --uiDangerText: #A6344C;
+  --uiDangerIcon: #D14A65;
+  --uiWarningTint: #FEF2E1;
+  --uiWarningText: #855904;
+  --uiWarningIcon: #AB7302;
+  --uiSuccessTint: #E8F9EB;
+  --uiSuccessText: #057836;
+  --uiSuccessIcon: #059A46;
+  --uiInfoTint: #EBF5FF;
+  --uiInfoText: #0465AF;
+  --uiInfoIcon: #0683DF;
+  --uiScrim: rgba(0, 0, 0, 0.32);
+
+  --uiFontSans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI VariableText", "Segoe UI", system-ui, "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --uiFontMono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --uiRadiusSm: 8px;
+  --uiRadiusMd: 12px;
+  --uiRadiusLg: 18px;
+  --uiRadiusFull: 9999px;
+  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.05), 0 6px 16px rgba(24, 24, 27, 0.05);
+  --uiShadowFloat: 0 2px 6px rgba(24, 24, 27, 0.06), 0 8px 20px rgba(24, 24, 27, 0.06);
+  --uiShadowMenu: 0 4px 12px rgba(24, 24, 27, 0.08), 0 16px 36px rgba(24, 24, 27, 0.10);
+  --uiShadowDialog: 0 12px 32px rgba(24, 24, 27, 0.14), 0 32px 64px rgba(24, 24, 27, 0.14);
+  --uiDurationInstant: 80ms;
+  --uiDurationFast: 140ms;
+  --uiDurationBase: 200ms;
+  --uiDurationSlow: 280ms;
+  --uiEaseStandard: cubic-bezier(0.2, 0, 0, 1);
+
+  --surface: var(--uiBgSurface);
+  --background: var(--uiBgCanvas);
+  --border: var(--uiBorderSubtle);
+  --muted: var(--uiTextSecondary);
+  --primary: var(--uiBrandFill);
+  --input: var(--uiFillDefault);
+  font-family: var(--uiFontSans);
+  color: var(--uiTextPrimary);
+  background: var(--uiBgCanvas);
+}
+
+:root[data-theme="dark"], html.dark {
+  color-scheme: dark;
+  --uiBgCanvas: #0D0D0F;
+  --uiBgSurface: #161618;
+  --uiBgNode: #1E1E21;
+  --uiBgElevated: #1E1E21;
+  --uiFillSubtle: rgba(255, 255, 255, 0.05);
+  --uiFillDefault: rgba(255, 255, 255, 0.08);
+  --uiFillStrong: rgba(255, 255, 255, 0.12);
+
+  --uiTextPrimary: #F4F4F5;
+  --uiTextSecondary: #B4B4BC;
+  --uiTextTertiary: #9A9AA3;
+  --uiTextDisabled: #5C5C64;
+  --uiBorderControl: #6E6E77;
+  --uiBorderDefault: #2E2E33;
+  --uiBorderSubtle: #222225;
+
+  --uiBrand: #FF3D24;
+  --uiBrandFill: #D02E19;
+  --uiBrandFillHover: #DA311B;
+  --uiBrandFillPressed: #C62B17;
+  --uiBrandText: #FF806B;
+  --uiBrandTint: #3B1C17;
+  --uiBrandTintStrong: #4C221B;
+
+  --uiDangerTint: #3B1D22;
+  --uiDangerTintHover: #4D252B;
+  --uiDangerText: #F7A3AD;
+  --uiDangerIcon: #EA808F;
+  --uiWarningTint: #382811;
+  --uiWarningText: #E4B572;
+  --uiWarningIcon: #D49838;
+  --uiSuccessTint: #153320;
+  --uiSuccessText: #8ED09C;
+  --uiSuccessIcon: #62BB78;
+  --uiInfoTint: #152D42;
+  --uiInfoText: #8CC3FC;
+  --uiInfoIcon: #60AAF3;
+  --uiScrim: rgba(0, 0, 0, 0.56);
+
+  --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
+  --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
+  --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
+  --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: dark;
+    --uiBgCanvas: #0D0D0F;
+    --uiBgSurface: #161618;
+    --uiBgNode: #1E1E21;
+    --uiBgElevated: #1E1E21;
+    --uiFillSubtle: rgba(255, 255, 255, 0.05);
+    --uiFillDefault: rgba(255, 255, 255, 0.08);
+    --uiFillStrong: rgba(255, 255, 255, 0.12);
+    --uiTextPrimary: #F4F4F5;
+    --uiTextSecondary: #B4B4BC;
+    --uiTextTertiary: #9A9AA3;
+    --uiTextDisabled: #5C5C64;
+    --uiBorderControl: #6E6E77;
+    --uiBorderDefault: #2E2E33;
+    --uiBorderSubtle: #222225;
+    --uiBrand: #FF3D24;
+    --uiBrandFill: #D02E19;
+    --uiBrandFillHover: #DA311B;
+    --uiBrandFillPressed: #C62B17;
+    --uiBrandText: #FF806B;
+    --uiBrandTint: #3B1C17;
+    --uiBrandTintStrong: #4C221B;
+    --uiDangerTint: #3B1D22;
+    --uiDangerTintHover: #4D252B;
+    --uiDangerText: #F7A3AD;
+    --uiDangerIcon: #EA808F;
+    --uiWarningTint: #382811;
+    --uiWarningText: #E4B572;
+    --uiWarningIcon: #D49838;
+    --uiSuccessTint: #153320;
+    --uiSuccessText: #8ED09C;
+    --uiSuccessIcon: #62BB78;
+    --uiInfoTint: #152D42;
+    --uiInfoText: #8CC3FC;
+    --uiInfoIcon: #60AAF3;
+    --uiScrim: rgba(0, 0, 0, 0.56);
+    --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
+    --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
+    --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
+    --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, select, textarea { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; border: none; border-radius: var(--uiRadiusSm); padding: 9px 14px; color: var(--uiTextPrimary); background: var(--uiFillDefault); font-weight: 500; transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard); }
+button:hover:not(:disabled), button:focus-visible:not(:disabled) { outline: none; background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0.4; cursor: not-allowed; }
+a:focus-visible { outline: none; background: var(--uiFillDefault); border-radius: var(--uiRadiusSm); }
+input, select, textarea { width: 100%; min-width: 0; border: none; border-radius: var(--uiRadiusSm); color: var(--uiTextPrimary); background: var(--uiFillDefault); caret-color: var(--uiBrand); padding: 10px 12px; transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard); }
+input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) { background: var(--uiFillStrong); }
+input:focus, select:focus, textarea:focus, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
+textarea { border-radius: var(--uiRadiusMd); resize: vertical; min-height: 100px; }
+select[multiple] { min-height: 110px; }
+label { display: flex; flex-direction: column; gap: 8px; font-size: 14px; min-width: 0; }
+form { display: flex; flex-direction: column; gap: 18px; }
+fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 24px; }
+h2 { font-size: 20px; }
+h3 { font-size: 16px; }
+a { color: var(--uiBrandText); overflow-wrap: anywhere; }
+ul, ol { padding: 0; margin: 0; list-style: none; }
+time, small, .mutedText { color: var(--uiTextSecondary); font-size: 13px; }
+.primaryButton { background: var(--uiBrandFill); color: #FFFFFF; }
+.primaryButton:hover:not(:disabled), .primaryButton:focus-visible:not(:disabled) { background: var(--uiBrandFillHover); color: #FFFFFF; }
+.primaryButton:active:not(:disabled) { background: var(--uiBrandFillPressed); color: #FFFFFF; }
+.brand { font-size: 23px; font-weight: 700; letter-spacing: -.5px; }
+.appShell { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 100dvh; }
+.sidebar { position: sticky; top: 0; height: 100dvh; padding: 32px 20px; background: var(--uiBgSurface); border-right: 1px solid var(--uiBorderSubtle); display: flex; flex-direction: column; gap: 40px; }
+.brandBlock { display: flex; flex-direction: column; gap: 7px; }
+.sidebar nav { display: flex; flex-direction: column; gap: 10px; }
+.sidebar nav button { text-align: left; background: transparent; }
+.sidebar nav button:hover:not(:disabled) { background: var(--uiFillDefault); }
+.sidebar nav .activeButton { background: var(--uiFillStrong); color: var(--uiTextPrimary); font-weight: 600; }
+.accountBlock { margin-top: auto; display: flex; flex-direction: column; gap: 16px; overflow-wrap: anywhere; }
+.workspace { padding: 32px clamp(18px, 3vw, 52px); max-width: 1360px; width: 100%; }
+.workspaceHeader, .panelHeader { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.workspaceHeader { margin-bottom: 26px; }
+.projectBar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 26px; }
+.projectBar > label { min-width: 180px; max-width: 280px; flex: 1; }
+.projectBar form { flex-direction: row; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.projectBar form input { width: 190px; }
+.projectActions { border: none; border-radius: var(--uiRadiusMd); background: var(--uiBgSurface); box-shadow: var(--uiShadowNode); }
+.projectActions summary { padding: 10px 14px; cursor: pointer; }
+.projectActionsBody { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; padding: 14px; border-top: 1px solid var(--uiBorderSubtle); }
+.panel { background: var(--uiBgSurface); border: none; border-radius: var(--uiRadiusMd); padding: clamp(18px, 3vw, 32px); display: flex; flex-direction: column; gap: 24px; min-width: 0; box-shadow: var(--uiShadowNode); }
+.panelHeader p { margin-top: 8px; color: var(--uiTextSecondary); font-size: 13px; }
+.fieldGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 18px; }
+.buttonRow { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; font-size: 13px; }
+.assetGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 18px; }
+.assetCard { border: none; border-radius: var(--uiRadiusMd); background: var(--uiFillSubtle); padding: 14px; display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+.assetCard img, .assetCard video { width: 100%; height: 170px; object-fit: contain; background: var(--uiBgCanvas); border-radius: var(--uiRadiusSm); }
+.assetCard audio { width: 100%; max-width: 100%; }
+.assetCard .buttonRow { margin-top: auto; }
+.uploadBar { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
+.uploadBar label { flex: 1; }
+.recordList { display: flex; flex-direction: column; gap: 18px; }
+.recordCard { border: none; border-radius: var(--uiRadiusMd); background: var(--uiFillSubtle); padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.requestId { font-size: 12px; color: var(--uiTextSecondary); font-family: var(--uiFontMono); overflow-wrap: anywhere; }
+.stateBadge { font-size: 12px; padding: 5px 9px; border-radius: var(--uiRadiusSm); background: var(--uiFillDefault); color: var(--uiTextSecondary); white-space: nowrap; }
+.stateBadge[data-state="succeeded"] { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
+.stateBadge[data-state="failed"], .stateBadge[data-state="unknown"] { background: var(--uiDangerTint); color: var(--uiDangerText); }
+.chatTurn { display: flex; flex-direction: column; gap: 12px; }
+.chatTurn article { padding: 18px 20px; border-radius: var(--uiRadiusMd); display: flex; flex-direction: column; gap: 12px; }
+.chatTurn p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.userMessage { margin-left: clamp(0px, 5vw, 50px); background: var(--uiFillDefault); }
+.assistantMessage { background: var(--uiFillSubtle); margin-right: clamp(0px, 5vw, 50px); }
+.chatHistory { min-height: 60px; }
+.composer { padding-top: 24px; border-top: 1px solid var(--uiBorderSubtle); }
+.settingsPanel form + form { border-top: 1px solid var(--uiBorderSubtle); padding-top: 24px; }
+.settingsPanel { max-width: 760px; }
+.errorBox, .noticeBox { padding: 14px 18px; border-radius: var(--uiRadiusSm); line-height: 1.7; overflow-wrap: anywhere; border: none; }
+.errorBox { background: var(--uiDangerTint); color: var(--uiDangerText); }
+.readOnlyNote { padding: 10px 14px; border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); color: var(--uiTextSecondary); line-height: 1.6; }
+.noticeBox { background: var(--uiInfoTint); color: var(--uiInfoText); }
+.noticeBox p { margin: 8px 0; }
+.noticeBox button { color: var(--uiInfoText); background: var(--uiBgSurface); }
+.errorText { color: var(--uiDangerText); line-height: 1.7; overflow-wrap: anywhere; }
+.globalNotice { margin: 14px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.globalNotice button { background: transparent; color: inherit; }
+.authPage { min-height: 100dvh; display: grid; place-items: center; padding: 28px 18px; }
+.authCard { width: 100%; max-width: 420px; padding: 32px; border: none; border-radius: var(--uiRadiusLg); background: var(--uiBgElevated); box-shadow: var(--uiShadowDialog); display: flex; flex-direction: column; gap: 24px; }
+.authCard .brand { color: var(--uiBrandText); }
+.startupPanel { min-height: 60dvh; display: grid; place-items: center; }
+.checkLabel { flex-direction: row; align-items: center; }
+.checkLabel input { width: auto; }
+.srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 760px) {
+  .appShell { display: block; }
+  .sidebar { position: static; width: 100%; height: auto; padding: 18px; gap: 18px; border-right: 0; border-bottom: 1px solid var(--uiBorderSubtle); }
+  .brandBlock, .accountBlock { flex-direction: row; justify-content: space-between; align-items: center; }
+  .sidebar nav { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+  .sidebar nav button { padding: 9px 10px; }
+  .accountBlock { margin-top: 0; font-size: 13px; }
+  .workspace { padding: 22px 16px; }
+  .projectBar > label, .projectBar form, .projectBar form input { width: 100%; max-width: 100%; }
+  .projectActions { width: 100%; }
+  .panelHeader { flex-wrap: wrap; }
+  .authCard { padding: 26px 22px; }
+  .userMessage, .assistantMessage { margin: 0; }
+}

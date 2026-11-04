@@ -1,0 +1,1821 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { dirname, resolve } from "node:path";
+import { chmod, lstat, mkdir, readFile, readdir, writeAtomic } from "@coda/file";
+import {
+  createOidcClient,
+  createOidcRandom,
+  createPkcePair,
+  createSafeOutboundFetch,
+  readResponseTextLimited,
+  verifyEs256Jwt,
+  type OidcAccessTokenClaims,
+  type OidcIdTokenClaims,
+  type OidcPublicJwk,
+} from "@coda/identity/oidc";
+import type { SiteEntitlement, TenantId } from "@coda/identity/types";
+export type { TenantId };
+import { z } from "zod";
+import type { Request } from "express";
+import { getRuntimePlatform } from "@/lib/platform";
+import conf from "@/utils/conf";
+import { isCloudRelayRequest } from "@/utils/mobileLink";
+import { isLocalWorkspaceRequest } from "@/utils/workspace";
+import {
+  accessRefreshWindowMs,
+  clientId,
+  credentialsSchema,
+  gatewayAccessClaimsSchema,
+  gatewayAccessEntrySchema,
+  idClaimsSchema,
+  jwksTtlMs,
+  pendingRevocationSchema,
+  pendingTtlMs,
+  priceRatesSchema,
+  profileSchema,
+  refreshTokenValueSchema,
+  serviceUnavailableMessage,
+  sessionSchema,
+  siteEntitlementSchema,
+  siteEntrySchema,
+  siteModelMetadataSchema,
+  sitePricingSchema,
+  stateSchema,
+  storedAccountSchema,
+  tenantSchema,
+  workbenchAccessClaimsSchema,
+  workbenchAccessEntrySchema,
+  type AccountState,
+  type DesktopAccountUser,
+  type DesktopSiteEntry,
+  type DesktopStoredSession,
+  type StoredAccount,
+} from "@/utils/desktop/accountSchemas";
+
+export type { DesktopAccountUser, DesktopSiteEntry, DesktopStoredSession };
+
+type AccountStore = Awaited<ReturnType<typeof prepareStorage>>;
+type DesktopAudience = "codaGateway" | "codaWorkbench";
+
+type PendingOutcome =
+  | { state: "authenticated"; user: DesktopAccountUser; tenant: TenantId; completed: true }
+  | { state: "denied"; message: string }
+  | { state: "expired" }
+  | { state: "failed"; message: string };
+
+type PendingAuthSession = {
+  issuer: string;
+  origin: string;
+  epoch: number;
+  state: string;
+  nonce: string;
+  verifier: string;
+  redirectUri: string;
+  verificationUri: string;
+  expiresAt: number;
+  consumed: boolean;
+  server: Server;
+  timer: NodeJS.Timeout;
+  exchangePromise?: Promise<void>;
+  exchangeUncertain?: boolean;
+  outcome?: PendingOutcome;
+};
+
+const storages = new Map<string, Promise<AccountStore>>();
+const safeFetchers = new Map<string, typeof fetch>();
+const safeAssetFetchers = new Map<string, typeof fetch>();
+const jwksCache = new Map<string, { keys: OidcPublicJwk[]; expiresAt: number }>();
+const refreshBlockedIssuers = new Set<string>();
+const inflightExchanges = new Set<Promise<void>>();
+const uncertainExchangeIssuers = new Set<string>();
+let activePending: PendingAuthSession | null = null;
+let authEpoch = 0;
+let signingOutCount = 0;
+let tail = Promise.resolve();
+
+function serviceUnavailable(cause?: unknown) {
+  return Object.assign(new Error(serviceUnavailableMessage, cause !== undefined ? { cause } : undefined), { status: 503 });
+}
+
+function unauthorized(message = "登录已失效，请重新登录", cause?: unknown) {
+  return Object.assign(new Error(message, cause !== undefined ? { cause } : undefined), { status: 401 });
+}
+
+function normalizeClientError(error: unknown, fallbackMessage = "登录凭证校验失败"): Error & { status?: number } {
+  const status = (error as { status?: number })?.status;
+  if (typeof status === "number" && status >= 500) {
+    return serviceUnavailable(error);
+  }
+  if (error instanceof Error) return error as Error & { status?: number };
+  return Object.assign(new Error(fallbackMessage), { status: 401 });
+}
+
+export function guard(req: Request) {
+  if (!req.app.locals.desktop && !getRuntimePlatform().local) {
+    throw Object.assign(new Error("此接口仅在桌面客户端中可用"), { status: 404 });
+  }
+  // 云端接力的请求已由中继核对为同一账号的页面；账号管理接口在接力入口处已拒绝，这里只放行模型与生成。
+  if (isCloudRelayRequest(req)) return;
+  if (
+    !["127.0.0.1", "localhost", "[::1]"].includes(req.hostname) ||
+    req.get("x-coda-desktop") !== "1" ||
+    !isLocalWorkspaceRequest(req)
+  ) {
+    throw Object.assign(new Error("仅允许本机客户端管理账号"), { status: 403 });
+  }
+}
+
+export function ssoOrigin(): string {
+  const value = (process.env.CODA_DESKTOP_ACCOUNT_ORIGIN ?? process.env.codaAccountOrigin ?? "").trim();
+  if (!value) {
+    throw new Error("客户端 SSO 服务地址不能为空");
+  }
+  return readRootOrigin(value);
+}
+
+// Web 工作台（云端接力中继、素材上传等 /api/cloud 接口）可部署在独立域名；未配置时与 SSO 同源。
+export function workbenchOrigin(): string {
+  const value = (process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? process.env.codaWorkbenchOrigin ?? "").trim();
+  return value ? readRootOrigin(value) : ssoOrigin();
+}
+
+// 网关可部署在独立域名；未配置时与 SSO 同源。
+export function gatewayOrigin(): string {
+  const value = (process.env.CODA_DESKTOP_GATEWAY_ORIGIN ?? process.env.codaGatewayOrigin ?? "").trim();
+  return value ? readRootOrigin(value) : ssoOrigin();
+}
+
+function readRootOrigin(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("客户端账号服务地址必须为有效的 HTTPS 站点根地址");
+  }
+  const isLoopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  const allowLoopbackHttp = process.env.NODE_ENV !== "production" && isLoopback && url.protocol === "http:";
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/" ||
+    (url.protocol !== "https:" && !allowLoopbackHttp)
+  ) {
+    throw new Error("客户端账号服务地址必须为 HTTPS 站点根地址");
+  }
+  return url.origin;
+}
+
+function oidcIssuer(origin = ssoOrigin()): string {
+  return `${origin}/oidc`;
+}
+
+function outboundFetch(origin: string): typeof fetch {
+  let fetcher = safeFetchers.get(origin);
+  if (!fetcher) {
+    fetcher = createSafeOutboundFetch([origin], 2 * 1024 * 1024, {
+      forbiddenStatus: 503,
+      forbiddenMessage: serviceUnavailableMessage,
+      timeoutMs: 15000,
+      allowFakeIp: true,
+    });
+    safeFetchers.set(origin, fetcher);
+  }
+  return fetcher;
+}
+
+function outboundAssetFetch(origin: string): typeof fetch {
+  let fetcher = safeAssetFetchers.get(origin);
+  if (!fetcher) {
+    fetcher = createSafeOutboundFetch([origin], 200 * 1024 * 1024, {
+      forbiddenStatus: 503,
+      forbiddenMessage: serviceUnavailableMessage,
+      timeoutMs: 600000,
+      allowFakeIp: true,
+    });
+    safeAssetFetchers.set(origin, fetcher);
+  }
+  return fetcher;
+}
+
+function oidcClient(origin: string, redirectUri?: string) {
+  return createOidcClient({
+    issuer: oidcIssuer(origin),
+    clientId: clientId,
+    redirectUri,
+    fetchRequest: outboundFetch(origin),
+  });
+}
+
+function hasRequiredScope(scope: string, required: string): boolean {
+  return scope.split(/\s+/).filter(Boolean).includes(required);
+}
+
+function expectedScopeForAudience(audience: DesktopAudience): string {
+  return audience === "codaGateway" ? "coda.gateway" : "coda.workbench";
+}
+
+function extractJwtKid(token: string): string | null {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[0]) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8")) as { kid?: unknown };
+    return typeof header.kid === "string" && header.kid.length > 0 ? header.kid : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getJwks(origin: string, forceReload = false): Promise<OidcPublicJwk[]> {
+  const issuer = oidcIssuer(origin);
+  const cached = jwksCache.get(issuer);
+  if (!forceReload && cached && cached.expiresAt > Date.now()) {
+    return cached.keys;
+  }
+  const { keys } = await oidcClient(origin).jwks();
+  jwksCache.set(issuer, { keys, expiresAt: Date.now() + jwksTtlMs });
+  return keys;
+}
+
+async function verifyIdTokenWithJwks({
+  origin,
+  token,
+  expectedNonce,
+  ignoreExpiration = false,
+}: {
+  origin: string;
+  token: string;
+  expectedNonce?: string;
+  ignoreExpiration?: boolean;
+}): Promise<z.infer<typeof idClaimsSchema>> {
+  const issuer = oidcIssuer(origin);
+  const kid = extractJwtKid(token);
+  let keys = await getJwks(origin, false);
+  if (kid && !keys.some(k => k.kid === kid)) {
+    keys = await getJwks(origin, true);
+  }
+  const rawClaims = verifyEs256Jwt({
+    token,
+    keys,
+    issuer,
+    audience: clientId,
+    expectedTyp: "JWT",
+    expectedNonce,
+    ignoreExpiration,
+  });
+  const parsed = idClaimsSchema.safeParse(rawClaims);
+  if (!parsed.success) {
+    throw unauthorized("ID 令牌声明无效");
+  }
+  if (expectedNonce !== undefined && parsed.data.nonce !== expectedNonce) {
+    throw unauthorized("ID 令牌 nonce 不匹配");
+  }
+  return parsed.data;
+}
+
+async function verifyAccessTokenWithJwks({
+  origin,
+  token,
+  audience,
+  expectedIdentity,
+}: {
+  origin: string;
+  token: string;
+  audience: DesktopAudience;
+  expectedIdentity: { sub: string; sid: string; tenant: TenantId };
+}): Promise<OidcAccessTokenClaims & { sub: string; aud: DesktopAudience; azp: "codaDesktop" }> {
+  const issuer = oidcIssuer(origin);
+  const kid = extractJwtKid(token);
+  let keys = await getJwks(origin, false);
+  if (kid && !keys.some(k => k.kid === kid)) {
+    keys = await getJwks(origin, true);
+  }
+  const rawClaims = verifyEs256Jwt({
+    token,
+    keys,
+    issuer,
+    audience,
+    expectedTyp: "at+jwt",
+  });
+  const schema = audience === "codaGateway" ? gatewayAccessClaimsSchema : workbenchAccessClaimsSchema;
+  const parsed = schema.safeParse(rawClaims);
+  if (!parsed.success) {
+    throw unauthorized("访问令牌声明无效");
+  }
+  const claims = parsed.data;
+  if (
+    claims.sub !== expectedIdentity.sub ||
+    claims.sid !== expectedIdentity.sid ||
+    claims.tenant !== expectedIdentity.tenant
+  ) {
+    throw unauthorized("访问令牌与当前登录身份不一致");
+  }
+  const requiredScope = expectedScopeForAudience(audience);
+  if (!hasRequiredScope(claims.scope, requiredScope)) {
+    throw unauthorized("访问令牌缺少必要权限范围");
+  }
+  return claims;
+}
+
+function validateStoredAccountConsistency(issuer: string, account: StoredAccount): StoredAccount {
+  if (account.issuer !== issuer || account.clientId !== clientId) {
+    throw new Error("账号记录签发方不匹配");
+  }
+  const idClaims = account.idClaims;
+  if (
+    idClaims.iss !== issuer ||
+    idClaims.azp !== clientId ||
+    idClaims.sub !== account.userId ||
+    idClaims.sid !== account.sid ||
+    idClaims.tenant !== account.tenant ||
+    idClaims.nonce !== account.nonce
+  ) {
+    throw new Error("账号身份声明不一致");
+  }
+  const audMatch = Array.isArray(idClaims.aud) ? idClaims.aud.includes(clientId) : idClaims.aud === clientId;
+  if (!audMatch) {
+    throw new Error("账号身份受众不匹配");
+  }
+  for (const audience of ["codaGateway", "codaWorkbench"] as const) {
+    const entry = account.accessTokens[audience];
+    if (!entry) continue;
+    if (
+      entry.claims.iss !== issuer ||
+      entry.claims.aud !== audience ||
+      entry.claims.azp !== clientId ||
+      entry.claims.sub !== account.userId ||
+      entry.claims.sid !== account.sid ||
+      entry.claims.tenant !== account.tenant ||
+      !hasRequiredScope(entry.claims.scope, expectedScopeForAudience(audience))
+    ) {
+      throw new Error("已缓存访问令牌声明不一致");
+    }
+  }
+  return account;
+}
+
+// 文件名和 AAD 按 OIDC issuer 区分，不包含 tenantHint，单活动 SSO 会话密封存储。
+async function prepareStorage(issuer: string) {
+  const directory = resolve(dirname(conf.path), "account");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  if ((await lstat(directory)).isSymbolicLink()) throw new Error("账号存储目录不能为符号链接");
+  await chmod(directory, 0o700);
+  const keyPath = resolve(directory, "key");
+  try {
+    await lstat(keyPath);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    if ((await readdir(directory)).some(name => /^state[a-f0-9]{64}\.json$/.test(name))) {
+      throw new Error("账号存储密钥缺失，请恢复备份");
+    }
+    await writeAtomic(keyPath, randomBytes(32), { exclusive: true, mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
+  const info = await lstat(keyPath);
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error("账号密钥必须为普通文件");
+  await chmod(keyPath, 0o600);
+  const key = await readFile(keyPath);
+  if (key.byteLength !== 32) throw new Error("账号存储密钥无效，请恢复备份");
+  const path = resolve(directory, `state${createHash("sha256").update(issuer).digest("hex")}.json`);
+  const context = Buffer.from(`desktopAccount:${issuer}`);
+
+  async function ensureSafeStatePath() {
+    const current = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (current && (!current.isFile() || current.isSymbolicLink())) {
+      throw new Error("账号记录必须为普通文件");
+    }
+    return current;
+  }
+
+  async function read(): Promise<AccountState> {
+    const current = await ensureSafeStatePath();
+    if (!current) return {};
+    await chmod(path, 0o600);
+    try {
+      const [nonce, tag, data] = JSON.parse(await readFile(path, "utf8")) as string[];
+      const cipher = createDecipheriv("aes-256-gcm", key, Buffer.from(nonce!, "base64"));
+      cipher.setAAD(context);
+      cipher.setAuthTag(Buffer.from(tag!, "base64"));
+      const decrypted = Buffer.concat([cipher.update(Buffer.from(data!, "base64")), cipher.final()]).toString("utf8");
+      const parsed = stateSchema.parse(JSON.parse(decrypted));
+      if (parsed.account) {
+        validateStoredAccountConsistency(issuer, parsed.account);
+      }
+      if (parsed.pendingRevocations?.some(item => item.issuer !== issuer)) {
+        throw new Error("待撤销记录签发方不匹配");
+      }
+      return parsed;
+    } catch {
+      throw new Error("账号记录无法解密，请恢复原密钥；已有记录未清空");
+    }
+  }
+
+  async function save(state: AccountState) {
+    if ((await lstat(directory)).isSymbolicLink()) throw new Error("账号存储目录不能为符号链接");
+    await ensureSafeStatePath();
+    const validated = stateSchema.parse(state);
+    if (validated.account) {
+      validateStoredAccountConsistency(issuer, validated.account);
+    }
+    if (validated.pendingRevocations?.some(item => item.issuer !== issuer)) {
+      throw new Error("待撤销记录签发方不匹配");
+    }
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce);
+    cipher.setAAD(context);
+    const data = Buffer.concat([cipher.update(JSON.stringify(validated), "utf8"), cipher.final()]);
+    await writeAtomic(
+      path,
+      JSON.stringify([nonce, cipher.getAuthTag(), data].map(bytes => bytes.toString("base64"))),
+      { mode: 0o600 },
+    );
+  }
+
+  return { read, save };
+}
+
+function storageFor(issuer: string) {
+  let store = storages.get(issuer);
+  if (!store) {
+    store = prepareStorage(issuer);
+    storages.set(issuer, store);
+    void store.catch(() => {
+      if (storages.get(issuer) === store) storages.delete(issuer);
+    });
+  }
+  return store;
+}
+
+function serial<T>(run: (ctx: { origin: string; issuer: string; store: AccountStore; epoch: number }) => Promise<T>): Promise<T> {
+  const capturedEpoch = authEpoch;
+  const result = tail.then(async () => {
+    const origin = ssoOrigin();
+    const issuer = oidcIssuer(origin);
+    const store = await storageFor(issuer);
+    return run({ origin, issuer, store, epoch: capturedEpoch });
+  });
+  tail = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+
+function userFromAccount(account: StoredAccount): DesktopAccountUser {
+  return {
+    id: account.userId,
+    username: account.idClaims.preferred_username,
+    displayName: account.idClaims.name,
+    tenant: account.tenant,
+    ...(account.idClaims.email ? { email: account.idClaims.email } : {}),
+  };
+}
+
+function pendingView(pending: PendingAuthSession | null, issuer: string) {
+  if (!pending || pending.issuer !== issuer || pending.consumed || pending.expiresAt <= Date.now()) {
+    return null;
+  }
+  return {
+    verificationUri: pending.verificationUri,
+    expiresAt: pending.expiresAt,
+  };
+}
+
+function closePendingSession(pending: PendingAuthSession | null) {
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  try {
+    pending.server.close();
+  } catch {
+    // 忽略重复关闭
+  }
+  try {
+    pending.server.closeAllConnections?.();
+  } catch {
+    // 忽略连接清理错误
+  }
+  if (activePending === pending) {
+    activePending = null;
+  }
+}
+
+async function revokeRefreshQuietly(origin: string, token: string | undefined): Promise<boolean> {
+  if (!token) return true;
+  try {
+    await oidcClient(origin).revoke(token);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function computeAccessExpiresAt(claims: OidcAccessTokenClaims, expiresInSeconds: number, now = Date.now()): number {
+  return Math.min(claims.exp * 1000, now + expiresInSeconds * 1000);
+}
+
+function stagePendingRevocation(state: AccountState, account: StoredAccount | undefined, extraToken?: string, issuerOverride?: string) {
+  const issuer = account?.issuer ?? issuerOverride;
+  if (!issuer) return;
+  const tokens = [extraToken, account?.refreshToken, account?.revocationToken].filter(
+    (value): value is string => typeof value === "string" && refreshTokenValueSchema.safeParse(value).success,
+  );
+  if (tokens.length === 0) return;
+  const queue = [...(state.pendingRevocations ?? [])];
+  for (const token of tokens) {
+    if (!queue.some(item => item.token === token)) {
+      queue.push({
+        issuer,
+        ...(account ? { userId: account.userId, tenant: account.tenant, sid: account.sid } : {}),
+        token,
+      });
+    }
+  }
+  state.pendingRevocations = queue;
+}
+
+async function flushPendingRevocations(origin: string, store: AccountStore, state: AccountState): Promise<boolean> {
+  const queue = state.pendingRevocations ?? [];
+  if (queue.length === 0) return true;
+  const remaining: typeof queue = [];
+  for (const item of queue) {
+    const ok = await revokeRefreshQuietly(origin, item.token);
+    if (!ok) remaining.push(item);
+  }
+  if (remaining.length !== queue.length) {
+    if (remaining.length > 0) {
+      state.pendingRevocations = remaining;
+    } else {
+      delete state.pendingRevocations;
+    }
+    await store.save(state);
+  }
+  return remaining.length === 0;
+}
+
+async function clearActiveAccount(store: AccountStore, state: AccountState, origin?: string, extraToken?: string) {
+  stagePendingRevocation(state, state.account, extraToken);
+  delete state.account;
+  await store.save(state);
+  if (origin) {
+    await flushPendingRevocations(origin, store, state).catch(() => false);
+  }
+}
+
+async function ensureValidCachedAccess(
+  origin: string,
+  account: StoredAccount,
+  audience: DesktopAudience,
+): Promise<{ token: string; claims: OidcAccessTokenClaims; expiresAt: number } | null> {
+  const cached = account.accessTokens[audience];
+  if (!cached) return null;
+  if (cached.expiresAt <= Date.now() + accessRefreshWindowMs) {
+    return null;
+  }
+  try {
+    const verifiedClaims = await verifyAccessTokenWithJwks({
+      origin,
+      token: cached.token,
+      audience,
+      expectedIdentity: {
+        sub: account.userId,
+        sid: account.sid,
+        tenant: account.tenant,
+      },
+    });
+    const expiresAt = Math.min(cached.expiresAt, verifiedClaims.exp * 1000);
+    if (expiresAt <= Date.now() + accessRefreshWindowMs) {
+      return null;
+    }
+    return { token: cached.token, claims: verifiedClaims, expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+async function rotateRefreshForAudience({
+  origin,
+  issuer,
+  store,
+  state,
+  audience,
+  epoch,
+}: {
+  origin: string;
+  issuer: string;
+  store: AccountStore;
+  state: AccountState;
+  audience: DesktopAudience;
+  epoch: number;
+}): Promise<{ token: string; claims: OidcAccessTokenClaims; expiresAt: number }> {
+  const account = state.account;
+  if (!account) throw unauthorized("尚未登录账号");
+  if (refreshBlockedIssuers.has(issuer)) {
+    throw unauthorized("登录已失效，请重新登录");
+  }
+  if (epoch !== authEpoch) {
+    throw unauthorized("登录状态已变更，请重试");
+  }
+  const refreshToken = account.refreshToken;
+  if (!refreshToken) {
+    await clearActiveAccount(store, state, origin).catch(() => {});
+    throw unauthorized("登录凭据已过期，请重新登录");
+  }
+
+  // 发送上游刷新前先原子移除可用令牌并登记待撤销凭据，杜绝结果未知时继续使用旧会话或丢失撤销凭据。
+  delete account.refreshToken;
+  account.accessTokens = {};
+  account.revocationToken = refreshToken;
+  await store.save(state);
+
+  let tokenResponse: Awaited<ReturnType<ReturnType<typeof oidcClient>["refreshToken"]>>;
+  try {
+    tokenResponse = await oidcClient(origin).refreshToken({
+      refreshToken,
+      audience,
+    });
+  } catch (error) {
+    refreshBlockedIssuers.add(issuer);
+    await clearActiveAccount(store, state, origin).catch(() => {});
+    throw normalizeClientError(error, "登录已失效，请重新登录");
+  }
+
+  const nextRefreshToken = tokenResponse.refresh_token;
+  if (!nextRefreshToken || !refreshTokenValueSchema.safeParse(nextRefreshToken).success) {
+    refreshBlockedIssuers.add(issuer);
+    await clearActiveAccount(store, state, origin).catch(() => {});
+    throw serviceUnavailable();
+  }
+
+  if (epoch !== authEpoch) {
+    await clearActiveAccount(store, state, origin, nextRefreshToken).catch(() => {});
+    throw unauthorized("登录已取消，请重新登录");
+  }
+
+  try {
+    const now = Date.now();
+    const accessClaims = await verifyAccessTokenWithJwks({
+      origin,
+      token: tokenResponse.access_token,
+      audience,
+      expectedIdentity: {
+        sub: account.userId,
+        sid: account.sid,
+        tenant: account.tenant,
+      },
+    });
+    const accessExpiresAt = computeAccessExpiresAt(accessClaims, tokenResponse.expires_in, now);
+
+    if (tokenResponse.id_token) {
+      const nextIdClaims = await verifyIdTokenWithJwks({
+        origin,
+        token: tokenResponse.id_token,
+      });
+      if (
+        nextIdClaims.sub !== account.userId ||
+        nextIdClaims.sid !== account.sid ||
+        nextIdClaims.tenant !== account.tenant
+      ) {
+        throw unauthorized("刷新后的身份声明与当前账号不一致");
+      }
+      account.idToken = tokenResponse.id_token;
+      account.idClaims = nextIdClaims;
+      if (nextIdClaims.nonce) {
+        account.nonce = nextIdClaims.nonce;
+      }
+    }
+
+    if (audience === "codaGateway") {
+      account.accessTokens.codaGateway = {
+        token: tokenResponse.access_token,
+        claims: gatewayAccessClaimsSchema.parse(accessClaims),
+        expiresAt: accessExpiresAt,
+      };
+    } else {
+      account.accessTokens.codaWorkbench = {
+        token: tokenResponse.access_token,
+        claims: workbenchAccessClaimsSchema.parse(accessClaims),
+        expiresAt: accessExpiresAt,
+      };
+    }
+
+    account.refreshToken = nextRefreshToken;
+    account.revocationToken = nextRefreshToken;
+
+    if (epoch !== authEpoch) {
+      await clearActiveAccount(store, state, origin, nextRefreshToken).catch(() => {});
+      throw unauthorized("登录已取消，请重新登录");
+    }
+
+    await store.save(state);
+    return {
+      token: tokenResponse.access_token,
+      claims: accessClaims,
+      expiresAt: accessExpiresAt,
+    };
+  } catch (error) {
+    refreshBlockedIssuers.add(issuer);
+    await clearActiveAccount(store, state, origin, nextRefreshToken).catch(() => {});
+    throw normalizeClientError(error, "登录已失效，请重新登录");
+  }
+}
+
+async function ensureAudienceAccessToken({
+  origin,
+  issuer,
+  store,
+  state,
+  audience,
+  epoch,
+}: {
+  origin: string;
+  issuer: string;
+  store: AccountStore;
+  state: AccountState;
+  audience: DesktopAudience;
+  epoch: number;
+}): Promise<{ token: string; claims: OidcAccessTokenClaims; expiresAt: number; account: StoredAccount }> {
+  if (refreshBlockedIssuers.has(issuer)) {
+    throw unauthorized("登录已失效，请重新登录");
+  }
+  const account = state.account;
+  if (!account) {
+    throw unauthorized("尚未登录账号");
+  }
+  const cached = await ensureValidCachedAccess(origin, account, audience);
+  if (cached) {
+    return { ...cached, account };
+  }
+  if (account.accessTokens[audience]) {
+    delete account.accessTokens[audience];
+  }
+  const refreshed = await rotateRefreshForAudience({
+    origin,
+    issuer,
+    store,
+    state,
+    audience,
+    epoch,
+  });
+  return { ...refreshed, account: state.account! };
+}
+
+function buildGatewaySession(
+  account: StoredAccount,
+  gatewayAccess: { token: string; expiresAt: number },
+): DesktopStoredSession {
+  return sessionSchema.parse({
+    userId: account.userId,
+    tenant: account.tenant,
+    profile: {
+      issuer: account.issuer,
+      subject: account.userId,
+      username: account.idClaims.preferred_username,
+      displayName: account.idClaims.name,
+    },
+    credentials: {
+      accessToken: gatewayAccess.token,
+      expiresAt: gatewayAccess.expiresAt,
+      sessionId: account.sid,
+    },
+    expiresAt: gatewayAccess.expiresAt,
+  });
+}
+
+function hasDuplicateRawHostHeader(rawHeaders: readonly string[]): boolean {
+  let hostCount = 0;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    if (rawHeaders[i]?.toLowerCase() === "host") {
+      hostCount += 1;
+      if (hostCount > 1) return true;
+    }
+  }
+  return hostCount !== 1;
+}
+
+function parseStrictCallbackQuery(rawUrl: string): URLSearchParams | null {
+  const qIndex = rawUrl.indexOf("?");
+  const pathname = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+  if (pathname !== "/oidc/callback") return null;
+  const search = qIndex === -1 ? "" : rawUrl.slice(qIndex + 1);
+  if (search.includes("#")) return null;
+  const params = new URLSearchParams(search);
+  const seen = new Set<string>();
+  for (const [key] of params.entries()) {
+    if (seen.has(key)) return null;
+    seen.add(key);
+  }
+  return params;
+}
+
+function constantTimeStateMatch(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function sendCallbackHtml(res: ServerResponse, statusCode: number, title: string, detail: string) {
+  const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head><body><h3>${title}</h3><p>${detail}</p></body></html>`;
+  res.writeHead(statusCode, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    Connection: "close",
+  });
+  res.end(body);
+}
+
+function removeUncertainExchange(state: AccountState, exchangeId: string) {
+  if (!state.uncertainExchanges) return;
+  const next = state.uncertainExchanges.filter(id => id !== exchangeId);
+  if (next.length > 0) {
+    state.uncertainExchanges = next;
+  } else {
+    delete state.uncertainExchanges;
+  }
+}
+
+async function completeCallbackExchange(pending: PendingAuthSession, code: string) {
+  const client = oidcClient(pending.origin, pending.redirectUri);
+  const exchangeId = createOidcRandom();
+  let exchangedRefreshToken: string | undefined;
+  try {
+    await serial(async ({ store }) => {
+      const state = await store.read();
+      const list = new Set(state.uncertainExchanges ?? []);
+      list.add(exchangeId);
+      state.uncertainExchanges = [...list];
+      await store.save(state);
+    });
+
+    const now = Date.now();
+    let tokenRes: Awaited<ReturnType<typeof client.exchangeCode>>;
+    try {
+      tokenRes = await client.exchangeCode({
+        code,
+        codeVerifier: pending.verifier,
+        overrideRedirectUri: pending.redirectUri,
+        audience: "codaGateway",
+      });
+    } catch (exchangeErr) {
+      const status = (exchangeErr as { status?: number })?.status;
+      if (status === 400 || status === 401 || status === 403) {
+        await serial(async ({ store }) => {
+          const state = await store.read();
+          removeUncertainExchange(state, exchangeId);
+          await store.save(state);
+        });
+      } else {
+        pending.exchangeUncertain = true;
+        uncertainExchangeIssuers.add(pending.issuer);
+      }
+      throw exchangeErr;
+    }
+    exchangedRefreshToken = tokenRes.refresh_token;
+    if (!exchangedRefreshToken || !refreshTokenValueSchema.safeParse(exchangedRefreshToken).success) {
+      pending.exchangeUncertain = true;
+      uncertainExchangeIssuers.add(pending.issuer);
+      throw unauthorized("认证服务未返回有效刷新令牌");
+    }
+
+    await serial(async ({ store }) => {
+      const state = await store.read();
+      stagePendingRevocation(state, undefined, exchangedRefreshToken, pending.issuer);
+      removeUncertainExchange(state, exchangeId);
+      await store.save(state);
+    });
+
+    if (pending.epoch !== authEpoch || activePending !== pending) {
+      await serial(async ({ store }) => {
+        const state = await store.read();
+        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
+      });
+      return;
+    }
+
+    if (!tokenRes.id_token) {
+      throw unauthorized("认证服务未返回身份令牌");
+    }
+
+    const idClaims = await verifyIdTokenWithJwks({
+      origin: pending.origin,
+      token: tokenRes.id_token,
+      expectedNonce: pending.nonce,
+      ignoreExpiration: false,
+    });
+
+    const gatewayClaims = await verifyAccessTokenWithJwks({
+      origin: pending.origin,
+      token: tokenRes.access_token,
+      audience: "codaGateway",
+      expectedIdentity: {
+        sub: idClaims.sub,
+        sid: idClaims.sid,
+        tenant: idClaims.tenant,
+      },
+    });
+    const gatewayExpiresAt = computeAccessExpiresAt(gatewayClaims, tokenRes.expires_in, now);
+
+    await serial(async ({ issuer, store }) => {
+      const state = await store.read();
+      if (pending.epoch !== authEpoch || activePending !== pending || issuer !== pending.issuer) {
+        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
+        return;
+      }
+      if (state.account) {
+        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
+        pending.outcome = { state: "failed", message: "当前已有登录账号，请先退出后再试" };
+        return;
+      }
+      const newAccount: StoredAccount = {
+        issuer: pending.issuer,
+        clientId: clientId,
+        userId: idClaims.sub,
+        tenant: idClaims.tenant,
+        sid: idClaims.sid,
+        idToken: tokenRes.id_token!,
+        idClaims,
+        nonce: pending.nonce,
+        accessTokens: {
+          codaGateway: {
+            token: tokenRes.access_token,
+            claims: gatewayAccessClaimsSchema.parse(gatewayClaims),
+            expiresAt: gatewayExpiresAt,
+          },
+        },
+        refreshToken: exchangedRefreshToken,
+        revocationToken: exchangedRefreshToken,
+      };
+      refreshBlockedIssuers.delete(pending.issuer);
+      if (state.pendingRevocations) {
+        const filtered = state.pendingRevocations.filter(item => item.token !== exchangedRefreshToken);
+        if (filtered.length > 0) {
+          state.pendingRevocations = filtered;
+        } else {
+          delete state.pendingRevocations;
+        }
+      }
+      state.account = newAccount;
+      await store.save(state);
+      await flushPendingRevocations(pending.origin, store, state).catch(() => false);
+      pending.outcome = {
+        state: "authenticated",
+        user: userFromAccount(newAccount),
+        tenant: newAccount.tenant,
+        completed: true,
+      };
+    });
+  } catch (error) {
+    if (exchangedRefreshToken && refreshTokenValueSchema.safeParse(exchangedRefreshToken).success) {
+      await serial(async ({ store }) => {
+        const state = await store.read();
+        if (state.account?.revocationToken === exchangedRefreshToken) {
+          await clearActiveAccount(store, state, pending.origin, exchangedRefreshToken);
+          return;
+        }
+        stagePendingRevocation(state, undefined, exchangedRefreshToken, pending.issuer);
+        removeUncertainExchange(state, exchangeId);
+        await store.save(state);
+        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
+      }).catch(async () => {
+        uncertainExchangeIssuers.add(pending.issuer);
+        await revokeRefreshQuietly(pending.origin, exchangedRefreshToken);
+      });
+    } else {
+      await revokeRefreshQuietly(pending.origin, exchangedRefreshToken);
+    }
+    const normalized = normalizeClientError(error, "登录验证失败，请重新发起登录");
+    if (pending.epoch === authEpoch && activePending === pending) {
+      pending.outcome = {
+        state: "failed",
+        message: normalized.status && normalized.status >= 500 ? serviceUnavailableMessage : "登录验证失败，请重新发起登录",
+      };
+    }
+  }
+}
+
+async function createLoopbackPendingSession(origin: string, issuer: string, epoch: number, tenantHint?: TenantId): Promise<PendingAuthSession> {
+  const stateParam = createOidcRandom();
+  const nonce = createOidcRandom();
+  const pkce = createPkcePair();
+
+  const server = createServer();
+  const port = await new Promise<number>((resolvePort, rejectPort) => {
+    const onError = (err: Error) => {
+      server.close();
+      rejectPort(err);
+    };
+    server.once("error", onError);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", onError);
+      const addr = server.address();
+      if (!addr || typeof addr === "string" || !addr.port) {
+        server.close();
+        rejectPort(new Error("无法分配本机回调端口"));
+        return;
+      }
+      resolvePort(addr.port);
+    });
+  });
+
+  const redirectUri = `http://127.0.0.1:${port}/oidc/callback`;
+  const expectedHost = `127.0.0.1:${port}`;
+  const verificationUri = oidcClient(origin, redirectUri).buildAuthorizeUrl({
+    state: stateParam,
+    nonce,
+    codeChallenge: pkce.challenge,
+    scope: "openid profile email offline_access coda.gateway coda.workbench",
+    tenantHint,
+    audience: "codaGateway",
+    // 浏览器里已有 SSO 会话时先显示账号选择页，避免退出后再次登录被静默登回上一个账号。
+    prompt: "select_account",
+    overrideRedirectUri: redirectUri,
+  });
+
+  const expiresAt = Date.now() + pendingTtlMs;
+  const pending: PendingAuthSession = {
+    issuer,
+    origin,
+    epoch,
+    state: stateParam,
+    nonce,
+    verifier: pkce.verifier,
+    redirectUri,
+    verificationUri,
+    expiresAt,
+    consumed: false,
+    server,
+    timer: setTimeout(() => {
+      if (!pending.consumed) {
+        pending.consumed = true;
+        pending.outcome = { state: "expired" };
+      }
+      try {
+        pending.server.close();
+      } catch {
+        // 忽略
+      }
+      try {
+        pending.server.closeAllConnections?.();
+      } catch {
+        // 忽略
+      }
+    }, pendingTtlMs),
+  };
+  pending.timer.unref?.();
+
+  const handleRequest = (req: IncomingMessage, res: ServerResponse) => {
+    try {
+      if (req.method !== "GET") {
+        sendCallbackHtml(res, 405, "请求方法不被允许", "仅支持 GET 回调请求。");
+        return;
+      }
+      if (hasDuplicateRawHostHeader(req.rawHeaders) || req.headers.host !== expectedHost) {
+        sendCallbackHtml(res, 400, "无效的回调主机", "回调 Host 头校验失败。");
+        return;
+      }
+      const params = parseStrictCallbackQuery(req.url ?? "");
+      if (!params) {
+        sendCallbackHtml(res, 400, "无效的回调地址", "回调路径或查询参数不合法。");
+        return;
+      }
+      if (pending.consumed || pending.expiresAt <= Date.now() || pending.epoch !== authEpoch || activePending !== pending) {
+        sendCallbackHtml(res, 410, "登录会话已结束", "请返回桌面客户端重新发起登录。");
+        return;
+      }
+      const receivedState = params.get("state");
+      if (!receivedState || !constantTimeStateMatch(pending.state, receivedState)) {
+        sendCallbackHtml(res, 400, "状态校验失败", "登录 state 不匹配，请返回客户端重试。");
+        return;
+      }
+      const errorCode = params.get("error");
+      const code = params.get("code");
+      if ((errorCode && code) || (!errorCode && !code)) {
+        sendCallbackHtml(res, 400, "回调参数无效", "缺少有效的授权结果。");
+        return;
+      }
+
+      pending.consumed = true;
+      clearTimeout(pending.timer);
+      try {
+        pending.server.close();
+      } catch {
+        // 忽略
+      }
+      res.once("finish", () => {
+        try {
+          pending.server.closeAllConnections?.();
+        } catch {
+          // 忽略
+        }
+      });
+
+      if (errorCode) {
+        pending.outcome =
+          errorCode === "access_denied"
+            ? { state: "denied", message: "已取消授权登录" }
+            : { state: "failed", message: "登录未完成，请重新发起登录" };
+        sendCallbackHtml(res, 200, "登录未完成", "你可以关闭此窗口并返回桌面客户端。");
+        return;
+      }
+
+      if (!code || code.length > 1024) {
+        pending.outcome = { state: "failed", message: "授权码无效，请重新发起登录" };
+        sendCallbackHtml(res, 400, "授权码无效", "请返回桌面客户端重新发起登录。");
+        return;
+      }
+
+      sendCallbackHtml(res, 200, "授权已提交", "正在完成桌面客户端登录，请返回应用查看结果。");
+      const promise = completeCallbackExchange(pending, code);
+      pending.exchangePromise = promise;
+      inflightExchanges.add(promise);
+      void promise.finally(() => inflightExchanges.delete(promise));
+    } catch {
+      if (!pending.consumed) {
+        pending.consumed = true;
+        clearTimeout(pending.timer);
+        pending.outcome = { state: "failed", message: "处理登录回调时出错，请重试" };
+        try {
+          pending.server.close();
+        } catch {
+          // 忽略
+        }
+      }
+      if (!res.headersSent) {
+        sendCallbackHtml(res, 500, "处理回调失败", "请关闭此窗口并返回桌面客户端重试。");
+      }
+      try {
+        pending.server.closeAllConnections?.();
+      } catch {
+        // 忽略
+      }
+    }
+  };
+
+  server.on("request", handleRequest);
+  return pending;
+}
+
+const sitesListResponseSchema = z.object({
+  code: z.literal(200),
+  data: z.array(siteEntrySchema).length(3),
+});
+
+async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
+  let response: Response;
+  let text: string;
+  try {
+    response = await outboundFetch(origin)(`${origin}/api/sso/sites/list`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Origin: origin,
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    });
+    text = await readResponseTextLimited(response);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+  if (!response.ok) {
+    if (response.status >= 500) throw serviceUnavailable();
+    throw Object.assign(new Error("获取账号站点列表失败"), { status: response.status });
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+  const parsed = sitesListResponseSchema.safeParse(json);
+  if (!parsed.success) {
+    throw serviceUnavailable();
+  }
+  const ids = new Set(parsed.data.data.map(item => item.id));
+  if (ids.size !== 3 || !ids.has("coda") || !ids.has("siteA") || !ids.has("siteB")) {
+    throw serviceUnavailable();
+  }
+  return parsed.data.data.map(item => ({
+    id: item.id,
+    label: item.label,
+    available: item.available,
+  }));
+}
+
+export async function status(_tenantHint?: TenantId) {
+  if (inflightExchanges.size > 0) {
+    await Promise.allSettled([...inflightExchanges]);
+  }
+  return serial(async ({ origin, issuer, store }) => {
+    if (activePending && activePending.issuer === issuer && !activePending.consumed && activePending.expiresAt <= Date.now()) {
+      closePendingSession(activePending);
+    }
+    const refreshedState = await store.read();
+    const account = refreshedState.account;
+    const sites = await fetchSsoSites(origin);
+    if (account && activePending && activePending.issuer === issuer) {
+      closePendingSession(activePending);
+    }
+    const user = account ? userFromAccount(account) : undefined;
+    return {
+      enabled: true,
+      origin,
+      sites,
+      signedIn: Boolean(account),
+      tenant: account?.tenant ?? null,
+      ...(user ? { user } : {}),
+      pending: account ? null : pendingView(activePending, issuer),
+    };
+  });
+}
+
+export async function start(tenantHint?: TenantId) {
+  const parsedHint = tenantHint !== undefined ? tenantSchema.parse(tenantHint) : undefined;
+  if (signingOutCount > 0) throw Object.assign(new Error("正在退出登录，请稍后再试"), { status: 409 });
+  while (inflightExchanges.size > 0) {
+    await Promise.allSettled([...inflightExchanges]);
+  }
+  return serial(async ({ origin, issuer, store, epoch }) => {
+    if (epoch !== authEpoch || inflightExchanges.size > 0 || signingOutCount > 0) {
+      throw unauthorized("登录状态已变更，请重试");
+    }
+    const state = await store.read();
+    if (state.account) {
+      throw Object.assign(new Error("请先退出当前账号"), { status: 409 });
+    }
+    refreshBlockedIssuers.delete(issuer);
+    if (activePending) {
+      if (
+        activePending.issuer === issuer &&
+        !activePending.consumed &&
+        activePending.expiresAt > Date.now()
+      ) {
+        return pendingView(activePending, issuer)!;
+      }
+      closePendingSession(activePending);
+    }
+    const pending = await createLoopbackPendingSession(origin, issuer, epoch, parsedHint);
+    if (epoch !== authEpoch) {
+      closePendingSession(pending);
+      throw unauthorized("登录已取消，请重试");
+    }
+    activePending = pending;
+    return pendingView(pending, issuer)!;
+  });
+}
+
+export async function poll(_tenantHint?: TenantId) {
+  if (inflightExchanges.size > 0) {
+    await Promise.allSettled([...inflightExchanges]);
+  }
+  return serial(async ({ issuer, store }) => {
+    const state = await store.read();
+    if (state.account) {
+      const completed = Boolean(
+        activePending &&
+          activePending.issuer === issuer &&
+          activePending.outcome?.state === "authenticated",
+      );
+      if (activePending && activePending.issuer === issuer) {
+        closePendingSession(activePending);
+      }
+      const user = userFromAccount(state.account);
+      return {
+        state: "authenticated" as const,
+        user,
+        tenant: state.account.tenant,
+        ...(completed ? { completed: true as const } : {}),
+      };
+    }
+
+    const pending = activePending && activePending.issuer === issuer ? activePending : null;
+    if (!pending) {
+      return { state: "expired" as const };
+    }
+
+    if (pending.outcome) {
+      const outcome = pending.outcome;
+      closePendingSession(pending);
+      return outcome;
+    }
+
+    if (pending.expiresAt <= Date.now()) {
+      closePendingSession(pending);
+      return { state: "expired" as const };
+    }
+
+    if (pending.consumed && pending.exchangePromise) {
+      return { state: "pending" as const };
+    }
+
+    return { state: "pending" as const };
+  });
+}
+
+export async function me(_tenantHint?: TenantId): Promise<DesktopAccountUser> {
+  return serial(async ({ store }) => {
+    const state = await store.read();
+    const account = state.account;
+    if (!account) {
+      throw unauthorized("尚未登录账号");
+    }
+    return userFromAccount(account);
+  });
+}
+
+export async function logout(_tenantHint?: TenantId): Promise<{ upstreamSignedOut: boolean }> {
+  signingOutCount += 1;
+  authEpoch += 1;
+  const priorPending = activePending;
+  closePendingSession(activePending);
+  try {
+    while (inflightExchanges.size > 0) {
+      await Promise.allSettled([...inflightExchanges]);
+    }
+    return await serial(async ({ origin, issuer, store }) => {
+      refreshBlockedIssuers.delete(issuer);
+      const state = await store.read();
+      stagePendingRevocation(state, state.account);
+      delete state.account;
+      await store.save(state);
+      const flushed = await flushPendingRevocations(origin, store, state);
+      const hasUncertain = Boolean(
+        priorPending?.exchangeUncertain ||
+          uncertainExchangeIssuers.has(issuer) ||
+          (state.uncertainExchanges && state.uncertainExchanges.length > 0),
+      );
+      return { upstreamSignedOut: flushed && !hasUncertain };
+    });
+  } finally {
+    signingOutCount -= 1;
+  }
+}
+
+function assertBoundTenant(accountTenant: TenantId, requestedTenant?: TenantId) {
+  if (requestedTenant === undefined) return;
+  const parsedTenant = tenantSchema.parse(requestedTenant);
+  if (accountTenant !== parsedTenant) {
+    throw Object.assign(new Error("当前登录账号不属于所选租户，请切换租户重新登录"), { status: 403 });
+  }
+}
+
+export async function siteSession(tenant?: TenantId): Promise<DesktopStoredSession> {
+  const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
+  return serial(async ({ origin, issuer, store, epoch }) => {
+    const state = await store.read();
+    if (!state.account) {
+      throw unauthorized("尚未登录账号");
+    }
+    assertBoundTenant(state.account.tenant, requiredTenant);
+    const gatewayAccess = await ensureAudienceAccessToken({
+      origin,
+      issuer,
+      store,
+      state,
+      audience: "codaGateway",
+      epoch,
+    });
+    return buildGatewaySession(gatewayAccess.account, gatewayAccess);
+  });
+}
+
+export { siteSession as gatewaySession };
+
+export async function gatewayVideoRequest(session: DesktopStoredSession, requestId: string, modelId: string, signal?: AbortSignal) {
+  z.uuid().parse(requestId);
+  const origin = gatewayOrigin();
+  const response = await outboundFetch(origin)(`${origin}/v1/requests/${encodeURIComponent(requestId)}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${session.credentials.accessToken}`, Accept: "application/json", Origin: origin },
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw Object.assign(new Error(response.status >= 500 ? serviceUnavailableMessage : "原视频请求暂时无法确认，请勿重复提交"), { status: response.status });
+  }
+  let payload: unknown;
+  try { payload = JSON.parse(await readResponseTextLimited(response)); }
+  catch (cause) { throw serviceUnavailable(cause); }
+  const parsed = z.object({
+    object: z.literal("request"), id: z.uuid(), requestId: z.uuid(), modelId: z.string(),
+    mediaType: z.literal("video"), state: z.enum(["running", "succeeded", "failed", "cancelled", "unknown"]),
+    taskBound: z.boolean().optional(),
+  }).safeParse(payload);
+  if (!parsed.success || parsed.data.requestId !== requestId || parsed.data.modelId !== modelId) throw serviceUnavailable();
+  if (parsed.data.state === "failed" || parsed.data.state === "cancelled") {
+    throw Object.assign(new Error("原视频任务未成功"), { status: 409, upstreamTerminal: true });
+  }
+  return parsed.data.taskBound ? parsed.data.id : null;
+}
+
+export async function gatewayDownloadPolicy(session: DesktopStoredSession, requestId: string, signal?: AbortSignal) {
+  z.uuid().parse(requestId);
+  const origin = gatewayOrigin();
+  const response = await outboundFetch(origin)(`${origin}/v1/requests/${encodeURIComponent(requestId)}/downloadPolicy`, {
+    headers: { Authorization: `Bearer ${session.credentials.accessToken}`, Accept: "application/json", Origin: origin },
+    signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw Object.assign(new Error(response.status >= 500 ? serviceUnavailableMessage : "生成素材下载策略不可用，请查询原任务"), { status: response.status });
+  }
+  let payload: unknown;
+  try { payload = JSON.parse(await readResponseTextLimited(response)); }
+  catch { throw serviceUnavailable(); }
+  const parsed = z.strictObject({
+    requestId: z.uuid(), taskId: z.uuid(), userId: z.uuid(), tenant: tenantSchema, sessionId: z.string().min(1),
+    mediaType: z.enum(["video", "audio", "music"]), origins: z.array(z.string().max(2048)).max(256),
+  }).safeParse(payload);
+  if (!parsed.success || parsed.data.requestId !== requestId || parsed.data.userId !== session.userId
+    || parsed.data.tenant !== session.tenant || parsed.data.sessionId !== session.credentials.sessionId) throw serviceUnavailable();
+  const origins = parsed.data.origins.map(value => {
+    let url: URL;
+    try { url = new URL(value); } catch { throw serviceUnavailable(); }
+    if (url.protocol !== "https:" || url.origin !== value || url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw serviceUnavailable();
+    return url.origin;
+  });
+  return { taskId: parsed.data.taskId, mediaType: parsed.data.mediaType, origins };
+}
+
+export async function gatewayAccessToken(tenant?: TenantId): Promise<string> {
+  const session = await siteSession(tenant);
+  return session.credentials.accessToken;
+}
+
+const gatewayModelItemSchema = z.object({
+  id: z.string().min(1).max(256),
+  modelSpec: z.unknown().optional(),
+  metadata: siteModelMetadataSchema.optional(),
+});
+
+const gatewayModelsListSchema = z.object({
+  object: z.literal("list").optional(),
+  data: z.array(gatewayModelItemSchema).max(2048),
+});
+
+export async function listGatewayModels(
+  tenant?: TenantId,
+  signal?: AbortSignal,
+): Promise<{
+  session: DesktopStoredSession;
+  modelIds: string[];
+  modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>>;
+}> {
+  const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
+  const session = await siteSession(requiredTenant);
+  const origin = gatewayOrigin();
+  const issuer = session.profile.issuer;
+  const sid = session.credentials.sessionId;
+  const gatewayToken = session.credentials.accessToken;
+  const timeout = AbortSignal.timeout(15000);
+  const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+
+  let response: Response;
+  let text: string;
+  try {
+    response = await outboundFetch(origin)(`${origin}/v1/models`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${gatewayToken}`,
+        Accept: "application/json",
+        Origin: origin,
+      },
+      redirect: "error",
+      signal: effectiveSignal,
+    });
+    text = await readResponseTextLimited(response);
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
+    throw serviceUnavailable(error);
+  }
+
+  if (response.status === 401) {
+    await serial(async ({ issuer: currentIssuer, store }) => {
+      if (currentIssuer !== issuer) return;
+      const state = await store.read();
+      if (
+        state.account?.sid === sid &&
+        state.account?.accessTokens.codaGateway?.token === gatewayToken
+      ) {
+        await clearActiveAccount(store, state, origin);
+      }
+    });
+    throw unauthorized("登录已失效，请重新登录");
+  }
+
+  if (!response.ok) {
+    if (response.status >= 500) throw serviceUnavailable();
+    let errMsg = "获取模型列表失败";
+    try {
+      const parsedErr = z.object({ error: z.object({ message: z.string().optional() }).optional(), message: z.string().optional() }).safeParse(JSON.parse(text));
+      if (parsedErr.success) {
+        errMsg = parsedErr.data.error?.message || parsedErr.data.message || errMsg;
+      }
+    } catch {
+      // 忽略解析错误
+    }
+    throw Object.assign(new Error(errMsg), { status: response.status });
+  }
+
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+
+  const parsed = gatewayModelsListSchema.safeParse(json);
+  if (!parsed.success) {
+    throw serviceUnavailable();
+  }
+
+  const currentSession = await siteSession(requiredTenant);
+  if (
+    currentSession.userId !== session.userId ||
+    currentSession.tenant !== session.tenant ||
+    currentSession.credentials.sessionId !== session.credentials.sessionId
+  ) {
+    throw unauthorized("登录状态已变更，请重试");
+  }
+
+  const modelIds: string[] = [];
+  const modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>> = {};
+  for (const item of parsed.data.data) {
+    modelIds.push(item.id);
+    const spec = item.modelSpec !== undefined ? item.modelSpec : item.metadata?.modelSpec;
+    if (item.metadata || spec !== undefined) {
+      modelMetadata[item.id] = {
+        ...(item.metadata ?? {}),
+        ...(spec !== undefined ? { modelSpec: spec } : {}),
+      };
+    }
+  }
+
+  return {
+    session: currentSession,
+    modelIds,
+    modelMetadata,
+  };
+}
+
+const entitlementEnvelopeSchema = z.object({
+  code: z.number().optional(),
+  data: z.unknown().optional(),
+  message: z.string().optional(),
+});
+
+export async function siteEntitlement(tenant?: TenantId): Promise<{ session: DesktopStoredSession; entitlement: SiteEntitlement }> {
+  const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
+  const { origin, issuer, session, workbenchToken, sid } = await serial(async ({ origin, issuer, store, epoch }) => {
+    const state = await store.read();
+    if (!state.account) {
+      throw unauthorized("尚未登录账号");
+    }
+    assertBoundTenant(state.account.tenant, requiredTenant);
+    const gatewayAccess = await ensureAudienceAccessToken({
+      origin,
+      issuer,
+      store,
+      state,
+      audience: "codaGateway",
+      epoch,
+    });
+    const workbenchAccess = await ensureAudienceAccessToken({
+      origin,
+      issuer,
+      store,
+      state,
+      audience: "codaWorkbench",
+      epoch,
+    });
+    return {
+      origin,
+      issuer,
+      session: buildGatewaySession(workbenchAccess.account, gatewayAccess),
+      workbenchToken: workbenchAccess.token,
+      sid: workbenchAccess.account.sid,
+    };
+  });
+
+  let response: Response;
+  let text: string;
+  try {
+    response = await outboundFetch(origin)(`${origin}/api/sso/account/entitlement`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${workbenchToken}`,
+        Accept: "application/json",
+        Origin: origin,
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+    });
+    text = await readResponseTextLimited(response);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+
+  if (response.status === 401) {
+    await serial(async ({ issuer: currentIssuer, store }) => {
+      if (currentIssuer !== issuer) return;
+      const state = await store.read();
+      if (
+        state.account?.sid === sid &&
+        state.account?.accessTokens.codaWorkbench?.token === workbenchToken
+      ) {
+        await clearActiveAccount(store, state, origin);
+      }
+    });
+    throw unauthorized("登录已失效，请重新登录");
+  }
+
+  if (!response.ok) {
+    if (response.status >= 500) throw serviceUnavailable();
+    let errMsg = "获取账号权益失败";
+    try {
+      const parsedErr = entitlementEnvelopeSchema.safeParse(JSON.parse(text));
+      if (parsedErr.success && parsedErr.data.message) errMsg = parsedErr.data.message;
+    } catch {
+      // 忽略解析错误
+    }
+    throw Object.assign(new Error(errMsg), { status: response.status });
+  }
+
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+
+  const envelope = entitlementEnvelopeSchema.safeParse(json);
+  const rawEntitlement =
+    envelope.success && envelope.data.code === 200 && envelope.data.data !== undefined
+      ? envelope.data.data
+      : json;
+  const parsedEntitlement = siteEntitlementSchema.safeParse(rawEntitlement);
+  if (!parsedEntitlement.success) {
+    throw serviceUnavailable();
+  }
+
+  return {
+    session,
+    entitlement: parsedEntitlement.data,
+  };
+}
+
+// 本机页面只经这组受限动作访问云端：动作决定方法和路径，调用方不能传任意 URL。
+const cloudRoutes = {
+  assetUpload: { method: "PUT", path: "/api/cloud/assets/upload" },
+  musicConnectionStart: { method: "POST", path: "/api/cloud/music/connection/start" },
+  musicConnectionDisconnect: { method: "POST", path: "/api/cloud/music/connection/disconnect" },
+  musicUploadCreate: { method: "POST", path: "/api/cloud/music/uploads/create" },
+  musicUploadContent: { method: "POST", path: "/api/cloud/music/uploads/content" },
+  musicUploadStatus: { method: "POST", path: "/api/cloud/music/uploads/status" },
+  musicUploadRemove: { method: "POST", path: "/api/cloud/music/uploads/remove" },
+  musicBilibiliResolve: { method: "POST", path: "/api/cloud/music/bilibili/resolve" },
+  musicBilibiliExtract: { method: "POST", path: "/api/cloud/music/bilibili/extract" },
+} as const;
+
+// 文件流接口放宽超时并使用素材出站限额。
+const streamingCloudRoutes = new Set<CloudRoute>(["assetUpload"]);
+
+export type CloudRoute = keyof typeof cloudRoutes;
+type CloudOptions = {
+  query?: Record<string, string | number | undefined>;
+  body?: unknown;
+  binary?: { body: NonNullable<RequestInit["body"]>; length: number };
+  signal?: AbortSignal;
+};
+
+async function cloudCredentials(tenant: TenantId) {
+  const requiredTenant = tenantSchema.parse(tenant);
+  return serial(async ({ origin, issuer, store, epoch }) => {
+    const state = await store.read();
+    if (!state.account) {
+      throw unauthorized("尚未登录账号");
+    }
+    assertBoundTenant(state.account.tenant, requiredTenant);
+    const workbenchAccess = await ensureAudienceAccessToken({
+      origin,
+      issuer,
+      store,
+      state,
+      audience: "codaWorkbench",
+      epoch,
+    });
+    return {
+      origin,
+      issuer,
+      token: workbenchAccess.token,
+      userId: workbenchAccess.account.userId,
+      sid: workbenchAccess.account.sid,
+    };
+  });
+}
+
+// 云端接力长连接注册与定期核验用的工作台访问令牌：只交给本机服务的中继连接，不进入页面。
+export async function workbenchAccessToken(tenant: TenantId) {
+  const { token, userId } = await cloudCredentials(tenant);
+  return { token, userId };
+}
+
+export async function cloudFetch(tenant: TenantId, route: CloudRoute, options: CloudOptions = {}) {
+  const definition = cloudRoutes[route];
+  const { origin, issuer, token, userId, sid } = await cloudCredentials(tenant);
+  const target = workbenchOrigin();
+  const url = new URL(definition.path, target);
+  if (url.origin !== target) {
+    throw serviceUnavailable();
+  }
+  for (const [key, value] of Object.entries(options.query ?? {})) {
+    if (value !== undefined) url.searchParams.set(key, String(value));
+  }
+
+  const headers = new Headers({
+    Authorization: `Bearer ${token}`,
+    Origin: target,
+    "x-coda-user": userId,
+  });
+
+  if (definition.method === "POST") {
+    headers.set("Content-Type", "application/json");
+  }
+  if (definition.method === "PUT") {
+    if (!options.binary) throw new Error("上传缺少本机文件流");
+    headers.set("Content-Type", "application/octet-stream");
+    headers.set("Content-Length", String(options.binary.length));
+  }
+
+  const streaming = streamingCloudRoutes.has(route);
+  const timeout = AbortSignal.timeout(streaming ? 600000 : 30000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+
+  let response: Response;
+  try {
+    const init = {
+      method: definition.method,
+      headers,
+      credentials: "omit",
+      redirect: "error",
+      ...(definition.method === "POST"
+        ? { body: JSON.stringify(options.body ?? {}) }
+        : options.binary
+          ? { body: options.binary.body, duplex: "half" }
+          : {}),
+      signal,
+    } as RequestInit & { duplex?: "half" };
+
+    response = streaming
+      ? await outboundAssetFetch(target)(url.toString(), init)
+      : await outboundFetch(target)(url.toString(), init);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+
+  if (response.status === 401) {
+    await serial(async ({ issuer: currentIssuer, store }) => {
+      if (currentIssuer !== issuer) return;
+      const state = await store.read();
+      if (
+        state.account?.sid === sid &&
+        state.account?.accessTokens.codaWorkbench?.token === token
+      ) {
+        await clearActiveAccount(store, state, origin);
+      }
+    });
+  }
+
+  return response;
+}
+
+export async function cloudJson<T>(tenant: TenantId, route: CloudRoute, options?: CloudOptions): Promise<T> {
+  const response = await cloudFetch(tenant, route, options);
+  const text = await readResponseTextLimited(response).catch(() => "");
+  let result: { code?: number; data?: T; message?: string } | null = null;
+  try {
+    result = text ? (JSON.parse(text) as { code?: number; data?: T; message?: string }) : null;
+  } catch {
+    result = null;
+  }
+  if (!response.ok || !result || result.code !== 200) {
+    const evidence = z.object({ requestId: z.uuid(), taskNotCreated: z.literal(true) }).safeParse(result?.data);
+    if (response.status >= 500) {
+      throw Object.assign(new Error(serviceUnavailableMessage), {
+        status: response.status,
+        ...(evidence.success ? { data: evidence.data } : {}),
+      });
+    }
+    throw Object.assign(new Error(result?.message || "云端请求未完成"), {
+      status: response.ok ? 502 : response.status,
+      ...(evidence.success ? { data: evidence.data } : {}),
+    });
+  }
+  return result.data as T;
+}

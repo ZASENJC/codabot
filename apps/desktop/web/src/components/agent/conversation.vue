@@ -1,0 +1,427 @@
+<template>
+  <div class="agentConversation">
+    <messageList
+      :messages="messages"
+      :directory="directory"
+      :active="active"
+      :disabled="disabled"
+      :locked="locked"
+      :busy="busy"
+      :remoteRunning="remoteRunning"
+      :compacting="compacting"
+      :editingId="editingId"
+      :deletingId="deletingId"
+      :voiceActive="voiceActive"
+      :intro="intro"
+      @fillPrompt="input?.fillPrompt($event)"
+      @sendPrompt="sendPrompt"
+      @retryIntro="emit('retryIntro')"
+      @copy="copyMessage"
+      @edit="input?.editMessage($event)"
+      @delete="deleteMessage"
+      @cancelEdit="input?.cancelEdit()" />
+    <botProgress v-if="scope.kind === 'bot'" :messages="messages" :running="busy || remoteRunning" :compacting="compacting" />
+    <div v-else-if="compacting" class="compactionStatus" role="status">
+      <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
+      <span>正在压缩上下文…</span>
+    </div>
+    <messageInput
+      ref="input"
+      v-model:selectedModel="selectedModel"
+      v-model:reasoningEffort="reasoningEffort"
+      v-model:editingId="editingId"
+      v-model:voiceActive="voiceActive"
+      v-model:restoringAttachment="restoringAttachment"
+      :active="active"
+      :disabled="disabled"
+      :busy="busy"
+      :remoteRunning="remoteRunning"
+      :deletingId="deletingId"
+      :directory="directory"
+      :contextUsage="contextUsage"
+      :stats="stats"
+      :contextWindow="contextWindow"
+      :placeholder="placeholder"
+      @submit="submitMessage"
+      @stop="stopMessage" />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { locale, translate } from "@coda/i18n/vue";
+import { computed, inject, onBeforeUnmount, reactive, ref } from "vue";
+import { runWorkbenchCall } from "@/lib/modeRoute";
+import axios from "axios";
+import { IconLoader2 } from "@tabler/icons-vue";
+import { ElMessage } from "element-plus";
+import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { prepareCloudProject } from "@/lib/cloudClient";
+import { writeClipboardText } from "@/lib/clipboard";
+import anonymousData from "@/lib/anonymousData";
+import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
+import { modelChoices } from "@/stores/settings";
+import { useWorkspaceStore } from "@/stores/workspace";
+import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage } from "./types";
+import type { AgentEvent } from "@coda/contracts/agent/types";
+import { createConversationStream, readAgentEvents } from "./replyStream";
+import { mentionPlainText } from "./mentionText";
+import type { CanvasContext } from "@coda/tool-canvas/runtime";
+import messageList from "./conversation/messageList.vue";
+import messageInput from "./conversation/messageInput.vue";
+import botProgress from "@/components/bot/botProgress.vue";
+import { useAgentScope } from "./scope";
+
+const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; event: [event: AgentEvent]; retryIntro: [] }>();
+const workspaceStore = useWorkspaceStore();
+const scope = useAgentScope();
+const directory = scope.directory();
+const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
+const messages = ref<AgentMessage[]>((props.initialSession?.messages ?? []).map(message => ({ ...message })));
+const stream = createConversationStream(messages);
+const remoteRunning = ref(props.initialSession?.running ?? false);
+const stats = ref(props.initialSession?.stats);
+const contextUsage = ref(props.initialSession?.contextUsage);
+const busy = ref(false);
+const compacting = ref(false);
+const deletingId = ref<string>();
+const restoringAttachment = ref(false);
+const input = ref<InstanceType<typeof messageInput>>();
+const voiceActive = ref(false);
+const locked = computed(() => props.disabled || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
+const editingId = ref<string>();
+let controller: AbortController | undefined;
+const selectedModel = ref(props.initialSession?.providerId && props.initialSession.modelId
+  ? JSON.stringify([props.initialSession.providerId, props.initialSession.modelId]) : "");
+const reasoningEffort = ref(props.initialSession?.thinkingLevel ?? "");
+const selectedModelChoice = computed(() => modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)));
+const contextWindow = computed(() => contextUsage.value?.contextWindow ?? selectedModelChoice.value?.contextWindow ?? 262144);
+function applyEvent(event: AgentEvent) {
+  switch (event.type) {
+    case "subAgent":
+    case "subAgentEvent": emit("event", event); break;
+    case "report":
+      if (event.parentFile !== props.sessionFile) { emit("event", event); break; }
+      if (!messages.value.some(message => message.id === event.id)) messages.value.push({
+        id: event.id, role: "assistant", content: event.content,
+        parts: [{ id: event.id, type: "text", content: event.content }], report: { file: event.file, name: event.name },
+      });
+      break;
+    case "compaction": compacting.value = event.active; break;
+    case "session": emit("session", event.file); break;
+    case "stats": stats.value = event.stats; contextUsage.value = event.contextUsage; break;
+    default: stream.receive(event);
+  }
+}
+
+function receiveEvent(event: AgentEvent) {
+  if (event.type === "done" || event.type === "error") {
+    remoteRunning.value = false;
+    compacting.value = false;
+  } else if (["userMessage", "text", "thinking", "tool"].includes(event.type)) remoteRunning.value = true;
+  applyEvent(event);
+}
+
+// 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，换成服务端的最新内容。
+function refresh(session: AgentConversation) {
+  if (busy.value || editingId.value !== undefined || deletingId.value !== undefined) return false;
+  messages.value = session.messages.map(message => ({ ...message }));
+  remoteRunning.value = session.running ?? false;
+  stats.value = session.stats;
+  contextUsage.value = session.contextUsage;
+  return true;
+}
+
+defineExpose({ receiveEvent, refresh, isBusy: () => busy.value });
+
+// 启动推荐：点选后直接发送。
+async function sendPrompt(prompt: string) {
+  if (locked.value || !input.value) return;
+  await input.value.fillPrompt(prompt);
+  await submitMessage();
+}
+
+function submitMessage() {
+  return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
+}
+
+async function copyMessage(content: string) {
+  try {
+    await writeClipboardText(content);
+    ElMessage.success("已复制");
+  } catch {
+    ElMessage.error("复制失败，请重试");
+  }
+}
+
+async function deleteMessage(item: AgentMessage) {
+  if (locked.value || remoteRunning.value || item.streaming || item.report) return;
+  deletingId.value = item.id;
+  try {
+    if (item.entryId || item.replyTo) {
+      if (!directory || !props.sessionFile) throw new Error("请重新打开对话后再删除");
+      const { data } = await axios.delete<{ code: number; data: AgentConversation; message?: string }>("/api/agent/message", {
+        data: {
+          directory, sessionFile: props.sessionFile,
+          ...(item.replyTo ? { replyTo: item.replyTo } : { entryIds: [item.entryId!] }),
+        },
+        headers: { "x-coda-workspace": "1" },
+      });
+      if (data.code !== 200) throw new Error(data.message || "删除消息失败");
+      stats.value = data.data.stats;
+      contextUsage.value = data.data.contextUsage;
+    }
+    messages.value = messages.value.filter(message => message.id !== item.id &&
+      !(item.replyTo && message.role === "assistant" && !message.report && message.replyTo === item.replyTo));
+  } catch (error) {
+    const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+    ElMessage.error(message || (error instanceof Error ? error.message : "删除消息失败"));
+  } finally {
+    deletingId.value = undefined;
+  }
+}
+
+function stopMessage() {
+  controller?.abort();
+}
+
+async function uploadAttachments(attachments: AgentAttachment[], directory: string, signal: AbortSignal) {
+  if (!attachments.some(item => item.file)) return;
+  const files = useWorkspaceFiles(directory);
+  for (const path of ["assets", "assets/chat"]) {
+    await files.mkdir(path).catch(error => {
+      if (error?.response?.data?.data?.code !== "EEXIST") throw error;
+    });
+    signal.throwIfAborted();
+  }
+  for (const attachment of attachments) {
+    if (!attachment.file) continue;
+    attachment.mimeType = getReadableFileMimeType(attachment.name, attachment.mimeType) ?? attachment.mimeType;
+    const readableExtension = getReadableFileExtension(attachment.name, attachment.mimeType);
+    const extension = readableExtension ? `.${readableExtension}` : attachment.name.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0].toLowerCase() ?? "";
+    const path = `assets/chat/${crypto.randomUUID()}${extension}`;
+    await files.write(path, attachment.file, true, signal);
+    attachment.path = path;
+    attachment.file = undefined;
+    signal.throwIfAborted();
+  }
+}
+
+async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" }>, canvasContext: CanvasContext | undefined, canvasDirectory: string | undefined, signal: AbortSignal) {
+  let body: string;
+  try {
+    if (!canvasContext) throw new Error("当前页面没有激活的工作台");
+    const result = await canvasContext.call(event, signal);
+    body = JSON.stringify({ directory: canvasDirectory, callId: event.callId, result: result ?? null });
+  } catch (error) {
+    body = JSON.stringify({ directory: canvasDirectory, callId: event.callId, error: (error instanceof Error && error.message ? error.message : translate("工作台操作失败")).slice(0, 8000) });
+  }
+  const cancelled = signal.aborted;
+  if (cancelled) body = JSON.stringify({ directory: canvasDirectory, callId: event.callId, error: translate("工作台操作已取消") });
+  const response = await fetch("/api/agent/canvasResult", {
+    method: "POST",
+    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+    body,
+    keepalive: cancelled,
+    signal: cancelled ? AbortSignal.timeout(5000) : signal,
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.message || "工作台操作结果回传失败");
+  }
+}
+
+// Coda 的工作台调用：在后台的 Work 工作台执行，结果回传给本轮对话。
+async function sendWorkbenchResult(event: Extract<AgentEvent, { type: "workbenchCall" }>, signal: AbortSignal) {
+  let body: string;
+  try {
+    const result = await runWorkbenchCall(event, signal);
+    body = JSON.stringify({ callId: event.callId, result: result ?? null });
+  } catch (error) {
+    body = JSON.stringify({ callId: event.callId, error: (error instanceof Error && error.message ? error.message : translate("工作台操作失败")).slice(0, 8000) });
+  }
+  const cancelled = signal.aborted;
+  if (cancelled) body = JSON.stringify({ callId: event.callId, error: translate("工作台操作已取消") });
+  const response = await fetch("/api/bot/workbenchResult", {
+    method: "POST",
+    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+    body,
+    keepalive: cancelled,
+    signal: cancelled ? AbortSignal.timeout(5000) : signal,
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.message || "工作台操作结果回传失败");
+  }
+}
+
+async function sendMessage(source?: AgentMessage) {
+  const instance = input.value;
+  const draft = instance?.getDraft();
+  const editing = source && editingId.value === source.id;
+  const prompt = (source && !editing ? source.content : (draft?.prompt ?? "")).trim();
+  const attachments = reactive((source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
+  const mentionedIds = source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
+    : draft?.mentionedIds ?? [];
+  const references = source && !editing ? source.mentions ?? [] : draft?.mentions ?? [];
+  const mentions = references.filter(mention => mentionedIds.includes(mention.id)).map(mention => ({ ...mention }));
+  if (mentionedIds.some(id => !mentions.some(mention => mention.id === id))) return ElMessage.warning("存在无法读取的提及，请删除后重新选择");
+  if (!source && editingId.value !== undefined) return;
+  const resendIndex = source ? messages.value.findIndex(item => item.id === source.id) : -1;
+  if (source && (source.role !== "user" || resendIndex < 0)) return;
+  const resendFrom = source ? source.entryId ?? messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId : undefined;
+  if (locked.value || !instance || (!prompt && !attachments.length)) return;
+  const model = selectedModelChoice.value;
+  if (!directory) return ElMessage.warning("请先打开项目");
+  if (!model) return ElMessage.warning("请先选择模型");
+
+  const requestController = new AbortController();
+  const canvasContext = createCanvasContext?.();
+  // Coda 页没有提供 canvas：它的工作台调用另走 workbenchCall，在后台的 Work 工作台执行。
+  const canvasDirectory = canvasContext && scope.kind === "project" ? directory : undefined;
+  controller = requestController;
+  busy.value = true;
+  compacting.value = false;
+  const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true });
+  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions });
+  let ownsStream = !remoteRunning.value;
+  let forwarded = false;
+  if (!source) {
+    messages.value.push(userMessage);
+    if (ownsStream) messages.value.push(reply);
+  }
+  let accepted = false;
+  if (ownsStream) stream.begin(reply);
+  const handledCanvasCalls = new Set<string>();
+  const pendingQuestions = new Map<string, string>();
+  const activeChildFiles = new Set<string>();
+  const finishStats = anonymousData.startAgent();
+  try {
+    if (!source) await instance.clearDraft();
+    requestController.signal.throwIfAborted();
+    await uploadAttachments(attachments, directory, requestController.signal);
+    // bot 家目录不是工程，不登记到最近项目。
+    if (scope.kind === "project") {
+      const prepared = await prepareCloudProject(directory);
+      workspaceStore.updateManifest(directory, prepared.manifest);
+    }
+    requestController.signal.throwIfAborted();
+    const response = await fetch(scope.kind === "bot" ? "/api/bot" : "/api/agent", {
+      method: "POST",
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+      body: JSON.stringify({
+        prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
+        ...(scope.kind === "bot" ? {} : { directory }),
+        modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
+        canvas: canvasContext && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
+      }),
+      signal: requestController.signal,
+    });
+    for await (const event of readAgentEvents(response, requestController.signal)) {
+      // 子任务复用发起委派时的工作台与取消通道，界面切换不改变工具执行目标。
+      let toolEvent: AgentEvent = event;
+      let scope = "";
+      while (toolEvent.type === "subAgentEvent") {
+        if (toolEvent.event.type === "done" || toolEvent.event.type === "error") activeChildFiles.delete(toolEvent.file);
+        else activeChildFiles.add(toolEvent.file);
+        scope += `${toolEvent.file}/`;
+        toolEvent = toolEvent.event;
+      }
+      if (toolEvent.type === "question") pendingQuestions.set(`${scope}${toolEvent.toolCallId}`, toolEvent.callId);
+      if (toolEvent.type === "tool" && toolEvent.tool.status !== "running") pendingQuestions.delete(`${scope}${toolEvent.tool.id}`);
+      if (toolEvent.type === "canvasCall") {
+        if (handledCanvasCalls.has(toolEvent.callId)) throw new Error("收到重复的工作台调用");
+        handledCanvasCalls.add(toolEvent.callId);
+        await sendCanvasResult(toolEvent, canvasContext, canvasDirectory, requestController.signal);
+        continue;
+      }
+      if (toolEvent.type === "workbenchCall") {
+        if (handledCanvasCalls.has(toolEvent.callId)) throw new Error("收到重复的工作台调用");
+        handledCanvasCalls.add(toolEvent.callId);
+        await sendWorkbenchResult(toolEvent, requestController.signal);
+        continue;
+      }
+      switch (event.type) {
+        case "accepted":
+          forwarded = true;
+          if (ownsStream) {
+            stream.finish();
+            messages.value = messages.value.filter(message => message !== reply);
+          }
+          break;
+        case "userMessage":
+          if (!ownsStream) {
+            messages.value.push(reply);
+            stream.begin(reply);
+          }
+          userMessage.entryId = event.id;
+          reply.replyTo = event.id;
+          if (source && !accepted) {
+            messages.value.splice(resendIndex, messages.value.length - resendIndex, userMessage, reply);
+            stats.value = undefined;
+            contextUsage.value = undefined;
+            await instance.restoreEditingDraft();
+          }
+          accepted = true;
+          ownsStream = true;
+          applyEvent(event);
+          break;
+        case "stats":
+          if (source && !accepted) break;
+          applyEvent(event);
+          break;
+        default: applyEvent(event);
+      }
+    }
+    if (source && !accepted) throw new Error("服务端未确认重发，请重新打开对话后重试");
+    finishStats("success");
+    emit("sent", mentionPlainText(prompt, mentions) || attachments[0]?.name || "新对话");
+  } catch (error) {
+    finishStats(requestController.signal.aborted ? "cancelled" : "failed");
+    const responseMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
+    const message = requestController.signal.aborted ? "已停止生成" : responseMessage || (error instanceof Error ? error.message : "发送失败，请重试");
+    if ((source && !accepted) || !ownsStream) { userMessage.error = message; ElMessage.error(message); }
+    else reply.error = message;
+    if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {
+      emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "error", message } });
+    }
+  } finally {
+    for (const file of activeChildFiles) emit("event", { type: "subAgentEvent", file, event: { type: "error", message: "委派连接已结束，请重新打开子会话查看结果" } });
+    // ACT: Bun 的流断开事件可能不触发；主动结束仍在等待的提问，不依赖断开通知。
+    for (const callId of pendingQuestions.values()) {
+      void fetch("/api/agent/answer", {
+        method: "POST", headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+        body: JSON.stringify({ directory, callId, cancelled: true }), keepalive: true,
+      }).catch(() => {});
+    }
+    if (ownsStream && !forwarded) stream.finish();
+    compacting.value = false;
+    busy.value = false;
+    controller = undefined;
+    emit("settled");
+  }
+}
+
+onBeforeUnmount(() => controller?.abort());
+</script>
+
+<style lang="scss">
+.agentConversation {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+
+  .compactionStatus {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    margin: 0 12px 8px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+  }
+}
+</style>

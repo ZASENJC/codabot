@@ -1,0 +1,165 @@
+<template>
+  <!-- 群聊里交给成员的消息：成员的回复以成员身份显示。 -->
+  <div v-if="memberReply" class="memberMessage">
+    <botAvatar :file="target!.file" :size="28" />
+    <div class="memberBody">
+      <span class="memberName">{{ target!.name }}</span>
+      <messageMarkdown v-if="reply" :content="reply" :directory="directory" />
+      <p v-else class="memberStatus" :role="tool.status === 'running' ? 'status' : 'alert'">{{ state }}</p>
+    </div>
+  </div>
+  <div v-else class="botToolLine" :data-status="tool.status">
+    <button type="button" class="lineToggle" :aria-expanded="detail ? expanded : undefined" :disabled="!detail" @click="expanded = !expanded">
+      <component :is="icon" :size="14" aria-hidden="true" />
+      <span>{{ label }}</span>
+      <span v-if="target" class="lineTarget"><botAvatar :file="target.file" :size="16" />{{ target.name }}</span>
+      <span v-if="suffix" class="lineSuffix">{{ suffix }}</span>
+    </button>
+    <div v-if="expanded && detail" class="lineDetail">
+      <messageMarkdown :content="detail" :directory="directory" />
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { IconAlertCircle, IconBook, IconClock, IconMessageForward, IconUsers } from "@tabler/icons-vue";
+import { botTools } from "@coda/bot";
+import type { AgentToolCall } from "@coda/contracts/agent/types";
+import messageMarkdown from "@/components/messageMarkdown.vue";
+import botAvatar from "./botAvatar.vue";
+import { findBot } from "./botState";
+
+const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
+defineEmits<{ copy: [content: string] }>();
+const expanded = ref(false);
+type Details = { bot?: unknown; name?: unknown; file?: unknown; group?: unknown; reply?: unknown; status?: unknown; action?: unknown; title?: unknown };
+const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; message?: unknown; action?: unknown; title?: unknown });
+// 运行中与完成后的结果都是 JSON；失败时结果是错误文字。
+const details = computed(() => {
+  try {
+    const value: unknown = JSON.parse(typeof tool.result === "string" ? tool.result : "");
+    return (value && typeof value === "object" ? value : {}) as Details;
+  } catch { return {} as Details; }
+});
+const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+const reply = computed(() => text(details.value.reply));
+const failed = computed(() => tool.status === "error" || tool.status === "interrupted");
+const errorText = computed(() => tool.status === "interrupted" ? "已中断" : text(tool.result) ?? "未完成");
+const target = computed(() => {
+  if (tool.name !== botTools.message && tool.name !== botTools.read) return undefined;
+  const file = text(details.value.file) ?? text(args.value.bot);
+  if (!file) return undefined;
+  return { file, name: text(details.value.bot) ?? text(details.value.name) ?? findBot(file)?.name ?? "Coda" };
+});
+const memberReply = computed(() => tool.name === botTools.message && details.value.group === true && target.value);
+const progress = computed(() => text(details.value.status) ? `正在调用 ${details.value.status}` : "正在回复…");
+const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
+const action = computed(() => text(details.value.action) ?? text(args.value.action));
+const icon = computed(() => failed.value ? IconAlertCircle
+  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward }[tool.name] ?? IconClock);
+const label = computed(() => {
+  const running = tool.status === "running";
+  switch (tool.name) {
+    case botTools.list: return running ? "正在查看其他 Coda…" : failed.value ? "没能查看其他 Coda" : "查看了其他 Coda";
+    case botTools.read: return running ? "正在读取对话" : failed.value ? "没能读取对话" : "读了对话";
+    case botTools.message: return running ? "正在等回复" : failed.value ? "没能发消息给" : "已发消息给";
+    default:
+      if (running) return "正在设置例行任务…";
+      if (failed.value) return "没能设置例行任务";
+      return { save: "已更新 例行任务", remove: "已删除 例行任务" }[action.value ?? ""] ?? "查看了例行任务";
+  }
+});
+const suffix = computed(() => {
+  if (tool.status === "running") return tool.name === botTools.message && text(details.value.status) ? progress.value : undefined;
+  if (tool.name === botTools.routine && action.value === "save") return text(details.value.title) ?? text(args.value.title);
+  return undefined;
+});
+const detail = computed(() => {
+  if (failed.value) return errorText.value;
+  if (tool.name !== botTools.message) return undefined;
+  const message = text(args.value.message);
+  return [message && `**发出**\n\n${message}`, reply.value && `**回复**\n\n${reply.value}`].filter(Boolean).join("\n\n") || undefined;
+});
+</script>
+
+<style scoped lang="scss">
+.botToolLine {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace4) 0;
+
+  .lineToggle {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 4px 10px;
+    border: none;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextSecondary);
+    font: inherit;
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    cursor: pointer;
+    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+
+    &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillSubtle); }
+    &:disabled { cursor: default; }
+
+    .lineTarget {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--uiTextPrimary);
+    }
+
+    .lineSuffix { color: var(--uiTextTertiary); }
+  }
+
+  &[data-status="error"] .lineToggle,
+  &[data-status="interrupted"] .lineToggle { color: var(--uiDangerText); }
+
+  .lineDetail {
+    align-self: stretch;
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+    font-size: var(--uiFontBodySm);
+  }
+}
+
+.memberMessage {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace4) 0;
+
+  .memberBody {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    min-width: 0;
+    max-width: 85%;
+    padding: 8px 12px;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+  }
+
+  .memberName {
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+  }
+
+  .memberStatus {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+  }
+}
+</style>

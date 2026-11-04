@@ -1,0 +1,152 @@
+import express from "express";
+import { resolve } from "node:path";
+import type { Request, Response, NextFunction } from "express";
+import { parseTrustedProxies } from "@coda/server-kit/net";
+import buildRoute from "@/core";
+import { errorFromCause, formatSafeErrorSummary } from "@/lib/responseFormat";
+import { languageRequest } from "@/lib/i18n";
+import { initialize } from "@/utils/sso";
+import { OidcError } from "@/utils/sso/oidc";
+
+export async function createApp({
+  appVersion = "",
+  ssoWebRoot,
+  env = process.env,
+}: {
+  appVersion?: string;
+  ssoWebRoot?: string;
+  env?: NodeJS.ProcessEnv;
+} = {}) {
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", parseTrustedProxies(env.CODA_SSO_TRUSTED_PROXIES, "CODA_SSO_TRUSTED_PROXIES"));
+  app.locals.appVersion = appVersion;
+  const runtime = await initialize(app, env);
+  app.use(languageRequest);
+  app.use((_req, res, next) => {
+    res.set({
+      "Content-Security-Policy": "frame-ancestors 'none'",
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+    });
+    next();
+  });
+  app.use("/oidc", express.urlencoded({ extended: false, limit: "64kb" }), express.json({ limit: "64kb" }), runtime.oidcMiddleware);
+  app.use("/api/sso/pay/ezpay/notify", (req, res, next) => {
+    if (req.method === "POST" && !req.is("application/x-www-form-urlencoded")) {
+      next();
+      return;
+    }
+    express.urlencoded({ extended: false, limit: "32kb", parameterLimit: 30 })(req, res, next);
+  });
+  app.use("/api/sso", (req, res, next) => {
+    const lowerSubPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
+    if (lowerSubPath === "/pay/ezpay/notify") {
+      next();
+      return;
+    }
+    express.json({ limit: "1mb" })(req, res, next);
+  }, runtime.ssoMiddleware);
+
+  if (process.env.NODE_ENV === "dev") await buildRoute();
+  const { default: routes } = await import("@/router");
+  routes(app);
+
+  if (ssoWebRoot) {
+    app.use("/sso/assets", express.static(resolve(ssoWebRoot, "assets"), { dotfiles: "deny", immutable: true, maxAge: "1y" }));
+    const sendIndex: express.RequestHandler = (_req, res, next) => {
+      res.set("Cache-Control", "no-store");
+      res.sendFile(resolve(ssoWebRoot, "index.html"), { dotfiles: "allow" }, cause => { if (cause) next(cause); });
+    };
+    // 账户中心总览直接在域名根路径提供，不跳转；子页面仍在 /sso/ 下。
+    app.get("/", sendIndex);
+    app.get("/sso", sendIndex);
+    app.get("/sso/*splat", sendIndex);
+  }
+
+  app.use((cause: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(cause);
+    const lowerReqPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
+    const retryAfter = (cause as { retryAfterSeconds?: unknown })?.retryAfterSeconds;
+    const rawCauseStatus = (cause as { status?: unknown })?.status;
+    if (typeof retryAfter === "number" && Number.isSafeInteger(retryAfter) && retryAfter > 0) {
+      res.set("Retry-After", String(retryAfter));
+    } else if (rawCauseStatus === 429) {
+      res.set("Retry-After", "60");
+    }
+    if (lowerReqPath === "/oidc" || lowerReqPath.startsWith("/oidc/")) {
+      if (cause instanceof OidcError) {
+        if (cause.status === 401) {
+          const scheme = cause.scheme ?? (cause.oauthError === "invalid_client" ? "Basic" : "Bearer");
+          res.set("WWW-Authenticate", scheme === "Basic" ? 'Basic realm="oidc"' : "Bearer");
+        }
+        res.status(cause.status).json({ error: cause.oauthError, error_description: cause.message });
+        return;
+      }
+      const status = (cause as { status?: number })?.status ?? 500;
+      if (status >= 500) {
+        console.error("OIDC 请求失败", req.method, req.path, formatSafeErrorSummary(cause));
+        res.status(status).json({ error: "server_error", error_description: "服务暂时不可用，请稍后再试" });
+        return;
+      }
+      res.status(status).json({
+        error: status === 401 ? "invalid_token" : status === 429 ? "temporarily_unavailable" : "invalid_request",
+        error_description: (cause as Error)?.message || "请求无效",
+      });
+      return;
+    }
+    if (lowerReqPath === "/api/sso/pay/ezpay/notify") {
+      const rawStatus = typeof (cause as { status?: unknown })?.status === "number" ? (cause as { status: number }).status : 500;
+      const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+      const rawType = typeof (cause as { type?: unknown })?.type === "string" ? (cause as { type: string }).type : "";
+      const reason =
+        status === 429
+          ? "rate_limited"
+          : rawType === "entity.too.large"
+            ? "payload_too_large"
+            : rawType === "parameters.too.many"
+              ? "too_many_parameters"
+              : status >= 500
+                ? "internal_error"
+                : "middleware_rejected";
+      const candidateOrderId =
+        (req.body && typeof req.body === "object" && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>).out_trade_no
+          : undefined) ??
+        (req.query && typeof req.query === "object" && !Array.isArray(req.query)
+          ? (req.query as Record<string, unknown>).out_trade_no
+          : undefined);
+      void (async () => {
+        if (!res.locals.paymentNotificationAudited) {
+          try {
+            await runtime.payments.auditRejectedNotification({
+              ip: req.ip || "unknown",
+              method: req.method,
+              reason,
+              orderId: candidateOrderId,
+            });
+            res.locals.paymentNotificationAudited = true;
+          } catch (auditErr) {
+            console.error("支付回调审计写入失败", req.method, req.path, formatSafeErrorSummary(auditErr));
+          }
+        }
+        if (status >= 500) {
+          console.error("支付回调处理失败", req.method, req.path, formatSafeErrorSummary(cause));
+        }
+        if (!res.headersSent) {
+          res.status(status).type("text/plain").send("fail");
+        }
+      })();
+      return;
+    }
+    const body = errorFromCause(cause);
+    if (body.code >= 500) {
+      console.error("SSO 请求失败", req.method, req.path, formatSafeErrorSummary(cause));
+      body.message = "服务暂时不可用，请稍后再试";
+      body.data = null;
+    }
+    res.status(body.code).json(body);
+  });
+
+  return app;
+}

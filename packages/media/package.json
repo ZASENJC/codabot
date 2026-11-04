@@ -1,0 +1,20 @@
+{
+  "name": "@coda/media",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./types": "./src/types.ts",
+    "./validation": "./src/validation.ts",
+    "./assets": "./src/assets.ts",
+    "./generation": "./src/generation.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": { "typecheck": "tsc" },
+  "dependencies": {
+    "@coda/i18n": "workspace:*",
+    "@coda/music": "workspace:*",
+    "@coda/providers": "workspace:*",
+    "zod": "^4.6.2"
+  }
+}

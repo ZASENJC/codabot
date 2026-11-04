@@ -1,0 +1,32 @@
+# Bot 本体核心（`@coda/bot`）
+
+`@coda/bot` 提供 Coda（Bot 本体）宿主无关的人设、系统提示词模板、工具名称约定、发送者权限过滤与工具调用自动审查逻辑。
+
+## 公开入口
+
+| 入口 | 源码文件 | 职责 |
+| --- | --- | --- |
+| `@coda/bot` | `./src/index.ts` | 导出默认人设 `defaultPersona`、默认 Coda 身份与开场白（`defaultCodaName`、`defaultCodaIntro`）、形象头像池与分配函数（`botAvatarIds`、`pickBotAvatar`）、工具名常量（`harnessTools`、`botTools`）、发送者权限过滤 `toolsForSender()`、自动审查 `reviewToolCall()` 与授权项 `permissionChoices`、转达消息格式化 `formatRelayMessage()` 及系统提示词生成 `buildBotSystemPrompt()` |
+
+## 职责与边界
+
+- **内部依赖**：无任何 `@coda/*` 或第三方运行时依赖。
+- **使用方**：
+  - `apps/desktop/server`（`src/utils/bot/*`、`src/routes/bot/create.ts`）：装配 Bot 会话系统提示词、工具集过滤、工具授权拦截、跨 Bot 协作、例行任务转达与新建头像分配。
+  - `apps/desktop/web`（`src/components/bot/*`、`src/components/agent/toolMessage.vue`）：渲染授权卡选项、Bot 协作与工作台工具进度展示。
+- **明确不做**：
+  - 不读写磁盘、不访问网络，也不导入任何 `apps/*` 模块。
+  - 不直接维护 `~/Coda` 工作区、`bots.json` 登记文件、例行任务定时器或会话文件锁（由宿主 `apps/desktop/server/src/utils/bot` 负责）。
+  - 不另建 Agent 运行时；会话执行由宿主复用内置 Agent 的 `run()` 并注入 `profile` 完成。
+  - 不允许宿主或插件放宽 `toolsForSender()` 的主人专属工具边界（`listProjects`、`openInHarness`、`workbench`、`listBots`、`readBotChat`、`messageBot`、`routine`）与 `reviewToolCall()` 的授权审查结论。
+
+## 常用命令
+
+```sh
+bun run --cwd packages/bot typecheck
+```
+
+## 相关文档
+
+- [AGENTS.md · Bot 本体](../../AGENTS.md#bot-本体详见-docsbotmodemd)
+- [Coda 模式与 Work 模式（`docs/botMode.md`）](../../docs/botMode.md)

@@ -1,0 +1,5 @@
+ALTER TABLE "oidcAuthCodes"
+  ADD COLUMN IF NOT EXISTS "invalidated" BOOLEAN NOT NULL DEFAULT false;
+
+ALTER TABLE "oidcRefreshTokens"
+  ADD COLUMN IF NOT EXISTS "invalidated" BOOLEAN NOT NULL DEFAULT false;

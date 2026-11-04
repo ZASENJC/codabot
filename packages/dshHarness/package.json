@@ -1,0 +1,14 @@
+{
+  "name": "@coda/dsh-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@coda/file": "workspace:*",
+    "@coda/identity": "workspace:*"
+  }
+}

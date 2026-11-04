@@ -1,0 +1,184 @@
+import { z } from "zod";
+import { join } from "node:path";
+import { readFile, writeAtomic } from "@coda/file";
+
+// bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
+export const botFileSchema = z.string().regex(/^[\w-]+\.jsonl$/);
+
+export const scheduleSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("daily"), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).describe("每天的本地时间 HH:mm") }),
+  z.strictObject({ kind: z.literal("once"), at: z.iso.datetime({ offset: true }).describe("只执行一次的时间，ISO 8601 带时区") }),
+  z.strictObject({ kind: z.literal("interval"), minutes: z.number().int().min(5).max(10080).describe("持续监控的检查间隔（分钟）") }),
+]);
+
+export const timerSchema = z.strictObject({
+  id: z.string().regex(/^[\w-]{1,64}$/),
+  title: z.string().trim().min(1).max(40),
+  prompt: z.string().trim().min(1).max(4000),
+  schedule: scheduleSchema,
+  enabled: z.boolean(),
+  modelId: z.string().min(1).max(256),
+  lastRunAt: z.iso.datetime({ offset: true }).optional(),
+  lastError: z.string().max(500).optional(),
+  nextRunAt: z.iso.datetime({ offset: true }).optional(),
+});
+export type BotTimer = z.infer<typeof timerSchema>;
+
+export const introSchema = z.strictObject({
+  greeting: z.string().trim().min(1).max(120),
+  suggestions: z.array(z.string().trim().min(1).max(40)).min(3).max(4),
+});
+export type BotIntro = z.infer<typeof introSchema>;
+
+const botMetaSchema = z.strictObject({
+  // 默认 Coda 的标记：每台设备只有一个，无法删除。
+  isDefault: z.literal(true).optional(),
+  // 新建单个 Coda 时随机分到的形象头像 id（见 @coda/bot 的 botAvatarIds）；不在这里校验取值，页面不认识的 id 回退成色块头像。
+  avatar: z.string().regex(/^[a-z][A-Za-z0-9]{1,39}$/).optional(),
+  intro: introSchema.optional(),
+  members: z.array(botFileSchema).min(2).max(12).optional(),
+  timers: z.array(timerSchema).max(20).default([]),
+});
+export type BotMeta = z.infer<typeof botMetaSchema>;
+
+// 分组：把 bot 或群聊收在一起，底部卡牌栏里显示为一叠；每个 bot 只属于一个分组，分组空了即删除。
+export const folderIdSchema = z.string().regex(/^[\w-]{1,64}$/);
+export const folderNameSchema = z.string().trim().min(1).max(40);
+const maxFolders = 100;
+const maxFolderItems = 500;
+const folderSchema = z.strictObject({ id: folderIdSchema, name: folderNameSchema, items: z.array(botFileSchema).min(1).max(maxFolderItems) });
+export type BotFolder = z.infer<typeof folderSchema>;
+
+const registrySchema = z.strictObject({
+  formatVersion: z.literal(1),
+  bots: z.record(botFileSchema, botMetaSchema),
+  folders: z.array(folderSchema).max(maxFolders).default([]),
+});
+export type BotRegistry = z.infer<typeof registrySchema>;
+
+const registryPath = (home: string) => join(home, "bots.json");
+
+export async function readBotRegistry(home: string): Promise<BotRegistry> {
+  const text = await readFile(registryPath(home), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (text === undefined) return { formatVersion: 1, bots: {}, folders: [] };
+  const parsed = registrySchema.safeParse(JSON.parse(text));
+  if (!parsed.success) throw new Error("Coda 登记文件 bots.json 结构无效，请检查后重试");
+  return parsed.data;
+}
+
+// ACT: 进程内串行读改写；工作区写入本就是单进程单例，多进程需改为文件锁。
+let queue: Promise<unknown> = Promise.resolve();
+export function updateBotRegistry<T>(home: string, update: (registry: BotRegistry) => T | Promise<T>): Promise<T> {
+  const task = queue.then(async () => {
+    const registry = await readBotRegistry(home);
+    const result = await update(registry);
+    await writeAtomic(registryPath(home), `${JSON.stringify(registrySchema.parse(registry), null, 2)}\n`, { mode: 0o600 });
+    return result;
+  });
+  queue = task.catch(() => {});
+  return task;
+}
+
+export const timerInputSchema = timerSchema.pick({ title: true, prompt: true, schedule: true, enabled: true, modelId: true })
+  .extend({ id: timerSchema.shape.id.optional() });
+export type BotTimerInput = z.infer<typeof timerInputSchema>;
+const maxTimers = 20;
+
+// 新增或修改例行任务；修改了时间安排时重新计时，单次任务可以再次执行。
+export function saveBotTimer(home: string, file: string, input: BotTimerInput) {
+  return updateBotRegistry(home, registry => {
+    const meta = registry.bots[file] ??= { timers: [] };
+    const index = input.id ? meta.timers.findIndex(timer => timer.id === input.id) : -1;
+    if (input.id && index < 0) throw Object.assign(new Error("例行任务不存在，请刷新后重试"), { status: 404 });
+    if (index < 0 && meta.timers.length >= maxTimers) throw Object.assign(new Error(`每个 Coda 最多 ${maxTimers} 个例行任务`), { status: 409 });
+    const previous = index < 0 ? undefined : meta.timers[index];
+    const rescheduled = !previous || JSON.stringify(previous.schedule) !== JSON.stringify(input.schedule);
+    const timer = {
+      ...input, id: previous?.id ?? crypto.randomUUID(),
+      lastRunAt: rescheduled ? undefined : previous.lastRunAt, lastError: rescheduled ? undefined : previous.lastError,
+    };
+    const saved = { ...timer, nextRunAt: nextRunAt(timer) };
+    meta.timers = index < 0 ? [...meta.timers, saved] : meta.timers.map(item => item.id === saved.id ? saved : item);
+    return meta.timers;
+  });
+}
+
+export function removeBotTimer(home: string, file: string, id: string) {
+  return updateBotRegistry(home, registry => {
+    const meta = registry.bots[file];
+    if (!meta?.timers.some(timer => timer.id === id)) throw Object.assign(new Error("例行任务不存在，请刷新后重试"), { status: 404 });
+    meta.timers = meta.timers.filter(timer => timer.id !== id);
+    return meta.timers;
+  });
+}
+
+const folderMissing = () => Object.assign(new Error("分组不存在，请刷新后重试"), { status: 404 });
+const withoutItems = (folders: BotFolder[], files: string[]) =>
+  folders.map(folder => ({ ...folder, items: folder.items.filter(file => !files.includes(file)) })).filter(folder => folder.items.length);
+
+// 新建分组：成员先从原来的分组移出；调用方负责确认成员都是已有的 bot 或群聊。
+export function createBotFolder(home: string, name: string, items: string[]) {
+  return updateBotRegistry(home, registry => {
+    if (registry.folders.length >= maxFolders) throw Object.assign(new Error(`最多 ${maxFolders} 个分组`), { status: 409 });
+    const folder = { id: crypto.randomUUID(), name, items };
+    registry.folders = [...withoutItems(registry.folders, items), folder];
+    return folder;
+  });
+}
+
+export function renameBotFolder(home: string, id: string, name: string) {
+  return updateBotRegistry(home, registry => {
+    if (!registry.folders.some(folder => folder.id === id)) throw folderMissing();
+    registry.folders = registry.folders.map(folder => folder.id === id ? { ...folder, name } : folder);
+  });
+}
+
+// 把 bot 移进分组（id 为 null 时移出分组）；原分组空了随之删除。
+export function moveBotToFolder(home: string, file: string, id: string | null) {
+  return updateBotRegistry(home, registry => {
+    const target = id ? registry.folders.find(folder => folder.id === id) : undefined;
+    if (id && !target) throw folderMissing();
+    if (target?.items.includes(file)) return;
+    if (target && target.items.length >= maxFolderItems) throw Object.assign(new Error(`每个分组最多 ${maxFolderItems} 个`), { status: 409 });
+    const rest = withoutItems(registry.folders, [file]);
+    registry.folders = id ? rest.map(folder => folder.id === id ? { ...folder, items: [...folder.items, file] } : folder) : rest;
+  });
+}
+
+// 解散分组：成员回到卡牌栏，bot 本身不受影响。
+export function removeBotFolder(home: string, id: string) {
+  return updateBotRegistry(home, registry => {
+    if (!registry.folders.some(folder => folder.id === id)) throw folderMissing();
+    registry.folders = registry.folders.filter(folder => folder.id !== id);
+  });
+}
+
+// 删除 bot 时一并清除它的登记与分组位置。
+export function forgetBot(registry: BotRegistry, file: string) {
+  delete registry.bots[file];
+  registry.folders = withoutItems(registry.folders, [file]);
+}
+
+// 列表只给出仍存在的成员，没有成员的分组不显示。
+export function visibleFolders(folders: BotFolder[], files: string[]) {
+  return folders.map(folder => ({ ...folder, items: folder.items.filter(file => files.includes(file)) })).filter(folder => folder.items.length);
+}
+
+// 下一次执行时间：每天定时取 from 之后最近的该时刻；单次执行过即停；持续监控从上次执行起按间隔，逾期则立即执行。
+export function nextRunAt(timer: Omit<BotTimer, "nextRunAt">, from = new Date()): string | undefined {
+  if (!timer.enabled) return undefined;
+  const { schedule } = timer;
+  if (schedule.kind === "once") return timer.lastRunAt ? undefined : schedule.at;
+  if (schedule.kind === "interval") {
+    const due = timer.lastRunAt ? Date.parse(timer.lastRunAt) + schedule.minutes * 60000 : from.getTime();
+    return new Date(Math.max(due, from.getTime())).toISOString();
+  }
+  const [hours, minutes] = schedule.time.split(":").map(Number);
+  const next = new Date(from);
+  next.setHours(hours!, minutes!, 0, 0);
+  if (next.getTime() <= from.getTime()) next.setDate(next.getDate() + 1);
+  return next.toISOString();
+}

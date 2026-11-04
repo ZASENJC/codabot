@@ -1,0 +1,56 @@
+import { assertHttpsOrLoopbackOrigin } from "@coda/server-kit/net";
+import type { GatewayHost } from "./host";
+import type { GatewayContext } from "./context";
+import { createAuth } from "./auth";
+import { createUpstream } from "./upstream";
+import { createTaskQuery } from "./taskQuery";
+import { createText } from "./text";
+import { createImage } from "./image";
+import { createAsyncMedia } from "./asyncMedia";
+import { createAudio } from "./audio";
+import { createMusic } from "./music";
+import { createRequests } from "./requests";
+import { createReconcile } from "./reconcile";
+
+export type { ChannelRecord } from "./schemas";
+
+// 按依赖顺序组装各功能模块，对外返回的方法与拆分前一致。
+export function createGateway({ env = process.env, ...host }: GatewayHost) {
+  const globalDownloadOrigins = (env.CODA_CLOUD_DOWNLOAD_ORIGINS ?? "")
+    .split(",")
+    .map(item => item.trim())
+    .filter(Boolean)
+    .map(item => assertHttpsOrLoopbackOrigin(item, "CODA_CLOUD_DOWNLOAD_ORIGINS").origin);
+  const ctx: GatewayContext = { ...host, globalDownloadOrigins };
+
+  const auth = createAuth(ctx);
+  const upstream = createUpstream(ctx, auth);
+  const taskQuery = createTaskQuery(ctx, upstream);
+  const asyncMedia = createAsyncMedia(ctx, { ...auth, ...upstream, ...taskQuery });
+  const { handleChatCompletions } = createText(ctx, { ...auth, ...upstream });
+  const { handleImageGenerations } = createImage(ctx, { ...auth, ...upstream });
+  const { handleAudioSpeech, handleSeedAudioCreate, handleSeedAudioStatus } = createAudio(ctx, { ...auth, ...upstream, ...asyncMedia });
+  const { submitMusicTask, getMusicRequestStatus } = createMusic(ctx, { ...auth, ...upstream, ...taskQuery });
+  const { getRequest, getDownloadPolicy } = createRequests(ctx, auth);
+  const { reconcile, stop } = createReconcile(ctx, taskQuery);
+
+  return {
+    authenticateRequest: auth.authenticateRequest,
+    listModels: auth.listModels,
+    handleChatCompletions,
+    handleImageGenerations,
+    handleAudioSpeech,
+    handleSeedAudioCreate,
+    handleSeedAudioStatus,
+    submitMusicTask,
+    getMusicRequestStatus,
+    submitAsyncMediaTask: asyncMedia.submitAsyncMediaTask,
+    queryAsyncMediaTask: asyncMedia.queryAsyncMediaTask,
+    getRequest,
+    getDownloadPolicy,
+    reconcile,
+    stop,
+  };
+}
+
+export type Gateway = ReturnType<typeof createGateway>;

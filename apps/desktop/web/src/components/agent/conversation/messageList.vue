@@ -1,0 +1,630 @@
+<template>
+  <div class="messageViewport">
+    <div ref="messageList" class="messageList" role="region" aria-label="对话消息" tabindex="0">
+      <div v-if="!messages.length && !disabled" class="chatEntry assistant">
+        <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话">
+          <template v-if="intro?.greeting && intro.suggestions">
+            <p class="introGreeting">{{ intro.greeting }}</p>
+            <div class="introCard" role="group" aria-labelledby="introQuestion">
+              <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
+              <button v-for="(item, index) in [...intro.suggestions, '']" :key="index" type="button" class="introOption" :class="{ other: !item }" :disabled="locked" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
+                <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
+                <span>{{ item || "其他" }}</span>
+              </button>
+            </div>
+          </template>
+          <p v-else-if="intro?.loading" class="introStatus" role="status" aria-busy="true">正在准备开场…</p>
+          <p v-else-if="intro?.error" class="introStatus" role="alert">
+            {{ intro.error }}
+            <el-button text size="small" @click="emit('retryIntro')">重试</el-button>
+          </p>
+        </section>
+        <section v-else class="welcomeMessage" aria-label="开始新对话">
+          <div class="welcomeHeader">
+            <div>
+              <p class="welcomeLabel">你好，我是 Coda Bot 助手</p>
+              <h3>从一个想法开始</h3>
+            </div>
+          </div>
+          <p class="welcomeDescription">聊聊你的故事、画面或镜头，让我们一起把想法落到工作台上。</p>
+          <div class="welcomeSuggestions">
+            <el-button v-for="item in welcomeSuggestions" :key="item.label" class="welcomeSuggestion" text bg :disabled="locked" :aria-label="`填入提示：${item.label}`" @click="emit('fillPrompt', item.prompt)">
+              <component :is="item.icon" :size="19" aria-hidden="true" />
+              <span class="suggestionContent"><strong>{{ item.label }}</strong><span>{{ item.description }}</span></span>
+              <icon-arrow-up-right class="suggestionArrow" :size="15" aria-hidden="true" />
+            </el-button>
+          </div>
+        </section>
+      </div>
+      <div class="messageSpace" :style="{ height: `${messageVirtualizer.getTotalSize()}px` }">
+        <div
+          v-for="{ item, row } in visibleMessages"
+          :key="item.id"
+          :ref="measureMessage"
+          :data-index="row.index"
+          :data-message-id="item.id"
+          :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
+          class="messageRow"
+          :style="{ transform: `translateY(${row.start}px)` }"
+          :class="{ userMessage: item.role === 'user' && !item.relay, editingMessage: editingId === item.id }">
+          <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
+          <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)">
+            <div class="chatDetail">
+              <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
+                <span class="dot" /><span class="dot" /><span class="dot" />
+              </div>
+              <div class="messageContent">
+                <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.name }} 上报</div>
+                <div v-if="item.relay" class="relayHeader">
+                  <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
+                  <span>{{ relayLabel(item.relay) }}</span>
+                </div>
+                <template v-for="part in item.parts" :key="part.id">
+                  <div v-if="part.type === 'thinking' && part.content && scope.kind !== 'bot'" class="messageReasoning">
+                    <button
+                      type="button"
+                      class="reasoningToggle"
+                      :aria-expanded="!(part.collapsed ?? true)"
+                      @click="part.collapsed = !(part.collapsed ?? true)">
+                      <component :is="(part.collapsed ?? true) ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+                      <span class="reasoningHeader">
+                        <icon-atom :size="14" />
+                        <span>思考</span>
+                        <span v-if="part.duration !== undefined" class="thinkingDuration">{{ part.duration.toFixed(1) }} 秒</span>
+                      </span>
+                    </button>
+                    <div v-if="!(part.collapsed ?? true)" class="reasoningBody">
+                      <messageMarkdown :content="part.content" :streaming="!!item.streaming" :directory="directory" />
+                    </div>
+                  </div>
+                  <toolMessage v-else-if="part.type === 'tool' && (!isBrowserTool(part.tool) || part.tool.question?.permission)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
+                  <messageMarkdown v-else-if="part.type === 'text' && part.content" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
+                </template>
+                <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
+                <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
+                <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
+              </div>
+            </div>
+          </div>
+          <div v-if="!item.streaming" class="messageActions">
+            <template v-if="editingId === item.id">
+              <el-button text size="small" :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" />取消</el-button>
+              <span class="editingHint">正在下方编辑</span>
+            </template>
+            <template v-else>
+              <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(item.content, item.mentions))"><icon-copy :size="14" /></el-button>
+              <template v-if="item.role === 'user' && !item.relay">
+                <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
+              </template>
+              <el-button v-if="!item.report" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
+            </template>
+          </div>
+          <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
+        </div>
+      </div>
+    </div>
+    <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="messageVirtualizer.scrollToEnd()"><icon-arrow-down :size="18" /></el-button>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, watch, type ComponentPublicInstance } from "vue";
+import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
+import { IconArrowDown, IconArrowUpRight, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import browserPanel from "@coda/tool-browser/panel";
+import { isBrowserTool } from "@coda/tool-browser/client";
+import type { AgentToolCall } from "@coda/contracts/agent/types";
+import messageMarkdown from "@/components/messageMarkdown.vue";
+import attachmentList from "../attachmentList.vue";
+import mentionContent from "../mentionContent.vue";
+import { mentionPlainText } from "../mentionText";
+import toolMessage from "../toolMessage.vue";
+import type { AgentIntro, AgentMessage } from "../types";
+import { useAgentScope } from "../scope";
+import { formatBotTime } from "@/components/bot/botState";
+
+const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro }>();
+const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
+const scope = useAgentScope();
+const browserMessages = computed(() => {
+  const groups = new Map<string, { id: string; tools: AgentToolCall[] }>();
+  let turnId: string | undefined;
+  let liveMessageId: string | undefined;
+  for (const message of props.messages) {
+    if (message.role === "user") {
+      turnId = message.entryId ?? message.id;
+      liveMessageId = undefined;
+      continue;
+    }
+    if (message.replyTo && message.replyTo !== turnId) {
+      turnId = message.replyTo;
+      liveMessageId = undefined;
+    }
+    const tools = message.parts?.flatMap(part => part.type === "tool" && isBrowserTool(part.tool) ? [part.tool] : []);
+    if (!tools?.length) continue;
+    const replyId = turnId ?? message.id;
+    let group = groups.get(replyId);
+    if (!group) { group = { id: message.id, tools: [] }; groups.set(replyId, group); }
+    group.tools.push(...tools);
+    liveMessageId = group.id;
+  }
+  return { tools: new Map([...groups.values()].map(group => [group.id, group.tools])), liveMessageId };
+});
+// bot 的思考只在输入框上方显示一行进度，不进消息流；还没有内容的回复不占一行。
+function emptyBotReply(message: AgentMessage) {
+  return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.report && !message.relay && !message.attachments?.length
+    && !message.parts?.some(part => part.type === "tool" || (part.type === "text" && part.content));
+}
+// 同轮浏览器调用共用该轮首条浏览器消息底部的画面，原始工具记录仍完整保留。
+const displayedMessages = computed(() => props.messages.filter(message => !emptyBotReply(message) && (browserMessages.value.tools.has(message.id) || message.role === "user" || message.error || message.report || message.attachments?.length ||
+  !message.parts?.length || message.parts.some(part => part.type !== "tool" || !isBrowserTool(part.tool)))));
+// bot 对话按时间分段：与上一条相隔超过 10 分钟时显示时间。
+const timeGap = 10 * 60000;
+const timeLabels = computed(() => {
+  const labels = new Map<string, string>();
+  if (scope.kind !== "bot") return labels;
+  let previous = 0;
+  for (const message of displayedMessages.value) {
+    const time = message.at ? Date.parse(message.at) : NaN;
+    if (Number.isNaN(time)) continue;
+    if (time - previous > timeGap) labels.set(message.id, formatBotTime(time));
+    previous = time;
+  }
+  return labels;
+});
+
+function relayLabel(relay: NonNullable<AgentMessage["relay"]>) {
+  if (relay.kind === "timer") return `例行任务「${relay.name}」`;
+  return relay.kind === "group" ? `群聊「${relay.name}」交来` : `${relay.name} 发来`;
+}
+const messageList = ref<HTMLDivElement>();
+const atLatestMessage = ref(true);
+let messageListInitialized = false;
+let messageScrollOffset = 0;
+const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
+// ACT: 只常驻当前轮的实时画面，历史浏览器消息仍按需挂载，避免长对话累积连接和 DOM。
+const retainedMessages = computed(() => displayedMessages.value.flatMap((item, index) => item.streaming || item.id === props.editingId || item.id === browserMessages.value.liveMessageId ? [index] : []));
+const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(computed(() => {
+  const keys = messageKeys.value;
+  const retained = retainedMessages.value;
+  return {
+    count: keys.length,
+    getScrollElement: () => messageList.value ?? null,
+    getItemKey: (index: number) => keys[index]!,
+    estimateSize: () => 240,
+    overscan: 3,
+    paddingStart: 12,
+    anchorTo: "end" as const,
+    followOnAppend: true,
+    scrollEndThreshold: 48,
+    useAnimationFrameWithResizeObserver: true,
+    useCachedMeasurements: !props.active,
+    // ACT: 实时行读取当前高度，避免延后执行的观察记录覆盖本轮同步测量；历史行仍使用缓存。
+    measureElement: (element, entry, instance) => props.active && element.dataset.liveMessage ? element.offsetHeight : measureElement(element, entry, instance),
+    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单。
+    observeElementRect: (instance, onChange) => observeElementRect(instance, rect => { if (rect.height) onChange(rect); }),
+    rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...retained])].sort((left, right) => left - right),
+    onChange(instance) {
+      if (!messageListInitialized || !props.active || !messageList.value?.clientHeight) return;
+      atLatestMessage.value = instance.isAtEnd();
+      messageScrollOffset = instance.scrollOffset ?? 0;
+    },
+  };
+}));
+const visibleMessages = computed(() => messageVirtualizer.value.getVirtualItems().map(row => ({ row, item: displayedMessages.value[row.index]! })));
+let messageMeasurePending = false;
+
+function measureMessage(element: Element | ComponentPublicInstance | null) {
+  const instance = messageVirtualizer.value;
+  if (!(element instanceof HTMLDivElement) || !props.active || !atLatestMessage.value || !element.dataset.liveMessage) {
+    instance.measureElement(element instanceof HTMLDivElement ? element : null);
+    return;
+  }
+  const index = instance.indexFromElement(element);
+  const height = element.offsetHeight;
+  const changed = instance.itemSizeCache.get(instance.options.getItemKey(index)) !== height;
+  instance.measureElement(element);
+  // 自动滚动时库会跳过同步测量；在本次 DOM 提交内校正，避免画面随换行先下移再被拉回。
+  instance.resizeItem(index, height);
+  if (!changed || messageMeasurePending) return;
+  messageMeasurePending = true;
+  void nextTick(() => {
+    messageMeasurePending = false;
+    if (props.active && atLatestMessage.value) instance.scrollToEnd();
+  });
+}
+
+watch([() => props.active, messageList], async ([active, element]) => {
+  if (!active || !element) return;
+  await nextTick();
+  if (!props.active) return;
+  if (!messageListInitialized || atLatestMessage.value) messageVirtualizer.value.scrollToEnd();
+  else messageVirtualizer.value.scrollToOffset(messageScrollOffset);
+  messageListInitialized = true;
+}, { immediate: true, flush: "post" });
+const welcomeSuggestions = [
+  { label: "搭建创作工作台", description: "把创意串成清晰的节点流程", icon: IconVector, prompt: "帮我搭建一个创作工作台，先和我确认需要的节点与流程。" },
+  { label: "梳理故事分镜", description: "拆解故事，安排画面与镜头", icon: IconMovie, prompt: "帮我把故事整理成分镜，先和我确认故事内容、时长和画面风格。" },
+  { label: "生成图片素材", description: "为角色和场景寻找视觉方向", icon: IconPhoto, prompt: "帮我生成图片素材，先和我确认画面内容、风格和使用的模型。" },
+];
+</script>
+
+<style lang="scss">
+.agentConversation {
+  .messageViewport {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+
+    .messageList {
+      flex: 1;
+      min-height: 0;
+      overflow-x: hidden;
+      overflow-y: auto;
+      overflow-anchor: none;
+      scrollbar-gutter: stable;
+    }
+
+    .messageSpace {
+      position: relative;
+      width: 100%;
+    }
+
+    .scrollBottom {
+      position: absolute;
+      right: 16px;
+      bottom: 12px;
+      z-index: 1;
+      box-shadow: var(--uiShadowFloat) !important;
+    }
+
+    .welcomeMessage {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      padding: 28px 16px 16px;
+      color: var(--uiTextPrimary);
+
+      .welcomeHeader {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+
+        .welcomeLabel { margin: 0 0 4px; font-size: var(--uiFontLabel); color: var(--uiTextSecondary); }
+        h3 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; }
+      }
+
+      .welcomeDescription { margin: 0; font-size: var(--uiFontBodySm); line-height: var(--uiLineBodySm); color: var(--uiTextSecondary); }
+
+      .welcomeSuggestions {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+
+        .welcomeSuggestion {
+          height: auto;
+          margin: 0;
+          padding: 12px;
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillSubtle);
+          text-align: left;
+          white-space: normal;
+          line-height: 1.5;
+
+          &:hover:not(:disabled) {
+            background: var(--uiFillDefault) !important;
+          }
+
+          > span { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+          svg { flex-shrink: 0; color: var(--uiTextSecondary); }
+          .suggestionContent {
+            display: flex;
+            flex: 1;
+            flex-direction: column;
+            gap: 2px;
+            min-width: 0;
+            strong { font-size: var(--uiFontBodySm); font-weight: 500; color: var(--uiTextPrimary); }
+            span { font-size: var(--uiFontLabel); color: var(--uiTextSecondary); }
+          }
+          .suggestionArrow { color: var(--uiTextTertiary); }
+        }
+      }
+
+    }
+
+    .botIntro {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: var(--uiSpace12);
+      width: 100%;
+      padding: var(--uiSpace24) 12px var(--uiSpace12);
+      box-sizing: border-box;
+
+      .introGreeting {
+        margin: 0;
+        padding: 10px 16px;
+        border-radius: var(--uiRadiusLg);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBody);
+        line-height: var(--uiLineBody);
+      }
+
+      .introCard {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace4);
+        width: min(100%, 560px);
+        box-sizing: border-box;
+        padding: var(--uiSpace16);
+        border-radius: var(--uiRadiusLg);
+        background: var(--uiFillSubtle);
+
+        .introQuestion {
+          margin: 0 0 var(--uiSpace8);
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBody);
+          font-weight: 600;
+        }
+
+        .introOption {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace12);
+          min-height: 44px;
+          padding: 6px 8px;
+          border: none;
+          border-radius: var(--uiRadiusMd);
+          background: transparent;
+          color: var(--uiTextPrimary);
+          font: inherit;
+          font-size: var(--uiFontBody);
+          text-align: left;
+          cursor: pointer;
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+
+          &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillDefault); }
+          &:focus-visible .optionKey { background: var(--uiBrandTint); color: var(--uiBrandText); }
+          &:disabled { color: var(--uiTextDisabled); cursor: not-allowed; }
+          &.other { color: var(--uiTextSecondary); }
+
+          .optionKey {
+            display: inline-flex;
+            flex-shrink: 0;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiFillDefault);
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontLabel);
+          }
+        }
+      }
+
+      .introStatus {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace8);
+        margin: 0;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontBodySm);
+      }
+    }
+
+    .messageTime {
+      padding: var(--uiSpace12) 0 var(--uiSpace16);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .messageRow {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 0 12px 12px;
+
+      .messageActions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        margin-top: 4px;
+
+        .el-button {
+          margin: 0;
+          .tabler-icon { flex-shrink: 0; }
+        }
+
+        .messageAction {
+          width: 24px;
+          height: 24px;
+          padding: 0;
+          color: var(--uiTextSecondary);
+        }
+      }
+
+      .browserPreview { margin-top: 6px; }
+
+      &.userMessage .messageActions {
+        justify-content: flex-end;
+      }
+
+      &.editingMessage .chatEntry.user .chatDetail {
+        width: 100%;
+        max-width: 100%;
+        padding: 0;
+        background: transparent;
+      }
+    }
+
+    .chatEntry {
+      display: flex;
+      width: 100%;
+      min-width: 0;
+
+      .chatDetail {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        padding: 0;
+      }
+
+      &.relay .chatDetail {
+        width: auto;
+        max-width: 85%;
+        padding: 8px 12px;
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+
+        .relayHeader {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+        }
+
+        .relayPrompt {
+          display: -webkit-box;
+          overflow: hidden;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 3;
+          color: var(--uiTextSecondary);
+        }
+      }
+
+      /* 11.4 用户消息：右对齐，最大宽 85%，fillDefault 底板，圆角 md 12，内边距 8 12，字号 13/20 */
+      &.user {
+        justify-content: flex-end;
+
+        .chatDetail {
+          width: auto;
+          max-width: 85%;
+          padding: 8px 12px;
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillDefault);
+        }
+      }
+    }
+
+    .streamingIndicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 20px;
+
+      .dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--uiTextSecondary);
+        animation: streamingPulse 1.2s ease-in-out infinite;
+        &:nth-child(2) { animation-delay: 0.2s; }
+        &:nth-child(3) { animation-delay: 0.4s; }
+      }
+    }
+
+    .messageContent {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      color: var(--uiTextPrimary);
+
+      .messageReasoning {
+        min-width: 0;
+
+        .reasoningToggle {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          width: 100%;
+          min-height: 28px;
+          padding: 4px 8px;
+          border: none;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+          text-align: left;
+          cursor: pointer;
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+
+          &:hover,
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFillDefault);
+          }
+
+          .expandIcon {
+            flex-shrink: 0;
+            color: var(--uiTextSecondary);
+          }
+        }
+
+        .reasoningBody {
+          padding: 6px 0 4px 20px;
+          color: var(--uiTextSecondary);
+          font-family: var(--uiFontMono);
+        }
+      }
+
+      .reasoningHeader {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--uiTextSecondary);
+
+        .thinkingDuration {
+          font-variant-numeric: tabular-nums;
+        }
+      }
+
+      .messageText {
+        white-space: pre-wrap;
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+      }
+
+      .messageError {
+        padding: 6px 10px;
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiDangerTint);
+        color: var(--uiDangerText);
+        font-size: var(--uiFontLabel);
+      }
+
+      .reportHeader {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
+      }
+
+      .messageMarkdown {
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+      }
+    }
+  }
+}
+
+@keyframes streamingPulse {
+  0%, 80%, 100% { opacity: 0.3; }
+  40% { opacity: 1; }
+}
+</style>

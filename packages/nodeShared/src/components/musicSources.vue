@@ -1,0 +1,319 @@
+<template>
+  <section class="musicSources">
+    <p v-if="capabilities?.sources.max && !features.sourceUpload && !features.workSources" class="sourceHint" role="status">当前账号暂不支持使用来源音频。</p>
+    <div v-if="features.sourceUpload || features.workSources || features.bilibiliAudio" class="sourceToolbar">
+      <label v-if="features.sourceUpload" class="sourceActionBtn" :class="{ disabled: disabled || busy }">
+        <span>上传音频</span>
+        <input type="file" accept="audio/*" hidden :disabled="disabled || busy" @change="uploadFile" />
+      </label>
+      <button v-if="features.workSources" type="button" class="sourceActionBtn" :disabled="disabled || busy" @click="loadWorks">读取本人作品</button>
+      <div v-if="features.bilibiliAudio" class="bilibiliInline">
+        <input v-model="bilibiliInput" placeholder="输入 B 站链接或 BV 号…" aria-label="B站链接或视频编号" :disabled="disabled || busy" />
+        <button type="button" class="sourceActionBtn" :disabled="disabled || busy || !bilibiliInput.trim()" @click="resolve">解析</button>
+      </div>
+    </div>
+    <div v-if="features.bilibiliAudio && video" class="sourceItemRow">
+      <span class="sourceItemText">{{ video.title }}（{{ video.id }}，第 {{ video.page }} 页，{{ video.durationSeconds }} 秒）</span>
+      <div class="sourceItemActions">
+        <button type="button" class="primaryMiniBtn" :disabled="disabled || busy" @click="extract">确认提取</button>
+      </div>
+    </div>
+    <div v-if="features.sourceUpload && uploads.length" class="sourceList">
+      <div v-for="item in uploads" :key="item.requestId" class="sourceItemRow">
+        <span class="sourceItemText">
+          <strong>{{ item.name || item.requestId }}</strong>
+          <span class="sourceMeta">{{ item.state }}</span>
+          <span v-if="item.expiresAt" class="sourceMeta">{{ new Date(item.expiresAt).toLocaleString() }}</span>
+          <span v-if="item.error" class="sourceErrorInline">{{ item.error }}</span>
+        </span>
+        <div class="sourceItemActions">
+          <button type="button" :disabled="disabled || busy" @click="query(item.requestId)">查询原上传</button>
+          <button v-if="features.bilibiliAudio && item.bilibili && item.state === 'unknown'" type="button" :disabled="disabled || busy" @click="continueExtract(item)">继续原提取</button>
+          <button v-if="item.state === 'awaiting_content'" type="button" :disabled="disabled || busy" @click="continueUpload(item.requestId)">继续上传</button>
+          <button v-if="item.state === 'ready' && item.uploadId" type="button" class="primaryMiniBtn" :disabled="disabled || busy" @click="select({ kind: 'upload', uploadId: item.uploadId })">选择</button>
+          <button type="button" class="dangerMiniBtn" :disabled="disabled || busy" @click="remove(item.requestId)">删除上传</button>
+        </div>
+      </div>
+    </div>
+    <div v-if="features.workSources && works.length" class="sourceList">
+      <div v-for="work in works" :key="`${work.taskId}:${work.clip}`" class="sourceItemRow">
+        <span class="sourceItemText">{{ work.title || work.taskId }}</span>
+        <div class="sourceItemActions">
+          <button type="button" class="primaryMiniBtn" :disabled="disabled || busy" @click="select({ kind: 'work', taskId: work.taskId, clip: work.clip })">选择</button>
+        </div>
+      </div>
+    </div>
+    <div v-if="sources.length" class="selectedSourceList">
+      <div v-for="(source, index) in sources" :key="index" class="selectedSourceChip">
+        <span>{{ source.kind === 'upload' ? source.uploadId : `${source.taskId} / ${source.clip}` }}</span>
+        <button type="button" :disabled="disabled || busy" @click="emit('update:sources', sources.filter((_, i) => i !== index))">移除选择</button>
+      </div>
+    </div>
+    <p v-if="error" class="sourceErrorBox" role="alert">{{ error }}</p>
+  </section>
+</template>
+<script setup lang="ts">
+import { onScopeDispose, ref, watch } from "vue";
+import type { MusicSource, MusicModelCapabilities } from "@coda/music";
+
+type MusicUpload = { name?: string; requestId: string; uploadId?: string; state: "unknown" | "awaiting_content" | "processing" | "ready" | "failed" | "deleted" | "expired"; bytes: number; mimeType?: string; durationMs?: number; expiresAt?: number; error?: string };
+type UploadRecord = MusicUpload & { bilibili?: { id: string; page: number } };
+type Work = { taskId: string; clip: number; title?: string };
+type Video = { id: string; page: number; title: string; durationSeconds: number };
+const props = defineProps<{ sources: MusicSource[]; capabilities?: MusicModelCapabilities; disabled?: boolean; features: { bilibiliAudio: boolean; sourceUpload: boolean; workSources: boolean }; contextKey: string; request: (action: string, input?: Record<string, unknown>) => Promise<unknown>; upload: (file: File, requestId: string) => Promise<MusicUpload> }>();
+const emit = defineEmits<{ "update:sources": [value: MusicSource[]] }>();
+const uploads = ref<UploadRecord[]>([]);
+const works = ref<Work[]>([]);
+const video = ref<Video>();
+const bilibiliInput = ref("");
+const error = ref("");
+const busy = ref(false);
+let revision = 0;
+function storageKey() { return `coda.musicUploads:${props.contextKey}`; }
+function save() { localStorage.setItem(storageKey(), JSON.stringify(uploads.value)); }
+watch(() => props.contextKey, () => {
+  revision++; busy.value = false; works.value = []; video.value = undefined; error.value = "";
+  try {
+    const value = JSON.parse(localStorage.getItem(storageKey()) || "[]");
+    uploads.value = Array.isArray(value) ? value.filter(item => item && typeof item.requestId === "string").map(item => {
+      const source = item.bilibili;
+      if (source && (typeof source.id !== "string" || source.id.length < 1 || source.id.length > 22 || !Number.isInteger(source.page) || source.page < 1 || source.page > 1000)) {
+        const { bilibili: _bilibili, ...rest } = item;
+        return rest;
+      }
+      return item;
+    }) : [];
+  } catch { uploads.value = []; }
+}, { immediate: true, flush: "sync" });
+onScopeDispose(() => { revision++; });
+async function run(fn: (current: () => boolean) => Promise<void>) {
+  if (busy.value || props.disabled) return;
+  const currentRevision = revision;
+  const current = () => revision === currentRevision;
+  busy.value = true; error.value = "";
+  try { await fn(current); } catch (cause) { if (current()) error.value = cause instanceof Error ? cause.message : String(cause); }
+  finally { if (current()) busy.value = false; }
+}
+function update(item: UploadRecord) { const previous = uploads.value.find(row => row.requestId === item.requestId); uploads.value = [...uploads.value.filter(row => row.requestId !== item.requestId), { ...item, bilibili: item.bilibili ?? previous?.bilibili }]; save(); }
+function select(source: MusicSource) {
+  const cap = props.capabilities?.sources;
+  if (!cap || (source.kind === "upload" ? !cap.upload : !cap.work)) { error.value = "当前模型不支持此来源"; return; }
+  if (props.sources.length >= cap.max || props.sources.some(item => item.kind !== source.kind)) { error.value = "来源数量或类型不符合当前模型要求"; return; }
+  if (props.sources.some(item => JSON.stringify(item) === JSON.stringify(source))) { error.value = "来源已选择"; return; }
+  emit("update:sources", [...props.sources, source]);
+}
+function uploadFile(event: Event) { const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ""; if (!file) return; void run(async current => { const requestId = crypto.randomUUID(); update({ requestId, name: file.name, state: "unknown", bytes: file.size }); const item = await props.upload(file, requestId); if (!current()) return; update(item); if (item.state === "awaiting_content") { const result = await props.request("uploads/content", { requestId }) as MusicUpload; if (current()) update(result); } }); }
+function query(requestId: string) { void run(async current => { const result = await props.request("uploads/status", { requestId }) as MusicUpload; if (current()) update(result); }); }
+function continueUpload(requestId: string) { void run(async current => { const result = await props.request("uploads/content", { requestId }) as MusicUpload; if (current()) update(result); }); }
+function remove(requestId: string) { void run(async current => { const result = await props.request("uploads/remove", { requestId }) as MusicUpload; if (!current()) return; update(result); if (result.state === "deleted" && result.uploadId) emit("update:sources", props.sources.filter(source => source.kind !== "upload" || source.uploadId !== result.uploadId)); }); }
+function loadWorks() { void run(async current => { const result = await props.request("works") as { works: Work[] }; if (current()) works.value = Array.isArray(result?.works) ? result.works : []; }); }
+function resolve() { void run(async current => { const result = await props.request("bilibili/resolve", { input: bilibiliInput.value }) as Video; if (current()) video.value = result; }); }
+function extract() { void run(async current => { if (!video.value) return; const requestId = crypto.randomUUID(); const bilibili = { id: video.value.id, page: video.value.page }; update({ requestId, name: video.value.title, state: "unknown", bytes: 0, bilibili }); const result = await props.request("bilibili/extract", { requestId, ...bilibili }) as MusicUpload; if (current()) update(result); }); }
+function continueExtract(item: UploadRecord) { void run(async current => { if (!item.bilibili || item.state !== "unknown") return; const result = await props.request("bilibili/extract", { requestId: item.requestId, ...item.bilibili }) as MusicUpload; if (current()) update(result); }); }
+watch(bilibiliInput, () => { video.value = undefined; });
+</script>
+<style scoped lang="scss">
+.musicSources {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+
+  button,
+  input {
+    font: inherit;
+  }
+
+  .sourceHint {
+    margin: 0;
+    color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
+  }
+
+  .sourceToolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sourceActionBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: var(--uiRadiusSm, 8px);
+    color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
+    background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 140ms ease;
+
+    &:hover:not(:disabled):not(.disabled) {
+      background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+    }
+
+    &:disabled,
+    &.disabled {
+      cursor: not-allowed;
+      opacity: 0.45;
+    }
+  }
+
+  .bilibiliInline {
+    display: flex;
+    flex: 1 1 220px;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+
+    input {
+      flex: 1;
+      min-width: 0;
+      height: 30px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: var(--uiRadiusSm, 8px);
+      color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
+      background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
+      transition: background-color 140ms ease;
+
+      &::placeholder {
+        color: var(--uiTextTertiary, var(--el-text-color-placeholder, #999));
+      }
+
+      &:hover:not(:disabled),
+      &:focus,
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+      }
+    }
+  }
+
+  .sourceList {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .sourceItemRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: var(--uiRadiusSm, 8px);
+    background: var(--uiFillSubtle, var(--el-fill-color-light, #fafafa));
+
+    .sourceItemText {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+
+      strong {
+        font-weight: 500;
+      }
+
+      .sourceMeta {
+        color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
+        font-size: 11px;
+      }
+
+      .sourceErrorInline {
+        color: var(--uiDangerText, var(--el-color-danger, #c45656));
+        font-size: 11px;
+      }
+    }
+
+    .sourceItemActions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+
+      button {
+        height: 24px;
+        padding: 0 8px;
+        border: 0;
+        border-radius: 6px;
+        color: var(--uiTextSecondary, var(--el-text-color-regular, #666));
+        background: var(--uiFillDefault, var(--el-fill-color, #f0f0f0));
+        font-size: 11px;
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+
+        &:hover:not(:disabled) {
+          color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
+          background: var(--uiFillStrong, var(--el-fill-color-dark, #e0e0e0));
+        }
+
+        &.primaryMiniBtn {
+          color: var(--uiBrandText, var(--el-color-primary));
+          background: var(--uiBrandTint, var(--el-color-primary-light-9));
+        }
+
+        &.dangerMiniBtn {
+          color: var(--uiDangerText, var(--el-color-danger));
+          background: var(--uiDangerTint, var(--el-color-danger-light-9));
+        }
+
+        &:disabled {
+          cursor: not-allowed;
+          opacity: 0.45;
+        }
+      }
+    }
+  }
+
+  .selectedSourceList {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .selectedSourceChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px 4px 10px;
+    border-radius: var(--uiRadiusSm, 8px);
+    background: var(--uiBrandTint, var(--el-color-primary-light-9));
+    color: var(--uiBrandText, var(--el-color-primary));
+    font-size: 11px;
+    font-weight: 500;
+
+    button {
+      padding: 2px 6px;
+      border: 0;
+      border-radius: 4px;
+      color: var(--uiBrandText, var(--el-color-primary));
+      background: var(--uiBgElevated, var(--el-bg-color, #fff));
+      font-size: 11px;
+      cursor: pointer;
+
+      &:disabled {
+        cursor: not-allowed;
+        opacity: 0.45;
+      }
+    }
+  }
+
+  .sourceErrorBox {
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: var(--uiRadiusSm, 8px);
+    color: var(--uiDangerText, var(--el-color-danger, #c45656));
+    background: var(--uiDangerTint, #ffeff0);
+  }
+}
+</style>

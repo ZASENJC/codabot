@@ -1,0 +1,73 @@
+import type { ElectrobunConfig } from "./.hutch/devkit/api/config/ElectrobunConfig";
+import packageJson from "./package.json";
+
+export default {
+  app: {
+    name: "coda",
+    identifier: "local.coda.desktop",
+    version: process.env.appVersion || packageJson.version,
+    urlSchemes: ["coda"],
+  },
+  build: {
+    mainProcess: "bun",
+    // ACT: Photon 与 anydoc 按包所在目录读取 WASM/原生文件，保留原包，避免引用构建机路径。
+    bun: {
+      entrypoint: "apps/desktop/shell/src/index.ts", minify: true,
+      external: ["@silvia-odwyer/photon-node", "@firecrawl/anydoc", "@firecrawl/anydoc-wasm"],
+      define: {
+        "process.env.codaAccountOrigin": JSON.stringify(process.env.CODA_DESKTOP_ACCOUNT_ORIGIN ?? ""),
+        "process.env.codaGatewayOrigin": JSON.stringify(process.env.CODA_DESKTOP_GATEWAY_ORIGIN ?? ""),
+        "process.env.codaWorkbenchOrigin": JSON.stringify(process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? ""),
+        "process.env.codaUpdateUrl": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_URL ?? ""),
+        "process.env.codaUpdateGithubUrl": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_GITHUB_URL ?? ""),
+        "process.env.codaUpdatePublicKeys": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? ""),
+      },
+    },
+    copy: {
+      "build/desktop/photon": "bun/node_modules/@silvia-odwyer/photon-node",
+      "build/desktop/node_modules/@firecrawl": "bun/node_modules/@firecrawl",
+      ...(process.platform === "win32" ? {
+        "build/desktop/protocol/startupLauncher.exe": "startupLauncher.exe",
+        "build/desktop/protocol/protocolLauncher.exe": "protocolLauncher.exe",
+        "build/desktop/protocol/saveFileDialog.exe": "saveFileDialog.exe",
+        "build/desktop/protocol/updateHelper.exe": "updateHelper.exe",
+      } : {}),
+      "build/web": "views/mainview",
+      "build/mcp": "mcp",
+      "packages/music/assets/lyrics": "lyrics",
+      "build/tools": "tools",
+      "build/modules": "modules",
+      // ACT: 团队暂不打包，恢复时取消注释。
+      // "build/agents": "agents",
+      "build/nodes": "nodes",
+      "build/ext": "ext",
+      "packages/skills": "skills",
+    },
+    buildFolder: "build/desktop/app",
+    artifactFolder: process.platform === "darwin" ? `build/desktop/artifacts/${process.arch === "x64" ? "macX64" : "macArm64"}` : "build/desktop/artifacts",
+    mac: {
+      entitlements: { "com.apple.security.device.audio-input": true },
+      icons: "brand/logo/macos/icon.iconset",
+      // ACT: CI 为 ARM 同时开启签名与公证；本地未配置凭据时仍可构建测试包。
+      codesign: process.env.macCodesign === "1",
+      notarize: process.env.macCodesign === "1",
+    },
+    win: {
+      icon: "apps/desktop/shell/assets/icon.ico",
+    },
+    linux: {
+      icon: "apps/desktop/shell/assets/iconWhiteSquare.png",
+    },
+  },
+  release: {
+    // 主更新源，同时作为发布时读取上一版生成补丁的基线。
+    baseUrl: process.env.CODA_DESKTOP_UPDATE_URL ?? "",
+    generatePatch: process.env.generateUpdatePatch === "1",
+  },
+  ...(process.platform === "darwin" ? {
+    scripts: {
+      postBuild: "apps/desktop/shell/scripts/localizeMac.ts",
+      postWrap: "apps/desktop/shell/scripts/localizeMac.ts",
+    },
+  } : {}),
+} satisfies ElectrobunConfig;
