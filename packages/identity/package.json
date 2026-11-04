@@ -1,0 +1,23 @@
+{
+  "name": "@coda/identity",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./types": "./src/types.ts",
+    "./validation": "./src/validation.ts",
+    "./service": "./src/service.ts",
+    "./newApi": "./src/newApi.ts",
+    "./federation": "./src/federation.ts",
+    "./billingExpr": "./src/billingExpr.ts",
+    "./express": "./src/express.ts",
+    "./client": "./src/client.ts",
+    "./device": "./src/device.ts",
+    "./oidc": "./src/oidc.ts"
+  },
+  "scripts": { "typecheck": "tsc" },
+  "dependencies": { "zod": "^4.6.2" },
+  "peerDependencies": { "express": "^5.2.1" },
+  "peerDependenciesMeta": { "express": { "optional": true } },
+  "devDependencies": { "@types/express": "^5.0.6" }
+}

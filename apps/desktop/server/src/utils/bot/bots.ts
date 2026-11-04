@@ -1,0 +1,75 @@
+import { join } from "node:path";
+import { readFile, readdir, stat } from "@coda/file";
+import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { getActiveAgentSession, getToolResultText } from "@/agent";
+import { botFileSchema, readBotRegistry, type BotIntro, type BotTimer } from "@/utils/bot/registry";
+
+export type BotSummary = {
+  file: string; name: string; modified: string; preview: string; running: boolean;
+  intro?: BotIntro; members?: string[]; timers: BotTimer[]; isDefault?: true; avatar?: string;
+};
+type SessionSummary = { name: string; preview: string; child: boolean };
+
+// ACT: 按修改时间与大小缓存摘要，轮询时只重读变化的会话；会话很长时可改为只读文件尾部。
+const summaries = new Map<string, { mtimeMs: number; size: number; summary: SessionSummary | undefined }>();
+
+function messageText(content: string | { type: string; text?: string }[]) {
+  return typeof content === "string" ? content : getToolResultText(content.filter(part => part.type === "text"));
+}
+
+async function summarize(path: string) {
+  const info = await stat(path);
+  const cached = summaries.get(path);
+  if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return { info, summary: cached.summary };
+  const entries = parseSessionEntries(await readFile(path, "utf8"));
+  let summary: SessionSummary | undefined;
+  const header = entries[0];
+  if (header?.type === "session") {
+    // 转达消息的会话正文带来源说明，摘要改用原文或例行任务名。
+    const relays = new Map<string, string>();
+    for (const entry of entries) {
+      if (entry.type !== "custom" || entry.customType !== "codaRelay") continue;
+      const data = entry.data as { messageId?: string; kind?: string; name?: string; content?: string };
+      if (data.messageId) relays.set(data.messageId, data.kind === "timer" ? `例行任务：${data.name}` : data.content ?? "");
+    }
+    let name = "";
+    let first = "";
+    let preview = "";
+    for (const entry of entries) {
+      if (entry.type === "session_info" && entry.name) name = entry.name;
+      if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) continue;
+      const text = (relays.get(entry.id) ?? messageText(entry.message.content)).replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      if (!first && entry.message.role === "user") first = text;
+      preview = text;
+    }
+    summary = { name: name || first.slice(0, 60) || "新对话", preview: preview.slice(0, 120), child: Boolean(header.parentSession) };
+  }
+  summaries.set(path, { mtimeMs: info.mtimeMs, size: info.size, summary });
+  return { info, summary };
+}
+
+// bot 列表：家目录中的顶层会话（委派子会话除外），按最近活动排序；群聊只保留仍存在的成员。
+export async function listBots(home: string): Promise<BotSummary[]> {
+  const directory = join(home, ".agent", "sessions");
+  const [files, registry] = await Promise.all([
+    readdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return [] as string[]; throw error; }),
+    readBotRegistry(home),
+  ]);
+  const bots: BotSummary[] = [];
+  for (const file of files) {
+    if (!botFileSchema.safeParse(file).success) continue;
+    const path = join(directory, file);
+    const { info, summary } = await summarize(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return { info: undefined, summary: undefined };
+      throw error;
+    });
+    if (!info || !summary || summary.child) continue;
+    const meta = registry.bots[file];
+    bots.push({
+      file, name: summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(getActiveAgentSession(path)),
+      intro: meta?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.avatar,
+    });
+  }
+  return bots.sort((left, right) => right.modified.localeCompare(left.modified));
+}

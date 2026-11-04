@@ -1,0 +1,33 @@
+{
+  "name": "@coda/lite-server",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./app": "./src/app.ts"
+  },
+  "scripts": {
+    "routes": "bun src/core.ts",
+    "dev": "NODE_ENV=dev bun --watch src/index.ts",
+    "build": "bun scripts/build.ts",
+    "start": "bun ../../../build/liteServer/index.js",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "0.85.1",
+    "@coda/contracts": "workspace:*",
+    "@coda/ffmpeg": "workspace:*",
+    "@coda/file": "workspace:*",
+    "@coda/i18n": "workspace:*",
+    "@coda/identity": "workspace:*",
+    "@coda/media": "workspace:*",
+    "@coda/music": "workspace:*",
+    "@coda/music-server": "workspace:*",
+    "@coda/providers": "workspace:*",
+    "@coda/server-kit": "workspace:*",
+    "express": "^5.2.1",
+    "zod": "^4.6.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6"
+  }
+}

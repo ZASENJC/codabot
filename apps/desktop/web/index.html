@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/icon512.png" />
+    <link rel="apple-touch-icon" href="/appleTouchIcon.png" />
+    <title>Coda Bot</title>
+    <style>
+      .startupLogo { position: fixed; inset: 0; display: grid; place-items: center; background: #fff; color: #0b0b0c; }
+      .startupLogo img { display: block; width: min(200px, 44vw); height: auto; animation: startupFadeIn 0.8s cubic-bezier(.16, 1, .3, 1) both; }
+      @keyframes startupFadeIn { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+      @media (prefers-color-scheme: dark) { .startupLogo { background: #0b0f14; color: #efece6; } }
+      @media (prefers-reduced-motion: reduce) { .startupLogo img { animation: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div class="startupLogo" role="img" aria-label="Coda Bot">
+        <img src="/favicon.svg" alt="" width="200" height="200" />
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

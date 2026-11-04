@@ -1,0 +1,58 @@
+# Coda Bot Server (`@coda/server`)
+
+`@coda/server` 是 Coda Bot 的本机 Express 后端服务，提供 `/api` 业务接口、`/mcp` 与 `/a2a` 路由、内置 Agent 与 Bot 宿主胶水、工作区与插件管理及设备互联能力。
+
+## 目录结构
+
+`src/` 下的一级目录与入口文件：
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/agent/` | 内置 Agent 运行时（`runtime/`）、工具（`tools/`）、技能（`skills/`）、团队（`teams/`）、A2A 路由（`a2a/`）及画布与提问桥接（`bridge/`） |
+| `src/lib/` | 运行平台判定（`platform.ts`）、桌面请求头校验（`desktop.ts`）、多语言（`i18n.ts`）、入参校验中间件（`middleware.ts`）与响应格式化（`responseFormat.ts`） |
+| `src/routes/` | 按文件相对路径映射的 `/api` 路由文件，覆盖 `agent`、`agents`、`ai`、`assets`、`bot`、`browser`、`desktop`、`ext`、`ffmpeg`、`mcp`、`mobileLink`、`modules`、`nodes`、`plugins`、`settings`、`singleAgent`、`skills`、`tools`、`workspaces` |
+| `src/utils/` | 各业务域工具与宿主胶水（`ai`、`assets`、`bot`、`browser`、`conf`、`desktop`、`ffmpeg`、`mcp`、`media`、`mobileLink`、`modelCatalog`、`modules`、`music`、`plugins`、`singleAgent`、`skills`、`teams`、`workspace` 等） |
+| `src/app.ts` | `createApp()` 装配入口，初始化数据目录、内置插件、中间件与路由并返回 Express 实例 |
+| `src/index.ts` | 独立单进程监听入口，调用 `createApp()` 后启动 HTTP 监听及 Bot 调度、MCP 与设备互联附加服务 |
+| `src/core.ts` | 调用 `@coda/server-kit/routes` 扫描 `src/routes/` 并生成 `src/router.ts` |
+| `src/router.ts` | 自动生成的路由注册表 |
+| `src/remoteConnection.ts` | 远程设备互联客户端网关与请求转发 |
+| `src/utils.ts` | 汇总导出 `src/utils/` 与桥接模块，供路由与内部模块统一通过 `import u from "@/utils"` 访问 |
+
+其他目录：`scripts/` 包含 `build.ts`（服务端构建）、`buildStandalone.ts`（连同插件、前端与 MCP 的独立完整构建）与 `copyDocumentPackages.ts`（复制文档解析运行时依赖）。
+
+## 模块边界
+
+- **调用方**：可由 `src/index.ts` 作为独立服务启动，也可通过 `package.json` 的 `exports`（`./app`、`./remoteConnection`、`./platform`、`./mcp`、`./modules`、`./mobileLink`、`./browser`、`./bot`）被 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 在进程内复用。
+- **依赖的内部包**：`@coda/bot`、`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/mcp`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`、`@coda/teams-scaffold`、`@coda/tool-asset-operator`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。
+- **明确不做**：不直接导入 `apps/sso/server`、`apps/gateway` 或 `apps/lite/server` 的源码，跨核心只经 HTTP 交互；`createApp()` 只装配应用，不启动端口监听、cluster 或后台 worker；不持有上游站点 Key 或直连上游站点，在线模型调用统一经 SSO `/v1` 网关（离线模式自定义供应商由 `src/utils/desktop/providers.ts` 密封管理）。
+
+## 开发与构建命令
+
+在 `apps/desktop/server` 下执行（或使用 `bun run --cwd apps/desktop/server <script>`）：
+
+- `bun run routes`：扫描 `src/routes/` 重新生成 `src/router.ts`
+- `bun run dev`：以 watch 模式运行 `src/index.ts`
+- `bun run build`：执行 `scripts/build.ts` 构建服务端到 `build/server`
+- `bun run start`：运行已构建的 `build/server/index.js`
+- `bun run typecheck`：运行 `tsc` 类型检查
+
+仓库根目录对应脚本：`bun run dev:server`、`bun run build:server`、`bun run start:server`、`bun run dev`、`bun run build`、`bun run typecheck`。
+
+## 关键约定
+
+- **一个接口一个文件**：`src/routes/**/*.ts` 每个文件只注册一个 HTTP 方法与 `"/"`，增删或移动路由文件后必须执行 `bun run routes`，禁止手改 `src/router.ts`（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **工具与分层**：业务逻辑放入 `src/utils/<模块>/` 并经 `src/utils.ts` 导出，调用方统一 `import u from "@/utils"`，不搭建 controller/service 分层（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **入参校验与响应格式**：外部输入使用 `validateFields` + Zod 校验，响应统一经 `success` / `error` 包装为 `{ code, data, message }`（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **配置与数据目录**：`conf` 只在 `src/utils/conf/index.ts` 初始化并经 `u.conf` 访问，必须在动态加载路由前确定 `CODA_DATA_DIR`，不依赖 `process.cwd()`（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **文件读写**：磁盘读写统一使用 `@coda/file`（及 `@coda/file/bun`），不直接调用 `node:fs`、`Bun.file` 或 `Bun.write`（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。
+- **Bot 审查与工作区边界**：`src/utils/bot` 作为 `@coda/bot` 的宿主胶水，工具调用须经 `reviewToolCall()` 与 `toolsForSender()` 审查，宿主不得放宽权限；工作区占用由 `src/utils/workspace/lease.ts` 维护（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)、[AGENTS.md §工程清单与工程位置](../../../AGENTS.md)）。
+
+## 相关文档
+
+- [开发与构建指南](../../../docs/development.md)
+- [模块边界说明](../../../docs/moduleBoundaries.md)
+- [Bot 模式设计](../../../docs/botMode.md)
+- [跨端接力与工程清单](../../../docs/crossDeviceHandoff.md)
+- [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)
+- [媒体兼容层](../../../docs/mediaCompatibilityLayer.md)

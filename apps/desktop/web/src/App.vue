@@ -1,0 +1,290 @@
+<template>
+  <el-config-provider :locale="elementLocale" :zIndex="2000">
+    <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染。 -->
+    <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || choosing">
+      <router-view v-if="!onCoda || workspaceInBackground" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
+        <transition name="el-fade-in" mode="out-in">
+          <component :is="currentComponent" />
+        </transition>
+      </router-view>
+    </div>
+    <!-- Coda 页首次进入时挂载，之后在 Work 中隐藏保留，进行中的回复和工作台调用不中断。 -->
+    <transition :css="false" @enter="revealBotLayer" @leave="concealBotLayer">
+      <botMode v-if="botMounted" v-show="botActive" />
+    </transition>
+    <modeSwitch v-if="modeReady" v-show="!choosing" />
+    <transition name="chooserFade">
+      <modeChooser v-if="choosing" />
+    </transition>
+    <div v-if="isMacWindow" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <ffmpegRequired />
+    <updateBox
+      v-if="updateBoxBuild && !installFailure"
+      v-model="updateBoxVisible"
+      :version="updateBoxBuild.version"
+      :buildCode="updateBoxBuild.hash"
+      @opened="rememberUpdateBox"
+      @close="rememberUpdateBox" />
+    <el-dialog v-if="installFailure" v-model="installFailureVisible" title="更新未成功" width="min(520px, 92vw)" alignCenter appendToBody :closeOnClickModal="false">
+      <div v-if="installFailure" class="installFailureContent">
+        <p class="failureMessage">{{ installFailure.message }}</p>
+        <dl class="failureVersions">
+          <div>
+            <dt>当前运行版本</dt>
+            <dd><strong>{{ installFailure.currentVersion ? `v${installFailure.currentVersion}` : "未知版本" }}</strong><span>{{ getVersionStageLabel(installFailure.currentVersion) }}</span><code>{{ installFailure.currentHash || "构建标识未知" }}</code></dd>
+          </div>
+          <div>
+            <dt>本次更新目标</dt>
+            <dd><strong>{{ installFailure.targetVersion ? `v${installFailure.targetVersion}` : "未知版本" }}</strong><span>{{ getVersionStageLabel(installFailure.targetVersion) }}</span><code>{{ installFailure.targetHash || "构建标识未知" }}</code></dd>
+          </div>
+        </dl>
+        <p class="failureHint">请从 GitHub 最新发布页下载完整安装包重新安装。</p>
+      </div>
+      <template #footer>
+        <el-button @click="installFailureVisible = false">稍后</el-button>
+        <el-button tag="a" type="primary" :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+      </template>
+    </el-dialog>
+  </el-config-provider>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
+import { ElMessage, useZIndex } from "element-plus";
+import { useRoute } from "vue-router";
+import { elementLocales } from "@coda/i18n/elementPlus";
+import { locale } from "@coda/i18n/vue";
+import type { updateSnapshot } from "@coda/contracts/desktop";
+import { isMobile, isDesktop, isMacWindow } from "@/lib/platform";
+import { getVersionStageLabel } from "@/lib/versionStage";
+import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
+import { desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
+import { useMcpControl } from "@/lib/mcpControl";
+import { modeChosen, workRoute } from "@/lib/appMode";
+import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import botMode from "@/components/bot/botMode.vue";
+import modeSwitch from "@/components/bot/modeSwitch.vue";
+import modeChooser from "@/components/bot/modeChooser.vue";
+import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
+import ffmpegRequired from "@/components/settings/ffmpegRequired.vue";
+import updateBox from "@/components/updateBox.vue";
+import updateNotes from "@/components/updateBox.md?raw";
+import "element-plus/theme-chalk/dark/css-vars.css";
+
+useMcpControl();
+
+// 本设备还没选过模式时，先左右分屏选模式。
+const route = useRoute();
+// 首次导航完成前路由停在 "/"，此时不显示分屏和切换按钮。
+const modeReady = computed(() => route.path !== "/");
+const choosing = computed(() => modeReady.value && !modeChosen.value);
+const botActive = computed(() => onCoda.value && modeChosen.value);
+const botMounted = ref(false);
+watch(botActive, active => { if (active) botMounted.value = true; }, { immediate: true });
+
+const elementLocale = computed(() => elementLocales[locale.value]);
+
+const updateBoxVisible = ref(false);
+const updateBoxBuild = shallowRef<{ version: string; hash: string }>();
+const shownUpdateBuilds = new Set<string>();
+const installFailureVisible = ref(false);
+const installFailure = shallowRef<updateSnapshot["installFailure"]>();
+const shownInstallAttempts = new Set<string>();
+
+watch(desktopUpdateSnapshot, snapshot => {
+  if (!isDesktop || !snapshot) return;
+  if (snapshot.installFailure) {
+    installFailure.value = snapshot.installFailure;
+    updateBoxVisible.value = false;
+    const attemptId = snapshot.installFailure.attemptId;
+    if (shownInstallAttempts.has(attemptId)) return;
+    shownInstallAttempts.add(attemptId);
+    // ACT: 同一 WebView 刷新后仍不重复提醒；退出客户端后新会话可再次提醒。
+    try {
+      const key = `desktopUpdateFailure:${attemptId}`;
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch { /* 存储不可用时仍按当前页面去重。 */ }
+    installFailureVisible.value = true;
+    return;
+  }
+  if (!snapshot.version || !snapshot.hash || snapshot.channel === "dev") return;
+  if (installFailure.value) {
+    if (snapshot.error || snapshot.updating || snapshot.version !== installFailure.value.targetVersion || snapshot.hash !== installFailure.value.targetHash) return;
+    installFailure.value = undefined;
+    installFailureVisible.value = false;
+  }
+  if (!updateNotes.trim()) return;
+  const buildKey = `${snapshot.version}:${snapshot.hash}`;
+  const seenBuilds = settings.value.updateBoxSeenBuilds;
+  if (shownUpdateBuilds.has(buildKey) || Array.isArray(seenBuilds) && seenBuilds.includes(buildKey)) return;
+  shownUpdateBuilds.add(buildKey);
+  updateBoxBuild.value = { version: snapshot.version, hash: snapshot.hash };
+  updateBoxVisible.value = true;
+}, { immediate: true });
+
+function rememberUpdateBox() {
+  if (!updateBoxBuild.value) return;
+  const buildKey = `${updateBoxBuild.value.version}:${updateBoxBuild.value.hash}`;
+  // ACT: 桌面端启动端口会变化，复用应用设置；展示完成或提前关闭时记录，保存队列内去重。
+  void saveSettings(current => {
+    const seenBuilds = Array.isArray(current.updateBoxSeenBuilds) ? current.updateBoxSeenBuilds.filter(value => typeof value === "string") : [];
+    return seenBuilds.includes(buildKey) ? undefined : { updateBoxSeenBuilds: [...seenBuilds, buildKey] };
+  }).catch(() => { ElMessage.warning("更新说明的展示记录保存失败，下次启动时可能再次显示。"); });
+}
+
+function preventPageZoom(event: WheelEvent) {
+  if (event.ctrlKey || event.metaKey) event.preventDefault();
+}
+function preventGestureZoom(event: Event) {
+  event.preventDefault();
+}
+function preventPageZoomShortcut(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-", "0"].includes(event.key)) event.preventDefault();
+}
+// 仅取消浏览器默认缩放，继续传递事件供 Vue Flow 缩放工作台。
+window.addEventListener("wheel", preventPageZoom, { capture: true, passive: false });
+window.addEventListener("gesturestart", preventGestureZoom, { passive: false });
+window.addEventListener("gesturechange", preventGestureZoom, { passive: false });
+// 工作台在捕获阶段先处理自己的快捷键，再在冒泡阶段取消浏览器缩放。
+window.addEventListener("keydown", preventPageZoomShortcut);
+onBeforeUnmount(() => {
+  stopDesktopUpdateObservation();
+  window.removeEventListener("wheel", preventPageZoom, true);
+  window.removeEventListener("gesturestart", preventGestureZoom);
+  window.removeEventListener("gesturechange", preventGestureZoom);
+  window.removeEventListener("keydown", preventPageZoomShortcut);
+});
+
+const { currentZIndex } = useZIndex();
+watchEffect(() => document.documentElement.style.setProperty("--markdown-tooltip-z-index", String(currentZIndex.value + 1)));
+
+watchEffect(() => {
+  if (!isMobile) return;
+  // ACT: 使用 WebView 视口缩放，保持工作台触摸坐标和弹出层在同一坐标系。
+  document.querySelector('meta[name="viewport"]')?.setAttribute("content", `width=device-width, initial-scale=${uiSettings.value.mobileScale / 100}`);
+});
+
+watchEffect(() => {
+  const { fontScale } = uiSettings.value;
+  const dark = darkTheme.value;
+  const root = document.documentElement;
+  root.classList.toggle("dark", dark);
+  root.classList.toggle("macWindowInset", isMacWindow);
+  root.setAttribute("theme-mode", dark ? "dark" : "light");
+  root.style.colorScheme = dark ? "dark" : "light";
+  root.style.fontSize = `${(16 * fontScale) / 100}px`;
+});
+</script>
+
+<style lang="scss">
+html {
+  --windowInsetTop: 0px;
+  --windowInsetLeft: 0px;
+  background-color: var(--uiBgCanvas);
+  color: var(--uiTextPrimary);
+
+  // macOS 窗口：顶部 40px 用于拖动窗口，左侧 76px 留给红黄绿按钮；页面顶部控件位于拖动带之下。
+  &.macWindowInset {
+    --windowInsetTop: 40px;
+    --windowInsetLeft: 76px;
+
+    .el-overlay-dialog { box-sizing: border-box; padding-top: var(--windowInsetTop); }
+  }
+}
+
+// 在 Work 时只承载 inert，不参与布局；在 Coda 时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
+.harnessLayer {
+  display: contents;
+
+  &.background {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    display: block;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+// 选好模式后分屏页淡出，露出已经铺满画面的那一层。
+.chooserFade-leave-active { transition: opacity 280ms var(--uiEaseStandard); }
+.chooserFade-leave-to { opacity: 0; }
+
+.installFailureContent {
+  .failureMessage {
+    margin: 0;
+    max-height: 160px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--uiDangerText);
+    line-height: 1.7;
+  }
+
+  .failureVersions {
+    margin: 20px 0;
+    padding: 14px;
+    display: grid;
+    gap: 16px;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+
+    > div {
+      dt { margin-bottom: 6px; color: var(--uiTextSecondary); }
+      dd {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        code { font-size: 12px; overflow-wrap: anywhere; }
+      }
+    }
+  }
+
+  .failureHint { margin: 0; line-height: 1.7; }
+}
+
+// 主题切换圆形扩散动效，坐标由触发点写入 --themeX/--themeY/--themeR。
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: themeReveal 0.4s ease-in forwards;
+}
+
+@keyframes themeReveal {
+  from {
+    clip-path: circle(0 at var(--themeX) var(--themeY));
+  }
+  to {
+    clip-path: circle(var(--themeR) at var(--themeX) var(--themeY));
+  }
+}
+
+.vue-flow {
+  --vf-node-bg: var(--uiBgNode);
+  --vf-node-text: var(--uiTextPrimary);
+  --vf-node-color: transparent;
+  --vf-connection-path: var(--uiBrand);
+  --vf-handle: var(--uiBorderControl);
+
+  .vue-flow__minimap {
+    background-color: var(--uiBgElevated);
+  }
+}
+
+// 拖动带只在页面背景之上、各页顶部控件与对话框之下，不承载任何内容。
+.windowDragRegion {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: var(--windowInsetTop);
+}
+</style>

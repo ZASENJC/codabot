@@ -1,0 +1,29 @@
+import { Router } from "express";
+import { z } from "zod";
+import u from "@/utils";
+import { unlink } from "@coda/file";
+import { validateFields } from "@/lib/middleware";
+import { success } from "@/lib/responseFormat";
+
+// 删除 bot 或群聊：同时删除会话与登记的启动推荐、例行任务和分组位置；正在回复时拒绝；默认 Coda 无法删除。
+const inputSchema = z.object({ file: u.bot.botFileSchema });
+
+export default Router().delete("/", validateFields(inputSchema.shape), async (req, res) => {
+  u.mcpControl.assertAppRequest(req);
+  const { file } = inputSchema.parse(req.body);
+  const home = await u.bot.botHome();
+  const { bot } = await u.bot.findBot(home, file);
+  if (bot.isDefault) throw Object.assign(new Error("默认 Coda 无法删除"), { status: 403 });
+  const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
+  if (u.agent.getActiveAgentSession(path)) throw Object.assign(new Error("它正在回复，请等回复结束后再删除"), { status: 409 });
+  // 与运行时持同一把会话文件锁：删除期间新的回复拿不到锁（409），不会在删到一半时加载会话。
+  // 先删会话再清登记；清登记失败时残留的登记没有会话对应，列表不显示，例行任务到点时自行清除。
+  const release = u.workspaceFile.lockWorkspaceFiles([path]);
+  try {
+    await unlink(path);
+    await u.bot.updateBotRegistry(home, registry => u.bot.forgetBot(registry, file));
+  } finally {
+    release();
+  }
+  res.json(success(null));
+});

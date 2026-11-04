@@ -1,0 +1,21 @@
+{
+  "name": "@coda/providers",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@coda/ffmpeg": "workspace:*",
+    "@coda/music": "workspace:*",
+    "zod": "^4.6.2"
+  },
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./compat": "./src/compat/index.ts",
+    "./types": "./types.d.ts",
+    "./media/newApi": "./src/media/newApi.ts",
+    "./chat": "./src/chat.ts"
+  }
+}

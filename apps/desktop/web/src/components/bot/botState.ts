@@ -1,0 +1,148 @@
+import { ref } from "vue";
+import axios from "axios";
+
+// 与服务端 utils/bot/registry 与 bots 的返回保持一致。
+export type BotSchedule = { kind: "daily"; time: string } | { kind: "once"; at: string } | { kind: "interval"; minutes: number };
+export type BotTimer = {
+  id: string; title: string; prompt: string; schedule: BotSchedule; enabled: boolean; modelId: string;
+  lastRunAt?: string; lastError?: string; nextRunAt?: string;
+};
+export type BotIntro = { greeting: string; suggestions: string[] };
+export type BotSummary = {
+  file: string; name: string; modified: string; preview: string; running: boolean;
+  intro?: BotIntro; members?: string[]; timers: BotTimer[];
+  // 默认 Coda：每台设备唯一，无法删除，头像是固定的形象。
+  isDefault?: boolean;
+  // 新建单个 Coda 时随机分到的形象头像 id；老的 Coda 没有，仍是色块头像。
+  avatar?: string;
+};
+
+export type BotFolder = { id: string; name: string; items: string[] };
+
+// bot 与分组由 bot 页面统一加载与轮询，卡牌栏、对话和工具卡片共用。
+export const bots = ref<BotSummary[]>([]);
+export const folders = ref<BotFolder[]>([]);
+
+export function errorMessage(error: unknown, fallback: string) {
+  if (axios.isAxiosError<{ message?: string }>(error)) return error.response?.data?.message || fallback;
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+export async function botRequest<T>(method: "get" | "post" | "patch" | "delete", url: string, data?: object) {
+  const response = await axios.request<{ code: number; data: T; message?: string }>({
+    method, url, headers: { "x-coda-workspace": "1" }, ...(method === "get" ? { params: data } : { data }),
+  });
+  if (response.data.code !== 200) throw new Error(response.data.message || "Coda 暂时不可用，请重试");
+  return response.data.data;
+}
+
+let generation = 0;
+export async function loadBots() {
+  const current = ++generation;
+  const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[] }>("get", "/api/bot/list");
+  if (current === generation) {
+    bots.value = list.bots;
+    folders.value = list.folders;
+  }
+  return list.bots;
+}
+
+export function findBot(file: string) {
+  return bots.value.find(bot => bot.file === file);
+}
+
+// 会话文件名以创建时间开头：卡牌按创建先后排，新 bot 排在最后，回复时位置不跳动；默认 Coda 永远排在最前。
+export function byCreation(left: BotSummary, right: BotSummary) {
+  if (Boolean(left.isDefault) !== Boolean(right.isDefault)) return left.isDefault ? -1 : 1;
+  return left.file.localeCompare(right.file);
+}
+
+export function isDefaultBot(file: string) {
+  return Boolean(findBot(file)?.isDefault);
+}
+
+export function folderOf(file: string) {
+  return folders.value.find(folder => folder.items.includes(file));
+}
+
+export function nextFolderName() {
+  let index = folders.value.length + 1;
+  while (folders.value.some(folder => folder.name === `分组 ${index}`)) index++;
+  return `分组 ${index}`;
+}
+
+// 分组操作完成后重新读取列表；失败原样抛出，由调用方提示。
+export async function createFolder(name: string, items: string[]) {
+  const folder = await botRequest<BotFolder>("post", "/api/bot/folder/save", { name, items });
+  await loadBots();
+  return folder;
+}
+
+export async function renameFolder(id: string, name: string) {
+  await botRequest("post", "/api/bot/folder/save", { id, name });
+  await loadBots();
+}
+
+// 逐张移动，已在目标分组的跳过；中途失败时已移动的保留，列表照常刷新。
+export async function moveToFolder(files: string[], folder: string | null) {
+  try {
+    for (const file of files.filter(item => (folderOf(item)?.id ?? null) !== folder)) {
+      await botRequest("post", "/api/bot/folder/move", { file, folder });
+    }
+  } finally {
+    await loadBots();
+  }
+}
+
+export async function removeFolder(id: string) {
+  await botRequest("delete", "/api/bot/folder/remove", { id });
+  await loadBots();
+}
+
+// 按住 Shift 点选的卡牌：一起拖动，或右键一起整理、删除；不改变正在对话的 bot。
+export const selectedCards = ref<string[]>([]);
+
+export function toggleCardSelection(file: string) {
+  selectedCards.value = selectedCards.value.includes(file) ? selectedCards.value.filter(item => item !== file) : [...selectedCards.value, file];
+}
+
+// 新建页选中的群聊成员：点选，或把底部单个 Coda 的卡牌拖到新建页；与服务端一致最多 12 位。
+export const maxMembers = 12;
+export const pickedMembers = ref<string[]>([]);
+
+export function canPickMember(file: string) {
+  const bot = findBot(file);
+  return Boolean(bot && !bot.members) && !pickedMembers.value.includes(file) && pickedMembers.value.length < maxMembers;
+}
+
+// 正在卡牌上改名的 bot（`bot:<file>`）或分组（`folder:<id>`）：右键菜单「重命名」开始，回车或失焦保存，Esc 取消。
+export const renamingCard = ref<string>();
+
+export async function renameBot(directory: string | undefined, file: string, name: string) {
+  await botRequest("patch", "/api/agent/rename", { directory, sessionFile: file, name });
+  await loadBots();
+}
+
+// 还有待执行的例行任务（已执行过的单次任务不算）。
+export function hasPendingTimer(bot: BotSummary) {
+  return bot.timers.some(timer => timer.enabled && timer.nextRunAt);
+}
+
+// 今天、昨天只写时刻，更早的带日期。
+export function formatBotTime(time: number | string) {
+  const date = new Date(time);
+  const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((day(new Date()) - day(date)) / 86400000);
+  if (days === 0) return `今天 ${clock}`;
+  if (days === 1) return `昨天 ${clock}`;
+  if (days === -1) return `明天 ${clock}`;
+  return `${date.getFullYear() === new Date().getFullYear() ? "" : `${date.getFullYear()}年`}${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+}
+
+// 头像按会话文件名取色与形状，改名后不变。
+export function botLook(file: string) {
+  let hash = 0;
+  for (const char of file) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return { color: hash % 12, shape: (hash >>> 4) % 5 };
+}

@@ -1,0 +1,298 @@
+<template>
+  <main ref="root" class="botMode" tabindex="-1" aria-label="Coda">
+    <div v-if="isMacWindow" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <section class="botStage">
+      <template v-if="directory">
+        <botCreate v-if="showCreate" @created="selectCreated" @cancel="creating = false" />
+        <botChat
+          v-for="bot in openedBots"
+          v-show="!showCreate && bot.file === current"
+          :key="bot.file"
+          :ref="instance => setChat(bot.file, instance)"
+          :bot="bot"
+          :active="appMode === 'bot' && !showCreate && bot.file === current"
+          @removed="current = undefined" />
+      </template>
+      <div v-else-if="!hostCapabilities.agent" class="stageNotice">
+        <h2>Coda 运行在你的设备上</h2>
+        <p>线上 Web 需要先连接一台已登录的电脑，开启接力后才能和 Coda 对话。</p>
+        <el-button type="primary" @click="relayVisible = true">连接电脑</el-button>
+        <relayDialog v-model="relayVisible" />
+      </div>
+      <div v-else-if="error" class="stageNotice" role="alert">
+        <p>{{ error }}</p>
+        <el-button :loading="loading" @click="load">重试</el-button>
+      </div>
+      <div v-else class="stageNotice" aria-busy="true" aria-label="正在准备">
+        <botAvatar neutral size="var(--heroSize)" />
+      </div>
+    </section>
+    <botDock :active="showCreate ? undefined : current" :creating="creating" @select="select" @create="creating = true" @menu="openMenu" />
+    <userMenu />
+    <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand">
+      <template #dropdown>
+        <el-dropdown-menu v-if="menuBot" :aria-label="menuBot.name">
+          <el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item>
+          <el-dropdown-item command="timers" :icon="IconClock">例行任务{{ menuBot.timers.length ? `（${menuBot.timers.length}）` : "" }}</el-dropdown-item>
+          <el-dropdown-item v-for="(folder, index) in otherFolders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare" :divided="index === 0">移到「{{ folder.name }}」</el-dropdown-item>
+          <el-dropdown-item command="newFolder" :icon="IconFolderPlus" :divided="!otherFolders.length">新建分组</el-dropdown-item>
+          <el-dropdown-item v-if="menuFolder" command="leaveFolder" :icon="IconFolderMinus">移出「{{ menuFolder.name }}」</el-dropdown-item>
+          <el-dropdown-item v-if="!menuBot.isDefault" command="remove" :icon="IconTrash" divided class="dangerItem">删除</el-dropdown-item>
+        </el-dropdown-menu>
+        <el-dropdown-menu v-else-if="menuTarget?.kind === 'bots'" :aria-label="`已选 ${menuTarget.files.length} 项`">
+          <el-dropdown-item v-for="folder in folders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare">移到「{{ folder.name }}」</el-dropdown-item>
+          <el-dropdown-item command="newFolder" :icon="IconFolderPlus">新建分组</el-dropdown-item>
+          <el-dropdown-item v-if="menuTarget.files.some(folderOf)" command="leaveFolder" :icon="IconFolderMinus">移出分组</el-dropdown-item>
+          <el-dropdown-item v-if="batchRemovable.length" command="remove" :icon="IconTrash" divided class="dangerItem">删除 {{ batchRemovable.length }} 项</el-dropdown-item>
+        </el-dropdown-menu>
+        <el-dropdown-menu v-else-if="menuTarget?.kind === 'folder'" :aria-label="menuTarget.folder.name">
+          <el-dropdown-item command="folderRename" :icon="IconPencil">重命名分组</el-dropdown-item>
+          <el-dropdown-item command="folderRemove" :icon="IconFolderOpen">解散分组</el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
+import { IconClock, IconFolderMinus, IconFolderOpen, IconFolderPlus, IconFolderShare, IconPencil, IconTrash } from "@tabler/icons-vue";
+import { hostCapabilities } from "@/lib/host";
+import { isMacWindow } from "@/lib/platform";
+import { appMode } from "@/lib/appMode";
+import { agentScopeKey } from "@/components/agent/scope";
+import relayDialog from "@/pages/home/relayDialog.vue";
+import botAvatar from "./botAvatar.vue";
+import botChat from "./botChat.vue";
+import botCreate from "./botCreate.vue";
+import botDock, { type DockMenuTarget } from "./botDock.vue";
+import userMenu from "./userMenu.vue";
+import {
+  botRequest, bots, createFolder, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
+  removeFolder, renamingCard, selectedCards, type BotSummary,
+} from "./botState";
+
+// bot 模式：上方是直接嵌在背景上的对话（或正中一个头像用来新建），下方是所有 bot、群聊与分组排成的一手牌；点一张牌直接切到它。
+const directory = ref<string>();
+const error = ref("");
+const loading = ref(false);
+const relayVisible = ref(false);
+const root = ref<HTMLElement>();
+const creating = ref(false);
+const showCreate = computed(() => creating.value || !bots.value.length);
+
+// 上次对话的 bot 按设备记在本地存储，下次进入直接抽出它。
+const currentKey = "coda.botCurrent";
+function savedCurrent() {
+  try { return localStorage.getItem(currentKey) ?? undefined; } catch { return undefined; }
+}
+const current = ref<string | undefined>(savedCurrent());
+watch(current, file => {
+  try { if (file) localStorage.setItem(currentKey, file); } catch { /* 只在本次会话生效 */ }
+});
+
+// ACT: 打开过的 bot 保留对话实例到页面关闭，切换后进行中的回复继续接收；数量很多时可改为按最近使用回收。
+const opened = ref<string[]>([]);
+const openedBots = computed(() => opened.value.flatMap(file => bots.value.filter(bot => bot.file === file)));
+type ChatHandle = { command(name: "timers" | "remove"): void };
+const chats = new Map<string, ChatHandle>();
+function setChat(file: string, instance: Element | ComponentPublicInstance | null) {
+  if (instance) chats.set(file, instance as unknown as ChatHandle);
+  else chats.delete(file);
+}
+
+watch(current, file => {
+  if (file && !opened.value.includes(file)) opened.value = [...opened.value, file];
+}, { immediate: true });
+// 删除或在别处移除的 bot 关闭对话；没有选中时抽出最近活跃的那个。
+watch(bots, list => {
+  opened.value = opened.value.filter(file => list.some(bot => bot.file === file));
+  if (selectedCards.value.some(file => !findBot(file))) selectedCards.value = selectedCards.value.filter(findBot);
+  if (!current.value || !list.some(bot => bot.file === current.value)) current.value = list[0]?.file;
+});
+
+// harness 层变为 inert 后焦点会落回 body，工作台快捷键以 body 为目标仍会响应；切入时由 bot 层接管焦点。
+watch(() => appMode.value === "bot", async active => {
+  if (!active) return;
+  await nextTick();
+  if (!root.value?.contains(document.activeElement)) root.value?.focus({ preventScroll: true });
+}, { immediate: true });
+
+// 会话在 Coda 工作区，与 Work 互不相通：不提供 canvas，也不借用 Work 打开的工作台。
+provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
+
+function select(file: string) {
+  creating.value = false;
+  current.value = file;
+}
+
+async function selectCreated(bot: BotSummary) {
+  bots.value = [bot, ...bots.value.filter(item => item.file !== bot.file)];
+  select(bot.file);
+  await loadBots().catch(() => {});
+}
+
+const menu = ref<InstanceType<typeof ElDropdown>>();
+const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
+const menuTarget = shallowRef<DockMenuTarget>();
+const menuBot = computed(() => menuTarget.value?.kind === "bot" ? findBot(menuTarget.value.file) : undefined);
+const menuFolder = computed(() => menuBot.value && folderOf(menuBot.value.file));
+const otherFolders = computed(() => folders.value.filter(folder => folder !== menuFolder.value));
+// 默认 Coda 无法删除（服务端也会拒绝）：批量菜单里不算它，选中里只有它时不显示删除。
+const batchRemovable = computed(() => menuTarget.value?.kind === "bots" ? menuTarget.value.files.filter(file => !isDefaultBot(file)) : []);
+
+// 对 bot 的操作先把它抽出来（对话实例随之就绪），菜单立即在牌上方打开。
+async function openMenu(anchor: DOMRect, target: DockMenuTarget) {
+  menu.value?.handleClose();
+  if (target.kind === "bot") select(target.file);
+  menuTarget.value = target;
+  menuAnchor.value = { getBoundingClientRect: () => anchor };
+  await nextTick();
+  menu.value?.handleOpen();
+}
+
+async function promptName(title: string, initial: string) {
+  try {
+    const { value } = await ElMessageBox.prompt("", title, {
+      inputValue: initial, confirmButtonText: "保存", cancelButtonText: "取消",
+      inputValidator: text => (text.trim().length >= 1 && text.trim().length <= 40) || "请输入 1–40 个字符",
+    });
+    return value.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+// 批量删除逐个进行：正在回复的会被服务端拒绝（409），其余照常删除，最后一起提示。
+async function removeBots(files: string[]) {
+  try {
+    await ElMessageBox.confirm(`删除后这 ${files.length} 项的对话记录和例行任务都会删除，无法恢复。`, `删除 ${files.length} 项`, {
+      type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
+    });
+  } catch { return; }
+  const failures: unknown[] = [];
+  for (const file of files) await botRequest("delete", "/api/bot/remove", { file }).catch(err => failures.push(err));
+  await loadBots();
+  if (failures.length) ElMessage.error(`${failures.length} 项未删除：${errorMessage(failures[0], "请稍后重试")}`);
+}
+
+async function runBatchCommand(command: string, files: string[]) {
+  selectedCards.value = [];
+  if (command === "remove") await removeBots(files.filter(file => !isDefaultBot(file)));
+  else if (command.startsWith("move:")) await moveToFolder(files, command.slice("move:".length));
+  else if (command === "leaveFolder") await moveToFolder(files, null);
+  else if (command === "newFolder") {
+    const name = await promptName("新建分组", nextFolderName());
+    if (name) await createFolder(name, files);
+  }
+}
+
+async function runCommand(command: string) {
+  const target = menuTarget.value;
+  if (!target) return;
+  try {
+    if (target.kind === "bots") return await runBatchCommand(command, target.files);
+    // 重命名在卡牌的名称处就地输入，由卡牌保存。
+    if (target.kind === "folder") {
+      if (command === "folderRemove") await removeFolder(target.folder.id);
+      else if (command === "folderRename") renamingCard.value = `folder:${target.folder.id}`;
+      return;
+    }
+    const { file } = target;
+    if (command === "rename") renamingCard.value = `bot:${file}`;
+    else if (command === "timers" || command === "remove") chats.get(file)?.command(command);
+    else if (command.startsWith("move:")) await moveToFolder([file], command.slice("move:".length));
+    else if (command === "leaveFolder") await moveToFolder([file], null);
+    else if (command === "newFolder") {
+      const name = await promptName("新建分组", nextFolderName());
+      if (name) await createFolder(name, [file]);
+    }
+  } catch (err) {
+    ElMessage.error(errorMessage(err, "操作失败，请重试"));
+  }
+}
+
+async function load() {
+  if (!hostCapabilities.agent || loading.value) return;
+  loading.value = true;
+  error.value = "";
+  try {
+    const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
+    await loadBots();
+    directory.value = state.directory;
+  } catch (err) {
+    error.value = errorMessage(err, "Coda 暂时不可用，请重试");
+  } finally {
+    loading.value = false;
+  }
+}
+void load();
+
+// ACT: 每 4 秒轮询列表来发现后台进展（例行任务、bot 间转达）；以后可改为服务端推送。
+const pollInterval = 4000;
+const poll = setInterval(() => {
+  if (!directory.value || appMode.value !== "bot" || document.visibilityState !== "visible") return;
+  void loadBots().catch(() => {});
+}, pollInterval);
+onBeforeUnmount(() => clearInterval(poll));
+</script>
+
+<style scoped lang="scss">
+.botMode {
+  --heroSize: 116px;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  // 列宽锁定视口：卡牌再多也只在卡牌栏里横向滚动，不把对话区和卡牌栏撑出屏幕。
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
+  background: var(--uiBgCanvas);
+  outline: none;
+
+  @media (max-width: 760px) { --heroSize: 90px; }
+
+  .dragStrip {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 2;
+    height: var(--windowInsetTop);
+  }
+
+  // 对话与新建叠放在同一区域，切换时不挤动版面。
+  .botStage {
+    position: relative;
+    min-height: 0;
+
+    > * {
+      position: absolute;
+      inset: 0;
+    }
+  }
+
+  .stageNotice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace24);
+    color: var(--uiTextSecondary);
+    text-align: center;
+
+    h2 {
+      margin: 0;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontTitle);
+    }
+
+    p { max-width: 420px; margin: 0; }
+  }
+}
+
+:global(.el-dropdown-menu__item.dangerItem) { color: var(--uiDangerText); }
+</style>

@@ -1,0 +1,35 @@
+import { Router } from "express";
+import { z } from "zod";
+import { thinkingLevels } from "@coda/contracts/modelReasoning";
+import { pickBotAvatar } from "@coda/bot";
+import u from "@/utils";
+import { validateFields } from "@/lib/middleware";
+import { success } from "@/lib/responseFormat";
+
+// 新建 bot 或群聊：名称由用户手动输入，是它的身份；群聊的成员必须是已有的单个 bot；模型是新建页选定的，之后在对话里随时可换。
+const inputSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  members: z.array(u.bot.botFileSchema).min(2).max(12).optional(),
+  modelId: z.string().min(1).max(256).optional(),
+  thinkingLevel: z.enum(thinkingLevels).optional(),
+});
+
+export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
+  u.mcpControl.assertAppRequest(req);
+  const { name, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
+  const home = await u.bot.botHome();
+  if (members) {
+    const bots = await u.bot.listBots(home);
+    if (new Set(members).size !== members.length || members.some(file => !bots.some(bot => bot.file === file && !bot.members))) {
+      throw Object.assign(new Error("群聊成员必须是不重复的已有 Coda，请刷新后重试"), { status: 400 });
+    }
+  }
+  const { file } = await u.agent.createAgentConversation(home, undefined, modelId ? { modelId, thinkingLevel } : undefined);
+  const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
+  await u.agent.renameAgentSession(home, path, name);
+  // 群聊用成员的头像；单个 Coda 随机分一个现有 Coda 里用得最少的形象头像。
+  await u.bot.updateBotRegistry(home, registry => {
+    registry.bots[file] = members ? { members, timers: [] } : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), timers: [] };
+  });
+  res.json(success((await u.bot.findBot(home, file)).bot));
+});
