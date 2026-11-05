@@ -1,4 +1,5 @@
 name: Debug build
+# 手动构建单个或全部平台；release.yml 也经 workflow_call 复用这里。
 
 on:
   workflow_dispatch:
