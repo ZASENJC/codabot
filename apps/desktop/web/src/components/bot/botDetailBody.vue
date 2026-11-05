@@ -27,7 +27,8 @@
               <span>{{ libraryActionLabel[file.action] }} · {{ file.path }}</span>
             </span>
           </button>
-          <p v-if="opened === file.path && previews[file.path]?.loading" class="detailEmpty" role="status">正在读取…</p>
+          <workspaceMedia v-if="opened === file.path && isMediaFile(file.path)" class="fileMedia" :path="file.path" :directory="scope.directory()!" />
+          <p v-else-if="opened === file.path && previews[file.path]?.loading" class="detailEmpty" role="status">正在读取…</p>
           <p v-else-if="opened === file.path && previews[file.path]?.error" class="itemError" role="alert">{{ previews[file.path]?.error }}</p>
           <pre v-else-if="opened === file.path && previews[file.path]" class="filePreview">{{ previews[file.path]?.text }}</pre>
         </li>
@@ -44,11 +45,12 @@ import { reactive, ref, watch } from "vue";
 import { IconClock, IconFileText, IconRadar } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation } from "@/components/agent/types";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import workspaceMedia from "@/components/workspaceMedia.vue";
+import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
 import { libraryActionLabel, libraryOf, type LibraryFile } from "./botLibrary";
 import { botRequest, describeTimer, errorMessage, type BotSummary } from "./botState";
 
-// Coda 的详情内容：例行任务（只读，编辑走卡牌菜单的「例行任务」）和资料库（该 Coda 对话里出现过的文件，点开看开头的文本）。
+// Coda 的详情内容：例行任务（只读，编辑走卡牌菜单的「例行任务」）和资料库（该 Coda 对话里出现过的文件，点开看图片、播放音视频或看开头的文本）。
 const { bot } = defineProps<{ bot: BotSummary }>();
 const scope = useAgentScope();
 const workspaceFiles = useWorkspaceFiles(() => scope.directory());
@@ -59,7 +61,7 @@ const loadError = ref("");
 const opened = ref<string>();
 type Preview = { loading?: boolean; text?: string; error?: string };
 const previews = reactive<Record<string, Preview>>({});
-// ACT: 预览只读开头 20KB 文本；二进制与超大文件显示无法预览，以后可按类型接入图片、文档预览。
+// ACT: 媒体之外的文件只读开头 20KB 文本；其他二进制与超大文件显示无法预览，以后可按类型接入文档预览。
 const previewBytes = 20 * 1024;
 let generation = 0;
 
@@ -90,6 +92,7 @@ watch(() => [tab.value === "library" ? bot.file : undefined, bot.modified] as co
 }, { immediate: true });
 
 async function preview(path: string) {
+  if (isMediaFile(path)) return;
   previews[path] = { loading: true };
   try {
     previews[path] = { text: await workspaceFiles.readText(path, previewBytes) };
@@ -166,7 +169,7 @@ function toggle(file: LibraryFile) {
   }
 
   .itemError { margin: 0; color: var(--uiDangerText); font-size: var(--uiFontLabel); }
-  .fileItem > .itemError, .fileItem > .detailEmpty { padding: 0 var(--uiSpace12) var(--uiSpace8); }
+  .fileItem > .itemError, .fileItem > .detailEmpty, .fileItem > .fileMedia { padding: 0 var(--uiSpace12) var(--uiSpace8); }
 
   .filePreview {
     max-height: 240px;

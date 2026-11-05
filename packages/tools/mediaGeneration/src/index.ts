@@ -89,6 +89,7 @@ const plugin: ToolPlugin = {
         const text = result.map(asset => {
           const url = asset.path.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/");
           const preview = asset.mediaType === "image" ? `![生成图片](<${url}>)` : `[${asset.mediaType === "audio" ? "播放生成音频" : "查看生成视频"}](<${url}>)`;
+          // Coda 资料库按“工作区文件：”这一行登记产物（botLibrary.ts），改文案时同步。
           return `${preview}\n工作区文件：${asset.path}`;
         }).join("\n\n");
         return { content: [{ type: "text", text }], details: result };
