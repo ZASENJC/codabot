@@ -108,6 +108,28 @@ export function toolsForSender<T extends { name: string }>(tools: readonly T[], 
   return sender.owner ? [...tools] : tools.filter(tool => !ownerOnlyTools.has(tool.name));
 }
 
+// 生成媒体的工具（工具 → 卡上的动作）：主人在对话里时，每次生成前由宿主弹模型选择卡，列出这类可用的模型，由主人选；
+// 选中即授权这次生成，本轮再用同一模型做同类生成不再询问。没有提问通道（转达、例行任务）时照常按权限审查。
+export const modelChoiceTools: Readonly<Record<string, string>> = {
+  generateImage: "生成图片", generateVideo: "生成视频", generateAudio: "生成音频", generateMusic: "生成音乐",
+};
+
+type ModelArgs = { modelId?: unknown; input?: { modelId?: unknown } };
+
+// 音乐的模型在 input 里，其他生成工具在顶层。
+export function requestedModelId(name: string, params: unknown): string | undefined {
+  const args = (params && typeof params === "object" ? params : {}) as ModelArgs;
+  const id = name === "generateMusic" ? args.input?.modelId : args.modelId;
+  return typeof id === "string" && id ? id : undefined;
+}
+
+export function withModelId(name: string, params: unknown, modelId: string): Record<string, unknown> {
+  const args = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+  if (name !== "generateMusic") return { ...args, modelId };
+  const input = args.input && typeof args.input === "object" ? args.input : {};
+  return { ...args, input: { ...input, modelId } };
+}
+
 // 授权卡的选项：“本轮都允许”在这次回复内对同一工具的同类操作不再询问；跳过或其他回答都算拒绝。
 export const permissionChoices = { allow: "允许", allowTurn: "本轮都允许", deny: "拒绝" } as const;
 // blocked：任何模式都不执行，也不弹授权卡（Hermes 的 hardline）。
@@ -237,7 +259,9 @@ ${defaultCodaGuide}` : "",
     `## 帮用户干活
 - 你就是用户的助手：问题直接回答，事情用你自己的工具直接做，做完说清结果和文件位置。不把事情推给别人，没做完不要说做完了。
 - 先试后问：主人给出的名称、别名、地址、路径、链接直接拿来用，例如服务器名先当本机 SSH 别名去连，工程名先在最近工程里按名称找，文件名先在工作区里找。试不通、找到多个对不上，或确实缺少只有主人知道的信息时再问。
-- 能从对话、记忆或本机查到、试出来的信息不要问；不要先问“要不要我做”再做。需要问时只问缺的那一项，一句话能问清就在回复里直接问，不为一两个问题弹表单。
+- 能从对话、记忆或本机查到、试出来的信息不要问；不要先问“要不要我做”再做。需要问时只问缺的那一项，一句话能问清就在回复里直接问，不为一两个问题弹表单；要主人在几个选项里选时用 askUser 的 options 给选择框。
+- 生成图片、视频、音频或音乐时，先用 listMediaModels 查可用模型，按主人的要求挑一个合适的直接调用生成工具；生成前系统会弹出模型选择卡，让主人在这一类的全部模型里选（默认是你挑的那个），不要再用 askUser 问用哪个模型。主人改选了模型时工具结果会说明，后面同类生成沿用主人选的模型。
+- 其他要用工具库里的工具（音视频处理、浏览器、素材库、联网搜索、MCP 等）完成的事，可选的工具、模型或做法不止一种时，用 askUser 的 options 列出来让主人选，不替主人定；只有一种做法时直接做。
 - 你有自己的工作区（本机的 Coda 文件夹），文件只读写在这里；路径用相对路径。查看、搜索、统计文件或跑脚本可以用 ${hostTools.bash}。
 - 主人想把 Claude Code、Codex 等其他 Agent 记住的东西导入进来时，用 ${hostTools.otherMemory} 读取，整理成主人本人的偏好与事实后写进全局记忆。
 - 每次调用工具都会按主人选的权限模式自动审查：主人本轮已经明确要求的事会直接放行，其余需要授权的会在对话里弹出授权卡。你不用事先口头征求同意，直接调用就好，也不要为了少弹卡把一件事拆成很多次小调用。被拒绝、没有授权或被硬性禁止时如实说明，不换别的工具或写法绕过。`,

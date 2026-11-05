@@ -1,12 +1,59 @@
 <template>
   <span class="workspaceMedia">
     <span v-if="error" class="mediaStatus mediaError" role="alert">{{ error }}</span>
+    <span v-else-if="!url && size" class="mediaPlaceholder" :style="boxStyle(size)" role="status" aria-busy="true" aria-label="正在读取" />
     <span v-else-if="!url" class="mediaStatus" role="status" aria-busy="true">正在读取…</span>
-    <img v-else-if="mimeType.startsWith('image/')" :src="url" :alt="name" @error="error = failedText" />
-    <video v-else-if="mimeType.startsWith('video/')" :src="url" :aria-label="name" controls playsinline preload="metadata" @error="error = failedText" />
+    <img v-else-if="kind === 'image'" :class="{ mediaReveal: reveal }" :style="boxStyle(size)" :src="url" :alt="name" decoding="async" @error="error = failedText" />
+    <video v-else-if="kind === 'video'" :class="{ mediaReveal: reveal }" :style="boxStyle(size)" :src="url" :aria-label="name" controls playsinline preload="metadata" @error="error = failedText" />
     <audio v-else :src="url" :aria-label="name" controls preload="metadata" @error="error = failedText" />
   </span>
 </template>
+
+<script lang="ts">
+type MediaSize = { width: number; height: number };
+// 读过的图片、视频尺寸按目录与路径记下：虚拟列表把行滚出再滚回时重新挂载，先按原尺寸占位，行高不再先缩后撑。
+// ACT: 只留最近 300 条，超出丢最早的；尺寸很小，不随文件改动失效（同路径换了文件时下次读完按新尺寸显示）。
+const mediaSizes = new Map<string, MediaSize>();
+const sizeLimit = 300;
+const maxHeight = 360;
+
+function rememberSize(key: string, size: MediaSize) {
+  mediaSizes.delete(key);
+  mediaSizes.set(key, size);
+  if (mediaSizes.size > sizeLimit) mediaSizes.delete(mediaSizes.keys().next().value!);
+}
+
+// 在页面外先解码图片、读出视频的画面尺寸，再一次性按最终尺寸放进对话：不再“读取中 → 0 高 → 实际高度”连跳几次，
+// 每跳一次都会触发贴底滚动与顶起动画，看起来就是卡顿；图片解码也不占插入那一帧。
+async function measureMedia(url: string, kind: "image" | "video"): Promise<MediaSize | undefined> {
+  if (kind === "image") {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image.naturalWidth && image.naturalHeight ? { width: image.naturalWidth, height: image.naturalHeight } : undefined;
+  }
+  const video = document.createElement("video");
+  video.preload = "metadata";
+  video.muted = true;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error("无法读取视频"));
+      video.src = url;
+    });
+    return video.videoWidth && video.videoHeight ? { width: video.videoWidth, height: video.videoHeight } : undefined;
+  } finally {
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+// 按比例算出显示尺寸：不超过容器宽、原始宽和 360px 高；高度由 aspect-ratio 推出，加载前后同一个盒子。
+function boxStyle(size?: MediaSize) {
+  if (!size) return undefined;
+  return { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, ${size.width}px, ${maxHeight * size.width / size.height}px)` };
+}
+</script>
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
@@ -18,12 +65,20 @@ const props = defineProps<{ path: string; directory: string }>();
 const failedText = "无法预览此文件";
 const url = ref("");
 const error = ref("");
+const size = ref<MediaSize>();
+// 第一次打开时淡入；滚回来重新挂载、已按原尺寸占位的不再播放。
+const reveal = ref(false);
 const mimeType = computed(() => mentionAssetType(props.path).mimeType);
+const kind = computed(() => mimeType.value.startsWith("image/") ? "image" : mimeType.value.startsWith("video/") ? "video" : "audio");
 const name = computed(() => props.path.split("/").pop() || props.path);
 
 watch([() => props.directory, () => props.path] as const, async ([directory, path], _previous, onCleanup) => {
+  const key = JSON.stringify([directory, path]);
+  const media = kind.value;
   url.value = "";
   error.value = "";
+  size.value = mediaSizes.get(key);
+  reveal.value = !size.value;
   let cancelled = false;
   let release = () => {};
   onCleanup(() => { cancelled = true; release(); });
@@ -31,7 +86,11 @@ watch([() => props.directory, () => props.path] as const, async ([directory, pat
     const preview = useWorkspaceFiles(directory).acquireUrl(path, mimeType.value);
     release = preview.release;
     const resolved = await preview.url;
-    if (!cancelled) url.value = resolved;
+    const measured = media === "audio" ? undefined : await measureMedia(resolved, media);
+    if (cancelled) return;
+    if (measured) rememberSize(key, measured);
+    size.value = measured;
+    url.value = resolved;
   } catch {
     if (!cancelled) error.value = failedText;
   }
@@ -44,12 +103,18 @@ watch([() => props.directory, () => props.path] as const, async ([directory, pat
   max-width: 100%;
 
   img,
-  video {
+  video,
+  .mediaPlaceholder {
     display: block;
     max-width: 100%;
     max-height: 360px;
     border-radius: var(--uiRadiusMd);
   }
+
+  .mediaPlaceholder { background: var(--uiFillSubtle); }
+
+  // 只动透明度与缩放（合成层），不动布局；减弱动效时时长为 0。
+  .mediaReveal { animation: mediaReveal var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
 
   audio {
     display: block;
@@ -62,5 +127,9 @@ watch([() => props.directory, () => props.path] as const, async ([directory, pat
   }
 
   .mediaError { color: var(--uiDangerText); }
+}
+
+@keyframes mediaReveal {
+  from { opacity: 0; transform: scale(0.97); }
 }
 </style>
