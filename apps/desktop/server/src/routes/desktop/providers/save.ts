@@ -3,6 +3,7 @@ import { z } from "zod";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
 import u from "@/utils";
+import { reasoningLevelsSchema } from "@coda/providers/compat";
 import { maxCustomModelIdLength, offlineModelTypeSchema, offlineProviderProtocolSchema } from "@/utils/desktop/providers";
 
 const modelInputSchema = z.strictObject({
@@ -13,6 +14,7 @@ const modelInputSchema = z.strictObject({
   toolCalls: z.boolean().optional(),
   contextWindow: z.number().int().positive().max(10485760).optional(),
   maxOutputTokens: z.number().int().positive().max(1048576).optional(),
+  reasoningLevels: reasoningLevelsSchema.optional(),
 });
 
 const schema = z.strictObject({

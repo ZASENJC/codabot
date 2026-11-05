@@ -335,6 +335,16 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 版本格式为小写 `v` 加 `X.Y.Z`；轻量标签和附注标签均支持。使用新的版本号，不覆盖已有标签。构建失败时，在 Actions 中查看日志；代码不变可重跑任务，修改代码后使用新版本号。
 
+**发版前检查：本机加密记录的结构兼容**
+
+桌面端把登录凭据（`data/account/state*.json`）和离线供应商（`data/offlineProviders/state.json`）加密存在数据目录，更新不会替换它们，新版直接读旧版写下的记录。上次发版到本次发版之间，若改动了下面任一项，发版前必须处理：
+
+- `apps/desktop/server/src/utils/desktop/accountSchemas.ts` 里 `stateSchema` 及其引用的结构（字段增删改名、收紧校验）。
+- `clientId`、受众名、所需 scope、租户标识等写进记录的常量。
+- `providers.ts` 里离线供应商的记录结构。
+
+处理方式：递增对应的结构版本（`accountStateVersion` / `providerStateVersion`），在 `accountStateSteps` / `providerStateSteps` 里补上"旧版本 → 新版本"的转换；只新增可选字段则不需要。读到转不了的账号记录时，会把旧文件改名为 `state<哈希>.json.stale-<时间戳>` 并按未登录处理，用户重新登录即可；离线供应商记录含用户手填的 API Key，转不了时报错并保留原文件，不自动丢弃。记录来自更新版本（用户降级）时两者都报错且不改动文件。发版说明里写明是否需要重新登录。
+
 **一次构建三个平台**
 
 在 GitHub 仓库打开 **Actions → Release desktop → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。推送 `vX.Y.Z` 标签同样会触发发布。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 或 Intel 时仍可指定其他 `ref`。

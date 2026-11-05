@@ -18,7 +18,7 @@
 
 文中“必须”表示验收要求，“应”表示无特殊理由须遵守，“可”表示可选能力。站点已有等价接口时可在工具适配层映射，但不得改变本文的归属、安全和幂等语义。
 
-**目标接口与官方能力的区分：**本文 `/v1/account/*`、`/v1/tasks*`、`/v1/price` 等是交给站点维护方的目标契约，不声称 NewAPI 官方已经实现。当前 NewAPI 适配实际使用的官方能力是 `/api/user/self`、`/api/user/models`、`POST /api/token/`、`GET /api/token/search`、`POST /api/token/:id/key`、`DELETE /api/token/:id`，以及 `/v1/chat/completions`、`/v1/images/generations`、`/v1/video/generations`（含 `/{task_id}` 查询）和 `/v1/audio/speech`。目标接口是否可用必须按真实站点验证，不能由本文或 NewAPI 的名称相似推断。
+**目标接口与官方能力的区分：**本文 `/v1/account/*`、`/v1/tasks*`、`/v1/price` 等是交给站点维护方的目标契约，不声称 NewAPI 官方已经实现。当前 NewAPI 适配实际使用的官方能力是 `/api/user/self`、`/api/user/models`、`POST /api/token/`、`GET /api/token/search`、`POST /api/token/:id/key`、`DELETE /api/token/:id`，以及 `/v1/chat/completions`、`/v1/embeddings`（网关原样转发文本向量请求，2026-11-05 尚未在真实站点跑通）、`/v1/images/generations`、`/v1/video/generations`（含 `/{task_id}` 查询）和 `/v1/audio/speech`。目标接口是否可用必须按真实站点验证，不能由本文或 NewAPI 的名称相似推断。
 
 ## 2. 基本约定
 
@@ -189,7 +189,7 @@ Idempotency-Key: <requestId>
 
 能力字段复用项目现有语义：
 
-- 文本：`streaming`、`toolCalls` 为布尔值，`contextWindow`、`maxOutputTokens` 为正整数。
+- 文本：`streaming`、`toolCalls` 为布尔值，`contextWindow`、`maxOutputTokens` 为正整数；可选 `reasoningLevels` 为支持的思考强度数组（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`/`ultra`，不重复；只有 `off` 表示不支持思考）。SSO 后台在文本模型 specs 里填写，自定义供应商在模型配置里填写；不填时自动回退，见 `docs/botMode.md` 的输入框说明。
 - 图片：`modes` 为 `text`、`singleImage`、`multiReference` 的数组；`imageSizes`、`imageRatios`、`qualities`、`outputFormats` 为字符串数组；`maxReferences` 为非负整数；`supportsMask` 为布尔值。
 - 视频：`modes` 为字符串或引用声明数组；`durationResolutionMap` 为 `{ duration: number[], resolution: string[] }[]`；`audio` 为布尔值或 `optional`；`watermark` 为布尔值。
 - 音频：`voices` 为 `{ title: string, voice: string }[]`，`formats`、`sampleRates` 为字符串或正整数数组。

@@ -5,9 +5,12 @@ import { customModelKey, parseCustomModelKey } from "@coda/contracts/customModel
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import type { MediaModel } from "@coda/media/types";
 import { getDirectMusicCapabilities } from "@coda/music";
-import { findVideoChannelAdapter, resolveModelVendor, resolveUpstreamCompatModel } from "@coda/providers/compat";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { findVideoChannelAdapter, isEmbeddingModelId, parseUpstreamReasoningLevels, reasoningLevelsSchema, resolveModelVendor, resolveUpstreamCompatModel } from "@coda/providers/compat";
 import { z } from "zod";
 import conf from "@/utils/conf";
+import { officialThinkingLevels } from "@/utils/desktop/officialReasoning";
+import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 
 const directory = resolve(dirname(conf.path), "offlineProviders");
 const keyFile = resolve(directory, "key");
@@ -18,7 +21,8 @@ const modelsRequestTimeoutMs = 15000;
 // 目录标识为 custom:<供应商 ID>:<模型 ID>，需落在请求校验的 256 字符内；已存的更长 ID 仍可读取。
 export const maxCustomModelIdLength = 200;
 
-export const offlineModelTypeSchema = z.enum(["text", "image", "video", "audio"]);
+// embedding：向量模型，只供记忆检索，不进聊天与媒体模型列表（docs/memoryAndContext.md）。
+export const offlineModelTypeSchema = z.enum(["text", "image", "video", "audio", "embedding"]);
 export type OfflineModelType = z.infer<typeof offlineModelTypeSchema>;
 export const offlineProviderProtocolSchema = z.enum(["openai", "anthropic"]);
 export type OfflineProviderProtocol = z.infer<typeof offlineProviderProtocolSchema>;
@@ -31,6 +35,8 @@ export const offlineProviderModelSchema = z.strictObject({
   toolCalls: z.boolean().optional(),
   contextWindow: z.number().int().positive().max(10485760).optional(),
   maxOutputTokens: z.number().int().positive().max(1048576).optional(),
+  // 模型支持的思考强度；不填时客户端用通用档位。
+  reasoningLevels: reasoningLevelsSchema.optional(),
 });
 
 export type OfflineProviderModel = z.infer<typeof offlineProviderModelSchema>;
@@ -49,7 +55,12 @@ const storedProviderSchema = z.strictObject({
 
 type StoredProvider = z.infer<typeof storedProviderSchema>;
 
+// 供应商记录的结构版本（信封里的 version 是加密格式版本，与此无关）；改动结构时递增，并在 providerStateSteps 补转换。
+const providerStateVersion = 1;
+const providerStateSteps: Parameters<typeof upgradeStoredState>[2] = {};
+
 const stateSchema = z.strictObject({
+  version: z.literal(providerStateVersion).optional(),
   providers: z.array(storedProviderSchema).max(128).default([]),
 });
 
@@ -93,7 +104,7 @@ export type ResolvedCustomTextModel = {
     toolCalls: boolean;
     contextWindow: number;
     maxOutputTokens: number;
-    reasoningLevels: [];
+    reasoningLevels: ThinkingLevel[];
     category: string;
   };
 };
@@ -249,24 +260,37 @@ function sealState(state: StoredState, key: Buffer): string {
 }
 
 function unsealState(raw: string, key: Buffer): StoredState {
+  let decrypted: string;
   try {
     const envelope = encryptedEnvelopeSchema.parse(JSON.parse(raw));
     const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "base64url"));
     decipher.setAAD(aad);
     decipher.setAuthTag(Buffer.from(envelope.tag, "base64url"));
-    const decrypted = Buffer.concat([
+    decrypted = Buffer.concat([
       decipher.update(Buffer.from(envelope.data, "base64url")),
       decipher.final(),
-    ]);
-    const parsed = stateSchema.parse(JSON.parse(decrypted.toString("utf8")));
+    ]).toString("utf8");
+  } catch (cause) {
+    throw new Error("离线供应商记录无法解密，请恢复原密钥；已有记录未清空", { cause });
+  }
+  // 这里存的是用户手填的 API Key，转不成当前结构时不自动改名或丢弃，报错并保留原文件。
+  let content: unknown;
+  try {
+    content = JSON.parse(decrypted);
+  } catch {
+    content = undefined;
+  }
+  const upgraded = upgradeStoredState(content, providerStateVersion, providerStateSteps, "离线供应商记录");
+  try {
+    const parsed = stateSchema.parse(upgraded);
     return {
       providers: parsed.providers.map(item => ({
         ...item,
         baseUrl: normalizeProviderBaseUrl(item.baseUrl),
       })),
     };
-  } catch {
-    throw new Error("离线供应商记录无法解密，请恢复原密钥；已有记录未清空");
+  } catch (cause) {
+    throw new Error("离线供应商记录格式已过期或不一致，密钥正常；请移走该旧记录后重新配置，旧记录未清空", { cause });
   }
 }
 
@@ -282,7 +306,7 @@ async function readStateUnlocked(): Promise<StoredState> {
 async function writeStateUnlocked(state: StoredState): Promise<void> {
   const key = await prepareStorageKey();
   await ensureSafeStatePath();
-  const validated = stateSchema.parse(state);
+  const validated = stateSchema.parse({ ...state, version: providerStateVersion });
   const payload = sealState(validated, key);
   await writeAtomic(stateFile, payload, { mode: 0o600 });
   await chmod(stateFile, 0o600);
@@ -298,6 +322,7 @@ function sanitizeModelsInput(
         toolCalls?: boolean;
         contextWindow?: number;
         maxOutputTokens?: number;
+        reasoningLevels?: ThinkingLevel[];
       }>
     | undefined,
 ): OfflineProviderModel[] {
@@ -318,6 +343,7 @@ function sanitizeModelsInput(
       ...(item.toolCalls !== undefined ? { toolCalls: item.toolCalls } : {}),
       ...(item.contextWindow !== undefined ? { contextWindow: item.contextWindow } : {}),
       ...(item.maxOutputTokens !== undefined ? { maxOutputTokens: item.maxOutputTokens } : {}),
+      ...(item.reasoningLevels?.length ? { reasoningLevels: item.reasoningLevels } : {}),
     });
     if (seen.has(parsed.id)) continue;
     seen.add(parsed.id);
@@ -349,6 +375,7 @@ export async function saveOfflineProvider(input: {
     toolCalls?: boolean;
     contextWindow?: number;
     maxOutputTokens?: number;
+    reasoningLevels?: ThinkingLevel[];
   }>;
 }): Promise<OfflineProviderView> {
   return serial(async () => {
@@ -418,7 +445,9 @@ export async function removeOfflineProvider(id: string): Promise<{ removed: bool
   });
 }
 
-function parseRemoteModelsPayload(rawText: string): Array<{ id: string; label: string; type: OfflineModelType }> {
+type RemoteModel = { id: string; label: string; type: OfflineModelType; reasoningLevels?: ThinkingLevel[] };
+
+function parseRemoteModelsPayload(rawText: string): RemoteModel[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -434,7 +463,7 @@ function parseRemoteModelsPayload(rawText: string): Array<{ id: string; label: s
         : [];
 
   const seen = new Set<string>();
-  const result: Array<{ id: string; label: string; type: OfflineModelType }> = [];
+  const result: RemoteModel[] = [];
   for (const entry of items) {
     const rawId =
       typeof entry === "string"
@@ -448,10 +477,12 @@ function parseRemoteModelsPayload(rawText: string): Array<{ id: string; label: s
     if (!id || !/^[^,\s]+$/.test(id) || id.length > maxCustomModelIdLength || seen.has(id)) continue;
     seen.add(id);
     const compat = resolveUpstreamCompatModel(id);
+    const reasoningLevels = parseUpstreamReasoningLevels(entry);
     result.push({
       id,
       label: compat.label.slice(0, 128) || id.slice(0, 128),
-      type: compat.type,
+      type: isEmbeddingModelId(id) ? "embedding" : compat.type,
+      ...(reasoningLevels ? { reasoningLevels } : {}),
     });
     if (result.length >= 512) break;
   }
@@ -467,7 +498,7 @@ export async function fetchRemoteProviderModels(
     clearApiKey?: boolean;
   },
   signal?: AbortSignal,
-): Promise<Array<{ id: string; label: string; type: OfflineModelType }>> {
+): Promise<RemoteModel[]> {
   const stored = await serial(async () => {
     if (!input.id) return undefined;
     const state = await readStateUnlocked();
@@ -566,7 +597,8 @@ function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProvider
       toolCalls: model.toolCalls ?? defaultToolCalls,
       contextWindow: model.contextWindow ?? defaultContextWindow,
       maxOutputTokens: model.maxOutputTokens ?? defaultMaxOutput,
-      reasoningLevels: [],
+      // 手动声明优先，其次上游模型列表的声明，再查官方目录；都没有时为空，由客户端用通用档位。
+      reasoningLevels: model.reasoningLevels ?? upstreamLevels.get(provider.id)?.levels.get(model.id) ?? officialThinkingLevels(model.id) ?? [],
       category: provider.name,
     },
   };
@@ -667,30 +699,77 @@ function findCustomModel(state: StoredState, modelId: string, requiredProviderId
   return provider && model ? { provider, model } : null;
 }
 
+// 上游模型列表里声明的思考强度，按供应商缓存在内存里；配置变化（updatedAt）或过期后重新拉取，拉取失败时沿用旧结果并稍后重试。
+// ACT: 只放内存、不落盘，应用重启后首次列模型时再拉；上游不可达时回退到官方目录与通用档位。
+const upstreamLevelsTtlMs = 10 * 60 * 1000;
+const upstreamLevelsRetryMs = 60 * 1000;
+const upstreamLevelsTimeoutMs = 5000;
+const upstreamLevels = new Map<string, { version: number; expires: number; levels: Map<string, ThinkingLevel[]> }>();
+const upstreamLevelsPending = new Map<string, Promise<void>>();
+
+// 在文件锁外调用：拉取上游列表本身也要读配置，放在锁里会互相等待。
+async function ensureUpstreamLevels(providers: StoredProvider[]) {
+  await Promise.all(providers.map(provider => {
+    const cached = upstreamLevels.get(provider.id);
+    if (cached?.version === provider.updatedAt && cached.expires > Date.now()) return;
+    let pending = upstreamLevelsPending.get(provider.id);
+    if (!pending) {
+      const previous = cached?.version === provider.updatedAt ? cached.levels : new Map<string, ThinkingLevel[]>();
+      pending = fetchRemoteProviderModels({ id: provider.id }, AbortSignal.timeout(upstreamLevelsTimeoutMs))
+        .then(models => ({ ttl: upstreamLevelsTtlMs, levels: new Map(models.flatMap(item => item.reasoningLevels ? [[item.id, item.reasoningLevels] as const] : [])) }))
+        .catch(() => ({ ttl: upstreamLevelsRetryMs, levels: previous }))
+        .then(({ ttl, levels }) => { upstreamLevels.set(provider.id, { version: provider.updatedAt, expires: Date.now() + ttl, levels }); })
+        .finally(() => upstreamLevelsPending.delete(provider.id));
+      upstreamLevelsPending.set(provider.id, pending);
+    }
+    return pending;
+  }));
+}
+
 export async function listEnabledCustomTextModels(): Promise<ResolvedCustomTextModel[]> {
-  return serial(async () => {
-    const state = await readStateUnlocked();
-    return state.providers.filter(provider => provider.enabled).flatMap(provider =>
-      provider.models.filter(model => model.type === "text").map(model => toCustomTextModelEntry(provider, model)));
-  });
+  const providers = await serial(async () => (await readStateUnlocked()).providers.filter(provider => provider.enabled));
+  await ensureUpstreamLevels(providers.filter(provider => provider.models.some(model => model.type === "text")));
+  return providers.flatMap(provider =>
+    provider.models.filter(model => model.type === "text").map(model => toCustomTextModelEntry(provider, model)));
 }
 
 export async function resolveCustomTextModel(
   modelId: string,
   requiredProviderId?: string,
 ): Promise<ResolvedCustomTextModel | null> {
-  return serial(async () => {
-    const found = findCustomModel(await readStateUnlocked(), modelId, requiredProviderId);
-    return found?.model.type === "text" ? toCustomTextModelEntry(found.provider, found.model) : null;
-  });
+  const found = await serial(async () => findCustomModel(await readStateUnlocked(), modelId, requiredProviderId));
+  if (found?.model.type !== "text") return null;
+  await ensureUpstreamLevels([found.provider]);
+  return toCustomTextModelEntry(found.provider, found.model);
 }
 
 export async function listEnabledCustomMediaModels(): Promise<(MediaModel & { customProviderId?: string })[]> {
   return serial(async () => {
     const state = await readStateUnlocked();
     return state.providers.filter(provider => provider.enabled && provider.protocol !== "anthropic").flatMap(provider =>
-      provider.models.flatMap(model => model.type === "text" ? [] : [buildMediaModelEntry(provider, model, model.type)]));
+      provider.models.flatMap(model => model.type === "text" || model.type === "embedding" ? [] : [buildMediaModelEntry(provider, model, model.type)]));
   });
+}
+
+export type ResolvedCustomEmbeddingModel = { modelId: string; label: string; providerLabel: string; upstreamModelId: string; v1BaseUrl: string; apiKey: string };
+
+function toCustomEmbeddingModel(provider: StoredProvider, model: OfflineProviderModel): ResolvedCustomEmbeddingModel {
+  return {
+    modelId: customModelKey(provider.id, model.id), label: model.label, providerLabel: provider.name,
+    upstreamModelId: model.id, v1BaseUrl: toOpenAiV1BaseUrl(provider.baseUrl), apiKey: provider.apiKey,
+  };
+}
+
+// 向量模型只走 OpenAI 兼容协议的 /v1/embeddings，Anthropic 协议的供应商没有向量接口。
+export async function listEnabledCustomEmbeddingModels(): Promise<ResolvedCustomEmbeddingModel[]> {
+  return serial(async () => (await readStateUnlocked()).providers.filter(provider => provider.enabled && provider.protocol !== "anthropic")
+    .flatMap(provider => provider.models.filter(model => model.type === "embedding").map(model => toCustomEmbeddingModel(provider, model))));
+}
+
+export async function resolveCustomEmbeddingModel(modelId: string): Promise<ResolvedCustomEmbeddingModel | null> {
+  const found = await serial(async () => findCustomModel(await readStateUnlocked(), modelId));
+  if (!found || found.provider.protocol === "anthropic" || found.model.type !== "embedding") return null;
+  return toCustomEmbeddingModel(found.provider, found.model);
 }
 
 export async function resolveCustomMediaModel(

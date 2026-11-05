@@ -1,7 +1,7 @@
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import type { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
-import type { Context, Message, Model } from "@earendil-works/pi-ai";
+import type { Context, Message, Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { createFileTransport, FileRequestLimitError, getUnsupportedFileText, type FileProvider } from "./files";
 import { getRequestFiles, getRequestFileReferences, type RequestFile } from "./requestFiles";
@@ -10,7 +10,8 @@ export { createFileTransport, FileRequestLimitError, getUnsupportedFileText, typ
 
 export type AiConfiguration = {
   provider: { apiKey: string; maxRequestImageBytes?: number; maxRequestBytes?: number };
-  model: { id: string; label: string; contextWindow: number; maxOutputTokens: number };
+  // reasoning：本次请求选定的思考强度（off、low…max、ultra），不传则不带推理参数、由上游按模型默认处理；maxOutputTokens 即请求的 max_tokens。
+  model: { id: string; label: string; contextWindow: number; maxOutputTokens: number; reasoning?: string };
   baseUrl: string;
 };
 
@@ -195,6 +196,12 @@ function modelBase(configured: AiConfiguration) {
   };
 }
 
+// Anthropic 的思考强度交给 pi-ai 换算成预算：它没有 ultra，按 max 处理；“关闭”即不开启思考。
+function anthropicThinkingLevel(level?: string): ThinkingLevel | undefined {
+  if (!level || level === "off") return undefined;
+  return (level === "ultra" ? "max" : level) as ThinkingLevel;
+}
+
 // 参考资料并入首条用户消息；Anthropic Messages 不接收视频，只告知模型未发送。
 function contextWithReferences(context: Context, references: ResolvedAiReference[]): Context {
   if (!references.length) return context;
@@ -224,9 +231,11 @@ export function streamAnthropicAi(
   references: ResolvedAiReference[] = [],
   options: StreamAiOptions = {},
 ) {
-  const model: Model<"anthropic-messages"> = { ...modelBase(configured), api: "anthropic-messages" };
+  const reasoning = anthropicThinkingLevel(configured.model.reasoning);
+  const model: Model<"anthropic-messages"> = { ...modelBase(configured), reasoning: Boolean(reasoning), api: "anthropic-messages" };
   return anthropicMessagesApi().streamSimple(model, contextWithReferences(context, references), {
     apiKey: configured.provider.apiKey || keylessApiKey,
+    reasoning,
     signal,
     fetch: trackedFetch(configured.provider.apiKey, options),
     maxRetries: 0,
@@ -242,6 +251,8 @@ export function streamAi(
 ) {
   const { provider, baseUrl } = configured;
   const model: Model<"openai-completions"> = { ...modelBase(configured), api: "openai-completions", compat: openAiCompat };
+  // 选了思考强度时按 OpenAI 的 reasoning_effort 原样发送档位名（包括上游自定义的 ultra），“关闭”发送 none；默认不带。
+  const reasoningEffort = configured.model.reasoning && (configured.model.reasoning === "off" ? "none" : configured.model.reasoning);
   const request = trackedFetch(provider.apiKey, options);
   const files = createFileTransport({ ...provider, protocol: "openai-completions", apiUrl: baseUrl }, { signal, fetch: request });
   return openAICompletionsApi().streamSimple(model, context, {
@@ -251,6 +262,7 @@ export function streamAi(
     maxRetries: 0,
     onPayload: async (payload) => {
       let body = (options.messages ? { ...payload as Record<string, unknown>, messages: options.messages } : payload) as Record<string, unknown>;
+      if (reasoningEffort) body = { ...body, reasoning_effort: reasoningEffort };
       if (references.length) {
         const messages = body.messages as { role: string; content: unknown }[];
         const firstUser = messages.findIndex(message => message.role === "user");

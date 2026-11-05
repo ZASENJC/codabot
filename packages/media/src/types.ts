@@ -35,29 +35,44 @@ function readGroupRatio(pricing: MediaModelPricing): number {
   return typeof pricing.groupRatio === "number" && Number.isFinite(pricing.groupRatio) && pricing.groupRatio > 0 ? pricing.groupRatio : 1;
 }
 
-// 与 AITREEZ 定价页一致：展示乘分组倍率后的实付单价，Token 模型统一按每 1M Token。
-export function buildModelPricingRows(pricing?: MediaModelPricing): { label: string; value: string }[] {
+// 与 AITREEZ 定价页一致：展示乘分组倍率后的实付单价，Token 模型统一按每 1M Token，写作“5积分/1M”。
+// mergeLongContext：长上下文另计价时不再单列一组，而是在对应价格行带上 badge（如“长 2x”，为长上下文单价相对标准单价的倍数）；
+// 标准价里没有的长上下文项仍单列。hideGroupRatio：倍率已在别处显示（如模型列表行内）时不再附一行“分组倍率”。
+export function buildModelPricingRows(pricing?: MediaModelPricing, options: { mergeLongContext?: boolean; hideGroupRatio?: boolean } = {}): { label: string; value: string; badge?: string }[] {
   if (!pricing || !hasMediaModelPrice(pricing)) return [];
   const currency = pricing.currency?.trim() || "积分";
   const groupRatio = readGroupRatio(pricing);
-  const price = (value: number) => `${formatPriceNumber(value * groupRatio)} ${currency}`;
-  const rows: { label: string; value: string }[] = [];
+  // 中文单位（积分）紧跟数字，英文币种（USD）留一个空格。
+  const unit = /^[\x00-\x7f]+$/.test(currency) ? ` ${currency}` : currency;
+  const price = (value: number) => `${formatPriceNumber(value * groupRatio)}${unit}`;
+  const rows: { label: string; value: string; badge?: string }[] = [];
   if (pricing.quotaType === 1) {
-    rows.push({ label: "单次价格", value: `${price(pricing.callPrice!)} / 次` });
+    rows.push({ label: "单次价格", value: `${price(pricing.callPrice!)}/次` });
   } else {
     const rates = pricing.tokenPrices!;
-    const push = (prefix: string, source: MediaModelPriceRates) => {
-      rows.push({ label: `${prefix}输入价格`, value: `${price(source.input)} / 1M Token` });
-      rows.push({ label: `${prefix}输出价格`, value: `${price(source.output)} / 1M Token` });
-      if (source.cacheRead !== undefined) rows.push({ label: `${prefix}缓存读取`, value: `${price(source.cacheRead)} / 1M Token` });
-      if (source.cacheWrite !== undefined) rows.push({ label: `${prefix}缓存写入`, value: `${price(source.cacheWrite)} / 1M Token` });
-      if (source.cacheWrite1h !== undefined) rows.push({ label: `${prefix}缓存写入(1h)`, value: `${price(source.cacheWrite1h)} / 1M Token` });
+    const fields = [["input", "输入价格"], ["output", "输出价格"], ["cacheRead", "缓存读取"], ["cacheWrite", "缓存写入"], ["cacheWrite1h", "缓存写入(1h)"]] as const;
+    const long = rates.longContext;
+    const push = (prefix: string, source: MediaModelPriceRates, merge?: MediaModelPriceRates) => {
+      for (const [key, label] of fields) {
+        const value = source[key];
+        if (value === undefined) continue;
+        const longValue = merge?.[key];
+        const ratio = longValue !== undefined && value > 0 ? Number((longValue / value).toFixed(2)) : undefined;
+        rows.push({ label: `${prefix}${label}`, value: `${price(value)}/1M`, ...(ratio && ratio !== 1 ? { badge: `长 ${ratio}x` } : {}) });
+      }
     };
-    push("", rates);
-    if (rates.longContext) push("长上下文", rates.longContext);
+    if (long && options.mergeLongContext) {
+      push("", rates, long);
+      for (const [key, label] of fields) {
+        if (rates[key] === undefined && long[key] !== undefined) rows.push({ label: `长上下文${label}`, value: `${price(long[key])}/1M` });
+      }
+    } else {
+      push("", rates);
+      if (long) push("长上下文", long);
+    }
     if (rates.timeBased) rows.push({ label: "时段计价", value: "高峰时段另有加价，按实际请求时间结算" });
   }
-  if (pricing.groupRatio !== undefined) rows.push({ label: "分组倍率", value: `${formatPriceNumber(pricing.groupRatio)}x（已计入上述价格）` });
+  if (pricing.groupRatio !== undefined && !options.hideGroupRatio) rows.push({ label: "分组倍率", value: `${formatPriceNumber(pricing.groupRatio)}x（已计入上述价格）` });
   return rows;
 }
 

@@ -14,6 +14,9 @@ const inputSchema = z.object({
   mentions: u.agent.agentMentionsSchema.optional(),
   modelId: z.string().min(1),
   thinkingLevel: z.enum(thinkingLevels).optional(),
+  // 本会话自选的上下文窗口与最大输出，服务端再按模型上限截取。
+  contextWindow: z.number().int().positive().max(10485760).optional(),
+  maxOutputTokens: z.number().int().positive().max(1048576).optional(),
   sessionFile: z.string().regex(/^[\w-]+\.jsonl$/).optional(),
   resendFrom: z.string().min(1).max(128).optional(),
   canvas: u.canvas.canvasInfoSchema.optional(),
@@ -22,7 +25,7 @@ const inputSchema = z.object({
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   const { directory, canvas, ...options } = req.body as z.infer<typeof inputSchema>;
   const cwd = await u.workspace.resolveWorkspace(req, directory);
-  getAgentModelConfiguration("newApi", options.modelId, options.thinkingLevel);
+  getAgentModelConfiguration("newApi", options.modelId);
   res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
   res.flushHeaders();
   const send = (event: AgentEvent) => {

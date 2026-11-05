@@ -1,22 +1,32 @@
 import { InMemoryCredentialStore, type Provider, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { desktopAiModel, findDesktopAiModel, readDesktopProject, streamDesktopAi } from "@/utils/desktop/ai";
 
-export function getAgentModelConfiguration(providerId: string, modelId: string, thinkingLevel?: ThinkingLevel) {
+// 会话自选的上下文窗口与最大输出，只能在模型声明的上限以内调小。
+export type AgentModelLimits = { contextWindow?: number; maxOutputTokens?: number };
+
+// 档位是否受支持要查到模型目录后才知道，在 createAgentModel 里校验；这里只校验模型来源。
+export function getAgentModelConfiguration(providerId: string, modelId: string) {
   if (providerId !== "newApi" || !modelId) throw Object.assign(new Error("请选择当前站点开放的文本模型"), { status: 400 });
-  if (thinkingLevel && thinkingLevel !== "off") {
-    throw Object.assign(new Error("所选站点模型未声明推理等级"), { status: 400, code: "UNSUPPORTED_REASONING_EFFORT" });
-  }
-  return { effectiveThinkingLevel: "off" as const };
 }
 
-export async function createAgentModel(cwd: string, providerId: string, modelId: string, thinkingLevel?: ThinkingLevel) {
-  const { effectiveThinkingLevel } = getAgentModelConfiguration(providerId, modelId, thinkingLevel);
+export async function createAgentModel(cwd: string, providerId: string, modelId: string, thinkingLevel?: ThinkingLevel, limits: AgentModelLimits = {}) {
+  getAgentModelConfiguration(providerId, modelId);
   const project = await readDesktopProject(cwd);
   const selected = await findDesktopAiModel(project, modelId);
   if (!selected?.streaming) throw Object.assign(new Error("所选模型不存在或未开放流式生成，请重新选择"), { status: 400 });
-  const model = desktopAiModel(selected);
+  // 模型声明了档位只认声明的，没声明时认通用档位；不选为模型默认，不带推理参数。
+  const levels = modelThinkingLevels(selected.reasoningLevels);
+  if (thinkingLevel && !levels.includes(thinkingLevel)) {
+    throw Object.assign(new Error("所选模型不支持这一档思考强度，请重新选择"), { status: 400, code: "UNSUPPORTED_REASONING_EFFORT" });
+  }
+  const model = desktopAiModel({
+    ...selected,
+    reasoningLevels: levels,
+    contextWindow: Math.min(limits.contextWindow || selected.contextWindow, selected.contextWindow),
+    maxOutputTokens: Math.min(limits.maxOutputTokens || selected.maxOutputTokens, selected.maxOutputTokens),
+  });
   const provider: Provider<"openai-completions"> = {
     id: "newApi",
     name: selected.providerLabel,
@@ -25,14 +35,16 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
       resolve: async () => ({ auth: { apiKey: "" }, source: "desktop-cloud" }),
     } },
     getModels: () => [model],
-    stream: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options as SimpleStreamOptions),
-    streamSimple: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options),
+    // ACT: 档位按主人本轮所选显式传入（SDK 不会把“关闭”传过来）；子 Agent 等沿用同一模型对象时也带同一档位。
+    stream: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options as SimpleStreamOptions, thinkingLevel),
+    streamSimple: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options, thinkingLevel),
   };
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   runtime.registerNativeProvider(provider);
   return {
     provider: { apiUrl: "", apiKey: "", protocol: "openai-completions" as const },
     runtime,
-    effectiveThinkingLevel,
+    // SDK 只认到 max；请求里实际发送的档位由上面的 stream 显式传入，不受这里影响。
+    effectiveThinkingLevel: sdkThinkingLevel(thinkingLevel ?? "off"),
   };
 }

@@ -149,7 +149,7 @@ type SiteEntitlement = {
 | `label` | 必填，用户可见名称，会去除首尾空白 |
 | `type` | `text`、`image`、`video`、`audio` |
 | `protocol` | 只允许 `openaiChatCompletions`、`openaiImages`、`newApiVideoAsync`、`openaiSpeech`、`newApiMusicAsync`，且必须与 `type` 对应；`audio` 支持 `openaiSpeech` 与 `newApiMusicAsync` |
-| 类型能力 | 按协议声明：文本 `streaming`/`toolCalls`/`contextWindow`/`maxOutputTokens`；图片 `imageSizes`/`imageRatios`；视频 `modes`/`durationResolutionMap`/`audio`；音频 `voices` |
+| 类型能力 | 按协议声明：文本 `streaming`/`toolCalls`/`contextWindow`/`maxOutputTokens`/`reasoningLevels`（可选，支持的思考强度，取值 `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`/`ultra`；选中的档位按 OpenAI `reasoning_effort` 原样发送，“关闭”发 `none`。NewAPI 的 `/api/pricing` 没有档位字段，账号模型未在 SSO 声明时由桌面端查 pi-ai 随包的官方供应商目录，再没有才用通用档位 `low`/`medium`/`high`）；图片 `imageSizes`/`imageRatios`；视频 `modes`/`durationResolutionMap`/`audio`；音频 `voices` |
 
 `siteA` 默认视频目录对应 `video-ltg-h3` 任务插件的 `MiniMax-H3-768P`（`768p`）、`MiniMax-H3-2K`（`2K`）与 `MiniMax-H3`（`768p`/`2K`），协议为 `newApiVideoAsync`（对应站点任务插件 `openai_video` 宿主协议：提交 `POST /v1/videos`，轮询 `GET /v1/videos/:task_id`，通过 `GET /v1/tasks/:task_id/artifacts` 获取产物），`modes` 为 `["text", "singleImage", "startFrameOptional", "startEndRequired", "endFrameOptional"]`，时长 `duration` 为 `[5, 10]`。默认音频目录包含语音模型 `seed-audio-1.0` 和 Suno V6、MiniMax Music、Lyria 的音乐生成模型。语音模式使用 `openaiSpeech` 协议，走 `POST /v1/tts/create`，支持 `image_url`、`audio_url` 参考与以秒为单位的 `duration`。音乐使用 `newApiMusicAsync`：提交 `POST /music/v1/tasks`，轮询 `GET /music/v1/tasks/:task_id`，通过 `GET /music/v1/tasks/:task_id/artifacts` 获取产物。
 

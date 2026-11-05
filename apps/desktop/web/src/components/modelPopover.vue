@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootRef" class="modelPopover" :class="{ compact, hasReasoning: reasoningLevels.length > 0, expanded: modelOpen || reasoningOpen }">
+  <div ref="rootRef" class="modelPopover" :class="{ compact, expanded: modelOpen }">
     <el-select
       ref="selectRef"
       v-model="selectedModel"
@@ -11,7 +11,7 @@
       noDataText="当前站点没有可用模型"
       placement="top-start"
       :popperOptions="selectPopperOptions"
-      popperClass="codaModelSelectPopper"
+      :popperClass="`codaModelSelectPopper ${popperId}`"
       @change="handleModelChange"
       @visibleChange="handleVisibleChange">
       <template #prefix>
@@ -37,49 +37,82 @@
             <span class="modelOptionName">
               <span class="modelScrollText">{{ model.label }}</span>
             </span>
+            <span v-if="groupRatioLabel(model)" class="modelGroupRatio" :aria-label="`分组倍率 ${groupRatioLabel(model)}`">{{ groupRatioLabel(model) }}</span>
           </div>
         </el-option>
       </el-option-group>
     </el-select>
-    <el-select
-      v-if="reasoningLevels.length"
-      v-model="reasoningEffort"
-      class="reasoningSelect"
-      fitInputWidth
-      :disabled="disabled"
-      placeholder="默认"
-      aria-label="思考强度"
-      placement="top-start"
-      @visibleChange="handleReasoningVisibleChange">
-      <el-option v-for="option in reasoningOptions" :key="option.value" :label="option.label" :value="option.value" />
-    </el-select>
-    <teleport to="body">
+    <!-- 思考强度只在侧边详情卡里调，输入框上不单独放选择框。 -->
+    <!-- 侧边详情挂在下拉弹层内，点档位、拖滑动条都算弹层内操作，下拉框不会收起。 -->
+    <teleport v-if="detailVisible && hoveredDetail" :to="`.${popperId}`">
       <div
-        v-if="detailVisible && hoveredDetail"
         ref="detailPanelRef"
         class="codaModelDetailPopover"
         :style="detailPositionStyle"
         @mouseenter="cancelHideDetail"
-        @mouseleave="scheduleHideDetail">
+        @mouseleave="scheduleHideDetail"
+        @pointerdown="pinDetail">
         <div class="modelDetailCard">
           <div class="modelDetailHeader">
-            <strong class="modelDetailTitle">{{ hoveredDetail.label }}</strong>
-            <span class="modelTypeBadge">{{ hoveredDetail.typeLabel }}</span>
+            <div class="modelDetailTitleRow">
+              <strong class="modelDetailTitle">{{ hoveredDetail.label }}</strong>
+              <span class="modelTypeBadge">文本</span>
+            </div>
+            <span v-if="hoveredDetail.subtitle" class="modelDetailSubtitle">{{ hoveredDetail.subtitle }}</span>
+            <div v-if="hoveredDetail.badges.length" class="modelBadgeList">
+              <span v-for="badge in hoveredDetail.badges" :key="badge" class="modelCapabilityBadge">{{ badge }}</span>
+            </div>
           </div>
-          <div v-if="hoveredDetail.badges.length" class="modelBadgeList">
-            <span v-for="badge in hoveredDetail.badges" :key="badge" class="modelCapabilityBadge">{{ badge }}</span>
+          <div class="modelDetailSection">
+            <div class="sectionHeader">
+              <span :id="`${popperId}Reasoning`" class="sectionTitle">思考强度</span>
+              <el-tooltip :content="hoveredDetail.reasoningHint" placement="top" :enterable="false" :showAfter="200">
+                <span class="reasoningHelp" tabindex="0" :aria-label="hoveredDetail.reasoningHint"><icon-help-circle :size="13" aria-hidden="true" /></span>
+              </el-tooltip>
+            </div>
+            <span v-if="!hoveredDetail.reasoningOptions.length" class="reasoningNone">这个模型不支持调节思考强度</span>
+            <div v-else class="reasoningLevels" role="radiogroup" :aria-labelledby="`${popperId}Reasoning`">
+              <button
+                v-for="option in hoveredDetail.reasoningOptions"
+                :key="option.value"
+                type="button"
+                role="radio"
+                class="reasoningLevel"
+                :class="{ isActive: option.value === hoveredDetail.effort }"
+                :aria-checked="option.value === hoveredDetail.effort"
+                @click="pickReasoning(option.value)">
+                {{ option.label }}
+              </button>
+            </div>
           </div>
-          <div v-if="hoveredDetail.specs.length" class="modelDetailSection">
+          <div v-if="hoveredDetail.sliders.length" class="modelDetailSection">
+            <!-- 有滑动条时上下文与最大输出只在这里显示一次：当前设置 / 模型上限。 -->
+            <div v-for="slider in hoveredDetail.sliders" :key="slider.key" class="limitSlider">
+              <div class="modelDetailRow">
+                <span class="detailLabel">{{ slider.label }}</span>
+                <span class="detailValue">{{ slider.value === slider.max ? formatTokenCount(slider.max) : `${formatTokenCount(slider.value)} / ${formatTokenCount(slider.max)}` }}</span>
+              </div>
+              <el-slider
+                v-if="limits"
+                :modelValue="slider.value"
+                :min="slider.min"
+                :max="slider.max"
+                :step="tokenStep"
+                :showTooltip="false"
+                size="small"
+                :ariaLabel="slider.label"
+                @update:modelValue="pickLimit(slider.key, $event)" />
+            </div>
             <div v-for="spec in hoveredDetail.specs" :key="spec.label" class="modelDetailRow">
               <span class="detailLabel">{{ spec.label }}</span>
               <span class="detailValue">{{ spec.value }}</span>
             </div>
           </div>
-          <div v-if="hoveredDetail.pricingRows.length" class="modelDetailSection pricingSection">
-            <div class="sectionTitle">价格与倍率</div>
+          <div v-if="hoveredDetail.pricingRows.length" class="modelDetailSection">
+            <span class="sectionTitle">价格</span>
             <div v-for="row in hoveredDetail.pricingRows" :key="row.label" class="modelDetailRow">
               <span class="detailLabel">{{ row.label }}</span>
-              <span class="detailValue pricingValue">{{ row.value }}</span>
+              <span class="detailValue pricingValue">{{ row.value }}<span v-if="row.badge" class="priceBadge">{{ row.badge }}</span></span>
             </div>
           </div>
         </div>
@@ -89,34 +122,48 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import type { ElSelect } from "element-plus";
-import { IconSparkles } from "@tabler/icons-vue";
+import { IconHelpCircle, IconSparkles } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
-import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import { aiModelGroups, modelChoices, type ResolvedAiModel } from "@/stores/settings";
 
 const selectedModel = defineModel<string>({ default: "" });
 const reasoningEffort = defineModel<string>("reasoningEffort", { default: "" });
+// 本会话自选的上下文窗口与最大输出，未设置（undefined）即按模型上限；只有传 limits 的调用方在侧边详情里显示这两个滑动条。
+const contextLimit = defineModel<number | undefined>("contextLimit");
+const outputLimit = defineModel<number | undefined>("outputLimit");
+// 主人亲手换了模型或思考强度时触发；打开会话时的回填不算。
+const emit = defineEmits<{ picked: [pick: { modelId: string; thinkingLevel: string }] }>();
 // compact：平时只露出模型图标，指向或聚焦时向右展开显示当前模型，点击打开选择弹层。
-const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean }>(), { active: true, disabled: false, compact: false });
+const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean; limits?: boolean }>(), { active: true, disabled: false, compact: false, limits: false });
+// 侧边详情要挂进本实例的下拉弹层，用唯一类名定位。
+const popperId = `codaModelPopper${useId().replace(/[^\w-]/g, "")}`;
+const tokenStep = 1024;
 const rootRef = ref<HTMLElement>();
 const modelOpen = ref(false);
-const reasoningOpen = ref(false);
 const selectRef = ref<InstanceType<typeof ElSelect>>();
 const selectedTextRef = ref<HTMLElement>();
 const detailPanelRef = ref<HTMLElement>();
 const selectPopperOptions = { strategy: "fixed" as const };
-const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
+const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "极致" };
+const reasoningHint = "思考越深，回答前想得越久，速度更慢、用量更多；默认按模型自身设置。";
 const modelGroups = aiModelGroups;
 const selectedModelChoice = computed(() => modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)));
-const reasoningLevels = computed(() => selectedModelChoice.value?.reasoningLevels ?? []);
-const reasoningOptions = computed(() => [{ label: "默认", value: "" }, ...reasoningLevels.value.map(value => ({ label: reasoningLabels[value], value }))]);
+// 目录里给出档位（手动声明、上游或官方目录）用它，都没有时用通用档位。
+const reasoningLevels = computed(() => selectedModelChoice.value ? modelThinkingLevels(selectedModelChoice.value.reasoningLevels) : []);
+// 只有 off 表示模型不支持思考，不给可选档位。
+function levelOptions(levels: readonly ThinkingLevel[]) {
+  if (levels.length === 1 && levels[0] === "off") return [];
+  return [{ label: "默认", value: "" }, ...levels.map(value => ({ label: reasoningLabels[value], value }))];
+}
 
 const hoveredModel = ref<ResolvedAiModel>();
 const detailVisible = ref(false);
 const detailPosition = ref({ left: 0, top: 0 });
+let detailPinned = false;
 const detailPositionStyle = computed(() => ({
   left: `${detailPosition.value.left}px`,
   top: `${detailPosition.value.top}px`,
@@ -127,8 +174,15 @@ let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let overflowFrame = 0;
 let resizeObserver: ResizeObserver | undefined;
 
+// 模型所属分组的倍率显示在列表行右侧，详情卡里不再重复；价格已按倍率算好。
+function groupRatioLabel(model: ResolvedAiModel) {
+  const ratio = model.pricing?.groupRatio;
+  return typeof ratio === "number" && Number.isFinite(ratio) && ratio > 0 ? `${Number(ratio.toFixed(2))}x` : "";
+}
+
 function formatTokenCount(value: number) {
   if (value >= 1048576 && value % 1048576 === 0) return `${value / 1048576}M`;
+  if (value >= 1000000 && value % 1000000 === 0) return `${value / 1000000}M`;
   if (value >= 1024 && value % 1024 === 0) return `${value / 1024}K`;
   if (value >= 1000 && value % 1000 === 0) return `${value / 1000}K`;
   return String(value);
@@ -137,29 +191,79 @@ function formatTokenCount(value: number) {
 const hoveredDetail = computed(() => {
   const model = hoveredModel.value;
   if (!model) return undefined;
-  const badges = ["文本"];
+  const badges: string[] = [];
   if (model.streaming !== false) badges.push("流式输出");
   if (model.toolCalls) badges.push("工具调用");
-  if (model.reasoningLevels?.length) badges.push("深度思考");
+  if (model.reasoningLevels?.some(level => level !== "off")) badges.push("深度思考");
 
+  // 分类并进副标题；上下文与最大输出由下方的上限行显示，不再单独列一遍。
   const specs: { label: string; value: string }[] = [];
-  const category = model.category || model.vendor;
-  if (category) specs.push({ label: "分类", value: category });
   const groupText = model.groups?.length ? model.groups.join("、") : model.group;
   if (groupText) specs.push({ label: "可用分组", value: groupText });
-  if (model.contextWindow) specs.push({ label: "上下文", value: formatTokenCount(model.contextWindow) });
-  if (model.maxOutputTokens) specs.push({ label: "最大输出", value: formatTokenCount(model.maxOutputTokens) });
 
-  const pricingRows = buildModelPricingRows(model.pricing);
+  const current = readNodeModelId(selectedModel.value) === model.modelId;
+  const sliders = [
+    { key: "context" as const, label: "上下文", max: model.contextWindow, value: current ? contextLimit.value : undefined },
+    { key: "output" as const, label: "最大输出", max: model.maxOutputTokens, value: current ? outputLimit.value : undefined },
+  ].flatMap(({ max, value, ...slider }) => max ? [{ ...slider, max, min: Math.min(tokenStep, max), value: Math.min(value ?? max, max) }] : []);
+  const protocol = model.protocol === "anthropic-messages" ? "Anthropic Compatible" : model.protocol === "openai-completions" ? "OpenAI Compatible" : "";
+  const category = model.category || model.vendor || model.providerLabel;
 
   return {
     label: model.label,
-    typeLabel: "文本",
+    subtitle: [protocol, category].filter(Boolean).join(" · "),
+    reasoningOptions: levelOptions(modelThinkingLevels(model.reasoningLevels)),
+    // 指向的不是当前模型时，选它会回到默认档位，所以圆点落在“默认”。
+    effort: current ? reasoningEffort.value : "",
+    reasoningHint,
+    sliders,
     badges,
     specs,
-    pricingRows,
+    pricingRows: buildModelPricingRows(model.pricing, { mergeLongContext: true, hideGroupRatio: true }),
   };
 });
+
+// 在侧边详情里调档位或滑动条时，指向的若不是当前模型就先换成它（档位与上限回到默认），再写入这一项。
+function selectHoveredModel() {
+  const model = hoveredModel.value;
+  if (!model) return false;
+  if (readNodeModelId(selectedModel.value) !== model.modelId) {
+    selectedModel.value = model.modelId;
+    reasoningEffort.value = "";
+    contextLimit.value = undefined;
+    outputLimit.value = undefined;
+    emit("picked", { modelId: model.modelId, thinkingLevel: "" });
+  }
+  return true;
+}
+
+function pickReasoning(value: string) {
+  if (!selectHoveredModel()) return;
+  reasoningEffort.value = value;
+  emit("picked", { modelId: hoveredModel.value!.modelId, thinkingLevel: value });
+}
+
+// 拖到上限即恢复为未设置，以后模型上限变化时跟着变。
+function pickLimit(key: "context" | "output", value: number | number[]) {
+  const model = hoveredModel.value;
+  if (typeof value !== "number" || !model || !selectHoveredModel()) return;
+  const max = key === "context" ? model.contextWindow : model.maxOutputTokens;
+  const next = max && value < max ? value : undefined;
+  if (key === "context") contextLimit.value = next;
+  else outputLimit.value = next;
+}
+
+// 拖动滑动条时指针可能移出详情卡，松开前不收起。
+function pinDetail() {
+  detailPinned = true;
+  cancelHideDetail();
+  window.addEventListener("pointerup", unpinDetail, { once: true });
+}
+
+function unpinDetail(event: PointerEvent) {
+  detailPinned = false;
+  if (!detailPanelRef.value?.contains(event.target as Node)) scheduleHideDetail();
+}
 
 // 旧值 ["providerId","modelId"] 规范为模型 ID；不在当前列表里才换成第一个模型。
 // 绑定 v-model 时，defineModel 的写入只通知父组件，同一轮里读回的仍是旧值，所以先算出结果，只写一次。
@@ -217,7 +321,8 @@ function updateDetailPosition() {
   const maxTop = Math.max(margin, vh - cardHeight - margin);
   const top = Math.max(margin, Math.min(rawTop, maxTop));
 
-  detailPosition.value = { left: Math.round(left), top: Math.round(top) };
+  // 详情卡挂在弹层内，按弹层左上角换算为相对位置。
+  detailPosition.value = { left: Math.round(left - popperRect.left), top: Math.round(top - popperRect.top) };
 }
 
 function cancelHideDetail() {
@@ -241,27 +346,26 @@ function showDetail(model: ResolvedAiModel, event: MouseEvent) {
 
 function scheduleHideDetail() {
   cancelHideDetail();
+  if (detailPinned) return;
   hideTimer = setTimeout(() => {
     detailVisible.value = false;
   }, 80);
 }
 
-function handleModelChange() {
+function handleModelChange(value: string) {
   reasoningEffort.value = "";
+  contextLimit.value = undefined;
+  outputLimit.value = undefined;
+  emit("picked", { modelId: readNodeModelId(value), thinkingLevel: "" });
   void nextTick(refreshOverflowAnimations);
 }
 
 // Element 选完后把焦点留在选择框；compact 下放开焦点，鼠标离开后才能收回图标。
 async function releaseCompactFocus() {
   await nextTick();
-  if (!props.compact || modelOpen.value || reasoningOpen.value) return;
+  if (!props.compact || modelOpen.value) return;
   const focused = document.activeElement;
   if (focused instanceof HTMLElement && rootRef.value?.contains(focused)) focused.blur();
-}
-
-function handleReasoningVisibleChange(visible: boolean) {
-  reasoningOpen.value = visible;
-  if (!visible) void releaseCompactFocus();
 }
 
 function handleVisibleChange(visible: boolean) {
@@ -282,8 +386,14 @@ watch([modelChoices, selectedModel], ([items]) => {
   normalizeSelectedModel(items);
   void nextTick(refreshOverflowAnimations);
 }, { immediate: true });
-watch([() => selectedModelChoice.value?.reasoningLevels, reasoningEffort], ([levels, effort]) => {
-  if (levels && effort && !levels.includes(effort as ThinkingLevel)) reasoningEffort.value = "";
+// 换了模型或模型档位变化后，当前档位不在可选范围内就回到默认；上限超出模型上限时同样回到未设置。
+watch([reasoningLevels, reasoningEffort], ([levels, effort]) => {
+  if (levels.length && effort && !levels.includes(effort as ThinkingLevel)) reasoningEffort.value = "";
+}, { immediate: true, flush: "post" });
+watch([selectedModelChoice, contextLimit, outputLimit], ([model, context, output]) => {
+  if (!model) return;
+  if (context && model.contextWindow && context >= model.contextWindow) contextLimit.value = undefined;
+  if (output && model.maxOutputTokens && output >= model.maxOutputTokens) outputLimit.value = undefined;
 }, { immediate: true, flush: "post" });
 watch(() => !props.active || props.disabled, close => {
   if (close) {
@@ -302,6 +412,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cancelHideDetail();
+  window.removeEventListener("pointerup", unpinDetail);
   cancelAnimationFrame(overflowFrame);
   resizeObserver?.disconnect();
 });
@@ -393,11 +504,6 @@ onBeforeUnmount(() => {
       }
     }
   }
-
-  .reasoningSelect {
-    width: 76px;
-    flex-shrink: 0;
-  }
 }
 
 // 整条始终按展开宽度排版并盖在输入区上，不挤动正在输入的文字；只用 clip-path 露出图标或整条，裁掉的部分也不响应指针。
@@ -412,8 +518,6 @@ onBeforeUnmount(() => {
   clip-path: inset(0 calc(100% - 32px) 0 0 round var(--uiRadiusFull));
   transition: clip-path var(--uiDurationBase) var(--uiEaseStandard), background-color var(--uiDurationBase) var(--uiEaseStandard);
 
-  &.hasReasoning { width: min(300px, calc(100vw - 64px)); }
-
   &:hover,
   &:focus-within,
   &.expanded {
@@ -421,8 +525,7 @@ onBeforeUnmount(() => {
     clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
   }
 
-  .modelSelectInput .el-select__wrapper,
-  .reasoningSelect .el-select__wrapper {
+  .modelSelectInput .el-select__wrapper {
     gap: 8px;
     min-height: 32px;
     padding: 0 8px;
@@ -501,6 +604,14 @@ onBeforeUnmount(() => {
         flex-shrink: 0;
       }
 
+      .modelGroupRatio {
+        flex-shrink: 0;
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        font-variant-numeric: tabular-nums;
+      }
+
       .modelOptionName {
         flex: 1;
         min-width: 0;
@@ -521,16 +632,18 @@ onBeforeUnmount(() => {
   }
 }
 
+// 挂在下拉弹层内，按弹层左上角绝对定位（弹层带位移，fixed 会以它为参照）。
+// 能力、调节项与价格合在一张卡里，行距收紧，常见模型不出现滚动条。
 .codaModelDetailPopover {
-  position: fixed;
-  z-index: var(--uiZNotification, 2100);
-  width: 248px;
+  position: absolute;
+  z-index: 1;
+  width: 256px;
   max-height: calc(100dvh - 28px);
-  padding: 12px 14px;
+  padding: var(--uiSpace12) var(--uiSpace16);
   box-sizing: border-box;
   overflow-x: hidden;
   overflow-y: auto;
-  border: 0;
+  border: 1px solid var(--uiBorderSubtle);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
   box-shadow: var(--uiShadowFloat);
@@ -539,60 +652,80 @@ onBeforeUnmount(() => {
   .modelDetailCard {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    font-size: 12px;
-    line-height: 1.5;
-    color: var(--el-text-color-regular);
+    gap: var(--uiSpace8);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    color: var(--uiTextSecondary);
 
     .modelDetailHeader {
       display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 8px;
+      flex-direction: column;
+      gap: 2px;
+
+      .modelDetailTitleRow {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--uiSpace8);
+      }
 
       .modelDetailTitle {
         min-width: 0;
-        color: var(--el-text-color-primary);
-        font-size: 13px;
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
         font-weight: 600;
         overflow-wrap: anywhere;
       }
 
       .modelTypeBadge {
         flex-shrink: 0;
-        padding: 1px 6px;
-        border-radius: var(--el-border-radius-small);
-        background: var(--el-color-primary-light-9);
-        color: var(--el-color-primary);
+        padding: 0 6px;
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
         font-size: 11px;
+        line-height: 18px;
         font-weight: 500;
       }
-    }
 
-    .modelBadgeList {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
+      .modelDetailSubtitle {
+        color: var(--uiTextTertiary);
+        overflow-wrap: anywhere;
+      }
 
-      .modelCapabilityBadge {
-        padding: 1px 6px;
-        border-radius: var(--el-border-radius-small);
-        background: var(--el-fill-color);
-        color: var(--el-text-color-secondary);
-        font-size: 11px;
+      .modelBadgeList {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--uiSpace4);
+        margin-top: var(--uiSpace4);
+
+        .modelCapabilityBadge {
+          padding: 0 6px;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillDefault);
+          color: var(--uiTextSecondary);
+          font-size: 11px;
+          line-height: 18px;
+        }
       }
     }
 
     .modelDetailSection {
       display: flex;
       flex-direction: column;
-      gap: 4px;
-      padding-top: 8px;
-      border-top: 1px solid var(--el-border-color-lighter);
+      gap: 2px;
+      padding-top: var(--uiSpace8);
+      border-top: 1px dashed var(--uiBorderDefault);
+
+      .sectionHeader {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+      }
 
       .sectionTitle {
-        margin-bottom: 2px;
-        color: var(--el-text-color-secondary);
+        color: var(--uiTextTertiary);
         font-size: 11px;
         font-weight: 500;
       }
@@ -605,22 +738,119 @@ onBeforeUnmount(() => {
 
         .detailLabel {
           flex-shrink: 0;
-          color: var(--el-text-color-secondary);
+          color: var(--uiTextSecondary);
         }
 
         .detailValue {
           min-width: 0;
-          color: var(--el-text-color-primary);
+          color: var(--uiTextPrimary);
           text-align: right;
           overflow-wrap: anywhere;
           font-variant-numeric: tabular-nums;
 
           &.pricingValue {
-            color: var(--el-color-primary);
+            color: var(--uiBrandText);
             font-weight: 500;
+          }
+
+          // 长上下文另计价的倍数，跟在对应价格后面。
+          .priceBadge {
+            display: inline-block;
+            margin-left: var(--uiSpace4);
+            padding: 0 5px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
+            font-size: 10px;
+            line-height: 16px;
+            font-weight: 500;
+            vertical-align: 1px;
+            white-space: nowrap;
           }
         }
       }
+    }
+
+    .reasoningHelp {
+      display: inline-flex;
+      color: var(--uiTextTertiary);
+      cursor: help;
+
+      &:focus-visible {
+        outline: 2px solid var(--uiBrand);
+        outline-offset: 2px;
+        border-radius: var(--uiRadiusFull);
+      }
+    }
+
+    .reasoningNone { color: var(--uiTextSecondary); }
+
+    // 档位是纯文字，选中的颜色加深并在下方点一个圆点。
+    .reasoningLevels {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 var(--uiSpace12);
+
+      .reasoningLevel {
+        position: relative;
+        padding: 2px 0 6px;
+        border: 0;
+        background: none;
+        color: var(--uiTextSecondary);
+        font: inherit;
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+        cursor: pointer;
+        transition: color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &::after {
+          content: "";
+          position: absolute;
+          bottom: 0;
+          left: 50%;
+          width: 4px;
+          height: 4px;
+          border-radius: var(--uiRadiusFull);
+          background: currentcolor;
+          opacity: 0;
+          transform: translateX(-50%) scale(0.5);
+          transition: opacity var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard);
+        }
+
+        &:hover { color: var(--uiTextPrimary); }
+
+        &.isActive {
+          color: var(--uiTextPrimary);
+          font-weight: 500;
+
+          &::after { opacity: 1; transform: translateX(-50%) scale(1); }
+        }
+
+        &:focus-visible {
+          outline: 2px solid var(--uiBrand);
+          outline-offset: 2px;
+          border-radius: var(--uiRadiusSm);
+        }
+      }
+    }
+
+    .limitSlider {
+      display: flex;
+      flex-direction: column;
+
+      .el-slider {
+        --el-slider-height: 3px;
+        --el-slider-button-size: 12px;
+        --el-slider-main-bg-color: var(--uiTextPrimary);
+        --el-slider-runway-bg-color: var(--uiFillDefault);
+        height: 18px;
+        padding-inline: 6px;
+        box-sizing: border-box;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .reasoningLevel, .reasoningLevel::after { transition: none; }
     }
   }
 }

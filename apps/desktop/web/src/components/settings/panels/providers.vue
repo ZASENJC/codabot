@@ -171,6 +171,7 @@
             <option value="image">图片</option>
             <option value="video">视频</option>
             <option value="audio">音频</option>
+            <option value="embedding">向量</option>
           </select>
           <button
             type="button"
@@ -256,6 +257,7 @@
                 <option value="image">图片</option>
                 <option value="video">视频</option>
                 <option value="audio">音频</option>
+                <option value="embedding">向量</option>
               </select>
               <button
                 type="button"
@@ -425,10 +427,11 @@ import {
   IconTrash,
   IconX,
 } from "@tabler/icons-vue";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { invalidateNodeModels } from "@coda/nodes-scaffold/nodeAi";
 import { refreshAiModels } from "@/stores/settings";
 
-type ModelType = "text" | "image" | "video" | "audio";
+type ModelType = "text" | "image" | "video" | "audio" | "embedding";
 type ProviderProtocol = "openai" | "anthropic";
 
 interface ProviderModelItem {
@@ -439,6 +442,7 @@ interface ProviderModelItem {
   toolCalls?: boolean;
   contextWindow?: number;
   maxOutputTokens?: number;
+  reasoningLevels?: ThinkingLevel[];
 }
 
 interface OfflineProviderView {
@@ -520,6 +524,7 @@ const formatModelType = (type: ModelType): string => {
   if (type === "image") return "图片";
   if (type === "video") return "视频";
   if (type === "audio") return "音频";
+  if (type === "embedding") return "向量";
   return "文本";
 };
 
@@ -600,6 +605,7 @@ const openEditEditor = async (item: OfflineProviderView) => {
     ...(m.toolCalls !== undefined ? { toolCalls: m.toolCalls } : {}),
     ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
     ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
+    ...(m.reasoningLevels?.length ? { reasoningLevels: m.reasoningLevels } : {}),
   }));
   editorVisible.value = true;
   await nextTick();
@@ -678,7 +684,7 @@ const removeConfiguredModel = (modelId: string) => {
 
 const handleModelTypeChange = (modelId: string, rawType: string) => {
   const validType: ModelType =
-    rawType === "image" || rawType === "video" || rawType === "audio" ? rawType : "text";
+    rawType === "image" || rawType === "video" || rawType === "audio" || rawType === "embedding" ? rawType : "text";
   const target = formModels.value.find(m => m.id === modelId);
   if (target) {
     target.type = validType;
@@ -807,6 +813,7 @@ const handleSaveProvider = async () => {
         ...(m.toolCalls !== undefined ? { toolCalls: m.toolCalls } : {}),
         ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
         ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
+        ...(m.reasoningLevels?.length ? { reasoningLevels: m.reasoningLevels } : {}),
       })),
     };
     if (editingId.value) {
