@@ -26,18 +26,19 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { IconAlertCircle, IconBook, IconClock, IconMessageForward, IconUsers } from "@tabler/icons-vue";
+import { IconAlertCircle, IconBook, IconClock, IconMessageForward, IconTool, IconUsers } from "@tabler/icons-vue";
 import { botTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import botAvatar from "./botAvatar.vue";
 import { findBot } from "./botState";
+import { toolLabel } from "./botToolLabels";
 
 const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
 const expanded = ref(false);
 type Details = { bot?: unknown; name?: unknown; file?: unknown; group?: unknown; reply?: unknown; status?: unknown; action?: unknown; title?: unknown };
-const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; message?: unknown; action?: unknown; title?: unknown });
+const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; command?: unknown; query?: unknown; url?: unknown });
 // 运行中与完成后的结果都是 JSON；失败时结果是错误文字。
 const details = computed(() => {
   try {
@@ -60,23 +61,19 @@ const progress = computed(() => text(details.value.status) ? `正在调用 ${det
 const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
-  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward }[tool.name] ?? IconClock);
+  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.routine]: IconClock }[tool.name] ?? IconTool);
 const label = computed(() => {
-  const running = tool.status === "running";
-  switch (tool.name) {
-    case botTools.list: return running ? "正在查看其他 Coda…" : failed.value ? "没能查看其他 Coda" : "查看了其他 Coda";
-    case botTools.read: return running ? "正在读取对话" : failed.value ? "没能读取对话" : "读了对话";
-    case botTools.message: return running ? "正在等回复" : failed.value ? "没能发消息给" : "已发消息给";
-    default:
-      if (running) return "正在设置例行任务…";
-      if (failed.value) return "没能设置例行任务";
-      return { save: "已更新 例行任务", remove: "已删除 例行任务" }[action.value ?? ""] ?? "查看了例行任务";
-  }
+  const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";
+  if (tool.name === botTools.message) return { running: "正在等回复", failed: "没能发消息给", done: "已发消息给" }[state];
+  if (tool.name === botTools.routine && state === "done") return { save: "已更新 例行任务", remove: "已删除 例行任务" }[action.value ?? ""] ?? "查看了例行任务";
+  return toolLabel(tool.name, state);
 });
+// 行尾补上这次操作的对象，和协作行里的对话对象一样一眼看出做了什么。
 const suffix = computed(() => {
-  if (tool.status === "running") return tool.name === botTools.message && text(details.value.status) ? progress.value : undefined;
-  if (tool.name === botTools.routine && action.value === "save") return text(details.value.title) ?? text(args.value.title);
-  return undefined;
+  if (tool.name === botTools.message) return tool.status === "running" && text(details.value.status) ? progress.value : undefined;
+  if (tool.name === botTools.routine) return tool.status !== "running" && action.value === "save" ? text(details.value.title) ?? text(args.value.title) : undefined;
+  const { path, command, query, url } = args.value;
+  return text(path) ?? text(command) ?? text(query) ?? text(url);
 });
 const detail = computed(() => {
   if (failed.value) return errorText.value;
@@ -95,8 +92,8 @@ const detail = computed(() => {
   padding: var(--uiSpace4) 0;
 
   .lineToggle {
+    // 保持一行：动作文案不压缩，行尾的命令、路径过长时截断，不另起一行铺满宽度。
     display: inline-flex;
-    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
     gap: 6px;
@@ -115,6 +112,8 @@ const detail = computed(() => {
     &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillSubtle); }
     &:disabled { cursor: default; }
 
+    > svg, > span:not(.lineSuffix) { flex-shrink: 0; white-space: nowrap; }
+
     .lineTarget {
       display: inline-flex;
       align-items: center;
@@ -122,7 +121,14 @@ const detail = computed(() => {
       color: var(--uiTextPrimary);
     }
 
-    .lineSuffix { color: var(--uiTextTertiary); }
+    .lineSuffix {
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+      color: var(--uiTextTertiary);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
 
   &[data-status="error"] .lineToggle,
