@@ -14,7 +14,10 @@ import { createHarnessTools, type HarnessToolOptions } from "@/utils/bot/harness
 import { createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
 import { createCollabTools } from "@/utils/bot/collab";
 import { reviewTools } from "@/utils/bot/review";
+import { judgeOwnerIntent } from "@/utils/bot/intent";
 import { listBots } from "@/utils/bot/bots";
+import { createShellTool } from "@/utils/bot/shell";
+import { createOtherMemoryTool } from "@/utils/bot/otherMemory";
 
 export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
@@ -23,7 +26,8 @@ export { createWorkbenchBridge, finishWorkbenchCall } from "@/utils/bot/workbenc
 export * from "@/utils/bot/registry";
 
 // question 与 workbench 只有主人正在页面上对话时才有：转达与例行任务没有提问通道，也没有执行工作台调用的页面。
-export type BotRunOptions = HarnessToolOptions & { modelId: string; thinkingLevel?: ThinkingLevel; question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number };
+// intent 是主人本轮的原话（页面消息或例行任务内容），自动模式据此复核要授权的操作；bot 之间转达时沿用发起这件事的主人原话。
+export type BotRunOptions = HarnessToolOptions & { modelId: string; thinkingLevel?: ThinkingLevel; question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string };
 
 // Coda 的工作区（~/Coda）：会话、登记与它做的文件都在这里，访问规则见 resolveWorkspace；不登记为最近项目。
 // 清单只为复用会话与模型运行时（离线桌面身份，不绑定账号），首次使用时创建，不覆盖已有清单。
@@ -56,6 +60,8 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const depth = options.depth ?? 0;
   const tools = [
     ...plugins,
+    createShellTool(home),
+    createOtherMemoryTool(),
     ...createHarnessTools(options),
     ...(options.workbench ? [createWorkbenchTool({ resolveDirectory: options.resolveDirectory, bridge: options.workbench })] : []),
     ...createCollabTools({
@@ -65,7 +71,10 @@ export async function createBotProfile(home: string, file: string, options: BotR
   ];
   return {
     systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, members, isDefault: bot.isDefault } }),
-    tools: reviewTools(toolsForSender(tools, appOwner), options.question),
+    tools: reviewTools(toolsForSender(tools, appOwner), options.question, {
+      words: [options.intent ?? ""].filter(Boolean),
+      judge: (words, call, signal) => judgeOwnerIntent(home, options.modelId, words, call, signal),
+    }),
   };
 }
 
@@ -75,7 +84,7 @@ export async function runBotTurn(
   options: BotRunOptions & { signal?: AbortSignal }, onEvent?: (event: AgentEvent) => void,
 ) {
   const { monitor, ...source } = relay;
-  const profile = await createBotProfile(home, file, options);
+  const profile = await createBotProfile(home, file, { ...options, intent: source.kind === "timer" ? source.content : options.intent });
   return runAgentForReply({
     prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor }, source.content), relay: source, profile,
     cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile: file, signal: options.signal,

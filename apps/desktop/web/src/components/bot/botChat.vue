@@ -23,8 +23,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { parseBotIntro } from "@coda/bot";
+import { locale } from "@coda/i18n/vue";
+import { readAgentEvents } from "@/components/agent/replyStream";
 import { modelChoices } from "@/stores/settings";
 import conversation from "@/components/agent/conversation.vue";
 import { useAgentScope } from "@/components/agent/scope";
@@ -63,18 +66,37 @@ async function load() {
 }
 void load();
 
+type IntroEvent = { type: "text"; delta: string; message?: string } | ({ type: "intro"; message?: string } & BotIntro);
+let introController: AbortController | undefined;
+
+// 开场白流式返回：边收边按行解析，招呼和推荐写到哪显示到哪；收到校验后的结果才算完成，推荐按钮在此之前不可点。
 async function generateIntro() {
   const model = modelId.value;
   if (!model || introState.value.loading) return;
   introState.value = { loading: true };
+  const controller = new AbortController();
+  introController = controller;
   try {
-    const result = await botRequest<BotIntro>("post", "/api/bot/intro", { file: bot.file, modelId: model });
-    introState.value = result;
+    const response = await fetch("/api/bot/intro", {
+      method: "POST",
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+      body: JSON.stringify({ file: bot.file, modelId: model }),
+      signal: controller.signal,
+    });
+    let text = "";
+    for await (const event of readAgentEvents<IntroEvent>(response, controller.signal)) {
+      if (event.type === "text") {
+        text += event.delta;
+        introState.value = { loading: true, ...parseBotIntro(text) };
+      } else introState.value = { greeting: event.greeting, suggestions: event.suggestions };
+    }
+    if (introState.value.loading) throw new Error("没有收到开场推荐，请重试");
     await loadBots();
   } catch (err) {
-    introState.value = { error: errorMessage(err, "没能准备开场推荐") };
+    if (!controller.signal.aborted) introState.value = { error: errorMessage(err, "没能准备开场推荐") };
   }
 }
+onBeforeUnmount(() => introController?.abort());
 
 // 还没聊过、也没有开场推荐时，按名称生成一次；模型列表晚到时等它就绪。
 watch(() => [session.value, modelId.value] as const, ([current, model]) => {

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { readFile, readdir, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { defaultCodaIntro } from "@coda/bot";
 import { getActiveAgentSession, getToolResultText } from "@/agent";
 import { botFileSchema, readBotRegistry, type BotIntro, type BotTimer } from "@/utils/bot/registry";
 
@@ -68,7 +69,7 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     const meta = registry.bots[file];
     bots.push({
       file, name: summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(getActiveAgentSession(path)),
-      intro: meta?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.avatar,
+      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.avatar,
     });
   }
   return bots.sort((left, right) => right.modified.localeCompare(left.modified));

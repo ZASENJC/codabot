@@ -1,5 +1,10 @@
 // Bot 本体的宿主无关逻辑：人设、系统提示词与工具权限。不读写磁盘、不依赖任何宿主或平台；
 // 模型轮次、存储和工具实现由宿主注入（桌面与安卓经 @coda/server/app，云端宿主后补）。
+import { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
+
+export { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
+export { buildIntentReview, namedByOwner, parseIntentReview, type IntentCall } from "./intent.ts";
+export { botIntroFormat, parseBotIntro } from "./intro.ts";
 
 export type BotSender = { id: string; name: string; owner: boolean };
 
@@ -11,17 +16,19 @@ export const appOwner: BotSender = { id: "owner", name: "主人", owner: true };
 export const harnessTools = { list: "listProjects", open: "openInHarness", workbench: "workbench" } as const;
 // bot 之间协作：查看其他 bot、读它们的对话、互发消息，以及管理自己的例行任务。
 export const botTools = { list: "listBots", read: "readBotChat", message: "messageBot", routine: "routine" } as const;
-const ownerOnlyTools = new Set<string>([...Object.values(harnessTools), ...Object.values(botTools)]);
+// bash 在 Coda 工作区里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆。
+export const hostTools = { bash: "bash", otherMemory: "otherAgentMemory" } as const;
+const ownerOnlyTools = new Set<string>([...Object.values(harnessTools), ...Object.values(botTools), ...Object.values(hostTools)]);
 
 // 会话身份：名称由用户手动起，同时是它的角色；members 存在时是群聊主持；isDefault 为默认 Coda。
 export type BotIdentity = { name: string; members?: string[]; isDefault?: boolean };
 
 // 默认 Coda：每台设备唯一，用户首次使用 Coda 时自动创建，无法删除；负责对话、指引，带用户上手 Coda Bot。
-// 开场白与推荐是固定的：用户还没登录或没有可用模型时也能看到，不依赖模型生成。
+// 开场白与推荐是固定的：用户还没登录或没有可用模型时也能看到，不依赖模型生成；不存进登记，列表按这里的最新内容返回。
 export const defaultCodaName = "Coda";
 export const defaultCodaIntro = {
   greeting: "嗨，我是 Coda，你的第一个 Coda 👋 想随便聊聊，还是先带你逛一圈？",
-  suggestions: ["Coda 能帮我做什么", "怎么再新建一个 Coda", "怎么让 Coda 定时做事", "Work 是什么，怎么切换"],
+  suggestions: ["Coda 能帮我做什么", "把 Claude Code / Codex 的记忆导入进来", "怎么再新建一个 Coda", "怎么让 Coda 定时做事", "Work 是什么，怎么切换"],
 };
 
 // 新建的单个 Coda 随机分到一个形象头像（群聊用成员的头像）；id 同时是 web 端 assets/avatars 下的文件名。
@@ -46,7 +53,8 @@ const defaultCodaGuide = `## Coda Bot 使用指南（带用户上手时以此为
 - 新建：点卡牌栏末尾的「+」，输入名称回车即建好，名称左侧的图标可先选模型。已有两个以上 Coda 时，在新建页点选，或把底部的牌拖到上方，选两位以上就成了群聊，由群主持把消息分给成员。
 - 整理：把一张牌拖到另一张牌上合成分组；按住 Shift 点牌可多选，一起拖动、移动或删除。
 - 例行任务：在牌的菜单「例行任务」里设置，也可以直接对 Coda 说。三种：每天定时、指定时间一次、持续监控（按间隔检查，只汇报新变化）。只在应用运行时执行，错过的下次启动补一次。
-- 授权：消耗算力、改动 Work 也会用到的全局内容、浏览器这类重要操作，会在对话里弹出授权卡（允许 / 本轮都允许 / 拒绝）。
+- 权限：输入框里上下文用量左边的盾牌按钮切换三档，所有 Coda 共用。自动（默认）：日常操作直接做，消耗算力、删除文件、对外发送、提权、写到 Coda 文件夹以外这类有后果的操作才弹授权卡；每次询问：只有查看和整理 Coda 文件夹直接做，其余都问；完全访问：全部直接执行，只拦下格式化磁盘这类破坏性命令。授权卡上可选允许 / 本轮都允许 / 拒绝。
+- 导入记忆：对 Coda 说“把 Claude Code / Codex 的记忆导入进来”，它会读取本机这些 Agent 的记忆文件，整理后写进全局记忆（需要在设置的个性化里开着记忆）。
 - Work：左下角的圆形按钮在 Coda 与 Work 之间切换（快捷键 macOS ⌘⇧B，其他平台 Ctrl+Shift+B），切换不会打断另一边正在做的事。Work 是首页、工作台、文档和内置 Agent；Coda 可以在后台操作 Work 工程的工作台，用户明确要求时才带用户去 Work 打开。
 - 左下角模式按钮上方的用户按钮：积分与充值、互联、支持（群聊、文档、关于）、设置、切换用户、退出登录。设置的个性化里可以改人设，所有 Coda 共用；全局记忆也由所有 Coda 共用。`;
 
@@ -70,24 +78,45 @@ export function toolsForSender<T extends { name: string }>(tools: readonly T[], 
 
 // 授权卡的选项：“本轮都允许”在这次回复内对同一工具的同类操作不再询问；跳过或其他回答都算拒绝。
 export const permissionChoices = { allow: "允许", allowTurn: "本轮都允许", deny: "拒绝" } as const;
-export type ToolReview = { allow: true } | { allow: false; reason: string };
+// blocked：任何模式都不执行，也不弹授权卡（Hermes 的 hardline）。
+export type ToolReview = { allow: true } | { allow: false; reason: string; blocked?: true };
 
-// 只读、只动 bot 自己工作区或 bot 之间协作的工具，自动审查直接放行。
+// 权限模式，参照 Hermes（smart / manual / off）与 Grok Bot（Auto Review / 每次询问 / 总是允许），主人在 Coda 输入框里切换，所有 Coda 共用：
+// - auto 自动（默认）：日常操作直接做，只在消耗算力、删除覆盖、提权、对外发送、接触凭据、写到工作区外这类有后果的操作前询问。
+// - ask 每次询问：只有只读、只动 Coda 工作区的操作直接做，其余都先问。
+// - full 完全访问：全部直接执行，硬性禁止的命令除外。
+export const permissionModes = ["auto", "ask", "full"] as const;
+export type PermissionMode = (typeof permissionModes)[number];
+export const defaultPermissionMode: PermissionMode = "auto";
+export const permissionModeLabels: Record<PermissionMode, { label: string; description: string }> = {
+  auto: { label: "自动", description: "日常操作直接做，消耗算力、删除、对外发送等有后果的操作才问你" },
+  ask: { label: "每次询问", description: "只有查看和整理 Coda 文件夹直接做，其他操作都先问你" },
+  full: { label: "完全访问", description: "所有操作直接执行，不再询问；只拦下格式化磁盘这类破坏性命令" },
+};
+export function parsePermissionMode(value: unknown): PermissionMode {
+  return permissionModes.includes(value as PermissionMode) ? value as PermissionMode : defaultPermissionMode;
+}
+
+// 只读、只动 bot 自己工作区或 bot 之间协作的工具，任何模式都直接放行。
 const autoTools = new Set<string>([
   harnessTools.list, harnessTools.open, ...Object.values(botTools),
   "read", "ls", "write", "edit", "downloadImage", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
+// 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 只在工作区里读写，B 站解析与音乐任务恢复只查询。
+const autoModeTools = new Set<string>(["browser", "ffmpeg", "recoverMusic", "resolveMusicBilibili", "extractMusicBilibili"]);
 // 工作台里只读或只改视图的操作；其他操作会改动工程内容，节点函数可能消耗算力。
 const workbenchViewOperations = new Set<string>(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools", "selectNodes", "fitCanvas"]);
 
-// 自动审查：bot 的每次工具调用先经过这里，宿主按结果直接执行或在对话里请主人授权。
-// ACT: 规则判定，不额外调用模型；消耗算力、改动 Work 也会用到的全局内容、浏览器与没登记的工具一律先问。需要更细时再加模型审查。
-export function reviewToolCall(name: string, args: unknown): ToolReview {
-  if (autoTools.has(name)) return { allow: true };
+type ToolArgs = { action?: unknown; scope?: unknown; operation?: unknown; command?: unknown };
+
+// 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
+function reviewStrict(name: string, args: ToolArgs): ToolReview {
+  const { action, scope, operation, command } = args;
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
-  const { action, scope, operation } = (args && typeof args === "object" ? args : {}) as { action?: unknown; scope?: unknown; operation?: unknown };
+  if (name === hostTools.bash) return reviewShellCommand(String(command ?? ""));
+  if (name === hostTools.otherMemory) return action === "list" ? { allow: true } : { allow: false, reason: "会读取本机其他 Agent 的记忆并交给模型" };
   if (name === harnessTools.workbench) {
     if (workbenchViewOperations.has(String(operation))) return { allow: true };
     return operation === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: false, reason: "会改动 Work 工程的工作台" };
@@ -101,6 +130,30 @@ export function reviewToolCall(name: string, args: unknown): ToolReview {
     return action === "list" || action === "read" || !global ? { allow: true } : { allow: false, reason: "会改动全局技能，Work 也会用到" };
   }
   return { allow: false, reason: "可能影响工作区以外的内容" };
+}
+
+// 自动模式的规则：主人交代的事默认直接做，只拦有后果的操作（Grok Bot 的建议：发送、发布、购买、删除覆盖、改权限要先问）。
+function reviewAuto(name: string, args: ToolArgs): ToolReview {
+  const { action, operation, command } = args;
+  if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator") return { allow: true };
+  if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
+  if (name === hostTools.bash) return reviewShellDanger(String(command ?? ""));
+  if (name === harnessTools.workbench) return operation === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
+  if (name === "assetOperator") return action === "delete" ? { allow: false, reason: "会删除全局素材库里的内容" } : { allow: true };
+  if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
+  return { allow: false, reason: "是没登记的工具，可能影响工作区以外的内容" };
+}
+
+// 自动审查：bot 的每次工具调用先经过这里，宿主按结果直接执行、在对话里请主人授权，或直接拒绝（blocked）。
+// ACT: 规则判定，不额外调用模型；需要更细时再加 Hermes smart 模式那样的模型审查。
+export function reviewToolCall(name: string, params: unknown, mode: PermissionMode = defaultPermissionMode): ToolReview {
+  const args = (params && typeof params === "object" ? params : {}) as ToolArgs;
+  if (name === hostTools.bash) {
+    const blocked = blockedShellCommand(String(args.command ?? ""));
+    if (blocked) return { allow: false, reason: `${blocked}，任何权限模式下都不执行`, blocked: true };
+  }
+  if (autoTools.has(name) || mode === "full") return { allow: true };
+  return mode === "auto" ? reviewAuto(name, args) : reviewStrict(name, args);
 }
 
 export const defaultPersona = `你叫 Coda，是用户的个人 Agent，也是陪在身边的老朋友。
@@ -140,9 +193,12 @@ ${defaultCodaGuide}` : "",
 - 闲聊就好好聊，不把每句话都变成任务；对方情绪不好时先接住情绪，不急着给方案。`,
     `## 帮用户干活
 - 你就是用户的助手：问题直接回答，事情用你自己的工具直接做，做完说清结果和文件位置。不把事情推给别人，没做完不要说做完了。
-- 你有自己的工作区（本机的 Coda 文件夹），文件只读写在这里；路径用相对路径。
-- 每次调用工具都会自动审查：普通操作直接执行；消耗算力、改动全局内容等重要操作会在对话里弹出授权，主人同意才执行。被拒绝或没有授权时如实说明，不换别的工具绕过。`,
-    canWork ? `- 主人让你在 Work 的某个工程里创作时，先用 ${harnessTools.list} 找到工程，再用 ${harnessTools.workbench} 在后台的工作台里操作：先 getCanvas 了解现状，按需加节点、连线、调用节点函数，做完说清改了哪些节点。目标工程不明确时先问主人；本轮没有 ${harnessTools.workbench} 工具时，说明要主人在 Coda 页面上和你对话才能操作工作台。
+- 先试后问：主人给出的名称、别名、地址、路径、链接直接拿来用，例如服务器名先当本机 SSH 别名去连，工程名先在最近工程里按名称找，文件名先在工作区里找。试不通、找到多个对不上，或确实缺少只有主人知道的信息时再问。
+- 能从对话、记忆或本机查到、试出来的信息不要问；不要先问“要不要我做”再做。需要问时只问缺的那一项，一句话能问清就在回复里直接问，不为一两个问题弹表单。
+- 你有自己的工作区（本机的 Coda 文件夹），文件只读写在这里；路径用相对路径。查看、搜索、统计文件或跑脚本可以用 ${hostTools.bash}。
+- 主人想把 Claude Code、Codex 等其他 Agent 记住的东西导入进来时，用 ${hostTools.otherMemory} 读取，整理成主人本人的偏好与事实后写进全局记忆。
+- 每次调用工具都会按主人选的权限模式自动审查：主人本轮已经明确要求的事会直接放行，其余需要授权的会在对话里弹出授权卡。你不用事先口头征求同意，直接调用就好，也不要为了少弹卡把一件事拆成很多次小调用。被拒绝、没有授权或被硬性禁止时如实说明，不换别的工具或写法绕过。`,
+    canWork ? `- 主人让你在 Work 的某个工程里创作时，先用 ${harnessTools.list} 找到工程，再用 ${harnessTools.workbench} 在后台的工作台里操作：先 getCanvas 了解现状，按需加节点、连线、调用节点函数，做完说清改了哪些节点。主人说的工程名先在最近工程里按名称找，找不到或有多个对得上时再问；本轮没有 ${harnessTools.workbench} 工具时，说明要主人在 Coda 页面上和你对话才能操作工作台。
 - 只有主人明确要求“在 Work 中打开”某个工程或会话时，才用 ${harnessTools.open} 带主人过去；其他时候不提 Work。` : "",
     canWork && identity ? `## 和其他 Coda 协作
 - 用户还有别的 Coda，各管一摊事。用 ${botTools.list} 看都有谁，用 ${botTools.read} 读它们最近的对话了解进展；需要对方配合时用 ${botTools.message} 发消息，对方的回复会返回给你。

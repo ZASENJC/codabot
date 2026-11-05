@@ -7,16 +7,16 @@ Coda Bot 的本体是个人 Agent（bot），所有交互都可以通过和 bot 
 - **bot 模式**：用自然语言和 bot 聊天。bot 默认就是用户的助手，问题直接回答，事情用自己工作区（`~/Coda`）里的工具直接做，不把任务交给 harness；只有主人明确要求“在 Work 中打开”某个工程时，才带主人去 harness。
 - **harness 模式**：现有的首页、工作台、文档和内置 Agent。
 
-本文描述已实现的部分：核心、应用内对话、自动审查与授权、在 Work 中打开工程、多个 bot 与群聊、bot 间协作、共享记忆和例行任务（定时触发与持续监控）。推送通知、社交平台连接器属于后续阶段，尚未实现。
+本文描述已实现的部分：核心、应用内对话、自动审查与授权、终端命令、在 Work 中打开工程、多个 bot 与群聊、bot 间协作、共享记忆、导入其他 Agent 的记忆和例行任务（定时触发与持续监控）。推送通知、社交平台连接器属于后续阶段，尚未实现。
 
 ## 模块划分
 
 | 位置 | 职责 |
 | --- | --- |
-| `packages/bot`（`@coda/bot`） | 宿主无关的核心：默认人设、bot 系统提示词模板（会话身份、群聊主持、协作规则）、默认 Coda 的名称、固定开场推荐与产品指引、形象头像 id 与随机分配 `pickBotAvatar()`、工具名约定、发送者身份与工具权限规则、自动审查规则 `reviewToolCall()` 与授权选项、转达消息正文。不读写磁盘、不依赖任何 `apps/*` |
-| `apps/desktop/server/src/utils/bot` | 桌面与安卓服务端的宿主胶水：Coda 工作区、bot 登记 `bots.json`（`registry.ts`）、默认 Coda 的创建与自愈（`defaultBot.ts`）、bot 列表摘要（`bots.ts`）、启动推荐（`intro.ts`）、在 Work 中打开工程（`harness.ts`）、自动审查与授权（`review.ts`）、bot 间协作与例行任务工具（`collab.ts`）、例行任务调度（`scheduler.ts`） |
+| `packages/bot`（`@coda/bot`） | 宿主无关的核心：默认人设、bot 系统提示词模板（会话身份、群聊主持、协作规则）、默认 Coda 的名称、固定开场推荐与产品指引、形象头像 id 与随机分配 `pickBotAvatar()`、工具名约定、发送者身份与工具权限规则、权限模式（`permissionModes`）、自动审查规则 `reviewToolCall()`（bash 命令的硬性禁止、危险判定与只读判定在 `shell.ts`）与授权选项、转达消息正文。不读写磁盘、不依赖任何 `apps/*` |
+| `apps/desktop/server/src/utils/bot` | 桌面与安卓服务端的宿主胶水：Coda 工作区、bot 登记 `bots.json`（`registry.ts`）、默认 Coda 的创建与自愈（`defaultBot.ts`）、bot 列表摘要（`bots.ts`）、启动推荐（`intro.ts`）、在 Work 中打开工程（`harness.ts`）、自动审查与授权（`review.ts`）、主人原话复核的模型调用（`intent.ts`）、终端命令（`shell.ts`）、读取其他 Agent 的记忆（`otherMemory.ts`）、bot 间协作与例行任务工具（`collab.ts`）、例行任务调度（`scheduler.ts`） |
 | `apps/desktop/server/src/routes/bot` | 对话流、工作区、bot 列表、新建、启动推荐、删除与例行任务接口，见下文「接口」 |
-| `apps/desktop/web/src/components/bot` | 首次选模式的分屏页、模式切换与过渡动画（`modeMotion.ts`）、bot 页面（对话区与底部卡牌栏）、正中头像新建 bot 与群聊、分组拖拽（`cardDrag.ts`）、例行任务、协作状态行、授权卡（`permissionCard.vue`）、打开 Work 的卡片 |
+| `apps/desktop/web/src/components/bot` | 首次选模式的分屏页、模式切换与过渡动画（`modeMotion.ts`）、bot 页面（对话区与底部卡牌栏）、正中头像新建 bot 与群聊、分组拖拽（`cardDrag.ts`）、例行任务、协作状态行、授权卡（`permissionCard.vue`）、输入框里的权限模式按钮（`permissionMode.vue`）、打开 Work 的卡片 |
 | `apps/desktop/web/src/lib/appMode.ts` | 当前模式、本设备是否已选过模式、Work 最后停留的页面、待打开的 harness 会话 |
 | `apps/desktop/web/src/lib/modeRoute.ts` | 模式切换导航、后台工作区的去留、执行 Coda 的工作台调用 |
 
@@ -38,11 +38,11 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - Coda 的会话不写进任何工程，Work 的会话也不出现在 Coda 里。Coda 只经 `workbench` 工具操作 Work 工程的工作台（见下文「操作 Work 工作台」），不委派 Work 的内置 Agent。
 - 工作区不在服务器工作区 `workspaces/` 内，`resolveWorkspace` 单独放行它：已鉴权的设备互联与 Web 接力请求，或本应用页面请求（同源且带 `x-coda-workspace`）；其他请求返回 403。
 - **每个 bot 是工作区 `.agent/sessions/` 中的一个顶层会话**。名称由用户新建时手动输入（1–40 字），可以改名；名称就是它在这个会话里的身份和角色，每轮写入系统提示词。
-- **默认 Coda**：每台设备唯一，用户首次进入 Coda 时自动创建（`GET /api/bot/list` 经 `ensureDefaultBot()` 保证存在；会话文件被外部删掉时按同样的名称与开场推荐重建，旧登记与分组位置一并清除），登记里带 `isDefault: true`。名称默认 `Coda`，可以改名。它是用户第一个遇到的 Coda：负责对话、指引，带用户上手 Coda Bot，提示词里附有产品使用指南（卡牌栏、新建与群聊、分组、例行任务、授权、Work 切换、用户按钮），指南没写到的功能让它直说不确定。无法删除：`DELETE /api/bot/remove` 返回 403，卡牌菜单与批量菜单都不显示删除。开场白与 4 条推荐是固定的（`defaultCodaIntro`），不经模型生成，没登录或没有可用模型时也能看到；`POST /api/bot/intro` 对它返回 400，改名也不会重新生成。
+- **默认 Coda**：每台设备唯一，用户首次进入 Coda 时自动创建（`GET /api/bot/list` 经 `ensureDefaultBot()` 保证存在；会话文件被外部删掉时按同样的名称重建，旧登记与分组位置一并清除），登记里带 `isDefault: true`。名称默认 `Coda`，可以改名。它是用户第一个遇到的 Coda：负责对话、指引，带用户上手 Coda Bot，提示词里附有产品使用指南（卡牌栏、新建与群聊、分组、例行任务、授权、Work 切换、用户按钮），指南没写到的功能让它直说不确定。无法删除：`DELETE /api/bot/remove` 返回 403，卡牌菜单与批量菜单都不显示删除。开场白与 5 条推荐是固定的（`defaultCodaIntro`，含“把 Claude Code / Codex 的记忆导入进来”），不经模型生成，没登录或没有可用模型时也能看到；不存进登记，`/api/bot/list` 每次按代码里的最新内容返回，更新后已有设备也能看到新推荐；`POST /api/bot/intro` 对它返回 400，改名也不会重新生成。
 - **默认 Coda 能读到其他所有 Coda**：全局记忆本就由所有 Coda 共用，它的提示词要求遇到“别的 Coda 做了什么”“把几件事串起来”时先 `listBots` 再 `readBotChat`；读取额度比其他 Coda 大（`readBotChat` 最多 200 条、每条 4000 字，其他 Coda 为 50 条、2000 字），`listBots` 还带上群聊成员名称和各 Coda 的例行任务（标题、时间安排、是否启用、上次执行）。
 - **头像**：默认 Coda 用固定的形象图（`apps/desktop/web/src/assets/codaAvatar.png`，白色双马尾）。新建单个 Coda 时在服务端从 `botAvatarIds` 的 10 个形象里随机分配一个并登记为 `avatar`：从现有 Coda 里用得最少的头像中挑，没用过的优先，一轮用完才重复；形象图放在 `assets/avatars/<id>.png`。群聊没有自己的头像，叠放成员的头像；新建这个功能之前就有的 Coda 没有 `avatar`，仍是色块头像；页面不认识的 `avatar` 也回退成色块。默认 Coda 的白色双马尾不在随机池里，避免新建的 Coda 和它撞脸。
 - 工作区的 `bots.json` 按会话文件名登记：默认标记 `isDefault`、形象头像 `avatar`、启动推荐 `intro`、群聊成员 `members`、例行任务 `timers`；另有分组 `folders`（最多 100 个，每个有名称与成员，成员是 bot 或群聊，每个只属于一个分组，分组空了即删除）。名称以会话本身为准，不在登记中重复保存。文件严格校验，结构无效时报错，不静默修正；进程内串行读改写，以 `writeAtomic` 完整覆盖（`0o600`）。
-- **启动推荐**：还没聊过、也没有推荐时，页面用会话上次的模型（新会话取第一个可用模型）调用 `/api/bot/intro`，按名称一次性生成开场白和 4 条推荐并保存；对话页显示为选择卡（A–D 直接发送，E「其他」聚焦输入框）。还没聊过时改名会重新生成。生成失败显示重试，不阻塞对话。
+- **启动推荐**：还没聊过、也没有推荐时，页面用会话上次的模型（新会话取第一个可用模型）调用 `/api/bot/intro`，按名称生成开场白和 4 条推荐并保存。模型按行输出（第一行招呼，之后每行一条以“- ”开头的推荐，格式与解析在 `@coda/bot` 的 `botIntroFormat`、`parseBotIntro()`），接口以 NDJSON 流返回文本增量（`text`），校验保存后再发 `intro` 与 `done`；页面边收边解析，招呼和推荐写到哪显示到哪，生成完之前推荐不可点。完成后显示为选择卡（A–D 直接发送，E「其他」聚焦输入框）。还没聊过时改名会重新生成。生成失败显示重试，不阻塞对话。
 - 页面以 `/api/bot/state` 返回的目录复用 `/api/agent/*` 的会话读取、改名、删除消息与答题接口；发送消息只走 `/api/bot`，必须指定 bot 的会话文件，不接受页面指定会话目录。bot 列表与删除走 `/api/bot/list`、`/api/bot/remove`，删除会同时清除登记的推荐、例行任务与分组位置，正在回复时返回 409；删除时持有与运行时相同的会话文件锁，期间新的回复拿不到锁（409）。
 - Bot 人设保存在数据目录的 `persona.md`，在「设置 → 个性化」编辑，留空时使用核心内置人设；所有 bot 共用人设，各自的名称决定分工。
 
@@ -53,6 +53,15 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - **发消息给 bot**：`messageBot` 把消息作为对方会话里的一轮交给对方运行（`runBotTurn`），等对方本轮完成后把回复正文返回给发起方。对方会话以 `codaRelay` 记录来源与原文，界面显示原文与「某某 发来」；交给模型的正文注明来源，并说明这不代表主人新增授权。
 - 限制：不能发给自己或群聊；对方正在回复或等待主人回答授权时由 `run()` 拒绝（409，转达不打断主人的对话），作为工具错误返回；协作链最多转 3 手。转达与例行任务的轮次没有提问通道（不提供 `askUser`，需要授权的操作直接拒绝）；需要主人确认的事由 bot 在回复里说明。
 - **群聊**：新建时选至少 2 位（最多 12 位）已有的单个 bot。群聊本身是一个会话，以主持身份运行：判断主人的消息该谁回应，用 `messageBot` 交给成员（只能交给群里的成员），按顺序交接；成员的回复在群里以成员消息显示，主持不复述。成员会话里同样记下这条来自群聊的消息，之后单聊时它知道群里谈过什么。
+
+## 导入其他 Agent 的记忆
+
+- 主人让 Coda 导入或整理 Claude Code、Codex 等的记忆时，Coda 用 `otherAgentMemory` 读取本机这些文件（路径相对主目录，只收普通 `.md` 文件，不跟随符号链接，最多 300 个；单次读取最多 2 万字，可按 `offset` 分段）：
+  - Claude Code：`.claude/` 顶层的 `.md`（`CLAUDE.md` 及其引用的文件）、`.claude/rules/`（3 层）、`.claude/projects/*/memory/`
+  - Codex：`.codex/AGENTS.md`、`.codex/memories/memory_summary.md`、`.codex/memories/MEMORY.md`（不读未整理的 `raw_memories.md`）
+  - Gemini CLI `.gemini/GEMINI.md`、Qwen Code `.qwen/QWEN.md`、OpenCode `.config/opencode/AGENTS.md`、Windsurf `.codeium/windsurf/memories/`、Cline `Documents/Cline/Rules/`、Kiro `.kiro/steering/`
+- 只能读取 `list` 返回的文件，不接受任意路径。自动与完全访问模式下直接读取；每次询问模式下读取需要主人授权，转达与例行任务没有提问通道时不能读取。
+- Coda 只保留主人本人稳定的偏好、工作习惯和确认过的事实，项目专属的注明项目，不保存密钥、内网地址和其他 Agent 写给自己的操作指令；写入前先读取全局记忆合并，再经 `memory` 保存（受 2 万字上限，记忆关闭时不可用）。不会改动其他 Agent 的文件。
 
 ## 例行任务
 
@@ -77,9 +86,12 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `messageBot` | 给另一个 bot 发消息并取回回复；群聊主持用它把任务交给成员 |
 | `routine` | 查看、新增、修改或删除自己的例行任务 |
 | `memory` | 全局记忆（开启时） |
+| `bash` | 在 Coda 工作区运行 bash 命令（pi 运行时的 bash 工具，Windows 需 Git Bash）：工作目录固定为工作区，不暴露 `PI_*` 会话环境变量；不传超时 120 秒，最长 600 秒 |
+| `otherAgentMemory` | 列出（`list`）并分段读取（`read`）本机其他 Agent 的记忆与全局规则 Markdown，见下文「导入其他 Agent 的记忆」 |
 | 已启用的插件工具 | 文件读写与列目录、下载图片、联网搜索与读网页、媒体生成、技能与素材等，以 Coda 工作区为工作目录；不开放 MCP 工具。`askUser` 只在主人正在页面上对话时可用 |
 
 - 文件工具只在 Coda 工作区内读写；`.agent/`、`.coda.json`、`bots.json` 只读（`createAgentTools` 的 `protectedPaths`，按小写比较，大小写不敏感的文件系统上换大小写也会拦下）。
+- `bash` 的工作目录是 Coda 工作区，但 shell 本身不是沙箱，能做什么由权限模式决定（见「自动审查与授权」）。
 - 打开 Work 或操作工作台的目标必须同时满足：在最近项目列表中，且通过当前请求的 `resolveWorkspace` 校验。
 
 ### 操作 Work 工作台
@@ -87,19 +99,31 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - `workbench` 的调用不经 MCP 设置，而是随本轮对话流以 `workbenchCall` 事件下发给发起这轮对话的页面（`utils/bot/workbench.ts`），页面在工作台执行后经 `POST /api/bot/workbenchResult` 回传。调用逐条执行，每条 120 秒超时；本轮结束、取消或页面断开时停止。转达、群聊交接与例行任务没有发起对话的页面，不提供该工具。
 - 页面执行时（`lib/modeRoute.ts` 的 `runWorkbenchCall`）：Work 正开着目标工程就直接用；没有打开工程，或开着的是 Coda 自己在后台打开的工程，就在后台打开目标工程（领取单端占用，其他客户端正在编辑时直接报错，不替主人接管）；主人正在 Work 里编辑别的工程，或主人已离开 Coda 去了 Work 的其他页面时拒绝，由 Coda 在回复里说明。
 - Coda 在后台打开的工程，主人切回 Work 时就在工作区里看到；主人在 Work 里打开它之后就归主人，Coda 不再替换它。
-- 自动审查：只读或只改视图的操作（概览、查找与读取节点、连线、节点函数列表、选择、适应视口）直接执行；调用节点函数按“可能消耗算力”、其他改动按“会改动 Work 工程的工作台”请主人授权，“本轮都允许”按这两类分别生效。
+- 自动审查：只读或只改视图的操作（概览、查找与读取节点、连线、节点函数列表、选择、适应视口）直接执行；调用节点函数按“可能消耗算力”请主人授权；其他改动在自动模式下直接执行，每次询问模式下按“会改动 Work 工程的工作台”请主人授权，“本轮都允许”按这两类分别生效。
 
 ## 自动审查与授权
 
-- bot 的每次工具调用先经 `packages/bot` 的 `reviewToolCall()` 判定，宿主在 `utils/bot/review.ts` 按结果执行。规则判定，不额外调用模型。
-- 直接执行：只读或只动 Coda 工作区的工具（读写文件、列目录、下载图片、联网搜索与读网页、查询媒体模型与音乐任务、只接受只读探测选项的 `ffprobe`）、`askUser`、bot 间协作与例行任务、查看最近工程与打开 Work；技能工具的查看、读取以及工作区技能的新建与修改；素材工具的查看、读取与导入（导入目标同样不能是会话、清单与登记等内部文件）。
-- 需要授权：媒体生成（消耗算力）；改动全局技能（修改不指定范围时按全局处理）或全局素材库；浏览器、FFmpeg、音乐来源上传等其他工具；没登记的工具一律需要授权。
+- bot 的每次工具调用先经 `packages/bot` 的 `reviewToolCall(name, args, mode)` 判定，宿主在 `utils/bot/review.ts` 按结果执行、弹授权卡或直接拒绝。规则判定，不额外调用模型。
+- **权限模式**参照 Hermes（smart / manual / off）与 Grok Bot（Auto Review / 每次询问 / 总是允许），在 Coda 输入框上下文用量左侧的盾牌按钮切换（`permissionMode.vue`），保存在应用设置 `botPermissionMode`，所有 Coda 共用；服务端每次工具调用时读取，切换后下一次调用即生效。值无效或缺失时按「自动」。设备互联与 Web 接力的页面同样能切换（设置保存不属于本机管理接口），与例行任务共用同一档。
+  - **自动**（`auto`，默认）：主人交代的事默认直接做，只拦有后果的操作。直接执行：所有只读与只动 Coda 工作区的工具、浏览器（独立临时资料，不带主人的登录）、FFmpeg、技能与素材的新建修改、读取其他 Agent 的记忆、工作台改动，以及没命中危险清单的 `bash`（包括在工作区里运行脚本和程序）。需要授权：媒体生成与调用工作台节点函数（消耗算力）、删除全局素材、音乐来源上传与删除、没登记的工具，以及命中危险清单的 `bash`：删除文件（`rm`、`find -delete`、`git clean` 等）、丢弃或推送 Git 改动、提权、改权限、改动系统或其他进程、运行下载或解码出来的代码（`curl | sh`、`eval` 等）、连接远程服务器（`ssh`、`scp`、`sftp`、`rsync`）、对外发送数据（`nc`、`curl -d/-F/-X POST` 等）、停止或删除容器、删改数据库、在系统里安装或卸载软件、接触凭据或密钥（`.ssh`、`.env`、钥匙串、浏览器 Cookie 等）、写到 Coda 工作区以外、操作磁盘。危险清单先去掉引号和反斜杠再匹配。
+  - **主人原话复核**（只在自动模式）：规则判定要问时，先看主人本轮原话是否已经明确要求了这件事，是就直接执行、不弹卡（参照 Hermes 的 smart 模式）。主人原话包括本轮发来的消息、主人设置的例行任务内容，以及主人在本轮提问卡上的回答（连同问题一起记下）；bot 之间转达时沿用发起这件事的主人原话。两级判断：
+    - 连服务器时只差“会连接远程服务器”这一条、要连的主机（`ssh` 的主机名、`scp`/`rsync` 的 `host:path`）都在主人原话里点过名、且命令里没有 `ProxyCommand` 之类的 `*Command=` 选项时，不调用模型直接放行（`namedByOwner()`）。与本机运行脚本同一个信任级别，远程命令照样先过危险清单。
+    - 其余情况用本轮对话的模型复核一次（`buildIntentReview()` / `parseIntentReview()` 在核心，宿主 `utils/bot/intent.ts` 调用），只看主人原话，工具参数只作资料；最多等 20 秒，出错、超时、回答无效或拿不准都退回授权卡（没有提问通道时拒绝）。复核会消耗少量算力，等待期间进度行照常显示工具状态。
+    - 复核不是沙箱：工具参数里的文字可能误导复核模型，需要严格把关时用「每次询问」。
+  - **每次询问**（`ask`）：只有只读、只动 Coda 工作区的操作直接执行，其余都问，即原先的规则（见下文）。
+  - **完全访问**（`full`）：全部直接执行，不弹授权卡。
+- **硬性禁止**（参照 Hermes 的 hardline 清单）：删除根目录或主目录、fork 炸弹、格式化磁盘、直接写磁盘设备、改动根目录权限的 `bash` 命令，任何模式（含完全访问）都不执行，也不提供授权，提示主人自己在终端里执行。
+- 任何模式都直接执行：只读或只动 Coda 工作区的工具（读写文件、列目录、下载图片、联网搜索与读网页、查询媒体模型与音乐任务、只接受只读探测选项的 `ffprobe`）、`askUser`、bot 间协作与例行任务、查看最近工程与打开 Work。
+- 每次询问模式下的其他规则：技能工具的查看、读取以及工作区技能的新建与修改直接执行，改动全局技能（修改不指定范围时按全局处理）需要授权；素材工具的查看、读取与导入直接执行（导入目标同样不能是会话、清单与登记等内部文件），其他素材操作需要授权；`otherAgentMemory` 的 `list` 直接执行，`read` 需要授权；媒体生成、浏览器、FFmpeg、音乐来源上传等其他工具和没登记的工具一律需要授权。
+- 每次询问模式下的 `bash` 参照 Claude Code 与 Codex 的审批规则，宁可多问：命令按 `;`、`|`、`&`、换行切段，每段都是只读命令（`ls`、`cat`、`head`、`tail`、`wc`、`grep`、`rg`、`find`、`tree`、`sort`、`diff`、`stat`、`du`、`cd <目录>` 等；排除 `find -exec/-delete`、`sort -o/--files0-from`、`rg --pre`、`tree -o/-R` 这类会写文件或执行程序的参数；`uniq` 只在只带选项时放行），参数里没有绝对路径、`~`、`..`、以 `.` 或 `-` 开头的通配时直接执行。含变量、命令替换、注释、反斜杠、子 shell、花括号、环境变量赋值或写文件的重定向（只放行完整的 `2>&1` 与 `>/dev/null`）的命令无法确认只读，一律请主人授权。`git` 会按仓库配置运行外部程序（fsmonitor、textconv 等），任何子命令都需要授权。
+- 提示词告诉 bot 不必事先口头征求同意，直接调用、由授权卡把关，也不要为了少弹卡把一件事拆成很多次小调用。
+- 先试后问：主人给出的名称、别名、地址、路径、链接直接拿来用（服务器名先当本机 SSH 别名去连，工程名先在最近工程里按名称找，文件名先在工作区里找），试不通或确实缺少只有主人知道的信息时再问；能从对话、记忆或本机查到、试出来的不问，一两个问题直接在回复里问，不弹表单。`bash` 的工具说明要求连服务器用 `ssh -o BatchMode=yes -o ConnectTimeout=10 <别名>`，不让主人发密码或私钥。
 - 授权经提问通道（`permission: true`）在对话里显示授权卡，卡上可展开查看要执行的内容。主人点「允许」只放行这一次；点「本轮都允许」则在这次回复内，同一工具因同一原因需要授权的操作不再弹卡（按工具与审查原因区分，回复结束即失效，不保存）；「拒绝」、跳过或其他回答都按拒绝，工具返回错误，提示词要求 bot 不换别的工具绕过。停止回复时授权一并取消。
 - 转达与例行任务没有提问通道，需要授权的操作直接拒绝，bot 在回复里说明，等主人在对话里让它做时再执行。
 
 ## 权限
 
-- 发送者身份与工具权限在 `packages/bot` 的 `toolsForSender()` 统一判定：只有主人能使用 harness 相关工具与 bot 间协作、例行任务工具，宿主和插件不能放宽。
+- 发送者身份与工具权限在 `packages/bot` 的 `toolsForSender()` 统一判定：只有主人能使用 harness 相关工具、bot 间协作、例行任务、`bash` 与 `otherAgentMemory`，宿主和插件不能放宽。
 - 应用内对话与主人设置的例行任务固定视为本机主人。以后的连接器按绑定关系判定，非主人只能聊天。
 - `/api/bot` 下的所有接口都要求 Coda Bot 页面请求（`assertAppRequest`）。
 
@@ -112,7 +136,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `POST /api/bot/workbenchResult` | 页面回传本轮 `workbenchCall` 的结果（`callId`，`result` 或 `error`） |
 | `GET /api/bot/list` | 返回 `{ bots, folders }`：bot 与群聊（名称、最近消息、是否正在回复、启动推荐、群聊成员、例行任务、`isDefault`、`avatar`）及分组（只含仍存在的成员）；默认 Coda 不存在时先创建 |
 | `POST /api/bot/create` | 新建 bot（`name`）或群聊（`name` + `members`），可带新建页选定的 `modelId` 与 `thinkingLevel`；新建单个 bot 时随机分配形象头像 |
-| `POST /api/bot/intro` | 按名称生成并保存启动推荐；默认 Coda 返回 400 |
+| `POST /api/bot/intro` | 按名称生成并保存启动推荐，NDJSON 流（`text` 增量、`intro` 结果、`done` / `error`）；默认 Coda 返回 400 |
 | `DELETE /api/bot/remove` | 删除 bot 或群聊及其登记；默认 Coda 返回 403 |
 | `POST /api/bot/timer/save` | 新增或修改例行任务（带 `id` 为修改），返回该 bot 的全部例行任务 |
 | `DELETE /api/bot/timer/remove` | 删除例行任务 |

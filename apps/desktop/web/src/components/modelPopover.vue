@@ -161,9 +161,12 @@ const hoveredDetail = computed(() => {
   };
 });
 
-function normalizeSelectedModel() {
-  const normalized = readNodeModelId(selectedModel.value);
-  if (normalized && normalized !== selectedModel.value) selectedModel.value = normalized;
+// 旧值 ["providerId","modelId"] 规范为模型 ID；不在当前列表里才换成第一个模型。
+// 绑定 v-model 时，defineModel 的写入只通知父组件，同一轮里读回的仍是旧值，所以先算出结果，只写一次。
+function normalizeSelectedModel(items: readonly { modelId: string; value: string }[]) {
+  const current = readNodeModelId(selectedModel.value);
+  const next = items.length && !items.some(item => item.modelId === current) ? items[0]!.value : current;
+  if (next && next !== selectedModel.value) selectedModel.value = next;
 }
 
 function updateOverflowElement(textEl: HTMLElement | null | undefined) {
@@ -276,10 +279,7 @@ function handleVisibleChange(visible: boolean) {
 }
 
 watch([modelChoices, selectedModel], ([items]) => {
-  normalizeSelectedModel();
-  if ((!selectedModel.value || !items.some(item => item.modelId === selectedModel.value)) && items.length) {
-    selectedModel.value = items[0]!.value;
-  }
+  normalizeSelectedModel(items);
   void nextTick(refreshOverflowAnimations);
 }, { immediate: true });
 watch([() => selectedModelChoice.value?.reasoningLevels, reasoningEffort], ([levels, effort]) => {

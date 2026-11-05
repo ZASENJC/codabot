@@ -8,7 +8,7 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { botTools, harnessTools } from "@coda/bot";
+import { botTools, harnessTools, hostTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
 
@@ -34,6 +34,8 @@ const toolLabels: Record<string, string> = {
   web_search: "正在搜索",
   web_fetch: "正在读取网页",
   memory: "正在查看记忆",
+  [hostTools.bash]: "正在运行命令",
+  [hostTools.otherMemory]: "正在读取其他 Agent 的记忆",
 };
 
 function plainText(text: string) {
