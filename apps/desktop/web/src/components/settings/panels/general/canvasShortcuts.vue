@@ -1,10 +1,10 @@
 <template>
   <section class="canvasShortcuts" aria-labelledby="canvasShortcutsTitle">
     <div class="shortcutHeader">
-      <h3 id="canvasShortcutsTitle">工作台快捷键</h3>
+      <span id="canvasShortcutsTitle" class="settingSubTitle">工作台快捷键</span>
       <div class="shortcutActions">
         <el-dropdown trigger="click" @command="changeBindMode" @visibleChange="bindModeVisible = $event">
-          <el-button text size="small" aria-label="快捷键绑定方式">
+          <el-button text aria-label="快捷键绑定方式">
             {{ bindMode === 'listen' ? '按键录制' : '手动填写' }}
             <component :is="bindModeVisible ? IconChevronUp : IconChevronDown" :size="14" aria-hidden="true" />
           </el-button>
@@ -15,19 +15,19 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button text size="small" :icon="IconRestore" @click="resetShortcuts">恢复默认</el-button>
+        <el-button text :icon="IconRestore" @click="resetShortcuts">恢复默认</el-button>
       </div>
     </div>
     <p v-if="bindMode === 'input'" class="description">使用按键代号，如 Ctrl+KeyG / Alt+KeyG；None 表示无需按键，可写 None / Space；留空取消绑定，回车或移开焦点保存。</p>
-    <el-form class="shortcutList">
-      <el-form-item v-for="field in canvasShortcutFields" :key="`${field.id}:${resetKey}`" class="shortcutItem" :error="issues[field.id]">
-        <div class="shortcutRow">
-          <div class="shortcutInfo">
-            <span class="shortcutName">{{ field.label }}</span>
-            <span v-if="field.hold" class="shortcutHint">{{ shortcutDescriptions[field.id] }}</span>
-          </div>
+    <div class="shortcutList">
+      <div v-for="field in canvasShortcutFields" :key="`${field.id}:${resetKey}`" class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">{{ field.label }}</span>
+          <span v-if="field.hold && shortcutDescriptions[field.id]" class="settingRowDesc">{{ shortcutDescriptions[field.id] }}</span>
+          <span v-if="issues[field.id]" class="shortcutError" role="alert">{{ issues[field.id] }}</span>
+        </div>
+        <div class="settingRowControl">
           <keyInput
-            class="shortcutInput"
             :code="generalSettings.canvasShortcuts[field.id]"
             :mode="bindMode"
             :label="`${field.label}快捷键`"
@@ -35,11 +35,35 @@
             :allowNone="field.allowNone"
             @change="setShortcut(field.id, $event)" />
         </div>
-      </el-form-item>
-      <div class="gestureRow"><span>触摸板缩放</span><span class="gestureValue"><icon-hand-two-fingers :size="16" />双指捏合</span></div>
-      <div class="gestureRow"><span>触摸板双指滑动</span><span class="gestureValue"><icon-hand-two-fingers :size="16" />跟随滚轮配置</span></div>
-      <div class="gestureRow"><span>鼠标平移</span><span class="gestureValue"><icon-mouse :size="16" />中键拖动</span></div>
-    </el-form>
+      </div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">触摸板缩放</span>
+        </div>
+        <div class="settingRowControl">
+          <span class="settingTag gestureValue"><icon-hand-two-fingers :size="14" aria-hidden="true" />双指捏合</span>
+        </div>
+      </div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">触摸板双指滑动</span>
+        </div>
+        <div class="settingRowControl">
+          <span class="settingTag gestureValue"><icon-hand-two-fingers :size="14" aria-hidden="true" />跟随滚轮配置</span>
+        </div>
+      </div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">鼠标平移</span>
+        </div>
+        <div class="settingRowControl">
+          <span class="settingTag gestureValue"><icon-mouse :size="14" aria-hidden="true" />中键拖动</span>
+        </div>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -98,97 +122,61 @@ function resetShortcuts() {
 
 <style lang="scss" scoped>
 .canvasShortcuts {
-  container-type: inline-size;
+  min-width: 0;
+  margin-top: var(--uiSpace20);
 
   .shortcutHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--uiSpace12);
     flex-wrap: wrap;
-    margin-bottom: 8px;
 
-    h3 {
+    .settingSubTitle {
       margin: 0;
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--el-text-color-primary);
     }
 
     .shortcutActions {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: var(--uiSpace4);
 
-      .el-button { margin-left: 0; }
-      svg { margin-left: 4px; }
+      .el-button {
+        margin-left: 0;
+      }
+
+      svg {
+        margin-left: var(--uiSpace4);
+      }
     }
   }
 
   .description {
-    margin: 8px 0 12px;
-    font-size: 12px;
-    line-height: 1.6;
-    color: var(--el-text-color-secondary);
+    margin: var(--uiSpace8) 0 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
+
   .shortcutList {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-    gap: 4px 28px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
 
-    .shortcutItem {
-      min-width: 0;
-      margin: 0;
-      padding: 5px 0;
-
-      :deep(.el-form-item__content) { min-width: 0; }
-      :deep(.el-form-item__error) {
-        position: static;
-        padding-top: 4px;
-        line-height: 1.5;
-      }
-
-      .shortcutRow {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        width: 100%;
-        min-height: 32px;
-
-        .shortcutInfo {
-          flex-shrink: 0;
-          max-width: 50%;
-          line-height: 1.5;
-
-          .shortcutName { font-size: 13px; }
-          .shortcutHint {
-            display: block;
-            color: var(--el-text-color-secondary);
-            font-size: 11px;
-          }
-        }
-
-        .shortcutInput { flex: 1; min-width: 0; }
-      }
+    .shortcutError {
+      color: var(--uiDangerText);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      overflow-wrap: anywhere;
     }
 
-    .gestureRow {
-      display: flex;
+    // 右侧留出与快捷键行尾按钮相同的 4 + 28，让这几行与上面的按键帽右边缘对齐。
+    .gestureValue {
+      display: inline-flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      min-height: 42px;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
-
-      .gestureValue { display: inline-flex; align-items: center; gap: 6px; }
+      gap: var(--uiSpace6);
+      padding-right: 32px;
     }
-  }
-
-  @container (max-width: 560px) {
-    .shortcutList { grid-template-columns: minmax(0, 1fr); }
   }
 }
 </style>

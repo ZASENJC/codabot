@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" :title="`编辑技能 · ${skill.displayName}`" width="min(1080px, calc(100vw - 32px))" alignCenter appendToBody :beforeClose="close" @closed="emit('closed')">
+  <el-dialog v-model="visible" width="600px" alignCenter appendToBody :beforeClose="close" @closed="emit('closed')">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-book aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">编辑技能 · {{ skill.displayName }}</span>
+    </template>
     <div class="skillEditor" :aria-busy="filesLoading || fileLoading">
       <el-alert v-if="filesError" :title="filesError" type="error" :closable="false" showIcon />
       <template v-else>
@@ -47,7 +51,7 @@
               v-model="draft"
               class="sourceInput"
               type="textarea"
-              :rows="20"
+              :rows="14"
               resize="none"
               :disabled="fileLoading || saving"
               :aria-label="`${selectedPath} 源码`"
@@ -67,7 +71,7 @@
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconChevronRight, IconFile, IconFilePlus, IconFolder, IconFolderOpen } from "@tabler/icons-vue";
+import { IconBook, IconChevronRight, IconFile, IconFilePlus, IconFolder, IconFolderOpen } from "@tabler/icons-vue";
 import type { Plugin } from "./types";
 
 interface TreeNode {
@@ -316,36 +320,39 @@ async function save() {
 <style lang="scss" scoped>
 .skillEditor {
   display: flex;
-  gap: 16px;
-  min-height: min(60vh, 560px);
+  flex-direction: column;
+  gap: var(--uiSpace12);
 
   .fileTree {
     display: flex;
-    flex: none;
     flex-direction: column;
-    gap: 8px;
-    width: 220px;
+    gap: var(--uiSpace8);
+    width: 100%;
 
     .newFileButton {
-      width: 100%;
+      align-self: flex-end;
       margin-left: 0;
     }
 
     .tree {
+      max-height: 160px;
+      padding: var(--uiSpace6);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
       overflow-y: auto;
     }
 
     .treeItem {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--uiSpace6);
       min-width: 0;
-      font-size: 13px;
+      font-size: var(--uiFontBodySm);
       overflow-wrap: anywhere;
 
       svg {
         flex-shrink: 0;
-        color: var(--el-text-color-secondary);
+        color: var(--uiTextSecondary);
       }
 
       .treeLabel {
@@ -356,25 +363,20 @@ async function save() {
 
       .dirtyMark {
         flex-shrink: 0;
-        color: var(--el-color-warning);
+        color: var(--uiWarningIcon);
       }
     }
   }
 
   .fileEditor {
     display: flex;
-    flex: 1;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--uiSpace8);
     min-width: 0;
   }
 
   .sourceInput {
-    flex: 1;
-
     :deep(textarea) {
-      height: 100%;
-      min-height: min(56vh, 520px);
       font-family: var(--uiFontMono);
       line-height: 1.6;
       tab-size: 2;

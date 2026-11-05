@@ -30,11 +30,19 @@
     </button>
     <div v-else class="fileAttachmentCard" :title="attachment.name"><icon-file-text :size="18" /><span>{{ attachment.name }}</span></div>
     <el-button v-if="removable" class="removeAttachment" circle :disabled="disabled" :aria-label="`移除 ${attachment.name}`" title="移除附件" @click="emit('remove')"><icon-x :size="10" /></el-button>
-    <el-dialog v-model="videoPreviewVisible" :title="attachment.name" width="min(800px, 90vw)" alignCenter appendToBody destroyOnClose>
+    <el-dialog v-model="videoPreviewVisible" width="600px" alignCenter appendToBody destroyOnClose>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="info"><icon-video /></span>
+        <span :id="titleId" :class="titleClass">{{ attachment.name }}</span>
+      </template>
       <video v-if="videoPreviewVisible" class="videoPreview" :src="thumbnailUrl" controls playsinline preload="metadata" />
     </el-dialog>
-    <el-dialog v-model="textPreviewVisible" :title="attachment.name" width="min(720px, 90vw)" alignCenter appendToBody destroyOnClose>
-      <p v-if="textLoading || textError" :role="textError ? 'alert' : 'status'">{{ textLoading ? '正在读取…' : textError }}</p>
+    <el-dialog v-model="textPreviewVisible" width="520px" alignCenter appendToBody destroyOnClose>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge"><icon-file-text /></span>
+        <span :id="titleId" :class="titleClass">{{ attachment.name }}</span>
+      </template>
+      <p v-if="textLoading || textError" class="dialogMessage" :role="textError ? 'alert' : 'status'">{{ textLoading ? '正在读取…' : textError }}</p>
       <pre v-else class="textPreview">{{ textContent }}</pre>
     </el-dialog>
   </div>
@@ -200,12 +208,12 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
 .videoPreview {
   display: block;
   width: 100%;
-  max-height: 70vh;
+  max-height: 60vh;
+  border-radius: var(--uiRadiusMd);
 }
 
 .textPreview {
-  max-height: 60vh;
-  overflow: auto;
+  margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;

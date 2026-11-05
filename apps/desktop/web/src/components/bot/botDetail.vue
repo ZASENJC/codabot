@@ -13,13 +13,18 @@
       <botDetailBody :bot="bot" />
     </aside>
   </div>
-  <el-dialog v-else :modelValue="true" :title="`${bot.name} 的详情`" width="min(520px, 92vw)" alignCenter appendToBody @close="emit('close')">
+  <el-dialog v-else :modelValue="true" width="420px" alignCenter appendToBody @close="emit('close')">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-info-circle /></span>
+      <span :id="titleId" :class="titleClass">{{ bot.name }} 的详情</span>
+      <span v-if="bot.members" class="dialogSubtitle">群聊 · {{ bot.members.length }} 位成员</span>
+    </template>
     <botDetailBody :bot="bot" />
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { IconX } from "@tabler/icons-vue";
+import { IconInfoCircle, IconX } from "@tabler/icons-vue";
 import botAvatar from "./botAvatar.vue";
 import botDetailBody from "./botDetailBody.vue";
 import type { BotSummary } from "./botState";

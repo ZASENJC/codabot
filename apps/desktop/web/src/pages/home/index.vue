@@ -8,7 +8,11 @@
       <projectCarousel :projects="recentProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
     </div>
     <homeDock :items="dockItems" @select="selectDockItem" />
-    <el-dialog v-model="projectsVisible" class="homeSectionDialog" title="项目" width="min(1200px, calc(100vw - 32px))" alignCenter appendToBody>
+    <el-dialog v-model="projectsVisible" class="homeSectionDialog" :title="translate('项目')" width="600px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="brand"><icon-folder aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">{{ translate("项目") }}</span>
+      </template>
       <section class="projectList" aria-label="项目">
         <div class="projectItems">
           <el-card class="projectCard" shadow="never" :bodyStyle="{ padding: '0', height: '100%' }">
@@ -39,13 +43,21 @@
         </div>
       </section>
     </el-dialog>
-    <el-dialog v-if="exploreEnabled" v-model="exploreVisible" class="homeSectionDialog" title="探索" width="min(1200px, calc(100vw - 32px))" alignCenter appendToBody>
+    <el-dialog v-if="exploreEnabled" v-model="exploreVisible" class="homeSectionDialog" :title="translate('探索')" width="600px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="brand"><icon-compass aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">{{ translate("探索") }}</span>
+      </template>
       <div ref="exploreScroll" class="exploreScroll"><explore :scrollElement="exploreScroll" /></div>
     </el-dialog>
     <assetLibraryDialog v-model="assetsVisible" />
     <harnessPicker v-model="harnessPickerVisible" @select="openHarness" />
     <settings v-model="settingsVisible" />
-    <el-dialog v-model="accountDialogVisible" class="accountLoginDialog" :title="isWeb ? '账号' : '账号登录'" width="min(460px, calc(100vw - 32px))" alignCenter appendToBody>
+    <el-dialog v-model="accountDialogVisible" class="accountLoginDialog" :title="isWeb ? '账号' : '账号登录'" width="420px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="brand"><icon-user aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">{{ isWeb ? "账号" : "账号登录" }}</span>
+      </template>
       <webAccount v-if="accountDialogVisible && isWeb" />
       <accountPanel v-else-if="accountDialogVisible" @authenticated="onAccountDialogAuthenticated" @openProviders="onAccountDialogOpenProviders" />
     </el-dialog>
@@ -402,20 +414,40 @@ async function createProject() {
     place-items: center;
   }
 }
-// 项目与探索对话框挂载到 body，样式放在顶层；内容区自带限高滚动。
-.projectList, .exploreScroll {
-  max-height: min(72dvh, calc(100dvh - 160px));
+// 项目与探索对话框挂载到 body，样式放在顶层；探索内容区保留滚动元素供虚拟列表测量。
+.exploreScroll {
+  max-height: min(64dvh, calc(85dvh - 160px));
   overflow-y: auto;
   overscroll-behavior: contain;
+
+  :deep(.explore) {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+
+    .exploreToolbar {
+      gap: 12px;
+
+      h2 { display: none; }
+      .toolbarActions {
+        width: 100%;
+        margin-left: 0;
+
+        .searchInput { flex: 1; width: 0; }
+      }
+    }
+
+    .categoryFilters { margin: 12px 0 16px; }
+  }
 }
 .projectList {
   padding: 4px;
 
   .projectItems {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
     grid-auto-rows: 1fr;
-    gap: 16px;
+    gap: 12px;
 
     .projectCard {
       position: relative;
@@ -428,7 +460,7 @@ async function createProject() {
       .projectLaunch, .projectEntry {
         width: 100%;
         height: 100%;
-        min-height: 224px;
+        min-height: 176px;
         border: 0;
         border-radius: var(--uiRadiusMd);
         background: transparent;

@@ -1,6 +1,10 @@
 <template>
-  <el-dialog v-model="visible" title="工作区全文搜索" width="min(900px, calc(100vw - 32px))" alignCenter appendToBody
+  <el-dialog v-model="visible" title="工作区全文搜索" width="600px" alignCenter appendToBody
     :closeOnClickModal="false" :closeOnPressEscape="!replacing" :showClose="!replacing" @closed="onClosed">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-search aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">工作区全文搜索</span>
+    </template>
     <div class="workspaceSearch">
       <form class="searchControls" @submit.prevent="search">
         <el-input ref="queryInput" v-model="query" placeholder="查找文本（字面匹配）" aria-label="查找文本" :disabled="replacing" clearable />
@@ -18,10 +22,14 @@
         跳过：二进制或不支持的编码 {{ skippedBinary }}，过大文件 {{ skippedLarge }}，工作台 {{ skippedCanvas }}，读取失败 {{ readFailures }}。
       </p>
       <el-alert v-if="issues.length" type="warning" :closable="false" :title="issues.join('；')" />
-      <template v-if="previewing">
+      <template v-if="previewing || replacing">
         <div class="previewHeader">
           <strong>替换预览：{{ selectedFiles.length }} 个文件，{{ selectedMatchCount }} 处</strong>
-          <el-button size="small" :disabled="replacing" @click="previewing = false">返回结果</el-button>
+          <div class="previewActions">
+            <el-button v-if="replacing" size="small" :disabled="replaceCancelled" @click="replaceCancelled = true">停止后续替换</el-button>
+            <el-button v-else size="small" :disabled="replacing" @click="previewing = false">返回结果</el-button>
+            <el-button size="small" type="primary" :loading="replacing" :disabled="!selectedFiles.length || !active || replacing" @click="replaceSelected">确认替换勾选文件</el-button>
+          </div>
         </div>
       </template>
       <div class="searchResults" :aria-busy="searching || replacing">
@@ -51,11 +59,6 @@
         </section>
       </div>
     </div>
-    <template #footer>
-      <el-button v-if="replacing" :disabled="replaceCancelled" @click="replaceCancelled = true">停止后续替换</el-button>
-      <el-button v-else @click="visible = false">关闭</el-button>
-      <el-button v-if="previewing" type="primary" :loading="replacing" :disabled="!selectedFiles.length || !active || replacing" @click="replaceSelected">确认替换勾选文件</el-button>
-    </template>
   </el-dialog>
 </template>
 
@@ -63,6 +66,7 @@
 import axios from "axios";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { ElAlert, ElButton, ElCheckbox, ElDialog, ElInput, type InputInstance } from "element-plus";
+import { IconSearch } from "@tabler/icons-vue";
 import { msg, t, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 
@@ -295,35 +299,80 @@ defineExpose({ open });
 
 <style scoped lang="scss">
 .workspaceSearch {
-  .searchControls, .replaceControls { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-  .searchControls { .el-input { flex: 1; } }
-  .replaceControls { .el-input { flex: 1; } }
-  .searchCounts { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; margin: 8px 0; }
-  .searchStatus { margin: 10px 0; font-size: 13px; }
-  .previewHeader { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+  .searchControls, .replaceControls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+
+    .el-input { flex: 1; min-width: 180px; }
+    .el-button { margin: 0; }
+  }
+  .searchCounts { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); line-height: 1.6; margin: 8px 0; }
+  .searchStatus { margin: 8px 0; font-size: var(--uiFontBodySm); }
+  .previewHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+
+    .previewActions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+
+      .el-button { margin: 0; }
+    }
+  }
   .searchResults {
-    max-height: min(52vh, 560px); overflow: auto; margin-top: 12px; border-top: 1px solid var(--el-border-color-lighter);
+    max-height: min(48vh, 460px);
+    overflow: auto;
+    margin-top: 12px;
+    border-top: 1px solid var(--uiBorderSubtle);
     .fileResult {
-      padding: 10px 0; border-bottom: 1px solid var(--el-border-color-lighter);
-      .fileHeader { display: flex; align-items: center; gap: 10px; padding: 0 8px; font-size: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--uiBorderSubtle);
+      .fileHeader {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 8px;
+        font-size: var(--uiFontLabel);
         .filePath { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
-        .savedStatus { color: var(--el-color-success); }
+        .savedStatus { color: var(--uiSuccessText); }
       }
-      .fileNotice, .fileError { margin: 6px 8px; font-size: 12px; color: var(--el-color-warning); overflow-wrap: anywhere; }
-      .fileError { color: var(--el-color-danger); }
+      .fileNotice, .fileError { margin: 6px 8px; font-size: var(--uiFontLabel); color: var(--uiWarningText); overflow-wrap: anywhere; }
+      .fileError { color: var(--uiDangerText); }
       .matchResult {
-        .matchButton, .matchPreview { display: flex; width: 100%; gap: 10px; padding: 5px 8px; box-sizing: border-box; text-align: left; font: 12px/1.7 var(--uiFontMono); }
-        .matchButton { border: 0; background: transparent; color: var(--el-text-color-primary); cursor: pointer;
-          &:hover { background: var(--el-fill-color-light); }
-          &:focus-visible { outline: 1px solid var(--el-color-primary); }
+        .matchButton, .matchPreview {
+          display: flex;
+          width: 100%;
+          gap: 10px;
+          padding: 5px 8px;
+          box-sizing: border-box;
+          border-radius: var(--uiRadiusSm);
+          text-align: left;
+          font: 12px/1.7 var(--uiFontMono);
+        }
+        .matchButton {
+          border: 0;
+          background: transparent;
+          color: var(--uiTextPrimary);
+          cursor: pointer;
+          &:hover, &:focus-visible { outline: none; background: var(--uiFillDefault); }
           &:disabled { cursor: default; opacity: .6; }
         }
-        .matchPosition { flex-shrink: 0; min-width: 48px; color: var(--el-text-color-secondary); }
+        .matchPosition { flex-shrink: 0; min-width: 48px; color: var(--uiTextSecondary); }
         .matchSnippet, .previewLines { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-        mark { background: var(--el-color-warning-light-5); color: inherit; }
-        .previewLines { flex: 1;
-          .beforeLine { background: var(--el-color-danger-light-9); }
-          .afterLine { background: var(--el-color-success-light-9); }
+        mark { border-radius: 2px; background: var(--uiWarningTint); color: var(--uiWarningText); }
+        .previewLines {
+          flex: 1;
+          .beforeLine { border-radius: 2px; background: var(--uiDangerTint); color: var(--uiDangerText); }
+          .afterLine { border-radius: 2px; background: var(--uiSuccessTint); color: var(--uiSuccessText); }
         }
       }
     }

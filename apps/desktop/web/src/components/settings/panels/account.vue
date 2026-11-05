@@ -3,155 +3,156 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
     <el-alert v-if="notice" :title="notice" type="success" :closable="false" showIcon />
     <div v-if="!loaded && !error && busy" class="loadingState" role="status" aria-live="polite">
-      <span class="loadingBadge">
-        <icon-loader-2 class="loadingSpinner" :size="22" aria-hidden="true" />
-      </span>
-      <p class="loadingText">正在读取账号状态…</p>
+      <icon-loader-2 class="loadingSpinner" :size="18" aria-hidden="true" />
+      <span class="loadingText">正在读取账号状态…</span>
     </div>
     <template v-else-if="loaded">
       <template v-if="enabled">
         <div class="authContent">
           <section v-if="user" class="accountInfo">
-            <div class="userCard">
-              <div class="userIdentity">
-                <span class="userAvatar" aria-hidden="true">{{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}</span>
-                <div class="userSummary">
-                  <div class="userTitleRow">
-                    <h3>{{ user.displayName }}</h3>
-                    <span class="tenantTag">{{ siteName(actualTenant) }}</span>
-                  </div>
-                  <p>{{ user.username }}</p>
+            <div class="userIdentity">
+              <span class="userAvatar" aria-hidden="true">{{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}</span>
+              <div class="userSummary">
+                <div class="userTitleRow">
+                  <h3 class="userName">{{ user.displayName }}</h3>
+                  <span class="settingTag">{{ siteName(actualTenant) }}</span>
                 </div>
-              </div>
-              <div class="accountActions">
-                <el-button text :disabled="busy" @click="load">
-                  <icon-refresh :size="15" aria-hidden="true" />
-                  <span>刷新状态</span>
-                </el-button>
-                <el-button :disabled="busy" @click="switchAccount(actualTenant)">切换账号</el-button>
-                <el-button :loading="busy" @click="logout">退出当前客户端</el-button>
+                <p class="userHandle">{{ user.username }}</p>
               </div>
             </div>
+            <div class="accountActions">
+              <el-button text :disabled="busy" @click="load">
+                <icon-refresh :size="16" aria-hidden="true" />
+                <span>刷新状态</span>
+              </el-button>
+              <el-button :disabled="busy" @click="switchAccount(actualTenant)">切换账号</el-button>
+              <el-button type="danger" :loading="busy" @click="logout">
+                <icon-logout v-if="!busy" :size="16" aria-hidden="true" />
+                <span>退出当前客户端</span>
+              </el-button>
+            </div>
             <div v-if="entitlement" class="entitlementSummary">
-              <div class="entitlementGrid">
-                <div class="entitlementItem">
-                  <span class="entitlementLabel">当前套餐</span>
-                  <strong class="entitlementValue">{{ entitlement.plan.name }} · {{ entitlement.status }}</strong>
+              <div class="settingRow">
+                <div class="settingRowText">
+                  <span class="settingRowTitle">当前套餐</span>
                 </div>
-                <div class="entitlementItem">
-                  <span class="entitlementLabel">额度与模型</span>
-                  <strong class="entitlementValue">
+                <div class="settingRowControl">
+                  <span class="entitlementValue">{{ entitlement.plan.name }} · {{ entitlement.status }}</span>
+                </div>
+              </div>
+              <div class="settingRow">
+                <div class="settingRowText">
+                  <span class="settingRowTitle">额度与模型</span>
+                </div>
+                <div class="settingRowControl">
+                  <span class="entitlementValue">
                     <template v-if="entitlement.quota">
                       剩余 {{ entitlement.quota.remaining }} {{ entitlement.quota.unit }}
                     </template>
                     <template v-else>站点未提供额度信息</template>
                     · {{ entitlement.modelIds.length }} 个可用模型
-                  </strong>
+                  </span>
                 </div>
               </div>
               <div v-if="entitlement.manageUrl || entitlement.rechargeUrl" class="entitlementLinks">
-                <a v-if="entitlement.manageUrl" :href="entitlement.manageUrl" target="_blank" rel="noopener noreferrer">
+                <a v-if="entitlement.manageUrl" class="linkBtn" :href="entitlement.manageUrl" target="_blank" rel="noopener noreferrer">
                   <span>{{ actualTenant === "coda" ? "SSO 账户中心" : "站点控制台" }}</span>
                   <icon-external-link :size="14" aria-hidden="true" />
                 </a>
-                <a v-if="entitlement.rechargeUrl" :href="entitlement.rechargeUrl" target="_blank" rel="noopener noreferrer">
+                <a v-if="entitlement.rechargeUrl" class="linkBtn" :href="entitlement.rechargeUrl" target="_blank" rel="noopener noreferrer">
                   <span>{{ actualTenant === "coda" ? "积分充值 / 钱包" : "前往站点充值" }}</span>
                   <icon-external-link :size="14" aria-hidden="true" />
                 </a>
               </div>
             </div>
           </section>
-          <template v-else-if="pending">
+          <section v-else-if="pending" class="authorizationInfo">
             <div class="authHeader">
-              <span class="authIcon" aria-hidden="true">
-                <icon-loader-2 class="loadingSpinner" :size="20" />
-              </span>
+              <icon-loader-2 class="loadingSpinner" :size="18" aria-hidden="true" />
               <h3 class="authTitle">等待浏览器完成登录</h3>
             </div>
-            <section class="authorizationInfo">
-              <div class="pendingCard">
-                <div v-if="pending.userCode" class="userCodeBox">
-                  <span class="userCodeLabel">设备验证码</span>
-                  <strong class="userCode">{{ pending.userCode }}</strong>
-                </div>
-                <a class="reopenLink" :href="pending.verificationUri" target="_blank" rel="noopener noreferrer">
-                  <span>重新在浏览器打开授权链接</span>
-                  <icon-external-link :size="15" aria-hidden="true" />
-                </a>
+            <div v-if="pending.userCode" class="settingRow">
+              <div class="settingRowText">
+                <span class="settingRowTitle">设备验证码</span>
               </div>
-              <div class="accountActions pendingActions">
-                <el-button type="primary" :loading="busy" @click="poll">检查登录结果</el-button>
-                <el-button :disabled="busy" @click="logout">取消登录</el-button>
+              <div class="settingRowControl">
+                <strong class="userCode">{{ pending.userCode }}</strong>
               </div>
-            </section>
-          </template>
+            </div>
+            <div class="entitlementLinks">
+              <a class="linkBtn" :href="pending.verificationUri" target="_blank" rel="noopener noreferrer">
+                <span>重新在浏览器打开授权链接</span>
+                <icon-external-link :size="14" aria-hidden="true" />
+              </a>
+            </div>
+            <div class="accountActions">
+              <el-button :loading="busy" @click="poll">检查登录结果</el-button>
+              <el-button text :disabled="busy" @click="logout">取消登录</el-button>
+            </div>
+          </section>
           <section v-else class="loginEntry" aria-labelledby="loginEntryTitle">
-            <div class="codaCard">
-              <img class="codaLogo" src="/favicon.svg" alt="" />
-              <h3 id="loginEntryTitle" class="loginTitle">{{ siteName("coda") }}</h3>
-              <el-button class="codaLogin" type="primary" :loading="busy" :disabled="!codaSite?.available" @click="codaSite && quickLogin(codaSite)">
-                {{ codaSite?.available ? "登录" : "暂时不可用" }}
-              </el-button>
+            <div class="settingRow">
+              <div class="codaIdentity">
+                <img class="codaLogo" src="/favicon.svg" alt="" />
+                <span id="loginEntryTitle" class="settingRowTitle">{{ siteName("coda") }}</span>
+              </div>
+              <div class="settingRowControl">
+                <el-button :loading="busy" :disabled="!codaSite?.available" @click="codaSite && quickLogin(codaSite)">
+                  {{ codaSite?.available ? "登录" : "暂时不可用" }}
+                </el-button>
+              </div>
             </div>
             <div v-if="partnerSites.length" class="loginGroup">
-              <p class="divider">其他账号登录</p>
+              <div class="settingSubTitle">其他账号登录</div>
               <div class="partnerSites" role="group" aria-label="其他账号登录">
-                <button
+                <el-button
                   v-for="site in partnerSites"
                   :key="site.id"
-                  type="button"
-                  class="partnerSite"
                   :disabled="busy || !site.available"
                   @click="quickLogin(site)"
                 >
-                  <span class="siteBadge" aria-hidden="true">
-                    <img v-if="siteLogos[site.id]" :src="siteLogos[site.id]" alt="" />
-                    <template v-else>{{ siteName(site.id).slice(0, 1) }}</template>
-                  </span>
-                  <span class="siteName">{{ site.available ? siteName(site.id) : `${siteName(site.id)}（暂时不可用）` }}</span>
-                </button>
+                  <img v-if="siteLogos[site.id]" class="siteLogo" :src="siteLogos[site.id]" alt="" />
+                  <span>{{ site.available ? siteName(site.id) : `${siteName(site.id)}（暂时不可用）` }}</span>
+                </el-button>
               </div>
             </div>
             <div class="loginGroup">
-              <p class="divider">或离线使用</p>
-              <button type="button" class="offlineProviderBtn" @click="openOfflineProviders">
-                <span class="offlineBadge" aria-hidden="true">
-                  <icon-server-cog :size="16" />
-                </span>
-                <span class="offlinePrimary">离线模式 · 自定义供应商</span>
-                <icon-arrow-right class="offlineArrow" :size="16" aria-hidden="true" />
-              </button>
+              <div class="settingSubTitle">或离线使用</div>
+              <div class="partnerSites">
+                <el-button @click="openOfflineProviders">
+                  <icon-server-cog :size="16" aria-hidden="true" />
+                  <span>离线模式 · 自定义供应商</span>
+                </el-button>
+              </div>
             </div>
           </section>
         </div>
         <footer v-if="user" class="siteFooter">
-          <p class="siteTitle">切换账号渠道</p>
+          <div class="settingSubTitle">切换账号渠道</div>
           <div class="siteSwitcher" role="group" aria-label="切换站点">
             <el-button
               v-for="site in displaySites.filter(item => item.id !== actualTenant)"
               :key="site.id"
-              class="siteSwitchBtn"
               :disabled="busy || !site.available"
               @click="changeSite(site.id)"
             >
-              <span class="siteSwitchName">{{ siteName(site.id) }}</span>
-              <span v-if="!site.available" class="siteUnavailable">暂时不可用</span>
+              <span>{{ site.available ? siteName(site.id) : `${siteName(site.id)}（暂时不可用）` }}</span>
             </el-button>
           </div>
         </footer>
       </template>
       <div v-else class="disabledAccount">
         <el-alert title="此客户端尚未配置账号服务" type="info" :closable="false" />
-        <div class="disabledActions">
+        <div class="accountActions">
           <el-button :disabled="busy" @click="load">重试连接</el-button>
-          <el-button type="primary" @click="openOfflineProviders">配置离线自定义供应商</el-button>
+          <el-button @click="openOfflineProviders">配置离线自定义供应商</el-button>
         </div>
       </div>
     </template>
     <div v-else-if="!busy" class="disabledAccount">
-      <div class="disabledActions">
+      <div class="accountActions">
         <el-button @click="load">重新加载账号状态</el-button>
-        <el-button type="primary" @click="openOfflineProviders">配置离线自定义供应商</el-button>
+        <el-button @click="openOfflineProviders">配置离线自定义供应商</el-button>
       </div>
     </div>
   </div>
@@ -159,7 +160,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconArrowRight, IconExternalLink, IconLoader2, IconRefresh, IconServerCog } from "@tabler/icons-vue";
+import { IconExternalLink, IconLoader2, IconLogout, IconRefresh, IconServerCog } from "@tabler/icons-vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
 import { selectSite, selectedSite } from "@/lib/cloudClient";
@@ -478,279 +479,158 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 16px;
+  gap: var(--uiSpace16);
   width: 100%;
-  min-height: 200px;
+  min-width: 0;
 
   > .el-alert {
     width: 100%;
-    flex-shrink: 0;
-    max-height: 76px;
     border-radius: var(--uiRadiusMd);
-    overflow-y: auto;
   }
 
   .loadingState {
     display: flex;
-    flex: 1;
-    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 12px;
-    min-height: 220px;
-    padding: 24px 16px;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-
-    .loadingBadge {
-      display: grid;
-      place-items: center;
-      width: 44px;
-      height: 44px;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiBrandTint);
-      color: var(--uiBrandText);
-    }
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace12) 0;
+    color: var(--uiTextSecondary);
 
     .loadingText {
-      margin: 0;
-      color: var(--uiTextSecondary);
       font-size: var(--uiFontBodySm);
       line-height: var(--uiLineBodySm);
     }
   }
 
   .loadingSpinner {
+    flex-shrink: 0;
+    color: var(--uiBrandText);
     animation: accountSpin 1s linear infinite;
   }
 
-  .authContent {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    gap: 16px;
-    min-height: 0;
-    overflow-x: hidden;
-    overflow-y: auto;
-  }
-
-  .authHeader {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 14px 16px;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-
-    .authIcon {
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
-      width: 40px;
-      height: 40px;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiBrandTint);
-      color: var(--uiBrandText);
-    }
-
-    .authTitle {
-      margin: 0;
-      color: var(--uiTextPrimary);
-      font-size: var(--uiFontTitle);
-      font-weight: 600;
-      line-height: var(--uiLineTitle);
-    }
-  }
-
+  .authContent,
   .accountInfo,
   .authorizationInfo {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 14px;
+    gap: var(--uiSpace12);
     width: 100%;
+    min-width: 0;
+  }
 
-    p {
+  .authHeader {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+
+    .authTitle {
       margin: 0;
-      line-height: 1.6;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontTitleSm);
+      font-weight: 600;
+      line-height: var(--uiLineTitleSm);
     }
   }
 
-  .userCard {
+  .userIdentity {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 14px;
-    padding: 16px;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
+    gap: var(--uiSpace12);
+    min-width: 0;
 
-    .userIdentity {
+    .userAvatar {
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      width: 40px;
+      aspect-ratio: 1;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrandTint);
+      color: var(--uiBrandText);
+      font-size: var(--uiFontTitle);
+      font-weight: 600;
+      line-height: var(--uiLineTitle);
+    }
+
+    .userSummary {
       display: flex;
-      align-items: center;
-      gap: 12px;
+      flex-direction: column;
+      gap: var(--uiSpace2);
       min-width: 0;
 
-      .userAvatar {
-        display: grid;
-        place-items: center;
-        flex-shrink: 0;
-        width: 42px;
-        height: 42px;
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-        font-size: var(--uiFontTitle);
-        font-weight: 600;
-      }
-
-      .userSummary {
+      .userTitleRow {
         display: flex;
-        flex-direction: column;
-        gap: 4px;
-        min-width: 0;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--uiSpace8);
 
-        .userTitleRow {
-          display: flex;
-          align-items: center;
-          flex-wrap: wrap;
-          gap: 8px;
-
-          h3 {
-            margin: 0;
-            color: var(--uiTextPrimary);
-            font-size: var(--uiFontTitle);
-            font-weight: 600;
-            line-height: var(--uiLineTitle);
-          }
-
-          .tenantTag {
-            display: inline-flex;
-            align-items: center;
-            padding: 2px 8px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiBrandTint);
-            color: var(--uiBrandText);
-            font-size: var(--uiFontCaption);
-            font-weight: 500;
-            line-height: var(--uiLineCaption);
-          }
-        }
-
-        p {
-          color: var(--uiTextSecondary);
-          font-size: var(--uiFontBodySm);
+        .userName {
+          margin: 0;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontTitle);
+          font-weight: 600;
+          line-height: var(--uiLineTitle);
           overflow-wrap: anywhere;
         }
       }
+
+      .userHandle {
+        margin: 0;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+        overflow-wrap: anywhere;
+      }
     }
   }
 
-  .pendingCard {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 16px;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-
-    .userCodeBox {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-
-      .userCodeLabel {
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-      }
-
-      .userCode {
-        color: var(--uiTextPrimary);
-        font-size: 24px;
-        font-weight: 600;
-        letter-spacing: 3px;
-        font-variant-numeric: tabular-nums;
-      }
-    }
-
-    .reopenLink {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--uiBrandText);
-      font-size: var(--uiFontBodySm);
-      font-weight: 500;
-      text-decoration: none;
-
-      &:hover {
-        text-decoration: underline;
-      }
-    }
+  .userCode {
+    color: var(--uiTextPrimary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontTitle);
+    font-weight: 600;
+    line-height: var(--uiLineTitle);
+    letter-spacing: var(--uiSpace2);
+    font-variant-numeric: tabular-nums;
   }
 
   .entitlementSummary {
     display: flex;
     flex-direction: column;
-    gap: 14px;
     width: 100%;
-    padding: 16px;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
+    min-width: 0;
 
-    .entitlementGrid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px;
-
-      .entitlementItem {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        padding: 10px 12px;
-        border-radius: var(--uiRadiusSm);
-        background: var(--uiFillDefault);
-
-        .entitlementLabel {
-          color: var(--uiTextSecondary);
-          font-size: var(--uiFontLabel);
-          line-height: var(--uiLineLabel);
-        }
-
-        .entitlementValue {
-          color: var(--uiTextPrimary);
-          font-size: var(--uiFontBodySm);
-          font-weight: 500;
-          line-height: var(--uiLineBodySm);
-          font-variant-numeric: tabular-nums;
-        }
-      }
+    .entitlementValue {
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
     }
+  }
 
-    .entitlementLinks {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
+  .entitlementLinks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8) var(--uiSpace16);
+    padding-top: var(--uiSpace8);
+  }
 
-      a {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 6px 12px;
-        border-radius: var(--uiRadiusSm);
-        background: var(--uiFillDefault);
-        color: var(--uiBrandText);
-        font-size: var(--uiFontBodySm);
-        font-weight: 500;
-        text-decoration: none;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+  .linkBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    color: var(--uiBrandText);
+    font-size: var(--uiFontBodySm);
+    font-weight: 500;
+    line-height: var(--uiLineBodySm);
+    text-decoration: none;
 
-        &:hover {
-          background: var(--uiFillStrong);
-        }
-      }
+    &:hover,
+    &:focus-visible {
+      outline: 0;
+      text-decoration: underline;
     }
   }
 
@@ -758,305 +638,101 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--uiSpace8);
 
     .el-button {
       margin-left: 0;
     }
-  }
 
-  .pendingActions {
-    align-items: stretch;
-
-    .el-button {
-      min-height: 40px;
-      border-radius: var(--uiRadiusMd);
-    }
-
-    .el-button:first-child {
-      flex: 1;
+    :deep(.el-button > span) {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
     }
   }
 
   .loginEntry {
     display: flex;
     flex-direction: column;
-    gap: 24px;
-    padding-top: 12px;
+    gap: var(--uiSpace12);
+    min-width: 0;
 
-    .codaCard {
+    .codaIdentity {
       display: flex;
       align-items: center;
-      gap: 16px;
-      padding: 20px;
-      border-radius: var(--uiRadiusLg);
-      background: var(--uiBrandTint);
+      gap: var(--uiSpace8);
+      min-width: 0;
 
       .codaLogo {
         flex-shrink: 0;
-        width: 52px;
-        height: 52px;
-        border-radius: var(--uiRadiusMd);
-        box-shadow: var(--uiShadowNode);
-      }
-
-      .loginTitle {
-        flex: 1;
-        min-width: 0;
-        margin: 0;
-        color: var(--uiTextPrimary);
-        font-size: var(--uiFontHeading);
-        font-weight: 650;
-        line-height: var(--uiLineHeading);
-      }
-
-      .codaLogin {
-        flex-shrink: 0;
-        min-width: 112px;
-        min-height: 44px;
-        margin: 0;
-        border-radius: var(--uiRadiusFull);
-        font-size: var(--uiFontBody);
-        font-weight: 600;
+        width: 24px;
+        aspect-ratio: 1;
+        border-radius: var(--uiRadiusSm);
       }
     }
 
     .loginGroup {
       display: flex;
       flex-direction: column;
-      gap: 12px;
-    }
-
-    .divider {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin: 0;
-      color: var(--uiTextTertiary);
-      font-size: var(--uiFontCaption);
-      line-height: var(--uiLineCaption);
-
-      &::before,
-      &::after {
-        content: "";
-        flex: 1;
-        height: 1px;
-        background: var(--uiBorderSubtle);
-      }
+      gap: var(--uiSpace8);
+      min-width: 0;
     }
 
     .partnerSites {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
-      gap: 8px;
-    }
-
-    .partnerSite {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      justify-content: center;
-      gap: 8px;
-      min-width: 0;
-      min-height: 40px;
-      margin: 0;
-      padding: 8px 12px;
-      border: 0;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
-      color: var(--uiTextPrimary);
-      font: inherit;
-      font-size: var(--uiFontBodySm);
-      font-weight: 500;
-      cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      gap: var(--uiSpace8);
 
-      .siteBadge {
-        display: grid;
-        place-items: center;
+      .el-button {
+        margin-left: 0;
+      }
+
+      :deep(.el-button > span) {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+      }
+
+      .siteLogo {
         flex-shrink: 0;
-        width: 22px;
-        height: 22px;
+        width: 16px;
+        aspect-ratio: 1;
         border-radius: var(--uiRadiusSm);
-        background: var(--uiFillStrong);
-        font-size: var(--uiFontCaption);
-        overflow: hidden;
-
-        img {
-          display: block;
-          width: 100%;
-          height: 100%;
-          object-fit: cover;
-        }
-      }
-
-      .siteName {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      &:hover:not(:disabled) {
-        background: var(--uiFillDefault);
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--uiBrand);
-        outline-offset: 2px;
-      }
-
-      &:disabled {
-        opacity: 0.45;
-        cursor: not-allowed;
-      }
-    }
-
-    .offlineProviderBtn {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      width: 100%;
-      min-height: 44px;
-      margin: 0;
-      padding: 6px 14px 6px 6px;
-      border: 0;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillSubtle);
-      color: var(--uiTextPrimary);
-      font: inherit;
-      text-align: left;
-      cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-
-      .offlineBadge {
-        display: grid;
-        place-items: center;
-        flex-shrink: 0;
-        width: 32px;
-        height: 32px;
-        border-radius: var(--uiRadiusSm);
-        background: var(--uiFillDefault);
-        color: var(--uiTextSecondary);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
-          color var(--uiDurationFast) var(--uiEaseStandard);
-      }
-
-      .offlinePrimary {
-        flex: 1;
-        min-width: 0;
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontBodySm);
-        font-weight: 500;
-        line-height: var(--uiLineBodySm);
-      }
-
-      .offlineArrow {
-        flex-shrink: 0;
-        color: var(--uiTextTertiary);
-        transition: transform var(--uiDurationFast) var(--uiEaseStandard),
-          color var(--uiDurationFast) var(--uiEaseStandard);
-      }
-
-      &:hover,
-      &:focus-visible {
-        outline: none;
-        background: var(--uiFillDefault);
-
-        .offlineBadge {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-        }
-
-        .offlinePrimary,
-        .offlineArrow {
-          color: var(--uiBrandText);
-        }
-
-        .offlineArrow {
-          transform: translateX(2px);
-        }
+        object-fit: cover;
       }
     }
   }
 
   .siteFooter {
     display: flex;
-    flex-shrink: 0;
     flex-direction: column;
-    gap: 10px;
-    padding-top: 4px;
+    gap: var(--uiSpace8);
+    min-width: 0;
 
-    > * {
-      flex-shrink: 0;
+    .settingSubTitle {
+      margin: var(--uiSpace8) 0 0;
     }
-  }
-
-  .siteTitle {
-    margin: 0;
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontLabel);
-    font-weight: 500;
   }
 
   .siteSwitcher {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
 
-  .siteSwitchBtn {
-    min-width: 0;
-    min-height: 38px;
-    height: auto;
-    margin: 0;
-    padding: 8px 10px;
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiFillSubtle);
-    color: var(--uiTextPrimary);
-    font-weight: 500;
-    line-height: 1.4;
-    white-space: normal;
-    overflow-wrap: anywhere;
-
-    :deep(> span) {
-      flex-direction: column;
-      gap: 2px;
-      min-width: 0;
-      max-width: 100%;
-    }
-
-    .siteUnavailable {
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontCaption);
-      font-weight: 400;
+    .el-button {
+      margin-left: 0;
     }
   }
 
   .disabledAccount {
     display: flex;
-    flex: 1;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
+    align-items: flex-start;
+    gap: var(--uiSpace12);
     width: 100%;
-    min-height: 180px;
-    padding: 20px;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-
-    .disabledActions {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 8px;
-    }
-  }
-
-  @media (max-width: 480px) {
-    .siteSwitcher {
-      grid-template-columns: 1fr;
-    }
+    min-width: 0;
   }
 }
 

@@ -172,7 +172,7 @@ async function pick(mode: AppMode) {
     background: var(--uiMaterialGlass);
     box-shadow: var(--uiShadowFloat);
     backdrop-filter: blur(18px);
-    transition: transform 640ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    transition: transform 640ms var(--uiEaseSpring);
   }
 
   // 指向哪一半：它展开到 62%，内容跟着移到可见区域中央并放大，另一半退暗。

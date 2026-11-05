@@ -1,30 +1,28 @@
 <template>
   <div class="privacy">
-    <section class="settingSection" aria-labelledby="collectionTitle">
-      <div class="settingHeader">
-        <h3 id="collectionTitle">匿名使用统计</h3>
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span id="collectionTitle" class="settingRowTitle">匿名使用统计</span>
+        <span class="settingRowDesc">统计不包含提示词、对话、文件内容、项目名称、路径、账号或密钥。</span>
+      </div>
+      <div class="settingRowControl">
         <el-switch
           :modelValue="privacySettings.dataCollectionEnabled"
-          aria-label="匿名使用统计"
-          @change="(value) => settings.privacy = { ...privacySettings, dataCollectionEnabled: value === true }" />
+          aria-labelledby="collectionTitle"
+          @change="value => settings.privacy = { ...privacySettings, dataCollectionEnabled: value === true }" />
       </div>
-    </section>
+    </div>
 
-    <section class="settingSection" aria-labelledby="metricsTitle">
-      <h3 id="metricsTitle">统计内容</h3>
-      <dl class="metricList">
-        <div v-for="metric in metrics" :key="metric.label" class="metricItem">
-          <dt>{{ metric.label }}</dt>
-          <dd>{{ metric.description }}</dd>
-        </div>
-      </dl>
-      <p class="description">统计不包含提示词、对话、文件内容、项目名称、路径、账号或密钥。</p>
-    </section>
+    <div id="metricsTitle" class="settingSubTitle">统计内容</div>
+    <dl class="metricList" aria-labelledby="metricsTitle">
+      <div v-for="metric in metrics" :key="metric.label" class="settingRow metricRow">
+        <dt class="settingRowTitle metricLabel">{{ metric.label }}</dt>
+        <dd class="settingRowDesc metricValue">{{ metric.description }}</dd>
+      </div>
+    </dl>
 
-    <section class="settingSection" aria-labelledby="anonymousIdTitle">
-      <h3 id="anonymousIdTitle">匿名 ID</h3>
-      <code class="anonymousId">{{ privacySettings.anonymousId || "开启后自动生成" }}</code>
-    </section>
+    <div id="anonymousIdTitle" class="settingSubTitle">匿名 ID</div>
+    <code class="anonymousId" aria-labelledby="anonymousIdTitle">{{ privacySettings.anonymousId || "开启后自动生成" }}</code>
   </div>
 </template>
 
@@ -47,63 +45,53 @@ const metrics = [
 .privacy {
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  padding: 0 4px 8px;
+  min-width: 0;
 
-  .settingSection {
+  .metricList {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
+    margin: 0;
 
-    h3 {
-      margin: 0 0 12px;
-      color: var(--el-text-color-primary);
-      font-size: 14px;
-      font-weight: 600;
-    }
-
-    .settingHeader {
-      display: flex;
-      align-items: center;
+    .metricRow {
       justify-content: space-between;
-      gap: 12px;
+      min-height: 44px;
+      padding: var(--uiSpace8) 0;
 
-      h3 { margin: 0; }
-    }
+      .metricLabel {
+        flex-shrink: 0;
+      }
 
-    .description {
-      margin: 8px 0 0;
-      color: var(--el-text-color-secondary);
-      font-size: 13px;
-      line-height: 1.6;
-    }
-
-    .metricList {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      margin: 0;
-
-      .metricItem {
-        display: grid;
-        grid-template-columns: 88px minmax(0, 1fr);
-        gap: 12px;
-        font-size: 13px;
-        line-height: 1.6;
-
-        dt { color: var(--el-text-color-regular); }
-        dd { margin: 0; color: var(--el-text-color-secondary); }
+      .metricValue {
+        margin: 0;
+        text-align: right;
       }
     }
+  }
 
-    .anonymousId {
-      display: block;
-      padding: 10px 12px;
-      border-radius: var(--el-border-radius-base);
-      background: var(--el-fill-color-light);
-      color: var(--el-text-color-regular);
-      overflow-wrap: anywhere;
-      user-select: text;
-      font-family: monospace;
-      font-size: 12px;
+  .anonymousId {
+    display: block;
+    margin-top: var(--uiSpace4);
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  @media (max-width: 640px) {
+    .metricList .metricRow {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: var(--uiSpace2);
+
+      .metricValue {
+        text-align: left;
+      }
     }
   }
 }

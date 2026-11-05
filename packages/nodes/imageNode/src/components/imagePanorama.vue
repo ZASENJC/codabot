@@ -11,7 +11,7 @@
   </el-dropdown>
   <el-dialog
     v-model="visible"
-    class="panoramaDialog"
+    class="panoramaDialog wideDialog"
     :title="`预览${mode === 'sphere' ? '720°全景图' : '360°环绕图'}`"
     width="80%"
     alignCenter

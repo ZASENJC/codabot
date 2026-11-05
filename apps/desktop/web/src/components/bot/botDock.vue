@@ -208,7 +208,6 @@ function pinLeaving(element: Element) {
 
 <style scoped lang="scss">
 .botDock {
-  --spring: cubic-bezier(0.34, 1.36, 0.64, 1);
   --sidePad: 84px;
   position: relative;
   display: flex;
@@ -269,13 +268,13 @@ function pinLeaving(element: Element) {
 }
 
 // 牌进出：从下方浮起，离场时缩小淡出，其余的牌弹性补位。
-.card-enter-active, .card-leave-active, .card-move { transition: opacity 280ms var(--uiEaseStandard), transform 460ms var(--spring); }
+.card-enter-active, .card-leave-active, .card-move { transition: opacity 280ms var(--uiEaseStandard), transform 460ms var(--uiEaseSpring); }
 .card-leave-active { position: absolute; }
 .card-enter-from { opacity: 0; transform: translateY(28px) scale(0.9); }
 .card-leave-to { opacity: 0; transform: scale(0.8); }
 
 // 分组展开：成员从这叠牌后面依次滑出；收起时收回去。
-.spread-enter-active, .spread-leave-active, .spread-move { transition: opacity 260ms var(--uiEaseStandard), transform 480ms var(--spring); }
+.spread-enter-active, .spread-leave-active, .spread-move { transition: opacity 260ms var(--uiEaseStandard), transform 480ms var(--uiEaseSpring); }
 .spread-enter-active { transition-delay: calc(var(--index) * 40ms); }
 .spread-leave-active { position: absolute; }
 .spread-enter-from, .spread-leave-to { opacity: 0; transform: translateX(-56px) scale(0.86) rotate(-6deg); }

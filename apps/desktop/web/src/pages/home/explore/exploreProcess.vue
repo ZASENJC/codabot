@@ -3,24 +3,18 @@
     v-model="visible"
     class="exploreProcessDialog"
     :title="title || '制作过程'"
-    width="min(1440px, 96vw)"
+    width="600px"
     alignCenter
     appendToBody
     destroyOnClose
     :closeOnClickModal="!busy"
     :closeOnPressEscape="!busy"
-    :showClose="false"
+    :showClose="!busy"
     @opened="fitCanvas">
-    <template #header="{ titleId }">
-      <div class="processHeader">
-        <el-button class="headerButton" text :icon="IconArrowLeft" :disabled="busy" aria-label="返回作品详情" title="返回作品详情" @click="visible = false" />
-        <div class="processTitle">
-          <h2 :id="titleId" :title="title || '制作过程'">{{ title || "制作过程" }}</h2>
-          <span class="readOnlyLabel"><icon-lock :size="12" aria-hidden="true" />只读</span>
-        </div>
-        <div class="processHeaderActions"><slot name="footer" /></div>
-        <el-button class="headerButton" text :icon="IconX" :disabled="busy" aria-label="关闭制作过程" title="关闭制作过程" @click="visible = false" />
-      </div>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="brand"><icon-layers-intersect aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass" :title="title || '制作过程'">{{ title || "制作过程" }}</span>
+      <span class="dialogSubtitle"><icon-lock :size="12" aria-hidden="true" /> 只读</span>
     </template>
     <div class="processPreview">
       <div
@@ -95,7 +89,7 @@
           <template #node-processGroup="nodeProps">
             <groupNode v-bind="nodeProps" readOnly />
           </template>
-          <background :gap="16" patternColor="var(--el-border-color)" />
+          <background :gap="16" patternColor="var(--uiBorderDefault)" />
           <panel v-if="process.canvases.length > 1" class="canvasSelectPanel" position="top-left">
             <el-select v-model="canvasId" class="canvasSelect" aria-label="选择制作工作台">
               <template #prefix><icon-layers-intersect :size="15" aria-hidden="true" /></template>
@@ -111,7 +105,11 @@
           </panel>
         </vue-flow>
       </div>
+      <slot />
     </div>
+    <template #footer>
+      <slot name="footer" />
+    </template>
   </el-dialog>
 </template>
 
@@ -119,7 +117,7 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import { VueFlow, Panel, type Node, type Edge, type VueFlowStore, type XYPosition } from "@vue-flow/core";
 import { Background } from "@vue-flow/background";
-import { IconArrowLeft, IconFileText, IconFocusCentered, IconLayersIntersect, IconLock, IconMinus, IconMusic, IconPhoto, IconPlus, IconVideo, IconX } from "@tabler/icons-vue";
+import { IconFileText, IconFocusCentered, IconLayersIntersect, IconLock, IconMinus, IconMusic, IconPhoto, IconPlus, IconVideo } from "@tabler/icons-vue";
 import nodeSkeleton from "@coda/nodes-scaffold/nodeSkeleton";
 import videoPlayer from "@coda/node-video/videoPlayer";
 import markdownPreview from "@coda/node-text/markdownPreview";
@@ -247,104 +245,38 @@ function fitCanvas() {
 
 <style lang="scss">
 .exploreProcessDialog.el-dialog {
-  display: flex;
-  flex-direction: column;
-  height: 90dvh;
-  max-height: calc(100dvh - 20px);
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: calc(var(--uiRadiusSm) * 2.5);
-
-  .el-dialog__header {
-    flex-shrink: 0;
-    margin: 0;
-    padding: 0;
-    border-bottom: 1px solid var(--el-border-color-lighter);
-
-    .processHeader {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      min-height: 62px;
-      padding: 10px 16px;
-
-      .headerButton {
-        flex-shrink: 0;
-        width: 32px;
-        height: 32px;
-        margin: 0;
-        padding: 0;
-        color: var(--el-text-color-secondary);
-        font-size: 18px;
-      }
-
-      .processTitle {
-        display: flex;
-        flex: 1;
-        align-items: center;
-        gap: 10px;
-        min-width: 0;
-
-        h2 {
-          overflow: hidden;
-          margin: 0;
-          font-size: 15px;
-          font-weight: 500;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-
-        .readOnlyLabel {
-          display: inline-flex;
-          flex-shrink: 0;
-          align-items: center;
-          gap: 5px;
-          padding: 3px 6px;
-          border-radius: 6px;
-          background: var(--el-fill-color-light);
-          color: var(--el-text-color-secondary);
-          font-size: 11px;
-          white-space: nowrap;
-        }
-      }
-
-      .processHeaderActions { flex-shrink: 0; min-width: 0; max-width: 50%; }
-    }
-  }
-
-  .el-dialog__body {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-    padding: 0;
-    overflow: hidden;
+  .dialogSubtitle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace4);
   }
 
   .processPreview {
     display: flex;
-    flex: 1;
     flex-direction: column;
+    gap: var(--uiSpace12);
     min-width: 0;
     min-height: 0;
 
     .processCanvas {
       position: relative;
-      flex: 1;
-      min-height: 240px;
-      background: var(--el-bg-color);
+      height: min(50dvh, 420px);
+      min-height: 260px;
+      overflow: hidden;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgCanvas);
 
       .vue-flow__node { cursor: grab; }
 
       .canvasSelectPanel {
-        margin: 16px;
+        margin: 12px;
         .canvasSelect {
           width: min(190px, 50vw);
           .el-select__wrapper {
-            min-height: 36px;
-            border-radius: 10px;
-            background: var(--el-bg-color-overlay);
-            box-shadow: 0 0 0 1px var(--el-border-color-lighter), 0 4px 14px rgb(0 0 0 / 4%);
+            min-height: 32px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiMaterialGlass);
+            box-shadow: var(--uiShadowFloat);
           }
         }
       }
@@ -353,16 +285,15 @@ function fitCanvas() {
         display: flex;
         align-items: center;
         gap: 2px;
-        margin: 16px;
-        padding: 3px 4px;
-        border: 1px solid var(--el-border-color-lighter);
-        border-radius: 10px;
-        background: var(--el-bg-color-overlay);
-        box-shadow: 0 4px 14px rgb(0 0 0 / 4%);
+        margin: 12px;
+        padding: 4px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiMaterialGlass);
+        box-shadow: var(--uiShadowFloat);
 
-        .viewportButton { width: 28px; height: 28px; margin: 0; padding: 0; color: var(--el-text-color-secondary); font-size: 16px; }
-        .toolSeparator { width: 1px; height: 14px; margin: 0 4px; background: var(--el-border-color); }
-        .zoomLabel { min-width: 42px; color: var(--el-text-color-secondary); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+        .viewportButton { width: 28px; height: 28px; margin: 0; padding: 0; color: var(--uiTextSecondary); font-size: 16px; }
+        .toolSeparator { width: 1px; height: 14px; margin: 0 4px; background: var(--uiBorderDefault); }
+        .zoomLabel { min-width: 42px; color: var(--uiTextSecondary); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
       }
 
       .processNodeView {
@@ -373,7 +304,7 @@ function fitCanvas() {
           top: calc(100% + 12px);
           left: 50%;
           z-index: 2;
-          width: 660px;
+          width: min(480px, calc(100vw - 80px));
           max-height: 360px;
           overflow: auto;
           transform: translateX(-50%);
@@ -381,7 +312,7 @@ function fitCanvas() {
 
           .nodeDetailSection {
             + .nodeDetailSection { margin-top: 16px; }
-            h3 { margin: 0 0 8px; color: var(--el-text-color-secondary); font-size: 12px; font-weight: 500; }
+            h3 { margin: 0 0 8px; color: var(--uiTextSecondary); font-size: 12px; font-weight: 500; }
           }
         }
         .processNode {
@@ -390,7 +321,7 @@ function fitCanvas() {
             width: 100%;
             max-height: 240px;
             object-fit: contain;
-            border-radius: var(--el-border-radius-base);
+            border-radius: var(--uiRadiusSm);
           }
           .nodeAudio { display: block; width: 100%; }
           .nodeText {
@@ -405,20 +336,7 @@ function fitCanvas() {
     }
   }
 
-  @media (max-width: 600px) {
-    .el-dialog__header .processHeader {
-      gap: 6px;
-      padding: 10px;
-      .processTitle { gap: 6px; h2 { font-size: 14px; } }
-    }
-    .processPreview .processCanvas {
-      .canvasSelectPanel,
-      .viewportActions { margin: 12px; }
-    }
-  }
-
   @media (pointer: coarse) {
-    .el-dialog__header .processHeader .headerButton { width: 40px; height: 40px; }
     .processPreview .processCanvas .viewportActions .viewportButton { width: 40px; height: 40px; }
   }
 }

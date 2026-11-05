@@ -1,9 +1,13 @@
 <template>
-  <el-dialog v-model="visible" title="默认打开方式" width="min(660px, calc(100vw - 32px))" alignCenter appendToBody>
+  <el-dialog v-model="visible" width="520px" alignCenter appendToBody>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">默认打开方式</span>
+    </template>
     <div class="extensionAssociations" v-loading="loading">
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <el-table :data="rows" maxHeight="420" emptyText="暂无已安装的文件扩展或默认关联">
-        <el-table-column label="文件类型" width="140">
+      <el-table :data="rows" emptyText="暂无已安装的文件扩展或默认关联">
+        <el-table-column label="文件类型" width="120">
           <template #default="{ row }">{{ row.suffix === 'canvasNode' ? '工作台节点' : `.${row.suffix}` }}</template>
         </el-table-column>
         <el-table-column label="默认扩展">
@@ -17,13 +21,13 @@
         </el-table-column>
       </el-table>
     </div>
-    <template #footer><el-button @click="visible = false">完成</el-button></template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
-import { ElAlert, ElButton, ElDialog, ElMessage, ElOption, ElSelect, ElTable, ElTableColumn } from "element-plus";
+import { ElAlert, ElDialog, ElMessage, ElOption, ElSelect, ElTable, ElTableColumn } from "element-plus";
+import { IconSettings } from "@tabler/icons-vue";
 import { extensionAssociations, listExtensions, setExtensionAssociation, type InstalledExtension } from "@/pages/workspace/panels/document/extensions";
 
 const visible = defineModel<boolean>({ required: true });

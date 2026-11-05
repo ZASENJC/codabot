@@ -1,7 +1,7 @@
 import { reducedMotion } from "@/pages/home/dockMotion";
 
-const standard = "cubic-bezier(0.2, 0, 0, 1)";
-const spring = "cubic-bezier(0.34, 1.36, 0.64, 1)";
+// 曲线读取全局 token（规范 §9.4），不在 JS 里另写。
+const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const exit = "cubic-bezier(0.4, 0, 0.9, 0.3)";
 
 // 切换动画的起点：触发按钮中心；covered 表示首页分屏已经铺满画面，只让卡牌浮起；undefined 撤销未用上的起点。
@@ -31,7 +31,7 @@ export function riseIn(root: Element, delay = 0) {
   if (reducedMotion()) return;
   root.querySelectorAll<HTMLElement>("[data-rise]").forEach((node, index) => node.animate(
     [{ opacity: 0, transform: "translateY(28px) scale(0.92)" }, { opacity: 1, transform: "none" }],
-    { duration: 560, delay: delay + Math.min(index, 12) * 36, easing: spring, fill: "backwards" },
+    { duration: 560, delay: delay + Math.min(index, 12) * 36, easing: token("--uiEaseSpring"), fill: "backwards" },
   ));
 }
 
@@ -42,7 +42,7 @@ export function revealBotLayer(element: Element, done: () => void) {
   if (reducedMotion()) return done();
   riseIn(element, origin === "covered" ? 80 : 200);
   if (origin === "covered") return done();
-  element.animate([{ clipPath: circle(origin.x, origin.y, 0) }, { clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }], { duration: 560, easing: standard })
+  element.animate([{ clipPath: circle(origin.x, origin.y, 0) }, { clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }], { duration: 560, easing: token("--uiEaseStandard") })
     .finished.then(done, done);
 }
 

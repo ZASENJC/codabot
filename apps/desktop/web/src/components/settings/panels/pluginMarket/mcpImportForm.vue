@@ -10,16 +10,16 @@
     <template v-if="mode === 'json'">
       <el-form-item label="JSON 配置">
         <el-input v-model="source" class="sourceInput" type="textarea" :rows="10" resize="none" :disabled="reading" :maxlength="1024 * 1024" autocomplete="off" spellcheck="false" dir="ltr" />
-        <el-text class="fieldHint" size="small" type="info">支持 mcpServers、单个配置或配置数组。</el-text>
+        <span class="fieldHint">支持 mcpServers、单个配置或配置数组。</span>
       </el-form-item>
     </template>
     <template v-else-if="packageInfo">
       <div class="packageInfo">
         <div class="packageHeading">
-          <el-text tag="strong">{{ packageInfo.name }}</el-text>
-          <el-tag size="small" type="info" effect="plain">v{{ packageInfo.version }}</el-tag>
+          <strong class="packageName">{{ packageInfo.name }}</strong>
+          <span class="settingTag">v{{ packageInfo.version }}</span>
         </div>
-        <el-text v-if="packageInfo.description" class="packageDescription" size="small" type="info">{{ packageInfo.description }}</el-text>
+        <span v-if="packageInfo.description" class="packageDescription">{{ packageInfo.description }}</span>
       </div>
       <el-form-item v-for="field in fields" :key="field.key" :label="field.title" :required="field.required">
         <el-switch v-if="field.type === 'boolean'" v-model="field.booleanValue" :aria-label="field.title" />
@@ -33,8 +33,8 @@
           autocomplete="off"
           spellcheck="false"
           :aria-label="field.title" />
-        <el-text v-if="field.description" class="fieldHint" size="small" type="info">{{ field.description }}</el-text>
-        <el-text v-if="field.multiple" class="fieldHint" size="small" type="info">每行一个路径。</el-text>
+        <span v-if="field.description" class="fieldHint">{{ field.description }}</span>
+        <span v-if="field.multiple" class="fieldHint">每行一个路径。</span>
       </el-form-item>
     </template>
     <el-alert v-if="error" class="importError" :title="error" type="error" :closable="false" showIcon />
@@ -186,25 +186,46 @@ async function importServers() {
   .fileSource {
     display: flex;
     width: 100%;
-    gap: 8px;
+    gap: var(--uiSpace8);
     .el-input { min-width: 0; }
     .el-button { flex-shrink: 0; }
   }
   .sourceInput :deep(.el-textarea__inner) {
-    height: min(28dvh, 240px);
-    min-height: 140px;
-    padding: 12px;
+    padding: var(--uiSpace12);
     font-family: var(--uiFontMono);
-    font-size: 13px;
+    font-size: var(--uiFontBodySm);
     line-height: 1.7;
   }
   .packageInfo {
-    margin-bottom: 18px;
+    margin-bottom: var(--uiSpace16);
     overflow-wrap: anywhere;
-    .packageHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .packageDescription { display: block; margin-top: 8px; line-height: 1.5; }
+    .packageHeading {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--uiSpace8);
+    }
+    .packageName {
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+    }
+    .packageDescription {
+      display: block;
+      margin-top: var(--uiSpace8);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
   }
-  .fieldHint { display: block; width: 100%; margin-top: 6px; line-height: 1.5; }
-  .importError { margin-top: 12px; }
+  .fieldHint {
+    display: block;
+    width: 100%;
+    margin-top: var(--uiSpace6);
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
+  .importError { margin-top: var(--uiSpace12); }
 }
 </style>

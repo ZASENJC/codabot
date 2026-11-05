@@ -1,6 +1,6 @@
 <template>
   <el-dialog
-    class="directorDialog"
+    class="directorDialog wideDialog"
     title="3D 导演台"
     :modelValue="visible"
     width="min(1440px, calc(100vw - 40px))"
