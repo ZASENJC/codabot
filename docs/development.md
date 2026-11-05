@@ -238,7 +238,7 @@ npx --yes bun@1.3.14 run typecheck && npx --yes bun@1.3.14 run build:server && n
 <details>
 <summary><strong>桌面构建准备：Windows 与 macOS</strong></summary>
 
-桌面脚本支持 Windows x64、macOS arm64 和 macOS x64，需要在对应系统与架构上构建。桌面构建、打包和发布入口须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 为自有 cloud 服务根地址；仅在明确不需要账号服务时设为空字符串。本机测试使用已确认的服务地址，生产使用 HTTPS。CI 通过仓库变量 `CODA_DESKTOP_ACCOUNT_ORIGIN` 配置，未配置时为空。网关地址 `CODA_DESKTOP_GATEWAY_ORIGIN`（CI 同名仓库变量）可选，未设置时网关与 SSO 同源；模型目录校验令牌签发方始终使用 SSO 地址。请使用项目脚本而非直接调用 Electrobun 构建，否则主配置无法阻止遗漏账号地址。macOS 构建内部名称仍为 `coda`，bundle identifier 不变；本机实际安装路径已由 `~/Applications/coda.app` 改为 `~/Applications/Coda Bot.app`。
+桌面脚本支持 Windows x64、macOS arm64 和 macOS x64，需要在对应系统与架构上构建。桌面构建、打包和发布入口须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 为自有 cloud 服务根地址；仅在明确不需要账号服务时设为空字符串。本机测试使用已确认的服务地址，生产使用 HTTPS。CI 通过仓库变量 `CODA_DESKTOP_ACCOUNT_ORIGIN` 配置，未配置时为空。网关地址 `CODA_DESKTOP_GATEWAY_ORIGIN` 与工作台地址 `CODA_DESKTOP_WORKBENCH_ORIGIN`（CI 均为同名仓库变量）可选，未设置时与 SSO 同源；模型目录校验令牌签发方始终使用 SSO 地址。请使用项目脚本而非直接调用 Electrobun 构建，否则主配置无法阻止遗漏账号地址。macOS 构建内部名称仍为 `coda`，bundle identifier 不变；本机实际安装路径已由 `~/Applications/coda.app` 改为 `~/Applications/Coda Bot.app`。
 
 **Windows x64**
 
