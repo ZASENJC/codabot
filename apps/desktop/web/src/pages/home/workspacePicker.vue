@@ -3,7 +3,11 @@
     <span class="directoryName">{{ selectedDirectory ? selectedDirectory.split(/[\\/]/).filter(Boolean).at(-1) || selectedDirectory : '工作目录' }}</span>
     <component :is="dialogVisible ? IconChevronUp : IconChevronDown" :size="14" aria-hidden="true" />
   </el-button>
-  <el-dialog v-model="dialogVisible" :title="isMobile && !isRemoteMobile ? '选择手机工作目录' : '选择服务器工作目录'" width="min(680px, 92vw)" appendToBody :closeOnClickModal="!editing" :closeOnPressEscape="!editing" :showClose="!editing" @close="finishSelection?.(null)">
+  <el-dialog v-model="dialogVisible" :title="isMobile && !isRemoteMobile ? '选择手机工作目录' : '选择服务器工作目录'" width="520px" alignCenter appendToBody :closeOnClickModal="!editing" :closeOnPressEscape="!editing" :showClose="!editing" @close="finishSelection?.(null)">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-folder aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">{{ isMobile && !isRemoteMobile ? "选择手机工作目录" : "选择服务器工作目录" }}</span>
+    </template>
     <div class="workspaceBrowser">
       <div class="directoryHeader">
         <el-button :icon="IconArrowLeft" circle :disabled="loading || editing || !listing?.path" aria-label="上一级目录" @click="loadDirectory(listing?.parent ?? '')" />
@@ -180,8 +184,8 @@ function confirmDirectory() {
 
   .entryName {
     max-width: 100%;
-    color: var(--el-text-color-regular);
-    :deep(.el-icon) { font-size: 18px; color: var(--el-text-color-secondary); }
+    color: var(--uiTextPrimary);
+    :deep(.el-icon) { font-size: 18px; color: var(--uiTextSecondary); }
     :deep(> span) { overflow: hidden; text-overflow: ellipsis; }
   }
 
@@ -189,7 +193,7 @@ function confirmDirectory() {
     display: flex;
     align-items: center;
     gap: 6px;
-    svg { flex-shrink: 0; color: var(--el-text-color-secondary); }
+    svg { flex-shrink: 0; color: var(--uiTextSecondary); }
     span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
 }

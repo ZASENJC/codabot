@@ -22,7 +22,7 @@
       <span class="browserStatus" :class="{ liveStatus: status === 'live' }" role="status"><span class="statusDot" aria-hidden="true" />{{ statusLabel }}</span>
     </footer>
     <p v-if="toolError || inputError" class="browserToolError" role="alert">{{ inputError || toolError }}</p>
-    <el-dialog v-model="expanded" class="browserPanelDialog" title="浏览器画面" width="80%" alignCenter appendToBody destroyOnClose :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" @closed="keyboardInput?.blur()">
+    <el-dialog v-model="expanded" class="browserPanelDialog wideDialog" title="浏览器画面" width="80%" alignCenter appendToBody destroyOnClose :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" @closed="keyboardInput?.blur()">
       <template #header>
         <div class="browserHeader"><icon-browser :size="16" aria-hidden="true" /><span class="browserTitle" :title="session?.url">{{ session?.title || browserAddress || "网页浏览器" }}</span><el-button text size="small" @click="expanded = false"><icon-x :size="15" aria-hidden="true" /><span>关闭</span></el-button></div>
         <nav class="browserNavigation" aria-label="网页导航">

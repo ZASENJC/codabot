@@ -68,7 +68,7 @@ useMenuCommand("newCoda", () => {
   backdrop-filter: blur(16px);
   color: var(--uiTextPrimary);
   cursor: pointer;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
 
   &:hover { background: var(--uiFillDefault); transform: scale(1.08); }
   &:active { transform: scale(0.94); }

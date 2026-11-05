@@ -5,7 +5,11 @@
       <div ref="senderElement" class="promptInput nodrag nopan nowheel" :class="{ expandedInput: expanded }" @keydown.capture="handleMentionKey" @click.capture="previewReference" />
     </teleport>
   </div>
-  <el-dialog v-if="expandable" v-model="expanded" class="promptEditorDialog" title="生成提示词" width="80%" alignCenter appendToBody :closeOnClickModal="false" @opened="sender?.focus('mark')" @close="expanded = false" @closed="sender?.focus('mark')">
+  <el-dialog v-if="expandable" v-model="expanded" class="promptEditorDialog" title="生成提示词" width="520px" alignCenter appendToBody :closeOnClickModal="false" @opened="sender?.focus('mark')" @close="expanded = false" @closed="sender?.focus('mark')">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-maximize /></span>
+      <span :id="titleId" :class="titleClass">生成提示词</span>
+    </template>
     <div ref="expandedTarget" class="promptExpandedTarget nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop />
   </el-dialog>
   <el-image-viewer v-if="previewUrl" :urlList="[previewUrl]" teleported @close="previewReferenceId = undefined" />
@@ -361,14 +365,7 @@ function handleMentionKey(event: KeyboardEvent) {
   }
 }
 
-:global(.promptEditorDialog) {
-  display: flex;
-  flex-direction: column;
-  height: 80vh;
-}
-
-:global(.promptEditorDialog .el-dialog__body) { flex: 1; min-height: 0; }
-.promptExpandedTarget { height: 100%; }
+.promptExpandedTarget { height: min(420px, calc(85vh - 140px)); }
 
 .promptInput,
 :global(.textNodeMentions) {

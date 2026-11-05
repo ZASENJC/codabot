@@ -165,7 +165,6 @@ async function submit() {
 
 <style scoped lang="scss">
 .botCreate {
-  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   display: flex;
   flex: 1;
   align-items: center;
@@ -197,7 +196,7 @@ async function submit() {
     display: flex;
     padding: var(--uiSpace12);
 
-    .heroFace { animation: facePop 420ms var(--spring); }
+    .heroFace { animation: facePop 420ms var(--uiEaseSpring); }
   }
 
   &:hover .halo { transform: scale(1.15); opacity: 0.9; }
@@ -261,7 +260,7 @@ async function submit() {
       background: var(--uiFillStrong);
       color: var(--uiTextDisabled);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 420ms var(--spring);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 420ms var(--uiEaseSpring);
 
       &.ready { background: var(--uiBrandFill); color: #FFFFFF; }
       &.ready:hover { background: var(--uiBrandFillHover); transform: translateY(-2px); }
@@ -341,7 +340,7 @@ async function submit() {
       font: inherit;
       font-size: var(--uiFontBodySm);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 360ms var(--spring);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 360ms var(--uiEaseSpring);
 
       // 放不下的排在省略号之后；隐藏后不可聚焦，但仍可从底部卡牌栏拖进来。
       &.spill { order: 2; visibility: hidden; }

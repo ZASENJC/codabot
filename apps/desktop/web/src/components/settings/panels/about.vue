@@ -1,87 +1,79 @@
 <template>
   <div class="about">
     <div class="brand">
-      <div class="brandInfo">
-        <h3>Coda Bot</h3>
-        <div class="brandMeta">
-          <span v-if="currentVersion">v{{ currentVersion }}</span>
-          <el-tag type="info" size="small" round>{{ currentStageLabel }}</el-tag>
-        </div>
+      <h3 class="brandTitle">Coda Bot</h3>
+      <div class="brandMeta">
+        <span v-if="currentVersion" class="brandVersion">v{{ currentVersion }}</span>
+        <span class="settingTag">{{ currentStageLabel }}</span>
       </div>
     </div>
 
-    <el-card v-if="isMobile || !isRemoteConnection" class="infoCard updateCard" shadow="never">
-      <div class="cardHeader">
-        <div class="updateCopy">
-          <div class="cardLabel">
-            <icon-refresh :size="18" aria-hidden="true" />
-            <span>版本更新</span>
-          </div>
-        </div>
-        <div class="updateActions">
-          <el-button v-if="isMobile" tag="a" size="small" type="primary" plain :href="`${repositoryUrl}/releases/latest`" target="_blank" rel="noopener noreferrer">
-            前往 GitHub 更新
-          </el-button>
-          <template v-else>
-            <el-select :modelValue="updateSource" aria-label="更新源" size="small" :disabled="working || sourceSaving" @change="saveUpdateSource">
-              <template #prefix>
-                <icon-brand-github v-if="updateSource === 'github'" :size="14" aria-hidden="true" />
-                <icon-world v-else :size="14" aria-hidden="true" />
-              </template>
-              <el-option label="自动选择" value="auto" />
-              <el-option label="官方源" value="official" />
-              <el-option label="GitHub" value="github" />
-              <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
-            </el-select>
-            <el-badge isDot :hidden="!hasDesktopUpdate">
-              <el-button size="small" type="primary" plain :loading="checking" :disabled="sourceSaving" @click="openUpdate">
-                {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
-              </el-button>
-            </el-badge>
-          </template>
+    <div v-if="isMobile || !isRemoteConnection" class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">版本更新</div>
+        <div v-if="!isMobile && snapshot?.hash" class="settingRowDesc">
+          构建标识：<code dir="ltr">{{ snapshot.hash }}</code>
         </div>
       </div>
-      <div v-if="!isMobile && snapshot?.hash" class="buildInfo">
-        <span>构建标识</span>
-        <code>{{ snapshot.hash }}</code>
+      <div class="settingRowControl">
+        <el-button v-if="isMobile" tag="a" type="primary" :href="`${repositoryUrl}/releases/latest`" target="_blank" rel="noopener noreferrer">
+          前往 GitHub 更新
+        </el-button>
+        <template v-else>
+          <el-select :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || sourceSaving" @change="saveUpdateSource">
+            <template #prefix>
+              <icon-brand-github v-if="updateSource === 'github'" :size="14" aria-hidden="true" />
+              <icon-world v-else :size="14" aria-hidden="true" />
+            </template>
+            <el-option label="自动选择" value="auto" />
+            <el-option label="官方源" value="official" />
+            <el-option label="GitHub" value="github" />
+            <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
+          </el-select>
+          <el-badge isDot :hidden="!hasDesktopUpdate">
+            <el-button type="primary" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
+              {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
+            </el-button>
+          </el-badge>
+        </template>
       </div>
       <div v-if="!isMobile && snapshot?.installFailure" class="installFailureNotice" role="alert">
         <strong>上次更新未成功</strong>
         <p>{{ snapshot.installFailure.message }}</p>
         <p>请从 GitHub 最新发布页下载完整安装包重新安装。</p>
-        <el-button v-if="snapshot.installFailure.downloadUrl" tag="a" type="primary" size="small" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <el-button v-if="snapshot.installFailure.downloadUrl" tag="a" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
       </div>
-    </el-card>
+    </div>
 
-    <el-card class="infoCard" shadow="never">
-      <div class="cardHeader">
-        <div class="cardLabel">
-          <icon-brand-qq :size="20" aria-hidden="true" />
-          <span>QQ交流群</span>
-        </div>
+    <div class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">QQ交流群</div>
+      </div>
+      <div class="settingRowControl">
         <el-popover trigger="click" placement="top" title="QQ 扫码加入交流群" :width="264">
           <template #reference>
-            <el-button size="small" :icon="IconQrcode">展示二维码</el-button>
+            <el-button :icon="IconQrcode">展示二维码</el-button>
           </template>
           <img class="qqCommunityQr" :src="qqCommunityQr" width="1284" height="2289" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
         </el-popover>
       </div>
-    </el-card>
+    </div>
 
-    <el-dialog v-model="resultVisible" title="版本更新" width="min(480px, 92vw)" alignCenter appendToBody>
+    <el-dialog v-model="resultVisible" width="420px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span
+          class="dialogBadge"
+          :data-tone="updateError || snapshot?.installFailure ? 'warning' : !working && !snapshot?.updateAvailable ? 'success' : 'info'">
+          <icon-refresh v-if="working" class="loadingIcon" aria-hidden="true" />
+          <icon-alert-circle v-else-if="updateError || snapshot?.installFailure" aria-hidden="true" />
+          <icon-arrow-up-circle v-else-if="snapshot?.updateAvailable" aria-hidden="true" />
+          <icon-circle-check v-else aria-hidden="true" />
+        </span>
+        <span :id="titleId" :class="titleClass">{{ resultTitle }}</span>
+        <span class="dialogSubtitle">版本更新</span>
+      </template>
       <div class="updateResult" aria-live="polite" :aria-busy="working">
-        <div class="resultHeader">
-          <span class="resultIcon" :class="{ warning: !!updateError, success: !working && !updateError && !snapshot?.updateAvailable }">
-            <icon-refresh v-if="working" class="loadingIcon" :size="22" aria-hidden="true" />
-            <icon-alert-circle v-else-if="updateError" :size="22" aria-hidden="true" />
-            <icon-arrow-up-circle v-else-if="snapshot?.updateAvailable" :size="22" aria-hidden="true" />
-            <icon-circle-check v-else :size="22" aria-hidden="true" />
-          </span>
-          <div class="resultCopy">
-            <h3>{{ resultTitle }}</h3>
-            <p>{{ resultMessage }}</p>
-          </div>
-        </div>
+        <p class="dialogMessage">{{ resultMessage }}</p>
         <div
           v-if="!updateError && !snapshot?.installFailure && (action === 'download' || updateProgress || (snapshot?.updateReady && !updateInProgress))"
           class="updateProgress">
@@ -101,13 +93,13 @@
             <div class="versionItem">
               <span>当前版本</span>
               <strong>v{{ currentVersion }}</strong>
-              <el-tag type="info" size="small" round>{{ currentStageLabel }}</el-tag>
+              <span class="settingTag">{{ currentStageLabel }}</span>
             </div>
             <icon-arrow-right class="versionArrow" :size="18" aria-hidden="true" />
             <div class="versionItem latestVersion">
               <span>最新版本</span>
               <strong>v{{ snapshot.latestVersion }}</strong>
-              <el-tag type="info" size="small" round>{{ latestStageLabel }}</el-tag>
+              <span class="settingTag">{{ latestStageLabel }}</span>
             </div>
           </div>
           <div v-if="snapshot.latestHash" class="releaseMeta">
@@ -116,13 +108,12 @@
         </div>
       </div>
       <template #footer>
-        <el-button size="small" @click="resultVisible = false">关闭</el-button>
-        <el-button v-if="updateError && !snapshot?.installFailure && !updateInProgress" tag="a" size="small" :href="`${repositoryUrl}/releases/latest`" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
-        <el-button v-if="snapshot?.installFailure" tag="a" type="primary" size="small" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
-        <el-button v-else-if="snapshot?.updating && !working" size="small" type="primary" @click="runUpdate('read')">重新读取状态</el-button>
+        <el-button @click="resultVisible = false">关闭</el-button>
+        <el-button v-if="updateError && !snapshot?.installFailure && !updateInProgress" tag="a" :href="`${repositoryUrl}/releases/latest`" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <el-button v-if="snapshot?.installFailure" tag="a" type="primary" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <el-button v-else-if="snapshot?.updating && !working" type="primary" @click="runUpdate('read')">重新读取状态</el-button>
         <el-button
           v-else-if="snapshot?.canUpdate && snapshot.updateAvailable"
-          size="small"
           :type="snapshot.updateReady ? 'danger' : 'primary'"
           :loading="working"
           @click="runUpdate(snapshot.updateReady ? 'apply' : 'download')">
@@ -150,7 +141,6 @@ import {
   IconCircleCheck,
   IconArrowRight,
   IconWorld,
-  IconBrandQq,
   IconQrcode,
 } from "@tabler/icons-vue";
 import { saveSettings } from "@/stores/settings";
@@ -265,109 +255,70 @@ async function runUpdate(nextAction: "read" | "check" | "download" | "apply") {
 .about {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  min-width: 0;
 
   .brand {
     display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 4px 0 12px;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    padding: 0 0 var(--uiSpace12);
+    border-bottom: 1px solid var(--uiBorderSubtle);
 
-    .brandInfo {
-      min-width: 0;
+    .brandTitle {
+      margin: 0;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontHeading);
+      font-weight: 600;
+      line-height: var(--uiLineHeading);
+    }
 
-      h3 {
-        margin: 0 0 8px;
-        color: var(--el-text-color-primary);
-        font-size: 20px;
-        font-weight: 600;
-      }
+    .brandMeta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--uiSpace8);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
 
-      .brandMeta {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
+      .brandVersion {
+        font-variant-numeric: tabular-nums;
       }
     }
   }
 
-  .infoCard {
-    min-width: 0;
-    border-radius: calc(var(--uiRadiusSm) * 1);
+  .updateSourceSelect {
+    width: 132px;
+  }
 
-    :deep(.el-card__body) {
-      padding: 14px;
+  .settingRowControl {
+    a {
+      text-decoration: none;
+    }
+  }
+
+  .installFailureNotice {
+    flex-basis: 100%;
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+
+    strong {
+      display: block;
+      font-weight: 600;
     }
 
-    .cardHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-
-      .cardLabel {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        color: var(--el-text-color-primary);
-        font-size: 14px;
-        font-weight: 600;
-      }
+    p {
+      margin: var(--uiSpace8) 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
 
-    &.updateCard {
-      .cardHeader {
-        .updateCopy {
-          flex: 1;
-          min-width: 120px;
-
-          .cardDescription {
-            margin-top: 4px;
-          }
-        }
-
-        .updateActions {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-
-          a {
-            text-decoration: none;
-          }
-
-          :deep(.el-select) {
-            width: 120px;
-          }
-        }
-      }
-    }
-
-    .buildInfo {
-      display: flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 8px 12px;
-      margin-top: 12px;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
-
-      code {
-        overflow-wrap: anywhere;
-      }
-    }
-
-    .installFailureNotice {
-      margin-top: 14px;
-      padding: 12px;
-      border-radius: var(--uiRadiusSm);
-      background: var(--el-color-danger-light-9);
-
-      strong { color: var(--el-color-danger); }
-      p { margin: 8px 0 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+    a {
+      text-decoration: none;
     }
   }
 }
@@ -376,114 +327,75 @@ async function runUpdate(nextAction: "read" | "check" | "download" | "apply") {
   display: block;
   width: auto;
   max-width: 100%;
-  height: min(428px, 70vh);
   margin: 0 auto;
   aspect-ratio: 1284 / 2289;
   object-fit: contain;
   border-radius: var(--uiRadiusSm);
 }
 
+.loadingIcon {
+  animation: spin 1.2s linear infinite;
+}
+
 .updateResult {
-  padding: 8px 0;
-
-  .resultHeader {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-
-    .resultIcon {
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
-      width: 40px;
-      height: 40px;
-      border-radius: calc(var(--uiRadiusSm) * 1.25);
-      background: var(--el-color-primary-light-9);
-      color: var(--el-color-primary);
-
-      &.warning {
-        background: var(--el-color-warning-light-9);
-        color: var(--el-color-warning);
-      }
-      &.success {
-        background: var(--el-color-success-light-9);
-        color: var(--el-color-success);
-      }
-      .loadingIcon {
-        animation: spin 1.2s linear infinite;
-      }
-    }
-
-    .resultCopy {
-      min-width: 0;
-
-      h3 {
-        margin: 0 0 6px;
-        color: var(--el-text-color-primary);
-        font-size: 15px;
-        font-weight: 600;
-      }
-      p {
-        margin: 0;
-        color: var(--el-text-color-secondary);
-        font-size: 13px;
-        line-height: 1.6;
-        overflow-wrap: anywhere;
-      }
-    }
+  .dialogMessage {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .updateProgress {
-    margin-top: 20px;
+    margin-top: var(--uiSpace16);
 
     .progressHeader {
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 8px;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
+      gap: var(--uiSpace8);
+      margin-bottom: var(--uiSpace8);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
     }
   }
 
   .releaseInfo {
-    margin-top: 20px;
-    padding: 14px;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: calc(var(--uiRadiusSm) * 1);
+    margin-top: var(--uiSpace16);
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
 
     .versionComparison {
       display: flex;
       align-items: center;
-      gap: 16px;
+      gap: var(--uiSpace16);
 
       .versionItem {
         display: flex;
         flex: 1;
         flex-direction: column;
         align-items: flex-start;
-        gap: 8px;
+        gap: var(--uiSpace8);
         min-width: 0;
 
         span {
-          color: var(--el-text-color-secondary);
-          font-size: 12px;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
         }
         strong {
-          color: var(--el-text-color-primary);
-          font-size: 18px;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontTitle);
           font-weight: 600;
+          line-height: var(--uiLineTitle);
+          font-variant-numeric: tabular-nums;
           overflow-wrap: anywhere;
         }
         &.latestVersion strong {
-          color: var(--el-color-primary);
+          color: var(--uiBrandText);
         }
       }
 
       .versionArrow {
         flex-shrink: 0;
-        color: var(--el-text-color-placeholder);
+        color: var(--uiTextTertiary);
       }
     }
 
@@ -491,12 +403,12 @@ async function runUpdate(nextAction: "read" | "check" | "download" | "apply") {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px solid var(--el-border-color-lighter);
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
+      gap: var(--uiSpace8);
+      margin-top: var(--uiSpace12);
+      padding-top: var(--uiSpace12);
+      border-top: 1px solid var(--uiBorderSubtle);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
 
       code {
         overflow-wrap: anywhere;
@@ -511,7 +423,7 @@ async function runUpdate(nextAction: "read" | "check" | "download" | "apply") {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .updateResult .resultHeader .resultIcon .loadingIcon {
+  .loadingIcon {
     animation: none;
   }
 }

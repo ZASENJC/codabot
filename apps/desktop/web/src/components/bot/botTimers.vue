@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" :title="draft ? (draft.id ? '编辑例行任务' : '新建例行任务') : `${bot.name} 的例行任务`" width="min(520px, 92vw)" alignCenter @closed="draft = undefined">
+  <el-dialog v-model="visible" width="420px" alignCenter @closed="draft = undefined">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" :data-tone="draft && !draft.id ? 'brand' : undefined"><icon-clock /></span>
+      <span :id="titleId" :class="titleClass">{{ draft ? (draft.id ? '编辑例行任务' : '新建例行任务') : `${bot.name} 的例行任务` }}</span>
+    </template>
     <form v-if="draft" id="botTimerForm" class="timerForm" @submit.prevent="save">
       <label class="fieldLabel" for="botTimerTitle">名称</label>
       <el-input id="botTimerTitle" v-model="draft.title" maxlength="40" placeholder="比如：每日新闻简报" :disabled="saving" />
@@ -32,7 +36,7 @@
         <el-button text circle class="dangerButton" :disabled="busyId !== undefined" :aria-label="`删除 ${timer.title}`" @click="remove(timer)"><icon-trash :size="16" /></el-button>
       </li>
     </ul>
-    <p v-else class="timerEmpty">还没有例行任务。</p>
+    <p v-else class="dialogMessage">还没有例行任务。</p>
     <template #footer>
       <template v-if="draft">
         <el-button :disabled="saving" @click="draft = undefined">返回</el-button>
@@ -180,11 +184,5 @@ async function remove(timer: BotTimer) {
       .timerError { color: var(--uiDangerText); }
     }
   }
-}
-
-.timerEmpty {
-  margin: 0;
-  color: var(--uiTextSecondary);
-  font-size: var(--uiFontBodySm);
 }
 </style>

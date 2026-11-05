@@ -25,7 +25,11 @@
       :buildCode="updateBoxBuild.hash"
       @opened="rememberUpdateBox"
       @close="rememberUpdateBox" />
-    <el-dialog v-if="installFailure" v-model="installFailureVisible" title="更新未成功" width="min(520px, 92vw)" alignCenter appendToBody :closeOnClickModal="false">
+    <el-dialog v-if="installFailure" v-model="installFailureVisible" width="420px" alignCenter appendToBody :closeOnClickModal="false">
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="danger"><icon-alert-triangle /></span>
+        <span :id="titleId" :class="titleClass">更新未成功</span>
+      </template>
       <div v-if="installFailure" class="installFailureContent">
         <p class="failureMessage">{{ installFailure.message }}</p>
         <dl class="failureVersions">
@@ -51,6 +55,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
 import { ElMessage, useZIndex } from "element-plus";
+import { IconAlertTriangle } from "@tabler/icons-vue";
 import { useRoute } from "vue-router";
 import { elementLocales } from "@coda/i18n/elementPlus";
 import { locale } from "@coda/i18n/vue";

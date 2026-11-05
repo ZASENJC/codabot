@@ -1,127 +1,200 @@
 <template>
   <div v-loading="loading" class="deviceLink">
-    <section v-if="isRemoteConnection" class="remoteConnection" aria-label="当前连接设备">
-      <el-tag :type="mobileConnection.online === true ? mobileConnectionVersionWarning ? 'warning' : 'success' : mobileConnection.online === false ? 'danger' : 'info'">{{ mobileConnectionLabel }}</el-tag>
-      <h3>{{ mobileConnection.name || 'Coda Bot' }}</h3>
-      <code>{{ mobileConnection.url }}</code>
+    <template v-if="isRemoteConnection">
+      <div class="settingRow" aria-label="当前连接设备">
+        <div class="settingRowText">
+          <div class="settingRowTitle">{{ mobileConnection.name || "Coda Bot" }}</div>
+          <div class="settingRowDesc"><code dir="ltr">{{ mobileConnection.url }}</code></div>
+        </div>
+        <div class="settingRowControl">
+          <span class="settingTag">{{ mobileConnectionLabel }}</span>
+          <el-button type="primary" :loading="saving" @click="disconnectRemote">断开并独立运行</el-button>
+        </div>
+      </div>
       <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
-      <el-button type="primary" :loading="saving" @click="disconnectRemote">断开并独立运行</el-button>
       <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
-    </section>
-    <template v-else>
-    <section v-if="hostCapabilities.desktopAccount" class="settingSection" aria-labelledby="cloudRelayTitle">
-      <div class="sectionHeader">
-        <div class="settingInfo">
-          <h3 id="cloudRelayTitle">默认开启接力</h3>
-          <p class="description">启动后自动开启接力，可在线上 Web 或手机浏览器继续操作本机项目。</p>
-          <p v-if="relay" class="description" aria-live="polite">{{ relayStateText }}</p>
-        </div>
-        <el-switch :modelValue="relay?.autoStart ?? false" :loading="relaySaving" :disabled="!relay" aria-label="默认开启接力" @change="value => saveRelay(value === true)" />
-      </div>
-    </section>
-    <section class="settingSection" aria-labelledby="deviceLinkTitle">
-      <div class="sectionHeader">
-        <div class="settingInfo">
-          <h3 id="deviceLinkTitle">允许其他设备连接</h3>
-        </div>
-        <el-switch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备连接" @change="value => saveConfig(value === true)" />
-      </div>
-    </section>
-
-    <template v-if="status?.enabled">
-      <section class="settingSection pairingSection" :class="{ pairingUnavailable: !pairing }" aria-labelledby="pairingTitle">
-        <div class="pairingIntro">
-          <div class="sectionHeader">
-            <h3 id="pairingTitle">连接新设备</h3>
-            <el-button :icon="IconQrcode" :loading="generating" :disabled="busy || !pairingUrl" text @click="generatePairing">{{ pairing ? '刷新二维码' : pairedSuccessfully ? '连接另一个设备' : '生成二维码' }}</el-button>
-          </div>
-          <p v-if="addressMode === 'lan'" class="description">需在同一 Wi-Fi 下扫码或手动输入。</p>
-        </div>
-        <div class="pairingPanel">
-          <div v-if="pairing" class="pairingCode">
-            <qrCode :value="pairing.qrCode" :size="176" />
-          </div>
-          <p v-else-if="generating" class="description" role="status">正在准备二维码…</p>
-          <el-alert v-else-if="pairingNotice" :title="pairingNotice" :type="pairedSuccessfully && pairedDevice?.online ? 'success' : 'info'" :closable="false" showIcon />
-          <el-alert v-else-if="!pairingUrl" :title="addressMode === 'lan' ? '未找到可用的 Wi-Fi 地址，请检查网络或在高级选项中切换连接方式。' : '请在高级选项中填写公网地址。'" type="warning" :closable="false" showIcon />
-        </div>
-        <div v-if="pairing?.manualCode" class="manualConnection">
-          <div class="manualField">
-            <span>连接地址</span>
-            <div class="fieldValue">
-              <code dir="ltr">{{ pairing.url }}</code>
-              <el-button type="primary" link aria-label="复制地址" @click="copyConnectionInfo(pairing.url)">复制</el-button>
-            </div>
-          </div>
-          <div class="manualField">
-            <span>12 位配对码</span>
-            <div class="fieldValue">
-              <code class="manualCode" dir="ltr">{{ formattedManualCode }}</code>
-              <el-button type="primary" link aria-label="复制配对码" @click="copyConnectionInfo(formattedManualCode)">复制</el-button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="settingSection devicePanel" aria-labelledby="linkedDevicesTitle">
-        <div class="sectionHeader">
-          <h3 id="linkedDevicesTitle">设备连接状态</h3>
-          <el-button :icon="IconRefresh" :disabled="busy" text aria-label="刷新设备连接状态" @click="loadStatus(false, true)">刷新</el-button>
-        </div>
-        <div v-for="device in status.devices" :key="device.id" class="deviceItem">
-          <span class="deviceName">{{ device.name }}</span>
-          <el-tag :type="device.online ? 'success' : 'info'" size="small">{{ device.online ? '已连接' : '离线' }}</el-tag>
-          <el-button type="danger" link :disabled="busy" @click="revokeDevice(device.id)">撤销</el-button>
-          <el-alert v-if="device.online && getDeviceVersionWarning(status.appVersion, device.appVersion)" class="deviceVersionWarning" :title="getDeviceVersionWarning(status.appVersion, device.appVersion)" type="warning" :closable="false" showIcon />
-        </div>
-        <p v-if="!status.devices.length" class="description">等待设备连接</p>
-      </section>
     </template>
+    <template v-else>
+      <div v-if="hostCapabilities.desktopAccount" class="settingRow" aria-labelledby="cloudRelayTitle">
+        <div class="settingRowText">
+          <div id="cloudRelayTitle" class="settingRowTitle">默认开启接力</div>
+          <div class="settingRowDesc">启动后自动开启接力，可在线上 Web 或手机浏览器继续操作本机项目。</div>
+          <div v-if="relay" class="settingRowDesc" aria-live="polite">{{ relayStateText }}</div>
+        </div>
+        <div class="settingRowControl">
+          <el-switch :modelValue="relay?.autoStart ?? false" :loading="relaySaving" :disabled="!relay" aria-label="默认开启接力" @change="value => saveRelay(value === true)" />
+        </div>
+      </div>
 
-    <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
-    <el-button v-if="!status && !loading" :icon="IconRefresh" @click="loadStatus()">重新加载</el-button>
+      <div class="settingRow" aria-labelledby="deviceLinkTitle">
+        <div class="settingRowText">
+          <div id="deviceLinkTitle" class="settingRowTitle">允许其他设备连接</div>
+        </div>
+        <div class="settingRowControl">
+          <el-switch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备连接" @change="value => saveConfig(value === true)" />
+        </div>
+      </div>
 
-    <el-collapse class="advancedSettings">
-      <el-collapse-item title="高级选项" name="advanced">
-        <section class="settingSection" aria-label="连接设置">
-          <el-form class="connectionForm" labelPosition="top" :disabled="busy || !status">
-            <el-form-item label="连接方式">
-              <el-radio-group v-model="addressMode" aria-label="连接方式">
-                <el-radio-button value="lan">同一 Wi-Fi</el-radio-button>
-                <el-radio-button value="public">公网连接</el-radio-button>
-              </el-radio-group>
-            </el-form-item>
-            <el-form-item v-if="addressMode === 'lan'" label="电脑地址">
-              <el-select v-if="(status?.addresses.length ?? 0) > 1" v-model="selectedAddress" aria-label="局域网地址">
-                <el-option v-for="address in status?.addresses ?? []" :key="address" :label="address" :value="address" />
-              </el-select>
-              <code v-else class="connectionAddress">{{ selectedAddress || '未找到可用地址' }}</code>
-            </el-form-item>
-            <el-form-item v-if="addressMode === 'public'" label="公网 HTTPS 地址">
-              <el-input v-model="form.publicUrl" placeholder="https://toneagent.example.com" aria-label="公网 HTTPS 地址" />
-              <p class="description">需转发到下方互联端口并保留请求路径。</p>
-            </el-form-item>
-            <el-form-item label="互联端口">
-              <el-input-number v-model="form.port" :min="1" :max="65535" :precision="0" controlsPosition="right" aria-label="互联端口" />
-            </el-form-item>
-          </el-form>
-        </section>
-        <section class="settingSection" aria-labelledby="sharedDirectoriesTitle">
-          <div class="sectionHeader">
-            <h3 id="sharedDirectoriesTitle">共享工作目录</h3>
+      <template v-if="status?.enabled">
+        <div class="settingSubTitle">连接新设备</div>
+        <div class="settingRow" aria-labelledby="pairingTitle">
+          <div class="settingRowText">
+            <div id="pairingTitle" class="settingRowTitle">配对二维码</div>
+            <div v-if="addressMode === 'lan'" class="settingRowDesc">需在同一 Wi-Fi 下扫码或手动输入。</div>
+            <div v-if="generating" class="settingRowDesc" role="status">正在准备二维码…</div>
+          </div>
+          <div class="settingRowControl">
+            <el-button :icon="IconQrcode" :loading="generating" :disabled="busy || !pairingUrl" @click="generatePairing">
+              {{ pairing ? "刷新二维码" : pairedSuccessfully ? "连接另一个设备" : "生成二维码" }}
+            </el-button>
+          </div>
+          <div v-if="pairing" class="pairingBody">
+            <div class="pairingCode">
+              <qrCode :value="pairing.qrCode" :size="160" />
+            </div>
+            <div v-if="pairing.manualCode" class="manualList">
+              <div class="manualItem">
+                <div class="settingRowText">
+                  <div class="settingRowDesc">连接地址</div>
+                  <code class="codeText" dir="ltr">{{ pairing.url }}</code>
+                </div>
+                <el-button link aria-label="复制地址" @click="copyConnectionInfo(pairing.url)">复制</el-button>
+              </div>
+              <div class="manualItem">
+                <div class="settingRowText">
+                  <div class="settingRowDesc">12 位配对码</div>
+                  <code class="manualCode" dir="ltr">{{ formattedManualCode }}</code>
+                </div>
+                <el-button link aria-label="复制配对码" @click="copyConnectionInfo(formattedManualCode)">复制</el-button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <el-alert v-if="!pairing && !generating && pairingNotice" :title="pairingNotice" :type="pairedSuccessfully && pairedDevice?.online ? 'success' : 'info'" :closable="false" showIcon />
+        <el-alert v-else-if="!pairing && !generating && !pairingUrl" :title="addressMode === 'lan' ? '未找到可用的 Wi-Fi 地址，请检查网络或在高级选项中切换连接方式。' : '请在高级选项中填写公网地址。'" type="warning" :closable="false" showIcon />
+
+        <div class="settingSubTitle">已连接设备</div>
+        <div class="settingRow" aria-labelledby="linkedDevicesTitle">
+          <div class="settingRowText">
+            <div id="linkedDevicesTitle" class="settingRowTitle">设备连接状态</div>
+            <div v-if="!status.devices.length" class="settingRowDesc">等待设备连接</div>
+          </div>
+          <div class="settingRowControl">
+            <el-button :icon="IconRefresh" :disabled="busy" aria-label="刷新设备连接状态" @click="loadStatus(false, true)">刷新</el-button>
+          </div>
+        </div>
+        <div v-for="device in status.devices" :key="device.id" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">{{ device.name }}</div>
+            <div v-if="device.online && getDeviceVersionWarning(status.appVersion, device.appVersion)" class="settingRowDesc warningText" role="alert">
+              {{ getDeviceVersionWarning(status.appVersion, device.appVersion) }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <span class="settingTag">{{ device.online ? "已连接" : "离线" }}</span>
+            <el-button type="danger" :icon="IconTrash" :disabled="busy" @click="revokeDevice(device.id)">撤销</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+      <div v-if="!status && !loading" class="settingRow">
+        <div class="settingRowControl">
+          <el-button :icon="IconRefresh" @click="loadStatus()">重新加载</el-button>
+        </div>
+      </div>
+
+      <div
+        class="settingRow clickable"
+        role="button"
+        tabindex="0"
+        :aria-expanded="advancedOpen"
+        @click="advancedOpen = !advancedOpen"
+        @keydown.enter.prevent="advancedOpen = !advancedOpen"
+        @keydown.space.prevent="advancedOpen = !advancedOpen">
+        <div class="settingRowText">
+          <div class="settingRowTitle">高级选项</div>
+        </div>
+        <div class="settingRowControl">
+          <icon-chevron-right class="chevronIcon" :class="{ expanded: advancedOpen }" :size="14" aria-hidden="true" />
+        </div>
+      </div>
+
+      <template v-if="advancedOpen">
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">连接方式</div>
+          </div>
+          <div class="settingRowControl">
+            <el-radio-group v-model="addressMode" class="modeRadioGroup" :disabled="busy || !status" aria-label="连接方式">
+              <el-radio-button value="lan">同一 Wi-Fi</el-radio-button>
+              <el-radio-button value="public">公网连接</el-radio-button>
+            </el-radio-group>
+          </div>
+        </div>
+
+        <div v-if="addressMode === 'lan'" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">电脑地址</div>
+          </div>
+          <div class="settingRowControl">
+            <el-select v-if="(status?.addresses.length ?? 0) > 1" v-model="selectedAddress" class="addressSelect" :disabled="busy || !status" aria-label="局域网地址">
+              <el-option v-for="address in status?.addresses ?? []" :key="address" :label="address" :value="address" />
+            </el-select>
+            <code v-else class="codeText" dir="ltr">{{ selectedAddress || "未找到可用地址" }}</code>
+          </div>
+        </div>
+
+        <div v-if="addressMode === 'public'" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">公网 HTTPS 地址</div>
+            <div class="settingRowDesc">需转发到下方互联端口并保留请求路径。</div>
+          </div>
+          <div class="settingRowControl">
+            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://toneagent.example.com" aria-label="公网 HTTPS 地址" />
+          </div>
+        </div>
+
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">互联端口</div>
+          </div>
+          <div class="settingRowControl">
+            <el-input-number v-model="form.port" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="busy || !status" aria-label="互联端口" />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="sharedDirectoriesTitle">
+          <div class="settingRowText">
+            <div id="sharedDirectoriesTitle" class="settingRowTitle">共享工作目录</div>
+            <div class="settingRowDesc">连接设备可访问这些目录及服务器自带工作区。</div>
+          </div>
+          <div class="settingRowControl">
             <el-button :icon="IconFolderPlus" :disabled="busy || !status" @click="addDirectory">添加目录</el-button>
           </div>
-          <p class="description">连接设备可访问这些目录及服务器自带工作区。</p>
-          <div class="directoryList">
-            <el-tag v-for="directory in form.directories" :key="directory" class="directoryTag" :closable="!busy" :title="directory" @close="removeDirectory(directory)">{{ directory }}</el-tag>
+          <div v-if="form.directories.length" class="directoryList">
+            <span v-for="directory in form.directories" :key="directory" class="directoryChip" :title="directory">
+              <span class="directoryPath" dir="ltr">{{ directory }}</span>
+              <button
+                v-if="!busy"
+                type="button"
+                class="directoryRemove"
+                :aria-label="`移除目录 ${directory}`"
+                @click="removeDirectory(directory)">
+                <icon-x :size="14" aria-hidden="true" />
+              </button>
+            </span>
           </div>
-        </section>
-        <div class="advancedActions">
-          <el-button type="primary" :loading="saving" :disabled="busy || !status || !dirty" @click="saveConfig()">保存修改</el-button>
         </div>
-      </el-collapse-item>
-    </el-collapse>
-    <workspacePicker ref="directoryPicker" hideTrigger />
+
+        <div class="settingRow">
+          <div class="settingRowControl">
+            <el-button type="primary" :loading="saving" :disabled="busy || !status || !dirty" @click="saveConfig()">保存修改</el-button>
+          </div>
+        </div>
+      </template>
+
+      <workspacePicker ref="directoryPicker" hideTrigger />
     </template>
   </div>
 </template>
@@ -132,7 +205,7 @@ import { msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import qrCode from "@/components/qrCode.vue";
-import { IconFolderPlus, IconQrcode, IconRefresh } from "@tabler/icons-vue";
+import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -152,6 +225,7 @@ const form = reactive({ enabled: false, port: 43123, publicUrl: "", directories:
 const directoryPicker = ref<InstanceType<typeof workspacePicker>>();
 const addressMode = ref<"lan" | "public">("lan");
 const selectedAddress = ref("");
+const advancedOpen = ref(false);
 const pairing = ref<Pairing>();
 const formattedManualCode = computed(() => (pairing.value?.manualCode ?? "").replace(/(\d{4})(?=\d)/g, "$1 "));
 const pairingMessage = ref<string | MessageDescriptor>("");
@@ -416,147 +490,160 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
-:global(.settings .panelContent:has(.deviceLink)) {
-  padding-bottom: 8px;
-  scrollbar-width: none;
-}
-:global(.settings .panelContent:has(.deviceLink)::-webkit-scrollbar) { display: none; }
-
 .deviceLink {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 0 4px 8px;
-  container-type: inline-size;
+  min-width: 0;
 
-  h3 { margin: 0; color: var(--el-text-color-primary); font-size: 14px; font-weight: 600; }
-  .description { margin: 6px 0 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-
-  .settingSection {
-    min-width: 0;
-
-    .sectionHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 20px;
-
-      .settingInfo { min-width: 0; }
-      > .el-switch, > .el-button { flex-shrink: 0; }
-    }
-    .connectionForm { .el-form-item { margin-bottom: 16px; } .description { flex-basis: 100%; } }
-    .directoryList { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-    .directoryTag { max-width: 100%; height: auto; padding: 6px 10px; :deep(.el-tag__content) { overflow-wrap: anywhere; white-space: normal; } }
-    .connectionAddress { overflow-wrap: anywhere; user-select: text; }
+  .codeText {
+    color: var(--uiTextSecondary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontMono);
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
-  .pairingSection {
-    display: grid;
-    grid-template-columns: 208px minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-    grid-template-areas: "qr intro" "qr manual";
-    gap: 16px 24px;
-    padding: 16px;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: var(--el-border-radius-base);
-    background: var(--el-fill-color-extra-light);
+  .warningText {
+    color: var(--uiWarningText);
+  }
 
-    .pairingIntro {
-      grid-area: intro;
-      min-width: 0;
-      .sectionHeader { flex-wrap: wrap; gap: 8px 12px; }
-    }
-    .pairingPanel {
-      grid-area: qr;
+  .pairingBody {
+    display: flex;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace16) var(--uiSpace24);
+    min-width: 0;
+    padding-top: var(--uiSpace4);
+
+    .pairingCode {
       display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
+      flex-shrink: 0;
+      padding: var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: #FFFFFF;
 
-      .pairingCode {
-        display: flex;
-        box-sizing: border-box;
-        max-width: 100%;
-        padding: 16px;
-        border-radius: var(--el-border-radius-base);
-        background: #fff;
-
-        :deep(.t-qrcode) { min-width: 0; max-width: 100%; height: auto !important; }
-        :deep(svg) { display: block; width: 100%; height: auto; }
+      :deep(svg) {
+        display: block;
+        width: 100%;
+        height: auto;
       }
     }
-    .manualConnection {
-      grid-area: manual;
+
+    .manualList {
       display: flex;
+      flex: 1 1 200px;
       flex-direction: column;
-      gap: 12px;
+      gap: var(--uiSpace12);
       min-width: 0;
 
-      .manualField {
-        display: grid;
-        gap: 6px;
+      .manualItem {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--uiSpace12);
         min-width: 0;
-        > span { color: var(--el-text-color-regular); font-size: 12px; }
-        .fieldValue {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          padding: 8px 10px;
-          border: 1px solid var(--el-border-color-lighter);
-          border-radius: var(--el-border-radius-base);
-          background: var(--el-bg-color);
 
-          code { min-width: 0; overflow-wrap: anywhere; user-select: text; font-size: 13px; line-height: 1.5; }
-          .manualCode { font-size: 18px; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
-          .el-button { flex-shrink: 0; }
+        .manualCode {
+          color: var(--uiTextPrimary);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontTitle);
+          font-weight: 600;
+          line-height: var(--uiLineTitle);
+          font-variant-numeric: tabular-nums;
+          overflow-wrap: anywhere;
+          user-select: text;
         }
       }
     }
-    &.pairingUnavailable {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-areas: "intro" "qr";
-      .pairingPanel { align-items: stretch; }
+  }
+
+  .chevronIcon {
+    color: var(--uiTextTertiary);
+    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+    &.expanded {
+      transform: rotate(90deg);
     }
   }
-  .devicePanel {
-    .deviceItem {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto auto;
+
+  .modeRadioGroup {
+    display: inline-flex;
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
+
+    :deep(.el-radio-button__inner) {
+      height: 28px;
+      padding: 0 var(--uiSpace12);
+      border: 0 !important;
+      border-radius: var(--uiRadiusFull) !important;
+      background: transparent;
+      box-shadow: none !important;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      line-height: 28px;
+    }
+
+    :deep(.el-radio-button.is-active .el-radio-button__inner) {
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+    }
+  }
+
+  .addressSelect {
+    width: min(220px, 100%);
+  }
+
+  .urlInput {
+    width: min(260px, 100%);
+  }
+
+  .directoryList {
+    display: flex;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: var(--uiSpace8);
+    min-width: 0;
+
+    .directoryChip {
+      display: inline-flex;
       align-items: center;
-      gap: 16px;
-      padding: 12px 0;
-      border-bottom: 1px solid var(--el-border-color-extra-light);
+      gap: var(--uiSpace6);
+      max-width: 100%;
+      padding: var(--uiSpace4) var(--uiSpace8);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
 
-      .deviceName { min-width: 0; overflow-wrap: anywhere; }
-      .deviceVersionWarning { grid-column: 1 / -1; }
-      &:last-child { border-bottom: 0; padding-bottom: 0; }
-    }
-  }
-  .advancedSettings {
-    --el-collapse-border-color: transparent;
-    border-top: 1px solid var(--el-border-color-lighter);
-    .settingSection + .settingSection { margin-top: 20px; }
-    .advancedActions { display: flex; justify-content: flex-end; margin-top: 20px; }
-  }
-  .remoteConnection {
-    display: grid;
-    justify-items: start;
-    gap: 16px;
-    padding: 20px;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: var(--el-border-radius-base);
-    h3, p { margin: 0; }
-    code { max-width: 100%; overflow-wrap: anywhere; user-select: text; }
-  }
+      .directoryPath {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
 
-  @container (max-width: 560px) {
-    .pairingSection {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: auto;
-      grid-template-areas: "intro" "qr" "manual";
-      gap: 16px;
+      .directoryRemove {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextTertiary);
+        cursor: pointer;
+
+        &:hover,
+        &:focus-visible {
+          outline: 0;
+          color: var(--uiTextPrimary);
+        }
+      }
     }
   }
 }

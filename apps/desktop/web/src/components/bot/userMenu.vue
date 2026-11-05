@@ -73,7 +73,11 @@
   </el-popover>
   <settings v-if="settingsMounted" v-model="settingsVisible" coda :panel="settingsPanel" @closed="settingsMounted = false" />
   <!-- 与 Work 首页相同的账号登录弹窗。 -->
-  <el-dialog v-if="hostCapabilities.desktopAccount" v-model="accountVisible" class="accountLoginDialog" title="账号登录" width="min(460px, calc(100vw - 32px))" alignCenter appendToBody>
+  <el-dialog v-if="hostCapabilities.desktopAccount" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter appendToBody>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="brand"><icon-user /></span>
+      <span :id="titleId" :class="titleClass">账号登录</span>
+    </template>
     <accountPanel v-if="accountVisible" @authenticated="loadAccount" @openProviders="accountVisible = false" />
   </el-dialog>
   <mobileConnect v-if="hostCapabilities.deviceConnection" v-model="connectVisible" />
@@ -241,7 +245,7 @@ onBeforeUnmount(() => {
   font-size: var(--uiFontTitle);
   font-weight: 600;
   cursor: pointer;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
 
   &:hover { background: var(--uiFillDefault); transform: scale(1.08); }
   &:active { transform: scale(0.94); }

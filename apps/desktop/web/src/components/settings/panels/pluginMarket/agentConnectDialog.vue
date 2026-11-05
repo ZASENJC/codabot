@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" title="连接远程 Agent" width="min(520px, calc(100vw - 32px))" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+  <el-dialog v-model="visible" width="420px" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="brand"><icon-link aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">连接远程 Agent</span>
+    </template>
     <el-form labelPosition="top" :disabled="saving" @submit.prevent="connect">
       <el-form-item label="标识"><el-input v-model="name" placeholder="例如 storyAgent" autocomplete="off" :maxlength="96" /></el-form-item>
       <el-form-item label="Agent Card URL"><el-input v-model="cardUrl" placeholder="https://example.com/.well-known/agent-card.json" autocomplete="off" /></el-form-item>
@@ -17,6 +21,7 @@
 import axios from "axios";
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
+import { IconLink } from "@tabler/icons-vue";
 
 const emit = defineEmits<{ saved: []; closed: [] }>();
 const visible = ref(true);

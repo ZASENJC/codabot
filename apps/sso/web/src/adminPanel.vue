@@ -342,10 +342,14 @@
     >
       <div ref="editorDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
         <header class="dialogHeader">
-          <div>
-            <h3 id="editorHeading">{{ editorHeadingText }}</h3>
-            <p v-if="editorSubtext" class="mutedText">{{ editorSubtext }}</p>
-          </div>
+          <span class="dialogBadge" :data-tone="selectedRowKey || isSingletonSection ? undefined : 'brand'" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <h3 id="editorHeading">{{ editorHeadingText }}</h3>
+          <p v-if="editorSubtext" class="dialogSubtitle">{{ editorSubtext }}</p>
           <button type="button" class="iconCloseButton" :disabled="saving" aria-label="关闭编辑窗口" @click="closeEditorModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -741,10 +745,15 @@
     >
       <div ref="usageResolveDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
         <header class="dialogHeader">
-          <div>
-            <h3 id="usageResolveHeading">人工处置未知用量</h3>
-            <p class="mutedText">该记录不在自动对账中，请按上游实际计费情况选择处置方式</p>
-          </div>
+          <span class="dialogBadge" data-tone="danger" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M12 9v4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M12 16h.01" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <h3 id="usageResolveHeading">人工处置未知用量</h3>
+          <p class="dialogSubtitle">该记录不在自动对账中，请按上游实际计费情况选择处置方式</p>
           <button type="button" class="iconCloseButton" :disabled="saving" aria-label="关闭处置窗口" @click="closeUsageResolveModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -809,10 +818,16 @@
     >
       <div ref="usageDetailDialogRef" class="dialogSurface editorDialogSurface usageDetailDialog" tabindex="-1">
         <header class="dialogHeader">
-          <div>
-            <h3 id="usageDetailHeading">调用详情</h3>
-            <p class="mutedText">{{ usageDetail.modelId }}</p>
-          </div>
+          <span class="dialogBadge" data-tone="info" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M9 3m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M9 12h6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M9 16h6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <h3 id="usageDetailHeading">调用详情</h3>
+          <p class="dialogSubtitle">{{ usageDetail.modelId }}</p>
           <button type="button" class="iconCloseButton" aria-label="关闭调用详情" @click="closeUsageDetail">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -837,9 +852,18 @@
       @click.self="closeCategoryGroupDialog"
       @keydown="handleCategoryGroupDialogKeydown"
     >
-      <div ref="categoryGroupDialogRef" class="dialogSurface categoryGroupDialog" tabindex="-1">
-        <header class="dialogHeader groupPickerHeader">
+      <div ref="categoryGroupDialogRef" class="dialogSurface editorDialogSurface categoryGroupDialog" tabindex="-1">
+        <header class="dialogHeader">
+          <span class="dialogBadge" data-tone="brand" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M4 4h6v6h-6z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M14 4h6v6h-6z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M4 14h6v6h-6z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M17 17m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
           <h3 id="categoryGroupDialogTitle">计费分组</h3>
+          <p class="dialogSubtitle">已选 {{ categoryGroupDraftCount }} 个分组</p>
           <button type="button" class="iconCloseButton" aria-label="关闭计费分组窗口" @click="closeCategoryGroupDialog">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -899,13 +923,10 @@
             </p>
           </section>
         </div>
-        <footer class="groupPickerFooter">
-          <span>已选 <strong>{{ categoryGroupDraftCount }}</strong> 个分组</span>
-          <div class="buttonRow">
-            <button type="button" class="ghostButton" @click="closeCategoryGroupDialog">取消</button>
-            <button type="button" class="primaryButton" :disabled="categoryGroupDraftHasConflict" @click="confirmCategoryGroupDialog">确定</button>
-          </div>
-        </footer>
+        <div class="buttonRow">
+          <button type="button" class="ghostButton" @click="closeCategoryGroupDialog">取消</button>
+          <button type="button" class="primaryButton" :disabled="categoryGroupDraftHasConflict" @click="confirmCategoryGroupDialog">确定</button>
+        </div>
       </div>
     </div>
 
@@ -920,10 +941,14 @@
     >
       <div ref="syncDialogRef" class="dialogSurface editorDialogSurface channelSyncDialog" tabindex="-1">
         <header class="dialogHeader">
-          <div>
-            <h3 id="syncDialogTitle">绑定渠道模型</h3>
-            <p class="mutedText">{{ syncChannelName }}</p>
-          </div>
+          <span class="dialogBadge" data-tone="info" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <h3 id="syncDialogTitle">绑定渠道模型</h3>
+          <p v-if="syncChannelName" class="dialogSubtitle">{{ syncChannelName }}</p>
           <button type="button" class="iconCloseButton" :disabled="syncingChannel" aria-label="关闭同步窗口" @click="closeChannelSyncModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -939,16 +964,13 @@
           <span>{{ syncError }}</span>
         </div>
 
-        <div class="buttonRow">
+        <div class="syncSummary" aria-live="polite">
+          <strong v-if="channelCatalog">{{ availableSyncModelCount }} 个可绑定模型</strong>
+          <span v-else class="mutedText">{{ syncingChannel ? "正在读取可绑定模型…" : "尚未读取模型目录" }}</span>
           <button type="button" :disabled="syncingChannel" :aria-busy="syncingChannel" @click="loadChannelCatalog">重新读取模型</button>
         </div>
 
-        <div v-if="syncingChannel && !channelCatalog" class="infoBanner" aria-live="polite">正在读取可绑定模型…</div>
-
         <template v-if="channelCatalog">
-          <div class="syncSummary" aria-live="polite">
-            <strong>{{ availableSyncModelCount }} 个可绑定模型</strong>
-          </div>
           <switchField
             :modelValue="allSyncModelsSelected"
             label="选择全部可绑定模型"
@@ -994,6 +1016,12 @@
     >
       <div ref="secretDialogRef" class="dialogSurface" tabindex="-1">
         <header class="dialogHeader">
+          <span class="dialogBadge" data-tone="success" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M16.555 3.843l3.602 3.602a2.877 2.877 0 0 1 0 4.069l-2.643 2.643a2.877 2.877 0 0 1 -4.069 0l-.301 -.301l-6.558 6.558a2 2 0 0 1 -1.239 .578l-.175 .008h-1.172a1 1 0 0 1 -.993 -.883l-.007 -.117v-1.172a2 2 0 0 1 .467 -1.284l.119 -.13l.414 -.414h2v-2h2v-2l2.144 -2.144l-.301 -.301a2.877 2.877 0 0 1 0 -4.069l2.643 -2.643a2.877 2.877 0 0 1 4.069 0z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M15 9h.01" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
           <h3 id="secretDialogTitle">客户端密钥已签发（仅显示一次）</h3>
           <button type="button" class="iconCloseButton" aria-label="关闭对话框" @click="closeSecretModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -2764,15 +2792,31 @@ watch(currentSectionMeta, meta => {
   min-width: 0;
 }
 
-.editorDialogSurface .dialogHeader {
-  align-items: flex-start;
+.dialogSubtitle {
+  margin-top: var(--uiSpace2);
+  color: var(--uiTextTertiary);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
 }
 
-.editorDialogSurface .dialogHeader > div:first-child {
-  min-width: 0;
+.dialogSurface form > .buttonRow {
   display: flex;
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: var(--uiSpace8);
+  margin-top: var(--uiSpace4);
+}
+
+.dialogSurface form > .buttonRow > button {
+  width: 100%;
+  min-height: 40px;
+  font-size: 14px;
+}
+
+.editorDialogSurface .inlineRow {
   flex-direction: column;
-  gap: var(--uiSpace4);
+  align-items: stretch;
 }
 
 .filterBar {
@@ -2972,34 +3016,14 @@ watch(currentSectionMeta, meta => {
 
 .switchGroup {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: var(--uiSpace8) var(--uiSpace16);
-}
-
-.channelSyncDialog {
-  max-width: 860px;
-}
-
-.categoryGroupDialog {
-  max-width: 760px;
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-
-.groupPickerHeader {
-  padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace16) var(--uiSpace24);
-  border-bottom: 1px solid var(--uiBorderSubtle);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--uiSpace8);
 }
 
 .groupPickerBody {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--uiSpace20) var(--uiSpace24) var(--uiSpace24);
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace24);
+  gap: var(--uiSpace20);
 }
 
 .groupCategory {
@@ -3036,7 +3060,7 @@ watch(currentSectionMeta, meta => {
 
 .groupOptionGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--uiSpace8);
 }
 
@@ -3155,26 +3179,6 @@ watch(currentSectionMeta, meta => {
 
 .groupOptionConflict .groupOptionRatio {
   background: var(--uiBgElevated);
-}
-
-.groupPickerFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--uiSpace16);
-  padding: var(--uiSpace16) var(--uiSpace24);
-  border-top: 1px solid var(--uiBorderSubtle);
-  color: var(--uiTextSecondary);
-  font-size: 13px;
-}
-
-.groupPickerFooter strong {
-  color: var(--uiTextPrimary);
-  font-variant-numeric: tabular-nums;
-}
-
-.groupPickerFooter .buttonRow {
-  flex-wrap: nowrap;
 }
 
 .pricingSyncCard {
@@ -3331,14 +3335,10 @@ watch(currentSectionMeta, meta => {
   display: none;
 }
 
-.usageDetailDialog {
-  max-width: 600px;
-}
-
 .usageDetailList {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--uiSpace12) var(--uiSpace20);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--uiSpace12);
   margin: 0;
 }
 
@@ -3347,6 +3347,13 @@ watch(currentSectionMeta, meta => {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
+  padding-bottom: var(--uiSpace8);
+  border-bottom: 1px solid var(--uiBorderSubtle);
+}
+
+.usageDetailList > div:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 
 .usageDetailList dt {
@@ -3361,10 +3368,6 @@ watch(currentSectionMeta, meta => {
   font-size: 13px;
   line-height: 20px;
   overflow-wrap: anywhere;
-}
-
-.usageDetailList .wideEntry {
-  grid-column: 1 / -1;
 }
 
 .usageDetailList .monoValue {
@@ -3437,7 +3440,7 @@ watch(currentSectionMeta, meta => {
   max-height: 220px;
   overflow-y: auto;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--uiSpace8);
 }
 
@@ -3494,7 +3497,7 @@ watch(currentSectionMeta, meta => {
 
 .syncModelList {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--uiSpace12);
 }
 
@@ -3644,22 +3647,6 @@ watch(currentSectionMeta, meta => {
 
   .pricingSyncDisclosure > summary {
     min-height: 44px;
-  }
-
-  .groupOptionGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .groupPickerHeader {
-    padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace12) var(--uiSpace20);
-  }
-
-  .groupPickerBody {
-    padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace20);
-  }
-
-  .groupPickerFooter {
-    padding: var(--uiSpace12) var(--uiSpace20) calc(var(--uiSpace12) + env(safe-area-inset-bottom, 0px));
   }
 
   .pricingSourceField,

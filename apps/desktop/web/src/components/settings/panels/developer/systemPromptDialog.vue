@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" title="Agent 系统提示词" width="min(960px, calc(100vw - 32px))" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving">
+  <el-dialog v-model="visible" width="600px" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-code aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">Agent 系统提示词</span>
+    </template>
     <div v-if="loading" class="loadState" role="status">正在读取系统提示词…</div>
     <div v-else-if="loadError" class="loadState">
       <el-text type="danger" role="alert">{{ loadError }}</el-text>
@@ -10,17 +14,13 @@
         <p>保存后下一条消息生效，留空使用默认提示词。</p>
         <p v-pre>保留 {{tools}}、{{guidelines}}、{{environment}} 及相关条件块，以自动填入工具规则和运行环境。</p>
       </div>
-      <el-input v-model="draft" class="promptInput" type="textarea" :maxlength="maxLength" showWordLimit resize="none" :disabled="saving" aria-label="Agent 系统提示词" />
+      <el-input v-model="draft" class="promptInput" type="textarea" :rows="14" :maxlength="maxLength" showWordLimit resize="none" :disabled="saving" aria-label="Agent 系统提示词" />
       <el-text v-if="saveError" type="danger" role="alert">{{ saveError }}</el-text>
     </div>
     <template #footer>
-      <div class="dialogFooter">
-        <el-button :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</el-button>
-        <div>
-          <el-button :disabled="saving" @click="visible = false">取消</el-button>
-          <el-button type="primary" :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</el-button>
-        </div>
-      </div>
+      <el-button :disabled="saving" @click="visible = false">取消</el-button>
+      <el-button :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</el-button>
+      <el-button type="primary" :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</el-button>
     </template>
   </el-dialog>
 </template>
@@ -29,6 +29,7 @@
 import axios from "axios";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
+import { IconCode } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
 
 const visible = defineModel<boolean>({ default: false });
@@ -84,34 +85,21 @@ async function save() {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: var(--uiSpace12);
   min-height: 120px;
 }
 
 .promptEditor {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  height: min(640px, 65dvh);
+  gap: var(--uiSpace12);
   min-height: 0;
 
   .promptDescription {
-    color: var(--el-text-color-secondary);
-    font-size: 13px;
-    line-height: 1.6;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
     p { margin: 0; }
   }
-
-  .promptInput {
-    flex: 1;
-    min-height: 0;
-    :deep(.el-textarea__inner) { height: 100%; }
-  }
-}
-
-.dialogFooter {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
 }
 </style>

@@ -1,66 +1,96 @@
 <template>
   <div class="mcpPanel">
-    <section class="settingSection" aria-labelledby="mcpEnabledTitle">
-      <div class="settingHeader">
-        <h3 id="mcpEnabledTitle">开启 MCP</h3>
-        <el-switch :modelValue="mcpSettings.enabled" :loading="saving" aria-label="开启 MCP" @change="(value) => setEnabled(value === true)" />
+    <div class="settingRow" aria-labelledby="mcpEnabledTitle">
+      <div class="settingRowText">
+        <div id="mcpEnabledTitle" class="settingRowTitle">开启 MCP</div>
+        <div class="settingRowDesc">工作台与节点操作需要 Coda Bot 界面保持打开。</div>
       </div>
-    </section>
+      <div class="settingRowControl">
+        <el-switch :modelValue="mcpSettings.enabled" :loading="saving" aria-label="开启 MCP" @change="value => setEnabled(value === true)" />
+      </div>
+    </div>
 
-    <section class="settingSection" aria-labelledby="mcpConnectionTitle">
-      <div class="settingHeader">
-        <h3 id="mcpConnectionTitle">连接状态</h3>
-        <el-button text :icon="IconRefresh" :loading="loading" :disabled="saving" @click="refreshStatus">刷新</el-button>
-      </div>
-      <el-alert v-if="statusError" :title="statusError" type="error" :closable="false" showIcon />
-      <template v-else-if="status">
-        <div class="connectionState">
-          <el-tag :type="status.enabled ? 'success' : 'info'" effect="plain">{{ status.enabled ? "已开启" : "已关闭" }}</el-tag>
-          <span v-if="status.enabled">{{ status.connections.length }} 个界面已连接</span>
+    <div class="settingRow" aria-labelledby="mcpConnectionTitle">
+      <div class="settingRowText">
+        <div id="mcpConnectionTitle" class="settingRowTitle">连接状态</div>
+        <div v-if="status" class="settingRowDesc">
+          {{ status.enabled ? `${status.connections.length} 个界面已连接` : "MCP 服务未开启" }}
         </div>
-        <ul v-if="status.enabled && status.connections.length" class="connectionList">
-          <li v-for="connection in status.connections" :key="connection.id">
-            <span>{{ connection.state.directory || "项目" }}</span>
-            <small v-if="connection.state.directory">{{ connection.state.panel === "document" ? "文档" : "工作台" }}</small>
-          </li>
-        </ul>
-      </template>
-      <p class="description">工作台与节点操作需要 Coda Bot 界面保持打开。</p>
-    </section>
-
-    <section class="settingSection" aria-labelledby="mcpEndpointTitle">
-      <h3 id="mcpEndpointTitle">服务地址</h3>
-      <div class="portSetting">
-        <label for="mcpPort">首选本地端口</label>
-        <el-input-number id="mcpPort" v-model="portDraft" :min="1" :max="65535" :precision="0" controlsPosition="right" size="small" :disabled="saving" />
-        <el-button size="small" :loading="saving" :disabled="portDraft === undefined || portDraft === (status?.preferredPort ?? mcpSettings.port)" @click="savePort">保存</el-button>
       </div>
-      <el-input :modelValue="status?.endpoint ?? ''" dir="ltr" readonly aria-label="MCP 服务地址" />
-      <p v-if="status?.port" class="description">当前本地监听端口：{{ status.port }}</p>
-      <p v-if="status?.port && status.port !== status.preferredPort && !status.error" class="description">首选端口 {{ status.preferredPort }} 已被占用，已顺延至 {{ status.port }}。</p>
-      <el-alert v-if="status?.error" class="listenerError" :title="status.error" type="error" :closable="false" showIcon />
-      <div class="actions">
+      <div class="settingRowControl">
+        <span v-if="status" class="settingTag">{{ status.enabled ? "已开启" : "已关闭" }}</span>
+        <el-button :icon="IconRefresh" :loading="loading" :disabled="saving" @click="refreshStatus">刷新</el-button>
+      </div>
+    </div>
+
+    <el-alert v-if="statusError" :title="statusError" type="error" :closable="false" showIcon />
+
+    <template v-if="status?.enabled && status.connections.length">
+      <div v-for="connection in status.connections" :key="connection.id" class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">{{ getConnectionTitle(connection) }}</div>
+          <div class="settingRowDesc" :dir="connection.state.directory ? 'ltr' : undefined">{{ getConnectionDesc(connection) }}</div>
+        </div>
+        <div class="settingRowControl">
+          <span class="settingTag">{{ getConnectionTag(connection) }}</span>
+        </div>
+      </div>
+    </template>
+
+    <div class="settingSubTitle">服务地址</div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <label for="mcpPort" class="settingRowTitle">首选本地端口</label>
+        <div v-if="status?.port" class="settingRowDesc">
+          当前本地监听端口：{{ status.port }}<template v-if="status.port !== status.preferredPort && !status.error">（首选端口 {{ status.preferredPort }} 已被占用，已顺延至 {{ status.port }}）</template>
+        </div>
+      </div>
+      <div class="settingRowControl">
+        <el-input-number id="mcpPort" v-model="portDraft" class="portInput" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="saving" />
+        <el-button :loading="saving" :disabled="portDraft === undefined || portDraft === (status?.preferredPort ?? mcpSettings.port)" @click="savePort">保存</el-button>
+      </div>
+    </div>
+
+    <el-alert v-if="status?.error" :title="status.error" type="error" :closable="false" showIcon />
+
+    <div class="settingRow" aria-labelledby="mcpEndpointTitle">
+      <div class="settingRowText">
+        <div id="mcpEndpointTitle" class="settingRowTitle">MCP 服务地址</div>
+        <div class="settingRowDesc">HTTP 配置包含访问凭证，请仅提供给可信的客户端。</div>
+      </div>
+      <div class="settingRowControl">
         <el-button :icon="IconCopy" :disabled="!mcpSettings.enabled || !status?.endpoint || saving" @click="copyConfig('http')">复制 HTTP 配置</el-button>
         <el-button v-if="status?.stdio" :icon="IconTerminal2" :disabled="!mcpSettings.enabled || saving" @click="copyConfig('stdio')">复制 stdio 配置</el-button>
       </div>
-      <p class="description">HTTP 配置包含访问凭证，请仅提供给可信的客户端。</p>
-    </section>
+      <el-input :modelValue="status?.endpoint ?? ''" class="endpointInput" dir="ltr" readonly aria-label="MCP 服务地址" />
+    </div>
 
-    <section class="settingSection" aria-labelledby="mcpSkillTitle">
-      <h3 id="mcpSkillTitle">Coda Bot Skill</h3>
-      <div class="actions">
+    <div class="settingRow" aria-labelledby="mcpSkillTitle">
+      <div class="settingRowText">
+        <div id="mcpSkillTitle" class="settingRowTitle">Coda Bot Skill</div>
+      </div>
+      <div class="settingRowControl">
         <el-button :icon="IconFileText" :loading="skillAction === 'view'" :disabled="!!skillAction" @click="handleSkill('view')">查看 Skill</el-button>
         <el-button :icon="IconCopy" :loading="skillAction === 'copy'" :disabled="!!skillAction" @click="handleSkill('copy')">复制</el-button>
         <el-button :icon="IconDownload" :loading="skillAction === 'download'" :disabled="!!skillAction" @click="handleSkill('download')">导出 Skill</el-button>
       </div>
-    </section>
+    </div>
 
-    <el-dialog v-model="skillVisible" title="Coda Bot Skill" width="min(760px, calc(100vw - 32px))" alignCenter appendToBody>
+    <el-dialog v-model="skillVisible" width="520px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="info"><icon-file-text aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">Coda Bot Skill</span>
+      </template>
       <div class="skillContent"><messageMarkdown :content="skillContent" /></div>
     </el-dialog>
-    <el-dialog v-model="copyVisible" :title="`复制 ${copyTitle}`" width="min(680px, calc(100vw - 32px))" alignCenter appendToBody @opened="copyInput?.select()">
+    <el-dialog v-model="copyVisible" width="420px" alignCenter appendToBody @opened="copyInput?.select()">
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge"><icon-copy aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">复制 {{ copyTitle }}</span>
+      </template>
       <p class="copyHint">浏览器无法自动复制，请选中文本后手动复制。{{ copyHasCredential ? "此配置包含访问凭证，请仅提供给可信的客户端。" : "" }}</p>
-      <el-input ref="copyInput" :modelValue="copyContent" type="textarea" dir="ltr" :autosize="{ minRows: 8, maxRows: 18 }" readonly :aria-label="copyTitle" />
+      <el-input ref="copyInput" :modelValue="copyContent" type="textarea" dir="ltr" :autosize="{ minRows: 8, maxRows: 16 }" readonly :aria-label="copyTitle" />
     </el-dialog>
   </div>
 </template>
@@ -76,15 +106,52 @@ import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
+type McpConnection = {
+  id: string;
+  state: {
+    directory?: string | null;
+    panel?: string;
+    canvasId?: string | null;
+    projectList?: { directory: string; name: string }[];
+  };
+};
+
 type McpStatus = {
   enabled: boolean;
-  connections: { id: string; state: { directory?: string; panel?: string; canvasId?: string } }[];
+  connections: McpConnection[];
   endpoint: string | null;
   stdio: { command: string; args: string[] } | null;
   preferredPort: number;
   port: number | null;
   error: string | null;
 };
+
+const panelLabels: Record<string, string> = {
+  coda: "Coda",
+  home: "首页",
+  workspace: "工作台",
+  canvas: "工作台",
+  document: "文档",
+};
+
+function getConnectionTitle(connection: McpConnection) {
+  const { directory, panel, projectList } = connection.state;
+  if (directory) {
+    const matched = projectList?.find(item => item.directory === directory)?.name?.trim();
+    if (matched) return matched;
+    return directory.split(/[\\/]/).filter(Boolean).pop() || directory;
+  }
+  return (panel && panelLabels[panel]) || "Coda Bot 界面";
+}
+
+function getConnectionDesc(connection: McpConnection) {
+  return connection.state.directory || "未打开项目";
+}
+
+function getConnectionTag(connection: McpConnection) {
+  if (!connection.state.directory) return "已连接";
+  return connection.state.panel === "document" ? "文档 · 已连接" : "工作台 · 已连接";
+}
 
 const headers = { "x-coda-workspace": "1" };
 const mcpSettings = computed(() => {
@@ -212,90 +279,26 @@ onMounted(refreshStatus);
 .mcpPanel {
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  padding: 0 4px 8px;
+  min-width: 0;
 
-  .settingSection {
+  .portInput {
+    width: 132px;
+  }
+
+  .endpointInput {
+    flex-basis: 100%;
     min-width: 0;
+  }
 
-    h3 {
-      margin: 0 0 12px;
-      color: var(--el-text-color-primary);
-      font-size: 14px;
-      font-weight: 600;
-    }
-
-    .settingHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-
-      h3 { margin: 0; }
-    }
-
-    .description {
-      margin: 8px 0 0;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
-      line-height: 1.6;
-    }
-
-    .portSetting {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-
-      .el-input-number { width: 120px; }
-    }
-
-    .portSetting + .el-input { margin-top: 12px; }
-
-    .listenerError { margin-top: 8px; }
-
-    .connectionState, .actions {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 12px;
-      font-size: 13px;
-
-      .el-button { margin-left: 0; }
-    }
-
-    .connectionList {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding: 0;
-      margin: 12px 0 0;
-      list-style: none;
-
-      li {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 12px;
-        font-size: 12px;
-        overflow-wrap: anywhere;
-
-        small { flex-shrink: 0; color: var(--el-text-color-secondary); }
-      }
-    }
+  .el-button {
+    margin-left: 0;
   }
 }
 
-.skillContent {
-  max-height: 65vh;
-  overflow: auto;
-}
-
 .copyHint {
-  margin: 0 0 12px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  line-height: 1.6;
+  margin: 0 0 var(--uiSpace12);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 </style>

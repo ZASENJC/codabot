@@ -1,31 +1,30 @@
 <template>
   <section class="nodeMenuSettings" aria-labelledby="nodeMenuTitle" :aria-busy="loading">
     <div class="menuHeader">
-      <h3 id="nodeMenuTitle">节点菜单管理</h3>
+      <span id="nodeMenuTitle" class="settingSubTitle">节点菜单管理</span>
       <div class="menuActions">
-        <el-button text size="small" :icon="IconRestore" :disabled="loading || !!loadError" @click="resetMenu">恢复默认</el-button>
+        <el-button text :icon="IconRestore" :disabled="loading || !!loadError" @click="resetMenu">恢复默认</el-button>
       </div>
     </div>
     <div v-if="loadError" class="loadError" role="alert">
       <span>{{ loadError }}</span>
-      <el-button size="small" :loading="loading" @click="loadNodes">重试</el-button>
+      <el-button :loading="loading" @click="loadNodes">重试</el-button>
     </div>
     <p v-else-if="loading" class="description" role="status">正在读取节点列表…</p>
     <template v-else>
       <div class="menuBoard" role="region" aria-label="节点菜单编辑器" @dragleave="leaveBoard">
         <section
           v-for="column in menuColumns"
-          :key="column.id"
+          :key="column.id || 'root'"
           class="menuCard"
           :class="{ dropAtEnd: dropTarget?.parentId === column.id && dropTarget?.mode === 'end' }"
           :aria-label="`${levelNames[column.depth - 1]}菜单`"
           :data-menu-id="column.id || 'root'"
           @dragover="previewDrop($event, column)"
           @drop="dropItem($event, column)">
-          <header class="cardHeader">
-            <span class="cardLevel">{{ levelNames[column.depth - 1] }}菜单</span>
-            <h4 :title="column.label">{{ column.label }}</h4>
-          </header>
+          <div class="settingSubTitle cardTitle" :title="column.label">
+            {{ levelNames[column.depth - 1] }}菜单 · {{ column.label }}
+          </div>
           <div class="menuList">
             <div
               v-for="item in column.items"
@@ -47,20 +46,20 @@
               @dragover.stop="previewDrop($event, column, item)"
               @drop.stop="dropItem($event, column, item)">
               <button class="itemSelect" type="button" :aria-label="`选择${item.label}`" :aria-pressed="selectedId === item.id" @click="selectItem(item)">
-                <component :is="item.children ? openGroups.includes(item.id) ? IconFolderOpen : IconFolder : nodeIcons[item.type ?? ''] ?? IconBox" class="itemIcon" :size="18" aria-hidden="true" />
+                <component :is="item.children ? openGroups.includes(item.id) ? IconFolderOpen : IconFolder : nodeIcons[item.type ?? ''] ?? IconBox" class="itemIcon" :size="16" aria-hidden="true" />
                 <span class="itemLabel" :title="item.label">{{ item.label }}</span>
-                <span v-if="item.type && disabledTypes.has(item.type)" class="itemStatus" title="已停用">停用</span>
+                <span v-if="item.type && disabledTypes.has(item.type)" class="settingTag itemStatus" title="已停用">停用</span>
               </button>
               <div class="rowActions" @dragstart.stop.prevent>
                 <el-popover
                   :visible="editingId === item.id"
                   trigger="click"
-                  placement="bottom-start"
+                  placement="bottom-end"
                   :width="260"
                   :showArrow="false"
                   :persistent="false"
                   :hideAfter="0"
-                  :popperStyle="{ padding: '14px', borderRadius: '12px' }"
+                  :popperStyle="{ padding: 'var(--uiSpace12)', borderRadius: 'var(--uiRadiusMd)' }"
                   @update:visible="visible => setEditingVisible(item.id, visible)"
                   @afterEnter="focusName">
                   <template #reference>
@@ -76,7 +75,6 @@
                         ref="nameInputs"
                         v-model="itemName"
                         maxlength="40"
-                        size="small"
                         :placeholder="originalName"
                         :aria-label="editing.item.children ? '分组名称' : '节点别名'"
                         @blur="renameItem"
@@ -103,14 +101,16 @@
               <icon-chevron-right v-if="item.children" class="submenuArrow" :size="14" aria-hidden="true" />
             </div>
             <div v-if="!column.items.length" class="emptyDrop" :aria-label="`${levelNames[column.depth - 1]}菜单空白投放区`">
-              <icon-drag-drop :size="22" aria-hidden="true" />
+              <icon-drag-drop :size="20" aria-hidden="true" />
               <span>拖入节点{{ column.depth < 3 ? "或子菜单" : "" }}</span>
             </div>
           </div>
-          <button v-if="column.depth < 3" class="newGroupButton" type="button" @click="addGroup(column.id)">
-            <icon-plus :size="15" aria-hidden="true" />
-            新建{{ levelNames[column.depth] }}菜单
-          </button>
+          <div v-if="column.depth < 3" class="newGroupBar">
+            <button class="newGroupButton" type="button" @click="addGroup(column.id)">
+              <icon-plus :size="14" aria-hidden="true" />
+              <span>新建{{ levelNames[column.depth] }}菜单</span>
+            </button>
+          </div>
         </section>
       </div>
     </template>
@@ -172,15 +172,12 @@ const menuEntries = computed(() => {
 });
 const editing = computed(() => menuEntries.value.find(entry => entry.item.id === editingId.value));
 const originalName = computed(() => installedNodes.value.find(node => node.type === editing.value?.item.type)?.label ?? "");
-const menuColumns = computed(() => {
-  const columns: MenuColumn[] = [{ id: "", depth: 1, label: "添加节点", items: menuItems.value }];
-  for (const id of openGroups.value) {
-    const item = columns.at(-1)!.items.find(item => item.id === id);
-    if (!item?.children || columns.length === 3) break;
-    columns.push({ id, depth: columns.length + 1, label: item.label, items: item.children });
-  }
-  return columns;
-});
+const menuColumns = computed<MenuColumn[]>(() => [
+  { id: "", depth: 1, label: "添加节点", items: menuItems.value },
+  ...menuEntries.value
+    .filter(entry => entry.item.children && entry.depth < 3)
+    .map(entry => ({ id: entry.item.id, depth: entry.depth + 1, label: entry.item.label, items: entry.item.children! })),
+]);
 watch(editing, entry => { itemName.value = entry?.item.type ? entry.item.alias ?? "" : entry?.item.label ?? ""; });
 
 function itemHeight(item: NodeMenuItem): number {
@@ -381,205 +378,324 @@ onBeforeUnmount(() => {
 
 <style lang="scss" scoped>
 .nodeMenuSettings {
+  min-width: 0;
+  margin-top: var(--uiSpace20);
+
   .menuHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--uiSpace12);
     flex-wrap: wrap;
-    margin-bottom: 12px;
 
-    h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
+    .settingSubTitle {
+      margin: 0;
+    }
+
     .menuActions {
       display: flex;
-      gap: 4px;
-      .el-button { margin-left: 0; }
+      gap: var(--uiSpace4);
+
+      .el-button {
+        margin-left: 0;
+      }
     }
   }
-  .description { margin: 8px 0 12px; font-size: 12px; line-height: 1.6; color: var(--el-text-color-secondary); }
+
+  .description {
+    margin: var(--uiSpace8) 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
+
   .loadError {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 12px;
-    border-radius: var(--el-border-radius-base);
-    background: var(--el-color-danger-light-9);
-    color: var(--el-color-danger);
-    font-size: 12px;
+    flex-wrap: wrap;
+    gap: var(--uiSpace12);
+    margin-top: var(--uiSpace8);
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
+
   .menuBoard {
     display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    overflow-x: auto;
-    padding: 16px;
-    border-radius: 12px;
-    background-color: var(--el-fill-color-lighter);
-    background-image: radial-gradient(var(--el-border-color) 0.7px, transparent 0.7px);
-    background-size: 12px 12px;
+    flex-direction: column;
+    gap: var(--uiSpace16);
+    min-width: 0;
+    margin-top: var(--uiSpace8);
 
     .menuCard {
-      flex: 0 0 224px;
       min-width: 0;
-      padding: 6px;
-      border: 1px solid var(--el-border-color-light);
-      border-radius: 12px;
-      background: var(--el-bg-color-overlay);
-      box-shadow: 0 4px 16px rgb(0 0 0 / 6%);
-      transition: border-color 0.15s, box-shadow 0.15s;
 
       &.dropAtEnd {
-        border-color: var(--el-color-primary);
-        box-shadow: 0 0 0 2px var(--el-color-primary-light-8);
-        .emptyDrop { border-color: var(--el-color-primary); color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+        .emptyDrop {
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+        }
       }
-      .cardHeader {
-        padding: 7px 9px 9px;
 
-        .cardLevel { font-size: 10px; color: var(--el-text-color-placeholder); }
-        h4 { margin: 3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: var(--el-text-color-secondary); }
+      .cardTitle {
+        margin-top: 0;
+        overflow-wrap: anywhere;
       }
+
       .menuList {
-        min-height: 42px;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
 
         .menuRow {
           position: relative;
           display: flex;
           align-items: center;
-          gap: 7px;
-          min-height: 35px;
-          padding: 0 8px;
-          border-radius: 7px;
-          color: var(--el-text-color-primary);
+          gap: var(--uiSpace8);
+          min-height: 44px;
+          padding: var(--uiSpace6) 0;
+          color: var(--uiTextPrimary);
           cursor: grab;
           user-select: none;
-          outline: none;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-          &:hover, &.selectedItem { background: var(--el-fill-color); }
-          &:focus-within { box-shadow: inset 0 0 0 2px var(--el-color-primary); }
-          &.draggingItem { opacity: 0.35; }
+          & + .menuRow {
+            border-top: 1px solid var(--uiBorderSubtle);
+          }
+
+          &:hover,
+          &:focus-within,
+          &.selectedItem,
+          &.editingItem {
+            margin-inline: calc(var(--uiSpace8) * -1);
+            padding-inline: var(--uiSpace8);
+            border-radius: var(--uiRadiusMd);
+            background: var(--uiFillSubtle);
+          }
+
+          &.draggingItem {
+            opacity: 0.4;
+          }
+
           &.hiddenItem {
-            .itemIcon, .itemLabel, .submenuArrow { opacity: 0.4; }
-            .itemSelect { padding-right: 50px; }
+            .itemIcon,
+            .itemLabel,
+            .submenuArrow {
+              opacity: 0.4;
+            }
           }
-          &:hover, &:focus-within, &.editingItem {
-            .itemSelect { padding-right: 76px; }
-            .submenuArrow { opacity: 0; }
-            .rowActions { background: var(--el-fill-color); }
-            .rowActions .rowAction { opacity: 1; pointer-events: auto; }
+
+          &.dropInside {
+            margin-inline: calc(var(--uiSpace8) * -1);
+            padding-inline: var(--uiSpace8);
+            border-radius: var(--uiRadiusMd);
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
           }
-          &.dropInside { background: var(--el-color-primary-light-9); box-shadow: inset 0 0 0 1px var(--el-color-primary); }
-          &.dropBefore::before, &.dropAfter::after {
+
+          &.dropBefore::before,
+          &.dropAfter::after {
             position: absolute;
-            right: 4px;
-            left: 4px;
+            right: 0;
+            left: 0;
             z-index: 1;
             height: 2px;
-            border-radius: 2px;
-            background: var(--el-color-primary);
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiBrand);
             content: "";
           }
-          &.dropBefore::before { top: -1px; }
-          &.dropAfter::after { bottom: -1px; }
-          .submenuArrow { flex-shrink: 0; pointer-events: none; }
+
+          &.dropBefore::before {
+            top: -1px;
+          }
+
+          &.dropAfter::after {
+            bottom: -1px;
+          }
+
+          .submenuArrow {
+            flex-shrink: 0;
+            color: var(--uiTextTertiary);
+            pointer-events: none;
+          }
+
           .itemSelect {
             display: flex;
             align-items: center;
             flex: 1;
-            gap: 7px;
+            gap: var(--uiSpace8);
             min-width: 0;
-            height: 35px;
+            min-height: 32px;
             padding: 0;
             border: 0;
-            outline: none;
             background: transparent;
             color: inherit;
+            font: inherit;
             text-align: left;
             cursor: inherit;
 
-            .itemIcon { flex-shrink: 0; }
-            .itemLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-            .itemStatus { flex-shrink: 0; color: var(--el-text-color-placeholder); font-size: 10px; }
+            &:focus-visible {
+              outline: 0;
+            }
+
+            .itemIcon {
+              flex-shrink: 0;
+              color: var(--uiTextSecondary);
+            }
+
+            .itemLabel {
+              flex: 1;
+              min-width: 0;
+              font-size: var(--uiFontBodySm);
+              font-weight: 500;
+              line-height: var(--uiLineBodySm);
+              overflow-wrap: anywhere;
+            }
+
+            .itemStatus {
+              flex-shrink: 0;
+            }
           }
+
           .rowActions {
-            position: absolute;
-            top: 4px;
-            right: 4px;
             display: flex;
-            gap: 1px;
-            border-radius: 5px;
-            pointer-events: none;
+            flex-shrink: 0;
+            align-items: center;
+            gap: var(--uiSpace2);
 
             .rowAction {
               display: inline-flex;
               align-items: center;
               justify-content: center;
-              width: 25px;
-              height: 27px;
+              width: 28px;
+              height: 28px;
               padding: 0;
               border: 0;
-              border-radius: 5px;
-              outline: none;
+              border-radius: var(--uiRadiusFull);
               background: transparent;
-              color: var(--el-text-color-secondary);
+              color: var(--uiTextSecondary);
               opacity: 0;
               pointer-events: none;
               cursor: pointer;
-              transition: opacity 0.12s, background 0.12s;
+              transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-              &.isHidden { opacity: 1; pointer-events: auto; color: var(--el-text-color-placeholder); }
-              &:hover, &:focus-visible { color: var(--el-color-primary); background: var(--el-fill-color-dark); }
-              &.deleteButton:hover, &.deleteButton:focus-visible { color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
+              &.isHidden {
+                opacity: 1;
+                pointer-events: auto;
+                color: var(--uiTextTertiary);
+              }
+
+              &:hover,
+              &:focus-visible {
+                outline: 0;
+                background: var(--uiFillDefault);
+                color: var(--uiTextPrimary);
+              }
+
+              &.deleteButton:hover,
+              &.deleteButton:focus-visible {
+                background: var(--uiDangerTint);
+                color: var(--uiDangerText);
+              }
+            }
+          }
+
+          &:hover,
+          &:focus-within,
+          &.editingItem {
+            .rowActions .rowAction {
+              opacity: 1;
+              pointer-events: auto;
             }
           }
         }
+
         .emptyDrop {
           display: flex;
-          flex-direction: column;
           align-items: center;
           justify-content: center;
-          gap: 9px;
-          min-height: 112px;
-          margin: 3px;
-          border: 1px dashed var(--el-border-color);
-          border-radius: 7px;
-          color: var(--el-text-color-placeholder);
-          font-size: 11px;
+          gap: var(--uiSpace8);
+          min-height: 48px;
+          padding: var(--uiSpace12);
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
         }
       }
-      .newGroupButton {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        width: 100%;
-        margin-top: 6px;
-        padding: 10px 4px 5px;
-        border: 0;
-        border-top: 1px solid var(--el-border-color-lighter);
-        background: transparent;
-        color: var(--el-color-primary);
-        font: inherit;
-        font-size: 11px;
-        cursor: pointer;
 
-        &:hover { color: var(--el-color-primary-light-3); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; border-radius: 4px; }
+      .newGroupBar {
+        display: flex;
+        justify-content: flex-start;
+        margin-top: var(--uiSpace4);
+      }
+
+      .newGroupButton {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        height: 32px;
+        padding: 0 var(--uiSpace12);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiBrandText);
+        font: inherit;
+        font-size: var(--uiFontBodySm);
+        font-weight: 500;
+        line-height: var(--uiLineBodySm);
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover {
+          background: var(--uiFillSubtle);
+        }
+
+        &:focus-visible {
+          outline: 0;
+          background: var(--uiBrandTintStrong);
+        }
       }
     }
   }
+
+  @media (pointer: coarse) {
+    .menuBoard .menuCard .menuList .menuRow .rowActions .rowAction {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
 }
+
 .menuItemEditor {
-  .editorHeader { margin-bottom: 12px; color: var(--el-text-color-primary); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  .editorHeader {
+    margin-bottom: var(--uiSpace8);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+    font-weight: 600;
+    line-height: var(--uiLineBodySm);
+    overflow-wrap: anywhere;
+  }
+
   .editorField {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-top: 10px;
+    gap: var(--uiSpace6);
 
-    > span { color: var(--el-text-color-secondary); font-size: 11px; }
-    .el-input { width: 100%; }
+    > span {
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
+
+    .el-input {
+      width: 100%;
+    }
   }
 }
 </style>

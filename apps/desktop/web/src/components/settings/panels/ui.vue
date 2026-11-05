@@ -1,87 +1,86 @@
 <template>
   <div class="ui">
-    <section v-if="isMobile" class="settingSection" aria-labelledby="mobileScaleTitle">
-      <div class="settingHeader">
-        <h3 id="mobileScaleTitle">界面缩放</h3>
-        <span class="settingValue">{{ mobileScale }}%</span>
+    <div id="languageTitle" class="settingSubTitle">语言</div>
+    <languageSelect class="languageCards" aria-labelledby="languageTitle" />
+
+    <div id="themeTitle" class="settingSubTitle">外观模式</div>
+    <div class="themeOptions" role="radiogroup" aria-labelledby="themeTitle">
+      <button
+        v-for="item in themes"
+        :key="item.value"
+        class="themeOption"
+        type="button"
+        role="radio"
+        :aria-checked="uiSettings.theme === item.value"
+        @click="selectTheme($event, item.value)">
+        <component :is="item.icon" :size="20" aria-hidden="true" />
+        <span class="themeName">{{ item.label }}</span>
+      </button>
+    </div>
+
+    <div v-if="isMobile" class="settingRow">
+      <div class="settingRowText">
+        <span id="mobileScaleTitle" class="settingRowTitle">界面缩放</span>
       </div>
-      <el-slider
-        v-model="mobileScale"
-        class="settingSlider"
-        :min="50"
-        :max="100"
-        :step="5"
-        :marks="{ 50: '50%', 75: '75%（默认）', 100: '100%' }"
-        showStops
-        aria-label="界面缩放"
-        @change="value => typeof value === 'number' && updateUiSettings({ mobileScale: value })" />
-    </section>
-
-    <section class="settingSection" aria-labelledby="languageTitle">
-      <h3 id="languageTitle"><icon-language :size="18" />语言</h3>
-      <languageSelect class="languageCards" />
-    </section>
-
-    <section class="settingSection" aria-labelledby="themeTitle">
-      <h3 id="themeTitle">
-        <icon-sun-moon :size="18" />
-        外观模式
-      </h3>
-      <el-radio-group
-        class="themeOptions"
-        :modelValue="uiSettings.theme"
-        aria-label="外观模式"
-        @click="captureThemeClickPoint"
-        @change="value => changeTheme(String(value), themeClickPoint)">
-        <el-radio v-for="item in themes" :key="item.value" :value="item.value" border>
-          <span class="themeLabel">
-            <component :is="item.icon" :size="22" />
-            <strong>{{ item.label }}</strong>
-          </span>
-        </el-radio>
-      </el-radio-group>
-    </section>
-
-    <section class="settingSection" aria-labelledby="fontTitle">
-      <div class="settingHeader">
-        <h3 id="fontTitle">
-          <icon-text-size :size="18" />
-          字体大小
-        </h3>
-        <span class="settingValue">{{ fontScale }}%</span>
+      <div class="settingRowControl sliderControl">
+        <span class="settingTag sliderValue">{{ mobileScale }}%</span>
+        <el-slider
+          v-model="mobileScale"
+          class="compactSlider"
+          :min="50"
+          :max="100"
+          :step="5"
+          showStops
+          aria-labelledby="mobileScaleTitle"
+          @change="value => typeof value === 'number' && updateUiSettings({ mobileScale: value })" />
       </div>
-      <el-slider
-        v-model="fontScale"
-        class="settingSlider"
-        :min="85"
-        :max="125"
-        :step="5"
-        :marks="{ 85: '较小', 100: '默认', 125: '较大' }"
-        aria-label="字体大小"
-        @change="(value) => typeof value === 'number' && updateUiSettings({ fontScale: value })" />
-    </section>
+    </div>
 
-    <section class="settingSection" aria-labelledby="tideTitle">
-      <h3 id="tideTitle"><icon-wave-sine :size="18" />字符潮汐</h3>
-      <div v-for="field in tideSettingFields" :key="field.id" class="tideField">
-        <div class="settingHeader">
-          <span class="fieldLabel">{{ field.label }}</span>
-          <span class="settingValue">{{ tideDraft[field.id] }}{{ field.unit ? ` ${field.unit}` : "" }}</span>
-        </div>
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span id="fontTitle" class="settingRowTitle">字体大小</span>
+      </div>
+      <div class="settingRowControl sliderControl">
+        <span class="settingTag sliderValue">{{ fontScale }}%</span>
+        <el-slider
+          v-model="fontScale"
+          class="compactSlider"
+          :min="85"
+          :max="125"
+          :step="5"
+          aria-labelledby="fontTitle"
+          @change="value => typeof value === 'number' && updateUiSettings({ fontScale: value })" />
+      </div>
+    </div>
+
+    <div class="sectionFooter">
+      <el-button text :icon="IconRestore" @click="updateUiSettings({ ...defaultUiSettings, language: uiSettings.language })">
+        恢复界面默认设置
+      </el-button>
+    </div>
+
+    <div id="tideTitle" class="settingSubTitle">字符潮汐</div>
+    <div v-for="field in tideSettingFields" :key="field.id" class="settingRow">
+      <div class="settingRowText">
+        <span class="settingRowTitle">{{ field.label }}</span>
+      </div>
+      <div class="settingRowControl sliderControl">
+        <span class="settingTag sliderValue">{{ tideDraft[field.id] }}{{ field.unit ? ` ${field.unit}` : "" }}</span>
         <el-slider
           v-model="tideDraft[field.id]"
-          class="settingSlider"
+          class="compactSlider"
           :min="field.min"
           :max="field.max"
           :step="field.step"
           :aria-label="field.label"
           @change="value => saveTideField(field.id, value)" />
       </div>
-    </section>
+    </div>
 
-    <div class="settingsFooter">
-      <el-button :icon="IconRestore" @click="updateTideSettings({ ...defaultTideSettings })">恢复潮汐默认设置</el-button>
-      <el-button :icon="IconRestore" @click="updateUiSettings({ ...defaultUiSettings, language: uiSettings.language })">恢复界面默认设置</el-button>
+    <div class="sectionFooter">
+      <el-button text :icon="IconRestore" @click="updateTideSettings({ ...defaultTideSettings })">
+        恢复潮汐默认设置
+      </el-button>
     </div>
   </div>
 </template>
@@ -92,9 +91,7 @@ import {
   IconSun,
   IconMoon,
   IconDeviceDesktop,
-  IconSunMoon,
   IconRestore,
-  IconWaveSine,
 } from "@tabler/icons-vue";
 import {
   changeTheme,
@@ -132,10 +129,11 @@ const themes = [
   { value: "system", label: "跟随系统", icon: IconDeviceDesktop },
 ];
 
-// ACT: 圆心固定用视口中心，实际点击坐标由 captureThemeClickPoint 在 change 前写入。
-let themeClickPoint = { x: innerWidth / 2, y: innerHeight / 2 };
-function captureThemeClickPoint(event: MouseEvent) {
-  themeClickPoint = { x: event.clientX, y: event.clientY };
+function selectTheme(event: MouseEvent, value: string) {
+  const point = event.clientX || event.clientY
+    ? { x: event.clientX, y: event.clientY }
+    : { x: innerWidth / 2, y: innerHeight / 2 };
+  changeTheme(value, point);
 }
 </script>
 
@@ -143,126 +141,225 @@ function captureThemeClickPoint(event: MouseEvent) {
 .ui {
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  padding: 0 4px 8px;
+  min-width: 0;
 
-  .settingSection {
-    min-width: 0;
+  .languageCards {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--uiSpace8);
+    margin-top: var(--uiSpace4);
 
-    h3 {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin: 0 0 12px;
-      color: var(--uiTextPrimary);
-      font-size: 14px;
-      line-height: 20px;
-      font-weight: 600;
+    :deep(.languageGrid) {
+      display: contents;
     }
 
-    .settingHeader {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 12px;
-
-      h3 {
-        margin-bottom: 6px;
-      }
-      .settingValue {
-        color: var(--uiTextSecondary);
-        font-size: 12px;
-        font-variant-numeric: tabular-nums;
-      }
-    }
-
-    .languageCards { margin-top: 14px; }
-
-    .tideField {
-      .fieldLabel {
-        color: var(--uiTextPrimary);
-        font-size: 13px;
-        line-height: 20px;
-      }
-
-      .settingSlider {
-        margin: 6px 24px 12px;
-      }
-    }
-
-    .themeOptions {
+    :deep(.systemCard),
+    :deep(.languageCard) {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 10px;
-      width: 100%;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-content: space-between;
+      align-items: center;
+      gap: var(--uiSpace8);
+      min-height: 64px;
+      padding: var(--uiSpace12);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+      box-shadow: none;
+      color: var(--uiTextPrimary);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      :deep(.el-radio) {
-        height: auto;
-        margin: 0;
-        padding: 14px 12px;
-        align-items: flex-start;
+      &:hover {
         border: 0;
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiFillSubtle);
+        background: var(--uiFillDefault);
+        box-shadow: none;
+      }
 
-        &:hover {
-          background: var(--uiFillDefault);
-        }
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiBrandTintStrong);
+        box-shadow: none;
+      }
 
-        &.is-checked {
-          background: var(--uiBrandTint);
-        }
-        .el-radio__input {
-          margin-top: 4px;
-        }
-        .el-radio__label {
-          min-width: 0;
-          padding-left: 8px;
+      &[aria-checked="true"] {
+        border: 0;
+        background: var(--uiBrandTint);
+        box-shadow: none;
+        color: var(--uiBrandText);
+
+        .systemIcon,
+        .systemText strong,
+        .systemText small,
+        .languageName,
+        .selectionMark {
+          border: 0;
+          background: transparent;
+          color: var(--uiBrandText);
         }
       }
 
-      .themeLabel {
+      .selectionMark {
+        width: 16px;
+        height: 16px;
+        border: 0;
+        background: transparent;
+        color: var(--uiBrandText);
+      }
+    }
+
+    :deep(.systemCard) {
+      .systemIcon {
+        justify-self: start;
+        width: auto;
+        height: auto;
+        border-radius: 0;
+        background: transparent;
+        color: inherit;
+      }
+
+      .selectionMark {
+        grid-column: 2;
+        grid-row: 1;
+      }
+
+      .systemText {
+        grid-column: 1 / -1;
+        grid-row: 2;
         display: flex;
-        flex-direction: column;
-        gap: 6px;
-        white-space: normal;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: var(--uiSpace4);
 
         strong {
-          font-size: 13px;
+          font-size: var(--uiFontBodySm);
           font-weight: 500;
-          color: var(--uiTextPrimary);
+          line-height: var(--uiLineBodySm);
+        }
+
+        small {
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
         }
       }
     }
 
-    .settingSlider {
-      width: calc(100% - 48px);
-      margin: 10px 24px 20px;
+    :deep(.languageCard) {
+      .cardTop {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--uiSpace8);
+      }
 
-      :deep(.el-slider__stop) {
-        background-color: var(--uiTextSecondary);
+      .languageFlag {
+        border-radius: var(--uiRadiusSm);
+        box-shadow: none;
+      }
+
+      .languageName {
+        grid-column: 1 / -1;
+        font-size: var(--uiFontBodySm);
+        font-weight: 500;
+        line-height: var(--uiLineBodySm);
       }
     }
   }
 
-  .settingsFooter {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
+  .themeOptions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--uiSpace8);
+    width: 100%;
+    margin-top: var(--uiSpace4);
 
-    .el-button + .el-button {
-      margin-left: 0;
+    .themeOption {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+      padding: var(--uiSpace12) var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextPrimary);
+      font: inherit;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      .themeName {
+        max-width: 100%;
+        font-size: var(--uiFontBodySm);
+        font-weight: 500;
+        line-height: var(--uiLineBodySm);
+        text-align: center;
+        overflow-wrap: anywhere;
+      }
+
+      &:hover {
+        background: var(--uiFillDefault);
+      }
+
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiBrandTintStrong);
+      }
+
+      &[aria-checked="true"] {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+      }
     }
   }
 
-  @media (max-width: 700px) {
-    .settingSection .themeOptions {
-      grid-template-columns: 1fr;
-      .themeLabel {
-        flex-direction: row;
-        align-items: center;
-        flex-wrap: wrap;
+  .sliderControl {
+    gap: var(--uiSpace12);
+    min-width: 0;
+
+    .sliderValue {
+      min-width: 56px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .compactSlider {
+      width: 200px;
+      margin-inline: var(--uiSpace8);
+
+      :deep(.el-slider__stop) {
+        background-color: var(--uiTextTertiary);
+      }
+    }
+  }
+
+  .sectionFooter {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--uiSpace4);
+  }
+
+  @media (max-width: 640px) {
+    .languageCards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .sliderControl {
+      flex: 1 1 100%;
+      justify-content: space-between;
+
+      .sliderValue {
+        min-width: 0;
+        text-align: left;
+      }
+
+      .compactSlider {
+        flex: 1;
+        width: auto;
+        min-width: 120px;
       }
     }
   }

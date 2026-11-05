@@ -263,20 +263,20 @@ SSO 不承担项目、素材、任务、对话等工作台业务。轻量工作�
 - 页面地址：账户概览 `/sso/`、钱包与充值 `/sso/wallet`、调用明细 `/sso/usage`、安全设置 `/sso/security`、管理后台 `/sso/admin/<section>`；`section` 为用户、积分、套餐、模型、渠道、邮件、Turnstile、注册、接力、支付、客户端、订单、用量、账本、审计和支付回调对应的小驼峰 ID。使用浏览器 History API，不引入额外路由或 UI 依赖；刷新保持当前模块，支持前进后退，管理后台提供分组侧栏与移动端折叠导航。后台使用独立顶栏、纯导航侧栏与全宽内容卡片；侧栏按账户与权限、计费与充值、模型与渠道、认证与接入、审计与流水归类，小标题与导航行距遵循 v1.0 节奏。筛选与分页分行，所有新建、行编辑、单例配置及账户双重验证操作统一通过弹层完成，支持直接点击表格行或配置卡片原位触发；启用状态、允许范围与轮换选项使用带 44px 点击区域的原生 `role="switch"` 开关，页面与弹层均不显示滑动指示条。账户页使用分段导航、可点击权益统计卡片及稳定的套餐与流水分栏。调用明细对三个租户都开放：`GET /api/sso/account/usage` 只返回当前用户自己的 `usage` 记录（支持 `limit`、`offset`、`state`、`modelId`，返回 `hasMore` 与已用模型列表），进行中或待核对的记录附带 `holds` 中尚未结算的预扣积分；站点租户的调用同样登记但不扣 SSO 积分，页面显示“站点计费”并链接站点控制台。旧钱包地址 `/sso/?tab=wallet&order=<id>` 保留兼容跳转；`/oidc/authorize` 与 `/oidc/logout` 重定向回 `/sso/?mode=...` 的协议参数不得因导航丢失。钱包组件在账户页面间切换时保持挂载，保留当前充值请求与收银台链接；创建订单、保存管理配置及展示一次性密钥期间阻止页面内导航。
 - 所有管理写操作写入只追加的 `adminAudit`（操作者、对象、变更前后摘要、IP、时间），不记录密钥明文。
 
-### 11.1 前端设计规范 v1.0 硬性约束（`apps/sso/web` 与 `apps/lite/web`）
+### 11.1 前端设计规范硬性约束（`apps/sso/web` 与 `apps/lite/web`）
 
-对照《Coda Bot 设计规范 v1.0（定稿）》（§2、§4、§5、§6、§7、§9、§11、§14、§15.4、§18）：
+对照 [Coda Bot 设计规范 v1.1](./designSystem.md)（§2、§4、§5、§6、§7、§9、§11、§12、§14、§15.4）：
 
 - **组件与依赖边界**：两个轻量前端应用只使用 Vue 3 与原生语义 HTML 元素，**不安装、不引入** Element Plus、TDesign 或任何第三方 UI 组件库。所有自有变量、函数、组件文件、本地标签与 CSS 类名一律小驼峰；`.vue` 顺序固定为 `<template>` → `<script>` → `<style>`。
-- **共享语义 Token（D12、D14）**：两应用共用同一套 `:root` / `html.dark` `--ui*` 语义变量（背景 `--uiBgCanvas`/`--uiBgSurface`/`--uiBgElevated`，填充 `--uiFillSubtle`/`--uiFillDefault`/`--uiFillStrong`，文字 `--uiTextPrimary`/`--uiTextSecondary`/`--uiTextTertiary`/`--uiTextDisabled`，边框 `--uiBorderSubtle`/`--uiBorderDefault`/`--uiBorderControl`，品牌 `--uiBrand` `#FF3D24` / `--uiBrandFill` `#D02E19` / `--uiBrandFillHover` / `--uiBrandFillPressed` / `--uiBrandText` / `--uiBrandTint` / `--uiBrandTintStrong`，语义状态 `--uiDanger*`/`--uiWarning*`/`--uiSuccess*`/`--uiInfo*`，圆角 `--uiRadiusSm` 8px / `--uiRadiusMd` 12px / `--uiRadiusLg` 18px / `--uiRadiusFull` 9999px，阴影 `--uiShadowNode` e1 / `--uiShadowFloat` e2 / `--uiShadowMenu` e2 / `--uiShadowDialog` e3，遮罩 `--uiScrim`，动效 `--uiDurationInstant` 80ms / `--uiDurationFast` 140ms / `--uiDurationBase` 200ms / `--uiDurationSlow` 280ms 与 `--uiEaseStandard`）。组件样式禁止直接写裸色值、裸圆角或裸阴影（仅主按钮 `--uiBrandFill` 上的 `#FFFFFF` 白字与 `--uiOnNodeSolid` `#18181B` 例外）。
+- **共享语义 Token（D12、D14）**：两应用共用同一套 `:root` / `html.dark` `--ui*` 语义变量（背景 `--uiBgCanvas`/`--uiBgSurface`/`--uiBgElevated`，填充 `--uiFillSubtle`/`--uiFillDefault`/`--uiFillStrong`，文字 `--uiTextPrimary`/`--uiTextSecondary`/`--uiTextTertiary`/`--uiTextDisabled`，边框 `--uiBorderSubtle`/`--uiBorderDefault`/`--uiBorderControl`，品牌 `--uiBrand` `#FF3D24` / `--uiBrandFill` `#D02E19` / `--uiBrandFillHover` / `--uiBrandFillPressed` / `--uiBrandText` / `--uiBrandTint` / `--uiBrandTintStrong`，语义状态 `--uiDanger*`/`--uiWarning*`/`--uiSuccess*`/`--uiInfo*`，圆角 `--uiRadiusSm` 8px / `--uiRadiusMd` 12px / `--uiRadiusLg` 18px / `--uiRadiusFull` 9999px，阴影 `--uiShadowNode` eNode / `--uiShadowFloat` e1 / `--uiShadowMenu` e2 / `--uiShadowDialog` e3，遮罩 `--uiScrim`，动效 `--uiDurationInstant` 80ms / `--uiDurationFast` 140ms / `--uiDurationBase` 200ms / `--uiDurationSlow` 280ms 与 `--uiEaseStandard`）。组件样式禁止直接写裸色值、裸圆角或裸阴影（仅主按钮 `--uiBrandFill` 上的 `#FFFFFF` 白字与 `--uiOnNodeSolid` `#18181B` 例外）。
 - **输入、按钮与危险态（D8、D15、D18、D20）**：
   - 单行控件（按钮、单行输入框、选择器触发器、分段控件、徽章）使用 `--uiRadiusFull` 或规范指定圆角；多行输入与卡片用 `--uiRadiusMd`（12px）；弹出层与对话框用 `--uiRadiusLg`（18px）。
-  - 输入框、选择器、文本域默认无描边、`--uiFillDefault` 底板，悬停为 `--uiFillStrong`，聚焦抬起为 `--uiBgElevated` + `--uiShadowNode`（e1），错误态用 `--uiDangerTint` 底板并在下方展示带图标的 `--uiDangerText` 说明。
+  - 输入框、选择器、文本域默认无描边、`--uiFillDefault` 底板，悬停为 `--uiFillStrong`，聚焦抬起为 `--uiBgElevated` + `--uiShadowNode`（eNode），错误态用 `--uiDangerTint` 底板并在下方展示带图标的 `--uiDangerText` 说明。
   - 主按钮用 `--uiBrandFill` 底 + `#FFFFFF` 字；危险按钮永不实心（使用 `--uiDangerTint` 底 + `--uiDangerText` 字 + `--uiDangerIcon` 图标，悬停 `--uiDangerTintHover`）。
   - 禁用态统一 `opacity: 0.4; cursor: not-allowed` 且无悬停变色；提交中设置 `aria-busy="true"` 并禁用重复提交。
 - **对话框、移动端弹层与无障碍（§11.3、§14、D13）**：
-  - 对话框使用 `--uiBgElevated`、无描边、`--uiRadiusLg`（18px）、四边内边距 20px、阴影 `--uiShadowDialog`（e3）、背景遮罩 `--uiScrim`（不加模糊）；打开时焦点进入首个可操作元素并锁定在对话框内，按 `Esc` 关闭并还原焦点。
-  - 移动端（`<= 760px`）对话框自动转为底部弹层（全宽、上沿圆角 18px、顶部居中 `4×36px` 拖拽条、适配安全区 `env(safe-area-inset-bottom)`），菜单与触控行高提升至 44px。
+  - 对话框为竖向卡片（`designSystem.md` §11.3、D26、D30）：宽 300（工作窗 420 / 520 / 600），高度随内容、最高 85vh；顶部居中 48 图标徽章与居中标题，标题到正文 12px，按钮竖排铺满宽度、主操作在上；使用 `--uiBgElevated`、无描边、`--uiRadiusLg`（18px）、四边内边距 20px、阴影 `--uiShadowDialog`（e3）、背景遮罩 `--uiScrim`（不加模糊）；打开时焦点进入首个可操作元素并锁定在对话框内，按 `Esc` 关闭并还原焦点。
+  - 移动端（`<= 640px`）对话框自动转为底部弹层（全宽、上沿圆角 18px、顶部居中 `4×36px` 拖拽条、适配安全区 `env(safe-area-inset-bottom)`），菜单与触控行高提升至 44px。
   - 仅含图标的按钮必须提供 `aria-label`，动态错误提示区使用 `role="alert"` 或 `aria-live="polite"`。
 
 ## 12. 冻结工作台的接入

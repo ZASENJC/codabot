@@ -2,7 +2,7 @@
   <el-dialog
     v-model="visible"
     class="updateBox"
-    width="min(620px, calc(100vw - 32px))"
+    width="520px"
     alignCenter
     appendToBody
     destroyOnClose
@@ -10,16 +10,13 @@
     :closeOnClickModal="false"
     @opened="emit('opened')"
     @close="emit('close')">
-    <template #header="{ titleId, close }">
-      <div class="updateHeader">
-        <div class="versionInfo">
-          <h2 :id="titleId" class="updateTitle">Coda Bot <span class="versionNumber">v{{ version }}</span> <el-tag type="info" size="small" round>{{ stageLabel }}</el-tag></h2>
-          <div class="buildInfo"><span class="buildLabel">构建代码</span><code>{{ buildCode }}</code></div>
-        </div>
-        <button class="closeButton" type="button" aria-label="关闭更新说明" @click="close">
-          <icon-x :size="20" aria-hidden="true" />
-        </button>
-      </div>
+    <template #header="{ titleId, titleClass, close }">
+      <span class="dialogBadge" data-tone="brand"><icon-sparkles /></span>
+      <span :id="titleId" :class="titleClass" class="updateTitle">Coda Bot <span class="versionNumber">v{{ version }}</span> <el-tag type="info" size="small" round>{{ stageLabel }}</el-tag></span>
+      <span class="dialogSubtitle buildInfo"><span class="buildLabel">构建代码</span><code>{{ buildCode }}</code></span>
+      <button class="closeButton" type="button" aria-label="关闭更新说明" @click="close">
+        <icon-x :size="16" aria-hidden="true" />
+      </button>
     </template>
 
     <div class="updateBody">
@@ -53,6 +50,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from "vue";
+import { IconArrowRight, IconSparkles, IconX } from "@tabler/icons-vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import updateNotes from "./updateBox.md?raw";
 
@@ -88,153 +86,100 @@ const buildTiles = computed(() => {
 
 <style lang="scss">
 .el-dialog.updateBox {
-  --el-dialog-padding-primary: 0;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--uiRadiusLg);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowDialog);
-
   .el-dialog__header {
-    margin: 0;
-    padding: 24px 26px 22px;
+    .updateTitle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: var(--uiSpace8);
 
-    .updateHeader {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 16px;
+      .versionNumber { color: var(--uiTextSecondary); font-weight: 400; overflow-wrap: anywhere; }
+    }
 
-      .versionInfo {
-        min-width: 0;
+    .buildInfo {
+      display: inline-flex;
+      align-items: baseline;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: var(--uiSpace6);
 
-        .updateTitle {
-          display: flex;
-          align-items: baseline;
-          flex-wrap: wrap;
-          gap: 10px;
-          margin: 0;
-          color: var(--el-text-color-primary);
-          font-size: 20px;
-          line-height: 1.4;
-          font-weight: 600;
-          letter-spacing: -0.4px;
+      .buildLabel { color: var(--uiTextTertiary); }
+      code { color: var(--uiTextSecondary); font-family: var(--uiFontMono); overflow-wrap: anywhere; }
+    }
 
-          .versionNumber { color: var(--el-text-color-regular); font-weight: 400; overflow-wrap: anywhere; }
-        }
+    .closeButton {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextSecondary);
+      background: transparent;
+      cursor: pointer;
 
-        .buildInfo {
-          display: flex;
-          align-items: baseline;
-          flex-wrap: wrap;
-          gap: 6px 10px;
-          margin-top: 7px;
-          font-size: 11px;
-          line-height: 1.6;
-
-          .buildLabel { color: var(--el-text-color-secondary); }
-          code { color: var(--el-text-color-secondary); font-family: var(--uiFontMono); overflow-wrap: anywhere; }
-        }
-      }
-
-      .closeButton {
-        display: grid;
-        place-items: center;
-        flex-shrink: 0;
-        width: 30px;
-        height: 30px;
-        padding: 0;
-        border: 0;
-        border-radius: var(--uiRadiusSm);
-        color: var(--el-text-color-secondary);
-        background: transparent;
-        cursor: pointer;
-
-        &:hover { color: var(--el-text-color-primary); background: var(--el-fill-color); }
-        &:focus-visible { outline: 0; background: var(--uiFillDefault); }
+      &:hover,
+      &:focus-visible {
+        outline: 0;
+        color: var(--uiTextPrimary);
+        background: var(--uiFillDefault);
       }
     }
   }
 
-  .el-dialog__body {
-    padding: 0;
+  .updateBody {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace16);
 
-    .updateBody {
-      max-height: 60vh;
-      overflow: auto;
-      overscroll-behavior: contain;
+    .artworkSection {
+      .buildArtwork {
+        display: block;
+        width: 100%;
+        height: auto;
+        overflow: hidden;
+        border-radius: var(--uiRadiusMd);
+      }
+    }
 
-      .artworkSection {
-        padding: 0 26px;
-
-        .buildArtwork {
-          display: block;
-          width: 100%;
-          height: auto;
-          overflow: hidden;
-          border-radius: var(--uiRadiusSm);
-        }
+    .releaseSection {
+      .releaseTitle {
+        margin: 0 0 var(--uiSpace8);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBody);
+        font-weight: 600;
       }
 
-      .releaseSection {
-        .releaseTitle {
-          margin: 0;
-          padding: 26px 26px 12px;
-          color: var(--el-text-color-primary);
-          font-size: 14px;
-          font-weight: 600;
-        }
+      .releaseContent {
+        min-height: 120px;
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBodySm);
+        line-height: 1.8;
 
-        .releaseContent {
-          min-height: 130px;
-          padding: 0 26px 16px;
-          color: var(--el-text-color-regular);
-          font-size: 13px;
-          line-height: 1.8;
+        &:focus-visible { background: var(--uiFillSubtle); outline: none; }
 
-          &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+        .messageMarkdown {
+          h1, h2, h3, h4 { font-size: var(--uiFontBody); line-height: 1.7; }
+          p, ul, ol { margin-top: var(--uiSpace8); margin-bottom: var(--uiSpace8); }
+          ul, ol {
+            li {
+              padding: 3px 0 3px 2px;
 
-          .messageMarkdown {
-            h1, h2, h3, h4 { font-size: 14px; line-height: 1.7; }
-            p, ul, ol { margin-top: 8px; margin-bottom: 8px; }
-            ul, ol {
-              li {
-                padding: 3px 0 3px 2px;
-
-                p { margin: 0; }
-              }
+              p { margin: 0; }
             }
-            a { overflow-wrap: anywhere; }
-            img { max-width: 100%; }
           }
+          a { overflow-wrap: anywhere; }
+          img { max-width: 100%; }
         }
       }
     }
   }
 
-  .el-dialog__footer {
-    padding: 18px 26px 24px;
-
-    .confirmButton {
-      height: 36px;
-      padding: 0 18px;
-      font-weight: 500;
-
-      svg { margin-left: 12px; }
-    }
-  }
-
-  @media (max-width: 480px) {
-    .el-dialog__header { padding: 20px 20px 18px; }
-    .el-dialog__body .updateBody {
-      .artworkSection { padding: 0 20px; }
-      .releaseSection {
-        .releaseTitle { padding: 20px 20px 10px; }
-        .releaseContent { padding: 0 20px 12px; }
-      }
-    }
-    .el-dialog__footer { padding: 16px 20px 20px; }
-  }
+  .confirmButton svg { margin-left: var(--uiSpace8); }
 }
 </style>

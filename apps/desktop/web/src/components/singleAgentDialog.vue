@@ -2,12 +2,15 @@
   <el-dialog
     v-model="visible"
     class="singleAgentDialog"
-    :title="title"
-    :width="slots.aside ? 'min(1240px, calc(100vw - 32px))' : 'min(800px, calc(100vw - 32px))'"
+    width="600px"
     alignCenter
     appendToBody
     destroyOnClose
     :closeOnClickModal="false">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="brand"><icon-sparkles /></span>
+      <span :id="titleId" :class="titleClass">{{ title }}</span>
+    </template>
     <div class="singleAgentBody" :class="{ withAside: !!slots.aside }">
       <div class="conversationColumn">
         <div ref="messageList" class="messageList" role="region" aria-label="对话消息" tabindex="0" @scroll="updateFollowing">
@@ -68,7 +71,7 @@ import axios from "axios";
 import { translate } from "@coda/i18n/vue";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, useSlots, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconArrowUp, IconChevronRight, IconPlayerPause, IconPlayerPlay, IconPlayerStopFilled } from "@tabler/icons-vue";
+import { IconArrowUp, IconChevronRight, IconPlayerPause, IconPlayerPlay, IconPlayerStopFilled, IconSparkles } from "@tabler/icons-vue";
 import type { SingleAgentEvent } from "@coda/contracts/singleAgent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { ToolCall } from "@coda/tools-scaffold/runtime";
@@ -334,27 +337,18 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
 
 <style lang="scss">
 .singleAgentDialog.el-dialog {
-  display: flex;
-  height: min(780px, calc(100dvh - 48px));
-  flex-direction: column;
-  overflow: hidden;
-
-  .el-dialog__header, .el-dialog__footer { flex-shrink: 0; }
-  .el-dialog__body { display: flex; flex: 1; min-height: 0; }
-
   .singleAgentBody {
-    display: grid;
-    flex: 1;
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
-    gap: 24px;
-
-    &.withAside { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
+    gap: var(--uiSpace16);
 
     .conversationColumn {
       display: flex;
       min-width: 0;
-      min-height: 0;
+      min-height: 280px;
+      max-height: 52vh;
       flex-direction: column;
       overflow: hidden;
 
@@ -363,103 +357,88 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
         min-height: 0;
         overflow: auto;
         overscroll-behavior: contain;
-        padding: 8px 4px 20px;
-        font-size: 13px;
-        line-height: 1.6;
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+        padding: var(--uiSpace8) var(--uiSpace4) var(--uiSpace20);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+        &:focus-visible { background: var(--uiFillSubtle); outline: none; }
 
         .messageItem {
-          margin-bottom: 16px;
+          margin-bottom: var(--uiSpace16);
           overflow-wrap: anywhere;
           &:last-child { margin-bottom: 0; }
           &.userMessage { display: flex; flex-direction: column; align-items: flex-end; }
 
           .userContent {
-            max-width: 80%;
-            padding: 6px 10px;
-            border-radius: var(--el-border-radius-base);
-            background: color-mix(in srgb, var(--el-text-color-secondary) 12%, var(--el-bg-color));
+            max-width: 85%;
+            padding: var(--uiSpace8) var(--uiSpace12);
+            border-radius: var(--uiRadiusMd);
+            background: var(--uiFillDefault);
             white-space: pre-wrap;
           }
           .thinkingContent {
-            margin: 10px 0;
+            margin: var(--uiSpace8) 0;
             summary {
               display: flex;
               align-items: center;
-              gap: 6px;
+              gap: var(--uiSpace6);
               width: fit-content;
-              color: var(--el-text-color-secondary);
-              font-size: 12px;
+              color: var(--uiTextSecondary);
+              font-size: var(--uiFontLabel);
               cursor: pointer;
               &::-webkit-details-marker { display: none; }
               .thinkingChevron { flex-shrink: 0; }
             }
-            &[open] summary { margin-bottom: 8px; }
+            &[open] summary { margin-bottom: var(--uiSpace8); }
             &[open] .thinkingChevron { transform: rotate(90deg); }
           }
-          .replyPending { color: var(--el-text-color-secondary); }
-          .messageError { margin-top: 8px; color: var(--el-color-danger); }
+          .replyPending { color: var(--uiTextSecondary); }
+          .messageError { margin-top: var(--uiSpace8); color: var(--uiDangerText); }
         }
       }
 
       .composerArea {
         flex-shrink: 0;
-        padding: 8px 2px 2px;
+        padding: var(--uiSpace8) 2px 2px;
 
-        .formError { max-height: 80px; margin-bottom: 10px; overflow: auto; color: var(--el-color-danger); overflow-wrap: anywhere; }
+        .formError { max-height: 80px; margin-bottom: var(--uiSpace8); overflow: auto; color: var(--uiDangerText); overflow-wrap: anywhere; }
         .messageComposer {
-          border: 1px solid var(--el-border-color-light);
-          border-radius: calc(var(--uiRadiusSm) * 2.75);
-          background: var(--el-bg-color);
-          box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
-          transition: border-color .2s;
-          &:focus-within { border-color: var(--el-color-primary-light-5); }
+          border-radius: var(--uiRadiusLg);
+          background: var(--uiFillDefault);
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+          &:focus-within { background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
 
           .el-textarea__inner {
             min-height: 80px;
-            padding: 12px 12px 4px;
-            background: transparent;
-            box-shadow: none;
-            line-height: 24px;
+            padding: var(--uiSpace12) var(--uiSpace12) var(--uiSpace4);
+            background: transparent !important;
+            box-shadow: none !important;
+            line-height: var(--uiLineBody);
           }
           .composerActions {
             display: flex;
             align-items: center;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 8px;
-            padding: 2px 8px 6px;
+            gap: var(--uiSpace8);
+            padding: 2px var(--uiSpace8) var(--uiSpace6);
 
             .modelPopover { flex: 0 1 210px; min-width: 120px; }
-            .executionStatus { color: var(--el-text-color-secondary); font-size: 12px; &.pausedStatus { color: var(--el-color-warning); } }
+            .executionStatus { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); &.pausedStatus { color: var(--uiWarningText); } }
             .executionActions {
               display: flex;
               flex-shrink: 0;
               align-items: center;
-              gap: 4px;
+              gap: var(--uiSpace4);
               margin-left: auto;
               .el-button { margin: 0; padding-inline: 10px; }
-              .sendButton { width: 34px; height: 34px; padding: 0; border: none; }
+              .sendButton { width: 32px; height: 32px; padding: 0; }
             }
           }
         }
       }
     }
 
-    .auxiliaryArea { min-width: 0; min-height: 0; overflow: hidden; }
-  }
-
-  @media (max-width: 960px) {
-    .singleAgentBody.withAside {
-      display: flex;
-      flex-direction: column;
-      overflow-y: auto;
-      .conversationColumn { flex-shrink: 0; height: 380px; }
-      .auxiliaryArea { flex-shrink: 0; min-height: 280px; overflow: visible; }
-    }
-  }
-  @media (max-width: 480px) {
-    .singleAgentBody { gap: 16px; }
+    .auxiliaryArea { min-width: 0; min-height: 0; }
   }
 }
 </style>

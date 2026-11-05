@@ -1,110 +1,162 @@
 <template>
-  <el-dialog v-model="visible" title="设置" width="min(960px, calc(100vw - 32px))" alignCenter appendToBody>
+  <el-dialog v-model="visible" class="settingsDialog" width="600px" alignCenter appendToBody>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">设置</span>
+    </template>
     <div class="settings">
-      <aside class="sidebar" aria-label="设置分类">
-        <template v-for="item in settingsPanels" :key="item.id">
-          <h3 v-if="item.groupLabel" class="settingsGroupLabel">{{ item.groupLabel }}</h3>
-          <button
-            class="settingsItem"
-            type="button"
-            :aria-label="item.id === 'about' && hasDesktopUpdate ? `${item.label}，有新版本可用` : item.label"
-            :aria-pressed="activePanel.id === item.id"
-            @click="activePanel = item">
-            <el-badge class="panelIcon" isDot :hidden="item.id !== 'about' || !hasDesktopUpdate">
-              <component :is="item.icon" :size="18" aria-hidden="true" />
-            </el-badge>
-            <span>{{ item.label }}</span>
-          </button>
-        </template>
-      </aside>
-      <section class="content" :aria-label="activePanel.label" tabindex="0">
-        <h2 class="panelTitle">{{ activePanel.label }}</h2>
-        <div class="panelContent">
-          <transition name="el-fade-in" mode="out-in">
-            <keep-alive include="personalization">
-              <component
-                :is="activePanel.component"
-                v-bind="
-                  ['pluginMarket', 'modules', 'personalization', 'deviceLink'].includes(activePanel.id) ? { visible } : {}
-                " />
-            </keep-alive>
-          </transition>
+      <nav class="settingsNav" aria-label="设置分类" :style="{ '--tabCount': settingsTabs.length }">
+        <button
+          v-for="tab in settingsTabs"
+          :key="tab.id"
+          class="settingsTab"
+          type="button"
+          :aria-label="tab.id === 'about' && hasDesktopUpdate ? `${tab.label}，有新版本可用` : tab.label"
+          :aria-pressed="activeTab.id === tab.id"
+          @click="openTab(tab)">
+          <el-badge class="tabIcon" isDot :hidden="tab.id !== 'about' || !hasDesktopUpdate">
+            <component :is="tab.icon" :size="18" aria-hidden="true" />
+          </el-badge>
+          <span>{{ tab.label }}</span>
+        </button>
+      </nav>
+      <!-- 打开过的分类保持挂载，切换时不丢未保存的编辑。 -->
+      <template v-for="tab in settingsTabs" :key="tab.id">
+        <div v-if="visitedTabs.has(tab.id)" v-show="activeTab.id === tab.id" ref="tabElements" class="tabContent" :data-tab="tab.id">
+          <section
+            v-for="part in tab.parts"
+            :key="part.id"
+            class="settingsPart"
+            :data-part="part.id"
+            :aria-label="part.label">
+            <h2 v-if="tab.parts.length > 1" class="partTitle">{{ part.label }}</h2>
+            <component :is="part.component" v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id } : {}" />
+          </section>
         </div>
-      </section>
+      </template>
     </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, onMounted, shallowRef } from "vue";
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import type { Component } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { hostCapabilities } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
 import {
-  IconPalette,
+  IconAdjustments,
   IconSettings,
-  IconPackages,
   IconPuzzle,
   IconInfoCircle,
-  IconCode,
-  IconShieldLock,
   IconPlugConnected,
   IconUserCog,
-  IconDevices,
   IconUserCircle,
-  IconServerCog,
 } from "@tabler/icons-vue";
 
-const settingsPanels = [
-  { id: "ui", label: "界面设置", icon: IconPalette, component: defineAsyncComponent(() => import("./panels/ui.vue")) },
-  { id: "general", label: "常规配置", icon: IconSettings, component: defineAsyncComponent(() => import("./panels/general/index.vue")) },
+type SettingsPart = { id: string; label: string; component: Component; needsVisible?: boolean };
+type SettingsTab = { id: string; label: string; icon: Component; parts: SettingsPart[] };
+
+const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false): SettingsPart =>
+  ({ id, label, component: defineAsyncComponent(load), needsVisible });
+
+// 分类合并为六个（规范 §11.3 工作窗）：零散的小面板并入同一分类，分类内按小标题依次排开。
+const settingsTabs: SettingsTab[] = [
+  {
+    id: "general",
+    label: "通用",
+    icon: IconAdjustments,
+    parts: [
+      part("ui", "界面", () => import("./panels/ui.vue")),
+      part("canvas", "工作台", () => import("./panels/general/index.vue")),
+      part("privacy", "隐私", () => import("./panels/privacy.vue")),
+    ],
+  },
   ...(hostCapabilities.desktopAccount
-    ? [
-        { id: "account", label: "账号", icon: IconUserCircle, component: defineAsyncComponent(() => import("./panels/account.vue")) },
-        { id: "providers", label: "供应商管理", icon: IconServerCog, component: defineAsyncComponent(() => import("./panels/providers.vue")) },
-      ]
-    : []),
-  ...(hostCapabilities.pluginManage
     ? [{
-        id: "pluginMarket",
-        label: "插件管理",
-        icon: IconPackages,
-        groupLabel: "插件模块",
-        component: defineAsyncComponent(() => import("./panels/pluginMarket/index.vue")),
+        id: "account",
+        label: "账号",
+        icon: IconUserCircle,
+        parts: [
+          part("account", "账号", () => import("./panels/account.vue")),
+          part("providers", "供应商", () => import("./panels/providers.vue")),
+        ],
       }]
     : []),
-  ...(hostCapabilities.modules
-    ? [{ id: "modules", label: "独立模块", icon: IconPuzzle, component: defineAsyncComponent(() => import("./panels/modules.vue")) }]
-    : []),
-  ...(hostCapabilities.mcp
-    ? [{ id: "mcp", label: "MCP", icon: IconPlugConnected, groupLabel: "通讯", component: defineAsyncComponent(() => import("./panels/mcp/index.vue")) }]
-    : []),
-  ...(hostCapabilities.deviceLink
-    ? [{ id: "deviceLink", label: "设备互联", icon: IconDevices, component: defineAsyncComponent(() => import("./panels/deviceLink.vue")) }]
-    : []),
+  {
+    id: "extensions",
+    label: "扩展",
+    icon: IconPuzzle,
+    parts: [
+      ...(hostCapabilities.pluginManage
+        ? [
+            part("pluginMarket", "插件", () => import("./panels/pluginMarket/index.vue"), true),
+            part("mcpServers", "MCP 服务", () => import("./panels/pluginMarket/mcpServers.vue"), true),
+            part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true),
+          ]
+        : []),
+      ...(hostCapabilities.modules ? [part("modules", "独立模块", () => import("./panels/modules.vue"), true)] : []),
+    ],
+  },
+  {
+    id: "connect",
+    label: "连接",
+    icon: IconPlugConnected,
+    parts: [
+      ...(hostCapabilities.deviceLink ? [part("deviceLink", "设备互联", () => import("./panels/deviceLink.vue"), true)] : []),
+      ...(hostCapabilities.mcp ? [part("mcp", "MCP", () => import("./panels/mcp/index.vue"))] : []),
+    ],
+  },
   {
     id: "personalization",
     label: "个性化",
     icon: IconUserCog,
-    groupLabel: "其他",
-    component: defineAsyncComponent(() => import("./panels/personalization.vue")),
+    parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
   },
-  { id: "privacy", label: "隐私", icon: IconShieldLock, component: defineAsyncComponent(() => import("./panels/privacy.vue")) },
-  ...(hostCapabilities.developer
-    ? [{ id: "developer", label: "开发者选项", icon: IconCode, component: defineAsyncComponent(() => import("./panels/developer/index.vue")) }]
-    : []),
-  { id: "about", label: "关于", icon: IconInfoCircle, component: defineAsyncComponent(() => import("./panels/about.vue")) },
-];
-// panel：打开时显示的面板；coda：挂在 Coda 页上。Work 的工作台可能留在后台，两边的设置不能同时响应全局事件。
+  {
+    id: "about",
+    label: "关于",
+    icon: IconInfoCircle,
+    parts: [
+      part("about", "关于", () => import("./panels/about.vue")),
+      ...(hostCapabilities.developer ? [part("developer", "开发者选项", () => import("./panels/developer/index.vue"))] : []),
+    ],
+  },
+].filter(tab => tab.parts.length);
+
+// panel：打开时显示的分类或其中某一项；coda：挂在 Coda 页上。Work 的工作台可能留在后台，两边的设置不能同时响应全局事件。
 const { panel: initialPanel, coda = false } = defineProps<{ panel?: string; coda?: boolean }>();
-const activePanel = shallowRef(settingsPanels.find(item => item.id === initialPanel) ?? settingsPanels[0]!);
 const visible = defineModel<boolean>({ default: false });
+const tabElements = ref<HTMLElement[]>([]);
+
+function findTab(id?: string) {
+  return id ? settingsTabs.find(tab => tab.id === id || tab.parts.some(item => item.id === id)) : undefined;
+}
+const activeTab = shallowRef(findTab(initialPanel) ?? settingsTabs[0]!);
+const visitedTabs = reactive(new Set([activeTab.value.id]));
+
+function openTab(tab: SettingsTab) {
+  visitedTabs.add(tab.id);
+  activeTab.value = tab;
+}
+
+// 指向分类里的某一项时，打开该分类并滚到那一项。
+async function reveal(id?: string) {
+  const tab = findTab(id);
+  if (!tab) return;
+  openTab(tab);
+  if (!id || id === tab.id || tab.parts[0]?.id === id) return;
+  await nextTick();
+  tabElements.value.find(item => item.dataset.tab === tab.id)
+    ?.querySelector(`[data-part="${id}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+watch(() => initialPanel, id => { void reveal(id); });
 
 function showPanel(id: string) {
-  const panel = settingsPanels.find(item => item.id === id);
-  if (!panel || coda !== (appMode.value === "bot")) return;
-  activePanel.value = panel;
+  if (coda !== (appMode.value === "bot")) return;
   visible.value = true;
+  void reveal(id);
 }
 function onAccountLogin() { showPanel("account"); }
 function onOpenProviders() { showPanel("providers"); }
@@ -120,122 +172,147 @@ onBeforeUnmount(() => {
 
 <style lang="scss" scoped>
 .settings {
-  display: grid;
-  grid-template-columns: 168px minmax(0, 1fr);
-  height: min(680px, calc(100dvh - 140px));
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace20);
+  min-width: 0;
 
-  .sidebar {
-    min-height: 0;
-    overflow-y: auto;
-    padding: 2px;
+  // 一行等宽分类，图标在上、名称在下，任何宽度都不横向滚动。
+  .settingsNav {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: grid;
+    grid-template-columns: repeat(var(--tabCount), minmax(0, 1fr));
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace4);
+    border-radius: var(--uiRadiusMd);
+    // 吸顶时盖住下面滚过的内容，所以 fillSubtle 叠在不透明的 bgElevated 上。
+    background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgElevated);
 
-    .settingsGroupLabel {
-      margin: 14px 12px 6px;
-      color: var(--uiTextSecondary);
-      font-size: 12px;
-      font-weight: 400;
-      line-height: 1.5;
-    }
-
-    .settingsItem {
+    .settingsTab {
       display: flex;
+      flex-direction: column;
       align-items: center;
-      gap: 10px;
-      width: 100%;
-      height: 36px;
-      padding: 0 12px;
-      margin-bottom: 4px;
+      justify-content: center;
+      gap: var(--uiSpace2);
+      min-width: 0;
+      height: 48px;
+      padding: 0 var(--uiSpace4);
       border: 0;
       border-radius: var(--uiRadiusSm);
       background: transparent;
-      color: var(--uiTextPrimary);
+      color: var(--uiTextSecondary);
       font: inherit;
-      font-size: 13px;
-      text-align: start;
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      .panelIcon {
+      > span {
+        max-width: 100%;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+
+      .tabIcon {
         display: inline-flex;
         flex-shrink: 0;
       }
 
-      > span {
-        min-width: 0;
-        overflow-wrap: anywhere;
+      &:hover {
+        color: var(--uiTextPrimary);
       }
 
-      &:hover {
-        background: var(--uiFillDefault);
+      // 选中只换底板，不加阴影（D31）。
+      &[aria-pressed="true"],
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
       }
 
       &[aria-pressed="true"] {
-        background: var(--uiBrandTint);
-        color: var(--uiBrand);
         font-weight: 500;
       }
-
-      &:focus-visible {
-        outline: 0;
-        background: var(--uiFillDefault);
-      }
     }
   }
 
-  .content {
+  .tabContent {
     display: flex;
     flex-direction: column;
-    min-height: 0;
-    padding: 0 20px;
-    overflow: hidden;
-
-    .panelTitle {
-      flex-shrink: 0;
-      margin: 0 0 20px;
-      font-size: 18px;
-      font-weight: 600;
-      line-height: 26px;
-      letter-spacing: -0.01em;
-    }
-
-    .panelContent {
-      flex: 1;
-      min-height: 0;
-      overflow-x: hidden;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      padding-left: 5px;
-      padding-right: 5px;
-      padding-bottom: 50px;
-
-      > :deep(.el-fade-in-enter-active),
-      > :deep(.el-fade-in-leave-active) {
-        transition-duration: 100ms;
-      }
-    }
+    min-width: 0;
   }
 
-  @media (max-width: 700px) {
-    grid-template-columns: 44px minmax(0, 1fr);
+  .settingsPart {
+    min-width: 0;
+    scroll-margin-top: 72px;
 
-    .sidebar {
-      .settingsGroupLabel {
-        margin: 12px 0 6px;
-        text-align: center;
-      }
-
-      .settingsItem {
-        justify-content: center;
-        padding: 0;
-        span {
-          display: none;
-        }
-      }
+    & + .settingsPart {
+      margin-top: var(--uiSpace20);
+      padding-top: var(--uiSpace20);
+      border-top: 1px solid var(--uiBorderDefault);
     }
 
-    .content {
-      padding: 0 8px 0 16px;
+    .partTitle {
+      margin: 0 0 var(--uiSpace12);
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontTitleSm);
+      font-weight: 600;
+      line-height: var(--uiLineTitleSm);
     }
+  }
+}
+</style>
+
+<style lang="scss">
+.settingsDialog.el-dialog {
+  // 正文左右各借 8px 内边距：可点击行的悬停底板（左右外扩 8px）与滑块端点圆钮落在内边距里，不算横向溢出。
+  .el-dialog__body {
+    margin-inline: calc(var(--uiSpace8) * -1);
+    padding-inline: var(--uiSpace8);
+  }
+
+  // 折叠面板（如 FFmpeg 高级设置）不铺底板，标题行按设置行排。
+  .el-collapse {
+    --el-collapse-border-color: transparent;
+    --el-collapse-header-bg-color: transparent;
+    --el-collapse-content-bg-color: transparent;
+    --el-collapse-header-height: 48px;
+    --el-collapse-header-font-size: var(--uiFontBodySm);
+    --el-collapse-header-text-color: var(--uiTextPrimary);
+    border-block: 0;
+
+    .el-collapse-item__header {
+      border-top: 1px solid var(--uiBorderSubtle);
+      font-weight: 500;
+    }
+
+    .el-collapse-item__wrap { border-bottom: 0; }
+    .el-collapse-item__content { padding-bottom: 0; }
+  }
+
+  // 滑块圆钮宽 36、以轨道端点为中心，轨道两端各让出 10px，与上面的 8px 合起来容纳半个圆钮。
+  .el-slider__runway {
+    margin-inline: 10px;
+  }
+}
+
+// 设置里的内容区照常可滚动，但不显示任何滚动条。
+.settingsDialog.el-dialog {
+  &,
+  * {
+    scrollbar-width: none;
+  }
+
+  *::-webkit-scrollbar,
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
+  .el-scrollbar__bar {
+    display: none;
   }
 }
 </style>

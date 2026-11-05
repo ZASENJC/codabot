@@ -1,9 +1,9 @@
 <template>
   <div class="personalization">
-    <section v-for="editor in editors" :key="editor.name" class="settingSection" :aria-labelledby="`${editor.name}Title`">
-      <div class="settingInfo">
-        <h3 :id="`${editor.name}Title`">{{ editor.title }}</h3>
-        <p v-if="editor.hint" class="settingHint">{{ editor.hint }}</p>
+    <section v-for="editor in editors" :key="editor.name" class="editorSection" :aria-labelledby="`${editor.name}Title`">
+      <div class="editorHeader">
+        <div :id="`${editor.name}Title`" class="settingRowTitle">{{ editor.title }}</div>
+        <div v-if="editor.hint" class="settingRowDesc">{{ editor.hint }}</div>
       </div>
       <el-alert v-if="editor.state.error" :title="getDocumentError(editor.state)" type="error" :closable="false" showIcon />
       <el-input
@@ -15,11 +15,12 @@
         resize="none"
         :aria-label="`${editor.title}内容`" />
       <div class="editorFooter">
-        <span class="editorStatus">
-          {{ editor.state.loading ? "正在读取…" : isDirty(editor.state) ? "有未保存的修改" : "" }}
+        <span class="settingRowDesc editorStatus">
+          <span v-if="editor.state.loading">正在读取…</span>
+          <span v-else-if="isDirty(editor.state)">有未保存的修改</span>
           <span>{{ editor.state.content.length }} / {{ maxLength }}</span>
         </span>
-        <div class="editorActions">
+        <div class="settingRowControl">
           <el-button
             :icon="IconRefresh"
             :loading="editor.state.loading"
@@ -29,10 +30,10 @@
             {{ editor.state.loaded ? "重新加载" : "重试" }}
           </el-button>
           <el-button
-            type="primary"
+            :type="canSave(editor.state) || editor.state.saving ? 'primary' : undefined"
             :icon="IconDeviceFloppy"
             :loading="editor.state.saving"
-            :disabled="!editor.state.loaded || editor.state.loading || editor.state.conflict || !isDirty(editor.state) || editor.state.content.length > maxLength"
+            :disabled="!canSave(editor.state)"
             :aria-label="`保存${editor.title}`"
             @click="saveDocument(editor.state, editor.name)">
             保存
@@ -40,103 +41,120 @@
         </div>
       </div>
     </section>
-    <section class="settingSection">
-      <div class="memoryOptions">
-        <div class="settingHeader">
-          <div class="settingInfo">
-            <h4>启用本地记忆</h4>
-          </div>
-          <el-switch
-            :modelValue="memoryEnabled"
-            :loading="savingMemorySetting"
-            aria-label="启用本地记忆"
-            @change="(value) => setMemoryEnabled(value === true)" />
-        </div>
-        <div class="settingHeader">
-          <div class="settingInfo">
-            <h4>向量检索</h4>
-            <p class="settingHint">{{ embeddingHint }}</p>
-          </div>
-          <el-select
-            :modelValue="embeddingSelection"
-            class="embeddingSelect"
-            placeholder="不使用，只按关键词"
-            :loading="embeddingLoading"
-            :disabled="savingEmbedding || !memoryEnabled"
-            aria-label="记忆检索的向量模型"
-            @visibleChange="(open: boolean) => open && loadEmbeddingModels()"
-            @change="(value: string) => setEmbeddingModel(value)">
-            <el-option label="不使用，只按关键词" value="" />
-            <el-option v-for="model in embeddingOptions" :key="model.modelId" :label="`${model.label} · ${model.providerLabel}`" :value="model.modelId" />
-          </el-select>
-        </div>
-        <div class="settingHeader">
-          <div class="settingInfo">
-            <h4>删除本地记忆</h4>
-          </div>
-          <el-button
-            :icon="IconTrash"
-            :loading="memoryAction === 'delete'"
-            :disabled="!!memoryAction || memoryDocument.loading || memoryDocument.saving"
-            aria-label="删除本地记忆"
-            @click="deleteMemory">
-            删除
-          </el-button>
-        </div>
-        <div class="settingHeader">
-          <div class="settingInfo">
-            <h4>查看本地记忆</h4>
-          </div>
-          <el-button :icon="IconEye" :loading="memoryAction === 'view'" :disabled="!!memoryAction || memoryDocument.loading || memoryDocument.saving" aria-label="查看本地记忆" @click="viewMemory">
-            查看
-          </el-button>
-        </div>
+
+    <div class="settingSubTitle">本地记忆</div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">启用本地记忆</div>
       </div>
-    </section>
-    <el-dialog v-model="memoryVisible" title="Coda Bot 记忆" width="min(760px, calc(100vw - 32px))" alignCenter appendToBody>
+      <div class="settingRowControl">
+        <el-switch
+          :modelValue="memoryEnabled"
+          :loading="savingMemorySetting"
+          aria-label="启用本地记忆"
+          @change="value => setMemoryEnabled(value === true)" />
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">向量检索</div>
+        <div class="settingRowDesc">{{ embeddingHint }}</div>
+      </div>
+      <div class="settingRowControl">
+        <el-select
+          :modelValue="embeddingSelection"
+          class="embeddingSelect"
+          placeholder="不使用，只按关键词"
+          :loading="embeddingLoading"
+          :disabled="savingEmbedding || !memoryEnabled"
+          aria-label="记忆检索的向量模型"
+          @visibleChange="(open: boolean) => open && loadEmbeddingModels()"
+          @change="(value: string) => setEmbeddingModel(value)">
+          <el-option label="不使用，只按关键词" value="" />
+          <el-option v-for="model in embeddingOptions" :key="model.modelId" :label="`${model.label} · ${model.providerLabel}`" :value="model.modelId" />
+        </el-select>
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">删除本地记忆</div>
+      </div>
+      <div class="settingRowControl">
+        <el-button
+          type="danger"
+          :icon="IconTrash"
+          :loading="memoryAction === 'delete'"
+          :disabled="!!memoryAction || memoryDocument.loading || memoryDocument.saving"
+          aria-label="删除本地记忆"
+          @click="deleteMemory">
+          删除
+        </el-button>
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">查看本地记忆</div>
+      </div>
+      <div class="settingRowControl">
+        <el-button
+          :icon="IconEye"
+          :loading="memoryAction === 'view'"
+          :disabled="!!memoryAction || memoryDocument.loading || memoryDocument.saving"
+          aria-label="查看本地记忆"
+          @click="viewMemory">
+          查看
+        </el-button>
+      </div>
+    </div>
+
+    <el-dialog v-model="memoryVisible" width="520px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge"><icon-eye aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">Coda Bot 记忆</span>
+      </template>
       <div class="memoryContent">
         <el-alert v-if="memoryDocument.error" :title="getDocumentError(memoryDocument)" type="error" :closable="false" showIcon />
         <el-input
           v-if="memoryEditing"
           v-model="memoryDocument.content"
           type="textarea"
-          :autosize="{ minRows: 10, maxRows: 18 }"
+          :autosize="{ minRows: 10, maxRows: 16 }"
           :maxlength="maxLength"
           :disabled="memoryDocument.loading"
           resize="none"
           aria-label="本地记忆内容" />
         <messageMarkdown v-else-if="memoryDocument.content.trim()" :content="memoryDocument.content" />
         <el-empty v-else description="暂无本地记忆" :imageSize="80" />
+        <span class="memoryStatus">
+          {{ isDirty(memoryDocument) ? "有未保存的修改 · " : "" }}{{ memoryDocument.content.length }} / {{ maxLength }}
+        </span>
       </div>
       <template #footer>
-        <div class="memoryFooter">
-          <span class="editorStatus">
-            {{ isDirty(memoryDocument) ? "有未保存的修改 · " : "" }}{{ memoryDocument.content.length }} / {{ maxLength }}
-          </span>
-          <div class="editorActions">
-            <el-button
-              :icon="IconRefresh"
-              :loading="memoryDocument.loading"
-              :disabled="memoryDocument.saving"
-              aria-label="重新加载本地记忆"
-              @click="reloadDocument(memoryDocument, 'memory')">
-              重新加载
-            </el-button>
-            <el-button
-              v-if="memoryEditing"
-              type="primary"
-              :icon="IconDeviceFloppy"
-              :loading="memoryDocument.saving"
-              :disabled="memoryDocument.loading || memoryDocument.conflict || !isDirty(memoryDocument) || memoryDocument.content.length > maxLength"
-              aria-label="保存本地记忆"
-              @click="saveMemory">
-              保存
-            </el-button>
-            <el-button v-else type="primary" :icon="IconEdit" :disabled="memoryDocument.loading" aria-label="编辑本地记忆" @click="memoryEditing = true">
-              编辑
-            </el-button>
-          </div>
-        </div>
+        <el-button
+          :icon="IconRefresh"
+          :loading="memoryDocument.loading"
+          :disabled="memoryDocument.saving"
+          aria-label="重新加载本地记忆"
+          @click="reloadDocument(memoryDocument, 'memory')">
+          重新加载
+        </el-button>
+        <el-button
+          v-if="memoryEditing"
+          :type="canSave(memoryDocument) || memoryDocument.saving ? 'primary' : undefined"
+          :icon="IconDeviceFloppy"
+          :loading="memoryDocument.saving"
+          :disabled="!canSave(memoryDocument)"
+          aria-label="保存本地记忆"
+          @click="saveMemory">
+          保存
+        </el-button>
+        <el-button v-else type="primary" :icon="IconEdit" :disabled="memoryDocument.loading" aria-label="编辑本地记忆" @click="memoryEditing = true">
+          编辑
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -228,6 +246,10 @@ const memoryDocument = reactive<DocumentState>({
 
 function isDirty(document: DocumentState) {
   return document.content !== document.savedContent;
+}
+
+function canSave(document: DocumentState) {
+  return document.loaded && !document.loading && !document.saving && !document.conflict && isDirty(document) && document.content.length <= maxLength;
 }
 
 function getDocumentError(document: DocumentState) {
@@ -432,54 +454,28 @@ onActivated(refreshDocument);
 .personalization {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 0 4px 8px;
+  min-width: 0;
 
-  .settingSection {
+  .editorSection {
     display: flex;
     flex-direction: column;
+    gap: var(--uiSpace8);
     min-width: 0;
-    gap: 12px;
+    padding: var(--uiSpace12) 0;
 
-    h3,
-    h4 {
-      margin: 0;
-      color: var(--el-text-color-primary);
-      font-size: 14px;
-      font-weight: 600;
+    &:first-child {
+      padding-top: 0;
     }
 
-    .settingInfo {
-      min-width: 0;
-
-      .settingHint {
-        margin: 4px 0 0;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
-      }
+    & + .editorSection {
+      border-top: 1px solid var(--uiBorderSubtle);
     }
 
-    .memoryOptions {
+    .editorHeader {
       display: flex;
       flex-direction: column;
-      gap: 20px;
-
-      .settingHeader {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 24px;
-
-        > .el-button,
-        > .el-switch {
-          flex-shrink: 0;
-        }
-
-        > .embeddingSelect {
-          flex-shrink: 0;
-          width: 260px;
-        }
-      }
+      gap: var(--uiSpace2);
+      min-width: 0;
     }
 
     .editorFooter {
@@ -487,55 +483,39 @@ onActivated(refreshDocument);
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: var(--uiSpace8) var(--uiSpace16);
 
       .editorStatus {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
+        gap: var(--uiSpace8);
+        font-variant-numeric: tabular-nums;
       }
 
-      .editorActions {
-        display: flex;
-        gap: 8px;
-        margin-left: auto;
-
-        .el-button {
-          margin-left: 0;
-        }
+      .el-button {
+        margin-left: 0;
       }
     }
+  }
+
+  // 放在设置行右侧时父级没有确定宽度，百分比会塌成 0，所以写定宽、再由 max-width 限制。
+  .embeddingSelect {
+    width: 240px;
+    max-width: 100%;
   }
 }
 
 .memoryContent {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-height: 60vh;
-  overflow: auto;
-}
+  gap: var(--uiSpace12);
 
-.memoryFooter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-
-  .editorStatus {
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-  }
-
-  .editorActions {
-    display: flex;
-    gap: 8px;
-    margin-left: auto;
-
-    .el-button { margin-left: 0; }
+  .memoryStatus {
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
   }
 }
 </style>

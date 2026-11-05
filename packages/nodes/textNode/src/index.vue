@@ -38,7 +38,11 @@
       </el-card>
     </template>
   </nodeSkeleton>
-  <el-dialog v-model="editing" title="编辑文本" width="min(860px, calc(100vw - 32px))" :fullscreen="fullscreen" alignCenter appendToBody @closed="fullscreen = false">
+  <el-dialog v-model="editing" title="编辑文本" width="600px" :fullscreen="fullscreen" alignCenter appendToBody @closed="fullscreen = false">
+    <template #header="{ titleId, titleClass }">
+      <span v-if="!fullscreen" class="dialogBadge"><icon-file-text /></span>
+      <span :id="titleId" :class="titleClass">编辑文本</span>
+    </template>
     <div class="textEditor" :class="{ fullscreen }">
       <markdownEditor v-model="outputs.text.value" :files="textReady ? textFiles : undefined" :path="textPath" :active="editing" :disabled="generating || textReloading" :readonly="!!documentState.error" ariaLabel="编辑文本内容" />
     </div>
@@ -266,7 +270,7 @@ nodeTools.register({
 
 <style lang="scss" scoped>
 .textEditor {
-  height: min(560px, calc(100dvh - 144px));
+  height: min(520px, calc(85vh - 140px));
   min-height: 0;
 
   &.fullscreen {

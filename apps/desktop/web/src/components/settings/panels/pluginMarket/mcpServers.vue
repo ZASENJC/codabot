@@ -1,35 +1,41 @@
 <template>
   <div class="mcpServers">
     <div class="mcpToolbar">
-      <el-text size="small" type="info">{{ localSupported ? "本地或远程 MCP 服务" : "远程 MCP 服务" }}</el-text>
-      <el-button v-if="canManage" size="small" type="primary" :icon="IconPlus" :disabled="loading" @click="openEditor()">添加 MCP</el-button>
+      <span class="settingTag">{{ localSupported ? "本地或远程 MCP 服务" : "远程 MCP 服务" }}</span>
+      <el-button v-if="canManage" :icon="IconPlus" :disabled="loading" @click="openEditor()">添加 MCP</el-button>
     </div>
     <el-alert v-if="listError" class="listError" :title="listError" type="error" :closable="false" showIcon>
-      <el-button size="small" @click="refreshKey++">重试</el-button>
+      <el-button @click="refreshKey++">重试</el-button>
     </el-alert>
-    <div v-loading="loading" class="serverList" :aria-busy="loading">
-      <el-card v-for="server in servers" :key="server.id" class="serverCard" shadow="never">
-        <div class="serverHeader">
-          <h3 class="serverName">{{ server.name }}</h3>
-          <el-tag size="small" type="info">{{ transportLabels[server.transport] }}</el-tag>
+    <div v-loading="loading" class="serverList" role="list" aria-label="MCP 服务列表" :aria-busy="loading">
+      <div v-for="server in servers" :key="server.id" class="settingRow" role="listitem">
+        <div class="settingRowText">
+          <span class="settingRowTitle">{{ server.name }}</span>
+          <span class="settingRowDesc">{{ formatServerDesc(server) }}</span>
+          <span v-if="server.transport === 'stdio' && !localSupported" class="settingRowDesc serverWarning">
+            <icon-alert-triangle :size="14" aria-hidden="true" />
+            <span>当前平台不支持本地 MCP。</span>
+          </span>
+          <span v-else-if="server.loadError" class="settingRowDesc serverError">
+            <icon-alert-circle :size="14" aria-hidden="true" />
+            <span>{{ server.loadError }}</span>
+          </span>
         </div>
-        <p v-if="canManage" class="serverAddress">{{ server.transport === "stdio" ? server.command : server.url }}</p>
-        <el-text v-if="server.transport === 'stdio' && !localSupported" type="warning" size="small">当前平台不支持本地 MCP。</el-text>
-        <el-text v-else-if="server.loadError" type="danger" size="small">{{ server.loadError }}</el-text>
-        <div class="serverFooter">
-          <label v-if="canManage" class="serverToggle">
-            <span>{{ server.enabled ? "已启用" : "已禁用" }}</span>
+        <div class="settingRowControl">
+          <template v-if="canManage">
             <el-switch
               :modelValue="server.enabled"
-              size="small"
               :loading="pendingServers.has(server.id)"
               :disabled="loading || pendingServers.has(server.id) || (server.transport === 'stdio' && !localSupported)"
               :aria-label="`启用 ${server.name}`"
               @change="setEnabled(server, $event === true)" />
-          </label>
-          <el-text v-else size="small" type="info">{{ server.enabled ? "已启用" : "已禁用" }}</el-text>
-          <div v-if="canManage" class="serverActions">
-            <el-button size="small" :disabled="loading || pendingServers.has(server.id)" @click="openEditor(server)">编辑</el-button>
+            <el-button
+              text
+              circle
+              :icon="IconEdit"
+              :disabled="loading || pendingServers.has(server.id)"
+              :aria-label="`编辑 ${server.name}`"
+              @click="openEditor(server)" />
             <el-popconfirm
               :title="`确定删除“${server.name}”吗？`"
               width="240"
@@ -39,18 +45,25 @@
               hideIcon
               @confirm="removeServer(server)">
               <template #reference>
-                <el-button size="small" :loading="pendingServers.has(server.id)" :disabled="loading || pendingServers.has(server.id)">删除</el-button>
+                <el-button
+                  type="danger"
+                  circle
+                  :icon="IconTrash"
+                  :loading="pendingServers.has(server.id)"
+                  :disabled="loading || pendingServers.has(server.id)"
+                  :aria-label="`删除 ${server.name}`" />
               </template>
             </el-popconfirm>
-          </div>
+          </template>
+          <span v-else class="settingTag">{{ server.enabled ? "已启用" : "已禁用" }}</span>
         </div>
-      </el-card>
+      </div>
     </div>
+    <p v-if="!loading && !servers.length && !listError" class="listStatus">暂无已配置的 MCP 服务</p>
 
     <el-dialog
       v-model="editorVisible"
-      :title="form.id ? '编辑 MCP' : '添加 MCP'"
-      width="min(680px, calc(100vw - 32px))"
+      width="520px"
       alignCenter
       appendToBody
       destroyOnClose
@@ -58,118 +71,116 @@
       :closeOnPressEscape="!saving"
       :showClose="!saving"
       @close="testController?.abort()">
-      <el-scrollbar maxHeight="min(62dvh, calc(100dvh - 240px))">
-        <div class="dialogContent">
-          <el-form v-if="!form.id" labelPosition="top" :disabled="saving" @submit.prevent>
-            <el-form-item class="methodField" label="添加方式">
-              <el-segmented v-model="creationMode" :options="creationMethods" block ariaLabel="添加 MCP 的方式">
-                <template #default="{ item }">
-                  <span class="methodOption">
-                    <component :is="item.icon" :size="16" aria-hidden="true" />
-                    {{ item.label }}
-                  </span>
-                </template>
-              </el-segmented>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" :data-tone="form.id ? undefined : 'brand'">
+          <icon-plug-connected aria-hidden="true" />
+        </span>
+        <span :id="titleId" :class="titleClass">{{ form.id ? "编辑 MCP" : "添加 MCP" }}</span>
+      </template>
+      <div class="dialogContent">
+        <el-form v-if="!form.id" labelPosition="top" :disabled="saving" @submit.prevent>
+          <el-form-item class="methodField" label="添加方式">
+            <el-segmented v-model="creationMode" :options="creationMethods" block ariaLabel="添加 MCP 的方式">
+              <template #default="{ item }">
+                <span class="methodOption">
+                  <component :is="item.icon" :size="16" aria-hidden="true" />
+                  {{ item.label }}
+                </span>
+              </template>
+            </el-segmented>
+          </el-form-item>
+        </el-form>
+        <el-form v-if="creationMode === 'quick'" class="serverForm" labelPosition="top" :disabled="saving || testing" @submit.prevent="saveServer">
+          <div class="connectionFields">
+            <el-form-item label="名称" required>
+              <el-input v-model="form.name" autocomplete="off" :maxlength="100" />
             </el-form-item>
-          </el-form>
-          <el-form v-if="creationMode === 'quick'" class="serverForm" labelPosition="top" :disabled="saving || testing" @submit.prevent="saveServer">
-            <div class="connectionFields">
-              <el-form-item label="名称" required>
-                <el-input v-model="form.name" autocomplete="off" :maxlength="100" />
-              </el-form-item>
-              <el-form-item label="连接方式">
-                <el-select v-model="form.transport" aria-label="MCP 连接方式">
-                  <el-option v-for="(label, transport) in transportLabels" :key="transport" :value="transport" :label :disabled="transport === 'stdio' && !localSupported" />
-                </el-select>
-              </el-form-item>
-            </div>
-            <template v-if="form.transport === 'stdio'">
-              <el-form-item label="启动命令" required>
-                <el-input v-model="form.command" class="codeInput" autocomplete="off" dir="ltr" />
-                <el-text class="fieldHint" size="small" type="info">{{ localSupported ? "命令在运行 Coda Bot 的电脑或服务端执行。" : "当前平台不支持本地 MCP，请改用远程连接。" }}</el-text>
-              </el-form-item>
-              <el-form-item label="参数（每行一个）">
-                <el-input v-model="form.args" class="codeInput" type="textarea" :rows="3" resize="vertical" autocomplete="off" dir="ltr" />
-                <el-text class="fieldHint" size="small" type="info">每行作为一个完整参数，路径含空格时无需加引号。</el-text>
-              </el-form-item>
-            </template>
-            <el-form-item v-else label="服务地址" required>
-              <el-input v-model="form.url" class="codeInput" autocomplete="off" dir="ltr" />
+            <el-form-item label="连接方式">
+              <el-select v-model="form.transport" aria-label="MCP 连接方式">
+                <el-option v-for="(label, transport) in transportLabels" :key="transport" :value="transport" :label :disabled="transport === 'stdio' && !localSupported" />
+              </el-select>
             </el-form-item>
-            <el-collapse v-model="expandedSettings" class="moreSettings">
-              <el-collapse-item name="advanced">
-                <template #title>
-                  <span>更多设置</span>
-                  <el-text v-if="settingsSummary" class="settingsSummary" size="small" type="info">{{ settingsSummary }}</el-text>
-                </template>
-                <template v-if="form.transport === 'stdio'">
-                  <el-form-item label="工作目录（可选）">
-                    <el-input v-model="form.cwd" class="codeInput" autocomplete="off" dir="ltr" />
-                  </el-form-item>
-                  <el-form-item label="环境变量（JSON，可选）">
-                    <el-input v-model="form.env" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
-                  </el-form-item>
-                </template>
-                <el-form-item v-else label="请求头（JSON，可选）">
-                  <el-input v-model="form.headers" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
+          </div>
+          <template v-if="form.transport === 'stdio'">
+            <el-form-item label="启动命令" required>
+              <el-input v-model="form.command" class="codeInput" autocomplete="off" dir="ltr" />
+              <span class="fieldHint">{{ localSupported ? "命令在运行 Coda Bot 的电脑或服务端执行。" : "当前平台不支持本地 MCP，请改用远程连接。" }}</span>
+            </el-form-item>
+            <el-form-item label="参数（每行一个）">
+              <el-input v-model="form.args" class="codeInput" type="textarea" :rows="3" resize="vertical" autocomplete="off" dir="ltr" />
+              <span class="fieldHint">每行作为一个完整参数，路径含空格时无需加引号。</span>
+            </el-form-item>
+          </template>
+          <el-form-item v-else label="服务地址" required>
+            <el-input v-model="form.url" class="codeInput" autocomplete="off" dir="ltr" />
+          </el-form-item>
+          <el-collapse v-model="expandedSettings" class="moreSettings">
+            <el-collapse-item name="advanced">
+              <template #title>
+                <span>更多设置</span>
+                <span v-if="settingsSummary" class="settingsSummary">{{ settingsSummary }}</span>
+              </template>
+              <template v-if="form.transport === 'stdio'">
+                <el-form-item label="工作目录（可选）">
+                  <el-input v-model="form.cwd" class="codeInput" autocomplete="off" dir="ltr" />
                 </el-form-item>
-              </el-collapse-item>
-            </el-collapse>
-            <div class="enabledRow">
-              <label class="enabledControl">
-                <el-switch v-model="form.enabled" size="small" aria-label="启用 MCP 服务" />
-                <span>启用此 MCP</span>
-              </label>
-              <el-text size="small" type="info">保存后在下一轮 Agent 对话生效</el-text>
-            </div>
-          </el-form>
-          <mcpImportForm
-            v-else-if="editorVisible"
-            :key="creationMode"
-            ref="importForm"
-            :mode="creationMode"
-            :localSupported
-            @busy="saving = $event"
-            @saved="finishImport" />
+                <el-form-item label="环境变量（JSON，可选）">
+                  <el-input v-model="form.env" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
+                </el-form-item>
+              </template>
+              <el-form-item v-else label="请求头（JSON，可选）">
+                <el-input v-model="form.headers" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
+              </el-form-item>
+            </el-collapse-item>
+          </el-collapse>
+          <div class="enabledRow">
+            <label class="enabledControl">
+              <el-switch v-model="form.enabled" aria-label="启用 MCP 服务" />
+              <span>启用此 MCP</span>
+            </label>
+            <span class="settingTag">保存后在下一轮 Agent 对话生效</span>
+          </div>
+        </el-form>
+        <mcpImportForm
+          v-else-if="editorVisible"
+          :key="creationMode"
+          ref="importForm"
+          :mode="creationMode"
+          :localSupported
+          @busy="saving = $event"
+          @saved="finishImport" />
+        <div v-if="feedbackVisible" class="connectionStatus" :class="{ hasError: !!editorError && !testing }" role="status" aria-live="polite" :aria-busy="testing">
+          <template v-if="testing">
+            <icon-loader-2 class="loadingIcon" :size="16" aria-hidden="true" />
+            <span>正在连接并读取工具…</span>
+          </template>
+          <template v-else-if="editorError">
+            <icon-alert-circle class="errorIcon" :size="16" aria-hidden="true" />
+            <span class="errorText">{{ editorError }}</span>
+          </template>
+          <template v-else-if="testResult">
+            <icon-circle-check class="successIcon" :size="16" aria-hidden="true" />
+            <span>连接成功</span>
+            <span class="settingTag">{{ testResult.tools.length }} 个工具</span>
+            <el-popover v-if="testResult.tools.length" placement="top-start" :width="300" trigger="click" :showArrow="false">
+              <template #reference><el-button type="primary" link>查看工具</el-button></template>
+              <div class="toolList">
+                <div v-for="tool in testResult.tools" :key="tool.name" class="toolItem">
+                  <div class="toolName">{{ tool.name }}</div>
+                  <p v-if="tool.description" class="toolDescription">{{ tool.description }}</p>
+                </div>
+              </div>
+            </el-popover>
+          </template>
         </div>
-      </el-scrollbar>
+      </div>
       <template #footer>
-        <div class="editorFooter">
-          <div v-if="feedbackVisible" class="connectionStatus" :class="{ hasError: !!editorError && !testing }" role="status" aria-live="polite" :aria-busy="testing">
-            <template v-if="testing">
-              <icon-loader-2 class="loadingIcon" :size="16" aria-hidden="true" />
-              <span>正在连接并读取工具…</span>
-            </template>
-            <template v-else-if="editorError">
-              <icon-alert-circle class="errorIcon" :size="16" aria-hidden="true" />
-              <span class="errorText">{{ editorError }}</span>
-            </template>
-            <template v-else-if="testResult">
-              <icon-circle-check class="successIcon" :size="16" aria-hidden="true" />
-              <span>连接成功</span>
-              <el-text size="small" type="info">{{ testResult.tools.length }} 个工具</el-text>
-              <el-popover v-if="testResult.tools.length" placement="top-start" width="min(420px, calc(100vw - 48px))" trigger="click" :showArrow="false">
-                <template #reference><el-button size="small" type="primary" link>查看工具</el-button></template>
-                <el-scrollbar maxHeight="300px">
-                  <div class="toolList">
-                    <div v-for="tool in testResult.tools" :key="tool.name" class="toolItem">
-                      <div class="toolName">{{ tool.name }}</div>
-                      <p v-if="tool.description" class="toolDescription">{{ tool.description }}</p>
-                    </div>
-                  </div>
-                </el-scrollbar>
-              </el-popover>
-            </template>
-          </div>
-          <div class="editorActions">
-            <el-button :disabled="saving" @click="editorVisible = false">取消</el-button>
-            <template v-if="creationMode === 'quick'">
-              <el-button :loading="testing" :disabled="saving || (form.transport === 'stdio' && !localSupported)" @click="testConnection">{{ testing ? "连接中…" : "测试连接" }}</el-button>
-              <el-button type="primary" :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</el-button>
-            </template>
-            <el-button v-else type="primary" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</el-button>
-          </div>
-        </div>
+        <el-button :disabled="saving" @click="editorVisible = false">取消</el-button>
+        <template v-if="creationMode === 'quick'">
+          <el-button :loading="testing" :disabled="saving || (form.transport === 'stdio' && !localSupported)" @click="testConnection">{{ testing ? "连接中…" : "测试连接" }}</el-button>
+          <el-button type="primary" :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</el-button>
+        </template>
+        <el-button v-else type="primary" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</el-button>
       </template>
     </el-dialog>
   </div>
@@ -179,7 +190,18 @@
 import axios from "axios";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconPlus, IconFileCode, IconPackage, IconCircleCheck, IconAlertCircle, IconLoader2 } from "@tabler/icons-vue";
+import {
+  IconAlertCircle,
+  IconAlertTriangle,
+  IconCircleCheck,
+  IconEdit,
+  IconFileCode,
+  IconLoader2,
+  IconPackage,
+  IconPlugConnected,
+  IconPlus,
+  IconTrash,
+} from "@tabler/icons-vue";
 import mcpImportForm from "./mcpImportForm.vue";
 
 type McpServerConfig = {
@@ -284,6 +306,11 @@ watch(
   },
   { immediate: true }
 );
+
+function formatServerDesc(server: McpServerConfig) {
+  const address = canManage.value ? (server.transport === "stdio" ? server.command : server.url) : undefined;
+  return [transportLabels[server.transport], address].filter(Boolean).join(" · ");
+}
 
 function errorMessage(cause: unknown) {
   return axios.isAxiosError(cause) ? cause.response?.data?.message || cause.message : cause instanceof Error ? cause.message : "操作失败";
@@ -414,149 +441,240 @@ async function removeServer(server: McpServerConfig) {
 
 <style scoped lang="scss">
 .mcpServers {
+  min-width: 0;
+
   .mcpToolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 16px;
-  }
-  .listError { margin-bottom: 12px; }
-  .serverList {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
-    gap: 12px;
-    min-height: 48px;
-    .serverCard {
-      min-width: 0;
-      :deep(.el-card__body) { padding: 16px; }
-      .serverHeader {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
-        .serverName { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-        .el-tag { flex-shrink: 0; }
-      }
-      .serverAddress { color: var(--el-text-color-secondary); font-size: 12px; overflow-wrap: anywhere; }
-      .serverFooter {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 12px;
-        margin-top: 16px;
-        .serverToggle {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 12px;
-          color: var(--el-text-color-secondary);
-        }
-        .serverActions { display: flex; gap: 8px; .el-button { margin-left: 0; } }
-      }
+    gap: var(--uiSpace8) var(--uiSpace12);
+    margin-bottom: var(--uiSpace8);
+
+    .el-button {
+      margin-left: auto;
     }
   }
+
+  .listError {
+    margin-bottom: var(--uiSpace12);
+  }
+
+  .serverList {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+
+    .serverWarning,
+    .serverError {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      min-width: 0;
+
+      > svg {
+        flex-shrink: 0;
+      }
+    }
+
+    .serverWarning {
+      color: var(--uiWarningText);
+
+      > svg {
+        color: var(--uiWarningIcon);
+      }
+    }
+
+    .serverError {
+      color: var(--uiDangerText);
+
+      > svg {
+        color: var(--uiDangerIcon);
+      }
+    }
+
+    .settingRowControl .el-button {
+      margin-left: 0;
+    }
+  }
+
+  .listStatus {
+    margin: var(--uiSpace16) 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    text-align: center;
+  }
 }
+
 .dialogContent {
-  padding: 8px 4px;
+  min-width: 0;
+
   .methodField {
     .methodOption {
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      padding: 4px 0;
+      gap: var(--uiSpace6);
+      padding: var(--uiSpace4) 0;
     }
   }
+
   .serverForm {
     .connectionFields {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      gap: 16px;
+      gap: var(--uiSpace16);
     }
-    .el-select { width: 100%; }
+
+    .el-select {
+      width: 100%;
+    }
+
     .codeInput {
-      :deep(.el-input__inner), :deep(.el-textarea__inner) {
+      :deep(.el-input__inner),
+      :deep(.el-textarea__inner) {
         font-family: var(--uiFontMono);
-        font-size: 13px;
+        font-size: var(--uiFontBodySm);
         line-height: 1.6;
       }
     }
-    .fieldHint { display: block; margin-top: 6px; line-height: 1.5; }
-    .moreSettings {
-      margin-bottom: 14px;
-      --el-collapse-border-color: var(--el-border-color-lighter);
-      .settingsSummary { margin-left: 12px; font-weight: 400; }
-      :deep(.el-collapse-item__content) { padding-bottom: 0; }
+
+    .fieldHint {
+      display: block;
+      margin-top: var(--uiSpace6);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
     }
+
+    .moreSettings {
+      margin-bottom: var(--uiSpace12);
+      --el-collapse-border-color: var(--uiBorderSubtle);
+
+      .settingsSummary {
+        margin-left: var(--uiSpace12);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        font-weight: 400;
+      }
+
+      :deep(.el-collapse-item__content) {
+        padding-bottom: 0;
+      }
+    }
+
     .enabledRow {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      flex-wrap: wrap;
+      gap: var(--uiSpace8) var(--uiSpace12);
+
       .enabledControl {
         display: flex;
         align-items: center;
-        gap: 8px;
-        font-size: 13px;
-        color: var(--el-text-color-regular);
+        gap: var(--uiSpace8);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
       }
     }
+
     @media (max-width: 520px) {
-      .connectionFields { grid-template-columns: minmax(0, 1fr); gap: 0; }
-      .enabledRow { align-items: flex-start; flex-direction: column; gap: 6px; }
+      .connectionFields {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0;
+      }
+
+      .enabledRow {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: var(--uiSpace6);
+      }
     }
   }
-}
-.editorFooter {
-  padding-top: 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+
   .connectionStatus {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 14px;
-    color: var(--el-text-color-regular);
+    gap: var(--uiSpace8);
+    margin-top: var(--uiSpace16);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextPrimary);
     text-align: left;
-    font-size: 13px;
-    > svg { flex-shrink: 0; }
-    .loadingIcon { animation: statusSpin 1s linear infinite; }
-    .successIcon { color: var(--el-color-success); }
-    .errorIcon { margin-top: 2px; color: var(--el-color-danger); }
-    &.hasError { align-items: flex-start; }
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+
+    > svg {
+      flex-shrink: 0;
+    }
+
+    .loadingIcon {
+      animation: statusSpin 1s linear infinite;
+    }
+
+    .successIcon {
+      color: var(--uiSuccessIcon);
+    }
+
+    .errorIcon {
+      margin-top: 2px;
+      color: var(--uiDangerIcon);
+    }
+
+    &.hasError {
+      align-items: flex-start;
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+    }
+
     .errorText {
       flex: 1;
       min-width: 0;
-      max-height: 72px;
-      overflow-y: auto;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
-      line-height: 1.5;
     }
+
     @media (prefers-reduced-motion: reduce) {
-      .loadingIcon { animation: none; }
+      .loadingIcon {
+        animation: none;
+      }
     }
-  }
-  .editorActions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    .el-button { margin-left: 0; }
   }
 }
+
 .toolList {
   .toolItem {
-    padding: 10px 4px;
+    padding: var(--uiSpace8) var(--uiSpace4);
     overflow-wrap: anywhere;
-    & + .toolItem { border-top: 1px solid var(--el-border-color-lighter); }
-    .toolName { font-size: 13px; font-weight: 600; color: var(--el-text-color-primary); }
-    .toolDescription { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--el-text-color-secondary); }
+
+    & + .toolItem {
+      border-top: 1px solid var(--uiBorderSubtle);
+    }
+
+    .toolName {
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      font-weight: 600;
+      line-height: var(--uiLineBodySm);
+    }
+
+    .toolDescription {
+      margin: var(--uiSpace4) 0 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
   }
 }
+
 @keyframes statusSpin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

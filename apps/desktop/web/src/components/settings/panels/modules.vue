@@ -1,20 +1,23 @@
 <template>
   <div class="modules" :aria-busy="loading">
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span class="settingRowDesc">本机安装的独立模块</span>
+      </div>
+      <div class="settingRowControl">
+        <el-button :icon="IconRefresh" :loading="loading" :disabled="loading" @click="loadModules">刷新</el-button>
+      </div>
+    </div>
     <div v-if="moduleList.length" class="moduleItems" role="list" aria-label="模块列表">
-      <div v-for="item in moduleList" :key="item.id" class="moduleItem" role="listitem">
-        <div class="moduleInfo">
-          <div class="moduleTitleRow">
-            <span class="moduleLabel">{{ item.label }}</span>
-            <el-tag :type="item.enabled ? 'success' : 'info'" size="small" effect="plain">
-              {{ item.enabled ? "已启用" : "已停用" }}
-            </el-tag>
-          </div>
-          <span class="moduleId">{{ item.id }}</span>
+      <div v-for="item in moduleList" :key="item.id" class="settingRow" role="listitem">
+        <div class="settingRowText">
+          <span class="settingRowTitle">{{ item.label }}</span>
+          <span class="settingRowDesc">{{ item.id }}</span>
         </div>
-        <div class="moduleActions">
+        <div class="settingRowControl">
+          <span class="settingTag">{{ item.enabled ? "已启用" : "已停用" }}</span>
           <el-button
             v-if="item.enabled"
-            size="small"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`打开 ${item.label}`"
             @click="openModule(item.id)">
@@ -22,7 +25,6 @@
           </el-button>
           <el-button
             v-if="item.enabled"
-            size="small"
             :loading="pendingModules.has(item.id)"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`停用 ${item.label}`"
@@ -31,8 +33,6 @@
           </el-button>
           <el-button
             v-else
-            size="small"
-            type="primary"
             :loading="pendingModules.has(item.id)"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`启用 ${item.label}`"
@@ -40,28 +40,24 @@
             启用
           </el-button>
           <el-button
-            size="small"
             type="danger"
-            plain
+            circle
+            :icon="IconTrash"
             :loading="pendingModules.has(item.id)"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`卸载 ${item.label}`"
-            @click="runModuleAction(item, 'uninstall')">
-            卸载
-          </el-button>
+            @click="runModuleAction(item, 'uninstall')" />
         </div>
       </div>
     </div>
     <p v-else class="moduleHint" role="status">{{ loading ? "正在读取模块列表…" : "暂无已安装模块" }}</p>
-    <div class="moduleFooter">
-      <el-button :disabled="loading" @click="loadModules">刷新</el-button>
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
@@ -152,77 +148,25 @@ onBeforeUnmount(() => {
 .modules {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 0 4px 8px;
+  gap: var(--uiSpace8);
+  min-width: 0;
 
   .moduleItems {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    min-width: 0;
 
-    .moduleItem {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 14px;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillSubtle);
-
-      .moduleInfo {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        min-width: 0;
-
-        .moduleTitleRow {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          min-width: 0;
-
-          .moduleLabel {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            color: var(--uiTextPrimary);
-            font-size: 14px;
-            font-weight: 600;
-          }
-        }
-
-        .moduleId {
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-          color: var(--uiTextSecondary);
-          font-size: 12px;
-        }
-      }
-
-      .moduleActions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        flex-shrink: 0;
-        gap: 8px;
-
-        .el-button { margin: 0; }
-      }
-
-      @media (max-width: 700px) {
-        flex-direction: column;
-        align-items: stretch;
-      }
+    .settingRowControl .el-button {
+      margin: 0;
     }
   }
 
   .moduleHint {
-    margin: 0;
+    margin: var(--uiSpace12) 0;
     color: var(--uiTextSecondary);
-    font-size: 13px;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    text-align: center;
   }
-
-  .moduleFooter { display: flex; justify-content: flex-end; }
 }
 </style>
