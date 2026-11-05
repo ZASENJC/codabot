@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
-import { namedByOwner, parsePermissionMode, permissionChoices, reviewToolCall, type IntentCall } from "@coda/bot";
+import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices, requestedModelId, reviewToolCall, withModelId, type IntentCall } from "@coda/bot";
 import conf from "@/utils/conf";
 
 // 权限模式由主人在 Coda 输入框里切换，存在应用设置 botPermissionMode，所有 Coda 共用；每次调用时读取，切换后下一次调用即生效。
@@ -24,17 +24,76 @@ function answerText(params: unknown, answer: QuestionAnswer) {
   return [`主人在提问卡上回答「${question ?? ""}」`, ...(filled.length ? filled : [answer.answer])].join("\n");
 }
 
+type ChoiceModel = { modelId: string; label: string; providerLabel?: string; type: string; music?: unknown };
+type ModelPick = { modelId: string; label: string };
+const mediaTypes: Record<string, string> = { generateImage: "image", generateVideo: "video", generateAudio: "audio" };
+
+// 这类生成能用的模型：音乐看 music 能力，其他按媒体类型（配音音效不列音乐模型）；Agent 原本选的排第一，卡上默认选中它。
+function modelOptions(name: string, models: ChoiceModel[], requested?: string) {
+  const candidates = models.filter(model => name === "generateMusic" ? !!model.music
+    : model.type === mediaTypes[name] && (!model.music || model.modelId === requested));
+  candidates.sort((left, right) => Number(right.modelId === requested) - Number(left.modelId === requested));
+  // 选项只写模型名；重名时才补供应商，再重名补模型 ID（回答按名称对回模型，必须唯一）。
+  const count = (label: string) => candidates.filter(model => model.label === label).length;
+  const labels = new Set<string>();
+  return candidates.map(model => {
+    let label = count(model.label) > 1 && model.providerLabel ? `${model.label} · ${model.providerLabel}` : model.label;
+    if (labels.has(label)) label = `${label}（${model.modelId}）`;
+    labels.add(label);
+    return { modelId: model.modelId, label };
+  });
+}
+
+// 生成媒体前请主人选模型；这类没有可用模型时返回 undefined，按权限审查照常执行（由生成工具报出原因）。
+async function chooseModel(
+  id: string, name: string, params: unknown, question: QuestionContext, listModels: ToolDefinition,
+  signal: AbortSignal | undefined, ctx: Parameters<ToolDefinition["execute"]>[4],
+): Promise<ModelPick | undefined> {
+  const requested = requestedModelId(name, params);
+  const listed = await listModels.execute(id, {}, signal, undefined, ctx);
+  const options = modelOptions(name, Array.isArray(listed.details) ? listed.details as ChoiceModel[] : [], requested);
+  if (!options.length) return;
+  const answer = await question.ask(id, {
+    title: "选择模型", question: `用哪个模型${modelChoiceTools[name]}？`, options: options.map(option => option.label), modelChoice: true,
+  }, signal);
+  const pick = answer.skipped ? undefined : options.find(option => option.label === answer.answer);
+  if (!pick) throw new Error(`主人取消了这次${modelChoiceTools[name]}。不要换别的模型或工具重试，先问主人想怎么做。`);
+  return pick;
+}
+
 // 自动审查：每次工具调用先按核心规则与当前权限模式判定；硬性禁止的直接拒绝。
 // 自动模式下规则要问的，先按主人本轮原话复核，主人已经明确要求的直接执行；其余在对话里弹出授权卡，主人允许后才执行。
 // 转达与例行任务没有提问通道，需要授权又没通过复核的操作直接拒绝，由 bot 在回复里请主人确认。
 // 每次回复创建一次工具集：“本轮都允许”只记在这里，按工具与审查原因区分，回复结束即失效。
 export function reviewTools(tools: ToolDefinition[], question?: QuestionContext, intent?: OwnerIntent): ToolDefinition[] {
   const allowedThisTurn = new Set<string>();
+  // 本轮主人在模型选择卡上为每种生成选定的模型：同一模型的同类生成不再弹卡。
+  const chosenModels = new Map<string, string>();
+  const listModels = tools.find(tool => tool.name === "listMediaModels");
   // 与 intent 共用同一份原话：回复中追加的消息与提问卡回答都记进来，后面的调用据此复核。
   const words = intent?.words ?? [];
   return tools.map(tool => ({
     ...tool,
     async execute(id, params, signal, onUpdate, ctx) {
+      // 生成媒体：主人在对话里时一律先选模型（任何权限模式），选中即授权这次生成；改选了别的模型时换上再执行，并在结果里说明。
+      const requested = requestedModelId(tool.name, params);
+      if (modelChoiceTools[tool.name] && question && listModels) {
+        if (requested && chosenModels.get(tool.name) === requested) return tool.execute(id, params, signal, onUpdate, ctx);
+        const pick = await chooseModel(id, tool.name, params, question, listModels, signal, ctx);
+        if (pick) {
+          chosenModels.set(tool.name, pick.modelId);
+          words.push(`主人在模型选择卡上选了用「${pick.label}」${modelChoiceTools[tool.name]}`);
+          if (pick.modelId === requested) return tool.execute(id, params, signal, onUpdate, ctx);
+          const note = `主人在模型选择卡上改选了「${pick.label}」（modelId：${pick.modelId}），本次按这个模型${modelChoiceTools[tool.name]}`;
+          try {
+            const result = await tool.execute(id, withModelId(tool.name, params, pick.modelId), signal, onUpdate, ctx);
+            return { ...result, content: [{ type: "text" as const, text: `${note}。` }, ...result.content] };
+          } catch (error) {
+            if (signal?.aborted) throw error;
+            throw new Error(`${note}，但${error instanceof Error ? error.message : "生成失败"}。按这个模型的能力调整参数后，用同一 modelId 重新调用。`, { cause: error });
+          }
+        }
+      }
       const mode = botPermissionMode();
       const review = reviewToolCall(tool.name, params, mode);
       if (!review.allow && review.blocked) throw new Error(`「${tool.label || tool.name}」${review.reason}。不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。`);

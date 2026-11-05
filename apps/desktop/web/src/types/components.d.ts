@@ -111,6 +111,7 @@ declare module 'vue' {
     MessageMarkdown: typeof import('./../components/messageMarkdown.vue')['default']
     MobileConnect: typeof import('./../components/mobileConnect.vue')['default']
     ModeChooser: typeof import('./../components/bot/modeChooser.vue')['default']
+    ModelChoiceCard: typeof import('./../components/bot/modelChoiceCard.vue')['default']
     ModelPopover: typeof import('./../components/modelPopover.vue')['default']
     ModeSwitch: typeof import('./../components/bot/modeSwitch.vue')['default']
     Modules: typeof import('./../components/settings/panels/modules.vue')['default']

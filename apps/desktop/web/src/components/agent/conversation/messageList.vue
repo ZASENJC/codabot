@@ -712,10 +712,11 @@ const welcomeSuggestions = [
   100% { opacity: 1; transform: none; }
 }
 
+// 不用 filter：模糊要逐帧重画整段内容，段里有大图或视频时会掉帧。
 @keyframes partRise {
-  0% { opacity: 0; transform: translateY(10px) scale(0.96); filter: blur(2px); }
-  30% { opacity: 1; filter: none; }
-  100% { opacity: 1; filter: none; transform: none; }
+  0% { opacity: 0; transform: translateY(10px) scale(0.96); }
+  30% { opacity: 1; }
+  100% { opacity: 1; transform: none; }
 }
 
 @keyframes messageFade {

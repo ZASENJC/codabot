@@ -36,7 +36,7 @@ function summarize(text: string) {
 
 function toolSummary(tool: AgentToolCall) {
   if (tool.status !== "running") return thinking;
-  if (tool.question) return tool.question.permission ? "等你授权" : "等你回答";
+  if (tool.question) return tool.question.permission ? "等你授权" : tool.question.modelChoice ? "等你选模型" : "等你回答";
   try {
     const { status } = JSON.parse(typeof tool.result === "string" ? tool.result : "") as { status?: unknown };
     if (typeof status === "string" && status) return `正在调用 ${status}`;
