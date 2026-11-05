@@ -47,9 +47,9 @@
           :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
           class="messageRow"
           :style="{ transform: `translateY(${row.start}px)` }"
-          :class="{ userMessage: item.role === 'user' && !item.relay, editingMessage: editingId === item.id }">
+          :class="{ userMessage: item.role === 'user' && !item.relay, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
           <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
-          <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)">
+          <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="enteringIds = new Set()">
             <div class="chatDetail">
               <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
                 <span class="dot" /><span class="dot" /><span class="dot" />
@@ -110,7 +110,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import browserPanel from "@coda/tool-browser/panel";
@@ -152,7 +152,7 @@ const browserMessages = computed(() => {
   }
   return { tools: new Map([...groups.values()].map(group => [group.id, group.tools])), liveMessageId };
 });
-// bot 的思考只在输入框上方显示一行进度，不进消息流；还没有内容的回复不占一行。
+// bot 的思考只在输入框上方显示一行进度，不进消息流；还没有内容的回复不占一行。工具调用显示为对话里的状态行。
 function emptyBotReply(message: AgentMessage) {
   return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.report && !message.relay && !message.attachments?.length
     && !message.parts?.some(part => part.type === "tool" || (part.type === "text" && part.content));
@@ -191,6 +191,14 @@ const timeLabels = computed(() => {
     previous = time;
   }
   return labels;
+});
+
+// bot 对话里新到的消息播放入场动画。按条数增长判断，而不是按没见过的 ID：回复结束后本地消息会换成服务端的 ID，打开对话、滚动重新挂载也都不算新消息。
+// 回复中的消息由 streamingMessage 让每段内容各自入场。
+const enteringIds = shallowRef(new Set<string>());
+watch(() => displayedMessages.value.length, (count, previous) => {
+  if (scope.kind !== "bot" || count <= previous) return;
+  enteringIds.value = new Set(displayedMessages.value.slice(previous).filter(item => !item.streaming).map(item => item.id));
 });
 
 function relayLabel(relay: NonNullable<AgentMessage["relay"]>) {
@@ -473,6 +481,10 @@ const welcomeSuggestions = [
 
       .browserPreview { margin-top: 6px; }
 
+      // 动画放在行内部：行自身的 transform 是虚拟列表的定位。时长取 token，减弱动效时自动归零。
+      &.enteringMessage .chatEntry,
+      &.streamingMessage .messageContent > * { animation: messageEnter var(--uiDurationSlow) var(--uiEaseEnter); }
+
       &.userMessage .messageActions {
         justify-content: flex-end;
       }
@@ -641,6 +653,10 @@ const welcomeSuggestions = [
       }
     }
   }
+}
+
+@keyframes messageEnter {
+  from { opacity: 0; transform: translateY(8px); }
 }
 
 @keyframes streamingPulse {

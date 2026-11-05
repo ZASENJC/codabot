@@ -46,7 +46,7 @@ const botLineTools = new Set<string>(Object.values(botTools));
 
 const { tool, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 const emit = defineEmits<{ copy: [content: string] }>();
-// bot 的对话里只保留工具自己的界面（任务卡、状态行、提问表单）；通用的工具行收进输入框上方的进度。
+// bot 的对话里工具有自己的界面（任务卡、提问表单）就用它，其余都显示为一行状态，不用通用的工具行。
 const scope = useAgentScope();
 const renderer = shallowRef<Component>();
 const rendererError = ref("");
@@ -63,7 +63,7 @@ watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previou
   try {
     const component = await loadToolComponent(name);
     if (active) {
-      renderer.value = component;
+      renderer.value = component ?? (scope.kind === "bot" ? botToolLine : undefined);
       if (!component && tool.status === "running" && tool.question?.callId) rendererError.value = "该工具未提供可用的交互组件";
     }
   } catch (error) {

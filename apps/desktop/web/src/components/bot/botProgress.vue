@@ -1,6 +1,7 @@
 <template>
   <div class="botProgress" role="status">
-    <transition name="progressFade">
+    <!-- 文字上有循环动画，指明只等淡入淡出，否则 Vue 会按循环动画的时长才移除。 -->
+    <transition name="progressFade" type="transition">
       <span v-if="summary" class="progressText">{{ summary }}</span>
     </transition>
   </div>
@@ -8,35 +9,13 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { botTools, harnessTools, hostTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
+import { toolLabel } from "./botToolLabels";
 
 // 输入框上方的一行纯文字进度：回复进行中显示当前这一步的摘要，正文开始流出后消失。思考全文不显示，也不能展开。
 const { messages, running, compacting } = defineProps<{ messages: AgentMessage[]; running: boolean; compacting: boolean }>();
 const thinking = "正在思考";
-const toolLabels: Record<string, string> = {
-  [harnessTools.list]: "正在查看最近工程",
-  [harnessTools.open]: "正在打开 Work",
-  [botTools.list]: "正在查看其他 Coda",
-  [botTools.read]: "正在读取对话",
-  [botTools.message]: "正在等回复",
-  [botTools.routine]: "正在设置例行任务",
-  read: "正在读取文件",
-  ls: "正在查看文件",
-  write: "正在写文件",
-  edit: "正在修改文件",
-  downloadImage: "正在下载图片",
-  generateImage: "正在生成图片",
-  generateVideo: "正在生成视频",
-  generateAudio: "正在生成音频",
-  generateMusic: "正在生成音乐",
-  web_search: "正在搜索",
-  web_fetch: "正在读取网页",
-  memory: "正在查看记忆",
-  [hostTools.bash]: "正在运行命令",
-  [hostTools.otherMemory]: "正在读取其他 Agent 的记忆",
-};
 
 function plainText(text: string) {
   return text.replace(/^(?:#{1,6}\s+|>\s*|[-*]\s+|\d+\.\s+)/, "").replace(/[*_`]/g, "").trim();
@@ -62,7 +41,7 @@ function toolSummary(tool: AgentToolCall) {
     const { status } = JSON.parse(typeof tool.result === "string" ? tool.result : "") as { status?: unknown };
     if (typeof status === "string" && status) return `正在调用 ${status}`;
   } catch { /* 结果还不是 JSON，用工具自己的文案 */ }
-  return toolLabels[tool.name] ?? `正在调用 ${tool.name}`;
+  return toolLabel(tool.name, "running");
 }
 
 const summary = computed(() => {
@@ -88,17 +67,34 @@ const summary = computed(() => {
   margin: 0 12px 4px;
   padding-left: 52px;
 
+  // 一道明暗变化持续扫过文字，表示还在进行；两端同色，循环时没有接缝。
   .progressText {
     min-width: 0;
     overflow: hidden;
-    color: var(--uiTextSecondary);
+    background: linear-gradient(90deg, var(--uiTextSecondary) 30%, var(--uiTextPrimary) 50%, var(--uiTextSecondary) 70%) 0 0 / 200% 100%;
+    background-clip: text;
+    color: transparent;
     font-size: var(--uiFontBodySm);
     line-height: var(--uiLineBodySm);
     text-overflow: ellipsis;
     white-space: nowrap;
+    animation: progressShade 2s linear infinite;
   }
 }
 
 .progressFade-enter-active, .progressFade-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseStandard); }
 .progressFade-enter-from, .progressFade-leave-to { opacity: 0; }
+
+@keyframes progressShade {
+  from { background-position: 200% 0; }
+  to { background-position: 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .botProgress .progressText {
+    background: none;
+    color: var(--uiTextSecondary);
+    animation: none;
+  }
+}
 </style>
