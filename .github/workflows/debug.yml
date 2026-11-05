@@ -130,6 +130,7 @@ jobs:
       macCodesign: ${{ matrix.target == 'macArm64' && '1' || '0' }}
       CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN }}
       CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN }}
+      CODA_DESKTOP_WORKBENCH_ORIGIN: ${{ vars.CODA_DESKTOP_WORKBENCH_ORIGIN }}
       # 主更新源同时是补丁基线；公钥写入客户端用于验证更新签名，不是 Secret。
       CODA_DESKTOP_UPDATE_URL: ${{ vars.CODA_DESKTOP_UPDATE_URL }}
       CODA_DESKTOP_UPDATE_GITHUB_URL: ${{ vars.CODA_DESKTOP_UPDATE_GITHUB_URL }}
