@@ -15,7 +15,7 @@ const inputSchema = z.strictObject({
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
   const input = inputSchema.parse(req.body);
-  getAgentModelConfiguration("newApi", input.modelId, input.thinkingLevel);
+  getAgentModelConfiguration("newApi", input.modelId);
   const controller = new AbortController();
   const abort = () => controller.abort();
   res.once("close", abort);

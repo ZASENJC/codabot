@@ -105,7 +105,7 @@ export function createCloudModelCatalog(env = process.env) {
         return [{
           providerLabel: formatProviderLabel(meta), protocol: "openai-completions" as const,
           modelId: model.id, label: model.label, streaming: model.streaming === true, toolCalls: model.toolCalls === true,
-          contextWindow: model.contextWindow ?? 262144, maxOutputTokens: model.maxOutputTokens ?? 32768, reasoningLevels: [],
+          contextWindow: model.contextWindow ?? 262144, maxOutputTokens: model.maxOutputTokens ?? 32768, reasoningLevels: model.reasoningLevels ?? [],
           ...attachSiteMetadata(meta),
         }];
       });

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { musicModelCapabilitiesSchema } from "@coda/music";
+import { reasoningLevelsSchema } from "@coda/providers/compat";
 import { compileBillingExpr, resolveTokenPricing } from "@coda/identity/billingExpr";
 import { parsePointsToQuota, specPricingSchema } from "@coda/billing";
 import { assertHttpsOrLoopbackOrigin, isPrivateOrReservedIp } from "@/utils/sso/database";
@@ -150,6 +151,8 @@ export const textSpecsSchema = z.strictObject({
   streaming: z.boolean().optional(),
   toolCalls: z.boolean().optional(),
   contextWindow: z.number().int().positive().max(10000000).optional(),
+  // 模型支持的思考强度，例如 ["high","max"]；不填时客户端用通用档位。
+  reasoningLevels: reasoningLevelsSchema.optional(),
 });
 
 export const imageSpecsSchema = z.strictObject({

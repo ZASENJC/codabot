@@ -1,6 +1,8 @@
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { isEmbeddingModelId } from "@coda/providers/compat";
+import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { SiteModelPricing, TenantId } from "@coda/identity/types";
 import { openAiCompat, streamAi, streamAnthropicAi, type readAiReferences } from "@/utils/ai";
 import { getRequestFiles } from "@/utils/ai/requestFiles";
@@ -8,10 +10,11 @@ import { createCloudModelCatalog } from "@/utils/modelCatalog";
 import * as desktopAccount from "@/utils/desktop/account";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
+import { officialThinkingLevels } from "@/utils/desktop/officialReasoning";
 
 export type DesktopAiCatalogModel = {
   providerLabel: string; customProviderId?: string; protocol: "openai-completions" | "anthropic-messages"; modelId: string; label: string;
-  streaming: boolean; toolCalls: boolean; contextWindow: number; maxOutputTokens: number; reasoningLevels: [];
+  streaming: boolean; toolCalls: boolean; contextWindow: number; maxOutputTokens: number; reasoningLevels: ThinkingLevel[];
   category?: string; categoryOrder?: number; group?: string; groups?: string[]; vendor?: string; pricing?: SiteModelPricing;
 };
 
@@ -48,7 +51,10 @@ async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
   const customModels: DesktopAiCatalogModel[] = (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
   try {
     const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal);
-    const gatewayModels = createDesktopCatalog().text(session.profile.issuer, modelIds, modelMetadata) as DesktopAiCatalogModel[];
+    // 账号模型：SSO 后台声明的档位优先；上游 NewAPI 不提供档位，没声明时查官方目录，再没有由客户端用通用档位。
+    // 向量模型不能聊天，只在记忆检索的模型选择里出现（listDesktopEmbeddingModels）。
+    const gatewayModels = (createDesktopCatalog().text(session.profile.issuer, modelIds.filter(id => !isEmbeddingModelId(id)), modelMetadata) as DesktopAiCatalogModel[])
+      .map(model => model.reasoningLevels.length ? model : { ...model, reasoningLevels: officialThinkingLevels(model.modelId) ?? [] });
     return { session, models: [...gatewayModels, ...customModels] };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -60,15 +66,31 @@ export async function listDesktopAiModels(siteId?: TenantId, signal?: AbortSigna
   return (await desktopTextCatalog(siteId, signal)).models;
 }
 
+// 记忆检索可选的向量模型：当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。
+// 未登录、断网或网关故障时照常返回自定义的，网关错误随结果带回（未登录不算错误）。
+export async function listDesktopEmbeddingModels(signal?: AbortSignal) {
+  const custom = (await desktopProviders.listEnabledCustomEmbeddingModels())
+    .map(({ modelId, label, providerLabel }) => ({ modelId, label, providerLabel }));
+  try {
+    const { modelIds } = await desktopAccount.listGatewayModels(undefined, signal);
+    return { models: [...modelIds.filter(isEmbeddingModelId).map(modelId => ({ modelId, label: modelId, providerLabel: "账号模型" })), ...custom] };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const status = (error as { status?: number })?.status;
+    return { models: custom, ...(status === 401 ? {} : { gatewayError: error instanceof Error ? error.message : String(error) }) };
+  }
+}
+
 // 自定义模型直接查本机配置，不读取账号会话、不请求网关。
 export async function findDesktopAiModel(project: Awaited<ReturnType<typeof readDesktopProject>>, modelId: string, signal?: AbortSignal): Promise<DesktopAiCatalogModel | undefined> {
   if (parseCustomModelKey(modelId)) return (await desktopProviders.resolveCustomTextModel(modelId))?.model;
   return (await listDesktopAiModels((await desktopProjectSession(project))?.tenant, signal)).find(model => model.modelId === modelId);
 }
 
+// reasoning 为本次选定的思考强度（不传则不带推理参数）；maxOutputTokens 不超过模型声明的输出上限。
 export async function fetchDesktopAi(input: {
   directory: string; projectId?: string; requestId: string; modelId: string; context: Context;
-  references?: unknown[]; messages?: unknown[]; signal?: AbortSignal;
+  references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
   const context = sanitize(input.context, input.directory);
@@ -99,6 +121,10 @@ export async function fetchDesktopAi(input: {
   if ((context.tools?.length || toolHistory || rawToolHistory) && !selected.toolCalls) {
     throw Object.assign(new Error("所选文本模型未声明工具调用能力"), { status: 400 });
   }
+  if (input.reasoning && !modelThinkingLevels(selected.reasoningLevels).includes(input.reasoning)) {
+    throw Object.assign(new Error("所选模型不支持这一档思考强度，请重新选择"), { status: 400, code: "UNSUPPORTED_REASONING_EFFORT" });
+  }
+  const maxOutputTokens = Math.min(input.maxOutputTokens || selected.maxOutputTokens, selected.maxOutputTokens);
 
   let target: { apiKey: string; baseUrl: string; anthropic: boolean; modelId: string };
   if (custom) {
@@ -118,7 +144,10 @@ export async function fetchDesktopAi(input: {
   let hasOutput = false;
   const configured = {
     provider: { apiKey: target.apiKey },
-    model: { id: target.modelId, label: selected.label, contextWindow: selected.contextWindow, maxOutputTokens: selected.maxOutputTokens },
+    model: {
+      id: target.modelId, label: selected.label, contextWindow: selected.contextWindow, maxOutputTokens,
+      ...(input.reasoning ? { reasoning: input.reasoning } : {}),
+    },
     baseUrl: target.baseUrl,
   };
   const streamOptions = {
@@ -173,15 +202,19 @@ function emptyUsage() {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
 
-export function desktopAiModel(model: Pick<DesktopAiCatalogModel, "modelId" | "label" | "contextWindow" | "maxOutputTokens">): Model<"openai-completions"> {
+// reasoningLevels 有值时声明模型支持推理，SDK 才会把会话的思考强度原样交给 streamDesktopAi。
+export function desktopAiModel(model: Pick<DesktopAiCatalogModel, "modelId" | "label" | "contextWindow" | "maxOutputTokens"> & { reasoningLevels?: readonly ThinkingLevel[] }): Model<"openai-completions"> {
+  const levels = model.reasoningLevels ?? [];
   return {
     id: model.modelId, name: model.label, provider: "newApi", api: "openai-completions", baseUrl: "", compat: openAiCompat,
-    reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: levels.length > 0, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow, maxTokens: model.maxOutputTokens,
+    ...(levels.length ? { thinkingLevelMap: Object.fromEntries(levels.map(level => [sdkThinkingLevel(level), level])) } : {}),
   };
 }
 
-export function streamDesktopAi(directory: string, model: Model<"openai-completions">, context: Context, options?: SimpleStreamOptions) {
+// reasoning 默认取 SDK 传来的会话档位；“关闭”不会经 SDK 传来，由调用方显式给出。
+export function streamDesktopAi(directory: string, model: Model<"openai-completions">, context: Context, options?: SimpleStreamOptions, reasoning: ThinkingLevel | undefined = options?.reasoning) {
   const output = createAssistantMessageEventStream();
   void (async () => {
     const partial: AssistantMessage = {
@@ -229,7 +262,10 @@ export function streamDesktopAi(directory: string, model: Model<"openai-completi
       if (imageBytes > 20 * 1024 * 1024 || Buffer.byteLength(JSON.stringify(messages), "utf8") > 32 * 1024 * 1024) {
         throw new Error("模型请求超过附件或请求体字节预算，请减少附件或上下文后重试");
       }
-      const response = await fetchDesktopAi({ directory, requestId: crypto.randomUUID(), modelId: model.id, context, messages, signal: options?.signal });
+      const response = await fetchDesktopAi({
+        directory, requestId: crypto.randomUUID(), modelId: model.id, context, messages, signal: options?.signal,
+        reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
+      });
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";
       try {
