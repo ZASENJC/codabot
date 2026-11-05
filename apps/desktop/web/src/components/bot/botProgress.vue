@@ -1,8 +1,8 @@
 <template>
   <div class="botProgress" role="status">
-    <!-- 文字上有循环动画，指明只等淡入淡出，否则 Vue 会按循环动画的时长才移除。 -->
-    <transition name="progressFade" type="transition">
-      <span v-if="summary" class="progressText">{{ summary }}</span>
+    <!-- 每换一句，旧的上移淡出、新的从下方弹入。文字上有循环动画，指明只等过渡，否则 Vue 会按循环动画的时长才移除。 -->
+    <transition name="progressSwap" type="transition">
+      <span v-if="summary" :key="summary" class="progressText">{{ summary }}</span>
     </transition>
   </div>
 </template>
@@ -82,8 +82,15 @@ const summary = computed(() => {
   }
 }
 
-.progressFade-enter-active, .progressFade-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseStandard); }
-.progressFade-enter-from, .progressFade-leave-to { opacity: 0; }
+.progressSwap-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpring) var(--uiEaseSpring); }
+// 离开的一句叠在原位淡出，不占位置。
+.progressSwap-leave-active {
+  position: absolute;
+  max-width: calc(100% - 52px);
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationBase) var(--uiEaseExit);
+}
+.progressSwap-enter-from { opacity: 0; transform: translateY(8px); }
+.progressSwap-leave-to { opacity: 0; transform: translateY(-8px); }
 
 @keyframes progressShade {
   from { background-position: 200% 0; }
