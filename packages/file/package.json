@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./bun": "./src/bun.ts"
+    "./bun": "./src/bun.ts",
+    "./sqlite": "./src/sqlite.ts"
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {

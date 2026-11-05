@@ -110,6 +110,23 @@ export const chatCompletionBodySchema = z.object({
   { message: "不能同时提供 max_tokens 和 max_completion_tokens" },
 );
 
+// 向量：只收文本输入与 float 编码；未计价的参数一律拒绝，不透传给上游。
+export const embeddingLimits = { inputs: 256, inputChars: 32000, totalChars: 400000, dimensions: 8192 };
+export const embeddingsBodySchema = z.strictObject({
+  model: z.string().trim().min(1).max(256),
+  input: z.union([
+    z.string().min(1).max(embeddingLimits.inputChars),
+    z.array(z.string().min(1).max(embeddingLimits.inputChars)).min(1).max(embeddingLimits.inputs),
+  ]),
+  encoding_format: z.literal("float").optional(),
+  dimensions: z.number().int().positive().max(embeddingLimits.dimensions).optional(),
+  request_id: z.string().optional(),
+  requestId: z.string().optional(),
+}).refine(
+  data => (typeof data.input === "string" ? data.input.length : data.input.reduce((total, text) => total + text.length, 0)) <= embeddingLimits.totalChars,
+  { message: `单次向量请求的输入合计不能超过 ${embeddingLimits.totalChars} 个字符` },
+);
+
 export function hasConflictingNestedImageSpecs(
   nested: unknown,
   rootSize: string | undefined,

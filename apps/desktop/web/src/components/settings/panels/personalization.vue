@@ -54,6 +54,24 @@
         </div>
         <div class="settingHeader">
           <div class="settingInfo">
+            <h4>向量检索</h4>
+            <p class="settingHint">{{ embeddingHint }}</p>
+          </div>
+          <el-select
+            :modelValue="embeddingSelection"
+            class="embeddingSelect"
+            placeholder="不使用，只按关键词"
+            :loading="embeddingLoading"
+            :disabled="savingEmbedding || !memoryEnabled"
+            aria-label="记忆检索的向量模型"
+            @visibleChange="(open: boolean) => open && loadEmbeddingModels()"
+            @change="(value: string) => setEmbeddingModel(value)">
+            <el-option label="不使用，只按关键词" value="" />
+            <el-option v-for="model in embeddingOptions" :key="model.modelId" :label="`${model.label} · ${model.providerLabel}`" :value="model.modelId" />
+          </el-select>
+        </div>
+        <div class="settingHeader">
+          <div class="settingInfo">
             <h4>删除本地记忆</h4>
           </div>
           <el-button
@@ -130,10 +148,12 @@ import { computed, onActivated, reactive, ref, watch } from "vue";
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconDeviceFloppy, IconEdit, IconEye, IconRefresh, IconTrash } from "@tabler/icons-vue";
+import { displayModelId } from "@coda/contracts/customModel";
 import { saveSettings, settings } from "@/stores/settings";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
-type DocumentContent = { content: string; revision: string };
+// entries：读取记忆时另带的记忆库条目数（Coda 用 memory 工具记下、可检索的部分，含已失效的历史）。
+type DocumentContent = { content: string; revision: string; entries?: number };
 type DocumentState = DocumentContent & {
   savedContent: string;
   loaded: boolean;
@@ -172,6 +192,33 @@ const memoryEnabled = computed(() => {
   return !value || typeof value !== "object" || Array.isArray(value) || (value as Record<string, unknown>).memoryEnabled !== false;
 });
 const savingMemorySetting = ref(false);
+// 记忆检索的向量模型：账号模型或自定义供应商里类型为“向量”的模型；选中的模型已不在列表里（停用、断网）时仍显示，标为已不可用。
+type EmbeddingModel = { modelId: string; label: string; providerLabel: string };
+type EmbeddingStatus = { models: EmbeddingModel[]; selected: string | null; indexed?: number; total?: number; gatewayError?: string };
+const embeddingStatus = ref<EmbeddingStatus>({ models: [], selected: null });
+const embeddingLoading = ref(false);
+const savingEmbedding = ref(false);
+const embeddingSelection = computed(() => {
+  const value = settings.value.personalization;
+  const id = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).embeddingModelId : undefined;
+  return typeof id === "string" ? id : "";
+});
+const embeddingOptions = computed(() => {
+  const { models } = embeddingStatus.value;
+  const selected = embeddingSelection.value;
+  return !selected || models.some(model => model.modelId === selected)
+    ? models
+    : [...models, { modelId: selected, label: displayModelId(selected), providerLabel: "已不可用" }];
+});
+const embeddingHint = computed(() => {
+  if (!embeddingSelection.value) return "选一个向量模型后，Coda 检索记忆时还会按意思匹配。";
+  const { indexed, total, gatewayError } = embeddingStatus.value;
+  return [
+    "记忆条目会发给所选模型生成向量。",
+    total !== undefined ? `已为 ${indexed ?? 0} / ${total} 条记忆生成向量。` : "",
+    gatewayError ? `账号模型读取失败：${gatewayError}` : "",
+  ].join("");
+});
 const memoryAction = ref<"view" | "delete" | "">("");
 const memoryVisible = ref(false);
 const memoryEditing = ref(false);
@@ -309,12 +356,12 @@ async function deleteMemory() {
   memoryAction.value = "delete";
   try {
     const memory = await readMemory();
-    if (!memory.content && !isDirty(memoryDocument)) {
+    if (!memory.content && !memory.entries && !isDirty(memoryDocument)) {
       ElMessage.info("暂无本地记忆");
       return;
     }
     try {
-      await ElMessageBox.confirm("将删除所有工作区共用的本地记忆及未保存的记忆修改，此操作无法撤销。Coda Bot 说明会保留。", "删除本地记忆", {
+      await ElMessageBox.confirm("将删除所有工作区共用的本地记忆（含各个 Coda 记下的记忆库条目）及未保存的记忆修改，此操作无法撤销。Coda Bot 说明会保留。", "删除本地记忆", {
         confirmButtonText: "删除",
         cancelButtonText: "取消",
         type: "warning",
@@ -322,11 +369,8 @@ async function deleteMemory() {
     } catch {
       return;
     }
-    const { data } = await axios.put<DocumentResponse>(
-      "/api/settings/personalization/save",
-      { document: "memory", content: "", revision: memory.revision },
-      { headers }
-    );
+    // 服务端先核对版本再清空置顶与记忆库，版本不符时什么都不删。
+    const { data } = await axios.post<DocumentResponse>("/api/settings/personalization/clearMemories", { revision: memory.revision }, { headers });
     if (data.code === 409) throw new Error("本地记忆已更新，未删除任何内容。请重新查看后重试。");
     if (data.code !== 200) throw new Error(data.message || "删除本地记忆失败，请重试");
     Object.assign(memoryDocument, data.data, { savedContent: data.data.content, loaded: true, conflict: false, error: "" });
@@ -341,9 +385,43 @@ async function deleteMemory() {
   }
 }
 
+async function loadEmbeddingModels() {
+  if (embeddingLoading.value) return;
+  embeddingLoading.value = true;
+  try {
+    const { data } = await axios.get<{ code: number; data: EmbeddingStatus; message?: string }>("/api/settings/personalization/embeddingModels", { headers });
+    if (data.code !== 200) throw new Error(data.message || "读取向量模型失败，请重试");
+    embeddingStatus.value = data.data;
+  } catch (error) {
+    ElMessage.error(errorMessage(error));
+  } finally {
+    embeddingLoading.value = false;
+  }
+}
+
+async function setEmbeddingModel(embeddingModelId: string) {
+  if (savingEmbedding.value || embeddingModelId === embeddingSelection.value) return;
+  savingEmbedding.value = true;
+  try {
+    await saveSettings((current) => {
+      const value = current.personalization;
+      const personalization = { ...(value && typeof value === "object" && !Array.isArray(value) ? value : {}) } as Record<string, unknown>;
+      if (embeddingModelId) personalization.embeddingModelId = embeddingModelId;
+      else delete personalization.embeddingModelId;
+      return { personalization };
+    });
+    await loadEmbeddingModels();
+  } catch (error) {
+    ElMessage.error(errorMessage(error));
+  } finally {
+    savingEmbedding.value = false;
+  }
+}
+
 function refreshDocument() {
   if (!props.visible) return;
   for (const editor of editors) void loadDocument(editor.state, editor.name);
+  void loadEmbeddingModels();
 }
 
 watch(() => props.visible, refreshDocument, { immediate: true });
@@ -395,6 +473,11 @@ onActivated(refreshDocument);
         > .el-button,
         > .el-switch {
           flex-shrink: 0;
+        }
+
+        > .embeddingSelect {
+          flex-shrink: 0;
+          width: 260px;
         }
       }
     }
