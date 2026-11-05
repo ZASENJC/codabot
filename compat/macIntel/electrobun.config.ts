@@ -30,6 +30,7 @@ export default {
       "../../build/nodes": "nodes",
       "../../build/ext": "ext",
       "../../packages/skills": "skills",
+      "../../brand/logo/macos/trayIcon@2x.png": "tray/trayIcon.png",
     },
     buildFolder: "../../build/desktop/macIntel",
     artifactFolder: "../../build/desktop/artifacts/macX64",

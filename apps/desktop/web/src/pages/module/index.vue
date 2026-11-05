@@ -818,6 +818,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { useMenuCommand } from "@/lib/menuCommand";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -997,6 +998,7 @@ const firstOpenDialogVisible = ref(false);
 const envSetupDialogVisible = ref(false);
 const accountDialogVisible = ref(false);
 const settingsVisible = ref(false);
+useMenuCommand("settings", () => { settingsVisible.value = true; });
 const accountInfo = ref<DesktopAccount>({ enabled: false, signedIn: false });
 const manualPathInput = ref("");
 const locateError = ref("");

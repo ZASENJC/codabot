@@ -82,6 +82,8 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref } from "vue";
+import { appMode } from "@/lib/appMode";
+import { useMenuCommand } from "@/lib/menuCommand";
 import { ElMessage } from "element-plus";
 import {
   IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconDevices, IconExternalLink, IconFileText, IconGauge,
@@ -161,6 +163,8 @@ function openSettings(panel?: string) {
   settingsMounted.value = true;
   settingsVisible.value = true;
 }
+// Coda 页隐藏保留，在 Work 时由 Work 的页面打开设置。
+useMenuCommand("settings", () => { if (appMode.value === "bot") openSettings(); });
 
 // 支持与群聊在右侧展开：指针移入即打开，移出稍等再收起，便于斜向移到子菜单；触屏和键盘点击切换。
 type Flyout = "support" | "community";

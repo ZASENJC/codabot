@@ -2,6 +2,8 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 internal static class startupLauncher
@@ -9,6 +11,8 @@ internal static class startupLauncher
     [STAThread]
     private static int Main()
     {
+        // 关窗后应用留在后台：再次启动只显示已有窗口，不开第二个实例；更新事务必须启动新版本。
+        if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("CODA_UPDATE_TRANSACTION")) && activateRunning()) return 0;
         string bin = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../bin"));
         int exitCode;
         string detail;
@@ -48,6 +52,34 @@ internal static class startupLauncher
                 "Coda Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return exitCode;
         }
+    }
+
+    // desktopRuntime.json 由应用写入，进程还在且本机服务接受请求时才算已运行；其余情况都走正常启动。
+    private static bool activateRunning()
+    {
+        try
+        {
+            string path = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../desktopRuntime.json"));
+            string runtime = File.ReadAllText(path);
+            Match pid = Regex.Match(runtime, "\"pid\"\\s*:\\s*(\\d+)");
+            Match port = Regex.Match(runtime, "\"port\"\\s*:\\s*(\\d+)");
+            if (!pid.Success || !port.Success) return false;
+            using (Process process = Process.GetProcessById(Int32.Parse(pid.Groups[1].Value)))
+                if (process.HasExited) return false;
+            string origin = "http://127.0.0.1:" + Int32.Parse(port.Groups[1].Value);
+            var request = (HttpWebRequest)WebRequest.Create(origin + "/api/desktop/activate");
+            request.Method = "POST";
+            request.ContentLength = 0;
+            request.Headers["Origin"] = origin;
+            request.Headers["x-coda-desktop"] = "1";
+            request.Proxy = null;
+            request.AllowAutoRedirect = false;
+            request.Timeout = 3000;
+            using (var response = (HttpWebResponse)request.GetResponse()) return response.StatusCode == HttpStatusCode.OK;
+        }
+        // ACT: 只有连不上才算没在运行；已运行的服务响应慢或拒绝时不开第二个实例，与 protocolLauncher 一致。
+        catch (WebException error) { return error.Status != WebExceptionStatus.ConnectFailure; }
+        catch (Exception) { return false; }
     }
 
     private static int startApp(string bin, bool compatibility)
