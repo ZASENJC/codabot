@@ -13,8 +13,9 @@
   </div>
   <div v-else class="botToolLine" :data-status="tool.status">
     <button type="button" class="lineToggle" :aria-expanded="detail ? expanded : undefined" :disabled="!detail" @click="expanded = !expanded">
-      <component :is="icon" :size="14" aria-hidden="true" />
-      <span>{{ label }}</span>
+      <!-- 状态变化时图标重新挂载，回复进行中由样式弹一下。 -->
+      <component :is="icon" :key="tool.status" class="lineIcon" :size="14" aria-hidden="true" />
+      <span class="lineLabel">{{ label }}</span>
       <span v-if="target" class="lineTarget"><botAvatar :file="target.file" :size="16" />{{ target.name }}</span>
       <span v-if="suffix" class="lineSuffix">{{ suffix }}</span>
     </button>
@@ -107,9 +108,10 @@ const detail = computed(() => {
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
     cursor: pointer;
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpring) var(--uiEaseSpring);
 
     &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillSubtle); }
+    &:active:not(:disabled) { transform: scale(0.96); transition-duration: var(--uiDurationInstant); }
     &:disabled { cursor: default; }
 
     > svg, > span:not(.lineSuffix) { flex-shrink: 0; white-space: nowrap; }
@@ -134,13 +136,39 @@ const detail = computed(() => {
   &[data-status="error"] .lineToggle,
   &[data-status="interrupted"] .lineToggle { color: var(--uiDangerText); }
 
+  // 运行中的动作文案和输入框上方的进度一样，有一道明暗循环扫过。
+  &[data-status="running"] .lineLabel {
+    background: linear-gradient(90deg, var(--uiTextSecondary) 30%, var(--uiTextPrimary) 50%, var(--uiTextSecondary) 70%) 0 0 / 200% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: lineShade 2s linear infinite;
+  }
+
   .lineDetail {
     align-self: stretch;
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
     font-size: var(--uiFontBodySm);
+    transform-origin: center top;
+    animation: detailOpen var(--uiDurationSlow) var(--uiEaseOutExpo) both;
   }
+}
+
+// 回复进行中图标弹出、失败时一晃，依赖祖先的 streamingMessage，写在 messageList.vue 的全局样式里
+// （scoped 样式里的 :global(祖先) 会把整条选择器编译成祖先本身）。
+
+@keyframes lineShade {
+  from { background-position: 200% 0; }
+  to { background-position: 0 0; }
+}
+
+@keyframes detailOpen {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .botToolLine[data-status="running"] .lineLabel { background: none; color: inherit; animation: none; }
 }
 
 .memberMessage {

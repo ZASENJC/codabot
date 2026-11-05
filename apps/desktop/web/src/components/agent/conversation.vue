@@ -13,6 +13,7 @@
       :deletingId="deletingId"
       :voiceActive="voiceActive"
       :intro="intro"
+      :bottomInset="scope.kind === 'bot' ? dockHeight : 0"
       @fillPrompt="input?.fillPrompt($event)"
       @sendPrompt="sendPrompt"
       @retryIntro="emit('retryIntro')"
@@ -20,41 +21,44 @@
       @edit="input?.editMessage($event)"
       @delete="deleteMessage"
       @cancelEdit="input?.cancelEdit()" />
-    <botProgress v-if="scope.kind === 'bot'" :messages="messages" :running="busy || remoteRunning" :compacting="compacting" />
-    <div v-else-if="compacting" class="compactionStatus" role="status">
-      <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
-      <span>正在压缩上下文…</span>
+    <!-- Coda 里消息流延伸到这块下面，由它的顶边（进度行）直接盖住内容，不另加遮罩。 -->
+    <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
+      <botProgress v-if="scope.kind === 'bot'" :messages="messages" :running="busy || remoteRunning" :compacting="compacting" />
+      <div v-else-if="compacting" class="compactionStatus" role="status">
+        <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
+        <span>正在压缩上下文…</span>
+      </div>
+      <messageInput
+        ref="input"
+        v-model:selectedModel="selectedModel"
+        v-model:reasoningEffort="reasoningEffort"
+        v-model:contextLimit="contextLimit"
+        v-model:outputLimit="outputLimit"
+        v-model:editingId="editingId"
+        v-model:voiceActive="voiceActive"
+        v-model:restoringAttachment="restoringAttachment"
+        :active="active"
+        :disabled="disabled"
+        :busy="busy"
+        :remoteRunning="remoteRunning"
+        :appendable="appendable"
+        :deletingId="deletingId"
+        :directory="directory"
+        :contextUsage="contextUsage"
+        :stats="stats"
+        :contextWindow="contextWindow"
+        :placeholder="placeholder"
+        :directName="directTarget?.name"
+        @submit="submitMessage"
+        @stop="stopMessage"
+        @clearDirect="directTarget = undefined" />
     </div>
-    <messageInput
-      ref="input"
-      v-model:selectedModel="selectedModel"
-      v-model:reasoningEffort="reasoningEffort"
-      v-model:contextLimit="contextLimit"
-      v-model:outputLimit="outputLimit"
-      v-model:editingId="editingId"
-      v-model:voiceActive="voiceActive"
-      v-model:restoringAttachment="restoringAttachment"
-      :active="active"
-      :disabled="disabled"
-      :busy="busy"
-      :remoteRunning="remoteRunning"
-      :appendable="appendable"
-      :deletingId="deletingId"
-      :directory="directory"
-      :contextUsage="contextUsage"
-      :stats="stats"
-      :contextWindow="contextWindow"
-      :placeholder="placeholder"
-      :directName="directTarget?.name"
-      @submit="submitMessage"
-      @stop="stopMessage"
-      @clearDirect="directTarget = undefined" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { locale, translate } from "@coda/i18n/vue";
-import { computed, inject, onBeforeUnmount, reactive, ref } from "vue";
+import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import axios from "axios";
 import { IconLoader2 } from "@tabler/icons-vue";
@@ -93,6 +97,15 @@ const compacting = ref(false);
 const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const input = ref<InstanceType<typeof messageInput>>();
+// 输入区高度（进度行 + 输入框，多行输入时会变高），消息流按它在底部留出位置。
+const dock = ref<HTMLDivElement>();
+const dockHeight = ref(0);
+watch(dock, (element, _previous, onCleanup) => {
+  if (!element) return;
+  const observer = new ResizeObserver(() => { dockHeight.value = element.offsetHeight; });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+}, { immediate: true });
 const voiceActive = ref(false);
 const locked = computed(() => props.disabled || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
@@ -487,6 +500,19 @@ onBeforeUnmount(() => { controller?.abort(); appendController?.abort(); });
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+
+  .composerDock {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+
+    // 不透明、叠在消息流之上：内容滚到这里就被顶边盖住。
+    &.covering {
+      position: relative;
+      z-index: 1;
+      background: var(--uiBgCanvas);
+    }
+  }
 
   .compactionStatus {
     display: flex;

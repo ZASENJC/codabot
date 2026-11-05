@@ -167,6 +167,10 @@ html:root {
   --uiEaseStandard: cubic-bezier(0.2, 0, 0, 1);
   --uiEaseEnter: cubic-bezier(0, 0, 0, 1);
   --uiEaseExit: cubic-bezier(0.3, 0, 1, 1);
+  // 消息类动效：弹簧（带初速度、回弹约 5%）用于出现与飞入，指数减速用于整体顶起，不回弹。
+  --uiDurationSpring: 560ms;
+  --uiEaseSpring: linear(0, 0.102 2%, 0.205 4%, 0.306 6%, 0.403 8%, 0.495 10%, 0.619 13%, 0.725 16%, 0.814 19%, 0.886 22%, 0.957 26%, 1.004 30%, 1.037 35%, 1.050 40%, 1.049 46%, 1.039 52%, 1.026 59%, 1.014 66%, 1.005 74%, 1.000 82%, 0.998 91%, 1);
+  --uiEaseOutExpo: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* 15. Element Plus 变量映射 */
   --el-font-family: var(--uiFontSans);
@@ -382,6 +386,7 @@ html.dark {
     --uiDurationFast: 0ms;
     --uiDurationBase: 0ms;
     --uiDurationSlow: 0ms;
+    --uiDurationSpring: 0ms;
   }
 }
 
