@@ -24,7 +24,7 @@
         <component :is="timer.schedule.kind === 'interval' ? IconRadar : IconClock" class="timerIcon" :size="18" aria-hidden="true" />
         <div class="timerText">
           <strong>{{ timer.title }}</strong>
-          <span>{{ describe(timer) }}</span>
+          <span>{{ describeTimer(timer) }}</span>
           <span v-if="timer.lastError" class="timerError">上次失败：{{ timer.lastError }}</span>
         </div>
         <el-switch :modelValue="timer.enabled" :loading="busyId === timer.id" :disabled="busyId !== undefined" :aria-label="`启用 ${timer.title}`" @change="toggle(timer, Boolean($event))" />
@@ -47,7 +47,7 @@
 import { computed, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
-import { botRequest, errorMessage, formatBotTime, loadBots, type BotSchedule, type BotSummary, type BotTimer } from "./botState";
+import { botRequest, describeTimer, errorMessage, loadBots, type BotSchedule, type BotSummary, type BotTimer } from "./botState";
 
 const visible = defineModel<boolean>({ default: false });
 const { bot, modelId } = defineProps<{ bot: BotSummary; modelId?: string }>();
@@ -56,15 +56,6 @@ const draft = ref<Draft>();
 const saving = ref(false);
 const busyId = ref<string>();
 const canSave = computed(() => Boolean(draft.value?.title.trim() && draft.value.prompt.trim()) && !saving.value);
-
-function describe(timer: BotTimer) {
-  const { schedule } = timer;
-  const plan = schedule.kind === "daily" ? `每天 ${schedule.time}`
-    : schedule.kind === "once" ? `${formatBotTime(schedule.at)} 执行一次` : `每 ${schedule.minutes} 分钟检查一次`;
-  if (!timer.enabled) return `${plan} · 已暂停`;
-  if (timer.nextRunAt) return `${plan} · 下次 ${formatBotTime(timer.nextRunAt)}`;
-  return timer.lastRunAt ? `${plan} · 已于 ${formatBotTime(timer.lastRunAt)} 执行` : plan;
-}
 
 function edit(timer?: BotTimer) {
   const schedule = timer?.schedule;

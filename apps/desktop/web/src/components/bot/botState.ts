@@ -1,5 +1,7 @@
 import { ref } from "vue";
 import axios from "axios";
+import { ElMessage } from "element-plus";
+import { saveSettings } from "@/stores/settings";
 
 // 与服务端 utils/bot/registry 与 bots 的返回保持一致。
 export type BotSchedule = { kind: "daily"; time: string } | { kind: "once"; at: string } | { kind: "interval"; minutes: number };
@@ -106,6 +108,15 @@ export function toggleCardSelection(file: string) {
   selectedCards.value = selectedCards.value.includes(file) ? selectedCards.value.filter(item => item !== file) : [...selectedCards.value, file];
 }
 
+// 是否停在新建页：卡牌栏的「+」和 macOS 菜单的新建 Coda 都打开它。
+export const creatingBot = ref(false);
+
+// 主人在 Coda 里手动选的模型与思考强度：存在应用设置 botLastModel，下次新建 Coda 时沿用，所有 Coda 共用。
+export type BotModelPick = { modelId: string; thinkingLevel: string };
+export function rememberBotModel(pick: BotModelPick) {
+  saveSettings(() => ({ botLastModel: pick })).catch(() => { ElMessage.warning("模型选择没能保存，下次新建时可能不会沿用"); });
+}
+
 // 新建页选中的群聊成员：点选，或把底部单个 Coda 的卡牌拖到新建页；与服务端一致最多 12 位。
 export const maxMembers = 12;
 export const pickedMembers = ref<string[]>([]);
@@ -126,6 +137,18 @@ export async function renameBot(directory: string | undefined, file: string, nam
 // 还有待执行的例行任务（已执行过的单次任务不算）。
 export function hasPendingTimer(bot: BotSummary) {
   return bot.timers.some(timer => timer.enabled && timer.nextRunAt);
+}
+
+// 正在查看详情的 Coda 或群聊（会话文件名）：卡牌右键「详情」、群聊里右键成员头像「详情」打开，页面右侧空白够宽时直接显示，否则弹窗。
+export const detailBot = ref<string>();
+
+export function describeTimer(timer: BotTimer) {
+  const { schedule } = timer;
+  const plan = schedule.kind === "daily" ? `每天 ${schedule.time}`
+    : schedule.kind === "once" ? `${formatBotTime(schedule.at)} 执行一次` : `每 ${schedule.minutes} 分钟检查一次`;
+  if (!timer.enabled) return `${plan} · 已暂停`;
+  if (timer.nextRunAt) return `${plan} · 下次 ${formatBotTime(timer.nextRunAt)}`;
+  return timer.lastRunAt ? `${plan} · 已于 ${formatBotTime(timer.lastRunAt)} 执行` : plan;
 }
 
 // 今天、昨天只写时刻，更早的带日期。

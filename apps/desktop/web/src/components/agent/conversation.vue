@@ -29,6 +29,8 @@
       ref="input"
       v-model:selectedModel="selectedModel"
       v-model:reasoningEffort="reasoningEffort"
+      v-model:contextLimit="contextLimit"
+      v-model:outputLimit="outputLimit"
       v-model:editingId="editingId"
       v-model:voiceActive="voiceActive"
       v-model:restoringAttachment="restoringAttachment"
@@ -36,14 +38,17 @@
       :disabled="disabled"
       :busy="busy"
       :remoteRunning="remoteRunning"
+      :appendable="appendable"
       :deletingId="deletingId"
       :directory="directory"
       :contextUsage="contextUsage"
       :stats="stats"
       :contextWindow="contextWindow"
       :placeholder="placeholder"
+      :directName="directTarget?.name"
       @submit="submitMessage"
-      @stop="stopMessage" />
+      @stop="stopMessage"
+      @clearDirect="directTarget = undefined" />
   </div>
 </template>
 
@@ -91,12 +96,21 @@ const input = ref<InstanceType<typeof messageInput>>();
 const voiceActive = ref(false);
 const locked = computed(() => props.disabled || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
+// Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
+const appending = ref(false);
+const asking = computed(() => messages.value.some(message => message.parts?.some(part => part.type === "tool" && part.tool.status === "running" && part.tool.question && !part.tool.question.answered)));
+const appendable = computed(() => scope.kind === "bot" && busy.value && !appending.value && !asking.value && !props.disabled);
 let controller: AbortController | undefined;
+let appendController: AbortController | undefined;
 const selectedModel = ref(props.initialSession?.providerId && props.initialSession.modelId
   ? JSON.stringify([props.initialSession.providerId, props.initialSession.modelId]) : "");
 const reasoningEffort = ref(props.initialSession?.thinkingLevel ?? "");
+// 本会话自选的上下文窗口与最大输出，未设置时按模型上限；随每轮请求交给服务端并保存在会话里。
+const contextLimit = ref(props.initialSession?.contextWindow);
+const outputLimit = ref(props.initialSession?.maxOutputTokens);
 const selectedModelChoice = computed(() => modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)));
-const contextWindow = computed(() => contextUsage.value?.contextWindow ?? selectedModelChoice.value?.contextWindow ?? 262144);
+// 用量的分母跟随当前设置：自选上限优先，其次模型上限；模型列表未就绪时用上一轮服务端返回的窗口。
+const contextWindow = computed(() => contextLimit.value ?? selectedModelChoice.value?.contextWindow ?? contextUsage.value?.contextWindow ?? 262144);
 function applyEvent(event: AgentEvent) {
   switch (event.type) {
     case "subAgent":
@@ -133,7 +147,15 @@ function refresh(session: AgentConversation) {
   return true;
 }
 
-defineExpose({ receiveEvent, refresh, isBusy: () => busy.value });
+// 群聊右键 @ 成员：下一条消息只交给这一位。回复或编辑进行中不切换，发送后恢复为交给主持。
+const directTarget = ref<NonNullable<AgentMessage["directTo"]>>();
+function talkTo(member: NonNullable<AgentMessage["directTo"]>) {
+  if (busy.value || remoteRunning.value || editingId.value !== undefined) return ElMessage.warning("请等当前回复或编辑结束后再单独传话");
+  directTarget.value = member;
+  input.value?.focus();
+}
+
+defineExpose({ receiveEvent, refresh, talkTo, isBusy: () => busy.value });
 
 // 启动推荐：点选后直接发送。
 async function sendPrompt(prompt: string) {
@@ -143,6 +165,7 @@ async function sendPrompt(prompt: string) {
 }
 
 function submitMessage() {
+  if (busy.value) return appendMessage();
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
 }
 
@@ -275,6 +298,9 @@ async function sendMessage(source?: AgentMessage) {
   const model = selectedModelChoice.value;
   if (!directory) return ElMessage.warning("请先打开项目");
   if (!model) return ElMessage.warning("请先选择模型");
+  const directTo = source ? undefined : directTarget.value;
+  if (directTo && (attachments.length || mentions.length)) return ElMessage.warning("单独传话只能发文字");
+  if (directTo && !prompt) return;
 
   const requestController = new AbortController();
   const canvasContext = createCanvasContext?.();
@@ -284,7 +310,8 @@ async function sendMessage(source?: AgentMessage) {
   busy.value = true;
   compacting.value = false;
   const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true });
-  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions });
+  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, directTo });
+  directTarget.value = undefined;
   let ownsStream = !remoteRunning.value;
   let forwarded = false;
   if (!source) {
@@ -292,6 +319,7 @@ async function sendMessage(source?: AgentMessage) {
     if (ownsStream) messages.value.push(reply);
   }
   let accepted = false;
+  let currentReply = reply;
   if (ownsStream) stream.begin(reply);
   const handledCanvasCalls = new Set<string>();
   const pendingQuestions = new Map<string, string>();
@@ -312,8 +340,9 @@ async function sendMessage(source?: AgentMessage) {
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
-        ...(scope.kind === "bot" ? {} : { directory }),
+        ...(scope.kind === "bot" ? { directTo: directTo?.file } : { directory }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
+        contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
       }),
       signal: requestController.signal,
@@ -351,6 +380,12 @@ async function sendMessage(source?: AgentMessage) {
           }
           break;
         case "userMessage":
+          // 回复中追加的消息送达模型：由流归并插在当前回复之后，并开始新的回复气泡。
+          if (accepted) {
+            applyEvent(event);
+            currentReply = messages.value.findLast(message => message.role === "assistant" && message.streaming) ?? currentReply;
+            break;
+          }
           if (!ownsStream) {
             messages.value.push(reply);
             stream.begin(reply);
@@ -382,7 +417,7 @@ async function sendMessage(source?: AgentMessage) {
     const responseMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
     const message = requestController.signal.aborted ? "已停止生成" : responseMessage || (error instanceof Error ? error.message : "发送失败，请重试");
     if ((source && !accepted) || !ownsStream) { userMessage.error = message; ElMessage.error(message); }
-    else reply.error = message;
+    else currentReply.error = message;
     if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {
       emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "error", message } });
     }
@@ -403,7 +438,46 @@ async function sendMessage(source?: AgentMessage) {
   }
 }
 
-onBeforeUnmount(() => controller?.abort());
+// 回复进行中追加文字：服务端排进当前回复，这一步结束后送达模型，送达时随当前回复流换上服务端的消息。
+async function appendMessage() {
+  const instance = input.value;
+  const draft = instance?.getDraft();
+  const prompt = draft?.prompt.trim() ?? "";
+  if (!instance || !draft || !appendable.value || !prompt) return;
+  if (draft.attachments.length || draft.mentionedIds.length) return ElMessage.warning("回复进行中只能追加文字，附件请等当前回复结束后发送");
+  const model = selectedModelChoice.value;
+  if (!model) return ElMessage.warning("请先选择模型");
+  appending.value = true;
+  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt });
+  messages.value.push(userMessage);
+  const requestController = new AbortController();
+  appendController = requestController;
+  let failure: unknown;
+  try {
+    await instance.clearDraft();
+    const response = await fetch("/api/bot", {
+      method: "POST",
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+      body: JSON.stringify({ prompt, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true }),
+      signal: requestController.signal,
+    });
+    // 追加只排进当前回复；回复已结束或正等答卡时服务端拒绝，不另起一轮，文字退回输入框。
+    let accepted = false;
+    for await (const event of readAgentEvents(response, requestController.signal)) if (event.type === "accepted") accepted = true;
+    if (!accepted) throw new Error("服务端未确认追加，请重试");
+  } catch (error) {
+    failure = error;
+  } finally {
+    appending.value = false;
+    if (appendController === requestController) appendController = undefined;
+  }
+  if (!failure || requestController.signal.aborted) return;
+  messages.value = messages.value.filter(message => message !== userMessage);
+  ElMessage.error(failure instanceof Error ? failure.message : "追加失败，请重试");
+  if (input.value === instance && !instance.getDraft().prompt.trim()) await instance.fillPrompt(prompt);
+}
+
+onBeforeUnmount(() => { controller?.abort(); appendController?.abort(); });
 </script>
 
 <style lang="scss">

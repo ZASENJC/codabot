@@ -1,7 +1,7 @@
 <template>
-  <main ref="root" class="botMode" tabindex="-1" aria-label="Coda">
+  <main ref="root" class="botMode" tabindex="-1" aria-label="Coda" :style="{ '--detailWidth': `${detailWidth}px` }">
     <div v-if="isMacWindow" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
-    <section class="botStage">
+    <section ref="stage" class="botStage">
       <template v-if="directory">
         <botCreate v-if="showCreate" @created="selectCreated" @cancel="creating = false" />
         <botChat
@@ -11,7 +11,10 @@
           :ref="instance => setChat(bot.file, instance)"
           :bot="bot"
           :active="appMode === 'bot' && !showCreate && bot.file === current"
-          @removed="current = undefined" />
+          @removed="current = undefined"
+          @open="select"
+          @detail="showDetail" />
+        <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @close="detailBot = undefined" />
       </template>
       <div v-else-if="!hostCapabilities.agent" class="stageNotice">
         <h2>Coda 运行在你的设备上</h2>
@@ -33,6 +36,7 @@
       <template #dropdown>
         <el-dropdown-menu v-if="menuBot" :aria-label="menuBot.name">
           <el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item>
+          <el-dropdown-item command="detail" :icon="IconInfoCircle">详情</el-dropdown-item>
           <el-dropdown-item command="timers" :icon="IconClock">例行任务{{ menuBot.timers.length ? `（${menuBot.timers.length}）` : "" }}</el-dropdown-item>
           <el-dropdown-item v-for="(folder, index) in otherFolders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare" :divided="index === 0">移到「{{ folder.name }}」</el-dropdown-item>
           <el-dropdown-item command="newFolder" :icon="IconFolderPlus" :divided="!otherFolders.length">新建分组</el-dropdown-item>
@@ -55,9 +59,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
-import { IconClock, IconFolderMinus, IconFolderOpen, IconFolderPlus, IconFolderShare, IconPencil, IconTrash } from "@tabler/icons-vue";
+import { IconClock, IconFolderMinus, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
 import { hostCapabilities } from "@/lib/host";
 import { isMacWindow } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
@@ -66,10 +70,11 @@ import relayDialog from "@/pages/home/relayDialog.vue";
 import botAvatar from "./botAvatar.vue";
 import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
+import botDetail from "./botDetail.vue";
 import botDock, { type DockMenuTarget } from "./botDock.vue";
 import userMenu from "./userMenu.vue";
 import {
-  botRequest, bots, createFolder, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
+  botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
   removeFolder, renamingCard, selectedCards, type BotSummary,
 } from "./botState";
 
@@ -79,7 +84,7 @@ const error = ref("");
 const loading = ref(false);
 const relayVisible = ref(false);
 const root = ref<HTMLElement>();
-const creating = ref(false);
+const creating = creatingBot;
 const showCreate = computed(() => creating.value || !bots.value.length);
 
 // 上次对话的 bot 按设备记在本地存储，下次进入直接抽出它。
@@ -121,6 +126,22 @@ watch(() => appMode.value === "bot", async active => {
 
 // 会话在 Coda 工作区，与 Work 互不相通：不提供 canvas，也不借用 Work 打开的工作台。
 provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
+
+// 详情：对话区居中 820px（见 botChat），两侧各有一块空白；右侧空白放得下面板时贴在对话右边，放不下就弹窗。
+const chatWidth = 820;
+const detailWidth = 300;
+const detailGap = 16;
+const stage = ref<HTMLElement>();
+const stageWidth = ref(0);
+const roomForDetail = computed(() => stageWidth.value >= chatWidth + 2 * (detailWidth + detailGap));
+const detailTarget = computed(() => detailBot.value ? findBot(detailBot.value) : undefined);
+const stageObserver = new ResizeObserver(([entry]) => { stageWidth.value = entry.contentRect.width; });
+onMounted(() => { if (stage.value) stageObserver.observe(stage.value); });
+onBeforeUnmount(() => stageObserver.disconnect());
+
+function showDetail(file: string) {
+  detailBot.value = file;
+}
 
 function select(file: string) {
   creating.value = false;
@@ -201,6 +222,7 @@ async function runCommand(command: string) {
     }
     const { file } = target;
     if (command === "rename") renamingCard.value = `bot:${file}`;
+    else if (command === "detail") showDetail(file);
     else if (command === "timers" || command === "remove") chats.get(file)?.command(command);
     else if (command.startsWith("move:")) await moveToFolder([file], command.slice("move:".length));
     else if (command === "leaveFolder") await moveToFolder([file], null);

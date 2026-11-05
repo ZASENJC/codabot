@@ -5,6 +5,7 @@ import { calculateContextTokens, estimateTokens, getLastAssistantUsage, parseSes
 import type { AgentSession, FileEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent, AgentMention, AgentSubAgent, AgentToolCall } from "@coda/contracts/agent/types";
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
+import { isQuestionPending } from "@/agent/bridge/question";
 import conf from "@/utils/conf";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { getReadableFileMimeType } from "@coda/contracts/documentFormats";
@@ -30,15 +31,17 @@ export type ActiveAgentSession = {
 type SessionMessage = {
   id: string; entryId: string; role: "user" | "assistant"; content: string; replyTo?: string; error?: string;
   streaming?: boolean;
-  attachments?: z.infer<typeof agentAttachmentsSchema>; report?: { file: string; name: string };
+  attachments?: z.infer<typeof agentAttachmentsSchema>; report?: { file: string; name: string; kind?: "group" };
   mentions?: AgentMention[];
   relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };
+  directTo?: { file: string; name: string };
   at?: string;
   parts: ({ id: string; type: "text" | "thinking"; content: string; collapsed?: boolean } | { id: string; type: "tool"; tool: AgentToolCall })[];
 };
 const relaySchema = z.object({
   messageId: z.string(), kind: z.enum(["bot", "group", "timer"]), name: z.string(), file: z.string().optional(), content: z.string(),
 });
+const directTalkSchema = z.object({ messageId: z.string(), file: z.string(), name: z.string() });
 // ACT: 复用正在运行的 SDK 会话，文件锁仍由 run 持有；多进程部署时需共享会话所有权。
 const activeSessions = new Map<string, ActiveAgentSession>();
 const sessionKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
@@ -51,7 +54,7 @@ export function hasPendingAgentQuestion(active: ActiveAgentSession, visited = ne
   if (visited.has(active)) return false;
   visited.add(active);
   const tools = [...active.tools.values()];
-  if (tools.some(tool => tool.status === "running" && tool.question)) return true;
+  if (tools.some(tool => tool.status === "running" && tool.question && isQuestionPending(tool.question.callId))) return true;
   if (!tools.some(tool => tool.name === "subAgent" && tool.status === "running")) return false;
   const path = active.history.getSessionFile()!;
   return active.history.getEntries().some(entry => {
@@ -188,7 +191,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
       if (
         (entry.type === "message" && entry.message.role === "toolResult" && toolCallIds.has(entry.message.toolCallId)) ||
         (entry.type === "custom" &&
-          ["codaAttachments", "codaUserMessage", "codaRelay"].includes(entry.customType) &&
+          ["codaAttachments", "codaUserMessage", "codaRelay", "codaDirectTalk"].includes(entry.customType) &&
           removedIds.has((entry.data as { messageId?: string } | undefined)?.messageId ?? "")) ||
         (entry.type === "custom" && entry.customType === "codaTiming" && timingChanged) ||
         ((entry.type === "compaction" || entry.type === "branch_summary") && affectedIds.has(entry.id)) ||
@@ -281,7 +284,12 @@ export async function getAgentSession(cwd: string, path: string) {
   const history = SessionManager.inMemory(cwd, undefined, entries);
   const branch = history.getBranch();
   const reasoning = branch.findLast(entry => entry.type === "custom" && entry.customType === "codaReasoning");
-  const reasoningSelection = z.object({ thinkingLevel: z.enum(thinkingLevels).nullable() }).safeParse(reasoning?.type === "custom" ? reasoning.data : undefined);
+  // 旧会话的记录没有上下文与最大输出，读出为未设置（按模型上限）。
+  const reasoningSelection = z.object({
+    thinkingLevel: z.enum(thinkingLevels).nullable(),
+    contextWindow: z.number().int().positive().nullish(),
+    maxOutputTokens: z.number().int().positive().nullish(),
+  }).safeParse(reasoning?.type === "custom" ? reasoning.data : undefined);
   const attachmentMessages = new Map(
     branch.flatMap((entry) => {
       if (entry.type !== "custom" || !["codaAttachments", "codaUserMessage"].includes(entry.customType)) return [];
@@ -298,6 +306,10 @@ export async function getAgentSession(cwd: string, path: string) {
     const parsed = entry.type === "custom" && entry.customType === "codaRelay" ? relaySchema.safeParse(entry.data) : undefined;
     return parsed?.success ? [[parsed.data.messageId, parsed.data] as const] : [];
   }));
+  const directTalks = new Map(branch.flatMap(entry => {
+    const parsed = entry.type === "custom" && entry.customType === "codaDirectTalk" ? directTalkSchema.safeParse(entry.data) : undefined;
+    return parsed?.success ? [[parsed.data.messageId, { file: parsed.data.file, name: parsed.data.name }] as const] : [];
+  }));
   let replyTo: string | undefined;
   const entriesMessages = branch.flatMap<SessionMessage>((entry) => {
     if (entry.type === "custom" && entry.customType === "codaDeletedUser") replyTo = entry.id;
@@ -308,6 +320,16 @@ export async function getAgentSession(cwd: string, path: string) {
         id: details.id ?? entry.id, entryId: entry.id, replyTo: undefined, role: "assistant" as const,
         content, parts: [{ id: details.id ?? entry.id, type: "text", content }], error: undefined,
         attachments: undefined, report: { file: details.file, name: details.name },
+      }];
+    }
+    // bot 在群聊里被叫到后留在单聊里的报告（utils/bot/groupThread.ts），页面只显示请求与回复。
+    if (entry.type === "custom_message" && entry.customType === "codaGroupReport") {
+      const details = (entry.details ?? {}) as { group?: string; groupFile?: string; content?: string };
+      const content = details.content ?? (typeof entry.content === "string" ? entry.content : getToolResultText(entry.content));
+      return [{
+        id: entry.id, entryId: entry.id, replyTo: undefined, role: "assistant" as const,
+        content, parts: [{ id: entry.id, type: "text", content }], error: undefined,
+        attachments: undefined, report: { file: details.groupFile ?? "", name: details.group ?? "", kind: "group" as const }, at: entry.timestamp,
       }];
     }
     if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) return [];
@@ -364,6 +386,7 @@ export async function getAgentSession(cwd: string, path: string) {
         mentions: attachmentMessage?.mentions,
         report: undefined,
         relay: relay && { kind: relay.kind, name: relay.name, file: relay.file },
+        directTo: message.role === "user" ? directTalks.get(entry.id) : undefined,
         at: entry.timestamp,
       },
     ];
@@ -409,6 +432,8 @@ export async function getAgentSession(cwd: string, path: string) {
     providerId: model?.provider,
     modelId: model?.modelId,
     thinkingLevel: reasoningSelection.success ? reasoningSelection.data.thinkingLevel ?? undefined : context.thinkingLevel,
+    contextWindow: reasoningSelection.success ? reasoningSelection.data.contextWindow ?? undefined : undefined,
+    maxOutputTokens: reasoningSelection.success ? reasoningSelection.data.maxOutputTokens ?? undefined : undefined,
     parentFile: getParentSessionFile(history),
     subAgents: [...subAgents.values()],
     running: Boolean(active),

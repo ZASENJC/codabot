@@ -20,7 +20,11 @@ export default Router().delete("/", validateFields(inputSchema.shape), async (re
   // 先删会话再清登记；清登记失败时残留的登记没有会话对应，列表不显示，例行任务到点时自行清除。
   const release = u.workspaceFile.lockWorkspaceFiles([path]);
   try {
+    // 群聊的线程、单个 Coda 在各个群里的线程一并删除；线程正在运行时返回 409，会话保持不动。
+    await u.bot.removeGroupThreads(home, file);
     await unlink(path);
+    // 它自己名下与群聊里的记忆一并删除；主人的记忆保留。
+    u.memoryStore.removeMemoryScopes([`agent:${file}`, `room:${file}`]);
     await u.bot.updateBotRegistry(home, registry => u.bot.forgetBot(registry, file));
   } finally {
     release();

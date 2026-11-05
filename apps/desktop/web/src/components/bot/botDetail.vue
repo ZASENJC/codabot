@@ -1,0 +1,72 @@
+<template>
+  <!-- 页面右侧空白够宽时直接贴在对话右边，不够宽就用卡片弹窗；两种形态内容相同。 -->
+  <div v-if="inline" class="detailSlot">
+    <aside class="detailPanel" :aria-label="`${bot.name} 的详情`" @keydown.esc.stop="emit('close')">
+      <header class="detailHead">
+        <botAvatar :file="bot.file" :members="bot.members" :size="32" />
+        <div class="headText">
+          <strong>{{ bot.name }}</strong>
+          <span v-if="bot.members">群聊 · {{ bot.members.length }} 位成员</span>
+        </div>
+        <el-button text circle aria-label="关闭详情" @click="emit('close')"><icon-x :size="16" /></el-button>
+      </header>
+      <botDetailBody :bot="bot" />
+    </aside>
+  </div>
+  <el-dialog v-else :modelValue="true" :title="`${bot.name} 的详情`" width="min(520px, 92vw)" alignCenter appendToBody @close="emit('close')">
+    <botDetailBody :bot="bot" />
+  </el-dialog>
+</template>
+
+<script setup lang="ts">
+import { IconX } from "@tabler/icons-vue";
+import botAvatar from "./botAvatar.vue";
+import botDetailBody from "./botDetailBody.vue";
+import type { BotSummary } from "./botState";
+
+const { bot, inline } = defineProps<{ bot: BotSummary; inline: boolean }>();
+const emit = defineEmits<{ close: [] }>();
+</script>
+
+<style scoped lang="scss">
+// 铺满对话区但不拦截点击，面板自己接收。
+.detailSlot {
+  pointer-events: none;
+
+  .detailPanel {
+    position: absolute;
+    top: calc(var(--windowInsetTop) + var(--uiSpace16));
+    right: var(--uiSpace16);
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace12);
+    box-sizing: border-box;
+    width: var(--detailWidth);
+    max-height: calc(100% - var(--windowInsetTop) - var(--uiSpace32));
+    padding: var(--uiSpace16);
+    overflow: auto;
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowNode);
+    pointer-events: auto;
+  }
+
+  .detailHead {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+
+    .headText {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-width: 0;
+
+      strong { overflow: hidden; color: var(--uiTextPrimary); font-size: var(--uiFontBody); text-overflow: ellipsis; white-space: nowrap; }
+      span { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
+    }
+
+    .el-button { margin: 0; }
+  }
+}
+</style>

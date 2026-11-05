@@ -5,29 +5,62 @@ import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, buildBotSystemPrompt, formatRelayMessage, toolsForSender } from "@coda/bot";
+import { appOwner, botToolGroups, buildBotSystemPrompt, formatRelayMessage, memoryAccess, toolsForSender, type MemoryScope } from "@coda/bot";
 import { runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
+import type { MemoryContext } from "@/agent/tools/memory";
+import { isMemoryEnabled } from "@/utils/personalization";
+import { pinnedMemories } from "@/utils/memoryStore";
+import type { BotSummary } from "@/utils/bot/bots";
 import { createAgentTools } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
 import { readDocument } from "@/utils/personalization";
 import { createHarnessTools, type HarnessToolOptions } from "@/utils/bot/harness";
 import { createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
 import { createCollabTools } from "@/utils/bot/collab";
-import { reviewTools } from "@/utils/bot/review";
+import { reviewTools, type OwnerIntent } from "@/utils/bot/review";
 import { judgeOwnerIntent } from "@/utils/bot/intent";
 import { listBots } from "@/utils/bot/bots";
 import { createShellTool } from "@/utils/bot/shell";
 import { createOtherMemoryTool } from "@/utils/bot/otherMemory";
+import { ensureGroupThread, reportGroupTurn } from "@/utils/bot/groupThread";
+import { extractMemories } from "@/utils/bot/memoryExtraction";
 
 export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
 export { createWorkbenchBridge, finishWorkbenchCall } from "@/utils/bot/workbench";
 export * from "@/utils/bot/registry";
+export { removeGroupThreads } from "@/utils/bot/groupThread";
+export { runDirectTalk } from "@/utils/bot/directTalk";
 
 // question 与 workbench 只有主人正在页面上对话时才有：转达与例行任务没有提问通道，也没有执行工作台调用的页面。
 // intent 是主人本轮的原话（页面消息或例行任务内容），自动模式据此复核要授权的操作；bot 之间转达时沿用发起这件事的主人原话。
-export type BotRunOptions = HarnessToolOptions & { modelId: string; thinkingLevel?: ThinkingLevel; question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string };
+// room 是成员在群聊里发言的那一回合所在的群：会话换成（成员，群）的线程，提示词说明身处群里。
+// relay 是这一轮不是主人亲自发起时的来源（其他 Coda、群聊主持、例行任务），决定记忆能写哪些作用域。
+export type BotRunOptions = HarnessToolOptions & {
+  modelId: string; thinkingLevel?: ThinkingLevel; question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
+  room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">;
+};
+
+function speakerOf(relay: BotRunOptions["relay"]) {
+  if (!relay) return appOwner.name;
+  return relay.kind === "timer" ? `例行任务「${relay.name}」` : relay.kind === "group" ? `群聊「${relay.name}」的主持` : relay.name;
+}
+
+// 记忆作用域按场景由 memoryAccess 决定，这里换成记忆库的存储键：单聊与转达能查自己所在的所有群，群里的回合只查这个群。
+function botMemory(bot: BotSummary, bots: BotSummary[], options: BotRunOptions): MemoryContext {
+  const groups = bots.filter(item => item.members?.includes(bot.file));
+  const room = options.room ?? (bot.members ? { file: bot.file, name: bot.name } : undefined);
+  const rooms = room ? [room] : groups.map(item => ({ file: item.file, name: item.name }));
+  const keys: Record<MemoryScope, string[]> = { owner: ["owner"], self: bot.members ? [] : [`agent:${bot.file}`], room: rooms.map(item => `room:${item.file}`) };
+  const access = memoryAccess({ group: Boolean(bot.members), room: Boolean(options.room), relay: options.relay?.kind });
+  return {
+    writer: bot.name, speaker: speakerOf(options.relay), source: bot.file,
+    read: Object.fromEntries(access.read.map(scope => [scope, keys[scope]])),
+    write: Object.fromEntries(access.write.flatMap(scope => keys[scope].length === 1 ? [[scope, keys[scope][0]!]] : [])),
+    labels: { owner: "主人", [`agent:${bot.file}`]: `自己（${bot.name}）`, ...Object.fromEntries(rooms.map(item => [`room:${item.file}`, `群聊「${item.name}」`])) },
+  };
+}
 
 // Coda 的工作区（~/Coda）：会话、登记与它做的文件都在这里，访问规则见 resolveWorkspace；不登记为最近项目。
 // 清单只为复用会话与模型运行时（离线桌面身份，不绑定账号），首次使用时创建，不覆盖已有清单。
@@ -66,27 +99,48 @@ export async function createBotProfile(home: string, file: string, options: BotR
     ...(options.workbench ? [createWorkbenchTool({ resolveDirectory: options.resolveDirectory, bridge: options.workbench })] : []),
     ...createCollabTools({
       home, self: bot, modelId: options.modelId, depth,
-      runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, { ...options, question: undefined, workbench: undefined, depth: depth + 1, signal }, onEvent),
+      runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, { ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal }, onEvent),
     }),
   ];
+  const intent: OwnerIntent = {
+    words: [options.intent ?? ""].filter(Boolean),
+    judge: (words, call, signal) => judgeOwnerIntent(home, options.modelId, words, call, signal),
+  };
+  const memory = botMemory(bot, bots, options);
+  // 置顶的条目进提示词：自己的（群聊主持没有）与这一轮所在群的；记忆关闭时都不加载。
+  const pinned = isMemoryEnabled() ? {
+    self: memory.read.self?.flatMap(pinnedMemories), room: memory.write.room ? pinnedMemories(memory.write.room) : undefined,
+  } : undefined;
   return {
-    systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, members, isDefault: bot.isDefault } }),
-    tools: reviewTools(toolsForSender(tools, appOwner), options.question, {
-      words: [options.intent ?? ""].filter(Boolean),
-      judge: (words, call, signal) => judgeOwnerIntent(home, options.modelId, words, call, signal),
-    }),
+    memory,
+    toolGroups: botToolGroups,
+    // 主人在场的对话（单聊与群聊主持）压缩后在后台整理记忆；转达、例行任务与群里的回合不整理。失败只记日志，不影响对话。
+    onCompaction: isMemoryEnabled() && !options.relay ? summary => {
+      extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
+    } : undefined,
+    systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, members, isDefault: bot.isDefault, room: options.room?.name }, pinned }),
+    tools: reviewTools(toolsForSender(tools, appOwner), options.question, intent),
+    // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。
+    onOwnerMessage: (content: string) => { if (content.trim()) intent.words.push(content); },
   };
 }
 
 // 不经页面运行一轮：其他 bot 转达、群聊主持交接或例行任务触发；会话正忙时由 run 拒绝（409）。
+// 群聊主持交来的回合跑在（成员，群）的线程里，结束后在成员的单聊里留一条报告；成员单聊正忙时群里照常能回复。
 export async function runBotTurn(
   home: string, file: string, relay: AgentRelay & { monitor?: boolean },
   options: BotRunOptions & { signal?: AbortSignal }, onEvent?: (event: AgentEvent) => void,
 ) {
-  const { monitor, ...source } = relay;
-  const profile = await createBotProfile(home, file, { ...options, intent: source.kind === "timer" ? source.content : options.intent });
-  return runAgentForReply({
-    prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor }, source.content), relay: source, profile,
-    cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile: file, signal: options.signal,
+  const { monitor, direct, ...source } = relay;
+  const room =source.kind === "group" && source.file ? { file: source.file, name: source.name } : undefined;
+  const sessionFile = room ? await ensureGroupThread(home, room, file) : file;
+  const profile = await createBotProfile(home, file, {
+    ...options, room, relay: { kind: source.kind, name: source.name }, intent: source.kind === "timer" ? source.content : options.intent,
+  });
+  const reply = await runAgentForReply({
+    prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct }, source.content), relay: source, profile,
+    cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile, signal: options.signal,
   }, onEvent);
+  if (room) reportGroupTurn(home, file, { group: room.name, groupFile: room.file, request: source.content, reply: reply.text });
+  return reply;
 }

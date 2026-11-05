@@ -6,6 +6,7 @@
       <small>图片、视频、文档或代码文件</small>
     </div>
     <div v-if="editingId" class="editingBanner"><span>编辑消息</span><el-button text size="small" :disabled="busy || voiceActive" @click="cancelEdit">取消</el-button></div>
+    <div v-if="directName" class="editingBanner"><span>只对 @{{ directName }} 说，其他成员不回应</span><el-button text size="small" :disabled="busy || voiceActive" @click="emit('clearDirect')">取消</el-button></div>
     <div
       v-if="!compact"
       class="senderResizeHandle"
@@ -25,9 +26,9 @@
       @lostpointercapture="stopSenderResize"
       @keydown.up.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) + 16)"
       @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
-    <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="locked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
+    <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderBody">
-      <div v-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" compact :active="active" :disabled="disabled || voiceActive" /></div>
+      <div v-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="disabled || voiceActive" @picked="rememberBotModel" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
         <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown"></div>
         <div v-if="voiceActive" class="voiceOverlay" role="status" aria-live="polite">
@@ -40,17 +41,17 @@
       </div>
       <div class="senderActions">
         <template v-if="!compact">
-          <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" :active="active" :disabled="disabled || voiceActive" />
-          <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="locked" @change="selectAttachments" />
-          <el-button text circle :disabled="locked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
+          <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits :active="active" :disabled="disabled || voiceActive" />
+          <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
+          <el-button text circle :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
         </template>
         <mentionMenu v-if="scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
         <skillMenu v-if="scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
         <permissionMode v-if="compact" :disabled="disabled || voiceActive" />
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
         <el-button class="voiceButton" :class="{ voiceActive }" text circle :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" /></el-button>
-        <el-button class="sendButton" type="primary" circle :disabled="!busy && locked" :aria-label="busy ? '停止生成' : editingId ? '重发消息' : '发送消息'" :title="busy ? '停止生成' : editingId ? '重发消息' : '发送消息'" @click="busy ? emit('stop') : emit('submit')">
-          <icon-player-stop-filled v-if="busy" :size="14" />
+        <el-button class="sendButton" type="primary" circle :disabled="!busy && locked" :aria-label="sendLabel" :title="sendLabel" @click="busy && !appendReady ? emit('stop') : emit('submit')">
+          <icon-player-stop-filled v-if="busy && !appendReady" :size="14" />
           <icon-arrow-up v-else :size="16" />
         </el-button>
       </div>
@@ -80,14 +81,17 @@ import type { AgentAttachment, AgentMessage } from "../types";
 import { useAgentScope } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
+import { rememberBotModel } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 
-const props = defineProps<{ active: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string }>();
-const emit = defineEmits<{ submit: []; stop: [] }>();
+const props = defineProps<{ active: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string }>();
+const emit = defineEmits<{ submit: []; stop: []; clearDirect: [] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
+const contextLimit = defineModel<number | undefined>("contextLimit");
+const outputLimit = defineModel<number | undefined>("outputLimit");
 const editingId = defineModel<string>("editingId");
 const recording = defineModel<boolean>("voiceActive", { default: false });
 const restoringAttachment = defineModel<boolean>("restoringAttachment", { default: false });
@@ -117,7 +121,14 @@ const senderHeight = ref(44);
 const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
 const contextMenuVisible = ref(false);
-const locked = computed(() => props.disabled || props.busy || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
+// appendable：回复进行中仍可输入并追加文字（Coda），附件要等回复结束。
+const locked = computed(() => props.disabled || (props.busy && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
+const attachmentLocked = computed(() => locked.value || props.busy);
+const hasDraft = ref(false);
+// 回复中输入了文字时发送键改为追加，清空输入后恢复为停止。
+const appendReady = computed(() => props.busy && !!props.appendable && hasDraft.value);
+const sendLabel = computed(() => props.busy ? appendReady.value ? translate("追加消息") : translate("停止生成")
+  : editingId.value ? translate("重发消息") : translate("发送消息"));
 const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
   getSender: () => sender,
   active: () => props.active,
@@ -236,6 +247,7 @@ async function fillPrompt(prompt: string, attachments?: AgentAttachment[]) {
   draftMentions.value = [];
   if (attachments) draftAttachments.value = [...attachments];
   await instance.reset({ clearHistory: false, chatNode: [[{ type: "Write", text: prompt }]] });
+  hasDraft.value = !!prompt.trim();
   if (sender === instance) instance.focus("last");
 }
 
@@ -295,7 +307,7 @@ function stopSenderResize(event: PointerEvent) {
 async function restoreTextAttachment(index: number) {
   const instance = sender;
   const attachment = draftAttachments.value[index];
-  if (!instance || locked.value || !props.active || attachment?.mimeType !== "text/plain") return;
+  if (!instance || attachmentLocked.value || !props.active || attachment?.mimeType !== "text/plain") return;
   restoringAttachment.value = true;
   try {
     const text = await readTextAttachment(attachment, props.directory);
@@ -311,6 +323,8 @@ async function restoreTextAttachment(index: number) {
 }
 
 function pasteAttachments(event: ClipboardEvent) {
+  // 回复进行中不收附件，粘贴照常作为文字进入输入框。
+  if (props.busy) return;
   const files = Array.from(event.clipboardData?.files ?? []);
   if (!files.length) {
     try {
@@ -350,7 +364,7 @@ function dragOverAttachments(event: DragEvent) {
   if (!event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
   event.stopPropagation();
-  draggingAttachments.value = !locked.value && props.active;
+  draggingAttachments.value = !attachmentLocked.value && props.active;
   if (draggingAttachments.value) attachmentDragDepth = Math.max(1, attachmentDragDepth);
   event.dataTransfer.dropEffect = draggingAttachments.value ? "copy" : "none";
 }
@@ -371,7 +385,7 @@ function dropAttachments(event: DragEvent) {
 }
 
 function addAttachments(files: File[]) {
-  if (locked.value) return;
+  if (attachmentLocked.value) return;
   for (const file of files) {
     const readableMimeType = getReadableFileMimeType(file.name, file.type);
     const mimeType = readableMimeType ?? file.type.split(";")[0]!.trim().toLowerCase();
@@ -411,6 +425,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => emit("submit"));
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_CHANGE, () => {
     skillQuery.value = /^\/([^\s/]*)$/.exec(instance.getText())?.[1];
+    hasDraft.value = !!getDraftContent().trim();
     const targets: typeof draftMentionTargets.value = [];
     for (const line of instance.chatEditor.NODES) for (const tag of line.children) {
       if (tag.type !== "Mention") continue;
@@ -496,9 +511,10 @@ async function clearDraft() {
   draftAttachments.value = [];
   draftMentions.value = [];
   await sender?.reset();
+  hasDraft.value = false;
 }
 
-defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restoreEditingDraft });
+defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restoreEditingDraft, focus: () => sender?.focus("last") });
 </script>
 
 <style lang="scss">
