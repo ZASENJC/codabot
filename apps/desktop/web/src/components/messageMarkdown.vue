@@ -29,7 +29,9 @@ import "vue-stream-markdown/index.css";
 import "vue-stream-markdown/theme.css";
 import markdownOverlays from "./markdownOverlays";
 import markdownImage from "./markdownImage.vue";
+import workspaceMedia from "./workspaceMedia.vue";
 import { markdownLocale } from "@/lib/i18n";
+import { isMediaFile } from "@/lib/workspaceFiles";
 
 const { content, streaming = false, codeOptions, directory } = defineProps<{ content: string; streaming?: boolean; codeOptions?: CodeOptions; directory?: string }>();
 const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, { image, directory: directory! });
@@ -43,8 +45,20 @@ const isDefinition = (block: string) => /^ {0,3}\[(?!\^)[^\]\n]+\]:/.test(block)
   && definitionParser.markdownToAst(block).children.every(node => node.type === "definition");
 const definitions = computed(() => blocks.value.length > 1 ? blocks.value.filter(isDefinition).join("\n\n") : "");
 
+// 工作区相对路径的媒体链接（如生成的视频）。加固无法解析相对地址，交给库渲染只会显示“已拦截”。
+function workspaceMediaPath(link: LinkNodeRendererProps) {
+  const { url } = link.node;
+  if (/^(?:[a-z][a-z\d+.-]*:|[\\/]|#)/i.test(url) || link.markdownParser.hasLoadingNode([link.node])) return undefined;
+  try {
+    const path = decodeURIComponent(url.split(/[?#]/, 1)[0]!);
+    return isMediaFile(path) ? path : undefined;
+  } catch { return undefined; }
+}
+
 function renderLink(link: LinkNodeRendererProps) {
   const renderedLink = h(COMPONENT_RENDERERS.link, link);
+  const mediaPath = workspaceMediaPath(link);
+  if (mediaPath) return h(workspaceMedia, { path: mediaPath, directory: directory! });
   let url: URL;
   try { url = new URL(link.node.url.startsWith("//") ? `https:${link.node.url}` : link.node.url); }
   catch { return renderedLink; }

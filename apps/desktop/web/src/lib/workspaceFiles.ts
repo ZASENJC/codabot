@@ -1,4 +1,5 @@
 import axios from "axios";
+import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import { isMobile, isRemoteConnection } from "./platform";
 import { isWeb } from "./host";
 import { toValue, type MaybeRefOrGetter } from "vue";
@@ -6,6 +7,11 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { registerApiLanguage } from "@/lib/i18n";
 import { localDirectoryAdapter } from "@/lib/localDirectory";
 import { clientId, confirmLeaseAfterRejection } from "@/lib/projectLease";
+
+// 按扩展名判断能否用 workspaceMedia 预览。
+export function isMediaFile(path: string) {
+  return ["IMAGE", "VIDEO", "AUDIO"].includes(mentionAssetType(path).dataType);
+}
 
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
