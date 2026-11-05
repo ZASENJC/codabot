@@ -5,6 +5,7 @@ import { createAuth } from "./auth";
 import { createUpstream } from "./upstream";
 import { createTaskQuery } from "./taskQuery";
 import { createText } from "./text";
+import { createEmbeddings } from "./embeddings";
 import { createImage } from "./image";
 import { createAsyncMedia } from "./asyncMedia";
 import { createAudio } from "./audio";
@@ -28,6 +29,7 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
   const taskQuery = createTaskQuery(ctx, upstream);
   const asyncMedia = createAsyncMedia(ctx, { ...auth, ...upstream, ...taskQuery });
   const { handleChatCompletions } = createText(ctx, { ...auth, ...upstream });
+  const { handleEmbeddings } = createEmbeddings(ctx, { ...auth, ...upstream });
   const { handleImageGenerations } = createImage(ctx, { ...auth, ...upstream });
   const { handleAudioSpeech, handleSeedAudioCreate, handleSeedAudioStatus } = createAudio(ctx, { ...auth, ...upstream, ...asyncMedia });
   const { submitMusicTask, getMusicRequestStatus } = createMusic(ctx, { ...auth, ...upstream, ...taskQuery });
@@ -38,6 +40,7 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
     authenticateRequest: auth.authenticateRequest,
     listModels: auth.listModels,
     handleChatCompletions,
+    handleEmbeddings,
     handleImageGenerations,
     handleAudioSpeech,
     handleSeedAudioCreate,

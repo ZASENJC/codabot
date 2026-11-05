@@ -5,6 +5,14 @@ import { hostTools } from "@coda/bot";
 const defaultTimeout = 120;
 const maxTimeout = 600;
 
+// ACT: 输出只保留末尾 16000 字（pi 自带上限是 50KB）。工具输出会留在会话历史里，之后每轮都要带上；需要别的部分时让模型缩小范围重跑。
+const maxOutputLength = 16000;
+
+function clip(text: string) {
+  if (text.length <= maxOutputLength) return text;
+  return `[输出过长，只保留最后 ${maxOutputLength} 字；需要其他部分请用 grep、head、tail 等缩小范围后重跑]\n${text.slice(-maxOutputLength)}`;
+}
+
 // bot 的 bash：工作目录固定为 Coda 工作区，执行前经 reviewToolCall 按权限模式审查。
 // Windows 需要 Git Bash，找不到时由运行时报错。
 export function createShellTool(home: string): ToolDefinition {
@@ -22,7 +30,14 @@ export function createShellTool(home: string): ToolDefinition {
     ],
     async execute(id, params, signal, onUpdate, ctx) {
       const { timeout = defaultTimeout, ...rest } = params as { command: string; timeout?: number };
-      return tool.execute(id, { ...rest, timeout: Math.min(Math.max(timeout, 1), maxTimeout) }, signal, onUpdate, ctx);
+      // 非零退出、超时与中止时，pi 把输出放在错误信息里抛出，同样截短。
+      try {
+        const result = await tool.execute(id, { ...rest, timeout: Math.min(Math.max(timeout, 1), maxTimeout) }, signal, onUpdate, ctx);
+        return { ...result, content: result.content.map(part => part.type === "text" ? { ...part, text: clip(part.text) } : part) };
+      } catch (err) {
+        if (err instanceof Error && err.message.length > maxOutputLength) throw new Error(clip(err.message), { cause: err });
+        throw err;
+      }
     },
   } as ToolDefinition;
 }
