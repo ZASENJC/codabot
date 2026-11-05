@@ -179,6 +179,11 @@ sil = Image.new("RGBA", (SIDE, SIDE), (0, 0, 0, 0))
 sil.paste(Image.new("RGBA", placedFigure.size, (0, 0, 0, 255)), (offX, offY), placedFigure.getchannel("A").point(lambda v: 255 if v > 127 else 0))
 for n, s in ((22, ""), (44, "@2x")):
     save(sized(sil, n), f"macos/trayTemplate{s}.png")
+# Status bar icon: the transparent figure itself, readable on light and dark bars.
+trayFigure = Image.new("RGBA", (SIDE, SIDE), (0, 0, 0, 0))
+trayFigure.alpha_composite(placedFigure, (offX, offY))
+save(sized(trayFigure, 44), "macos/trayIcon@2x.png")
+writeIco(out / "windows/trayIcon.ico", (16, 24, 32), trayFigure)
 
 # ---------- Android (res names must be snake_case) ----------
 for name, n in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():

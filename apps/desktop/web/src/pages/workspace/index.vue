@@ -155,6 +155,8 @@ import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSear
 import { ElMessage, ElMessageBox } from "element-plus";
 import qrCode from "@/components/qrCode.vue";
 import settings from "@/components/settings/index.vue";
+import { appMode } from "@/lib/appMode";
+import { useMenuCommand } from "@/lib/menuCommand";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { saveSettings } from "@/stores/settings";
 import { mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue } from "@/lib/mcpControl";
@@ -281,6 +283,8 @@ const headerObserver = new ResizeObserver(([entry]) => { if (entry) headerHeight
 onMounted(() => { if (workspaceHeader.value) headerObserver.observe(workspaceHeader.value); });
 onScopeDispose(() => headerObserver.disconnect());
 const settingsVisible = ref(false);
+// 工作台在 Coda 时隐藏保留，这时由 Coda 打开设置。
+useMenuCommand("settings", () => { if (appMode.value !== "bot") settingsVisible.value = true; });
 const helpVisible = ref(false);
 const contactVisible = ref(false);
 const contactType = ref<"community" | "business">("community");

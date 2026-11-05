@@ -10,6 +10,8 @@
 | --- | --- |
 | `src/update/` | 桌面自动更新实现：`macArchive.ts` 负责 macOS 更新归档校验，`windowsUpdater.ts` 负责 Windows 两阶段更新与启动确认 |
 | `src/index.ts` | Electrobun 主进程入口，初始化数据目录、macOS 应用菜单、内嵌后端服务、主窗口 `BrowserWindow` 并挂载 `app.locals.desktop` |
+| `src/appMenu.ts` | macOS 原生菜单与快捷键：应用、文件、编辑、显示、窗口；编辑和窗口类用系统角色，设置（⌘,）、新建 Coda（⌘N）、重新载入（⌘R）由宿主转给页面（`coda:menu-command`） |
+| `src/appTray.ts` | 状态栏图标与菜单（打开、退出），图标是透明底 LOGO，由 `brand/logo/source/buildLogos.py` 生成 |
 | `src/connection.ts` | 本地桌面网关与远程设备互联模式切换（`createDesktopConnection`） |
 | `src/protocol.ts` | 解析并校验 `coda://login`（账号登录回调）与 `coda://install`（插件安装）协议链接 |
 | `src/saveFile.ts` | 调用 macOS `osascript` 或 Windows `saveFileDialog.exe` 弹出系统另存为窗口，并以一次性令牌中转写入 |
@@ -42,6 +44,7 @@
 ## 关键约定
 
 - **单进程复用后端**：桌面端通过 `@coda/server/app` 在同一进程内复用后端服务，不额外启动 cluster（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **关窗后台运行**：关闭窗口只隐藏（否决 `will-close`），页面、进行中的回复、例行任务和接力都继续；状态栏菜单、Dock 与 Windows 再次启动都回到窗口。退出走状态栏菜单、⌘Q 或系统关机，`before-quit` 后不再否决关窗。Windows 启动器发现已有实例时调用 `POST /api/desktop/activate` 显示窗口，更新事务除外。
 - **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录），更新安装不覆盖用户数据（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
 - **构建 Origin 配置**：构建桌面应用时须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`（以及网关与工作台 Origin），不得把 `/sso/` 页面路径当作 Origin 或回退到旧域名（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
 - **本地清理与安装边界**：本地重装与构建清理只限本项目桌面 APP 与构建产物，必须保留数据库、工程、素材、凭据与配置（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。

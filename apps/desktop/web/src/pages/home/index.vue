@@ -91,6 +91,7 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { readAccount, selectedSite, type DesktopAccount } from "@/lib/cloudClient";
 import { blankCanvas } from "@/lib/projectManifest";
 import settings from "@/components/settings/index.vue";
+import { useMenuCommand } from "@/lib/menuCommand";
 import accountPanel from "@/components/settings/panels/account.vue";
 import assetLibraryDialog from "./assetLibraryDialog.vue";
 import { exploreEnabled } from "./explore/api";
@@ -110,6 +111,7 @@ type HostModule = {
 };
 
 const settingsVisible = ref(false);
+useMenuCommand("settings", () => { settingsVisible.value = true; });
 const relayVisible = ref(false);
 const accountDialogVisible = ref(false);
 const accountInfo = ref<DesktopAccount>({ enabled: false, signedIn: false });
