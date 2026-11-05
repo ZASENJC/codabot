@@ -2,12 +2,13 @@
   <div class="messageViewport">
     <div ref="messageList" class="messageList" role="region" aria-label="对话消息" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
-        <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话">
-          <template v-if="intro?.greeting && intro.suggestions">
+        <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
+          <template v-if="intro?.greeting">
+            <!-- 开场白流式生成时招呼先出来，推荐逐条补上；生成完之前推荐不可点，也不显示“其他”。 -->
             <p class="introGreeting">{{ intro.greeting }}</p>
-            <div class="introCard" role="group" aria-labelledby="introQuestion">
+            <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-labelledby="introQuestion">
               <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
-              <button v-for="(item, index) in [...intro.suggestions, '']" :key="index" type="button" class="introOption" :class="{ other: !item }" :disabled="locked" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
+              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :class="{ other: !item }" :disabled="locked || intro.loading" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
                 <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
                 <span>{{ item || "其他" }}</span>
               </button>

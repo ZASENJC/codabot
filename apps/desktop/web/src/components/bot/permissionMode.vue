@@ -1,0 +1,114 @@
+<template>
+  <el-popover v-model:visible="open" trigger="click" placement="top-end" :width="264" :offset="10" :showArrow="false" popperClass="botPermissionPopper">
+    <template #reference>
+      <el-button class="permissionButton" :class="mode" text circle :disabled="disabled" :aria-label="`权限：${permissionModeLabels[mode].label}`" :title="`权限：${permissionModeLabels[mode].label}`" :aria-busy="saving">
+        <component :is="icons[mode]" :size="16" aria-hidden="true" />
+      </el-button>
+    </template>
+    <div class="permissionMenu" role="radiogroup" aria-label="权限模式">
+      <button
+        v-for="item in permissionModes"
+        :key="item"
+        type="button"
+        role="radio"
+        class="permissionOption"
+        :class="item"
+        :aria-checked="item === mode"
+        :disabled="saving"
+        @click="choose(item)">
+        <component :is="icons[item]" class="optionIcon" :size="16" aria-hidden="true" />
+        <span class="optionText">
+          <strong>{{ permissionModeLabels[item].label }}</strong>
+          <span>{{ permissionModeLabels[item].description }}</span>
+        </span>
+        <icon-check v-if="item === mode" class="optionCheck" :size="16" aria-hidden="true" />
+      </button>
+    </div>
+  </el-popover>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { ElMessage } from "element-plus";
+import { IconCheck, IconShieldCheck, IconShieldOff, IconShieldQuestion } from "@tabler/icons-vue";
+import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
+import { saveSettings, settings } from "@/stores/settings";
+
+// Coda 的权限模式：存在应用设置 botPermissionMode，所有 Coda 共用，服务端每次工具调用时读取，切换后下一次调用即生效。
+const { disabled } = defineProps<{ disabled: boolean }>();
+const icons = { auto: IconShieldCheck, ask: IconShieldQuestion, full: IconShieldOff };
+const open = ref(false);
+const saving = ref(false);
+const mode = computed(() => parsePermissionMode(settings.value.botPermissionMode));
+
+async function choose(value: PermissionMode) {
+  open.value = false;
+  if (value === mode.value || saving.value) return;
+  saving.value = true;
+  try {
+    await saveSettings(() => ({ botPermissionMode: value }));
+  } catch {
+    ElMessage.error("切换权限失败，请重试");
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+
+<style lang="scss">
+.agentConversation .messageInput .senderActions .permissionButton {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--uiRadiusFull);
+  color: var(--uiTextSecondary);
+
+  &.full { color: var(--uiWarningIcon); }
+  &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 1px; }
+}
+
+.botPermissionPopper.el-popover.el-popper { padding: var(--uiSpace6); }
+
+.botPermissionPopper .permissionMenu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+
+  .permissionOption {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--uiSpace8);
+    width: 100%;
+    padding: var(--uiSpace8);
+    border: none;
+    border-radius: var(--uiRadiusMd);
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover:not(:disabled) { background: var(--uiFillDefault); }
+    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+    &:disabled { opacity: 0.5; cursor: default; }
+
+    .optionIcon { flex-shrink: 0; margin-top: 2px; color: var(--uiTextSecondary); }
+    &.full .optionIcon { color: var(--uiWarningIcon); }
+    .optionCheck { flex-shrink: 0; margin-top: 2px; color: var(--uiBrand); }
+
+    .optionText {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      min-width: 0;
+
+      strong { font-size: var(--uiFontBody); font-weight: 500; }
+      span { color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); line-height: 1.5; }
+    }
+  }
+}
+</style>

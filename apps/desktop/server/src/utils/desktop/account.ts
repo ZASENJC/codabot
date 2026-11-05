@@ -1459,6 +1459,12 @@ const gatewayModelsListSchema = z.object({
   data: z.array(gatewayModelItemSchema).max(2048),
 });
 
+// 网关模型列表短时缓存：Agent 每步调用模型、开场白和意图复核都要查一次目录，同一登录会话 30 秒内复用，省掉重复的网关往返。
+// 只缓存成功结果，按 issuer、用户、租户与 sid 区分，登录切换或会话变化后自然失效；命中时仍取当前会话（令牌可能已刷新）。
+// ACT: 只留最近一份；网关上下架模型最多晚 30 秒生效，需要立即生效时再加主动失效入口。
+const gatewayModelsTtl = 30000;
+let gatewayModelsCache: { key: string; expires: number; modelIds: string[]; modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>> } | undefined;
+
 export async function listGatewayModels(
   tenant?: TenantId,
   signal?: AbortSignal,
@@ -1469,6 +1475,12 @@ export async function listGatewayModels(
 }> {
   const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
   const session = await siteSession(requiredTenant);
+  const cacheKey = [session.profile.issuer, session.userId, session.tenant, session.credentials.sessionId].join("\n");
+  const cached = gatewayModelsCache;
+  if (cached?.key === cacheKey && cached.expires > Date.now()) {
+    signal?.throwIfAborted();
+    return { session, modelIds: cached.modelIds, modelMetadata: cached.modelMetadata };
+  }
   const origin = gatewayOrigin();
   const issuer = session.profile.issuer;
   const sid = session.credentials.sessionId;
@@ -1557,6 +1569,7 @@ export async function listGatewayModels(
     }
   }
 
+  gatewayModelsCache = { key: cacheKey, expires: Date.now() + gatewayModelsTtl, modelIds, modelMetadata };
   return {
     session: currentSession,
     modelIds,
