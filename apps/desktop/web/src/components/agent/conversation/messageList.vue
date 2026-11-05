@@ -1,5 +1,5 @@
 <template>
-  <div class="messageViewport">
+  <div class="messageViewport" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
     <div ref="messageList" class="messageList" role="region" aria-label="对话消息" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
@@ -8,7 +8,7 @@
             <p class="introGreeting">{{ intro.greeting }}</p>
             <div v-if="intro.suggestions?.length" class="introCard" role="group" aria-labelledby="introQuestion">
               <p id="introQuestion" class="introQuestion">你最想让我先帮你做哪件事？</p>
-              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :class="{ other: !item }" :disabled="locked || intro.loading" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
+              <button v-for="(item, index) in intro.loading ? intro.suggestions : [...intro.suggestions, '']" :key="index" type="button" class="introOption" :style="{ '--optionIndex': index }" :class="{ other: !item }" :disabled="locked || intro.loading" @click="item ? emit('sendPrompt', item) : emit('fillPrompt', '')">
                 <span class="optionKey" aria-hidden="true">{{ String.fromCharCode(65 + index) }}</span>
                 <span>{{ item || "其他" }}</span>
               </button>
@@ -38,79 +38,84 @@
         </section>
       </div>
       <div class="messageSpace" :style="{ height: `${messageVirtualizer.getTotalSize()}px` }">
-        <div
-          v-for="{ item, row } in visibleMessages"
-          :key="item.id"
-          :ref="measureMessage"
-          :data-index="row.index"
-          :data-message-id="item.id"
-          :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
-          class="messageRow"
-          :style="{ transform: `translateY(${row.start}px)` }"
-          :class="{ userMessage: item.role === 'user' && !item.relay, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
-          <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
-          <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="enteringIds = new Set()">
-            <div class="chatDetail">
-              <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
-                <span class="dot" /><span class="dot" /><span class="dot" />
-              </div>
-              <div class="messageContent">
-                <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
-                <div v-if="item.relay" class="relayHeader">
-                  <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
-                  <span>{{ relayLabel(item.relay) }}</span>
+        <!-- 行放在轨道里：顶起与飞入的位移动画作用在轨道上，外层裁剪，位移不会撑大滚动高度。 -->
+        <div ref="messageTrack" class="messageTrack">
+          <div
+            v-for="{ item, row } in visibleMessages"
+            :key="item.id"
+            :ref="measureMessage"
+            :data-index="row.index"
+            :data-message-id="item.id"
+            :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
+            class="messageRow"
+            :style="{ transform: `translateY(${row.start}px)` }"
+            :class="{ userMessage: item.role === 'user' && !item.relay, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
+            <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
+            <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
+              <div class="chatDetail">
+                <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
+                  <span class="dot" /><span class="dot" /><span class="dot" />
                 </div>
-                <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
-                <template v-for="part in item.parts" :key="part.id">
-                  <div v-if="part.type === 'thinking' && part.content && scope.kind !== 'bot'" class="messageReasoning">
-                    <button
-                      type="button"
-                      class="reasoningToggle"
-                      :aria-expanded="!(part.collapsed ?? true)"
-                      @click="part.collapsed = !(part.collapsed ?? true)">
-                      <component :is="(part.collapsed ?? true) ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
-                      <span class="reasoningHeader">
-                        <icon-atom :size="14" />
-                        <span>思考</span>
-                        <span v-if="part.duration !== undefined" class="thinkingDuration">{{ part.duration.toFixed(1) }} 秒</span>
-                      </span>
-                    </button>
-                    <div v-if="!(part.collapsed ?? true)" class="reasoningBody">
-                      <messageMarkdown :content="part.content" :streaming="!!item.streaming" :directory="directory" />
-                    </div>
+                <div class="messageContent">
+                  <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
+                  <div v-if="item.relay" class="relayHeader">
+                    <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
+                    <span>{{ relayLabel(item.relay) }}</span>
                   </div>
-                  <toolMessage v-else-if="part.type === 'tool' && (!isBrowserTool(part.tool) || part.tool.question?.permission)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
-                  <messageMarkdown v-else-if="part.type === 'text' && part.content && shownText(item, part.id)" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
-                </template>
-                <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
-                <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
-                <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
+                  <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
+                  <template v-for="part in item.parts" :key="part.id">
+                    <div v-if="part.type === 'thinking' && part.content && scope.kind !== 'bot'" class="messageReasoning">
+                      <button
+                        type="button"
+                        class="reasoningToggle"
+                        :aria-expanded="!(part.collapsed ?? true)"
+                        @click="part.collapsed = !(part.collapsed ?? true)">
+                        <component :is="(part.collapsed ?? true) ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+                        <span class="reasoningHeader">
+                          <icon-atom :size="14" />
+                          <span>思考</span>
+                          <span v-if="part.duration !== undefined" class="thinkingDuration">{{ part.duration.toFixed(1) }} 秒</span>
+                        </span>
+                      </button>
+                      <div v-if="!(part.collapsed ?? true)" class="reasoningBody">
+                        <messageMarkdown :content="part.content" :streaming="!!item.streaming" :directory="directory" />
+                      </div>
+                    </div>
+                    <toolMessage v-else-if="part.type === 'tool' && (!isBrowserTool(part.tool) || part.tool.question?.permission)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
+                    <messageMarkdown v-else-if="part.type === 'text' && part.content && shownText(item, part.id)" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
+                  </template>
+                  <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
+                  <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
+                  <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
+                </div>
               </div>
             </div>
-          </div>
-          <div v-if="!item.streaming" class="messageActions">
-            <template v-if="editingId === item.id">
-              <el-button text size="small" :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" />取消</el-button>
-              <span class="editingHint">正在下方编辑</span>
-            </template>
-            <template v-else>
-              <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" /></el-button>
-              <template v-if="item.role === 'user' && !item.relay && !item.directTo">
-                <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
+            <div v-if="!item.streaming" class="messageActions">
+              <template v-if="editingId === item.id">
+                <el-button text size="small" :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" />取消</el-button>
+                <span class="editingHint">正在下方编辑</span>
               </template>
-              <el-button v-if="!item.report" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
-            </template>
+              <template v-else>
+                <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" /></el-button>
+                <template v-if="item.role === 'user' && !item.relay && !item.directTo">
+                  <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
+                </template>
+                <el-button v-if="!item.report" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
+              </template>
+            </div>
+            <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
           </div>
-          <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
         </div>
       </div>
     </div>
-    <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="messageVirtualizer.scrollToEnd()"><icon-arrow-down :size="18" /></el-button>
+    <transition name="scrollBottomPop">
+      <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="messageVirtualizer.scrollToEnd()"><icon-arrow-down :size="18" /></el-button>
+    </transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, ref, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import browserPanel from "@coda/tool-browser/panel";
@@ -124,8 +129,9 @@ import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage } from "../types";
 import { useAgentScope } from "../scope";
 import { formatBotTime } from "@/components/bot/botState";
+import { useMessageMotion } from "./messageMotion";
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro }>();
+const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 const browserMessages = computed(() => {
@@ -193,14 +199,6 @@ const timeLabels = computed(() => {
   return labels;
 });
 
-// bot 对话里新到的消息播放入场动画。按条数增长判断，而不是按没见过的 ID：回复结束后本地消息会换成服务端的 ID，打开对话、滚动重新挂载也都不算新消息。
-// 回复中的消息由 streamingMessage 让每段内容各自入场。
-const enteringIds = shallowRef(new Set<string>());
-watch(() => displayedMessages.value.length, (count, previous) => {
-  if (scope.kind !== "bot" || count <= previous) return;
-  enteringIds.value = new Set(displayedMessages.value.slice(previous).filter(item => !item.streaming).map(item => item.id));
-});
-
 function relayLabel(relay: NonNullable<AgentMessage["relay"]>) {
   if (relay.kind === "timer") return `例行任务「${relay.name}」`;
   return relay.kind === "group" ? `群聊「${relay.name}」交来` : `${relay.name} 发来`;
@@ -222,6 +220,9 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     estimateSize: () => 240,
     overscan: 3,
     paddingStart: 12,
+    // 消息流延伸到输入区下面：末尾留出输入区的高度，最新消息仍停在输入区上方。
+    paddingEnd: props.bottomInset ?? 0,
+    scrollPaddingEnd: props.bottomInset ?? 0,
     anchorTo: "end" as const,
     followOnAppend: true,
     scrollEndThreshold: 48,
@@ -240,6 +241,13 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
   };
 }));
 const visibleMessages = computed(() => messageVirtualizer.value.getVirtualItems().map(row => ({ row, item: displayedMessages.value[row.index]! })));
+const messageTrack = ref<HTMLDivElement>();
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+// 本页发出的消息两种对话都滚到底；动效只在 bot 对话里播放。
+const { enteringIds, flyingIds, settle } = useMessageMotion({
+  list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages,
+  active: () => props.active, animated: () => scope.kind === "bot" && !reducedMotion.matches,
+});
 let messageMeasurePending = false;
 
 function measureMessage(element: Element | ComponentPublicInstance | null) {
@@ -295,18 +303,30 @@ const welcomeSuggestions = [
       scrollbar-gutter: stable;
     }
 
+    // 外层裁剪轨道的位移：变换后的内容也会计入滚动高度，不裁剪时滚动会追着位移走，动画就抵消了。
     .messageSpace {
       position: relative;
       width: 100%;
+      overflow: clip;
+
+      .messageTrack {
+        position: absolute;
+        inset: 0;
+      }
     }
 
     .scrollBottom {
       position: absolute;
       right: 16px;
-      bottom: 12px;
+      bottom: calc(var(--bottomInset, 0px) + 12px);
       z-index: 1;
       box-shadow: var(--uiShadowFloat) !important;
     }
+
+    // “回到最新消息”弹出与收起；写在视口下提高优先级，盖过按钮自带的过渡。
+    .scrollBottomPop-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpring) var(--uiEaseSpring); }
+    .scrollBottomPop-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationFast) var(--uiEaseExit); }
+    .scrollBottomPop-enter-from, .scrollBottomPop-leave-to { opacity: 0; transform: translateY(10px) scale(0.7); }
 
     .welcomeMessage {
       display: flex;
@@ -371,6 +391,14 @@ const welcomeSuggestions = [
       padding: var(--uiSpace24) 12px var(--uiSpace12);
       box-sizing: border-box;
 
+      // 开场依次弹入：招呼、卡片、每条推荐错开出现（流式生成时推荐逐条补上，也逐条入场）。
+      .introGreeting, .introCard {
+        transform-origin: left top;
+        animation: messageRise var(--uiDurationSpring) var(--uiEaseSpring) both;
+      }
+      .introCard { animation-delay: 90ms; }
+      .introStatus { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
+
       .introGreeting {
         margin: 0;
         padding: 10px 16px;
@@ -412,9 +440,11 @@ const welcomeSuggestions = [
           font-size: var(--uiFontBody);
           text-align: left;
           cursor: pointer;
-          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpring) var(--uiEaseSpring);
+          animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(160ms + var(--optionIndex, 0) * 45ms) both;
 
           &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillDefault); }
+          &:active:not(:disabled) { transform: scale(0.98); transition-duration: var(--uiDurationInstant); }
           &:focus-visible .optionKey { background: var(--uiBrandTint); color: var(--uiBrandText); }
           &:disabled { color: var(--uiTextDisabled); cursor: not-allowed; }
           &.other { color: var(--uiTextSecondary); }
@@ -481,9 +511,27 @@ const welcomeSuggestions = [
 
       .browserPreview { margin-top: 6px; }
 
-      // 动画放在行内部：行自身的 transform 是虚拟列表的定位。时长取 token，减弱动效时自动归零。
-      &.enteringMessage .chatEntry,
-      &.streamingMessage .messageContent > * { animation: messageEnter var(--uiDurationSlow) var(--uiEaseEnter); }
+      // 动画放在行内部：行自身的 transform 是虚拟列表的定位。这些类只在 bot 对话里出现；时长取 token，减弱动效时归零。
+      &.enteringMessage {
+        .chatEntry { animation: messageRise var(--uiDurationSpring) var(--uiEaseSpring) both; }
+        .messageTime { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
+        .messageActions { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) 160ms both; }
+      }
+
+      // 本页发出的消息先隐藏一帧，由 messageMotion.ts 从输入框弹出飞上去。
+      &.flyingMessage .chatEntry { opacity: 0; }
+
+      // 回复进行中，每段内容（工具行、正文、卡片）出现时各自弹入。
+      &.streamingMessage .messageContent > * {
+        transform-origin: left top;
+        animation: partRise var(--uiDurationSpring) var(--uiEaseSpring) both;
+      }
+
+      // 工具行：状态变化时图标重新挂载并弹一下，失败时整行轻轻一晃。只在回复进行中，历史消息重新挂载时不播放。
+      &.streamingMessage .botToolLine {
+        .lineIcon { animation: iconPop var(--uiDurationSpring) var(--uiEaseSpring) both; }
+        &[data-status="error"] .lineToggle { animation: lineShake 420ms var(--uiEaseOutExpo); }
+      }
 
       &.userMessage .messageActions {
         justify-content: flex-end;
@@ -501,6 +549,7 @@ const welcomeSuggestions = [
       display: flex;
       width: 100%;
       min-width: 0;
+      transform-origin: left top;
 
       .chatDetail {
         width: 100%;
@@ -536,6 +585,7 @@ const welcomeSuggestions = [
       /* 11.4 用户消息：右对齐，最大宽 85%，fillDefault 底板，圆角 md 12，内边距 8 12，字号 13/20 */
       &.user {
         justify-content: flex-end;
+        transform-origin: right bottom;
 
         .chatDetail {
           width: auto;
@@ -655,8 +705,35 @@ const welcomeSuggestions = [
   }
 }
 
-@keyframes messageEnter {
-  from { opacity: 0; transform: translateY(8px); }
+// 透明度在前段就到位，位移和缩放按弹簧走完全程（带一点回弹）。
+@keyframes messageRise {
+  0% { opacity: 0; transform: translateY(16px) scale(0.94); }
+  25% { opacity: 1; }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes partRise {
+  0% { opacity: 0; transform: translateY(10px) scale(0.96); filter: blur(2px); }
+  30% { opacity: 1; filter: none; }
+  100% { opacity: 1; filter: none; transform: none; }
+}
+
+@keyframes messageFade {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes iconPop {
+  from { opacity: 0; transform: scale(0.4) rotate(-20deg); }
+}
+
+@keyframes lineShake {
+  20% { transform: translateX(-4px); }
+  45% { transform: translateX(3px); }
+  70% { transform: translateX(-2px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agentConversation .messageRow.streamingMessage .botToolLine[data-status="error"] .lineToggle { animation: none; }
 }
 
 @keyframes streamingPulse {
