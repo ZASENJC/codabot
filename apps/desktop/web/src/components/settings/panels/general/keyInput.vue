@@ -3,7 +3,7 @@
     <el-input
       v-if="mode === 'input'"
       v-model="draft"
-      size="small"
+      class="manualInput"
       :disabled="disabled"
       :aria-label="label"
       placeholder="留空即不绑定"
@@ -35,19 +35,20 @@
           </span>
         </span>
       </button>
+      <!-- 行尾固定一个 28 的位置：可选「无需按键」时是下拉箭头（菜单里已有取消绑定），否则是清除按钮，未绑定时只占位。 -->
       <el-button
-        v-if="draft"
+        v-if="!allowNone"
         class="clearButton"
+        :style="draft ? undefined : { visibility: 'hidden' }"
         text
-        size="small"
         :icon="IconX"
-        :disabled="disabled"
+        :disabled="disabled || !draft"
         :aria-label="`清除${label}`"
         title="取消绑定"
         @click="setBinding('')" />
     </template>
     <el-dropdown v-if="allowNone" class="bindingOptions" :disabled="disabled" trigger="click" @command="setBinding" @visibleChange="optionsVisible = $event">
-      <el-button text size="small" :icon="optionsVisible ? IconChevronUp : IconChevronDown" :disabled="disabled" :aria-label="`设置${label}`" title="无需按键或取消绑定" />
+      <el-button text :icon="optionsVisible ? IconChevronUp : IconChevronDown" :disabled="disabled" :aria-label="`设置${label}`" title="无需按键或取消绑定" />
       <template #dropdown>
         <el-dropdown-menu>
           <el-dropdown-item command="None">无需按键</el-dropdown-item>
@@ -118,44 +119,78 @@ function setBinding(value: string) {
   align-items: center;
   justify-content: flex-end;
   min-width: 0;
-  gap: 2px;
+  gap: var(--uiSpace4);
+
+  .manualInput {
+    width: 160px;
+  }
 
   .recorder {
-    min-width: 64px;
+    min-width: 48px;
     max-width: 100%;
-    padding: 3px;
+    padding: var(--uiSpace2) var(--uiSpace4);
     border: 0;
-    border-radius: var(--el-border-radius-base);
+    border-radius: var(--uiRadiusSm);
     background: transparent;
-    color: var(--el-text-color-primary);
+    color: var(--uiTextPrimary);
     font: inherit;
     cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover { background: var(--el-fill-color-light); }
-    &:focus-visible, &.recording { outline: 2px solid var(--el-color-primary-light-5); }
-    &:disabled { opacity: 0.5; cursor: not-allowed; }
-    .placeholder { color: var(--el-text-color-placeholder); font-size: 12px; }
+    &:hover:not(:disabled) {
+      background: var(--uiFillSubtle);
+    }
+
+    &:focus-visible,
+    &.recording {
+      outline: 0;
+      background: var(--uiBrandTint);
+      color: var(--uiBrandText);
+
+      .placeholder {
+        color: var(--uiBrandText);
+      }
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .placeholder {
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
+
     .bindings {
       display: flex;
       flex-wrap: wrap;
       justify-content: flex-end;
-      gap: 4px;
+      gap: var(--uiSpace4);
 
       .binding {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
+        gap: var(--uiSpace4);
 
-        .separator { color: var(--el-text-color-secondary); font-size: 12px; }
+        .separator {
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+        }
+
         kbd {
-          min-width: 22px;
-          padding: 1px 5px;
-          border: 1px solid var(--el-border-color-lighter);
-          border-radius: 5px;
-          background: var(--el-fill-color-blank);
-          font: inherit;
-          font-size: 12px;
-          line-height: 22px;
+          min-width: 24px;
+          padding: var(--uiSpace2) var(--uiSpace6);
+          border: 0;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillDefault);
+          color: var(--uiTextPrimary);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+          text-align: center;
           white-space: nowrap;
         }
       }
@@ -164,17 +199,32 @@ function setBinding(value: string) {
 
   .clearButton {
     flex-shrink: 0;
-    width: 20px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
     margin: 0;
     padding: 0;
     opacity: 0;
   }
+
   .bindingOptions {
     flex-shrink: 0;
 
-    .el-button { width: 20px; padding: 0; }
+    .el-button {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+    }
   }
-  &:hover .clearButton, &:focus-within .clearButton { opacity: 1; }
+
+  &:hover .clearButton,
+  &:focus-within .clearButton {
+    opacity: 1;
+  }
+
+  @media (pointer: coarse) {
+    .clearButton {
+      opacity: 1;
+    }
+  }
 }
 </style>

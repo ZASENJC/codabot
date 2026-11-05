@@ -138,6 +138,13 @@
     >
       <div ref="securityDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
         <header class="dialogHeader">
+          <span class="dialogBadge" :data-tone="stagedTotp ? 'brand' : 'danger'" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M12 11m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M12 12l0 2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
           <h3 id="securityDialogTitle">{{ stagedTotp ? "配置双重验证" : "关闭双重验证" }}</h3>
           <button type="button" class="iconCloseButton" :disabled="busy" aria-label="关闭窗口" @click="closeSecurityModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -252,6 +259,12 @@
     >
       <div ref="recoveryDialogRef" class="dialogSurface" tabindex="-1">
         <header class="dialogHeader">
+          <span class="dialogBadge" data-tone="success" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M16.555 3.843l3.602 3.602a2.877 2.877 0 0 1 0 4.069l-2.643 2.643a2.877 2.877 0 0 1 -4.069 0l-.301 -.301l-6.558 6.558a2 2 0 0 1 -1.239 .578l-.175 .008h-1.172a1 1 0 0 1 -.993 -.883l-.007 -.117v-1.172a2 2 0 0 1 .467 -1.284l.119 -.13l.414 -.414h2v-2h2v-2l2.144 -2.144l-.301 -.301a2.877 2.877 0 0 1 0 -4.069l2.643 -2.643a2.877 2.877 0 0 1 4.069 0z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M15 9h.01" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
           <h3 id="recoveryDialogTitle">请妥善保存一次性恢复码</h3>
           <button type="button" class="iconCloseButton" aria-label="关闭对话框" @click="closeRecoveryModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -558,6 +571,20 @@ onUnmounted(() => setNavigationBlocked(false));
   color: var(--uiTextPrimary);
   font-size: 16px;
   font-weight: 600;
+}
+
+.dialogSurface form > .buttonRow {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: var(--uiSpace8);
+  margin-top: var(--uiSpace4);
+}
+
+.dialogSurface form > .buttonRow > button {
+  width: 100%;
+  min-height: 40px;
+  font-size: 14px;
 }
 
 @media (max-width: 760px) {

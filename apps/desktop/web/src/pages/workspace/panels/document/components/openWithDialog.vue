@@ -1,5 +1,9 @@
 <template>
-  <el-dialog :modelValue="visible" title="选择打开方式" width="min(520px, calc(100vw - 32px))" alignCenter appendToBody :beforeClose="cancel">
+  <el-dialog :modelValue="visible" title="选择打开方式" width="420px" alignCenter appendToBody :beforeClose="cancel">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-file aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">选择打开方式</span>
+    </template>
     <div class="openWithBody">
       <p class="resourceName" :title="resourceName">{{ resourceName }}</p>
       <el-radio-group v-model="selectedId" class="extensionOptions" aria-label="文件扩展">
@@ -22,6 +26,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, shallowRef } from "vue";
 import { ElButton, ElCheckbox, ElDialog, ElRadio, ElRadioGroup } from "element-plus";
+import { IconFile } from "@tabler/icons-vue";
 
 type ExtensionOption = { id: string; displayName: string; version: string };
 type ExtensionChoice = { id: string; makeDefault: boolean };
@@ -65,7 +70,7 @@ defineExpose({ choose });
 
   .resourceName {
     margin: 0;
-    color: var(--el-text-color-primary);
+    color: var(--uiTextPrimary);
     overflow-wrap: anywhere;
   }
 
@@ -81,6 +86,7 @@ defineExpose({ choose });
       height: auto;
       margin: 0;
       padding: 12px;
+      border-radius: var(--uiRadiusMd);
 
       :deep(.el-radio__label) {
         min-width: 0;
@@ -94,7 +100,7 @@ defineExpose({ choose });
         overflow-wrap: anywhere;
 
         .optionName { font-weight: 500; }
-        .optionDetails { color: var(--el-text-color-secondary); font-size: 12px; }
+        .optionDetails { color: var(--uiTextSecondary); font-size: 12px; }
       }
     }
   }

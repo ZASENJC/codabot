@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" title="工作台节点搜索" width="min(480px, calc(100vw - 32px))" alignCenter appendToBody @opened="searchInput?.focus()">
+  <el-dialog v-model="visible" title="工作台节点搜索" width="420px" alignCenter appendToBody @opened="searchInput?.focus()">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-search aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">工作台节点搜索</span>
+    </template>
     <div class="nodeSearch">
       <el-input
         ref="searchInput"
@@ -103,20 +107,23 @@ defineExpose({ open });
       justify-content: space-between;
       gap: 12px;
       width: 100%;
-      padding: 10px 12px;
+      min-height: 34px;
+      padding: 6px var(--uiMenuItemPaddingX);
       border: 0;
-      border-radius: var(--el-border-radius-base);
+      border-radius: var(--uiRadiusMd);
       background: transparent;
-      color: var(--el-text-color-primary);
+      color: var(--uiTextPrimary);
       font: inherit;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
       text-align: left;
       cursor: pointer;
 
-      &[aria-selected="true"] { background: var(--el-color-primary-light-9); }
+      &:hover, &[aria-selected="true"] { background: var(--uiFillDefault); }
       .nodeLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .nodeType { flex-shrink: 0; color: var(--el-text-color-secondary); font-size: 12px; }
+      .nodeType { flex-shrink: 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
     }
-    .empty { margin: 24px 0; color: var(--el-text-color-secondary); text-align: center; }
+    .empty { margin: 24px 0; color: var(--uiTextSecondary); text-align: center; }
   }
 }
 </style>

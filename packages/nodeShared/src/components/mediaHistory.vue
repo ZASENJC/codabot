@@ -1,6 +1,10 @@
 <template>
   <el-button :icon="IconHistory" :disabled="disabled" text title="历史记录" aria-label="历史记录" @click.stop="visible = true">历史记录</el-button>
-  <el-dialog v-model="visible" :title="`${mediaType === 'image' ? '图片' : '视频'}历史记录`" width="min(760px, calc(100vw - 32px))" appendToBody destroyOnClose>
+  <el-dialog v-model="visible" :title="`${mediaType === 'image' ? '图片' : '视频'}历史记录`" width="520px" alignCenter appendToBody destroyOnClose>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-history /></span>
+      <span :id="titleId" :class="titleClass">{{ `${mediaType === 'image' ? '图片' : '视频'}历史记录` }}</span>
+    </template>
     <div v-loading="loading" class="mediaHistory nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop>
       <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
       <el-empty v-else-if="!loading && !items.length" description="暂无历史记录" />
@@ -119,15 +123,15 @@ function selectOutput() {
 
 <style scoped lang="scss">
 .mediaHistory {
-  min-height: 300px;
+  min-height: 220px;
 
   .historyContent {
     display: grid;
-    grid-template-columns: minmax(140px, 1fr) minmax(0, 2fr);
-    gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
 
     .historyList {
-      height: 360px;
+      max-height: 160px;
       overflow: auto;
 
       .historyItem {
@@ -153,12 +157,12 @@ function selectOutput() {
     .historyPreview {
       display: grid;
       place-items: center;
-      height: 360px;
+      height: 240px;
       min-width: 0;
       background: var(--el-fill-color-light);
       border-radius: var(--el-border-radius-base);
 
-      img, video { width: 100%; max-height: 360px; object-fit: contain; }
+      img, video { width: 100%; max-height: 240px; object-fit: contain; }
     }
   }
 

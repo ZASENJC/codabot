@@ -645,11 +645,15 @@
       <el-dialog
         v-model="firstOpenDialogVisible"
         title="已自动检测并启用本地 DSH"
-        width="min(480px, calc(100vw - 32px))"
+        width="420px"
         alignCenter
         appendToBody
         :closeOnClickModal="false"
         @close="acknowledgeFirstOpen">
+        <template #header="{ titleId, titleClass }">
+          <span class="dialogBadge" data-tone="success"><icon-check aria-hidden="true" /></span>
+          <span :id="titleId" :class="titleClass">已自动检测并启用本地 DSH</span>
+        </template>
         <div class="dshDialogBody">
           <div class="envInfoCard">
             <div class="envInfoRow">
@@ -670,22 +674,27 @@
           </div>
         </div>
         <template #footer>
-          <div class="dialogFooterActions">
-            <el-button @click="switchToManualLocate">手动定位其他路径</el-button>
-            <el-button type="primary" @click="confirmFirstOpen">开始使用</el-button>
-          </div>
+          <el-button @click="switchToManualLocate">手动定位其他路径</el-button>
+          <el-button type="primary" @click="confirmFirstOpen">开始使用</el-button>
         </template>
       </el-dialog>
 
       <el-dialog
         v-model="envSetupDialogVisible"
         :title="envInfo.installed ? '本地 DeepSeek Harness 环境' : '未检测到本地 DeepSeek Harness'"
-        width="min(560px, calc(100vw - 32px))"
+        width="520px"
         alignCenter
         appendToBody
         :closeOnClickModal="envInfo.installed"
         :closeOnPressEscape="envInfo.installed"
         :showClose="envInfo.installed">
+        <template #header="{ titleId, titleClass }">
+          <span class="dialogBadge" :data-tone="envInfo.installed ? 'info' : 'warning'">
+            <icon-settings v-if="envInfo.installed" aria-hidden="true" />
+            <icon-alert-circle v-else aria-hidden="true" />
+          </span>
+          <span :id="titleId" :class="titleClass">{{ envInfo.installed ? "本地 DeepSeek Harness 环境" : "未检测到本地 DeepSeek Harness" }}</span>
+        </template>
         <div class="dshDialogBody">
           <template v-if="envInfo.installed">
             <div class="envInfoCard">
@@ -773,11 +782,9 @@
         </div>
 
         <template #footer>
-          <div class="dialogFooterActions">
-            <el-button v-if="!envInfo.installed" @click="safeGoHome">{{ embeddedName ? "返回工作台" : "退出回首页" }}</el-button>
-            <el-button :loading="inspectingEnv" @click="recheckEnvironment">重新检测环境</el-button>
-            <el-button v-if="envInfo.installed" type="primary" @click="envSetupDialogVisible = false">完成</el-button>
-          </div>
+          <el-button v-if="!envInfo.installed" @click="safeGoHome">{{ embeddedName ? "返回工作台" : "退出回首页" }}</el-button>
+          <el-button :loading="inspectingEnv" @click="recheckEnvironment">重新检测环境</el-button>
+          <el-button v-if="envInfo.installed" type="primary" @click="envSetupDialogVisible = false">完成</el-button>
         </template>
       </el-dialog>
 
@@ -785,9 +792,13 @@
         v-model="accountDialogVisible"
         class="accountLoginDialog"
         title="账号登录"
-        width="min(460px, calc(100vw - 32px))"
+        width="420px"
         alignCenter
         appendToBody>
+        <template #header="{ titleId, titleClass }">
+          <span class="dialogBadge" data-tone="brand"><icon-user aria-hidden="true" /></span>
+          <span :id="titleId" :class="titleClass">账号登录</span>
+        </template>
         <accountPanel v-if="accountDialogVisible" @authenticated="onAccountAuthenticated" @openProviders="onAccountDialogOpenProviders" />
       </el-dialog>
 
@@ -3492,8 +3503,12 @@ onUnmounted(() => {
 
     .locateInputRow {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: var(--uiSpace8);
+
+      .el-input { flex: 1; min-width: 180px; }
+      .el-button { margin: 0; }
     }
 
     .locateErrorBox {
@@ -3507,13 +3522,6 @@ onUnmounted(() => {
       font-size: var(--uiFontLabel);
     }
   }
-}
-
-.dialogFooterActions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--uiSpace8);
 }
 
 .spinIcon {

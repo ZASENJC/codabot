@@ -2,15 +2,18 @@
   <el-dialog
     v-model="visible"
     :title="actionLabels[action]"
-    :width="action === 'trim' ? '760px' : '520px'"
-    :top="action === 'trim' ? '6vh' : '15vh'"
+    :width="action === 'trim' ? '520px' : '300px'"
+    alignCenter
     appendToBody
     destroyOnClose
     :closeOnClickModal="!processing"
     :closeOnPressEscape="!processing"
     :showClose="!processing"
-    @closed="clearPreview"
-    :style="{ maxWidth: 'calc(100vw - 24px)', maxHeight: 'calc(94vh - 12px)', overflow: 'auto' }">
+    @closed="clearPreview">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-movie /></span>
+      <span :id="titleId" :class="titleClass">{{ actionLabels[action] }}</span>
+    </template>
     <div class="videoActionPanel nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop>
       <template v-if="action === 'trim'">
         <video ref="preview" class="clipPreview" :src="src" controls playsinline preload="metadata" aria-label="截取片段预览" @loadedmetadata="readDuration" @timeupdate="readTime" @play="playSelection" @error="duration = 0" />
@@ -68,11 +71,11 @@
         <el-progress :percentage="100" :indeterminate="true" :showText="false" />
         <span>{{ cancelling ? '正在取消并清理文件…' : '正在处理视频…' }}</span>
       </div>
-      <div class="panelActions">
-        <el-button :disabled="cancelling" @click="processing ? cancel() : visible = false">{{ processing ? '取消处理' : '取消' }}</el-button>
-        <el-button type="primary" :loading="processing" :disabled="disabled || !file || (action === 'trim' && !validRange)" @click="run">{{ actionLabels[action] }}</el-button>
-      </div>
     </div>
+    <template #footer>
+      <el-button :disabled="cancelling" @click="processing ? cancel() : visible = false">{{ processing ? '取消处理' : '取消' }}</el-button>
+      <el-button type="primary" :loading="processing" :disabled="disabled || !file || (action === 'trim' && !validRange)" @click="run">{{ actionLabels[action] }}</el-button>
+    </template>
   </el-dialog>
 </template>
 
@@ -80,6 +83,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow, type Node } from "@vue-flow/core";
 import { ElButton, ElDialog, ElMessage, ElProgress } from "element-plus";
+import { IconMovie } from "@tabler/icons-vue";
 import { useNodeFiles, useNodeFfmpeg, useNodeEvent, type WorkspaceFiles, type NodeMediaValue } from "@coda/nodes-scaffold/runtime";
 import { showNodeError } from "@coda/node-shared/showNodeError";
 import { processVideo } from "../videoProcessing";
@@ -531,10 +535,9 @@ async function process() {
   .processingStatus {
     display: grid;
     gap: 10px;
-    margin: 16px 0;
+    margin: 16px 0 0;
     span { color: var(--el-text-color-secondary); font-size: 13px; }
   }
-  .panelActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
   @media (max-width: 560px) {
     .clipTimeline {
       padding-inline: 8px;

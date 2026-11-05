@@ -1,5 +1,10 @@
 <template>
-  <el-dialog v-model="visible" title="拉片报告" width="min(1040px, calc(100vw - 32px))" alignCenter appendToBody destroyOnClose>
+  <el-dialog v-model="visible" title="拉片报告" width="600px" alignCenter appendToBody destroyOnClose>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-movie /></span>
+      <span :id="titleId" :class="titleClass">拉片报告</span>
+      <span class="dialogSubtitle">{{ result.scenes.length }} 个镜头 · {{ formatSceneTime(result.duration) }}</span>
+    </template>
     <div class="analysisReport nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop>
       <div class="reportToolbar">
         <div class="reportFacts">
@@ -174,22 +179,25 @@ watch(() => props.result.overview, overview => {
   }
 
   .sceneLayout {
+    --sceneListHeight: 148px;
+    --sceneDetailHeight: min(44vh, 420px);
     display: grid;
-    grid-template-columns: 214px minmax(0, 1fr);
-    gap: 20px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
 
     .sceneNavigation {
-      border-right: 1px solid var(--el-border-color-lighter);
+      border-bottom: 1px solid var(--el-border-color-lighter);
 
       .sceneList {
         display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
         align-content: start;
         gap: 6px;
-        padding-right: 12px;
+        padding: 0 8px 10px 0;
 
         .sceneItem {
           min-width: 0;
-          padding: 12px 10px;
+          padding: 10px;
           border: 1px solid transparent;
           border-radius: var(--el-border-radius-base);
           background: transparent;
@@ -216,10 +224,10 @@ watch(() => props.result.overview, overview => {
     .sceneDetailScroll { min-width: 0; }
 
     .sceneDetail {
-      padding: 0 12px 4px 0;
+      padding: 0 8px 4px 0;
 
       .sceneHeading {
-        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 2px 0 16px;
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 0 0 12px;
         .sceneTitle {
           h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
           > span { color: var(--el-text-color-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -230,7 +238,7 @@ watch(() => props.result.overview, overview => {
         display: flex;
         align-items: center;
         justify-content: center;
-        height: min(460px, calc(56vh - 72px));
+        height: min(320px, calc(44vh - 72px));
         min-height: 160px;
         overflow: hidden;
         border: 0;
@@ -241,10 +249,10 @@ watch(() => props.result.overview, overview => {
         .previewMessage { margin: 0; padding: 24px; text-align: center; color: var(--el-text-color-secondary); font-size: 13px; }
       }
 
-      &.hasAnnotation .previewStage { height: clamp(180px, 34vh, 340px); }
+      &.hasAnnotation .previewStage { height: clamp(180px, 28vh, 260px); }
 
       .sceneAnnotation {
-        margin-top: 20px;
+        margin-top: 16px;
         overflow-wrap: anywhere;
 
         .annotationFacts {
@@ -253,8 +261,8 @@ watch(() => props.result.overview, overview => {
         }
         p { margin: 0; font-size: 14px; line-height: 1.8; white-space: pre-wrap; }
         .movementDetail {
-          display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: baseline; gap: 12px;
-          margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter);
+          display: flex; flex-direction: column; gap: 6px;
+          margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter);
           .detailLabel { font-size: 12px; color: var(--el-text-color-secondary); }
         }
       }
@@ -262,48 +270,19 @@ watch(() => props.result.overview, overview => {
   }
 
   .overviewBody {
-    padding: 2px 16px 8px 0;
+    padding: 2px 8px 8px 0;
     overflow-wrap: anywhere;
 
     h3 { margin: 0; color: var(--el-text-color-primary); font-size: 14px; font-weight: 600; }
     p { margin: 0; font-size: 14px; line-height: 1.9; white-space: pre-wrap; }
     .overviewLead {
-      padding: 0 0 24px;
-      h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+      padding: 0 0 20px;
+      h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
     }
     .overviewSection {
-      display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 20px;
-      padding: 22px 0; border-top: 1px solid var(--el-border-color-lighter);
-      h3 { padding-top: 4px; }
-      .focusQuestion { margin-bottom: 12px; padding-left: 12px; border-left: 2px solid var(--el-border-color); color: var(--el-text-color-secondary); }
-    }
-  }
-
-  @media (max-width: 640px) {
-    .sceneLayout {
-      grid-template-columns: 144px minmax(0, 1fr);
-      gap: 12px;
-      .sceneNavigation .sceneList {
-        padding-right: 8px;
-        .sceneItem { padding: 10px 8px; .sceneRange { white-space: normal; line-height: 1.6; } }
-      }
-      .sceneDetail { padding-right: 8px; .sceneHeading { margin-top: 0; } }
-    }
-    .overviewBody .overviewSection { grid-template-columns: 1fr; gap: 10px; }
-  }
-
-  @media (max-width: 520px) {
-    --sceneListHeight: 112px;
-    --sceneDetailHeight: min(44vh, 380px);
-
-    .sceneLayout {
-      grid-template-columns: minmax(0, 1fr);
-      .sceneNavigation {
-        border-right: 0;
-        border-bottom: 1px solid var(--el-border-color-lighter);
-        .sceneList { grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); padding: 0 8px 10px 0; }
-      }
-      .sceneDetail .previewStage { height: min(300px, calc(44vh - 72px)); }
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+      padding: 18px 0; border-top: 1px solid var(--el-border-color-lighter);
+      .focusQuestion { margin-bottom: 10px; padding-left: 12px; border-left: 2px solid var(--el-border-color); color: var(--el-text-color-secondary); }
     }
   }
 }

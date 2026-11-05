@@ -1,7 +1,12 @@
 <template>
-  <el-dialog v-model="visible" class="relayDialog" title="接力" width="min(520px, calc(100vw - 32px))" alignCenter appendToBody @open="refresh">
+  <el-dialog v-model="visible" class="relayDialog" title="接力" width="420px" alignCenter appendToBody @open="refresh">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-device-desktop aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">接力</span>
+      <span class="dialogSubtitle">打开我的电脑上的项目</span>
+    </template>
     <div v-loading="loading" class="deviceList" :aria-busy="loading">
-      <p v-if="!loading && !devices.length" class="relayEmpty">暂无在线电脑，请在电脑上登录同一账号。</p>
+      <p v-if="!loading && !devices.length" class="dialogMessage">暂无在线电脑，请在电脑上登录同一账号。</p>
       <div v-for="device in devices" :key="device.id" class="deviceRow">
         <icon-device-desktop :size="20" aria-hidden="true" />
         <span class="deviceInfo">
@@ -76,8 +81,6 @@ async function toggle(device: Device, enabled: boolean) {
   flex-direction: column;
   gap: 8px;
   min-height: 48px;
-
-  .relayEmpty { margin: 0; color: var(--uiTextSecondary); font-size: 13px; line-height: 20px; }
 
   .deviceRow {
     display: flex;

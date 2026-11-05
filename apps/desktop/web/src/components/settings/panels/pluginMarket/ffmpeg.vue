@@ -1,25 +1,38 @@
 <template>
   <div class="ffmpegPanel">
-    <el-card class="downloadCard" shadow="never">
-      <div class="componentHeader">
-        <div class="componentTitle">
-          <h3><icon-movie :size="18" aria-hidden="true" />FFmpeg</h3>
-          <el-tag :type="statusError ? 'danger' : busy || loading ? 'info' : ready ? 'success' : 'warning'" >
-            {{ statusError ? '检测失败' : busy ? phaseLabels[download.phase] : loading ? '检测中' : ready ? '已就绪' : '待配置' }}
-          </el-tag>
-        </div>
-        <el-button  :icon="IconRefresh" :loading="loading" :disabled="saving || submitting" @click="refreshStatus">重新检测</el-button>
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span class="settingRowTitle">环境状态</span>
+        <span v-if="status" class="settingRowDesc">版本 {{ status.version }} · {{ status.platform }} / {{ status.arch }} · {{ status.target }}</span>
+        <code v-if="status?.directory" class="settingRowDesc toolPath">{{ status.directory }}</code>
       </div>
-      <el-alert v-if="statusError" :title="statusError" type="error" :closable="false" showIcon />
-      <div class="downloadHeader">
-        <span>下载线路</span>
-        <el-text v-if="status" type="info" >{{ availableSourceCount }} 条可用线路</el-text>
+      <div class="settingRowControl">
+        <span class="statusBadge" :data-tone="statusError ? 'danger' : busy || loading ? 'info' : ready ? 'success' : 'warning'">
+          {{ statusError ? '检测失败' : busy ? phaseLabels[download.phase] : loading ? '检测中' : ready ? '已就绪' : '待配置' }}
+        </span>
+        <el-button :icon="IconRefresh" :loading="loading" :disabled="saving || submitting" @click="refreshStatus">重新检测</el-button>
       </div>
-      <div class="downloadActions">
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span class="settingRowTitle">下载线路</span>
+        <span class="settingRowDesc">
+          <template v-if="status">{{ availableSourceCount }} 条可用线路。</template>
+          <template v-if="selectedSource">
+            下载较慢时，可取消后切换线路。
+            <a class="sourceLink" :href="selectedSource.homepage" target="_blank" rel="noopener noreferrer">
+              来源网站
+              <icon-external-link :size="12" aria-hidden="true" />
+            </a>
+          </template>
+        </span>
+      </div>
+      <div class="settingRowControl downloadActions">
         <el-select
           :modelValue="config.source"
+          class="sourceSelect"
           :disabled="!status || loading || saving || busy || submitting"
-          
           filterable
           placeholder="选择下载线路"
           aria-label="FFmpeg 下载源"
@@ -31,55 +44,58 @@
             </el-option>
           </el-option-group>
         </el-select>
-        <el-button  type="primary" :icon="IconDownload" :loading="submitting || busy" :disabled="!canDownload" @click="submitDownload('download')">
+        <el-button :icon="IconDownload" :loading="submitting || busy" :disabled="!canDownload" @click="submitDownload('download')">
           {{ busy ? phaseLabels[download.phase] : download.phase === 'error' ? '重试安装' : downloaded || download.phase === 'completed' ? '重新安装' : '下载并安装' }}
         </el-button>
-        <el-button v-if="busy && download.phase !== 'installing'"  :disabled="submitting" @click="submitDownload('cancel')">取消</el-button>
+        <el-button v-if="busy && download.phase !== 'installing'" :disabled="submitting" @click="submitDownload('cancel')">取消</el-button>
       </div>
-      <div v-if="selectedSource" class="sourceHint">
-        <span>下载较慢时，可取消后切换线路。</span>
-        <el-link :href="selectedSource.homepage" target="_blank" rel="noopener noreferrer" :underline="false" type="primary">来源网站<icon-external-link :size="12" aria-hidden="true" /></el-link>
+    </div>
+
+    <div v-if="download.phase !== 'idle'" class="downloadProgress" aria-live="polite">
+      <div class="progressHeader">
+        <span>{{ phaseLabels[download.phase] }}<template v-if="busy && download.file && download.phase !== 'installing'"> · 组件 {{ download.file === 'ffprobe' ? '2' : '1' }}/2</template></span>
+        <span v-if="download.received || download.total">{{ formatBytes(download.received) }}{{ download.total ? ` / ${formatBytes(download.total)}` : '' }}</span>
       </div>
-      <el-alert v-if="status && !status.supported" :title="isMobile && !isRemoteMobile ? '移动端暂不提供 FFmpeg 下载，未配置 FFmpeg 时无法执行依赖它的音视频处理。' : '当前平台暂不提供下载，请在高级设置中使用系统安装版。'" type="warning" :closable="false" showIcon />
-      <el-alert v-if="config.mode === 'system'" title="当前使用系统安装版，可在高级设置中切换。" type="info" :closable="false" showIcon />
-      <div v-if="download.phase !== 'idle'" class="downloadProgress" aria-live="polite">
-        <div class="progressHeader">
-          <span>{{ phaseLabels[download.phase] }}<template v-if="busy && download.file && download.phase !== 'installing'"> · 组件 {{ download.file === 'ffprobe' ? '2' : '1' }}/2</template></span>
-          <span v-if="download.received || download.total">{{ formatBytes(download.received) }}{{ download.total ? ` / ${formatBytes(download.total)}` : '' }}</span>
-        </div>
-        <el-progress
-          :percentage="busy && !download.total ? 50 : percentage"
-          :showText="!busy || !!download.total"
-          :indeterminate="busy && !download.total"
-          :status="download.phase === 'error' ? 'exception' : download.phase === 'completed' ? 'success' : undefined" />
-      </div>
-      <el-alert v-if="operationError || download.error" :title="operationError || download.error" type="error" :closable="false" showIcon />
-    </el-card>
+      <el-progress
+        :percentage="busy && !download.total ? 50 : percentage"
+        :showText="!busy || !!download.total"
+        :indeterminate="busy && !download.total"
+        :status="download.phase === 'error' ? 'exception' : download.phase === 'completed' ? 'success' : undefined" />
+    </div>
+
+    <el-alert v-if="statusError" :title="statusError" type="error" :closable="false" showIcon />
+    <el-alert v-if="status && !status.supported" :title="isMobile && !isRemoteMobile ? '移动端暂不提供 FFmpeg 下载，未配置 FFmpeg 时无法执行依赖它的音视频处理。' : '当前平台暂不提供下载，请在高级设置中使用系统安装版。'" type="warning" :closable="false" showIcon />
+    <el-alert v-if="config.mode === 'system'" title="当前使用系统安装版，可在高级设置中切换。" type="info" :closable="false" showIcon />
+    <el-alert v-if="operationError || download.error" :title="operationError || download.error" type="error" :closable="false" showIcon />
 
     <el-collapse class="advancedSettings">
       <el-collapse-item title="高级设置" name="advanced">
-        <el-form labelPosition="top" >
-          <el-form-item label="运行方式">
-            <el-select :modelValue="config.mode" :disabled="loading || saving || busy || submitting" aria-label="FFmpeg 运行方式" @change="(mode) => updateConfig({ mode })">
+        <div class="settingRow">
+          <div class="settingRowText">
+            <span class="settingRowTitle">运行方式</span>
+            <span class="settingRowDesc">{{ modeDescriptions[config.mode] }}</span>
+          </div>
+          <div class="settingRowControl">
+            <el-select class="modeSelect" :modelValue="config.mode" :disabled="loading || saving || busy || submitting" aria-label="FFmpeg 运行方式" @change="(mode) => updateConfig({ mode })">
               <el-option label="自动选择" value="auto" />
               <el-option label="使用下载版" value="download" />
               <el-option label="使用系统安装版" value="system" />
             </el-select>
-            <p class="description">{{ modeDescriptions[config.mode] }}</p>
-          </el-form-item>
-        </el-form>
+          </div>
+        </div>
         <template v-if="status">
-          <p class="description">运行环境：{{ status.platform }} / {{ status.arch }}</p>
-          <p class="description">下载版本：{{ status.version }} · {{ status.target }}</p>
-          <code class="toolPath">{{ status.directory }}</code>
-          <div v-for="name in toolNames" :key="name" class="toolInfo">
-            <strong>{{ name }}</strong>
-            <el-tag :type="status.tools[name].version ? 'success' : 'info'"  effect="plain">
-              {{ status.tools[name].version ? (status.tools[name].origin === 'download' ? '下载版' : '系统安装版') : '不可用' }}
-            </el-tag>
-            <p v-if="status.tools[name].version" class="description">{{ status.tools[name].version }}</p>
-            <code v-if="status.tools[name].path" class="toolPath">{{ status.tools[name].path }}</code>
-            <p v-if="status.tools[name].error" class="description">{{ status.tools[name].error }}</p>
+          <div v-for="name in toolNames" :key="name" class="settingRow">
+            <div class="settingRowText">
+              <span class="settingRowTitle">{{ name }}</span>
+              <span v-if="status.tools[name].version" class="settingRowDesc">{{ status.tools[name].version }}</span>
+              <code v-if="status.tools[name].path" class="settingRowDesc toolPath">{{ status.tools[name].path }}</code>
+              <span v-if="status.tools[name].error" class="settingRowDesc toolError">{{ status.tools[name].error }}</span>
+            </div>
+            <div class="settingRowControl">
+              <span class="settingTag">
+                {{ status.tools[name].version ? (status.tools[name].origin === 'download' ? '下载版' : '系统安装版') : '不可用' }}
+              </span>
+            </div>
           </div>
         </template>
       </el-collapse-item>
@@ -92,7 +108,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
-import { IconDownload, IconRefresh } from "@tabler/icons-vue";
+import { IconDownload, IconExternalLink, IconRefresh } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
 
 type FfmpegConfig = { mode: "auto" | "download" | "system"; source: string };
@@ -250,129 +266,132 @@ onBeforeUnmount(stopReading);
 
 <style lang="scss" scoped>
 .sourceOption {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  align-items: center;
-  gap: 20px;
-  padding: 0 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--uiSpace4) var(--uiSpace12);
 
-  .sourceLabel, .sourceDescription {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .sourceLabel {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .sourceDescription {
-    text-align: right;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
+    min-width: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
     font-weight: 400;
+    line-height: var(--uiLineLabel);
+    overflow-wrap: anywhere;
   }
 }
 
 .ffmpegPanel {
-  .description {
-    margin: 6px 0 0;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
+  min-width: 0;
+
+  .statusBadge {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--uiSpace2) var(--uiSpace8);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    font-weight: 500;
+    line-height: var(--uiLineCaption);
+    white-space: nowrap;
+
+    &[data-tone="success"] {
+      background: var(--uiSuccessTint);
+      color: var(--uiSuccessText);
+    }
+
+    &[data-tone="warning"] {
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
+    }
+
+    &[data-tone="danger"] {
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+    }
+
+    &[data-tone="info"] {
+      background: var(--uiInfoTint);
+      color: var(--uiInfoText);
+    }
   }
 
-  .downloadCard {
-    :deep(.el-card__body) { padding: 12px; }
+  .sourceLink {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace2);
+    color: var(--uiBrandText);
+    text-decoration: none;
 
-    .componentHeader, .downloadHeader, .progressHeader {
+    &:hover,
+    &:focus-visible {
+      outline: 0;
+      text-decoration: underline;
+    }
+  }
+
+  .downloadActions {
+    flex: 1 1 260px;
+
+    .sourceSelect {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+
+    .el-button {
+      margin-left: 0;
+    }
+  }
+
+  .modeSelect {
+    width: 180px;
+    max-width: 100%;
+  }
+
+  .toolPath {
+    font-family: var(--uiFontMono);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .toolError {
+    color: var(--uiDangerText);
+  }
+
+  .downloadProgress {
+    margin: var(--uiSpace8) 0 var(--uiSpace12);
+
+    .progressHeader {
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .componentHeader {
-      gap: 12px;
-
-      .componentTitle {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-
-        h3 {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          margin: 0;
-          font-size: 14px;
-          font-weight: 600;
-        }
-      }
-    }
-
-    .downloadHeader {
-      margin-top: 16px;
-      color: var(--el-text-color-regular);
-      font-size: 13px;
-    }
-
-    .downloadActions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 8px;
-
-      .el-select { flex: 1 1 200px; min-width: 0; }
-      .el-button { margin-left: 0; }
-    }
-
-    .sourceHint {
-      display: flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 4px 12px;
-      margin-top: 10px;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
-      line-height: 1.6;
-
-      .el-link { font-size: inherit; }
-    }
-
-    .downloadProgress {
-      margin-top: 16px;
-
-      .progressHeader {
-        margin-bottom: 8px;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
-      }
+      gap: var(--uiSpace8);
+      margin-bottom: var(--uiSpace8);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
     }
   }
 
   .advancedSettings {
     --el-collapse-border-color: transparent;
-    margin-top: 10px;
+    margin-top: var(--uiSpace4);
 
-    .el-form { margin-top: 8px; }
-
-    .toolInfo {
-      margin-top: 16px;
-      font-size: 13px;
-
-      strong { margin-right: 12px; }
-    }
-
-    .toolPath {
-      display: block;
-      margin-top: 8px;
-      color: var(--el-text-color-regular);
-      font-size: 12px;
-      overflow-wrap: anywhere;
-      user-select: text;
+    :deep(.el-collapse-item__content) {
+      padding-bottom: 0;
     }
   }
 
-  .el-alert { margin: 12px 0; }
+  .el-alert {
+    margin: var(--uiSpace12) 0;
+  }
 }
 </style>

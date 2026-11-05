@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" title="快速打开" width="min(620px, 94vw)" top="12vh" :closeOnClickModal="false" @closed="cancel" @opened="input?.focus()">
+  <el-dialog v-model="visible" title="快速打开" width="520px" alignCenter appendToBody :closeOnClickModal="false" @closed="cancel" @opened="input?.focus()">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-search aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">快速打开</span>
+    </template>
     <div class="quickOpen" @keydown.down.prevent="step(1)" @keydown.up.prevent="step(-1)" @keydown.enter.prevent="choose(selected)">
       <el-input ref="input" v-model="query" placeholder="输入文件路径或节点名称" aria-label="快速打开文件" clearable />
       <p class="status" role="status">{{ loading ? '正在读取工作区…' : `已找到 ${entries.length} 个文件与节点` }}{{ results.length > 100 ? '，仅展示前 100 个匹配，请缩小范围' : '' }}</p>
@@ -17,6 +21,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { InputInstance } from "element-plus";
+import { IconSearch } from "@tabler/icons-vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
 import { documentError } from "../documentSession";
@@ -100,15 +105,35 @@ defineExpose({ open });
 
 <style scoped lang="scss">
 .quickOpen {
-  .status { color: var(--el-text-color-secondary); font-size: 12px; }
+  .status {
+    margin: 8px 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
   .resultList {
-    max-height: 50vh; overflow: auto; margin-top: 8px;
+    max-height: 50vh;
+    overflow: auto;
+    margin-top: 8px;
     .resultItem {
-      display: flex; align-items: center; gap: 8px; width: 100%; border: 0; padding: 9px; text-align: left; background: transparent; color: var(--el-text-color-primary); cursor: pointer;
-      &.selected, &:hover { background: var(--el-fill-color); }
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace8);
+      width: 100%;
+      min-height: 34px;
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      padding: 6px var(--uiMenuItemPaddingX);
+      text-align: left;
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      cursor: pointer;
+      &.selected, &:hover { background: var(--uiFillDefault); }
       img { width: 16px; height: 16px; object-fit: contain; }
       .label { flex-shrink: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-secondary); }
+      small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--uiTextSecondary); }
     }
   }
 }

@@ -27,7 +27,7 @@
 - [多用户后端](./cloudRuntime.md)：云端对象存储与多用户运行；身份与计费部分已由 Cloud SSO 规则取代，其余旧双站点内容仅作历史记录。
 - [双端模块边界](./moduleBoundaries.md)：共享核心与轻量在线版、完整客户端的组装边界。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)：固定通用端口与独立兼容层 `@coda/providers/compat`。
-- [Coda Bot 设计规范 v1.0（定稿）](<./Coda Bot 设计规范 v1.0（定稿）.pdf>)：`apps/sso/web` 与 `apps/lite/web` 的前端设计规范。
+- [Coda Bot 设计规范 v1.1](./designSystem.md)：三个前端（桌面、SSO、工作台）共用的设计规范；v1.0 定稿 PDF 已归档。
 
 ## 归档（`archive/`）
 
@@ -37,6 +37,7 @@
 - [四大核心解耦规划与执行](./archive/coreRefactorPlan.md)：分阶段进度；阶段 7 进行中，阶段 10 等待决定，其余阶段已完成。
 - [SSO 整改实施规范](./archive/ssoRemediationPlan.md)：整改清单；2026-11-05 核对 41 项中 34 项已落地、7 项部分落地。
 - [AITREEZ 伙伴授权与站点计费对接方案](./archive/aitreezPartnerAuthorizationPlan.md)：siteA 伙伴授权与计费对接设计。
+- [设计规范 v1.0（定稿）](./archive/designSystemV1.0.pdf)：已由 [v1.1](./designSystem.md) 取代（2026-11-06），PDF 导出在 §15.2 处截断。
 - [`superpowers/`](./archive/superpowers/)：实施计划（`plans/`）与设计稿（`specs/`），状态以各文件开头为准；`toneMusic*` 沿用外部项目名。
 
 ## 应用与包说明
@@ -83,12 +84,13 @@ docs/
   cloudRuntime.md            多用户后端（部分已被 Cloud SSO 取代）
   moduleBoundaries.md        双端模块边界
   mediaCompatibilityLayer.md 视频与音频兼容层规范
-  Coda Bot 设计规范 v1.0（定稿）.pdf 前端设计规范
+  designSystem.md            前端设计规范 v1.1
   archive/                   历史设计与分阶段计划
     dualSiteIdentityDesign.md
     coreRefactorPlan.md
     ssoRemediationPlan.md
     aitreezPartnerAuthorizationPlan.md
+    designSystemV1.0.pdf     设计规范 v1.0 定稿（导出缺 §15.3 以后）
     superpowers/             实施计划（plans/）与设计稿（specs/）
 ```
 

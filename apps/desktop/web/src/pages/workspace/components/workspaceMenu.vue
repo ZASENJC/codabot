@@ -21,8 +21,12 @@
         </el-button>
       </div>
     </el-card>
-    <el-dialog v-model="exitVisible" title="退出项目" width="360px" alignCenter appendToBody>
-      <span>{{ translate("退出项目") }}?</span>
+    <el-dialog v-model="exitVisible" :title="translate('退出项目')" width="300px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="warning"><icon-logout aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">{{ translate("退出项目") }}</span>
+      </template>
+      <p class="dialogMessage">{{ translate("退出项目") }}?</p>
       <template #footer>
         <el-button @click="exitVisible = false">取消</el-button>
         <el-button type="primary" :loading="leaving" @click="exitProject">退出项目</el-button>

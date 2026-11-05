@@ -130,7 +130,14 @@
       @changeHarness="workModule = $event" />
     <floatingAgent v-if="hostCapabilities.agent" v-show="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <settings v-model="settingsVisible" />
-    <el-dialog v-model="contactVisible" :title="contactInfo.title" width="min(360px, calc(100vw - 32px))" alignCenter appendToBody>
+    <el-dialog v-model="contactVisible" :title="contactInfo.title" width="300px" alignCenter appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="brand">
+          <icon-brand-wechat v-if="contactType === 'community'" aria-hidden="true" />
+          <icon-briefcase v-else aria-hidden="true" />
+        </span>
+        <span :id="titleId" :class="titleClass">{{ contactInfo.title }}</span>
+      </template>
       <div class="contactContent">
         <qrCode
           :value="contactInfo.url"
@@ -141,7 +148,7 @@
           borderless
           role="img"
           :aria-label="`${contactInfo.title}二维码`" />
-        <p class="contactTip">{{ contactInfo.tip }}</p>
+        <p class="contactTip dialogMessage">{{ contactInfo.tip }}</p>
       </div>
     </el-dialog>
   </main>

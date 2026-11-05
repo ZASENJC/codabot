@@ -1,6 +1,10 @@
 <template>
-  <el-dialog v-model="visible" title="设备互联" modalClass="deviceConnectOverlay" width="min(560px, calc(100vw - 32px))" :alignCenter="viewportHeight > 600" :top="viewportHeight <= 600 ? '16px' : undefined" appendToBody :closeOnClickModal="!submitting" :closeOnPressEscape="!submitting" :showClose="!submitting">
-    <div v-loading="loading" class="mobileConnect" :class="{ compact: viewportHeight < 320 }" :style="{ maxHeight: `${Math.max(80, viewportHeight - (viewportHeight < 320 ? 104 : 128))}px`, height: choosingConnection ? '428px' : undefined }">
+  <el-dialog v-model="visible" modalClass="deviceConnectOverlay" width="420px" alignCenter appendToBody :closeOnClickModal="!submitting" :closeOnPressEscape="!submitting" :showClose="!submitting">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-devices /></span>
+      <span :id="titleId" :class="titleClass">设备互联</span>
+    </template>
+    <div v-loading="loading" class="mobileConnect">
       <el-segmented v-if="choosingConnection" class="inputModes" :modelValue="view" :options="connectionModes" :disabled="loading || submitting" block ariaLabel="连接方式" @change="value => value === 'manual' ? showManual() : scanAgain()">
         <template #default="{ item }">
           <span class="modeOption"><component :is="item.icon" :size="18" aria-hidden="true" />{{ item.label }}</span>
@@ -86,7 +90,7 @@
 import axios from "axios";
 import jsQR from "jsqr";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconCamera, IconPhoto, IconQrcode, IconDeviceDesktop, IconKeyboard } from "@tabler/icons-vue";
+import { IconCamera, IconPhoto, IconQrcode, IconDeviceDesktop, IconDevices, IconKeyboard } from "@tabler/icons-vue";
 import { changeDeviceConnection, deviceConnectionSupported, deviceHubEnabled, getDeviceVersionWarning, mobileConnection, mobileConnectionLabel, mobileConnectionVersionWarning, refreshMobileConnection } from "@/lib/mobile";
 import { isDesktop } from "@/lib/platform";
 
@@ -101,7 +105,6 @@ const connectionModes = [
 const choosingConnection = computed(() => !deviceHubEnabled.value && deviceConnectionSupported.value && (view.value === "scan" || view.value === "manual"));
 const manualUrl = ref("");
 const manualCode = ref("");
-const viewportHeight = ref(window.visualViewport?.height ?? window.innerHeight);
 const candidate = ref<Candidate>();
 const candidateVersionWarning = computed(() => candidate.value ? getDeviceVersionWarning(mobileConnection.value.appVersion, candidate.value.appVersion) : "");
 const video = ref<HTMLVideoElement>();
@@ -350,19 +353,13 @@ function visibilityChanged() {
   if (document.hidden) stopCamera();
 }
 
-function viewportResized() {
-  viewportHeight.value = window.visualViewport?.height ?? window.innerHeight;
-}
-
 onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
-  window.visualViewport?.addEventListener("resize", viewportResized);
 });
 onBeforeUnmount(() => {
   stopCamera();
   dialogRun++;
   document.removeEventListener("visibilitychange", visibilityChanged);
-  window.visualViewport?.removeEventListener("resize", viewportResized);
 });
 </script>
 
@@ -375,60 +372,46 @@ onBeforeUnmount(() => {
 .mobileConnect {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--uiSpace16);
   min-height: 0;
-  padding: 4px;
 
   &, .connectionBody {
     scrollbar-width: none;
     &::-webkit-scrollbar { display: none; }
   }
 
-  &.compact {
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    .connectionBody {
-      flex: none;
-      overflow: visible;
-      .scanPanel .scannerView { width: 216px; }
-    }
-  }
-
   .inputModes {
     flex-shrink: 0;
-    --el-segmented-bg-color: var(--el-fill-color-light);
-    --el-segmented-item-selected-bg-color: var(--el-bg-color-overlay);
-    --el-segmented-item-selected-color: var(--el-color-primary);
+    --el-segmented-bg-color: var(--uiFillDefault);
+    --el-segmented-item-selected-bg-color: var(--uiBgElevated);
+    --el-segmented-item-selected-color: var(--uiTextPrimary);
     --el-border-radius-base: var(--uiRadiusSm);
 
-    .modeOption { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px 0; font-weight: 500; }
+    .modeOption { display: flex; align-items: center; justify-content: center; gap: var(--uiSpace8); padding: 6px 0; font-weight: 500; }
   }
 
   .connectionBody {
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--uiSpace16);
     min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
 
     > section { flex-shrink: 0; }
-    .description { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.7; }
+    .description { margin: 0; color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); line-height: var(--uiLineBodySm); }
 
     .manualPanel {
       display: grid;
-      gap: 16px;
+      gap: var(--uiSpace16);
 
-      .el-form-item { margin-bottom: 16px; }
+      .el-form-item { margin-bottom: var(--uiSpace16); }
       .manualActions {
         display: flex;
-        flex-direction: row-reverse;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-        margin-top: 12px;
-        .el-button { margin-left: 0; }
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--uiSpace8);
+        margin-top: var(--uiSpace12);
+        .el-button { width: 100%; height: 40px; margin-left: 0; }
       }
     }
 
@@ -436,25 +419,33 @@ onBeforeUnmount(() => {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 12px;
-      padding: 12px 0;
+      gap: var(--uiSpace12);
+      padding: var(--uiSpace8) 0;
       text-align: center;
 
-      h3 { margin: 0; font-size: 20px; }
-      code { max-width: 100%; overflow-wrap: anywhere; color: var(--el-text-color-regular); user-select: text; }
-      .connectionActions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; .el-button { margin-left: 0; } }
+      h3 { margin: 0; font-size: var(--uiFontHeading); line-height: var(--uiLineHeading); }
+      code { max-width: 100%; overflow-wrap: anywhere; color: var(--uiTextPrimary); user-select: text; }
+      .connectionActions {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--uiSpace8);
+        width: 100%;
+        margin-top: var(--uiSpace4);
+        .el-button { width: 100%; height: 40px; margin-left: 0; }
+      }
     }
 
     .scanPanel {
       display: grid;
       grid-template-areas: "info" "scanner" "actions";
       justify-items: center;
-      gap: 16px;
+      gap: var(--uiSpace16);
 
       .scanInfo {
         grid-area: info;
         text-align: center;
-        h3 { margin: 0 0 6px; color: var(--el-text-color-primary); font-size: 14px; font-weight: 500; }
+        h3 { margin: 0 0 var(--uiSpace6); color: var(--uiTextPrimary); font-size: var(--uiFontBody); font-weight: 500; }
       }
 
       .scannerView {
@@ -469,7 +460,7 @@ onBeforeUnmount(() => {
         background: var(--uiFillSubtle);
 
         video { display: block; width: 100%; height: 100%; object-fit: cover; }
-        .scannerFrame { position: absolute; inset: 14px; width: calc(100% - 28px); height: calc(100% - 28px); color: var(--el-color-primary-light-3); pointer-events: none; }
+        .scannerFrame { position: absolute; inset: 14px; width: calc(100% - 28px); height: calc(100% - 28px); color: var(--uiBrand); pointer-events: none; }
         .scannerHint {
           position: absolute;
           inset: 0;
@@ -477,36 +468,23 @@ onBeforeUnmount(() => {
           flex-direction: column;
           align-items: center;
           justify-content: center;
-          gap: 12px;
-          padding: 24px;
-          color: var(--el-text-color-secondary);
+          gap: var(--uiSpace12);
+          padding: var(--uiSpace24);
+          color: var(--uiTextSecondary);
           text-align: center;
-          span { font-size: 12px; line-height: 1.6; }
+          span { font-size: var(--uiFontLabel); line-height: var(--uiLineLabel); }
         }
       }
 
       .scanActions {
         grid-area: actions;
         display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        .el-button { margin-left: 0; }
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--uiSpace8);
+        width: 100%;
+        .el-button { width: 100%; height: 40px; margin-left: 0; }
         .imageInput { display: none; }
-      }
-
-      @media (min-width: 560px) and (max-height: 600px) {
-        grid-template-columns: minmax(0, 216px) minmax(0, 1fr);
-        grid-template-areas: "scanner info" "scanner actions";
-        align-items: center;
-        justify-items: start;
-        column-gap: 20px;
-        row-gap: 12px;
-
-        .scanInfo { align-self: end; text-align: left; }
-        .scanActions { align-self: start; justify-content: flex-start; }
-        .scannerView { width: min(216px, 44dvh); }
       }
     }
   }

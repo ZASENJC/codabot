@@ -41,21 +41,33 @@
 
   <el-image-viewer v-if="previewAsset?.kind === 'image'" :urlList="[previewAsset.url]" teleported @close="previewAsset = undefined" />
 
-  <el-dialog :modelValue="previewAsset?.kind === 'video'" :title="previewAsset?.name" width="min(800px, calc(100vw - 32px))" alignCenter appendToBody destroyOnClose @update:modelValue="previewAsset = undefined">
+  <el-dialog :modelValue="previewAsset?.kind === 'video'" :title="previewAsset?.name" width="600px" alignCenter appendToBody destroyOnClose @update:modelValue="previewAsset = undefined">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-video aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">{{ previewAsset?.name }}</span>
+    </template>
     <div v-if="previewAsset?.kind === 'video'" class="assetPreview">
       <el-alert v-if="previewError" :title="previewError" type="error" :closable="false" showIcon />
       <video v-else :key="previewAsset.url" class="previewVideo" :src="previewAsset.url" :aria-label="previewAsset.name" controls playsinline preload="metadata" @error="previewError = '视频无法播放，文件可能已损坏或当前浏览器不支持其编码。'" />
     </div>
   </el-dialog>
 
-  <el-dialog v-if="expanded" :modelValue="previewAsset?.kind === 'audio'" :title="previewAsset?.name" width="min(560px, calc(100vw - 32px))" alignCenter appendToBody destroyOnClose @update:modelValue="previewAsset = undefined">
+  <el-dialog v-if="expanded" :modelValue="previewAsset?.kind === 'audio'" :title="previewAsset?.name" width="420px" alignCenter appendToBody destroyOnClose @update:modelValue="previewAsset = undefined">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-music aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">{{ previewAsset?.name }}</span>
+    </template>
     <div v-if="previewAsset?.kind === 'audio'" class="assetPreview">
       <el-alert v-if="previewError" :title="previewError" type="error" :closable="false" showIcon />
       <audio v-else :key="previewAsset.url" class="previewAudio" :src="previewAsset.url" :aria-label="previewAsset.name" controls preload="metadata" @error="previewError = '音频无法播放，文件可能已损坏或当前浏览器不支持其编码。'" />
     </div>
   </el-dialog>
 
-  <el-dialog v-model="saveVisible" title="保存到素材库" width="460px" alignCenter appendToBody :closeOnClickModal="false" @opened="assetNameInput?.select()">
+  <el-dialog v-model="saveVisible" title="保存到素材库" width="420px" alignCenter appendToBody :closeOnClickModal="false" @opened="assetNameInput?.select()">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="brand"><icon-folder aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">保存到素材库</span>
+    </template>
     <el-form class="saveForm" labelPosition="top" @submit.prevent="saveAsset">
       <el-form-item label="素材名称">
         <el-input ref="assetNameInput" v-model="assetName" aria-label="素材名称" placeholder="输入完整文件名" :disabled="saving" @keydown.enter.prevent="saveAsset" />
@@ -453,10 +465,10 @@ defineExpose({ openSave });
   .previewVideo {
     display: block;
     width: 100%;
-    max-height: 65dvh;
-    background: #000;
+    max-height: 55dvh;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiOnNodeSolid);
   }
-
 }
 
 .saveForm {
@@ -465,8 +477,8 @@ defineExpose({ openSave });
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: var(--el-font-size-base);
-      color: var(--el-text-color-regular);
+      font-size: var(--uiFontBody);
+      color: var(--uiTextPrimary);
     }
 
     .locationPath {
@@ -474,8 +486,8 @@ defineExpose({ openSave });
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      font-size: var(--el-font-size-small);
-      color: var(--el-text-color-secondary);
+      font-size: var(--uiFontBodySm);
+      color: var(--uiTextSecondary);
     }
 
     .saveFolderScroll {
@@ -486,7 +498,7 @@ defineExpose({ openSave });
     .saveFolderTree {
       :deep(.el-tree-node__content) {
         height: 36px;
-        border-radius: var(--el-border-radius-base);
+        border-radius: var(--uiRadiusSm);
       }
 
       .saveFolderEntry {
@@ -495,7 +507,7 @@ defineExpose({ openSave });
         gap: 8px;
         min-width: 0;
 
-        svg { flex-shrink: 0; color: var(--el-text-color-secondary); }
+        svg { flex-shrink: 0; color: var(--uiTextSecondary); }
         span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       }
     }

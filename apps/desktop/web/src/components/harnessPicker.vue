@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" title="选择本地 harness" width="min(480px, calc(100vw - 32px))" alignCenter appendToBody @open="choice = selectedHarness().id">
+  <el-dialog v-model="visible" width="420px" alignCenter appendToBody @open="choice = selectedHarness().id">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-terminal-2 /></span>
+      <span :id="titleId" :class="titleClass">选择本地 harness</span>
+    </template>
     <div class="harnessList" role="radiogroup" aria-label="本地 harness">
       <button
         v-for="item in localHarnesses"
@@ -28,6 +32,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
+import { IconCheck, IconTerminal2 } from "@tabler/icons-vue";
 import { localHarnesses, saveSelectedHarness, selectedHarness, type LocalHarness } from "@/lib/codaWork";
 
 const visible = defineModel<boolean>({ default: false });

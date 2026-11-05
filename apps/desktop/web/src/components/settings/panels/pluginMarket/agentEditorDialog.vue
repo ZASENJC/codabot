@@ -1,16 +1,37 @@
 <template>
-  <el-dialog v-model="visible" :title="`Agent · ${agent.displayName}`" width="min(1080px, calc(100vw - 32px))" alignCenter appendToBody :beforeClose="close" @closed="emit('closed')">
+  <el-dialog v-model="visible" width="600px" alignCenter appendToBody :beforeClose="close" @closed="emit('closed')">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-sparkles-2 aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">Agent · {{ agent.displayName }}</span>
+    </template>
     <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
     <div v-loading="loading" class="agentEditor">
       <nav class="fileList" aria-label="Agent 文件">
-        <el-button v-if="readme" text :type="selectedPath === '' ? 'primary' : undefined" @click="selectFile('')"><icon-book :size="18" aria-hidden="true" />说明</el-button>
-        <el-button v-for="file in files" :key="file.path" text :type="selectedPath === file.path ? 'primary' : undefined" :disabled="saving" @click="selectFile(file.path)">
-          <icon-file :size="18" aria-hidden="true" /><span class="fileName">{{ file.path }}</span><span v-if="file.content !== file.original" class="dirtyMark">●</span>
-        </el-button>
+        <button
+          v-if="readme"
+          class="fileTab"
+          type="button"
+          :aria-pressed="selectedPath === ''"
+          @click="selectFile('')">
+          <icon-book :size="16" aria-hidden="true" />
+          <span>说明</span>
+        </button>
+        <button
+          v-for="file in files"
+          :key="file.path"
+          class="fileTab"
+          type="button"
+          :disabled="saving"
+          :aria-pressed="selectedPath === file.path"
+          @click="selectFile(file.path)">
+          <icon-file :size="16" aria-hidden="true" />
+          <span class="fileName">{{ file.path }}</span>
+          <span v-if="file.content !== file.original" class="dirtyMark">●</span>
+        </button>
       </nav>
       <div class="fileContent">
         <messageMarkdown v-if="!selectedPath" :content="readme" />
-        <el-input v-else-if="selectedFile" v-model="selectedFile.content" class="sourceInput" type="textarea" :rows="20" resize="none" :readonly="!canManage" :disabled="saving" :spellcheck="false" :aria-label="selectedPath" />
+        <el-input v-else-if="selectedFile" v-model="selectedFile.content" class="sourceInput" type="textarea" :rows="16" resize="none" :readonly="!canManage" :disabled="saving" :spellcheck="false" :aria-label="selectedPath" />
       </div>
     </div>
     <template #footer>
@@ -24,7 +45,7 @@
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconBook, IconFile } from "@tabler/icons-vue";
+import { IconBook, IconFile, IconSparkles2 } from "@tabler/icons-vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import type { Plugin } from "./types";
 
@@ -96,35 +117,89 @@ async function save() {
 <style scoped lang="scss">
 .agentEditor {
   display: flex;
-  gap: 16px;
-  height: min(60vh, 560px);
+  flex-direction: column;
+  gap: var(--uiSpace12);
   min-height: 220px;
 
   .fileList {
     display: flex;
-    flex-direction: column;
-    flex: 0 0 min(220px, 30%);
-    overflow-y: auto;
+    align-items: center;
+    gap: var(--uiSpace4);
+    padding: var(--uiSpace4);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillDefault);
+    overflow-x: auto;
+    scrollbar-width: none;
 
-    .el-button {
-      justify-content: flex-start;
-      margin: 0;
-      min-height: 32px;
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    .fileTab {
+      display: inline-flex;
+      align-items: center;
       flex-shrink: 0;
-      :deep(> span) { min-width: 0; gap: 6px; }
-      .fileName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .dirtyMark { color: var(--el-color-warning); }
-      svg { flex-shrink: 0; }
+      gap: var(--uiSpace6);
+      height: 28px;
+      padding: 0 var(--uiSpace12);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      white-space: nowrap;
+      cursor: pointer;
+
+      .fileName {
+        max-width: 200px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .dirtyMark {
+        color: var(--uiWarningIcon);
+      }
+
+      svg {
+        flex-shrink: 0;
+      }
+
+      &:hover:not(:disabled) {
+        color: var(--uiTextPrimary);
+      }
+
+      &[aria-pressed="true"] {
+        background: var(--uiBgElevated);
+        color: var(--uiTextPrimary);
+        font-weight: 500;
+        box-shadow: var(--uiShadowNode);
+      }
+
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiBgElevated);
+        color: var(--uiTextPrimary);
+        box-shadow: var(--uiShadowNode);
+      }
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
     }
   }
 
   .fileContent {
-    flex: 1;
     min-width: 0;
-    overflow-y: auto;
+
     .sourceInput {
-      height: 100%;
-      :deep(textarea) { height: 100%; font-family: var(--uiFontMono); line-height: 1.6; tab-size: 2; }
+      :deep(textarea) {
+        font-family: var(--uiFontMono);
+        line-height: 1.6;
+        tab-size: 2;
+      }
     }
   }
 }

@@ -1,110 +1,167 @@
 <template>
   <div class="developerPanel">
-    <div class="developer" :class="{ blurred: developerLocked }" :inert="developerLocked">
-      <div class="developerRow">
-        <div class="toolDescription">
-          <h3>开发者工具</h3>
-        </div>
-        <el-button type="primary" :icon="IconTerminal2" :loading="opening" :disabled="!isDesktop" @click="openDevTools">打开 DevTools</el-button>
+    <div v-if="developerLocked" class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">确认进入开发者选项</div>
+        <div class="settingRowDesc">仅供开发调试。安装未知节点或清除缓存可能导致程序异常或数据丢失。</div>
       </div>
-      <el-text v-if="!isDesktop" type="info">浏览器模式请从浏览器菜单打开开发者工具。</el-text>
-      <el-text v-if="requestError" type="danger" role="alert">{{ requestError }}</el-text>
-      <div class="developerRow">
-        <div class="toolDescription">
-          <h3>首次模式选择</h3>
-          <p>当前{{ modeChosen ? '已选择' : '未选择' }}</p>
-        </div>
-        <el-button :icon="IconRefresh" :loading="resettingMode" :disabled="importingStorage || writingStorage" @click="resetMode">重置并重新选择模式</el-button>
-      </div>
-      <div class="developerRow">
-        <div class="toolDescription">
-          <h3>更新说明</h3>
-        </div>
-        <el-button :icon="IconFileText" :loading="openingUpdateBox" @click="openUpdateBox">查看更新说明</el-button>
-      </div>
-      <div class="developerRow">
-        <div class="toolDescription">
-          <h3>Agent 系统提示词</h3>
-        </div>
-        <el-button :icon="IconEdit" @click="systemPromptVisible = true">编辑提示词</el-button>
-      </div>
-      <div v-if="!isRemoteConnection" class="developerRow">
-        <div class="toolDescription">
-          <h3>自定义更新源</h3>
-        </div>
-        <div class="updateSourceEditor">
-          <el-input v-model="customUpdateUrl" placeholder="https://example.com/desktopUpdates" aria-label="自定义更新源目录地址" clearable :disabled="savingUpdateUrl" @keyup.enter="saveCustomUpdateUrl" />
-          <el-button type="primary" :loading="savingUpdateUrl" @click="saveCustomUpdateUrl">保存</el-button>
-        </div>
-      </div>
-      <el-text v-if="!isRemoteConnection && updateUrlError" type="danger" role="alert">{{ updateUrlError }}</el-text>
-      <div v-if="!isRemoteConnection" class="pluginInstaller">
-        <div class="installerHeader">
-          <h3>手动安装插件</h3>
-          <el-select v-model="installType" class="typeSelect" :disabled="!!installing" aria-label="安装插件类型">
-            <el-option v-for="(item, type) in installTypes" :key="type" :label="item.label" :value="type" />
-            <el-option label="Agent（暂未开放）" value="agent" disabled />
-          </el-select>
-        </div>
-        <div class="toolDescription">
-          <p>{{ selectedInstaller.description }}</p>
-        </div>
-        <el-checkbox v-model="forceInstall" :disabled="!!installing">强制安装（允许覆盖同版本或降级）</el-checkbox>
-        <input ref="fileInput" class="fileInput" type="file" :accept="selectedInstaller.accept" @change="installFile" />
-        <el-button :icon="IconFileUpload" :loading="installing === 'file'" :disabled="!!installing" @click="fileInput?.click()">选择本地{{ selectedInstaller.label }}文件</el-button>
-        <div class="urlInstaller">
-          <el-input v-model="pluginUrl" :disabled="!!installing" :placeholder="`https://example.com/${selectedInstaller.example}`" :aria-label="`${selectedInstaller.label}文件地址`" clearable @keyup.enter="installUrl" />
-          <el-button type="primary" :icon="IconDownload" :loading="installing === 'url'" :disabled="!!installing || !pluginUrl.trim()" @click="installUrl">从 URL 安装</el-button>
-        </div>
-        <el-text v-if="installError" type="danger" role="alert">{{ installError }}</el-text>
-        <el-text v-else-if="installedName" type="success" role="status">{{ installedName }} 已安装</el-text>
-      </div>
-      <div class="storageManager">
-        <div class="developerRow">
-          <div class="toolDescription">
-            <h3>浏览器持久缓存</h3>
-            <p>修改重新加载后生效，导入会覆盖同名项。</p>
-          </div>
-          <div class="storageToolbar">
-            <input ref="storageFileInput" type="file" accept=".json,application/json" hidden @change="importStorage" />
-            <el-button :icon="IconFileUpload" :loading="importingStorage" :disabled="storageBusy" @click="storageFileInput?.click()">导入</el-button>
-            <el-button :icon="IconDownload" :disabled="storageBusy" @click="exportStorage">导出</el-button>
-            <el-button :icon="IconRefresh" :disabled="storageBusy" @click="loadStorage">刷新列表</el-button>
-          </div>
-        </div>
-        <el-text v-if="storageError" type="danger" role="alert">{{ storageError }}</el-text>
-        <el-text v-else-if="storageMessage" type="success" role="status">{{ translate(storageMessage) }}</el-text>
-        <div v-for="entry in storageEntries" :key="entry.key" class="storageItem">
-          <div class="storageHeader">
-            <span class="storageKey">{{ entry.key || '（空键名）' }}</span>
-            <div class="storageActions">
-              <el-button :icon="IconEdit" text :disabled="storageBusy" :aria-label="`修改 ${entry.key}`" @click="editStorage(entry)">修改</el-button>
-              <el-popconfirm title="确定删除这条缓存？" confirmButtonText="删除" cancelButtonText="取消" @confirm="writeStorage(entry, null)">
-                <template #reference>
-                  <el-button :icon="IconTrash" type="danger" text :disabled="storageBusy" :aria-label="`删除 ${entry.key}`">删除</el-button>
-                </template>
-              </el-popconfirm>
-            </div>
-          </div>
-          <template v-if="editingKey === entry.key">
-            <el-input v-model="storageValue" type="textarea" :rows="5" :disabled="storageBusy" :aria-label="`${entry.key} 的值`" />
-            <div class="storageActions">
-              <el-button :disabled="storageBusy" @click="editingKey = null">取消</el-button>
-              <el-button type="primary" :loading="writingStorage" :disabled="storageBusy" @click="writeStorage(entry, storageValue)">保存</el-button>
-            </div>
-          </template>
-          <div v-else class="storageValue">{{ entry.value }}</div>
-        </div>
+      <div class="settingRowControl">
+        <el-button :icon="IconCode" @click="confirmDeveloper">确认并继续</el-button>
       </div>
     </div>
-    <systemPromptDialog v-if="systemPromptVisible" v-model="systemPromptVisible" />
-    <updateBox v-if="updateBoxVisible" v-model="updateBoxVisible" :version="updateBoxBuild.version" :buildCode="updateBoxBuild.hash || translate('未提供')" />
-    <div v-if="developerLocked" class="developerConfirm">
-      <icon-code :size="28" aria-hidden="true" />
-      <h3>确认进入开发者选项</h3>
-      <p>仅供开发调试。安装未知节点或清除缓存可能导致程序异常或数据丢失。</p>
-      <el-button type="primary" @click="confirmDeveloper">确认并继续</el-button>
-    </div>
+
+    <template v-else>
+      <div class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">开发者工具</div>
+          <div v-if="!isDesktop" class="settingRowDesc">浏览器模式请从浏览器菜单打开开发者工具。</div>
+          <div v-if="requestError" class="settingRowDesc errorText" role="alert">{{ requestError }}</div>
+        </div>
+        <div class="settingRowControl">
+          <el-button :icon="IconTerminal2" :loading="opening" :disabled="!isDesktop" @click="openDevTools">打开 DevTools</el-button>
+        </div>
+      </div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">首次模式选择</div>
+          <div class="settingRowDesc">当前{{ modeChosen ? "已选择" : "未选择" }}</div>
+        </div>
+        <div class="settingRowControl">
+          <el-button :icon="IconRefresh" :loading="resettingMode" :disabled="importingStorage || writingStorage" @click="resetMode">重置并重新选择模式</el-button>
+        </div>
+      </div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">更新说明</div>
+        </div>
+        <div class="settingRowControl">
+          <el-button :icon="IconFileText" :loading="openingUpdateBox" @click="openUpdateBox">查看更新说明</el-button>
+        </div>
+      </div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">Agent 系统提示词</div>
+        </div>
+        <div class="settingRowControl">
+          <el-button :icon="IconEdit" @click="systemPromptVisible = true">编辑提示词</el-button>
+        </div>
+      </div>
+
+      <div v-if="!isRemoteConnection" class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">自定义更新源</div>
+          <div v-if="updateUrlError" class="settingRowDesc errorText" role="alert">{{ updateUrlError }}</div>
+        </div>
+        <div class="settingRowControl">
+          <el-input
+            v-model="customUpdateUrl"
+            class="urlInput"
+            dir="ltr"
+            placeholder="https://example.com/desktopUpdates"
+            aria-label="自定义更新源目录地址"
+            clearable
+            :disabled="savingUpdateUrl"
+            @keyup.enter="saveCustomUpdateUrl" />
+          <el-button :loading="savingUpdateUrl" @click="saveCustomUpdateUrl">保存</el-button>
+        </div>
+      </div>
+
+      <template v-if="!isRemoteConnection">
+        <div class="settingSubTitle">手动安装插件</div>
+
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">插件类型</div>
+            <div class="settingRowDesc">{{ selectedInstaller.description }}</div>
+          </div>
+          <div class="settingRowControl">
+            <el-select v-model="installType" class="typeSelect" :disabled="!!installing" aria-label="安装插件类型">
+              <el-option v-for="(item, type) in installTypes" :key="type" :label="item.label" :value="type" />
+              <el-option label="Agent（暂未开放）" value="agent" disabled />
+            </el-select>
+            <input ref="fileInput" class="fileInput" type="file" :accept="selectedInstaller.accept" @change="installFile" />
+            <el-button :icon="IconFileUpload" :loading="installing === 'file'" :disabled="!!installing" @click="fileInput?.click()">
+              选择本地{{ selectedInstaller.label }}文件
+            </el-button>
+          </div>
+        </div>
+
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">强制安装</div>
+            <div class="settingRowDesc">允许覆盖同版本或降级</div>
+          </div>
+          <div class="settingRowControl">
+            <el-checkbox v-model="forceInstall" :disabled="!!installing">强制安装（允许覆盖同版本或降级）</el-checkbox>
+          </div>
+        </div>
+
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">从 URL 安装</div>
+            <div v-if="installError" class="settingRowDesc errorText" role="alert">{{ installError }}</div>
+            <div v-else-if="installedName" class="settingRowDesc successText" role="status">{{ installedName }} 已安装</div>
+          </div>
+          <div class="settingRowControl">
+            <el-input
+              v-model="pluginUrl"
+              class="urlInput"
+              dir="ltr"
+              :disabled="!!installing"
+              :placeholder="`https://example.com/${selectedInstaller.example}`"
+              :aria-label="`${selectedInstaller.label}文件地址`"
+              clearable
+              @keyup.enter="installUrl" />
+            <el-button :icon="IconDownload" :loading="installing === 'url'" :disabled="!!installing || !pluginUrl.trim()" @click="installUrl">从 URL 安装</el-button>
+          </div>
+        </div>
+      </template>
+
+      <div class="settingSubTitle">浏览器持久缓存</div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">浏览器持久缓存</div>
+          <div class="settingRowDesc">修改重新加载后生效，导入会覆盖同名项。</div>
+          <div v-if="storageError" class="settingRowDesc errorText" role="alert">{{ storageError }}</div>
+          <div v-else-if="storageMessage" class="settingRowDesc successText" role="status">{{ translate(storageMessage) }}</div>
+        </div>
+        <div class="settingRowControl">
+          <input ref="storageFileInput" type="file" accept=".json,application/json" hidden @change="importStorage" />
+          <el-button :icon="IconFileUpload" :loading="importingStorage" :disabled="storageBusy" @click="storageFileInput?.click()">导入</el-button>
+          <el-button :icon="IconDownload" :disabled="storageBusy" @click="exportStorage">导出</el-button>
+          <el-button :icon="IconRefresh" :disabled="storageBusy" @click="loadStorage">刷新列表</el-button>
+        </div>
+      </div>
+
+      <div v-for="entry in storageEntries" :key="entry.key" class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle" dir="ltr">{{ entry.key || "（空键名）" }}</div>
+          <div v-if="editingKey !== entry.key" class="settingRowDesc storageValue" dir="ltr">{{ entry.value }}</div>
+        </div>
+        <div class="settingRowControl">
+          <el-button :icon="IconEdit" text :disabled="storageBusy" :aria-label="`修改 ${entry.key}`" @click="editStorage(entry)">修改</el-button>
+          <el-popconfirm title="确定删除这条缓存？" confirmButtonText="删除" cancelButtonText="取消" @confirm="writeStorage(entry, null)">
+            <template #reference>
+              <el-button :icon="IconTrash" type="danger" :disabled="storageBusy" :aria-label="`删除 ${entry.key}`">删除</el-button>
+            </template>
+          </el-popconfirm>
+        </div>
+        <div v-if="editingKey === entry.key" class="storageEditor">
+          <el-input v-model="storageValue" type="textarea" dir="ltr" :rows="5" :disabled="storageBusy" :aria-label="`${entry.key} 的值`" />
+          <div class="settingRowControl">
+            <el-button :disabled="storageBusy" @click="editingKey = null">取消</el-button>
+            <el-button :loading="writingStorage" :disabled="storageBusy" @click="writeStorage(entry, storageValue)">保存</el-button>
+          </div>
+        </div>
+      </div>
+
+      <systemPromptDialog v-if="systemPromptVisible" v-model="systemPromptVisible" />
+      <updateBox v-if="updateBoxVisible" v-model="updateBoxVisible" :version="updateBoxBuild.version" :buildCode="updateBoxBuild.hash || translate('未提供')" />
+    </template>
   </div>
 </template>
 
@@ -377,126 +434,46 @@ async function openDevTools() {
 
 <style lang="scss" scoped>
 .developerPanel {
-  position: relative;
-  height: 100%;
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 
-  .developer {
-    height: 100%;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    &.blurred { filter: blur(6px); user-select: none; pointer-events: none; }
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-
-    .toolDescription {
-      h3 { margin: 0 0 8px; font-size: 14px; color: var(--el-text-color-primary); }
-      p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--el-text-color-secondary); }
-    }
-
-    .pluginInstaller {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 16px;
-      margin-top: 16px;
-
-      .installerHeader {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 12px;
-        width: 100%;
-
-        h3 { margin: 0; font-size: 14px; color: var(--el-text-color-primary); }
-        .typeSelect { width: 160px; }
-      }
-
-      .fileInput { display: none; }
-      .urlInstaller {
-        display: flex;
-        flex-wrap: wrap;
-        width: 100%;
-        gap: 12px;
-
-        .el-input { flex: 1; min-width: 200px; }
-      }
-    }
-
-    .developerRow {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 16px;
-
-      .updateSourceEditor {
-        display: flex;
-        flex: 1;
-        flex-wrap: wrap;
-        gap: 8px;
-        min-width: min(100%, 280px);
-
-        .el-input { flex: 1; min-width: 200px; }
-      }
-    }
-
-    .storageManager {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      margin-top: 16px;
-      min-width: 0;
-
-      .storageToolbar {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-
-        .el-button { margin-left: 0; }
-      }
-
-      .storageItem {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        padding: 12px;
-        border-radius: var(--el-border-radius-base);
-        background: var(--el-fill-color-light);
-
-        .storageHeader {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          flex-wrap: wrap;
-          gap: 8px;
-
-          .storageKey { overflow-wrap: anywhere; font-size: 13px; font-weight: 500; }
-        }
-
-        .storageActions { display: flex; justify-content: flex-end; flex-shrink: 0; }
-        .storageValue { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; font-size: 13px; color: var(--el-text-color-secondary); }
-      }
-    }
+  .errorText {
+    color: var(--uiDangerText);
   }
 
-  .developerConfirm {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 16px;
-    padding: 24px;
-    overflow-y: auto;
-    text-align: center;
-    background: color-mix(in srgb, var(--el-bg-color) 75%, transparent);
+  .successText {
+    color: var(--uiSuccessText);
+  }
 
-    h3 { margin: 0; font-size: 16px; }
-    p { margin: 0; max-width: 320px; line-height: 1.6; color: var(--el-text-color-secondary); }
+  .fileInput {
+    display: none;
+  }
+
+  .typeSelect {
+    width: 140px;
+  }
+
+  .urlInput {
+    width: min(260px, 100%);
+  }
+
+  .storageValue {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: var(--uiFontMono);
+  }
+
+  .storageEditor {
+    display: flex;
+    flex-basis: 100%;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+    min-width: 0;
+  }
+
+  .el-button {
+    margin-left: 0;
   }
 }
 </style>

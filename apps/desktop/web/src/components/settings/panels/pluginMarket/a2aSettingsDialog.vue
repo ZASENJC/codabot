@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" title="A2A 服务" width="min(560px, calc(100vw - 32px))" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+  <el-dialog v-model="visible" width="520px" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">A2A 服务</span>
+    </template>
     <el-form v-loading="loading" labelPosition="top" :disabled="loading || saving" @submit.prevent="save">
       <el-form-item label="允许外部 Agent 调用本地团队"><el-switch v-model="enabled" aria-label="开启 A2A 服务" /></el-form-item>
       <el-form-item label="授权工作区">
@@ -24,6 +28,7 @@
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
+import { IconSettings } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import modelPopover from "@/components/modelPopover.vue";

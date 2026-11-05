@@ -1,11 +1,12 @@
 <template>
-  <el-dialog :modelValue="true" class="exploreDetailDialog" :title="detail?.title || '作品详情'" width="min(1200px, 94vw)" alignCenter appendToBody destroyOnClose :closeOnClickModal="!cloning" :closeOnPressEscape="!cloning" :showClose="false" @update:modelValue="!$event && emit('close')">
+  <el-dialog :modelValue="true" class="exploreDetailDialog" :title="detail?.title || '作品详情'" width="600px" alignCenter appendToBody destroyOnClose :closeOnClickModal="!cloning" :closeOnPressEscape="!cloning" :showClose="!cloning" @update:modelValue="!$event && emit('close')">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="brand"><icon-video aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">{{ detail?.title || "作品详情" }}</span>
+      <span v-if="detail?.author.name" class="dialogSubtitle">{{ detail.author.name }}</span>
+    </template>
     <div class="projectDetail">
       <div class="videoStage">
-        <div class="viewerNavigation">
-          <button class="returnButton" type="button" :disabled="cloning" @click="emit('close')"><icon-arrow-left :size="17" aria-hidden="true" /><span>返回探索</span></button>
-          <button class="closeButton" type="button" :disabled="cloning" aria-label="关闭作品详情" @click="emit('close')"><icon-x :size="18" aria-hidden="true" /></button>
-        </div>
         <div v-if="loading" class="detailLoading" role="status" aria-live="polite">正在加载作品…</div>
         <div v-else-if="loadError" class="detailLoading" role="alert">
           <span>{{ loadError }}</span>
@@ -19,31 +20,26 @@
         <div v-else-if="detail" class="detailLoading" role="status">该作品暂未提供可播放的视频</div>
       </div>
       <div v-if="detail" class="detailContent">
-        <h2 class="projectTitle">{{ detail.title }}</h2>
         <p v-if="detail.description" class="description">{{ detail.description }}</p>
-        <div class="detailActions">
-          <div class="author">
-            <el-avatar :size="32" :src="detail.author.avatarUrl">{{ detail.author.name.slice(0, 1) }}</el-avatar>
-            <span>{{ detail.author.name }}</span>
-          </div>
-          <div class="projectActions">
-            <div class="socialActions">
-              <el-button text :icon="IconShare" :loading="sharing" @click="shareProject">分享</el-button>
-            </div>
-            <el-button class="processButton" type="primary" :icon="IconTopologyStar3" :loading="processLoading" @click="showProcess">查看制作过程</el-button>
-          </div>
+        <div class="author">
+          <el-avatar :size="28" :src="detail.author.avatarUrl">{{ detail.author.name.slice(0, 1) }}</el-avatar>
+          <span>{{ detail.author.name }}</span>
         </div>
         <p v-if="actionError" class="actionError" role="alert">{{ actionError }}</p>
       </div>
     </div>
+    <template #footer>
+      <el-button :disabled="cloning" @click="emit('close')">返回探索</el-button>
+      <el-button v-if="detail" :icon="IconShare" :loading="sharing" :disabled="cloning" @click="shareProject">分享</el-button>
+      <el-button v-if="detail" type="primary" :icon="IconTopologyStar3" :loading="processLoading" :disabled="cloning" @click="showProcess">查看制作过程</el-button>
+    </template>
   </el-dialog>
   <exploreProcess v-if="process" v-model="processVisible" :process="process" :title="detail?.title" :busy="cloning">
+    <p v-if="cloneStatus" class="cloneStatus" role="status" aria-live="polite">{{ cloneStatus }}</p>
+    <p v-if="cloneError" class="cloneError" role="alert">{{ cloneError }}</p>
     <template #footer>
-      <div class="cloneActions">
-        <span v-if="cloneStatus" role="status" aria-live="polite">{{ cloneStatus }}</span>
-        <el-button type="primary" :icon="IconCopy" :loading="cloning" @click="cloneProject">克隆项目</el-button>
-      </div>
-      <p v-if="cloneError" class="cloneError" role="alert">{{ cloneError }}</p>
+      <el-button :disabled="cloning" @click="processVisible = false">返回作品详情</el-button>
+      <el-button type="primary" :icon="IconCopy" :loading="cloning" @click="cloneProject">克隆项目</el-button>
     </template>
   </exploreProcess>
   <workspacePicker ref="directoryPicker" hideTrigger />
@@ -53,7 +49,7 @@
 import axios from "axios";
 import { onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconArrowLeft, IconShare, IconTopologyStar3, IconCopy, IconX } from "@tabler/icons-vue";
+import { IconShare, IconTopologyStar3, IconCopy, IconVideo } from "@tabler/icons-vue";
 import exploreApi, { type TfExploreDetail, type TfExploreProcess, type TfExploreProject } from "./api";
 import { writeClipboardText } from "@/lib/clipboard";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -171,160 +167,84 @@ onBeforeUnmount(() => controller.abort());
 
 <style scoped lang="scss">
 .projectDetail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+
   .videoStage {
     position: relative;
     display: flex;
     justify-content: center;
     align-items: center;
-    height: min(64dvh, 675px);
-    min-height: 240px;
+    aspect-ratio: 16 / 9;
+    max-height: 320px;
+    min-height: 200px;
     overflow: hidden;
-    background: #090b10;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiOnNodeSolid);
 
     .detailPlayer { width: 100%; height: 100%; }
-
-    .viewerNavigation {
-      position: absolute;
-      z-index: 3;
-      inset: 20px 20px auto;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      pointer-events: none;
-
-      button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        height: 38px;
-        border: 1px solid rgb(255 255 255 / 16%);
-        background: rgb(15 23 42 / 48%);
-        color: white;
-        font: inherit;
-        font-size: 13px;
-        backdrop-filter: blur(12px);
-        pointer-events: auto;
-        cursor: pointer;
-
-        &:hover:not(:disabled) { background: rgb(15 23 42 / 76%); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; }
-        &:disabled { opacity: 0.5; cursor: wait; }
-      }
-
-      .returnButton { gap: 7px; padding: 0 13px; border-radius: var(--uiRadiusSm); }
-      .closeButton { width: 38px; padding: 0; border-radius: 50%; }
-    }
 
     .detailLoading {
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 16px;
-      padding: 64px 28px;
-      color: rgb(255 255 255 / 72%);
+      gap: var(--uiSpace12);
+      padding: var(--uiSpace24);
+      color: var(--uiTextSecondary);
       text-align: center;
     }
   }
 
   .detailContent {
-    padding: 24px 28px;
-    background: var(--el-bg-color);
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace12);
 
-    .projectTitle { margin: 0; color: var(--el-text-color-primary); font-size: 22px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
-    .description { margin: 8px 0 0; color: var(--el-text-color-secondary); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+    .description {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
 
-    .detailActions {
+    .author {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
-      justify-content: space-between;
-      gap: 16px 24px;
-      margin-top: 20px;
+      gap: var(--uiSpace8);
+      min-width: 0;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
 
-      .author {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-width: 0;
-        color: var(--el-text-color-primary);
-        font-size: 13px;
-
-        .el-avatar { flex-shrink: 0; }
-        span { overflow-wrap: anywhere; }
-      }
-
-      .projectActions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 16px;
-        margin-left: auto;
-
-        .socialActions {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 2px;
-          padding-right: 16px;
-          border-right: 0;
-
-          .el-button { height: 36px; margin: 0; padding: 0 10px; border-radius: var(--uiRadiusSm); }
-        }
-
-        .processButton { height: 40px; margin: 0; padding: 0 18px; border-radius: var(--uiRadiusSm); }
-      }
+      .el-avatar { flex-shrink: 0; }
+      span { overflow-wrap: anywhere; }
     }
 
-    .actionError { margin: 12px 0 0; color: var(--el-color-danger); overflow-wrap: anywhere; }
-  }
-
-  @media (max-width: 680px) {
-    .videoStage {
-      height: 48dvh;
-      min-height: 220px;
-
-      .viewerNavigation { inset: 12px 12px auto; }
-    }
-
-    .detailContent {
-      padding: 20px;
-
-      .projectTitle { font-size: 19px; }
-      .detailActions .projectActions {
-        width: 100%;
-        justify-content: space-between;
-        gap: 12px;
-
-        .socialActions { padding-right: 0; border-right: 0; }
-      }
+    .actionError {
+      margin: 0;
+      color: var(--uiDangerText);
+      font-size: var(--uiFontLabel);
+      overflow-wrap: anywhere;
     }
   }
 }
 
-.cloneActions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  min-width: 0;
-  span { min-width: 0; max-width: clamp(100px, 24vw, 320px); overflow-wrap: anywhere; color: var(--el-text-color-secondary); font-size: 12px; text-align: left; }
-  .el-button { flex-shrink: 0; height: 36px; margin: 0; border-radius: var(--uiRadiusSm); }
+.cloneStatus {
+  margin: 0;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+  overflow-wrap: anywhere;
 }
-.cloneError { max-width: clamp(100px, 28vw, 360px); color: var(--el-color-danger); font-size: 12px; overflow-wrap: anywhere; margin: 6px 0 0; }
-</style>
 
-<style lang="scss">
-.exploreDetailDialog.el-dialog {
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - 32px);
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--uiRadiusLg);
-  box-shadow: var(--uiShadowDialog);
-
-  .el-dialog__header { display: none; }
-  .el-dialog__body { min-height: 0; padding: 0; overflow-y: auto; }
+.cloneError {
+  margin: 0;
+  color: var(--uiDangerText);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+  overflow-wrap: anywhere;
 }
 </style>

@@ -104,7 +104,6 @@ const label = computed(() => {
   --cardH: 96px;
   --cardAvatar: 40px;
   --folderAvatar: 20px;
-  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -123,7 +122,7 @@ const label = computed(() => {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  transition: transform 420ms var(--spring), opacity var(--uiDurationBase) var(--uiEaseStandard);
+  transition: transform 420ms var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseStandard);
 
   @media (max-width: 760px) {
     --cardW: 62px;
@@ -138,7 +137,7 @@ const label = computed(() => {
     border-radius: inherit;
     background: var(--uiBgElevated);
     box-shadow: var(--uiShadowNode);
-    transition: box-shadow var(--uiDurationBase) var(--uiEaseStandard), transform 420ms var(--spring), opacity var(--uiDurationBase) var(--uiEaseStandard);
+    transition: box-shadow var(--uiDurationBase) var(--uiEaseStandard), transform 420ms var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseStandard);
   }
 
   // 牌背与卡面同样是圆角卡片：deck 铺满整张牌并继承圆角，两张牌背再从它继承。
@@ -320,7 +319,7 @@ const label = computed(() => {
       box-shadow: none;
     }
 
-    .plus { transition: transform 420ms var(--spring); }
+    .plus { transition: transform 420ms var(--uiEaseSpring); }
 
     &:hover {
       color: var(--uiTextPrimary);

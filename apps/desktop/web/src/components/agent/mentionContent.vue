@@ -1,26 +1,32 @@
 <template>
   <span class="mentionContent"><template v-for="(part, index) in parts" :key="index"><el-tooltip v-if="part.mention" :content="sourceLabel(part.mention)" :showArrow="false"><button class="mentionTag" type="button" :aria-label="`预览 ${mentionName(part.mention)}`" @click="preview(part.mention.id)"><mentionThumbnail v-if="mentionThumbnailProps(part.mention).thumbnail" class="inlineMentionThumbnail" v-bind="mentionThumbnailProps(part.mention)" :directory="directory"><icon-at :size="13" /></mentionThumbnail><icon-at v-else :size="13" /><span class="mentionLabel">{{ mentionName(part.mention) }}</span></button></el-tooltip><template v-else>{{ part.text }}</template></template></span>
-  <el-dialog v-model="previewVisible" :title="selected?.label || '提及内容'" width="min(720px, 90vw)" alignCenter appendToBody destroyOnClose>
+  <el-dialog v-model="previewVisible" width="520px" alignCenter appendToBody destroyOnClose>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-at /></span>
+      <span :id="titleId" :class="titleClass">{{ selected?.label || "提及内容" }}</span>
+      <span v-if="selected" class="dialogSubtitle">{{ sourceLabel(selected) }}</span>
+    </template>
     <div v-if="selected" class="mentionPreview">
-      <p class="mentionSource">{{ sourceLabel(selected) }}</p>
-      <p v-if="loading || error" :role="error ? 'alert' : 'status'">{{ loading ? '正在读取…' : error }}</p>
+      <p v-if="loading || error" class="dialogMessage" :role="error ? 'alert' : 'status'">{{ loading ? '正在读取…' : error }}</p>
       <img v-else-if="previewUrl && ['IMAGE', 'MASK'].includes(selected.dataType)" :src="previewUrl" :alt="selected.label" @error="error = '无法预览该图片'" />
       <video v-else-if="previewUrl && selected.dataType === 'VIDEO'" :src="previewUrl" controls playsinline preload="metadata" @error="error = '无法预览该视频'" />
       <audio v-else-if="previewUrl && selected.dataType === 'AUDIO'" :src="previewUrl" controls preload="metadata" @error="error = '无法预览该音频'" />
       <p v-else-if="selected.dataType === 'FILE'" class="fileName"><icon-file :size="20" />{{ selected.label }}</p>
       <template v-else>
         <pre>{{ textValue.slice(0, 12000) }}</pre>
-        <p v-if="textValue.length > 12000">…（预览已截取，发送保留完整内容）</p>
+        <p v-if="textValue.length > 12000" class="truncateNotice">…（预览已截取，发送保留完整内容）</p>
       </template>
-      <el-button v-if="removable" text type="danger" @click="removeSelected">移除此引用</el-button>
     </div>
+    <template v-if="selected && removable" #footer>
+      <el-button type="danger" @click="removeSelected"><icon-trash :size="18" />移除此引用</el-button>
+    </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import axios from "axios";
-import { IconAt, IconFile } from "@tabler/icons-vue";
+import { IconAt, IconFile, IconTrash } from "@tabler/icons-vue";
 import type { AgentMention } from "@coda/contracts/agent/types";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { mentionName, mentionParts, mentionThumbnailProps } from "./mentionText";
@@ -117,10 +123,10 @@ defineExpose({ preview });
 }
 
 .mentionPreview {
-  .mentionSource { color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
-  img, video { display: block; max-width: 100%; max-height: 60vh; margin: auto; }
+  img, video { display: block; max-width: 100%; max-height: 60vh; margin: auto; border-radius: var(--uiRadiusMd); }
   audio { width: 100%; }
-  pre { max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
-  .fileName { display: flex; align-items: center; gap: 8px; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+  .truncateNotice { margin: var(--uiSpace8) 0 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
+  .fileName { display: flex; align-items: center; justify-content: center; gap: var(--uiSpace8); margin: 0; }
 }
 </style>

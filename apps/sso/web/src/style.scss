@@ -38,7 +38,7 @@
   --uiInfoTint: #EBF5FF;
   --uiInfoText: #0465AF;
   --uiInfoIcon: #0683DF;
-  --uiScrim: rgba(0, 0, 0, 0.32);
+  --uiScrim: rgba(15, 15, 18, 0.36);
 
   --uiFontSans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI VariableText", "Segoe UI", system-ui, "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
   --uiFontMono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
@@ -587,9 +587,10 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 }
 
 .dialogSurface {
+  position: relative;
   width: 100%;
-  max-width: 400px;
-  max-height: calc(100dvh - var(--uiSpace32));
+  max-width: 300px;
+  max-height: min(85vh, calc(100dvh - var(--uiSpace32)));
   overflow-y: auto;
   background: var(--uiBgElevated);
   border-radius: var(--uiRadiusLg);
@@ -601,22 +602,64 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 }
 
 .editorDialogSurface {
-  max-width: 560px;
+  max-width: 520px;
   gap: var(--uiSpace20);
 }
 
+/* designSystem.md §11.3、D26 / D30：竖向卡片。头部居中（徽章 + 标题），关闭按钮固定右上角，按钮竖排铺满、主操作在上。 */
 .dialogHeader {
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
   align-items: center;
-  min-height: 28px;
-  gap: var(--uiSpace8);
+  gap: 0;
+  padding: 0 var(--uiSpace24);
+  text-align: center;
 }
 
 .dialogHeader h3 {
   font-size: 16px;
   line-height: 24px;
   font-weight: 600;
+}
+
+.dialogHeader .iconCloseButton {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+}
+
+.dialogBadge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin: 4px auto 12px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+}
+.dialogBadge > svg { width: 24px; height: 24px; }
+.dialogBadge[data-tone="danger"] { background: var(--uiDangerTint); color: var(--uiDangerIcon); }
+.dialogBadge[data-tone="warning"] { background: var(--uiWarningTint); color: var(--uiWarningIcon); }
+.dialogBadge[data-tone="success"] { background: var(--uiSuccessTint); color: var(--uiSuccessIcon); }
+.dialogBadge[data-tone="info"] { background: var(--uiInfoTint); color: var(--uiInfoIcon); }
+.dialogBadge[data-tone="brand"] { background: var(--uiBrandTint); color: var(--uiBrandFill); }
+
+.dialogSurface > .mutedText:first-of-type { text-align: center; }
+
+.dialogSurface > .buttonRow {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: var(--uiSpace8);
+  margin-top: var(--uiSpace4);
+}
+
+.dialogSurface > .buttonRow > button {
+  width: 100%;
+  min-height: 40px;
+  font-size: 14px;
 }
 
 .iconCloseButton {
@@ -629,7 +672,7 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   color: var(--uiTextSecondary);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 640px) {
   button, input, select, textarea, .segmentedBar button, .iconCloseButton, .actionLink, .accountNav a {
     min-height: 44px;
   }
@@ -637,6 +680,9 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
     width: 44px;
     height: 44px;
   }
+}
+
+@media (max-width: 760px) {
   .ssoPage {
     padding: var(--uiSpace16) var(--uiSpace12);
   }
@@ -658,6 +704,10 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   .inlineRow > button {
     align-self: flex-start;
   }
+}
+
+/* D27：移动端底部弹层三端统一在 ≤ 640px 启用 */
+@media (max-width: 640px) {
   .dialogScrim {
     align-items: end;
     padding: 0;

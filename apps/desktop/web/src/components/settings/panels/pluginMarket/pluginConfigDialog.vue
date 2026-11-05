@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" :title="`${plugin.displayName}配置`" width="min(520px, 94vw)" alignCenter appendToBody destroyOnClose :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="formApi = undefined">
+  <el-dialog v-model="visible" width="420px" alignCenter appendToBody destroyOnClose :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="formApi = undefined">
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">{{ plugin.displayName }}配置</span>
+    </template>
     <form-create v-model="formValues" v-model:api="formApi" :rule="formRules" :option="formOptions" />
     <el-alert v-if="configError" :title="configError" type="error" :closable="false" showIcon />
     <template #footer>
@@ -14,6 +18,7 @@ import axios from "axios";
 import { computed, ref, shallowRef, toRaw, watch } from "vue";
 import formCreate, { type Api, type Options } from "../../formCreate";
 import { ElMessage } from "element-plus";
+import { IconSettings } from "@tabler/icons-vue";
 import type { Plugin } from "./types";
 import { extensionConfig, saveExtensionConfig } from "@/pages/workspace/panels/document/extensions";
 

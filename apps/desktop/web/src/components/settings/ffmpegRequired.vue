@@ -1,5 +1,9 @@
 <template>
-  <el-dialog v-model="visible" title="FFmpeg" width="min(680px, calc(100vw - 32px))" alignCenter appendToBody destroyOnClose>
+  <el-dialog v-model="visible" width="520px" alignCenter appendToBody destroyOnClose>
+    <template #header="{ titleId, titleClass }">
+      <span class="dialogBadge" data-tone="info"><icon-movie aria-hidden="true" /></span>
+      <span :id="titleId" :class="titleClass">FFmpeg</span>
+    </template>
     <el-alert class="installationHint" title="安装完成后，请重新发起刚才的操作。" type="info" :closable="false" showIcon />
     <ffmpeg v-if="visible" :downloadOnOpen="true" />
   </el-dialog>
@@ -8,6 +12,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { IconMovie } from "@tabler/icons-vue";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
 import ffmpeg from "./panels/pluginMarket/ffmpeg.vue";
 
