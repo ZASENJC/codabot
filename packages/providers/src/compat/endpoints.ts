@@ -1,9 +1,10 @@
 import { z } from "zod";
 import type { CompatAuthContext, CompatModelSpec, CompatSiteId, EndpointStyle, MediaInput, MediaVendorFamily, OfficialEndpointSpec, VideoRequest } from "./types";
 import { findVideoChannelAdapter } from "./videoChannels";
+import type { reasoningLevelsSchema } from "./catalog";
 
 export type UpstreamCompatCatalogEntry =
-  | { id: string; label: string; type: "text"; protocol: "openaiChatCompletions"; streaming: boolean; toolCalls: boolean; contextWindow: number; maxOutputTokens: number }
+  | { id: string; label: string; type: "text"; protocol: "openaiChatCompletions"; streaming: boolean; toolCalls: boolean; contextWindow: number; maxOutputTokens: number; reasoningLevels?: z.infer<typeof reasoningLevelsSchema> }
   | (Omit<CompatModelSpec, "modelId" | "mode"> & { id: string; label: string; modes?: CompatModelSpec["mode"] });
 
 export const fixedCanonicalPorts = {
@@ -118,6 +119,13 @@ const compatAudioLabels: Record<string, string> = {
   "music-lyria35-generate": "Lyria 3.5",
   "music-lyria35-generate-2": "Lyria 3.5",
 };
+
+// 向量（embedding）模型按名称识别：不进聊天模型列表，只供记忆检索选用；重排模型（rerank）不算。
+// ACT: 上游 NewAPI 目录不区分向量模型，按名称判断；以后上游给出类型时改用上游字段。
+export function isEmbeddingModelId(modelId: string) {
+  const id = modelId.trim().toLowerCase();
+  return !id.includes("rerank") && (/embed/.test(id) || /(^|[/_-])(bge|gte|e5)-/.test(id) || id.startsWith("voyage-"));
+}
 
 export function resolveUpstreamCompatModel(modelId: string, metadata?: { category?: string; group?: string; groups?: readonly string[]; vendor?: string }): UpstreamCompatCatalogEntry {
   const id = modelId.trim();

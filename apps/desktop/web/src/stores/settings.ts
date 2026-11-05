@@ -138,7 +138,7 @@ export const privacySettings = computed(() => {
 export type ModelPricing = NodeModelPricing;
 
 export type ResolvedAiModel = {
-  providerLabel: string; modelId: string; label: string;
+  providerLabel: string; modelId: string; label: string; protocol?: "openai-completions" | "anthropic-messages";
   streaming?: boolean; toolCalls?: boolean;
   contextWindow?: number; maxOutputTokens?: number; reasoningLevels: ThinkingLevel[];
   category?: string; categoryOrder?: number; group?: string; groups?: string[]; vendor?: string;

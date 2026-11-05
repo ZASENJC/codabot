@@ -11,12 +11,48 @@ const videoModesSchema = z.array(z.union([
   videoModeSchema,
   z.array(z.string().regex(/^(image|video|audio)Reference:[1-9]\d*$/)).min(1).max(3),
 ])).min(1).max(6);
+// 文本模型声明支持的思考强度，取值与 @coda/contracts/modelReasoning 的 thinkingLevels 一致；不声明时客户端用通用档位。
+// ACT: providers 不依赖 contracts，档位名在此重复一份；两边改动须同步。
+export const reasoningLevelNames = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export type ReasoningLevelName = typeof reasoningLevelNames[number];
+export const reasoningLevelsSchema = z.array(z.enum(reasoningLevelNames))
+  .min(1).max(reasoningLevelNames.length).refine(levels => new Set(levels).size === levels.length, "思考强度档位不能重复");
+
+// 上游档位的常见别名；不认识的取值直接丢掉。
+const reasoningAliases: Record<string, ReasoningLevelName> = { none: "off", disabled: "off", "extra-high": "xhigh", extra_high: "xhigh", "x-high": "xhigh" };
+
+function readLevelList(value: unknown) {
+  if (!Array.isArray(value)) return undefined;
+  return value.map(item => typeof item === "string" ? item
+    : item && typeof item === "object" ? (item as { effort?: unknown; id?: unknown; level?: unknown }).effort ?? (item as { level?: unknown }).level ?? (item as { id?: unknown }).id : undefined);
+}
+
+// 从上游模型列表的单个条目里读出声明的思考强度：兼容 reasoning_levels、supported_reasoning_levels（字符串或 {effort}）、
+// supported_reasoning_efforts 等写法；只声明 reasoning:false 时视为不支持思考（["off"]）。没有任何声明时返回 undefined，由调用方继续回退。
+export function parseUpstreamReasoningLevels(entry: unknown): ReasoningLevelName[] | undefined {
+  if (!entry || typeof entry !== "object") return undefined;
+  const item = entry as Record<string, unknown>;
+  const raw = ["reasoning_levels", "reasoningLevels", "supported_reasoning_levels", "supported_reasoning_efforts", "reasoning_efforts", "thinking_levels"]
+    .map(key => readLevelList(item[key])).find(list => list?.length);
+  if (raw) {
+    const known = new Set(raw.flatMap(value => {
+      if (typeof value !== "string") return [];
+      const name = value.trim().toLowerCase();
+      const level = reasoningAliases[name] ?? name;
+      return (reasoningLevelNames as readonly string[]).includes(level) ? [level as ReasoningLevelName] : [];
+    }));
+    const levels = reasoningLevelNames.filter(level => known.has(level));
+    if (levels.length) return levels;
+  }
+  return item.reasoning === false ? ["off"] : undefined;
+}
 
 export const modelCatalogEntrySchema = z.discriminatedUnion("protocol", [
   z.strictObject({
     id: idSchema, label: labelSchema, type: z.literal("text"), protocol: z.literal("openaiChatCompletions"),
     streaming: z.boolean().optional(), toolCalls: z.boolean().optional(),
     contextWindow: z.number().int().positive().optional(), maxOutputTokens: z.number().int().positive().optional(),
+    reasoningLevels: reasoningLevelsSchema.optional(),
   }),
   z.strictObject({
     id: idSchema, label: labelSchema, type: z.literal("image"), protocol: z.literal("openaiImages"),

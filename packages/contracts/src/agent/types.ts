@@ -1,7 +1,8 @@
 import type { CanvasToolCall, QuestionRequest, ToolCall } from "@coda/tools-scaffold/runtime";
 import type { ThinkingLevel } from "../modelReasoning";
 
-export type AgentToolCall = ToolCall & { question?: QuestionRequest & { callId: string } };
+// answered：页面已提交回答（如授权后工具仍在执行），只在页面本地标记，不来自服务端。
+export type AgentToolCall = ToolCall & { question?: QuestionRequest & { callId: string; answered?: boolean } };
 
 export type AgentMention = {
   id: string;

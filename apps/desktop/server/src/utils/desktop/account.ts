@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, resolve } from "node:path";
-import { chmod, lstat, mkdir, readFile, readdir, writeAtomic } from "@coda/file";
+import { chmod, lstat, mkdir, readFile, readdir, rename, writeAtomic } from "@coda/file";
 import {
   createOidcClient,
   createOidcRandom,
@@ -21,8 +21,10 @@ import { getRuntimePlatform } from "@/lib/platform";
 import conf from "@/utils/conf";
 import { isCloudRelayRequest } from "@/utils/mobileLink";
 import { isLocalWorkspaceRequest } from "@/utils/workspace";
+import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 import {
   accessRefreshWindowMs,
+  accountStateVersion,
   clientId,
   credentialsSchema,
   gatewayAccessClaimsSchema,
@@ -80,6 +82,9 @@ type PendingAuthSession = {
   exchangeUncertain?: boolean;
   outcome?: PendingOutcome;
 };
+
+// 账号记录结构升级：键为"旧版本"，值把该版本的记录转成下一版本。当前只有版本 1，暂无转换。
+const accountStateSteps: Parameters<typeof upgradeStoredState>[2] = {};
 
 const storages = new Map<string, Promise<AccountStore>>();
 const safeFetchers = new Map<string, typeof fetch>();
@@ -396,13 +401,26 @@ async function prepareStorage(issuer: string) {
     const current = await ensureSafeStatePath();
     if (!current) return {};
     await chmod(path, 0o600);
+    let decrypted: string;
     try {
       const [nonce, tag, data] = JSON.parse(await readFile(path, "utf8")) as string[];
       const cipher = createDecipheriv("aes-256-gcm", key, Buffer.from(nonce!, "base64"));
       cipher.setAAD(context);
       cipher.setAuthTag(Buffer.from(tag!, "base64"));
-      const decrypted = Buffer.concat([cipher.update(Buffer.from(data!, "base64")), cipher.final()]).toString("utf8");
-      const parsed = stateSchema.parse(JSON.parse(decrypted));
+      decrypted = Buffer.concat([cipher.update(Buffer.from(data!, "base64")), cipher.final()]).toString("utf8");
+    } catch (cause) {
+      throw new Error("账号记录无法解密，请恢复原密钥；已有记录未清空", { cause });
+    }
+    // 解密成功后先按版本升级；记录来自更新版本（降级使用）时在这里抛错，不改动文件。
+    let raw: unknown;
+    try {
+      raw = JSON.parse(decrypted);
+    } catch {
+      raw = undefined;
+    }
+    const upgraded = upgradeStoredState(raw, accountStateVersion, accountStateSteps, "账号记录");
+    try {
+      const parsed = stateSchema.parse(upgraded);
       if (parsed.account) {
         validateStoredAccountConsistency(issuer, parsed.account);
       }
@@ -410,15 +428,20 @@ async function prepareStorage(issuer: string) {
         throw new Error("待撤销记录签发方不匹配");
       }
       return parsed;
-    } catch {
-      throw new Error("账号记录无法解密，请恢复原密钥；已有记录未清空");
+    } catch (cause) {
+      // 密钥正常、内容却转不成当前结构（如改名前的旧记录）：登录凭据可重新登录恢复，旧文件改名保留后按未登录处理。
+      // 旧记录里待撤销的令牌随之不再自动撤销，只在服务端自然过期；改名后的文件仍可人工查看。
+      const stale = `${path}.stale-${Date.now()}`;
+      await rename(path, stale);
+      console.warn(`账号记录结构已过期，已保留为 ${stale} 并按未登录处理：`, cause);
+      return {};
     }
   }
 
   async function save(state: AccountState) {
     if ((await lstat(directory)).isSymbolicLink()) throw new Error("账号存储目录不能为符号链接");
     await ensureSafeStatePath();
-    const validated = stateSchema.parse(state);
+    const validated = stateSchema.parse({ ...state, version: accountStateVersion });
     if (validated.account) {
       validateStoredAccountConsistency(issuer, validated.account);
     }

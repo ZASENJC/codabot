@@ -65,7 +65,11 @@ export const pendingRevocationSchema = z.strictObject({
   token: refreshTokenValueSchema,
 });
 
+// 账号记录的结构版本；改动 storedAccountSchema 等结构时递增，并在 account.ts 的 accountStateSteps 补转换。
+export const accountStateVersion = 1;
+
 export const stateSchema = z.strictObject({
+  version: z.literal(accountStateVersion).optional(),
   account: storedAccountSchema.optional(),
   pendingRevocations: z.array(pendingRevocationSchema).optional(),
   uncertainExchanges: z.array(z.string().min(1).max(128)).optional(),
