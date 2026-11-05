@@ -28,6 +28,7 @@ import * as mobileLink from "@/utils/mobileLink";
 import * as teams from "@/utils/teams";
 import * as a2aSettings from "@/agent/a2a/settings";
 import * as personalization from "@/utils/personalization";
+import * as memoryStore from "@/utils/memoryStore";
 import * as mentionFiles from "@/agent/mentionFiles";
 import * as desktopAccount from "@/utils/desktop/account";
 import * as desktopAi from "@/utils/desktop/ai";
@@ -72,6 +73,7 @@ export default {
   teams,
   a2aSettings,
   personalization,
+  memoryStore,
   mentionFiles,
   desktopAccount,
   desktopAi,

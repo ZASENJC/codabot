@@ -11,6 +11,8 @@ export type PersonalizationDocument = (typeof personalizationDocuments)[number];
 const documents = { memory: "memories/memory.md", agents: "AGENTS.md", persona: "persona.md" };
 const labels = { memory: "全局记忆", agents: "全局 AGENTS.md", persona: "Coda 人设" };
 export const maxDocumentLength = 20000;
+// 主人的置顶记忆会进每次对话的提示词：模型写入时不能超过这个长度（主人在设置里手动编辑仍按文档上限）。
+export const pinnedDocumentLength = 1500;
 
 export function isMemoryEnabled() {
   const value = conf.get("settings", {}).personalization;
@@ -56,6 +58,16 @@ export async function readDocument(document: PersonalizationDocument) {
   try {
     return result(await readContent(await documentPath(document)));
   } catch (err) { throw documentError("read", document, err); }
+}
+
+// 称呼固定为全局记忆开头的一行“称呼：X”，所有 Coda 与 Work 共用；手动编辑时写成半角冒号也认。
+const nicknameLine = /^\s*称呼\s*[:：]/;
+
+// 替换或清除称呼行，其余记忆原样保留；读取后内容被改动时由 saveDocument 返回 409。
+export async function saveNickname(nickname: string) {
+  const current = await readDocument("memory");
+  const rest = current.content.split("\n").filter(line => !nicknameLine.test(line)).join("\n").replace(/^(?:[ \t]*\r?\n)+/, "");
+  return saveDocument("memory", [nickname && `称呼：${nickname}`, rest].filter(Boolean).join("\n"), current.revision);
 }
 
 export async function saveDocument(document: PersonalizationDocument, content: string, revision: string) {
