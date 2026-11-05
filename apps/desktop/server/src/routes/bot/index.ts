@@ -44,7 +44,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   try {
     const profile = await u.bot.createBotProfile(cwd, options.sessionFile, {
       resolveDirectory: directory => u.workspace.resolveWorkspace(req, directory),
-      modelId: options.modelId, thinkingLevel: options.thinkingLevel, question: questions.context, workbench: workbench.bridge,
+      modelId: options.modelId, thinkingLevel: options.thinkingLevel, question: questions.context, workbench: workbench.bridge, intent: options.prompt,
     });
     await u.agent.run({ ...options, profile, providerId: "newApi", cwd, question: questions.context, signal: controller.signal, onCancel: close }, send);
     send({ type: "done" });

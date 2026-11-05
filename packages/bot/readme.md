@@ -6,7 +6,7 @@
 
 | 入口 | 源码文件 | 职责 |
 | --- | --- | --- |
-| `@coda/bot` | `./src/index.ts` | 导出默认人设 `defaultPersona`、默认 Coda 身份与开场白（`defaultCodaName`、`defaultCodaIntro`）、形象头像池与分配函数（`botAvatarIds`、`pickBotAvatar`）、工具名常量（`harnessTools`、`botTools`）、发送者权限过滤 `toolsForSender()`、自动审查 `reviewToolCall()` 与授权项 `permissionChoices`、转达消息格式化 `formatRelayMessage()` 及系统提示词生成 `buildBotSystemPrompt()` |
+| `@coda/bot` | `./src/index.ts` | 导出默认人设 `defaultPersona`、默认 Coda 身份与开场白（`defaultCodaName`、`defaultCodaIntro`）、形象头像池与分配函数（`botAvatarIds`、`pickBotAvatar`）、工具名常量（`harnessTools`、`botTools`、`hostTools`）、发送者权限过滤 `toolsForSender()`、权限模式（`permissionModes`、`permissionModeLabels`、`parsePermissionMode()`）、按模式自动审查 `reviewToolCall()`（bash 命令的硬性禁止 `blockedShellCommand()`、危险判定 `reviewShellDanger()`、只读判定 `reviewShellCommand()`，源码 `./src/shell.ts`）、自动模式的主人原话复核（`namedByOwner()`、`buildIntentReview()`、`parseIntentReview()`，源码 `./src/intent.ts`）、新建 Coda 开场白的按行格式与流式解析（`botIntroFormat`、`parseBotIntro()`，源码 `./src/intro.ts`）与授权项 `permissionChoices`、转达消息格式化 `formatRelayMessage()` 及系统提示词生成 `buildBotSystemPrompt()` |
 
 ## 职责与边界
 
@@ -18,7 +18,7 @@
   - 不读写磁盘、不访问网络，也不导入任何 `apps/*` 模块。
   - 不直接维护 `~/Coda` 工作区、`bots.json` 登记文件、例行任务定时器或会话文件锁（由宿主 `apps/desktop/server/src/utils/bot` 负责）。
   - 不另建 Agent 运行时；会话执行由宿主复用内置 Agent 的 `run()` 并注入 `profile` 完成。
-  - 不允许宿主或插件放宽 `toolsForSender()` 的主人专属工具边界（`listProjects`、`openInHarness`、`workbench`、`listBots`、`readBotChat`、`messageBot`、`routine`）与 `reviewToolCall()` 的授权审查结论。
+  - 不允许宿主或插件放宽 `toolsForSender()` 的主人专属工具边界（`listProjects`、`openInHarness`、`workbench`、`listBots`、`readBotChat`、`messageBot`、`routine`、`bash`、`otherAgentMemory`）与 `reviewToolCall()` 的授权审查结论（权限模式只能由主人在页面上切换）。
 
 ## 常用命令
 
