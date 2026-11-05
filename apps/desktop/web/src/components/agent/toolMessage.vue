@@ -39,6 +39,7 @@ import messageMarkdown from "@/components/messageMarkdown.vue";
 import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
 import botToolLine from "@/components/bot/botToolLine.vue";
 import permissionCard from "@/components/bot/permissionCard.vue";
+import modelChoiceCard from "@/components/bot/modelChoiceCard.vue";
 import { useAgentScope } from "./scope";
 
 // bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
@@ -58,6 +59,8 @@ watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previou
   if (name === "subAgent") return;
   // 自动审查拦下的操作先显示授权卡，由主人允许或拒绝。
   if (tool.question?.permission) { renderer.value = permissionCard; return; }
+  // Coda 生成媒体前先显示模型选择卡，由主人选用哪个模型。
+  if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
   if (botLineTools.has(name)) { renderer.value = botToolLine; return; }
   try {

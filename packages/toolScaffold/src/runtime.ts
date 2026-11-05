@@ -96,6 +96,8 @@ export interface QuestionRequest {
   fields?: QuestionField[];
   // 宿主发起的工具授权（如 bot 的自动审查），页面显示为允许/拒绝卡；插件提问不设置。
   permission?: boolean;
+  // 宿主发起的模型选择（如 Coda 生成媒体前），页面显示为模型选择卡，options 为模型名称，第一项是 Agent 原本选的；插件提问不设置。
+  modelChoice?: boolean;
 }
 
 export interface QuestionAnswer {
