@@ -1,6 +1,6 @@
 <template>
   <section class="botChat" :aria-label="`与 ${bot.name} 对话`">
-    <div class="chatBody">
+    <div class="chatBody" @click="openMember" @contextmenu="openMemberMenu">
       <conversation
         v-if="session"
         ref="view"
@@ -19,12 +19,21 @@
       <div v-else class="chatNotice" aria-busy="true" aria-label="正在打开" />
     </div>
     <botTimers v-model="timersVisible" :bot="bot" :modelId="modelId" />
+    <el-dropdown v-if="bot.members" ref="memberMenu" trigger="contextmenu" virtualTriggering :virtualRef="memberAnchor" placement="bottom-start" :showArrow="false" @command="runMemberCommand">
+      <template #dropdown>
+        <el-dropdown-menu v-if="menuMember" :aria-label="menuMember.name">
+          <el-dropdown-item command="mention" :icon="IconAt">@{{ menuMember.name }}</el-dropdown-item>
+          <el-dropdown-item command="detail" :icon="IconInfoCircle">详情</el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
+import { IconAt, IconInfoCircle } from "@tabler/icons-vue";
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
@@ -33,11 +42,14 @@ import conversation from "@/components/agent/conversation.vue";
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import botTimers from "./botTimers.vue";
-import { botRequest, errorMessage, loadBots, type BotIntro, type BotSummary } from "./botState";
+import { botRequest, errorMessage, findBot, loadBots, type BotIntro, type BotSummary } from "./botState";
 
 // 对话区只有消息与输入框；例行任务和删除由卡牌菜单调用 command()，重命名在卡牌上就地进行。
 const { bot, active } = defineProps<{ bot: BotSummary; active: boolean }>();
-const emit = defineEmits<{ removed: [] }>();
+const emit = defineEmits<{ removed: []; open: [file: string]; detail: [file: string] }>();
+const memberMenu = ref<InstanceType<typeof ElDropdown>>();
+const memberAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
+const menuMember = shallowRef<BotSummary>();
 const scope = useAgentScope();
 const session = ref<AgentConversation>();
 const error = ref("");
@@ -144,6 +156,38 @@ async function remove() {
   }
 }
 
+// 群聊里成员消息的头像：左键进入和它的单聊，右键弹出菜单：@它让下一条消息只交给它，或查看它的详情。其他位置的右键保持系统菜单。
+function clickedMember(event: MouseEvent) {
+  if (!bot.members || !(event.target instanceof Element)) return undefined;
+  const file = event.target.closest<HTMLElement>("[data-member-file]")?.dataset.memberFile;
+  return file ? findBot(file) : undefined;
+}
+
+function openMember(event: MouseEvent) {
+  const member = clickedMember(event);
+  if (member) emit("open", member.file);
+}
+
+async function openMemberMenu(event: MouseEvent) {
+  const member = clickedMember(event);
+  if (!member) return;
+  event.preventDefault();
+  memberMenu.value?.handleClose();
+  menuMember.value = member;
+  // 键盘触发（坐标为 0）时对齐头像。
+  const anchor = event.clientX || event.clientY ? new DOMRect(event.clientX, event.clientY, 0, 0) : (event.target as Element).getBoundingClientRect();
+  memberAnchor.value = { getBoundingClientRect: () => anchor };
+  await nextTick();
+  memberMenu.value?.handleOpen();
+}
+
+function runMemberCommand(command: string) {
+  const member = menuMember.value;
+  if (!member) return;
+  if (command === "mention") view.value?.talkTo({ file: member.file, name: member.name });
+  else if (command === "detail") emit("detail", member.file);
+}
+
 function command(name: "timers" | "remove") {
   if (name === "timers") timersVisible.value = true;
   else void remove();
@@ -170,6 +214,14 @@ defineExpose({ command });
     width: min(100%, 820px);
     min-height: 0;
     font-size: var(--uiFontBody);
+
+    // 会话右侧不显示滚动条（仍可滚轮、触控和键盘滚动），也不预留滚动条的位置。
+    :deep(.messageList) {
+      scrollbar-width: none;
+      scrollbar-gutter: auto;
+
+      &::-webkit-scrollbar { display: none; }
+    }
 
     // bot 的回复正文是气泡；工具状态行、任务卡和群成员消息保持各自样式。
     :deep(.chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown) {

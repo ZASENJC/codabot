@@ -8,7 +8,7 @@
       <form class="nameForm" @submit.prevent="submit" @keydown.esc.prevent="cancel">
         <div class="nameField">
           <div class="modelSlot" @keydown.esc.stop>
-            <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" compact :active="appMode === 'bot'" :disabled="saving" />
+            <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" compact :active="appMode === 'bot'" :disabled="saving" @picked="pickModel" />
           </div>
           <input
             ref="nameInput"
@@ -50,17 +50,37 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { IconArrowUp, IconLoader2 } from "@tabler/icons-vue";
+import { modelThinkingLevels } from "@coda/contracts/modelReasoning";
 import { appMode } from "@/lib/appMode";
+import { modelChoices, settings } from "@/stores/settings";
 import modelPopover from "@/components/modelPopover.vue";
 import botAvatar from "./botAvatar.vue";
 import { draggingFiles, dropKey } from "./cardDrag";
-import { botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, type BotSummary } from "./botState";
+import { botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, rememberBotModel, type BotModelPick, type BotSummary } from "./botState";
 
 // 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；选两位以上已有的 bot（或把底部卡牌拖进来）就是群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
 const name = ref("");
 const selectedModel = ref("");
 const reasoningEffort = ref("");
+// 沿用上次手动选的模型与思考强度：模型已不可用时不选，档位已不支持时回到默认。模型列表晚到时等它就绪，主人在本页选过就不再覆盖。
+const lastModel = computed(() => {
+  const saved = settings.value.botLastModel as Partial<BotModelPick> | undefined;
+  const model = modelChoices.value.find(item => item.modelId === saved?.modelId);
+  if (!model) return undefined;
+  const levels: readonly string[] = modelThinkingLevels(model.reasoningLevels);
+  return { modelId: model.modelId, thinkingLevel: levels.includes(saved?.thinkingLevel ?? "") ? saved!.thinkingLevel! : "" };
+});
+let picked = false;
+watch(lastModel, value => {
+  if (!value || picked) return;
+  selectedModel.value = value.modelId;
+  reasoningEffort.value = value.thinkingLevel;
+}, { immediate: true });
+function pickModel(pick: BotModelPick) {
+  picked = true;
+  rememberBotModel(pick);
+}
 const saving = ref(false);
 const nameInput = ref<HTMLInputElement>();
 const singles = computed(() => bots.value.filter(bot => !bot.members).sort((left, right) => byCreation(right, left)));

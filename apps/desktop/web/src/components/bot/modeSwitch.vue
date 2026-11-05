@@ -16,7 +16,9 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { IconLayoutGrid } from "@tabler/icons-vue";
 import { appMode, modeChosen } from "@/lib/appMode";
 import { enterMode } from "@/lib/modeRoute";
+import { useMenuCommand } from "@/lib/menuCommand";
 import botAvatar from "./botAvatar.vue";
+import { creatingBot } from "./botState";
 import { setModeOrigin } from "./modeMotion";
 
 // 全局只有这一个开关，固定在左下角、盖在两层之上，切换时位置不变；图标显示要去的模式，切换动画从它的中心展开或收拢。
@@ -38,6 +40,13 @@ function onKeydown(event: KeyboardEvent) {
 }
 window.addEventListener("keydown", onKeydown);
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+
+// 新建 Coda 在 Work 里也能用：先回到 Coda，再打开新建页。
+useMenuCommand("newCoda", () => {
+  if (!modeChosen.value) return;
+  creatingBot.value = true;
+  void enterMode("bot");
+});
 </script>
 
 <style scoped lang="scss">

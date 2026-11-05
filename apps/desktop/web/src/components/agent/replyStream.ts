@@ -130,7 +130,13 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
       const user = messages.value.findLast(message => message.role === "user");
       const last = messages.value.findLast(message => message.role === "assistant" && message.streaming);
       const message = last ?? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, replyTo: userId ?? user?.entryId });
-      if (!last) messages.value.push(message);
+      if (!last) {
+        // 回复中连续追加了几条时，新回复放在所回复的消息之后、下一条排队消息之前。
+        const index = userId ? messages.value.findIndex(item => item.entryId === userId) : -1;
+        const next = index < 0 ? -1 : messages.value.findIndex((item, position) => position > index && item.role === "user");
+        if (next < 0) messages.value.push(message);
+        else messages.value.splice(next, 0, message);
+      }
       begin(message);
     }
     if (userId) reply!.replyTo = userId;

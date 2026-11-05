@@ -1,7 +1,10 @@
 <template>
   <!-- 群聊里交给成员的消息：成员的回复以成员身份显示。 -->
   <div v-if="memberReply" class="memberMessage">
-    <botAvatar :file="target!.file" :size="28" />
+    <!-- 左键进入和这位成员的单聊，右键弹出 @ 与详情菜单，由 botChat 统一处理。 -->
+    <button type="button" class="memberAvatar" :data-member-file="target!.file" :aria-label="`打开和 ${target!.name} 的对话`" :title="`左键打开对话，右键 @${target!.name} 或查看详情`">
+      <botAvatar :file="target!.file" :size="28" />
+    </button>
     <div class="memberBody">
       <span class="memberName">{{ target!.name }}</span>
       <messageMarkdown v-if="reply" :content="reply" :directory="directory" />
@@ -139,6 +142,20 @@ const detail = computed(() => {
   align-items: flex-start;
   gap: var(--uiSpace8);
   padding: var(--uiSpace4) 0;
+
+  .memberAvatar {
+    display: inline-flex;
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    border-radius: var(--uiRadiusFull);
+    background: none;
+    cursor: pointer;
+    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover { transform: scale(1.08); }
+    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+  }
 
   .memberBody {
     display: flex;
