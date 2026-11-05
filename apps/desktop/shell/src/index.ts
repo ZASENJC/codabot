@@ -8,7 +8,9 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { dlopen } from "bun:ffi";
 import type { DesktopProtocolRequest, DesktopRuntime } from "@coda/contracts/desktop";
-import Electrobun, { ApplicationMenu, BrowserWindow, PATHS, Screen, Utils, Updater } from "electrobun/main";
+import Electrobun, { BrowserWindow, PATHS, Screen, Utils, Updater } from "electrobun/main";
+import { onMacMenuAction, setMacMenu } from "./appMenu";
+import createAppTray from "./appTray";
 import { parseProtocolUrl } from "./protocol";
 import saveFile, { selectSaveFile } from "./saveFile";
 import createMacArchiveVerifier from "./update/macArchive";
@@ -89,29 +91,7 @@ async function start() {
     });
     setLocaleFallback(() => normalizeLocale(startupSettings?.settings?.ui?.language)
       ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
-    if (process.platform === "darwin") {
-      // ACT: WKWebView 的 Command 编辑快捷键由原生菜单角色交给当前响应者处理。
-      ApplicationMenu.setApplicationMenu([
-        { label: "Coda Bot", submenu: [
-          { role: "about" },
-          { type: "separator" },
-          { role: "hide" },
-          { role: "hideOthers" },
-          { role: "showAll" },
-          { type: "separator" },
-          { role: "quit" },
-        ] },
-        { label: t`编辑`, submenu: [
-          { role: "undo", label: t`撤销` },
-          { role: "redo", label: t`重做` },
-          { type: "separator" },
-          { role: "cut", label: t`剪切` },
-          { role: "copy", label: t`复制` },
-          { role: "paste", label: t`粘贴` },
-          { role: "selectAll", label: t`全选` },
-        ] },
-      ]);
-    }
+    if (process.platform === "darwin") setMacMenu();
     setRuntimeHost("desktop");
     process.env.CODA_LYRICS_ROOT = resolve(PATHS.VIEWS_FOLDER, "../lyrics");
     process.env.CODA_SIFENG_ENABLED ??= "1";
@@ -244,6 +224,22 @@ async function start() {
       mainWindow.show();
       mainWindow.activate();
     }
+    // 关窗只隐藏窗口：页面留在后台，进行中的回复、例行任务和接力都不中断；退出走状态栏菜单、⌘Q 或系统关机。
+    // ACT: Windows 更新取消退出后这里不复位，之后关窗按退出处理；需要时改为监听取消结果。
+    let isQuitting = false;
+    Electrobun.events.on("before-quit", () => { isQuitting = true; });
+    mainWindow.on("will-close", (event: unknown) => {
+      if (isQuitting) return;
+      (event as { response: { allow: boolean } }).response = { allow: false };
+      mainWindow.hide();
+    });
+    Electrobun.events.on("reopen", activateWindow);
+    const tray = createAppTray(activateWindow);
+    if (process.platform === "darwin") onMacMenuAction(action => {
+      activateWindow();
+      mainWindow.webview.executeJavascript(action === "reload" ? "location.reload();"
+        : `window.dispatchEvent(new CustomEvent("coda:menu-command", { detail: ${JSON.stringify(action)} }));`);
+    });
     app.locals.desktop = {
       openUrl,
       activateWindow,
@@ -319,6 +315,7 @@ async function start() {
       });
     }
     mainWindow.on("close", () => {
+      tray.remove();
       stopBotScheduler();
       void connection.close().catch(error => console.error("设备连接关闭失败：", error));
       void closeBrowsers().catch(error => console.error("浏览器关闭失败：", error));
