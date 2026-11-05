@@ -41,6 +41,11 @@ export function createQuestionContext(cwd: string, send: (event: Extract<AgentEv
   };
 }
 
+// 提问已回答或取消后，工具可能仍在执行（如授权后的命令），这时不算等待主人回答。
+export function isQuestionPending(callId: string) {
+  return pendingQuestions.has(callId);
+}
+
 export function answerQuestion(cwd: string, callId: string, response: { answer?: string; values?: unknown; cancelled?: boolean; skipped?: boolean }) {
   const pending = pendingQuestions.get(callId);
   if (!pending || pending.cwd !== cwd) throw Object.assign(new Error("提问不存在或已结束"), { status: 404 });

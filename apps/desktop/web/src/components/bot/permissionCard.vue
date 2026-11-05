@@ -62,6 +62,8 @@ async function answer(choice: Choice) {
   try {
     await botRequest("post", "/api/agent/answer", { directory: scope.directory(), callId, answer: choice });
     decided.value = choice;
+    // 授权后工具可能还要执行一阵，此时不再算等主人答卡，主人可以追加消息。
+    if (tool.question?.callId === callId) tool.question.answered = true;
   } catch (error) {
     ElMessage.error(errorMessage(error, "提交授权失败，请重试"));
   } finally {

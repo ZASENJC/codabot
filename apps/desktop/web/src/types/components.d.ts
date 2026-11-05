@@ -20,6 +20,8 @@ declare module 'vue' {
     BotCard: typeof import('./../components/bot/botCard.vue')['default']
     BotChat: typeof import('./../components/bot/botChat.vue')['default']
     BotCreate: typeof import('./../components/bot/botCreate.vue')['default']
+    BotDetail: typeof import('./../components/bot/botDetail.vue')['default']
+    BotDetailBody: typeof import('./../components/bot/botDetailBody.vue')['default']
     BotDock: typeof import('./../components/bot/botDock.vue')['default']
     BotMode: typeof import('./../components/bot/botMode.vue')['default']
     BotProgress: typeof import('./../components/bot/botProgress.vue')['default']

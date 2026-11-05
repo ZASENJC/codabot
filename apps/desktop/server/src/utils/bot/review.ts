@@ -30,7 +30,8 @@ function answerText(params: unknown, answer: QuestionAnswer) {
 // 每次回复创建一次工具集：“本轮都允许”只记在这里，按工具与审查原因区分，回复结束即失效。
 export function reviewTools(tools: ToolDefinition[], question?: QuestionContext, intent?: OwnerIntent): ToolDefinition[] {
   const allowedThisTurn = new Set<string>();
-  const words = [...intent?.words ?? []];
+  // 与 intent 共用同一份原话：回复中追加的消息与提问卡回答都记进来，后面的调用据此复核。
+  const words = intent?.words ?? [];
   return tools.map(tool => ({
     ...tool,
     async execute(id, params, signal, onUpdate, ctx) {

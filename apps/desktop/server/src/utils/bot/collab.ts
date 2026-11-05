@@ -20,8 +20,13 @@ export type BotCollabOptions = {
 const maxDepth = 3;
 const botParameter = botFileSchema.describe("目标 Coda 的 file，取自 listBots");
 // 默认 Coda 能读到所有其他 Coda 的对话，读取的深度也更大，其他 Coda 只看最近的进展。
-const readLimits = { default: { messages: 200, length: 4000 }, other: { messages: 50, length: 2000 } };
-const readSchema = z.strictObject({ bot: botParameter, limit: z.number().int().min(1).max(200).optional().describe("读取最近多少条消息，默认 20；最多 50，默认 Coda 最多 200") });
+// total 是单次返回的总字数：读到的内容会留在会话历史里，之后每轮都要带上，所以按页取，需要更早的再翻。
+const readLimits = { default: { messages: 200, length: 4000, total: 30000 }, other: { messages: 50, length: 2000, total: 12000 } };
+const readSchema = z.strictObject({
+  bot: botParameter,
+  limit: z.number().int().min(1).max(200).optional().describe("读取最近多少条消息，默认 20；最多 50，默认 Coda 最多 200。单次总字数有上限，超出时少返回几条"),
+  before: z.number().int().min(0).optional().describe("翻页：只读这个序号之前的消息，取上次返回的 before；不传时从最新一条往前读"),
+});
 const messageSchema = z.strictObject({ bot: botParameter, message: z.string().trim().min(1).max(8000).describe("发给对方的完整消息：说清背景、要它做什么、需要返回什么") });
 const routineSchema = z.strictObject({
   action: z.enum(["list", "save", "remove"]).describe("list 查看；save 新增或修改（修改时传 id）；remove 删除"),
@@ -38,6 +43,22 @@ function result<T extends object>(details: T) {
 
 function parameters(schema: z.ZodType) {
   return z.toJSONSchema(schema, { io: "input", target: "draft-07" });
+}
+
+type ChatItem = { role: string; from?: string; at?: string; content: string };
+
+// 群聊里成员的回复在主持调用 messageBot 的结果里，读群聊时展开成成员消息，放在主持这一步的正文之前。
+// 结果不是 JSON（例如工具报错）时没有成员回复可展开，跳过即可。
+function chatItems(message: Awaited<ReturnType<typeof getAgentSession>>["messages"][number]): ChatItem[] {
+  const replies = message.role === "assistant" ? message.parts.flatMap(part => {
+    if (part.type !== "tool" || part.tool.name !== botTools.message || part.tool.status !== "success" || !part.tool.result) return [];
+    try {
+      const { bot, reply } = JSON.parse(part.tool.result) as { bot?: string; reply?: string };
+      return reply ? [{ role: "member", from: bot, at: message.at, content: reply }] : [];
+    } catch { return []; }
+  }) : [];
+  const from = message.relay?.name ?? (message.report?.kind === "group" ? `群聊「${message.report.name}」` : message.report?.name);
+  return [...replies, ...(message.content ? [{ role: message.role, from, at: message.at, content: message.content }] : [])];
 }
 
 async function findBot(options: BotCollabOptions, file: string) {
@@ -79,12 +100,22 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         const bot = await findBot(options, args.bot);
         signal?.throwIfAborted();
         const session = await getAgentSession(options.home, join(options.home, ".agent", "sessions", bot.file));
-        // ACT: 条数与每条字数设上限，避免长对话撑满上下文；超出上限按上限读取，需要全文时以后再加分页。
+        const items = session.messages.flatMap(chatItems);
+        // 从 before（默认最新）往前取，条数、每条字数与总字数都有上限；至少返回一条，还有更早的消息时带上 before 供翻页。
         const limits = self.isDefault ? readLimits.default : readLimits.other;
-        const messages = session.messages.slice(-Math.min(args.limit ?? 20, limits.messages)).map(message => ({
-          role: message.role, from: message.relay?.name, at: message.at, content: message.content.slice(0, limits.length),
-        }));
-        return result({ name: bot.name, file: bot.file, messages });
+        const count = Math.min(args.limit ?? 20, limits.messages);
+        const messages: ChatItem[] = [];
+        let start = Math.min(args.before ?? items.length, items.length);
+        let total = 0;
+        while (start > 0 && messages.length < count) {
+          const item = items[start - 1]!;
+          const content = item.content.slice(0, limits.length);
+          if (messages.length && total + content.length > limits.total) break;
+          messages.unshift({ ...item, content });
+          total += content.length;
+          start--;
+        }
+        return result({ name: bot.name, file: bot.file, messages, ...(start > 0 ? { before: start } : {}) });
       },
     },
     {

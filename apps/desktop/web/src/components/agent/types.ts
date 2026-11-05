@@ -18,9 +18,11 @@ export type AgentMessage = {
   parts?: AgentMessagePart[];
   streaming?: boolean;
   error?: string;
-  report?: { file: string; name: string };
+  report?: { file: string; name: string; kind?: "group" };
   // bot：不是主人亲自发送的消息（其他 bot、群聊主持、例行任务）的来源。
   relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };
+  // 群聊：主人右键 @ 某位成员单独传话，不经主持。
+  directTo?: { file: string; name: string };
   at?: string;
 };
 
@@ -36,6 +38,9 @@ export type AgentConversation = {
   providerId?: string;
   modelId?: string;
   thinkingLevel?: string;
+  // 本会话自选的上下文窗口与最大输出；未设置时按模型上限。
+  contextWindow?: number;
+  maxOutputTokens?: number;
   stats?: AgentStats;
   contextUsage?: AgentContext;
   parentFile?: string;

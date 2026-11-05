@@ -55,11 +55,12 @@
                 <span class="dot" /><span class="dot" /><span class="dot" />
               </div>
               <div class="messageContent">
-                <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.name }} 上报</div>
+                <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
                 <div v-if="item.relay" class="relayHeader">
                   <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
                   <span>{{ relayLabel(item.relay) }}</span>
                 </div>
+                <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
                 <template v-for="part in item.parts" :key="part.id">
                   <div v-if="part.type === 'thinking' && part.content && scope.kind !== 'bot'" class="messageReasoning">
                     <button
@@ -79,7 +80,7 @@
                     </div>
                   </div>
                   <toolMessage v-else-if="part.type === 'tool' && (!isBrowserTool(part.tool) || part.tool.question?.permission)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
-                  <messageMarkdown v-else-if="part.type === 'text' && part.content" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
+                  <messageMarkdown v-else-if="part.type === 'text' && part.content && shownText(item, part.id)" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
                 </template>
                 <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
                 <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
@@ -93,8 +94,8 @@
               <span class="editingHint">正在下方编辑</span>
             </template>
             <template v-else>
-              <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(item.content, item.mentions))"><icon-copy :size="14" /></el-button>
-              <template v-if="item.role === 'user' && !item.relay">
+              <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" /></el-button>
+              <template v-if="item.role === 'user' && !item.relay && !item.directTo">
                 <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
               </template>
               <el-button v-if="!item.report" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
@@ -111,7 +112,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
-import { IconArrowDown, IconArrowUpRight, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import browserPanel from "@coda/tool-browser/panel";
 import { isBrowserTool } from "@coda/tool-browser/client";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
@@ -155,6 +156,24 @@ const browserMessages = computed(() => {
 function emptyBotReply(message: AgentMessage) {
   return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.report && !message.relay && !message.attachments?.length
     && !message.parts?.some(part => part.type === "tool" || (part.type === "text" && part.content));
+}
+// bot 每轮只显示最终回复：最后一次工具调用之前的正文是干活过程（模型常把推理写进正文），不进消息流，会话里仍完整保存。
+// 回复已结束、最后一次工具调用后没有正文时（例如答完再记记忆），显示最后一段正文；进行中则等它写出最终回复。
+type TextPart = Extract<NonNullable<AgentMessage["parts"]>[number], { type: "text" }>;
+const isText = (part: NonNullable<AgentMessage["parts"]>[number]): part is TextPart => part.type === "text" && !!part.content;
+function finalTexts(message: AgentMessage): TextPart[] {
+  const parts = message.parts ?? [];
+  const texts = parts.slice(parts.findLastIndex(part => part.type === "tool") + 1).filter(isText);
+  if (texts.length || message.streaming) return texts;
+  const last = parts.findLast(isText);
+  return last ? [last] : [];
+}
+function shownText(message: AgentMessage, partId: string) {
+  return scope.kind !== "bot" || message.role !== "assistant" || finalTexts(message).some(part => part.id === partId);
+}
+function copyText(message: AgentMessage) {
+  if (scope.kind !== "bot" || message.role !== "assistant" || !message.parts?.length) return message.content;
+  return finalTexts(message).map(part => part.content).join("\n\n");
 }
 // 同轮浏览器调用共用该轮首条浏览器消息底部的画面，原始工具记录仍完整保留。
 const displayedMessages = computed(() => props.messages.filter(message => !emptyBotReply(message) && (browserMessages.value.tools.has(message.id) || message.role === "user" || message.error || message.report || message.attachments?.length ||
