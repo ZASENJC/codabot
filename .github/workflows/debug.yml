@@ -126,7 +126,7 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       appVersion: ${{ needs.prepare.outputs.version }}
-      releaseMode: ${{ (inputs.generatePatch && !contains(needs.prepare.outputs.version, '-')) && '--auto' || '--initial' }}
+      releaseMode: ${{ inputs.generatePatch && '--auto' || '--initial' }}
       macCodesign: ${{ matrix.target == 'macArm64' && '1' || '0' }}
       CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN }}
       CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN }}
