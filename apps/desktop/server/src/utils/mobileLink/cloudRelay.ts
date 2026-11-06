@@ -1,31 +1,82 @@
 import express from "express";
 import type { Application, Response as ExpressResponse } from "express";
 import type { TenantId } from "@coda/contracts/projectManifest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
-import { hostname } from "node:os";
-import { posix } from "node:path";
+import { hostname, networkInterfaces } from "node:os";
+import { basename, isAbsolute, posix } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import * as desktopAccount from "@/utils/desktop/account";
+import { getKnownProjects, saveKnownProjects } from "@/utils/workspace/projects";
 import { errorFromCause } from "@/lib/responseFormat";
 
-// 云端接力：工程文件始终留在本机。桌面登录账号后保持一条到 Web 工作台中继的 WebSocket（控制链接：在线状态、开关、链路与票据）。
-// 管理员把链路设为服务器原生时，线上 Web（含手机浏览器）的请求就在这条连接上多路复用；设为 Worker 时，接力开启期间另连一条
-// 到 Cloudflare Workers 中继的数据链接（凭控制链接签发的票据，每 4 分钟换新），请求改经它转来。两条链接的帧协议相同
-// （见 apps/lite/server/src/utils/cloud/relay.ts），请求都按设备互联的共享设备规则在本机执行，响应边读边回传。
-// 接力是否开启由线上 Web 切换，“默认开启接力”只决定 APP 启动时的初始状态。
+// 云端接力与同账号内网接力：工程文件始终留在本机。桌面或服务器后端登录账号后保持一条到 Web 工作台中继的 WebSocket
+// （控制链接：在线状态、开关、主工作区、内网地址、链路与票据），同时在本机启动内网接力直连监听。
+// 同一账号下的桌面端、移动端或服务器后端连接时，仅允许使用该登录账号有权限的模型（严禁调用本机离线自定义供应商），
+// 并在同一内网下自动走内网接力直连，外出时无缝切换到云端中继。
 
-export type CloudRelayConfig = { autoStart: boolean; deviceId: string };
+export type CloudRelayConfig = {
+  autoStart: boolean;
+  userDisabledRelay?: boolean;
+  primaryWorkspace: boolean;
+  primaryDirectory: string;
+  deviceId: string;
+  lanPort: number;
+};
 type RelayRoute = { mode: "server" | "worker"; workerOrigin: string };
 type RelayRequest = { id: string; method: string; url: string; headers: Record<string, string>; body: boolean };
 type LocalJob = { abort: AbortController; queue: Uint8Array[]; ended: boolean; unacked: number; wake?: () => void };
 type Link = { socket: WebSocket; ready: boolean; pingAt: number; latencyMs: number | null; jobs: Map<string, LocalJob> };
 type State = {
-  app: Application; server?: Server; port: number; secret: string; running: boolean; enabled: boolean; error: string; workerError: string;
-  route: RelayRoute; control?: Link; worker?: Link; tickets: Map<string, (result: { ticket?: string; error?: string }) => void>;
+  app: Application;
+  server?: Server;
+  lanServer?: Server;
+  port: number;
+  lanPort: number;
+  secret: string;
+  running: boolean;
+  enabled: boolean;
+  error: string;
+  workerError: string;
+  route: RelayRoute;
+  control?: Link;
+  worker?: Link;
+  wake?: () => void;
+  tickets: Map<string, (result: { ticket?: string; error?: string }) => void>;
 };
+
+const relayContext = new AsyncLocalStorage<{ userId: string; tenant: TenantId }>();
+export function isCloudRelayActive(): boolean {
+  return relayContext.getStore() !== undefined;
+}
+export function currentCloudRelayIdentity() {
+  return relayContext.getStore();
+}
+export function runInCloudRelayContext<T>(identity: { userId: string; tenant: TenantId }, callback: () => T): T {
+  return relayContext.run(identity, callback);
+}
+
+const privateIpv4Pattern = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
+const ipv4LiteralPattern = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+function getLanAddresses(lanPort: number): string[] {
+  if (!lanPort || lanPort < 1 || lanPort > 65535) return [];
+  const hostAddresses = (process.env.CODA_HOST_ADDRESS ?? "")
+    .split(",")
+    .map(item => item.trim())
+    .filter(item => ipv4LiteralPattern.test(item) && !item.startsWith("127."))
+    .map(address => `http://${address}:${lanPort}`);
+  const addresses = Object.values(networkInterfaces())
+    .flatMap(entries => entries ?? [])
+    .filter(entry => entry.family === "IPv4" && !entry.internal && privateIpv4Pattern.test(entry.address))
+    .sort((left, right) => Number(right.address.startsWith("192.168.")) - Number(left.address.startsWith("192.168.")))
+    .map(entry => `http://${entry.address}:${lanPort}`);
+  return [...new Set([...hostAddresses, ...addresses])].slice(0, 16);
+}
 
 const relayHeader = "x-coda-relay-secret";
 const responseHeaders = new Set(["content-type", "content-length", "content-range", "accept-ranges", "content-disposition", "cache-control", "etag", "last-modified", "location", "x-content-type-options", "content-security-policy"]);
@@ -43,9 +94,30 @@ const workerWaitMs = 8_000;
 let state: State | undefined;
 
 export function getCloudRelayConfig(): CloudRelayConfig {
-  // 默认不开启接力；旧版本保存的 enabled 键不再使用。
-  const saved = conf.get("cloudRelay", { autoStart: false, deviceId: "" }) as Partial<CloudRelayConfig>;
-  const config = { autoStart: saved.autoStart === true, deviceId: typeof saved.deviceId === "string" && /^[0-9a-f-]{36}$/.test(saved.deviceId) ? saved.deviceId : "" };
+  // 有账号登录态时默认开启接力，仅当用户显式关闭时记录 userDisabledRelay。
+  const saved = conf.get("cloudRelay", {
+    autoStart: true,
+    userDisabledRelay: false,
+    primaryWorkspace: false,
+    primaryDirectory: "",
+    deviceId: "",
+    lanPort: 43124,
+  }) as Partial<CloudRelayConfig>;
+  const primaryWorkspace = saved.primaryWorkspace === true;
+  const userDisabledRelay = saved.userDisabledRelay === true;
+  const autoStart = primaryWorkspace || !userDisabledRelay;
+  const primaryDirectory = typeof saved.primaryDirectory === "string" ? saved.primaryDirectory.trim() : "";
+  const lanPort = typeof saved.lanPort === "number" && Number.isInteger(saved.lanPort) && saved.lanPort >= 1 && saved.lanPort <= 65535
+    ? saved.lanPort
+    : 43124;
+  const config: CloudRelayConfig = {
+    autoStart,
+    userDisabledRelay,
+    primaryWorkspace,
+    primaryDirectory,
+    deviceId: typeof saved.deviceId === "string" && /^[0-9a-f-]{36}$/.test(saved.deviceId) ? saved.deviceId : "",
+    lanPort,
+  };
   if (!config.deviceId) {
     config.deviceId = crypto.randomUUID();
     conf.set("cloudRelay", config);
@@ -54,14 +126,19 @@ export function getCloudRelayConfig(): CloudRelayConfig {
 }
 
 export function getCloudRelayStatus() {
+  const config = getCloudRelayConfig();
   const connected = Boolean(state?.running && state.control?.ready);
   const viaWorker = connected && state!.route.mode === "worker";
   return {
-    autoStart: getCloudRelayConfig().autoStart,
+    autoStart: config.autoStart,
+    primaryWorkspace: config.primaryWorkspace,
+    primaryDirectory: config.primaryDirectory,
+    lanAddresses: state?.running && state.lanPort ? getLanAddresses(state.lanPort) : [],
     enabled: Boolean(state?.running && state.enabled),
     connected,
     mode: viaWorker ? "worker" as const : "server" as const,
     workerConnected: Boolean(viaWorker && state!.worker?.ready),
+    deviceId: config.deviceId,
     deviceName: hostname(),
     error: state?.running ? (viaWorker && state.enabled && !state.worker?.ready ? state.workerError : "") || state.error : "",
     latencyMs: !connected ? null : viaWorker ? state!.worker?.ready ? state!.worker.latencyMs : null : state!.control!.latencyMs,
@@ -71,25 +148,38 @@ export function getCloudRelayStatus() {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const isCurrent = (current: State) => current.running && state === current;
 
-// 本机回环入口：只接受带本进程密钥的中继请求，标记为共享设备后交给应用；本机管理接口不对接力开放。
+function isForbiddenRelayPath(method: string, rawPath: string): boolean {
+  const path = posix.normalize(decodeURIComponent(rawPath).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
+  // 账号状态与额度只读，供页面显示当前连接设备的登录状态与租户；其余本机管理接口一律拒绝。
+  const readonlyAccount = method === "GET" && (
+    path === "/api/desktop/account/status" ||
+    path === "/api/desktop/account/me" ||
+    path === "/api/desktop/account/entitlement"
+  );
+  return !readonlyAccount && ["/api/desktop", "/api/mobilelink", "/api/connection", "/mcp", "/a2a"].some(prefix => path === prefix || path.startsWith(`${prefix}/`));
+}
+
+// 本机回环入口：只接受带本进程密钥的中继请求，实时校验本机登录态并进入接力上下文（仅限账号模型），标记为共享设备后交给应用。
 async function listen(app: Application, secret: string, mark: (res: ExpressResponse) => void) {
   const gateway = express();
   const expected = Buffer.from(secret);
   gateway.use((req, res, next) => {
-    const provided = Buffer.from(req.get(relayHeader) ?? "");
-    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return void res.sendStatus(403);
-    const path = posix.normalize(decodeURIComponent(req.path).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
-    // 账号状态只读，供页面显示当前租户；其余本机管理接口一律拒绝。
-    if (req.method === "GET" && (path === "/api/desktop/account/status" || path === "/api/desktop/account/me")) {
-      const read = path.endsWith("/me") ? desktopAccount.me() : desktopAccount.status();
-      void read.then(data => res.set("Cache-Control", "no-store").json({ code: 200, data, message: "" })).catch(next);
-      return;
-    }
-    if (["/api/desktop", "/api/mobilelink", "/api/connection", "/mcp", "/a2a"].some(prefix => path === prefix || path.startsWith(`${prefix}/`))) {
-      return void res.status(403).json({ code: 403, data: null, message: "接力连接不能访问本机管理接口" });
-    }
-    mark(res);
-    app(req, res, next);
+    void (async () => {
+      const provided = Buffer.from(req.get(relayHeader) ?? "");
+      if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return void res.sendStatus(403);
+      if (!state?.running || !state.enabled) {
+        return void res.status(503).json({ code: 503, data: null, message: "这台电脑已关闭接力" });
+      }
+      if (isForbiddenRelayPath(req.method, req.path)) {
+        return void res.status(403).json({ code: 403, data: null, message: "接力连接不能访问本机管理接口" });
+      }
+      const account = await desktopAccount.currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
+      if (!account.signedIn || !account.tenant || !account.user?.id) {
+        return void res.status(401).json({ code: 401, data: null, message: "电脑端尚未登录账号，无法使用接力" });
+      }
+      mark(res);
+      runInCloudRelayContext({ userId: account.user.id, tenant: account.tenant }, () => app(req, res, next));
+    })().catch(next);
   });
   gateway.use((cause: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (res.headersSent) return next(cause);
@@ -99,6 +189,65 @@ async function listen(app: Application, secret: string, mark: (res: ExpressRespo
   const server = gateway.listen(0, "127.0.0.1");
   await once(server, "listening");
   return server;
+}
+
+// 同账号内网接力直连入口：逐请求校验同一登录账号的 Bearer 令牌与设备 ID，并进入接力上下文（仅限账号模型）。
+async function listenLan(current: State, preferredPort: number, mark: (res: ExpressResponse) => void) {
+  const gateway = express();
+  gateway.use((req, res, next) => {
+    void (async () => {
+      if (!current.running || !current.enabled) {
+        return void res.status(503).json({ code: 503, data: null, message: "这台电脑已关闭接力" });
+      }
+      const config = getCloudRelayConfig();
+      const targetDevice = req.get("x-coda-relay-device") ?? "";
+      if (targetDevice !== config.deviceId) {
+        return void res.status(404).json({ code: 404, data: null, message: "目标接力设备不匹配" });
+      }
+      const match = /^Bearer ([A-Za-z0-9._~-]+)$/.exec(req.get("authorization") ?? "");
+      if (!match) {
+        return void res.status(401).json({ code: 401, data: null, message: "缺少登录账号接力凭证" });
+      }
+      const verified = await desktopAccount.verifySameAccountToken(match[1]!);
+      const path = posix.normalize(decodeURIComponent(req.path).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
+      if (req.method === "GET" && path === "/api/cloud/relay/ping") {
+        return void res.set("Cache-Control", "no-store").json({
+          code: 200,
+          data: {
+            deviceId: config.deviceId,
+            name: hostname(),
+            appVersion: String(current.app.locals.appVersion ?? ""),
+            primary: config.primaryWorkspace,
+            primaryDirectory: config.primaryDirectory,
+          },
+        });
+      }
+      if (isForbiddenRelayPath(req.method, req.path)) {
+        return void res.status(403).json({ code: 403, data: null, message: "接力连接不能访问本机管理接口" });
+      }
+      const hostOrigin = `http://${req.get("host") || `127.0.0.1:${current.lanPort}`}`;
+      req.headers.origin = hostOrigin;
+      req.headers.referer = `${hostOrigin}/`;
+      delete req.headers.authorization;
+      mark(res);
+      runInCloudRelayContext(verified, () => current.app(req, res, next));
+    })().catch(next);
+  });
+  gateway.use((cause: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(cause);
+    const body = errorFromCause(cause);
+    res.status(body.code).set("Cache-Control", "no-store").json(body);
+  });
+  for (const candidatePort of [preferredPort, 0]) {
+    try {
+      const server = gateway.listen(candidatePort, "0.0.0.0");
+      await once(server, "listening");
+      return server;
+    } catch {
+      // 首选端口被占用时回退到系统分配端口。
+    }
+  }
+  return undefined;
 }
 
 function sendJson(link: Link | undefined, frame: Record<string, unknown>) {
@@ -129,14 +278,24 @@ function closeLink(link: Link | undefined) {
 
 // 向 Web 工作台报告接力状态；Worker 链路下同时报告数据链接是否已连上，线上 Web 据此判断能否进入。
 function reportState(current: State, id?: string) {
-  sendJson(current.control, { t: "state", enabled: current.enabled, worker: Boolean(current.worker?.ready), ...(id ? { id } : {}) });
+  const config = getCloudRelayConfig();
+  sendJson(current.control, {
+    t: "state",
+    enabled: current.enabled,
+    worker: Boolean(current.worker?.ready),
+    primary: config.primaryWorkspace,
+    primaryDirectory: config.primaryDirectory,
+    lanAddresses: current.lanPort ? getLanAddresses(current.lanPort) : [],
+    ...(id ? { id } : {}),
+  });
 }
 
 async function setEnabled(current: State, enabled: boolean, id?: string) {
-  current.enabled = enabled;
+  const config = getCloudRelayConfig();
+  current.enabled = enabled || config.primaryWorkspace;
   syncWorker(current);
   // 线上 Web 打开接力后会立即进入：Worker 链路下先等数据链接连上再回报。
-  for (let waited = 0; enabled && current.route.mode === "worker" && !current.worker?.ready && waited < workerWaitMs; waited += 200) await sleep(200);
+  for (let waited = 0; current.enabled && current.route.mode === "worker" && !current.worker?.ready && waited < workerWaitMs; waited += 200) await sleep(200);
   reportState(current, id);
 }
 
@@ -366,8 +525,18 @@ async function connect(current: State, tenant: TenantId, userId: string) {
     ];
     link.socket.onopen = () => {
       const appVersion = String(current.app.locals.appVersion ?? "");
-      sendJson(link, { t: "register", token, deviceId: getCloudRelayConfig().deviceId, name: hostname().slice(0, 100) || "Coda Bot",
-        appVersion: /^[\w.+-]{0,64}$/.test(appVersion) ? appVersion : "", enabled: current.enabled });
+      const config = getCloudRelayConfig();
+      sendJson(link, {
+        t: "register",
+        token,
+        deviceId: config.deviceId,
+        name: hostname().slice(0, 100) || "Coda Bot",
+        appVersion: /^[\w.+-]{0,64}$/.test(appVersion) ? appVersion : "",
+        enabled: current.enabled || config.primaryWorkspace,
+        primary: config.primaryWorkspace,
+        primaryDirectory: config.primaryDirectory,
+        lanAddresses: current.lanPort ? getLanAddresses(current.lanPort) : [],
+      });
     };
     link.socket.onmessage = event => onMessage(current, link, event.data as string | ArrayBuffer);
     link.socket.onerror = () => { if (!link.ready) current.error = "无法连接接力服务"; };
@@ -381,13 +550,34 @@ async function connect(current: State, tenant: TenantId, userId: string) {
     };
   });
 }
+function waitLoop(current: State, ms: number): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      if (current.wake === wake) current.wake = undefined;
+      resolve();
+    }, ms);
+    const wake = () => {
+      clearTimeout(timer);
+      if (current.wake === wake) current.wake = undefined;
+      resolve();
+    };
+    current.wake = wake;
+  });
+}
+
+desktopAccount.onAccountChange(() => {
+  if (!state?.running) return;
+  closeLink(state.control);
+  state.wake?.();
+});
+
 async function connectLoop(current: State) {
   let delay = 2000;
   while (isCurrent(current)) {
     const account = await desktopAccount.me().catch(() => null);
     if (!account?.tenant) {
       current.error = "未登录账号";
-      await sleep(10_000);
+      await waitLoop(current, 10_000);
       continue;
     }
     const startedAt = Date.now();
@@ -400,22 +590,40 @@ async function connectLoop(current: State) {
     if (code === 4000) current.error = "这台电脑的另一个 Coda Bot 已连接接力";
     // 连接维持过一分钟视为正常断开，从短间隔重连；登录失效或被另一实例替换时等一分钟。
     if (Date.now() - startedAt > 60_000) delay = 2000;
-    await sleep(code === 4401 || code === 4000 ? 60_000 : delay);
+    await waitLoop(current, code === 4401 || code === 4000 ? 60_000 : delay);
     delay = Math.min(delay * 2, 30_000);
   }
 }
 
 export function startCloudRelay(app: Application, mark: (res: ExpressResponse) => void) {
   if (state?.running) return;
+  const config = getCloudRelayConfig();
   const current: State = {
-    app, port: 0, secret: randomBytes(32).toString("base64url"), running: true,
-    enabled: getCloudRelayConfig().autoStart, error: "", workerError: "", route: { mode: "server", workerOrigin: "" }, tickets: new Map(),
+    app,
+    port: 0,
+    lanPort: 0,
+    secret: randomBytes(32).toString("base64url"),
+    running: true,
+    enabled: config.autoStart || config.primaryWorkspace,
+    error: "",
+    workerError: "",
+    route: { mode: "server", workerOrigin: "" },
+    tickets: new Map(),
   };
   state = current;
-  void listen(app, current.secret, mark).then(server => {
-    if (!current.running) return void server.close();
+  void Promise.all([
+    listen(app, current.secret, mark),
+    listenLan(current, config.lanPort, mark),
+  ]).then(([server, lanServer]) => {
+    if (!current.running) {
+      server.close();
+      lanServer?.close();
+      return;
+    }
     current.server = server;
     current.port = (server.address() as AddressInfo).port;
+    current.lanServer = lanServer;
+    current.lanPort = lanServer ? (lanServer.address() as AddressInfo).port : 0;
     void connectLoop(current);
   }).catch(cause => {
     current.running = false;
@@ -429,12 +637,61 @@ export function stopCloudRelay() {
   closeLink(state.worker);
   closeLink(state.control);
   state.server?.close();
+  state.lanServer?.close();
   state = undefined;
+}
+
+export async function updateCloudRelayConfig(input: {
+  autoStart?: boolean;
+  primaryWorkspace?: boolean;
+  primaryDirectory?: string;
+}) {
+  const prev = getCloudRelayConfig();
+  const primaryWorkspace = input.primaryWorkspace !== undefined ? input.primaryWorkspace : prev.primaryWorkspace;
+  const userDisabledRelay = primaryWorkspace
+    ? false
+    : input.autoStart !== undefined
+      ? !input.autoStart
+      : prev.userDisabledRelay === true;
+  const autoStart = primaryWorkspace || !userDisabledRelay;
+  let primaryDirectory = input.primaryDirectory !== undefined ? input.primaryDirectory.trim() : prev.primaryDirectory;
+  if (primaryDirectory) {
+    if (!isAbsolute(primaryDirectory)) {
+      throw Object.assign(new Error("主工作区目录必须是绝对路径"), { status: 400 });
+    }
+    const resolved = await realpath(primaryDirectory).catch(() => "");
+    if (!resolved || !(await stat(resolved).then(info => info.isDirectory(), () => false))) {
+      throw Object.assign(new Error("主工作区目录不存在或不是有效的文件夹"), { status: 400 });
+    }
+    primaryDirectory = resolved;
+    const known = getKnownProjects();
+    if (!known.some(item => item.directory === primaryDirectory)) {
+      await saveKnownProjects([
+        { directory: primaryDirectory, name: basename(primaryDirectory) || "主工作区", lastOpenedAt: Date.now() },
+        ...known,
+      ]);
+    }
+  }
+  const next: CloudRelayConfig = {
+    ...prev,
+    autoStart,
+    userDisabledRelay,
+    primaryWorkspace,
+    primaryDirectory,
+  };
+  conf.set("cloudRelay", next);
+  if (state?.running) {
+    await setEnabled(state, autoStart);
+  }
+  return getCloudRelayStatus();
 }
 
 // “默认开启接力”：保存为启动时的初始状态，并立即应用到当前连接。
 export function setCloudRelayAutoStart(autoStart: boolean) {
-  conf.set("cloudRelay", { ...getCloudRelayConfig(), autoStart });
-  if (state?.running) void setEnabled(state, autoStart);
+  const prev = getCloudRelayConfig();
+  const userDisabledRelay = prev.primaryWorkspace ? false : !autoStart;
+  const nextAutoStart = prev.primaryWorkspace || !userDisabledRelay;
+  conf.set("cloudRelay", { ...prev, autoStart: nextAutoStart, userDisabledRelay });
+  if (state?.running) void setEnabled(state, nextAutoStart);
   return getCloudRelayStatus();
 }

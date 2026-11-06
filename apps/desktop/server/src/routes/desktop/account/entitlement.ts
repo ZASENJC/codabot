@@ -8,6 +8,7 @@ const schema = z.strictObject({ siteId: z.enum(["coda", "siteA", "siteB"]).optio
 
 export default Router().get("/", validateFields(schema.shape, "query"), async (req, res) => {
   u.desktopAccount.guard(req);
-  const { entitlement } = await u.desktopAccount.siteEntitlement(schema.parse(req.query).siteId);
+  const siteId = u.mobileLink.isMobileLinkRequest(req) || u.mobileLink.isCloudRelayRequest(req) ? undefined : schema.parse(req.query).siteId;
+  const { entitlement } = await u.desktopAccount.siteEntitlement(siteId);
   res.json(success(entitlement));
 });

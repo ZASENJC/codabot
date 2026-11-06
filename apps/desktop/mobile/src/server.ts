@@ -110,18 +110,29 @@ app.use((request, response, next) => {
   }
   next();
 });
-if (connection.proxy) {
-  app.use(connection.proxy);
-} else {
-  const { createApp } = await import("@coda/server/app");
-  const coda = await createApp({
-    webRoot: resolve(resources, "web"),
-    appVersion: config.app.version,
-    dataDirectory: directory,
-    pluginRevision: fromSource ? undefined : (await readFile(resolve(resources, "revision.txt"), "utf8")).trim(),
-  });
-  app.use(coda);
-}
+const { createApp } = await import("@coda/server/app");
+const coda = await createApp({
+  webRoot: resolve(resources, "web"),
+  appVersion: config.app.version,
+  dataDirectory: directory,
+  pluginRevision: fromSource ? undefined : (await readFile(resolve(resources, "revision.txt"), "utf8")).trim(),
+});
+app.use((request, response, next) => {
+  if (!connection.remote) {
+    coda(request, response, next);
+    return;
+  }
+  const path = request.path.toLowerCase().replace(/\/$/, "");
+  if (path.startsWith("/api/desktop/account/") || path.startsWith("/api/desktop/providers/")) {
+    coda(request, response, next);
+    return;
+  }
+  if (path === "/api/desktop" || path.startsWith("/api/desktop/")) {
+    response.status(403).json({ code: 403, data: null, message: translateMessage("请先断开设备连接，再管理本机功能") });
+    return;
+  }
+  connection.proxy!(request, response, next);
+});
 app.use((error: Error & { status?: number }, _request: express.Request, response: express.Response, next: express.NextFunction) => {
   if (response.headersSent) return next(error);
   console.error(error);

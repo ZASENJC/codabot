@@ -4,6 +4,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import conf from "@/utils/conf";
 import { getMobileLinkConfig, isCloudRelayRequest, isMobileLinkRequest } from "@/utils/mobileLink";
+import { getCloudRelayConfig } from "@/utils/mobileLink/cloudRelay";
 import { getKnownProjects } from "@/utils/workspace/projects";
 import { assertAppRequest, getAppOrigin } from "@/utils/mcp/control";
 import { getRuntimePlatform } from "@/lib/platform";
@@ -55,7 +56,10 @@ export async function resolveWorkspace(req: Request, path: string) {
   }
 
   if (isMobileLinkRequest(req)) {
-    const relayRoots = isCloudRelayRequest(req) ? getKnownProjects().map(item => item.directory) : [];
+    const primaryDirectory = isCloudRelayRequest(req) ? getCloudRelayConfig().primaryDirectory : "";
+    const relayRoots = isCloudRelayRequest(req)
+      ? [...getKnownProjects().map(item => item.directory), ...(primaryDirectory ? [primaryDirectory] : [])]
+      : [];
     for (const root of [...getMobileLinkConfig().directories, ...relayRoots]) {
       const offset = relative(root, directory);
       if (offset !== ".." && !offset.startsWith(`..${sep}`) && !isAbsolute(offset)) return directory;
