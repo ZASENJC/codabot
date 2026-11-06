@@ -30,7 +30,7 @@
         <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
         <div class="connectionActions">
           <el-button type="primary" :disabled="submitting" @click="scanAgain">连接其他设备</el-button>
-          <el-button :loading="submitting" @click="disconnect">断开并独立运行</el-button>
+          <el-button :loading="submitting" @click="disconnect">{{ isMobile ? "断开电脑" : "断开并独立运行" }}</el-button>
         </div>
       </section>
       <section v-else-if="view === 'confirm' && candidate" class="connectionInfo" aria-label="连接目标">
@@ -92,7 +92,7 @@ import jsQR from "jsqr";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconCamera, IconPhoto, IconQrcode, IconDeviceDesktop, IconDevices, IconKeyboard } from "@tabler/icons-vue";
 import { changeDeviceConnection, deviceConnectionSupported, deviceHubEnabled, getDeviceVersionWarning, mobileConnection, mobileConnectionLabel, mobileConnectionVersionWarning, refreshMobileConnection } from "@/lib/mobile";
-import { isDesktop } from "@/lib/platform";
+import { isDesktop, isMobile } from "@/lib/platform";
 
 type Candidate = { name: string; url: string; qrCode: string; appVersion?: string };
 

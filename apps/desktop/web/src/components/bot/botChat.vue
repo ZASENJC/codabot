@@ -38,6 +38,7 @@ import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
 import { modelChoices } from "@/stores/settings";
+import { isMobile } from "@/lib/platform";
 import conversation from "@/components/agent/conversation.vue";
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
@@ -57,7 +58,10 @@ const view = ref<InstanceType<typeof conversation>>();
 const timersVisible = ref(false);
 const introState = ref<AgentIntro>({});
 // 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的。
-const intro = computed<AgentIntro | undefined>(() => introState.value.greeting || introState.value.loading || introState.value.error ? introState.value : bot.intro);
+const intro = computed<AgentIntro | undefined>(() => {
+  const value = introState.value.greeting || introState.value.loading || introState.value.error ? introState.value : bot.intro;
+  return isMobile && bot.isDefault && value ? { ...value, suggestions: [] } : value;
+});
 // ACT: 启动推荐与页面新建的例行任务用会话最近一次选的模型（每轮结束后随会话刷新），新会话沿用主人上次选的，都没有时取第一个可用模型；以后可改为跟随输入框的选择。
 const modelId = computed(() => session.value?.modelId
   || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId

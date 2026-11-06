@@ -35,7 +35,7 @@ app.use((request, response, next) => {
     return;
   }
   response.setHeader("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
-  response.setHeader("Referrer-Policy", "same-origin");
+  response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   response.setHeader("Cache-Control", "no-store");
   // ACT: 一次启动凭据换同源 Cookie，覆盖 Axios、SSE、节点脚本和媒体请求，无须逐个修改前端接口。
   if (request.method === "GET" && request.path === "/" && request.query.token === token) {
@@ -100,19 +100,24 @@ app.route("/api/mobile/exports/:id")
   });
 app.use("/api/connection", connection.router);
 
-let coda: express.Express | undefined;
+// 首版手机只提供 Coda 界面：已连接电脑时直连代理电脑后端，未连接时使用手机本机已登录账号或已配置供应商的模型对话。
+app.use((request, response, next) => {
+  const path = request.path;
+  const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
+  if ((path.startsWith("/api/") && !supported) || path === "/mcp" || path.startsWith("/mcp/") || path === "/a2a" || path.startsWith("/a2a/")) {
+    response.status(403).json({ code: 403, data: null, message: "手机首版仅提供 Coda 聊天" });
+    return;
+  }
+  next();
+});
 if (connection.proxy) {
   app.use(connection.proxy);
 } else {
   const { createApp } = await import("@coda/server/app");
-  coda = await createApp({
+  const coda = await createApp({
     webRoot: resolve(resources, "web"),
     appVersion: config.app.version,
     dataDirectory: directory,
-    toolsRoot: resolve(resources, "tools"),
-    nodesRoot: resolve(resources, "nodes"),
-    extRoot: resolve(resources, "ext"),
-    skillsRoot: resolve(resources, "skills"),
     pluginRevision: fromSource ? undefined : (await readFile(resolve(resources, "revision.txt"), "utf8")).trim(),
   });
   app.use(coda);
@@ -128,12 +133,6 @@ await once(server, "listening");
 const address = server.address();
 if (!address || typeof address === "string") throw new Error("无法获取本地服务端口");
 origin = `http://127.0.0.1:${address.port}`;
-if (coda) {
-  const { initializeMcpRuntime } = await import("@coda/server/mcp");
-  await initializeMcpRuntime(coda, origin, resolve(resources, fromSource ? "mcp/stdio.js" : "stdio.js"), undefined, { Cookie: `codaMobile=${token}` });
-  const { startBotScheduler } = await import("@coda/server/bot");
-  startBotScheduler();
-}
 console.log(`CODA_MOBILE_URL=${origin}/?token=${token}`);
 server.on("error", error => { console.error(error); process.exit(1); });
 process.on("SIGTERM", () => { connection.stop(); server.close(() => process.exit(0)); });

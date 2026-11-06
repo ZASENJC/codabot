@@ -45,6 +45,7 @@
     "@coda/node-video": "workspace:*",
     "@coda/nodes-scaffold": "workspace:*",
     "@coda/tool-browser": "workspace:*",
+    "@coda/tool-ask-user": "workspace:*",
     "@coda/tool-canvas": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
     "@vue-flow/background": "^1.3.2",

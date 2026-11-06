@@ -13,13 +13,14 @@ import {
   type OidcIdTokenClaims,
   type OidcPublicJwk,
 } from "@coda/identity/oidc";
-import type { SiteEntitlement, TenantId } from "@coda/identity/types";
+import { identityLoginSchema, identityVerificationSchema } from "@coda/identity/validation";
+import type { IdentityLoginInput, SiteEntitlement, TenantId } from "@coda/identity/types";
 export type { TenantId };
 import { z } from "zod";
 import type { Request } from "express";
 import { getRuntimePlatform } from "@/lib/platform";
 import conf from "@/utils/conf";
-import { isCloudRelayRequest } from "@/utils/mobileLink";
+import { isCloudRelayRequest, isMobileLinkRequest } from "@/utils/mobileLink";
 import { isLocalWorkspaceRequest } from "@/utils/workspace";
 import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 import {
@@ -83,6 +84,16 @@ type PendingAuthSession = {
   outcome?: PendingOutcome;
 };
 
+type PendingDirectChallenge = {
+  issuer: string;
+  origin: string;
+  epoch: number;
+  tenant: TenantId;
+  flowCookie: string;
+  methods: { id: string; label: string }[];
+  expiresAt: number;
+};
+
 // 账号记录结构升级：键为"旧版本"，值把该版本的记录转成下一版本。当前只有版本 1，暂无转换。
 const accountStateSteps: Parameters<typeof upgradeStoredState>[2] = {};
 
@@ -94,6 +105,7 @@ const refreshBlockedIssuers = new Set<string>();
 const inflightExchanges = new Set<Promise<void>>();
 const uncertainExchangeIssuers = new Set<string>();
 let activePending: PendingAuthSession | null = null;
+let activeChallenge: PendingDirectChallenge | null = null;
 let authEpoch = 0;
 let signingOutCount = 0;
 let tail = Promise.resolve();
@@ -116,11 +128,11 @@ function normalizeClientError(error: unknown, fallbackMessage = "登录凭证校
 }
 
 export function guard(req: Request) {
-  if (!req.app.locals.desktop && getRuntimePlatform().mobile) {
-    throw Object.assign(new Error("此接口仅在桌面客户端中可用"), { status: 404 });
+  if (!req.app.locals.desktop && !getRuntimePlatform().mobile && getRuntimePlatform().os === "ohos") {
+    throw Object.assign(new Error("此接口仅在本机客户端中可用"), { status: 404 });
   }
-  // 云端接力的请求已由中继核对为同一账号的页面；账号管理接口在接力入口处已拒绝，这里只放行模型与生成。
-  if (isCloudRelayRequest(req)) return;
+  // 设备互联与云端接力的请求已由网关或中继核对；账号与供应商管理接口在入口处已拒绝，这里只放行模型与生成。
+  if (isMobileLinkRequest(req) || isCloudRelayRequest(req)) return;
   if (
     !["127.0.0.1", "localhost", "[::1]"].includes(req.hostname) ||
     req.get("x-coda-desktop") !== "1" ||
@@ -843,7 +855,7 @@ function constantTimeStateMatch(expected: string, actual: string): boolean {
 }
 
 function sendCallbackHtml(res: ServerResponse, statusCode: number, title: string, detail: string) {
-  const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head><body><h3>${title}</h3><p>${detail}</p></body></html>`;
+  const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${title}</title></head><body><h3>${title}</h3><p>${detail}</p></body></html>`;
   res.writeHead(statusCode, {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
@@ -862,8 +874,28 @@ function removeUncertainExchange(state: AccountState, exchangeId: string) {
   }
 }
 
-async function completeCallbackExchange(pending: PendingAuthSession, code: string) {
-  const client = oidcClient(pending.origin, pending.redirectUri);
+async function exchangeCodeAndStoreAccount({
+  origin,
+  issuer,
+  epoch,
+  redirectUri,
+  verifier,
+  nonce,
+  code,
+  isStillValid,
+  onUncertainExchange,
+}: {
+  origin: string;
+  issuer: string;
+  epoch: number;
+  redirectUri: string;
+  verifier: string;
+  nonce: string;
+  code: string;
+  isStillValid?: () => boolean;
+  onUncertainExchange?: () => void;
+}): Promise<{ user: DesktopAccountUser; tenant: TenantId } | null> {
+  const client = oidcClient(origin, redirectUri);
   const exchangeId = createOidcRandom();
   let exchangedRefreshToken: string | undefined;
   try {
@@ -880,8 +912,8 @@ async function completeCallbackExchange(pending: PendingAuthSession, code: strin
     try {
       tokenRes = await client.exchangeCode({
         code,
-        codeVerifier: pending.verifier,
-        overrideRedirectUri: pending.redirectUri,
+        codeVerifier: verifier,
+        overrideRedirectUri: redirectUri,
         audience: "codaGateway",
       });
     } catch (exchangeErr) {
@@ -893,31 +925,31 @@ async function completeCallbackExchange(pending: PendingAuthSession, code: strin
           await store.save(state);
         });
       } else {
-        pending.exchangeUncertain = true;
-        uncertainExchangeIssuers.add(pending.issuer);
+        onUncertainExchange?.();
+        uncertainExchangeIssuers.add(issuer);
       }
       throw exchangeErr;
     }
     exchangedRefreshToken = tokenRes.refresh_token;
     if (!exchangedRefreshToken || !refreshTokenValueSchema.safeParse(exchangedRefreshToken).success) {
-      pending.exchangeUncertain = true;
-      uncertainExchangeIssuers.add(pending.issuer);
+      onUncertainExchange?.();
+      uncertainExchangeIssuers.add(issuer);
       throw unauthorized("认证服务未返回有效刷新令牌");
     }
 
     await serial(async ({ store }) => {
       const state = await store.read();
-      stagePendingRevocation(state, undefined, exchangedRefreshToken, pending.issuer);
+      stagePendingRevocation(state, undefined, exchangedRefreshToken, issuer);
       removeUncertainExchange(state, exchangeId);
       await store.save(state);
     });
 
-    if (pending.epoch !== authEpoch || activePending !== pending) {
+    if (epoch !== authEpoch || (isStillValid && !isStillValid())) {
       await serial(async ({ store }) => {
         const state = await store.read();
-        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
+        await flushPendingRevocations(origin, store, state).catch(() => false);
       });
-      return;
+      return null;
     }
 
     if (!tokenRes.id_token) {
@@ -925,14 +957,14 @@ async function completeCallbackExchange(pending: PendingAuthSession, code: strin
     }
 
     const idClaims = await verifyIdTokenWithJwks({
-      origin: pending.origin,
+      origin,
       token: tokenRes.id_token,
-      expectedNonce: pending.nonce,
+      expectedNonce: nonce,
       ignoreExpiration: false,
     });
 
     const gatewayClaims = await verifyAccessTokenWithJwks({
-      origin: pending.origin,
+      origin,
       token: tokenRes.access_token,
       audience: "codaGateway",
       expectedIdentity: {
@@ -943,26 +975,25 @@ async function completeCallbackExchange(pending: PendingAuthSession, code: strin
     });
     const gatewayExpiresAt = computeAccessExpiresAt(gatewayClaims, tokenRes.expires_in, now);
 
-    await serial(async ({ issuer, store }) => {
+    return await serial(async ({ issuer: currentIssuer, store }) => {
       const state = await store.read();
-      if (pending.epoch !== authEpoch || activePending !== pending || issuer !== pending.issuer) {
-        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
-        return;
+      if (epoch !== authEpoch || currentIssuer !== issuer || (isStillValid && !isStillValid())) {
+        await flushPendingRevocations(origin, store, state).catch(() => false);
+        return null;
       }
       if (state.account) {
-        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
-        pending.outcome = { state: "failed", message: "当前已有登录账号，请先退出后再试" };
-        return;
+        await flushPendingRevocations(origin, store, state).catch(() => false);
+        throw Object.assign(new Error("当前已有登录账号，请先退出后再试"), { status: 409 });
       }
       const newAccount: StoredAccount = {
-        issuer: pending.issuer,
+        issuer,
         clientId: clientId,
         userId: idClaims.sub,
         tenant: idClaims.tenant,
         sid: idClaims.sid,
         idToken: tokenRes.id_token!,
         idClaims,
-        nonce: pending.nonce,
+        nonce,
         accessTokens: {
           codaGateway: {
             token: tokenRes.access_token,
@@ -973,7 +1004,7 @@ async function completeCallbackExchange(pending: PendingAuthSession, code: strin
         refreshToken: exchangedRefreshToken,
         revocationToken: exchangedRefreshToken,
       };
-      refreshBlockedIssuers.delete(pending.issuer);
+      refreshBlockedIssuers.delete(issuer);
       if (state.pendingRevocations) {
         const filtered = state.pendingRevocations.filter(item => item.token !== exchangedRefreshToken);
         if (filtered.length > 0) {
@@ -984,12 +1015,10 @@ async function completeCallbackExchange(pending: PendingAuthSession, code: strin
       }
       state.account = newAccount;
       await store.save(state);
-      await flushPendingRevocations(pending.origin, store, state).catch(() => false);
-      pending.outcome = {
-        state: "authenticated",
+      await flushPendingRevocations(origin, store, state).catch(() => false);
+      return {
         user: userFromAccount(newAccount),
         tenant: newAccount.tenant,
-        completed: true,
       };
     });
   } catch (error) {
@@ -997,19 +1026,51 @@ async function completeCallbackExchange(pending: PendingAuthSession, code: strin
       await serial(async ({ store }) => {
         const state = await store.read();
         if (state.account?.revocationToken === exchangedRefreshToken) {
-          await clearActiveAccount(store, state, pending.origin, exchangedRefreshToken);
+          await clearActiveAccount(store, state, origin, exchangedRefreshToken);
           return;
         }
-        stagePendingRevocation(state, undefined, exchangedRefreshToken, pending.issuer);
+        stagePendingRevocation(state, undefined, exchangedRefreshToken, issuer);
         removeUncertainExchange(state, exchangeId);
         await store.save(state);
-        await flushPendingRevocations(pending.origin, store, state).catch(() => false);
+        await flushPendingRevocations(origin, store, state).catch(() => false);
       }).catch(async () => {
-        uncertainExchangeIssuers.add(pending.issuer);
-        await revokeRefreshQuietly(pending.origin, exchangedRefreshToken);
+        uncertainExchangeIssuers.add(issuer);
+        await revokeRefreshQuietly(origin, exchangedRefreshToken);
       });
     } else {
-      await revokeRefreshQuietly(pending.origin, exchangedRefreshToken);
+      await revokeRefreshQuietly(origin, exchangedRefreshToken);
+    }
+    throw error;
+  }
+}
+
+async function completeCallbackExchange(pending: PendingAuthSession, code: string) {
+  try {
+    const completed = await exchangeCodeAndStoreAccount({
+      origin: pending.origin,
+      issuer: pending.issuer,
+      epoch: pending.epoch,
+      redirectUri: pending.redirectUri,
+      verifier: pending.verifier,
+      nonce: pending.nonce,
+      code,
+      isStillValid: () => activePending === pending,
+      onUncertainExchange: () => {
+        pending.exchangeUncertain = true;
+      },
+    });
+    if (completed && pending.epoch === authEpoch && activePending === pending) {
+      pending.outcome = {
+        state: "authenticated",
+        user: completed.user,
+        tenant: completed.tenant,
+        completed: true,
+      };
+    }
+  } catch (error) {
+    if ((error as { status?: number })?.status === 409 && pending.epoch === authEpoch && activePending === pending) {
+      pending.outcome = { state: "failed", message: "当前已有登录账号，请先退出后再试" };
+      return;
     }
     const normalized = normalizeClientError(error, "登录验证失败，请重新发起登录");
     if (pending.epoch === authEpoch && activePending === pending) {
@@ -1107,7 +1168,7 @@ async function createLoopbackPendingSession(origin: string, issuer: string, epoc
         return;
       }
       if (pending.consumed || pending.expiresAt <= Date.now() || pending.epoch !== authEpoch || activePending !== pending) {
-        sendCallbackHtml(res, 410, "登录会话已结束", "请返回桌面客户端重新发起登录。");
+        sendCallbackHtml(res, 410, "登录会话已结束", "请返回客户端重新发起登录。");
         return;
       }
       const receivedState = params.get("state");
@@ -1142,17 +1203,17 @@ async function createLoopbackPendingSession(origin: string, issuer: string, epoc
           errorCode === "access_denied"
             ? { state: "denied", message: "已取消授权登录" }
             : { state: "failed", message: "登录未完成，请重新发起登录" };
-        sendCallbackHtml(res, 200, "登录未完成", "你可以关闭此窗口并返回桌面客户端。");
+        sendCallbackHtml(res, 200, "登录未完成", "你可以关闭此窗口并返回客户端。");
         return;
       }
 
       if (!code || code.length > 1024) {
         pending.outcome = { state: "failed", message: "授权码无效，请重新发起登录" };
-        sendCallbackHtml(res, 400, "授权码无效", "请返回桌面客户端重新发起登录。");
+        sendCallbackHtml(res, 400, "授权码无效", "请返回客户端重新发起登录。");
         return;
       }
 
-      sendCallbackHtml(res, 200, "授权已提交", "正在完成桌面客户端登录，请返回应用查看结果。");
+      sendCallbackHtml(res, 200, "授权已提交", "正在完成客户端登录，请返回应用查看结果。");
       const promise = completeCallbackExchange(pending, code);
       pending.exchangePromise = promise;
       inflightExchanges.add(promise);
@@ -1227,7 +1288,341 @@ async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
     id: item.id,
     label: item.label,
     available: item.available,
+    ...(item.options !== undefined ? { options: item.options } : {}),
   }));
+}
+
+const directRedirectUri = "http://127.0.0.1:43120/oidc/callback";
+
+const ssoAuthEnvelopeSchema = z.object({
+  code: z.number().optional(),
+  data: z.unknown().optional(),
+  message: z.string().optional(),
+});
+
+const ssoAuthReplySchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("authenticated"),
+    expiresAt: z.number().int().positive(),
+    tenant: tenantSchema.optional(),
+  }),
+  z.object({
+    kind: z.literal("challenge"),
+    methods: z.array(z.object({ id: z.string().min(1).max(64), label: z.string().min(1).max(128) })).min(1).max(8),
+    expiresAt: z.number().int().positive(),
+    tenant: tenantSchema.optional(),
+  }),
+]);
+
+function extractSsoCookie(response: Response, kind: "session" | "flow"): string | null {
+  const names = kind === "session" ? ["__Host-codaSso", "codaSso"] : ["__Host-codaSsoFlow", "codaSsoFlow"];
+  for (const raw of response.headers.getSetCookie()) {
+    const pair = raw.split(";", 1)[0]?.trim() ?? "";
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (names.includes(name) && /^[A-Za-z0-9_-]{43}$/.test(value)) {
+      return `${name}=${value}`;
+    }
+  }
+  return null;
+}
+
+async function authorizeAndStoreWithSessionCookie({
+  origin,
+  issuer,
+  epoch,
+  tenantHint,
+  sessionCookie,
+}: {
+  origin: string;
+  issuer: string;
+  epoch: number;
+  tenantHint: TenantId;
+  sessionCookie: string;
+}): Promise<{ user: DesktopAccountUser; tenant: TenantId }> {
+  const stateParam = createOidcRandom();
+  const nonce = createOidcRandom();
+  const pkce = createPkcePair();
+  const authorizeUrl = oidcClient(origin, directRedirectUri).buildAuthorizeUrl({
+    state: stateParam,
+    nonce,
+    codeChallenge: pkce.challenge,
+    scope: "openid profile email offline_access coda.gateway coda.workbench",
+    tenantHint,
+    audience: "codaGateway",
+    overrideRedirectUri: directRedirectUri,
+  });
+
+  let location: string | undefined;
+  try {
+    const res = await outboundFetch(origin)(authorizeUrl, {
+      method: "GET",
+      headers: {
+        Cookie: sessionCookie,
+        Accept: "text/html,application/xhtml+xml,application/json",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+    });
+    await res.body?.cancel().catch(() => {});
+  } catch (error) {
+    if ((error as { code?: string })?.code === "upstream_redirect_rejected") {
+      location = (error as { location?: string }).location;
+    } else {
+      throw serviceUnavailable(error);
+    }
+  }
+
+  if (!location) {
+    throw serviceUnavailable();
+  }
+
+  let redirected: URL;
+  try {
+    redirected = new URL(location, origin);
+  } catch {
+    throw serviceUnavailable();
+  }
+  if (`${redirected.origin}${redirected.pathname}` !== directRedirectUri) {
+    throw unauthorized("登录授权未完成，请重试");
+  }
+  const receivedState = redirected.searchParams.get("state");
+  if (!receivedState || !constantTimeStateMatch(stateParam, receivedState)) {
+    throw unauthorized("登录状态校验失败，请重试");
+  }
+  const oauthError = redirected.searchParams.get("error");
+  if (oauthError) {
+    throw unauthorized(redirected.searchParams.get("error_description") || "当前账号不支持登录此客户端");
+  }
+  const code = redirected.searchParams.get("code");
+  if (!code || code.length > 1024) {
+    throw unauthorized("授权码无效，请重新登录");
+  }
+
+  const exchangeTask = exchangeCodeAndStoreAccount({
+    origin,
+    issuer,
+    epoch,
+    redirectUri: directRedirectUri,
+    verifier: pkce.verifier,
+    nonce,
+    code,
+  });
+  const tracked = exchangeTask.then(() => {});
+  inflightExchanges.add(tracked);
+  try {
+    const completed = await exchangeTask;
+    if (!completed) {
+      throw unauthorized("登录已取消，请重新登录");
+    }
+    return completed;
+  } catch (error) {
+    throw normalizeClientError(error, "登录验证失败，请重试");
+  } finally {
+    inflightExchanges.delete(tracked);
+  }
+}
+
+export async function login(siteId: TenantId, input: IdentityLoginInput) {
+  const tenant = tenantSchema.parse(siteId);
+  const parsedInput = identityLoginSchema.parse(input);
+  if (signingOutCount > 0) throw Object.assign(new Error("正在退出登录，请稍后再试"), { status: 409 });
+  while (inflightExchanges.size > 0) {
+    await Promise.allSettled([...inflightExchanges]);
+  }
+  const { origin, issuer, epoch } = await serial(async ({ origin, issuer, store, epoch }) => {
+    if (epoch !== authEpoch || inflightExchanges.size > 0 || signingOutCount > 0) {
+      throw unauthorized("登录状态已变更，请重试");
+    }
+    const state = await store.read();
+    if (state.account) {
+      throw Object.assign(new Error("请先退出当前账号"), { status: 409 });
+    }
+    refreshBlockedIssuers.delete(issuer);
+    closePendingSession(activePending);
+    activeChallenge = null;
+    return { origin, issuer, epoch };
+  });
+
+  let response: Response;
+  let text: string;
+  try {
+    response = await outboundFetch(origin)(`${origin}/api/sso/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Origin: origin,
+      },
+      body: JSON.stringify({
+        tenant_hint: tenant,
+        username: parsedInput.username,
+        password: parsedInput.password,
+        ...(parsedInput.turnstileToken ? { turnstileToken: parsedInput.turnstileToken } : {}),
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+    });
+    text = await readResponseTextLimited(response);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+
+  let json: unknown = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  const envelope = ssoAuthEnvelopeSchema.safeParse(json);
+  if (!response.ok || !envelope.success || envelope.data.code !== 200) {
+    if (response.status >= 500) throw serviceUnavailable();
+    throw Object.assign(new Error(envelope.success && envelope.data.message ? envelope.data.message : "账号或密码错误"), {
+      status: response.ok ? 401 : response.status,
+    });
+  }
+
+  const reply = ssoAuthReplySchema.safeParse(envelope.data.data);
+  if (!reply.success) {
+    throw serviceUnavailable();
+  }
+
+  if (reply.data.kind === "challenge") {
+    const flowCookie = extractSsoCookie(response, "flow");
+    if (!flowCookie) throw serviceUnavailable();
+    if (epoch !== authEpoch) throw unauthorized("登录已取消，请重试");
+    activeChallenge = {
+      issuer,
+      origin,
+      epoch,
+      tenant,
+      flowCookie,
+      methods: reply.data.methods,
+      expiresAt: reply.data.expiresAt,
+    };
+    return {
+      kind: "challenge" as const,
+      methods: reply.data.methods,
+      expiresAt: reply.data.expiresAt,
+    };
+  }
+
+  const sessionCookie = extractSsoCookie(response, "session");
+  if (!sessionCookie) {
+    throw serviceUnavailable();
+  }
+  const completed = await authorizeAndStoreWithSessionCookie({
+    origin,
+    issuer,
+    epoch,
+    tenantHint: tenant,
+    sessionCookie,
+  });
+  return {
+    kind: "authenticated" as const,
+    user: completed.user,
+    tenant: completed.tenant,
+    expiresAt: reply.data.expiresAt,
+  };
+}
+
+export async function verify(siteId: TenantId, input: { method: string; code: string }) {
+  const tenant = tenantSchema.parse(siteId);
+  const parsedInput = identityVerificationSchema.parse(input);
+  if (signingOutCount > 0) throw Object.assign(new Error("正在退出登录，请稍后再试"), { status: 409 });
+  while (inflightExchanges.size > 0) {
+    await Promise.allSettled([...inflightExchanges]);
+  }
+  const challenge = await serial(async ({ issuer, store, epoch }) => {
+    if (epoch !== authEpoch || inflightExchanges.size > 0 || signingOutCount > 0) {
+      throw unauthorized("登录状态已变更，请重试");
+    }
+    const state = await store.read();
+    if (state.account) {
+      activeChallenge = null;
+      throw Object.assign(new Error("请先退出当前账号"), { status: 409 });
+    }
+    if (
+      !activeChallenge ||
+      activeChallenge.issuer !== issuer ||
+      activeChallenge.epoch !== epoch ||
+      activeChallenge.tenant !== tenant ||
+      activeChallenge.expiresAt <= Date.now()
+    ) {
+      activeChallenge = null;
+      throw unauthorized("验证会话已过期，请重新登录");
+    }
+    return activeChallenge;
+  });
+
+  let response: Response;
+  let text: string;
+  try {
+    response = await outboundFetch(challenge.origin)(`${challenge.origin}/api/sso/auth/verify`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Origin: challenge.origin,
+        Cookie: challenge.flowCookie,
+      },
+      body: JSON.stringify({
+        tenant_hint: tenant,
+        method: parsedInput.method,
+        code: parsedInput.code,
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+    });
+    text = await readResponseTextLimited(response);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+
+  let json: unknown = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  const envelope = ssoAuthEnvelopeSchema.safeParse(json);
+  if (!response.ok || !envelope.success || envelope.data.code !== 200) {
+    if (response.status === 401 && activeChallenge === challenge) {
+      activeChallenge = null;
+    }
+    if (response.status >= 500) throw serviceUnavailable();
+    throw Object.assign(new Error(envelope.success && envelope.data.message ? envelope.data.message : "验证码错误"), {
+      status: response.ok ? 400 : response.status,
+    });
+  }
+
+  const reply = ssoAuthReplySchema.safeParse(envelope.data.data);
+  if (!reply.success || reply.data.kind !== "authenticated") {
+    throw serviceUnavailable();
+  }
+  if (activeChallenge === challenge) {
+    activeChallenge = null;
+  }
+
+  const sessionCookie = extractSsoCookie(response, "session");
+  if (!sessionCookie) {
+    throw serviceUnavailable();
+  }
+  const completed = await authorizeAndStoreWithSessionCookie({
+    origin: challenge.origin,
+    issuer: challenge.issuer,
+    epoch: challenge.epoch,
+    tenantHint: tenant,
+    sessionCookie,
+  });
+  return {
+    kind: "authenticated" as const,
+    user: completed.user,
+    tenant: completed.tenant,
+    expiresAt: reply.data.expiresAt,
+  };
 }
 
 export async function status(_tenantHint?: TenantId) {
@@ -1356,6 +1751,7 @@ export async function logout(_tenantHint?: TenantId): Promise<{ upstreamSignedOu
   authEpoch += 1;
   const priorPending = activePending;
   closePendingSession(activePending);
+  activeChallenge = null;
   try {
     while (inflightExchanges.size > 0) {
       await Promise.allSettled([...inflightExchanges]);

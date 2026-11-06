@@ -1,6 +1,6 @@
 <template>
   <div class="detailBody">
-    <el-radio-group v-model="tab" aria-label="详情分类">
+    <el-radio-group v-if="!libraryOnly" v-model="tab" aria-label="详情分类">
       <el-radio-button value="timers">例行任务{{ bot.timers.length ? `（${bot.timers.length}）` : "" }}</el-radio-button>
       <el-radio-button value="library">资料库</el-radio-button>
     </el-radio-group>
@@ -51,10 +51,10 @@ import { libraryActionLabel, libraryOf, type LibraryFile } from "./botLibrary";
 import { botRequest, describeTimer, errorMessage, type BotSummary } from "./botState";
 
 // Coda 的详情内容：例行任务（只读，编辑走卡牌菜单的「例行任务」）和资料库（该 Coda 对话里出现过的文件，点开看图片、播放音视频或看开头的文本）。
-const { bot } = defineProps<{ bot: BotSummary }>();
+const { bot, libraryOnly = false } = defineProps<{ bot: BotSummary; libraryOnly?: boolean }>();
 const scope = useAgentScope();
 const workspaceFiles = useWorkspaceFiles(() => scope.directory());
-const tab = ref<"timers" | "library">("timers");
+const tab = ref<"timers" | "library">(libraryOnly ? "library" : "timers");
 const files = ref<LibraryFile[]>([]);
 const loading = ref(false);
 const loadError = ref("");

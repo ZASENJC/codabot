@@ -18,43 +18,43 @@
     @drop="dropFiles">
     <vue-flow
       :id="runtimeKey"
-      :only-render-visible-elements="false"
-      :nodes-draggable="true"
-      :node-types="nodeTypes"
-      :snap-to-grid="snapEnabled"
-      :snap-grid="[16, 16]"
-      :min-zoom="0.2"
-      :max-zoom="8"
-      :nodes-connectable="true"
-      :connection-mode="ConnectionMode.Strict"
-      :nodes-focusable="false"
-      :edges-focusable="false"
-      :edges-updatable="false"
-      :elevate-nodes-on-select="true"
-      :elevate-edges-on-select="false"
+      :onlyRenderVisibleElements="false"
+      :nodesDraggable="true"
+      :nodeTypes="nodeTypes"
+      :snapToGrid="snapEnabled"
+      :snapGrid="[16, 16]"
+      :minZoom="0.2"
+      :maxZoom="8"
+      :nodesConnectable="true"
+      :connectionMode="ConnectionMode.Strict"
+      :nodesFocusable="false"
+      :edgesFocusable="false"
+      :edgesUpdatable="false"
+      :elevateNodesOnSelect="true"
+      :elevateEdgesOnSelect="false"
       :disable-keyboard-a11y="true"
       :selectNodesOnDrag="false"
-      :auto-pan-on-node-drag="false"
-      :auto-pan-on-connect="false"
-      :zoom-on-double-click="false"
+      :autoPanOnNodeDrag="false"
+      :autoPanOnConnect="false"
+      :zoomOnDoubleClick="false"
       :zoomOnScroll="false"
       :zoomOnPinch="active && !settingsVisible"
       :panOnScroll="active && !settingsVisible && !defaultWheelZoom"
       :panOnScrollSpeed="1"
-      :panOnDrag="handMode || isMobile ? true : defaultDragPan ? [0, 1] : [1]"
+      :panOnDrag="handMode || isMobile || touchInput ? true : defaultDragPan ? [0, 1] : [1]"
       :panOnScrollMode="PanOnScrollMode.Free"
-      :delete-key-code="null"
-      :selectionKeyCode="active && !settingsVisible && !handMode && !isMobile && selectionKeyPressed"
+      :deleteKeyCode="null"
+      :selectionKeyCode="active && !settingsVisible && !handMode && !isMobile && !touchInput && selectionKeyPressed"
       :selectionMode="SelectionMode.Partial"
-      :multi-selection-key-code="null"
+      :multiSelectionKeyCode="null"
       :zoomActivationKeyCode="zoomKeyPressed ? true : null"
-      :pan-activation-key-code="null"
+      :panActivationKeyCode="null"
       v-model="flowData"
       @connect="addEdges"
       @edgeClick="showEdgeDisconnect"
       @paneClick="edgeDisconnect = undefined"
       @moveStart="edgeDisconnect = undefined"
-      :default-edge-options="defaultEdgeOptions">
+      :defaultEdgeOptions="defaultEdgeOptions">
       <template v-for="type in remoteNodeTypes" :key="type" #[`node-${type}`]="nodeProps">
         <remoteNode
           v-bind="nodeProps"
@@ -136,6 +136,7 @@ import axios from "axios";
 import { debounce } from "lodash-es";
 import { ElMessage } from "element-plus";
 import { isMobile, isDesktop } from "@/lib/platform";
+import { touchInput } from "@/lib/viewport";
 import { hostCapabilities } from "@/lib/host";
 import { storeToRefs } from "pinia";
 import { IconUnlink } from "@tabler/icons-vue";

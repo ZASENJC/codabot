@@ -673,6 +673,11 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 }
 
 @media (max-width: 640px) {
+  input, select, textarea { font-size: max(16px, var(--uiFontBody)); }
+  .ssoPage, .accountShell {
+    padding-top: max(var(--uiSpace16), env(safe-area-inset-top));
+    padding-bottom: max(var(--uiSpace20), env(safe-area-inset-bottom));
+  }
   button, input, select, textarea, .segmentedBar button, .iconCloseButton, .actionLink, .accountNav a {
     min-height: 44px;
   }

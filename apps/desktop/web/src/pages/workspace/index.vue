@@ -542,7 +542,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 .workspacePage {
   position: relative;
   width: 100%;
-  height: 100dvh;
+  height: var(--appHeight);
   background-color: var(--uiBgCanvas);
 
   .canvasPanel {
@@ -657,7 +657,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 
     .bottomTools {
       position: absolute;
-      bottom: 16px;
+      bottom: max(16px, env(safe-area-inset-bottom));
       left: 50%;
       z-index: 5;
       display: flex;
@@ -715,6 +715,17 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
           }
 
           .toolTrigger { display: inline-flex; }
+        }
+      }
+    }
+
+    @media (max-width: 640px) {
+      .workspaceHeader { inset-inline: 12px; }
+      .bottomTools .toolMenu {
+        height: 48px;
+        .toolMenuContent {
+          height: 40px;
+          .toolButton { width: 40px; height: 40px; }
         }
       }
     }

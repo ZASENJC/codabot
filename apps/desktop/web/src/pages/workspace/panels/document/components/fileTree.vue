@@ -53,6 +53,7 @@
             <span class="fileName">{{ data.displayLabel || data.name }}<small v-if="searchTerm.trim()">{{ data.path }}</small></span>
             <small v-if="data.displayLabel && data.nodeId" class="nodeId" :title="data.nodeId">({{ data.nodeId.slice(0, 8) }}{{ data.nodeId.length > 8 ? '…' : '' }})</small>
           </span>
+          <button v-if="touchInput || narrowScreen" class="fileMenuButton" type="button" :aria-label="`${row.item.name} 的操作`" @click.stop="openMenu($event, row.item)"><icon-dots :size="18" aria-hidden="true" /></button>
         </div>
       </div>
     </div>
@@ -86,11 +87,12 @@ import type { IDockviewPanelProps } from "dockview-vue";
 import type { DropdownInstance } from "element-plus";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/vue-virtual";
-import { IconBox, IconChevronRight, IconFile, IconFilePlus, IconFileSearch, IconFocus2, IconFolder, IconFolderOpen, IconFolderPlus, IconVector, IconListCheck, IconLoader2, IconRefresh, IconSearch } from "@tabler/icons-vue";
+import { IconBox, IconChevronRight, IconDots, IconFile, IconFilePlus, IconFileSearch, IconFocus2, IconFolder, IconFolderOpen, IconFolderPlus, IconVector, IconListCheck, IconLoader2, IconRefresh, IconSearch } from "@tabler/icons-vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { settingsStorage } from "@/stores/settings";
 import { writeClipboardText } from "@/lib/clipboard";
 import { hostCapabilities } from "@/lib/host";
+import { narrowScreen, touchInput } from "@/lib/viewport";
 import { t } from "@coda/i18n/vue";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
 import { extensionCandidates, extensionIcon, listExtensions } from "../extensions";
@@ -178,6 +180,7 @@ const treeRows = computed<TreeRow[]>(() => {
   return rows;
 });
 const rowIndexes = computed(() => new Map(treeRows.value.map((row, index) => [row.item.key, index])));
+const rowHeight = computed(() => narrowScreen.value || touchInput.value ? 44 : 28);
 // ACT: 数据与展开状态完整保留，只挂载可见行和少量缓冲；目录仍按需读取。
 const treeVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(computed(() => {
   const sourceIndex = rowIndexes.value.get(draggedKey.value ?? "");
@@ -185,7 +188,7 @@ const treeVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(computed(
     count: treeRows.value.length,
     getScrollElement: () => treeContent.value ?? null,
     getItemKey: (index: number) => treeRows.value[index]!.item.key,
-    estimateSize: () => 28,
+    estimateSize: () => rowHeight.value,
     overscan: 6,
     rangeExtractor: range => {
       const indexes = defaultRangeExtractor(range);
@@ -196,6 +199,7 @@ const treeVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(computed(
     useAnimationFrameWithResizeObserver: true,
   };
 }));
+watch(rowHeight, () => treeVirtualizer.value.measure());
 const visibleRows = computed(() => treeVirtualizer.value.getVirtualItems().map(item => ({ row: treeRows.value[item.index]!, data: treeRows.value[item.index]!.item, index: item.index, start: item.start })));
 const activeRowId = computed(() => {
   const row = visibleRows.value.find(({ row }) => row.item.key === focusedItem.value?.key);
@@ -923,7 +927,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
       display: flex;
       align-items: center;
       width: 100%;
-      height: 28px;
+      height: v-bind('`${rowHeight}px`');
       box-sizing: border-box;
       cursor: pointer;
       user-select: none;
@@ -934,12 +938,26 @@ function loadChildren(item: FileTreeItem): Promise<void> {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 24px;
-        height: 28px;
+        width: v-bind('`${rowHeight}px`');
+        height: v-bind('`${rowHeight}px`');
         flex-shrink: 0;
         color: var(--el-text-color-placeholder);
         &.expanded:not(.loading) svg { transform: rotate(90deg); }
         &.loading svg { animation: treeLoading 1s linear infinite; }
+      }
+      .fileMenuButton {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 44px;
+        height: 44px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        &:hover, &:focus-visible { outline: none; background: var(--uiFillStrong); }
       }
     }
     &:focus-visible .treeRow.focused { outline: 1px solid var(--el-color-primary); outline-offset: -1px; }
