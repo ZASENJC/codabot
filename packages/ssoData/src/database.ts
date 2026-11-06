@@ -193,9 +193,9 @@ export async function createSsoDatabase({
           redirectUris: [`${ssoOrigin}/api/cloud/auth/callback`],
           postLogoutRedirectUris: [`${ssoOrigin}/`],
           allowedTenants: ["coda", "siteA", "siteB"],
-          allowedScopes: ["openid", "profile", "email", "offline_access", "coda.workbench"],
+          allowedScopes: ["openid", "profile", "email", "offline_access", "coda.workbench", "coda.gateway"],
           defaultAudience: "codaWorkbench",
-          allowedAudiences: ["codaWorkbench"],
+          allowedAudiences: ["codaWorkbench", "codaGateway"],
           requireConsent: false,
           enabled: false,
         },
@@ -226,7 +226,10 @@ export async function createSsoDatabase({
             ${client.allowedTenants}::jsonb, ${client.allowedScopes}::jsonb,
             ${client.defaultAudience}, ${client.allowedAudiences}::jsonb, ${client.requireConsent}, ${client.enabled}
           )
-          ON CONFLICT ("clientId") DO NOTHING
+          ON CONFLICT ("clientId") DO UPDATE SET
+            "allowedTenants" = EXCLUDED."allowedTenants",
+            "allowedScopes" = EXCLUDED."allowedScopes",
+            "allowedAudiences" = EXCLUDED."allowedAudiences"
         `;
       }
     });
