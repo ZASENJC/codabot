@@ -47,13 +47,14 @@ if (process.env.ELECTROBUN_OS === "macos") {
   for (const [key, value] of [
     ["CFBundleName", "<string>Coda Bot</string>"],
     ["CFBundleDisplayName", "<string>Coda Bot</string>"],
+    ["LSHasLocalizedDisplayName", "<true/>"],
     ["CFBundleDevelopmentRegion", "<string>zh-Hans</string>"],
-    ["CFBundleLocalizations", "<array><string>zh-Hans</string></array>"],
+    ["CFBundleLocalizations", "<array><string>zh-Hans</string><string>en</string></array>"],
     ["NSMicrophoneUsageDescription", "<string>用于语音输入和显示麦克风音量。</string>"],
     ["NSSpeechRecognitionUsageDescription", "<string>用于将语音转换为输入文字。</string>"],
     ...(minimumMacVersion ? [["LSMinimumSystemVersion", `<string>${minimumMacVersion}</string>`]] : []),
   ]) {
-    const existing = new RegExp(`<key>${key}</key>\\s*<(string|array)>[\\s\\S]*?</\\1>`);
+    const existing = new RegExp(`<key>${key}</key>\\s*(?:<(string|array)>[\\s\\S]*?</\\1>|<(?:true|false)\\s*/>)`);
     if (existing.test(plist)) {
       plist = plist.replace(existing, `<key>${key}</key>${value}`);
     } else {
@@ -62,9 +63,11 @@ if (process.env.ELECTROBUN_OS === "macos") {
   }
   writeFileSync(plistPath, plist);
 
-  const resourceDir = join(bundlePath, "Contents", "Resources", "zh-Hans.lproj");
-  mkdirSync(resourceDir, { recursive: true });
-  writeFileSync(join(resourceDir, "InfoPlist.strings"),
-    `CFBundleName = "Coda Bot";\nCFBundleDisplayName = "Coda Bot";\n`);
+  for (const locale of ["zh-Hans", "en"]) {
+    const resourceDir = join(bundlePath, "Contents", "Resources", `${locale}.lproj`);
+    mkdirSync(resourceDir, { recursive: true });
+    writeFileSync(join(resourceDir, "InfoPlist.strings"),
+      `CFBundleName = "Coda Bot";\nCFBundleDisplayName = "Coda Bot";\n`);
+  }
   console.log(`已设置 macOS 简体中文本地化：${bundlePath}`);
 }
