@@ -7,12 +7,12 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["enable_request_signal", "request_signal_passthrough"],
   "workers_dev": false,
-  "routes": [{ "pattern": "relay.toneagent.app", "custom_domain": true }],
+  "routes": [{ "pattern": "relay.codabot.app", "custom_domain": true }],
   "durable_objects": {
     "bindings": [{ "name": "RELAY", "class_name": "RelayTunnel" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RelayTunnel"] }],
   "vars": {
-    "WORKBENCH_ORIGIN": "https://web.toneagent.app"
+    "WORKBENCH_ORIGIN": "https://web.codabot.app"
   }
 }

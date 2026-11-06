@@ -45,6 +45,7 @@ if (process.env.ELECTROBUN_OS === "macos") {
   }
 
   for (const [key, value] of [
+    ["CFBundleName", "<string>Coda Bot</string>"],
     ["CFBundleDisplayName", "<string>Coda Bot</string>"],
     ["CFBundleDevelopmentRegion", "<string>zh-Hans</string>"],
     ["CFBundleLocalizations", "<array><string>zh-Hans</string></array>"],
