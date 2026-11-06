@@ -10,18 +10,17 @@ if (process.argv.length !== 3 || !["build", "dev", "typecheck", "package"].inclu
   throw new Error("用法：bun apps/desktop/shell/scripts/build.ts <build|dev|typecheck|package>");
 }
 const isMac = process.platform === "darwin";
-const isIntelMac = isMac && process.arch === "x64";
 // ACT: typecheck 只读取当前源码和已有 SDK 文件，不安装依赖或生成文件。
 if (mode === "typecheck") {
-  await $`${process.execPath} run tsc --project ${isIntelMac ? "compat/macIntel/tsconfig.json" : "apps/desktop/shell/tsconfig.json"}`.cwd(projectDir);
+  await $`${process.execPath} run tsc --project apps/desktop/shell/tsconfig.json`.cwd(projectDir);
   process.exit(0);
 }
 if (process.env.CODA_DESKTOP_ACCOUNT_ORIGIN === undefined) throw new Error("构建桌面应用前请显式设置 CODA_DESKTOP_ACCOUNT_ORIGIN；无需账号服务时设为空字符串。");
-if (!(isMac && ["x64", "arm64"].includes(process.arch)) && !(process.platform === "win32" && process.arch === "x64")) {
-  throw new Error("桌面构建需要 Windows x64 或 macOS x64/arm64 环境。");
+if (!(isMac && process.arch === "arm64") && !(process.platform === "win32" && process.arch === "x64")) {
+  throw new Error("桌面构建需要 Windows x64 或 macOS arm64 环境。");
 }
 if (mode === "dev") process.env.CODA_DATA_DIR ??= resolve(projectDir, "data");
-if (isMac && !isIntelMac && mode !== "dev") {
+if (isMac && mode !== "dev") {
   const extractor = resolve(projectDir, ".cottontail-tmp/macExtractor/extractor");
   if (!existsSync(extractor)) throw new Error("请先运行 bun apps/desktop/shell/scripts/prepareMacExtractor.ts 准备 macOS 安装器。");
 }
@@ -58,11 +57,6 @@ const photonOutput = resolve(projectDir, "build/desktop/photon");
 rmSync(photonOutput, { recursive: true, force: true });
 cpSync(photonDirectory, photonOutput, { recursive: true });
 await copyDocumentPackages(resolve(projectDir, "build/desktop/node_modules"));
-if (isIntelMac) {
-  // ACT: 共用插件和 Web 构建；Intel Mac 仅将 SDK 适配交给独立的 1.18.1。
-  await $`${process.execPath} ${resolve(projectDir, "compat/macIntel/build.ts")} ${mode === "package" ? "build" : mode}`.cwd(projectDir);
-  process.exit(0);
-}
 const cli = resolve(projectDir, "apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs");
 if (isMac && mode !== "dev") await prepareMacDmg();
 await $`${process.execPath} ${cli} ${mode === "dev" ? "dev" : "build"} ${mode === "dev" ? [] : ["--env=stable"]}`.cwd(projectDir);

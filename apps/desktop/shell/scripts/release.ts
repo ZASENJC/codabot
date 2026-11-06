@@ -17,13 +17,13 @@ if (positionals.length !== 1 || !version || !versionPattern.test(version)) {
 if (values.initial && values.auto) throw new Error("--initial 与 --auto 不能同时使用。");
 if (process.env.CODA_DESKTOP_ACCOUNT_ORIGIN === undefined) throw new Error("构建桌面应用前请显式设置 CODA_DESKTOP_ACCOUNT_ORIGIN；无需账号服务时设为空字符串。");
 const isMac = process.platform === "darwin";
-if ((!isMac || !["x64", "arm64"].includes(process.arch)) && (process.platform !== "win32" || process.arch !== "x64")) {
-  throw new Error("增量发布需在 Windows x64 或 macOS x64/arm64 本机执行。");
+if ((!isMac || process.arch !== "arm64") && (process.platform !== "win32" || process.arch !== "x64")) {
+  throw new Error("增量发布需在 Windows x64 或 macOS arm64 本机执行。");
 }
 
 const projectDir = resolve(import.meta.dirname, "../../../..");
 const platform = isMac ? "macos" : "win";
-const targetFolder = isMac ? process.arch === "x64" ? "macX64" : "macArm64" : "";
+const targetFolder = isMac ? "macArm64" : "";
 const releasesDir = join(projectDir, "build/desktop/releases", targetFolder);
 const releaseDir = join(releasesDir, version);
 const artifactDir = resolve(projectDir, desktopConfig.build.artifactFolder);
@@ -63,12 +63,10 @@ if (!initial) {
       typeof previous.version !== "string" || !versionPattern.test(previous.version)) {
     throw new Error("更新清单的平台、架构、版本或 Hash 无效。");
   }
-  // ACT: Intel 固定使用 1.18.1 旧协议；不向独立发布服务器传递桌面配置。
-  const legacy = isMac && process.arch === "x64" && previous.schemaVersion === undefined;
-  if (!legacy && (previous.identifier !== desktopConfig.app.identifier || previous.channel !== "stable")) {
+  if (previous.identifier !== desktopConfig.app.identifier || previous.channel !== "stable") {
     throw new Error("更新清单的应用标识或通道不一致。");
   }
-  const archive = legacy ? `${prefix}-${desktopConfig.app.name.replace(/\s/g, "")}.app.tar.zst` : previous.artifact?.file;
+  const archive = previous.artifact?.file;
   if (typeof archive !== "string" || !archive.startsWith(`${prefix}-`) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.zst$/.test(archive)) {
     throw new Error("更新清单的归档名称无效。");
   }
@@ -90,9 +88,7 @@ const manifest = await file(join(artifactDir, manifestName)).json();
 if (manifest.version !== version) {
   throw new Error("本次构建的更新 JSON 与请求版本不一致。");
 }
-const names: string[] = [isMac && process.arch === "x64"
-  ? `${prefix}-${desktopConfig.app.name.replace(/\s/g, "")}.app.tar.zst`
-  : manifest.artifact.file];
+const names: string[] = [manifest.artifact.file];
 if (isMac) {
   const installers = readdirSync(artifactDir).filter((name) => name.endsWith(".dmg"));
   if (installers.length !== 1) throw new Error("Mac 发布必须包含且仅包含一个 DMG 安装包。");
@@ -105,10 +101,7 @@ for (const name of names) {
 mkdirSync(releasesDir, { recursive: true });
 mkdirSync(releaseDir);
 try {
-  for (const name of [...names, manifestName]) {
-    const targetName = name.endsWith(".dmg") ? name.replace(/^stable-/, "") : name;
-    copyFileSync(join(artifactDir, name), join(releaseDir, targetName));
-  }
+  for (const name of [...names, manifestName]) copyFileSync(join(artifactDir, name), join(releaseDir, name));
 } catch (error) {
   if (dirname(realpathSync(releaseDir)) !== realpathSync(releasesDir)) throw new Error("拒绝清理发布目录以外的路径。", { cause: error });
   rmSync(releaseDir, { recursive: true });

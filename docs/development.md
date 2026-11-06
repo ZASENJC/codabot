@@ -255,14 +255,7 @@ bun run package:desktop
 
 **macOS**
 
-先安装 Xcode Command Line Tools。Apple Silicon 使用 Electrobun 2.0.1；Intel Mac 使用 `compat/macIntel/` 中的 Electrobun 1.18.1 兼容构建，需先准备其依赖：
-
-```sh
-# 仅 Intel Mac 需要
-cd compat/macIntel
-bun install --frozen-lockfile
-cd ../..
-```
+先安装 Xcode Command Line Tools。macOS 仅支持 Apple Silicon（`arm64`），使用 Electrobun 2.0.1。
 
 Rust 只用 rustup 工具链：`musicAudio` 需要 `wasm32-unknown-unknown` 目标（`rustup target add wasm32-unknown-unknown`），不要另装 Homebrew 的 `rust`，并确保 `~/.cargo/bin` 在 PATH 最前；否则会用到没有 wasm 目标的 rustc，报 `can't find crate for core`。
 
@@ -274,16 +267,16 @@ bun apps/desktop/shell/scripts/prepareMacExtractor.ts
 
 修复版安装器先把新包解到目标旁的 `<应用>.app.stage-<随机串>`（与目标同卷，避免跨卷 rename 报 `CrossDevice`），换位成功后立即删除该目录。不能把清理留到进程退出：安装器换位后会停在“安装完成”窗口，等用户点关闭才退出，此时被结束就会留下空目录。脚本每次都从校验过的归档重新解出源码再打补丁；构建命令只检查产物是否存在，所以补丁改动后，已准备过的机器要重新运行上面的脚本。
 
-在对应架构的 Mac 上构建：
+在 Apple Silicon Mac 上构建：
 
 ```sh
 bun run build:desktop
 bun run package:desktop
 ```
 
-产物分别位于 `build/desktop/artifacts/macArm64/` 和 `build/desktop/artifacts/macX64/`。
+产物位于 `build/desktop/artifacts/macArm64/`。
 
-本机默认生成未做 Developer ID 签名与公证的测试包；GitHub Actions 的 ARM 包在配置 Apple 签名凭据后自动签名并公证，未配置时生成未公证包，Intel 仍不重签。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
+本机默认生成未做 Developer ID 签名与公证的测试包；GitHub Actions 的 macOS 包在配置 Apple 签名凭据后自动签名并公证，未配置时生成未公证包。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/coda.app"
@@ -298,7 +291,7 @@ bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
 bun run typecheck
 ```
 
-Intel Mac 在安装兼容 SDK 后，先运行桌面开发或构建命令生成适配文件。类型检查不会隐式安装依赖或编译原生库。
+类型检查不会隐式安装依赖或编译原生库。
 
 </details>
 
@@ -326,7 +319,7 @@ Intel Mac 在安装兼容 SDK 后，先运行桌面开发或构建命令生成�
 2. 填写完整标签名，例如 `v2.0.0`，确认标签指向要发布的提交。
 3. 在左侧标签列表右键这个新标签，选择 **推送标签**，目标选择正式仓库 `origin`。只推送本次标签，不勾选“推送所有标签”。
 
-推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建 Windows x64、macOS ARM64、macOS x64 和 Android ARM64，全部成功后创建对应 GitHub Release。Release 标题固定为 `Coda Bot v<版本号>`，正文采用无任何 emoji 的精简格式（仅含 `## <版本号>` 及 `### Features`、`### Bug Fixes` 列表，不附带下载表格、安装教程或自动生成的 Changelog 链接）。
+推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建 Windows x64、macOS ARM64 和 Android ARM64，全部成功后创建对应 GitHub Release。Release 标题固定为 `Coda Bot v<版本号>`，正文采用无任何 emoji 的精简格式（仅含 `## <版本号>` 及 `### Features`、`### Bug Fixes` 列表，不附带下载表格、安装教程或自动生成的 Changelog 链接）。
 
 也可在仓库终端执行下面两条命令（将 `2.0.0` 换成本次版本）：
 
@@ -349,14 +342,13 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 **一次构建三个平台**
 
-在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。推送 `vX.Y.Z` 标签同样会触发发布。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 或 Intel 时仍可指定其他 `ref`。
+在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。推送 `vX.Y.Z` 标签同样会触发发布。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 时仍可指定其他 `ref`。
 
-工作流分别在 Windows、Intel Mac 和 Apple Silicon 运行器上构建，全部成功后统一上传到对应 GitHub Release：
+工作流分别在 Windows 和 Apple Silicon 运行器上构建，全部成功后统一上传安装包到对应 GitHub Release：
 
 | 平台 | GitHub Release 安装包 | R2 主更新源自动更新文件 |
 | --- | --- | --- |
 | Windows x64 | `coda-<版本号>-Setup.exe` | `stable-win-x64-*` |
-| macOS Intel | `macos-x64-coda.dmg` | `stable-macos-x64-*` |
 | macOS Apple Silicon | `macos-arm64-coda.dmg` | `stable-macos-arm64-*` |
 | Android ARM64 | `coda-<版本号>-android-arm64.apk` | — |
 
@@ -459,7 +451,7 @@ bun run publish:update build/desktop/releases/2.0.1
 
 本机联调时，构建前把 `CODA_DESKTOP_UPDATE_URL` 设为本机更新服务地址，并用测试密钥的公钥设置 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`；`publish:update` 要求目录内有签名文件。
 
-Mac 发布目录增加 `macX64/` 或 `macArm64/`，例如 `build/desktop/releases/macArm64/2.0.1`。所有 release 模式都会生成安装包；`--auto` 自动判断基线，不带选项要求已有上一版，`--initial` 跳过基线检查且不生成 patch。同一平台、架构和版本不能重复生成快照。普通 `build:desktop`、`package:desktop` 不访问更新服务器。
+Mac 发布目录增加 `macArm64/`，例如 `build/desktop/releases/macArm64/2.0.1`。所有 release 模式都会生成安装包；`--auto` 自动判断基线，不带选项要求已有上一版，`--initial` 跳过基线检查且不生成 patch。同一平台、架构和版本不能重复生成快照。普通 `build:desktop`、`package:desktop` 不访问更新服务器。
 
 应用版本在关于页、更新说明和更新状态中标注为“内测开发版”；版本号和更新渠道仍用于构建识别及更新检查。桌面用户可在“设置 → 关于”检查更新、下载并重启应用。关于页的交流群为 QQ 交流群，“展示二维码”弹层使用 `apps/desktop/web/src/assets/qqCommunity.png` 原图按比例完整显示；关于页不再加载或展示赞助商。Windows 更新交换程序目录，保留 `data/` 和 `WebView2/`；卸载时也默认保留这些数据，选择“同时删除用户数据”才会一并清理。
 
@@ -486,7 +478,6 @@ packages/
   mcp/                 MCP 服务与协议适配
   ffmpeg/              FFmpeg 能力
 docs/                  项目介绍译版、开发文档与图片
-compat/macIntel/       Intel Mac 兼容构建
 build/                 构建产物
 data/                  本机运行数据，不提交到仓库
 ```

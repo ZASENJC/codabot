@@ -104,6 +104,7 @@ jobs:
           merge-multiple: true
       - name: 校验安装包并生成发布说明
         env:
+          GH_TOKEN: ${{ github.token }}
           releaseVersion: ${{ needs.build.outputs.version }}
           buildCommit: ${{ needs.build.outputs.commit }}
         run: |
@@ -120,7 +121,6 @@ jobs:
           };
           findInstaller("Windows", name => name === `coda-${version}-Setup.exe`);
           findInstaller("macOS ARM64", name => name === "macos-arm64-coda.dmg");
-          findInstaller("macOS x64", name => name === "macos-x64-coda.dmg");
           findInstaller("Android ARM64", name => name === `coda-${version}-android-arm64.apk`);
 
           const stripEmoji = text =>
@@ -129,25 +129,40 @@ jobs:
             execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
           let previousRef = "";
+          const currentTag = `v${version}`;
           try {
-            previousRef = git("describe", "--tags", "--abbrev=0", `${process.env.buildCommit}^`);
+            const api = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/releases?per_page=20`;
+            const response = await fetch(api, {
+              headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json" },
+              signal: AbortSignal.timeout(30000),
+            });
+            if (response.ok) {
+              const releases = await response.json();
+              const prev = releases.find(item => !item.draft && item.tag_name && item.tag_name !== currentTag);
+              if (prev?.tag_name) previousRef = git("rev-list", "-n", "1", prev.tag_name);
+            }
           } catch {}
-          const bumpCommit = git(
-            "log",
-            `${process.env.buildCommit}^`,
-            "--grep=^chore.*推进版本至",
-            "-n",
-            "1",
-            "--format=%H",
-          );
-          if (bumpCommit) {
-            if (!previousRef) {
-              previousRef = bumpCommit;
-            } else {
-              try {
-                git("merge-base", "--is-ancestor", previousRef, bumpCommit);
+          if (!previousRef) {
+            try {
+              previousRef = git("describe", "--tags", "--abbrev=0", `${process.env.buildCommit}^`);
+            } catch {}
+            const bumpCommit = git(
+              "log",
+              `${process.env.buildCommit}^`,
+              "--grep=^chore.*推进版本至",
+              "-n",
+              "1",
+              "--format=%H",
+            );
+            if (bumpCommit) {
+              if (!previousRef) {
                 previousRef = bumpCommit;
-              } catch {}
+              } else {
+                try {
+                  git("merge-base", "--is-ancestor", previousRef, bumpCommit);
+                  previousRef = bumpCommit;
+                } catch {}
+              }
             }
           }
 
