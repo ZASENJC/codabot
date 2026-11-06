@@ -327,7 +327,7 @@ async function createProject(name?: string) {
 .home {
   position: relative;
   display: flex;
-  height: 100dvh;
+  height: var(--appHeight);
   overflow: hidden;
   color: var(--uiTextPrimary);
   background: var(--uiBgCanvas);

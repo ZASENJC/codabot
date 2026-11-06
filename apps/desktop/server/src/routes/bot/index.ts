@@ -26,7 +26,7 @@ const inputSchema = z.object({
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
-  const options = req.body as z.infer<typeof inputSchema>;
+  const options = inputSchema.parse(req.body);
   const cwd = await u.bot.botHome();
   getAgentModelConfiguration("newApi", options.modelId);
   res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
@@ -61,9 +61,12 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       }, send);
     } else {
       const profile = await u.bot.createBotProfile(cwd, options.sessionFile, {
-        resolveDirectory, modelId: options.modelId, thinkingLevel: options.thinkingLevel, question: questions.context, workbench: workbench.bridge, intent: options.prompt,
+        resolveDirectory, modelId: options.modelId, thinkingLevel: options.thinkingLevel, question: questions.context,
+        workbench: workbench.bridge, intent: options.prompt,
       });
-      await u.agent.run({ ...options, profile, providerId: "newApi", cwd, question: questions.context, signal: controller.signal, onCancel: close }, send);
+      await u.agent.run({
+        ...options, profile, providerId: "newApi", cwd, question: questions.context, signal: controller.signal, onCancel: close,
+      }, send);
     }
     send({ type: "done" });
   } catch (error) {

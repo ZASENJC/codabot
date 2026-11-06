@@ -1,6 +1,10 @@
 <template>
   <section ref="panelElement" class="documentPanel" aria-label="文档工作区">
-    <dockview-vue class="documentLayout" :theme="theme" :disableAutoResizing="true" :disableFloatingGroups="true" @ready="onLayoutReady" />
+    <div v-if="narrowScreen" class="documentNavigation" role="group" aria-label="文件与编辑器">
+      <el-button :aria-pressed="mobileFiles" :type="mobileFiles ? 'primary' : undefined" @click="mobileFiles = true">文件</el-button>
+      <el-button :aria-pressed="!mobileFiles" :type="!mobileFiles ? 'primary' : undefined" @click="mobileFiles = false">编辑器</el-button>
+    </div>
+    <dockview-vue class="documentLayout" :theme="theme" defaultRenderer="always" :disableAutoResizing="true" :disableFloatingGroups="true" @ready="onLayoutReady" />
     <openWithDialog ref="openWithRef" />
     <quickOpen v-if="directory" ref="quickOpenRef" :directory="directory" @open="selection => openSelection(selection).catch(reportError)" />
     <workspaceSearch v-if="directory" ref="searchRef" :directory="directory" :active="active" :replaceFile="replaceSearchFile" @open="openSearchResult" />
@@ -14,6 +18,7 @@ import { ElMessage } from "element-plus";
 import type { ExtResource } from "@coda/ext-scaffold/runtime";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { settings, settingsStorage } from "@/stores/settings";
+import { narrowScreen } from "@/lib/viewport";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { waitForControlValue } from "@/lib/mcpControl";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
@@ -58,6 +63,7 @@ const openWithRef = ref<InstanceType<typeof openWithDialog>>();
 const quickOpenRef = ref<InstanceType<typeof quickOpen>>();
 const searchRef = ref<InstanceType<typeof workspaceSearch>>();
 const panelElement = ref<HTMLElement>();
+const mobileFiles = ref(true);
 let changingFiles = false;
 let openRevision = 0;
 let opening = Promise.resolve();
@@ -168,7 +174,10 @@ function onLayoutReady({ api }: DockviewReadyEvent) {
   if (!directory) return;
   const tree = api.addPanel({ id: "files", component: "fileTree", initialWidth: treeWidth, minimumWidth: 180,
     params: { directory, selection: activeSelection, executeFileAction, readNodes: props.readNodes, focusNode: props.focusNode,
-      open: (selection: TreeSelection, preview = false) => { void openSelection(selection, lifetime.signal, false, undefined, preview).catch(reportError); },
+      open: (selection: TreeSelection, preview = false) => {
+        void openSelection(selection, lifetime.signal, false, undefined, preview)
+          .then(() => { if (narrowScreen.value) mobileFiles.value = false; }).catch(reportError);
+      },
       quickOpen: () => quickOpenRef.value?.open(), search: () => searchRef.value?.open() },
   });
   tree.group.header.hidden = true;
@@ -180,12 +189,23 @@ function onLayoutReady({ api }: DockviewReadyEvent) {
   center.locked = "no-drop-target";
   api.addPanel({ id: "editors", component: "editorHost", position: { referenceGroup: center }, params: { ready: onEditorReady } });
   tree.group.api.setSize({ width: treeWidth });
-  disposables.push(tree.group.api.onDidDimensionsChange(() => { treeWidth = tree.group.api.width; scheduleLayoutSave(); }));
+  disposables.push(tree.group.api.onDidDimensionsChange(() => {
+    if (!narrowScreen.value) { treeWidth = tree.group.api.width; scheduleLayoutSave(); }
+  }));
+  // 使用同一棵文件树和编辑器实例，只切换 Dockview 的可见组；旋转不会销毁编辑会话。
+  const stopLayout = watch([narrowScreen, mobileFiles], ([narrow, files]) => {
+    if (narrow) (files ? tree.group : center).api.maximize();
+    else {
+      if (tree.group.api.isMaximized()) tree.group.api.exitMaximized();
+      if (center.api.isMaximized()) center.api.exitMaximized();
+      tree.group.api.setSize({ width: treeWidth });
+    }
+  }, { immediate: true, flush: "post" });
+  disposables.push({ dispose: stopLayout });
   const observer = new ResizeObserver(([entry]) => {
     if (!entry || entry.contentRect.width <= 0) return;
-    const width = tree.group.api.width || 260;
     api.layout(entry.contentRect.width, entry.contentRect.height);
-    tree.group.api.setSize({ width });
+    if (!narrowScreen.value) tree.group.api.setSize({ width: treeWidth });
   });
   observer.observe(panelElement.value!.querySelector(".documentLayout")!);
   disposables.push({ dispose: () => observer.disconnect() });
@@ -193,10 +213,17 @@ function onLayoutReady({ api }: DockviewReadyEvent) {
 
 async function onEditorReady({ api }: DockviewReadyEvent) {
   editorApi.value = api;
+  const showActiveEditor = () => {
+    if (narrowScreen.value) api.activePanel?.group.api.maximize();
+    else api.groups.find(group => group.api.isMaximized())?.api.exitMaximized();
+  };
+  const stopEditorLayout = watch(narrowScreen, showActiveEditor, { flush: "post" });
+  disposables.push({ dispose: stopEditorLayout });
   disposables.push(api.onDidActivePanelChange(panel => {
     const session = panel && sessions.get(panel.id);
     activeSelection.value = session ? selectionOf(session.context.resource) : undefined;
     refreshDocuments();
+    showActiveEditor();
   }));
   disposables.push(api.onDidRemovePanel(panel => {
     if (rebuilding) return;
@@ -667,6 +694,8 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
 
 <style lang="scss">
 .documentPanel {
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   width: 100%;
   height: 100%;
@@ -675,7 +704,14 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
   overflow: hidden;
   // 顶栏区域与工作台、Work 一致：使用画布底色，不再额外画顶部分隔线。
   background: var(--uiBgCanvas);
-  .documentLayout { width: 100%; height: 100%; }
+  .documentLayout { width: 100%; height: 100%; flex: 1; min-height: 0; }
+  .documentNavigation {
+    display: flex;
+    flex-shrink: 0;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    .el-button { flex: 1; margin: 0; }
+  }
   .dockviewCoda {
     --dv-background-color: var(--el-bg-color);
     --dv-group-view-background-color: var(--el-bg-color);

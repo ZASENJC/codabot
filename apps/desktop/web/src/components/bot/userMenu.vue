@@ -119,6 +119,7 @@ import { readAccount, readEntitlement, selectedSite, signOutAccount, type Deskto
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
 import { isCloudRelay } from "@/lib/platform";
+import { touchInput } from "@/lib/viewport";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { errorMessage } from "./botState";
 
@@ -213,10 +214,12 @@ const flyout = ref<Flyout[]>([]);
 const closeTimers = new Map<Flyout, ReturnType<typeof setTimeout>>();
 const levelsBefore = (name: Flyout) => flyoutLevels.slice(0, flyoutLevels.indexOf(name));
 function hoverOpen(name: Flyout) {
+  if (touchInput.value) return;
   clearTimeout(closeTimers.get(name));
   flyout.value = [...levelsBefore(name), name];
 }
 function hoverClose(name: Flyout) {
+  if (touchInput.value) return;
   clearTimeout(closeTimers.get(name));
   closeTimers.set(name, setTimeout(() => { flyout.value = levelsBefore(name); }, 160));
 }
@@ -315,7 +318,7 @@ onBeforeUnmount(() => {
     > svg:first-child { flex-shrink: 0; color: var(--uiTextSecondary); }
 
     &:hover:not(.plain, :disabled), &.hovered { background: var(--uiFillDefault); }
-    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
     &:disabled { opacity: 0.5; cursor: default; }
     &.plain { cursor: default; }
     &.back { color: var(--uiTextSecondary); }
@@ -408,6 +411,28 @@ onBeforeUnmount(() => {
 }
 
 :global(.userMenuPopper.el-popover.el-popper) { padding: var(--uiSpace6); }
+
+@media (max-width: 640px), (hover: none) and (pointer: coarse) {
+  :global(.userMenuPopper.el-popover.el-popper) {
+    width: min(280px, calc(100vw - 24px)) !important;
+    max-height: calc(var(--appHeight) - 124px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .userMenu {
+    .menuRow { min-height: 44px; }
+    .flyout, .flyout.qrFlyout {
+      position: static;
+      width: 100%;
+      margin-top: var(--uiSpace4);
+      background: var(--uiFillSubtle);
+      box-shadow: none;
+      animation: none;
+      &::before { display: none; }
+    }
+    .communityQr { max-height: min(360px, calc(var(--appHeight) * 0.45)); object-fit: contain; }
+  }
+}
 
 @keyframes flyoutIn {
   from { opacity: 0; transform: translateX(-6px); }

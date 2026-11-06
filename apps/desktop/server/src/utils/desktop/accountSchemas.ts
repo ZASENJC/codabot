@@ -96,10 +96,19 @@ export const sessionSchema = z.strictObject({
   expiresAt: z.number().int().positive(),
 });
 
+export const siteOptionsSchema = z.object({
+  passwordLogin: z.boolean().optional(),
+  registration: z.boolean().optional(),
+  emailVerification: z.boolean().optional(),
+  turnstileSiteKey: z.string().min(1).max(256).optional(),
+  federatedLogin: z.boolean().optional(),
+}).nullable().optional();
+
 export const siteEntrySchema = z.object({
   id: tenantSchema,
   label: z.string().min(1).max(128),
   available: z.boolean(),
+  options: siteOptionsSchema,
 });
 
 export const priceRatesSchema = z.object({

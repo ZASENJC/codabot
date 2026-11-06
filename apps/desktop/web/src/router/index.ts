@@ -3,13 +3,14 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { appMode, modeChosen, workRoute } from "@/lib/appMode";
 import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { isMobile } from "@/lib/platform";
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     {
       // 启动时回到上次的模式；还没选过模式时进入首页，由分屏选择。
       path: "/",
-      redirect: () => modeChosen.value && hostCapabilities.agent && appMode.value === "bot" ? "/coda" : "/home",
+      redirect: () => isMobile || modeChosen.value && hostCapabilities.agent && appMode.value === "bot" ? "/coda" : "/home",
     },
     {
       // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个模式；没有本机 Agent 时不能进入。
@@ -39,7 +40,10 @@ const router = createRouter({
   ],
 });
 // 在 Coda 时工作台可能留在后台，编辑状态保持不变。
-router.beforeEach(to => { if (to.path !== "/coda") useWorkspaceStore().setEditing(to.path === "/workspace"); });
+router.beforeEach(to => {
+  if (isMobile && to.path !== "/coda") return { path: "/coda", replace: true };
+  if (to.path !== "/coda") useWorkspaceStore().setEditing(to.path === "/workspace");
+});
 router.afterEach((to, _from, failure) => {
   if (failure || to.path === "/") return;
   appMode.value = to.path === "/coda" ? "bot" : "harness";

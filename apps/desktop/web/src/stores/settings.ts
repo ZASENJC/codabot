@@ -7,7 +7,9 @@ import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isSh
 import { normalizeNodeMenu, type StoredNodeMenuItem } from "@coda/contracts/nodeMenu";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { readAccount, selectedSite } from "@/lib/cloudClient";
+import { hostCapabilities } from "@/lib/host";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { isMobile } from "@/lib/platform";
 import "element-plus/es/components/message/style/css";
 
 export const settings = ref<Record<string, unknown>>({});
@@ -30,13 +32,13 @@ export const settingsStorage = {
   },
 };
 
-export const defaultUiSettings = { theme: "dark", language: "system", fontScale: 100, mobileScale: 75 };
+export const defaultUiSettings = { theme: "dark", language: "system", fontScale: 100, mobileScale: 100 };
 export const uiSettings = computed(() => {
   const raw = settings.value.ui;
   const ui = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   return {
     language: normalizeLocale(ui.language) ?? "system" as const,
-    theme: ui.theme === "light" || ui.theme === "dark" || ui.theme === "system" ? ui.theme : defaultUiSettings.theme,
+    theme: ui.theme === "light" || ui.theme === "dark" || ui.theme === "system" ? ui.theme : isMobile ? "light" : defaultUiSettings.theme,
     fontScale: typeof ui.fontScale === "number" && Number.isFinite(ui.fontScale) ? Math.min(125, Math.max(85, ui.fontScale)) : defaultUiSettings.fontScale,
     mobileScale: typeof ui.mobileScale === "number" && Number.isFinite(ui.mobileScale) ? Math.min(100, Math.max(50, ui.mobileScale)) : defaultUiSettings.mobileScale,
   };
@@ -182,18 +184,22 @@ export function effectiveCloudSite() {
 
 export async function refreshAiModels() {
   const generation = ++aiModelGeneration;
-  const siteId = effectiveCloudSite();
   availableModels.value = [];
   invalidateNodeModels("language");
   invalidateNodeModels("media");
-  const account = await readAccount(siteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }));
+  const account = hostCapabilities.desktopAccount
+    ? await readAccount().catch(() => ({ enabled: false, signedIn: false, user: undefined }))
+    : { enabled: false, signedIn: false, user: undefined };
+  const siteId = effectiveCloudSite();
   const userId = account.signedIn ? account.user?.id : undefined;
   const { data } = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
-    params: { siteId },
+    params: hostCapabilities.desktopAccount ? { siteId } : undefined,
     headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
   });
   if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
-  const current = await readAccount(siteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }));
+  const current = hostCapabilities.desktopAccount
+    ? await readAccount(siteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }))
+    : account;
   const currentUserId = current.signedIn ? current.user?.id : undefined;
   if (generation !== aiModelGeneration || effectiveCloudSite() !== siteId || currentUserId !== userId) return;
   applyAiModels(data.data);

@@ -20,7 +20,7 @@ export async function createAgentResources(cwd: string, tools: ToolDefinition[],
     throw new Error(t`读取工作区 AGENTS.md 失败：${error.message}`, { cause: error });
   });
   const [globalAgents, memory] = await Promise.all([readDocument("agents"), isMemoryEnabled() ? readDocument("memory") : { content: "" }]);
-  const skills = loadAgentSkills(cwd);
+  const skills = getRuntimePlatform().mobile ? { skills: [], diagnostics: [] } : loadAgentSkills(cwd);
   const sdkSkills = tools.some(tool => tool.name === "skillOperator")
     ? { ...skills, skills: skills.skills.map(skill => ({ ...skill, disableModelInvocation: true })) }
     : skills;

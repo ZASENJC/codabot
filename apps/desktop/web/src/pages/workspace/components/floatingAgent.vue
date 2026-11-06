@@ -1,12 +1,18 @@
 <template>
   <teleport to="body">
+    <div v-if="narrowScreen && visible && appMode === 'harness'" class="agentScrim" aria-hidden="true" @click="visible = false" />
+    <el-focus-trap :trapped="narrowScreen && visible && appMode === 'harness'" :focusTrapEl="panelElement" @releaseRequested="visible = false">
     <aside
+      ref="panelElement"
       v-bind="$attrs"
       v-show="visible && appMode === 'harness'"
       id="agentPanel"
       class="floatingAgent"
-      :class="{ docked, dragging: interaction?.mode === 'move' }"
+      :class="{ docked: docked && !narrowScreen, mobileSheet: narrowScreen, dragging: interaction?.mode === 'move' }"
       :style="panelStyle"
+      :role="narrowScreen ? 'dialog' : undefined"
+      :aria-modal="narrowScreen ? true : undefined"
+      tabindex="-1"
       aria-label="AI 对话"
       @pointerdown="startMenuMove"
       @pointermove="moveInteraction"
@@ -30,6 +36,7 @@
       <agent ref="agentView" v-model="visible">
         <template #menuActions>
           <el-button
+            v-if="!narrowScreen"
             text
             circle
             :aria-label="docked ? '切换为悬浮' : '停靠到右侧'"
@@ -41,6 +48,7 @@
         </template>
       </agent>
     </aside>
+    </el-focus-trap>
   </teleport>
 </template>
 
@@ -49,6 +57,8 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue
 import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-vue";
 import agent from "@/components/agent/index.vue";
 import { settingsStorage } from "@/stores/settings";
+import { narrowScreen } from "@/lib/viewport";
+import { ElFocusTrap } from "element-plus/es/components/focus-trap/index";
 // 面板挂在 body 上，不在 harness 层里；bot 模式时隐藏但保持挂载，进行中的对话继续接收。
 import { appMode } from "@/lib/appMode";
 
@@ -65,6 +75,7 @@ function validSize(value: unknown): value is number {
 const visible = defineModel<boolean>({ default: false });
 const emit = defineEmits<{ resize: [width: number] }>();
 const agentView = ref<InstanceType<typeof agent>>();
+const panelElement = ref<HTMLElement>();
 defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
 const docked = ref(savedLayout.docked === true);
 const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
@@ -78,7 +89,7 @@ const height = computed(() =>
 );
 const resizeHandles = computed(
   () =>
-    [
+    (narrowScreen.value ? [] : [
       { edge: "left", label: "从左侧调整对话宽度" },
       ...(docked.value
         ? []
@@ -86,7 +97,7 @@ const resizeHandles = computed(
             { edge: "right", label: "从右侧调整对话宽度" },
             { edge: "bottom", label: "从下方调整对话高度" },
           ]),
-    ] as { edge: ResizeEdge; label: string }[]
+    ]) as { edge: ResizeEdge; label: string }[]
 );
 const right = ref(validSize(savedLayout.right) ? savedLayout.right : 15);
 const bottom = ref(validSize(savedLayout.bottom) ? savedLayout.bottom : 15);
@@ -158,7 +169,7 @@ function startMenuMove(event: PointerEvent) {
 }
 
 function startInteraction(event: PointerEvent, mode: "move" | ResizeEdge) {
-  if (event.button !== 0 || interaction.value || (docked.value && mode !== "left")) return;
+  if (narrowScreen.value || event.button !== 0 || interaction.value || (docked.value && mode !== "left")) return;
   event.preventDefault();
   const element = event.currentTarget as HTMLElement;
   element.setPointerCapture(event.pointerId);
@@ -200,10 +211,10 @@ function resizeViewport() {
   viewport.height = window.innerHeight;
 }
 
-watch([visible, docked], () => stopInteraction());
+watch([visible, docked, narrowScreen], () => stopInteraction());
 watch(docked, saveLayout, { flush: "sync" });
 watch(
-  () => (visible.value && docked.value ? width.value : 0),
+  () => (visible.value && docked.value && !narrowScreen.value ? width.value : 0),
   (value) => emit("resize", value),
   { immediate: true }
 );
@@ -215,6 +226,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+.agentScrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1999;
+  background: var(--uiScrim);
+}
+
 .floatingAgent {
   position: fixed;
   z-index: var(--uiZFloatingPanel);
@@ -250,6 +268,32 @@ onBeforeUnmount(() => {
     :deep(.agentMenu) {
       cursor: grabbing;
     }
+  }
+
+  &.mobileSheet {
+    z-index: 2000;
+    left: 0 !important;
+    top: calc(var(--appTop) + max(12px, env(safe-area-inset-top))) !important;
+    width: 100% !important;
+    height: calc(var(--appHeight) - max(12px, env(safe-area-inset-top))) !important;
+    max-height: none;
+    padding-top: 20px;
+    padding-bottom: env(safe-area-inset-bottom);
+    border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
+    background: var(--uiBgElevated);
+    backdrop-filter: none;
+
+    &::before {
+      content: "";
+      position: absolute;
+      top: 8px;
+      left: calc(50% - 18px);
+      width: 36px;
+      height: 4px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillStrong);
+    }
+    :deep(.agentMenu) { cursor: default; touch-action: auto; }
   }
 
   .resizeHandle {

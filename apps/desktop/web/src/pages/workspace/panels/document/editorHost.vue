@@ -1,5 +1,5 @@
 <template>
-  <dockview-vue class="editorHost" :theme="theme" defaultTabComponent="editorTab" defaultRenderer="always" watermarkComponent="editorEmpty" @ready="params.params.ready" />
+  <dockview-vue class="editorHost" :theme="theme" :disableDnd="narrowScreen" :disableFloatingGroups="narrowScreen" defaultTabComponent="editorTab" defaultRenderer="always" watermarkComponent="editorEmpty" @ready="params.params.ready" />
 </template>
 
 <script setup lang="ts">
@@ -8,6 +8,7 @@ import editorTab from "./components/editorTab.vue";
 import extView from "./components/extView.vue";
 import editorEmpty from "./components/editorEmpty.vue";
 import { theme } from "./theme";
+import { narrowScreen } from "@/lib/viewport";
 
 defineOptions({ components: { editorTab, extView, editorEmpty } });
 defineProps<{ params: IDockviewPanelProps<{ ready: (event: DockviewReadyEvent) => void }> }>();

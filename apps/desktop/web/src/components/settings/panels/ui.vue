@@ -20,7 +20,7 @@
 
     <div v-if="isMobile" class="settingRow">
       <div class="settingRowText">
-        <span id="mobileScaleTitle" class="settingRowTitle">界面缩放</span>
+        <span id="mobileScaleTitle" class="settingRowTitle">横屏界面缩放</span>
       </div>
       <div class="settingRowControl sliderControl">
         <span class="settingTag sliderValue">{{ mobileScale }}%</span>

@@ -25,6 +25,7 @@ import { createShellTool } from "@/utils/bot/shell";
 import { createOtherMemoryTool } from "@/utils/bot/otherMemory";
 import { ensureGroupThread, reportGroupTurn } from "@/utils/bot/groupThread";
 import { extractMemories } from "@/utils/bot/memoryExtraction";
+import { getRuntimePlatform } from "@/lib/platform";
 
 export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
@@ -104,6 +105,17 @@ export async function findBot(home: string, file: string) {
 // 应用内对话固定是本机主人；人设为空时使用核心内置人设。会话名称是 bot 的身份，群聊另带成员。
 // bot 直接用已启用的插件工具在自己的专属文件夹（~/.coda/cd-<uuid>）和共享目录（~/.coda/shared）干活，每次调用都经自动审查。
 export async function createBotProfile(home: string, file: string, options: BotRunOptions): Promise<AgentProfile> {
+  const intent: OwnerIntent = {
+    words: [options.intent ?? ""].filter(Boolean),
+    judge: (words, call, signal) => judgeOwnerIntent(home, options.modelId, words, call, signal),
+  };
+  if (getRuntimePlatform().mobile) {
+    const [{ bot }, persona] = await Promise.all([findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file)]);
+    return {
+      systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, isDefault: bot.isDefault }, chatOnly: true }),
+      tools: [],
+    };
+  }
   const internal = [join(home, ".agent"), join(home, ".coda.json"), join(home, "bots.json")];
   const [{ bot, bots }, persona, { storeId, directory: botDirectory }] = await Promise.all([
     findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file),
@@ -122,10 +134,6 @@ export async function createBotProfile(home: string, file: string, options: BotR
       runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, { ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal }, onEvent),
     }),
   ];
-  const intent: OwnerIntent = {
-    words: [options.intent ?? ""].filter(Boolean),
-    judge: (words, call, signal) => judgeOwnerIntent(home, options.modelId, words, call, signal),
-  };
   const memory = botMemory(bot, bots, options);
   // 置顶的条目进提示词：自己的（群聊主持没有）与这一轮所在群的；记忆关闭时都不加载。
   const pinned = isMemoryEnabled() ? {

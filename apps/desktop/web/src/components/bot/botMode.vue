@@ -265,6 +265,9 @@ onBeforeUnmount(() => clearInterval(poll));
   --heroSize: 116px;
   position: fixed;
   inset: 0;
+  top: var(--appTop);
+  bottom: auto;
+  height: var(--appHeight);
   z-index: 1000;
   display: grid;
   // 列宽锁定视口：卡牌再多也只在卡牌栏里横向滚动，不把对话区和卡牌栏撑出屏幕。

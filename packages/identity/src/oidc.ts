@@ -518,11 +518,16 @@ export function createSafeOutboundFetch(
           responseRes = res;
           const status = res.statusCode ?? 502;
           if (status >= 300 && status < 400 && status !== 304) {
+            const location = typeof res.headers.location === "string" ? res.headers.location : undefined;
             cleanupAbort();
             res.destroy();
             req.destroy();
             settled = true;
-            rejectPromise(Object.assign(new Error("禁止跟随上游重定向"), { status: 502, code: "upstream_redirect_rejected" }));
+            rejectPromise(Object.assign(new Error("禁止跟随上游重定向"), {
+              status: 502,
+              code: "upstream_redirect_rejected",
+              ...(location ? { location } : {}),
+            }));
             return;
           }
           const declared = Number(res.headers["content-length"]);
