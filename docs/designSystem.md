@@ -1,11 +1,18 @@
-# Coda Bot 设计规范 v1.1
+# Coda Bot 设计规范 v1.2
 
-前端的唯一视觉依据。v1.1 在 v1.0（定稿，PDF 已归档至 `docs/archive/`）的基础上：改为可维护的 Markdown；路径与名称对齐 Coda Bot 现状；token 取值以仓库现行 token 文件为准；补上 v1.0 导出时缺失的决策表与实施部分；新增 Coda 对话界面与弹簧动效。
+前端的唯一视觉依据。v1.1 在 v1.0（定稿，PDF 已归档至 `docs/archive/`）的基础上：改为可维护的 Markdown；路径与名称对齐 Coda Bot 现状；token 取值以仓库现行 token 文件为准；补上 v1.0 导出时缺失的决策表与实施部分；新增 Coda 对话界面与弹簧动效。v1.2 新增 Work 首页。
 
 - **数值真值**：`apps/desktop/web/src/assets/main.scss`（完整 token、Element Plus 映射与全局覆盖）。`apps/sso/web/src/style.scss` 与 `apps/lite/web/src/style.scss` 复制其中的语义 token 子集（§15.4）。本文与 token 文件不一致时，先确认哪边是有意修改，再同步另一边，不允许长期分叉。
 - **改规范的方式**：先改本文，再改 token 文件与组件；改数值时同步写变更记录。对比度按 WCAG 2.x 相对亮度公式计算（sRGB → 线性 → `L = 0.2126R + 0.7152G + 0.0722B`，比值 `(L1 + 0.05) / (L2 + 0.05)`），半透明填充先按 alpha 合成到实际底色再算，保留两位小数。
 
 ## 变更记录
+
+### v1.2（2026-11-06）
+
+- **官网**：新增 §11.9 与 D36，适用范围加入 `apps/site`；语义 token 多一处副本（§15.4）。
+- **Work 首页**：新增 §11.8。底部 Dock 与「项目」对话框取消，四角改为悬浮按钮；项目分幻灯片与排列两种展示；还没有项目时与 Coda 新建页同一版式（D32–D35）。
+- **Work 标记**：模式标记从 `IconLayoutGrid` 改为自绘的 `workMark`，与 Coda 中性头像同样是实心色块（D33）。
+- **悬浮按钮**：共用全局类 `.floatButton`；键盘焦点按 §12 改为 brandTintStrong 底板，不再画外框环。
 
 ### v1.1（2026-11-06）
 
@@ -24,7 +31,7 @@ D1–D20 全部定稿：品牌固定为 `#FF3D24` 体系，取消用户自定义
 
 ## 0. 范围与约定
 
-- **适用范围**：`apps/desktop/web`（桌面、安卓、设备互联与 Web 接力共用）、`apps/sso/web`、`apps/lite/web`，以及 `packages` 中带界面的 `nodeScaffold`、`nodeShared`、`nodes`、插件组件。三个前端共用同一套语义 token（D14）。
+- **适用范围**：`apps/desktop/web`（桌面、安卓、设备互联与 Web 接力共用）、`apps/sso/web`、`apps/lite/web`，以及 `packages` 中带界面的 `nodeScaffold`、`nodeShared`、`nodes`、插件组件。三个前端共用同一套语义 token（D14）。官网 `apps/site` 同样遵守本规范，差异见 §11.9。
 - **框架边界**：`apps/desktop/web` 与 `packages` 使用 Element Plus，经 §15.2 映射到 `--ui*` 并在全局覆盖中去掉外框；`apps/sso/web` 与 `apps/lite/web` 只用 Vue 3 与原生语义元素，不引入任何第三方 UI 组件库（§15.4）。
 - **约定**：token 以 CSS 变量提供，前缀 `--ui`，名称 lowerCamelCase（D12）；组件只引用语义 token，原始色值只存在于 token 文件。
 - **参照**：克制的中性界面；工具条与按钮采用独立胶囊；浮层排版参照参考图 P2（实测见 §11.3）。
@@ -34,7 +41,7 @@ D1–D20 全部定稿：品牌固定为 `#FF3D24` 体系，取消用户自定义
 1. **功能优先**：每个视觉元素都要说得出帮用户完成了什么，说不出就删掉。
 2. **淡色为底，饱和色只表达意义**：界面几乎全是灰阶和淡底；饱和色只出现在品牌指示、连线、状态图标等承载意义的小面积元素上。
 3. **不加框**：不画外框焦点环，不在框外叠框。组件靠底板、阴影和留白分层；唯一保留的线是停靠面板之间的分隔和菜单内的分割线。
-4. **状态只改底板**：悬停、焦点、选中都只是底板的一级小变化，不改变尺寸，不加描边（例外只有 Coda 卡牌与悬浮按钮，D25）。
+4. **状态只改底板**：悬停、焦点、选中都只是底板的一级小变化，不改变尺寸，不加描边（例外只有 Coda 卡牌、Work 首页项目卡片与悬浮按钮，D25、D34）。
 5. **独立而非合并**：工具条、菜单、按钮是一个个独立的胶囊或浮层；一组就是一块，不在一块里用竖线分隔。
 6. **少即是一致**：圆角 3 档加 full、字号 8 档、字重 3 档、阴影 4 档、常规动效 4 档，内部间距四边相等，不新增临时值。
 7. **深浅色同等对待**：每个 token 同时给出浅色和深色的值，并在两种主题下计算对比度。
@@ -269,7 +276,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 ### 9.2 基本规则
 
 - 菜单和弹出层：opacity 0→1，scale 0.97→1，`transform-origin` 指向触发器；退出只淡出，用 Fast。
-- 只动 `transform` 和 `opacity`；底板颜色过渡用 `background-color` 140ms。节点卡片不做阴影、尺寸或 filter 动画，选中底板直接切换。
+- 只动 `transform` 和 `opacity`；底板颜色过渡用 `background-color` 140ms。例外：设置中心切换分类或内容增减时，内容外层高度用 Slow + OutExpo 从旧值伸缩到新值；小节折叠用 `grid-template-rows` 0fr ↔ 1fr 同一时长曲线，期间外层直接跟随，不叠两层动画。节点卡片不做阴影、尺寸或 filter 动画，选中底板直接切换。
 
 ### 9.3 弹簧与编排动效（D22）
 
@@ -430,7 +437,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 
 - 卡牌：悬停上浮 6 并展开牌背，按下 scale 0.97，当前会话上浮 14 + e1 + 底部 16×4 品牌色指示条；运行中右上角 7px 品牌色圆点呼吸。卡牌是可拿起的实体，上浮是它的悬停态。
 - 悬浮按钮（模式开关、用户菜单）：悬停 fillDefault 底 + scale 1.08，按下 scale 0.94。
-- 卡牌上浮与悬浮按钮放大是原则 4 仅有的两个例外，只用于 Coda 界面。
+- 卡牌上浮与悬浮按钮放大是原则 4 仅有的两个例外，只用于 Coda 界面与 Work 首页（§11.8）。
 - 多选与拖放目标：卡牌外加 2px 品牌色环（多选另有左上角 brandFill 勾标）。与画布框选同理，这是选区标记，不是组件外框。
 - 头像：节点色中间调色块 + `--uiOnNodeSolid` 双眼，视线跟随指针（180ms），每 5.2s 眨眼一次；减弱动效时静止。头像形状是插画，不受圆角四档约束。
 
@@ -438,15 +445,48 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 
 适用于设置中心与其他工作窗里的设置类内容。共用类由 `apps/desktop/web/src/assets/main.scss` 全局提供：`.settingSubTitle`、`.settingRow`（可加 `.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag`。
 
-- **两层为止**：对话框卡片底之上只有控件自身的底板（输入框、选择器、按钮、分段控件、开关）和选中 / 悬停底板。不用 `el-card`，不在面板里再铺 fillSubtle / fillDefault 的分组块或卡中卡。确需框住一段只读内容（代码、密钥、ID）时用一层 fillSubtle、圆角 md 12。
-- **分组**：分类内的多项用小标题（14/20 600）+ 24 间距 + 1px borderSubtle 分隔；项内再分组用 `.settingSubTitle`（label 12/16 500 textTertiary）。
+- **两层为止**：对话框卡片底之上只有控件自身的底板（输入框、选择器、按钮、分段控件、开关）和选中 / 悬停底板。不用 `el-card`，不在面板里再铺 fillSubtle / fillDefault 的分组块或卡中卡。确需框住一段只读内容（代码、密钥、ID）时用一层 fillSubtle、圆角 md 12。自定义供应商列表例外：每个供应商一张 fillSubtle、md 12、内边距 12 的卡片，间距 8，卡内按钮悬停用 fillDefault；卡片外只列前三个模型，多出的写“等 N 个”。
+- **分组**：分类内的多项用小标题（14/20 600）+ 1px borderDefault 分隔；项内再分组用 `.settingSubTitle`（label 12/16 500 textTertiary）。
+- **小节折叠**：分类内有多个小节时，小节标题是整行可点的折叠按钮（高 52，悬停 fillSubtle，行尾 chevron 16，折叠时转 -90°），内容底部留 20。超过三项（`.settingRow`）的小节默认折叠；内容读取中（面板根 `aria-busy`）先折叠，读完再按项数决定。主人点过这一节或跳转到这一节后不再自动改变。只有一个小节的分类不折叠。
 - **设置行**：左侧标题 bodySm 13/20 500 + 说明 label 12/16 textTertiary，右侧控件；最小高 48，上下内边距 12，相邻行一条 1px borderSubtle。宽度不够时控件换到下一行，不挤压文字。整行可点（打开详情、展开）时加 `.clickable`，悬停 fillSubtle，行尾 chevron 14。
 - **列表**：插件、供应商、模型、快捷键等一律单列行列表，不用卡片网格；次要操作（分享、卸载、配置）放进详情或行尾 ghost 图标按钮，危险操作用淡底 danger。
 - **标签与计数**：类型、状态、计数用纯文字 `.settingTag`，不加底、不加描边；只有表达状态的标签可用语义 Tint 淡底胶囊（无描边）。
-- **不滚动、不横向溢出**：面板根不设高度、`overflow` 或 `max-height`，列表全部展开，只由对话框正文滚动（不显示滚动条）。任何宽度下不出现横向滚动，放不下就换行或改竖排。
+- **不滚动、不横向溢出**：面板根不设高度、`overflow` 或 `max-height`，列表不分页、不内嵌滚动（小节可整体折叠），只由对话框正文滚动（不显示滚动条）。任何宽度下不出现横向滚动，放不下就换行或改竖排。
 - **控件**：统一默认尺寸（按钮、输入 32 高），不用 `size="small"`；每个分类最多一个 primary 按钮。搜索框输入即过滤，不另加搜索按钮。
 - **不嵌套导航**：设置中心只有顶部一层分类栏，面板内不再放标签页；原二级标签改为同一分类内的小节。
 - **左对齐**：小标题、设置行、列表左边缘都对齐对话框内容区左边，面板根不加左右内边距。
+
+### 11.8 Work 首页
+
+实现位于 `apps/desktop/web/src/pages/home/`。四角是悬浮按钮（规格同 §11.6，全局类 `.floatButton`），中间只放项目。
+
+| 部位 | 规格 |
+|---|---|
+| 左下角 | 用户按钮在上、模式开关在下，与 Coda 同一组件 `userMenu`；用户、互联、支持、设置、账号都在用户菜单里，有新版本时按钮和设置行显示 9 / 7 的 dangerIcon 圆点 |
+| 右下角 | 竖排悬浮按钮，间距 8，放素材库与本地 harness 等模块，不加底板和分隔 |
+| 右上角 | 展示方式切换：独立胶囊（§11.2），两颗 32 图标按钮，当前方式 fillStrong 底板；默认排列，选择按安装保存 |
+| 没有项目时 | 与 Coda 新建页同一版式：正中 116（≤ 760px 为 90）的 Work 标记，下方 16 处宽 `min(440px, 86vw)` 的名称条（高 52、圆角 full、文字居中，状态同 §11.4）；条内右端 36 的 brandFill 加号选择工作区。工作区必选：加号和回车都先选工作区，选好即创建；名称留空时取文件夹名称。此时不显示展示方式切换 |
+| 背景 | 始终是字符潮汐，首次进入也一样，不加品牌色光晕 |
+| 项目卡片 | bgElevated、圆角 md 12、eNode；封面内缩 4、圆角 sm 8，无图时 fillSubtle 底 + 40 文件夹图标；名称 titleSm 14/20，时间 label 12/16 textTertiary，`tabular-nums`；悬停上浮 6（弹簧），按下 scale 0.97；右上角 28 玻璃圆形操作按钮只在悬停或焦点时显示，触控设备常驻 |
+| 幻灯片 | 卡片宽 `clamp(220px, 24vw, 300px)`，在页面正中排成一行；正中一张完整，其余 scale 0.9、不透明度 0.75，距离连续变化。鼠标在这一行左右移动即滑动（两端各留 12% 对应首尾），每帧向目标靠近 20%，与 Coda 卡牌栏相同；左右两端 `mask-image` 渐隐。点哪张开哪张；滚轮、触控板连续滑动，方向键逐张切换；触屏横滑后停到最近一张，点非正中的卡片先滑到正中。新建按钮固定在行的最右侧，不随滑动 |
+| 排列 | 竖卡片瀑布流：内容宽 `min(100%, 1200px)`，左右各让开 76（≤ 640px 为 12）；列数按最小卡宽 180、间距 16 自适应，最多 6 列；每张放进当前最矮的一列，封面高宽比按目录名固定取 1.1 / 1.3 / 1.5，图片加载不改变版面。滚动区上下用 `mask-image` 渐隐（48），不显示滚动条。新建按钮固定在底部居中，与左右悬浮按钮同一行 |
+| 进入动效 | 排列的卡片错峰 40ms 淡入并上移 12（`--uiEaseOutExpo`，最多错峰 12 项），两种展示之间只交叉淡入淡出；都不用弹簧 |
+
+### 11.9 官网
+
+实现位于 `apps/site/`，部署在 `codabot.app`。官网是展示页面，只比应用多三个展示 token，其余颜色、圆角、阴影、控件和动效都用本规范（D36）。
+
+| 部位 | 规格 |
+|---|---|
+| 展示字号 | `--uiFontHero` `clamp(56px, 8.4vw, 148px)`、`--uiFontSection` `clamp(40px, 5.6vw, 88px)`，字重 600，只用于首屏与分区大标题；导语用 heading 20/28（≤ 640px 为 title 16/24）的 400 字重，正文仍是 14/22 |
+| 分区间距 | `--uiSpaceSection` `clamp(72px, 11vw, 168px)`，内容宽 `min(100% - 两侧留白, 1200px)` |
+| 品牌色 | 大标题只有句号用 `#FF3D24`（§2.3 的大字展示）；全站实心按钮只有导航的「下载」和画布的运行按钮 |
+| 导航 | 顶部左右两组独立胶囊（§11.2）加一颗 40 的 brandFill 按钮；≤ 640px 收起页面链接 |
+| 首屏 | 与首次选模式的分屏同一套做法：字符潮汐共用，左右各一半（≤ 760px 上下各一半），指向哪边哪边展开到 62%，只动 `clip-path`、`transform`、`opacity`；不加品牌色光晕 |
+| 演示 | 对话、卡牌、授权卡、节点、连线和胶囊按 §11.2、§11.5、§11.6 的尺寸与状态复刻；看起来可点的元素都能用，不可操作的（输入条、画布工具）不做悬停反馈并对读屏隐藏 |
+| 模式跳转 | 「切到 Work」「切回 Coda」用 §9.4 的圆形揭开（View Transition），不支持时退回普通锚点跳转 |
+| 进入动效 | 分区内容错峰 40ms 淡入并上移 12（`--uiEaseOutExpo`，最多错峰 12 项，不用弹簧）；只隐藏视口以下的元素，脚本失败时内容照常可见 |
+| 主题 | 跟随 `prefers-color-scheme`，不提供切换按钮 |
 
 ## 12. 交互状态（无外框）
 
@@ -517,7 +557,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 ### 15.4 轻量前端（`apps/sso/web` 与 `apps/lite/web`）
 
 - 只用 Vue 3 与原生语义 HTML 元素，不安装、不引入 Element Plus、TDesign 或任何第三方 UI 组件库。
-- 复制桌面端 token 文件中的语义 token：背景、填充、文字、边框、品牌、语义状态、圆角、阴影、遮罩、常规动效与字体栈；SSO 另带间距与 `--uiMenuItemPaddingX`。新增或修改这些 token 时三处同步（D14）。
+- 复制桌面端 token 文件中的语义 token：背景、填充、文字、边框、品牌、语义状态、圆角、阴影、遮罩、常规动效与字体栈；SSO 另带间距与 `--uiMenuItemPaddingX`。新增或修改这些 token 时三处同步（D14），官网用到的子集（`apps/site/src/styles/tokens.css`）一并同步。
 - 组件样式禁止裸色值、裸圆角、裸阴影（仅主按钮 brandFill 上的 `#FFFFFF` 与 `--uiOnNodeSolid` `#18181B` 例外）。
 - 控件、对话框、移动端弹层与无障碍按 §11.1、§11.3、§11.4、§12、§14 实现；具体约束清单见 `docs/cloudSso.md` §11.1。
 
@@ -556,6 +596,11 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | D29 | 浅色遮罩 | 三端统一 `rgba(15,15,18,0.36)` |
 | D30 | 工作窗形态 | 与对话框同一套竖向卡片语言，宽 420 / 520 / 600；只有画布 / 视口类窗口（浏览器面板、3D 场景编辑器、全景查看器、全屏预览与全屏编辑）保留宽幅 |
 | D31 | 工作窗分类栏 | 一行等宽图标分类，选中只换底板不加阴影；设置中心合并为六类，内容区不显示滚动条 |
+| D32 | Work 首页入口 | 取消底部 Dock 与「项目」对话框，左下角用户按钮合并用户、互联与设置，素材库与模块移到右下角竖排（§11.8） |
+| D33 | Work 标记 | 圆角方块实心色块（textPrimary），内含终端提示符与节点图融合的抽象图形（bgCanvas）：`>` 的三个顶点是节点，光标下划线是连到节点的连线；与 Coda 中性头像成对，形状属于插画，不受圆角四档约束 |
+| D34 | Work 项目卡片 | 悬停上浮 6 与 Coda 卡牌同属原则 4 的例外，只用于 Work 首页；取消原先的 3D 倾斜与高光 |
+| D35 | 项目展示 | 默认排列（瀑布流），可切到跟随指针连续滑动的幻灯片；封面比例按目录名固定，换取加载时版面不跳 |
+| D36 | 官网展示档 | 官网（`apps/site`）允许超出字号八档的展示字号与分区间距，token 只用于官网（§11.9）；应用内仍以 display 28/36 为最大字号 |
 
 ## 17. 实施现状
 
@@ -565,7 +610,9 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 轻量前端 token 与原生控件样式 | `apps/sso/web/src/style.scss`、`apps/lite/web/src/style.scss` |
 | 节点颜色变量写入 | `packages/nodeScaffold/src/nodeSkeleton.vue`（`--uiNode*` 四个变量） |
 | 节点编号与 `nextNodeSerial` | `apps/desktop/web/src/pages/workspace/panels/canvas/index.vue`、`components/canvasMenu.vue` |
-| 动效工具 | `apps/desktop/web/src/pages/home/dockMotion.ts`（`reducedMotion()`）、`apps/desktop/web/src/components/bot/modeMotion.ts` |
+| 动效工具 | `apps/desktop/web/src/pages/home/dockMotion.ts`（`reducedMotion()`）、`apps/desktop/web/src/components/bot/modeMotion.ts`、`apps/desktop/web/src/lib/easedFollow.ts`（指针跟随） |
+| 悬浮按钮 | `apps/desktop/web/src/assets/main.scss` 的 `.floatButton`，位置由各组件决定 |
+| Work 首页 | `apps/desktop/web/src/pages/home/`：`homeHero`、`projectCarousel`、`projectGrid`、`projectCard`、`homeRail`；Work 标记 `components/bot/workMark.vue` |
 | 已删除的设置 | 主题色色块与取色器（D2）、圆角滑杆（D3）；保留连线颜色模式（不使用 / 跟随主题 / 自选） |
 | 已移除的依赖 | TDesign 与 `--td-*` 映射（D11） |
 | 图标 | `@tabler/icons-vue` |

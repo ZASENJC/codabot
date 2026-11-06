@@ -403,7 +403,8 @@
 
         <div class="providerModels">
           <template v-if="item.models && item.models.length > 0">
-            {{ item.models.map(m => `${m.label || m.id}（${formatModelType(m.type)}）`).join("，") }}
+            {{ item.models.slice(0, previewModelCount).map(m => `${m.label || m.id}（${formatModelType(m.type)}）`).join("，") }}
+            <template v-if="item.models.length > previewModelCount">等 {{ item.models.length }} 个</template>
           </template>
           <template v-else>未配置模型</template>
         </div>
@@ -471,6 +472,8 @@ const errorMessage = ref("");
 const remoteFetchError = ref("");
 
 const providers = ref<OfflineProviderView[]>([]);
+// 卡片外只列前三个模型，完整列表在编辑表单里。
+const previewModelCount = 3;
 const togglingId = ref("");
 const confirmingRemoveId = ref("");
 const removingId = ref("");
@@ -1311,12 +1314,27 @@ onBeforeUnmount(() => {
     line-height: var(--uiLineBodySm);
   }
 
+  // 自定义供应商各自一张 fillSubtle 底板卡片，卡片之间留间距，不再用行间分隔线。
   .providerList {
     display: flex;
     flex-direction: column;
+    gap: var(--uiSpace8);
     min-width: 0;
+    padding-top: var(--uiSpace8);
 
     .providerRow {
+      padding: var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+
+      & + .providerRow { border-top: 0; }
+
+      // 卡片底已是 fillSubtle，卡内按钮悬停要深一档才看得出。
+      .iconBtn,
+      .ghostBtn {
+        &:hover:not(:disabled) { background: var(--uiFillDefault); }
+      }
+
       &.providerDisabled {
         .settingRowText,
         .providerModels {

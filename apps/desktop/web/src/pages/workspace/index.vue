@@ -128,7 +128,7 @@
       :projectDirectory="workDirectory"
       @exit="workMode = 'builtin'"
       @changeHarness="workModule = $event" />
-    <floatingAgent v-if="hostCapabilities.agent" v-show="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
+    <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" v-show="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <settings v-model="settingsVisible" />
     <el-dialog v-model="contactVisible" :title="contactInfo.title" width="300px" alignCenter appendToBody>
       <template #header="{ titleId, titleClass }">
@@ -160,6 +160,7 @@ import { onBeforeRouteLeave } from "vue-router";
 import axios from "axios";
 import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSearch, IconHelp, IconBook, IconBug, IconBrandWechat, IconBriefcase, IconSparkles, IconTerminal2 } from "@tabler/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { useCanvasTasks } from "@coda/nodes-scaffold/nodeAi";
 import qrCode from "@/components/qrCode.vue";
 import settings from "@/components/settings/index.vue";
 import { appMode } from "@/lib/appMode";
@@ -413,6 +414,30 @@ async function refreshWorkspace() {
   }
 }
 
+const { tasks: canvasTasks } = useCanvasTasks();
+const agentPanel = ref<InstanceType<typeof floatingAgent>>();
+
+// 还有任务在运行时提醒一次，主人仍可退出。带 requestId 的媒体与音乐任务在服务端运行，退出只停止跟踪，重新打开节点后续查原任务；
+// 文本、局部重绘和 Agent 回复依赖这个页面，退出后会中止，如实告知。
+async function confirmLeaveWithTasks() {
+  const directory = workspaceStore.project?.directory;
+  const running = canvasTasks.value.filter(task => task.directory === directory && (task.state === "queued" || task.state === "running"));
+  const detached = running.filter(task => task.requestId).length;
+  const attached = running.length - detached;
+  const agentBusy = agentPanel.value?.isBusy() ?? false;
+  if (!running.length && !agentBusy) return true;
+  const stopped = [attached ? `${attached} 个文本或局部重绘任务` : "", agentBusy ? "Agent 的回复" : ""].filter(Boolean).join("和");
+  const message = [
+    detached ? `${detached} 个生成任务会继续在后台完成，下次打开项目时自动取回结果。` : "",
+    stopped ? `${stopped}依赖工作台，退出后会中止。` : "",
+  ].join("");
+  return ElMessageBox.confirm(message, "还有任务在运行", {
+    type: "warning",
+    confirmButtonText: "退出",
+    cancelButtonText: "留在工作台",
+  }).then(() => true, () => false);
+}
+
 onBeforeRouteLeave(async to => {
   if (leaseLost) return true;
   // 切到 Coda 时工作台留在后台继续运行，不保存也不释放占用；回到 Work 时原样继续。
@@ -421,6 +446,7 @@ onBeforeRouteLeave(async to => {
     ElMessage.warning("工作台操作尚未完成，请稍后退出");
     return false;
   }
+  if (!await confirmLeaveWithTasks()) return false;
   try {
     await flushSave();
     await releaseLease();

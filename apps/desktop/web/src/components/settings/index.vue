@@ -20,32 +20,50 @@
           <span>{{ tab.label }}</span>
         </button>
       </nav>
-      <!-- 打开过的分类保持挂载，切换时不丢未保存的编辑。 -->
-      <template v-for="tab in settingsTabs" :key="tab.id">
-        <div v-if="visitedTabs.has(tab.id)" v-show="activeTab.id === tab.id" ref="tabElements" class="tabContent" :data-tab="tab.id">
-          <section
-            v-for="part in tab.parts"
-            :key="part.id"
-            class="settingsPart"
-            :data-part="part.id"
-            :aria-label="part.label">
-            <h2 v-if="tab.parts.length > 1" class="partTitle">{{ part.label }}</h2>
-            <component :is="part.component" v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id } : {}" />
-          </section>
+      <!-- 高度变化时外层跟着伸缩；打开过的分类保持挂载，切换时不丢未保存的编辑。 -->
+      <div ref="stage" class="tabStage">
+        <div ref="stageInner" @transitionrun="partMotionStart" @transitionend="partMotionEnd" @transitioncancel="partMotionEnd">
+          <template v-for="tab in settingsTabs" :key="tab.id">
+            <div v-if="visitedTabs.has(tab.id)" v-show="activeTab.id === tab.id" ref="tabElements" class="tabContent" :data-tab="tab.id">
+              <section
+                v-for="part in tab.parts"
+                :key="part.id"
+                class="settingsPart"
+                :class="{ collapsed: tab.parts.length > 1 && partCollapsed(part.id) }"
+                :data-part="part.id"
+                :data-collapsible="tab.parts.length > 1 || undefined"
+                :aria-label="part.label"
+                @pointerdown="settlePart(part.id)"
+                @focusin="settlePart(part.id)">
+                <h2 v-if="tab.parts.length > 1" class="partTitle">
+                  <button type="button" class="partToggle" :aria-expanded="!partCollapsed(part.id)" :aria-controls="`${instanceId}-${part.id}`" @click="togglePart(part.id)">
+                    <span>{{ part.label }}</span>
+                    <icon-chevron-down class="partChevron" :size="16" aria-hidden="true" />
+                  </button>
+                </h2>
+                <div :id="`${instanceId}-${part.id}`" class="partBody" :inert="tab.parts.length > 1 && partCollapsed(part.id)">
+                  <div class="partInner">
+                    <component :is="part.component" v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id } : {}" />
+                  </div>
+                </div>
+              </section>
+            </div>
+          </template>
         </div>
-      </template>
+      </div>
     </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from "vue";
 import type { Component } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { hostCapabilities } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
 import {
   IconAdjustments,
+  IconChevronDown,
   IconSettings,
   IconPuzzle,
   IconInfoCircle,
@@ -135,23 +153,120 @@ function findTab(id?: string) {
 const activeTab = shallowRef(findTab(initialPanel) ?? settingsTabs[0]!);
 const visitedTabs = reactive(new Set([activeTab.value.id]));
 
+// 刚切分类的一段时间里，新分类的小节可能同时开始展开，外层仍按伸缩处理，免得把分类间的高度差直接跳过去。
+const tabSwitchWindow = 600;
+let tabSwitchedAt = -Infinity;
 function openTab(tab: SettingsTab) {
+  if (tab.id !== activeTab.value.id) tabSwitchedAt = performance.now();
   visitedTabs.add(tab.id);
   activeTab.value = tab;
 }
 
-// 指向分类里的某一项时，打开该分类并滚到那一项。
+// 分类里有多个小节时，每节可折叠：超过三项（.settingRow）的默认折叠。
+// 内容读取中（根元素 aria-busy）或尚未渲染时先折叠，免得先展开再收起；主人点过这一节或跳转到这一节后不再自动改变。
+const collapseAbove = 3;
+// Coda 与 Work 各有一个设置实例，小节的 DOM id 要带实例前缀。
+const instanceId = useId();
+const partStates = reactive(new Map<string, { collapsed: boolean; settled: boolean }>());
+const partCollapsed = (id: string) => partStates.get(id)?.collapsed ?? true;
+function settlePart(id: string, collapsed = partCollapsed(id)) {
+  partStates.set(id, { collapsed, settled: true });
+}
+function togglePart(id: string) {
+  settlePart(id, !partCollapsed(id));
+}
+function syncAutoCollapse() {
+  stageInner.value?.querySelectorAll<HTMLElement>(".settingsPart[data-collapsible]").forEach(section => {
+    const id = section.dataset.part!;
+    if (partStates.get(id)?.settled) return;
+    const inner = section.querySelector(".partInner");
+    const root = inner?.firstElementChild;
+    if (!inner || !root || root.getAttribute("aria-busy") === "true") return;
+    const collapsed = inner.querySelectorAll(".settingRow").length > collapseAbove;
+    if (partStates.get(id)?.collapsed !== collapsed) partStates.set(id, { collapsed, settled: false });
+  });
+}
+
+// 切换分类、内容增减时外层高度从旧值伸缩到新值。小节折叠自身已有过渡：外层静止时直接跟随，不叠两层动画；
+// 外层还在伸缩时（如刚切分类、小节读完展开）每次从当前高度重新伸向新高度，不跳变。
+const stage = ref<HTMLElement>();
+const stageInner = ref<HTMLElement>();
+let stageHeight = 0;
+let stageAnimation: Animation | undefined;
+let partMotion = 0;
+const motionToken = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function isPartMotion(event: TransitionEvent) {
+  return event.propertyName === "grid-template-rows" && (event.target as HTMLElement).classList.contains("partBody");
+}
+function partMotionStart(event: TransitionEvent) {
+  if (isPartMotion(event)) partMotion++;
+}
+function partMotionEnd(event: TransitionEvent) {
+  if (isPartMotion(event)) partMotion = Math.max(0, partMotion - 1);
+}
+function followStage(next: number) {
+  const element = stage.value;
+  const previous = stageHeight;
+  // 对话框关闭时高度为 0，不记录，重新打开时不从 0 展开。
+  if (!element || !next) return;
+  stageHeight = next;
+  const switching = performance.now() - tabSwitchedAt < tabSwitchWindow;
+  if (!previous || (partMotion && !stageAnimation && !switching) || Math.abs(next - previous) < 1) return;
+  const duration = parseFloat(motionToken("--uiDurationSlow")) || 0;
+  if (!duration) return;
+  const from = stageAnimation ? element.offsetHeight : previous;
+  stageAnimation?.cancel();
+  // 在 ResizeObserver 回调里新建的动画下一帧才生效，先用行内高度钉住起点，这一帧不露出新高度。
+  element.style.height = `${from}px`;
+  const animation = element.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration, easing: motionToken("--uiEaseOutExpo") });
+  stageAnimation = animation;
+  animation.onfinish = () => {
+    if (stageAnimation !== animation) return;
+    stageAnimation = undefined;
+    element.style.height = "";
+  };
+}
+const stageObserver = new ResizeObserver(([entry]) => {
+  if (entry) followStage(entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height);
+});
+// 推迟到下一帧再数：面板常在挂载后才置 aria-busy 开始读取，同步数会先按“读取前”的项数展开、读完又收起。
+let syncFrame = 0;
+function scheduleSync() {
+  if (syncFrame) return;
+  syncFrame = requestAnimationFrame(() => {
+    syncFrame = 0;
+    syncAutoCollapse();
+  });
+}
+const contentObserver = new MutationObserver(scheduleSync);
+// 打开设置时预载所有分类的面板：首次切到某个分类时内容同一帧就位，高度不会先缩后涨。
+// ACT: __asyncLoader 是 Vue 异步组件的内部加载入口（SSR 水合也用它），加载后新实例同步渲染；Vue 改名时这里退化为不预载，只是首次切换多一段伸缩。
+// 预载失败不在这里报：异步组件失败后会清掉请求，真正挂载时重新加载并照常报错。
+type AsyncPart = { __asyncLoader?: () => Promise<unknown> };
+function preloadParts() {
+  settingsTabs.forEach(tab => tab.parts.forEach(item => void (item.component as AsyncPart).__asyncLoader?.().catch(() => {})));
+}
+watch(visible, value => {
+  if (!value) return;
+  stageHeight = 0;
+  preloadParts();
+}, { immediate: true });
+
+// 指向分类里的某一项时，打开该分类、展开并滚到那一项。
 async function reveal(id?: string) {
   const tab = findTab(id);
   if (!tab) return;
   openTab(tab);
-  if (!id || id === tab.id || tab.parts[0]?.id === id) return;
+  // 分类与小节可能同名（如“账号”），要先按小节展开，再判断是否需要滚动。
+  const isPart = tab.parts.some(item => item.id === id);
+  if (isPart && tab.parts.length > 1) settlePart(id!, false);
+  if (!isPart || tab.parts[0]?.id === id) return;
   await nextTick();
   tabElements.value.find(item => item.dataset.tab === tab.id)
     ?.querySelector(`[data-part="${id}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
 }
 
-watch(() => initialPanel, id => { void reveal(id); });
+watch(() => initialPanel, id => { void reveal(id); }, { immediate: true });
 
 function showPanel(id: string) {
   if (coda !== (appMode.value === "bot")) return;
@@ -164,9 +279,24 @@ onMounted(() => {
   window.addEventListener("coda:account-login", onAccountLogin);
   window.addEventListener("coda:open-providers", onOpenProviders);
 });
+// el-dialog 首次打开才渲染正文，ref 在那之后才有值。
+watch(stageInner, (element, previous) => {
+  if (previous) {
+    stageObserver.unobserve(previous);
+    contentObserver.disconnect();
+  }
+  if (!element) return;
+  stageObserver.observe(element);
+  contentObserver.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy"] });
+  scheduleSync();
+});
 onBeforeUnmount(() => {
   window.removeEventListener("coda:account-login", onAccountLogin);
   window.removeEventListener("coda:open-providers", onOpenProviders);
+  stageObserver.disconnect();
+  contentObserver.disconnect();
+  cancelAnimationFrame(syncFrame);
+  stageAnimation?.cancel();
 });
 </script>
 
@@ -239,6 +369,13 @@ onBeforeUnmount(() => {
     }
   }
 
+  // 只在纵向裁切：可点击行的悬停底板左右外扩 8px，不能被裁掉；clip 不建滚动容器，分类栏照常吸顶。
+  .tabStage {
+    min-width: 0;
+    overflow-x: visible;
+    overflow-y: clip;
+  }
+
   .tabContent {
     display: flex;
     flex-direction: column;
@@ -250,17 +387,74 @@ onBeforeUnmount(() => {
     scroll-margin-top: 72px;
 
     & + .settingsPart {
-      margin-top: var(--uiSpace20);
-      padding-top: var(--uiSpace20);
       border-top: 1px solid var(--uiBorderDefault);
     }
 
     .partTitle {
-      margin: 0 0 var(--uiSpace12);
+      margin: 0;
+      font: inherit;
+    }
+
+    // 小节标题整行可点，悬停底板与可点击设置行一样左右外扩 8px。
+    .partToggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--uiSpace8);
+      box-sizing: border-box;
+      width: calc(100% + var(--uiSpace16));
+      min-height: 52px;
+      margin-inline: calc(var(--uiSpace8) * -1);
+      padding: 0 var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: transparent;
       color: var(--uiTextPrimary);
+      font: inherit;
       font-size: var(--uiFontTitleSm);
       font-weight: 600;
       line-height: var(--uiLineTitleSm);
+      text-align: start;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiFillSubtle);
+      }
+
+      .partChevron {
+        flex-shrink: 0;
+        color: var(--uiTextTertiary);
+        transition: transform var(--uiDurationBase) var(--uiEaseStandard);
+      }
+    }
+
+    // 折叠用 0fr ↔ 1fr 让高度随内容伸缩，内容同时淡出淡入。
+    .partBody {
+      display: grid;
+      grid-template-rows: 1fr;
+      transition: grid-template-rows var(--uiDurationSlow) var(--uiEaseOutExpo);
+    }
+
+    .partInner {
+      min-width: 0;
+      min-height: 0;
+      overflow-x: visible;
+      overflow-y: clip;
+      transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+    }
+
+    // 底部留白放在面板根上：放在 partInner 自身会让 0fr 收不到 0。
+    &[data-collapsible] .partInner > :deep(*) {
+      padding-bottom: var(--uiSpace20);
+    }
+
+    &.collapsed {
+      .partChevron { transform: rotate(-90deg); }
+      .partBody { grid-template-rows: 0fr; }
+      .partInner { opacity: 0; }
     }
   }
 }

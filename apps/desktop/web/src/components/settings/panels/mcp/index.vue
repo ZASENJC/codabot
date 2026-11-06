@@ -1,5 +1,5 @@
 <template>
-  <div class="mcpPanel">
+  <div class="mcpPanel" :aria-busy="loading">
     <div class="settingRow" aria-labelledby="mcpEnabledTitle">
       <div class="settingRowText">
         <div id="mcpEnabledTitle" class="settingRowTitle">开启 MCP</div>
