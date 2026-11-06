@@ -1,7 +1,7 @@
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
-import { saveSettings } from "@/stores/settings";
+import { saveSettings, settings } from "@/stores/settings";
 
 // 与服务端 utils/bot/registry 与 bots 的返回保持一致。
 export type BotSchedule = { kind: "daily"; time: string } | { kind: "once"; at: string } | { kind: "interval"; minutes: number };
@@ -111,10 +111,15 @@ export function toggleCardSelection(file: string) {
 // 是否停在新建页：卡牌栏的「+」和 macOS 菜单的新建 Coda 都打开它。
 export const creatingBot = ref(false);
 
-// 主人在 Coda 里手动选的模型与思考强度：存在应用设置 botLastModel，下次新建 Coda 时沿用，所有 Coda 共用。
+// 主人在 Coda 里手动选的模型与思考强度：存在应用设置 botLastModel（数据目录，重装和更新都不动），所有 Coda 共用。
+// 新建 Coda、还没选过模型的会话和会话模型已不可用时沿用；是否仍可用由 modelPopover 按当前模型列表判断。
 export type BotModelPick = { modelId: string; thinkingLevel: string };
+export const botLastModel = computed<BotModelPick | undefined>(() => {
+  const saved = settings.value.botLastModel as Partial<BotModelPick> | undefined;
+  return saved?.modelId ? { modelId: saved.modelId, thinkingLevel: saved.thinkingLevel ?? "" } : undefined;
+});
 export function rememberBotModel(pick: BotModelPick) {
-  saveSettings(() => ({ botLastModel: pick })).catch(() => { ElMessage.warning("模型选择没能保存，下次新建时可能不会沿用"); });
+  saveSettings(() => ({ botLastModel: pick })).catch(() => { ElMessage.warning("模型选择没能保存，下次打开时可能不会沿用"); });
 }
 
 // 新建页选中的群聊成员：点选，或把底部单个 Coda 的卡牌拖到新建页；与服务端一致最多 12 位。

@@ -31,7 +31,7 @@
       </div>
     </section>
     <botDock :active="showCreate ? undefined : current" :creating="creating" @select="select" @create="creating = true" @menu="openMenu" />
-    <userMenu />
+    <userMenu coda />
     <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand">
       <template #dropdown>
         <el-dropdown-menu v-if="menuBot" :aria-label="menuBot.name">

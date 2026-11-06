@@ -28,7 +28,7 @@
       @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
     <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderBody">
-      <div v-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="disabled || voiceActive" @picked="rememberBotModel" /></div>
+      <div v-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="disabled || voiceActive" :fallback="botLastModel" @picked="rememberBotModel" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
         <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown"></div>
         <div v-if="voiceActive" class="voiceOverlay" role="status" aria-live="polite">
@@ -81,7 +81,7 @@ import type { AgentAttachment, AgentMessage } from "../types";
 import { useAgentScope } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
-import { rememberBotModel } from "@/components/bot/botState";
+import { botLastModel, rememberBotModel } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
