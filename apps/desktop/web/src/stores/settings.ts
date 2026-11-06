@@ -187,18 +187,22 @@ export async function refreshAiModels() {
   availableModels.value = [];
   invalidateNodeModels("language");
   invalidateNodeModels("media");
-  const account = hostCapabilities.desktopAccount
-    ? await readAccount().catch(() => ({ enabled: false, signedIn: false, user: undefined }))
+  const workspace = useWorkspaceStore();
+  const boundSiteId = workspace.editing && !workspace.isDesktopProject
+    ? (workspace.manifest?.siteId ?? workspace.project?.siteId ?? undefined)
+    : undefined;
+  const account = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection
+    ? await readAccount(boundSiteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }))
     : { enabled: false, signedIn: false, user: undefined };
   const siteId = effectiveCloudSite();
   const userId = account.signedIn ? account.user?.id : undefined;
   const { data } = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
-    params: hostCapabilities.desktopAccount ? { siteId } : undefined,
+    params: hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId ? { siteId: boundSiteId } : undefined,
     headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
   });
   if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
-  const current = hostCapabilities.desktopAccount
-    ? await readAccount(siteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }))
+  const current = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection
+    ? await readAccount(boundSiteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }))
     : account;
   const currentUserId = current.signedIn ? current.user?.id : undefined;
   if (generation !== aiModelGeneration || effectiveCloudSite() !== siteId || currentUserId !== userId) return;
