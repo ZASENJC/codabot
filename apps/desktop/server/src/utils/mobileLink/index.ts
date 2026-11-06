@@ -5,8 +5,8 @@ import type { Server } from "node:http";
 import type { Socket } from "node:net";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
-import { isAbsolute, posix } from "node:path";
-import { realpath, stat } from "@coda/file";
+import { dirname, isAbsolute, posix, resolve } from "node:path";
+import { mkdir, realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import { errorFromCause } from "@/lib/responseFormat";
 import { startCloudRelay, stopCloudRelay } from "./cloudRelay";
@@ -68,17 +68,25 @@ export function assertMobileLinkControl(req: Request) {
   if (!getRuntime(req.app).supported) throw Object.assign(new Error("当前运行环境不支持共享后端"), { status: 403 });
 }
 
+const privateIpv4Pattern = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
+const ipv4LiteralPattern = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
 export function getMobileLinkStatus(app: Application) {
   const runtime = getRuntime(app);
   const config = getMobileLinkConfig();
   const enabled = Boolean(runtime.listener?.server.listening);
   const now = Date.now();
+  const hostAddresses = (process.env.CODA_HOST_ADDRESS ?? "")
+    .split(",")
+    .map(item => item.trim())
+    .filter(item => ipv4LiteralPattern.test(item) && !item.startsWith("127."))
+    .map(address => `http://${address}:${config.port}`);
   const addresses = Object.values(networkInterfaces()).flatMap(entries => entries ?? [])
-    .filter(entry => entry.family === "IPv4" && !entry.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(entry.address))
+    .filter(entry => entry.family === "IPv4" && !entry.internal && privateIpv4Pattern.test(entry.address))
     .sort((left, right) => Number(right.address.startsWith("192.168.")) - Number(left.address.startsWith("192.168.")))
     .map(entry => `http://${entry.address}:${config.port}`);
   return { initialized: conf.has("mobileLink"), enabled, hubEnabled: config.enabled || enabled, pairingAvailable: enabled && Boolean(runtime.pairing), port: config.port,
-    addresses: [...new Set(addresses)], publicUrl: config.publicUrl, directories: config.directories, appVersion: app.locals.appVersion,
+    addresses: [...new Set([...hostAddresses, ...addresses])], publicUrl: config.publicUrl, directories: config.directories, appVersion: app.locals.appVersion,
     devices: config.devices.map(({ id, name }) => {
       const seen = runtime.lastSeen.get(id);
       return { id, name, online: enabled && seen !== undefined && now - seen.at < 15000, lastSeen: seen?.at, appVersion: seen?.appVersion };
@@ -149,11 +157,37 @@ export async function startMobileLinkRuntime(app: Application) {
   const runtime = getRuntime(app);
   runtime.supported = true;
   startCloudRelay(app, markCloudRelayRequest);
-  const config = getMobileLinkConfig();
+  let config = getMobileLinkConfig();
+  if (process.env.CODA_REMOTE_SERVE === "1") {
+    const defaultWorkspace = resolve(dirname(conf.path), "workspaces");
+    await mkdir(defaultWorkspace, { recursive: true });
+    const resolvedWorkspace = await realpath(defaultWorkspace);
+    const envPort = Number(process.env.CODA_MOBILE_LINK_PORT || 0);
+    const port = Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535 ? envPort : config.port;
+    const rawPublicUrl = (process.env.CODA_MOBILE_LINK_PUBLIC_URL ?? "").trim();
+    const parsedUrl = rawPublicUrl && URL.canParse(rawPublicUrl) ? new URL(rawPublicUrl) : null;
+    const publicUrl = parsedUrl && parsedUrl.protocol === "https:" && !parsedUrl.username && !parsedUrl.password && parsedUrl.pathname === "/" && !parsedUrl.search && !parsedUrl.hash
+      ? parsedUrl.origin
+      : config.publicUrl;
+    const directories = [...new Set([...config.directories, resolvedWorkspace])];
+    if (!config.enabled || config.port !== port || config.publicUrl !== publicUrl || directories.length !== config.directories.length) {
+      config = { ...config, enabled: true, port, publicUrl, directories };
+      conf.set("mobileLink", config);
+    }
+  }
   if (config.enabled && !runtime.listener) {
     const listener = await listen(app, config.port);
     if (runtime.supported) runtime.listener = listener;
     else closeListener(listener);
+  }
+  if (process.env.CODA_REMOTE_SERVE === "1" && runtime.listener) {
+    const status = getMobileLinkStatus(app);
+    const source = status.publicUrl || status.addresses[0];
+    if (source && !runtime.pairing) {
+      const pairing = createMobilePairing(app, source);
+      console.log(`[远程连接就绪]: ${pairing.url}`);
+      console.log(`[12 位配对码]: ${pairing.manualCode}`);
+    }
   }
 }
 

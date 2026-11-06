@@ -2,8 +2,9 @@ import { setLocaleFallback, t, translateMessage } from "@coda/server-kit/i18n";
 import { setRuntimeHost } from "@coda/server/platform";
 import { detectLocale, normalizeLocale } from "@coda/i18n";
 import { execFile } from "node:child_process";
-import { existsSync, writeAtomicSync } from "@coda/file";
+import { accessSync, constants, existsSync, mkdirSync, writeAtomicSync } from "@coda/file";
 import { file } from "@coda/file/bun";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { dlopen } from "bun:ffi";
@@ -74,6 +75,44 @@ async function restoreInstallRegistration(installDirectory: string) {
     } catch (error) {
       console.error("恢复桌面安装注册信息失败：", error);
     }
+  } else if (process.platform === "linux") {
+    try {
+      const applicationsDir = resolve(process.env.XDG_DATA_HOME || resolve(homedir(), ".local/share"), "applications");
+      const desktopEntryPath = resolve(applicationsDir, "coda-bot.desktop");
+      const launcherPath = resolve(PATHS.RESOURCES_FOLDER, "../bin/launcher");
+      if (existsSync(launcherPath) && !existsSync("/usr/share/applications/coda-bot.desktop") && !existsSync(desktopEntryPath)) {
+        mkdirSync(applicationsDir, { recursive: true });
+        const iconPath = resolve(PATHS.VIEWS_FOLDER, "../tray/trayIcon.png");
+        const entry = [
+          "[Desktop Entry]",
+          "Name=Coda Bot",
+          "Comment=Coda Bot AI 创作助手",
+          `Exec="${launcherPath}" %u`,
+          `Icon=${iconPath}`,
+          "Terminal=false",
+          "Type=Application",
+          "Categories=Utility;Development;",
+          "MimeType=x-scheme-handler/coda;",
+          "StartupWMClass=coda",
+          "",
+        ].join("\n");
+        writeAtomicSync(desktopEntryPath, entry, { mode: 0o644 });
+        await execFileAsync("xdg-mime", ["default", "coda-bot.desktop", "x-scheme-handler/coda"]).catch(() => {});
+      }
+    } catch (error) {
+      console.error("注册 Linux 桌面协议失败：", error);
+    }
+  }
+}
+
+function resolveDefaultDataDirectory(installDirectory: string) {
+  const candidate = resolve(installDirectory, "data");
+  if (process.platform !== "linux") return candidate;
+  try {
+    accessSync(existsSync(candidate) ? candidate : installDirectory, constants.W_OK);
+    return candidate;
+  } catch {
+    return resolve(process.env.XDG_DATA_HOME || resolve(homedir(), ".local/share"), "coda-bot/data");
   }
 }
 
@@ -82,9 +121,16 @@ async function start() {
   let isClosing = false;
 
   try {
-    // Windows 的 data 与 app 同级；macOS 的 data 与 .app 同级，避免随程序更新被替换。
+    // Windows 与便携式 Linux 的 data 与 app 同级；系统级只读安装时回退到 XDG_DATA_HOME；macOS 的 data 与 .app 同级。
     const installDirectory = resolve(PATHS.RESOURCES_FOLDER, process.platform === "darwin" ? "../../.." : "../..");
-    const dataDirectory = process.env.CODA_DATA_DIR ?? resolve(installDirectory, "data");
+    const dataDirectory = process.env.CODA_DATA_DIR ?? resolveDefaultDataDirectory(installDirectory);
+    if (process.platform === "linux") {
+      const protocolArg = process.argv.find(arg => arg.startsWith("coda://"));
+      if (protocolArg) {
+        try { openUrl(protocolArg); }
+        catch (error) { console.error("解析启动协议参数失败：", error); }
+      }
+    }
     const startupSettings = await file(resolve(dataDirectory, "settings.json")).json().catch((error) => {
       if (error.code !== "ENOENT") console.error("读取启动设置失败：", error);
       return null;

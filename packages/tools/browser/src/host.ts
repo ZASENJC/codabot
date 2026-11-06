@@ -338,7 +338,10 @@ export function createBrowserRuntime() {
         executablePath, headless: true, defaultViewport: { width: 1280, height: 800, deviceScaleFactor: 1 },
         timeout: 15000, protocolTimeout: 20000, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
         ignoreDefaultArgs: ["--enable-automation"],
-        args: ["--no-first-run", "--no-default-browser-check", "--disable-blink-features=AutomationControlled", "--window-size=1280,800", "--screen-info={1280x800}"],
+        args: [
+          "--no-first-run", "--no-default-browser-check", "--disable-blink-features=AutomationControlled", "--window-size=1280,800", "--screen-info={1280x800}",
+          ...(process.platform === "linux" ? ["--disable-dev-shm-usage", ...((process.getuid?.() === 0 || process.env.CODA_CONTAINER === "1") ? ["--no-sandbox", "--disable-setuid-sandbox"] : [])] : []),
+        ],
       }).then(async browser => {
         const child = browser.process();
         if (child) {

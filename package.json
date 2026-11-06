@@ -61,6 +61,7 @@
     "build:mcp": "bun run --filter '@coda/mcp' build",
     "build:teams": "NODE_ENV=production bun run --filter './packages/teams/*' build",
     "package:desktop": "bun run --filter '@coda/desktop' package",
+    "install:linux": "bash apps/desktop/shell/scripts/installLinux.sh",
     "release:desktop": "bun run apps/desktop/shell/scripts/release.ts",
     "sign:update": "bun run apps/desktop/shell/scripts/signUpdate.ts",
     "version": "bun run apps/desktop/shell/scripts/version.ts",

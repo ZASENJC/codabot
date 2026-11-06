@@ -21,7 +21,7 @@ export type desktopReleaseSignature = { schemaVersion: 1; payload: string; signa
 export type desktopReleasePayload = {
   identifier: string;
   channel: string;
-  platform: "win" | "macos";
+  platform: "win" | "macos" | "linux";
   arch: "x64" | "arm64";
   version: string;
   hash: string;

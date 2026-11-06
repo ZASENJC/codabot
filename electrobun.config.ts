@@ -3,7 +3,7 @@ import packageJson from "./package.json";
 
 export default {
   app: {
-    name: "coda",
+    name: "Coda Bot",
     identifier: "local.coda.desktop",
     version: process.env.appVersion || packageJson.version,
     urlSchemes: ["coda"],
@@ -45,7 +45,11 @@ export default {
       "packages/skills": "skills",
     },
     buildFolder: "build/desktop/app",
-    artifactFolder: process.platform === "darwin" ? "build/desktop/artifacts/macArm64" : "build/desktop/artifacts",
+    artifactFolder: process.platform === "darwin"
+      ? "build/desktop/artifacts/macArm64"
+      : process.platform === "linux"
+        ? (process.arch === "arm64" ? "build/desktop/artifacts/linuxArm64" : "build/desktop/artifacts/linuxX64")
+        : "build/desktop/artifacts",
     mac: {
       entitlements: { "com.apple.security.device.audio-input": true },
       icons: "brand/logo/macos/icon.iconset",
