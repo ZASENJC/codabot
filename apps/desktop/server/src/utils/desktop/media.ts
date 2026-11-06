@@ -19,6 +19,7 @@ import { createCloudModelCatalog } from "@/utils/modelCatalog";
 import * as desktopAccount from "@/utils/desktop/account";
 import { desktopProjectSession, generatedAssetPath, readDesktopManifestAllowOffline, writeDesktopManifest } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { readReference } from "@/utils/media/storage";
 import { createMusicCatalog } from "@/utils/music/catalog";
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
@@ -273,9 +274,9 @@ async function updateMusicRecord(directory: string, requestId: string, state: Mu
   } finally { release(); }
 }
 
-// 网关不可用（未登录、断网、故障）时仍返回自定义模型；未绑定的线上工程只能使用自定义模型。
+// 网关不可用（未登录、断网、故障）时仍返回自定义模型；接力连接仅允许使用当前登录账号的模型。
 async function desktopMediaCatalog(project: Pick<DesktopProject, "origin" | "siteId" | "boundSiteId" | "userId"> | undefined, siteId?: TenantId, signal?: AbortSignal) {
-  const customModels = await desktopProviders.listEnabledCustomMediaModels();
+  const customModels = isCloudRelayActive() ? [] : await desktopProviders.listEnabledCustomMediaModels();
   if (project?.origin === "cloud" && (!project.boundSiteId || !project.userId)) {
     return { models: customModels, gatewayError: Object.assign(new Error("工程尚未完成站点绑定，不能进行联网生产"), { status: 409 }) };
   }
@@ -303,9 +304,12 @@ function upstreamRequest<T extends MediaGenerationRequest | MusicGenerationReque
   return "kind" in request ? { ...request, input: { ...request.input, modelId } } : { ...request, modelId };
 }
 
-// 先按所选模型确定路由：自定义模型只查本机配置，不需要账号会话也不请求网关；网关模型才要求当前登录账号。
+// 先按所选模型确定路由：自定义模型只查本机配置，不需要账号会话也不请求网关；网关模型才要求当前登录账号；接力连接严禁使用自定义供应商模型。
 async function selectDesktopMediaModel(project: DesktopProject, modelId: string, mediaType: MediaType, signal?: AbortSignal) {
   if (parseCustomModelKey(modelId)) {
+    if (isCloudRelayActive()) {
+      throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403 });
+    }
     const resolved = await desktopProviders.resolveCustomMediaModel(modelId, mediaType);
     if (!resolved) throw Object.assign(new Error("所选自定义供应商已停用或模型已移除，请重新选择"), { status: 409 });
     return { model: upstreamCustomModel(resolved), customProviderId: resolved.providerId, session: null };
@@ -346,6 +350,9 @@ function startLocalTaskExecution(
       controller.signal.throwIfAborted();
       const customProviderId = task.customProviderId ?? (model as { customProviderId?: string }).customProviderId;
       const useCustomProvider = Boolean(customProviderId);
+      if (useCustomProvider && isCloudRelayActive()) {
+        throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403, upstreamTerminal: true });
+      }
       const session = useCustomProvider ? null : await desktopProjectSession(project);
       const customMedia = useCustomProvider
         ? await desktopProviders.resolveCustomMediaModel(model.modelId, task.mediaType, customProviderId)
