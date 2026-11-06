@@ -45,7 +45,7 @@ export default {
       "packages/skills": "skills",
     },
     buildFolder: "build/desktop/app",
-    artifactFolder: process.platform === "darwin" ? `build/desktop/artifacts/${process.arch === "x64" ? "macX64" : "macArm64"}` : "build/desktop/artifacts",
+    artifactFolder: process.platform === "darwin" ? "build/desktop/artifacts/macArm64" : "build/desktop/artifacts",
     mac: {
       entitlements: { "com.apple.security.device.audio-input": true },
       icons: "brand/logo/macos/icon.iconset",

@@ -163,7 +163,7 @@ export async function getDesktopUpdate(req: Request): Promise<updateSnapshot> {
   const state = getDesktopState(req);
   const local = await updater.getLocalInfo();
   const { version, channel, hash } = local;
-  // ACT: Intel 1.18.1 首次检查前没有状态，旧清单也可能缺少状态字段。
+  // ACT: 首次检查前没有更新状态。
   const update = updater.updateInfo();
   const source = getUpdateSource();
   const validUpdate = state.checkedSource === source.key;

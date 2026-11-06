@@ -300,7 +300,7 @@ async function start() {
         else await (Updater as DesktopRuntime["updater"]).confirmStartup?.();
       },
       openDevTools() { mainWindow.webview.openDevTools(); },
-      // ACT: Windows 使用两阶段退出；Intel Mac 由兼容入口适配 1.18.1 更新器。
+      // ACT: Windows 使用两阶段退出；macOS 使用 Electrobun 内置更新器并校验待安装包。
       updater: process.platform === "win32" ? createWindowsUpdater(PATHS.RESOURCES_FOLDER, Utils as unknown as Parameters<typeof createWindowsUpdater>[1])
         : { ...Updater, verifyPrepared: createMacArchiveVerifier(Updater) },
     } satisfies DesktopRuntime;
