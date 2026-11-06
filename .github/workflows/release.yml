@@ -69,6 +69,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.build.outputs.commit }}
+          fetch-depth: 0
           persist-credentials: false
       - name: 校验已有版本标签
         env:
@@ -101,12 +102,13 @@ jobs:
           pattern: coda-${{ needs.build.outputs.version }}-*
           path: artifacts
           merge-multiple: true
-      - name: 生成下载说明
+      - name: 校验安装包并生成发布说明
         env:
           releaseVersion: ${{ needs.build.outputs.version }}
-          mirrorRepository: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
+          buildCommit: ${{ needs.build.outputs.commit }}
         run: |
           node --input-type=module <<'JS'
+          import { execFileSync } from "node:child_process";
           import { readdirSync, writeFileSync } from "node:fs";
 
           const files = readdirSync("artifacts");
@@ -116,42 +118,73 @@ jobs:
             if (names.length !== 1) throw new Error(`${label} 安装包数量应为 1，实际为 ${names.length}`);
             return names[0];
           };
-          const windows = findInstaller("Windows", name => name === `coda-${version}-Setup.exe`);
-          const macArm = findInstaller("macOS ARM64", name => name.endsWith(".dmg") && name.includes("arm64"));
-          const macIntel = findInstaller("macOS x64", name => name.endsWith(".dmg") && name.includes("x64"));
-          const android = findInstaller("Android ARM64", name => name === `coda-${version}-android-arm64.apk`);
-          // 主仓库与 GitHub 备源各用自己的下载地址。
-          const writeBody = (repository, fileName) => {
-          const baseUrl = `${process.env.GITHUB_SERVER_URL}/${repository}/releases/download/v${version}`;
-          const download = name => `${baseUrl}/${encodeURIComponent(name)}`;
-          writeFileSync(fileName, [
-            "## 📦 下载指南",
-            "",
-            "选择你的设备对应的安装包，点击即可下载：",
-            "",
-            "| 你的设备 | 下载 |",
-            "| --- | --- |",
-            `| 💻 Windows（64 位） | [⬇️ 下载 Windows 安装包](${download(windows)}) |`,
-            `| 🍎 Mac（M 系列芯片） | [⬇️ 下载 M 系列 Mac 安装包](${download(macArm)}) |`,
-            `| 🍎 Mac（Intel 芯片） | [⬇️ 下载 Intel Mac 安装包](${download(macIntel)}) |`,
-            `| 📱 Android（ARM64，Android 8 及以上） | [⬇️ 下载 Android APK](${download(android)}) |`,
-            "",
-            "> 💡 手动安装请选择上表中的链接。下方其他文件供软件自动更新使用。",
-            "",
-            "## 🚀 安装说明",
-            "",
-            "- 💻 **Windows**：双击下载的安装包，按提示完成安装。",
-            "- 🍎 **Mac**：打开下载的安装包，将 `coda.app` 拖入“应用程序”，再从“应用程序”打开。",
-            "- 📱 **Android**：在手机上打开 APK，按系统提示允许此来源安装应用。后续版本可直接覆盖安装。",
-            "",
-            "M 系列 Mac 安装包已完成 Developer ID 签名与 Apple 公证。首次打开时，macOS 仍可能提示确认打开从互联网下载的应用。",
-            "",
-            "---",
-            "",
-          ].join("\n"));
-          };
-          writeBody(process.env.GITHUB_REPOSITORY, "releaseBody.md");
-          if (process.env.mirrorRepository) writeBody(process.env.mirrorRepository, "mirrorReleaseBody.md");
+          findInstaller("Windows", name => name === `coda-${version}-Setup.exe`);
+          findInstaller("macOS ARM64", name => name === "macos-arm64-coda.dmg");
+          findInstaller("macOS x64", name => name === "macos-x64-coda.dmg");
+          findInstaller("Android ARM64", name => name === `coda-${version}-android-arm64.apk`);
+
+          const stripEmoji = text =>
+            text.replace(/[\p{Extended_Pictographic}️‍]/gu, "").replace(/[ \t]{2,}/g, " ").trim();
+          const git = (...args) =>
+            execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+          let previousRef = "";
+          try {
+            previousRef = git("describe", "--tags", "--abbrev=0", `${process.env.buildCommit}^`);
+          } catch {}
+          const bumpCommit = git(
+            "log",
+            `${process.env.buildCommit}^`,
+            "--grep=^chore.*推进版本至",
+            "-n",
+            "1",
+            "--format=%H",
+          );
+          if (bumpCommit) {
+            if (!previousRef) {
+              previousRef = bumpCommit;
+            } else {
+              try {
+                git("merge-base", "--is-ancestor", previousRef, bumpCommit);
+                previousRef = bumpCommit;
+              } catch {}
+            }
+          }
+
+          const range = previousRef ? `${previousRef}..${process.env.buildCommit}` : process.env.buildCommit;
+          const subjects = git("log", "--no-merges", "--reverse", "--format=%s", range)
+            .split("\n")
+            .map(stripEmoji)
+            .filter(Boolean);
+
+          const features = [];
+          const fixes = [];
+          const fallbacks = [];
+          for (const raw of subjects) {
+            const bumpTail = /^chore(?:\([^)]*\))?:\s*推进版本至\s+\S+(?:\s*并(.+))?$/i.exec(raw);
+            if (bumpTail) {
+              if (bumpTail[1]) fallbacks.push(bumpTail[1].trim());
+              continue;
+            }
+            const match = /^([a-z]+)(?:\([^)]*\))?!?:\s*(.+)$/i.exec(raw);
+            const type = match ? match[1].toLowerCase() : "feat";
+            const text = (match ? match[2] : raw).trim();
+            if (!text || type === "docs" || type === "test") continue;
+            if (type === "fix") fixes.push(text);
+            else if (type === "feat" || type === "perf" || type === "refactor") features.push(text);
+            else fallbacks.push(text);
+          }
+          if (!features.length && !fixes.length) features.push(...fallbacks);
+
+          const lines = [`## ${version}`];
+          if (features.length) {
+            lines.push("", "### Features", ...features.map(item => `- ${item}`));
+          }
+          if (fixes.length) {
+            lines.push("", "### Bug Fixes", ...fixes.map(item => `- ${item}`));
+          }
+          lines.push("");
+          writeFileSync("releaseBody.md", lines.join("\n"));
           JS
       - uses: oven-sh/setup-bun@v2
         with:
@@ -164,18 +197,21 @@ jobs:
           CODA_UPDATE_SIGNING_KEY: ${{ secrets.CODA_UPDATE_SIGNING_KEY }}
           CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
         run: bun run sign:update artifacts
-      - name: 发布安装包及更新文件
+      - name: 发布安装包到 GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.build.outputs.version }}
           target_commitish: ${{ needs.build.outputs.commit }}
-          name: Coda Bot ${{ needs.build.outputs.version }}
+          name: Coda Bot v${{ needs.build.outputs.version }}
           prerelease: ${{ contains(needs.build.outputs.version, '-') }}
           make_latest: ${{ !contains(needs.build.outputs.version, '-') && 'true' || 'false' }}
           body_path: releaseBody.md
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
-          files: artifacts/*
+          files: |
+            artifacts/*.exe
+            artifacts/*.dmg
+            artifacts/*.apk
       - name: 发布到主更新源
         timeout-minutes: 60
         env:
@@ -208,5 +244,5 @@ jobs:
         run: |
           set -euo pipefail
           # 先建草稿上传全部文件，再一次性设为 latest，客户端不会读到缺文件的发布。
-          gh release create "v$releaseVersion" artifacts/* --repo "$mirrorRepository" --title "Coda Bot $releaseVersion" --notes-file mirrorReleaseBody.md --draft
+          gh release create "v$releaseVersion" artifacts/* --repo "$mirrorRepository" --title "Coda Bot v$releaseVersion" --notes-file releaseBody.md --draft
           gh release edit "v$releaseVersion" --repo "$mirrorRepository" --draft=false --latest
