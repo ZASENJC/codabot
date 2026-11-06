@@ -17,13 +17,19 @@ if (positionals.length !== 1 || !version || !versionPattern.test(version)) {
 if (values.initial && values.auto) throw new Error("--initial 与 --auto 不能同时使用。");
 if (process.env.CODA_DESKTOP_ACCOUNT_ORIGIN === undefined) throw new Error("构建桌面应用前请显式设置 CODA_DESKTOP_ACCOUNT_ORIGIN；无需账号服务时设为空字符串。");
 const isMac = process.platform === "darwin";
-if ((!isMac || process.arch !== "arm64") && (process.platform !== "win32" || process.arch !== "x64")) {
-  throw new Error("增量发布需在 Windows x64 或 macOS arm64 本机执行。");
+const isWin = process.platform === "win32";
+const isLinux = process.platform === "linux";
+if (
+  (!isMac || process.arch !== "arm64") &&
+  (!isWin || process.arch !== "x64") &&
+  (!isLinux || (process.arch !== "x64" && process.arch !== "arm64"))
+) {
+  throw new Error("增量发布需在 Windows x64、macOS arm64 或 Linux x64/arm64 本机执行。");
 }
 
 const projectDir = resolve(import.meta.dirname, "../../../..");
-const platform = isMac ? "macos" : "win";
-const targetFolder = isMac ? "macArm64" : "";
+const platform = isMac ? "macos" : isWin ? "win" : "linux";
+const targetFolder = isMac ? "macArm64" : isLinux ? (process.arch === "arm64" ? "linuxArm64" : "linuxX64") : "";
 const releasesDir = join(projectDir, "build/desktop/releases", targetFolder);
 const releaseDir = join(releasesDir, version);
 const artifactDir = resolve(projectDir, desktopConfig.build.artifactFolder);
@@ -93,6 +99,8 @@ if (isMac) {
   const installers = readdirSync(artifactDir).filter((name) => name.endsWith(".dmg"));
   if (installers.length !== 1) throw new Error("Mac 发布必须包含且仅包含一个 DMG 安装包。");
   names.push(installers[0]!);
+} else if (isLinux) {
+  names.push(`coda-${version}-linux-${process.arch}.deb`);
 } else names.push(`coda-${version}-Setup.exe`);
 if (previousHash) names.push(`${prefix}-${previousHash}.patch`);
 for (const name of names) {

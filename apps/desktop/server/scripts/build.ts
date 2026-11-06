@@ -11,7 +11,15 @@ const photonDirectory = dirname(Bun.resolveSync("@silvia-odwyer/photon-node", ag
 // await $`${process.execPath} run build:teams`.cwd(projectDir);
 await $`${process.execPath} run build`.cwd(resolve(projectDir, "packages/mcp"));
 // ACT: Photon 与 anydoc 保留完整包及相邻的 WASM/原生文件，运行时不依赖源码目录或启动位置。
-await $`${process.execPath} build src/index.ts --target=bun --minify --external @silvia-odwyer/photon-node --external @firecrawl/anydoc --external @firecrawl/anydoc-wasm --define ${`process.env.appVersion:${JSON.stringify(config.app.version)}`} --outdir ../../../build/server`.cwd(resolve(projectDir, "apps/desktop/server"));
+const defineFlags = [
+  ["process.env.appVersion", config.app.version],
+  ["process.env.codaAccountOrigin", process.env.CODA_DESKTOP_ACCOUNT_ORIGIN ?? "https://auth.codabot.app"],
+  ["process.env.codaGatewayOrigin", process.env.CODA_DESKTOP_GATEWAY_ORIGIN ?? "https://gateway.codabot.app"],
+  ["process.env.codaWorkbenchOrigin", process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? "https://web.codabot.app"],
+].flatMap(([key, value]) => ["--define", `${key}:${JSON.stringify(value)}`]);
+await rm(resolve(projectDir, "build/server"), { recursive: true, force: true });
+await $`${process.execPath} build src/index.ts --target=bun --minify --external @silvia-odwyer/photon-node --external @firecrawl/anydoc --external @firecrawl/anydoc-wasm ${defineFlags} --outdir ../../../build/server`.cwd(resolve(projectDir, "apps/desktop/server"));
+await $`${process.execPath} build scripts/remotePair.ts --target=bun --minify --outdir ../../../build/server`.cwd(resolve(projectDir, "apps/desktop/server"));
 const photonOutput = resolve(projectDir, "build/server/node_modules/@silvia-odwyer/photon-node");
 await rm(photonOutput, { recursive: true, force: true });
 await cp(photonDirectory, photonOutput, { recursive: true });

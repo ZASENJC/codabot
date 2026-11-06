@@ -11,7 +11,7 @@ export function getRuntimePlatform() {
   const development = process.env.NODE_ENV === "dev";
   const desktop = runtimeHost === "desktop";
   const mobile = runtimeHost === "mobile";
-  const desktopSystem = process.platform === "win32" || process.platform === "darwin";
+  const desktopSystem = process.platform === "win32" || process.platform === "darwin" || (process.platform === "linux" && os !== "ohos");
   const nativeDevelopment = desktopSystem && development;
   const host = desktop || mobile;
   // local 表示本机任意工作目录能力，native 表示原生宿主或开发原生操作，均不代替请求授权。

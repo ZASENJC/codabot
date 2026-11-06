@@ -116,7 +116,7 @@ function normalizeClientError(error: unknown, fallbackMessage = "登录凭证校
 }
 
 export function guard(req: Request) {
-  if (!req.app.locals.desktop && !getRuntimePlatform().local) {
+  if (!req.app.locals.desktop && getRuntimePlatform().mobile) {
     throw Object.assign(new Error("此接口仅在桌面客户端中可用"), { status: 404 });
   }
   // 云端接力的请求已由中继核对为同一账号的页面；账号管理接口在接力入口处已拒绝，这里只放行模型与生成。

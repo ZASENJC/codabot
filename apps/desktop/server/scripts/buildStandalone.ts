@@ -1,5 +1,5 @@
 import { $ } from "bun";
-import { readdir, rm } from "@coda/file";
+import { existsSync, mkdirSync, readdir, rm, rmSync } from "@coda/file";
 import { resolve } from "node:path";
 
 const projectDir = resolve(import.meta.dirname, "../../../..");
@@ -14,6 +14,14 @@ for (const group of ["nodes", "tools", "ext"]) {
       .cwd(resolve(groupDirectory, entry.name))
       .env({ ...process.env, NODE_ENV: "production" });
   }
+}
+
+const modulesOutput = resolve(projectDir, "build/modules");
+mkdirSync(modulesOutput, { recursive: true });
+if (existsSync(resolve(projectDir, "packages/dshHarness/package.json"))) {
+  await $`${process.execPath} run --cwd packages/dshHarness build`.cwd(projectDir);
+} else {
+  rmSync(resolve(modulesOutput, "deepseekHarness.module.js"), { force: true });
 }
 
 await $`${process.execPath} run build`.cwd(resolve(projectDir, "apps/desktop/web"));

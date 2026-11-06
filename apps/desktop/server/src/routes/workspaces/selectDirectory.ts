@@ -46,7 +46,15 @@ end try`;
   try {
     const { stdout } = process.platform === "win32"
       ? await runFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", windowsScript], { windowsHide: true })
-      : await runFile("/usr/bin/osascript", ["-e", macScript]);
+      : process.platform === "darwin"
+        ? await runFile("/usr/bin/osascript", ["-e", macScript])
+        : await runFile("zenity", ["--file-selection", "--directory", "--title=选择工作目录"]).catch(async (err: { code?: number | string }) => {
+          if (err.code === 1) return { stdout: "" };
+          return runFile("kdialog", ["--getexistingdirectory", "."]).catch((kErr: { code?: number | string }) => {
+            if (kErr.code === 1) return { stdout: "" };
+            throw kErr;
+          });
+        });
     const selected = stdout.replace(/\r?\n$/, "");
     const directory = selected ? await realpath(selected) : null;
     res.json(success({ native: true, directory }));

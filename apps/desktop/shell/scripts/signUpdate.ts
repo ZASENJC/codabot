@@ -48,9 +48,9 @@ const names = readdirSync(directory, { withFileTypes: true }).filter(entry => en
 const manifests = names.filter(name => name.endsWith("-update.json"));
 if (!manifests.length) throw new Error("产物目录中没有 *-update.json。");
 for (const manifestName of manifests) {
-  const parts = /^([a-z]+)-(?:(win)-(x64)|(macos)-(arm64))-update\.json$/.exec(manifestName);
-  const expectedPlatform = parts?.[2] ?? parts?.[4];
-  const expectedArch = parts?.[3] ?? parts?.[5];
+  const parts = /^([a-z]+)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64|arm64))-update\.json$/.exec(manifestName);
+  const expectedPlatform = parts?.[2] ?? parts?.[4] ?? parts?.[6];
+  const expectedArch = parts?.[3] ?? parts?.[5] ?? parts?.[7];
   const manifest = JSON.parse(readFileSync(join(directory, manifestName), "utf8"));
   if (!parts || manifest.platform !== expectedPlatform || manifest.arch !== expectedArch
     || (manifest.channel ?? parts[1]) !== parts[1] || (manifest.identifier ?? desktopConfig.app.identifier) !== desktopConfig.app.identifier

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeAtomicSync, writeFileSync } from "@coda/file";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 if (process.env.ELECTROBUN_OS === "macos") {
   const buildDir = process.env.ELECTROBUN_BUILD_DIR;
@@ -10,6 +10,9 @@ if (process.env.ELECTROBUN_OS === "macos") {
     .map((entry) => join(buildDir, entry.name))
     .find((path) => existsSync(join(path, "Contents", "Info.plist")));
   if (!bundlePath) throw new Error(`未找到待本地化的 macOS 应用：${buildDir}`);
+  if (basename(bundlePath) !== "Coda Bot.app") {
+    throw new Error(`macOS 应用包名称必须固定为 Coda Bot.app，实际为：${basename(bundlePath)}`);
+  }
   if (process.env.ELECTROBUN_WRAPPER_BUNDLE_PATH && process.env.ELECTROBUN_ARCH === "arm64") {
     const extractor = join(import.meta.dir, "../../../../.cottontail-tmp/macExtractor/extractor");
     if (!existsSync(extractor)) throw new Error("请先运行 bun apps/desktop/shell/scripts/prepareMacExtractor.ts 准备 macOS 安装器。");

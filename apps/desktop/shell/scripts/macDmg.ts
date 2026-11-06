@@ -42,6 +42,9 @@ async function createDmg(args: string[]) {
   if (existsSync(mountPath)) throw new Error(`请先推出同名安装镜像再打包：${mountPath}`);
   const apps = readdirSync(source).filter(name => name.endsWith(".app"));
   if (apps.length !== 1) throw new Error("macOS 安装镜像必须包含且仅包含一个应用。");
+  if (volumeName !== "Coda Bot" || apps[0] !== "Coda Bot.app") {
+    throw new Error(`macOS 安装镜像卷名与应用包名必须固定为 Coda Bot / Coda Bot.app，实际为：${volumeName} / ${apps[0]}`);
+  }
   const background = join(source, ".background");
   mkdirSync(background, { recursive: true });
   if (!existsSync(join(source, "Applications"))) throw new Error("macOS 安装镜像缺少 Applications 快捷方式。");

@@ -9,10 +9,11 @@ if (directories.length !== 3 || directories.some(directory => !isAbsolute(direct
 }
 const [installDirectory, desktopDirectory, programsDirectory] = directories as [string, string, string];
 const resourcesDirectory = join(installDirectory, "app", "Resources");
-const { identifier, name, channel } = await file(join(resourcesDirectory, "version.json")).json();
+const { identifier, name, displayName, channel } = await file(join(resourcesDirectory, "version.json")).json();
 if (typeof identifier !== "string" || typeof name !== "string" || channel !== "stable") {
   throw new Error("应用安装信息无效，请重新构建安装包。");
 }
+const appName = typeof displayName === "string" && displayName ? displayName : name;
 
 // ACT: 系统注册由 NSIS 负责；补齐 Electrobun 2.0.1 的记录，避免首次启动再次调用 PowerShell。
 // 保留真实更新助手和完整 manifest，不用占位文件跳过 SDK 检查。
@@ -21,10 +22,10 @@ writeAtomicSync(join(installDirectory, ".electrobun-uninstall.json"), JSON.strin
   schema_version: 1,
   install_nonce: randomUUID().replaceAll("-", ""),
   identifier,
-  name,
+  name: appName,
   channel,
-  desktop_shortcut: join(desktopDirectory, `${name}.lnk`),
-  start_menu_shortcut: join(programsDirectory, `${name}.lnk`),
+  desktop_shortcut: join(desktopDirectory, `${appName}.lnk`),
+  start_menu_shortcut: join(programsDirectory, `${appName}.lnk`),
   install_root_name: basename(installDirectory),
   data_path_versions: [1],
 }, null, 2));
