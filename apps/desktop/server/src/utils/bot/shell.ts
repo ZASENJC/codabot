@@ -13,7 +13,7 @@ function clip(text: string) {
   return `[输出过长，只保留最后 ${maxOutputLength} 字；需要其他部分请用 grep、head、tail 等缩小范围后重跑]\n${text.slice(-maxOutputLength)}`;
 }
 
-// bot 的 bash：工作目录固定为 Coda 工作区，执行前经 reviewToolCall 按权限模式审查。
+// bot 的 bash：工作目录固定为当前 Coda 的专属文件夹（~/.coda/cd-<uuid>），执行前经 reviewToolCall 按权限模式审查。
 // Windows 需要 Git Bash，找不到时由运行时报错。
 export function createShellTool(home: string): ToolDefinition {
   const tool = createBashToolDefinition(home, { exposeSessionEnvironment: false });
@@ -21,8 +21,8 @@ export function createShellTool(home: string): ToolDefinition {
     ...tool,
     name: hostTools.bash,
     label: "终端命令",
-    description: `${tool.description} 工作目录是 Coda 工作区；不传 timeout 时 ${defaultTimeout} 秒超时，最长 ${maxTimeout} 秒。`,
-    promptSnippet: "在 Coda 工作区运行 bash 命令（查看、搜索、统计文件，或主人允许后运行脚本与程序）。",
+    description: `${tool.description} 工作目录是当前 Coda 的专属文件夹（~/.coda/cd-<uuid>），同级 ../shared 为共享目录；不传 timeout 时 ${defaultTimeout} 秒超时，最长 ${maxTimeout} 秒。`,
+    promptSnippet: "在当前 Coda 的专属文件夹运行 bash 命令（查看、搜索、统计文件，或主人允许后运行脚本与程序）。",
     promptGuidelines: [
       "是否弹授权卡由主人选的权限模式决定：自动模式下删除、提权、对外发送、安装软件、接触凭据和写到工作区以外才问；每次询问模式下只有只读且只涉及工作区相对路径的命令直接执行。格式化磁盘、删根目录这类命令在任何模式下都不会执行。",
       "读写文件优先用 read、write、edit；bash 用来搜索、统计、批量处理和运行程序。不运行交互式命令或常驻进程。",

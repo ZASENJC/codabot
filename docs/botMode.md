@@ -4,7 +4,7 @@
 
 Coda Bot 的本体是个人 Agent（bot），所有交互都可以通过和 bot 对话完成。应用分两种模式，可随时切换，互不影响：
 
-- **bot 模式**：用自然语言和 bot 聊天。bot 默认就是用户的助手，问题直接回答，事情用自己工作区（`~/Coda`）里的工具直接做，不把任务交给 harness；只有主人明确要求“在 Work 中打开”某个工程时，才带主人去 harness。
+- **bot 模式**：用自然语言和 bot 聊天。bot 默认就是用户的助手，问题直接回答，事情用自己工作区（顶层 `~/.coda`，每个 Coda 拥有独立的 `cd-<uuid>` 专属文件夹）里的工具直接做，不把任务交给 harness；只有主人明确要求“在 Work 中打开”某个工程时，才带主人去 harness。
 - **harness 模式**：现有的首页、工作台、文档和内置 Agent。
 
 本文描述已实现的部分：核心、应用内对话、自动审查与授权、终端命令、在 Work 中打开工程、多个 bot 与群聊、bot 间协作、共享记忆、导入其他 Agent 的记忆和例行任务（定时触发与持续监控）。推送通知、社交平台连接器属于后续阶段，尚未实现。
@@ -34,7 +34,10 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 ## 工作区与会话
 
-- Coda 的工作区是用户主目录下的 `Coda`（`~/Coda`；安卓的主目录是应用私有目录），首次使用时创建，并以独占方式写入离线桌面身份的 `.coda.json`（不绑定账号、不覆盖已有清单）。bot 的会话、登记和它做的文件都在这里。它不登记为最近项目。
+- **顶层共用层与专属文件夹（参照 Grok Bot `gb-<uuid>` 架构）**：
+  - 顶层工作区是用户主目录下的 `.coda`（`~/.coda`；安卓的主目录是应用私有目录），首次使用时创建（若旧 `~/Coda` 存在则自动迁移），并以独占方式写入离线桌面身份的 `.coda.json`（不绑定账号、不覆盖已有清单）。它不登记为最近项目。
+  - 顶层 `~/.coda` 包含共用的会话目录 `.agent/sessions/`、登记文件 `bots.json`、媒体目录 `assets/`（生成的图片、视频、音频）以及跨 Coda 共用读写目录 `shared/`。
+  - **每个 Coda 拥有自己独立的专属文件夹 `~/.coda/cd-<uuid>`**（由 `@coda/bot` 的 `botStoreId(file)` 从会话文件 ID 确定性分配，改名不会改变目录；删除非默认 Coda 时一并清理其 `cd-<uuid>` 文件夹，保留 `shared/` 与 `assets/`）：`read`、`write`、`edit`、`ls` 与 `bash` 默认都在当前 Coda 自己的 `cd-<uuid>` 文件夹里运行，平时各自写自己的目录互不打架；协作时可直接用 `read`、`ls` 只读访问其他 Coda 的 `cd-<uuid>/` 目录或读写顶层 `shared/`，也可通过 `copyBotFile` 工具把其他 Coda 专属文件夹里的文件或子文件夹复制到自己的文件夹或 `shared/` 中继续加工（禁止直接覆写或删除其他 Coda 的专属文件夹）。
 - Coda 的会话不写进任何工程，Work 的会话也不出现在 Coda 里。Coda 只经 `workbench` 工具操作 Work 工程的工作台（见下文「操作 Work 工作台」），不委派 Work 的内置 Agent。
 - 工作区不在服务器工作区 `workspaces/` 内，`resolveWorkspace` 单独放行它：已鉴权的设备互联与 Web 接力请求，或本应用页面请求（同源且带 `x-coda-workspace`）；其他请求返回 403。
 - **每个 bot 是工作区 `.agent/sessions/` 中的一个顶层会话**。名称由用户新建时手动输入（1–40 字），可以改名；名称就是它在这个会话里的身份和角色，每轮写入系统提示词。
@@ -87,16 +90,17 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `listProjects` | 列出 Work 最近打开过、且当前请求有权访问的工程（最多 50 个）；操作工作台或在 Work 中打开前用它确认目录 |
 | `workbench` | 在后台的 Work 工作台里操作最近工程：`operation` 取工作台操作（读概览、查找与读取节点、加删移节点、连线、整理、调用节点函数等，与 Work 内置 Agent 的工作台操作相同），`args` 按该操作的 schema 校验。只在主人正在 Coda 页面上对话时提供 |
 | `openInHarness` | 主人明确要求时，让界面切到 harness 模式，打开目标工程，可打开指定会话 |
-| `listBots` | 列出其他 bot 与群聊：名称、`file`、最近一条消息、是否正在回复 |
+| `listBots` | 列出其他 bot 与群聊：名称、`file`、专属文件夹 `storeId`（`cd-<uuid>`）、最近一条消息、是否正在回复 |
 | `readBotChat` | 读取另一个 bot 最近的对话 |
 | `messageBot` | 给另一个 bot 发消息并取回回复；群聊主持用它把任务交给成员 |
+| `copyBotFile` | 把另一个 Coda 专属文件夹（`cd-<uuid>`）里的文件或子文件夹复制到当前 Coda 的专属文件夹或顶层 `shared/` 共享目录中（不覆盖已有文件） |
 | `routine` | 查看、新增、修改或删除自己的例行任务 |
 | `memory` | 全局记忆（开启时） |
-| `bash` | 在 Coda 工作区运行 bash 命令（pi 运行时的 bash 工具，Windows 需 Git Bash）：工作目录固定为工作区，不暴露 `PI_*` 会话环境变量；不传超时 120 秒，最长 600 秒 |
+| `bash` | 在当前 Coda 的专属文件夹（`~/.coda/cd-<uuid>`）运行 bash 命令（pi 运行时的 bash 工具，Windows 需 Git Bash）：工作目录固定为该专属文件夹，不暴露 `PI_*` 会话环境变量；不传超时 120 秒，最长 600 秒 |
 | `otherAgentMemory` | 列出（`list`）并分段读取（`read`）本机其他 Agent 的记忆与全局规则 Markdown，见下文「导入其他 Agent 的记忆」 |
-| 已启用的插件工具 | 文件读写与列目录、下载图片、联网搜索与读网页、媒体生成、技能与素材等，以 Coda 工作区为工作目录；不开放 MCP 工具。`askUser` 只在主人正在页面上对话时可用 |
+| 已启用的插件工具 | 文件读写与列目录、下载图片、联网搜索与读网页、媒体生成、技能与素材等，默认在当前 Coda 的专属文件夹 `cd-<uuid>` 内读写（支持读写 `shared/` 与只读其他 Coda 的 `cd-<uuid>/`）；不开放 MCP 工具。`askUser` 只在主人正在页面上对话时可用 |
 
-- 文件工具只在 Coda 工作区内读写；`.agent/`、`.coda.json`、`bots.json` 只读（`createAgentTools` 的 `protectedPaths`，按小写比较，大小写不敏感的文件系统上换大小写也会拦下）。
+- 文件工具只在 `~/.coda` 内读写，写操作限定在当前 Coda 的 `cd-<uuid>/` 及顶层 `shared/`、`assets/`、`skill/`（禁止直接修改其他 Coda 的 `cd-<uuid>/` 专属文件夹）；`.agent/`、`.coda.json`、`bots.json` 只读（`createAgentTools` 的 `protectedPaths`，按小写比较，大小写不敏感的文件系统上换大小写也会拦下）。
 - `bash` 的工作目录是 Coda 工作区，但 shell 本身不是沙箱，能做什么由权限模式决定（见「自动审查与授权」）。
 - 打开 Work 或操作工作台的目标必须同时满足：在最近项目列表中，且通过当前请求的 `resolveWorkspace` 校验。
 

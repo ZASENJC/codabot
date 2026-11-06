@@ -59,8 +59,11 @@ function splitCommand(command: string): Word[][] | undefined {
 const outsidePath = /(?:^|=|^-\w+)\/|~|\.\.|^\.[^/]*[*?[]/;
 // 通配展开出的文件名可能以 - 开头被当成选项（工作区里的文件 bot 自己就能建），只放行以普通字符开头的通配，例如 ./*.md、src/*.ts。
 const unsafeGlob = /^[-*?[]/;
+// 位于专属目录 cd-<uuid> 时，允许只读命令访问同级 ../shared、../assets 与其他 Coda 的 ../cd-<uuid> 目录。
+const sharedSiblingPath = /^\.\.\/(?:shared|assets|cd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(?!\.\.(?:\/|$))[^~*?[]*)?$/i;
 
 function outside(arg: Word) {
+  if (sharedSiblingPath.test(arg.text)) return false;
   return (arg.text !== "/dev/null" && outsidePath.test(arg.text)) || (arg.glob && unsafeGlob.test(arg.text)) || arg.text.startsWith("--files0-from");
 }
 
@@ -86,7 +89,7 @@ const dangerous: [RegExp, string][] = [
   [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据"],
   [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)/, "会在系统里安装或卸载软件"],
   [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥"],
-  [/(>{1,2}|\btee\s+(-a\s+)?)\s*(\/(?!dev\/null)|~)|\b(mv|cp|ln|touch|mkdir|install)\b[^|;&]*\s(\/(?!dev\/null)|~)\S*/, "会写入 Coda 工作区以外的位置"],
+  [/(>{1,2}|\btee\s+(-a\s+)?)\s*(\/(?!dev\/null)|~|\.\.(?!\/shared(?:\/|\s|$)))|\b(mv|cp|ln|touch|mkdir|install)\b[^|;&]*\s(\/(?!dev\/null)|~|\.\.(?!\/shared(?:\/|\s|$)))\S*/, "会写入当前 Coda 目录或共享目录以外的位置"],
   [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil)\b/, "会操作磁盘"],
   [/\bdocker(-compose|\s+compose)?\s+(rm|rmi|kill|stop|restart|down|prune|system\s+prune|volume\s+rm|network\s+rm)\b/, "会停止或删除容器"],
   [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库"],

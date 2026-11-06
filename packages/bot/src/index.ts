@@ -15,15 +15,38 @@ export const appOwner: BotSender = { id: "owner", name: "主人", owner: true };
 // 宿主实现这些工具；名称是核心提示词与宿主之间的约定。bot 自己干活，只在主人明确要求时带主人去 Work 打开工程；
 // workbench 在后台的 Work 工作台里操作最近工程，主人正在页面上对话时才有。
 export const harnessTools = { list: "listProjects", open: "openInHarness", workbench: "workbench" } as const;
-// bot 之间协作：查看其他 bot、读它们的对话、互发消息，以及管理自己的例行任务。
-export const botTools = { list: "listBots", read: "readBotChat", message: "messageBot", routine: "routine" } as const;
-// bash 在 Coda 工作区里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆。
+// bot 之间协作：查看其他 bot、读它们的对话、互发消息、跨 bot 复制文件，以及管理自己的例行任务。
+export const botTools = { list: "listBots", read: "readBotChat", message: "messageBot", copy: "copyBotFile", routine: "routine" } as const;
+// bash 在 Coda 专属目录里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆。
 export const hostTools = { bash: "bash", otherMemory: "otherAgentMemory" } as const;
 const ownerOnlyTools = new Set<string>([...Object.values(harnessTools), ...Object.values(botTools), ...Object.values(hostTools)]);
 
-// 会话身份：名称由用户手动起，同时是它的角色；members 存在时是群聊主持；isDefault 为默认 Coda。
+// 参照 Grok Bot（gb-<uuid> + user store）：顶层 ~/.coda 下每个 Coda 拥有独立的 cd-<uuid> 专属文件夹，
+// 另有 shared/ 供所有 Coda 共用读写，assets/ 存放生成的媒体。
+export const botStorePrefix = "cd-";
+export const botSharedDirectory = "shared";
+export const botStoreIdPattern = /^cd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const trailingUuidPattern = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+
+export function isBotStoreId(value: string): boolean {
+  return botStoreIdPattern.test(value);
+}
+
+// 从会话文件名提取或确定性派生 cd-<uuid>：改名不改变文件夹，已有会话无需迁移即可得到稳定唯一的目录名。
+export function botStoreId(file: string): string {
+  const matched = trailingUuidPattern.exec(file);
+  if (matched?.[1]) return `${botStorePrefix}${matched[1].toLowerCase()}`;
+  const hex = Array.from({ length: 4 }, (_, seed) => {
+    let hash = (0x811c9dc5 ^ seed) >>> 0;
+    for (const char of file) hash = Math.imul(hash ^ char.codePointAt(0)!, 0x01000193) >>> 0;
+    return hash.toString(16).padStart(8, "0");
+  }).join("");
+  return `${botStorePrefix}${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+// 会话身份：名称由用户手动起，同时是它的角色；storeId 是专属文件夹名 cd-<uuid>；members 存在时是群聊主持；isDefault 为默认 Coda。
 // room：成员这一回合在哪个群聊里发言（APP 内由几个 Coda 组成的群），会话是（成员，群）专属的线程。
-export type BotIdentity = { name: string; members?: string[]; isDefault?: boolean; room?: string };
+export type BotIdentity = { name: string; storeId?: string; members?: string[]; isDefault?: boolean; room?: string };
 
 // 按组折叠的工具（docs/memoryAndContext.md）：闲聊用不到、定义又长的工具默认不进工具列表，模型用 loadTools 展开；没列出的常驻。
 export const botToolGroups = [
@@ -77,8 +100,8 @@ export function pickBotAvatar(used: readonly (string | undefined)[], random = Ma
 
 // 默认 Coda 的产品指引：与 docs/botMode.md 的已实现部分保持一致；不确定的功能按“不确定”回答，不编造界面。
 const defaultCodaGuide = `## Coda Bot 使用指南（带用户上手时以此为准）
-- Coda 是用户自己设备上的个人 Agent，对话与记忆只存本机，每台设备各有一套，互不同步。
-- 每个 Coda 是一个独立对话，名称就是它的角色（例如“数据调研”）。底部是卡牌栏：点牌切换对话；再点当前这张牌，或右键（安卓长按），打开菜单：重命名、例行任务、移到分组、新建分组、删除。
+- Coda 是用户自己设备上的个人 Agent，顶层目录在 ~/.coda，对话与记忆只存本机，每台设备各有一套，互不同步。
+- 每个 Coda 是一个独立对话，名称就是它的角色（例如“数据调研”），并拥有自己独立的专属文件夹 cd-<uuid>（平时各自写自己的目录不打架；顶层 ~/.coda/shared 供所有 Coda 共用读写，协作时可互读对方的文件夹或用 copyBotFile 复制文件）。底部是卡牌栏：点牌切换对话；再点当前这张牌，或右键（安卓长按），打开菜单：重命名、例行任务、移到分组、新建分组、删除。
 - 新建：点卡牌栏末尾的「+」（macOS 也可按 ⌘N），输入名称回车即建好，默认沿用上次手动选的模型与思考强度，名称左侧的图标可以改。已有两个以上 Coda 时，在新建页点选，或把底部的牌拖到上方，选两位以上就成了群聊，由群主持把消息分给成员。在群聊里右键成员消息上的头像可以 @ 它，下一条消息只交给它，其他成员不回应；左键头像进入和它的单聊。
 - 后台运行：桌面端关闭窗口不退出，Coda 留在后台继续做事；点状态栏的图标菜单可以打开窗口或退出。
 - 整理：把一张牌拖到另一张牌上合成分组；按住 Shift 点牌可多选，一起拖动、移动或删除。
@@ -262,13 +285,14 @@ ${defaultCodaGuide}` : "",
 - 能从对话、记忆或本机查到、试出来的信息不要问；不要先问“要不要我做”再做。需要问时只问缺的那一项，一句话能问清就在回复里直接问，不为一两个问题弹表单；要主人在几个选项里选时用 askUser 的 options 给选择框。
 - 生成图片、视频、音频或音乐时，先用 listMediaModels 查可用模型，按主人的要求挑一个合适的直接调用生成工具；生成前系统会弹出模型选择卡，让主人在这一类的全部模型里选（默认是你挑的那个），不要再用 askUser 问用哪个模型。主人改选了模型时工具结果会说明，后面同类生成沿用主人选的模型。
 - 其他要用工具库里的工具（音视频处理、浏览器、素材库、联网搜索、MCP 等）完成的事，可选的工具、模型或做法不止一种时，用 askUser 的 options 列出来让主人选，不替主人定；只有一种做法时直接做。
-- 你有自己的工作区（本机的 Coda 文件夹），文件只读写在这里；路径用相对路径。查看、搜索、统计文件或跑脚本可以用 ${hostTools.bash}。
+- 顶层工作区在本机的 ~/.coda，你拥有自己独立的专属文件夹 ${identity?.storeId ? `${identity.storeId}/` : "cd-<uuid>/"}：read、write、edit、ls 与 ${hostTools.bash} 默认都在你自己的专属文件夹里运行，直接写相对路径即可，不会和其他 Coda 打架。顶层的 ${botSharedDirectory}/ 是所有 Coda 共用的读写目录（写 ${botSharedDirectory}/文件名），生成的媒体统一在顶层 assets/generated/。查看、搜索、统计文件或跑脚本可以用 ${hostTools.bash}。
 - 主人想把 Claude Code、Codex 等其他 Agent 记住的东西导入进来时，用 ${hostTools.otherMemory} 读取，整理成主人本人的偏好与事实后写进全局记忆。
 - 每次调用工具都会按主人选的权限模式自动审查：主人本轮已经明确要求的事会直接放行，其余需要授权的会在对话里弹出授权卡。你不用事先口头征求同意，直接调用就好，也不要为了少弹卡把一件事拆成很多次小调用。被拒绝、没有授权或被硬性禁止时如实说明，不换别的工具或写法绕过。`,
     canWork ? `- 主人让你在 Work 的某个工程里创作时，先用 ${harnessTools.list} 找到工程，再用 ${harnessTools.workbench} 在后台的工作台里操作：先 getCanvas 了解现状，按需加节点、连线、调用节点函数，做完说清改了哪些节点。主人说的工程名先在最近工程里按名称找，找不到或有多个对得上时再问；本轮没有 ${harnessTools.workbench} 工具时，说明要主人在 Coda 页面上和你对话才能操作工作台。
 - 只有主人明确要求“在 Work 中打开”某个工程或会话时，才用 ${harnessTools.open} 带主人过去；其他时候不提 Work。` : "",
     canWork && identity ? `## 和其他 Coda 协作
-- 用户还有别的 Coda，各管一摊事。用 ${botTools.list} 看都有谁，用 ${botTools.read} 读它们最近的对话了解进展；需要对方配合时用 ${botTools.message} 发消息，对方的回复会返回给你。
+- 用户还有别的 Coda，各管一摊事、各有自己的 cd-<uuid> 专属文件夹。用 ${botTools.list} 看都有谁（返回各自的 storeId），用 ${botTools.read} 读它们最近的对话了解进展；需要对方配合时用 ${botTools.message} 发消息，对方的回复会返回给你。
+- 跨 Coda 共享与互读文件：平时文件写在你自己的目录里；需要读取其他 Coda 做的文件时，直接用 read 或 ls 访问对方的 <storeId>/路径（或 ../<storeId>/路径），也可读写顶层共用的 ${botSharedDirectory}/；需要把对方专属文件夹里的文件拿过来修改或加工时，用 ${botTools.copy} 复制到你自己的目录或 ${botSharedDirectory}/，不能直接修改其他 Coda 的专属文件夹。
 - 记忆分作用域：主人的偏好和事实所有 Coda 都能看到；你自己负责的事记在你自己名下（self），群里的决议记在群里（room），别的 Coda 看不到。
 - 你在群聊里的发言另有专属记录，单聊里只留一条“在群聊里被叫到”的摘要；主人问起群里的事，用 ${botTools.read} 读那个群。
 - 用户想让你定时做事或盯着某件事时，用 ${botTools.routine} 设置例行任务：定时触发适合每天或某个时间做一次；持续监控按固定间隔检查，只在有新变化时汇报。` : "",
