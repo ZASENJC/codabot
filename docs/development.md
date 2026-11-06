@@ -326,7 +326,7 @@ Intel Mac 在安装兼容 SDK 后，先运行桌面开发或构建命令生成�
 2. 填写完整标签名，例如 `v2.0.0`，确认标签指向要发布的提交。
 3. 在左侧标签列表右键这个新标签，选择 **推送标签**，目标选择正式仓库 `origin`。只推送本次标签，不勾选“推送所有标签”。
 
-推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建 Windows x64、macOS ARM64、macOS x64 和 Android ARM64，全部成功后创建对应 GitHub Release。
+推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建 Windows x64、macOS ARM64、macOS x64 和 Android ARM64，全部成功后创建对应 GitHub Release。Release 标题固定为 `Coda Bot v<版本号>`，正文采用无任何 emoji 的精简格式（仅含 `## <版本号>` 及 `### Features`、`### Bug Fixes` 列表，不附带下载表格、安装教程或自动生成的 Changelog 链接）。
 
 也可在仓库终端执行下面两条命令（将 `2.0.0` 换成本次版本）：
 
@@ -353,11 +353,12 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 工作流分别在 Windows、Intel Mac 和 Apple Silicon 运行器上构建，全部成功后统一上传到对应 GitHub Release：
 
-| 平台 | 安装包 | 更新文件 |
+| 平台 | GitHub Release 安装包 | R2 主更新源自动更新文件 |
 | --- | --- | --- |
 | Windows x64 | `coda-<版本号>-Setup.exe` | `stable-win-x64-*` |
-| macOS Intel | DMG | `stable-macos-x64-*` |
-| macOS Apple Silicon | DMG | `stable-macos-arm64-*` |
+| macOS Intel | `macos-x64-coda.dmg` | `stable-macos-x64-*` |
+| macOS Apple Silicon | `macos-arm64-coda.dmg` | `stable-macos-arm64-*` |
+| Android ARM64 | `coda-<版本号>-android-arm64.apk` | — |
 
 各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
 
