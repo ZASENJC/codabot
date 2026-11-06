@@ -307,20 +307,20 @@ Intel Mac 在安装兼容 SDK 后，先运行桌面开发或构建命令生成�
 
 **四阶段版本流转与自动化管理**
 
-全仓以根 `package.json` 的 `version` 为唯一版本源（当前为 `0.0.1-dev.1`），通过 `bun run version` 自动管理四个研发阶段：
+全仓以根 `package.json` 的 `version` 为唯一版本源（当前为 `0.0.1-dev.2`），通过 `bun run version` 自动管理四个研发阶段：
 
 | 阶段 | 版本号格式 | 命令示例 | 发布与更新行为 |
 | --- | --- | --- | --- |
-| 开发版（Dev） | `X.Y.Z-dev.N` | `bun run version dev` | 本机开发构建，界面标识为“内测开发版”。 |
-| 内测 / 公测（Alpha / Beta） | `X.Y.Z-alpha.N`<br>`X.Y.Z-beta.N` | `bun run version alpha`<br>`bun run version beta` | 进入 Beta 即功能冻结；推送标签或运行工作流时生成完整安装包（`--initial`），发布为 GitHub Pre-release，不推送正式更新源。 |
-| 候选版（RC） | `X.Y.Z-rc.N` | `bun run version rc --tag` | 候选定型版，自动设为 GitHub Pre-release（`make_latest: false`），不污染正式更新源补丁基线。 |
-| 正式版（Stable） | `X.Y.Z` | `bun run version stable --tag` | 去掉预发布后缀；CI 自动基于上一正式版生成增量 `.patch`、签名更新清单，设为 `latest` Release，并推送到主更新源和 GitHub 备源。 |
+| 开发版（Dev） | `X.Y.Z-dev.N` | `bun run version dev [--tag]` | 本机开发或内测构建，界面标识为“内测开发版”；推送标签时自动构建全平台、生成增量 `.patch`、签名更新清单，发布为 GitHub Pre-release 并推送到更新源。 |
+| 内测 / 公测（Alpha / Beta） | `X.Y.Z-alpha.N`<br>`X.Y.Z-beta.N` | `bun run version alpha [--tag]`<br>`bun run version beta [--tag]` | 进入 Beta 即功能冻结；推送标签或运行工作流时构建全平台安装包与增量 `.patch`、签名更新清单，发布为 GitHub Pre-release 并推送到更新源。 |
+| 候选版（RC） | `X.Y.Z-rc.N` | `bun run version rc --tag` | 候选定型版，自动设为 GitHub Pre-release（`make_latest: false`），生成增量 `.patch`、签名更新清单并推送到更新源。 |
+| 正式版（Stable） | `X.Y.Z` | `bun run version stable --tag` | 去掉预发布后缀；CI 自动基于上一版生成增量 `.patch`、签名更新清单，设为 `latest` Release，并推送到主更新源和 GitHub 备源。 |
 
 开启下一版本周期时，可执行 `bun run version patch`、`bun run version minor` 或 `bun run version major`（默认进入对应版本的 `-dev.1`，也可追加 `stable` 等阶段名如 `bun run version patch stable`）。
 
 **通过版本标签自动发布**
 
-发布直接使用现有提交上的 `vX.Y.Z`（或预发布标签 `vX.Y.Z-rc.N`）标签，无需 Git Flow 或 release 分支。
+发布直接使用现有提交上的 `vX.Y.Z`（或预发布标签 `vX.Y.Z-(dev|alpha|beta|rc).N`）标签，无需 Git Flow 或 release 分支。
 
 1. 提交要发布的代码，在 SourceTree 中选中该提交，点击 **标签**。
 2. 填写完整标签名，例如 `v2.0.0`，确认标签指向要发布的提交。
@@ -359,7 +359,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 | macOS Intel | DMG | `stable-macos-x64-*` |
 | macOS Apple Silicon | DMG | `stable-macos-arm64-*` |
 
-各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、正式版的更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
+各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
 
 **更新源与签名**
 
@@ -383,9 +383,9 @@ bun run sign:update --generate ~/codaUpdateSigning.pem
 
 命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到仓库 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名在 Release 工作流中单独执行，私钥只注入签名步骤，不进入三个平台的构建任务；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
 
-**正式版推送到更新源**
+**推送到更新源**
 
-正式版在 Release 工作流中签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止：
+Release 工作流在签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止：
 
 | 名称 | 类型 | 内容 |
 | --- | --- | --- |
