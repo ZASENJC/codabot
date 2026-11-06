@@ -52,7 +52,7 @@
 ## 关键约定
 
 - 仅使用 Vue 3 与原生语义元素，不引入 Element Plus、TDesign 或任何第三方 UI 组件库，样式共用 `--ui*` 语义 token，对话框具备焦点锁定与 `Esc` 关闭，移动端（`<= 760px`）改为底部弹层（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)）。
-- 账户中心总览直接在 `https://auth.toneagent.app` 根路径 `/` 提供，子页面在 `/sso/` 下，但 SSO Origin 固定为根域名，不得把 `/sso/` 页面路径作为 Origin（见 [`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
+- 账户中心总览直接在 `https://auth.codabot.app` 根路径 `/` 提供，子页面在 `/sso/` 下，但 SSO Origin 固定为根域名，不得把 `/sso/` 页面路径作为 Origin（见 [`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
 
 ## 相关文档
 

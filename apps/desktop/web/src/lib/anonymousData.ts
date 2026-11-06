@@ -139,7 +139,7 @@ export function registerAnonymousData() {
       agent,
     };
     void axios
-      .post("https://api.toneagent.app/web/telemetry/report", data, {
+      .post("https://api.codabot.app/web/telemetry/report", data, {
         adapter: "fetch",
         fetchOptions: { keepalive: true, referrerPolicy: "no-referrer" },
         withCredentials: false,

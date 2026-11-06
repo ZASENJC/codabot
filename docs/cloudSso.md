@@ -297,7 +297,7 @@ SSO 不承担项目、素材、任务、对话等工作台业务。轻量工作�
 - 文本、媒体、音乐生成与模型目录全部改为调用 SSO `/v1`；删除桌面直连站点的路径与本机站点会话。
 - DSH 账号模型：本机随机端口转发时附加当前 Access Token 并转发到 SSO `/v1`，DSH 只拿到本机临时凭据。受管实例的有效模型配置与选择入口只允许 `coda`；不导入本机供应商 Key、`.credentials.yaml`、`.env` 或原供应商模型配置，发送消息时显式选用当前账号授权模型，阻止通过历史会话或其他 Provider 绕过网关。
 - 桌面访问工作台的受限代理 `cloudFetch` 改为携带 `aud="codaWorkbench"` 的 Access Token，动作白名单不变。
-- 桌面构建时显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.toneagent.app` 与 `CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.toneagent.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.toneagent.app`；账户中心总览直接在 `https://auth.toneagent.app/`（不跳转），钱包、安全与管理子页面在 `/sso/` 下，`/sso/` 不是 API 前缀。站点列表使用 `https://auth.toneagent.app/api/sso/sites/list`，OIDC issuer 为 `https://auth.toneagent.app/oidc`，`/v1` 请求发往网关地址。旧地址 `https://toneagent.app` 只跳转到 `auth.toneagent.app`，旧 issuer 签发的令牌失效，需要重新登录。不再使用 beroDE 的旧 `toneagenttest.aitreez.com` 地址。
+- 桌面构建时显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app` 与 `CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`；账户中心总览直接在 `https://auth.codabot.app/`（不跳转），钱包、安全与管理子页面在 `/sso/` 下，`/sso/` 不是 API 前缀。站点列表使用 `https://auth.codabot.app/api/sso/sites/list`，OIDC issuer 为 `https://auth.codabot.app/oidc`，`/v1` 请求发往网关地址。旧 issuer 签发的令牌失效，需要重新登录。不再使用旧域名。
 
 ## 14. NewAPI 站点使用 SSO 登录（严格租户隔离）
 
@@ -361,8 +361,8 @@ SSO 不承担项目、素材、任务、对话等工作台业务。轻量工作�
 
 | 服务 | 变量 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `apps/sso/server` | `CODA_SSO_ORIGIN` | 是 | 对外公共 HTTPS Origin（如 `https://auth.toneagent.app`） |
-| `apps/sso/server`、`apps/gateway`、`apps/lite/server` | `CODA_GATEWAY_ORIGIN` | 可选 | 网关 `/v1` 对外 HTTPS Origin（如 `https://gateway.toneagent.app`），未设置时与 `CODA_SSO_ORIGIN` 同源；网关进程按它校验 `/v1` 的 Host 与 Origin |
+| `apps/sso/server` | `CODA_SSO_ORIGIN` | 是 | 对外公共 HTTPS Origin（如 `https://auth.codabot.app`） |
+| `apps/sso/server`、`apps/gateway`、`apps/lite/server` | `CODA_GATEWAY_ORIGIN` | 可选 | 网关 `/v1` 对外 HTTPS Origin（如 `https://gateway.codabot.app`），未设置时与 `CODA_SSO_ORIGIN` 同源；网关进程按它校验 `/v1` 的 Host 与 Origin |
 | `apps/sso/server` | `CODA_SSO_HOST` / `CODA_SSO_PORT` | 可选 | 监听地址与端口，默认 `0.0.0.0` / `3010` |
 | `apps/gateway` | `CODA_GATEWAY_HOST` / `CODA_GATEWAY_PORT` | 可选 | 网关监听地址与端口，默认 `0.0.0.0` / `3020`；其余变量与 SSO 共用：`CODA_SSO_SECRET`、`CODA_SSO_ORIGIN`、`CODA_SSO_TRUSTED_PROXIES`、站点 Origin/名称/模型声明与 `CODA_CLOUD_DOWNLOAD_ORIGINS` |
 | `apps/gateway` | `CODA_GATEWAY_DATABASE_URL` | 是 | 以 `codaGateway` 角色连接 SSO 数据库的连接串（§17.6）；不得复用 `CODA_SSO_DATABASE_URL`，超级用户、表所有者或能读取 SSO 私密列的角色会被拒绝启动 |
@@ -439,12 +439,12 @@ SSO 不承担项目、素材、任务、对话等工作台业务。轻量工作�
 
 同 Origin 部署下，反向代理将 `/oidc/`、`/api/sso/`、`/sso/` 转发至 `apps/sso/server`（如 `127.0.0.1:3010`），`/v1/` 转发至 `apps/gateway`（如 `127.0.0.1:3020`），其余路径转发至冻结工作台 `apps/desktop/server`（如 `127.0.0.1:3000`）。将 `CODA_SSO_TRUSTED_PROXIES`（SSO 与网关共用）设为 Express 实际接收到连接的代理地址：原生同机代理通常为 `127.0.0.1/32,::1/128`，Docker 端口映射下可能是专用网络网关地址，应按实际连接核对并仅信任该入口。不得无条件信任全部代理；可信入口必须覆盖 `X-Forwarded-For` 为自己确认的 `$remote_addr`，不追加客户端自带的值，以保证限流与审计使用真实来源。Host 校验始终使用配置的公共 Origin，不依赖转发 Host/Proto。
 
-网关使用独立域名时（设置 `CODA_GATEWAY_ORIGIN=https://gateway.toneagent.app`），另建一个 `server_name gateway.toneagent.app` 的站点，只将 `location ^~ /v1/` 按下例同样的头部转发到 `apps/gateway`；`auth.toneagent.app` 上的 `/v1/` 会被网关的 Host 校验拒绝，可从该站点移除。
+网关使用独立域名时（设置 `CODA_GATEWAY_ORIGIN=https://gateway.codabot.app`），另建一个 `server_name gateway.codabot.app` 的站点，只将 `location ^~ /v1/` 按下例同样的头部转发到 `apps/gateway`；`auth.codabot.app` 上的 `/v1/` 会被网关的 Host 校验拒绝，可从该站点移除。
 
 ```nginx
 server {
   listen 443 ssl http2;
-  server_name auth.toneagent.app;
+  server_name auth.codabot.app;
   ssl_certificate /etc/nginx/tls/fullchain.pem;
   ssl_certificate_key /etc/nginx/tls/privkey.pem;
 
@@ -526,7 +526,7 @@ ACT：网关仍持有主密钥以解封数据库存储密钥，签名私钥等 S
   - 构建使用 `gemini-4-argon` 生成实现，审查使用 `gpt-6-astra`；OIDC 生命周期、规格计价与账务锁、媒体恢复、音乐伙伴、支付、管理配置和独立部署的所提交静态审查范围均已有通过结论。工作台/SSO 解耦首轮静态审查指出旧 relay 阻断未覆盖后台调度与执行入口；修复后的复审请求收到 HTTP 429，尚未完成复审。临时 SQLite 手动验证覆盖了各一条 `queued` 和 `unknown` 音乐任务：启动后调度表为空，状态结果中的 `code` 为 409，手动恢复抛出状态 409；出站回调替身未被调用。这些结果不证明真实 HTTP 状态码或实际出站门控已验证。静态审查不替代下列未执行的功能验收。
   - 全仓工作区包（含 `apps/sso/server`、`apps/sso/web`、`apps/desktop/server`、`apps/lite/web`、`apps/desktop/web`、`apps/desktop/shell`、`packages/identity`、`packages/music`、`packages/providers`、`packages/dshHarness` 等）的 `bun run typecheck` 通过；SSO 与工作台路由表已重新生成。
   - `apps/sso/server`、`apps/sso/web`、`apps/lite/web`、`apps/desktop/server`、`apps/desktop/web`、`packages/dshHarness`、`packages/mcp`、`build:tools`、`build:ext` 生产构建通过。
-  - macOS Apple Silicon 完整桌面构建在显式将 Rustup 的 `~/.cargo/bin` 放到本次命令 `PATH` 首位、并设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 后通过，生成 DMG 和完整更新包。随后安装到本机 `/Applications/toneagent.app`，真实窗口已显示项目首页及原有项目，本机首页返回 HTTP 200；指定生产测试地址的未登录账号状态接口返回 503。此结果不代表登录后功能通过。
+  - macOS Apple Silicon 完整桌面构建在显式将 Rustup 的 `~/.cargo/bin` 放到本次命令 `PATH` 首位、并设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 后通过，生成 DMG 和完整更新包。随后安装到本机 `~/Applications/Coda Bot.app`，真实窗口已显示项目首页及原有项目，本机首页返回 HTTP 200；指定生产测试地址的未登录账号状态接口返回 503。此结果不代表登录后功能通过。
   - 本机独立 Docker Compose 项目 `codassotest` 已启动 SSO 与 PostgreSQL 16，绑定 `127.0.0.1:3310`，健康检查通过；状态、SSO 页面与 OIDC 发现文档返回 HTTP 200，未登录管理接口返回 401。该实例尚未配置真实邮件、Turnstile 或真实站点 B，公开注册保持关闭。
   - 已在本机 Chromium 登录态下验证账户概览、钱包、安全页面及后台多个模块的 URL 切换；后台深链接刷新保持模块，浏览器前进后退、旧钱包返回地址和退出确认取消正常。排版整理后已复查桌面端用户、积分、模型、支付、账户概览与钱包页面，并在窄屏视口下核验账户页、后台折叠导航的呈现及表格横向滚动。未验证真实支付和一次性密钥弹窗的导航拦截；窄屏折叠菜单的展开交互尚未完成核验。
   - 本机测试库已应用 `m014ChannelAccessToken`，`channels.sealedAccessToken` 已创建；Chromium 已核验五类侧栏、渠道访问令牌输入、渠道启用开关状态切换及注册配置弹层。真实 AITREEZ 访问令牌读取初次因本机代理将域名解析为 `198.18.0.0/15` fake-ip、触发 SSRF 保留地址拦截而返回 503；仅在本机测试 Compose 中为该域名设置 DoH 核实地址的精确映射后，真实目录预览成功返回 169 个模型、6 个大分类与 22 个计费分组，未放宽生产 SSRF 规则。模型价格与渠道绑定的最终写入未代替管理员执行。
