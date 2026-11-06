@@ -105,7 +105,10 @@ for (const name of names) {
 mkdirSync(releasesDir, { recursive: true });
 mkdirSync(releaseDir);
 try {
-  for (const name of [...names, manifestName]) copyFileSync(join(artifactDir, name), join(releaseDir, name));
+  for (const name of [...names, manifestName]) {
+    const targetName = name.endsWith(".dmg") ? name.replace(/^stable-/, "") : name;
+    copyFileSync(join(artifactDir, name), join(releaseDir, targetName));
+  }
 } catch (error) {
   if (dirname(realpathSync(releaseDir)) !== realpathSync(releasesDir)) throw new Error("拒绝清理发布目录以外的路径。", { cause: error });
   rmSync(releaseDir, { recursive: true });
