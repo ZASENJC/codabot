@@ -8,7 +8,7 @@ on:
         description: 构建平台
         type: choice
         default: windowsX64
-        options: [windowsX64, macArm64, macX64, androidArm64, all]
+        options: [windowsX64, macArm64, androidArm64, all]
       ref:
         description: 代码分支、标签或提交；签名构建要求与所选工作流版本为同一提交
         type: string
@@ -101,7 +101,6 @@ jobs:
           const targets = [
             { target: "windowsX64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/desktop/releases" },
             { target: "macArm64", os: "macos-15", platform: "darwin", arch: "arm64", releaseFolder: "build/desktop/releases/macArm64" },
-            { target: "macX64", os: "macos-15-intel", platform: "darwin", arch: "x64", releaseFolder: "build/desktop/releases/macX64" },
             { target: "androidArm64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/mobile/releases" },
           ];
           const selected = process.env.buildTarget || "all";
@@ -174,15 +173,8 @@ jobs:
         run: cargo install wasm-bindgen-cli --version 0.2.105 --locked
       - name: 安装依赖
         run: bun install --frozen-lockfile
-      - name: 安装 Intel Mac 兼容 SDK
-        if: matrix.target == 'macX64'
-        working-directory: compat/macIntel
-        run: bun install --frozen-lockfile
-      - name: 编译 macOS 13 Intel 原生 SDK
-        if: matrix.target == 'macX64'
-        run: bun compat/macIntel/prepareNative.ts
       - name: 准备 Electrobun SDK
-        if: matrix.target != 'macX64' && matrix.target != 'androidArm64'
+        if: matrix.target != 'androidArm64'
         run: bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
       - name: 准备 macOS ARM 安装器
         if: matrix.target == 'macArm64'
