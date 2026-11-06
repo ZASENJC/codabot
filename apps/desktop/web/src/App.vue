@@ -46,7 +46,7 @@
       </div>
       <template #footer>
         <el-button @click="installFailureVisible = false">稍后</el-button>
-        <el-button tag="a" type="primary" :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <el-button v-if="installFailure.downloadUrl" tag="a" type="primary" :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
       </template>
     </el-dialog>
   </el-config-provider>
