@@ -21,11 +21,17 @@ const version = config.app.version;
 if (process.argv.length > (setup ? 3 : 2)) throw new Error("用法：bun compat/ohos/build.ts [setup]");
 if (process.platform !== "win32") throw new Error("当前 OHOS 打包使用 Windows DevEco Studio SDK。");
 if (!["arm64-v8a", "x86_64"].includes(abi)) throw new Error("ohosArch 必须为 arm64-v8a 或 x86_64。");
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("OHOS 版本号必须为 X.Y.Z。");
-const [major, minor, patch] = version.split(".").map(Number);
-const versionCode = major * 1000000 + minor * 1000 + patch;
-if (![major, minor, patch].every(Number.isSafeInteger) || minor > 999 || patch > 999 || versionCode <= 0 || versionCode > 2147483647) {
-  throw new Error("OHOS 版本号超出 versionCode 范围，minor 和 patch 必须为 0–999。");
+const versionMatch = /^(\d+)\.(\d+)\.(\d+)(?:-(dev|alpha|beta|rc)\.([1-9]\d*))?$/.exec(version);
+if (!versionMatch) throw new Error("OHOS 版本号必须为 X.Y.Z 或 X.Y.Z-(dev|alpha|beta|rc).N。");
+const major = Number(versionMatch[1]);
+const minor = Number(versionMatch[2]);
+const patch = Number(versionMatch[3]);
+const stage = (versionMatch[4] ?? "stable") as "dev" | "alpha" | "beta" | "rc" | "stable";
+const stageSequence = versionMatch[5] ? Number(versionMatch[5]) : 0;
+const stageOrder = { dev: 0, alpha: 1, beta: 2, rc: 3, stable: 4 } as const;
+const versionCode = major * 100000000 + minor * 1000000 + patch * 10000 + stageOrder[stage] * 1000 + stageSequence;
+if (![major, minor, patch, stageSequence].every(Number.isSafeInteger) || major > 20 || minor > 99 || patch > 99 || stageSequence > 999 || versionCode <= 0 || versionCode > 2100000000) {
+  throw new Error("OHOS 版本号的 major<=20、minor<=99、patch<=99、预发布序号<=999，生成的 versionCode 必须在 1–2100000000 内。");
 }
 for (const path of [node, hvigor, ohpm, join(sdk, "toolchains/lib/hap-sign-tool.jar"), runtimePath, join(nodeHeaders, "node.h"), join(buildRoot, "runtime/nodeLicense.txt")]) {
   if (!existsSync(path)) throw new Error(`找不到 ${path}。请安装 DevEco Studio，并显式执行 bun run --cwd compat/ohos setup。`);
