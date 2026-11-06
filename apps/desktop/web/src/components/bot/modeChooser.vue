@@ -23,7 +23,7 @@
       @focus="focus = 'Harness'"
       @click="pick('harness')">
       <span class="halfContent">
-        <span class="heroTile" aria-hidden="true"><icon-layout-grid :size="56" stroke="1.5" /></span>
+        <workMark class="heroTile" size="var(--heroSize)" />
         <span class="heroText"><strong>Work</strong><span class="tagline">沉浸式个人工作台</span></span>
       </span>
     </button>
@@ -33,7 +33,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
-import { IconLayoutGrid } from "@tabler/icons-vue";
 import bg from "@/pages/hello/bg.vue";
 import { reducedMotion } from "@/pages/home/dockMotion";
 import { chooseMode, type AppMode } from "@/lib/appMode";
@@ -41,6 +40,7 @@ import { enterMode } from "@/lib/modeRoute";
 import { isMacWindow } from "@/lib/platform";
 import botAvatar from "./botAvatar.vue";
 import { setModeOrigin } from "./modeMotion";
+import workMark from "./workMark.vue";
 
 // 首次进入首页时左右各一半让用户选模式（窄屏上下各一半）；指向哪边，哪边展开，选中后铺满全屏再进入。
 const focus = ref<"Bot" | "Harness">();
@@ -162,18 +162,7 @@ async function pick(mode: AppMode) {
 
   .heroFace, .heroTile { position: relative; }
 
-  .heroTile {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--heroSize);
-    height: var(--heroSize);
-    border-radius: var(--uiRadiusLg);
-    background: var(--uiMaterialGlass);
-    box-shadow: var(--uiShadowFloat);
-    backdrop-filter: blur(18px);
-    transition: transform 640ms var(--uiEaseSpring);
-  }
+  .heroTile { transition: transform 640ms var(--uiEaseSpring); }
 
   // 指向哪一半：它展开到 62%，内容跟着移到可见区域中央并放大，另一半退暗。
   &.focusBot {

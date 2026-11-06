@@ -1,9 +1,10 @@
 <template>
   <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="refresh" @hide="flyout = []">
     <template #reference>
-      <button type="button" class="userButton" :aria-label="buttonLabel" :title="buttonLabel" aria-haspopup="true" :aria-expanded="open">
+      <button type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel" aria-haspopup="true" :aria-expanded="open">
         <span v-if="initial" aria-hidden="true">{{ initial }}</span>
         <icon-user v-else :size="20" aria-hidden="true" />
+        <span v-if="hasDesktopUpdate" class="updateDot" aria-hidden="true" />
       </button>
     </template>
     <nav class="userMenu" aria-label="用户菜单" @keydown.esc.stop="open = false">
@@ -15,15 +16,21 @@
         :href="entitlement?.rechargeUrl || undefined"
         :target="entitlement?.rechargeUrl ? '_blank' : undefined"
         :rel="entitlement?.rechargeUrl ? 'noopener noreferrer' : undefined"
+        :title="quotaTitle"
+        :aria-label="quotaTitle"
         @click="open = false">
         <icon-gauge :size="18" aria-hidden="true" />
-        <span class="rowLabel">{{ entitlement?.plan.name || "积分" }}</span>
-        <span class="rowValue" :aria-busy="quotaLoading">{{ quotaText }}</span>
+        <span class="rowLabel">{{ userName || "积分" }}</span>
+        <span class="rowValue" :class="{ quotaWindow: quotaNumber }" :aria-busy="quotaLoading">
+          <span v-if="quotaNumber" class="quotaText">{{ quotaNumber }}</span>
+          <template v-else>{{ quotaText }}</template>
+        </span>
         <icon-chevron-right v-if="entitlement?.rechargeUrl" class="rowArrow" :size="16" aria-hidden="true" />
       </component>
-      <button v-if="canConnect" type="button" class="menuRow" @click="openConnect">
+      <button v-if="canConnect" type="button" class="menuRow" :title="hostCapabilities.deviceConnection ? mobileConnectionLabel : undefined" @click="openConnect">
         <icon-devices :size="18" aria-hidden="true" />
         <span class="rowLabel">互联</span>
+        <span v-if="connected" class="rowDot connected" aria-label="已连接" />
       </button>
       <div class="submenuHost" @pointerenter="hoverOpen('support')" @pointerleave="hoverClose('support')">
         <button type="button" class="menuRow" :class="{ hovered: flyout.includes('support') }" aria-haspopup="true" :aria-expanded="flyout.includes('support')" @click="toggleFlyout('support')">
@@ -56,29 +63,39 @@
       <button type="button" class="menuRow" @click="openSettings()">
         <icon-settings :size="18" aria-hidden="true" />
         <span class="rowLabel">设置</span>
+        <span v-if="hasDesktopUpdate" class="rowDot" aria-label="有新版本可用" />
       </button>
-      <template v-if="hostCapabilities.desktopAccount || account.signedIn">
+      <template v-if="hasAccountEntry || isCloudRelay">
         <hr />
+        <a v-if="isCloudRelay" class="menuRow" href="/api/cloud/relay/exit">
+          <icon-logout :size="18" aria-hidden="true" />
+          <span class="rowLabel">断开接力</span>
+        </a>
+        <button v-if="isWeb" type="button" class="menuRow" @click="openAccount">
+          <icon-user :size="18" aria-hidden="true" />
+          <span class="rowLabel">账号</span>
+        </button>
         <button v-if="hostCapabilities.desktopAccount" type="button" class="menuRow" @click="openAccount">
           <icon-arrows-exchange v-if="account.signedIn" :size="18" aria-hidden="true" />
           <icon-login v-else :size="18" aria-hidden="true" />
           <span class="rowLabel">{{ account.signedIn ? "切换用户" : "登录" }}</span>
         </button>
-        <button v-if="account.signedIn" type="button" class="menuRow" :disabled="signingOut" :aria-busy="signingOut" @click="signOut">
+        <button v-if="hostCapabilities.desktopAccount && account.signedIn" type="button" class="menuRow" :disabled="signingOut" :aria-busy="signingOut" @click="signOut">
           <icon-logout :size="18" aria-hidden="true" />
           <span class="rowLabel">{{ signingOut ? "正在退出…" : "退出登录" }}</span>
         </button>
       </template>
     </nav>
   </el-popover>
-  <settings v-if="settingsMounted" v-model="settingsVisible" coda :panel="settingsPanel" @closed="settingsMounted = false" />
-  <!-- 与 Work 首页相同的账号登录弹窗。 -->
-  <el-dialog v-if="hostCapabilities.desktopAccount" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter appendToBody>
+  <!-- Coda 上按需挂载；Work 首页常驻，登录提示等全局事件要能打开它。 -->
+  <settings v-if="settingsMounted || !coda" v-model="settingsVisible" :coda="coda" :panel="settingsPanel" @closed="settingsMounted = false" />
+  <el-dialog v-if="hasAccountEntry" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter appendToBody>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-user /></span>
-      <span :id="titleId" :class="titleClass">账号登录</span>
+      <span :id="titleId" :class="titleClass">{{ isWeb ? "账号" : "账号登录" }}</span>
     </template>
-    <accountPanel v-if="accountVisible" @authenticated="loadAccount" @openProviders="accountVisible = false" />
+    <webAccount v-if="accountVisible && isWeb" />
+    <accountPanel v-else-if="accountVisible" offlineEntry @authenticated="loadAccount" @openProviders="openProviders" />
   </el-dialog>
   <mobileConnect v-if="hostCapabilities.deviceConnection" v-model="connectVisible" />
   <relayDialog v-else-if="isWeb" v-model="connectVisible" />
@@ -97,13 +114,18 @@ import type { SiteEntitlement } from "@coda/identity/types";
 import qqCommunityQr from "@/assets/qqCommunity.png";
 import settings from "@/components/settings/index.vue";
 import accountPanel from "@/components/settings/panels/account.vue";
+import webAccount from "@/components/webAccount.vue";
 import { readAccount, readEntitlement, selectedSite, signOutAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
+import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
 import { isCloudRelay } from "@/lib/platform";
+import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { errorMessage } from "./botState";
 
-// Coda 左下角、模式开关上方的用户按钮：首字显示当前账号，弹层从上到下是积分、互联、支持、设置、切换用户、退出登录。
+// Coda 与 Work 首页左下角、模式开关上方的用户按钮：首字显示当前账号，弹层从上到下是积分、互联、支持、设置、账号（接力中为断开接力）。
 // ACT: 账号资料没有头像字段，只显示名称首字；接口提供头像后在按钮里换成图片。
+// coda：挂在 Coda 页上。Coda 页隐藏保留，两边的菜单不能同时响应全局命令。
+const { coda = false } = defineProps<{ coda?: boolean }>();
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const relayDialog = defineAsyncComponent(() => import("@/pages/home/relayDialog.vue"));
 // ACT: 还没有独立的文档站，先指向仓库里的文档目录；有了公开地址后换掉。
@@ -120,10 +142,13 @@ const settingsVisible = ref(false);
 const settingsPanel = ref<string>();
 const connectVisible = ref(false);
 
-const displayName = computed(() => account.value.user?.displayName || account.value.user?.username || "");
-const initial = computed(() => [...displayName.value.trim()][0]?.toUpperCase() ?? "");
-const buttonLabel = computed(() => displayName.value ? `用户：${displayName.value}` : "用户");
+// 按钮与积分行都显示账号 ID 名称（username）；plan.name 在 NewAPI 站点是用户分组，不作为名称。
+const userName = computed(() => account.value.user?.username || account.value.user?.displayName || "");
+const initial = computed(() => [...userName.value.trim()][0]?.toUpperCase() ?? "");
+const buttonLabel = computed(() => userName.value ? `用户：${userName.value}` : "用户");
 const canConnect = hostCapabilities.deviceConnection || isWeb;
+const connected = computed(() => hostCapabilities.deviceConnection && (deviceHubEnabled.value || mobileConnection.value.online === true));
+const hasAccountEntry = hostCapabilities.desktopAccount || isWeb;
 const showQuota = computed(() => hostCapabilities.desktopAccount && account.value.signedIn);
 // quota 为空表示站点没有提供额度，不是无限额度。
 const quotaText = computed(() => {
@@ -132,6 +157,14 @@ const quotaText = computed(() => {
   const { quota } = entitlement.value;
   return quota ? `${quota.remaining} ${quota.unit}` : "站点未提供";
 });
+// 余额只保留一位小数（截断，不进位），窗口宽度放得下三位整数加一位小数，更长时在窗口里来回滑动。
+const quotaNumber = computed(() => {
+  const remaining = entitlement.value?.quota?.remaining;
+  if (!remaining) return "";
+  const [whole, fraction = ""] = remaining.split(".");
+  return `${whole}.${fraction[0] ?? "0"}`;
+});
+const quotaTitle = computed(() => [userName.value, quotaText.value].filter(Boolean).join("，"));
 
 let accountRequest = 0;
 async function loadAccount() {
@@ -167,8 +200,11 @@ function openSettings(panel?: string) {
   settingsMounted.value = true;
   settingsVisible.value = true;
 }
-// Coda 页隐藏保留，在 Work 时由 Work 的页面打开设置。
-useMenuCommand("settings", () => { if (appMode.value === "bot") openSettings(); });
+useMenuCommand("settings", () => { if (coda === (appMode.value === "bot")) openSettings(); });
+function openProviders() {
+  accountVisible.value = false;
+  openSettings();
+}
 
 // 支持与群聊在右侧展开：指针移入即打开，移出稍等再收起，便于斜向移到子菜单；触屏和键盘点击切换。
 type Flyout = "support" | "community";
@@ -198,6 +234,7 @@ function openConnect() {
   open.value = false;
   connectVisible.value = true;
 }
+defineExpose({ openConnect });
 
 async function signOut() {
   if (signingOut.value) return;
@@ -228,28 +265,19 @@ onBeforeUnmount(() => {
   left: max(var(--uiSpace16), env(safe-area-inset-left));
   bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + 44px + var(--uiSpace8));
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: none;
-  border-radius: var(--uiRadiusFull);
-  // 与模式开关同一套无色玻璃底，不另加颜色。
-  background: var(--uiMaterialGlass);
-  box-shadow: var(--uiShadowFloat);
-  backdrop-filter: blur(16px);
-  color: var(--uiTextPrimary);
   font: inherit;
   font-size: var(--uiFontTitle);
   font-weight: 600;
-  cursor: pointer;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
 
-  &:hover { background: var(--uiFillDefault); transform: scale(1.08); }
-  &:active { transform: scale(0.94); }
-  &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+  .updateDot {
+    position: absolute;
+    top: 2px;
+    inset-inline-end: 2px;
+    width: 9px;
+    height: 9px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiDangerIcon);
+  }
 }
 
 .userMenu {
@@ -305,9 +333,35 @@ onBeforeUnmount(() => {
       color: var(--uiTextSecondary);
       font-size: var(--uiFontBodySm);
       font-variant-numeric: tabular-nums;
+
+      // 等宽数字下 5ch 正好放下“000.0”；更长的数字向左滑到末尾再滑回，放得下时位移为 0、不动。
+      &.quotaWindow {
+        width: 5ch;
+        overflow: hidden;
+        container-type: inline-size;
+        white-space: nowrap;
+
+        // 右对齐放在数字自身：放得下时靠右，超宽时从开头显示，滑动才看得到全部。
+        .quotaText {
+          display: inline-block;
+          min-width: 100%;
+          text-align: right;
+          animation: quotaSlide 6s var(--uiEaseStandard) infinite alternate;
+        }
+      }
     }
 
     .rowArrow { flex-shrink: 0; color: var(--uiTextTertiary); }
+
+    .rowDot {
+      flex-shrink: 0;
+      width: 7px;
+      height: 7px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiDangerIcon);
+
+      &.connected { background: var(--uiSuccessIcon); }
+    }
   }
 
   .submenuHost { position: relative; }
@@ -359,8 +413,14 @@ onBeforeUnmount(() => {
   from { opacity: 0; transform: translateX(-6px); }
 }
 
+// 两端各停一会儿；100cqw 是窗口宽，100% 是数字自身宽。
+@keyframes quotaSlide {
+  0%, 20% { transform: translateX(0); }
+  80%, 100% { transform: translateX(min(0px, calc(100cqw - 100%))); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .userButton { transition: none; }
-  .userMenu .flyout { animation: none; }
+  .userMenu .flyout, .userMenu .menuRow .quotaWindow .quotaText { animation: none; }
 }
 </style>

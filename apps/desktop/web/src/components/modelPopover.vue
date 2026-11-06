@@ -138,7 +138,8 @@ const outputLimit = defineModel<number | undefined>("outputLimit");
 // 主人亲手换了模型或思考强度时触发；打开会话时的回填不算。
 const emit = defineEmits<{ picked: [pick: { modelId: string; thinkingLevel: string }] }>();
 // compact：平时只露出模型图标，指向或聚焦时向右展开显示当前模型，点击打开选择弹层。
-const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean; limits?: boolean }>(), { active: true, disabled: false, compact: false, limits: false });
+// fallback：当前模型不可用时优先换成的模型与思考强度，不算主人亲手选。
+const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean; limits?: boolean; fallback?: { modelId: string; thinkingLevel: string } }>(), { active: true, disabled: false, compact: false, limits: false, fallback: undefined });
 // 侧边详情要挂进本实例的下拉弹层，用唯一类名定位。
 const popperId = `codaModelPopper${useId().replace(/[^\w-]/g, "")}`;
 const tokenStep = 1024;
@@ -228,6 +229,7 @@ function selectHoveredModel() {
   const model = hoveredModel.value;
   if (!model) return false;
   if (readNodeModelId(selectedModel.value) !== model.modelId) {
+    displaced = undefined;
     selectedModel.value = model.modelId;
     reasoningEffort.value = "";
     contextLimit.value = undefined;
@@ -265,12 +267,30 @@ function unpinDetail(event: PointerEvent) {
   if (!detailPanelRef.value?.contains(event.target as Node)) scheduleHideDetail();
 }
 
-// 旧值 ["providerId","modelId"] 规范为模型 ID；不在当前列表里才换成第一个模型。
+// 列表可能只是暂时不全（网关未就绪、登录未恢复）：记下被换掉的模型，它回到列表时换回，主人亲手选过就作废。
+let displaced: { wanted: string; effort: string; shown: string } | undefined;
+
+// 旧值 ["providerId","modelId"] 规范为模型 ID；不在当前列表里才替换，优先调用方给的 fallback，其次第一个模型。
 // 绑定 v-model 时，defineModel 的写入只通知父组件，同一轮里读回的仍是旧值，所以先算出结果，只写一次。
 function normalizeSelectedModel(items: readonly { modelId: string; value: string }[]) {
   const current = readNodeModelId(selectedModel.value);
-  const next = items.length && !items.some(item => item.modelId === current) ? items[0]!.value : current;
-  if (next && next !== selectedModel.value) selectedModel.value = next;
+  const listed = (modelId: string) => items.some(item => item.modelId === modelId);
+  if (displaced?.shown === current && listed(displaced.wanted)) {
+    selectedModel.value = displaced.wanted;
+    reasoningEffort.value = displaced.effort;
+    displaced = undefined;
+    return;
+  }
+  if (!items.length || listed(current)) {
+    if (current && current !== selectedModel.value) selectedModel.value = current;
+    return;
+  }
+  const fallback = props.fallback && listed(props.fallback.modelId) ? props.fallback : undefined;
+  const next = fallback?.modelId ?? items[0]!.value;
+  const wanted = current || props.fallback?.modelId;
+  displaced = wanted ? { wanted, effort: current ? reasoningEffort.value : props.fallback?.thinkingLevel ?? "", shown: next } : undefined;
+  selectedModel.value = next;
+  if (fallback) reasoningEffort.value = fallback.thinkingLevel;
 }
 
 function updateOverflowElement(textEl: HTMLElement | null | undefined) {
@@ -353,6 +373,7 @@ function scheduleHideDetail() {
 }
 
 function handleModelChange(value: string) {
+  displaced = undefined;
   reasoningEffort.value = "";
   contextLimit.value = undefined;
   outputLimit.value = undefined;
