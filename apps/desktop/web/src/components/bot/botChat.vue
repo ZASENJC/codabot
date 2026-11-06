@@ -42,7 +42,7 @@ import conversation from "@/components/agent/conversation.vue";
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import botTimers from "./botTimers.vue";
-import { botRequest, errorMessage, findBot, loadBots, type BotIntro, type BotSummary } from "./botState";
+import { botLastModel, botRequest, errorMessage, findBot, loadBots, type BotIntro, type BotSummary } from "./botState";
 
 // 对话区只有消息与输入框；例行任务和删除由卡牌菜单调用 command()，重命名在卡牌上就地进行。
 const { bot, active } = defineProps<{ bot: BotSummary; active: boolean }>();
@@ -58,8 +58,10 @@ const timersVisible = ref(false);
 const introState = ref<AgentIntro>({});
 // 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的。
 const intro = computed<AgentIntro | undefined>(() => introState.value.greeting || introState.value.loading || introState.value.error ? introState.value : bot.intro);
-// ACT: 启动推荐与页面新建的例行任务用会话最近一次使用的模型（每轮结束后随会话刷新），新会话取第一个可用模型；以后可改为跟随输入框的选择。
-const modelId = computed(() => session.value?.modelId || modelChoices.value[0]?.modelId);
+// ACT: 启动推荐与页面新建的例行任务用会话最近一次选的模型（每轮结束后随会话刷新），新会话沿用主人上次选的，都没有时取第一个可用模型；以后可改为跟随输入框的选择。
+const modelId = computed(() => session.value?.modelId
+  || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
+  || modelChoices.value[0]?.modelId);
 let seenModified = bot.modified;
 let refreshing = false;
 

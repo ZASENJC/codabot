@@ -310,6 +310,7 @@ watch(() => [harnessSession.value, initialized.value, loading.value, historyLoad
   void selectConversation(request.file);
 }, { immediate: true });
 onBeforeUnmount(() => { requestId++; });
+defineExpose({ isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()) });
 
 </script>
 

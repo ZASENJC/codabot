@@ -54,6 +54,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
+import { createEasedFollow } from "@/lib/easedFollow";
 import botCard from "./botCard.vue";
 import { useCardDrag } from "./cardDrag";
 import { bots, byCreation, errorMessage, folderOf, folders, selectedCards, toggleCardSelection, type BotFolder, type BotSummary } from "./botState";
@@ -153,17 +154,17 @@ function scrollSideways(event: WheelEvent) {
   const element = scroller.value;
   if (!element || event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || element.scrollWidth <= element.clientWidth) return;
   event.preventDefault();
-  stopPan();
+  panFollow.stop();
   element.scrollLeft += event.deltaY;
 }
 
 // 鼠标在卡牌栏上左右滑动即平移整排牌：指针在左右留白处对应首尾两端，中间按比例换算，每张牌都够得到，也不会滑出两端。
 // 拖动卡牌时由 cardDrag 在两端滚动；触屏照常手指横滑。
-const panEase = 0.2;
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-let panTarget = 0;
-let panPosition = 0;
-let panFrame = 0;
+const panFollow = createEasedFollow({
+  read: () => scroller.value?.scrollLeft ?? 0,
+  apply: value => { if (scroller.value) scroller.value.scrollLeft = value; },
+  settle: 0.5,
+});
 
 function pan(event: PointerEvent) {
   const element = scroller.value;
@@ -174,30 +175,9 @@ function pan(event: PointerEvent) {
   const style = getComputedStyle(element);
   const start = rect.left + parseFloat(style.paddingLeft);
   const span = Math.max(1, rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
-  panTarget = Math.round(Math.min(1, Math.max(0, (event.clientX - start) / span)) * overflow);
-  if (reducedMotion.matches) {
-    element.scrollLeft = panTarget;
-    return;
-  }
-  if (panFrame) return;
-  panPosition = element.scrollLeft;
-  panFrame = requestAnimationFrame(panStep);
+  panFollow.to(Math.round(Math.min(1, Math.max(0, (event.clientX - start) / span)) * overflow));
 }
-
-// 自己记录小数位置，避免浏览器把 scrollLeft 取整后停不下来。
-function panStep() {
-  const element = scroller.value;
-  panPosition += (panTarget - panPosition) * panEase;
-  if (Math.abs(panTarget - panPosition) < 0.5) panPosition = panTarget;
-  if (element) element.scrollLeft = panPosition;
-  panFrame = element && panPosition !== panTarget ? requestAnimationFrame(panStep) : 0;
-}
-
-function stopPan() {
-  cancelAnimationFrame(panFrame);
-  panFrame = 0;
-}
-onBeforeUnmount(stopPan);
+onBeforeUnmount(panFollow.stop);
 
 // 离场的牌先固定在原位再脱离排版，其余的牌平滑补位。
 function pinLeaving(element: Element) {
