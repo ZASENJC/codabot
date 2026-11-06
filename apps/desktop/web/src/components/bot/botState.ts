@@ -11,7 +11,7 @@ export type BotTimer = {
 };
 export type BotIntro = { greeting: string; suggestions: string[] };
 export type BotSummary = {
-  file: string; name: string; modified: string; preview: string; running: boolean;
+  file: string; storeId: string; name: string; modified: string; preview: string; running: boolean;
   intro?: BotIntro; members?: string[]; timers: BotTimer[];
   // 默认 Coda：每台设备唯一，无法删除，头像是固定的形象。
   isDefault?: boolean;

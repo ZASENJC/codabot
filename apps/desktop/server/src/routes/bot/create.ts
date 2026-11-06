@@ -27,6 +27,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const { file } = await u.agent.createAgentConversation(home, undefined, modelId ? { modelId, thinkingLevel } : undefined);
   const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
   await u.agent.renameAgentSession(home, path, name);
+  await u.bot.ensureBotDirectory(home, file);
   // 群聊用成员的头像；单个 Coda 随机分一个现有 Coda 里用得最少的形象头像。
   await u.bot.updateBotRegistry(home, registry => {
     registry.bots[file] = members ? { members, timers: [] } : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), timers: [] };

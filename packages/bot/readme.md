@@ -16,9 +16,9 @@
   - `apps/desktop/web`（`src/components/bot/*`、`src/components/agent/toolMessage.vue`）：渲染授权卡选项、Bot 协作与工作台工具进度展示。
 - **明确不做**：
   - 不读写磁盘、不访问网络，也不导入任何 `apps/*` 模块。
-  - 不直接维护 `~/Coda` 工作区、`bots.json` 登记文件、例行任务定时器或会话文件锁（由宿主 `apps/desktop/server/src/utils/bot` 负责）。
+  - 不直接维护 `~/.coda` 工作区、`cd-<uuid>` 专属目录、`bots.json` 登记文件、例行任务定时器或会话文件锁（由宿主 `apps/desktop/server/src/utils/bot` 负责）。
   - 不另建 Agent 运行时；会话执行由宿主复用内置 Agent 的 `run()` 并注入 `profile` 完成。
-  - 不允许宿主或插件放宽 `toolsForSender()` 的主人专属工具边界（`listProjects`、`openInHarness`、`workbench`、`listBots`、`readBotChat`、`messageBot`、`routine`、`bash`、`otherAgentMemory`）与 `reviewToolCall()` 的授权审查结论（权限模式只能由主人在页面上切换）。
+  - 不允许宿主或插件放宽 `toolsForSender()` 的主人专属工具边界（`listProjects`、`openInHarness`、`workbench`、`listBots`、`readBotChat`、`messageBot`、`copyBotFile`、`routine`、`bash`、`otherAgentMemory`）与 `reviewToolCall()` 的授权审查结论（权限模式只能由主人在页面上切换）。
 
 ## 常用命令
 

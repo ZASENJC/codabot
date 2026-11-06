@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { mkdir, realpath, writeAtomic } from "@coda/file";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { mkdir, realpath, rename, stat, writeAtomic } from "@coda/file";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, botToolGroups, buildBotSystemPrompt, formatRelayMessage, memoryAccess, toolsForSender, type MemoryScope } from "@coda/bot";
+import { appOwner, botSharedDirectory, botStoreId, botToolGroups, buildBotSystemPrompt, formatRelayMessage, memoryAccess, toolsForSender, type MemoryScope } from "@coda/bot";
 import { runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
@@ -62,17 +63,35 @@ function botMemory(bot: BotSummary, bots: BotSummary[], options: BotRunOptions):
   };
 }
 
-// Coda 的工作区（~/Coda）：会话、登记与它做的文件都在这里，访问规则见 resolveWorkspace；不登记为最近项目。
-// 清单只为复用会话与模型运行时（离线桌面身份，不绑定账号），首次使用时创建，不覆盖已有清单。
+// Coda 的顶层工作区（~/.coda）：会话、登记、shared/ 共享目录及各 Coda 的 cd-<uuid> 专属文件夹都在这里，访问规则见 resolveWorkspace；不登记为最近项目。
+// 清单只为复用会话与模型运行时（离线桌面身份，不绑定账号），首次使用时创建，不覆盖已有清单；若旧 ~/Coda 存在且 ~/.coda 尚未创建，自动迁移。
 export async function botHome() {
   const directory = botHomeDirectory();
+  const exists = await stat(directory).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
+  if (!exists) {
+    const legacy = resolve(homedir(), "Coda");
+    const legacyExists = await stat(join(legacy, "bots.json")).then(() => true, () => false)
+      || await stat(join(legacy, ".agent")).then(() => true, () => false);
+    if (legacyExists) await rename(legacy, directory).catch(() => {});
+  }
   await mkdir(directory, { recursive: true });
+  await mkdir(join(directory, botSharedDirectory), { recursive: true });
   const manifest = parseProjectManifest({
     formatVersion: 1, projectId: randomUUID(), origin: "desktop", siteId: null, userId: null, canvas: "工作台1.json", assets: [],
   });
   await writeAtomic(join(directory, ".coda.json"), `${JSON.stringify(manifest, null, 2)}\n`, { exclusive: true, mode: 0o644 })
     .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
   return realpath(directory);
+}
+
+export async function ensureBotDirectory(home: string, file: string) {
+  const storeId = botStoreId(file);
+  const directory = join(home, storeId);
+  await mkdir(directory, { recursive: true });
+  return { storeId, directory };
 }
 
 export async function findBot(home: string, file: string) {
@@ -83,17 +102,18 @@ export async function findBot(home: string, file: string) {
 }
 
 // 应用内对话固定是本机主人；人设为空时使用核心内置人设。会话名称是 bot 的身份，群聊另带成员。
-// bot 直接用已启用的插件工具在自己的工作区干活（会话、清单与登记只读），每次调用都经自动审查。
+// bot 直接用已启用的插件工具在自己的专属文件夹（~/.coda/cd-<uuid>）和共享目录（~/.coda/shared）干活，每次调用都经自动审查。
 export async function createBotProfile(home: string, file: string, options: BotRunOptions): Promise<AgentProfile> {
   const internal = [join(home, ".agent"), join(home, ".coda.json"), join(home, "bots.json")];
-  const [{ bot, bots }, persona, plugins] = await Promise.all([
-    findBot(home, file), readDocument("persona"), createAgentTools(home, undefined, options.question, false, internal),
+  const [{ bot, bots }, persona, { storeId, directory: botDirectory }] = await Promise.all([
+    findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file),
   ]);
+  const plugins = await createAgentTools(home, undefined, options.question, false, internal, storeId);
   const members = bot.members && bots.filter(item => bot.members!.includes(item.file)).map(item => item.name);
   const depth = options.depth ?? 0;
   const tools = [
     ...plugins,
-    createShellTool(home),
+    createShellTool(botDirectory),
     createOtherMemoryTool(),
     ...createHarnessTools(options),
     ...(options.workbench ? [createWorkbenchTool({ resolveDirectory: options.resolveDirectory, bridge: options.workbench })] : []),
@@ -118,7 +138,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     onCompaction: isMemoryEnabled() && !options.relay ? summary => {
       extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
     } : undefined,
-    systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, members, isDefault: bot.isDefault, room: options.room?.name }, pinned }),
+    systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, storeId, members, isDefault: bot.isDefault, room: options.room?.name }, pinned }),
     tools: reviewTools(toolsForSender(tools, appOwner), options.question, intent),
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。
     onOwnerMessage: (content: string) => { if (content.trim()) intent.words.push(content); },

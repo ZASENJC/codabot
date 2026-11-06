@@ -8,6 +8,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.list]: ["查看", "其他 Coda"],
   [botTools.read]: ["读取", "对话"],
   [botTools.message]: ["等", "回复"],
+  [botTools.copy]: ["复制", "文件"],
   [botTools.routine]: ["设置", "例行任务"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
