@@ -35,6 +35,7 @@ const releaseDir = join(releasesDir, version);
 const artifactDir = resolve(projectDir, desktopConfig.build.artifactFolder);
 const prefix = `stable-${platform}-${process.arch}`;
 const manifestName = `${prefix}-update.json`;
+const expectedArchive = `${prefix}-${desktopConfig.app.name.replace(/\s+/g, "")}${isMac ? ".app" : ""}.tar.zst`;
 const releaseBaseUrl = desktopConfig.release.baseUrl.replace(/\/+$/, "");
 const manifestUrl = releaseBaseUrl ? `${releaseBaseUrl}/${manifestName}` : "";
 if (existsSync(releaseDir)) throw new Error(`版本已保留，请使用新版本号：${releaseDir}`);
@@ -53,7 +54,7 @@ if (!values.initial) {
     throw new Error("无法读取上一版本，请检查更新地址与网络；为避免漏打补丁，已停止构建。", { cause: error });
   }
 }
-const initial = values.initial || (values.auto && previousResponse?.status === 404);
+let initial = values.initial || (values.auto && previousResponse?.status === 404);
 let previousHash: string | undefined;
 if (!initial) {
   if (!previousResponse?.ok) {
@@ -76,11 +77,19 @@ if (!initial) {
   if (typeof archive !== "string" || !archive.startsWith(`${prefix}-`) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.zst$/.test(archive)) {
     throw new Error("更新清单的归档名称无效。");
   }
-  previousHash = previous.hash;
   if (Bun.semver.order(version.replace("-dev.", "-0."), previous.version.replace("-dev.", "-0.")) <= 0) {
     throw new Error(`新版本 ${version} 必须高于服务器版本 ${previous.version}。`);
   }
-  console.log(`构建增量更新：${previous.version} → ${version}`);
+  if (archive !== expectedArchive) {
+    if (!values.auto) {
+      throw new Error(`更新清单的归档名称（${archive}）与当前应用（${expectedArchive}）不一致，请使用 --initial 或 --auto。`);
+    }
+    initial = true;
+    console.log(`远程基线归档（${archive}）与当前应用（${expectedArchive}）不一致，改按首次完整版本构建：${version}`);
+  } else {
+    previousHash = previous.hash;
+    console.log(`构建增量更新：${previous.version} → ${version}`);
+  }
 } else {
   console.log(`构建首次完整版本：${version}，不生成增量补丁。`);
 }
