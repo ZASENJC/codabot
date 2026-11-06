@@ -10,11 +10,32 @@
         <div v-if="hostCapabilities.desktopAccount" class="mobileGroup">
           <button type="button" class="mobileRow accountRow" @click="emit('openPanel', 'account')">
             <span class="accountAvatar">{{ initial }}</span>
-            <span class="rowText"><strong>{{ account.user?.displayName || account.user?.username || "登录" }}</strong><small v-if="account.user?.email">{{ account.user.email }}</small></span>
+            <span class="rowText">
+              <strong>{{ account.user?.displayName || account.user?.username || "登录账号（Coda / AITREEZ / 🍑Code）" }}</strong>
+              <small v-if="account.user?.email">{{ account.user.email }}</small>
+              <small v-else-if="!account.signedIn">已登录默认使用账号接力（仅限站点模型）；未登录可配对连接并使用自定义模型</small>
+            </span>
             <icon-chevron-right :size="20" />
           </button>
           <button v-if="account.signedIn" type="button" class="mobileRow" @click="emit('openPanel', 'account')"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span><icon-chevron-right :size="20" /></button>
-          <button type="button" class="mobileRow" @click="emit('openPanel', 'providers')"><span class="rowText">模型供应商</span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'providers')">
+            <span class="rowText">
+              <strong>模型供应商</strong>
+              <small>{{ mobileConnection.mode === "remote" && mobileConnection.kind === "relay" ? "当前账号接力中，仅允许使用账号站点模型" : "本机独立运行或配对连接时可使用自定义供应商模型" }}</small>
+            </span>
+            <icon-chevron-right :size="20" />
+          </button>
+        </div>
+        <div v-else class="mobileGroup">
+          <button type="button" class="mobileRow accountRow" @click="emit('connect')">
+            <span class="accountAvatar">{{ initial }}</span>
+            <span class="rowText">
+              <strong>{{ account.user?.displayName || account.user?.username || "电脑端未登录账号" }}</strong>
+              <small>{{ account.signedIn ? `${account.user?.email ? `${account.user.email} · ` : ""}已同步电脑端登录状态` : "当前使用所连接电脑的模型配置" }}</small>
+            </span>
+            <icon-chevron-right :size="20" />
+          </button>
+          <div v-if="account.signedIn" class="mobileRow"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span></div>
         </div>
         <h2>Coda</h2>
         <div class="mobileGroup">
@@ -55,7 +76,7 @@ import { ElMessage } from "element-plus";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
 import { hostCapabilities } from "@/lib/host";
-import { mobileConnection } from "@/lib/mobile";
+import { fetchAccountDevices, mobileConnection, type AccountRelayDevice } from "@/lib/mobile";
 import { saveSettings, settings, uiSettings, updateUiSettings } from "@/stores/settings";
 
 defineProps<{ panel?: string }>();
@@ -67,28 +88,49 @@ const aboutPanel = defineAsyncComponent(() => import("@/components/settings/pane
 const titles: Record<string, string> = { account: "账号", providers: "模型供应商", personalization: "个性化", appearance: "外观", permissions: "权限", about: "关于 Coda" };
 const themes = [{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "system", label: "跟随系统" }];
 const account = ref<DesktopAccount>({ enabled: true, signedIn: false });
+const accountDevices = ref<AccountRelayDevice[]>([]);
 const quota = ref("");
 const failure = ref("");
 const saving = ref(false);
 let generation = 0;
 const initial = computed(() => [...(account.value.user?.displayName || account.value.user?.username || "C")][0]);
 const mode = computed(() => parsePermissionMode(settings.value.botPermissionMode));
+const onlineDevices = computed(() => accountDevices.value.filter(item => item.online));
 const connectionDescription = computed(() => {
   const connection = mobileConnection.value;
-  if (connection.mode !== "remote") return "未连接 · 当前使用本机账号或供应商模型对话";
-  return `${connection.name || "电脑"} · ${connection.online ? "已直连电脑后端" : "离线"}`;
+  if (connection.mode !== "remote") {
+    if (connection.pairedConnection) {
+      return `已保存配对「${connection.pairedConnection.name}」· 默认优先走配对（允许自定义模型 + 账号模型）`;
+    }
+    const primary = onlineDevices.value.find(item => item.primary);
+    if (primary) return `已识别同账号主工作区「${primary.name}」· 点击接力同步（仅限账号模型）`;
+    if (onlineDevices.value.length) return `已识别同账号电脑「${onlineDevices.value[0]!.name}」· 点击接力连接（仅限账号模型）`;
+    if (account.value.signedIn) return "未连接 · 已登录默认走接力（仅限站点模型），亦可配置内/公网配对";
+    return "未连接 · 无登录态可配置内/公网配对连接 + 使用自定义模型";
+  }
+  const statusText = connection.online
+    ? connection.kind === "relay"
+      ? connection.transport === "lan" ? "同账号内网接力直连（仅限站点模型）" : "同账号云端接力中继（仅限站点模型）"
+      : `${connection.url?.startsWith("https://") ? "公网配对直连" : "内网配对直连"}（允许自定义 + 账号模型）`
+    : "离线";
+  return `${connection.name || "电脑"} · ${statusText}`;
 });
 async function loadAccount() {
-  if (!hostCapabilities.desktopAccount) return;
   const current = ++generation;
   try {
-    const result = await readAccount();
+    const [result, devicesResult] = await Promise.all([
+      readAccount(),
+      fetchAccountDevices().catch(() => ({ signedIn: false, tenant: null, devices: [] as AccountRelayDevice[] })),
+    ]);
     if (current !== generation) return;
     account.value = result;
+    accountDevices.value = devicesResult.devices;
     failure.value = "";
     if (result.signedIn && result.tenant) {
       const entitlement = await readEntitlement(result.tenant);
       if (current === generation) quota.value = entitlement.quota ? `${entitlement.quota.remaining} ${entitlement.quota.unit}` : "未提供";
+    } else {
+      quota.value = "";
     }
   } catch (error) {
     if (current === generation) failure.value = error instanceof Error ? error.message : "读取账号失败";
