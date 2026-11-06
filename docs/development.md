@@ -283,7 +283,7 @@ bun run package:desktop
 
 产物分别位于 `build/desktop/artifacts/macArm64/` 和 `build/desktop/artifacts/macX64/`。
 
-本机默认生成未做 Developer ID 签名与公证的测试包；GitHub Actions 的 ARM 包会按下方配置自动签名并公证，Intel 仍不重签。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
+本机默认生成未做 Developer ID 签名与公证的测试包；GitHub Actions 的 ARM 包在配置 Apple 签名凭据后自动签名并公证，未配置时生成未公证包，Intel 仍不重签。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/coda.app"
@@ -307,7 +307,7 @@ Intel Mac 在安装兼容 SDK 后，先运行桌面开发或构建命令生成�
 
 **四阶段版本流转与自动化管理**
 
-全仓以根 `package.json` 的 `version` 为唯一版本源（当前为 `0.0.1-dev.2`），通过 `bun run version` 自动管理四个研发阶段：
+全仓以根 `package.json` 的 `version` 为唯一版本源（当前为 `0.0.1-dev.3`），通过 `bun run version` 自动管理四个研发阶段：
 
 | 阶段 | 版本号格式 | 命令示例 | 发布与更新行为 |
 | --- | --- | --- | --- |
