@@ -27,7 +27,7 @@
         tabindex="0"
         @pointerdown.stop="startInteraction($event, handle.edge)"
         @keydown="resizeWithKeyboard($event, handle.edge)" />
-      <agent v-model="visible">
+      <agent ref="agentView" v-model="visible">
         <template #menuActions>
           <el-button
             text
@@ -64,6 +64,8 @@ function validSize(value: unknown): value is number {
 
 const visible = defineModel<boolean>({ default: false });
 const emit = defineEmits<{ resize: [width: number] }>();
+const agentView = ref<InstanceType<typeof agent>>();
+defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
 const docked = ref(savedLayout.docked === true);
 const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
 const gap = computed(() => Math.min(15, viewport.width / 2, viewport.height / 2));

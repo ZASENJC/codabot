@@ -608,6 +608,17 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
   });
 }, 500);
 
+// 实时保存：任何改动 500ms 后写盘；窗口隐藏或关闭时把还在等待的改动立刻写出，不留到下次防抖。
+function flushOnHide() {
+  if (document.visibilityState === "hidden") saveCanvas.flush();
+}
+document.addEventListener("visibilitychange", flushOnHide);
+window.addEventListener("pagehide", saveCanvas.flush);
+onBeforeUnmount(() => {
+  document.removeEventListener("visibilitychange", flushOnHide);
+  window.removeEventListener("pagehide", saveCanvas.flush);
+});
+
 function scheduleCanvasSave() {
   if (saveCancelled) return;
   canvasDirty.value = true;

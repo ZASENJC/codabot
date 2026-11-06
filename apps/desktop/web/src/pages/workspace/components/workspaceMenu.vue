@@ -2,8 +2,8 @@
   <div class="workspaceMenu">
     <el-card class="workspaceMenuCard" shadow="never" :bodyStyle="{ padding: '4px' }">
       <div class="menuContent">
-        <el-button class="toolButton" text aria-label="退出项目" title="退出项目" @click="exitVisible = true">
-          <icon-logout :size="18" aria-hidden="true" />
+        <el-button class="toolButton" text :loading="leaving" :aria-busy="leaving" aria-label="退出项目" title="退出项目" @click="exitProject">
+          <icon-logout v-if="!leaving" :size="18" aria-hidden="true" />
         </el-button>
         <el-button
           class="toolButton"
@@ -21,22 +21,10 @@
         </el-button>
       </div>
     </el-card>
-    <el-dialog v-model="exitVisible" :title="translate('退出项目')" width="300px" alignCenter appendToBody>
-      <template #header="{ titleId, titleClass }">
-        <span class="dialogBadge" data-tone="warning"><icon-logout aria-hidden="true" /></span>
-        <span :id="titleId" :class="titleClass">{{ translate("退出项目") }}</span>
-      </template>
-      <p class="dialogMessage">{{ translate("退出项目") }}?</p>
-      <template #footer>
-        <el-button @click="exitVisible = false">取消</el-button>
-        <el-button type="primary" :loading="leaving" @click="exitProject">退出项目</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { translate } from "@coda/i18n/vue";
 import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { IconLogout, IconMoon, IconSettings, IconSun } from "@tabler/icons-vue";
@@ -45,7 +33,6 @@ import { changeTheme, darkTheme } from "@/stores/settings";
 
 const emit = defineEmits<{ openSettings: [] }>();
 const router = useRouter();
-const exitVisible = ref(false);
 const leaving = ref(false);
 
 // 圆心取按钮中心：键盘触发的 click 没有有效坐标。
@@ -54,6 +41,7 @@ function toggleTheme(event: MouseEvent) {
   changeTheme(darkTheme.value ? "light" : "dark", { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
 }
 
+// 工作台实时保存，退出不再确认；还有任务在运行时由工作台的离开守卫提醒。
 async function exitProject() {
   if (leaving.value) return;
   leaving.value = true;

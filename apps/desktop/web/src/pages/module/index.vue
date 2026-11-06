@@ -799,7 +799,7 @@
           <span class="dialogBadge" data-tone="brand"><icon-user aria-hidden="true" /></span>
           <span :id="titleId" :class="titleClass">账号登录</span>
         </template>
-        <accountPanel v-if="accountDialogVisible" @authenticated="onAccountAuthenticated" @openProviders="onAccountDialogOpenProviders" />
+        <accountPanel v-if="accountDialogVisible" offlineEntry @authenticated="onAccountAuthenticated" @openProviders="onAccountDialogOpenProviders" />
       </el-dialog>
 
       <settings v-model="settingsVisible" />

@@ -1,5 +1,5 @@
 <template>
-  <div class="pluginMarket">
+  <div class="pluginMarket" :aria-busy="loading">
     <div class="marketToolbar">
       <div class="marketActions">
         <el-button tag="a" href="https://qcn7xdsqgc4z.feishu.cn/docx/KNBNd9naqolsy6xjAOCcEAkqnRd" target="_blank" rel="noopener noreferrer" text :icon="IconBook">

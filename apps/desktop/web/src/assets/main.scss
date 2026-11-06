@@ -868,6 +868,29 @@ textarea {
   }
 }
 
+/* 悬浮按钮（规范 §11.6、§11.8）：模式开关、用户按钮与 Work 首页四角的按钮共用；位置由各组件决定。 */
+.floatButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiMaterialGlass);
+  box-shadow: var(--uiShadowFloat);
+  backdrop-filter: blur(20px) saturate(180%);
+  color: var(--uiTextPrimary);
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+
+  &:hover:not(:disabled) { background: var(--uiFillDefault); transform: scale(1.08); }
+  &:active:not(:disabled) { transform: scale(0.94); }
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:disabled { opacity: 0.4; cursor: not-allowed; }
+}
+
 /* 头部图标徽章：<template #header> 中放 <span class="dialogBadge" data-tone="danger|warning|success|info|brand"><图标 /></span>。 */
 .dialogBadge {
   display: flex;
