@@ -1,7 +1,7 @@
 <template>
   <span ref="element" class="projectCover" aria-hidden="true">
     <img v-if="coverUrl && !failed" :src="coverUrl" alt="" draggable="false" decoding="async" @error="failed = true" />
-    <icon-folder v-else :size="36" />
+    <icon-folder v-else :size="40" stroke="1.25" />
   </span>
 </template>
 
@@ -64,9 +64,11 @@ watch([visible, () => props.directory], async ([visible, directory], _previous, 
   place-items: center;
   flex-shrink: 0;
   width: 100%;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: var(--coverAspect, 4 / 3);
   overflow: hidden;
-  color: var(--el-text-color-secondary);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextTertiary);
 
   img {
     position: absolute;
