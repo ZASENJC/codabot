@@ -151,7 +151,7 @@
             <div class="settingRowDesc">需转发到下方互联端口并保留请求路径。</div>
           </div>
           <div class="settingRowControl">
-            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://toneagent.example.com" aria-label="公网 HTTPS 地址" />
+            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
           </div>
         </div>
 

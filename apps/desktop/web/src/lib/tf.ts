@@ -3,7 +3,7 @@ import axios from "axios";
 export type TfRequestOptions = { signal?: AbortSignal };
 type TfResponse<T> = { code: number; data: T; message?: string };
 
-const client = axios.create({ baseURL: "https://api.toneagent.app" });
+const client = axios.create({ baseURL: "https://api.codabot.app" });
 
 export async function postTf<T>(url: string, body: unknown, fallback = "主站请求失败", { signal }: TfRequestOptions = {}): Promise<T> {
   const { data: response } = await client.post<TfResponse<T>>(url, body, { signal, timeout: 20000 });

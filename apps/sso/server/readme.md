@@ -49,7 +49,7 @@
 
 - 固定只支持 `coda`、`siteA`、`siteB` 三个租户，用户唯一约束为 `tenant + subject`，严禁合并账号或跨租户共用会话、令牌、积分与资源（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)）。
 - 统一使用 OIDC 授权码 + PKCE `S256` 与 `ES256` JWT，刷新令牌轮换在单个 PostgreSQL 事务内 `SELECT … FOR UPDATE` 原子完成，重用已消费令牌时同事务撤销整个令牌族与 `sid`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)）。
-- `coda` 租户钱包扣费、入账与 EZpay 订单状态流转均在同一事务内加锁完成，首个管理员由 `CODA_SSO_BOOTSTRAP_ADMIN_EMAIL` 授予且必须启用 TOTP 后才可执行管理操作；线上域名为 `https://auth.toneagent.app`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
+- `coda` 租户钱包扣费、入账与 EZpay 订单状态流转均在同一事务内加锁完成，首个管理员由 `CODA_SSO_BOOTSTRAP_ADMIN_EMAIL` 授予且必须启用 TOTP 后才可执行管理操作；线上域名为 `https://auth.codabot.app`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
 
 ## 相关文档
 

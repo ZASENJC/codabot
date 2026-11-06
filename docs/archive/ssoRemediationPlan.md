@@ -1736,4 +1736,4 @@ bun run --cwd apps/desktop/server build
 
 2. `git status` 中新增文件只有 `apps/sso/server/src/utils/sso/rateLimit.ts`、`apps/sso/server/src/migrations/m015SsoIndexes.sql`，以及本文和 `docs/cloudSso.md` 的修改；没有任何测试或自检文件；`apps/sso/server/src/router.ts` 无变化。
 3. 汇总各工作流手动检查结果：逐项写明已验证、未验证及原因，不以类型检查代替功能验证。
-4. 按 `AGENTS.md`“本地测试与桌面落地”执行：本次修改了 `packages/identity` 与 `apps/desktop/server`（桌面端复用），完成后执行桌面 APP 构建、安装与启动流程（macOS 使用 `bun run build:desktop`，构建时设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://toneagent.app`）。确认有其他会话在同一工作树实时修改时暂不执行，并如实说明。不部署、不修改生产 SSO 及其数据库。
+4. 按 `AGENTS.md`“本地测试与桌面落地”执行：本次修改了 `packages/identity` 与 `apps/desktop/server`（桌面端复用），完成后执行桌面 APP 构建、安装与启动流程（macOS 使用 `bun run build:desktop`，构建时设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`）。确认有其他会话在同一工作树实时修改时暂不执行，并如实说明。不部署、不修改生产 SSO 及其数据库。
