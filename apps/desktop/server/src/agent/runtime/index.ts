@@ -227,7 +227,7 @@ export async function run(
     mentionFiles = snapshots.created;
     mentions = agentMentionsSchema.parse(snapshots.mentions);
     const previous = history.buildSessionContext();
-    if (previous.model && (previous.model.provider !== providerId || previous.model.modelId !== modelId))
+    if (previous.model?.provider !== providerId || previous.model.modelId !== modelId)
       history.appendModelChange(providerId, modelId);
     if (previous.messages.length && previous.thinkingLevel !== effectiveThinkingLevel) history.appendThinkingLevelChange(effectiveThinkingLevel);
     history.appendCustomEntry("codaReasoning", { thinkingLevel: thinkingLevel ?? null, contextWindow: contextWindow ?? null, maxOutputTokens: maxOutputTokens ?? null });

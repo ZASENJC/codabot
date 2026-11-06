@@ -413,11 +413,9 @@ export async function getAgentSession(cwd: string, path: string) {
   const messages = groupedMessages.filter((message) => message.content || message.parts.length || message.error || message.attachments?.length || message.mentions?.length);
   const firstUserMessage = messages.find((item) => item.role === "user");
   const context = history.buildSessionContext();
-  const lastReply = history.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
-  const model =
-    lastReply?.type === "message" && lastReply.message.role === "assistant"
-      ? { provider: lastReply.message.provider, modelId: lastReply.message.model }
-      : context.model;
+  // 会话选的模型以 model_change 为准：回复里记的是发给上游的模型名，自定义供应商的模型不带 custom: 前缀，对不上可选列表。
+  const selection = history.getBranch().findLast((entry) => entry.type === "model_change");
+  const model = selection?.type === "model_change" ? { provider: selection.provider, modelId: selection.modelId } : context.model;
   const subAgents = new Map<string, AgentSubAgent>();
   for (const entry of history.getEntries()) {
     if (entry.type !== "custom" || entry.customType !== "codaSubAgent") continue;
