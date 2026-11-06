@@ -2,11 +2,24 @@
   <main class="mobileCoda">
     <section class="conversationList mobilePage" :inert="screen !== 'list'" aria-label="Coda 会话">
       <header class="mobileHeader listHeader">
-        <button class="mobileIconButton profileButton" type="button" aria-label="设置" @click="navigate('settings', undefined)"><icon-user :size="23" /></button>
+        <button class="mobileIconButton profileButton" :class="{ isSignedIn: account.signedIn }" type="button" :aria-label="account.signedIn ? `设置（已登录 ${accountName}）` : '设置'" @click="navigate('settings', undefined)">
+          <span v-if="account.signedIn" class="profileInitial">{{ accountInitial }}</span>
+          <icon-user v-else :size="23" />
+        </button>
         <span class="headerSpacer" />
         <button class="mobileIconButton" type="button" aria-label="新建 Coda" @click="openCreate"><icon-plus :size="26" /></button>
       </header>
       <div class="listScroll" :aria-busy="loading">
+        <div v-if="mobileConnection.mode === 'local' && onlineAccountDevices.length" class="syncBanner" role="region" aria-label="同账号在线电脑">
+          <icon-device-desktop :size="20" aria-hidden="true" />
+          <div class="syncBannerText">
+            <strong>{{ primaryAccountDevice ? `已识别主工作区「${primaryAccountDevice.name}」` : onlineAccountDevices.length === 1 ? `已识别电脑「${onlineAccountDevices[0]!.name}」` : `已识别 ${onlineAccountDevices.length} 台同账号在线电脑` }}</strong>
+            <span>{{ primaryAccountDevice ? '可直接接力同步主工作区会话（内网自动直连，外出走 Relay）' : '可直接接力连接并同步电脑上的 Coda 会话' }}</span>
+          </div>
+          <el-button type="primary" size="small" :loading="quickConnecting" @click="quickConnectAccountDevice">
+            {{ primaryAccountDevice ? '同步主工作区' : onlineAccountDevices.length === 1 ? '连接同步' : '选择连接' }}
+          </el-button>
+        </div>
         <p v-if="error" class="mobileError" role="alert">{{ error }}<el-button text @click="load">重试</el-button></p>
         <section v-for="group in visibleGroups" :key="group.id" class="conversationGroup" :class="{ isCollapsed: collapsed.has(group.id) && !search }">
           <button class="groupHeading" type="button" :aria-expanded="!collapsed.has(group.id) || !!search" @click="toggleGroup(group.id)">
@@ -24,7 +37,10 @@
         </section>
       </div>
       <footer class="listFooter">
-        <button class="mobileIconButton" type="button" aria-label="连接电脑" @click="connectVisible = true"><icon-devices :size="23" /></button>
+        <button class="mobileIconButton connectButton" :class="{ isConnected: mobileConnection.mode === 'remote' && mobileConnection.online === true }" type="button" aria-label="连接电脑" @click="connectVisible = true">
+          <icon-devices :size="23" />
+          <span v-if="mobileConnection.mode === 'remote' || onlineAccountDevices.length" class="connectDot" :class="{ isOffline: mobileConnection.mode === 'remote' && mobileConnection.online === false }" />
+        </button>
         <label class="conversationSearch"><icon-search :size="22" aria-hidden="true" /><input v-model="search" type="search" aria-label="搜索会话" placeholder="搜索" /></label>
       </footer>
     </section>
@@ -71,7 +87,7 @@
       </section>
     </transition>
 
-    <mobileConnect v-model="connectVisible" />
+    <mobileConnect v-model="connectVisible" @openAccount="openSettingsPanel('account')" />
     <el-dialog v-model="libraryVisible" width="420px" appendToBody>
       <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-books /></span><span :id="titleId" :class="titleClass">资料库</span></template>
       <botDetailBody v-if="currentBot && libraryVisible" :bot="currentBot" libraryOnly />
@@ -95,7 +111,8 @@ import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDevi
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
 import { settings } from "@/stores/settings";
-import { mobileConnection } from "@/lib/mobile";
+import { readAccount, type DesktopAccount } from "@/lib/cloudClient";
+import { changeDeviceConnection, fetchAccountDevices, mobileConnection, syncPrimaryWorkspace, type AccountDevicesResponse, type AccountRelayDevice } from "@/lib/mobile";
 import { registerMobileBack } from "@/lib/viewport";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import botChat from "@/components/bot/botChat.vue";
@@ -131,11 +148,22 @@ const creating = ref(false);
 const newName = ref("");
 const newModel = ref("");
 const newThinking = ref("");
+const account = ref<DesktopAccount>({ enabled: true, signedIn: false });
+const accountDevices = ref<AccountRelayDevice[]>([]);
+const quickConnecting = ref(false);
+const accountName = computed(() => account.value.user?.displayName || account.value.user?.username || "已登录");
+const accountInitial = computed(() => [...(accountName.value || "C")][0]);
+const onlineAccountDevices = computed(() => accountDevices.value.filter(item => item.online));
+const primaryAccountDevice = computed(() => onlineAccountDevices.value.find(item => item.primary));
 const permission = computed(() => parsePermissionMode(settings.value.botPermissionMode));
 const computerLabel = computed(() => {
   const connection = mobileConnection.value;
-  if (connection.mode !== "remote") return "未连接";
-  return connection.online ? connection.name || "已连接" : "离线";
+  if (connection.mode !== "remote") {
+    return onlineAccountDevices.value.length ? `可接力 ${onlineAccountDevices.value[0]!.name}` : "未连接";
+  }
+  if (!connection.online) return "离线";
+  const prefix = connection.kind === "relay" ? (connection.transport === "lan" ? "内网接力" : "云端接力") : "本地直连";
+  return `${prefix} · ${connection.name || "已连接"}`;
 });
 const visibleGroups = computed(() => {
   const assigned = new Set(folders.value.flatMap(folder => folder.items));
@@ -187,6 +215,37 @@ function timeLabel(value: string) {
   if (!Number.isFinite(date.getTime())) return "";
   return date.toDateString() === new Date().toDateString()
     ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : `${date.getMonth() + 1}/${date.getDate()}`;
+}
+async function loadAccountState() {
+  try {
+    const [currentAccount, devicesResult] = await Promise.all([
+      readAccount().catch((): DesktopAccount => ({ enabled: true, signedIn: false })),
+      fetchAccountDevices().catch((): AccountDevicesResponse => ({ signedIn: false, tenant: null, devices: [] })),
+    ]);
+    account.value = currentAccount.signedIn
+      ? currentAccount
+      : devicesResult.signedIn && devicesResult.user
+        ? { enabled: true, signedIn: true, tenant: devicesResult.tenant ?? undefined, user: devicesResult.user }
+        : currentAccount;
+    accountDevices.value = devicesResult.devices;
+  } catch {
+    // 忽略后台状态刷新异常
+  }
+}
+async function quickConnectAccountDevice() {
+  const target = primaryAccountDevice.value ?? (onlineAccountDevices.value.length === 1 ? onlineAccountDevices.value[0] : undefined);
+  if (!target) {
+    connectVisible.value = true;
+    return;
+  }
+  if (quickConnecting.value) return;
+  quickConnecting.value = true;
+  try {
+    await changeDeviceConnection("connect", { deviceId: target.deviceId });
+  } catch (cause) {
+    quickConnecting.value = false;
+    ElMessage.error(errorMessage(cause, "连接电脑失败"));
+  }
 }
 async function load() {
   if (loading.value) return;
@@ -242,17 +301,32 @@ let polling = false;
 const poll = setInterval(async () => {
   if (document.hidden || loading.value || polling || !directory.value) return;
   polling = true;
-  try { await loadBots(); } catch { /* 错误由用户主动操作时显示，不打断正在输入的内容。 */ }
+  try {
+    await Promise.all([loadBots(), loadAccountState()]);
+  } catch { /* 错误由用户主动操作时显示，不打断正在输入的内容。 */ }
   finally { polling = false; }
 }, 5000);
+async function handleAccountAuthenticated() {
+  const synced = await syncPrimaryWorkspace().catch(() => false);
+  if (synced) {
+    location.reload();
+    return;
+  }
+  await loadAccountState();
+}
 let unregisterBack: (() => void) | undefined;
 onMounted(() => {
   unregisterBack = registerMobileBack(goBack);
   void load();
+  void loadAccountState();
+  window.addEventListener("coda:account-authenticated", handleAccountAuthenticated);
+  window.addEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
 });
 onBeforeUnmount(() => {
   unregisterBack?.();
   clearInterval(poll);
+  window.removeEventListener("coda:account-authenticated", handleAccountAuthenticated);
+  window.removeEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
 });
 </script>
 
@@ -338,8 +412,27 @@ onBeforeUnmount(() => {
   }
   .mobileError { padding: var(--uiSpace12); color: var(--uiDangerText); font-size: var(--uiFontBody); overflow-wrap: anywhere; }
   .conversationList, .mobileChatPage, .mobileDetail, .mobileCreate { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-  .listHeader { padding-bottom: var(--uiSpace20); }
-  .listScroll { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--uiSpace16) var(--uiSpace16); overscroll-behavior: contain; }
+  .listHeader {
+    padding-bottom: var(--uiSpace20);
+    .profileButton.isSignedIn {
+      background: var(--uiBrandFill);
+      color: var(--uiTextOnBrand);
+      .profileInitial { font-size: var(--uiFontTitle); font-weight: 600; line-height: 1; }
+    }
+  }
+  .listScroll {
+    flex: 1; min-height: 0; overflow: auto; padding: 0 var(--uiSpace16) var(--uiSpace16); overscroll-behavior: contain;
+    .syncBanner {
+      display: flex; align-items: center; gap: var(--uiSpace12); margin-bottom: var(--uiSpace12); padding: var(--uiSpace12) var(--uiSpace16);
+      border-radius: var(--uiRadiusLg); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat);
+      > svg { flex-shrink: 0; color: var(--uiBrand); }
+      .syncBannerText {
+        display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0;
+        strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontBody); font-weight: 600; }
+        span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--uiTextTertiary); font-size: var(--uiFontLabel); }
+      }
+    }
+  }
   .conversationGroup {
     .groupHeading {
       display: flex; align-items: center; gap: var(--uiSpace8); min-height: 44px; padding: var(--uiSpace12) var(--uiSpace4); border: 0; background: transparent; color: var(--uiTextTertiary); font: inherit; font-weight: 500; cursor: pointer;
@@ -368,6 +461,14 @@ onBeforeUnmount(() => {
   }
   .listFooter {
     display: flex; align-items: center; gap: var(--uiSpace12); flex-shrink: 0; padding: var(--uiSpace12) var(--uiSpace16) max(var(--uiSpace16), env(safe-area-inset-bottom));
+    .connectButton {
+      position: relative;
+      &.isConnected { color: var(--uiBrand); }
+      .connectDot {
+        position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: var(--uiRadiusFull); background: var(--uiSuccessIcon);
+        &.isOffline { background: var(--uiDangerText); }
+      }
+    }
     .conversationSearch {
       display: flex; align-items: center; flex: 1; gap: var(--uiSpace8); min-width: 0; height: 48px; padding: 0 var(--uiSpace16); background: var(--uiBgElevated); border-radius: var(--uiRadiusFull); box-shadow: var(--uiShadowFloat);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);

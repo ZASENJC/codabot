@@ -66,7 +66,7 @@ import {
 import { useWorkspaceStore, type Project } from "@/stores/workspace";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { forgetLocalDirectory, localDirectorySupported } from "@/lib/localDirectory";
-import { isCloudRelay } from "@/lib/platform";
+import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
 import { acquireLease } from "@/lib/projectLease";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { blankCanvas } from "@/lib/projectManifest";
@@ -201,8 +201,8 @@ function selectRailItem(id: string, origin: HTMLElement) {
 
 onMounted(() => {
   void loadModules();
-  // 接力页面显示桌面登记的本机项目；不能选择本地文件夹的浏览器（如手机）直接打开接力。
-  if (isCloudRelay) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
+  // 接力页面或远端连接显示主机登记的项目；不能选择本地文件夹的浏览器（如手机）直接打开接力。
+  if (isCloudRelay || isRemoteConnection) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
   if (isWeb && !localDirectorySupported) accountMenu.value?.openConnect();
   window.addEventListener("coda:modules-updated", refreshHomeModules);
   window.addEventListener("coda:plugin-installed", refreshHomeModules);

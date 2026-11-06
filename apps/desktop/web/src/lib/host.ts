@@ -9,12 +9,13 @@ export const hostKind: HostKind = isWeb ? "web" : isDesktop ? "desktop" : isMobi
 const local = !isWeb;
 // 本机设备：直接运行在自己电脑上的客户端或独立 server，不是手机，也不是连接到其他设备。
 const ownDevice = local && !isMobile && !isRemoteConnection && !isCloudRelay;
-const localAccount = local && !isRemoteConnection && !isCloudRelay;
+const localAccount = local && !isCloudRelay;
 const toolHost = local && !isMobile;
 
 export const hostCapabilities = {
   // 本机账号（系统浏览器 OIDC 登录）与离线自定义供应商；web 使用页面 SSO 会话。
   desktopAccount: localAccount,
+  remoteConnection: isRemoteConnection,
   modules: ownDevice,
   revealFile: ownDevice,
   pluginManage: toolHost,

@@ -118,12 +118,55 @@
                     {{ challenge ? "双重验证" : `登录 ${siteName(siteId)}` }}
                   </h2>
                   <p class="mobileAuthSub">
-                    {{ challenge ? "请输入双重验证码或恢复码继续登录" : "输入账号与密码直接登录当前设备" }}
+                    {{
+                      challenge
+                        ? "请输入双重验证码或恢复码继续登录"
+                        : currentSite && !supportsPasswordLogin(currentSite)
+                          ? "跳转浏览器完成站点统一身份授权，完成后自动同步接力与模型权限"
+                          : "输入账号与密码直接登录当前设备"
+                    }}
                   </p>
                 </div>
               </div>
 
-              <form v-if="challenge" class="mobileForm" @submit.prevent="submitVerify">
+              <div v-if="currentSite && !supportsPasswordLogin(currentSite)" class="mobileForm">
+                <div v-if="pending" class="mobileActionStack">
+                  <button
+                    type="button"
+                    class="mobilePrimaryBtn"
+                    :disabled="busy"
+                    :aria-busy="busy"
+                    @click="poll"
+                  >
+                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
+                    <span>{{ busy ? "正在同步登录状态…" : "已完成授权，立即同步" }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mobileSecondaryBtn"
+                    :disabled="busy"
+                    @click="openAuthorization(pending.verificationUri)"
+                  >
+                    <span>重新打开浏览器授权页</span>
+                  </button>
+                </div>
+                <div v-else class="mobileActionStack">
+                  <button
+                    type="button"
+                    class="mobilePrimaryBtn"
+                    :disabled="busy || !currentSite?.available"
+                    :aria-busy="busy"
+                    @click="start(siteId)"
+                  >
+                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
+                    <span>
+                      {{ !currentSite?.available ? "当前渠道不可用" : busy ? "正在发起授权…" : `前往浏览器登录 ${siteName(siteId)}` }}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <form v-else-if="challenge" class="mobileForm" @submit.prevent="submitVerify">
                 <div v-if="challenge.methods.length > 1" class="channelSegment" role="radiogroup" aria-label="验证方式">
                   <button
                     v-for="method in challenge.methods"
@@ -493,7 +536,7 @@ function supportsPasswordLogin(site: SiteEntry) {
 }
 
 const displaySites = computed<SiteEntry[]>(() => (sites.value.length ? sites.value : defaultSites));
-const mobileSites = computed<SiteEntry[]>(() => displaySites.value.filter(supportsPasswordLogin));
+const mobileSites = computed<SiteEntry[]>(() => displaySites.value);
 const actualTenant = computed<TenantId>(() => user.value?.tenant ?? siteId.value);
 const currentSite = computed(() => displaySites.value.find(item => item.id === siteId.value) ?? displaySites.value[0]);
 const currentTurnstileSiteKey = computed(() => currentSite.value?.options?.turnstileSiteKey?.trim() || "");
@@ -589,8 +632,7 @@ function clearSite() {
 
 function normalizeMobileSiteSelection() {
   if (!isMobile || user.value) return;
-  const target = displaySites.value.find(item => item.id === siteId.value);
-  if (target && !supportsPasswordLogin(target)) {
+  if (!displaySites.value.some(item => item.id === siteId.value)) {
     siteId.value = "coda";
     selectSite("coda");
   }
@@ -622,7 +664,7 @@ async function readStatus(current: number) {
   }>(`status?${new URLSearchParams({ siteId: siteId.value })}`);
   if (current !== generation) return;
   enabled.value = result.enabled;
-  pending.value = isMobile ? null : result.pending;
+  pending.value = result.pending;
   loaded.value = true;
   if (result.sites?.length) sites.value = result.sites;
   user.value = undefined;
