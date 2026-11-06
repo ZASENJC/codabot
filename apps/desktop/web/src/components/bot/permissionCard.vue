@@ -44,9 +44,10 @@ const submitting = ref<Choice>();
 const decided = ref<Choice>();
 const waiting = computed(() => tool.status === "running" && !decided.value);
 const details = computed(() => {
-  if (tool.args === undefined) return "";
-  try { return JSON.stringify(typeof tool.args === "string" ? JSON.parse(tool.args) : tool.args, null, 2); }
-  catch { return String(tool.args); }
+  const args = tool.question?.toolArgs ?? tool.args;
+  if (args === undefined) return "";
+  try { return JSON.stringify(typeof args === "string" ? JSON.parse(args) : args, null, 2); }
+  catch { return String(args); }
 });
 const stateText = computed(() => {
   if (tool.status === "interrupted") return "已停止";
@@ -105,10 +106,15 @@ async function answer(choice: Choice) {
     font-size: var(--uiFontLabel);
 
     summary {
+      width: fit-content;
+      padding: 2px var(--uiSpace6);
+      margin-inline: calc(var(--uiSpace6) * -1);
       cursor: pointer;
       border-radius: var(--uiRadiusSm);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+      &:hover { background: var(--uiFillDefault); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
     }
 
     pre {

@@ -338,5 +338,16 @@ defineExpose({ operate, startDragCopy, busy });
       }
     }
   }
+
+  @media (max-width: 640px) {
+    max-width: calc(100vw - 24px);
+    height: auto;
+    border-radius: var(--uiRadiusLg);
+    .toolbarActions {
+      flex-wrap: wrap;
+      height: auto;
+      .el-button { min-height: 40px; }
+    }
+  }
 }
 </style>

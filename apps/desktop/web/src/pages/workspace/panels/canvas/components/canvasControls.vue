@@ -334,4 +334,18 @@ async function undoArrange() {
     margin-left: 0;
   }
 }
+
+@container canvasWorkspace (max-width: 640px) {
+  .canvasControlsPanel.vue-flow__panel {
+    bottom: calc(56px + env(safe-area-inset-bottom));
+    margin: 12px;
+  }
+  .canvasControlsCapsules { flex-direction: column; align-items: flex-start; }
+  .canvasControlsCard { height: 48px; }
+  .canvasControls {
+    height: 40px;
+    .toolButton { width: 40px; height: 40px; }
+  }
+  .canvasMiniMap.vue-flow__minimap { bottom: calc(176px + env(safe-area-inset-bottom)); margin: 12px; }
+}
 </style>

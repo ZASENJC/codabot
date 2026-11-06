@@ -30,10 +30,6 @@
       "name": "@coda/server",
       "dependencies": {
         "@breezystack/lamejs": "^1.2.7",
-        "@earendil-works/pi-ai": "0.85.1",
-        "@earendil-works/pi-coding-agent": "^0.85.1",
-        "@firecrawl/anydoc": "0.2.4",
-        "@firecrawl/anydoc-wasm": "0.2.4",
         "@coda/bot": "workspace:*",
         "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
@@ -51,6 +47,10 @@
         "@coda/tool-browser": "workspace:*",
         "@coda/tool-canvas": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
+        "@earendil-works/pi-ai": "0.85.1",
+        "@earendil-works/pi-coding-agent": "^0.85.1",
+        "@firecrawl/anydoc": "0.2.4",
+        "@firecrawl/anydoc-wasm": "0.2.4",
         "conf": "^15.1.0",
         "cors": "^2.8.6",
         "express": "^5.2.1",
@@ -93,6 +93,20 @@
     "apps/desktop/web": {
       "name": "@coda/web",
       "dependencies": {
+        "@coda/asr": "workspace:*",
+        "@coda/bot": "workspace:*",
+        "@coda/contracts": "workspace:*",
+        "@coda/ext-scaffold": "workspace:*",
+        "@coda/i18n": "workspace:*",
+        "@coda/identity": "workspace:*",
+        "@coda/model-icons": "workspace:*",
+        "@coda/node-text": "workspace:*",
+        "@coda/node-video": "workspace:*",
+        "@coda/nodes-scaffold": "workspace:*",
+        "@coda/tool-ask-user": "workspace:*",
+        "@coda/tool-browser": "workspace:*",
+        "@coda/tool-canvas": "workspace:*",
+        "@coda/tools-scaffold": "workspace:*",
         "@dagrejs/dagre": "^3.1.1",
         "@earendil-works/pi-agent-core": "0.85.1",
         "@earendil-works/pi-ai": "0.85.1",
@@ -113,19 +127,6 @@
         "@tiptap/pm": "3.31.3",
         "@tiptap/starter-kit": "3.31.3",
         "@tiptap/vue-3": "3.31.3",
-        "@coda/asr": "workspace:*",
-        "@coda/bot": "workspace:*",
-        "@coda/contracts": "workspace:*",
-        "@coda/ext-scaffold": "workspace:*",
-        "@coda/i18n": "workspace:*",
-        "@coda/identity": "workspace:*",
-        "@coda/model-icons": "workspace:*",
-        "@coda/node-text": "workspace:*",
-        "@coda/node-video": "workspace:*",
-        "@coda/nodes-scaffold": "workspace:*",
-        "@coda/tool-browser": "workspace:*",
-        "@coda/tool-canvas": "workspace:*",
-        "@coda/tools-scaffold": "workspace:*",
         "@vue-flow/background": "^1.3.2",
         "@vue-flow/core": "^1.48.2",
         "@vue-flow/minimap": "^1.5.4",
@@ -180,7 +181,6 @@
     "apps/lite/server": {
       "name": "@coda/lite-server",
       "dependencies": {
-        "@earendil-works/pi-ai": "0.85.1",
         "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
         "@coda/file": "workspace:*",
@@ -191,6 +191,7 @@
         "@coda/music-server": "workspace:*",
         "@coda/providers": "workspace:*",
         "@coda/server-kit": "workspace:*",
+        "@earendil-works/pi-ai": "0.85.1",
         "express": "^5.2.1",
         "zod": "^4.6.2",
       },
@@ -315,9 +316,9 @@
       "name": "@coda/ext-md",
       "version": "0.1.0",
       "dependencies": {
-        "@tabler/icons-vue": "^3.46.0",
         "@coda/ext-scaffold": "workspace:*",
         "@coda/i18n": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
       },
       "devDependencies": {
         "sass": "^1.104.0",
@@ -400,9 +401,9 @@
       "name": "@coda/ffmpeg",
       "version": "0.0.0",
       "dependencies": {
-        "@renmu/fluent-ffmpeg": "2.3.3",
         "@coda/file": "workspace:*",
         "@coda/i18n": "workspace:*",
+        "@renmu/fluent-ffmpeg": "2.3.3",
         "eventsource-parser": "3.1.1",
       },
     },
@@ -457,12 +458,12 @@
         "coda-mcp": "./src/stdio.ts",
       },
       "dependencies": {
+        "@coda/file": "workspace:*",
+        "@coda/i18n": "workspace:*",
         "@modelcontextprotocol/client": "^2.0.0",
         "@modelcontextprotocol/core": "^2.0.0",
         "@modelcontextprotocol/node": "^2.0.0",
         "@modelcontextprotocol/server": "^2.0.0",
-        "@coda/file": "workspace:*",
-        "@coda/i18n": "workspace:*",
         "zod": "^4.6.2",
       },
       "devDependencies": {
@@ -486,8 +487,8 @@
       "name": "@coda/model-icons",
       "version": "0.0.0",
       "dependencies": {
-        "@lobehub/icons-static-svg": "^1.101.0",
         "@coda/contracts": "workspace:*",
+        "@lobehub/icons-static-svg": "^1.101.0",
       },
       "peerDependencies": {
         "vue": "^3.5.42",
@@ -522,13 +523,13 @@
       "name": "@coda/nodes-scaffold",
       "version": "0.0.0",
       "dependencies": {
-        "@earendil-works/pi-agent-core": "0.85.1",
-        "@earendil-works/pi-ai": "0.85.1",
-        "@tabler/icons-vue": "^3.46.0",
         "@coda/asr": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
         "@coda/file": "workspace:*",
         "@coda/media": "workspace:*",
+        "@earendil-works/pi-agent-core": "0.85.1",
+        "@earendil-works/pi-ai": "0.85.1",
+        "@tabler/icons-vue": "^3.46.0",
         "@vitejs/plugin-vue": "^6.0.8",
         "eventsource-parser": "3.1.1",
         "sass": "^1.104.0",
@@ -536,8 +537,8 @@
         "zod": "^4.6.2",
       },
       "devDependencies": {
-        "@form-create/element-ui": "^3",
         "@coda/tools-scaffold": "workspace:*",
+        "@form-create/element-ui": "^3",
         "typescript": "~6.0.3",
         "vue-tsc": "^3.3.11",
       },
@@ -551,10 +552,10 @@
       "name": "@coda/node-shared",
       "version": "0.0.0",
       "dependencies": {
-        "@tabler/icons-vue": "^3.46.0",
         "@coda/model-icons": "workspace:*",
         "@coda/music": "workspace:*",
         "@coda/music-audio": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
         "vue-draggable-plus": "^0.6.1",
         "x-sender": "^1.4.6",
       },
@@ -574,9 +575,9 @@
       "name": "@coda/node-audio-generation",
       "version": "2.0.0",
       "dependencies": {
-        "@tabler/icons-vue": "^3.46.0",
         "@coda/media": "workspace:*",
         "@coda/music": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
       },
       "devDependencies": {
         "@coda/node-audio": "workspace:*",
@@ -786,10 +787,10 @@
       "name": "@coda/server-kit",
       "version": "0.0.0",
       "dependencies": {
-        "@earendil-works/pi-ai": "0.85.1",
         "@coda/file": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/identity": "workspace:*",
+        "@earendil-works/pi-ai": "0.85.1",
         "fast-glob": "^3.3.3",
         "zod": "^4.6.2",
       },
@@ -891,8 +892,8 @@
       "name": "@coda/tool-browser",
       "version": "1.0.0",
       "dependencies": {
-        "@tabler/icons-vue": "^3.46.0",
         "@coda/file": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
         "puppeteer-core": "25.12.0",
         "zod": "^4.6.2",
       },
@@ -1064,6 +1065,122 @@
     "@breezystack/lamejs": ["@breezystack/lamejs@1.2.7", "https://registry.npmmirror.com/@breezystack/lamejs/-/lamejs-1.2.7.tgz", {}, "sha512-6wc7ck65ctA75Hq7FYHTtTvGnYs6msgdxiSUICQ+A01nVOWg6rqouZB8IdyteRlfpYYiFovkf67dIeOgWIUzTA=="],
 
     "@chevrotain/types": ["@chevrotain/types@11.1.2", "https://registry.npmmirror.com/@chevrotain/types/-/types-11.1.2.tgz", {}, "sha512-U+HFai5+zmJCkK86QsaJtoITlboZHBqrVketcO2ROv865xfCMSFpELQoz1GkX5GzME8pTa+3kbKrZHQtI0gdbw=="],
+
+    "@coda/asr": ["@coda/asr@workspace:packages/asr"],
+
+    "@coda/billing": ["@coda/billing@workspace:packages/billing"],
+
+    "@coda/bot": ["@coda/bot@workspace:packages/bot"],
+
+    "@coda/cloud-sso": ["@coda/cloud-sso@workspace:apps/sso/server"],
+
+    "@coda/cloud-sso-web": ["@coda/cloud-sso-web@workspace:apps/sso/web"],
+
+    "@coda/cloud-web": ["@coda/cloud-web@workspace:apps/lite/web"],
+
+    "@coda/contracts": ["@coda/contracts@workspace:packages/contracts"],
+
+    "@coda/desktop": ["@coda/desktop@workspace:apps/desktop/shell"],
+
+    "@coda/dsh-harness": ["@coda/dsh-harness@workspace:packages/dshHarness"],
+
+    "@coda/ext-canvas-node": ["@coda/ext-canvas-node@workspace:packages/ext/canvasNode"],
+
+    "@coda/ext-image": ["@coda/ext-image@workspace:packages/ext/image"],
+
+    "@coda/ext-md": ["@coda/ext-md@workspace:packages/ext/md"],
+
+    "@coda/ext-media": ["@coda/ext-media@workspace:packages/ext/media"],
+
+    "@coda/ext-scaffold": ["@coda/ext-scaffold@workspace:packages/extScaffold"],
+
+    "@coda/ext-txt": ["@coda/ext-txt@workspace:packages/ext/txt"],
+
+    "@coda/ffmpeg": ["@coda/ffmpeg@workspace:packages/ffmpeg"],
+
+    "@coda/file": ["@coda/file@workspace:packages/file"],
+
+    "@coda/gateway": ["@coda/gateway@workspace:apps/gateway"],
+
+    "@coda/i18n": ["@coda/i18n@workspace:packages/i18n"],
+
+    "@coda/identity": ["@coda/identity@workspace:packages/identity"],
+
+    "@coda/lite-server": ["@coda/lite-server@workspace:apps/lite/server"],
+
+    "@coda/mcp": ["@coda/mcp@workspace:packages/mcp"],
+
+    "@coda/media": ["@coda/media@workspace:packages/media"],
+
+    "@coda/mobile": ["@coda/mobile@workspace:apps/desktop/mobile"],
+
+    "@coda/model-icons": ["@coda/model-icons@workspace:packages/modelIcons"],
+
+    "@coda/music": ["@coda/music@workspace:packages/music"],
+
+    "@coda/music-audio": ["@coda/music-audio@workspace:packages/musicAudio"],
+
+    "@coda/music-server": ["@coda/music-server@workspace:packages/musicServer"],
+
+    "@coda/node-audio": ["@coda/node-audio@workspace:packages/nodes/audioNode"],
+
+    "@coda/node-audio-generation": ["@coda/node-audio-generation@workspace:packages/nodes/audioGenerationNode"],
+
+    "@coda/node-director3d": ["@coda/node-director3d@workspace:packages/nodes/director3dNode"],
+
+    "@coda/node-frame-analysis": ["@coda/node-frame-analysis@workspace:packages/nodes/frameAnalysisNode"],
+
+    "@coda/node-image": ["@coda/node-image@workspace:packages/nodes/imageNode"],
+
+    "@coda/node-image-generation": ["@coda/node-image-generation@workspace:packages/nodes/imageGenerationNode"],
+
+    "@coda/node-shared": ["@coda/node-shared@workspace:packages/nodeShared"],
+
+    "@coda/node-text": ["@coda/node-text@workspace:packages/nodes/textNode"],
+
+    "@coda/node-video": ["@coda/node-video@workspace:packages/nodes/videoNode"],
+
+    "@coda/node-video-generation": ["@coda/node-video-generation@workspace:packages/nodes/videoGenerationNode"],
+
+    "@coda/nodes-scaffold": ["@coda/nodes-scaffold@workspace:packages/nodeScaffold"],
+
+    "@coda/providers": ["@coda/providers@workspace:packages/providers"],
+
+    "@coda/server": ["@coda/server@workspace:apps/desktop/server"],
+
+    "@coda/server-kit": ["@coda/server-kit@workspace:packages/serverKit"],
+
+    "@coda/sso-data": ["@coda/sso-data@workspace:packages/ssoData"],
+
+    "@coda/team-storyboard": ["@coda/team-storyboard@workspace:packages/teams/storyboardTeam"],
+
+    "@coda/teams-scaffold": ["@coda/teams-scaffold@workspace:packages/teamScaffold"],
+
+    "@coda/tool-ask-user": ["@coda/tool-ask-user@workspace:packages/tools/askUser"],
+
+    "@coda/tool-asset-operator": ["@coda/tool-asset-operator@workspace:packages/tools/assetOperator"],
+
+    "@coda/tool-browser": ["@coda/tool-browser@workspace:packages/tools/browser"],
+
+    "@coda/tool-canvas": ["@coda/tool-canvas@workspace:packages/tools/canvas"],
+
+    "@coda/tool-ffmpeg": ["@coda/tool-ffmpeg@workspace:packages/tools/ffmpeg"],
+
+    "@coda/tool-media-generation": ["@coda/tool-media-generation@workspace:packages/tools/mediaGeneration"],
+
+    "@coda/tool-skill-operator": ["@coda/tool-skill-operator@workspace:packages/tools/skillOperator"],
+
+    "@coda/tool-web-fetch": ["@coda/tool-web-fetch@workspace:packages/tools/webFetch"],
+
+    "@coda/tool-web-search": ["@coda/tool-web-search@workspace:packages/tools/webSearch"],
+
+    "@coda/tool-workspace": ["@coda/tool-workspace@workspace:packages/tools/workspace"],
+
+    "@coda/tools-scaffold": ["@coda/tools-scaffold@workspace:packages/toolScaffold"],
+
+    "@coda/updateServer": ["@coda/updateServer@workspace:apps/desktop/updateServer"],
+
+    "@coda/web": ["@coda/web@workspace:apps/desktop/web"],
 
     "@ctrl/tinycolor": ["@ctrl/tinycolor@4.2.0", "https://registry.npmmirror.com/@ctrl/tinycolor/-/tinycolor-4.2.0.tgz", {}, "sha512-kzyuwOAQnXJNLS9PSyrk0CWk35nWJW/zl/6KvnTBMFK65gm7U1/Z5BqjxeapjZCIhQcM/DsrEmcbRwDyXyXK4A=="],
 
@@ -1506,122 +1623,6 @@
     "@tiptap/starter-kit": ["@tiptap/starter-kit@3.31.3", "https://registry.npmmirror.com/@tiptap/starter-kit/-/starter-kit-3.31.3.tgz", { "dependencies": { "@tiptap/core": "3.31.3", "@tiptap/extension-blockquote": "3.31.3", "@tiptap/extension-bold": "3.31.3", "@tiptap/extension-bullet-list": "3.31.3", "@tiptap/extension-code": "3.31.3", "@tiptap/extension-code-block": "3.31.3", "@tiptap/extension-document": "3.31.3", "@tiptap/extension-dropcursor": "3.31.3", "@tiptap/extension-gapcursor": "3.31.3", "@tiptap/extension-hard-break": "3.31.3", "@tiptap/extension-heading": "3.31.3", "@tiptap/extension-horizontal-rule": "3.31.3", "@tiptap/extension-italic": "3.31.3", "@tiptap/extension-link": "3.31.3", "@tiptap/extension-list": "3.31.3", "@tiptap/extension-list-item": "3.31.3", "@tiptap/extension-list-keymap": "3.31.3", "@tiptap/extension-ordered-list": "3.31.3", "@tiptap/extension-paragraph": "3.31.3", "@tiptap/extension-strike": "3.31.3", "@tiptap/extension-text": "3.31.3", "@tiptap/extension-underline": "3.31.3", "@tiptap/extensions": "3.31.3", "@tiptap/pm": "3.31.3" } }, "sha512-WKof9RewdmGHvWJ1wn0/HVNG2mV+HOgVRyJkKekuM9fgr6BZAAH/xZsWE1eon+94JnQ+KtK2ThydXQM/qc6b2A=="],
 
     "@tiptap/vue-3": ["@tiptap/vue-3@3.31.3", "https://registry.npmmirror.com/@tiptap/vue-3/-/vue-3-3.31.3.tgz", { "optionalDependencies": { "@tiptap/extension-bubble-menu": "^3.31.3", "@tiptap/extension-floating-menu": "^3.31.3" }, "peerDependencies": { "@floating-ui/dom": "^1.0.0", "@tiptap/core": "3.31.3", "@tiptap/pm": "3.31.3", "vue": "^3.0.0" } }, "sha512-PNt0+rm7BXzhe/U+xlNnXBeJ6t9x2mE3902VXeIeEBxu5CrYLCJ0a5yHrof1jU3KwJrLOe/BtlGWjbq4qnTTfQ=="],
-
-    "@coda/asr": ["@coda/asr@workspace:packages/asr"],
-
-    "@coda/billing": ["@coda/billing@workspace:packages/billing"],
-
-    "@coda/bot": ["@coda/bot@workspace:packages/bot"],
-
-    "@coda/cloud-sso": ["@coda/cloud-sso@workspace:apps/sso/server"],
-
-    "@coda/cloud-sso-web": ["@coda/cloud-sso-web@workspace:apps/sso/web"],
-
-    "@coda/cloud-web": ["@coda/cloud-web@workspace:apps/lite/web"],
-
-    "@coda/contracts": ["@coda/contracts@workspace:packages/contracts"],
-
-    "@coda/desktop": ["@coda/desktop@workspace:apps/desktop/shell"],
-
-    "@coda/dsh-harness": ["@coda/dsh-harness@workspace:packages/dshHarness"],
-
-    "@coda/ext-canvas-node": ["@coda/ext-canvas-node@workspace:packages/ext/canvasNode"],
-
-    "@coda/ext-image": ["@coda/ext-image@workspace:packages/ext/image"],
-
-    "@coda/ext-md": ["@coda/ext-md@workspace:packages/ext/md"],
-
-    "@coda/ext-media": ["@coda/ext-media@workspace:packages/ext/media"],
-
-    "@coda/ext-scaffold": ["@coda/ext-scaffold@workspace:packages/extScaffold"],
-
-    "@coda/ext-txt": ["@coda/ext-txt@workspace:packages/ext/txt"],
-
-    "@coda/ffmpeg": ["@coda/ffmpeg@workspace:packages/ffmpeg"],
-
-    "@coda/file": ["@coda/file@workspace:packages/file"],
-
-    "@coda/gateway": ["@coda/gateway@workspace:apps/gateway"],
-
-    "@coda/i18n": ["@coda/i18n@workspace:packages/i18n"],
-
-    "@coda/identity": ["@coda/identity@workspace:packages/identity"],
-
-    "@coda/lite-server": ["@coda/lite-server@workspace:apps/lite/server"],
-
-    "@coda/mcp": ["@coda/mcp@workspace:packages/mcp"],
-
-    "@coda/media": ["@coda/media@workspace:packages/media"],
-
-    "@coda/mobile": ["@coda/mobile@workspace:apps/desktop/mobile"],
-
-    "@coda/model-icons": ["@coda/model-icons@workspace:packages/modelIcons"],
-
-    "@coda/music": ["@coda/music@workspace:packages/music"],
-
-    "@coda/music-audio": ["@coda/music-audio@workspace:packages/musicAudio"],
-
-    "@coda/music-server": ["@coda/music-server@workspace:packages/musicServer"],
-
-    "@coda/node-audio": ["@coda/node-audio@workspace:packages/nodes/audioNode"],
-
-    "@coda/node-audio-generation": ["@coda/node-audio-generation@workspace:packages/nodes/audioGenerationNode"],
-
-    "@coda/node-director3d": ["@coda/node-director3d@workspace:packages/nodes/director3dNode"],
-
-    "@coda/node-frame-analysis": ["@coda/node-frame-analysis@workspace:packages/nodes/frameAnalysisNode"],
-
-    "@coda/node-image": ["@coda/node-image@workspace:packages/nodes/imageNode"],
-
-    "@coda/node-image-generation": ["@coda/node-image-generation@workspace:packages/nodes/imageGenerationNode"],
-
-    "@coda/node-shared": ["@coda/node-shared@workspace:packages/nodeShared"],
-
-    "@coda/node-text": ["@coda/node-text@workspace:packages/nodes/textNode"],
-
-    "@coda/node-video": ["@coda/node-video@workspace:packages/nodes/videoNode"],
-
-    "@coda/node-video-generation": ["@coda/node-video-generation@workspace:packages/nodes/videoGenerationNode"],
-
-    "@coda/nodes-scaffold": ["@coda/nodes-scaffold@workspace:packages/nodeScaffold"],
-
-    "@coda/providers": ["@coda/providers@workspace:packages/providers"],
-
-    "@coda/server": ["@coda/server@workspace:apps/desktop/server"],
-
-    "@coda/server-kit": ["@coda/server-kit@workspace:packages/serverKit"],
-
-    "@coda/sso-data": ["@coda/sso-data@workspace:packages/ssoData"],
-
-    "@coda/team-storyboard": ["@coda/team-storyboard@workspace:packages/teams/storyboardTeam"],
-
-    "@coda/teams-scaffold": ["@coda/teams-scaffold@workspace:packages/teamScaffold"],
-
-    "@coda/tool-ask-user": ["@coda/tool-ask-user@workspace:packages/tools/askUser"],
-
-    "@coda/tool-asset-operator": ["@coda/tool-asset-operator@workspace:packages/tools/assetOperator"],
-
-    "@coda/tool-browser": ["@coda/tool-browser@workspace:packages/tools/browser"],
-
-    "@coda/tool-canvas": ["@coda/tool-canvas@workspace:packages/tools/canvas"],
-
-    "@coda/tool-ffmpeg": ["@coda/tool-ffmpeg@workspace:packages/tools/ffmpeg"],
-
-    "@coda/tool-media-generation": ["@coda/tool-media-generation@workspace:packages/tools/mediaGeneration"],
-
-    "@coda/tool-skill-operator": ["@coda/tool-skill-operator@workspace:packages/tools/skillOperator"],
-
-    "@coda/tool-web-fetch": ["@coda/tool-web-fetch@workspace:packages/tools/webFetch"],
-
-    "@coda/tool-web-search": ["@coda/tool-web-search@workspace:packages/tools/webSearch"],
-
-    "@coda/tool-workspace": ["@coda/tool-workspace@workspace:packages/tools/workspace"],
-
-    "@coda/tools-scaffold": ["@coda/tools-scaffold@workspace:packages/toolScaffold"],
-
-    "@coda/updateServer": ["@coda/updateServer@workspace:apps/desktop/updateServer"],
-
-    "@coda/web": ["@coda/web@workspace:apps/desktop/web"],
 
     "@tweenjs/tween.js": ["@tweenjs/tween.js@25.0.0", "https://registry.npmmirror.com/@tweenjs/tween.js/-/tween.js-25.0.0.tgz", {}, "sha512-XKLA6syeBUaPzx4j3qwMqzzq+V4uo72BnlbOjmuljLrRqdsd3qnzvZZoxvMHZ23ndsRS4aufU6JOZYpCbU6T1A=="],
 
@@ -2801,10 +2802,6 @@
 
     "@aws-sdk/nested-clients/@smithy/node-http-handler": ["@smithy/node-http-handler@4.12.1", "https://registry.npmmirror.com/@smithy/node-http-handler/-/node-http-handler-4.12.1.tgz", { "dependencies": { "@smithy/core": "^3.33.3", "@smithy/types": "^4.18.0", "tslib": "^2.6.2" } }, "sha512-ThMkboGeONWXAelq9FvGsuJC4rOi+qyC4/zhUF58xYpxUg5sQKx2VXZYJmtNjr4dSuBJ1HeJXETQILCz3wOHvw=="],
 
-    "@earendil-works/pi-tui/marked": ["marked@18.0.5", "https://registry.npmmirror.com/marked/-/marked-18.0.5.tgz", { "bin": { "marked": "bin/marked.js" } }, "sha512-S6GcvALHg6K4ohtu4E7x0a1AqhAjp6cV8KhLSyN9qVapnzJkusVBxZRcIU9AeYsbe6P1hKDusSbEOzGyyuce6w=="],
-
-    "@tiptap/markdown/marked": ["marked@17.0.6", "https://registry.npmmirror.com/marked/-/marked-17.0.6.tgz", { "bin": { "marked": "bin/marked.js" } }, "sha512-gB0gkNafnonOw0obSTEGZTT86IuhILt2Wfx0mWH/1Au83kybTayroZ/V6nS25mN7u8ASy+5fMhgB3XPNrOZdmA=="],
-
     "@coda/cloud-sso-web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/cloud-web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
@@ -2852,6 +2849,10 @@
     "@coda/tool-canvas/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@earendil-works/pi-tui/marked": ["marked@18.0.5", "https://registry.npmmirror.com/marked/-/marked-18.0.5.tgz", { "bin": { "marked": "bin/marked.js" } }, "sha512-S6GcvALHg6K4ohtu4E7x0a1AqhAjp6cV8KhLSyN9qVapnzJkusVBxZRcIU9AeYsbe6P1hKDusSbEOzGyyuce6w=="],
+
+    "@tiptap/markdown/marked": ["marked@17.0.6", "https://registry.npmmirror.com/marked/-/marked-17.0.6.tgz", { "bin": { "marked": "bin/marked.js" } }, "sha512-gB0gkNafnonOw0obSTEGZTT86IuhILt2Wfx0mWH/1Au83kybTayroZ/V6nS25mN7u8ASy+5fMhgB3XPNrOZdmA=="],
 
     "@types/three/@tweenjs/tween.js": ["@tweenjs/tween.js@23.1.3", "https://registry.npmmirror.com/@tweenjs/tween.js/-/tween.js-23.1.3.tgz", {}, "sha512-vJmvvwFxYuGnF2axRtPYocag6Clbb5YS7kLL+SO/TeVFzHqDIWrNKYtcsPMibjDx9O+bu+psAy9NKfWklassUA=="],
 

@@ -31,6 +31,7 @@ import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/file
 import { t } from "@/lib/i18n";
 import { decodeTextFile } from "@coda/contracts/documentFormats";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { getRuntimePlatform } from "@/lib/platform";
 
 // 换用另一套身份与工具运行同一会话运行时（如 bot）；不传时为工作区内置 Agent。
 // 带身份的会话允许主人在回复进行中追加消息；追加的消息送达模型时经 onOwnerMessage 交给本轮（如记入权限复核的主人原话）。
@@ -173,18 +174,20 @@ export async function run(
       abort: () => { controller.abort(); onCancel?.(); return finished.promise; },
     };
     unregister = registerAgentSession(history.getSessionFile()!, active);
-    const tools = profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question);
-    if (isMemoryEnabled()) {
+    const mobile = getRuntimePlatform().mobile;
+    const tools = mobile ? []
+      : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question);
+    if (!mobile && isMemoryEnabled()) {
       const memoryTool = createMemoryTool(profile?.memory);
       if (tools.some(tool => tool.name === memoryTool.name)) throw new Error("工具名称 memory 已被内置全局记忆工具占用");
       tools.push(memoryTool);
     }
-    if (parentFile && child) {
+    if (!mobile && parentFile && child) {
       if (tools.some(tool => tool.name === "report")) throw new Error("工具名称 report 已被内置上报工具占用");
       tools.push(createReportTool(cwd, parentFile, file, child.name, send));
     }
     // 子 Agent 以默认身份在同一工作区递归运行，换用其他身份时不提供。
-    if (!profile) tools.push(await createSubAgentTool({
+    if (!mobile && !profile) tools.push(await createSubAgentTool({
       cwd, tools, canvas, modelRuntime: runtime, model: runtime.getModel(providerId, modelId), thinkingLevel: effectiveThinkingLevel,
       runTask: (name, task, taskSignal, onProgress) => runDelegatedAgent({
         cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, signal: taskSignal, send, onProgress,

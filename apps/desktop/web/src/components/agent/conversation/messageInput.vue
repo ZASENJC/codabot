@@ -1,5 +1,5 @@
 <template>
-  <div class="messageInput" :class="{ compact, draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
+  <div class="messageInput" :class="{ compact, mobileChat, draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
     <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
       <icon-paperclip :size="20" aria-hidden="true" />
       <span>松开添加附件</span>
@@ -26,9 +26,15 @@
       @lostpointercapture="stopSenderResize"
       @keydown.up.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) + 16)"
       @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
+    <div v-if="mobileChat" class="mobileModelBar">
+      <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="disabled || voiceActive" :fallback="botLastModel" @picked="rememberBotModel" />
+    </div>
     <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderBody">
-      <div v-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="disabled || voiceActive" :fallback="botLastModel" @picked="rememberBotModel" /></div>
+      <el-button v-if="mobileChat" class="mobileAddButton" text circle aria-label="添加附件" :disabled="attachmentLocked" @pointerdown.prevent @click="attachmentInput?.click()">
+        <icon-plus :size="23" />
+      </el-button>
+      <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="disabled || voiceActive" :fallback="botLastModel" @picked="rememberBotModel" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
         <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown"></div>
         <div v-if="voiceActive" class="voiceOverlay" role="status" aria-live="polite">
@@ -42,12 +48,12 @@
       <div class="senderActions">
         <template v-if="!compact">
           <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits :active="active" :disabled="disabled || voiceActive" />
-          <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
-          <el-button text circle :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
         </template>
+        <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
+        <el-button v-if="!mobileChat && (!compact || touchInput || narrowScreen)" text circle :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
         <mentionMenu v-if="scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
         <skillMenu v-if="scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
-        <permissionMode v-if="compact" :disabled="disabled || voiceActive" />
+        <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
         <el-button class="voiceButton" :class="{ voiceActive }" text circle :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" /></el-button>
         <el-button class="sendButton" type="primary" circle :disabled="!busy && locked" :aria-label="sendLabel" :title="sendLabel" @click="busy && !appendReady ? emit('stop') : emit('submit')">
@@ -64,7 +70,7 @@
 <script setup lang="ts">
 import { locale, t, translate } from "@coda/i18n/vue";
 import { computed, inject, ref, shallowRef, watch } from "vue";
-import { IconArrowUp, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled } from "@tabler/icons-vue";
+import { IconArrowUp, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
@@ -83,6 +89,8 @@ import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
 import { botLastModel, rememberBotModel } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
+import { narrowScreen, touchInput } from "@/lib/viewport";
+import { isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 
@@ -100,6 +108,8 @@ const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined
 const scope = useAgentScope();
 // Coda 的输入框是一横条：左边模型图标，中间输入，右边上下文、语音和发送；高度跟随内容。附件仍可粘贴或拖入。
 const compact = scope.kind === "bot";
+const mobileChat = isMobile && compact;
+const mobileActionsVisible = ref(false);
 const draftAttachments = ref<AgentAttachment[]>([]);
 const attachmentInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
@@ -162,7 +172,7 @@ watch([locked, () => props.active], ([locked, active]) => {
   else sender?.enable();
 });
 watch(() => props.active, active => {
-  if (!active) contextMenuVisible.value = false;
+  if (!active) { contextMenuVisible.value = false; mobileActionsVisible.value = false; }
 }, { flush: "sync" });
 
 function getDraftContent() {
@@ -414,11 +424,11 @@ watch(senderElement, (element, _previous, onCleanup) => {
   // 对话异步打开时，用户可能已在别处输入（如在卡牌上改名），此时不抢焦点。
   const typing = document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement || (document.activeElement as HTMLElement | null)?.isContentEditable;
   const instance = new xSender(element, {
-    autoFocus: props.active && !typing,
+    autoFocus: props.active && !typing && !touchInput.value,
     placeholder: inputPlaceholder(),
     chatStyle: { minHeight: compact ? "40px" : "44px", maxHeight: "50vh", fontSize: "14px", lineHeight: "24px" },
-    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.isComposing,
-    keyboardWrapFun: event => event.key === "Enter" && event.shiftKey && !event.isComposing,
+    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
+    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
   if (!props.active || locked.value) instance.disable();
@@ -797,6 +807,111 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
 
         .sendButton { margin-left: 4px; }
       }
+    }
+
+    @media (max-width: 640px) {
+      .senderResizeHandle { display: none; }
+      .senderEditor .chat-rich-text, .senderEditor .chat-placeholder-wrap { font-size: 16px; }
+      .senderActions {
+        flex-wrap: wrap;
+        gap: 4px;
+        > .el-button:not(.sendButton), .contextButton, .voiceButton, .sendButton {
+          width: 40px;
+          height: 40px;
+          flex-shrink: 0;
+        }
+        .modelPopover { flex-basis: 100%; max-width: none; }
+      }
+      &.compact {
+        .senderBody { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 4px; padding: 8px; }
+        .senderInput { grid-column: 1 / -1; grid-row: 1; }
+        .modelSlot { grid-column: 1; grid-row: 2; width: 40px; height: 40px; margin: 0; }
+        .senderActions { grid-column: 2; grid-row: 2; margin: 0; }
+      }
+    }
+    &.mobileChat.compact {
+      margin: 0 var(--uiSpace16) var(--uiSpace12);
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+
+      .mobileModelBar {
+        display: flex;
+        align-items: center;
+        padding: 0 var(--uiSpace6) var(--uiSpace8);
+        pointer-events: none;
+
+        > * { pointer-events: auto; }
+      }
+
+      .draftAttachments {
+        margin-bottom: var(--uiSpace8);
+        padding: var(--uiSpace8) var(--uiSpace12);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiShadowNode);
+      }
+
+      .senderBody {
+        display: flex;
+        align-items: flex-end;
+        gap: var(--uiSpace4);
+        padding: var(--uiSpace6);
+        border-radius: var(--uiRadiusLg);
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiShadowFloat);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+        &:focus-within {
+          box-shadow: var(--uiShadowMenu);
+        }
+      }
+
+      &.voiceActive .senderBody {
+        background: var(--uiBrandTint);
+      }
+
+      .mobileAddButton {
+        flex-shrink: 0;
+        width: 44px;
+        height: 44px;
+        margin: 0;
+        padding: 0;
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+
+        &:active:not(:disabled) {
+          transform: scale(0.92);
+          transition-duration: var(--uiDurationInstant);
+        }
+      }
+
+      .senderInput { flex: 1; min-width: 0; }
+      .senderActions {
+        flex-wrap: nowrap;
+        align-items: center;
+        gap: var(--uiSpace4);
+        margin: 0;
+        padding: 0;
+
+        .contextButton {
+          width: 40px;
+          height: 40px;
+        }
+      }
+      .senderActions > .el-button {
+        width: 44px;
+        height: 44px;
+        margin: 0;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+
+        &:active:not(:disabled) {
+          transform: scale(0.92);
+          transition-duration: var(--uiDurationInstant);
+        }
+      }
+      .senderEditor .chat-placeholder-wrap { font-size: 16px; }
     }
   }
 }
