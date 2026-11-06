@@ -1,0 +1,17 @@
+// Coda Bot 官网：只含静态资源的 Worker。部署：在本目录执行 `bun run deploy`。
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "coda-site",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "codabot.app", "custom_domain": true },
+    { "pattern": "www.codabot.app", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  }
+}

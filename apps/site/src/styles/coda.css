@@ -1,0 +1,447 @@
+.modeSection {
+  padding-block-start: var(--uiSpaceSection);
+
+  > .sectionHead {
+    width: min(100% - 2 * var(--uiSiteGutter), var(--uiSiteWidth));
+    margin-inline: auto;
+  }
+}
+
+.codaStage {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  gap: var(--uiSpace48);
+  width: min(100% - 2 * var(--uiSiteGutter), var(--uiSiteWidth));
+  margin: var(--uiSpace64) auto 0;
+
+  @media (max-width: 900px) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--uiSpace24);
+  }
+}
+
+/* 功能列表：和卡牌栏选的是同一个场景。窄屏只显示当前一项。 */
+.featureList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+
+  .featureItem {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    width: 100%;
+    padding: var(--uiSpace12) var(--uiSpace16);
+    border: none;
+    border-radius: var(--uiRadiusMd);
+    background: transparent;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    strong {
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontTitle);
+      font-weight: 600;
+      line-height: var(--uiLineTitle);
+      transition: color var(--uiDurationFast) var(--uiEaseStandard);
+    }
+
+    span {
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+    }
+
+    &:hover { background: var(--uiFillSubtle); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+
+    &.active {
+      background: var(--uiFillDefault);
+
+      strong { color: var(--uiTextPrimary); }
+      span { color: var(--uiTextSecondary); }
+    }
+  }
+
+  @media (max-width: 900px) {
+    order: 2;
+
+    li:has(.featureItem:not(.active)) { display: none; }
+    .featureItem.active { background: transparent; padding-inline: 0; }
+  }
+}
+
+.chatColumn {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 对话直接嵌在背景上，没有面板底色和阴影（§11.6） */
+.chatViewport {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: clamp(340px, 48svh, 440px);
+  overflow: clip;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--uiSpace48));
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--uiSpace48));
+}
+
+.chatTrack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  padding-block-end: var(--uiSpace12);
+}
+
+.message {
+  max-width: 85%;
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
+  overflow-wrap: anywhere;
+  animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+
+  &.owner {
+    align-self: flex-end;
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillDefault);
+    transform-origin: 100% 100%;
+  }
+
+  &.reply {
+    align-self: flex-start;
+    padding: 10px 14px;
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiFillSubtle);
+    transform-origin: 0 100%;
+  }
+
+  &.member {
+    display: flex;
+    align-self: flex-start;
+    gap: var(--uiSpace8);
+    transform-origin: 0 100%;
+
+    img {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+    }
+
+    .memberBody {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+    }
+
+    .memberName {
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
+
+    .memberText {
+      padding: var(--uiSpace8) var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+    }
+  }
+}
+
+.timeMark {
+  align-self: center;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+  animation: fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+}
+
+.toolLine {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--uiSpace6);
+  max-width: 100%;
+  padding: var(--uiSpace4) 10px;
+  border-radius: var(--uiRadiusFull);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+  animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+
+  .icon { width: 14px; height: 14px; }
+
+  small {
+    overflow: hidden;
+    color: var(--uiTextTertiary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontLabel);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* 授权卡（§11.6 内嵌卡片）：文案与按钮和产品一致 */
+.permissionCard {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+
+  .permissionHead {
+    display: flex;
+    gap: var(--uiSpace8);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+
+    .icon { margin-block-start: 2px; color: var(--uiTextSecondary); }
+  }
+
+  pre {
+    margin: 0;
+    padding: var(--uiSpace8);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillDefault);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .permissionActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace8);
+
+    .button {
+      height: 28px;
+      padding: 0 10px;
+      font-size: var(--uiFontLabel);
+
+      @media (max-width: 640px) { height: 40px; padding: 0 14px; }
+    }
+  }
+
+  .permissionState {
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
+}
+
+/* 输入区（§11.6）：不是真的输入框，演示时替主人打字 */
+.composer {
+  .progressRow {
+    height: 28px;
+    overflow: hidden;
+    font-size: var(--uiFontBodySm);
+    line-height: 28px;
+    white-space: nowrap;
+
+    span {
+      display: inline-block;
+      background: linear-gradient(90deg, var(--uiTextTertiary) 40%, var(--uiTextPrimary) 50%, var(--uiTextTertiary) 60%);
+      background-size: 200% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, textSweep var(--uiDurationSweep) linear infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      span { color: var(--uiTextTertiary); background: none; }
+    }
+  }
+
+  .inputBar {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    min-height: 48px;
+    padding: var(--uiSpace8) var(--uiSpace8) var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiFillDefault);
+  }
+
+  .inputIcon {
+    color: var(--uiTextTertiary);
+
+    @media (max-width: 480px) { &:nth-of-type(2), &:nth-of-type(3) { display: none; } }
+  }
+
+  .inputText {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--uiFontBody);
+    line-height: var(--uiLineBody);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+
+    .placeholder { color: var(--uiTextTertiary); }
+
+    .caret {
+      display: inline-block;
+      width: 2px;
+      height: 14px;
+      margin-inline-start: 1px;
+      background: var(--uiBrand);
+      vertical-align: -2px;
+    }
+  }
+
+  .sendButton {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrandFill);
+    color: #FFFFFF;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    &.pressed { background: var(--uiBrandFillPressed); transform: scale(0.94); }
+  }
+}
+
+/* 卡牌栏（§11.6、D25） */
+.cardBar {
+  display: flex;
+  justify-content: center;
+  gap: var(--uiSpace12);
+  margin-block-start: var(--uiSpace8);
+  padding: var(--uiSpace24) var(--uiSpace16) var(--uiSpace20);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--uiSpace16), #000 calc(100% - var(--uiSpace16)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--uiSpace16), #000 calc(100% - var(--uiSpace16)), transparent);
+
+  &::-webkit-scrollbar { display: none; }
+
+  @media (max-width: 760px) {
+    justify-content: flex-start;
+    gap: var(--uiSpace8);
+  }
+}
+
+.botCard {
+  --cardW: 76px;
+  --cardH: 96px;
+  --cardAvatar: 40px;
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace8);
+  width: var(--cardW);
+  height: var(--cardH);
+  padding: 0 var(--uiSpace6);
+  border: none;
+  border-radius: var(--uiRadiusMd);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  cursor: pointer;
+  transition: transform var(--uiDurationSpring) var(--uiEaseSpring);
+
+  @media (max-width: 760px) {
+    --cardW: 62px;
+    --cardH: 80px;
+    --cardAvatar: 32px;
+  }
+
+  .surface {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowNode);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+  }
+
+  .portrait {
+    position: relative;
+    width: var(--cardAvatar);
+    height: var(--cardAvatar);
+    overflow: hidden;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
+
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scale(1.4);
+      transform-origin: 38% 100%;
+    }
+  }
+
+  .portraitGroup {
+    position: relative;
+    width: var(--cardAvatar);
+    height: var(--cardAvatar);
+
+    img {
+      position: absolute;
+      width: 62%;
+      height: 62%;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBgElevated);
+      box-shadow: 0 0 0 2px var(--uiBgElevated);
+
+      &:nth-child(1) { top: 0; left: 0; }
+      &:nth-child(2) { top: 8%; right: 0; }
+      &:nth-child(3) { bottom: 0; left: 22%; }
+    }
+  }
+
+  .cardName {
+    position: relative;
+    max-width: 100%;
+    overflow: hidden;
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &:hover { transform: translateY(-6px); }
+  &:active { transform: translateY(-3px) scale(0.97); }
+
+  &:focus-visible {
+    outline: none;
+    .surface { background: var(--uiBrandTintStrong); }
+  }
+
+  &.active {
+    color: var(--uiTextPrimary);
+    transform: translateY(-14px);
+
+    .surface { box-shadow: var(--uiShadowFloat); }
+
+    &::after {
+      content: "";
+      position: absolute;
+      bottom: -12px;
+      left: 50%;
+      width: 16px;
+      height: 4px;
+      margin-inline-start: -8px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrand);
+    }
+  }
+}

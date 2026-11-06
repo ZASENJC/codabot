@@ -1,0 +1,159 @@
+/* 首屏：沿用产品首次启动的模式分屏（components/bot/modeChooser.vue）。字符潮汐是两半共用的背景；两半透明铺满，用 clip-path 切出各自可见的部分。 */
+.hero {
+  --heroMark: clamp(88px, 9.4vw, 136px);
+  position: relative;
+  height: 100svh;
+  min-height: 600px;
+  overflow: hidden;
+  background: var(--uiBgCanvas);
+  /* 字符潮汐从根元素读颜色和字体（glyphTide.js）；内容自己声明颜色和字体，不继承这两项。 */
+  --tide-glow: var(--uiInfoIcon);
+  color: var(--uiTextDisabled);
+  font-family: var(--uiFontMono);
+  user-select: none;
+  -webkit-user-select: none;
+
+  .half {
+    font-family: var(--uiFontSans);
+    position: absolute;
+    inset: 0;
+    display: block;
+    color: var(--uiTextPrimary);
+    transition: clip-path var(--uiDurationSpring) var(--uiEaseOutExpo);
+
+    &:focus-visible {
+      outline: none;
+
+      .heroLabel { background: var(--uiBrandTintStrong); }
+    }
+  }
+
+  .codaHalf { clip-path: inset(0 50% 0 0); }
+  .workHalf { clip-path: inset(0 0 0 50%); }
+
+  .halfContent {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace16);
+    width: 50%;
+    transition: transform var(--uiDurationSpring) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseStandard);
+  }
+
+  .codaHalf .halfContent { left: 0; }
+  .workHalf .halfContent { right: 0; }
+
+  .heroMark {
+    --faceSize: var(--heroMark);
+    width: var(--heroMark);
+    height: var(--heroMark);
+    margin-block-end: var(--uiSpace8);
+  }
+
+  .heroWord {
+    font-size: var(--uiFontHero);
+    font-weight: 600;
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+    white-space: nowrap;
+  }
+
+  .heroLabel {
+    display: inline-flex;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace4) var(--uiSpace12);
+    border-radius: var(--uiRadiusFull);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontTitle);
+    line-height: var(--uiLineTitle);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    strong {
+      color: var(--uiTextPrimary);
+      font-weight: 600;
+    }
+  }
+
+  .heroNote {
+    position: absolute;
+    bottom: calc(var(--uiSpace20) + env(safe-area-inset-bottom));
+    left: 50%;
+    max-width: calc(100% - 2 * var(--uiSpace16));
+    padding: var(--uiSpace8) var(--uiSpace16);
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiMaterialGlass);
+    box-shadow: var(--uiShadowFloat);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+    color: var(--uiTextSecondary);
+    font-family: var(--uiFontSans);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    text-align: center;
+    transform: translateX(-50%);
+    width: max-content;
+    pointer-events: none;
+  }
+
+  /* 指向哪一半，哪一半展开到 62%，内容跟到可见区域中央；只在有悬停能力的设备上生效。 */
+  @media (hover: hover) and (min-width: 761px) {
+    &:has(.codaHalf:hover) {
+      .codaHalf { clip-path: inset(0 38% 0 0); }
+      .workHalf { clip-path: inset(0 0 0 62%); }
+      .codaHalf .halfContent { transform: translateX(6vw) scale(1.04); }
+      .workHalf .halfContent { opacity: 0.45; transform: translateX(6vw) scale(0.94); }
+    }
+
+    &:has(.workHalf:hover) {
+      .codaHalf { clip-path: inset(0 62% 0 0); }
+      .workHalf { clip-path: inset(0 0 0 38%); }
+      .codaHalf .halfContent { opacity: 0.45; transform: translateX(-6vw) scale(0.94); }
+      .workHalf .halfContent { transform: translateX(-6vw) scale(1.04); }
+    }
+  }
+
+  /* 窄屏：上下各一半。 */
+  @media (max-width: 760px) {
+    --heroMark: clamp(56px, 11svh, 96px);
+
+    .codaHalf { clip-path: inset(0 0 50% 0); }
+    .workHalf { clip-path: inset(50% 0 0 0); }
+
+    .halfContent {
+      right: 0;
+      left: 0;
+      width: auto;
+      height: 50%;
+      gap: var(--uiSpace8);
+    }
+
+    .codaHalf .halfContent {
+      top: 0;
+      bottom: auto;
+      padding-block-start: var(--uiSpace48);
+    }
+
+    .workHalf .halfContent {
+      top: auto;
+      bottom: 0;
+      padding-block-end: var(--uiSpace64);
+    }
+
+    .heroNote { width: calc(100% - 2 * var(--uiSpace16)); }
+  }
+}
+
+/* 模式跳转的圆形揭开（§9.4）：旧画面不动，新画面由脚本用 clip-path 展开。 */
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
