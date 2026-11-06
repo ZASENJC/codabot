@@ -48,7 +48,7 @@ const bridgeSchema = z.object({
     userId: z.number().int().positive(),
     username: z.string().min(1).max(256),
     accessToken: z.string().regex(/^[A-Za-z0-9._~+/=-]{16,512}$/),
-    apiKey: z.string().regex(/^sk-[A-Za-z0-9_-]{8,256}$/),
+    apiKey: z.string().regex(/^sk-[A-Za-z0-9_-]{8,256}$/).nullish(),
   }),
 });
 
@@ -237,7 +237,7 @@ export function createFederatedSiteProvider({ siteProvider, issuer, clientId, cl
       const credentials: IdentityCredentials = {
         accessToken: bridged.peachcode.accessToken,
         siteUserId: bridged.peachcode.userId,
-        apiKey: bridged.peachcode.apiKey,
+        ...(bridged.peachcode.apiKey ? { apiKey: bridged.peachcode.apiKey } : {}),
         expiresAt: Date.now() + federatedSessionMs,
       };
       // 主体沿用站点用户 ID，与密码登录的站点一致；宿主随后会经 `/api/user/self` 实时核对。

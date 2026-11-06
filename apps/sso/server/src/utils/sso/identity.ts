@@ -132,6 +132,7 @@ export function createSsoIdentity({
     storedSession,
     entitlement: access.entitlement,
     authorizeSiteAccess: access.authorizeSiteAccess,
+    resolveSiteApiKey: access.resolveSiteApiKey,
     resolveTenantByIssuer,
   };
 }

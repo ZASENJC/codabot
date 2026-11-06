@@ -62,7 +62,11 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
       if (session.userId !== usage.userId || session.profile.issuer !== meta.upstreamOrigin || session.profile.subject !== meta.upstreamSubject || session.tenant !== meta.tenant) {
         throw Object.assign(new Error("任务不存在"), { status: 404, code: "task_not_found" });
       }
-      const queryKey = session.credentials.apiKey ?? session.credentials.accessToken;
+      const queryKey = meta.queryCredentials?.accessToken?.startsWith("sk-")
+        ? meta.queryCredentials.accessToken
+        : identity.resolveSiteApiKey
+          ? await identity.resolveSiteApiKey(session, { modelId: meta.modelId })
+          : (session.credentials.apiKey ?? session.credentials.accessToken);
       if (canMutateSettlement && usage.sealedTask) {
         const sealedTask = database.seal({
           ...meta,

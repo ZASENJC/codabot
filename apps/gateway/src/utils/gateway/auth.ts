@@ -55,14 +55,20 @@ export function createAuth(ctx: GatewayContext) {
       throw Object.assign(new Error("当前账号无权调用该模型"), { status: 403, code: "model_not_entitled", upstreamNotAccepted: true });
     }
     const originUrl = assertHttpsOrLoopbackOrigin(session.profile.issuer, "站点 Origin");
-    // 跳转登录的站点给出 `sk-` 推理密钥；密码登录的站点以登录令牌中继。
-    const apiKey = session.credentials.apiKey ?? session.credentials.accessToken;
+    const modelMetadata = ent.modelMetadata?.[modelId];
+    // 跳转登录站点以系统 accessToken 按模型所属分组在站点 /api/token 查找或创建 sk- 令牌；密码登录站点以登录令牌中继。
+    const apiKey = identity.resolveSiteApiKey
+      ? await identity.resolveSiteApiKey(session, {
+          modelId,
+          group: modelMetadata?.group ?? ent.plan.code,
+        })
+      : (session.credentials.apiKey ?? session.credentials.accessToken);
     return {
       origin: originUrl.origin,
       apiKey,
       downloadOrigins: globalDownloadOrigins,
       subject: session.profile.subject,
-      modelMetadata: ent.modelMetadata?.[modelId],
+      modelMetadata,
       credentials: {
         accessToken: apiKey,
         ...(session.credentials.expiresAt ? { expiresAt: session.credentials.expiresAt } : {}),
