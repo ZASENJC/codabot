@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import { stat } from "@coda/file";
-import { defaultCodaName } from "@coda/bot";
+import { mkdir, stat } from "@coda/file";
+import { botStoreId, defaultCodaName } from "@coda/bot";
 import { createAgentConversation, renameAgentSession } from "@/agent";
 import { forgetBot, readBotRegistry, updateBotRegistry, type BotRegistry } from "@/utils/bot/registry";
 
@@ -16,12 +16,19 @@ const exists = (path: string) => stat(path).then(() => true, (error: NodeJS.Errn
 // 常规路径只读登记并查一次会话文件，不写盘；列表每 4 秒轮询一次，不能每次都改写 bots.json。
 export async function ensureDefaultBot(home: string) {
   const known = defaultFile(await readBotRegistry(home));
-  if (known && await exists(sessionPath(home, known))) return known;
+  if (known && await exists(sessionPath(home, known))) {
+    await mkdir(join(home, botStoreId(known)), { recursive: true });
+    return known;
+  }
   return updateBotRegistry(home, async registry => {
     const current = defaultFile(registry);
-    if (current && await exists(sessionPath(home, current))) return current;
+    if (current && await exists(sessionPath(home, current))) {
+      await mkdir(join(home, botStoreId(current)), { recursive: true });
+      return current;
+    }
     const { file } = await createAgentConversation(home);
     await renameAgentSession(home, sessionPath(home, file), defaultCodaName);
+    await mkdir(join(home, botStoreId(file)), { recursive: true });
     if (current) forgetBot(registry, current);
     registry.bots[file] = { isDefault: true, timers: [] };
     return file;

@@ -27,19 +27,19 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { IconAlertCircle, IconBook, IconClock, IconMessageForward, IconTool, IconUsers } from "@tabler/icons-vue";
+import { IconAlertCircle, IconBook, IconClock, IconCopy, IconMessageForward, IconTool, IconUsers } from "@tabler/icons-vue";
 import { botTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import botAvatar from "./botAvatar.vue";
-import { findBot } from "./botState";
+import { bots, findBot } from "./botState";
 import { toolLabel } from "./botToolLabels";
 
 const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
 const expanded = ref(false);
-type Details = { bot?: unknown; name?: unknown; file?: unknown; group?: unknown; reply?: unknown; status?: unknown; action?: unknown; title?: unknown };
-const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; command?: unknown; query?: unknown; url?: unknown });
+type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; action?: unknown; title?: unknown; targetPath?: unknown };
+const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; command?: unknown; query?: unknown; url?: unknown });
 // 运行中与完成后的结果都是 JSON；失败时结果是错误文字。
 const details = computed(() => {
   try {
@@ -52,17 +52,18 @@ const reply = computed(() => text(details.value.reply));
 const failed = computed(() => tool.status === "error" || tool.status === "interrupted");
 const errorText = computed(() => tool.status === "interrupted" ? "已中断" : text(tool.result) ?? "未完成");
 const target = computed(() => {
-  if (tool.name !== botTools.message && tool.name !== botTools.read) return undefined;
-  const file = text(details.value.file) ?? text(args.value.bot);
-  if (!file) return undefined;
-  return { file, name: text(details.value.bot) ?? text(details.value.name) ?? findBot(file)?.name ?? "Coda" };
+  if (tool.name !== botTools.message && tool.name !== botTools.read && tool.name !== botTools.copy) return undefined;
+  const ref = text(details.value.file) ?? text(args.value.bot) ?? text(details.value.storeId) ?? text(args.value.fromBot);
+  if (!ref) return undefined;
+  const matched = findBot(ref) ?? bots.value.find(item => item.storeId.toLowerCase() === ref.toLowerCase());
+  return { file: matched?.file ?? ref, name: text(details.value.bot) ?? text(details.value.fromBot) ?? text(details.value.name) ?? matched?.name ?? "Coda" };
 });
 const memberReply = computed(() => tool.name === botTools.message && details.value.group === true && target.value);
 const progress = computed(() => text(details.value.status) ? `正在调用 ${details.value.status}` : "正在回复…");
 const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
-  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.routine]: IconClock }[tool.name] ?? IconTool);
+  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock }[tool.name] ?? IconTool);
 const label = computed(() => {
   const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";
   if (tool.name === botTools.message) return { running: "正在等回复", failed: "没能发消息给", done: "已发消息给" }[state];
@@ -73,6 +74,7 @@ const label = computed(() => {
 const suffix = computed(() => {
   if (tool.name === botTools.message) return tool.status === "running" && text(details.value.status) ? progress.value : undefined;
   if (tool.name === botTools.routine) return tool.status !== "running" && action.value === "save" ? text(details.value.title) ?? text(args.value.title) : undefined;
+  if (tool.name === botTools.copy) return text(details.value.targetPath) ?? text(args.value.targetPath) ?? text(args.value.sourcePath);
   const { path, command, query, url } = args.value;
   return text(path) ?? text(command) ?? text(query) ?? text(url);
 });

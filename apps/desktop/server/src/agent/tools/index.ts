@@ -8,6 +8,7 @@ import { createBrowserContext } from "@/utils/browser";
 import { importImage } from "@/utils/workspace/chatImages";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { access, constants, copyFile, lstat, mkdir, readFile, readdir, rm, rmdir, stat, withFileAccess } from "@coda/file";
+import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import {
   defineTool, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
   detectSupportedImageMimeTypeFromFile, type ToolDefinition,
@@ -23,10 +24,13 @@ import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
 
 // protectedPaths：宿主的内部文件或目录（如 bot 的会话与登记），工具只能读取不能修改。
+// botStoreId：Coda 模式下当前 bot 的专属子目录名（cd-<uuid>），平时默认读写自己的子目录，允许读写 shared/ 与只读其他 Coda 的 cd-<uuid>/。
 export function createAgentToolContext(
   cwd: string, config: Record<string, unknown> = {}, canvas?: CanvasContext, question?: QuestionContext, workspaceAvailable = true, protectedPaths: string[] = [],
+  botStoreId?: string,
 ): ToolContext {
   const skillsDirectory = join(dirname(conf.path), "skills");
+  const botRoot = botStoreId ? join(cwd, botStoreId) : cwd;
   const requireWorkspace = () => { if (!workspaceAvailable) throw new Error("此对话未提供工作目录，无法使用文件或媒体操作"); };
   // 大小写不敏感的文件系统上换个大小写也是同一个文件，统一按小写比较。
   const assertWritable = (target: string) => {
@@ -34,12 +38,33 @@ export function createAgentToolContext(
       throw Object.assign(new Error("这是内部文件，不能修改"), { status: 403 });
     }
   };
+  const resolveInputPath = (path: string) => {
+    if (!botStoreId) return resolve(cwd, path);
+    const candidate = resolve(botRoot, path);
+    const rel = isWithin(botRoot, candidate) ? relative(botRoot, candidate) : "";
+    const first = rel.split(/[\\/]/)[0] ?? "";
+    if (first === botSharedDirectory || first === "assets" || first === "skill" || isBotStoreId(first)) {
+      return resolve(cwd, rel);
+    }
+    return candidate;
+  };
   const resolvePath = async (path: string, readOnly = false) => {
     requireWorkspace();
-    const absolute = resolve(cwd, path);
+    const absolute = resolveInputPath(path);
     const root = readOnly && isWithin(skillsDirectory, absolute) ? skillsDirectory : cwd;
     const target = (await resolveWorkspacePath(root, relative(root, absolute), true)).path;
-    if (!readOnly) assertWritable(target);
+    if (!readOnly) {
+      assertWritable(target);
+      if (botStoreId) {
+        const top = relative(cwd, target).split(/[\\/]/)[0] ?? "";
+        if (isBotStoreId(top) && top.toLowerCase() !== botStoreId.toLowerCase()) {
+          throw Object.assign(new Error("不能直接修改其他 Coda 的专属文件夹，请写入你自己的文件夹、shared/ 共享目录，或用 copyBotFile 复制过来"), { status: 403 });
+        }
+        if (top.toLowerCase() !== botStoreId.toLowerCase() && top !== botSharedDirectory && top !== "assets" && top !== "skill") {
+          throw Object.assign(new Error(`请将文件保存在你自己的专属目录（${botStoreId}/）或共享目录（${botSharedDirectory}/）中`), { status: 403 });
+        }
+      }
+    }
     return target;
   };
   const withWritePaths = async (paths: string[], operation: (targets: string[]) => Promise<void>) => {
@@ -73,11 +98,14 @@ export function createAgentToolContext(
       finally { release(); }
     },
     rename: (path, target) => withWritePaths([path, target], async ([source, destination]) => {
+      protectWorkspaceRoot(botRoot, source);
+      protectWorkspaceRoot(botRoot, destination);
       protectWorkspaceRoot(cwd, source);
       protectWorkspaceRoot(cwd, destination);
-      await renameWorkspaceFile(source, resolve(dirname(destination), basename(resolve(cwd, target))));
+      await renameWorkspaceFile(source, resolve(dirname(destination), basename(destination)));
     }),
     remove: (path, recursive = false) => withWritePaths([path], async ([target]) => {
+      protectWorkspaceRoot(botRoot, target);
       protectWorkspaceRoot(cwd, target);
       if ((await lstat(target)).isDirectory() && !recursive) await rmdir(target);
       else await rm(target, { recursive });
@@ -97,7 +125,7 @@ export function createAgentToolContext(
   };
   const musicClient = createMusicClient(musicTransport);
   return {
-    cwd, config, files, resolvePath, writeFile: files.writeFile, canvas, question,
+    cwd: botRoot, config, files, resolvePath, writeFile: files.writeFile, canvas, question,
     skills: workspaceAvailable ? createSkillContext(cwd) : undefined, assets: workspaceAvailable ? createAssetContext(cwd, assertWritable) : undefined,
     browser: createBrowserContext(cwd),
     asr: {
@@ -151,11 +179,11 @@ export function createAgentToolContext(
 }
 
 export async function createAgentTools(
-  cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, protectedPaths: string[] = [],
+  cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, protectedPaths: string[] = [], botStoreId?: string,
 ): Promise<ToolDefinition[]> {
   const tools: ToolDefinition[] = [];
   const names = new Set<string>();
-  const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths);
+  const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths, botStoreId);
   for (const item of await listTools()) {
     if (!item.enabled) continue;
     if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);

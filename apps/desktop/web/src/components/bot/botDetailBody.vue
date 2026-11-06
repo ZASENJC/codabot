@@ -79,7 +79,7 @@ watch(() => [tab.value === "library" ? bot.file : undefined, bot.modified] as co
   try {
     const session = await botRequest<AgentConversation>("get", "/api/agent/get", { directory: scope.directory(), sessionFile: file });
     if (current !== generation) return;
-    files.value = libraryOf(session.messages, scope.directory());
+    files.value = libraryOf(session.messages, scope.directory(), bot.storeId);
     loadError.value = "";
     // 文件被改动后旧预览作废，已展开的重新读取。
     for (const path of Object.keys(previews)) delete previews[path];
