@@ -1,5 +1,5 @@
 <template>
-  <div class="ffmpegPanel">
+  <div class="ffmpegPanel" :aria-busy="loading">
     <div class="settingRow">
       <div class="settingRowText">
         <span class="settingRowTitle">环境状态</span>

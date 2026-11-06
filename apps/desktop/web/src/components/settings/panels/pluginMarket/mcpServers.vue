@@ -1,5 +1,5 @@
 <template>
-  <div class="mcpServers">
+  <div class="mcpServers" :aria-busy="loading">
     <div class="mcpToolbar">
       <span class="settingTag">{{ localSupported ? "本地或远程 MCP 服务" : "远程 MCP 服务" }}</span>
       <el-button v-if="canManage" :icon="IconPlus" :disabled="loading" @click="openEditor()">添加 MCP</el-button>

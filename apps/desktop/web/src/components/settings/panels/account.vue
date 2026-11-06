@@ -116,7 +116,7 @@
                 </el-button>
               </div>
             </div>
-            <div class="loginGroup">
+            <div v-if="offlineEntry" class="loginGroup">
               <div class="settingSubTitle">或离线使用</div>
               <div class="partnerSites">
                 <el-button @click="openOfflineProviders">
@@ -165,6 +165,8 @@ import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
 import { selectSite, selectedSite } from "@/lib/cloudClient";
 
+// offlineEntry：登录对话框里显示离线入口；设置中心的账号分类下方就是供应商，不再重复。
+const { offlineEntry = false } = defineProps<{ offlineEntry?: boolean }>();
 const emit = defineEmits<{ authenticated: [user: IdentityUser]; openProviders: [] }>();
 
 function openOfflineProviders() {
