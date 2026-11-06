@@ -50,9 +50,10 @@ export function enforceClientPolicy(row: OidcClientRecord): OidcClientRecord {
     return {
       ...row,
       clientType: "confidential",
+      allowedTenants: ["coda", "siteA", "siteB"],
       defaultAudience: "codaWorkbench",
       allowedAudiences: ["codaWorkbench", "codaGateway"],
-      allowedScopes: Array.from(new Set([...row.allowedScopes, "coda.workbench", "coda.gateway"])),
+      allowedScopes: Array.from(new Set([...row.allowedScopes, "openid", "profile", "email", "offline_access", "coda.workbench", "coda.gateway"])),
       requireConsent: false,
     };
   }
@@ -61,8 +62,10 @@ export function enforceClientPolicy(row: OidcClientRecord): OidcClientRecord {
       ...row,
       clientType: "public",
       secretHash: null,
+      allowedTenants: ["coda", "siteA", "siteB"],
       defaultAudience: "codaGateway",
       allowedAudiences: ["codaGateway", "codaWorkbench"],
+      allowedScopes: Array.from(new Set([...row.allowedScopes, "openid", "profile", "email", "offline_access", "coda.gateway", "coda.workbench"])),
       requireConsent: false,
     };
   }
