@@ -1,0 +1,418 @@
+/* 画布（§11.2、§11.5）：节点、连线、胶囊都按规范尺寸。场景宽度固定，窄屏横向滑动。 */
+.canvasStage {
+  position: relative;
+  margin-block-start: var(--uiSpace64);
+  background-color: var(--uiBgCanvas);
+  background-image: radial-gradient(var(--uiCanvasDot) 1px, transparent 1px);
+  background-size: var(--uiSpace20) var(--uiSpace20);
+}
+
+.canvasScene {
+  position: relative;
+  width: 1288px;
+  height: 660px;
+  margin-inline: auto;
+}
+
+@media (max-width: 1288px) {
+  .canvasStage {
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar { display: none; }
+  }
+}
+
+.canvasEdges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+
+  path {
+    fill: none;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+
+    &.running {
+      stroke-dasharray: 6 6;
+      animation: edgeFlow 480ms linear infinite;
+    }
+  }
+}
+
+@keyframes edgeFlow {
+  to { stroke-dashoffset: -12; }
+}
+
+/* 编号决定颜色：colorIndex = ((serial − 1) × 5) mod 12（§3） */
+.nodeColor0 { --uiNodeTint: var(--uiNode0Tint); --uiNodeText: var(--uiNode0Text); --uiNodeMid: var(--uiNode0Mid); --uiNodeSelected: var(--uiNode0Selected); }
+.nodeColor3 { --uiNodeTint: var(--uiNode3Tint); --uiNodeText: var(--uiNode3Text); --uiNodeMid: var(--uiNode3Mid); --uiNodeSelected: var(--uiNode3Selected); }
+.nodeColor5 { --uiNodeTint: var(--uiNode5Tint); --uiNodeText: var(--uiNode5Text); --uiNodeMid: var(--uiNode5Mid); --uiNodeSelected: var(--uiNode5Selected); }
+.nodeColor8 { --uiNodeTint: var(--uiNode8Tint); --uiNodeText: var(--uiNode8Text); --uiNodeMid: var(--uiNode8Mid); --uiNodeSelected: var(--uiNode8Selected); }
+.nodeColor10 { --uiNodeTint: var(--uiNode10Tint); --uiNodeText: var(--uiNode10Text); --uiNodeMid: var(--uiNode10Mid); --uiNodeSelected: var(--uiNode10Selected); }
+
+.node {
+  position: absolute;
+  width: 224px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiShadowNode);
+  cursor: grab;
+  touch-action: pan-x pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+
+  &.dragging { cursor: grabbing; }
+  &.selected { background: var(--uiNodeSelected); }
+
+  header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    height: 36px;
+    padding: 0 var(--uiSpace8) 0 10px;
+    color: var(--uiTextSecondary);
+
+    &::after {
+      content: "";
+      position: absolute;
+      right: var(--uiSpace12);
+      bottom: 0;
+      left: var(--uiSpace12);
+      height: 2px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiNodeMid);
+      opacity: 0;
+      transform: scaleX(0);
+      transform-origin: 0 50%;
+    }
+
+    strong {
+      overflow: hidden;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      line-height: var(--uiLineBodySm);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  &.running header::after {
+    opacity: 1;
+    transform: scaleX(1);
+    transition: transform var(--runDuration, 900ms) linear;
+  }
+
+  .serial {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 var(--uiSpace6);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiNodeTint);
+    color: var(--uiNodeText);
+    font-size: var(--uiFontCaption);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 20px;
+    text-align: center;
+  }
+
+  &.selected .serial {
+    background: var(--uiNodeMid);
+    color: var(--uiOnNodeSolid);
+  }
+
+  .nodeBody {
+    padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace12);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+  }
+
+  .nodeMedia {
+    position: relative;
+    margin-inline: var(--uiSpace4);
+    overflow: hidden;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    aspect-ratio: 3 / 2;
+
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      pointer-events: none;
+    }
+
+    &.isVideo { aspect-ratio: 16 / 9; }
+
+    .playBadge {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+      margin: -20px 0 0 -20px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiMaterialGlass);
+      box-shadow: var(--uiShadowFloat);
+    }
+
+    &.isAudio {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      height: 56px;
+      padding-inline: var(--uiSpace12);
+      aspect-ratio: auto;
+
+      i {
+        flex: 1;
+        height: 100%;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiNodeMid);
+      }
+
+      i:nth-child(3n + 1) { transform: scaleY(0.32); }
+      i:nth-child(3n + 2) { transform: scaleY(0.68); }
+      i:nth-child(3n) { transform: scaleY(0.48); }
+      i:nth-child(7n) { transform: scaleY(0.88); }
+      i:nth-child(11n) { transform: scaleY(0.22); }
+    }
+  }
+
+  /* 运行中产物还没出来：只留占位底板；出来时淡入并从 0.97 放大（§11.6 媒体） */
+  &.pending .nodeMedia > * { opacity: 0; }
+
+  &.arrived .nodeMedia > * {
+    animation: mediaIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+  }
+
+  .nodePrompt {
+    overflow: hidden;
+    padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace8);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .handle {
+    position: absolute;
+    top: 50%;
+    width: 10px;
+    height: 10px;
+    margin-block-start: -5px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiNodeMid);
+
+    &.in { left: -5px; }
+    &.out { right: -5px; }
+  }
+}
+
+@keyframes mediaIn {
+  from { opacity: 0; transform: scale(0.97); }
+}
+
+.nodeOne { top: 248px; left: 32px; }
+.nodeTwo { top: 48px; left: 320px; }
+.nodeThree { top: 348px; left: 320px; }
+.nodeFour { top: 96px; left: 624px; width: 300px; }
+.nodeFive { top: 404px; left: 624px; width: 300px; }
+
+/* 浮动 Agent（§11.4 浮动面板） */
+.agentPanel {
+  position: absolute;
+  top: var(--uiSpace48);
+  right: var(--uiSpace12);
+  z-index: var(--uiZFloatingPanel);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  width: 320px;
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowFloat);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+
+  header {
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    font-weight: 500;
+    line-height: var(--uiLineLabel);
+  }
+
+  .ownerBubble {
+    align-self: flex-end;
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillDefault);
+  }
+
+  .toolLine { animation: none; }
+
+  .agentReply {
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+  }
+}
+
+.nodeRef {
+  display: inline-block;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 var(--uiSpace6);
+  border: none;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiNodeTint);
+  color: var(--uiNodeText);
+  font-size: var(--uiFontCaption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  vertical-align: 1px;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover, &:focus-visible {
+    outline: none;
+    background: var(--uiNodeMid);
+    color: var(--uiOnNodeSolid);
+  }
+}
+
+.minimap {
+  position: absolute;
+  right: var(--uiSpace12);
+  bottom: var(--uiSpace12);
+  z-index: var(--uiZCanvasControls);
+  width: 200px;
+  height: 104px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowFloat);
+  overflow: hidden;
+
+  i {
+    position: absolute;
+    border-radius: 2px;
+    background: var(--uiNodeMid);
+  }
+}
+
+/* 胶囊贴在舞台上，不随场景滑动 */
+.canvasControls {
+  position: sticky;
+  left: 50%;
+  bottom: var(--uiSpace12);
+  z-index: var(--uiZCanvasControls);
+  display: flex;
+  width: max-content;
+  gap: var(--uiSpace8);
+  margin-block-start: calc(-1 * (40px + var(--uiSpace12)));
+  transform: translateX(-50%);
+
+  .toolIcon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--uiRadiusFull);
+    color: var(--uiTextSecondary);
+
+    .icon { width: 18px; height: 18px; }
+    &.current { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+  }
+}
+
+.runButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrandFill);
+  color: #FFFFFF;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+  .icon { width: 18px; height: 18px; }
+
+  &:hover { background: var(--uiBrandFillHover); }
+  &:active { background: var(--uiBrandFillPressed); transform: scale(0.97); }
+  &:focus-visible { outline: none; background: var(--uiBrandFillPressed); }
+  &:disabled { opacity: 0.4; cursor: not-allowed; }
+}
+
+.canvasZoom {
+  position: absolute;
+  bottom: var(--uiSpace12);
+  left: var(--uiSpace12);
+  z-index: var(--uiZCanvasControls);
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+  height: 40px;
+  padding: 0 var(--uiSpace12);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowFloat);
+  color: var(--uiTextSecondary);
+
+  span {
+    min-width: 48px;
+    font-size: var(--uiFontBodySm);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+}
+
+/* 窄屏：Agent 面板和小地图占地方，场景只留节点；缩放胶囊让给滑动。 */
+@media (max-width: 900px) {
+  .canvasScene { width: 968px; }
+  .canvasZoom, .minimap { display: none; }
+
+  .agentPanel {
+    position: static;
+    width: auto;
+    margin: var(--uiSpace16) var(--uiSiteGutter) 0;
+  }
+}
+
+.workNotes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--uiSpace32);
+  width: min(100% - 2 * var(--uiSiteGutter), var(--uiSiteWidth));
+  margin: var(--uiSpace48) auto 0;
+
+  h3 {
+    margin-block-end: var(--uiSpace8);
+    font-size: var(--uiFontTitle);
+    font-weight: 600;
+    line-height: var(--uiLineTitle);
+  }
+
+  p { color: var(--uiTextSecondary); }
+
+  @media (max-width: 760px) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--uiSpace24);
+  }
+}
