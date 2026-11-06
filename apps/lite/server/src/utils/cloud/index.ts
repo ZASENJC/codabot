@@ -127,12 +127,29 @@ export async function initialize(app: Application, { dataDirectory }: {
       } catch (error) { next(error); }
     };
 
-    // 接力模式：浏览器带接力 Cookie 时，除 /api/cloud 外的页面与接口都转给所选桌面执行，鉴权仍以本站登录会话为准。
+    // 接力模式：浏览器带接力 Cookie 或客户端带 Bearer + x-coda-relay-device 时，除 /api/cloud 外的页面与接口都转给所选桌面执行。
     const relayCookie = origin.startsWith("https:") ? "__Host-codaRelay" : "codaRelay";
     const relayProxy: RequestHandler = (req, res, next) => {
+      if (req.path === "/api/cloud" || req.path.startsWith("/api/cloud/")) return next();
+      const headerDeviceId = req.get("x-coda-relay-device");
+      if (headerDeviceId !== undefined) {
+        try {
+          http.assertHost(req);
+          if (!/^[0-9a-f-]{36}$/.test(headerDeviceId)) throw Object.assign(new Error("接力设备无效"), { status: 400 });
+          if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) http.assertOrigin(req);
+          const match = /^Bearer ([A-Za-z0-9._~-]+)$/.exec(req.get("authorization") ?? "");
+          if (!match || req.get("cookie") || req.get("sec-fetch-site") === "cross-site") {
+            throw Object.assign(new Error("客户端登录凭据无效"), { status: 401 });
+          }
+          void identity.authenticateBearer(match[1]!, { requireIntrospect: !["GET", "HEAD", "OPTIONS"].includes(req.method) })
+            .then(session => relay.forward(session.userId, headerDeviceId, req, res))
+            .catch(next);
+        } catch (error) { next(error); }
+        return;
+      }
       const deviceId = (req.get("cookie") ?? "").split(";").map(item => item.trim().split("="))
         .find(([name]) => name === relayCookie)?.[1];
-      if (!deviceId || req.path === "/api/cloud" || req.path.startsWith("/api/cloud/")) return next();
+      if (!deviceId) return next();
       try {
         http.assertHost(req);
         if (!/^[0-9a-f-]{36}$/.test(deviceId)) throw Object.assign(new Error("接力设备无效"), { status: 400 });
