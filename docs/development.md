@@ -238,9 +238,17 @@ npx --yes bun@1.3.14 run typecheck && npx --yes bun@1.3.14 run build:server && n
 接手和上传跨多个请求时，沿用 `files.list()` 返回的规范化 `directory`；macOS 下不要自行把 `/tmp` 与 `/private/tmp` 当作两个工作区。结束验收只停止当次进程和容器，保留卷不代表已完成备份恢复验证。
 
 <details>
-<summary><strong>桌面构建准备：Windows 与 macOS</strong></summary>
+<summary><strong>桌面构建准备：Windows、macOS 与 Linux</strong></summary>
 
-桌面脚本支持 Windows x64、macOS arm64 和 macOS x64，需要在对应系统与架构上构建。桌面构建、打包和发布入口须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 为自有 cloud 服务根地址；仅在明确不需要账号服务时设为空字符串。本机测试使用已确认的服务地址，生产使用 HTTPS。CI 通过仓库变量 `CODA_DESKTOP_ACCOUNT_ORIGIN` 配置，未配置时为空。网关地址 `CODA_DESKTOP_GATEWAY_ORIGIN` 与工作台地址 `CODA_DESKTOP_WORKBENCH_ORIGIN`（CI 均为同名仓库变量）可选，未设置时与 SSO 同源；模型目录校验令牌签发方始终使用 SSO 地址。请使用项目脚本而非直接调用 Electrobun 构建，否则主配置无法阻止遗漏账号地址。macOS 构建内部名称仍为 `coda`，bundle identifier 不变；应用显示名称固定为 **Coda Bot**，本机实际安装路径固定为 `~/Applications/Coda Bot.app`（将外层自解压包复制到 `~/Applications/Coda Bot.app` 后运行自解压安装，使 `.electrobun-uninstall.json` 的 `app_bundle_path` 绑定 `~/Applications/Coda Bot.app`），不得改回 `coda.app`。
+桌面脚本支持 Windows x64、macOS arm64、Linux x64/arm64，需要在对应系统与架构上构建。桌面构建、打包和发布入口须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 为自有 cloud 服务根地址；仅在明确不需要账号服务时设为空字符串。本机测试使用已确认的服务地址，生产使用 HTTPS。CI 通过仓库变量 `CODA_DESKTOP_ACCOUNT_ORIGIN` 配置，未配置时为空。网关地址 `CODA_DESKTOP_GATEWAY_ORIGIN` 与工作台地址 `CODA_DESKTOP_WORKBENCH_ORIGIN`（CI 均为同名仓库变量）可选，未设置时与 SSO 同源；模型目录校验令牌签发方始终使用 SSO 地址。请使用项目脚本而非直接调用 Electrobun 构建，否则主配置无法阻止遗漏账号地址。`electrobun.config.ts` 的 `app.name`、应用显示名称与 macOS DMG 卷名固定为 **Coda Bot**，磁盘应用包名固定为 `Coda Bot.app`（如 `~/Applications/Coda Bot.app` 或 `/Applications/Coda Bot.app`），不得改回 `coda` / `coda.app`。
+
+**Linux（容器版与原生桌面安装版）**
+
+提供交互式安装向导 `apps/desktop/shell/scripts/installLinux.sh`（或 `bun run install:linux`），安装时可选择三种模式：
+
+1. **容器版 · 仅后端服务（远程连接版，`--headless`）**：基于 `apps/desktop/shell/scripts/linuxContainer.dockerfile`（`WITH_DESKTOP=0`）构建并运行，自动开启设备互联（默认 `43123` 端口）与云端接力，并在终端直接输出连接地址与 12 位配对码；随时可执行 `bash apps/desktop/shell/scripts/installLinux.sh pair` 重新生成配对码。
+2. **容器版 · 完整桌面支持（`--desktop`）**：在容器内额外集成 `Xvfb`、`openbox`、`x11vnc`、`noVNC`（默认 `6080` 端口）与 Chromium 桌面窗口（`WITH_DESKTOP=1`），兼具远程桌面操作、内置浏览器工具和设备互联/云端接力能力。
+3. **原生 Linux 桌面安装版（`--native`）**：在 Linux x64/arm64 桌面系统（需 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`dpkg-dev`、`zstd`）上执行 `bun run build:desktop` 与 `bun run package:desktop`，在 `build/desktop/artifacts/linuxX64/`（或 `linuxArm64/`）产出 `coda-<版本>-linux-<架构>.deb` 安装包与 `.tar.zst` 更新包。
 
 **Windows x64**
 
@@ -279,7 +287,7 @@ bun run package:desktop
 本机默认生成未做 Developer ID 签名与公证的测试包；GitHub Actions 的 macOS 包在配置 Apple 签名凭据后自动签名并公证，未配置时生成未公证包。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/coda.app"
+xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"
 ```
 
 **类型检查与 SDK**
@@ -349,7 +357,8 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 | 平台 | GitHub Release 安装包 | R2 主更新源自动更新文件 |
 | --- | --- | --- |
 | Windows x64 | `coda-<版本号>-Setup.exe` | `stable-win-x64-*` |
-| macOS Apple Silicon | `macos-arm64-coda.dmg` | `stable-macos-arm64-*` |
+| macOS Apple Silicon | `macos-arm64-CodaBot.dmg` | `stable-macos-arm64-*` |
+| Linux x64 | `coda-<版本号>-linux-x64.deb` | `stable-linux-x64-*` |
 | Android ARM64 | `coda-<版本号>-android-arm64.apk` | — |
 
 各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
