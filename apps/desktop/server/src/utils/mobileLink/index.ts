@@ -9,7 +9,9 @@ import { dirname, isAbsolute, posix, resolve } from "node:path";
 import { mkdir, realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import { errorFromCause } from "@/lib/responseFormat";
-import { startCloudRelay, stopCloudRelay } from "./cloudRelay";
+import { isCloudRelayActive, startCloudRelay, stopCloudRelay } from "./cloudRelay";
+
+export { isCloudRelayActive };
 
 export type MobileLinkConfig = {
   enabled: boolean;
@@ -53,7 +55,7 @@ export function markCloudRelayRequest(res: Response) {
 }
 
 export function isCloudRelayRequest(req: Request) {
-  return Boolean(req.res && Reflect.get(req.res.locals, relayKey));
+  return Boolean(req.res && Reflect.get(req.res.locals, relayKey)) || isCloudRelayActive();
 }
 
 export function assertMobileLinkControl(req: Request) {
@@ -116,15 +118,20 @@ async function listen(app: Application, port: number) {
     listener.sockets.set(socket, new Set());
     socket.once("close", () => listener.sockets.delete(socket));
   });
-  gateway.use("/api/mobileLink/pair", express.json({ limit: "4kb" }));
+  gateway.use("/api/mobileLink/pair", express.json({ limit: "16kb" }));
   gateway.use((req, res, next) => {
-    const path = posix.normalize(decodeURIComponent(new URL(req.url, "http://localhost").pathname).replaceAll("\\", "/")).toLowerCase();
-    if (req.method === "POST" && path.replace(/\/$/, "") === "/api/mobilelink/pair") {
+    const path = posix.normalize(decodeURIComponent(new URL(req.url, "http://localhost").pathname).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
+    if (req.method === "POST" && path === "/api/mobilelink/pair") {
       Object.defineProperty(res.locals, pairingKey, { value: true });
       return app(req, res, next);
     }
-    const heartbeat = req.method === "GET" && path.replace(/\/$/, "") === "/api/mobilelink/heartbeat";
-    if (path === "/api/desktop" || path.startsWith("/api/desktop/") || (!heartbeat && (path === "/api/mobilelink" || path.startsWith("/api/mobilelink/")))) {
+    const heartbeat = req.method === "GET" && path === "/api/mobilelink/heartbeat";
+    const readonlyAccount = req.method === "GET" && (
+      path === "/api/desktop/account/status" ||
+      path === "/api/desktop/account/me" ||
+      path === "/api/desktop/account/entitlement"
+    );
+    if ((!readonlyAccount && (path === "/api/desktop" || path.startsWith("/api/desktop/"))) || (!heartbeat && (path === "/api/mobilelink" || path.startsWith("/api/mobilelink/")))) {
       throw Object.assign(new Error("共享连接不能访问本机管理接口"), { status: 403 });
     }
     const token = req.get("x-coda-device-token") ?? "";

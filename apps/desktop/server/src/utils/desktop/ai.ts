@@ -11,6 +11,7 @@ import * as desktopAccount from "@/utils/desktop/account";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { officialThinkingLevels } from "@/utils/desktop/officialReasoning";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 
 export type DesktopAiCatalogModel = {
   providerLabel: string; customProviderId?: string; protocol: "openai-completions" | "anthropic-messages"; modelId: string; label: string;
@@ -46,9 +47,12 @@ function sanitize<T>(value: T, directory: string): T {
   return visit(value) as T;
 }
 
-// 账号模型在前，自定义模型以独立标识追加；网关不可用（未登录、断网、故障）时只返回自定义模型，网关错误随结果带回。
+// 账号模型在前，自定义模型以独立标识追加；接力连接仅允许使用当前登录账号的模型，不包含本机离线自定义供应商。
 async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
-  const customModels: DesktopAiCatalogModel[] = (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
+  const relayOnlyAccount = isCloudRelayActive();
+  const customModels: DesktopAiCatalogModel[] = relayOnlyAccount
+    ? []
+    : (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
   try {
     const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal);
     // 账号模型：SSO 后台声明的档位优先；上游 NewAPI 不提供档位，没声明时查官方目录，再没有由客户端用通用档位。
@@ -66,11 +70,13 @@ export async function listDesktopAiModels(siteId?: TenantId, signal?: AbortSigna
   return (await desktopTextCatalog(siteId, signal)).models;
 }
 
-// 记忆检索可选的向量模型：当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。
+// 记忆检索可选的向量模型：当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型（接力连接仅含账号模型）。
 // 未登录、断网或网关故障时照常返回自定义的，网关错误随结果带回（未登录不算错误）。
 export async function listDesktopEmbeddingModels(signal?: AbortSignal) {
-  const custom = (await desktopProviders.listEnabledCustomEmbeddingModels())
-    .map(({ modelId, label, providerLabel }) => ({ modelId, label, providerLabel }));
+  const custom = isCloudRelayActive()
+    ? []
+    : (await desktopProviders.listEnabledCustomEmbeddingModels())
+        .map(({ modelId, label, providerLabel }) => ({ modelId, label, providerLabel }));
   try {
     const { modelIds } = await desktopAccount.listGatewayModels(undefined, signal);
     return { models: [...modelIds.filter(isEmbeddingModelId).map(modelId => ({ modelId, label: modelId, providerLabel: "账号模型" })), ...custom] };
@@ -81,9 +87,14 @@ export async function listDesktopEmbeddingModels(signal?: AbortSignal) {
   }
 }
 
-// 自定义模型直接查本机配置，不读取账号会话、不请求网关。
+// 自定义模型直接查本机配置，不读取账号会话、不请求网关；接力连接禁止使用自定义供应商模型。
 export async function findDesktopAiModel(project: Awaited<ReturnType<typeof readDesktopProject>>, modelId: string, signal?: AbortSignal): Promise<DesktopAiCatalogModel | undefined> {
-  if (parseCustomModelKey(modelId)) return (await desktopProviders.resolveCustomTextModel(modelId))?.model;
+  if (parseCustomModelKey(modelId)) {
+    if (isCloudRelayActive()) {
+      throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403 });
+    }
+    return (await desktopProviders.resolveCustomTextModel(modelId))?.model;
+  }
   return (await listDesktopAiModels((await desktopProjectSession(project))?.tenant, signal)).find(model => model.modelId === modelId);
 }
 
@@ -102,8 +113,11 @@ export async function fetchDesktopAi(input: {
     return value.role === "tool" || value.role === "assistant" && Array.isArray(value.tool_calls) && value.tool_calls.length > 0;
   });
 
-  // 自定义模型只经本机供应商配置路由，与登录状态、工程绑定和网关可用性无关。
+  // 自定义模型只经本机供应商配置路由，与登录状态、工程绑定和网关可用性无关；接力连接严禁调用自定义供应商模型。
   const customSelected = Boolean(parseCustomModelKey(input.modelId));
+  if (customSelected && isCloudRelayActive()) {
+    throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403 });
+  }
   const custom = customSelected ? await desktopProviders.resolveCustomTextModel(input.modelId) : undefined;
   if (customSelected && !custom) throw Object.assign(new Error("所选自定义供应商已停用或模型已移除，请重新选择"), { status: 409 });
   if (!custom && project.origin === "cloud" && (!project.boundSiteId || !project.userId)) {

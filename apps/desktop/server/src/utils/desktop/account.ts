@@ -592,12 +592,35 @@ async function flushPendingRevocations(origin: string, store: AccountStore, stat
   return remaining.length === 0;
 }
 
+const accountChangeListeners = new Set<() => void>();
+
+export function onAccountChange(listener: () => void): () => void {
+  accountChangeListeners.add(listener);
+  return () => {
+    accountChangeListeners.delete(listener);
+  };
+}
+
+function notifyAccountChange() {
+  for (const listener of accountChangeListeners) {
+    try {
+      listener();
+    } catch {
+      // 忽略监听器异常
+    }
+  }
+}
+
 async function clearActiveAccount(store: AccountStore, state: AccountState, origin?: string, extraToken?: string) {
+  const hadAccount = Boolean(state.account);
   stagePendingRevocation(state, state.account, extraToken);
   delete state.account;
   await store.save(state);
   if (origin) {
     await flushPendingRevocations(origin, store, state).catch(() => false);
+  }
+  if (hadAccount) {
+    notifyAccountChange();
   }
 }
 
@@ -661,9 +684,11 @@ async function rotateRefreshForAudience({
     throw unauthorized("登录凭据已过期，请重新登录");
   }
 
-  // 发送上游刷新前先原子移除可用令牌并登记待撤销凭据，杜绝结果未知时继续使用旧会话或丢失撤销凭据。
+  // 发送上游刷新前先原子移除当前受众令牌并登记待撤销凭据，保留另一受众尚未过期的访问令牌。
+  const preservedTokens: StoredAccount["accessTokens"] = { ...account.accessTokens };
+  delete preservedTokens[audience];
   delete account.refreshToken;
-  account.accessTokens = {};
+  account.accessTokens = { ...preservedTokens };
   account.revocationToken = refreshToken;
   await store.save(state);
 
@@ -674,6 +699,12 @@ async function rotateRefreshForAudience({
       audience,
     });
   } catch (error) {
+    if (audience === "codaWorkbench" && preservedTokens.codaGateway) {
+      account.refreshToken = refreshToken;
+      account.accessTokens = { ...preservedTokens };
+      await store.save(state).catch(() => {});
+      throw normalizeClientError(error, "当前账号暂不支持获取工作台令牌");
+    }
     refreshBlockedIssuers.add(issuer);
     await clearActiveAccount(store, state, origin).catch(() => {});
     throw normalizeClientError(error, "登录已失效，请重新登录");
@@ -1016,6 +1047,7 @@ async function exchangeCodeAndStoreAccount({
       state.account = newAccount;
       await store.save(state);
       await flushPendingRevocations(origin, store, state).catch(() => false);
+      notifyAccountChange();
       return {
         user: userFromAccount(newAccount),
         tenant: newAccount.tenant,
@@ -1759,10 +1791,14 @@ export async function logout(_tenantHint?: TenantId): Promise<{ upstreamSignedOu
     return await serial(async ({ origin, issuer, store }) => {
       refreshBlockedIssuers.delete(issuer);
       const state = await store.read();
+      const hadAccount = Boolean(state.account);
       stagePendingRevocation(state, state.account);
       delete state.account;
       await store.save(state);
       const flushed = await flushPendingRevocations(origin, store, state);
+      if (hadAccount) {
+        notifyAccountChange();
+      }
       const hasUncertain = Boolean(
         priorPending?.exchangeUncertain ||
           uncertainExchangeIssuers.has(issuer) ||
@@ -1869,6 +1905,7 @@ export async function gatewayAccessToken(tenant?: TenantId): Promise<string> {
 
 const gatewayModelItemSchema = z.object({
   id: z.string().min(1).max(256),
+  label: z.string().max(256).optional(),
   modelSpec: z.unknown().optional(),
   metadata: siteModelMetadataSchema.optional(),
 });
@@ -1980,12 +2017,18 @@ export async function listGatewayModels(
   for (const item of parsed.data.data) {
     modelIds.push(item.id);
     const spec = item.modelSpec !== undefined ? item.modelSpec : item.metadata?.modelSpec;
-    if (item.metadata || spec !== undefined) {
-      modelMetadata[item.id] = {
-        ...(item.metadata ?? {}),
-        ...(spec !== undefined ? { modelSpec: spec } : {}),
-      };
-    }
+    const resolvedSpec = spec !== undefined ? spec : {
+      id: item.id,
+      label: item.label?.trim() || item.id,
+      type: "text",
+      protocol: "openaiChatCompletions",
+      streaming: true,
+      toolCalls: true,
+    };
+    modelMetadata[item.id] = {
+      ...(item.metadata ?? {}),
+      modelSpec: resolvedSpec,
+    };
   }
 
   gatewayModelsCache = { key: cacheKey, expires: Date.now() + gatewayModelsTtl, modelIds, modelMetadata };
@@ -2018,22 +2061,51 @@ export async function siteEntitlement(tenant?: TenantId): Promise<{ session: Des
       audience: "codaGateway",
       epoch,
     });
-    const workbenchAccess = await ensureAudienceAccessToken({
-      origin,
-      issuer,
-      store,
-      state,
-      audience: "codaWorkbench",
-      epoch,
-    });
+    let workbenchTokenValue: string | null = null;
+    try {
+      const workbenchAccess = await ensureAudienceAccessToken({
+        origin,
+        issuer,
+        store,
+        state,
+        audience: "codaWorkbench",
+        epoch,
+      });
+      workbenchTokenValue = workbenchAccess.token;
+    } catch (error) {
+      if (state.account.tenant === "coda") throw error;
+    }
     return {
       origin,
       issuer,
-      session: buildGatewaySession(workbenchAccess.account, gatewayAccess),
-      workbenchToken: workbenchAccess.token,
-      sid: workbenchAccess.account.sid,
+      session: buildGatewaySession(state.account, gatewayAccess),
+      workbenchToken: workbenchTokenValue,
+      sid: state.account.sid,
     };
   });
+
+  const fallbackGatewayEntitlement = async (): Promise<{ session: DesktopStoredSession; entitlement: SiteEntitlement }> => {
+    const { session: latestSession, modelIds, modelMetadata } = await listGatewayModels(session.tenant);
+    return {
+      session: latestSession,
+      entitlement: {
+        status: "active",
+        plan: {
+          code: latestSession.tenant,
+          name: latestSession.tenant === "siteA" ? "AITREEZ" : "🍑Code",
+        },
+        quota: null,
+        manageUrl: "",
+        rechargeUrl: "",
+        modelIds,
+        ...(Object.keys(modelMetadata).length > 0 ? { modelMetadata } : {}),
+      },
+    };
+  };
+
+  if (!workbenchToken) {
+    return fallbackGatewayEntitlement();
+  }
 
   let response: Response;
   let text: string;
@@ -2050,6 +2122,9 @@ export async function siteEntitlement(tenant?: TenantId): Promise<{ session: Des
     });
     text = await readResponseTextLimited(response);
   } catch (error) {
+    if (session.tenant !== "coda") {
+      return fallbackGatewayEntitlement();
+    }
     throw serviceUnavailable(error);
   }
 
@@ -2061,13 +2136,20 @@ export async function siteEntitlement(tenant?: TenantId): Promise<{ session: Des
         state.account?.sid === sid &&
         state.account?.accessTokens.codaWorkbench?.token === workbenchToken
       ) {
-        await clearActiveAccount(store, state, origin);
+        delete state.account.accessTokens.codaWorkbench;
+        await store.save(state);
       }
     });
+    if (session.tenant !== "coda") {
+      return fallbackGatewayEntitlement();
+    }
     throw unauthorized("登录已失效，请重新登录");
   }
 
   if (!response.ok) {
+    if (session.tenant !== "coda") {
+      return fallbackGatewayEntitlement();
+    }
     if (response.status >= 500) throw serviceUnavailable();
     let errMsg = "获取账号权益失败";
     try {
@@ -2105,6 +2187,8 @@ export async function siteEntitlement(tenant?: TenantId): Promise<{ session: Des
 // 本机页面只经这组受限动作访问云端：动作决定方法和路径，调用方不能传任意 URL。
 const cloudRoutes = {
   assetUpload: { method: "PUT", path: "/api/cloud/assets/upload" },
+  relayDevices: { method: "GET", path: "/api/cloud/relay/devices" },
+  relayToggle: { method: "POST", path: "/api/cloud/relay/toggle" },
   musicConnectionStart: { method: "POST", path: "/api/cloud/music/connection/start" },
   musicConnectionDisconnect: { method: "POST", path: "/api/cloud/music/connection/disconnect" },
   musicUploadCreate: { method: "POST", path: "/api/cloud/music/uploads/create" },
@@ -2156,6 +2240,224 @@ async function cloudCredentials(tenant: TenantId) {
 export async function workbenchAccessToken(tenant: TenantId) {
   const { token, userId } = await cloudCredentials(tenant);
   return { token, userId };
+}
+
+const rawRelayDeviceItemSchema = z.object({
+  id: z.uuid().optional(),
+  deviceId: z.uuid().optional(),
+  name: z.string().min(1).max(120),
+  platform: z.string().max(40).optional(),
+  appVersion: z.string().max(64).optional(),
+  enabled: z.boolean(),
+  online: z.boolean(),
+  primary: z.boolean().optional(),
+  primaryDirectory: z.string().max(4096).optional(),
+  lanAddresses: z.array(z.string().max(128)).max(16).optional(),
+  connectedAt: z.number().optional(),
+  lastSeenAt: z.number(),
+});
+
+export type RelayDeviceItem = {
+  deviceId: string;
+  name: string;
+  platform: string;
+  appVersion: string;
+  enabled: boolean;
+  online: boolean;
+  primary: boolean;
+  primaryDirectory: string;
+  lanAddresses: string[];
+  connectedAt: number;
+  lastSeenAt: number;
+};
+
+function normalizeRelayDeviceItem(raw: z.infer<typeof rawRelayDeviceItemSchema>): RelayDeviceItem | null {
+  const deviceId = raw.deviceId ?? raw.id;
+  if (!deviceId) return null;
+  return {
+    deviceId,
+    name: raw.name,
+    platform: raw.platform?.trim() || "Coda Bot",
+    appVersion: raw.appVersion ?? "",
+    enabled: raw.enabled,
+    online: raw.online,
+    primary: raw.primary === true,
+    primaryDirectory: raw.primaryDirectory ?? "",
+    lanAddresses: raw.lanAddresses ?? [],
+    connectedAt: raw.connectedAt ?? raw.lastSeenAt,
+    lastSeenAt: raw.lastSeenAt,
+  };
+}
+
+export async function currentAccount(): Promise<{
+  signedIn: boolean;
+  tenant: TenantId | null;
+  user?: DesktopAccountUser;
+}> {
+  if (inflightExchanges.size > 0) {
+    await Promise.allSettled([...inflightExchanges]);
+  }
+  return serial(async ({ store }) => {
+    const state = await store.read();
+    const account = state.account;
+    if (!account) {
+      return { signedIn: false, tenant: null };
+    }
+    return {
+      signedIn: true,
+      tenant: account.tenant,
+      user: userFromAccount(account),
+    };
+  });
+}
+
+export async function currentWorkbenchCredentials(): Promise<{
+  origin: string;
+  token: string;
+  userId: string;
+  tenant: TenantId;
+  user: DesktopAccountUser;
+}> {
+  const current = await currentAccount();
+  if (!current.signedIn || !current.tenant || !current.user) {
+    throw unauthorized("尚未登录账号");
+  }
+  try {
+    const { token, userId } = await cloudCredentials(current.tenant);
+    return {
+      origin: workbenchOrigin(),
+      token,
+      userId,
+      tenant: current.tenant,
+      user: current.user,
+    };
+  } catch {
+    const session = await siteSession(current.tenant);
+    return {
+      origin: workbenchOrigin(),
+      token: session.credentials.accessToken,
+      userId: session.userId,
+      tenant: current.tenant,
+      user: current.user,
+    };
+  }
+}
+
+let sameAccountTokenCache: {
+  key: string;
+  epoch: number;
+  userId: string;
+  tenant: TenantId;
+  expiresAt: number;
+} | null = null;
+
+export async function verifySameAccountToken(token: string): Promise<{ userId: string; tenant: TenantId }> {
+  const { origin, issuer, account, epoch } = await serial(async ({ origin, issuer, store, epoch }) => {
+    const state = await store.read();
+    return { origin, issuer, account: state.account, epoch };
+  });
+  if (!account) {
+    throw Object.assign(new Error("目标设备尚未登录账号，无法使用接力连接"), { status: 401 });
+  }
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const cacheKey = `${issuer}\n${account.userId}\n${account.tenant}\n${account.sid}\n${tokenHash}`;
+  if (
+    sameAccountTokenCache &&
+    sameAccountTokenCache.key === cacheKey &&
+    sameAccountTokenCache.epoch === epoch &&
+    sameAccountTokenCache.expiresAt > Date.now()
+  ) {
+    return { userId: account.userId, tenant: account.tenant };
+  }
+  const kid = extractJwtKid(token);
+  let keys = await getJwks(origin, false);
+  if (kid && !keys.some(k => k.kid === kid)) {
+    keys = await getJwks(origin, true);
+  }
+  for (const audience of ["codaWorkbench", "codaGateway"] as const) {
+    try {
+      const rawClaims = verifyEs256Jwt({
+        token,
+        keys,
+        issuer,
+        audience,
+        expectedTyp: "at+jwt",
+      });
+      const schema = audience === "codaGateway" ? gatewayAccessClaimsSchema : workbenchAccessClaimsSchema;
+      const parsed = schema.safeParse(rawClaims);
+      if (parsed.success && hasRequiredScope(parsed.data.scope, expectedScopeForAudience(audience))) {
+        if (parsed.data.sub !== account.userId || parsed.data.tenant !== account.tenant) {
+          throw Object.assign(new Error("两端登录的账号不一致，请切换为同一账号"), { status: 403 });
+        }
+        sameAccountTokenCache = {
+          key: cacheKey,
+          epoch,
+          userId: account.userId,
+          tenant: account.tenant,
+          expiresAt: Math.min(Date.now() + 15000, parsed.data.exp * 1000),
+        };
+        return { userId: account.userId, tenant: account.tenant };
+      }
+    } catch (error) {
+      if ((error as { status?: number })?.status === 403) throw error;
+    }
+  }
+  throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
+}
+
+export async function listRelayDevices(excludeDeviceId?: string): Promise<{
+  signedIn: boolean;
+  tenant: TenantId | null;
+  user?: DesktopAccountUser;
+  devices: RelayDeviceItem[];
+}> {
+  const current = await currentAccount();
+  if (!current.signedIn || !current.tenant || !current.user) {
+    return { signedIn: false, tenant: null, devices: [] };
+  }
+  const result = await cloudJson<unknown>(current.tenant, "relayDevices");
+  const rawList = Array.isArray(result)
+    ? result
+    : result && typeof result === "object" && Array.isArray((result as { devices?: unknown }).devices)
+      ? (result as { devices: unknown[] }).devices
+      : null;
+  const parsed = z.array(rawRelayDeviceItemSchema).safeParse(rawList);
+  if (!parsed.success) {
+    throw serviceUnavailable();
+  }
+  const normalized = parsed.data
+    .map(normalizeRelayDeviceItem)
+    .filter((item): item is RelayDeviceItem => item !== null)
+    .sort((left, right) => Number(right.primary) - Number(left.primary) || Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt);
+  const devices = excludeDeviceId
+    ? normalized.filter(item => item.deviceId !== excludeDeviceId)
+    : normalized;
+  return {
+    signedIn: true,
+    tenant: current.tenant,
+    user: current.user,
+    devices,
+  };
+}
+
+export async function enableRelayDevice(deviceId: string): Promise<RelayDeviceItem> {
+  const validDeviceId = z.uuid().parse(deviceId);
+  const current = await currentAccount();
+  if (!current.signedIn || !current.tenant) {
+    throw unauthorized("请先登录账号");
+  }
+  const result = await cloudJson<unknown>(current.tenant, "relayToggle", {
+    body: { deviceId: validDeviceId, enabled: true },
+  });
+  const rawDevice = result && typeof result === "object" && "device" in (result as Record<string, unknown>)
+    ? (result as { device?: unknown }).device
+    : result;
+  const parsed = rawRelayDeviceItemSchema.safeParse(rawDevice);
+  const normalized = parsed.success ? normalizeRelayDeviceItem(parsed.data) : null;
+  if (!normalized) {
+    throw serviceUnavailable();
+  }
+  return normalized;
 }
 
 export async function cloudFetch(tenant: TenantId, route: CloudRoute, options: CloudOptions = {}) {
@@ -2219,7 +2521,8 @@ export async function cloudFetch(tenant: TenantId, route: CloudRoute, options: C
         state.account?.sid === sid &&
         state.account?.accessTokens.codaWorkbench?.token === token
       ) {
-        await clearActiveAccount(store, state, origin);
+        delete state.account.accessTokens.codaWorkbench;
+        await store.save(state);
       }
     });
   }
