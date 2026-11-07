@@ -86,7 +86,10 @@ async function start() {
     const installDirectory = resolve(PATHS.RESOURCES_FOLDER, process.platform === "darwin" ? "../../.." : "../..");
     const dataDirectory = process.env.CODA_DATA_DIR ?? resolve(installDirectory, "data");
     // ACT: 本地 Windows 包将助手工作区随数据保存在安装盘，避免写入系统盘用户目录。
-    if (process.platform === "win32") process.env.CODA_BOT_HOME ??= resolve(dataDirectory, "coda");
+    if (process.platform === "win32") {
+      process.env.CODA_BOT_HOME ??= resolve(dataDirectory, "coda");
+      process.env.CODA_SHELL_JOB = resolve(PATHS.RESOURCES_FOLDER, "app/shellJob.exe");
+    }
     const startupSettings = await file(resolve(dataDirectory, "settings.json")).json().catch((error) => {
       if (error.code !== "ENOENT") console.error("读取启动设置失败：", error);
       return null;

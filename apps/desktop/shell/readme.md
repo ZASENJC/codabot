@@ -20,7 +20,7 @@
 其他一级目录：
 
 - `scripts/`：桌面构建与发布脚本（`build.ts`、`prepareMacExtractor.ts`、`macDmg.ts`、`localizeMac.ts`、`macXcrun.ts`、`packageWindows.ts`、`release.ts`、`signUpdate.ts`、`version.ts`）
-- `native/`：Windows 原生辅助程序 C# 源码（`startupLauncher.cs`、`protocolLauncher.cs`、`saveFileDialog.cs`、`updateHelper.cs`）
+- `native/`：Windows 原生启动、协议、文件保存及更新辅助程序；`shellJob.cs` 将一次 Agent 终端调用的 Git Bash 及后代进程放入同一个 Windows Job，以便超时或取消时统一终止。
 - `installer/`：Windows NSIS 安装器脚本与启动/WebView2 检查（`installer.nsi`、`webview2.nsh`、`initializeInstall.ts`、`checkRunning.cs`、`checkWebView2.cs`）
 - `assets/`：桌面应用图标资源
 
