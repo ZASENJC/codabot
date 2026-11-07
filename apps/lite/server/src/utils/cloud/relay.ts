@@ -109,6 +109,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
   const server = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const agents = new Set<Agent>();
   const devices = new Map<string, Device>();
+  const demotedPrimaryDevices = new Map<string, Set<string>>();
   const key = (userId: string, deviceId: string) => `${userId}\0${deviceId}`;
 
   function send(agent: Agent, frame: Record<string, unknown>) {
@@ -166,9 +167,23 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
   }
 
   function setPrimary(userId: string, primaryDeviceId: string, primary: boolean) {
+    const demoted = demotedPrimaryDevices.get(userId);
+    demoted?.delete(primaryDeviceId);
     if (!primary) return;
     for (const item of devices.values()) {
-      if (item.userId === userId && item.id !== primaryDeviceId) item.primary = false;
+      if (item.userId === userId && item.id !== primaryDeviceId && item.primary) {
+        item.primary = false;
+        if (item.agent) {
+          send(item.agent, { t: "primaryReplaced" });
+        } else {
+          let set = demotedPrimaryDevices.get(userId);
+          if (!set) {
+            set = new Set<string>();
+            demotedPrimaryDevices.set(userId, set);
+          }
+          set.add(item.id);
+        }
+      }
     }
   }
 
@@ -213,7 +228,10 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
   async function register(agent: Agent, frame: z.infer<typeof registerSchema>) {
     const session = await identity.authenticateBearer(frame.token, { requireIntrospect: true });
     let device = devices.get(key(session.userId, frame.deviceId));
-    const primary = frame.primary === true;
+    const demoted = demotedPrimaryDevices.get(session.userId);
+    const primaryReplaced = frame.primary === true && Boolean(demoted?.has(frame.deviceId));
+    if (primaryReplaced) demoted?.delete(frame.deviceId);
+    const primary = frame.primary === true && !primaryReplaced;
     if (!device) {
       const owned = [...devices.values()].filter(item => item.userId === session.userId);
       if (owned.length >= maxDevicesPerUser) {
@@ -236,7 +254,9 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
       };
       devices.set(key(session.userId, frame.deviceId), device);
     }
-    setPrimary(session.userId, frame.deviceId, primary);
+    if (frame.primary !== undefined && !primaryReplaced) {
+      setPrimary(session.userId, frame.deviceId, primary);
+    }
     // 同一台电脑重连时旧连接让位（关闭码 4000），之后的请求只走新连接。
     const previous = device.agent;
     if (previous && previous !== agent) {
@@ -255,6 +275,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
     });
     Object.assign(agent, { userId: session.userId, device, authUntil: Date.now() + authWindowMs });
     send(agent, { t: "registered", route: await route(frame.token) });
+    if (primaryReplaced) send(agent, { t: "primaryReplaced" });
   }
 
   function reject(agent: Agent, error: unknown) {
@@ -310,7 +331,10 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
         if (session.userId !== agent.userId) throw fail("账号已变化", 401);
         agent.authUntil = Date.now() + authWindowMs;
         return route(frame.token).then(value => send(agent, { t: "route", route: value }));
-      }).catch(error => reject(agent, error));
+      }).catch(error => {
+        const status = (error as { status?: number })?.status;
+        if (status === 401 || status === 403 || Date.now() >= agent.authUntil) reject(agent, error);
+      });
       return;
     }
     if (frame.t === "ticket") {

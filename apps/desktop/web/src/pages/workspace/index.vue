@@ -15,7 +15,7 @@
           </template>
         </el-segmented>
         <div class="headerEnd">
-          <el-tooltip v-if="!agentVisible && workMode === 'builtin'" content="Coda Bot" placement="bottom" :showArrow="false" :hideAfter="0">
+          <el-tooltip v-if="hostCapabilities.agent && (!agentVisible || isNarrowViewport) && workMode === 'builtin'" content="Coda Bot" placement="bottom" :showArrow="false" :hideAfter="0">
             <el-button
               class="agentButton"
               type="primary"
@@ -172,6 +172,7 @@ import { saveSettings } from "@/stores/settings";
 import { mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue } from "@/lib/mcpControl";
 import { isBuiltinHarness, selectedHarness } from "@/lib/codaWork";
 import { hostCapabilities } from "@/lib/host";
+import { narrowScreen } from "@/lib/viewport";
 import anonymousData from "@/lib/anonymousData";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { leaveWorkspace } from "@/lib/modeRoute";
@@ -320,6 +321,7 @@ async function switchTop(value: string | number | boolean) {
   if (workMode.value === "work") workMode.value = "builtin";
   await switchPanel(value);
 }
+const isNarrowViewport = narrowScreen;
 const agentVisible = ref(true);
 const agentWidth = ref(0);
 // 三种模式共用一条顶栏；按其实际高度（含窄屏换行）写入 --workspaceHeaderHeight，文件、Work 与工作台工具让出相同空间。
@@ -480,7 +482,7 @@ async function confirmLeaveWithTasks() {
 onBeforeRouteLeave(async to => {
   if (leaseLost) return true;
   // 切到 Coda 时工作台留在后台继续运行，不保存也不释放占用；回到 Work 时原样继续。
-  if (to.path === "/coda") return true;
+  if (to.path === "/coda" && hostCapabilities.agent) return true;
   if (canvasPanelRef.value?.saveBusy) {
     ElMessage.warning("工作台操作尚未完成，请稍后退出");
     return false;

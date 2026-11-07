@@ -4,7 +4,7 @@
     <div class="homeBackdrop" aria-hidden="true">
       <bg class="homeTide" />
     </div>
-    <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" />
+    <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" @connect="accountMenu?.openConnect()" />
     <template v-else>
       <div class="viewSwitch" role="group" aria-label="项目展示方式">
         <button
