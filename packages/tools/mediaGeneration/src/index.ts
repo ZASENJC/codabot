@@ -32,6 +32,19 @@ const plugin: ToolPlugin = {
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
       },
     };
+    const statusTools: ToolDefinition[] = media.getStatus ? [{
+      name: "getMediaStatus",
+      label: "查询媒体任务",
+      description: "使用原 requestId 查询图片、视频或音频任务，不会重新提交生成。",
+      parameters: z.toJSONSchema(musicTaskSchema, { io: "input", target: "draft-07" }),
+      async execute(toolCallId, params, signal) {
+        void toolCallId;
+        const { requestId } = musicTaskSchema.parse(params);
+        signal?.throwIfAborted();
+        const result = await media.getStatus!(requestId, signal);
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+      },
+    }] : [];
     const musicTools: ToolDefinition[] = permissions.allowAudio && media.music ? [
       {
         name: "generateMusic", label: "生成音乐", description: "先查询 listMediaModels，按模型 music 能力填写 input，requestId 使用 UUID 并在后续查询中保持不变。", parameters: z.toJSONSchema(musicGenerateSchema, { io: "input", target: "draft-07" }),
@@ -70,7 +83,7 @@ const plugin: ToolPlugin = {
         },
       })),
     ] : [];
-    return [listTool, ...musicTools, ...generationTools.map<ToolDefinition>(operation => ({
+    return [listTool, ...statusTools, ...musicTools, ...generationTools.map<ToolDefinition>(operation => ({
       name: operation.name,
       label: operation.label,
       description: `${operation.description}modelId 必须来自 listMediaModels。引用素材的 path 为工作区相对路径。可使用 requestId 标识本次任务，结果未确认时使用同一标识查询，不能重新提交。等待生成完成后返回工程生成素材目录中的文件路径，不返回 Base64。`,

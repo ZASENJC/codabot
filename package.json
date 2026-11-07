@@ -44,7 +44,7 @@
     "build:gateway": "bun run --cwd apps/gateway build",
     "dev:server": "bun run --cwd apps/desktop/server dev",
     "dev:desktop": "bun run --cwd apps/desktop/shell dev",
-    "dev:plugins": "bun run build:musicAudio && NODE_ENV=dev bun run --filter './packages/tools/*' --filter './packages/nodes/*' --filter './packages/ext/*' build",
+    "dev:plugins": "bun run build:musicAudio && NODE_ENV=dev bun run --filter './packages/tools/*' --filter './packages/nodes/*' --filter './packages/ext/*' --filter './packages/teams/*' build",
     "dev:updateServer": "bun run --cwd apps/desktop/updateServer dev",
     "start:updateServer": "bun run --cwd apps/desktop/updateServer start",
     "publish:update": "bun run apps/desktop/updateServer/scripts/publish.ts",

@@ -23,11 +23,19 @@ export async function createTeamRunner(options: SubAgentModel & {
   cwd: string;
   tools: ToolDefinition[];
   canvas?: CanvasContext;
+  protectedPaths?: string[];
+  botStoreId?: string;
+  wrapTools?: (tools: ToolDefinition[]) => ToolDefinition[];
 }) {
-  const { name, cwd, tools, canvas, ...modelOptions } = options;
+  const { name, cwd, tools, canvas, protectedPaths = [], botStoreId, wrapTools, ...modelOptions } = options;
   const { directory, manifest, files, enabled } = await readTeam(name);
   if (!enabled) throw new Error(t`团队 ${name} 已禁用`);
-  const hostTools = tools.filter(tool => !["subAgent", "report", "askUser", "delegate", "teamResources", "requestInput"].includes(tool.name));
+  const excludedTools = new Set([
+    "subAgent", "runTeam", "report", "askUser", "delegate", "teamResources", "requestInput", "loadTools",
+    "bash", "otherAgentMemory", "listProjects", "openInHarness", "workbench",
+    "listBots", "readBotChat", "messageBot", "copyBotFile", "routine", "listAppOperations", "appOperation",
+  ]);
+  const hostTools = tools.filter(tool => !excludedTools.has(tool.name));
   const privatePlugins = await Promise.all(Object.entries(manifest.tools ?? {}).map(async ([pluginName, config]) => {
     const { plugin, metadata } = await loadTool(pluginName, join(directory, "tools"));
     return { plugin, metadata, config: validateToolConfig(plugin, config) };
@@ -37,9 +45,9 @@ export async function createTeamRunner(options: SubAgentModel & {
   for (const [memberName, member] of Object.entries(manifest.members)) {
     const available = new Map(hostTools.map(tool => [tool.name, tool]));
     for (const { plugin, metadata, config } of privatePlugins) {
-      const definitions = await plugin.createTools(createAgentToolContext(cwd, config, canvas));
+      const definitions = await plugin.createTools(createAgentToolContext(cwd, config, canvas, undefined, true, protectedPaths, botStoreId));
       for (const tool of definitions) {
-        if (!tool.name || typeof tool.execute !== "function" || ["subAgent", "askUser", "delegate", "teamResources", "requestInput"].includes(tool.name) || available.has(tool.name)) {
+        if (!tool.name || typeof tool.execute !== "function" || excludedTools.has(tool.name) || available.has(tool.name)) {
           throw new Error(t`团队私有工具无效或名称重复：${tool.name}`);
         }
         available.set(tool.name, { ...tool, promptGuidelines: [...(metadata.prompt ? [metadata.prompt] : []), ...(tool.promptGuidelines ?? [])] });
@@ -87,7 +95,8 @@ export async function createTeamRunner(options: SubAgentModel & {
           },
         };
         onProgress?.(`${memberName}：准备执行`);
-        const selected = [...(memberTools.get(memberName) ?? []), resourceTool];
+        const baseTools = [...(memberTools.get(memberName) ?? []), resourceTool];
+        const selected = [...(wrapTools ? wrapTools(baseTools) : baseTools)];
         if (member.delegates?.length) selected.push({
           name: "delegate", label: "团队委派",
           description: `将独立任务交给获准成员。可用成员：${JSON.stringify(member.delegates.map(name => ({ name, description: manifest.members[name]!.description })))}。不得并行修改同一文件或工作台，结果返回后由你核验汇总。`,
