@@ -1,6 +1,6 @@
 # Agent 团队子包目录（`packages/teams`）
 
-本目录存放基于 `@coda/teams-scaffold`（[../teamScaffold/readme.md](../teamScaffold/readme.md)）构建的多成员协作 Agent 团队子包，构建产物输出至 `build/agents/` 供 `subAgent` 工具或 A2A 服务调用。
+本目录存放基于 `@coda/teams-scaffold`（[../teamScaffold/readme.md](../teamScaffold/readme.md)）构建的多成员协作 Agent 团队子包，构建产物输出至 `build/agents/` 供统一的 `runTeam` 工具（Coda、内置 Agent 与对外 MCP 共用）、Work 的 `subAgent` 工具或 A2A 服务调用。
 
 | 子目录 | 包名 | 职责 | 文档 |
 | --- | --- | --- | --- |

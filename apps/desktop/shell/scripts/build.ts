@@ -58,12 +58,11 @@ if (isLinux) {
     }
   }
 } else {
-  // ACT: 团队暂不打包；恢复时也在 package.json 的 dev:plugins 中加回 --filter './packages/teams/*'。
   for (const script of mode === "dev" ? ["dev:plugins"] : [
     "build:tools",
     "build:nodes",
     "build:ext",
-    // "build:teams",
+    "build:teams",
   ]) {
     await $`${process.execPath} run ${script}`.cwd(projectDir);
   }

@@ -66,6 +66,7 @@ type AgentOptions = {
   resendFrom?: string;
   canvas?: CanvasContext;
   question?: QuestionContext;
+  localClient?: boolean;
   signal?: AbortSignal;
   onCancel?: () => void;
 };
@@ -88,6 +89,7 @@ export async function run(
     resendFrom,
     canvas,
     question,
+    localClient = true,
     signal,
     onCancel,
   }: AgentOptions,
@@ -178,7 +180,7 @@ export async function run(
     unregister = registerAgentSession(history.getSessionFile()!, active);
     const mobile = getRuntimePlatform().mobile;
     const tools = mobile ? []
-      : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question);
+      : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question, true, [], undefined, { modelId, thinkingLevel, localClient });
     if (!mobile && isMemoryEnabled()) {
       const memoryTool = createMemoryTool(profile?.memory);
       if (tools.some(tool => tool.name === memoryTool.name)) throw new Error("工具名称 memory 已被内置全局记忆工具占用");
