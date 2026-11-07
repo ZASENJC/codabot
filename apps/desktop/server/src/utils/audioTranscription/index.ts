@@ -23,12 +23,17 @@ const audioDemuxers: Record<string, string> = {
 const nativeExtensions = new Set([".wav", ".mp3", ".m4a", ".aac", ".aif", ".aiff", ".caf", ".flac"]);
 const maxSeconds = 1200;
 let busy = false;
+let getDesktopRuntime: (() => DesktopRuntime | undefined) | undefined;
+
+export function setDesktopRuntime(getter: () => DesktopRuntime | undefined) {
+  getDesktopRuntime = getter;
+}
 
 function unavailable(message: string, status = 409) {
   return Object.assign(new Error(message), { status });
 }
 
-async function describe(runtime?: DesktopRuntime, lang?: string): Promise<{ status: AudioTranscriptionStatus; ffmpeg?: string; ffprobe?: string }> {
+async function describe(runtime = getDesktopRuntime?.(), lang?: string): Promise<{ status: AudioTranscriptionStatus; ffmpeg?: string; ffprobe?: string }> {
   const config = configSchema.parse(conf.get("audioTranscription") ?? {});
   const base = { config, platform: getRuntimePlatform().os, browserFallback: config.engine === "auto" };
   if (config.engine !== "whisper" && runtime?.audioTranscription) {
@@ -79,7 +84,7 @@ async function duration(ffprobe: string, path: string, demuxer: string, signal: 
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds > maxSeconds) throw unavailable("音频必须具有有效时长，且不能超过 20 分钟", 400);
 }
 
-export async function transcribe(path: string, lang = "zh-CN", signal?: AbortSignal, runtime?: DesktopRuntime): Promise<string> {
+export async function transcribe(path: string, lang = "zh-CN", signal?: AbortSignal, runtime = getDesktopRuntime?.()): Promise<string> {
   if (busy) throw unavailable("已有音频正在转写，请稍后再试");
   busy = true;
   let temporary: string | undefined;
