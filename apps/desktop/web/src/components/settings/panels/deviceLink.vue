@@ -136,23 +136,59 @@
           </div>
         </div>
 
-        <div v-if="onlinePeerDevices.length" class="settingRow" aria-labelledby="peerDevicesTitle">
+        <div v-if="peerDevices.length || accountClients.length" class="settingRow" aria-labelledby="peerDevicesTitle">
           <div class="settingRowText">
-            <div id="peerDevicesTitle" class="settingRowTitle">同账号在线设备</div>
-            <div class="settingRowDesc">发现同一账号下的其他在线电脑或服务器后端，可一键接力同步其工作区（仅限使用该账号站点模型）。</div>
+            <div id="peerDevicesTitle" class="settingRowTitle">同账号设备与接力状态</div>
+            <div class="settingRowDesc">
+              同一账号下的在线电脑、服务器后端与移动端设备。电脑之间可一键接力同步工作区；移动端连接本机时同一内网自动直连、外出自动走云端中继（均仅限使用账号站点模型）。
+            </div>
           </div>
           <div class="settingRowControl">
+            <el-button :icon="IconRefresh" size="small" :disabled="busy" @click="loadRelay">刷新</el-button>
+          </div>
+        </div>
+        <div v-for="peer in peerDevices" :key="`peer-${peer.deviceId}`" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">
+              {{ peer.name }}
+              <span v-if="peer.primary" class="settingTag">主工作区</span>
+            </div>
+            <div class="settingRowDesc">
+              {{ peer.online ? "在线" : "离线" }} · v{{ peer.appVersion || "未知" }}{{ peer.lanAddresses?.length ? ` · 内网可达（${peer.lanAddresses[0]}）` : "" }}
+              <template v-if="peer.primaryDirectory"> · 目录 <code class="codeText" dir="ltr">{{ peer.primaryDirectory }}</code></template>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <span class="settingTag">{{ peer.online ? "在线" : "离线" }}</span>
             <el-button
-              v-for="peer in onlinePeerDevices"
-              :key="peer.deviceId"
               type="primary"
               size="small"
               :loading="connectingPeerId === peer.deviceId"
-              :disabled="busy || Boolean(connectingPeerId)"
+              :disabled="busy || !peer.online || Boolean(connectingPeerId)"
               @click="connectPeerDevice(peer)"
             >
-              {{ peer.primary ? `同步主工作区「${peer.name}」` : `接力「${peer.name}」` }}
+              {{ peer.primary ? "同步主工作区" : "接力连接" }}
             </el-button>
+          </div>
+        </div>
+        <div v-for="client in accountClients" :key="`client-${client.id}`" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">{{ client.name }}</div>
+            <div class="settingRowDesc">
+              {{ client.platform === "mobile" ? "移动端客户端" : client.platform }} · v{{ client.appVersion || "未知" }} ·
+              <template v-if="client.connectedDeviceId === relay?.deviceId">
+                {{ client.transport === "lan" ? "已通过同账号内网接力连接本机" : "已通过同账号云端接力连接本机" }}
+              </template>
+              <template v-else-if="client.connectedDeviceName">
+                已接力连接 {{ client.connectedDeviceName }}
+              </template>
+              <template v-else>
+                已登录同一账号
+              </template>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <span class="settingTag">{{ client.connectedDeviceId === relay?.deviceId ? "已接力连接本机" : client.online ? "在线" : "离线" }}</span>
           </div>
         </div>
 
@@ -395,6 +431,7 @@ import {
   mobileConnection,
   mobileConnectionLabel,
   mobileConnectionVersionWarning,
+  type AccountRelayClient,
   type AccountRelayDevice,
 } from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";
@@ -451,14 +488,17 @@ type RelayStatus = {
   connected: boolean;
   mode: "server" | "worker";
   workerConnected: boolean;
+  deviceId: string;
   deviceName: string;
   error: string;
   latencyMs: number | null;
+  clients?: { id: string; name: string; platform: string; appVersion: string; channel: "lan" | "cloud"; lastSeenAt: number }[];
 };
 const desktopHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
 const relay = ref<RelayStatus>();
 const relaySaving = ref(false);
 const peerDevices = ref<AccountRelayDevice[]>([]);
+const accountClients = ref<AccountRelayClient[]>([]);
 const connectingPeerId = ref("");
 const onlinePeerDevices = computed(() => peerDevices.value.filter(item => item.online));
 const relayStateText = computed(() => {
@@ -484,6 +524,7 @@ async function loadRelay() {
     peerDevices.value = devicesRes.value.devices.filter(
       item => !(mobileConnection.value.kind === "relay" && mobileConnection.value.deviceId === item.deviceId),
     );
+    accountClients.value = devicesRes.value.clients ?? [];
   }
 }
 
@@ -517,7 +558,7 @@ async function choosePrimaryDirectory() {
   selecting.value = true;
   try {
     const directory = await directoryPicker.value?.chooseDirectory();
-    if (directory) await updateRelayConfig({ primaryDirectory: directory });
+    if (directory) await updateRelayConfig({ primaryDirectory: directory, primaryWorkspace: true });
   } finally {
     selecting.value = false;
   }

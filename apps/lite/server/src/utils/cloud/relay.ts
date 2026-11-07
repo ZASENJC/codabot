@@ -41,7 +41,7 @@ const forwardResponseHeaders = new Set(["content-type", "content-length", "conte
 
 const tokenSchema = z.string().min(16).max(16384);
 const lanAddressSchema = z.string().max(128).regex(/^http:\/\/(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}$/);
-const registerSchema = z.strictObject({
+const registerSchema = z.object({
   t: z.literal("register"),
   token: tokenSchema,
   deviceId: z.uuid(),
@@ -53,9 +53,9 @@ const registerSchema = z.strictObject({
   lanAddresses: z.array(lanAddressSchema).max(16).optional(),
 });
 const frameSchema = z.discriminatedUnion("t", [
-  z.strictObject({ t: z.literal("auth"), token: tokenSchema }),
-  z.strictObject({ t: z.literal("ping") }),
-  z.strictObject({
+  z.object({ t: z.literal("auth"), token: tokenSchema }),
+  z.object({ t: z.literal("ping") }),
+  z.object({
     t: z.literal("state"),
     enabled: z.boolean(),
     worker: z.boolean().optional(),
@@ -64,11 +64,11 @@ const frameSchema = z.discriminatedUnion("t", [
     lanAddresses: z.array(lanAddressSchema).max(16).optional(),
     id: z.uuid().optional(),
   }),
-  z.strictObject({ t: z.literal("ticket"), id: z.uuid() }),
-  z.strictObject({ t: z.literal("hres"), id: z.uuid(), status: z.number().int().min(100).max(599), headers: z.record(z.string().max(128), z.string().max(8192)) }),
-  z.strictObject({ t: z.literal("hend"), id: z.uuid() }),
-  z.strictObject({ t: z.literal("herr"), id: z.uuid(), message: z.string().max(500) }),
-  z.strictObject({ t: z.literal("hack"), id: z.uuid(), n: z.number().int().positive() }),
+  z.object({ t: z.literal("ticket"), id: z.uuid() }),
+  z.object({ t: z.literal("hres"), id: z.uuid(), status: z.number().int().min(100).max(599), headers: z.record(z.string().max(128), z.string().max(8192)) }),
+  z.object({ t: z.literal("hend"), id: z.uuid() }),
+  z.object({ t: z.literal("herr"), id: z.uuid(), message: z.string().max(500) }),
+  z.object({ t: z.literal("hack"), id: z.uuid(), n: z.number().int().positive() }),
 ]);
 
 export type RelayRoute = { mode: "server" | "worker"; workerOrigin: string };
