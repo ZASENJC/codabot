@@ -41,6 +41,8 @@ const forwardResponseHeaders = new Set(["content-type", "content-length", "conte
 
 const tokenSchema = z.string().min(16).max(16384);
 const lanAddressSchema = z.string().max(128).regex(/^http:\/\/(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}$/);
+// 注册和状态帧允许新客户端附带额外元数据；已知身份、开关与地址字段仍逐项校验。
+// 旧中继使用 strictObject 会在认证前拒绝 primary/lanAddresses，必须随客户端协议同步部署。
 const registerSchema = z.object({
   t: z.literal("register"),
   token: tokenSchema,

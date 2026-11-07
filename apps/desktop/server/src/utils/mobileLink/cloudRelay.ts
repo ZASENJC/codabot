@@ -690,6 +690,8 @@ async function connect(current: State, tenant: TenantId, userId: string) {
       timers.forEach(clearInterval);
       for (const job of link.jobs.values()) { job.abort.abort(); job.wake?.(); }
       if (current.control === link) {
+        if (code === 4008) current.error = "接力注册或心跳超时，正在重新连接";
+        else if (code !== 1000 && !current.error) current.error = `接力连接已断开（${code}），正在重新连接`;
         current.control = undefined;
         // 控制链接是票据与开关的来源，断开后 Worker 数据链接一并断开，重连后再按链路恢复。
         closeLink(current.worker);

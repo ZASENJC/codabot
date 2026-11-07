@@ -22,6 +22,10 @@
         <el-input-number v-model="draft.minutes" :min="5" :max="10080" :step="5" aria-label="检查间隔（分钟）" :disabled="saving" />
         <span>分钟检查一次，有新变化才汇报</span>
       </div>
+      <span class="fieldLabel">执行模型</span>
+      <el-select v-model="draft.modelId" :disabled="saving" aria-label="例行任务执行模型">
+        <el-option v-for="model in modelChoices" :key="model.modelId" :value="model.modelId" :label="`${model.providerLabel} · ${model.label}`" />
+      </el-select>
     </form>
     <ul v-else-if="bot.timers.length" class="timerList">
       <li v-for="timer in bot.timers" :key="timer.id" class="timerItem">
@@ -63,11 +67,11 @@ const sessionModel = ref<string>();
 const modelId = computed(() => sessionModel.value
   || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
   || modelChoices.value[0]?.modelId);
-type Draft = { id?: string; title: string; prompt: string; enabled: boolean; kind: BotSchedule["kind"]; time: string; at: Date; minutes: number };
+type Draft = { id?: string; title: string; prompt: string; modelId: string; enabled: boolean; kind: BotSchedule["kind"]; time: string; at: Date; minutes: number };
 const draft = ref<Draft>();
 const saving = ref(false);
 const busyId = ref<string>();
-const canSave = computed(() => Boolean(draft.value?.title.trim() && draft.value.prompt.trim()) && !saving.value);
+const canSave = computed(() => Boolean(draft.value?.title.trim() && draft.value.prompt.trim() && draft.value.modelId) && !saving.value);
 
 watch(() => bot.file, () => {
   draft.value = undefined;
@@ -76,14 +80,17 @@ watch(() => bot.file, () => {
 watch(() => [bot.file, bot.modified] as const, async ([file]) => {
   try {
     const session = await botRequest<AgentConversation>("get", "/api/agent/get", { directory: scope.directory(), sessionFile: file });
-    if (bot.file === file) sessionModel.value = session.modelId;
+    if (bot.file === file) {
+      sessionModel.value = session.modelId;
+      if (draft.value && !draft.value.modelId) draft.value.modelId = session.modelId ?? "";
+    }
   } catch { /* 读取失败时退回最近选择的模型 */ }
 }, { immediate: true });
 
 function edit(timer?: BotTimer) {
   const schedule = timer?.schedule;
   draft.value = {
-    id: timer?.id, title: timer?.title ?? "", prompt: timer?.prompt ?? "", enabled: timer?.enabled ?? true,
+    id: timer?.id, title: timer?.title ?? "", prompt: timer?.prompt ?? "", modelId: timer?.modelId ?? modelId.value ?? "", enabled: timer?.enabled ?? true,
     kind: schedule?.kind ?? "daily",
     time: schedule?.kind === "daily" ? schedule.time : "09:00",
     at: schedule?.kind === "once" ? new Date(schedule.at) : new Date(Date.now() + 3600000),
@@ -112,8 +119,7 @@ async function save() {
   if (value.kind === "once" && value.at.getTime() <= Date.now()) return ElMessage.warning("执行时间需要晚于现在");
   saving.value = true;
   try {
-    const previous = bot.timers.find(timer => timer.id === value.id);
-    await submit({ id: value.id, title: value.title.trim(), prompt: value.prompt.trim(), schedule: scheduleOf(value), enabled: value.enabled, modelId: previous?.modelId });
+    await submit({ id: value.id, title: value.title.trim(), prompt: value.prompt.trim(), schedule: scheduleOf(value), enabled: value.enabled, modelId: value.modelId });
     draft.value = undefined;
   } catch (error) {
     ElMessage.error(errorMessage(error, "保存例行任务失败"));
