@@ -70,6 +70,14 @@
 - bot 的每次工具调用都经 `packages/bot` 的 `reviewToolCall()` 按主人在输入框里选的权限模式自动审查（自动 / 每次询问 / 完全访问，存于应用设置 `botPermissionMode`）：需要授权的操作必须由主人在对话里的授权卡上允许后才执行，没有提问通道（转达、例行任务）时直接拒绝；自动模式下主人本轮原话（消息、例行任务内容、提问卡回答）已明确要求的操作可经复核直接执行，复核失败一律退回授权；硬性禁止的破坏性命令在任何模式下都不执行。harness 相关工具与 bot 间协作、例行任务工具只对主人开放，判定统一在 `toolsForSender()`；审查与权限规则宿主和插件都不能放宽。
 - 社交平台连接等周边能力一律做成插件，核心不含平台专属代码与提示词。技术栈与仓库统一（Bun、TypeScript、Express、Vue、pi 运行时），外部项目只作参考并按本规范用 TS 重写，不搬运其目录、依赖与锁文件。
 
+## 工具化与 MCP（Coda 对话可调用，详见 `packages/mcp/README.md`）
+
+- **一份实现，多处对接**：项目内所有插件与业务模块对外提供的能力，一律以工具声明（`name`、`description`、JSON Schema 参数、`execute(args, signal)`，插件经 `@coda/tools-scaffold` 的 `createTools`），每项能力只有一份实现。Coda、内置 Agent 与对外 MCP 都由宿主从同一份工具注册（`createAgentTools()`）对接，不另写 MCP 专用或 Coda 专用实现，也不在 Skill 或提示词里复制工具逻辑。新增或改动的能力必须同时能在 Coda 对话中调用、经对外 MCP 暴露，否则视为未完成。
+- **调用路径**：Coda 在进程内直接调用工具，不经本机 MCP 回连自己；对外 MCP 由 `@coda/mcp` 与 `utils/mcp/tools.ts` 的 `getMcpTools()` 从同一注册自动包装，继续遵守现有开关、Bearer 凭证、Host/Origin 与工作区目录边界。用户接入的外部 MCP 服务由宿主作为客户端接入，Coda 与 Work 共用，可按服务关闭 Coda 可用。
+- **各类模块的接法**：节点能力以节点函数声明，经 `workbench` / `nodeTools` 调用，不为每种节点单建工具；团队经统一的 `runTeam` 工具调用；音乐、语音转写、FFmpeg、媒体生成等业务模块做成工具插件；`appOperations` 应用管理操作开放给 Coda 时只对主人可用（经 `toolsForSender()`）。纯界面扩展（`packages/ext`）不要求工具化，文档读写走已有文档工具。`apps/sso`、`apps/gateway`、`apps/lite` 是有信任边界的服务端，不纳入，只经现有 HTTP/OIDC 交互。
+- **权限登记**：新工具必须在 `packages/bot` 的 `reviewToolCall()` 中登记风险类别（只读、改工作区、改全局、消耗算力、对外发送或上传、删除覆盖）。未登记的工具、外部 MCP 工具与 `appOperations` 写操作默认需要主人授权；硬性禁止的操作在任何模式下都不放行，宿主、插件与外部 MCP 都不能放宽。工具返回中的密钥等敏感字段统一脱敏。
+- **Skill 只写流程**：Skill 只描述多步编排、先后顺序与领域规范（如工作台、分集流程），不承担能力，也不能代替工具；需要给外部 Agent 的说明经 MCP resources 或 `packages/mcp/skills` 提供。
+
 ## Server（`apps/desktop/server`）
 
 - 技术栈为 Bun、TypeScript、ESM、Express，不另建服务框架。`src/index.ts` 是单进程监听的启动入口；`src/app.ts` 的 `createApp()` 只负责装配并返回应用，不启动监听或 worker，数据目录须在动态加载路由前设置。桌面端通过 `@coda/server/app` 复用，不额外启动 cluster。
