@@ -1,11 +1,11 @@
 <template>
   <teleport to="body">
-    <div v-if="narrowScreen && visible && appMode === 'harness'" class="agentScrim" aria-hidden="true" @click="visible = false" />
-    <el-focus-trap :trapped="narrowScreen && visible && appMode === 'harness'" :focusTrapEl="panelElement" @releaseRequested="visible = false">
+    <div v-if="narrowScreen && shown" class="agentScrim" aria-hidden="true" @click="visible = false" />
+    <el-focus-trap :trapped="narrowScreen && shown" :focusTrapEl="panelElement" @releaseRequested="visible = false">
     <aside
       ref="panelElement"
       v-bind="$attrs"
-      v-show="visible && appMode === 'harness'"
+      v-show="shown"
       id="agentPanel"
       class="floatingAgent"
       :class="{ docked: docked && !narrowScreen, mobileSheet: narrowScreen, dragging: interaction?.mode === 'move' }"
@@ -72,7 +72,9 @@ function validSize(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+const { active = true } = defineProps<{ active?: boolean }>();
 const visible = defineModel<boolean>({ default: false });
+const shown = computed(() => visible.value && active && appMode.value === "harness");
 const emit = defineEmits<{ resize: [width: number] }>();
 const agentView = ref<InstanceType<typeof agent>>();
 const panelElement = ref<HTMLElement>();
