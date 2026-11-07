@@ -6,7 +6,7 @@
 
 ## 启动与配置
 
-先使用项目指定的 Bun 1.3.14 安装依赖，执行 `bun run build:server`。路由变更后先在 `apps/desktop/server` 执行 `bun run routes`；构建不会隐式生成路由。
+先使用根目录 `package.json` 指定的 Bun 版本安装依赖，执行 `bun run build:server`。路由变更后先在 `apps/desktop/server` 执行 `bun run routes`；构建不会隐式生成路由。容器镜像的运行时版本由各 Dockerfile 独立固定。
 
 | 环境变量 | 用途 |
 | --- | --- |

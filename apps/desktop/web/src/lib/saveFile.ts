@@ -73,8 +73,15 @@ export function registerDownloads() {
     if (pending.has(link) || link.getAttribute("aria-disabled") === "true") return;
     pending.add(link);
     link.dispatchEvent(new CustomEvent("downloadstate", { detail: true }));
-    // ACT: 捕获同源下载以兼容已安装节点；Android 先暂存内容，再交给系统文件选择器。
-    void saveFile(() => axios.get<Blob>(url.href, { responseType: "blob" }).then(({ data }) => data), link.download || "download").catch(error => {
+    // Blob URL 可能在 click 返回后立即释放；fetch 立即读取，避免 Axios 异步拦截器延后发起请求。
+    const fileName = link.download || "download";
+    const download = url.protocol === "blob:"
+      ? fetch(url.href).then(response => {
+        if (!response.ok) throw new Error("读取下载内容失败");
+        return response.blob();
+      }).then(blob => saveFile(blob, fileName))
+      : saveFile(() => axios.get<Blob>(url.href, { responseType: "blob" }).then(({ data }) => data), fileName);
+    void download.catch(error => {
       ElMessage.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "保存文件失败");
     }).finally(() => {
       pending.delete(link);

@@ -29,7 +29,7 @@ export type ActiveAgentSession = {
   abort(): Promise<void>;
 };
 type SessionMessage = {
-  id: string; entryId: string; role: "user" | "assistant"; content: string; replyTo?: string; error?: string;
+  id: string; entryId: string; role: "user" | "assistant"; content: string; replyTo?: string; error?: string; cancelled?: boolean;
   streaming?: boolean;
   attachments?: z.infer<typeof agentAttachmentsSchema>; report?: { file: string; name: string; kind?: "group" };
   mentions?: AgentMention[];
@@ -374,7 +374,8 @@ export async function getAgentSession(cwd: string, path: string) {
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join(""));
-    const error = message.role === "assistant" ? message.errorMessage : undefined;
+    const cancelled = message.role === "assistant" && message.stopReason === "aborted";
+    const error = message.role === "assistant" && !cancelled ? message.errorMessage : undefined;
     return [
       {
         id: entry.id,
@@ -384,6 +385,7 @@ export async function getAgentSession(cwd: string, path: string) {
         content,
         parts,
         error,
+        cancelled,
         attachments,
         mentions: attachmentMessage?.mentions,
         report: undefined,
@@ -399,6 +401,7 @@ export async function getAgentSession(cwd: string, path: string) {
     if (message.role === "assistant" && message.replyTo && previous?.role === "assistant" && previous.replyTo === message.replyTo) {
       previous.parts.push(...message.parts);
       previous.error = message.error;
+      previous.cancelled = message.cancelled;
     } else groupedMessages.push(message);
   }
   // ACT: 同轮的工具调用与多步回复合并后，只拼接一次正文。
@@ -410,7 +413,7 @@ export async function getAgentSession(cwd: string, path: string) {
     message.role === "assistant" && !message.report && message.replyTo === latestUser.id && messageIndices.has(message.entryId)
   ) : undefined;
   if (activeReply) activeReply.streaming = true;
-  const messages = groupedMessages.filter((message) => message.content || message.parts.length || message.error || message.attachments?.length || message.mentions?.length);
+  const messages = groupedMessages.filter((message) => message.content || message.parts.length || message.error || message.cancelled || message.attachments?.length || message.mentions?.length);
   const firstUserMessage = messages.find((item) => item.role === "user");
   const context = history.buildSessionContext();
   // 会话选的模型以 model_change 为准：回复里记的是发给上游的模型名，自定义供应商的模型不带 custom: 前缀，对不上可选列表。

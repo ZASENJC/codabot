@@ -49,4 +49,4 @@ export type AgentEvent =
   | { type: "report"; parentFile: string; file: string; name: string; content: string; id: string }
   | { type: "accepted" }
   | { type: "stats"; stats: AgentStats; contextUsage?: AgentContext }
-  | { type: "done" };
+  | { type: "done"; cancelled?: boolean };

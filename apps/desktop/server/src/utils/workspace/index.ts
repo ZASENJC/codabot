@@ -9,10 +9,11 @@ import { assertAppRequest, getAppOrigin } from "@/utils/mcp/control";
 import { getRuntimePlatform } from "@/lib/platform";
 import { isWithin } from "@coda/server-kit/files";
 
-// Coda 的工作区：用户主目录下的 Coda（安卓为应用私有目录下的 Coda），保存它的会话和做的文件，
+// Coda 的工作区：宿主可通过 CODA_BOT_HOME 指定目录，否则使用用户主目录下的 Coda。
+// 保存它的会话和做的文件（安卓默认位于应用私有目录），
 // 与 Work 的工程互不相通；不放在服务器工作区内，访问规则见 resolveWorkspace。
 export function botHomeDirectory() {
-  return resolve(homedir(), "Coda");
+  return resolve(process.env.CODA_BOT_HOME ?? resolve(homedir(), "Coda"));
 }
 
 export function isLocalWorkspaceRequest(req: Request) {

@@ -10,6 +10,7 @@
       :enableAnimate="false"
       :shikiOptions="shikiOptions"
       :codeOptions="codeOptions"
+      :controls="markdownControls"
       :linkOptions="{ safetyCheck: false }"
       :cdnOptions="cdnOptions"
       :components="markdownOverlays"
@@ -24,7 +25,8 @@
 import { computed, h } from "vue";
 import { Markdown, COMPONENT_RENDERERS, parseMarkdownIntoBlocks } from "vue-stream-markdown";
 import { MarkdownAstParser, postnormalize, type DefinitionNode, type ParsedNode, type SyntaxTree } from "@markmend/ast";
-import type { CodeOptions, ImageNodeRendererProps, LinkNodeRendererProps, ShikiOptions } from "vue-stream-markdown";
+import type { CodeOptions, ControlsConfig, ImageNodeRendererProps, LinkNodeRendererProps, ShikiOptions } from "vue-stream-markdown";
+import { translate } from "@coda/i18n/vue";
 import "vue-stream-markdown/index.css";
 import "vue-stream-markdown/theme.css";
 import markdownOverlays from "./markdownOverlays";
@@ -38,6 +40,16 @@ const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, { image,
 const nodeRenderers = computed(() => directory ? { image: renderImage, link: renderLink } : {});
 const shikiOptions: ShikiOptions = { theme: ["github-light", "github-dark"] };
 const cdnOptions = { shiki: false } as const;
+const markdownControls: ControlsConfig = {
+  code: {
+    customize: controls => controls.map(control => {
+      if (control.key !== "collapse") return control;
+      // vue-stream-markdown 1.1.0 的公开控件只在箭头样式中提供折叠状态；保留原事件与其他控件。
+      const expanded = control.iconStyle?.transform !== "rotate(180deg)";
+      return { ...control, name: translate(expanded ? "折叠" : "展开"), "aria-expanded": expanded };
+    }),
+  },
+};
 const keepChunk = (value: string) => [value];
 const blocks = computed(() => parseMarkdownIntoBlocks(content));
 const definitionParser = new MarkdownAstParser({ mode: "static" });
@@ -116,6 +128,13 @@ const chunks = computed(() => {
 <style scoped lang="scss">
 .messageMarkdown {
   min-width: 0;
+
+  // 虚拟消息行通过 transform 定位；sticky 工具栏会随外层滚动滑入代码正文。
+  // 让工具栏留在代码块顶部，同时保留内部按钮的绝对定位参照。
+  :deep([data-stream-markdown="code-block-header"]) {
+    position: relative;
+    top: auto;
+  }
 
   .markdownChunk {
     --background: var(--el-bg-color);
