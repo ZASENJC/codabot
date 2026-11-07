@@ -250,9 +250,16 @@ async function getJwks(origin: string, forceReload = false): Promise<OidcPublicJ
   if (!forceReload && cached && cached.expiresAt > Date.now()) {
     return cached.keys;
   }
-  const { keys } = await oidcClient(origin).jwks();
-  jwksCache.set(issuer, { keys, expiresAt: Date.now() + jwksTtlMs });
-  return keys;
+  try {
+    const { keys } = await oidcClient(origin).jwks();
+    jwksCache.set(issuer, { keys, expiresAt: Date.now() + jwksTtlMs });
+    return keys;
+  } catch (error) {
+    if (!forceReload && cached && cached.keys.length > 0) {
+      return cached.keys;
+    }
+    throw error;
+  }
 }
 
 async function verifyIdTokenWithJwks({
@@ -592,17 +599,23 @@ async function flushPendingRevocations(origin: string, store: AccountStore, stat
   return remaining.length === 0;
 }
 
-const accountChangeListeners = new Set<() => void>();
+var accountChangeListeners: Set<() => void> | undefined;
+
+function getAccountChangeListeners() {
+  if (!accountChangeListeners) accountChangeListeners = new Set();
+  return accountChangeListeners;
+}
 
 export function onAccountChange(listener: () => void): () => void {
-  accountChangeListeners.add(listener);
+  const listeners = getAccountChangeListeners();
+  listeners.add(listener);
   return () => {
-    accountChangeListeners.delete(listener);
+    listeners.delete(listener);
   };
 }
 
 function notifyAccountChange() {
-  for (const listener of accountChangeListeners) {
+  for (const listener of getAccountChangeListeners()) {
     try {
       listener();
     } catch {
@@ -650,9 +663,27 @@ async function ensureValidCachedAccess(
       return null;
     }
     return { token: cached.token, claims: verifiedClaims, expiresAt };
-  } catch {
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (typeof status === "number" && status >= 500) {
+      throw error;
+    }
     return null;
   }
+}
+
+function isPermanentRefreshFailure(error: unknown): boolean {
+  const status = (error as { status?: number })?.status;
+  const oauthError = (error as { oauthError?: string })?.oauthError;
+  if (
+    oauthError === "invalid_grant" ||
+    oauthError === "invalid_client" ||
+    oauthError === "unauthorized_client" ||
+    oauthError === "access_denied"
+  ) {
+    return true;
+  }
+  return status === 401;
 }
 
 async function rotateRefreshForAudience({
@@ -684,10 +715,8 @@ async function rotateRefreshForAudience({
     throw unauthorized("登录凭据已过期，请重新登录");
   }
 
-  // 发送上游刷新前先原子移除当前受众令牌并登记待撤销凭据，保留另一受众尚未过期的访问令牌。
   const preservedTokens: StoredAccount["accessTokens"] = { ...account.accessTokens };
   delete preservedTokens[audience];
-  delete account.refreshToken;
   account.accessTokens = { ...preservedTokens };
   account.revocationToken = refreshToken;
   await store.save(state);
@@ -699,11 +728,24 @@ async function rotateRefreshForAudience({
       audience,
     });
   } catch (error) {
-    if (audience === "codaWorkbench" && preservedTokens.codaGateway) {
+    const status = (error as { status?: number })?.status;
+    if (
+      audience === "codaWorkbench" &&
+      status === 403 &&
+      preservedTokens.codaGateway &&
+      preservedTokens.codaGateway.expiresAt > Date.now() + accessRefreshWindowMs
+    ) {
+      account.refreshToken = refreshToken;
+      account.accessTokens = { ...preservedTokens };
+      delete account.revocationToken;
+      await store.save(state).catch(() => {});
+      throw normalizeClientError(error, "当前账号暂不支持获取工作台令牌");
+    }
+    if (!isPermanentRefreshFailure(error)) {
       account.refreshToken = refreshToken;
       account.accessTokens = { ...preservedTokens };
       await store.save(state).catch(() => {});
-      throw normalizeClientError(error, "当前账号暂不支持获取工作台令牌");
+      throw normalizeClientError(error, serviceUnavailableMessage);
     }
     refreshBlockedIssuers.add(issuer);
     await clearActiveAccount(store, state, origin).catch(() => {});
@@ -712,8 +754,9 @@ async function rotateRefreshForAudience({
 
   const nextRefreshToken = tokenResponse.refresh_token;
   if (!nextRefreshToken || !refreshTokenValueSchema.safeParse(nextRefreshToken).success) {
-    refreshBlockedIssuers.add(issuer);
-    await clearActiveAccount(store, state, origin).catch(() => {});
+    account.refreshToken = refreshToken;
+    account.accessTokens = { ...preservedTokens };
+    await store.save(state).catch(() => {});
     throw serviceUnavailable();
   }
 
@@ -721,6 +764,11 @@ async function rotateRefreshForAudience({
     await clearActiveAccount(store, state, origin, nextRefreshToken).catch(() => {});
     throw unauthorized("登录已取消，请重新登录");
   }
+
+  // 先持久化已轮换的新刷新令牌，防止后续 JWKS 校验遇到瞬时网络错误时丢失唯一有效的新刷新令牌。
+  account.refreshToken = nextRefreshToken;
+  account.revocationToken = nextRefreshToken;
+  await store.save(state);
 
   try {
     const now = Date.now();
@@ -769,9 +817,6 @@ async function rotateRefreshForAudience({
       };
     }
 
-    account.refreshToken = nextRefreshToken;
-    account.revocationToken = nextRefreshToken;
-
     if (epoch !== authEpoch) {
       await clearActiveAccount(store, state, origin, nextRefreshToken).catch(() => {});
       throw unauthorized("登录已取消，请重新登录");
@@ -784,6 +829,10 @@ async function rotateRefreshForAudience({
       expiresAt: accessExpiresAt,
     };
   } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (typeof status === "number" && status >= 500) {
+      throw normalizeClientError(error, serviceUnavailableMessage);
+    }
     refreshBlockedIssuers.add(issuer);
     await clearActiveAccount(store, state, origin, nextRefreshToken).catch(() => {});
     throw normalizeClientError(error, "登录已失效，请重新登录");
@@ -1971,10 +2020,11 @@ export async function listGatewayModels(
         state.account?.sid === sid &&
         state.account?.accessTokens.codaGateway?.token === gatewayToken
       ) {
-        await clearActiveAccount(store, state, origin);
+        delete state.account.accessTokens.codaGateway;
+        await store.save(state);
       }
     });
-    throw unauthorized("登录已失效，请重新登录");
+    throw unauthorized("登录凭证已过期，请重试");
   }
 
   if (!response.ok) {
@@ -2189,6 +2239,8 @@ const cloudRoutes = {
   assetUpload: { method: "PUT", path: "/api/cloud/assets/upload" },
   relayDevices: { method: "GET", path: "/api/cloud/relay/devices" },
   relayToggle: { method: "POST", path: "/api/cloud/relay/toggle" },
+  workbenchSettingsGet: { method: "GET", path: "/api/settings/get" },
+  workbenchSettingsSave: { method: "PUT", path: "/api/settings/save" },
   musicConnectionStart: { method: "POST", path: "/api/cloud/music/connection/start" },
   musicConnectionDisconnect: { method: "POST", path: "/api/cloud/music/connection/disconnect" },
   musicUploadCreate: { method: "POST", path: "/api/cloud/music/uploads/create" },
@@ -2311,9 +2363,22 @@ export async function currentAccount(): Promise<{
   });
 }
 
-export async function currentWorkbenchCredentials(): Promise<{
+export async function invalidateWorkbenchAccessToken(expectedToken?: string): Promise<void> {
+  await serial(async ({ store }) => {
+    const state = await store.read();
+    const currentToken = state.account?.accessTokens.codaWorkbench?.token;
+    if (!currentToken) return;
+    if (expectedToken === undefined || currentToken === expectedToken) {
+      delete state.account!.accessTokens.codaWorkbench;
+      await store.save(state);
+    }
+  }).catch(() => {});
+}
+
+export async function currentWorkbenchCredentials(options?: { allowGatewayFallback?: boolean }): Promise<{
   origin: string;
   token: string;
+  audience: DesktopAudience;
   userId: string;
   tenant: TenantId;
   user: DesktopAccountUser;
@@ -2327,19 +2392,24 @@ export async function currentWorkbenchCredentials(): Promise<{
     return {
       origin: workbenchOrigin(),
       token,
+      audience: "codaWorkbench",
       userId,
       tenant: current.tenant,
       user: current.user,
     };
-  } catch {
-    const session = await siteSession(current.tenant);
-    return {
-      origin: workbenchOrigin(),
-      token: session.credentials.accessToken,
-      userId: session.userId,
-      tenant: current.tenant,
-      user: current.user,
-    };
+  } catch (error) {
+    if (options?.allowGatewayFallback && (error as { status?: number })?.status === 403) {
+      const session = await siteSession(current.tenant);
+      return {
+        origin: workbenchOrigin(),
+        token: session.credentials.accessToken,
+        audience: "codaGateway",
+        userId: session.userId,
+        tenant: current.tenant,
+        user: current.user,
+      };
+    }
+    throw error;
   }
 }
 
@@ -2405,30 +2475,297 @@ export async function verifySameAccountToken(token: string): Promise<{ userId: s
   throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
 }
 
+const relayDeviceMetaSchema = z.object({
+  deviceId: z.uuid(),
+  name: z.string().min(1).max(120),
+  platform: z.string().max(40).optional(),
+  appVersion: z.string().max(64).optional(),
+  enabled: z.boolean().optional(),
+  primary: z.boolean().optional(),
+  primaryDirectory: z.string().max(4096).optional(),
+  lanAddresses: z.array(z.string().max(128)).max(16).optional(),
+  updatedAt: z.number(),
+});
+
+const relayClientMetaSchema = z.object({
+  clientId: z.uuid(),
+  name: z.string().min(1).max(120),
+  platform: z.string().max(40).optional(),
+  appVersion: z.string().max(64).optional(),
+  connectedDeviceId: z.string().max(64).optional(),
+  connectedDeviceName: z.string().max(120).optional(),
+  transport: z.enum(["lan", "relay", "none"]).optional(),
+  updatedAt: z.number(),
+});
+
+export type RelayClientItem = {
+  id: string;
+  clientId: string;
+  name: string;
+  platform: string;
+  appVersion: string;
+  connectedDeviceId: string;
+  connectedDeviceName?: string;
+  transport: "lan" | "relay" | "none";
+  online: boolean;
+  lastSeenAt: number;
+};
+
+let relayMetaQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueRelayMeta<T>(task: () => Promise<T>): Promise<T> {
+  const next = relayMetaQueue.then(task, task);
+  relayMetaQueue = next.catch(() => {});
+  return next;
+}
+
+export async function publishRelayDeviceMetadata(input: {
+  deviceId: string;
+  name: string;
+  platform?: string;
+  appVersion: string;
+  enabled: boolean;
+  primary: boolean;
+  primaryDirectory: string;
+  lanAddresses: string[];
+}): Promise<void> {
+  return enqueueRelayMeta(async () => {
+    const capturedEpoch = authEpoch;
+    const current = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
+    if (!current.signedIn || !current.tenant || !current.user?.id) return;
+    let rawSettings: Record<string, unknown>;
+    try {
+      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet");
+    } catch {
+      return;
+    }
+    const latest = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
+    if (
+      authEpoch !== capturedEpoch ||
+      !latest.signedIn ||
+      latest.tenant !== current.tenant ||
+      latest.user?.id !== current.user.id
+    ) {
+      return;
+    }
+    const settings: Record<string, unknown> = rawSettings && typeof rawSettings === "object" && !Array.isArray(rawSettings)
+      ? { ...rawSettings }
+      : {};
+    const existingRaw = settings.relayDevicesMeta;
+    const metaMap: Record<string, z.infer<typeof relayDeviceMetaSchema>> = {};
+    const now = Date.now();
+    if (existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)) {
+      for (const [id, val] of Object.entries(existingRaw)) {
+        const parsed = relayDeviceMetaSchema.safeParse(val);
+        if (parsed.success && now - parsed.data.updatedAt < 7 * 24 * 3600_000) {
+          metaMap[id] = input.primary && id !== input.deviceId
+            ? { ...parsed.data, primary: false }
+            : parsed.data;
+        }
+      }
+    }
+    metaMap[input.deviceId] = {
+      deviceId: input.deviceId,
+      name: input.name.slice(0, 120) || "Coda Bot",
+      platform: input.platform?.slice(0, 40) || "Coda Bot",
+      appVersion: input.appVersion.slice(0, 64),
+      enabled: input.enabled,
+      primary: input.primary,
+      primaryDirectory: input.primaryDirectory.slice(0, 4096),
+      lanAddresses: input.lanAddresses.slice(0, 16),
+      updatedAt: now,
+    };
+    const entries = Object.entries(metaMap)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, 16);
+    settings.relayDevicesMeta = Object.fromEntries(entries);
+    await cloudJson(current.tenant, "workbenchSettingsSave", { body: { settings } }).catch(() => {});
+  });
+}
+
+let lastClientPublishAt = 0;
+let lastClientPublishKey = "";
+
+export async function publishRelayClientMetadata(
+  input: {
+    clientId: string;
+    name: string;
+    platform?: string;
+    appVersion?: string;
+    connectedDeviceId?: string;
+    connectedDeviceName?: string;
+    transport?: "lan" | "relay" | "none";
+  },
+  force = false,
+): Promise<void> {
+  const now = Date.now();
+  const key = `${input.clientId}:${input.name}:${input.connectedDeviceId ?? ""}:${input.transport ?? "none"}`;
+  if (!force && key === lastClientPublishKey && now - lastClientPublishAt < 25_000) return;
+  lastClientPublishAt = now;
+  lastClientPublishKey = key;
+  return enqueueRelayMeta(async () => {
+    const capturedEpoch = authEpoch;
+    const current = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
+    if (!current.signedIn || !current.tenant || !current.user?.id) return;
+    let rawSettings: Record<string, unknown>;
+    try {
+      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet");
+    } catch {
+      lastClientPublishAt = 0;
+      return;
+    }
+    const latest = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
+    if (
+      authEpoch !== capturedEpoch ||
+      !latest.signedIn ||
+      latest.tenant !== current.tenant ||
+      latest.user?.id !== current.user.id
+    ) {
+      lastClientPublishAt = 0;
+      return;
+    }
+    const settings: Record<string, unknown> = rawSettings && typeof rawSettings === "object" && !Array.isArray(rawSettings)
+      ? { ...rawSettings }
+      : {};
+    const existingRaw = settings.relayClientsMeta;
+    const clientMap: Record<string, z.infer<typeof relayClientMetaSchema>> = {};
+    if (existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)) {
+      for (const [id, val] of Object.entries(existingRaw)) {
+        const parsed = relayClientMetaSchema.safeParse(val);
+        if (parsed.success && now - parsed.data.updatedAt < 7 * 24 * 3600_000) {
+          clientMap[id] = parsed.data;
+        }
+      }
+    }
+    clientMap[input.clientId] = {
+      clientId: input.clientId,
+      name: input.name.slice(0, 120) || "Coda Bot",
+      platform: input.platform?.slice(0, 40) || "mobile",
+      appVersion: (input.appVersion ?? "").slice(0, 64),
+      connectedDeviceId: (input.connectedDeviceId ?? "").slice(0, 64),
+      connectedDeviceName: (input.connectedDeviceName ?? "").slice(0, 120),
+      transport: input.transport ?? "none",
+      updatedAt: now,
+    };
+    const entries = Object.entries(clientMap)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, 16);
+    settings.relayClientsMeta = Object.fromEntries(entries);
+    await cloudJson(current.tenant, "workbenchSettingsSave", { body: { settings } }).catch(() => {
+      lastClientPublishAt = 0;
+    });
+  });
+}
+
 export async function listRelayDevices(excludeDeviceId?: string): Promise<{
   signedIn: boolean;
   tenant: TenantId | null;
   user?: DesktopAccountUser;
+  selfDevice?: RelayDeviceItem | null;
   devices: RelayDeviceItem[];
+  clients: RelayClientItem[];
 }> {
   const current = await currentAccount();
   if (!current.signedIn || !current.tenant || !current.user) {
-    return { signedIn: false, tenant: null, devices: [] };
+    return { signedIn: false, tenant: null, selfDevice: null, devices: [], clients: [] };
   }
-  const result = await cloudJson<unknown>(current.tenant, "relayDevices");
-  const rawList = Array.isArray(result)
-    ? result
-    : result && typeof result === "object" && Array.isArray((result as { devices?: unknown }).devices)
-      ? (result as { devices: unknown[] }).devices
-      : null;
-  const parsed = z.array(rawRelayDeviceItemSchema).safeParse(rawList);
-  if (!parsed.success) {
-    throw serviceUnavailable();
+  const [devicesSettled, settingsSettled] = await Promise.allSettled([
+    cloudJson<unknown>(current.tenant, "relayDevices"),
+    cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet"),
+  ]);
+  const metaMap = new Map<string, z.infer<typeof relayDeviceMetaSchema>>();
+  const clients: RelayClientItem[] = [];
+  const now = Date.now();
+  if (settingsSettled.status === "fulfilled" && settingsSettled.value && typeof settingsSettled.value === "object") {
+    const rawMeta = settingsSettled.value.relayDevicesMeta;
+    if (rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)) {
+      for (const val of Object.values(rawMeta)) {
+        const parsedMeta = relayDeviceMetaSchema.safeParse(val);
+        if (parsedMeta.success && now - parsedMeta.data.updatedAt < 7 * 24 * 3600_000) {
+          metaMap.set(parsedMeta.data.deviceId, parsedMeta.data);
+        }
+      }
+    }
+    const rawClients = settingsSettled.value.relayClientsMeta;
+    if (rawClients && typeof rawClients === "object" && !Array.isArray(rawClients)) {
+      for (const val of Object.values(rawClients)) {
+        const parsedClient = relayClientMetaSchema.safeParse(val);
+        if (parsedClient.success && parsedClient.data.clientId !== excludeDeviceId) {
+          clients.push({
+            id: parsedClient.data.clientId,
+            clientId: parsedClient.data.clientId,
+            name: parsedClient.data.name,
+            platform: parsedClient.data.platform?.trim() || "mobile",
+            appVersion: parsedClient.data.appVersion ?? "",
+            connectedDeviceId: parsedClient.data.connectedDeviceId ?? "",
+            connectedDeviceName: parsedClient.data.connectedDeviceName || undefined,
+            transport: parsedClient.data.transport ?? "none",
+            online: now - parsedClient.data.updatedAt < 120_000,
+            lastSeenAt: parsedClient.data.updatedAt,
+          });
+        }
+      }
+    }
   }
-  const normalized = parsed.data
-    .map(normalizeRelayDeviceItem)
-    .filter((item): item is RelayDeviceItem => item !== null)
-    .sort((left, right) => Number(right.primary) - Number(left.primary) || Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt);
+  clients.sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt);
+
+  let parsedDevices: z.infer<typeof rawRelayDeviceItemSchema>[] = [];
+  if (devicesSettled.status === "fulfilled") {
+    const result = devicesSettled.value;
+    const rawList = Array.isArray(result)
+      ? result
+      : result && typeof result === "object" && Array.isArray((result as { devices?: unknown }).devices)
+        ? (result as { devices: unknown[] }).devices
+        : null;
+    const parsed = z.array(rawRelayDeviceItemSchema).safeParse(rawList);
+    if (!parsed.success) {
+      throw serviceUnavailable();
+    }
+    parsedDevices = parsed.data;
+  } else if (metaMap.size === 0) {
+    throw devicesSettled.reason;
+  }
+
+  const byId = new Map<string, RelayDeviceItem>();
+  for (const rawItem of parsedDevices) {
+    const item = normalizeRelayDeviceItem(rawItem);
+    if (!item) continue;
+    const meta = metaMap.get(item.deviceId);
+    const primary = item.online ? (item.primary || meta?.primary === true) : (meta?.primary === true || item.primary);
+    const primaryDirectory = item.primaryDirectory || meta?.primaryDirectory || "";
+    byId.set(item.deviceId, {
+      ...item,
+      name: item.name || meta?.name || "Coda Bot",
+      platform: meta?.platform?.trim() || item.platform,
+      appVersion: item.appVersion || meta?.appVersion || "",
+      primary,
+      primaryDirectory,
+      lanAddresses: item.lanAddresses.length ? item.lanAddresses : (meta?.lanAddresses ?? []),
+      lastSeenAt: Math.max(item.lastSeenAt, meta?.updatedAt ?? 0),
+    });
+  }
+  for (const [deviceId, meta] of metaMap.entries()) {
+    if (!byId.has(deviceId)) {
+      byId.set(deviceId, {
+        deviceId,
+        name: meta.name,
+        platform: meta.platform?.trim() || "Coda Bot",
+        appVersion: meta.appVersion ?? "",
+        enabled: meta.enabled ?? true,
+        online: false,
+        primary: meta.primary === true,
+        primaryDirectory: meta.primaryDirectory ?? "",
+        lanAddresses: meta.lanAddresses ?? [],
+        connectedAt: meta.updatedAt,
+        lastSeenAt: meta.updatedAt,
+      });
+    }
+  }
+
+  const normalized = [...byId.values()].sort(
+    (left, right) => Number(right.primary) - Number(left.primary) || Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt,
+  );
+  const selfDevice = excludeDeviceId ? (normalized.find(item => item.deviceId === excludeDeviceId) ?? null) : null;
   const devices = excludeDeviceId
     ? normalized.filter(item => item.deviceId !== excludeDeviceId)
     : normalized;
@@ -2436,7 +2773,9 @@ export async function listRelayDevices(excludeDeviceId?: string): Promise<{
     signedIn: true,
     tenant: current.tenant,
     user: current.user,
+    selfDevice,
     devices,
+    clients,
   };
 }
 
@@ -2478,10 +2817,9 @@ export async function cloudFetch(tenant: TenantId, route: CloudRoute, options: C
     "x-coda-user": userId,
   });
 
-  if (definition.method === "POST") {
+  if (definition.method === "POST" || (definition.method === "PUT" && !options.binary)) {
     headers.set("Content-Type", "application/json");
-  }
-  if (definition.method === "PUT") {
+  } else if (definition.method === "PUT") {
     if (!options.binary) throw new Error("上传缺少本机文件流");
     headers.set("Content-Type", "application/octet-stream");
     headers.set("Content-Length", String(options.binary.length));
@@ -2498,7 +2836,7 @@ export async function cloudFetch(tenant: TenantId, route: CloudRoute, options: C
       headers,
       credentials: "omit",
       redirect: "error",
-      ...(definition.method === "POST"
+      ...(definition.method === "POST" || (definition.method === "PUT" && !options.binary)
         ? { body: JSON.stringify(options.body ?? {}) }
         : options.binary
           ? { body: options.binary.body, duplex: "half" }
