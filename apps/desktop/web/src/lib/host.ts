@@ -21,7 +21,7 @@ export const hostCapabilities = {
   pluginManage: toolHost,
   pluginInstall: toolHost && !isRemoteConnection && !isCloudRelay,
   developer: toolHost,
-  mcp: toolHost,
+  mcp: local && !isMobile && !isCloudRelay,
   deviceLink: local && !isMobile && !isCloudRelay,
   ffmpeg: local && (!isMobile || isRemoteConnection),
   // Agent 的读写文件、执行程序等本机工具；web 只保留经网关推理的纯对话。

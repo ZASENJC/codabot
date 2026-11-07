@@ -129,7 +129,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   // 本机最近项目登记到桌面服务端，线上 Web 接力时据此列出本机项目；接力页面改为读取这份列表。
   let registerTimer: ReturnType<typeof setTimeout> | undefined;
-  if (hostCapabilities.desktopAccount) {
+  if (hostCapabilities.desktopAccount && !isRemoteConnection && !isCloudRelay) {
     watch(projectList, list => {
       clearTimeout(registerTimer);
       registerTimer = setTimeout(() => {
@@ -141,7 +141,23 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
   async function loadRelayProjects() {
     const { data } = await axios.get<{ data: { directory: string; name: string; projectId?: string; lastOpenedAt: number }[] }>("/api/workspaces/projects/list", { headers: { "x-coda-workspace": "1" } });
-    projectList.value = data.data.map(item => ({ ...item, lastOpenedAt: item.lastOpenedAt }));
+    const existingByDir = new Map(projectList.value.map(item => [item.directory, item]));
+    const hostDirs = new Set(data.data.map(item => item.directory));
+    const merged = data.data.map(item => {
+      const existing = existingByDir.get(item.directory);
+      return existing
+        ? {
+            ...existing,
+            name: existing.name || item.name,
+            projectId: existing.projectId ?? item.projectId,
+            lastOpenedAt: Math.max(existing.lastOpenedAt, item.lastOpenedAt),
+          }
+        : { ...item, lastOpenedAt: item.lastOpenedAt };
+    });
+    for (const item of projectList.value) {
+      if (!hostDirs.has(item.directory)) merged.push(item);
+    }
+    projectList.value = merged;
   }
 
   return {

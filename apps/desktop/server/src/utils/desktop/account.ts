@@ -405,6 +405,8 @@ async function prepareStorage(issuer: string) {
   const path = resolve(directory, `state${createHash("sha256").update(issuer).digest("hex")}.json`);
   const context = Buffer.from(`desktopAccount:${issuer}`);
 
+  let cachedState: { mtimeMs: number; size: number; json: string } | undefined;
+
   async function ensureSafeStatePath() {
     const current = await lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
@@ -418,8 +420,16 @@ async function prepareStorage(issuer: string) {
 
   async function read(): Promise<AccountState> {
     const current = await ensureSafeStatePath();
-    if (!current) return {};
-    await chmod(path, 0o600);
+    if (!current) {
+      cachedState = undefined;
+      return {};
+    }
+    if ((current.mode & 0o777) !== 0o600) {
+      await chmod(path, 0o600);
+    }
+    if (cachedState && cachedState.mtimeMs === current.mtimeMs && cachedState.size === current.size) {
+      return JSON.parse(cachedState.json) as AccountState;
+    }
     let decrypted: string;
     try {
       const [nonce, tag, data] = JSON.parse(await readFile(path, "utf8")) as string[];
@@ -428,6 +438,7 @@ async function prepareStorage(issuer: string) {
       cipher.setAuthTag(Buffer.from(tag!, "base64"));
       decrypted = Buffer.concat([cipher.update(Buffer.from(data!, "base64")), cipher.final()]).toString("utf8");
     } catch (cause) {
+      cachedState = undefined;
       throw new Error("账号记录无法解密，请恢复原密钥；已有记录未清空", { cause });
     }
     // 解密成功后先按版本升级；记录来自更新版本（降级使用）时在这里抛错，不改动文件。
@@ -446,10 +457,12 @@ async function prepareStorage(issuer: string) {
       if (parsed.pendingRevocations?.some(item => item.issuer !== issuer)) {
         throw new Error("待撤销记录签发方不匹配");
       }
+      cachedState = { mtimeMs: current.mtimeMs, size: current.size, json: JSON.stringify(parsed) };
       return parsed;
     } catch (cause) {
       // 密钥正常、内容却转不成当前结构（如改名前的旧记录）：登录凭据可重新登录恢复，旧文件改名保留后按未登录处理。
       // 旧记录里待撤销的令牌随之不再自动撤销，只在服务端自然过期；改名后的文件仍可人工查看。
+      cachedState = undefined;
       const stale = `${path}.stale-${Date.now()}`;
       await rename(path, stale);
       console.warn(`账号记录结构已过期，已保留为 ${stale} 并按未登录处理：`, cause);
@@ -467,15 +480,18 @@ async function prepareStorage(issuer: string) {
     if (validated.pendingRevocations?.some(item => item.issuer !== issuer)) {
       throw new Error("待撤销记录签发方不匹配");
     }
+    const serialized = JSON.stringify(validated);
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, nonce);
     cipher.setAAD(context);
-    const data = Buffer.concat([cipher.update(JSON.stringify(validated), "utf8"), cipher.final()]);
+    const data = Buffer.concat([cipher.update(serialized, "utf8"), cipher.final()]);
     await writeAtomic(
       path,
       JSON.stringify([nonce, cipher.getAuthTag(), data].map(bytes => bytes.toString("base64"))),
       { mode: 0o600 },
     );
+    const info = await lstat(path).catch(() => null);
+    cachedState = info ? { mtimeMs: info.mtimeMs, size: info.size, json: serialized } : undefined;
   }
 
   return { read, save };
@@ -1330,7 +1346,14 @@ const sitesListResponseSchema = z.object({
   data: z.array(siteEntrySchema).length(3),
 });
 
+const ssoSitesTtlMs = 60_000;
+const ssoSitesCache = new Map<string, { sites: DesktopSiteEntry[]; expiresAt: number }>();
+
 async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
+  const cached = ssoSitesCache.get(origin);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.sites;
+  }
   let response: Response;
   let text: string;
   try {
@@ -1345,9 +1368,11 @@ async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
     });
     text = await readResponseTextLimited(response);
   } catch (error) {
+    if (cached) return cached.sites;
     throw serviceUnavailable(error);
   }
   if (!response.ok) {
+    if (cached) return cached.sites;
     if (response.status >= 500) throw serviceUnavailable();
     throw Object.assign(new Error("获取账号站点列表失败"), { status: response.status });
   }
@@ -1355,22 +1380,27 @@ async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
   try {
     json = JSON.parse(text);
   } catch (error) {
+    if (cached) return cached.sites;
     throw serviceUnavailable(error);
   }
   const parsed = sitesListResponseSchema.safeParse(json);
   if (!parsed.success) {
+    if (cached) return cached.sites;
     throw serviceUnavailable();
   }
   const ids = new Set(parsed.data.data.map(item => item.id));
   if (ids.size !== 3 || !ids.has("coda") || !ids.has("siteA") || !ids.has("siteB")) {
+    if (cached) return cached.sites;
     throw serviceUnavailable();
   }
-  return parsed.data.data.map(item => ({
+  const sites = parsed.data.data.map(item => ({
     id: item.id,
     label: item.label,
     available: item.available,
     ...(item.options !== undefined ? { options: item.options } : {}),
   }));
+  ssoSitesCache.set(origin, { sites, expiresAt: Date.now() + ssoSitesTtlMs });
+  return sites;
 }
 
 const directRedirectUri = "http://127.0.0.1:43120/oidc/callback";
@@ -1716,7 +1746,16 @@ export async function status(_tenantHint?: TenantId) {
     }
     const refreshedState = await store.read();
     const account = refreshedState.account;
-    const sites = await fetchSsoSites(origin);
+    const sites = await fetchSsoSites(origin).catch(error => {
+      if (account) {
+        return [
+          { id: "coda" as const, label: "Coda Bot 账号", available: true },
+          { id: "siteA" as const, label: "AITREEZ", available: true },
+          { id: "siteB" as const, label: "🍑Code", available: true },
+        ];
+      }
+      throw error;
+    });
     if (account && activePending && activePending.issuer === issuer) {
       closePendingSession(activePending);
     }

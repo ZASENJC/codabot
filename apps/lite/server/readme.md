@@ -20,7 +20,7 @@
 
 ## 与其他应用和包的边界
 
-- **调用方**：线上 Web 工作台前端（`apps/desktop/web` 的 web 构建产物 `build/webWorkbench`）、轻量网页前端（`apps/lite/web`）、桌面客户端跨端接力长连接（`apps/desktop/server`）以及 `apps/lite/relayWorker` 的票据核验请求。
+- **调用方**：线上 Web 工作台前端（`apps/desktop/web` 的 web 构建产物 `build/webWorkbench`）、桌面客户端跨端接力长连接（`apps/desktop/server`）以及 `apps/lite/relayWorker` 的票据核验请求。
 - **依赖的 `@coda/*` 包**：`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`。
 - **边界与不做事项**：与 `apps/sso/server`、`apps/gateway`、`apps/desktop/server` 源码互不导入，只经 HTTP 交互；只作为 OIDC 机密客户端接入 SSO，只读请求可本地验签（`aud="codaWorkbench"`），写请求调用 SSO `/oidc/introspect` 实时核验；在线模型调用走 SSO `/v1` 网关，不持有上游站点 Key；不加载本机文件系统、插件安装与 Agent 本机工具。
 

@@ -520,6 +520,15 @@ export async function createRemoteConnection(directory: string, options: {
         ? await runActiveLanProbe(candidates, creds.token)
         : await probeRelayLan(device.deviceId, candidates, creds.token, clientMeta);
       if (!lanHit) return;
+      if (active?.kind === "relay" && active.deviceId === device.deviceId) {
+        activeLanUrl = lanHit.url;
+        online = true;
+        lastSuccess = Date.now();
+        if (lanHit.appVersion) remoteAppVersion = lanHit.appVersion;
+        if (lanHit.primary !== undefined) active.primary = lanHit.primary;
+        if (lanHit.primaryDirectory) active.primaryDirectory = lanHit.primaryDirectory;
+        if (lanHit.lanAddresses?.length) active.lanAddresses = lanHit.lanAddresses;
+      }
       device.online = true;
       device.enabled = true;
       if (lanHit.appVersion) device.appVersion = lanHit.appVersion;
@@ -880,18 +889,21 @@ export async function createRemoteConnection(directory: string, options: {
     },
     (token: string) => {
       const target = active;
-      if (!target || target.kind !== "relay") return;
+      if (!target || target.kind !== "relay") return Promise.resolve(undefined);
       const candidates = buildLanCandidates(target);
-      if (!candidates.length) return;
-      void runActiveLanProbe(candidates, token).then(hit => {
+      if (!candidates.length) return Promise.resolve(undefined);
+      return runActiveLanProbe(candidates, token).then(hit => {
         if (hit && active === target) {
           activeLanUrl = hit.url;
           online = true;
           lastSuccess = Date.now();
           if (hit.lanAddresses?.length) target.lanAddresses = hit.lanAddresses;
+          return hit.url;
         }
+        return undefined;
       });
     },
+    () => lastLanProbeFailedAt === 0,
     getClientMeta,
     desktopAccount,
   );
@@ -948,7 +960,8 @@ function remoteProxy(
   getActiveLanUrl: () => string | undefined,
   setActiveLanUrl: (url?: string) => void,
   markProxySuccess: () => void,
-  triggerBackgroundLanProbe: (token: string) => void,
+  triggerLanProbe: (token: string) => Promise<string | undefined>,
+  shouldWaitInitialLanProbe: () => boolean,
   getClientMeta: () => ClientHeaderMeta,
   desktopAccount: typeof import("./utils/desktop/account"),
 ): express.RequestHandler {
@@ -971,8 +984,9 @@ function remoteProxy(
       let relayToken = "";
       let relayAudience: "codaWorkbench" | "codaGateway" = "codaWorkbench";
       if (connection.kind === "relay") {
+        const hasLanCandidates = Boolean(getActiveLanUrl() || buildLanCandidates(connection).length > 0);
         try {
-          const creds = await desktopAccount.currentWorkbenchCredentials({ allowGatewayFallback: Boolean(getActiveLanUrl()) });
+          const creds = await desktopAccount.currentWorkbenchCredentials({ allowGatewayFallback: hasLanCandidates });
           relayToken = creds.token;
           relayAudience = creds.audience;
         } catch (error) {
@@ -999,9 +1013,13 @@ function remoteProxy(
       const bufferedBody = hasBody ? await readReplayableBody(request, maxReplayableBodyBytes) : Buffer.alloc(0);
       const streamedBody = hasBody && bufferedBody === null;
 
-      const initialLanUrl = connection.kind === "relay" ? getActiveLanUrl() : undefined;
+      let initialLanUrl = connection.kind === "relay" ? getActiveLanUrl() : undefined;
       if (connection.kind === "relay" && !initialLanUrl && relayToken) {
-        triggerBackgroundLanProbe(relayToken);
+        if (shouldWaitInitialLanProbe() || relayAudience !== "codaWorkbench") {
+          initialLanUrl = await triggerLanProbe(relayToken);
+        } else {
+          void triggerLanProbe(relayToken);
+        }
       }
 
       let retriedAuth = false;

@@ -153,7 +153,7 @@ export function createCloudIdentity(
     return parsed.data;
   }
 
-  async function beginLogin(loginNonce: string, tenantHint?: TenantId) {
+  async function beginLogin(loginNonce: string, tenantHint?: TenantId, prompt?: "select_account" | "login") {
     if (!nonceFormatRegex.test(loginNonce)) {
       throw Object.assign(new Error("登录防伪随机数无效"), { status: 400 });
     }
@@ -185,6 +185,7 @@ export function createCloudIdentity(
       scope: "openid profile email offline_access coda.workbench coda.gateway",
       tenantHint,
       audience: "codaWorkbench",
+      ...(prompt ? { prompt } : {}),
     });
     return { authorizeUrl };
   }
@@ -372,6 +373,16 @@ export function createCloudIdentity(
         if ((error as { status?: number })?.status === 401) await store.deleteSession(id);
         throw error;
       }
+      const nextRefreshToken = refreshed.refresh_token ?? session.credentials.refreshToken;
+      if (refreshed.refresh_token && refreshed.refresh_token !== session.credentials.refreshToken) {
+        session.credentials = {
+          ...session.credentials,
+          refreshToken: refreshed.refresh_token,
+        };
+        if (!(await store.saveSession(session, false))) {
+          throw Object.assign(new Error("登录已退出"), { status: 401 });
+        }
+      }
       const claims = await verifyWorkbenchJwt(refreshed.access_token);
       if (
         claims.sub !== session.userId ||
@@ -386,7 +397,7 @@ export function createCloudIdentity(
       session.credentials = {
         accessToken: refreshed.access_token,
         expiresAt: Date.now() + refreshed.expires_in * 1000,
-        refreshToken: refreshed.refresh_token ?? session.credentials.refreshToken,
+        refreshToken: nextRefreshToken,
         refreshExpiresAt: session.credentials.refreshExpiresAt,
         sessionId: claims.sid,
       };
@@ -472,6 +483,13 @@ export function createCloudIdentity(
         refreshToken: session.credentials.refreshToken,
         audience: "codaGateway",
       });
+      session.credentials = {
+        ...session.credentials,
+        refreshToken: refreshed.refresh_token ?? session.credentials.refreshToken,
+      };
+      if (!(await store.saveSession(session, false))) {
+        throw Object.assign(new Error("工作台会话已失效"), { status: 401 });
+      }
       const claims = await verifyWorkbenchJwt(refreshed.access_token, "codaGateway");
       const expectedTenant = sessionTenant(session);
       if (
@@ -483,13 +501,6 @@ export function createCloudIdentity(
       ) {
         await store.deleteSession(sessionId);
         throw Object.assign(new Error("网关访问令牌声明不匹配"), { status: 401 });
-      }
-      session.credentials = {
-        ...session.credentials,
-        refreshToken: refreshed.refresh_token ?? session.credentials.refreshToken,
-      };
-      if (!(await store.saveSession(session, false))) {
-        throw Object.assign(new Error("工作台会话已失效"), { status: 401 });
       }
       const expiresAt = Date.now() + refreshed.expires_in * 1000;
       gatewayTokens.set(sessionId, { token: refreshed.access_token, expiresAt });
