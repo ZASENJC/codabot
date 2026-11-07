@@ -11,7 +11,7 @@ CODA-CLOUD-SSO（下称 SSO）是独立部署的中心服务，唯一负责：
 3. 与上游站点的对接：siteA/siteB 账号代理登录、音乐伙伴授权、上游模型渠道号池。
 4. 身份、计费、上游对接数据库（PostgreSQL）的所有权与迁移。
 
-SSO 不承担项目、素材、任务、对话等工作台业务。轻量工作台（`apps/desktop/server` 的 cloud 模式与 `apps/lite/web`）在本阶段**冻结**：业务代码不改，只把身份来源切换为 SSO，去向另行决定。
+SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web 工作台后端（`apps/lite/server`）只把身份来源切换为 SSO，前端由 `apps/desktop/web` 的 Web 模式（`build/webWorkbench`）提供（旧 `apps/lite/web` 已清理移除）。
 
 ## 2. 模块与目录
 
@@ -263,12 +263,12 @@ SSO 不承担项目、素材、任务、对话等工作台业务。轻量工作�
 - 页面地址：账户概览 `/sso/`、钱包与充值 `/sso/wallet`、调用明细 `/sso/usage`、安全设置 `/sso/security`、管理后台 `/sso/admin/<section>`；`section` 为用户、积分、套餐、模型、渠道、邮件、Turnstile、注册、接力、支付、客户端、订单、用量、账本、审计和支付回调对应的小驼峰 ID。使用浏览器 History API，不引入额外路由或 UI 依赖；刷新保持当前模块，支持前进后退，管理后台提供分组侧栏与移动端折叠导航。后台使用独立顶栏、纯导航侧栏与全宽内容卡片；侧栏按账户与权限、计费与充值、模型与渠道、认证与接入、审计与流水归类，小标题与导航行距遵循 v1.0 节奏。筛选与分页分行，所有新建、行编辑、单例配置及账户双重验证操作统一通过弹层完成，支持直接点击表格行或配置卡片原位触发；启用状态、允许范围与轮换选项使用带 44px 点击区域的原生 `role="switch"` 开关，页面与弹层均不显示滑动指示条。账户页使用分段导航、可点击权益统计卡片及稳定的套餐与流水分栏。调用明细对三个租户都开放：`GET /api/sso/account/usage` 只返回当前用户自己的 `usage` 记录（支持 `limit`、`offset`、`state`、`modelId`，返回 `hasMore` 与已用模型列表），进行中或待核对的记录附带 `holds` 中尚未结算的预扣积分；站点租户的调用同样登记但不扣 SSO 积分，页面显示“站点计费”并链接站点控制台。旧钱包地址 `/sso/?tab=wallet&order=<id>` 保留兼容跳转；`/oidc/authorize` 与 `/oidc/logout` 重定向回 `/sso/?mode=...` 的协议参数不得因导航丢失。钱包组件在账户页面间切换时保持挂载，保留当前充值请求与收银台链接；创建订单、保存管理配置及展示一次性密钥期间阻止页面内导航。
 - 所有管理写操作写入只追加的 `adminAudit`（操作者、对象、变更前后摘要、IP、时间），不记录密钥明文。
 
-### 11.1 前端设计规范硬性约束（`apps/sso/web` 与 `apps/lite/web`）
+### 11.1 前端设计规范硬性约束（`apps/sso/web`）
 
-对照 [Coda Bot 设计规范 v1.1](./designSystem.md)（§2、§4、§5、§6、§7、§9、§11、§12、§14、§15.4）：
+对照 [Coda Bot 设计规范 v1.2](./designSystem.md)（§2、§4、§5、§6、§7、§9、§11、§12、§14、§15.4）：
 
-- **组件与依赖边界**：两个轻量前端应用只使用 Vue 3 与原生语义 HTML 元素，**不安装、不引入** Element Plus、TDesign 或任何第三方 UI 组件库。所有自有变量、函数、组件文件、本地标签与 CSS 类名一律小驼峰；`.vue` 顺序固定为 `<template>` → `<script>` → `<style>`。
-- **共享语义 Token（D12、D14）**：两应用共用同一套 `:root` / `html.dark` `--ui*` 语义变量（背景 `--uiBgCanvas`/`--uiBgSurface`/`--uiBgElevated`，填充 `--uiFillSubtle`/`--uiFillDefault`/`--uiFillStrong`，文字 `--uiTextPrimary`/`--uiTextSecondary`/`--uiTextTertiary`/`--uiTextDisabled`，边框 `--uiBorderSubtle`/`--uiBorderDefault`/`--uiBorderControl`，品牌 `--uiBrand` `#FF3D24` / `--uiBrandFill` `#D02E19` / `--uiBrandFillHover` / `--uiBrandFillPressed` / `--uiBrandText` / `--uiBrandTint` / `--uiBrandTintStrong`，语义状态 `--uiDanger*`/`--uiWarning*`/`--uiSuccess*`/`--uiInfo*`，圆角 `--uiRadiusSm` 8px / `--uiRadiusMd` 12px / `--uiRadiusLg` 18px / `--uiRadiusFull` 9999px，阴影 `--uiShadowNode` eNode / `--uiShadowFloat` e1 / `--uiShadowMenu` e2 / `--uiShadowDialog` e3，遮罩 `--uiScrim`，动效 `--uiDurationInstant` 80ms / `--uiDurationFast` 140ms / `--uiDurationBase` 200ms / `--uiDurationSlow` 280ms 与 `--uiEaseStandard`）。组件样式禁止直接写裸色值、裸圆角或裸阴影（仅主按钮 `--uiBrandFill` 上的 `#FFFFFF` 白字与 `--uiOnNodeSolid` `#18181B` 例外）。
+- **组件与依赖边界**：`apps/sso/web` 只使用 Vue 3 与原生语义 HTML 元素，**不安装、不引入** Element Plus、TDesign 或任何第三方 UI 组件库。所有自有变量、函数、组件文件、本地标签与 CSS 类名一律小驼峰；`.vue` 顺序固定为 `<template>` → `<script>` → `<style>`。
+- **共享语义 Token（D12、D14）**：与 `apps/desktop/web` 共用同一套 `:root` / `html.dark` `--ui*` 语义变量（背景 `--uiBgCanvas`/`--uiBgSurface`/`--uiBgElevated`，填充 `--uiFillSubtle`/`--uiFillDefault`/`--uiFillStrong`，文字 `--uiTextPrimary`/`--uiTextSecondary`/`--uiTextTertiary`/`--uiTextDisabled`，边框 `--uiBorderSubtle`/`--uiBorderDefault`/`--uiBorderControl`，品牌 `--uiBrand` `#FF3D24` / `--uiBrandFill` `#D02E19` / `--uiBrandFillHover` / `--uiBrandFillPressed` / `--uiBrandText` / `--uiBrandTint` / `--uiBrandTintStrong`，语义状态 `--uiDanger*`/`--uiWarning*`/`--uiSuccess*`/`--uiInfo*`，圆角 `--uiRadiusSm` 8px / `--uiRadiusMd` 12px / `--uiRadiusLg` 18px / `--uiRadiusFull` 9999px，阴影 `--uiShadowNode` eNode / `--uiShadowFloat` e1 / `--uiShadowMenu` e2 / `--uiShadowDialog` e3，遮罩 `--uiScrim`，动效 `--uiDurationInstant` 80ms / `--uiDurationFast` 140ms / `--uiDurationBase` 200ms / `--uiDurationSlow` 280ms 与 `--uiEaseStandard`）。组件样式禁止直接写裸色值、裸圆角或裸阴影（仅主按钮 `--uiBrandFill` 上的 `#FFFFFF` 白字与 `--uiOnNodeSolid` `#18181B` 例外）。
 - **输入、按钮与危险态（D8、D15、D18、D20）**：
   - 单行控件（按钮、单行输入框、选择器触发器、分段控件、徽章）使用 `--uiRadiusFull` 或规范指定圆角；多行输入与卡片用 `--uiRadiusMd`（12px）；弹出层与对话框用 `--uiRadiusLg`（18px）。
   - 输入框、选择器、文本域默认无描边、`--uiFillDefault` 底板，悬停为 `--uiFillStrong`，聚焦抬起为 `--uiBgElevated` + `--uiShadowNode`（eNode），错误态用 `--uiDangerTint` 底板并在下方展示带图标的 `--uiDangerText` 说明。
