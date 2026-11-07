@@ -14,9 +14,9 @@
 | `CODA_SERVER_PORT` | 监听端口，默认 3000 |
 | `CODA_SERVER_HOST` | 可选监听地址；本地验证可设为 `127.0.0.1` |
 | `CODA_DATA_DIR` | 独立的数据目录；云端数据保存在其中的 `cloud/` |
-| `CODA_CLOUD_ORIGIN` | 实际网页访问 Origin，必须精确匹配协议、域名和端口；生产使用 HTTPS（线上为 `https://web.toneagent.app`） |
+| `CODA_CLOUD_ORIGIN` | 实际网页访问 Origin，必须精确匹配协议、域名和端口；生产使用 HTTPS（线上为 `https://web.codabot.app`） |
 | `CODA_SSO_ORIGIN` | 必填。SSO 对外 Origin；生产必须 HTTPS，本机验收允许 loopback HTTP |
-| `CODA_GATEWAY_ORIGIN` | 可选。网关 `/v1` 对外 Origin（线上为 `https://gateway.toneagent.app`），未设置时与 SSO 同源 |
+| `CODA_GATEWAY_ORIGIN` | 可选。网关 `/v1` 对外 Origin（线上为 `https://gateway.codabot.app`），未设置时与 SSO 同源 |
 | `CODA_WORKBENCH_CLIENT_SECRET` | 必填。SSO 中 `codaWorkbench` 机密客户端的密钥，仅供工作台服务端使用 |
 | `CODA_CLOUD_SECRET` | 必填，与对象存储无关。固定的 64 位十六进制随机密钥（32 字节），用于加密私有记录；可用 `openssl rand -hex 32` 生成一次并安全保管，不要复用 R2 密钥或写入仓库、镜像、日志 |
 | `CODA_CLOUD_QUOTA_BYTES` | 每用户素材配额，默认 1 GiB；预留中及待清理文件仍占用配额 |
