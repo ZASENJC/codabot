@@ -64,7 +64,8 @@ const plugin: ToolPlugin = {
           } catch (error) {
             signal?.throwIfAborted();
             const message = error instanceof Error ? error.message : String(error);
-            throw new Error(`DuckDuckGo 搜索${timeout.aborted ? "超时" : "失败"}。可稍后重试，或前往「设置 → 插件管理 → 已安装 → 联网搜索 → 配置」，将搜索服务切换为 DeepSeek（填写官方 API Key）或 Tavily（填写 Tavily API Key）。\n原因：${message}`, { cause: error });
+            const rateLimited = /anomaly|too quickly|rate.?limit|429/i.test(message);
+            throw Object.assign(new Error(`DuckDuckGo 搜索${rateLimited ? "被限流" : timeout.aborted ? "超时" : "失败"}。${rateLimited ? "本轮不要重复搜索。" : "可稍后重试。"}也可前往「设置 → 扩展 → 插件 → 联网搜索 → 配置」，手动选择已配置密钥的 DeepSeek 或 Tavily。\n原因：${message}`, { cause: error }), { status: rateLimited ? 429 : 503 });
           } finally {
             requestSignal.removeEventListener("abort", onAbort);
           }

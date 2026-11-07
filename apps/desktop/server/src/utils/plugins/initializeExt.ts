@@ -34,14 +34,27 @@ export default async function initializeExt(targetDirectory: string, sourceDirec
         const previous = await readFile(path, "utf8");
         if (previous === source) continue;
         let version: string;
+        let legacy = false;
         try { version = parseExt(previous, name).version; }
-        catch { continue; }
+        catch {
+          // 只迁移仍与内置登记哈希一致的旧包；损坏包、市场安装和用户修改均保留。
+          if (!previous.startsWith("/*! toneagentExt:") || state[name]?.hash !== Bun.hash(previous).toString(16)) continue;
+          try { version = parseExt(previous.replace(/^\/\*! toneagentExt:/, "/*! codaExt:"), name).version; }
+          catch { continue; }
+          legacy = true;
+        }
         let newer = false;
         try { requireNewerVersion(version, incoming.version, name); newer = true; }
         catch (error) { if ((error as { status?: number }).status !== 409) throw error; }
         // 同版本只更新仍与上次内置包一致的文件，市场安装或本地修改的包保留。
         const bundled = state[name];
-        if (!newer && !(version === incoming.version && bundled?.hash === Bun.hash(previous).toString(16) && bundled.revision !== revision)) continue;
+        if (!newer && !(version === incoming.version && bundled?.hash === Bun.hash(previous).toString(16) && (legacy || bundled.revision !== revision))) continue;
+        if (legacy) {
+          const backup = resolve(targetDirectory, `legacyExt${Bun.hash(previous).toString(16)}.js`);
+          await writeAtomic(backup, previous, { exclusive: true, mode: 0o600 }).catch(async (error: NodeJS.ErrnoException) => {
+            if (error.code !== "EEXIST" || await readFile(backup, "utf8") !== previous) throw error;
+          });
+        }
       }
       await writeWorkspaceFile(path, source, !current);
       state[name] = { hash: Bun.hash(source).toString(16), revision };

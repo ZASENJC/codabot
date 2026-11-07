@@ -95,7 +95,10 @@ export async function findDesktopAiModel(project: Awaited<ReturnType<typeof read
     }
     return (await desktopProviders.resolveCustomTextModel(modelId))?.model;
   }
-  return (await listDesktopAiModels((await desktopProjectSession(project))?.tenant, signal)).find(model => model.modelId === modelId);
+  const catalog = await desktopTextCatalog((await desktopProjectSession(project))?.tenant, signal);
+  // 目录加载失败不能伪装成模型下线，后台任务也必须保留实际的鉴权或网络错误。
+  if (catalog.gatewayError) throw catalog.gatewayError;
+  return catalog.models.find(model => model.modelId === modelId);
 }
 
 // reasoning 为本次选定的思考强度（不传则不带推理参数）；maxOutputTokens 不超过模型声明的输出上限。
