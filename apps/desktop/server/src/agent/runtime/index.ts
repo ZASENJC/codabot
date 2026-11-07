@@ -40,6 +40,8 @@ import { getRuntimePlatform } from "@/lib/platform";
 export type AgentProfile = {
   systemPrompt: string; tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; toolGroups?: readonly ToolGroup[];
   onCompaction?: (summary: string) => void;
+  // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
+  buildProgressNote?: (steps: number, elapsedMs: number) => string | undefined;
 };
 // 不是主人亲自发送的消息（其他 bot、群聊主持、例行任务）：会话记下来源与原文，界面按来源展示。
 // direct：主人在群聊里右键 @ 这位成员单独传话，不经主持。
@@ -248,6 +250,7 @@ export async function run(
     applyToolGroups = async () => {
       await resources.resourceLoader.reload();
       session.setActiveToolsByName(activeTools().map(tool => tool.name));
+      (session as unknown as { _runSystemPromptOptions?: undefined })._runSystemPromptOptions = undefined;
     };
     if (toolGroups.length) session.setActiveToolsByName(activeTools().map(tool => tool.name));
     configureAgentRequests(session);
@@ -257,8 +260,20 @@ export async function run(
     resources.settingsManager.applyOverrides({ compaction: { keepRecentTokens: policy.keepRecentTokens } });
     const pruneToolResults = createToolResultPruner(history);
     const transformContext = session.agent.transformContext;
-    session.agent.transformContext = async (messages, contextSignal) =>
-      pruneToolResults(transformContext ? await transformContext(messages, contextSignal) : messages);
+    const turnStartedAt = Date.now();
+    session.agent.transformContext = async (messages, contextSignal) => {
+      const pruned = pruneToolResults(transformContext ? await transformContext(messages, contextSignal) : messages);
+      if (!profile?.buildProgressNote) return pruned;
+      const lastUser = pruned.findLastIndex(item => item.role === "user");
+      const steps = pruned.slice(lastUser + 1).filter(item => item.role === "toolResult").length;
+      const note = steps > 0 ? profile.buildProgressNote(steps, Date.now() - turnStartedAt) : undefined;
+      const last = pruned.at(-1);
+      if (!note || last?.role !== "toolResult") return pruned;
+      return [
+        ...pruned.slice(0, -1),
+        { ...last, content: [...last.content, { type: "text", text: `\n\n${note}` }] },
+      ];
+    };
 
     const streamFunction = session.agent.streamFunction;
     session.agent.streamFunction = async (...args) => {
@@ -483,7 +498,7 @@ export async function run(
         history.appendModelChange(providerId, modelId);
         history.appendThinkingLevelChange(effectiveThinkingLevel);
         history.appendCustomEntry("codaReasoning", { thinkingLevel: thinkingLevel ?? null, contextWindow: contextWindow ?? null, maxOutputTokens: maxOutputTokens ?? null });
-        session.agent.state.messages = history.buildSessionContext().messages;
+        session.refreshContext();
         userMessageId = history.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id;
         if (toolGroups.length) {
           readLoadedGroups();
@@ -524,7 +539,7 @@ export async function run(
           history.branch(resumeLeafId);
           // 分支指针本身不落盘，追加当前模型配置以保存恢复位置。
           history.appendModelChange(providerId, modelId);
-          session.agent.state.messages = history.buildSessionContext().messages;
+          session.refreshContext();
         }
         // ACT: 只记录有首个内容增量的生成耗时，旧历史和未计时输出不参与速度统计。
         if (timing.decodeMs > 0) history.appendCustomEntry("codaTiming", timing);

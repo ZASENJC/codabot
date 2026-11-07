@@ -22,7 +22,7 @@ export function useCardDrag({ scroller, onDrop }: { scroller: Ref<HTMLElement | 
   let dragged = false;
 
   function press(event: PointerEvent, file: string, folder?: string) {
-    if (event.button !== 0 || event.pointerType === "touch" || current) return;
+    if (event.button !== 0 || event.ctrlKey || event.pointerType === "touch" || current) return;
     const files = selectedCards.value.includes(file) ? selectedCards.value : [file];
     current = { files, folder, pointerId: event.pointerId, x: event.clientX, y: event.clientY, card: event.currentTarget as HTMLElement, offsetX: 0, offsetY: 0 };
     window.addEventListener("pointermove", move);

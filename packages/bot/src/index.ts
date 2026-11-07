@@ -7,6 +7,56 @@ export { buildIntentReview, namedByOwner, parseIntentReview, type IntentCall } f
 export { botIntroFormat, parseBotIntro } from "./intro.ts";
 export { buildMemoryExtraction, parseMemoryExtraction, type MemoryCandidate, type MemoryOperation } from "./memory.ts";
 
+// 长任务进度阈值：连续调用工具达到 3 步或回合耗时达到 15 秒后，提醒模型更新阶段摘要并在界面展示步数与已耗时。
+export const botProgressStepThreshold = 3;
+export const botProgressTimeThresholdMs = 15_000;
+const progressLabelPattern = /^(?:当前)?(?:阶段)?(?:进展|进度|状态|小结)$/;
+
+function plainProgressText(text: string) {
+  return text.replace(/^(?:#{1,6}\s+|>\s*|[-*]\s+|\d+\.\s+)/, "").replace(/[*_`]/g, "").trim();
+}
+
+// 从思考或工具前的过渡文本中提取最新一句阶段摘要：优先取最新的小标题或加粗摘要，否则取最新写完的第一句。
+export function summarizeBotProgress(text: string): string {
+  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+  for (const line of [...lines].reverse()) {
+    const labeled = /^\*\*(.+?)\*\*[：:]\s*(.+)$/.exec(line);
+    if (labeled) {
+      const prefix = plainProgressText(labeled[1]!);
+      const body = plainProgressText(labeled[2]!).replace(/[。；;：:]$/, "");
+      if (body && progressLabelPattern.test(prefix)) return body;
+    }
+    const title = /^#{1,6}\s+(.+)$|^\*\*(.+?)\*\*/.exec(line);
+    if (title) {
+      const value = plainProgressText(title[1] ?? title[2]!).replace(/[：:。；;]$/, "");
+      if (value && !progressLabelPattern.test(value)) return value;
+    }
+    const sentence = /^.+?(?:[。！？!?；;]|\.(?=\s|$))/.exec(plainProgressText(line));
+    if (sentence) return sentence[0].replace(/[。；;.]$/, "");
+  }
+  return "";
+}
+
+export function buildProgressReminder(steps: number, elapsedMs: number): string {
+  const seconds = Math.max(1, Math.round(elapsedMs / 1000));
+  return `[长任务进度提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒。若后续仍需调用工具继续工作，请先在思考开头用「**当前阶段进展**」（15–30 字，说清已完成什么、正在做什么）向主人更新一行进度；若已完成全部步骤则直接给出最终回复。]`;
+}
+
+// 按步数与耗时阈值触发阶段进度提醒：短任务不触发；跨过阈值后每满 3 步或每过 15 秒提醒一次。
+export function createProgressTracker() {
+  let lastSteps = 0;
+  let lastTimeMs = 0;
+  return (steps: number, elapsedMs: number): string | undefined => {
+    if (steps < botProgressStepThreshold && elapsedMs < botProgressTimeThresholdMs) return undefined;
+    if (lastSteps > 0 && steps - lastSteps < botProgressStepThreshold && elapsedMs - lastTimeMs < botProgressTimeThresholdMs) {
+      return undefined;
+    }
+    lastSteps = steps;
+    lastTimeMs = elapsedMs;
+    return buildProgressReminder(steps, elapsedMs);
+  };
+}
+
 export type BotSender = { id: string; name: string; owner: boolean };
 
 // 应用内对话只有本机主人能打开，固定视为主人；以后的连接器按绑定关系判定。
@@ -281,6 +331,7 @@ ${defaultCodaGuide}` : "",
 - 闲聊就好好聊，不把每句话都变成任务；对方情绪不好时先接住情绪，不急着给方案。`,
     `## 回复只写结论
 - 主人只看到你每轮最后写的那段回复；调用工具前后写的文字不会显示。推理、计划、对工具结果的逐条分析和自言自语一律不写进正文，想清楚再写。调用工具前不用写说明，直接调用。
+- 长任务进度：连续多步调用工具或耗时较久时，在思考中用「**当前阶段进展**」（简短一句话，说明已完成什么、正在做什么）同步阶段进度，界面会在输入框上方实时滚动展示。
 - 最终回复只放主人需要的结果：第一句直接给结论，再按重要性分段补充，每段只讲一件事，段与段之间空一行；并列的几项用短列表，关键数字和结论可以加粗。不贴原始输出，不复述你查了哪些步骤，不写“现在总结一下”“我该怎么呈现”这类过程话。
 - 篇幅跟着问题走：简单问题一两句说完；排查、调研类的结果分段写清，没价值的细节直接删掉。需要主人决定的事放在最后，一句话问清。`,
     !chatOnly ? `## 帮用户干活

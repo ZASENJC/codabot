@@ -8,7 +8,7 @@
     <div class="memberBody">
       <span class="memberName">{{ target!.name }}</span>
       <messageMarkdown v-if="reply" :content="reply" :directory="directory" />
-      <p v-else class="memberStatus" :role="tool.status === 'running' ? 'status' : 'alert'">{{ state }}</p>
+      <p v-else class="memberStatus" :role="tool.status === 'running' ? 'status' : 'alert'">{{ state }}{{ toolElapsed ? `（${toolElapsed}）` : "" }}</p>
     </div>
   </div>
   <div v-else class="botToolLine" :data-status="tool.status">
@@ -18,6 +18,7 @@
       <span class="lineLabel">{{ label }}</span>
       <span v-if="target" class="lineTarget"><botAvatar :file="target.file" :size="16" />{{ target.name }}</span>
       <span v-if="suffix" class="lineSuffix">{{ suffix }}</span>
+      <span v-if="toolElapsed" class="lineElapsed">{{ toolElapsed }}</span>
     </button>
     <div v-if="expanded && detail" class="lineDetail">
       <messageMarkdown :content="detail" :directory="directory" />
@@ -26,19 +27,44 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { IconAlertCircle, IconBook, IconClock, IconCopy, IconMessageForward, IconTool, IconUsers } from "@tabler/icons-vue";
-import { botTools } from "@coda/bot";
+import { botTools, hostTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import botAvatar from "./botAvatar.vue";
 import { bots, findBot } from "./botState";
-import { toolLabel } from "./botToolLabels";
+import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
 
 const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
 const expanded = ref(false);
-type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; action?: unknown; title?: unknown; targetPath?: unknown };
+const toolElapsedSeconds = ref(0);
+let elapsedTimer: ReturnType<typeof setInterval> | undefined;
+
+function stopElapsedTimer() {
+  if (!elapsedTimer) return;
+  clearInterval(elapsedTimer);
+  elapsedTimer = undefined;
+}
+
+watch(() => tool.status, status => {
+  stopElapsedTimer();
+  toolElapsedSeconds.value = 0;
+  if (status === "success" && tool.name === hostTools.bash) expanded.value = false;
+  if (status !== "running") return;
+  const startedAt = Date.now();
+  elapsedTimer = setInterval(() => {
+    toolElapsedSeconds.value = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  }, 1000);
+}, { immediate: true });
+
+onBeforeUnmount(stopElapsedTimer);
+
+// 单个工具持续运行满 5 秒后显示已耗时，结束后收起，不留历史数字。
+const toolElapsed = computed(() => tool.status === "running" && toolElapsedSeconds.value >= 5 ? formatElapsed(toolElapsedSeconds.value) : "");
+
+type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; progress?: unknown; action?: unknown; title?: unknown; targetPath?: unknown };
 const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; command?: unknown; query?: unknown; url?: unknown });
 // 运行中与完成后的结果都是 JSON；失败时结果是错误文字。
 const details = computed(() => {
@@ -59,7 +85,14 @@ const target = computed(() => {
   return { file: matched?.file ?? ref, name: text(details.value.bot) ?? text(details.value.fromBot) ?? text(details.value.name) ?? matched?.name ?? "Coda" };
 });
 const memberReply = computed(() => tool.name === botTools.message && details.value.group === true && target.value);
-const progress = computed(() => text(details.value.status) ? `正在调用 ${details.value.status}` : "正在回复…");
+const subStatus = computed(() => {
+  const status = text(details.value.status);
+  const stage = text(details.value.progress);
+  const action = status ? toolLabel(status, "running") : "";
+  if (stage && action && stage !== action) return `${stage} · ${action}`;
+  return stage || action || "";
+});
+const progress = computed(() => subStatus.value || "正在回复…");
 const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
@@ -70,16 +103,21 @@ const label = computed(() => {
   if (tool.name === botTools.routine && state === "done") return { save: "已更新 例行任务", remove: "已删除 例行任务" }[action.value ?? ""] ?? "查看了例行任务";
   return toolLabel(tool.name, state);
 });
-// 行尾补上这次操作的对象，和协作行里的对话对象一样一眼看出做了什么。
+const liveBashLine = computed(() => tool.status === "running" && tool.name === hostTools.bash ? latestToolOutputLine(tool.result, 60) : "");
+// 行尾补上这次操作的对象，和协作行里的对话对象一样一眼看出做了什么；长耗时命令执行中附带最新一行输出。
 const suffix = computed(() => {
-  if (tool.name === botTools.message) return tool.status === "running" && text(details.value.status) ? progress.value : undefined;
+  if (tool.name === botTools.message) return tool.status === "running" && subStatus.value ? subStatus.value : undefined;
   if (tool.name === botTools.routine) return tool.status !== "running" && action.value === "save" ? text(details.value.title) ?? text(args.value.title) : undefined;
   if (tool.name === botTools.copy) return text(details.value.targetPath) ?? text(args.value.targetPath) ?? text(args.value.sourcePath);
+  if (tool.name === hostTools.bash && liveBashLine.value) return [text(args.value.command), liveBashLine.value].filter(Boolean).join(" · ");
   const { path, command, query, url } = args.value;
   return text(path) ?? text(command) ?? text(query) ?? text(url);
 });
 const detail = computed(() => {
   if (failed.value) return errorText.value;
+  if (tool.name === hostTools.bash && tool.status === "running" && text(tool.result)) {
+    return `~~~text\n${String(tool.result).slice(-4000)}\n~~~`;
+  }
   if (tool.name !== botTools.message) return undefined;
   const message = text(args.value.message);
   return [message && `**发出**\n\n${message}`, reply.value && `**回复**\n\n${reply.value}`].filter(Boolean).join("\n\n") || undefined;
@@ -132,6 +170,11 @@ const detail = computed(() => {
       color: var(--uiTextTertiary);
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .lineElapsed {
+      color: var(--uiTextTertiary);
+      font-variant-numeric: tabular-nums;
     }
   }
 

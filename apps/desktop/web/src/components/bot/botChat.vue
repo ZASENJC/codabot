@@ -18,7 +18,6 @@
       </div>
       <div v-else class="chatNotice" aria-busy="true" aria-label="正在打开" />
     </div>
-    <botTimers v-model="timersVisible" :bot="bot" :modelId="modelId" />
     <el-dropdown v-if="bot.members" ref="memberMenu" trigger="contextmenu" virtualTriggering :virtualRef="memberAnchor" placement="bottom-start" :showArrow="false" @command="runMemberCommand">
       <template #dropdown>
         <el-dropdown-menu v-if="menuMember" :aria-label="menuMember.name">
@@ -32,7 +31,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
+import type { ElDropdown } from "element-plus";
 import { IconAt, IconInfoCircle } from "@tabler/icons-vue";
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
@@ -42,12 +41,11 @@ import { isMobile } from "@/lib/platform";
 import conversation from "@/components/agent/conversation.vue";
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
-import botTimers from "./botTimers.vue";
 import { botLastModel, botRequest, errorMessage, findBot, loadBots, type BotIntro, type BotSummary } from "./botState";
 
-// 对话区只有消息与输入框；例行任务和删除由卡牌菜单调用 command()，重命名在卡牌上就地进行。
+// 对话区只有消息与输入框；重命名在卡牌上就地进行。
 const { bot, active } = defineProps<{ bot: BotSummary; active: boolean }>();
-const emit = defineEmits<{ removed: []; open: [file: string]; detail: [file: string] }>();
+const emit = defineEmits<{ open: [file: string]; detail: [file: string] }>();
 const memberMenu = ref<InstanceType<typeof ElDropdown>>();
 const memberAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuMember = shallowRef<BotSummary>();
@@ -55,7 +53,6 @@ const scope = useAgentScope();
 const session = ref<AgentConversation>();
 const error = ref("");
 const view = ref<InstanceType<typeof conversation>>();
-const timersVisible = ref(false);
 const introState = ref<AgentIntro>({});
 // 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的。
 const intro = computed<AgentIntro | undefined>(() => {
@@ -138,7 +135,11 @@ async function sync() {
 }
 
 // 其他 bot 转达、群聊交接和例行任务在后台写入会话：列表轮询发现变化或正在后台回复时读取最新内容；本页一轮对话结束后也读取一次。
-watch(() => [bot.modified, bot.running] as const, ([modified, running]) => {
+watch(() => [bot.modified, bot.running, active] as const, ([modified, running, isActive]) => {
+  if (!session.value && error.value && isActive) {
+    void load();
+    return;
+  }
   if (modified !== seenModified || running) void sync();
 });
 
@@ -146,21 +147,6 @@ watch(() => [bot.modified, bot.running] as const, ([modified, running]) => {
 watch(() => bot.name, () => {
   if (!bot.isDefault && session.value && !session.value.messages.length && !bot.preview) void generateIntro();
 });
-
-async function remove() {
-  try {
-    await ElMessageBox.confirm(`删除后「${bot.name}」的对话记录和例行任务都会删除，无法恢复。`, bot.members ? "删除群聊" : "删除 Coda", {
-      type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
-    });
-  } catch { return; }
-  try {
-    await botRequest("delete", "/api/bot/remove", { file: bot.file });
-    emit("removed");
-    await loadBots();
-  } catch (err) {
-    ElMessage.error(errorMessage(err, "删除失败"));
-  }
-}
 
 // 群聊里成员消息的头像：左键进入和它的单聊，右键弹出菜单：@它让下一条消息只交给它，或查看它的详情。其他位置的右键保持系统菜单。
 function clickedMember(event: MouseEvent) {
@@ -193,12 +179,6 @@ function runMemberCommand(command: string) {
   if (command === "mention") view.value?.talkTo({ file: member.file, name: member.name });
   else if (command === "detail") emit("detail", member.file);
 }
-
-function command(name: "timers" | "remove") {
-  if (name === "timers") timersVisible.value = true;
-  else void remove();
-}
-defineExpose({ command });
 </script>
 
 <style scoped lang="scss">
