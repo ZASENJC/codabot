@@ -2,7 +2,7 @@
 
 > 身份、模型调用、计费、音乐伙伴、设备授权及其验证记录已由 [Cloud SSO 规则](./cloudSso.md) 取代；本文其他涉及旧双站点直连的内容仅作历史记录，不能作为当前部署指引。素材对象存储、工程和工作区相关规则继续适用。
 
-`apps/desktop/server` 的 cloud 模式提供用户偏好、项目、私有素材、持久媒体任务与文本对话。`apps/lite/web` 是冻结业务的轻量工作台，通过服务端 OIDC 客户端接入三租户 SSO；身份、积分、充值、音乐伙伴和模型网关由 `apps/sso/server` 承担。所有新模型生成经 SSO `/v1`，不向浏览器或桌面暴露上游凭据。
+`apps/lite/server` 提供用户偏好、项目、私有素材、持久媒体任务与文本对话，作为服务端 OIDC 机密客户端（BFF）接入三租户 SSO，前端由 `apps/desktop/web` 的 Web 模式（`build/webWorkbench`）提供（旧 `apps/lite/web` 已移除）；身份、积分、充值、音乐伙伴和模型网关由 `apps/sso/server` 与 `apps/gateway` 承担。所有新模型生成经 SSO `/v1`，不向浏览器或桌面暴露上游凭据。
 
 ## 启动与配置
 
@@ -164,7 +164,7 @@ cloud 首页只对已知的 `build/cloudWeb/index.html` 放开 dotfiles，`/asse
 
 服务端另加一层可核对的预期身份一致性条件，防止跨标签页通知之外的旧页面提交：
 
-- 前端在已认证后从 `IdentityUser.id` 设置预期身份，统一由 `apps/lite/web/src/api.ts` 的 `sessionFetch` 以 `x-coda-user` 头发出；不逐组件拼接，也不写入 localStorage。
+- 前端在已认证后从 `IdentityUser.id` 设置预期身份，统一由 `apps/desktop/web/src/lib/webSession.ts` 的 `sessionFetch` 以 `x-coda-user` 头发出；不逐组件拼接，也不写入 localStorage。
 - 服务端在统一中间层认证完成后比较该头与 `session.userId`，不一致时返回 409 并附 `x-coda-identity: mismatch`，不执行项目、素材、任务、设置、设备批准等任何写操作；前端收到后立即作废旧界面。写请求（非 GET/HEAD/OPTIONS）**必须**带该头，缺少标记的旧页面写请求同样 409。
 - `GET /auth/me` 是身份探测端点（首屏与手动确认用），不受该头校验限制；其余读请求带错该头同样 409，避免旧身份读到新站数据。
 - 退出接口额外核对 Cookie 会话记录的本地 `userId`：旧标签页的迟到退出（预期身份是 A、Cookie 已是 B）返回 409 且不清 Cookie、不删 B 的会话。
