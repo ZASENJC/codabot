@@ -32,8 +32,6 @@
   "scripts": {
     "dev": "bun run --filter '@coda/web' --filter '@coda/server' dev",
     "dev:web": "bun run --cwd apps/desktop/web dev",
-    "dev:cloudWeb": "bun run --cwd apps/lite/web dev",
-    "build:cloudWeb": "bun run --cwd apps/lite/web build",
     "dev:webWorkbench": "bun run --cwd apps/desktop/web dev:web",
     "build:webWorkbench": "bun run --cwd apps/desktop/web build:web",
     "dev:liteServer": "bun run --cwd apps/lite/server dev",
