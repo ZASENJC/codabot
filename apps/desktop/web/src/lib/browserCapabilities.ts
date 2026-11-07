@@ -21,3 +21,5 @@ export function getMissingBrowserFeatures(): string[] {
   if (!browser.CSS?.supports?.("color", "color-mix(in srgb, red, blue)")) missing.push("CSS color-mix");
   return missing;
 }
+
+export const localDirectorySupported = typeof (globalThis as { showDirectoryPicker?: unknown }).showDirectoryPicker === "function";

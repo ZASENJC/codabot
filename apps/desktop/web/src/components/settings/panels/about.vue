@@ -8,7 +8,7 @@
       </div>
     </div>
 
-    <div v-if="isMobile || !isRemoteConnection" class="settingRow">
+    <div v-if="isMobile || (isDesktop && !isRemoteConnection)" class="settingRow">
       <div class="settingRowText">
         <div class="settingRowTitle">版本更新</div>
         <div v-if="!isMobile && snapshot?.hash" class="settingRowDesc">
