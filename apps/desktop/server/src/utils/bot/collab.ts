@@ -3,7 +3,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { mkdir } from "@coda/file";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
-import { botSharedDirectory, botTools } from "@coda/bot";
+import { botSharedDirectory, botTools, summarizeBotProgress } from "@coda/bot";
 import { getAgentSession, type AgentRelay } from "@/agent";
 import { listBots, type BotSummary } from "@/utils/bot/bots";
 import { botFileSchema, removeBotTimer, saveBotTimer, scheduleSchema, timerSchema } from "@/utils/bot/registry";
@@ -145,12 +145,35 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         const details = { bot: bot.name, file: bot.file, group };
         onUpdate?.(result(details));
         let toolId = "";
+        let status = "";
+        let progress = "";
+        const thinkingBlocks = new Map<string, string>();
+        const publishProgress = () => {
+          onUpdate?.(result({ ...details, ...(status ? { status } : {}), ...(progress ? { progress } : {}) }));
+        };
         const reply = await options.runBot(bot.file, {
           kind: group ? "group" : "bot", name: self.name, file: self.file, content: args.message,
         }, signal, event => {
-          if (event.type !== "tool" || event.tool.status !== "running" || !event.tool.name || event.tool.id === toolId) return;
-          toolId = event.tool.id;
-          onUpdate?.(result({ ...details, status: event.tool.name }));
+          if (event.type === "thinking") {
+            const current = event.content ?? (thinkingBlocks.get(event.blockId) ?? "") + (event.delta ?? "");
+            thinkingBlocks.set(event.blockId, current);
+            const nextProgress = summarizeBotProgress(current);
+            if (nextProgress && nextProgress !== progress) {
+              progress = nextProgress;
+              publishProgress();
+            }
+            return;
+          }
+          if (event.type !== "tool") return;
+          if (event.tool.status === "running" && event.tool.name) {
+            if (event.tool.id === toolId && event.tool.name === status) return;
+            toolId = event.tool.id;
+            status = event.tool.name;
+            publishProgress();
+          } else if (event.tool.id === toolId && status) {
+            status = "";
+            publishProgress();
+          }
         });
         return result({ ...details, reply: reply.text });
       },
