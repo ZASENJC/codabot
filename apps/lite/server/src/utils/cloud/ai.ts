@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
+import { getCurrentTools, type AssistantMessage, type Context } from "@earendil-works/pi-ai";
 import type { IdentitySession } from "@coda/identity/types";
 import { aiContextSchema, streamAi } from "@coda/server-kit/ai";
 import type { CloudDatabase } from "@/utils/cloud/database";
@@ -137,7 +137,7 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
         const value = message as { role?: unknown; tool_calls?: unknown };
         return value.role === "tool" || value.role === "assistant" && Array.isArray(value.tool_calls) && value.tool_calls.length > 0;
       });
-      if ((data.context.tools?.length || toolHistory || rawToolHistory) && !model.toolCalls) throw Object.assign(new Error("所选文本模型未声明工具调用能力"), { status: 400 });
+      if ((data.context.tools?.length || getCurrentTools(data.context.messages).length || toolHistory || rawToolHistory) && !model.toolCalls) throw Object.assign(new Error("所选文本模型未声明工具调用能力"), { status: 400 });
       identity.assertDeviceAccess(data);
       const gatewayToken = await identity.gatewayAccessToken(data.sessionId);
       controller.signal.throwIfAborted();

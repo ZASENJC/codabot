@@ -2,7 +2,7 @@ import { t } from "@/lib/i18n";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { realpath, stat, mkdir, readdir, lstat, rm, rmdir, readFile } from "@coda/file";
 import { z } from "zod";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import type { McpTool } from "@coda/mcp";
 import { createAgentTools } from "@/agent/tools";
@@ -139,7 +139,7 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
       // ACT: 现有插件依赖 createTools 注入的宿主能力；MCP 没有 Pi 对话，访问会话能力时明确报错。
       const context = new Proxy({ cwd: directory, mode: "rpc", hasUI: false, model: undefined, signal }, {
         get(value, key) { if (Reflect.has(value, key)) return Reflect.get(value, key); throw new Error(t`MCP 不提供内置 Agent 会话能力：${String(key)}`); },
-      }) as unknown as ExtensionContext;
+      }) as unknown as ExtensionToolContext;
       return current.execute(crypto.randomUUID(), args, signal, undefined, context);
     }));
   }
