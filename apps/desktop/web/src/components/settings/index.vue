@@ -111,6 +111,7 @@ const settingsTabs: SettingsTab[] = [
             part("pluginMarket", "插件", () => import("./panels/pluginMarket/index.vue"), true),
             part("mcpServers", "MCP 服务", () => import("./panels/pluginMarket/mcpServers.vue"), true),
             part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true),
+            part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true),
           ]
         : []),
       ...(hostCapabilities.modules ? [part("modules", "独立模块", () => import("./panels/modules.vue"), true)] : []),

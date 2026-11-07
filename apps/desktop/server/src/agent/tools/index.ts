@@ -132,7 +132,7 @@ export function createAgentToolContext(
       async transcribe(path, options = {}) {
         requireWorkspace();
         options.signal?.throwIfAborted();
-        if (!canvas) throw new Error("当前对话未连接工作台，无法使用浏览器语音识别");
+        if (!canvas) throw new Error("当前对话未连接工作台，无法执行音频转写");
         const source = await resolvePath(path);
         const args = asrRequestSchema.parse({ path: relative(cwd, source).replaceAll("\\", "/"), lang: options.lang });
         options.signal?.throwIfAborted();

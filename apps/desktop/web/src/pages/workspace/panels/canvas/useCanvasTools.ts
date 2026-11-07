@@ -5,6 +5,8 @@ import { canvasSchemas, type CanvasContext, type CanvasToolCall } from "@coda/to
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
 import { isBrowserAudioAsrSupported, transcribeBrowserAudio } from "@coda/asr";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { isWeb } from "@/lib/host";
+import { workspaceAudioTranscription } from "@/lib/audioTranscription";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { arrangeCanvas } from "./arrangeCanvas";
 import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
@@ -128,9 +130,15 @@ export function useCanvasTools(options: {
     switch (request.name) {
       case "transcribeAudio": {
         const { path, lang } = asrRequestSchema.parse(request.args);
-        if (!isBrowserAudioAsrSupported()) throw new Error("当前浏览器或 WebView 不支持音频文件语音识别");
         const directory = workspaceStore.project?.directory;
         if (!directory) throw new Error("请先选择工作目录");
+        if (!isWeb) {
+          const status = await workspaceAudioTranscription.status();
+          signal.throwIfAborted();
+          if (status.supported) return workspaceAudioTranscription.transcribe(directory, path, { lang, signal });
+          if (status.browserFallback === false) throw new Error(status.reason || "本机转写未配置");
+        }
+        if (!isBrowserAudioAsrSupported()) throw new Error("当前浏览器或 WebView 不支持音频文件语音识别");
         const content = await useWorkspaceFiles(directory).read(path);
         signal.throwIfAborted();
         if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("音频不能为空且不能超过 100 MB");
