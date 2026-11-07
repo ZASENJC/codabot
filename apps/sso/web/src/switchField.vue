@@ -42,8 +42,8 @@ const emit = defineEmits<{
 .switchLabel {
   min-width: 0;
   color: var(--uiTextPrimary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 .switchControl {
@@ -64,40 +64,44 @@ const emit = defineEmits<{
   outline: none;
 }
 
-.switchControl:focus-visible .switchTrack {
-  outline: 2px solid var(--uiBrand);
-  outline-offset: 2px;
-}
-
 .switchTrack {
   width: 40px;
   height: 24px;
   padding: var(--uiSpace2);
   border-radius: var(--uiRadiusFull);
   background: var(--uiFillStrong);
+  box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
   display: flex;
   align-items: center;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), box-shadow var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+.switchControl:focus-visible:not(:disabled) .switchTrack {
+  background: var(--uiBrandTintStrong);
 }
 
 .switchThumb {
   width: 20px;
   height: 20px;
   border-radius: var(--uiRadiusFull);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
-  transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+  background: var(--uiBorderControl);
+  transform: scale(0.75);
+  transition: transform var(--uiDurationInstant) var(--uiEaseStandard), background-color var(--uiDurationInstant) var(--uiEaseStandard);
 }
 
-.switchOn .switchTrack {
-  background: var(--uiBrandFill);
-}
-
+.switchOn .switchTrack,
 .switchOn:hover:not(:disabled) .switchTrack {
-  background: var(--uiBrandFillHover);
+  background: var(--uiBrand);
+  box-shadow: none;
+}
+
+.switchOn:focus-visible:not(:disabled) .switchTrack {
+  background: var(--uiBrandFillPressed);
+  box-shadow: none;
 }
 
 .switchOn .switchThumb {
+  background: var(--uiTextOnBrand);
   transform: translateX(16px);
 }
 </style>

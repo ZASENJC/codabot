@@ -405,9 +405,10 @@ onUnmounted(() => {
 .packagePrice {
   margin-bottom: var(--uiSpace4);
   color: var(--uiBrandText);
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.3;
+  font-size: var(--uiFontHeading);
+  font-weight: 600;
+  line-height: var(--uiLineHeading);
+  font-variant-numeric: tabular-nums;
 }
 
 .fieldGroup {
@@ -416,8 +417,8 @@ onUnmounted(() => {
   gap: var(--uiSpace8);
   min-width: 0;
   color: var(--uiTextSecondary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 .inlineRow > .fieldGroup {
@@ -486,18 +487,17 @@ onUnmounted(() => {
 
 .interactiveRecordRow {
   cursor: pointer;
-  border-radius: var(--uiRadiusSm);
+  border-radius: var(--uiRadiusMd);
   transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
 }
 
-.interactiveRecordRow:hover,
-.interactiveRecordRow:focus-visible {
-  outline: none;
+.interactiveRecordRow:hover {
   background: var(--uiFillSubtle);
 }
 
 .interactiveRecordRow:focus-visible {
-  box-shadow: var(--uiShadowNode);
+  outline: none;
+  background: var(--uiBrandTintStrong);
 }
 
 .recordRow > div:first-child {
@@ -511,14 +511,15 @@ onUnmounted(() => {
 .recordRow .codeBadge {
   max-width: 100%;
   padding: var(--uiSpace2) var(--uiSpace6);
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .recordRow .buttonRow {
   flex-wrap: nowrap;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .packageGrid {
     grid-template-columns: minmax(0, 1fr);
   }
