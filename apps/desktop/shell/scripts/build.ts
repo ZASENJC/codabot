@@ -26,6 +26,11 @@ if (
   throw new Error("桌面构建需要 Windows x64、macOS arm64 或 Linux x64/arm64 环境。");
 }
 if (mode === "dev") process.env.CODA_DATA_DIR ??= resolve(projectDir, "data");
+if (isMac) {
+  const nativeDirectory = resolve(projectDir, "build/desktop/native");
+  mkdirSync(nativeDirectory, { recursive: true });
+  await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`;
+}
 if (isMac && mode !== "dev") {
   const extractor = resolve(projectDir, ".cottontail-tmp/macExtractor/extractor");
   if (!existsSync(extractor)) throw new Error("请先运行 bun apps/desktop/shell/scripts/prepareMacExtractor.ts 准备 macOS 安装器。");

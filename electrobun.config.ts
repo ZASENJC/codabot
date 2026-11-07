@@ -1,6 +1,9 @@
 import type { ElectrobunConfig } from "./.hutch/devkit/api/config/ElectrobunConfig";
 import packageJson from "./package.json";
 
+// 更新源属于打包配置；显式空字符串仍可构建不启用在线更新的隔离包。
+const updateUrl = process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop";
+
 export default {
   app: {
     name: "Coda Bot",
@@ -18,12 +21,13 @@ export default {
         "process.env.codaAccountOrigin": JSON.stringify(process.env.CODA_DESKTOP_ACCOUNT_ORIGIN ?? ""),
         "process.env.codaGatewayOrigin": JSON.stringify(process.env.CODA_DESKTOP_GATEWAY_ORIGIN ?? ""),
         "process.env.codaWorkbenchOrigin": JSON.stringify(process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? ""),
-        "process.env.codaUpdateUrl": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_URL ?? ""),
+        "process.env.codaUpdateUrl": JSON.stringify(updateUrl),
         "process.env.codaUpdateGithubUrl": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_GITHUB_URL ?? ""),
         "process.env.codaUpdatePublicKeys": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? ""),
       },
     },
     copy: {
+      ...(process.platform === "darwin" ? { "build/desktop/native/audioTranscriber": "audioTranscriber" } : {}),
       "build/desktop/photon": "bun/node_modules/@silvia-odwyer/photon-node",
       "build/desktop/node_modules/@firecrawl": "bun/node_modules/@firecrawl",
       ...(process.platform === "win32" ? {
@@ -66,7 +70,7 @@ export default {
   },
   release: {
     // 主更新源，同时作为发布时读取上一版生成补丁的基线。
-    baseUrl: process.env.CODA_DESKTOP_UPDATE_URL ?? "",
+    baseUrl: updateUrl,
     generatePatch: process.env.generateUpdatePatch === "1",
   },
   ...(process.platform === "darwin" ? {

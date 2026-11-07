@@ -137,7 +137,7 @@ import { debounce } from "lodash-es";
 import { ElMessage } from "element-plus";
 import { isMobile, isDesktop } from "@/lib/platform";
 import { touchInput } from "@/lib/viewport";
-import { hostCapabilities } from "@/lib/host";
+import { hostCapabilities, isWeb } from "@/lib/host";
 import { storeToRefs } from "pinia";
 import { IconUnlink } from "@tabler/icons-vue";
 import * as vueRuntime from "vue";
@@ -146,7 +146,7 @@ import * as elementPlusRuntime from "element-plus";
 import * as threeRuntime from "three";
 import * as modelIconsRuntime from "@coda/model-icons";
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, withoutInitialSystemMessage } from "@earendil-works/pi-ai";
 import "element-plus/dist/index.css";
 import {
   VueFlow,
@@ -187,6 +187,7 @@ import { useNodeEvent } from "@coda/nodes-scaffold/nodeEvent";
 import type { NodeDocumentContext, NodeDocumentState } from "@coda/nodes-scaffold/nodeDocument";
 import { useNodeToolsContext } from "@coda/nodes-scaffold/nodeTools";
 import { setNodeAiHostFallback, type NodeAiHost } from "@coda/nodes-scaffold/nodeAi";
+import { workspaceAudioTranscription } from "@/lib/audioTranscription";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { effectiveCloudSite, generalSettings } from "@/stores/settings";
 import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } from "@/lib/canvasShortcuts";
@@ -1149,10 +1150,10 @@ onBeforeUnmount(() => {
 });
 
 const nodeWindow = window as typeof window & {
-  codaNodeHost?: { vue: typeof vueRuntime; vueFlow: typeof vueFlowRuntime; elementPlus: typeof elementPlusRuntime; three: typeof threeRuntime; modelIcons: typeof modelIconsRuntime; ai: { runAgentLoop: typeof runAgentLoop; createAssistantMessageEventStream: typeof createAssistantMessageEventStream } };
+  codaNodeHost?: { vue: typeof vueRuntime; vueFlow: typeof vueFlowRuntime; elementPlus: typeof elementPlusRuntime; three: typeof threeRuntime; modelIcons: typeof modelIconsRuntime; ai: { runAgentLoop: typeof runAgentLoop; createAssistantMessageEventStream: typeof createAssistantMessageEventStream; getCurrentSystemPrompt: typeof getCurrentSystemPrompt; getCurrentTools: typeof getCurrentTools; withoutInitialSystemMessage: typeof withoutInitialSystemMessage } };
   codaNodes?: NodeTypesObject;
 };
-nodeWindow.codaNodeHost = { vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, modelIcons: modelIconsRuntime, ai: { runAgentLoop, createAssistantMessageEventStream } };
+nodeWindow.codaNodeHost = { vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, modelIcons: modelIconsRuntime, ai: { runAgentLoop, createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, withoutInitialSystemMessage } };
 provide("nodeConfig", (nodeType: string) => nodeConfigs.value[nodeType] ?? {});
 const getWorkspaceFiles = () => {
   const directory = project.value?.directory;
@@ -1180,6 +1181,7 @@ setNodeAiHostFallback({
 provide("workspaceFiles", getWorkspaceFiles);
 provide("workspaceDirectory", getWorkspaceDirectory);
 provide("nodeAiHost", nodeAiHost);
+if (!isWeb) provide("nodeAsrHost", workspaceAudioTranscription);
 provide("reloadRemoteNode", (type: string) => {
   const name = type.replace(/^remote-/, "");
   if (!type.startsWith("remote-") || !/^[a-z][a-zA-Z0-9]*$/.test(name)) throw new Error("节点类型无效");

@@ -17,6 +17,7 @@ import saveFile, { selectSaveFile } from "./saveFile";
 import createMacArchiveVerifier from "./update/macArchive";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
+import createAudioTranscription from "./audioTranscription";
 
 const execFileAsync = promisify(execFile);
 const pendingProtocols: DesktopProtocolRequest[] = [];
@@ -287,6 +288,7 @@ async function start() {
         : `window.dispatchEvent(new CustomEvent("coda:menu-command", { detail: ${JSON.stringify(action)} }));`);
     });
     app.locals.desktop = {
+      audioTranscription: createAudioTranscription(PATHS.RESOURCES_FOLDER),
       openUrl,
       activateWindow,
       showItemInFolder: Utils.showItemInFolder,

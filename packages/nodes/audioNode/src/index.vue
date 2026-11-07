@@ -8,7 +8,7 @@
     :fullscreenVisible="false"
     :style="{ width: `${360 * cardScale}px` }">
     <template #topActions>
-      <el-button :icon="IconTextRecognition" :loading="transcribing" :disabled="!outputFile || uploading || actions?.processing" text title="音频转文本" aria-label="音频转文本" @click.stop="transcribe">转文本</el-button>
+      <el-button :icon="IconTextRecognition" :loading="transcribing" :disabled="!transcriptionSupported || !outputFile || uploading || actions?.processing" text :title="transcriptionTitle" :aria-label="transcriptionTitle" @click.stop="transcribe">转文本</el-button>
       <el-button v-if="transcribing" :icon="IconPlayerStop" text title="取消转文本" aria-label="取消转文本" @click.stop="cancelTranscription">取消</el-button>
       <el-button :icon="IconWaveSine" :disabled="!previewUrl || uploading || transcribing" text title="音频编辑：剪辑、变速变调、格式转换、频谱分析" aria-label="音频编辑" @click.stop="actions?.open('editor')">音频编辑</el-button>
       <el-button
@@ -67,7 +67,7 @@ const player = ref<InstanceType<typeof audioPlayer>>();
 const actions = ref<InstanceType<typeof audioActions>>();
 
 const outputFile = computed(() => outputs.value.audio?.dataType === "AUDIO" ? outputs.value.audio.value : undefined);
-const { processing: transcribing, transcribe, cancel: cancelTranscription, cancelAndWait: cancelTranscriptionAndWait } = useAudioTranscription(outputFile);
+const { supported: transcriptionSupported, title: transcriptionTitle, processing: transcribing, transcribe, cancel: cancelTranscription, cancelAndWait: cancelTranscriptionAndWait } = useAudioTranscription(outputFile);
 const previewUrl = files.useFileUrl(
   outputFile,
   (error) => showError(error, "音频读取失败")
