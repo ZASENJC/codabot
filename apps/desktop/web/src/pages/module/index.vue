@@ -802,11 +802,17 @@
         <accountPanel v-if="accountDialogVisible" offlineEntry @authenticated="onAccountAuthenticated" @openProviders="onAccountDialogOpenProviders" />
       </el-dialog>
 
-      <settings v-model="settingsVisible" />
-
       <workspacePicker ref="directoryPickerRef" hideTrigger />
       <harnessPicker v-model="harnessPickerVisible" @select="changeHarness" />
     </div>
+
+    <piAgent
+      v-else-if="isPiModule"
+      ref="piAgentRef"
+      :embedded="!!embeddedName"
+      :projectDirectory="projectDirectory"
+      @exit="safeGoHome"
+      @changeHarness="changeHarness" />
 
     <template v-else>
       <div class="moduleToolbar">
@@ -823,12 +829,13 @@
         :title="moduleLabel || moduleName"
         @load="handleSiteChange" />
     </template>
+    <settings v-if="!embeddedName" v-model="settingsVisible" />
   </main>
 </template>
 
 <script setup lang="ts">
 import axios from "axios";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -874,7 +881,9 @@ import accountPanel from "@/components/settings/panels/account.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import harnessPicker from "@/components/harnessPicker.vue";
-import type { LocalHarness } from "@/lib/codaWork";
+import { isBuiltinHarness, type LocalHarness } from "@/lib/codaWork";
+
+const piAgent = defineAsyncComponent(() => import("./piAgent.vue"));
 
 type HostModule = {
   id: string;
@@ -966,7 +975,9 @@ const canUseModules = hostCapabilities.modules;
 const moduleHeaders = { "x-coda-workspace": "1" };
 const pageLifetime = new AbortController();
 const moduleFrame = ref<HTMLIFrameElement>();
+const piAgentRef = ref<InstanceType<typeof piAgent>>();
 const directoryPickerRef = ref<InstanceType<typeof workspacePicker>>();
+defineExpose({ isBusy: () => piAgentRef.value?.isBusy() ?? false });
 const chatViewportRef = ref<HTMLElement>();
 const composerTextareaRef = ref<HTMLTextAreaElement>();
 const moduleReady = ref(false);
@@ -984,9 +995,10 @@ const moduleName = computed(() => {
 });
 
 const isDshModule = computed(() => moduleName.value === "deepseekHarness");
+const isPiModule = computed(() => isBuiltinHarness(moduleName.value));
 
 const viewUrl = computed(() =>
-  canUseModules && moduleReady.value && moduleName.value && !isDshModule.value
+  canUseModules && moduleReady.value && moduleName.value && !isDshModule.value && !isPiModule.value
     ? `/api/modules/view?name=${encodeURIComponent(moduleName.value)}`
     : "",
 );
@@ -1009,7 +1021,7 @@ const firstOpenDialogVisible = ref(false);
 const envSetupDialogVisible = ref(false);
 const accountDialogVisible = ref(false);
 const settingsVisible = ref(false);
-useMenuCommand("settings", () => { settingsVisible.value = true; });
+useMenuCommand("settings", () => { if (!props.embeddedName) settingsVisible.value = true; });
 const accountInfo = ref<DesktopAccount>({ enabled: false, signedIn: false });
 const manualPathInput = ref("");
 const locateError = ref("");
@@ -1864,10 +1876,11 @@ function normalizeModule(raw: unknown): HostModule | null {
 }
 
 async function safeGoHome() {
-  if (navigatingHome || pageLifetime.signal.aborted) return;
+  if (pageLifetime.signal.aborted) return;
+  if (props.embeddedName) return void emit("exit");
+  if (navigatingHome) return;
   navigatingHome = true;
   moduleReady.value = false;
-  if (props.embeddedName) return void emit("exit");
   await router.replace("/home").catch(() => {});
 }
 
@@ -1898,6 +1911,15 @@ async function openProjectFolder() {
 
 async function verifyModule() {
   const targetName = moduleName.value;
+  if (isPiModule.value) {
+    if (!hostCapabilities.agent) {
+      await safeGoHome();
+      return;
+    }
+    moduleLabel.value = "Pi Coding Agent";
+    moduleReady.value = true;
+    return;
+  }
   if (!canUseModules || !targetName) {
     await safeGoHome();
     return;
