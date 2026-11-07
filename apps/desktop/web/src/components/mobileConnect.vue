@@ -82,7 +82,23 @@
             </div>
             <el-button text :icon="IconRefresh" :loading="loadingDevices" :disabled="submitting" aria-label="刷新已登录设备" @click="loadAccountDevices" />
           </div>
-          <div v-if="accountState.devices.length" class="deviceList" role="list">
+          <div v-if="accountState.devices.length || (!isMobile && accountState.selfDevice) || (accountState.clients?.length ?? 0) > 0" class="deviceList" role="list">
+            <div v-if="!isMobile && accountState.selfDevice" class="deviceCard" role="listitem">
+              <div class="deviceMain">
+                <div class="deviceTitle">
+                  <icon-device-desktop :size="20" aria-hidden="true" />
+                  <strong>{{ accountState.selfDevice.name }}</strong>
+                  <el-tag size="small" type="primary">本机</el-tag>
+                  <el-tag v-if="accountState.selfDevice.primary" size="small" type="warning">主工作区</el-tag>
+                  <el-tag size="small" :type="accountState.selfDevice.online ? 'success' : 'info'">{{ accountState.selfDevice.online ? '接力就绪' : '待连接' }}</el-tag>
+                </div>
+                <span class="deviceMeta">
+                  v{{ accountState.selfDevice.appVersion || mobileConnection.appVersion || '未知' }}{{ accountState.selfDevice.lanAddresses?.length ? ` · 内网接力 ${accountState.selfDevice.lanAddresses[0]}` : '' }} · 可供手机与其他电脑接力
+                </span>
+                <span v-if="accountState.selfDevice.primaryDirectory" class="deviceMeta" dir="ltr">主工作区：{{ accountState.selfDevice.primaryDirectory }}</span>
+              </div>
+              <el-tag size="default" type="success">当前主机</el-tag>
+            </div>
             <div v-for="item in accountState.devices" :key="item.deviceId" class="deviceCard" role="listitem">
               <div class="deviceMain">
                 <div class="deviceTitle">
@@ -108,6 +124,30 @@
               >
                 {{ isCurrentRelayDevice(item.deviceId) ? '已连接' : item.primary ? '同步主工作区' : '接力连接' }}
               </el-button>
+            </div>
+            <div v-for="client in accountState.clients ?? []" :key="`client-${client.id}`" class="deviceCard" role="listitem">
+              <div class="deviceMain">
+                <div class="deviceTitle">
+                  <icon-devices :size="20" aria-hidden="true" />
+                  <strong>{{ client.name }}</strong>
+                  <el-tag size="small" :type="client.online ? 'success' : 'info'">{{ client.online ? '在线' : '离线' }}</el-tag>
+                </div>
+                <span class="deviceMeta">
+                  {{ client.platform === 'mobile' ? '移动端' : client.platform }} · v{{ client.appVersion || '未知' }}
+                  <template v-if="client.connectedDeviceId === accountState.localDeviceId">
+                    · {{ client.transport === 'lan' ? '已通过内网接力连接本机' : '已通过云端接力连接本机' }}
+                  </template>
+                  <template v-else-if="client.connectedDeviceName">
+                    · 已接力连接 {{ client.connectedDeviceName }}
+                  </template>
+                  <template v-else>
+                    · 同账号已登录客户端
+                  </template>
+                </span>
+              </div>
+              <el-tag size="default" :type="client.connectedDeviceId === accountState.localDeviceId ? 'success' : 'info'">
+                {{ client.connectedDeviceId === accountState.localDeviceId ? '已连接本机' : '同账号设备' }}
+              </el-tag>
             </div>
           </div>
           <div v-else class="emptyDevices">

@@ -55,7 +55,7 @@
           <button class="mobileIconButton" type="button" aria-label="会话详情" :disabled="!currentBot" @click="navigate('detail', currentBot?.file)"><icon-dots :size="25" /></button>
         </header>
         <div class="chatStage">
-          <botChat v-for="bot in openedBots" :key="bot.file" v-show="bot.file === current" :bot="bot" :active="screen === 'chat' && bot.file === current" @removed="removed" @open="openChat" @detail="file => navigate('detail', file)" />
+          <botChat v-for="bot in openedBots" :key="bot.file" v-show="bot.file === current" :bot="bot" :active="screen === 'chat' && bot.file === current" @open="openChat" @detail="file => navigate('detail', file)" />
         </div>
       </section>
     </transition>
@@ -154,7 +154,7 @@ const quickConnecting = ref(false);
 const accountName = computed(() => account.value.user?.displayName || account.value.user?.username || "已登录");
 const accountInitial = computed(() => [...(accountName.value || "C")][0]);
 const onlineAccountDevices = computed(() => accountDevices.value.filter(item => item.online));
-const primaryAccountDevice = computed(() => onlineAccountDevices.value.find(item => item.primary));
+const primaryAccountDevice = computed(() => onlineAccountDevices.value.find(item => item.primary) ?? onlineAccountDevices.value.find(item => Boolean(item.primaryDirectory)));
 const permission = computed(() => parsePermissionMode(settings.value.botPermissionMode));
 const computerLabel = computed(() => {
   const connection = mobileConnection.value;
@@ -228,6 +228,9 @@ async function loadAccountState() {
         ? { enabled: true, signedIn: true, tenant: devicesResult.tenant ?? undefined, user: devicesResult.user }
         : currentAccount;
     accountDevices.value = devicesResult.devices;
+    if (mobileConnection.value.mode === "local" && onlineAccountDevices.value.length > 0) {
+      void syncPrimaryWorkspace(false);
+    }
   } catch {
     // 忽略后台状态刷新异常
   }
@@ -252,8 +255,8 @@ async function load() {
   loading.value = true;
   try {
     const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
-    await loadBots();
     directory.value = state.directory;
+    await loadBots();
     error.value = "";
   } catch (cause) { error.value = errorMessage(cause, "无法读取会话"); }
   finally { loading.value = false; }
@@ -298,14 +301,29 @@ async function newFolder() {
   } catch (cause) { if (cause !== "cancel" && cause !== "close") ElMessage.error(errorMessage(cause, "创建分组失败")); }
 }
 let polling = false;
-const poll = setInterval(async () => {
-  if (document.hidden || loading.value || polling || !directory.value) return;
+async function refreshAll() {
+  if (document.hidden || loading.value || polling) return;
   polling = true;
   try {
-    await Promise.all([loadBots(), loadAccountState()]);
+    if (!directory.value || error.value) {
+      await Promise.all([load(), loadAccountState()]);
+    } else {
+      await Promise.all([loadBots(), loadAccountState()]);
+    }
   } catch { /* 错误由用户主动操作时显示，不打断正在输入的内容。 */ }
   finally { polling = false; }
+}
+const poll = setInterval(() => {
+  void refreshAll();
 }, 5000);
+watch(() => mobileConnection.value.online, (isOnline, wasOnline) => {
+  if (isOnline === true && wasOnline === false) {
+    void refreshAll();
+  }
+});
+function handleVisibilityOrOnline() {
+  if (!document.hidden) void refreshAll();
+}
 async function handleAccountAuthenticated() {
   const synced = await syncPrimaryWorkspace().catch(() => false);
   if (synced) {
@@ -319,12 +337,18 @@ onMounted(() => {
   unregisterBack = registerMobileBack(goBack);
   void load();
   void loadAccountState();
+  document.addEventListener("visibilitychange", handleVisibilityOrOnline);
+  window.addEventListener("pageshow", handleVisibilityOrOnline);
+  window.addEventListener("online", handleVisibilityOrOnline);
   window.addEventListener("coda:account-authenticated", handleAccountAuthenticated);
   window.addEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
 });
 onBeforeUnmount(() => {
   unregisterBack?.();
   clearInterval(poll);
+  document.removeEventListener("visibilitychange", handleVisibilityOrOnline);
+  window.removeEventListener("pageshow", handleVisibilityOrOnline);
+  window.removeEventListener("online", handleVisibilityOrOnline);
   window.removeEventListener("coda:account-authenticated", handleAccountAuthenticated);
   window.removeEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
 });

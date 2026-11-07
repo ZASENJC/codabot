@@ -41,15 +41,29 @@ export type AccountRelayDevice = {
   lastSeenAt: number;
 };
 
+export type AccountRelayClient = {
+  id: string;
+  name: string;
+  platform: string;
+  appVersion: string;
+  online: boolean;
+  connectedDeviceId?: string;
+  connectedDeviceName?: string;
+  transport?: "lan" | "relay" | "direct" | "local";
+  lastSeenAt: number;
+};
+
 export type AccountDevicesResponse = {
   signedIn: boolean;
   tenant: "coda" | "siteA" | "siteB" | null;
   user?: { id: string; username: string; displayName: string; email?: string; tenant?: "coda" | "siteA" | "siteB" };
+  selfDevice?: AccountRelayDevice;
   localDeviceId?: string;
   localPrimary?: boolean;
   localPrimaryDirectory?: string;
   pairedConnection?: PairedConnectionSummary | null;
   devices: AccountRelayDevice[];
+  clients?: AccountRelayClient[];
   error?: string;
 };
 
@@ -196,6 +210,7 @@ if (hostCapabilities.deviceConnection) {
   });
   window.addEventListener("pagehide", () => clearTimeout(connectionTimer));
   window.addEventListener("pageshow", () => { void refreshMobileConnection().catch(() => {}); });
+  window.addEventListener("online", () => { void refreshMobileConnection().catch(() => {}); });
   window.addEventListener("coda:account-authenticated", () => {
     try { sessionStorage.removeItem(skipAutoSyncKey); } catch { /* 忽略 */ }
     void syncPrimaryWorkspace(true);

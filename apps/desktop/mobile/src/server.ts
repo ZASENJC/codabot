@@ -123,6 +123,10 @@ app.use((request, response, next) => {
     return;
   }
   const path = request.path.toLowerCase().replace(/\/$/, "");
+  if (!path.startsWith("/api/") && path !== "/api") {
+    coda(request, response, next);
+    return;
+  }
   if (path.startsWith("/api/desktop/account/") || path.startsWith("/api/desktop/providers/")) {
     coda(request, response, next);
     return;
