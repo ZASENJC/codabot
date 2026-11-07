@@ -78,7 +78,11 @@ export async function runSubAgent(options: SubAgentModel & {
     }));
     configureAgentRequests(session);
     signal.throwIfAborted();
-    session.agent.shouldStopAfterTurn = () => Boolean(inputRequired?.());
+    const finishTurn = session.agent.finishTurn;
+    session.agent.finishTurn = async (turn, turnSignal) => {
+      const decision = await finishTurn?.(turn, turnSignal);
+      return inputRequired?.() ? { action: "end" } : (decision ?? undefined);
+    };
     session.subscribe(event => {
       if (signal.aborted) return;
       if (event.type === "message_start" && event.message.role === "assistant") onProgress?.("正在处理");

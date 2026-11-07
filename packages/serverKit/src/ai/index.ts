@@ -1,7 +1,7 @@
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import type { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
-import type { Context, Message, Model, ThinkingLevel } from "@earendil-works/pi-ai";
+import { normalizeContext, type Context, type Message, type Model, type ThinkingLevel, type TranscriptContext } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { createFileTransport, FileRequestLimitError, getUnsupportedFileText, type FileProvider } from "./files";
 import { getRequestFiles, getRequestFileReferences, type RequestFile } from "./requestFiles";
@@ -41,7 +41,6 @@ export const openAiCompat: Parameters<typeof convertMessages>[2] = {
   supportsOpenAIGrammarTools: false,
   cacheControlFormat: undefined,
   sendSessionAffinityHeaders: false,
-  deferredToolsMode: undefined,
   sessionAffinityFormat: "openai",
   supportsLongCacheRetention: false,
   vllmPriority: undefined,
@@ -203,7 +202,7 @@ function anthropicThinkingLevel(level?: string): ThinkingLevel | undefined {
 }
 
 // 参考资料并入首条用户消息；Anthropic Messages 不接收视频，只告知模型未发送。
-function contextWithReferences(context: Context, references: ResolvedAiReference[]): Context {
+function contextWithReferences<T extends Context | TranscriptContext>(context: T, references: ResolvedAiReference[]): T {
   if (!references.length) return context;
   const firstUser = context.messages.findIndex(message => message.role === "user");
   if (firstUser < 0) throw new Error("模型上下文缺少可附加参考资料的用户消息");
@@ -226,14 +225,14 @@ function contextWithReferences(context: Context, references: ResolvedAiReference
 
 export function streamAnthropicAi(
   configured: AiConfiguration,
-  context: Context,
+  context: Context | TranscriptContext,
   signal: AbortSignal,
   references: ResolvedAiReference[] = [],
   options: StreamAiOptions = {},
 ) {
   const reasoning = anthropicThinkingLevel(configured.model.reasoning);
   const model: Model<"anthropic-messages"> = { ...modelBase(configured), reasoning: Boolean(reasoning), api: "anthropic-messages" };
-  return anthropicMessagesApi().streamSimple(model, contextWithReferences(context, references), {
+  return anthropicMessagesApi().streamSimple(model, normalizeContext(contextWithReferences(context, references)), {
     apiKey: configured.provider.apiKey || keylessApiKey,
     reasoning,
     signal,
@@ -244,7 +243,7 @@ export function streamAnthropicAi(
 
 export function streamAi(
   configured: AiConfiguration,
-  context: Context,
+  context: Context | TranscriptContext,
   signal: AbortSignal,
   references: ResolvedAiReference[] = [],
   options: StreamAiOptions = {},
@@ -255,7 +254,7 @@ export function streamAi(
   const reasoningEffort = configured.model.reasoning && (configured.model.reasoning === "off" ? "none" : configured.model.reasoning);
   const request = trackedFetch(provider.apiKey, options);
   const files = createFileTransport({ ...provider, protocol: "openai-completions", apiUrl: baseUrl }, { signal, fetch: request });
-  return openAICompletionsApi().streamSimple(model, context, {
+  return openAICompletionsApi().streamSimple(model, normalizeContext(context), {
     apiKey: provider.apiKey || keylessApiKey,
     signal,
     fetch: files.fetch,

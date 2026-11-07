@@ -1,4 +1,4 @@
-import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools, normalizeContext, type AssistantMessage, type Context, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { isEmbeddingModelId } from "@coda/providers/compat";
@@ -100,11 +100,11 @@ export async function findDesktopAiModel(project: Awaited<ReturnType<typeof read
 
 // reasoning 为本次选定的思考强度（不传则不带推理参数）；maxOutputTokens 不超过模型声明的输出上限。
 export async function fetchDesktopAi(input: {
-  directory: string; projectId?: string; requestId: string; modelId: string; context: Context;
+  directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
-  const context = sanitize(input.context, input.directory);
+  const context = normalizeContext(sanitize(input.context, input.directory));
   const references = sanitize(input.references, input.directory) as Awaited<ReturnType<typeof readAiReferences>> | undefined;
   const messages = sanitize(input.messages, input.directory);
   const toolHistory = context.messages.some(message => message.role === "toolResult" || message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
@@ -132,7 +132,7 @@ export async function fetchDesktopAi(input: {
     throw Object.assign(new Error("所选文本模型未开放或已下线，请重新选择"), { status: 400 });
   }
   if (!selected.streaming) throw Object.assign(new Error("所选文本模型未开放流式生成"), { status: 400 });
-  if ((context.tools?.length || toolHistory || rawToolHistory) && !selected.toolCalls) {
+  if ((("tools" in input.context && input.context.tools?.length) || getCurrentTools(context.messages).length || toolHistory || rawToolHistory) && !selected.toolCalls) {
     throw Object.assign(new Error("所选文本模型未声明工具调用能力"), { status: 400 });
   }
   if (input.reasoning && !modelThinkingLevels(selected.reasoningLevels).includes(input.reasoning)) {
@@ -228,7 +228,7 @@ export function desktopAiModel(model: Pick<DesktopAiCatalogModel, "modelId" | "l
 }
 
 // reasoning 默认取 SDK 传来的会话档位；“关闭”不会经 SDK 传来，由调用方显式给出。
-export function streamDesktopAi(directory: string, model: Model<"openai-completions">, context: Context, options?: SimpleStreamOptions, reasoning: ThinkingLevel | undefined = options?.reasoning) {
+export function streamDesktopAi(directory: string, model: Model<"openai-completions">, context: Context | TranscriptContext, options?: SimpleStreamOptions, reasoning: ThinkingLevel | undefined = options?.reasoning) {
   const output = createAssistantMessageEventStream();
   void (async () => {
     const partial: AssistantMessage = {
@@ -267,7 +267,8 @@ export function streamDesktopAi(directory: string, model: Model<"openai-completi
     };
     try {
       options?.signal?.throwIfAborted();
-      const converted = convertMessages({ ...model, compat: openAiCompat }, sanitize(context, directory), openAiCompat);
+      const normalized = normalizeContext(sanitize(context, directory));
+      const converted = convertMessages({ ...model, compat: openAiCompat }, normalized, openAiCompat);
       const initial = { model: model.id, messages: converted, stream: true };
       const payload = await options?.onPayload?.(initial, model) ?? initial;
       if (!payload || typeof payload !== "object" || !Array.isArray((payload as { messages?: unknown }).messages)) throw new Error("本机模型消息转换失败");
@@ -277,7 +278,7 @@ export function streamDesktopAi(directory: string, model: Model<"openai-completi
         throw new Error("模型请求超过附件或请求体字节预算，请减少附件或上下文后重试");
       }
       const response = await fetchDesktopAi({
-        directory, requestId: crypto.randomUUID(), modelId: model.id, context, messages, signal: options?.signal,
+        directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, messages, signal: options?.signal,
         reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
       });
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
