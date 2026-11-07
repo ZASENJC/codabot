@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" width="420px" alignCenter @closed="draft = undefined">
+  <el-dialog :modelValue="true" width="420px" alignCenter appendToBody @close="emit('close')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" :data-tone="draft && !draft.id ? 'brand' : undefined"><icon-clock /></span>
       <span :id="titleId" :class="titleClass">{{ draft ? (draft.id ? '编辑例行任务' : '新建例行任务') : `${bot.name} 的例行任务` }}</span>
@@ -48,18 +48,37 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
-import { botRequest, describeTimer, errorMessage, loadBots, type BotSchedule, type BotSummary, type BotTimer } from "./botState";
+import { useAgentScope } from "@/components/agent/scope";
+import type { AgentConversation } from "@/components/agent/types";
+import { modelChoices } from "@/stores/settings";
+import { botLastModel, botRequest, describeTimer, errorMessage, loadBots, type BotSchedule, type BotSummary, type BotTimer } from "./botState";
 
-const visible = defineModel<boolean>({ default: false });
-const { bot, modelId } = defineProps<{ bot: BotSummary; modelId?: string }>();
+const { bot } = defineProps<{ bot: BotSummary }>();
+const emit = defineEmits<{ close: [] }>();
+const scope = useAgentScope();
+const sessionModel = ref<string>();
+const modelId = computed(() => sessionModel.value
+  || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
+  || modelChoices.value[0]?.modelId);
 type Draft = { id?: string; title: string; prompt: string; enabled: boolean; kind: BotSchedule["kind"]; time: string; at: Date; minutes: number };
 const draft = ref<Draft>();
 const saving = ref(false);
 const busyId = ref<string>();
 const canSave = computed(() => Boolean(draft.value?.title.trim() && draft.value.prompt.trim()) && !saving.value);
+
+watch(() => bot.file, () => {
+  draft.value = undefined;
+  sessionModel.value = undefined;
+});
+watch(() => [bot.file, bot.modified] as const, async ([file]) => {
+  try {
+    const session = await botRequest<AgentConversation>("get", "/api/agent/get", { directory: scope.directory(), sessionFile: file });
+    if (bot.file === file) sessionModel.value = session.modelId;
+  } catch { /* 读取失败时退回最近选择的模型 */ }
+}, { immediate: true });
 
 function edit(timer?: BotTimer) {
   const schedule = timer?.schedule;
@@ -79,7 +98,7 @@ function scheduleOf(value: Draft): BotSchedule {
 }
 
 async function submit(timer: Omit<BotTimer, "id" | "modelId"> & { id?: string; modelId?: string }) {
-  const model = timer.modelId ?? modelId;
+  const model = timer.modelId ?? modelId.value;
   if (!model) throw new Error("请先在输入框选择模型");
   await botRequest("post", "/api/bot/timer/save", {
     file: bot.file, id: timer.id, title: timer.title, prompt: timer.prompt, schedule: timer.schedule, enabled: timer.enabled, modelId: model,

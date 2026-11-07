@@ -6,7 +6,7 @@ import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, botSharedDirectory, botStoreId, botToolGroups, buildBotSystemPrompt, formatRelayMessage, memoryAccess, toolsForSender, type MemoryScope } from "@coda/bot";
+import { appOwner, botSharedDirectory, botStoreId, botToolGroups, buildBotSystemPrompt, createProgressTracker, formatRelayMessage, memoryAccess, toolsForSender, type MemoryScope } from "@coda/bot";
 import { runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
@@ -148,6 +148,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     } : undefined,
     systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, storeId, members, isDefault: bot.isDefault, room: options.room?.name }, pinned }),
     tools: reviewTools(toolsForSender(tools, appOwner), options.question, intent),
+    buildProgressNote: createProgressTracker(),
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。
     onOwnerMessage: (content: string) => { if (content.trim()) intent.words.push(content); },
   };

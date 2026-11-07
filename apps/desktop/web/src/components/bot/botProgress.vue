@@ -4,42 +4,84 @@
     <transition name="progressSwap" type="transition">
       <span v-if="summary" :key="summary" class="progressText">{{ summary }}</span>
     </transition>
+    <span v-if="summary && meta" class="progressMeta">{{ meta }}</span>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { botProgressStepThreshold, botProgressTimeThresholdMs, botTools, hostTools, summarizeBotProgress } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
-import { toolLabel } from "./botToolLabels";
+import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
 
-// 输入框上方的一行纯文字进度：回复进行中显示当前这一步的摘要，正文开始流出后消失。思考全文不显示，也不能展开。
+// 输入框上方的一行纯文字进度：回复进行中显示当前这一步的摘要，正文开始流出后消失；长任务达阈值后附带步数与已耗时。
 const { messages, running, compacting } = defineProps<{ messages: AgentMessage[]; running: boolean; compacting: boolean }>();
 const thinking = "正在思考";
+const startedAt = ref(0);
+const now = ref(0);
+let timer: ReturnType<typeof setInterval> | undefined;
 
-function plainText(text: string) {
-  return text.replace(/^(?:#{1,6}\s+|>\s*|[-*]\s+|\d+\.\s+)/, "").replace(/[*_`]/g, "").trim();
+function stopTimer() {
+  if (!timer) return;
+  clearInterval(timer);
+  timer = undefined;
 }
 
-// ACT: 摘要从思考文本本地提取，不额外调用模型、不多耗算力：优先取最新的小标题，否则取最新一段写完的第一句。
-// 没有写完的句子时显示“正在思考”，文字不会逐字跳动。要更准确时可改由服务端生成摘要。
-function summarize(text: string) {
-  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
-  for (const line of [...lines].reverse()) {
-    const title = /^#{1,6}\s+(.+)$|^\*\*(.+?)\*\*/.exec(line);
-    if (title) return plainText(title[1] ?? title[2]!).replace(/[：:]$/, "");
-    const sentence = /^.+?(?:[。！？!?；;]|\.(?=\s|$))/.exec(plainText(line));
-    if (sentence) return sentence[0].replace(/[。；;.]$/, "");
+watch(() => running, active => {
+  stopTimer();
+  if (!active) {
+    startedAt.value = 0;
+    now.value = 0;
+    return;
+  }
+  const current = Date.now();
+  const lastUser = messages.findLast(item => item.role === "user");
+  const parsed = lastUser?.at ? Date.parse(lastUser.at) : NaN;
+  startedAt.value = !Number.isNaN(parsed) && parsed <= current && current - parsed < 12 * 3600_000 ? parsed : current;
+  now.value = current;
+  timer = setInterval(() => { now.value = Date.now(); }, 1000);
+}, { immediate: true });
+
+onBeforeUnmount(stopTimer);
+
+const reply = computed(() => {
+  const last = messages.at(-1);
+  return last?.role === "assistant" ? last : undefined;
+});
+const toolCount = computed(() => reply.value?.parts?.filter(item => item.type === "tool").length ?? 0);
+const elapsedSeconds = computed(() => running && startedAt.value ? Math.max(0, Math.floor((now.value - startedAt.value) / 1000)) : 0);
+const isLongTask = computed(() => toolCount.value >= botProgressStepThreshold || elapsedSeconds.value >= botProgressTimeThresholdMs / 1000);
+
+// 从思考或工具前的过渡文字里提取最新一条阶段摘要：工具执行中或刚结束、下一段思考还没写完一句时保留上一条摘要，不跳回“正在思考”。
+function findLatestStage(parts: NonNullable<AgentMessage["parts"]>) {
+  const lastToolIndex = parts.findLastIndex(item => item.type === "tool");
+  for (let index = parts.length - 1; index >= 0; index--) {
+    const item = parts[index]!;
+    if (item.type === "thinking" || (item.type === "text" && index < lastToolIndex)) {
+      const stage = summarizeBotProgress(item.content);
+      if (stage) return stage;
+    }
   }
   return "";
 }
 
 function toolSummary(tool: AgentToolCall) {
-  if (tool.status !== "running") return thinking;
   if (tool.question) return tool.question.permission ? "等你授权" : tool.question.modelChoice ? "等你选模型" : "等你回答";
+  if (tool.name === hostTools.bash) {
+    const live = latestToolOutputLine(tool.result, 60);
+    if (live) return `${toolLabel(tool.name, "running")}：${live}`;
+  }
   try {
-    const { status } = JSON.parse(typeof tool.result === "string" ? tool.result : "") as { status?: unknown };
-    if (typeof status === "string" && status) return `正在调用 ${status}`;
+    const { bot, status, progress } = JSON.parse(typeof tool.result === "string" ? tool.result : "") as { bot?: unknown; status?: unknown; progress?: unknown };
+    const stage = typeof progress === "string" ? progress : "";
+    const action = typeof status === "string" && status ? toolLabel(status, "running") : "";
+    const detail = stage && action && stage !== action ? `${stage} · ${action}` : stage || action;
+    if (tool.name === botTools.message) {
+      const target = typeof bot === "string" && bot ? ` ${bot}` : "";
+      return detail ? `正在等${target}：${detail}` : `正在等${target}回复`;
+    }
+    if (detail) return detail;
   } catch { /* 结果还不是 JSON，用工具自己的文案 */ }
   return toolLabel(tool.name, "running");
 }
@@ -47,21 +89,38 @@ function toolSummary(tool: AgentToolCall) {
 const summary = computed(() => {
   if (compacting) return "正在压缩上下文";
   if (!running) return "";
-  const reply = messages.at(-1);
-  if (reply?.role !== "assistant") return thinking;
-  const part = reply.parts?.findLast(item => item.type === "tool" && item.tool.status === "running") ?? reply.parts?.at(-1);
-  if (part?.type === "text") return part.content ? "" : thinking;
-  if (part?.type === "tool") return toolSummary(part.tool);
-  return (part && summarize(part.content)) || thinking;
+  const current = reply.value;
+  if (!current?.parts?.length) return thinking;
+  const parts = current.parts;
+  const last = parts.at(-1)!;
+  if (last.type === "text" && last.content) return "";
+  const runningPart = parts.findLast(item => item.type === "tool" && item.tool.status === "running");
+  const runningTool = runningPart?.type === "tool" ? runningPart.tool : undefined;
+  const stage = findLatestStage(parts);
+  if (runningTool) {
+    if (runningTool.question) return toolSummary(runningTool);
+    const action = toolSummary(runningTool);
+    return isLongTask.value && stage && stage !== action ? `${stage} · ${action}` : action;
+  }
+  return stage || thinking;
+});
+
+const meta = computed(() => {
+  if (compacting) return elapsedSeconds.value >= botProgressTimeThresholdMs / 1000 ? formatElapsed(elapsedSeconds.value) : "";
+  if (!running || !isLongTask.value) return "";
+  const time = formatElapsed(Math.max(1, elapsedSeconds.value));
+  return toolCount.value > 0 ? `第 ${toolCount.value} 步 · ${time}` : time;
 });
 </script>
 
 <style scoped lang="scss">
 // 高度常驻，进度出现或消失时消息区和输入框都不跳动；文字对齐输入框里的文字。
 .botProgress {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
+  gap: var(--uiSpace8);
   box-sizing: border-box;
   height: 28px;
   margin: 0 12px 4px;
@@ -80,12 +139,22 @@ const summary = computed(() => {
     white-space: nowrap;
     animation: progressShade 2s linear infinite;
   }
+
+  .progressMeta {
+    flex-shrink: 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
 }
 
 .progressSwap-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpring) var(--uiEaseSpring); }
 // 离开的一句叠在原位淡出，不占位置。
 .progressSwap-leave-active {
   position: absolute;
+  left: 52px;
   max-width: calc(100% - 52px);
   transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationBase) var(--uiEaseExit);
 }

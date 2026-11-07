@@ -32,7 +32,11 @@ export function errorMessage(error: unknown, fallback: string) {
 
 export async function botRequest<T>(method: "get" | "post" | "patch" | "delete", url: string, data?: object) {
   const response = await axios.request<{ code: number; data: T; message?: string }>({
-    method, url, headers: { "x-coda-workspace": "1" }, ...(method === "get" ? { params: data } : { data }),
+    method,
+    url,
+    timeout: 15000,
+    headers: { "x-coda-workspace": "1" },
+    ...(method === "get" ? { params: data } : { data }),
   });
   if (response.data.code !== 200) throw new Error(response.data.message || "Coda 暂时不可用，请重试");
   return response.data.data;
