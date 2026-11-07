@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { join } from "node:path";
 import { readFile, writeAtomic } from "@coda/file";
+import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
 
 // bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
 export const botFileSchema = z.string().regex(/^[\w-]+\.jsonl$/);
@@ -88,7 +89,11 @@ export type BotTimerInput = z.infer<typeof timerInputSchema>;
 const maxTimers = 20;
 
 // 新增或修改例行任务；修改了时间安排时重新计时，单次任务可以再次执行。
-export function saveBotTimer(home: string, file: string, input: BotTimerInput) {
+export async function saveBotTimer(home: string, file: string, input: BotTimerInput) {
+  if (input.enabled) {
+    const model = await findDesktopAiModel(await readDesktopProject(home), input.modelId);
+    if (!model?.streaming) throw Object.assign(new Error("例行任务模型未开放流式生成，请选择当前可用的模型"), { status: 400 });
+  }
   return updateBotRegistry(home, registry => {
     const meta = registry.bots[file] ??= { timers: [] };
     const index = input.id ? meta.timers.findIndex(timer => timer.id === input.id) : -1;

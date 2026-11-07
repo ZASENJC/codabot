@@ -176,11 +176,12 @@
             <div class="settingRowTitle">{{ client.name }}</div>
             <div class="settingRowDesc">
               {{ client.platform === "mobile" ? "移动端客户端" : client.platform }} · v{{ client.appVersion || "未知" }} ·
-              <template v-if="client.connectedDeviceId === relay?.deviceId">
+              <template v-if="!client.online">离线，显示的是上次连接记录</template>
+              <template v-else-if="client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected)">
                 {{ client.transport === "lan" ? "已通过同账号内网接力连接本机" : "已通过同账号云端接力连接本机" }}
               </template>
               <template v-else-if="client.connectedDeviceName">
-                已接力连接 {{ client.connectedDeviceName }}
+                上次连接 {{ client.connectedDeviceName }}
               </template>
               <template v-else>
                 已登录同一账号
@@ -188,7 +189,7 @@
             </div>
           </div>
           <div class="settingRowControl">
-            <span class="settingTag">{{ client.connectedDeviceId === relay?.deviceId ? "已接力连接本机" : client.online ? "在线" : "离线" }}</span>
+            <span class="settingTag">{{ !client.online ? "离线" : client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected) ? "已接力连接本机" : "在线" }}</span>
           </div>
         </div>
 

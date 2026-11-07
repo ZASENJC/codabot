@@ -67,7 +67,7 @@ const workbenchSchema = z.strictObject({
 
 // 在后台的 Work 工作台里操作最近工程：只接受本机最近打开过、且当前请求有权访问的工程；参数按工作台操作的 schema 校验。
 export function createWorkbenchTool(options: { resolveDirectory(directory: string): Promise<string>; bridge: WorkbenchBridge }): ToolDefinition {
-  const operations = canvasOperations.map(item => `- ${item.name}（${item.label}）：${item.description}\n  args：${JSON.stringify(z.toJSONSchema(item.parameters, { io: "input" }).properties ?? {})}`).join("\n");
+  const operations = canvasOperations.map(item => `- ${item.name}（${item.label}）：${item.description}\n  args schema：${JSON.stringify(z.toJSONSchema(item.parameters, { io: "input", target: "draft-07" }))}`).join("\n");
   return {
     name: harnessTools.workbench,
     label: "Work 工作台",
