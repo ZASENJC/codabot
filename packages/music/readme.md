@@ -19,7 +19,7 @@
 ## 职责与边界
 
 - **内部依赖**：仅依赖 `zod`，不依赖任何 `@coda/*` 包。
-- **使用方**：`apps/gateway`、`apps/sso/server`、`apps/desktop/server`、`apps/lite/server`、`apps/lite/web`、`packages/musicServer`、`packages/media`、`packages/providers`、`packages/ssoData`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`packages/tools/mediaGeneration`。
+- **使用方**：`apps/gateway`、`apps/sso/server`、`apps/desktop/server`、`apps/lite/server`、`packages/musicServer`、`packages/media`、`packages/providers`、`packages/ssoData`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`packages/tools/mediaGeneration`。
 - **明确不做**：
   - 不发起网络请求、不直接读写文件系统，也不依赖浏览器或 Node/Bun 专属全局对象。
   - 外置词典资源通过调用方注入的 `LyricsAssetFetcher` 加载，不在包内硬编码磁盘或 HTTP 路径。

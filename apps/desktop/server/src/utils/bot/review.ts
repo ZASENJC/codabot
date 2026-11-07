@@ -1,11 +1,11 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
 import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices, requestedModelId, reviewToolCall, withModelId, type IntentCall } from "@coda/bot";
-import conf from "@/utils/conf";
+import u from "@/utils";
 
 // 权限模式由主人在 Coda 输入框里切换，存在应用设置 botPermissionMode，所有 Coda 共用；每次调用时读取，切换后下一次调用即生效。
 function botPermissionMode() {
-  return parsePermissionMode(conf.get("settings", {}).botPermissionMode);
+  return parsePermissionMode(u.conf.get("settings", {}).botPermissionMode);
 }
 
 // 主人本轮的原话（消息或例行任务内容）与意图复核；提问卡上主人填的回答随本轮追加进来。
@@ -78,15 +78,19 @@ export function reviewTools(tools: ToolDefinition[], question?: QuestionContext,
       // 生成媒体：主人在对话里时一律先选模型（任何权限模式），选中即授权这次生成；改选了别的模型时换上再执行，并在结果里说明。
       const requested = requestedModelId(tool.name, params);
       if (modelChoiceTools[tool.name] && question && listModels) {
-        if (requested && chosenModels.get(tool.name) === requested) return tool.execute(id, params, signal, onUpdate, ctx);
+        if (requested && chosenModels.get(tool.name) === requested) {
+          return u.mcpOperations.redactToolOutput(await tool.execute(id, params, signal, onUpdate, ctx));
+        }
         const pick = await chooseModel(id, tool.name, params, question, listModels, signal, ctx);
         if (pick) {
           chosenModels.set(tool.name, pick.modelId);
           words.push(`主人在模型选择卡上选了用「${pick.label}」${modelChoiceTools[tool.name]}`);
-          if (pick.modelId === requested) return tool.execute(id, params, signal, onUpdate, ctx);
+          if (pick.modelId === requested) {
+            return u.mcpOperations.redactToolOutput(await tool.execute(id, params, signal, onUpdate, ctx));
+          }
           const note = `主人在模型选择卡上改选了「${pick.label}」（modelId：${pick.modelId}），本次按这个模型${modelChoiceTools[tool.name]}`;
           try {
-            const result = await tool.execute(id, withModelId(tool.name, params, pick.modelId), signal, onUpdate, ctx);
+            const result = u.mcpOperations.redactToolOutput(await tool.execute(id, withModelId(tool.name, params, pick.modelId), signal, onUpdate, ctx));
             return { ...result, content: [{ type: "text" as const, text: `${note}。` }, ...result.content] };
           } catch (error) {
             if (signal?.aborted) throw error;
@@ -95,11 +99,11 @@ export function reviewTools(tools: ToolDefinition[], question?: QuestionContext,
         }
       }
       const mode = botPermissionMode();
-      const review = reviewToolCall(tool.name, params, mode);
+      const review = reviewToolCall(tool.name, params, mode, { isReadOnlyAppOperation: u.mcpOperations.isReadOnlyAppOperation });
       if (!review.allow && review.blocked) throw new Error(`「${tool.label || tool.name}」${review.reason}。不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。`);
       const key = review.allow ? "" : `${tool.name}\n${review.reason}`;
       if (!review.allow && !allowedThisTurn.has(key)) {
-        const call = { tool: tool.name, args: params, reason: review.reason };
+        const call = { tool: tool.name, args: u.mcpOperations.redactSecrets(params), reason: review.reason };
         const confirmed = mode === "auto" && intent && words.length > 0
           && (namedByOwner(words, call) || await intent.judge(words, call, signal));
         if (!confirmed) {
@@ -114,7 +118,7 @@ export function reviewTools(tools: ToolDefinition[], question?: QuestionContext,
           }
         }
       }
-      const result = await tool.execute(id, params, signal, onUpdate, ctx);
+      const result = u.mcpOperations.redactToolOutput(await tool.execute(id, params, signal, onUpdate, ctx));
       // 主人在提问卡上填的回答也是主人的原话，后面的操作据此复核，不再为同一件事另弹授权卡。
       if (tool.name === "askUser" && result.details && typeof result.details === "object") {
         const text = answerText(params, result.details as QuestionAnswer);

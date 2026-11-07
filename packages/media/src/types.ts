@@ -173,6 +173,7 @@ export type MusicTaskPayload = { kind: "media"; assets: GeneratedMusicAsset[] } 
 
 export interface MediaContext {
   listModels(): Promise<MediaModel[]>;
+  getStatus?(requestId: string, signal?: AbortSignal): Promise<unknown>;
   generateImage(request: MediaGenerationRequest, signal?: AbortSignal, requestId?: string): Promise<GeneratedMedia[]>;
   generateVideo(request: MediaGenerationRequest, signal?: AbortSignal, requestId?: string): Promise<GeneratedMedia[]>;
   generateAudio(request: MediaGenerationRequest, signal?: AbortSignal, requestId?: string): Promise<GeneratedMedia[]>;

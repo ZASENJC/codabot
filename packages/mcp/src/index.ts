@@ -14,7 +14,7 @@ export type McpTool = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  execute(args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+  execute(args: Record<string, unknown>, signal: AbortSignal, sessionId?: string): Promise<unknown>;
 };
 
 export type McpOptions = {
@@ -49,7 +49,7 @@ export function createMcpRouter(options: McpOptions) {
   const translateMessage = options.translate ?? ((message: string | MessageDescriptor) => translate(message, undefined,
     detectLocale([Intl.DateTimeFormat().resolvedOptions().locale])));
   const translateError = options.translateError ?? ((error: unknown) => translateMessage(error instanceof Error ? error.message : String(error)));
-  const createServer = () => {
+  const createServer = (getSessionId?: () => string | undefined) => {
     const resources = options.resources;
     const server = new McpServer({ name: "coda", version: "0.0.0" }, {
       capabilities: { tools: { listChanged: false }, ...(resources ? { resources: { subscribe: false, listChanged: false } } : {}) },
@@ -79,7 +79,7 @@ export function createMcpRouter(options: McpOptions) {
       try {
         const parsed = await fromJsonSchema<Record<string, unknown>>(tool.inputSchema)["~standard"].validate(request.params.arguments ?? {});
         if (parsed.issues) throw new Error(parsed.issues.map(issue => issue.message).join("；"));
-        return toToolResult(await tool.execute(parsed.value, context.mcpReq.signal));
+        return toToolResult(await tool.execute(parsed.value, context.mcpReq.signal, getSessionId?.()));
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: translateError(error) }] };
       }
@@ -106,7 +106,7 @@ export function createMcpRouter(options: McpOptions) {
         transport.onclose = () => {
           if (transport?.sessionId) sessions.delete(transport.sessionId);
         };
-        await createServer().connect(transport);
+        await createServer(() => transport?.sessionId).connect(transport);
       }
       if (!transport) {
         response.status(sessionId ? 404 : 400).json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: translateMessage("MCP 会话不存在，请重新连接") } });

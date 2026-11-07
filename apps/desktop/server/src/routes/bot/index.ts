@@ -48,6 +48,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   req.once("aborted", close);
   req.socket.once("close", close);
   const resolveDirectory = (directory: string) => u.workspace.resolveWorkspace(req, directory);
+  const localClient = u.workspace.isLocalWorkspaceRequest(req);
   try {
     if (options.directTo) {
       if (options.attachments?.length || options.mentions?.length || options.append || options.resendFrom) throw Object.assign(new Error("单独传话只能发文字"), { status: 400 });
@@ -57,12 +58,12 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       if (!member) throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
       await u.bot.runDirectTalk({
         home: cwd, group, member, content: prompt, modelId, signal: controller.signal,
-        runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, { resolveDirectory, modelId, thinkingLevel, depth: 1, intent: prompt, signal }, onEvent),
+        runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, { resolveDirectory, modelId, thinkingLevel, localClient, depth: 1, intent: prompt, signal }, onEvent),
       }, send);
     } else {
       const profile = await u.bot.createBotProfile(cwd, options.sessionFile, {
         resolveDirectory, modelId: options.modelId, thinkingLevel: options.thinkingLevel, question: questions.context,
-        workbench: workbench.bridge, intent: options.prompt,
+        workbench: workbench.bridge, intent: options.prompt, localClient,
       });
       await u.agent.run({
         ...options, profile, providerId: "newApi", cwd, question: questions.context, signal: controller.signal, onCancel: close,
