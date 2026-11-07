@@ -80,7 +80,7 @@ import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
 import projectGrid from "./projectGrid.vue";
 import harnessPicker from "@/components/harnessPicker.vue";
-import { isCodaWorkModule, type LocalHarness } from "@/lib/codaWork";
+import { isBuiltinHarness, isCodaWorkModule, type LocalHarness } from "@/lib/codaWork";
 import { drawDialogFrom, expandIntoPage } from "./dockMotion";
 import bg from "@/pages/hello/bg.vue";
 
@@ -95,16 +95,17 @@ const canUseModules = hostCapabilities.modules;
 const moduleHeaders = { "x-coda-workspace": "1" };
 const moduleList = ref<HostModule[]>([]);
 const enabledModules = computed(() => moduleList.value.filter(item => item.enabled));
+const hasLocalHarness = computed(() =>
+  hostCapabilities.agent || (canUseModules && enabledModules.value.some(item => isCodaWorkModule(item.id))),
+);
 let moduleRequestId = 0;
 // 探索与素材库、模块都从右下角的竖排按钮打开；用户、互联与设置合并在左下角的用户按钮里。
 const exploreVisible = ref(false);
 const exploreScroll = ref<HTMLElement>();
 const railItems = computed<RailItem[]>(() => [
   ...(hostCapabilities.assetLibrary ? [{ id: "assets", label: "素材库", icon: IconLibraryPhoto, dialog: true, active: assetsVisible.value }] : []),
-  ...(canUseModules ? enabledModules.value.map(item => isCodaWorkModule(item.id)
-    ? { id: `module:${item.id}`, label: "本地 harness", icon: IconTerminal2, dialog: true }
-    : { id: `module:${item.id}`, label: item.label, icon: IconBox })
-  : []),
+  ...(hasLocalHarness.value ? [{ id: "harness", label: "本地 harness", icon: IconTerminal2, dialog: true, active: harnessPickerVisible.value }] : []),
+  ...(canUseModules ? enabledModules.value.filter(item => !isCodaWorkModule(item.id)).map(item => ({ id: `module:${item.id}`, label: item.label, icon: IconBox })) : []),
   // 探索的模板克隆在服务端目录中进行，浏览器本地文件夹暂不支持。
   ...(exploreEnabled && !isWeb ? [{ id: "explore", label: translate("探索"), icon: IconCompass, dialog: true, active: exploreVisible.value }] : []),
 ]);
@@ -174,7 +175,8 @@ function refreshHomeModules() {
 }
 
 async function openModule(id: string) {
-  if (!canUseModules || !id || pageLifetime.signal.aborted) return;
+  if (!id || pageLifetime.signal.aborted) return;
+  if (isBuiltinHarness(id) ? !hostCapabilities.agent : !canUseModules) return;
   await router.push(`/module/${encodeURIComponent(id)}`);
 }
 
@@ -186,7 +188,7 @@ function openHarness(harness: LocalHarness) {
 }
 
 function selectRailItem(id: string, origin: HTMLElement) {
-  if (id.startsWith("module:") && isCodaWorkModule(id.slice(7))) {
+  if (id === "harness" || (id.startsWith("module:") && isCodaWorkModule(id.slice(7)))) {
     harnessOrigin = origin;
     drawDialogFrom(origin);
     harnessPickerVisible.value = true;

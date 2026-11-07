@@ -24,7 +24,9 @@ const router = createRouter({
     },
     {
       path: "/module/:name?",
-      beforeEnter: () => (!hostCapabilities.modules ? { path: "/home", replace: true } : true),
+      beforeEnter: to => hostCapabilities.modules
+        || (hostCapabilities.agent && to.params.name === "piCodingAgent")
+        || { path: "/home", replace: true },
       component: () => import("@/pages/module/index.vue"),
     },
     {
