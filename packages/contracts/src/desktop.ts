@@ -1,5 +1,23 @@
 import type { TenantId } from "@coda/identity/types";
 
+export type AudioTranscriptionConfig = {
+  engine: "auto" | "native" | "whisper";
+  executablePath: string;
+  modelPath: string;
+};
+export type AudioTranscriptionStatus = {
+  supported: boolean;
+  engine: "native" | "whisper";
+  platform: string;
+  label: string;
+  reason?: string;
+  browserFallback: boolean;
+  config: AudioTranscriptionConfig;
+  executablePath?: string;
+  modelPath?: string;
+  canConfigure?: boolean;
+};
+
 export type PluginInstallType = "node" | "tool" | "skill" | "agent" | "ext";
 export type PluginInstallRequest = { type: PluginInstallType; url: string; fileName: string };
 export type AccountLoginRequest = { siteId: TenantId; id: string };
@@ -53,6 +71,10 @@ export type updateSnapshot = {
 };
 
 export interface DesktopRuntime {
+  audioTranscription?: {
+    status(lang?: string): Promise<{ supported: boolean; reason?: string }>;
+    transcribe(path: string, lang?: string, signal?: AbortSignal): Promise<string>;
+  };
   openUrl(url: string): void;
   activateWindow?(): void;
   showItemInFolder(path: string): void;

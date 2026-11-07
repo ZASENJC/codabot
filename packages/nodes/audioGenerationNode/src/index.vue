@@ -15,7 +15,7 @@
         <el-button text title="恢复音乐任务" aria-label="恢复音乐任务" @click.stop="recoverMusic(actionableTask.requestId).catch(error => showNodeError(error, '恢复失败'))">恢复任务</el-button>
         <el-button v-if="data.musicTaskId === actionableTask.requestId" :icon="IconPlayerStop" text title="停止跟踪音乐任务" aria-label="停止跟踪音乐任务" @click.stop="stopMusic().catch(error => showNodeError(error, '停止失败'))">停止跟踪</el-button>
       </template>
-      <el-button :icon="IconTextRecognition" :loading="transcribing" :disabled="busy || !outputFile" text title="音频转文本" aria-label="音频转文本" @click.stop="transcribe">转文本</el-button>
+      <el-button :icon="IconTextRecognition" :loading="transcribing" :disabled="!transcriptionSupported || busy || !outputFile" text :title="transcriptionTitle" :aria-label="transcriptionTitle" @click.stop="transcribe">转文本</el-button>
       <el-button v-if="transcribing" :icon="IconPlayerStop" text title="取消转文本" aria-label="取消转文本" @click.stop="cancelTranscription">取消</el-button>
       <el-button :icon="IconWaveSine" :disabled="(busy && !actions?.processing) || !previewUrl" text title="音频编辑：剪辑、变速变调、格式转换、频谱分析" aria-label="音频编辑" @click.stop="actions?.open('editor')">音频编辑</el-button>
       <el-button :icon="IconTransfer" :loading="uploading" :disabled="busy" text title="替换音频" aria-label="替换音频" @click.stop="fileInput?.click()">替换音频</el-button>
@@ -265,7 +265,7 @@ const actionableTask = computed(() => data.value.musicHistory.find(task => task.
 const musicContainer = ref<HTMLElement>();
 function pauseOtherPlayers(active?: HTMLAudioElement) { musicContainer.value?.querySelectorAll("audio").forEach(audio => { if (audio !== active) audio.pause(); }); player.value?.pause(); }
 function taskStateLabel(state: string) { return ({ failed: "任务失败", pending: "等待中", running: "生成中", "待查询": "等待查询", "提交中": "提交中" } as Record<string, string>)[state] ?? state; }
-const { processing: transcribing, transcribe, cancel: cancelTranscription, cancelAndWait: cancelTranscriptionAndWait } = useAudioTranscription(outputFile);
+const { supported: transcriptionSupported, title: transcriptionTitle, processing: transcribing, transcribe, cancel: cancelTranscription, cancelAndWait: cancelTranscriptionAndWait } = useAudioTranscription(outputFile);
 let disposed = false;
 let generationController: AbortController | undefined;
 let generation: Promise<void> | undefined;
