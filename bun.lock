@@ -791,6 +791,7 @@
         "@coda/i18n": "workspace:*",
         "@coda/identity": "workspace:*",
         "fast-glob": "^3.3.3",
+        "undici": "8.9.0",
         "zod": "^4.6.2",
       },
       "devDependencies": {

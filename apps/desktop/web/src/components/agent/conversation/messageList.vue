@@ -87,6 +87,7 @@
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
                   <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
+                  <div v-else-if="item.cancelled" class="messageStatus" role="status">已停止生成</div>
                 </div>
               </div>
             </div>
@@ -160,7 +161,7 @@ const browserMessages = computed(() => {
 });
 // bot 的思考只在输入框上方显示一行进度，不进消息流；还没有内容的回复不占一行。工具调用显示为对话里的状态行。
 function emptyBotReply(message: AgentMessage) {
-  return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.report && !message.relay && !message.attachments?.length
+  return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.cancelled && !message.report && !message.relay && !message.attachments?.length
     && !message.parts?.some(part => part.type === "tool" || (part.type === "text" && part.content));
 }
 // bot 每轮只显示最终回复：最后一次工具调用之前的正文是干活过程（模型常把推理写进正文），不进消息流，会话里仍完整保存。
@@ -182,7 +183,7 @@ function copyText(message: AgentMessage) {
   return finalTexts(message).map(part => part.content).join("\n\n");
 }
 // 同轮浏览器调用共用该轮首条浏览器消息底部的画面，原始工具记录仍完整保留。
-const displayedMessages = computed(() => props.messages.filter(message => !emptyBotReply(message) && (browserMessages.value.tools.has(message.id) || message.role === "user" || message.error || message.report || message.attachments?.length ||
+const displayedMessages = computed(() => props.messages.filter(message => !emptyBotReply(message) && (browserMessages.value.tools.has(message.id) || message.role === "user" || message.error || message.cancelled || message.report || message.attachments?.length ||
   !message.parts?.length || message.parts.some(part => part.type !== "tool" || !isBrowserTool(part.tool)))));
 // bot 对话按时间分段：与上一条相隔超过 10 分钟时显示时间。
 const timeGap = 10 * 60000;
@@ -676,6 +677,11 @@ const welcomeSuggestions = [
         white-space: pre-wrap;
         font-size: var(--uiFontBodySm);
         line-height: var(--uiLineBodySm);
+      }
+
+      .messageStatus {
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
       }
 
       .messageError {

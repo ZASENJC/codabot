@@ -21,9 +21,9 @@ export async function* readAgentEvents<T extends { type: string; message?: strin
       if (done) lines.push(pending);
       for (const line of lines) {
         if (!line.trim()) continue;
-        const event = JSON.parse(line) as T;
+        const event = JSON.parse(line) as T | Extract<AgentEvent, { type: "done" }>;
+        if (event.type === "done") { yield event; return; }
         if (event.type === "error") throw new Error(event.message);
-        if (event.type === "done") return;
         yield event;
         signal.throwIfAborted();
       }
@@ -156,7 +156,10 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
       ensureReply();
       reply!.error = event.message;
       finish();
-    } else if (event.type === "done") finish();
+    } else if (event.type === "done") {
+      if (reply && event.cancelled) reply.cancelled = true;
+      finish();
+    }
   }
 
   return { begin, receive, finish };

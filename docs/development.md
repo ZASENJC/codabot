@@ -56,7 +56,7 @@ Windows 安装器负责注册协议；macOS 需要将应用放入 `/Applications
 
 | 层级 | 技术 |
 | --- | --- |
-| 运行时与包管理 | Bun 1.3.14、Bun Workspaces |
+| 运行时与包管理 | Bun 1.4.0、Bun Workspaces |
 | 前端 | Vue 3、Vite、TypeScript、Pinia、Element Plus、Vue Flow |
 | 服务端 | Bun、Express 5、Zod |
 | Agent | Pi Agent SDK、工具插件、Markdown 技能与记忆 |
@@ -82,6 +82,8 @@ bun run dev
 打开 `http://localhost:5173`。独立 Server 默认监听 `3000`，Web 开发服务会代理 API 请求。`dev` 不会自动构建或同步插件，因此首次启动需要上面的 `dev:plugins` 步骤。这组命令用于按需进行源码开发，不是本机测试版本的默认落地方式。
 
 工作台顶部项目选择器通过 `Teleport defer` 挂入同一轮渲染创建的容器；必须等父页面挂载后再解析目标，否则首次进入项目会中断组件更新，导致节点菜单和上传入口停留在初始状态。
+
+文件面板的「快速打开」支持按文件路径或节点名称过滤。结果数随关键词更新；匹配超过 100 项时显示总匹配数，列表展示前 100 项。
 
 工作台、文件和嵌入式 Work 共用工作区顶栏：左侧为项目菜单与工作台选择器，中间为模式切换，右侧为 Agent 入口；选择器仅在画布激活时挂载。顶栏实际高度通过 `--workspaceHeaderHeight` 供文件面板、嵌入式 Work 与画布工具避让，窄窗口换行后同步更新。文件面板不另画顶部分隔线；Work 保留其左侧返回入口，独立打开时维持原布局。
 
@@ -158,6 +160,8 @@ bun run start:server
 然后打开 `http://localhost:3000`。这套命令使用仓库根目录的默认 `data/`；服务首次启动会从构建产物初始化内置节点、工具和技能，并不可逆清理明确的旧供应商设置与专用 `providers` 目录，不读取或打印其中的凭据。迁移到其他目录或机器时，需一并处理运行依赖、配置和工作区，不能只复制 `build/` 就视作完整安装。
 
 独立 Server 采用单进程运行。桌面端复用同一个 `createApp`，在主进程监听系统分配的本机端口。目录选择、原生保存与桌面更新等接口仅由桌面宿主提供。
+
+桌面与安卓的同源下载由 `apps/desktop/web/src/lib/saveFile.ts` 统一拦截。Blob URL 在点击捕获阶段立即开始读取，拿到 Blob 后再打开保存流程，兼容 Markdown 等生产者在 `click()` 返回后立即释放 URL；HTTP 内容仍在用户选址后读取。取消选址不写文件，读取或保存失败继续显示错误。
 
 `createApp` 全局启用 `cors()`（`Access-Control-Allow-Origin: *`），桌面和安卓的本机入口会在外层拒绝跨源请求，独立 Server 没有这层入口。因此服务器工作区目录列表 `/api/workspaces/list` 和所有经 `resolveWorkspace` 的工作区接口（`/api/workspaces/*`、`/api/agent/*`、`/api/ai/media/*`、`/api/ai/music/*`、`/api/ai/generate` 等）统一经 `assertWorkspaceRequest` 要求本应用页面请求（`assertAppRequest`）：`Origin` 或 `Referer` 的主机须与 `Host` 一致，且带 `x-coda-workspace: 1`。设备互联与 Web 接力请求已凭设备凭据鉴权，不受此限。前端新增调用这些接口时须带该请求头；经反向代理部署时须保留原始 `Host`（设置等接口已有同样要求）。2026-11-04 用临时数据目录实测源码独立 Server（`NODE_ENV` 未设置与 `dev` 两种）及安卓本机服务：`Origin: https://evil.example` 的列目录、读文件、读会话与表单 POST 写入均返回 403 且未写入，无来源且无请求头的请求也返回 403；同源页面读写、设备互联（设备凭据）、MCP `appOperation` 以及安卓 WebView 同源读写均返回 200。
 
@@ -244,7 +248,9 @@ npx --yes bun@1.3.14 run typecheck && npx --yes bun@1.3.14 run build:server && n
 
 **Windows x64**
 
-使用 Electrobun 2.0.1。打包需要 NSIS，默认查找 `C:/Program Files (x86)/NSIS/makensis.exe`，可通过 `NSIS_PATH` 指定路径。首次打包会下载并验证微软 WebView2 引导程序。
+使用 Electrobun 2.0.1。打包需要 NSIS，默认查找 `C:/Program Files (x86)/NSIS/makensis.exe`，可通过 `NSIS_PATH` 指定路径。每次打包通过 Windows 自带的 `curl.exe` 下载微软 WebView2 引导程序，逐跳核对官方 HTTPS 域名，并保留 120 秒总时限、16 MiB 上限和微软签名校验，避免 Bun 1.4.0 原生 `fetch` 在微软 CDN 上断连。
+
+开发和构建统一使用 Bun 1.4.0，与 Electrobun 2.0.1 内置的运行时一致。Electrobun 不提供逐项目运行时版本选项，不直接替换 SDK 缓存中的 Bun 文件。Windows 1.4.0 的模型 SSE 断连由 `@coda/server-kit/ai` 的定向 HTTP 兼容分支处理，见该包说明。
 
 ```sh
 bun run build:desktop
@@ -252,6 +258,8 @@ bun run package:desktop
 ```
 
 安装包输出到 `build/desktop/artifacts/coda-<版本>-Setup.exe`。
+
+本地 Windows 定制包默认安装到 `E:\Apps\CodaBot`，安装时仍可选择其他目录；已有安装记录可能优先带出原目录。Windows 桌面助手工作区默认位于安装目录的 `data/coda/`，可通过 `CODA_BOT_HOME` 指定其他位置。该设置不迁移原 `~/Coda` 工作区；设置、插件和 WebView2 状态继续遵循安装目录的数据布局。构建时将 `TEMP`、`TMP`、`BUN_INSTALL_CACHE_DIR`、`HUTCH_HOME` 和 `CARGO_HOME` 指向 E 盘即可将这些工具的缓存与临时文件保存在 E 盘。Windows 系统组件、注册表和系统快捷方式仍由操作系统管理。
 
 **macOS**
 

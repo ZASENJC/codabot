@@ -71,31 +71,25 @@ const quotePowerShell = (value: string) => `'${value.replaceAll("'", "''")}'`;
 let bootstrapperUrl = new URL(process.env.webView2BootstrapperUrl || "https://go.microsoft.com/fwlink/p/?LinkId=2124703");
 const temporary = `${bootstrapper}.tmp.exe`;
 try {
-  const signal = AbortSignal.timeout(120000);
+  const deadline = Date.now() + 120000;
   for (let redirects = 0; ; redirects++) {
     if (bootstrapperUrl.protocol !== "https:" || bootstrapperUrl.username || bootstrapperUrl.password ||
       !["go.microsoft.com", "msedge.sf.dl.delivery.mp.microsoft.com"].includes(bootstrapperUrl.hostname)) {
       throw new Error("WebView2 引导器下载地址必须是微软官方 HTTPS 短链或 CDN 地址。");
     }
-    const response = await fetch(bootstrapperUrl, { signal, redirect: "manual" });
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel();
-      const location = response.headers.get("location");
+    const remaining = Math.ceil((deadline - Date.now()) / 1000);
+    if (remaining <= 0) throw new Error("WebView2 引导器下载超时。");
+    // 与上方 SDK 下载复用 Windows curl，避免 Bun 1.4.0 原生 fetch 在微软 CDN 上断连。
+    // 不使用 --location：每一跳仍先校验微软域名；保留大小、总时限与后续签名校验。
+    const response = await $`curl.exe --silent --show-error --proto =https --max-time ${remaining} --max-filesize 16777216 --output ${temporary} --write-out %{json} ${bootstrapperUrl.href}`.quiet().json();
+    if (response.http_code >= 300 && response.http_code < 400) {
+      const location = response.redirect_url;
       if (!location || redirects >= 5) throw new Error("WebView2 引导器下载重定向无效或次数过多。");
       bootstrapperUrl = new URL(location, bootstrapperUrl);
       continue;
     }
-    if (!response.ok) throw new Error(`WebView2 引导器下载失败：HTTP ${response.status}`);
-    if (!response.body) throw new Error("WebView2 引导器下载内容为空。");
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for await (const chunk of response.body) {
-      size += chunk.byteLength;
-      if (size > 16 * 1024 * 1024) throw new Error("WebView2 引导器超过 16 MiB 下载上限。");
-      chunks.push(chunk);
-    }
-    if (!size) throw new Error("WebView2 引导器下载内容为空。");
-    await write(temporary, Buffer.concat(chunks, size));
+    if (response.http_code < 200 || response.http_code >= 300) throw new Error(`WebView2 引导器下载失败：HTTP ${response.http_code}`);
+    if (!response.size_download) throw new Error("WebView2 引导器下载内容为空。");
     break;
   }
   await $`powershell.exe -NoProfile -NonInteractive -Command ${`

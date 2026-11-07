@@ -65,9 +65,10 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       });
       await u.agent.run({ ...options, profile, providerId: "newApi", cwd, question: questions.context, signal: controller.signal, onCancel: close }, send);
     }
-    send({ type: "done" });
+    send({ type: "done", cancelled: controller.signal.aborted || undefined });
   } catch (error) {
-    send({ type: "error", message: error instanceof Error ? translateError(error) : translateMessage("Coda 运行失败") });
+    send(controller.signal.aborted ? { type: "done", cancelled: true }
+      : { type: "error", message: error instanceof Error ? translateError(error) : translateMessage("Coda 运行失败") });
   } finally {
     clearInterval(heartbeat);
     res.off("close", close);

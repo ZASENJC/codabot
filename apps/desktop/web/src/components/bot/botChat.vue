@@ -102,7 +102,7 @@ async function generateIntro() {
       if (event.type === "text") {
         text += event.delta;
         introState.value = { loading: true, ...parseBotIntro(text) };
-      } else introState.value = { greeting: event.greeting, suggestions: event.suggestions };
+      } else if (event.type === "intro") introState.value = { greeting: event.greeting, suggestions: event.suggestions };
     }
     if (introState.value.loading) throw new Error("没有收到开场推荐，请重试");
     await loadBots();

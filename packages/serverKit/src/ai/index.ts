@@ -3,6 +3,8 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import type { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import type { Context, Message, Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { z } from "zod";
+import { Readable } from "node:stream";
+import { EnvHttpProxyAgent, interceptors, request as httpRequest, type Dispatcher } from "undici/index.js";
 import { createFileTransport, FileRequestLimitError, getUnsupportedFileText, type FileProvider } from "./files";
 import { getRequestFiles, getRequestFileReferences, type RequestFile } from "./requestFiles";
 
@@ -147,6 +149,49 @@ type StreamAiOptions = { requestId?: string; messages?: unknown[]; onDispatch?: 
 // pi-ai 在 Key 为空时直接报错；免 Key 供应商（如本机代理）传占位值通过检查，trackedFetch 发出前删掉 SDK 据此生成的鉴权头。
 const keylessApiKey = "keyless";
 
+function httpProxy(protocol: "http" | "https") {
+  const value = process.env[`${protocol}_proxy`] ?? process.env[`${protocol.toUpperCase()}_PROXY`]
+    ?? process.env.all_proxy ?? process.env.ALL_PROXY ?? "";
+  return /^https?:\/\//i.test(value) ? value : "";
+}
+
+// ACT: Windows Bun 1.4.0 会在 SSE 已返回 200 后丢失响应并报 ECONNRESET。
+// 显式加载 npm 实现，避免裸 undici 被 Bun 映射回原生 fetch；升级运行时并实测后再移除此兼容分支。
+const windowsBunHttpAgent = process.platform === "win32" && process.versions.bun === "1.4.0"
+  ? new EnvHttpProxyAgent({ httpProxy: httpProxy("http"), httpsProxy: httpProxy("https") })
+    .compose(interceptors.decompress({ skipErrorResponses: false }))
+  : undefined;
+
+async function fetchModel(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+  if (!windowsBunHttpAgent) return fetch(input, init);
+  const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+  if (!request.headers.has("accept-encoding")) request.headers.set("accept-encoding", "gzip, deflate, br");
+  const response = await httpRequest(request.url, {
+    method: request.method as Dispatcher.HttpMethod,
+    headers: Object.fromEntries(request.headers),
+    body: typeof init?.body === "string" ? init.body : request.body
+      ? Readable.fromWeb(request.body as unknown as Parameters<typeof Readable.fromWeb>[0]) : null,
+    signal: request.signal,
+    dispatcher: windowsBunHttpAgent,
+  });
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(response.headers)) {
+    if (value !== undefined) for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
+  }
+  // 模型传输不跟随重定向，不向新地址转发鉴权或重发可能已计费的请求。
+  if ([301, 302, 303, 307, 308].includes(response.statusCode) && request.redirect !== "manual") {
+    response.body.on("error", () => {}).destroy();
+    throw new TypeError("模型接口不允许重定向，请配置最终接口地址");
+  }
+  const empty = request.method === "HEAD" || [204, 205, 304].includes(response.statusCode);
+  if (empty) response.body.on("error", () => {}).resume();
+  // Bun 1.4.0 下 Undici fetch 的响应流会吞掉中止/断连通知；使用 Node 流标准适配保留错误与背压。
+  // 桌面宿主同时包含 DOM 与 Node 类型；两份 WHATWG 流声明不一致，但运行时使用同一标准接口。
+  return new Response(empty ? null : Readable.toWeb(response.body) as unknown as ReadableStream<Uint8Array>, {
+    status: response.statusCode, statusText: response.statusText, headers,
+  });
+}
+
 function trackedFetch(apiKey: string, options: StreamAiOptions) {
   return Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     options.onDispatch?.();
@@ -157,7 +202,7 @@ function trackedFetch(apiKey: string, options: StreamAiOptions) {
       headers.delete("x-api-key");
     }
     if (options.requestId) headers.set("Idempotency-Key", options.requestId);
-    const response = await fetch(input, { ...init, headers });
+    const response = await fetchModel(input, { ...init, headers });
     let reason = "";
     if (!response.ok) {
       try {
