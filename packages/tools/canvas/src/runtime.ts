@@ -16,7 +16,7 @@ export const canvasSchemas = {
   }),
   findCanvasNodes: z.strictObject({
     canvasId,
-    query: z.string().max(200).optional(),
+    query: z.string().max(200).optional().describe("节点 ID、名称，或画面上的精确编号，例如 #4；返回的 serial 为画面编号，连线仍使用 id"),
     types: z.array(nodeId).max(20).optional(),
     selectedOnly: z.boolean().optional(),
     cursor,

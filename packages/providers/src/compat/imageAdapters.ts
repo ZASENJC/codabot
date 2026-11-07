@@ -18,6 +18,11 @@ export function assertCompatImageRequest(model: CompatModelSpec, request: ImageR
   if (request.n !== undefined && (!Number.isSafeInteger(request.n) || request.n < 1)) invalid("图片生成数量无效");
   if (request.size !== undefined && model.imageSizes?.length && !model.imageSizes.includes(request.size)) invalid("所选图片尺寸未在模型目录中声明");
   if (request.ratio !== undefined && model.imageRatios?.length && !model.imageRatios.includes(request.ratio)) invalid("所选图片比例未在模型目录中声明");
+  if (request.size && /^\d+x\d+$/.test(request.size) && request.ratio) {
+    const [width, height] = request.size.split("x").map(Number);
+    const [ratioWidth, ratioHeight] = request.ratio.split(":").map(Number);
+    if (!width || !height || !ratioWidth || !ratioHeight || width * ratioHeight !== height * ratioWidth) invalid("图片像素尺寸与比例不一致，请重新选择");
+  }
   if (request.quality !== undefined && model.qualities?.length && !model.qualities.includes(request.quality)) invalid("所选图片画质未在模型目录中声明");
   if (request.outputFormat !== undefined && model.outputFormats?.length && !model.outputFormats.includes(request.outputFormat)) invalid("所选图片格式未在模型目录中声明");
 }
