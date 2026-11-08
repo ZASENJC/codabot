@@ -26,6 +26,7 @@ on:
   workflow_call:
     inputs:
       target:
+        description: 平台名或英文逗号分隔的多个平台，all 为全部
         type: string
         default: all
       ref:
@@ -63,6 +64,12 @@ on:
       commit:
         description: 实际构建的提交
         value: ${{ jobs.prepare.outputs.commit }}
+      targets:
+        description: 实际构建的平台，英文逗号分隔
+        value: ${{ jobs.prepare.outputs.targets }}
+      complete:
+        description: 是否包含全部平台（true / false）
+        value: ${{ jobs.prepare.outputs.complete }}
 
 permissions:
   contents: read
@@ -78,6 +85,8 @@ jobs:
     outputs:
       version: ${{ steps.config.outputs.version }}
       matrix: ${{ steps.config.outputs.matrix }}
+      targets: ${{ steps.config.outputs.targets }}
+      complete: ${{ steps.config.outputs.complete }}
       commit: ${{ steps.checkout.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
@@ -104,15 +113,23 @@ jobs:
             { target: "linuxX64", os: "ubuntu-24.04", platform: "linux", arch: "x64", releaseFolder: "build/desktop/releases/linuxX64" },
             { target: "androidArm64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/mobile/releases" },
           ];
-          const selected = process.env.buildTarget || "all";
-          const include = targets.filter(item => selected === "all" || item.target === selected);
-          if (!include.length) throw new Error(`不支持的构建平台：${selected}`);
+          // 各平台更新链路独立，发布时可只选部分平台。
+          const selected = (process.env.buildTarget || "all").split(",").map(name => name.trim()).filter(Boolean);
+          const unknown = selected.filter(name => name !== "all" && !targets.some(item => item.target === name));
+          if (!selected.length || unknown.length) throw new Error(`不支持的构建平台：${unknown.join(",") || "（空）"}`);
+          const include = targets.filter(item => selected.includes("all") || selected.includes(item.target));
           const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
           const rawRef = (process.env.buildRef ?? "").replace(/^v/, "");
           const refVersion = versionPattern.test(rawRef) ? rawRef : "";
           const version = (process.env.buildVersion?.trim() || refVersion || config.app.version).replace(/^v/, "");
           if (!versionPattern.test(version)) throw new Error("版本号必须为 X.Y.Z 或 X.Y.Z-(dev|alpha|beta|rc).N");
-          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nmatrix=${JSON.stringify({ include })}\n`);
+          const outputs = {
+            version,
+            matrix: JSON.stringify({ include }),
+            targets: include.map(item => item.target).join(","),
+            complete: String(include.length === targets.length),
+          };
+          appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([key, value]) => `${key}=${value}\n`).join(""));
           '
 
   build:

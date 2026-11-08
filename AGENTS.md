@@ -88,6 +88,14 @@
 - `conf` 只在 `src/utils/conf/index.ts` 初始化，使用 `u.conf` 访问。配置保存在数据目录的 `settings.json`（`configFileMode: 0o600`）：开发环境用仓库根目录的 `data/`（已被 Git 忽略）；生产环境用安装目录的 `data/`，Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录。不写入会被更新替换的位置，也不依赖 `process.cwd()`。设置保存为完整覆盖，未经需求不改成合并。工作区写入是进程内单例，不支持多进程并发写入。
 - 验证：先 `bun run routes`，再按改动执行 `bun run typecheck`、`bun run build` 和实际 HTTP 验证；涉及配置的验证使用临时目录。
 
+## 跨平台与桌面发布（详见 `docs/development.md`）
+
+- **单仓单主线**：Windows、macOS、Linux、Android 共用 `dev` 一条主线，不建长期平台分支或平台专属仓库；平台改动用几天内合回的短期功能分支。依赖不兼容时换跨平台依赖、用 `optionalDependencies` + `os` 字段按平台安装，或打补丁（`patchedDependencies`），不为单个平台维护另一份锁文件。
+- **差异收口**：桌面外壳的平台差异（更新、安装卸载、协议注册、开机自启、托盘菜单、窗口样式、原生对话框）按 `apps/desktop/shell/src/platform/<win32|darwin|linux>.ts` 组织，入口按 `process.platform` 选一次，业务流程只调用平台接口；原生辅助程序与安装器只服务对应平台。Server 与 packages 只在系统交互处（查找或启动可执行文件、系统对话框、路径大小写）判断平台，并收在所属模块的单个函数里，能共用的放 `@coda/file` 或 `@coda/server-kit`；前端只经 `@/lib/platform` 判断。已有散落分支在改到该模块时顺带迁移，不单独大改。
+- **默认跨平台写法**：路径一律用 `node:path` 拼接与比较，不手拼分隔符，不假设大小写敏感；子进程用参数数组，不拼 shell 字符串；新依赖须能在 Windows x64、macOS arm64、Linux x64 上安装。
+- **Windows 验证**：本地测试机为 `ssh Windows 构建机`（Windows Server 2025，环境准备见文档）。改动涉及平台分支、原生辅助程序、安装器、打包脚本或新依赖时，在该机检出同一提交，显式运行 `bun install --frozen-lockfile`、`bun run typecheck` 与 Windows 构建，如实报告结果。不在 CI 中新增自动检查入口。
+- **更新链路按平台独立**：同一 R2 主源目录（`coda-updates/desktop`）内，各平台只读写自己前缀 `stable-<平台>-<架构>-*` 的清单、签名、完整包与补丁，补丁基线也按平台读取；Release 工作流的 `targets` 可只发 Windows 或只发 Mac，未选平台的更新文件保持不动。版本号仍全仓唯一且递增，未参与的平台直接跳过该版本；部分平台的发布不设为 GitHub latest，也不同步 GitHub 备源。
+
 ## 本地测试与桌面落地
 
 - 用户要求本地测试跑起来、重新构建或重新安装时，默认先核实本项目实际部署、进程、容器及资源归属，停用并删除原有本地桌面 APP 和本项目本地 Docker 容器（包括原本为本项目测试使用的 Web、S3 容器）；再用当前工作树的最新代码完整构建、安装并启动桌面 APP，验证应用启动、页面和受影响的关键功能。默认不构建或常驻安装 Docker 容器版 APP。
