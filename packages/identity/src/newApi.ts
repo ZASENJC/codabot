@@ -176,15 +176,20 @@ const siteTokenItemSchema = z.object({
   model_limits_enabled: z.boolean().nullish(),
   model_limits: z.string().max(16384).nullish(),
   allow_ips: z.string().max(16384).nullish(),
+  cross_group_retry: z.boolean().nullish(),
   group: z.string().max(256).nullish(),
   groups: z.array(z.string().max(256)).nullish(),
 });
 type SiteTokenItem = z.infer<typeof siteTokenItemSchema>;
 const siteTokenListSchema = z.union([
-  z.object({ items: z.array(siteTokenItemSchema) }),
-  z.array(siteTokenItemSchema).transform(items => ({ items })),
+  z.object({ items: z.array(siteTokenItemSchema), total: z.number().int().nonnegative().nullish() }),
+  z.object({ data: z.array(siteTokenItemSchema), total: z.number().int().nonnegative().nullish() }).transform(({ data, total }) => ({ items: data, total })),
+  z.array(siteTokenItemSchema).transform(items => ({ items, total: undefined })),
 ]);
-const siteTokenKeySchema = z.object({ key: z.string().regex(/^(?:sk-)?[A-Za-z0-9_-]{16,256}$/) });
+const siteTokenKeySchema = z.union([
+  z.object({ key: z.string().regex(/^(?:sk-)?[A-Za-z0-9_-]{16,256}$/) }),
+  z.string().regex(/^(?:sk-)?[A-Za-z0-9_-]{16,256}$/).transform(key => ({ key })),
+]);
 // 任务名必须可精确搜索：NewAPI 的 search 是 LIKE 匹配，禁用通配符与空白。
 const relayTokenNamePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,49}$/;
 
@@ -353,6 +358,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     modelIds: readonly string[],
     options?: {
       strictCatalogMode?: boolean;
+      fullCatalog?: boolean;
       categoryGroups?: Record<string, string[]>;
     },
   ): Promise<{
@@ -361,6 +367,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     catalog?: Pick<SiteModelCatalog, "groups" | "categories" | "categoryGroups" | "unresolvedModels">;
   }> {
     const strictCatalogMode = options?.strictCatalogMode === true;
+    const fullCatalogMode = options?.fullCatalog === true;
     const savedCategoryGroups = options?.categoryGroups ?? {};
     try {
       const { pricingResult, groupsResult } = sources;
@@ -371,8 +378,8 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       const rawCodaGroups = parsedPricing?.success ? parsedPricing.data.coda_usable_groups : undefined;
       const fallbackCodaGroups = parsedGroupsEnvelope?.success ? parsedGroupsEnvelope.data.coda_usable_groups : undefined;
       const configuredCodaGroups = rawCodaGroups ?? fallbackCodaGroups;
-      if (!parsedPricing?.success || parsedPricing.data.data == null || (!strictCatalogMode && parsedPricing.data.data.length === 0)) {
-        if (strictCatalogMode || (configuredCodaGroups != null && configuredCodaGroups.length === 0)) return { modelIds: [] };
+      if (!parsedPricing?.success || parsedPricing.data.data == null || (!strictCatalogMode && !fullCatalogMode && parsedPricing.data.data.length === 0)) {
+        if (strictCatalogMode || fullCatalogMode || (configuredCodaGroups != null && configuredCodaGroups.length === 0)) return { modelIds: [] };
         return { modelIds: [...modelIds] };
       }
       const pricingData = parsedPricing.data;
@@ -396,7 +403,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       const isSubscription = (group: string) => subscriptionSet.has(group) || userGroups[group]?.subscription_only === true;
       const readGroupRatio = (group: string): number | undefined => {
         if (isSubscription(group) || isAutoGroup(group)) return undefined;
-        return readNumericRatio(userGroups[group]?.ratio) ?? groupRatioMap[group];
+        return readNumericRatio(userGroups[group]?.ratio) ?? readNumericRatio(groupRatioMap[group]);
       };
       const readGroupLabel = (group: string): string =>
         userGroups[group]?.desc?.trim() || pricingData.usable_group?.[group]?.trim() || group;
@@ -412,6 +419,128 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           ? [...new Set([...raw.filter(g => g !== "all"), ...knownNonAutoGroups])].filter(g => !isAutoGroup(g))
           : raw.filter(g => !isAutoGroup(g));
       };
+      const resolveCategories = (groups: readonly string[]) => groups.flatMap(group => {
+        const categoryId = assignments[group];
+        const category = categoryId ? categoriesById.get(categoryId) : undefined;
+        return category ? [category] : [];
+      }).sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity));
+
+      if (fullCatalogMode) {
+        const allGroupIds = new Set<string>();
+        for (const raw of [
+          ...Object.keys(groupRatioMap),
+          ...Object.keys(pricingData.usable_group ?? {}),
+          ...Object.keys(userGroups),
+          ...(pricingData.subscription_groups ?? []),
+          ...Object.keys(assignments),
+        ]) {
+          const group = raw.trim();
+          if (group && group !== "all") allGroupIds.add(group);
+        }
+        for (const item of pricingData.data!) {
+          for (const raw of item.enable_groups ?? []) {
+            const group = raw.trim();
+            if (group && group !== "all") allGroupIds.add(group);
+          }
+        }
+        const nonAutoAllGroups = [...allGroupIds].filter(group => !isAutoGroup(group));
+        const expandFullEnableGroups = (item: PricingItem): string[] => {
+          const raw = (item.enable_groups ?? []).map(group => group.trim()).filter(Boolean);
+          return raw.includes("all")
+            ? [...new Set([...raw.filter(g => g !== "all"), ...nonAutoAllGroups])]
+            : [...new Set(raw)];
+        };
+        const groupModels = new Map<string, Set<string>>();
+        for (const id of allGroupIds) groupModels.set(id, new Set());
+
+        const fullModelIds: string[] = [];
+        const result: Record<string, SiteModelMetadata> = {};
+        for (const modelId of modelIds) {
+          fullModelIds.push(modelId);
+          const item = byName.get(modelId);
+          if (!item) {
+            result[modelId] = {
+              category: uncategorizedCategoryName,
+              group: "base",
+              groupLabel: "base",
+              groups: [],
+              pricing: {
+                unsupportedReason: "上游未提供该模型的价格倍率",
+                quotaType: 0,
+                rawQuotaType: null,
+                groupRatio: 1,
+                currency: "积分",
+              },
+            };
+            continue;
+          }
+          const enableGroups = expandFullEnableGroups(item);
+          for (const group of enableGroups) {
+            if (!groupModels.has(group)) groupModels.set(group, new Set());
+            groupModels.get(group)!.add(modelId);
+          }
+          const groupRatios: Record<string, number> = {};
+          for (const group of enableGroups) {
+            const ratio = readGroupRatio(group);
+            if (typeof ratio === "number" && Number.isFinite(ratio) && ratio > 0) {
+              groupRatios[group] = ratio;
+            }
+          }
+          const nonSubNonAuto = enableGroups.filter(group => !isAutoGroup(group) && !isSubscription(group));
+          const primaryGroup = nonSubNonAuto[0] ?? enableGroups[0] ?? "base";
+          const matchedCategories = resolveCategories(enableGroups);
+          const vendor = vendorOf(item);
+          let category = matchedCategories[0]?.name;
+          let categoryOrder = matchedCategories[0]?.order;
+          if (!category && vendor) {
+            const vendorLower = vendor.toLowerCase();
+            const vendorMatched = [...categoriesById.values()]
+              .filter(entry => entry.name.toLowerCase().includes(vendorLower))
+              .sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))[0];
+            if (vendorMatched) {
+              category = vendorMatched.name;
+              categoryOrder = vendorMatched.order;
+            }
+          }
+          result[modelId] = {
+            category: category ?? uncategorizedCategoryName,
+            ...(categoryOrder !== undefined ? { categoryOrder } : {}),
+            group: primaryGroup,
+            groupLabel: primaryGroup === "base" && !allGroupIds.has("base") ? "base" : readGroupLabel(primaryGroup),
+            groups: enableGroups,
+            ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
+            ...(vendor ? { vendor } : {}),
+            pricing: toPricing(item, 1),
+          };
+        }
+        const groups = [...allGroupIds].map(id => {
+          const categoryId = assignments[id];
+          const category = categoryId ? categoriesById.get(categoryId) : undefined;
+          const subscriptionOnly = isSubscription(id);
+          const autoRouting = isAutoGroup(id);
+          const ratio = readGroupRatio(id);
+          return {
+            id,
+            label: readGroupLabel(id),
+            ...(typeof ratio === "number" && Number.isFinite(ratio) ? { ratio } : {}),
+            ...(categoryId ? { categoryId } : {}),
+            ...(category ? { category: category.name, ...(category.order !== undefined ? { categoryOrder: category.order } : {}) } : {}),
+            subscriptionOnly,
+            ...(autoRouting ? { autoRouting: true } : {}),
+            modelIds: [...(groupModels.get(id) ?? [])],
+          };
+        }).sort((left, right) => left.label.localeCompare(right.label, "zh-CN") || left.id.localeCompare(right.id));
+        const categories = [...categoriesById.entries()].map(([id, item]) => ({
+          id,
+          name: item.name,
+          ...(item.order !== undefined ? { order: item.order } : {}),
+        })).sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity) || left.name.localeCompare(right.name, "zh-CN"));
+        return {
+          modelIds: fullModelIds,
+          modelMetadata: result,
+          catalog: { groups, categories, categoryGroups: [], unresolvedModels: [] },
+        };
+      }
 
       if (strictCatalogMode) {
         const allGroupIds = new Set<string>([
@@ -549,6 +678,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             ...(categoryId ? { categoryId } : {}),
             ...(category ? { category: category.name, ...(category.order !== undefined ? { categoryOrder: category.order } : {}) } : {}),
             subscriptionOnly: false,
+            modelIds: [...(groupModels.get(id) ?? [])],
           };
         }).sort((left, right) => left.label.localeCompare(right.label, "zh-CN"));
         const categories = [...categoriesById.entries()].map(([id, item]) => ({
@@ -566,11 +696,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       // 站点租户（siteA/siteB）实时权益展示：沿用原有站点会话分组选择规则。
       const filteredModelIds: string[] = [];
       const result: Record<string, SiteModelMetadata> = {};
-      const resolveCategories = (groups: readonly string[]) => groups.flatMap(group => {
-        const categoryId = assignments[group];
-        const category = categoryId ? categoriesById.get(categoryId) : undefined;
-        return category ? [category] : [];
-      }).sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity));
 
       for (const modelId of modelIds) {
         const item = byName.get(modelId);
@@ -654,7 +779,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         modelIds: filteredModelIds,
         ...(Object.keys(result).length ? { modelMetadata: result } : {}),
       };
-    } catch { return { modelIds: strictCatalogMode ? [] : [...modelIds] }; }
+    } catch { return { modelIds: strictCatalogMode || fullCatalogMode ? [] : [...modelIds] }; }
   }
 
   // 站点自定义货币为积分：1 积分 = 1 美元 = 500000 quota，(quota × 2) ÷ 10^6 精确得到最多 6 位小数。
@@ -884,8 +1009,15 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     return itemKey === rawBridged || itemKey === bridgedApiKey || (Boolean(maskedBridged) && itemKey === maskedBridged);
   }
 
+  function extractTokenGroups(item: SiteTokenItem): string[] {
+    if (Array.isArray(item.groups) && item.groups.length > 0) {
+      return item.groups.map(g => g.trim()).filter(Boolean);
+    }
+    return item.group?.trim() ? [item.group.trim()] : [];
+  }
+
   function matchesSiteGroupToken(item: SiteTokenItem, targetGroup: string, modelId: string): boolean {
-    if (item.status !== 1) return false;
+    if (item.name?.startsWith("ssoGroup:") || item.status !== 1) return false;
     if (item.expired_time !== -1 && item.expired_time * 1000 <= Date.now() + 60_000) return false;
     if (item.unlimited_quota !== true && (typeof item.remain_quota !== "number" || item.remain_quota <= 0)) return false;
     if (typeof item.allow_ips === "string" && item.allow_ips.trim().length > 0) return false;
@@ -894,41 +1026,137 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       if (!allowed.includes(modelId)) return false;
     }
     if (!targetGroup) return true;
-    const groups = Array.isArray(item.groups) && item.groups.length > 0
-      ? item.groups.map(g => g.trim()).filter(Boolean)
-      : (item.group?.trim() ? [item.group.trim()] : []);
+    const groups = extractTokenGroups(item);
     return groups.length === 1 && groups[0] === targetGroup;
   }
 
-  async function readFullSiteTokenKey(credentials: IdentityCredentials, userScope: string, item: SiteTokenItem): Promise<string> {
+  // SSO 独立分组固定令牌：要求启用、固定单组、无限额、无过期、无模型限制、无 IP 限制且不跨组重试。
+  function matchesPersistentGroupToken(item: SiteTokenItem, targetGroup: string): boolean {
+    if (!targetGroup || item.status !== 1) return false;
+    if (item.expired_time !== -1) return false;
+    if (item.unlimited_quota !== true) return false;
+    if (item.model_limits_enabled === true) return false;
+    if (typeof item.model_limits === "string" && item.model_limits.trim().length > 0) return false;
+    if (item.cross_group_retry === true) return false;
+    if (typeof item.allow_ips === "string" && item.allow_ips.trim().length > 0) return false;
+    const groups = extractTokenGroups(item);
+    if (groups.length !== 1 || groups[0] !== targetGroup) return false;
+    if (item.group != null && item.group.trim() !== "" && item.group.trim() !== targetGroup) return false;
+    return true;
+  }
+
+  async function listSiteTokens(credentials: IdentityCredentials): Promise<SiteTokenItem[]> {
+    const pageSize = 100;
+    const maxPages = 20;
+    const allItems: SiteTokenItem[] = [];
+    const seenIds = new Set<number>();
+    for (let pageNo = 1; pageNo <= maxPages; pageNo += 1) {
+      const { data } = await request(`/api/token/?p=${pageNo}&size=${pageSize}`, { credentials, failureStatus: 502 });
+      const page = parse(siteTokenListSchema, data);
+      const previousCount = allItems.length;
+      for (const item of page.items) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          allItems.push(item);
+        }
+      }
+      if (typeof page.total === "number") {
+        if (allItems.length >= page.total) return allItems;
+      } else if (page.items.length < pageSize) {
+        return allItems;
+      }
+      if (allItems.length === previousCount) throw relayFailure("上游令牌分页不完整，无法核实分组密钥", 502);
+    }
+    throw relayFailure("上游令牌分页超过 20 页，无法完整核实分组密钥", 502);
+  }
+
+  async function readFullSiteTokenKey(credentials: IdentityCredentials, userScope: string, item: SiteTokenItem, refresh = false): Promise<string> {
     const cacheKey = `${userScope}:${item.id}`;
     const cached = tokenKeyCache.get(cacheKey);
-    if (cached) return cached;
-    if (credentials.apiKey && bridgedKeyMatchesItem(credentials.apiKey, item.key)) {
+    if (!refresh && cached && (!item.key || bridgedKeyMatchesItem(cached, item.key))) return cached;
+    tokenKeyCache.delete(cacheKey);
+    if (!refresh && credentials.apiKey && bridgedKeyMatchesItem(credentials.apiKey, item.key)) {
       const normalized = credentials.apiKey.startsWith("sk-") ? credentials.apiKey : `sk-${credentials.apiKey}`;
       rememberTokenKey(cacheKey, normalized);
       return normalized;
     }
-    const { data } = await request(`/api/token/${item.id}/key`, { credentials, method: "POST" });
+    const { data } = await request(`/api/token/${item.id}/key`, { credentials, method: "POST", failureStatus: 502 });
     const parsed = parse(siteTokenKeySchema, data);
     const fullKey = parsed.key.startsWith("sk-") ? parsed.key : `sk-${parsed.key}`;
     rememberTokenKey(cacheKey, fullKey);
     return fullKey;
   }
 
-  // 仅支持 sk- 令牌访问 /v1 的站点（如 XPeach）：用系统 accessToken 在 /api/token 按模型所属分组查找或创建对应 sk- 令牌。
+  // 用系统 accessToken 在 /api/token 按分组查找或创建对应 sk- 令牌；persistent=true 时为 SSO 独立分组严格绑定单组无限制令牌。
   async function resolveGroupApiKey(
     credentials: IdentityCredentials,
-    input: { group?: string; modelId: string },
+    input: { group?: string; modelId?: string; persistent?: boolean; persistentName?: string },
   ): Promise<string> {
+    const persistent = input.persistent === true;
     const targetGroup = input.group?.trim() ?? "";
-    const modelId = input.modelId.trim();
+    const modelId = input.modelId?.trim() ?? "";
+    const persistentName = input.persistentName ?? "";
+    if (persistent && (!targetGroup || !/^ssoGroup:[a-f0-9]{32}$/.test(persistentName))) {
+      throw relayFailure("独立计费分组必须指定上游分组及有效的专属令牌名称", 400);
+    }
     const userScope = String(credentials.siteUserId ?? credentials.accessToken);
     return serialize(`groupKey:${userScope}`, async () => {
-      const { data } = await request("/api/token/?p=1&size=100", { credentials });
-      const items = parse(siteTokenListSchema, data).items;
+      let effectiveCredentials = credentials;
+      let items: SiteTokenItem[];
+      try {
+        items = await listSiteTokens(effectiveCredentials);
+      } catch (error) {
+        const status = (error as { status?: number } | undefined)?.status;
+        if (effectiveCredentials.siteUserId === undefined && (status === 401 || status === 403)) {
+          const self = await selfIdentity(effectiveCredentials);
+          if (self.status !== undefined && self.status !== 1) throw relayFailure("账号已停用", 401);
+          effectiveCredentials = { ...effectiveCredentials, siteUserId: self.id };
+          items = await listSiteTokens(effectiveCredentials);
+        } else {
+          throw error;
+        }
+      }
       const hasKnownKey = (item: SiteTokenItem) =>
-        tokenKeyCache.has(`${userScope}:${item.id}`) || bridgedKeyMatchesItem(credentials.apiKey, item.key);
+        tokenKeyCache.has(`${userScope}:${item.id}`) || bridgedKeyMatchesItem(effectiveCredentials.apiKey, item.key);
+      const tokenName = (targetGroup ? `coda:${targetGroup}` : "coda").slice(0, 50);
+
+      if (persistent) {
+        const named = items.filter(item => item.name === persistentName);
+        const matching = named.find(item => matchesPersistentGroupToken(item, targetGroup));
+        if (matching) return readFullSiteTokenKey(effectiveCredentials, userScope, matching, true);
+        if (named.length) throw relayFailure(`专属分组令牌 ${persistentName} 已失效或约束不符，请在上游核对`, 502);
+        const tokenBody = {
+          name: persistentName, expired_time: -1, remain_quota: 0, unlimited_quota: true,
+          model_limits_enabled: false, model_limits: "", allow_ips: "", cross_group_retry: false,
+          group: targetGroup, groups: [targetGroup],
+        };
+        let createError: unknown;
+        let createdItem: SiteTokenItem | undefined;
+        try {
+          const created = await request("/api/token/", { credentials: effectiveCredentials, failureStatus: 400, body: tokenBody });
+          const parsed = siteTokenItemSchema.safeParse(created.data);
+          if (parsed.success) createdItem = parsed.data;
+        } catch (error) {
+          const httpStatus = (error as { httpStatus?: number })?.httpStatus;
+          if (httpStatus && httpStatus >= 400 && httpStatus < 500 && ![408, 409, 429].includes(httpStatus)) throw error;
+          createError = error;
+        }
+        // 创建结果未知时只读核实精确名称，不重发创建，也不改写其他分组或站点令牌。
+        const refreshed = await listSiteTokens(effectiveCredentials).catch(error => {
+          if (!createError) throw error;
+          throw relayFailure("无法核实专属分组令牌的创建结果", 502, { cause: new AggregateError([createError, error]), pendingRelayName: persistentName });
+        });
+        const verified = refreshed.find(item => item.name === persistentName && matchesPersistentGroupToken(item, targetGroup));
+        if (verified) return readFullSiteTokenKey(effectiveCredentials, userScope, verified, true);
+        // ACT: 只清理创建响应明确归属本次的异常 ID；仅在列表中新出现的同名项可能来自并发创建，保留给管理员核对。
+        if (createdItem?.name === persistentName && !matchesPersistentGroupToken(createdItem, targetGroup)
+          && !items.some(item => item.id === createdItem.id)) {
+          await request(`/api/token/${createdItem.id}`, { credentials: effectiveCredentials, method: "DELETE", failureStatus: 502 });
+        }
+        if (createError) throw createError;
+        throw relayFailure("站点未能确认指定名称与固定分组约束的访问密钥", 502);
+      }
+
       const matching = items
         .filter(item => matchesSiteGroupToken(item, targetGroup, modelId))
         .sort((left, right) => {
@@ -940,10 +1168,9 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           return score(right) - score(left) || right.id - left.id;
         });
       if (matching[0]) {
-        return readFullSiteTokenKey(credentials, userScope, matching[0]);
+        return readFullSiteTokenKey(effectiveCredentials, userScope, matching[0]);
       }
 
-      const tokenName = (targetGroup ? `coda:${targetGroup}` : "coda").slice(0, 50);
       const tokenBody = {
         name: tokenName,
         expired_time: -1,
@@ -956,14 +1183,14 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       };
       let targetToken: SiteTokenItem | undefined;
       try {
-        const created = await request("/api/token/", { credentials, failureStatus: 400, body: tokenBody });
+        const created = await request("/api/token/", { credentials: effectiveCredentials, failureStatus: 400, body: tokenBody });
         const parsedCreated = siteTokenItemSchema.safeParse(created.data);
         if (parsedCreated.success) targetToken = parsedCreated.data;
       } catch (error) {
         const codaExisting = items.find(item => (item.name ?? "").startsWith("coda"));
         if (!codaExisting) throw error;
         const updated = await request("/api/token/", {
-          credentials,
+          credentials: effectiveCredentials,
           method: "PUT",
           failureStatus: 400,
           body: { id: codaExisting.id, status: 1, ...tokenBody },
@@ -972,11 +1199,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         targetToken = parsedUpdated.success ? parsedUpdated.data : { ...codaExisting, status: 1, ...tokenBody };
       }
       if (!targetToken) {
-        const refreshed = parse(siteTokenListSchema, (await request("/api/token/?p=1&size=100", { credentials })).data).items;
+        const refreshed = await listSiteTokens(effectiveCredentials);
         targetToken = refreshed.find(item => matchesSiteGroupToken(item, targetGroup, modelId));
       }
       if (!targetToken) throw relayFailure("站点未能创建对应分组的访问密钥", 502);
-      return readFullSiteTokenKey(credentials, userScope, targetToken);
+      return readFullSiteTokenKey(effectiveCredentials, userScope, targetToken);
     });
   }
 
@@ -1166,8 +1393,8 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       }
       const credentials: IdentityCredentials = { accessToken, expiresAt: Date.now() + 60 * 60 * 1000 };
       const [selfReply, modelsReply, pricingResult, groupsResult] = await Promise.all([
-        request("/api/user/self", { credentials }),
-        request("/api/user/models", { credentials }),
+        request("/api/user/self", { credentials, failureStatus: 502 }),
+        request("/api/user/models", { credentials, failureStatus: 502 }),
         send("/api/pricing", { credentials }),
         send("/api/user/self/groups", { credentials }),
       ]);
@@ -1193,13 +1420,14 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       if (!groupsResult.data || typeof groupsResult.data !== "object" || Array.isArray(groupsResult.data)) {
         throw Object.assign(new Error("上游未提供完整的模型定价与分组数据"), { status: 502 });
       }
-      const availableModelIds = parse(userModelsSchema, modelsReply.data);
+      const availableModelIds = [...new Set(parse(userModelsSchema, modelsReply.data))];
       const resolved = await resolveModelMetadata(
         { pricingResult, groupsResult },
         undefined,
-        [...new Set(availableModelIds)],
+        availableModelIds,
         {
-          strictCatalogMode: true,
+          strictCatalogMode: options?.fullCatalog !== true,
+          fullCatalog: options?.fullCatalog === true,
           categoryGroups: options?.categoryGroups,
         },
       );

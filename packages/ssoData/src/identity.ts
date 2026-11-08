@@ -1,6 +1,6 @@
 import { createIdentityService } from "@coda/identity/service";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
-import { resolveTokenPricing } from "@coda/identity/billingExpr";
+import { compileBillingExpr, resolveTokenPricing } from "@coda/identity/billingExpr";
 import { getDirectMusicCapabilities, type MusicModelCapabilities } from "@coda/music";
 import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import type {
@@ -11,7 +11,7 @@ import type {
   SiteModelPricing,
   TenantId,
 } from "@coda/identity/types";
-import { formatQuotaToPoints } from "@coda/billing";
+import { formatQuotaToPoints, scaleExactDecimalRate } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
 
@@ -22,31 +22,35 @@ function scaleRates<T extends Record<string, number | undefined>>(rates: T, scal
 
 function codaPricing(row: {
   billingMode: "tokens" | "perCall" | "perSecond";
-  pricingGroupRatio: number | null;
+  billingGroupRatio: number | null;
   pricingModelRatio: number | null;
   pricingModelPrice: number | null;
   pricingBillingExpr: string | null;
+  pricingInputPer1mText?: string | null;
+  pricingOutputPer1mText?: string | null;
+  pricingPerCallText: string | null;
   pricingPointsPerUsd: string | null;
 }): SiteModelPricing {
   const scale = Number(row.pricingPointsPerUsd ?? 1) || 1;
   const common = {
     currency: "积分",
-    ...(row.pricingGroupRatio !== null && row.pricingGroupRatio !== undefined ? { groupRatio: Number(row.pricingGroupRatio) } : {}),
+    ...(row.billingGroupRatio !== null && row.billingGroupRatio !== undefined ? { groupRatio: Number(row.billingGroupRatio) } : {}),
   };
   if (row.billingMode === "perCall") {
-    // 无上游按次单价的按次模型由 model_ratio 折算：每次 model_ratio ÷ 500。
-    const callUsd = row.pricingModelPrice ?? (row.pricingModelRatio !== null && row.pricingModelRatio !== undefined ? Number(row.pricingModelRatio) / 500 : null);
-    return {
-      quotaType: 1,
-      ...common,
-      ...(callUsd !== null ? { callPrice: Number((Number(callUsd) * scale).toPrecision(12)) } : {}),
-    };
+    // 精确基础价已包含积分换算，也覆盖 fixed 表达式，展示与预扣使用同一价格。
+    return { quotaType: 1, ...common, callPrice: Number(row.pricingPerCallText) };
   }
   let tokenPrices: SiteModelPricing["tokenPrices"];
   try {
     if (row.pricingBillingExpr) {
       const { base, longContext, timeBased } = resolveTokenPricing(row.pricingBillingExpr);
       tokenPrices = { ...scaleRates(base, scale), ...(longContext ? { longContext: scaleRates(longContext, scale) } : {}), ...(timeBased ? { timeBased } : {}) };
+    } else if (row.pricingInputPer1mText && row.pricingOutputPer1mText) {
+      const input = Number(row.pricingInputPer1mText);
+      const output = Number(row.pricingOutputPer1mText);
+      if (Number.isFinite(input) && input > 0 && Number.isFinite(output) && output > 0) {
+        tokenPrices = { input, output };
+      }
     }
   } catch {
     tokenPrices = undefined;
@@ -206,19 +210,48 @@ export function createSessionAccess({
         ` as Promise<{ balance: string }[]>,
         database.sql`
           SELECT mp."modelId", mp."label", mp."mediaType", mp."billingMode", mp."defaultMaxTokens", mp."specs",
-                 mp."pricingCategory", mp."pricingGroup", mp."pricingGroupRatio",
-                 mp."pricingModelRatio", mp."pricingModelPrice", mp."pricingBillingExpr", mp."pricingPointsPerUsd"::text AS "pricingPointsPerUsd",
-                 mp."pricingSyncStatus"
+                 mp."pricingCategory", mp."pricingModelRatio", mp."pricingModelPrice", mp."pricingBillingExpr",
+                 mp."pricingInputPer1mText", mp."pricingOutputPer1mText", mp."pricingPerCallText",
+                 mp."pricingPointsPerUsd"::text AS "pricingPointsPerUsd", mp."pricingSyncStatus",
+                 bg."id" AS "billingGroupId", bg."label" AS "billingGroupLabel", bg."ratio" AS "billingGroupRatio",
+                 bg."sourceChannelId", bg."upstreamGroupId", bg."sealedApiKey",
+                 bg."credentialRevision"::text AS "credentialRevision",
+                 bg."bindingRevision"::text AS "bindingRevision",
+                 bg."syncStatus" AS "groupSyncStatus",
+                 bg."conflictModelIds",
+                 cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt"
           FROM "modelPrices" mp
+          JOIN "pricingSyncState" ps ON ps."id" = 1
+          JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
+          JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
+          JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+          JOIN "channels" c ON c."id" = bg."sourceChannelId"
+          JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
           WHERE mp."enabled" = true
             AND mp."pricingSyncStatus" IN ('synced', 'stale')
-            AND mp."pricingSourceChannelId" = (SELECT "sourceChannelId" FROM "pricingSyncState" WHERE "id" = 1)
+            AND mp."pricingSourceChannelId" = ps."sourceChannelId"
             AND mp."pricingSyncedAt" IS NOT NULL
             AND mp."billingMode" IN ('tokens', 'perCall')
-            AND EXISTS (
-              SELECT 1 FROM "channels" c
-              WHERE c."enabled" = true AND c."models" ? mp."modelId"
-            )
+            AND mp."billingGroupReason" IS NULL
+            AND pc."enabled" = true
+            AND pcc."lastSuccessAt" IS NOT NULL
+            AND pcc."syncStatus" IN ('synced', 'stale')
+            AND ps."catalogSourceRevision" = pcc."sourceRevision"
+            AND bg."ratio" > 0
+            AND bg."ratio" <= 1000
+            AND bg."upstreamGroupId" IS NOT NULL
+            AND length(bg."upstreamGroupId") > 0
+            AND bg."sealedApiKey" IS NOT NULL
+            AND length(bg."sealedApiKey") > 0
+            AND bg."syncStatus" IN ('synced', 'stale')
+            AND jsonb_typeof(bg."conflictModelIds") = 'array'
+            AND NOT (bg."conflictModelIds" ? mp."modelId")
+            AND bg."credentialRevision" IS NOT NULL
+            AND bg."credentialRevision" = cc."sourceRevision"
+            AND bg."bindingRevision" >= 1
+            AND cc."lastSuccessAt" IS NOT NULL
+            AND cc."syncStatus" IN ('synced', 'stale')
+            AND c."enabled" = true
           ORDER BY mp."modelId" ASC
         ` as Promise<{
           modelId: string;
@@ -228,20 +261,83 @@ export function createSessionAccess({
           defaultMaxTokens: number;
           specs: Record<string, unknown>;
           pricingCategory: string | null;
-          pricingGroup: string | null;
-          pricingGroupRatio: number | null;
           pricingModelRatio: number | null;
           pricingModelPrice: number | null;
           pricingBillingExpr: string | null;
+          pricingInputPer1mText: string | null;
+          pricingOutputPer1mText: string | null;
+          pricingPerCallText: string | null;
           pricingPointsPerUsd: string | null;
           pricingSyncStatus: string;
+          billingGroupId: string;
+          billingGroupLabel: string;
+          billingGroupRatio: number | null;
+          sourceChannelId: string;
+          upstreamGroupId: string;
+          sealedApiKey: string;
+          credentialRevision: string;
+          bindingRevision: string;
+          groupSyncStatus: string;
+          conflictModelIds: unknown;
+          catalogRevision: string;
+          catalogSyncStatus: string;
+          lastSuccessAt: Date | null;
         }[]>,
         database.sql`SELECT "status" FROM "users" WHERE "id" = ${session.userId}::uuid` as Promise<{ status: string }[]>,
       ]);
+      const validGroupCache = new Map<string, boolean>();
+      const routableRows = priceRows.filter(row => {
+        if (!Array.isArray(row.conflictModelIds) || row.conflictModelIds.includes(row.modelId)) {
+          return false;
+        }
+        const ratio = Number(row.billingGroupRatio);
+        if (!row.pricingPointsPerUsd) return false;
+        if (row.billingMode === "tokens") {
+          if (!row.pricingBillingExpr || !scaleExactDecimalRate(row.pricingInputPer1mText, ratio)
+            || !scaleExactDecimalRate(row.pricingOutputPer1mText, ratio)) return false;
+          try { compileBillingExpr(row.pricingBillingExpr); }
+          catch { return false; }
+        } else if (!scaleExactDecimalRate(row.pricingPerCallText, ratio)) {
+          return false;
+        }
+        const groupKey = row.billingGroupId.toLowerCase();
+        const cached = validGroupCache.get(groupKey);
+        if (cached !== undefined) return cached;
+        const bindingRevNum = Number(row.bindingRevision);
+        if (
+          !Number.isFinite(ratio) ||
+          ratio <= 0 ||
+          ratio > 1000 ||
+          !row.sourceChannelId ||
+          !row.upstreamGroupId?.trim() ||
+          !row.sealedApiKey ||
+          !row.credentialRevision ||
+          !row.bindingRevision ||
+          !Number.isSafeInteger(bindingRevNum) ||
+          bindingRevNum < 1 ||
+          row.credentialRevision !== row.catalogRevision ||
+          !["synced", "stale"].includes(row.groupSyncStatus) ||
+          !["synced", "stale"].includes(row.catalogSyncStatus) ||
+          !row.lastSuccessAt
+        ) {
+          validGroupCache.set(groupKey, false);
+          return false;
+        }
+        try {
+          const aad = `billingGroup:${groupKey}:${row.sourceChannelId.toLowerCase()}:${row.upstreamGroupId}`;
+          const apiKey = database.unseal<string>(row.sealedApiKey, aad);
+          const ok = typeof apiKey === "string" && apiKey.trim().length > 0;
+          validGroupCache.set(groupKey, ok);
+          return ok;
+        } catch {
+          validGroupCache.set(groupKey, false);
+          return false;
+        }
+      });
       const protocolByMediaType = {
         text: "openaiChatCompletions", image: "openaiImages", video: "newApiVideoAsync", audio: "openaiSpeech", music: "newApiMusicAsync",
       } as const;
-      const modelMetadata: Record<string, SiteModelMetadata> = Object.fromEntries(priceRows.map(row => {
+      const modelMetadata: Record<string, SiteModelMetadata> = Object.fromEntries(routableRows.map(row => {
         const { specPricing: _specPricing, ...publicSpecs } = row.specs;
         const type = row.mediaType === "music" ? "audio" : row.mediaType;
         const protocol = protocolByMediaType[row.mediaType];
@@ -252,8 +348,10 @@ export function createSessionAccess({
           : compat.type === type && compat.protocol === protocol ? compat : {};
         const declaredMusic = publicSpecs.music as MusicModelCapabilities | undefined;
         return [row.modelId, {
-          ...(row.pricingCategory ? { category: row.pricingCategory } : {}),
-          ...(row.pricingGroup ? { group: row.pricingGroup, groups: [row.pricingGroup] } : {}),
+          // 客户端按 category 聚合列表；Coda 的展示分类与计费分组使用同一本地名称。
+          category: row.billingGroupLabel,
+          group: row.billingGroupLabel,
+          groups: [row.billingGroupLabel],
           pricing: codaPricing(row),
           modelSpec: {
             ...defaults,
@@ -276,7 +374,7 @@ export function createSessionAccess({
       return {
         status: active ? "active" : "disabled",
         plan: { code: "codaPoints", name: "Coda Bot 积分账户" },
-        modelIds: priceRows.map(row => row.modelId),
+        modelIds: routableRows.map(row => row.modelId),
         modelMetadata,
         quota: { unit: "积分", remaining: formatQuotaToPoints(balance), resetAt: null },
         manageUrl: `${sites.ssoOrigin}/sso/`,

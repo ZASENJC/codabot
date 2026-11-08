@@ -53,6 +53,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
         maxResponseBytes: 20 * 1024 * 1024,
         requestId,
         usageId: hold.usageId,
+        priceSnapshot: hold.priceSnapshot,
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
@@ -254,6 +255,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
         requestId,
         usageId: hold.usageId,
         mediaType: "audio",
+        priceSnapshot: hold.priceSnapshot,
         resolvedSiteTarget,
       });
     } catch (error) {

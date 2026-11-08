@@ -79,6 +79,25 @@ export type ModelPriceRecord = {
   pricingBillingExpr?: string | null;
   pricingSyncStatus?: "manual" | "synced" | "stale" | "unsupported" | "missing";
   pricingSyncReason?: string | null;
+  billingGroupId?: string | null;
+  billingGroupLabel?: string | null;
+  billingGroupRatio?: number | null;
+  billingGroupReason?: string | null;
+  sourceChannelId?: string | null;
+  upstreamGroupId?: string | null;
+  credentialRevision?: string | null;
+  bindingRevision?: string | null;
+};
+
+export type PriceRoutingSnapshot = {
+  billingGroupId: string;
+  sourceChannelId: string;
+  upstreamGroupId: string;
+  credentialRevision: string;
+  bindingRevision: string;
+  baseUrl?: string;
+  downloadOrigins?: string[];
+  sealedApiKey?: string;
 };
 
 export type ExactPricingSnapshot = {
@@ -120,6 +139,7 @@ export type PriceSnapshot = {
   // 仅审计：网关从实际转发给上游的请求体提取的分辨率与输入素材类型，不参与计价分支。
   requested?: RequestedMedia;
   exactPricing?: ExactPricingSnapshot;
+  routing?: PriceRoutingSnapshot;
 };
 
 export type RequestedMedia = { resolution?: string; inputMedia: ("image" | "video" | "audio")[] };
@@ -202,6 +222,65 @@ export function parseExactDecimalRate(raw: string | undefined): { num: bigint; s
   if (!digits) return null;
   const num = BigInt(digits);
   return num > 0n ? { num, scale: fracPart.length } : null;
+}
+
+export function parseDecimalRatio(raw: number | string | undefined): { num: bigint; scale: number } | null {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+  } else if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = String(raw).trim().toLowerCase();
+  const match = /^([0-9]+)(?:\.([0-9]+))?(?:e([+-]?[0-9]+))?$/.exec(trimmed);
+  if (!match) return null;
+  const intPart = match[1]!;
+  const fracPart = match[2] ?? "";
+  const exp = match[3] ? Number(match[3]) : 0;
+  if (!Number.isSafeInteger(exp) || Math.abs(exp) > 100) return null;
+  const digits = (intPart + fracPart).replace(/^0+/, "");
+  if (!digits) return null;
+  let num = BigInt(digits);
+  let scale = fracPart.length - exp;
+  if (scale < 0) {
+    num *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  return num > 0n && scale <= 48 ? { num, scale } : null;
+}
+
+export function formatExactDecimalRate(num: bigint, scale: number): string | null {
+  if (num <= 0n || scale < 0 || scale > 48) return null;
+  let currentNum = num;
+  let currentScale = scale;
+  while (currentScale > 0 && currentNum % 10n === 0n) {
+    currentNum /= 10n;
+    currentScale -= 1;
+  }
+  const digits = currentNum.toString();
+  if (currentScale === 0) return digits;
+  if (digits.length <= currentScale) {
+    return `0.${"0".repeat(currentScale - digits.length)}${digits}`;
+  }
+  const splitIdx = digits.length - currentScale;
+  return `${digits.slice(0, splitIdx)}.${digits.slice(splitIdx)}`;
+}
+
+// 基础价格（已乘 pointsPerUsd、不含组倍率）精确乘一次本地分组 ratio，输出十进制积分费率文本与向上取整的 quota 整数字符串。
+export function scaleExactDecimalRate(
+  rawRate: string | null | undefined,
+  ratio: number | string | undefined,
+): { text: string; quota: string } | null {
+  const base = parseExactDecimalRate(rawRate ?? undefined);
+  const mult = parseDecimalRatio(ratio);
+  if (!base || !mult) return null;
+  const num = base.num * mult.num;
+  const scale = base.scale + mult.scale;
+  const text = formatExactDecimalRate(num, scale);
+  if (!text) return null;
+  const den = 10n ** BigInt(scale);
+  const quotaVal = (num * quotaPerPoint + den - 1n) / den;
+  if (quotaVal <= 0n || quotaVal > maxPostgresBigInt) return null;
+  return { text, quota: quotaVal.toString() };
 }
 
 export type SnapshotUsage = {

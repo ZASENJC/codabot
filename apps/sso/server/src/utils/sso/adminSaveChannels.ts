@@ -1,40 +1,146 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { uncategorizedCategoryName } from "@coda/identity/newApi";
+import type { SiteModelCatalog } from "@coda/identity/types";
 import type { SsoDatabase } from "@/utils/sso/database";
 import { assertHttpsOrLoopbackOrigin } from "@/utils/sso/database";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
-import { channelSaveSchema, defaultPointsPerUsd, pricingSourceActionSchema, sameStringSet } from "@/utils/sso/adminSchemas";
+import { channelSaveSchema, channelSyncSchema, defaultPointsPerUsd, pricingSourceActionSchema } from "@/utils/sso/adminSchemas";
 import type { AdminContext, AdminSaveInput, AdminChannelSaveInput } from "@/utils/sso/adminContext";
-import { normalizeCategoryGroups, readPricingSyncSummary } from "@/utils/sso/adminCatalog";
+import { formatChannelCatalogView, readPricingSyncSummary, recomputeModelBillingGroupsInTx } from "@/utils/sso/adminCatalog";
 import { verifyAdminActor, writeAudit } from "@/utils/sso/adminActor";
+import { lockAdminWrite } from "@/utils/sso/adminSyncShared";
 import type { AdminPricingSync } from "@/utils/sso/adminPricingSync";
 
-// 模型、渠道与全局定价来源的管理写入。
-export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, syncDefaultPricingSource }: AdminPricingSync) {
+// 模型、渠道、单渠道目录刷新与全局基础定价来源的管理写入。
+export function createAdminSaveChannels(ctx: AdminContext, pricingSync: AdminPricingSync) {
   const { database, sql } = ctx;
+  const { saveModelInTx, syncChannelCatalog, syncDefaultPricingSource } = pricingSync;
 
-  async function savePricingAction(session: SsoAuthenticatedSession, pricingAction: z.infer<typeof pricingSourceActionSchema>, ip: string) {
+  async function readChannelItem(sqlOrTx: SsoDatabase["sql"], rawChannelId: string) {
+    const channelId = rawChannelId.toLowerCase();
+    const rows = await sqlOrTx`
+      SELECT c."id", c."name", c."baseUrl", c."sealedAccessToken", c."models",
+             c."downloadOrigins", c."enabled", c."createdAt", c."updatedAt",
+             (ps."sourceChannelId" = c."id") AS "isPricingSource",
+             cc."catalog", cc."syncStatus" AS "catalogSyncStatus",
+             cc."lastAttemptAt" AS "catalogLastAttemptAt",
+             cc."lastSuccessAt" AS "catalogLastSuccessAt",
+             cc."lastError" AS "catalogLastError"
+      FROM "channels" c
+      LEFT JOIN "pricingSyncState" ps ON ps."id" = 1
+      LEFT JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+      WHERE c."id" = ${channelId}::uuid
+    ` as {
+      id: string;
+      name: string;
+      baseUrl: string;
+      sealedAccessToken: string | null;
+      models: string[];
+      downloadOrigins: string[];
+      enabled: boolean;
+      createdAt: Date;
+      updatedAt: Date;
+      isPricingSource: boolean | null;
+      catalog: SiteModelCatalog | null;
+      catalogSyncStatus: string | null;
+      catalogLastAttemptAt: Date | null;
+      catalogLastSuccessAt: Date | null;
+      catalogLastError: string | null;
+    }[];
+    const r = rows[0];
+    if (!r) return null;
+    let accessTokenLast4 = "";
+    if (r.sealedAccessToken) {
+      try {
+        const rawToken = database.unseal<string>(r.sealedAccessToken, `channelAccess:${r.id.toLowerCase()}`);
+        accessTokenLast4 = rawToken.slice(-4);
+      } catch {
+        accessTokenLast4 = "invalid";
+      }
+    }
+    const catalog = formatChannelCatalogView({
+      enabled: r.enabled,
+      models: r.models,
+      catalog: r.catalog,
+      syncStatus: r.catalogSyncStatus,
+      lastAttemptAt: r.catalogLastAttemptAt,
+      lastSuccessAt: r.catalogLastSuccessAt,
+      lastError: r.catalogLastError,
+    });
+    const models = r.catalog && Array.isArray(r.catalog.availableModelIds)
+      ? r.catalog.availableModelIds
+      : (Array.isArray(r.models) ? r.models : []);
+    return {
+      id: r.id.toLowerCase(),
+      name: r.name,
+      baseUrl: r.baseUrl,
+      accessTokenLast4,
+      models,
+      downloadOrigins: Array.isArray(r.downloadOrigins) ? r.downloadOrigins : [],
+      enabled: r.enabled,
+      isPricingSource: Boolean(r.isPricingSource),
+      catalog,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    };
+  }
+
+  async function saveChannelCatalogAction(
+    session: SsoAuthenticatedSession,
+    channelSync: z.infer<typeof channelSyncSchema>,
+    ip: string,
+  ) {
+    const channelId = channelSync.id.toLowerCase();
+    await syncChannelCatalog(channelId, {
+      force: true,
+      throwOnBusy: true,
+      session,
+      ip,
+    });
+    const [channelItem, summary] = await Promise.all([
+      readChannelItem(sql, channelId),
+      readPricingSyncSummary(sql),
+    ]);
+    if (!channelItem) {
+      throw Object.assign(new Error("上游渠道不存在"), { status: 404 });
+    }
+    return {
+      ...channelItem,
+      channel: channelItem,
+      pricingSync: summary,
+    };
+  }
+
+  async function savePricingAction(
+    session: SsoAuthenticatedSession,
+    pricingAction: z.infer<typeof pricingSourceActionSchema>,
+    ip: string,
+  ) {
     const actionMeta = await sql.begin(async tx => {
-      await tx`SELECT pg_advisory_xact_lock(hashtext('ssoAdmin:write'))`;
+      await lockAdminWrite(tx);
       const { actorId } = await verifyAdminActor(tx, session, true);
       await tx`INSERT INTO "pricingSyncState" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
       const stateRows = await tx`
-          SELECT "sourceChannelId", "pointsPerUsd"::text AS "pointsPerUsd",
-                 "categoryGroups", "categories",
-                 "sourceRevision"::text AS "sourceRevision", "syncStatus"
-          FROM "pricingSyncState"
-          WHERE "id" = 1
-          FOR UPDATE
-        ` as {
+        SELECT "sourceChannelId", "pointsPerUsd"::text AS "pointsPerUsd",
+               "sourceRevision"::text AS "sourceRevision", "syncStatus",
+               "leaseOwner", "leaseExpiresAt"
+        FROM "pricingSyncState"
+        WHERE "id" = 1
+        FOR UPDATE
+      ` as {
         sourceChannelId: string | null;
         pointsPerUsd: string;
-        categoryGroups: unknown;
-        categories: { id: string; name: string }[] | null;
         sourceRevision: string;
         syncStatus: string;
+        leaseOwner: string | null;
+        leaseExpiresAt: Date | null;
       }[];
       const prev = stateRows[0]!;
+      const nowMs = Date.now();
+      if (prev.leaseOwner && prev.leaseExpiresAt && prev.leaseExpiresAt.getTime() > nowMs) {
+        throw Object.assign(new Error("全局定价同步正在执行中，请稍后再试"), { status: 409 });
+      }
+
       const prevSourceChannelId = prev.sourceChannelId ? prev.sourceChannelId.toLowerCase() : null;
       const nextSourceChannelId = pricingAction.action === "setPricingSource"
         ? (pricingAction.sourceChannelId ? pricingAction.sourceChannelId.toLowerCase() : null)
@@ -43,39 +149,10 @@ export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, sync
       const nextPointsPerUsd = pricingAction.action === "setPricingSource"
         ? pricingAction.pointsPerUsd
         : String(prev.pointsPerUsd ?? defaultPointsPerUsd);
-      const prevCategoryGroups = normalizeCategoryGroups(prev.categoryGroups);
-      const nextCategoryGroups = pricingAction.action === "setPricingSource" && pricingAction.categoryGroups !== undefined
-        ? normalizeCategoryGroups(pricingAction.categoryGroups)
-        : (pricingAction.action === "setPricingSource" && sourceChannelSwitched ? {} : prevCategoryGroups);
-      if (pricingAction.action === "setPricingSource" && prevSourceChannelId) {
-        const sourceChanged = sourceChannelSwitched || String(prev.pointsPerUsd ?? defaultPointsPerUsd) !== nextPointsPerUsd;
-        const changedCategoryIds = [...new Set([...Object.keys(prevCategoryGroups), ...Object.keys(nextCategoryGroups)])]
-          // 键缺失（默认）与空数组（明确不启用）语义不同，视为变化。
-          .filter(id => !(id in prevCategoryGroups && id in nextCategoryGroups && sameStringSet(prevCategoryGroups[id]!, nextCategoryGroups[id]!)));
-        if (sourceChanged) {
-          await tx`
-              UPDATE "modelPrices"
-              SET "pricingSyncStatus" = 'missing',
-                  "pricingSyncReason" = '全局定价来源配置已变更，等待重新同步', "updatedAt" = now()
-              WHERE "pricingSourceChannelId" = ${prevSourceChannelId}::uuid
-                AND "pricingSyncStatus" IN ('synced', 'stale')
-            `;
-        } else if (changedCategoryIds.length) {
-          // 只下线计费分组选择发生变化的分类；pricingCategory 保存分类名，空串键对应未分类分组。
-          const names = new Map((Array.isArray(prev.categories) ? prev.categories : []).map(item => [item.id, item.name]));
-          const changedNames = changedCategoryIds.map(id => id ? names.get(id) : uncategorizedCategoryName).filter((name): name is string => Boolean(name));
-          if (changedNames.length) {
-            await tx`
-                UPDATE "modelPrices"
-                SET "pricingSyncStatus" = 'missing',
-                    "pricingSyncReason" = '分类计费分组已变更，等待重新同步', "updatedAt" = now()
-                WHERE "pricingSourceChannelId" = ${prevSourceChannelId}::uuid
-                  AND "pricingSyncStatus" IN ('synced', 'stale')
-                  AND COALESCE("pricingCategory", ${uncategorizedCategoryName}) IN (SELECT jsonb_array_elements_text(${changedNames}::jsonb))
-              `;
-          }
-        }
-      }
+
+      const sourceChanged =
+        pricingAction.action === "setPricingSource" &&
+        (sourceChannelSwitched || String(prev.pointsPerUsd ?? defaultPointsPerUsd) !== nextPointsPerUsd);
 
       if (pricingAction.action === "syncPricingNow" && !nextSourceChannelId) {
         throw Object.assign(new Error("请先选择一个已配置访问令牌的上游渠道作为默认定价来源"), { status: 400 });
@@ -83,51 +160,76 @@ export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, sync
 
       if (nextSourceChannelId) {
         const chRows = await tx`
-            SELECT "id", "name", "enabled", "sealedAccessToken"
-            FROM "channels"
-            WHERE "id" = ${nextSourceChannelId}::uuid
-            FOR SHARE
-          ` as { id: string; name: string; enabled: boolean; sealedAccessToken: string | null }[];
+          SELECT "id", "name", "enabled", "sealedAccessToken"
+          FROM "channels"
+          WHERE "id" = ${nextSourceChannelId}::uuid
+          FOR SHARE
+        ` as { id: string; name: string; enabled: boolean; sealedAccessToken: string | null }[];
+        const catRows = await tx`
+          SELECT "lockToken", "lockUntil"
+          FROM "channelCatalogs"
+          WHERE "channelId" = ${nextSourceChannelId}::uuid
+          FOR SHARE
+        ` as { lockToken: string | null; lockUntil: Date | null }[];
         const ch = chRows[0];
         if (!ch) throw Object.assign(new Error("所选上游渠道不存在"), { status: 404 });
         if (!ch.enabled) throw Object.assign(new Error("所选默认定价来源渠道处于停用状态，请先启用该渠道"), { status: 400 });
-        if (!ch.sealedAccessToken) throw Object.assign(new Error("所选渠道尚未保存访问令牌，无法读取上游模型与分组倍率"), { status: 400 });
-        // 切换来源时清掉上一个渠道的分类与分组报告，避免新渠道首次同步失败后残留旧数据。
+        if (!ch.sealedAccessToken) throw Object.assign(new Error("所选渠道尚未保存访问令牌，无法读取上游模型与价格"), { status: 400 });
+        const cat = catRows[0];
+        if (cat?.lockToken && cat.lockUntil && cat.lockUntil.getTime() > nowMs) {
+          throw Object.assign(new Error("所选渠道目录正在同步中，请稍后再试"), { status: 409 });
+        }
+
         await tx`
-            UPDATE "pricingSyncState"
-            SET "sourceChannelId" = ${nextSourceChannelId}::uuid,
-                "pointsPerUsd" = ${nextPointsPerUsd}::bigint,
-                "categoryGroups" = ${nextCategoryGroups}::jsonb,
-                "categoryGroupReports" = CASE WHEN ${sourceChannelSwitched}::boolean THEN '[]'::jsonb ELSE "categoryGroupReports" END,
-                "categories" = CASE WHEN ${sourceChannelSwitched}::boolean THEN '[]'::jsonb ELSE "categories" END,
-                "groups" = CASE WHEN ${sourceChannelSwitched}::boolean THEN '[]'::jsonb ELSE "groups" END,
-                "upstreamUserGroup" = CASE WHEN ${sourceChannelSwitched}::boolean THEN NULL ELSE "upstreamUserGroup" END,
-                "lastError" = CASE WHEN ${sourceChannelSwitched}::boolean THEN NULL ELSE "lastError" END,
-                "sourceRevision" = "sourceRevision" + 1,
-                "syncStatus" = 'idle',
-                "leaseOwner" = NULL,
-                "leaseExpiresAt" = NULL,
-                "updatedAt" = now()
-            WHERE "id" = 1
-          `;
+          UPDATE "pricingSyncState"
+          SET "sourceChannelId" = ${nextSourceChannelId}::uuid,
+              "pointsPerUsd" = ${nextPointsPerUsd}::bigint,
+              "categoryGroups" = '{}'::jsonb,
+              "categoryGroupIds" = '{}'::jsonb,
+              "categoryGroupReports" = '[]'::jsonb,
+              "categories" = CASE WHEN ${sourceChannelSwitched}::boolean THEN '[]'::jsonb ELSE "categories" END,
+              "groups" = CASE WHEN ${sourceChannelSwitched}::boolean THEN '[]'::jsonb ELSE "groups" END,
+              "upstreamUserGroup" = CASE WHEN ${sourceChannelSwitched}::boolean THEN NULL ELSE "upstreamUserGroup" END,
+              "lastError" = CASE WHEN ${sourceChannelSwitched}::boolean THEN NULL ELSE "lastError" END,
+              "sourceRevision" = "sourceRevision" + 1,
+              "catalogSourceRevision" = CASE WHEN ${sourceChanged}::boolean THEN NULL ELSE "catalogSourceRevision" END,
+              "syncStatus" = 'idle',
+              "leaseOwner" = NULL,
+              "leaseExpiresAt" = NULL,
+              "updatedAt" = now()
+          WHERE "id" = 1
+        `;
       } else {
         await tx`
-            UPDATE "pricingSyncState"
-            SET "sourceChannelId" = NULL,
-                "pointsPerUsd" = ${nextPointsPerUsd}::bigint,
-                "categoryGroups" = ${nextCategoryGroups}::jsonb,
-                "categoryGroupReports" = '[]'::jsonb,
-                "categories" = '[]'::jsonb,
-                "groups" = '[]'::jsonb,
-                "upstreamUserGroup" = NULL,
-                "sourceRevision" = "sourceRevision" + 1,
-                "syncStatus" = 'disabled',
-                "lastError" = NULL,
-                "leaseOwner" = NULL,
-                "leaseExpiresAt" = NULL,
-                "updatedAt" = now()
-            WHERE "id" = 1
-          `;
+          UPDATE "pricingSyncState"
+          SET "sourceChannelId" = NULL,
+              "pointsPerUsd" = ${nextPointsPerUsd}::bigint,
+              "categoryGroups" = '{}'::jsonb,
+              "categoryGroupIds" = '{}'::jsonb,
+              "categoryGroupReports" = '[]'::jsonb,
+              "categories" = '[]'::jsonb,
+              "groups" = '[]'::jsonb,
+              "upstreamUserGroup" = NULL,
+              "sourceRevision" = "sourceRevision" + 1,
+              "catalogSourceRevision" = NULL,
+              "syncStatus" = 'disabled',
+              "lastError" = NULL,
+              "leaseOwner" = NULL,
+              "leaseExpiresAt" = NULL,
+              "updatedAt" = now()
+          WHERE "id" = 1
+        `;
+      }
+
+      if (sourceChanged && prevSourceChannelId) {
+        await tx`
+          UPDATE "modelPrices"
+          SET "pricingSyncStatus" = 'missing',
+              "pricingSyncReason" = '全局定价来源配置已变更，等待重新同步',
+              "updatedAt" = now()
+          WHERE "pricingSourceChannelId" = ${prevSourceChannelId}::uuid
+            AND "pricingSyncStatus" IN ('synced', 'stale')
+        `;
       }
 
       await writeAudit(tx, {
@@ -137,112 +239,65 @@ export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, sync
         beforeSummary: {
           sourceChannelId: prev.sourceChannelId,
           pointsPerUsd: String(prev.pointsPerUsd),
-          categoryGroups: prevCategoryGroups,
           syncStatus: prev.syncStatus,
         },
         afterSummary: {
           action: pricingAction.action,
           sourceChannelId: nextSourceChannelId,
           pointsPerUsd: nextPointsPerUsd,
-          categoryGroups: nextCategoryGroups,
         },
         ip,
       });
-      return { actorId, shouldSync: Boolean(nextSourceChannelId) };
+      return {
+        actorId,
+        shouldSync: Boolean(nextSourceChannelId),
+        forceCatalogRefresh: pricingAction.action === "syncPricingNow",
+      };
     });
 
-    const pricingSync = actionMeta.shouldSync
-      ? await syncDefaultPricingSource({ force: true, actorId: actionMeta.actorId, session, ip })
+    const summary = actionMeta.shouldSync
+      ? await syncDefaultPricingSource({
+          force: actionMeta.forceCatalogRefresh,
+          throwOnBusy: true,
+          actorId: actionMeta.actorId,
+          session,
+          ip,
+        })
       : await readPricingSyncSummary(sql);
-    return { pricingSync };
+    return { pricingSync: summary };
   }
 
   async function saveModels(tx: SsoDatabase["sql"], { actorId, rawInput, ip }: AdminSaveInput) {
     return saveModelInTx(tx, rawInput, actorId, ip);
   }
 
-  async function saveChannels(tx: SsoDatabase["sql"], { actorId, rawInput, ip, channelSync, channelCatalogResult, requestAutoSync }: AdminChannelSaveInput) {
-    if (channelSync && channelCatalogResult) {
-      const currentRows = await tx`
-              SELECT "id", "baseUrl", "models", "enabled", "sealedApiKey", "sealedAccessToken"
-              FROM "channels"
-              WHERE "id" = ${channelSync.id}::uuid
-              FOR UPDATE
-            ` as {
-        id: string;
-        baseUrl: string;
-        models: string[];
-        enabled: boolean;
-        sealedApiKey: string;
-        sealedAccessToken: string | null;
-      }[];
-      const current = currentRows[0];
-      if (!current) throw Object.assign(new Error("上游渠道不存在"), { status: 404 });
-      await tx`INSERT INTO "pricingSyncState" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
-      const syncRows = await tx`
-              SELECT "sourceChannelId", "sourceRevision"::text AS "sourceRevision"
-              FROM "pricingSyncState"
-              WHERE "id" = 1
-              FOR UPDATE
-            ` as { sourceChannelId: string | null; sourceRevision: string }[];
-      const currentRevision = String(syncRows[0]?.sourceRevision ?? "1");
-      if (
-        current.baseUrl !== channelCatalogResult.snapshot.baseUrl ||
-        current.sealedApiKey !== channelCatalogResult.snapshot.sealedApiKey ||
-        current.sealedAccessToken !== channelCatalogResult.snapshot.sealedAccessToken ||
-        current.enabled !== channelCatalogResult.snapshot.enabled ||
-        currentRevision !== channelCatalogResult.snapshot.sourceRevision
-      ) {
-        throw Object.assign(new Error("渠道凭据或定价同步配置已变化，请重新读取模型目录"), { status: 409 });
-      }
-      const listedRows = await tx`
-              SELECT "modelId" FROM "modelPrices"
-              WHERE "pricingSyncStatus" IN ('synced', 'stale')
-                AND "pricingSourceChannelId" = ${syncRows[0]?.sourceChannelId ?? null}::uuid
-                AND "pricingSyncedAt" IS NOT NULL
-                AND "billingMode" IN ('tokens', 'perCall')
-              FOR SHARE
-            ` as { modelId: string }[];
-      const listed = new Set(listedRows.map(row => row.modelId));
-      const available = new Set(channelCatalogResult.rawCatalog.availableModelIds);
-      const syncedIds = Array.from(new Set(channelSync.modelIds ?? [])).filter(id => listed.has(id) && available.has(id));
-      if (!syncedIds.length) throw Object.assign(new Error("所选模型均不在当前可绑定目录中"), { status: 400 });
-      const existingModels = Array.isArray(current.models) ? current.models : [];
-      const mergedModels = Array.from(new Set([...existingModels, ...syncedIds]));
-      await tx`UPDATE "channels" SET "models" = ${mergedModels}::jsonb, "updatedAt" = now() WHERE "id" = ${channelSync.id}::uuid`;
-      await writeAudit(tx, {
-        actorId,
-        targetType: "channel",
-        targetId: channelSync.id,
-        beforeSummary: { models: current.models },
-        afterSummary: {
-          models: mergedModels,
-          boundModels: syncedIds,
-        },
-        ip,
-      });
-      return { id: channelSync.id, models: mergedModels, boundCount: syncedIds.length };
-    }
-
+  async function saveChannels(tx: SsoDatabase["sql"], { actorId, rawInput, ip, requestCatalogSync }: AdminChannelSaveInput) {
     const input = channelSaveSchema.parse(rawInput);
     const baseOrigin = assertHttpsOrLoopbackOrigin(input.baseUrl, "渠道上游地址").origin;
     const downloadOrigins = Array.from(
       new Set(input.downloadOrigins.map(o => assertHttpsOrLoopbackOrigin(o, "媒体下载源地址").origin)),
     );
     const channelId = (input.id ?? randomUUID()).toLowerCase();
-    const aad = `channel:${channelId}`;
+
+    await tx`INSERT INTO "pricingSyncState" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
+    const syncStateRows = await tx`
+      SELECT "sourceChannelId"
+      FROM "pricingSyncState"
+      WHERE "id" = 1
+      FOR UPDATE
+    ` as { sourceChannelId: string | null }[];
 
     const existingRows = await tx`
-            SELECT "id", "name", "baseUrl", "sealedApiKey", "sealedAccessToken", "models", "weight",
-                   "priority", "downloadOrigins", "enabled"
-            FROM "channels"
-            WHERE "id" = ${channelId}::uuid
-            FOR UPDATE
-          ` as {
+      SELECT "id", "name", "baseUrl", "sealedApiKey", "sealedAccessToken", "models", "weight",
+             "priority", "downloadOrigins", "enabled"
+      FROM "channels"
+      WHERE "id" = ${channelId}::uuid
+      FOR UPDATE
+    ` as {
       id: string;
       name: string;
       baseUrl: string;
-      sealedApiKey: string;
+      sealedApiKey: string | null;
       sealedAccessToken: string | null;
       models: string[];
       weight: number;
@@ -254,8 +309,8 @@ export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, sync
 
     if (existing && existing.baseUrl !== baseOrigin) {
       const usageRef = await tx`
-              SELECT "id" FROM "usage" WHERE "channelId" = ${channelId}::uuid LIMIT 1
-            ` as { id: string }[];
+        SELECT "id" FROM "usage" WHERE "channelId" = ${channelId}::uuid LIMIT 1
+      ` as { id: string }[];
       if (usageRef[0]) {
         throw Object.assign(
           new Error("该渠道已有历史调用记录，不允许修改上游地址，请停用旧渠道并新建渠道"),
@@ -264,114 +319,181 @@ export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, sync
       }
     }
 
-    let resolvedKey: string;
-    if (input.apiKey !== undefined && input.apiKey !== "") {
-      resolvedKey = input.apiKey;
-    } else if (existing?.sealedApiKey) {
-      if (existing.baseUrl !== baseOrigin) {
-        throw Object.assign(new Error("修改渠道上游地址时必须重新提供 API Key"), { status: 400 });
-      }
-      resolvedKey = database.unseal<string>(existing.sealedApiKey, aad);
-    } else {
-      throw Object.assign(new Error("新建渠道必须提供 API Key"), { status: 400 });
-    }
-    // 未结束的任务按渠道 ID 读取当前 Key 查询与对账；更换 Key（可能属于另一个上游账号）会让它们无法查询，必须等其结算后再更换。
-    if (existing?.sealedApiKey && resolvedKey !== database.unseal<string>(existing.sealedApiKey, aad)) {
-      const outstanding = await tx`
-              SELECT "id" FROM "usage" WHERE "channelId" = ${channelId}::uuid AND "state" IN ('running', 'unknown') LIMIT 1
-            ` as { id: string }[];
-      if (outstanding[0]) {
-        throw Object.assign(
-          new Error("该渠道仍有未结束或结果未知的任务，暂不能更换 API Key；可先停用渠道阻止新请求，待任务结算后再更换"),
-          { status: 409, code: "channel_has_outstanding_tasks" },
-        );
-      }
+    const catLockRows = await tx`
+      SELECT "lockToken", "lockUntil"
+      FROM "channelCatalogs"
+      WHERE "channelId" = ${channelId}::uuid
+      FOR UPDATE
+    ` as { lockToken: string | null; lockUntil: Date | null }[];
+    if (catLockRows[0]?.lockToken && catLockRows[0].lockUntil && catLockRows[0].lockUntil.getTime() > Date.now()) {
+      throw Object.assign(new Error("该渠道目录正在同步中，请稍后再修改渠道配置"), { status: 409 });
     }
 
-    const sealedApiKey = database.seal(resolvedKey, aad);
-    const apiKeyLast4 = resolvedKey.slice(-4);
     const rawAccessToken = input.accessToken?.trim() ?? "";
-    const resolvedAccessToken = rawAccessToken
-      ? rawAccessToken
-      : existing?.sealedAccessToken && existing.baseUrl === baseOrigin
-        ? database.unseal<string>(existing.sealedAccessToken, `channelAccess:${channelId}`)
-        : null;
-    const sealedAccessToken = resolvedAccessToken ? database.seal(resolvedAccessToken, `channelAccess:${channelId}`) : null;
-    const accessTokenLast4 = resolvedAccessToken?.slice(-4) ?? "";
+    const existingAccessToken = existing?.sealedAccessToken
+      ? database.unseal<string>(existing.sealedAccessToken, `channelAccess:${channelId}`)
+      : null;
 
+    let resolvedAccessToken: string;
+    if (rawAccessToken) {
+      resolvedAccessToken = rawAccessToken;
+    } else if (!existing) {
+      throw Object.assign(new Error("新建渠道必须提供访问令牌"), { status: 400 });
+    } else if (existing.baseUrl !== baseOrigin) {
+      throw Object.assign(new Error("修改渠道上游地址时必须重新提供访问令牌"), { status: 400 });
+    } else if (!existingAccessToken) {
+      throw Object.assign(new Error("该渠道尚未保存访问令牌，请提供访问令牌"), { status: 400 });
+    } else {
+      resolvedAccessToken = existingAccessToken;
+    }
+
+    const credentialsChanged =
+      !existing ||
+      existing.baseUrl !== baseOrigin ||
+      resolvedAccessToken !== existingAccessToken;
+
+    const sealedAccessToken = database.seal(resolvedAccessToken, `channelAccess:${channelId}`);
+    const accessTokenLast4 = resolvedAccessToken.slice(-4);
+    const preservedModels = existing && !credentialsChanged && Array.isArray(existing.models) ? existing.models : [];
 
     await tx`
-            INSERT INTO "channels" (
-              "id", "name", "baseUrl", "sealedApiKey", "sealedAccessToken", "models", "weight",
-              "priority", "downloadOrigins", "enabled", "updatedAt"
-            ) VALUES (
-              ${channelId}::uuid,
-              ${input.name},
-              ${baseOrigin},
-              ${sealedApiKey},
-              ${sealedAccessToken},
-              ${input.models}::jsonb,
-              ${input.weight},
-              ${input.priority},
-              ${downloadOrigins}::jsonb,
-              ${input.enabled},
-              now()
-            )
-            ON CONFLICT ("id") DO UPDATE SET
-              "name" = EXCLUDED."name",
-              "baseUrl" = EXCLUDED."baseUrl",
-              "sealedApiKey" = EXCLUDED."sealedApiKey",
-              "sealedAccessToken" = EXCLUDED."sealedAccessToken",
-              "models" = EXCLUDED."models",
-              "weight" = EXCLUDED."weight",
-              "priority" = EXCLUDED."priority",
-              "downloadOrigins" = EXCLUDED."downloadOrigins",
-              "enabled" = EXCLUDED."enabled",
-              "updatedAt" = now()
-          `;
+      INSERT INTO "channels" (
+        "id", "name", "baseUrl", "sealedApiKey", "sealedAccessToken", "models", "weight",
+        "priority", "downloadOrigins", "enabled", "updatedAt"
+      ) VALUES (
+        ${channelId}::uuid,
+        ${input.name},
+        ${baseOrigin},
+        ${existing?.sealedApiKey ?? null},
+        ${sealedAccessToken},
+        ${preservedModels}::jsonb,
+        ${existing?.weight ?? 1},
+        ${existing?.priority ?? 0},
+        ${downloadOrigins}::jsonb,
+        ${input.enabled},
+        now()
+      )
+      ON CONFLICT ("id") DO UPDATE SET
+        "name" = EXCLUDED."name",
+        "baseUrl" = EXCLUDED."baseUrl",
+        "sealedAccessToken" = EXCLUDED."sealedAccessToken",
+        "models" = EXCLUDED."models",
+        "downloadOrigins" = EXCLUDED."downloadOrigins",
+        "enabled" = EXCLUDED."enabled",
+        "updatedAt" = now()
+    `;
 
-    await tx`INSERT INTO "pricingSyncState" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
-    const syncStateRows = await tx`
-            SELECT "sourceChannelId", "pointsPerUsd"::text AS "pointsPerUsd"
-            FROM "pricingSyncState"
-            WHERE "id" = 1
-            FOR UPDATE
-          ` as { sourceChannelId: string | null; pointsPerUsd: string }[];
-    const currentSyncState = syncStateRows[0];
-    const wasPricingSource = currentSyncState?.sourceChannelId?.toLowerCase() === channelId;
-    if (wasPricingSource) {
-      const invalidReason = !input.enabled
-        ? "默认定价来源渠道已停用"
-        : !sealedAccessToken ? "默认定价来源渠道缺少访问令牌" : null;
+    if (!existing) {
       await tx`
-              UPDATE "pricingSyncState"
-              SET "sourceRevision" = "sourceRevision" + 1,
-                  "syncStatus" = ${invalidReason ? "sourceInvalid" : "idle"},
-                  "lastError" = ${invalidReason}, "leaseOwner" = NULL,
-                  "leaseExpiresAt" = NULL, "updatedAt" = now()
-              WHERE "id" = 1
-            `;
-      if (invalidReason || existing?.baseUrl !== baseOrigin || input.accessToken) {
+        INSERT INTO "channelCatalogs" ("channelId", "catalog", "sourceRevision", "syncStatus")
+        VALUES (${channelId}::uuid, NULL, 1, ${input.enabled ? "idle" : "disabled"})
+        ON CONFLICT ("channelId") DO UPDATE SET
+          "catalog" = NULL,
+          "sourceRevision" = "channelCatalogs"."sourceRevision" + 1,
+          "syncStatus" = EXCLUDED."syncStatus",
+          "lastSuccessAt" = NULL,
+          "lastError" = NULL,
+          "lockToken" = NULL,
+          "lockUntil" = NULL,
+          "updatedAt" = now()
+      `;
+    } else if (credentialsChanged) {
+      await tx`
+        INSERT INTO "channelCatalogs" ("channelId", "catalog", "sourceRevision", "syncStatus")
+        VALUES (${channelId}::uuid, NULL, 1, ${input.enabled ? "idle" : "disabled"})
+        ON CONFLICT ("channelId") DO UPDATE SET
+          "catalog" = NULL,
+          "sourceRevision" = "channelCatalogs"."sourceRevision" + 1,
+          "syncStatus" = ${input.enabled ? "idle" : "disabled"},
+          "lastSuccessAt" = NULL,
+          "lastError" = NULL,
+          "lockToken" = NULL,
+          "lockUntil" = NULL,
+          "updatedAt" = now()
+      `;
+      // 渠道凭据或上游地址变化时，立即清空绑定该渠道的所有计费分组旧密钥，防止继续使用旧凭据派发。
+      await tx`
+        UPDATE "billingGroups"
+        SET "sealedApiKey" = NULL,
+            "credentialRevision" = NULL,
+            "lockToken" = NULL,
+            "lockUntil" = NULL,
+            "syncStatus" = 'idle',
+            "syncError" = '渠道凭据已变更，等待重新同步目录与分组密钥',
+            "updatedAt" = now()
+        WHERE "sourceChannelId" = ${channelId}::uuid
+      `;
+    } else if (!input.enabled) {
+      await tx`
+        UPDATE "channelCatalogs"
+        SET "syncStatus" = CASE WHEN "syncStatus" = 'sourceInvalid' THEN 'sourceInvalid' ELSE 'disabled' END,
+            "lockToken" = NULL,
+            "lockUntil" = NULL,
+            "updatedAt" = now()
+        WHERE "channelId" = ${channelId}::uuid
+      `;
+    } else {
+      await tx`
+        UPDATE "channelCatalogs"
+        SET "syncStatus" = CASE
+              WHEN "catalog" IS NOT NULL AND "lastSuccessAt" IS NOT NULL THEN 'synced'
+              ELSE 'idle'
+            END,
+            "lockToken" = NULL,
+            "lockUntil" = NULL,
+            "updatedAt" = now()
+        WHERE "channelId" = ${channelId}::uuid
+          AND "syncStatus" = 'disabled'
+      `;
+    }
+
+    const wasPricingSource = syncStateRows[0]?.sourceChannelId?.toLowerCase() === channelId;
+    if (wasPricingSource) {
+      const invalidReason = !input.enabled ? "默认定价来源渠道已停用" : null;
+      if (invalidReason || credentialsChanged) {
         await tx`
-                UPDATE "modelPrices"
-                SET "pricingSyncStatus" = 'missing',
-                    "pricingSyncReason" = ${invalidReason ?? "定价来源凭据已变更，等待重新同步"},
-                    "updatedAt" = now()
-                WHERE "pricingSourceChannelId" = ${channelId}::uuid
-                  AND "pricingSyncStatus" IN ('synced', 'stale')
-              `;
+          UPDATE "pricingSyncState"
+          SET "sourceRevision" = "sourceRevision" + 1,
+              "catalogSourceRevision" = NULL,
+              "syncStatus" = ${invalidReason ? "sourceInvalid" : "idle"},
+              "lastError" = ${invalidReason},
+              "leaseOwner" = NULL,
+              "leaseExpiresAt" = NULL,
+              "updatedAt" = now()
+          WHERE "id" = 1
+        `;
+        await tx`
+          UPDATE "modelPrices"
+          SET "pricingSyncStatus" = 'missing',
+              "pricingSyncReason" = ${invalidReason ?? "定价来源凭据已变更，等待重新同步"},
+              "updatedAt" = now()
+          WHERE "pricingSourceChannelId" = ${channelId}::uuid
+            AND "pricingSyncStatus" IN ('synced', 'stale')
+        `;
+      } else if (input.enabled && existing && !existing.enabled) {
+        await tx`
+          UPDATE "pricingSyncState"
+          SET "syncStatus" = 'idle',
+              "lastError" = NULL,
+              "leaseOwner" = NULL,
+              "leaseExpiresAt" = NULL,
+              "updatedAt" = now()
+          WHERE "id" = 1
+        `;
       }
-      if (!invalidReason) requestAutoSync(actorId);
+    }
+
+    await recomputeModelBillingGroupsInTx(tx);
+
+    if (input.enabled && (credentialsChanged || !existing?.enabled)) {
+      requestCatalogSync(channelId, actorId);
     }
 
     const beforeSummary = existing
       ? {
-          id: existing.id,
+          id: existing.id.toLowerCase(),
           name: existing.name,
           baseUrl: existing.baseUrl,
-          models: existing.models,
-          weight: existing.weight,
-          priority: existing.priority,
           downloadOrigins: existing.downloadOrigins,
           enabled: existing.enabled,
         }
@@ -380,11 +502,8 @@ export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, sync
       id: channelId,
       name: input.name,
       baseUrl: baseOrigin,
-      apiKeyLast4,
       accessTokenLast4,
-      models: input.models,
-      weight: input.weight,
-      priority: input.priority,
+      models: preservedModels,
       downloadOrigins,
       enabled: input.enabled,
     };
@@ -400,6 +519,8 @@ export function createAdminSaveChannels(ctx: AdminContext, { saveModelInTx, sync
   }
 
   return {
+    readChannelItem: (channelId: string) => readChannelItem(sql, channelId),
+    saveChannelCatalogAction,
     savePricingAction,
     saveModels,
     saveChannels,

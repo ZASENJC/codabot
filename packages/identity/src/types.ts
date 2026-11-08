@@ -147,6 +147,7 @@ export type SiteModelCatalogGroup = {
   categoryOrder?: number;
   subscriptionOnly: boolean;
   autoRouting?: boolean;
+  modelIds?: string[];
 };
 
 export type SiteCatalogGroupOption = {
@@ -186,6 +187,7 @@ export type SiteModelCatalog = {
 
 export type SiteCatalogReadOptions = {
   categoryGroups?: Record<string, string[]>;
+  fullCatalog?: boolean;
 };
 
 export type SiteEntitlementProvider = IdentityProvider & {
@@ -201,7 +203,7 @@ export type SiteRelayProvider = IdentityProvider & {
   createRelayToken?(credentials: IdentityCredentials, input: RelayTokenInput): Promise<RelayToken>;
   revokeRelayToken?(credentials: IdentityCredentials, id: number): Promise<void>;
   revokeRelayTokensByName?(credentials: IdentityCredentials, name: string): Promise<void>;
-  resolveGroupApiKey?(credentials: IdentityCredentials, input: { group?: string; modelId: string }): Promise<string>;
+  resolveGroupApiKey?(credentials: IdentityCredentials, input: { group?: string; modelId?: string; persistent?: boolean; persistentName?: string }): Promise<string>;
 };
 
 // NewAPI 适配器同时提供权益与内部短期凭据；宿主按会话 issuer 反查后再调用。

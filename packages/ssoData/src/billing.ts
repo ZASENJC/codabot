@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { TenantId } from "@coda/identity/oidc";
 import {
-  calculatePointsFromSnapshot, formatQuotaToPoints, isValidCallCount, isValidDurationSeconds, isValidTokenCount, parseExactDecimalRate, safeTokenCount,
-  type ExactPricingSnapshot, type ModelPriceRecord, type PriceSnapshot, type PublicUsageView, type RequestedMedia, type SettleRequestInput,
-  type UnknownUsageDecision, type UsageRecord,
+  calculatePointsFromSnapshot, formatQuotaToPoints, isValidCallCount, isValidDurationSeconds, isValidTokenCount, safeTokenCount,
+  scaleExactDecimalRate, type ExactPricingSnapshot, type ModelPriceRecord, type PriceRoutingSnapshot, type PriceSnapshot,
+  type PublicUsageView, type RequestedMedia, type SettleRequestInput, type UnknownUsageDecision, type UsageRecord,
 } from "@coda/billing";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import type { SsoDatabase } from "./database";
@@ -66,25 +66,405 @@ export function createSsoBilling(database: SsoDatabase) {
     return rows[0];
   }
 
-  async function getModelPrice(modelId: string): Promise<ModelPriceRecord | undefined> {
-    const rows = await sql`
+  type RawModelPriceRow = ModelPriceRecord & {
+    pricingSourceChannelId: string | null;
+    pricingSyncedAt: Date | null;
+    billingGroupId: string | null;
+    billingGroupReason: string | null;
+  };
+
+  type RawPricingSourceState = {
+    sourceChannelId: string | null;
+    catalogSourceRevision: string | null;
+    channelEnabled: boolean;
+    catalogRevision: string | null;
+    catalogSyncStatus: string | null;
+    lastSuccessAt: Date | null;
+  };
+
+  type RawGroupRouteRow = {
+    billingGroupId: string;
+    billingGroupLabel: string;
+    billingGroupRatio: number | null;
+    sourceChannelId: string | null;
+    upstreamGroupId: string | null;
+    sealedApiKey: string | null;
+    credentialRevision: string | null;
+    bindingRevision: string | null;
+    groupSyncStatus: string;
+    conflictModelIds: unknown;
+    baseUrl: string;
+    downloadOrigins: string[];
+    channelEnabled: boolean;
+    catalogRevision: string;
+    catalogSyncStatus: string;
+    lastSuccessAt: Date | null;
+  };
+
+  function isPricingSourceValid(base: RawModelPriceRow, pricingSource: RawPricingSourceState | undefined): boolean {
+    if (!pricingSource || !pricingSource.sourceChannelId || !base.pricingSourceChannelId || !base.pricingSyncedAt) {
+      return false;
+    }
+    if (base.pricingSourceChannelId.toLowerCase() !== pricingSource.sourceChannelId.toLowerCase()) {
+      return false;
+    }
+    if (base.pricingSyncStatus !== "synced" && base.pricingSyncStatus !== "stale") {
+      return false;
+    }
+    if (!pricingSource.channelEnabled || !pricingSource.lastSuccessAt) {
+      return false;
+    }
+    if (pricingSource.catalogSyncStatus !== "synced" && pricingSource.catalogSyncStatus !== "stale") {
+      return false;
+    }
+    if (!pricingSource.catalogSourceRevision || pricingSource.catalogSourceRevision !== pricingSource.catalogRevision) {
+      return false;
+    }
+    return true;
+  }
+
+  function resolveRoutedModelPrice(
+    base: RawModelPriceRow,
+    pricingSource: RawPricingSourceState | undefined,
+    route: RawGroupRouteRow | undefined,
+  ):
+    | { ok: false; reason: "pricing_source_unavailable" | "route_unavailable" | "invalid_exact_price" }
+    | { ok: true; record: ModelPriceRecord; exactPricing: ExactPricingSnapshot; routing: PriceRoutingSnapshot } {
+    if (!isPricingSourceValid(base, pricingSource)) {
+      return { ok: false, reason: "pricing_source_unavailable" };
+    }
+    if (!route) return { ok: false, reason: "route_unavailable" };
+    const groupRatio = Number(route.billingGroupRatio);
+    const groupId = route.billingGroupId?.toLowerCase() ?? "";
+    const channelId = route.sourceChannelId?.toLowerCase() ?? "";
+    const upstreamGroupId = route.upstreamGroupId?.trim() ?? "";
+    const bindingRevNum = Number(route.bindingRevision);
+    if (
+      base.billingGroupReason ||
+      !base.billingGroupId ||
+      base.billingGroupId.toLowerCase() !== groupId ||
+      !Number.isFinite(groupRatio) ||
+      groupRatio <= 0 ||
+      groupRatio > 1000 ||
+      !channelId ||
+      !upstreamGroupId ||
+      !route.sealedApiKey ||
+      !route.credentialRevision ||
+      !route.bindingRevision ||
+      !Number.isSafeInteger(bindingRevNum) ||
+      bindingRevNum < 1 ||
+      route.credentialRevision !== route.catalogRevision ||
+      (route.groupSyncStatus !== "synced" && route.groupSyncStatus !== "stale") ||
+      (route.catalogSyncStatus !== "synced" && route.catalogSyncStatus !== "stale") ||
+      !route.lastSuccessAt ||
+      !route.channelEnabled ||
+      !Array.isArray(route.conflictModelIds) ||
+      route.conflictModelIds.includes(base.modelId)
+    ) {
+      return { ok: false, reason: "route_unavailable" };
+    }
+    try {
+      const aad = `billingGroup:${groupId}:${channelId}:${upstreamGroupId}`;
+      const apiKey = unseal<string>(route.sealedApiKey, aad);
+      if (typeof apiKey !== "string" || !apiKey.trim()) {
+        return { ok: false, reason: "route_unavailable" };
+      }
+    } catch {
+      return { ok: false, reason: "route_unavailable" };
+    }
+
+    if (!base.pricingPointsPerUsd) {
+      return { ok: false, reason: "invalid_exact_price" };
+    }
+
+    let exactPricing: ExactPricingSnapshot | undefined;
+    let inputPointsPer1m = "0";
+    let outputPointsPer1m = "0";
+    let pointsPerCall = "0";
+    let pricingInputPer1mText: string | null = null;
+    let pricingOutputPer1mText: string | null = null;
+    let pricingPerCallText: string | null = null;
+
+    if (base.billingMode === "tokens") {
+      const scaledIn = scaleExactDecimalRate(base.pricingInputPer1mText, groupRatio);
+      const scaledOut = scaleExactDecimalRate(base.pricingOutputPer1mText, groupRatio);
+      if (scaledIn && scaledOut) {
+        inputPointsPer1m = scaledIn.quota;
+        outputPointsPer1m = scaledOut.quota;
+        pricingInputPer1mText = scaledIn.text;
+        pricingOutputPer1mText = scaledOut.text;
+        exactPricing = {
+          pointsPerUsd: String(base.pricingPointsPerUsd),
+          group: route.billingGroupId,
+          groupRatio,
+          ...(base.pricingModelRatio !== null && base.pricingModelRatio !== undefined ? { modelRatio: Number(base.pricingModelRatio) } : {}),
+          ...(base.pricingCompletionRatio !== null && base.pricingCompletionRatio !== undefined ? { completionRatio: Number(base.pricingCompletionRatio) } : {}),
+          inputPointsPer1mExact: scaledIn.text,
+          outputPointsPer1mExact: scaledOut.text,
+          ...(base.pricingBillingExpr ? { billingExpr: base.pricingBillingExpr, evaluatedAtMs: Date.now() } : {}),
+        };
+      }
+    } else if (base.billingMode === "perCall") {
+      const scaledCall = scaleExactDecimalRate(base.pricingPerCallText, groupRatio);
+      if (scaledCall) {
+        pointsPerCall = scaledCall.quota;
+        pricingPerCallText = scaledCall.text;
+        exactPricing = {
+          pointsPerUsd: String(base.pricingPointsPerUsd),
+          group: route.billingGroupId,
+          groupRatio,
+          ...(base.pricingModelRatio !== null && base.pricingModelRatio !== undefined ? { modelRatio: Number(base.pricingModelRatio) } : {}),
+          ...(base.pricingModelPrice !== null && base.pricingModelPrice !== undefined ? { modelPrice: Number(base.pricingModelPrice) } : {}),
+          pointsPerCallExact: scaledCall.text,
+        };
+      }
+    }
+
+    if (!exactPricing) {
+      return { ok: false, reason: "invalid_exact_price" };
+    }
+
+    const record: ModelPriceRecord = {
+      ...base,
+      inputPointsPer1m,
+      outputPointsPer1m,
+      pointsPerCall,
+      pointsPerSecond: "0",
+      pricingGroup: upstreamGroupId,
+      pricingGroupRatio: groupRatio,
+      pricingInputPer1mText,
+      pricingOutputPer1mText,
+      pricingPerCallText,
+      billingGroupId: route.billingGroupId,
+      billingGroupLabel: route.billingGroupLabel,
+      billingGroupRatio: groupRatio,
+      billingGroupReason: null,
+      sourceChannelId: route.sourceChannelId,
+      upstreamGroupId,
+      credentialRevision: route.credentialRevision,
+      bindingRevision: route.bindingRevision,
+    };
+
+    const routing: PriceRoutingSnapshot = {
+      billingGroupId: route.billingGroupId,
+      sourceChannelId: route.sourceChannelId!,
+      upstreamGroupId,
+      credentialRevision: route.credentialRevision,
+      bindingRevision: route.bindingRevision,
+      baseUrl: route.baseUrl,
+      downloadOrigins: route.downloadOrigins ?? [],
+      sealedApiKey: route.sealedApiKey,
+    };
+
+    return { ok: true, record, exactPricing, routing };
+  }
+
+  // 统一锁序：pricingSyncState(id=1) -> channels(id ASC) -> channelCatalogs(channelId ASC) -> billingGroups(id ASC) -> modelPrices(modelId ASC)
+  async function lockModelAndRoutesInTx(
+    tx: SsoDatabase["sql"],
+    modelId: string,
+    expected?: { billingGroupId?: string; routeChannelId?: string },
+  ): Promise<{
+    basePrice: RawModelPriceRow | undefined;
+    pricingSource: RawPricingSourceState | undefined;
+    route: RawGroupRouteRow | undefined;
+    concurrentChanged: boolean;
+  }> {
+    const preRows = await tx`
+      SELECT ps."sourceChannelId" AS "priceChannelId",
+             mp."billingGroupId",
+             bg."sourceChannelId" AS "routeChannelId"
+      FROM "pricingSyncState" ps
+      LEFT JOIN "modelPrices" mp ON mp."modelId" = ${modelId}
+      LEFT JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+      WHERE ps."id" = 1
+    ` as { priceChannelId: string | null; billingGroupId: string | null; routeChannelId: string | null }[];
+    const pre = preRows[0];
+    const targetGroupId = (expected?.billingGroupId ?? pre?.billingGroupId)?.toLowerCase() ?? null;
+    const candidateChannels = [...new Set(
+      [pre?.priceChannelId, pre?.routeChannelId, expected?.routeChannelId]
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+        .map(id => id.toLowerCase()),
+    )].sort();
+
+    const psRows = await tx`
+      SELECT "sourceChannelId", "catalogSourceRevision"::text AS "catalogSourceRevision"
+      FROM "pricingSyncState"
+      WHERE "id" = 1
+      FOR SHARE
+    ` as { sourceChannelId: string | null; catalogSourceRevision: string | null }[];
+    const ps = psRows[0];
+
+    type LockedChannel = { id: string; baseUrl: string; downloadOrigins: string[]; enabled: boolean };
+    type LockedCatalog = { channelId: string; sourceRevision: string; syncStatus: string; lastSuccessAt: Date | null };
+    const channelMap = new Map<string, LockedChannel>();
+    const catalogMap = new Map<string, LockedCatalog>();
+
+    if (candidateChannels.length > 0) {
+      const chRows = await tx`
+        SELECT "id", "baseUrl", "downloadOrigins", "enabled"
+        FROM "channels"
+        WHERE "id" = ANY(${candidateChannels}::uuid[])
+        ORDER BY "id" ASC
+        FOR SHARE
+      ` as LockedChannel[];
+      for (const ch of chRows) channelMap.set(ch.id.toLowerCase(), ch);
+
+      const ccRows = await tx`
+        SELECT "channelId", "sourceRevision"::text AS "sourceRevision", "syncStatus", "lastSuccessAt"
+        FROM "channelCatalogs"
+        WHERE "channelId" = ANY(${candidateChannels}::uuid[])
+        ORDER BY "channelId" ASC
+        FOR SHARE
+      ` as LockedCatalog[];
+      for (const cc of ccRows) catalogMap.set(cc.channelId.toLowerCase(), cc);
+    }
+
+    type LockedGroup = {
+      id: string;
+      label: string;
+      ratio: number | null;
+      sourceChannelId: string | null;
+      upstreamGroupId: string | null;
+      sealedApiKey: string | null;
+      credentialRevision: string | null;
+      bindingRevision: string | null;
+      syncStatus: string;
+      conflictModelIds: unknown;
+    };
+    let lockedGroup: LockedGroup | undefined;
+    if (targetGroupId) {
+      const bgRows = await tx`
+        SELECT "id", "label", "ratio", "sourceChannelId", "upstreamGroupId", "sealedApiKey",
+               "credentialRevision"::text AS "credentialRevision", "bindingRevision"::text AS "bindingRevision",
+               "syncStatus", "conflictModelIds"
+        FROM "billingGroups"
+        WHERE "id" = ${targetGroupId}::uuid
+        FOR SHARE
+      ` as LockedGroup[];
+      lockedGroup = bgRows[0];
+    }
+
+    const mpRows = await tx`
       SELECT "modelId", "label", "mediaType", "billingMode", "inputPointsPer1m", "outputPointsPer1m",
              "pointsPerCall", "pointsPerSecond", "defaultMaxTokens", "enabled", "specs",
+             "pricingSourceChannelId", "pricingSyncedAt",
              "pricingPointsPerUsd"::text AS "pricingPointsPerUsd", "pricingGroup", "pricingGroupRatio",
              "pricingModelRatio", "pricingCompletionRatio", "pricingModelPrice",
              "pricingInputPer1mText", "pricingOutputPer1mText", "pricingPerCallText", "pricingBillingExpr",
-             "pricingSyncStatus", "pricingSyncReason"
+             "pricingSyncStatus", "pricingSyncReason", "billingGroupId", "billingGroupReason"
       FROM "modelPrices"
       WHERE "modelId" = ${modelId}
-        AND "pricingSourceChannelId" = (SELECT "sourceChannelId" FROM "pricingSyncState" WHERE "id" = 1)
-        AND "pricingSyncedAt" IS NOT NULL
-        AND EXISTS (SELECT 1 FROM "channels" c WHERE c."enabled" AND c."models" ? "modelPrices"."modelId")
-    ` as ModelPriceRecord[];
+      FOR SHARE
+    ` as RawModelPriceRow[];
+    const basePrice = mpRows[0];
+
+    const lockedPriceChannelId = ps?.sourceChannelId?.toLowerCase() ?? null;
+    const lockedGroupId = basePrice?.billingGroupId?.toLowerCase() ?? null;
+    const lockedRouteChannelId = lockedGroup?.sourceChannelId?.toLowerCase() ?? null;
+    const concurrentChanged = Boolean(
+      (lockedPriceChannelId && !candidateChannels.includes(lockedPriceChannelId)) ||
+      (lockedGroupId && lockedGroupId !== targetGroupId) ||
+      (lockedRouteChannelId && !candidateChannels.includes(lockedRouteChannelId)),
+    );
+
+    const priceChannel = lockedPriceChannelId ? channelMap.get(lockedPriceChannelId) : undefined;
+    const priceCatalog = lockedPriceChannelId ? catalogMap.get(lockedPriceChannelId) : undefined;
+    const pricingSource: RawPricingSourceState | undefined = ps
+      ? {
+          sourceChannelId: ps.sourceChannelId,
+          catalogSourceRevision: ps.catalogSourceRevision,
+          channelEnabled: Boolean(priceChannel?.enabled),
+          catalogRevision: priceCatalog?.sourceRevision ?? null,
+          catalogSyncStatus: priceCatalog?.syncStatus ?? null,
+          lastSuccessAt: priceCatalog?.lastSuccessAt ?? null,
+        }
+      : undefined;
+
+    const routeChannel = lockedRouteChannelId ? channelMap.get(lockedRouteChannelId) : undefined;
+    const routeCatalog = lockedRouteChannelId ? catalogMap.get(lockedRouteChannelId) : undefined;
+    const route: RawGroupRouteRow | undefined = lockedGroup && routeChannel && routeCatalog
+      ? {
+          billingGroupId: lockedGroup.id,
+          billingGroupLabel: lockedGroup.label,
+          billingGroupRatio: lockedGroup.ratio,
+          sourceChannelId: lockedGroup.sourceChannelId,
+          upstreamGroupId: lockedGroup.upstreamGroupId,
+          sealedApiKey: lockedGroup.sealedApiKey,
+          credentialRevision: lockedGroup.credentialRevision,
+          bindingRevision: lockedGroup.bindingRevision,
+          groupSyncStatus: lockedGroup.syncStatus,
+          conflictModelIds: lockedGroup.conflictModelIds,
+          baseUrl: routeChannel.baseUrl,
+          downloadOrigins: routeChannel.downloadOrigins ?? [],
+          channelEnabled: routeChannel.enabled,
+          catalogRevision: routeCatalog.sourceRevision,
+          catalogSyncStatus: routeCatalog.syncStatus,
+          lastSuccessAt: routeCatalog.lastSuccessAt,
+        }
+      : undefined;
+
+    return { basePrice, pricingSource, route, concurrentChanged };
+  }
+
+  async function getModelPrice(modelId: string): Promise<ModelPriceRecord | undefined> {
+    const rows = await sql`
+      SELECT mp."modelId", mp."label", mp."mediaType", mp."billingMode", mp."inputPointsPer1m", mp."outputPointsPer1m",
+             mp."pointsPerCall", mp."pointsPerSecond", mp."defaultMaxTokens", mp."enabled", mp."specs",
+             mp."pricingSourceChannelId", mp."pricingSyncedAt",
+             mp."pricingPointsPerUsd"::text AS "pricingPointsPerUsd", mp."pricingGroup", mp."pricingGroupRatio",
+             mp."pricingModelRatio", mp."pricingCompletionRatio", mp."pricingModelPrice",
+             mp."pricingInputPer1mText", mp."pricingOutputPer1mText", mp."pricingPerCallText", mp."pricingBillingExpr",
+             mp."pricingSyncStatus", mp."pricingSyncReason", mp."billingGroupId", mp."billingGroupReason",
+             ps."sourceChannelId" AS "psSourceChannelId",
+             ps."catalogSourceRevision"::text AS "psCatalogSourceRevision",
+             pc."enabled" AS "priceChannelEnabled",
+             pcc."sourceRevision"::text AS "priceCatalogRevision",
+             pcc."syncStatus" AS "priceCatalogSyncStatus",
+             pcc."lastSuccessAt" AS "priceCatalogLastSuccessAt",
+             bg."label" AS "billingGroupLabel", bg."ratio" AS "billingGroupRatio",
+             bg."sourceChannelId", bg."upstreamGroupId", bg."sealedApiKey",
+             bg."credentialRevision"::text AS "credentialRevision",
+             bg."bindingRevision"::text AS "bindingRevision",
+             bg."syncStatus" AS "groupSyncStatus",
+             bg."conflictModelIds",
+             c."baseUrl", c."downloadOrigins", c."enabled" AS "channelEnabled",
+             cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt"
+      FROM "modelPrices" mp
+      JOIN "pricingSyncState" ps ON ps."id" = 1
+      JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
+      JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
+      JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+      JOIN "channels" c ON c."id" = bg."sourceChannelId"
+      JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+      WHERE mp."modelId" = ${modelId}
+        AND mp."pricingSourceChannelId" = ps."sourceChannelId"
+        AND mp."pricingSyncedAt" IS NOT NULL
+    ` as (RawModelPriceRow & RawGroupRouteRow & {
+      psSourceChannelId: string | null;
+      psCatalogSourceRevision: string | null;
+      priceChannelEnabled: boolean;
+      priceCatalogRevision: string | null;
+      priceCatalogSyncStatus: string | null;
+      priceCatalogLastSuccessAt: Date | null;
+    })[];
     const row = rows[0];
     if (!row?.enabled) return undefined;
     if (row.pricingSyncStatus !== "synced" && row.pricingSyncStatus !== "stale") return undefined;
     if (row.billingMode !== "tokens" && row.billingMode !== "perCall") return undefined;
-    return row;
+    const resolved = resolveRoutedModelPrice(
+      row,
+      {
+        sourceChannelId: row.psSourceChannelId,
+        catalogSourceRevision: row.psCatalogSourceRevision,
+        channelEnabled: row.priceChannelEnabled,
+        catalogRevision: row.priceCatalogRevision,
+        catalogSyncStatus: row.priceCatalogSyncStatus,
+        lastSuccessAt: row.priceCatalogLastSuccessAt,
+      },
+      row,
+    );
+    return resolved.ok ? resolved.record : undefined;
   }
 
   async function holdForRequest(input: {
@@ -139,6 +519,8 @@ export function createSsoBilling(database: SsoDatabase) {
     }
 
     const outcome = await sql.begin(async tx => {
+      // 配置写先取同名独占锁；共享锁须在用户行锁之前取得，避免管理保存与预扣反向等待。
+      await tx`SELECT pg_advisory_xact_lock_shared(hashtext('ssoAdmin:write'))`;
       await tx`SELECT "id" FROM "users" WHERE "id" = ${input.userId}::uuid FOR UPDATE`;
       await tx`
         INSERT INTO "wallets" ("userId", "balance") VALUES (${input.userId}::uuid, 0)
@@ -155,35 +537,53 @@ export function createSsoBilling(database: SsoDatabase) {
         assertSameRequestFingerprint(existingUsage[0], input);
         return { kind: "duplicate" as const, usage: existingUsage[0] };
       }
-      const priceRows = await tx`
-        SELECT "modelId", "label", "mediaType", "billingMode", "inputPointsPer1m", "outputPointsPer1m",
-               "pointsPerCall", "pointsPerSecond", "defaultMaxTokens", "enabled", "specs",
-               "pricingPointsPerUsd"::text AS "pricingPointsPerUsd", "pricingGroup", "pricingGroupRatio",
-               "pricingModelRatio", "pricingCompletionRatio", "pricingModelPrice",
-               "pricingInputPer1mText", "pricingOutputPer1mText", "pricingPerCallText", "pricingBillingExpr",
-               "pricingSyncStatus", "pricingSyncReason"
-        FROM "modelPrices"
-        WHERE "modelId" = ${input.modelId}
-          AND "pricingSourceChannelId" = (SELECT "sourceChannelId" FROM "pricingSyncState" WHERE "id" = 1)
-          AND "pricingSyncedAt" IS NOT NULL
-          AND "billingMode" IN ('tokens', 'perCall')
-          AND EXISTS (SELECT 1 FROM "channels" c WHERE c."enabled" AND c."models" ? "modelPrices"."modelId")
-        FOR SHARE
-      ` as ModelPriceRecord[];
-      const price = priceRows[0]?.enabled ? priceRows[0] : undefined;
-      if (!price || price.mediaType !== input.mediaType) {
+      const { basePrice: lockedBase, pricingSource, route, concurrentChanged } = await lockModelAndRoutesInTx(tx, input.modelId);
+      if (concurrentChanged) {
+        throw Object.assign(new Error("模型定价或分组配置已变化，请重新提交请求"), { status: 409, code: "channel_changed" });
+      }
+      const basePrice = lockedBase?.enabled ? lockedBase : undefined;
+      if (!basePrice || basePrice.mediaType !== input.mediaType || (basePrice.billingMode !== "tokens" && basePrice.billingMode !== "perCall")) {
         throw Object.assign(new Error("当前模型未开放或未配置价格"), { status: 403, code: "model_not_available" });
       }
-      if (price.pricingSyncStatus !== "synced" && price.pricingSyncStatus !== "stale") {
+      if (basePrice.pricingSyncStatus !== "synced" && basePrice.pricingSyncStatus !== "stale") {
         throw Object.assign(
           new Error(
-            price.pricingSyncReason
-              ? `当前模型暂不可用（${price.pricingSyncReason}）`
+            basePrice.pricingSyncReason
+              ? `当前模型暂不可用（${basePrice.pricingSyncReason}）`
               : "当前模型上游定价无法自动同步或已下架，暂不可调用",
           ),
           { status: 403, code: "model_not_available" },
         );
       }
+      if (!isPricingSourceValid(basePrice, pricingSource)) {
+        throw Object.assign(new Error("当前模型价格来源渠道不可用或待重新同步，暂不可调用"), {
+          status: 403,
+          code: "model_not_available",
+        });
+      }
+      if (basePrice.billingGroupReason || !basePrice.billingGroupId) {
+        throw Object.assign(
+          new Error(
+            basePrice.billingGroupReason
+              ? `当前模型暂不可用（${basePrice.billingGroupReason}）`
+              : "当前模型尚未分配计费分组，暂不可调用",
+          ),
+          { status: 403, code: "model_not_available" },
+        );
+      }
+      const resolved = resolveRoutedModelPrice(basePrice, pricingSource, route);
+      if (!resolved.ok) {
+        throw Object.assign(
+          new Error(
+            resolved.reason === "invalid_exact_price"
+              ? "当前模型缺少有效的上游精确价格，请重新同步"
+              : "当前模型所属计费分组或上游渠道暂不可用",
+          ),
+          { status: 403, code: "model_not_available" },
+        );
+      }
+      const price = resolved.record;
+      const exactPricing = resolved.exactPricing;
       if (input.allowedBillingModes && !input.allowedBillingModes.includes(price.billingMode)) {
         throw Object.assign(new Error("当前接口不支持该模型的计费模式"), { status: 400, code: "unsupported_billing_mode" });
       }
@@ -203,51 +603,6 @@ export function createSsoBilling(database: SsoDatabase) {
       const effectiveMaxTokens = input.maxTokens && input.maxTokens > 0
         ? Math.min(input.maxTokens, price.defaultMaxTokens * 4)
         : price.defaultMaxTokens;
-      let exactPricing: ExactPricingSnapshot | undefined;
-      if (
-        price.pricingPointsPerUsd &&
-        price.pricingGroup &&
-        price.pricingGroupRatio !== null &&
-        price.pricingGroupRatio !== undefined &&
-        Number.isFinite(Number(price.pricingGroupRatio)) &&
-        Number(price.pricingGroupRatio) > 0
-      ) {
-        if (
-          price.billingMode === "tokens" &&
-          price.pricingBillingExpr &&
-          parseExactDecimalRate(price.pricingInputPer1mText ?? undefined) &&
-          parseExactDecimalRate(price.pricingOutputPer1mText ?? undefined)
-        ) {
-          exactPricing = {
-            pointsPerUsd: String(price.pricingPointsPerUsd),
-            group: price.pricingGroup,
-            groupRatio: Number(price.pricingGroupRatio),
-            ...(price.pricingModelRatio !== null && price.pricingModelRatio !== undefined ? { modelRatio: Number(price.pricingModelRatio) } : {}),
-            ...(price.pricingCompletionRatio !== null && price.pricingCompletionRatio !== undefined ? { completionRatio: Number(price.pricingCompletionRatio) } : {}),
-            inputPointsPer1mExact: price.pricingInputPer1mText!.trim(),
-            outputPointsPer1mExact: price.pricingOutputPer1mText!.trim(),
-            billingExpr: price.pricingBillingExpr,
-            evaluatedAtMs: Date.now(),
-          };
-        } else if (
-          price.billingMode === "perCall" &&
-          parseExactDecimalRate(price.pricingPerCallText ?? undefined)
-        ) {
-          exactPricing = {
-            pointsPerUsd: String(price.pricingPointsPerUsd),
-            group: price.pricingGroup,
-            groupRatio: Number(price.pricingGroupRatio),
-            ...(price.pricingModelRatio !== null && price.pricingModelRatio !== undefined ? { modelRatio: Number(price.pricingModelRatio) } : {}),
-            ...(price.pricingModelPrice !== null && price.pricingModelPrice !== undefined ? { modelPrice: Number(price.pricingModelPrice) } : {}),
-            pointsPerCallExact: price.pricingPerCallText!.trim(),
-          };
-        }
-      }
-      if (!exactPricing) {
-        throw Object.assign(new Error("当前模型缺少有效的上游精确价格，请重新同步"), {
-          status: 403, code: "model_not_available",
-        });
-      }
       const snapshot: PriceSnapshot = {
         modelId: price.modelId,
         mediaType: price.mediaType,
@@ -260,7 +615,8 @@ export function createSsoBilling(database: SsoDatabase) {
         ...(normalizedDuration !== undefined ? { requestedDurationSeconds: normalizedDuration } : {}),
         requestedCount: normalizedCount,
         ...(input.requested ? { requested: input.requested } : {}),
-        ...(exactPricing ? { exactPricing } : {}),
+        exactPricing,
+        routing: resolved.routing,
       };
       const heldPoints = calculatePointsFromSnapshot(snapshot, {
         inputTokens: Math.max(1, input.estimatedInputTokens ?? 512),
@@ -572,19 +928,51 @@ export function createSsoBilling(database: SsoDatabase) {
     channelId: string | null;
     sealedTask: string;
     nextCheckAt: Date;
-    channelSnapshot?: { baseUrl: string; sealedApiKey: string; modelId: string };
+    channelSnapshot?: {
+      modelId: string;
+      baseUrl: string;
+      billingGroupId: string;
+      sourceChannelId?: string;
+      upstreamGroupId: string;
+      credentialRevision: string;
+      bindingRevision: string;
+      sealedApiKey: string;
+    };
   }) {
     await sql.begin(async tx => {
       if (input.channelId) {
-        const rows = await tx`
-          SELECT "baseUrl", "sealedApiKey", "enabled", "models" FROM "channels"
-          WHERE "id" = ${input.channelId}::uuid FOR SHARE
-        ` as { baseUrl: string; sealedApiKey: string; enabled: boolean; models: string[] }[];
-        const channel = rows[0];
+        await tx`SELECT pg_advisory_xact_lock_shared(hashtext('ssoAdmin:write'))`;
         const snapshot = input.channelSnapshot;
-        if (!channel || !snapshot || !channel.enabled || !channel.models.includes(snapshot.modelId)
-          || channel.baseUrl !== snapshot.baseUrl || channel.sealedApiKey !== snapshot.sealedApiKey) {
-          throw Object.assign(new Error("渠道配置已变化，请重新提交请求"), { status: 409, code: "channel_changed", upstreamNotAccepted: true });
+        if (
+          !snapshot ||
+          !snapshot.modelId ||
+          !snapshot.billingGroupId ||
+          !snapshot.upstreamGroupId ||
+          !snapshot.credentialRevision ||
+          !snapshot.bindingRevision ||
+          !snapshot.sealedApiKey
+        ) {
+          throw Object.assign(new Error("渠道或分组配置已变化，请重新提交请求"), { status: 409, code: "channel_changed", upstreamNotAccepted: true });
+        }
+        const expectedChannelId = (snapshot.sourceChannelId ?? input.channelId).toLowerCase();
+        const { basePrice, pricingSource, route, concurrentChanged } = await lockModelAndRoutesInTx(tx, snapshot.modelId, {
+          billingGroupId: snapshot.billingGroupId,
+          routeChannelId: expectedChannelId,
+        });
+        const resolved = basePrice?.enabled ? resolveRoutedModelPrice(basePrice, pricingSource, route) : { ok: false as const };
+        if (
+          concurrentChanged ||
+          !resolved.ok ||
+          !route ||
+          route.billingGroupId.toLowerCase() !== snapshot.billingGroupId.toLowerCase() ||
+          route.sourceChannelId?.toLowerCase() !== expectedChannelId ||
+          route.upstreamGroupId !== snapshot.upstreamGroupId ||
+          route.sealedApiKey !== snapshot.sealedApiKey ||
+          route.credentialRevision !== String(snapshot.credentialRevision) ||
+          route.bindingRevision !== String(snapshot.bindingRevision) ||
+          route.baseUrl !== snapshot.baseUrl
+        ) {
+          throw Object.assign(new Error("渠道或分组配置已变化，请重新提交请求"), { status: 409, code: "channel_changed", upstreamNotAccepted: true });
         }
       }
       const rows = await tx`

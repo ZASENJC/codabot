@@ -57,7 +57,7 @@
           aria-labelledby="pricingSyncHeading"
         >
           <header class="pricingSyncHeader">
-            <h2 id="pricingSyncHeading">定价来源与计费分组</h2>
+            <h2 id="pricingSyncHeading">全局定价来源</h2>
             <span :class="['statusBadge', pricingSyncStatusTone]">{{ pricingSyncStatusLabel }}</span>
           </header>
 
@@ -67,7 +67,6 @@
               <select
                 v-model="pricingSourceChannelInput"
                 :disabled="loading || saving || syncingPricingSource"
-                @change="handlePricingSourceChannelSelectChange"
               >
                 <option value="">未绑定（不提供 Coda Bot 模型）</option>
                 <option
@@ -80,7 +79,7 @@
                 </option>
               </select>
             </label>
-            <label class="pricingRateField" title="每 1 美元上游费用折算的积分，默认 1">
+            <label class="pricingRateField" title="每 1 美元上游基础费用折算的积分，默认 1">
               <span>积分 / 美元</span>
               <input
                 v-model.trim="pricingSourceRateInput"
@@ -90,17 +89,6 @@
                 :disabled="loading || saving || syncingPricingSource"
               />
             </label>
-            <div class="pricingGroupField">
-              <span>计费分组</span>
-              <button
-                type="button"
-                :disabled="loading || saving || syncingPricingSource || loadingPricingGroups || !pricingSourceChannelInput || categoryGroupReports.length === 0"
-                :aria-busy="loadingPricingGroups"
-                @click="openCategoryGroupDialog"
-              >
-                {{ categoryGroupSummary }}
-              </button>
-            </div>
             <div class="buttonRow pricingSyncActions">
               <button
                 v-if="hasUnsavedPricingSourceChanges"
@@ -124,7 +112,7 @@
                 v-if="hasUnsavedPricingSourceChanges"
                 type="submit"
                 class="primaryButton"
-                :disabled="loading || saving || syncingPricingSource || loadingPricingGroups || !/^[1-9][0-9]{0,9}$/.test(pricingSourceRateInput)"
+                :disabled="loading || saving || syncingPricingSource || !/^[1-9][0-9]{0,9}$/.test(pricingSourceRateInput)"
                 :aria-busy="syncingPricingSource"
               >
                 {{ pricingSourceChannelInput ? "保存并同步" : "解除绑定" }}
@@ -150,20 +138,18 @@
               <dd>{{ pricingSyncState.counts.routable }}</dd>
             </div>
             <div>
-              <dt>未配渠道</dt>
+              <dt>未就绪</dt>
               <dd>{{ pricingSyncState.counts.unrouted }}</dd>
             </div>
           </dl>
 
           <div
             v-if="pricingSyncState?.lastError"
-            :class="pricingSyncState.syncStatus === 'failed' || pricingSyncState.syncStatus === 'sourceInvalid' ? 'errorBanner' : 'infoBanner'"
-            :role="pricingSyncState.syncStatus === 'failed' || pricingSyncState.syncStatus === 'sourceInvalid' ? 'alert' : 'status'"
+            :class="pricingSyncState.syncStatus === 'failed' || pricingSyncState.syncStatus === 'error' || pricingSyncState.syncStatus === 'sourceInvalid' ? 'errorBanner' : 'infoBanner'"
+            :role="pricingSyncState.syncStatus === 'failed' || pricingSyncState.syncStatus === 'error' || pricingSyncState.syncStatus === 'sourceInvalid' ? 'alert' : 'status'"
           >
             <span>{{ pricingSyncState.lastError }}</span>
           </div>
-
-          <p v-if="pricingGroupsError" class="fieldError" role="alert">{{ pricingGroupsError }}</p>
         </section>
 
         <section class="panelCard adminMainPane" aria-labelledby="sectionMainHeading">
@@ -172,13 +158,27 @@
               <h2 id="sectionMainHeading" ref="pageHeadingRef" tabindex="-1">{{ currentSectionMeta.label }}</h2>
             </div>
             <div class="buttonRow">
-              <label v-if="activeSection === 'models'" class="modelGroupFilter">
-                <span>按分组筛选</span>
-                <select v-model="modelGroupFilter" :disabled="loading">
-                  <option value="">全部分组（{{ tableRows.length }}）</option>
-                  <option v-for="group in modelGroupOptions" :key="group.id" :value="group.id">{{ group.id }}（{{ group.count }}）</option>
-                </select>
-              </label>
+              <template v-if="activeSection === 'models'">
+                <label class="modelSearchFilter">
+                  <span>搜索模型</span>
+                  <input
+                    v-model.trim="modelSearchQuery"
+                    type="search"
+                    placeholder="模型名称或 ID"
+                    :disabled="loading"
+                  />
+                </label>
+                <label class="modelGroupFilter">
+                  <span>按分组筛选</span>
+                  <select v-model="modelGroupFilter" :disabled="loading">
+                    <option value="">全部分组（{{ tableRows.length }}）</option>
+                    <option v-if="unassignedModelCount > 0" value="__unassigned__">未分配分组（{{ unassignedModelCount }}）</option>
+                    <option v-for="group in modelGroupOptions" :key="group.id" :value="group.id">
+                      {{ group.label }} {{ group.ratio === null ? '倍率待确认' : `×${group.ratio}` }}（{{ group.count }}）
+                    </option>
+                  </select>
+                </label>
+              </template>
               <button
                 v-if="supportsCreateNew"
                 type="button"
@@ -292,7 +292,7 @@
                   @keydown.enter.self="handleRowClick(row)"
                 >
                   <td v-for="col in currentColumns" :key="col.key">
-                    <div v-if="col.key === 'modelPricing'" class="stackedCell" :title="`上游原价：${formatCell(row, 'upstreamPricingSummary')}`">
+                    <div v-if="col.key === 'modelPricing'" class="stackedCell" :title="formatCell(row, 'upstreamPricingSummary')">
                       <span>{{ formatCell(row, "rateSummary") }}</span>
                       <span class="mutedText">{{ formatGroupRatio(row) }}</span>
                     </div>
@@ -312,6 +312,26 @@
                       @click.stop
                       @update:modelValue="toggleModelEnabled(row, $event)"
                     />
+                    <div v-else-if="col.key === 'channelCatalogSummary'" class="stackedCell" :title="formatChannelCatalogTooltip(row)">
+                      <span>{{ formatChannelCatalogCounts(row) }}</span>
+                      <span class="mutedText">{{ formatChannelCatalogTime(row) }}</span>
+                    </div>
+                    <div v-else-if="col.key === 'channelCatalogStatus'" class="stackedCell" :title="channelCatalogBadge(row).title">
+                      <div>
+                        <span :class="['statusBadge', channelCatalogBadge(row).tone]">{{ channelCatalogBadge(row).label }}</span>
+                      </div>
+                      <span v-if="channelCatalogBadge(row).error" class="mutedText catalogErrorText">{{ channelCatalogBadge(row).error }}</span>
+                    </div>
+                    <div v-else-if="col.key === 'assignmentSummary'" class="stackedCell" :title="formatGroupAssignmentDetail(row)">
+                      <span>{{ formatCell(row, "assignmentSummary") }}</span>
+                      <span class="mutedText">{{ formatGroupAssignmentDetail(row) }}</span>
+                    </div>
+                    <div v-else-if="col.key === 'groupStatus'" class="stackedCell" :title="billingGroupStatus(row).title">
+                      <div>
+                        <span :class="['statusBadge', billingGroupStatus(row).tone]">{{ billingGroupStatus(row).label }}</span>
+                      </div>
+                      <span v-if="billingGroupStatus(row).detail" class="mutedText catalogErrorText">{{ billingGroupStatus(row).detail }}</span>
+                    </div>
                     <span v-else :class="col.mono ? 'codeBadge' : undefined" :title="col.key === 'label' ? String(row.modelId) : undefined">
                       {{ formatCell(row, col.key) }}
                     </span>
@@ -320,7 +340,15 @@
                     <div class="tableActionButtons">
                       <button v-if="activeSection === 'usage'" type="button" class="ghostButton" @click.stop="openUsageDetail(row)">详情</button>
                       <button v-else type="button" :disabled="saving" @click.stop="selectRowForEdit(row)">编辑</button>
-                      <button v-if="activeSection === 'channels'" type="button" :disabled="saving || syncingChannel" @click.stop="openChannelSyncModal(row)">同步模型</button>
+                      <button
+                        v-if="activeSection === 'channels'"
+                        type="button"
+                        :disabled="saving || Boolean(syncingChannelId)"
+                        :aria-busy="syncingChannelId === String(row.id)"
+                        @click.stop="refreshChannelCatalog(row)"
+                      >
+                        刷新目录
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -546,42 +574,122 @@
           </label>
           <label>
             <span>
-              上游 API Key
-              <template v-if="formState.apiKeyLast4">（当前末尾：{{ formState.apiKeyLast4 }}，留空保持不变）</template>
-              <template v-else>（新建必填，不少于 8 位）</template>
+              访问令牌（用于自动获取与同步全部分组和模型）
+              <template v-if="formState.id && !isChannelBaseUrlChanged && formState.accessTokenLast4 && formState.accessTokenLast4 !== 'invalid'">
+                （当前末尾：{{ formState.accessTokenLast4 }}，留空保持不变）
+              </template>
+              <template v-else-if="formState.id && isChannelBaseUrlChanged">（修改上游地址时必须重新提供）</template>
+              <template v-else>（必填，至少 16 位）</template>
             </span>
-            <input v-model="formState.apiKey" type="password" autocomplete="new-password" :required="!formState.id" :disabled="saving" />
+            <input
+              v-model="formState.accessToken"
+              type="password"
+              autocomplete="new-password"
+              :required="isChannelAccessTokenRequired"
+              :disabled="saving"
+            />
           </label>
-          <label>
-            <span>
-              访问令牌（用于读取模型、分组与倍率）
-              <template v-if="formState.accessTokenLast4">（当前末尾：{{ formState.accessTokenLast4 }}，留空保持不变）</template>
-              <template v-else>（使用自动配置时必填）</template>
-            </span>
-            <input v-model="formState.accessToken" type="password" autocomplete="new-password" :disabled="saving" />
-          </label>
-          <label>
-            <span>绑定模型（每行一个模型 ID）</span>
-            <textarea v-model="formState.modelsText" rows="4" :disabled="saving" />
-          </label>
-          <div class="inlineRow">
-            <label>
-              <span>权重（1 - 10000）</span>
-              <input v-model.number="formState.weight" type="number" min="1" max="10000" required :disabled="saving" />
-            </label>
-            <label>
-              <span>优先级（-10000 - 10000）</span>
-              <input v-model.number="formState.priority" type="number" min="-10000" max="10000" required :disabled="saving" />
-            </label>
-          </div>
           <label>
             <span>媒体下载白名单源地址（每行一个 Origin，可留空）</span>
             <textarea v-model="formState.downloadOriginsText" rows="3" :disabled="saving" />
           </label>
+          <p class="mutedText">添加后自动同步并保存该上游的全部分组与模型目录，每 30 分钟自动刷新。</p>
           <switchField v-model="formState.enabled" label="启用该上游渠道" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
             <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存上游渠道</button>
+          </div>
+        </form>
+
+        <form v-else-if="activeSection === 'groups'" @submit.prevent="submitSave">
+          <label>
+            <span>分组 ID（独立 UUID，只读）</span>
+            <input :value="String(formState.id ?? '')" disabled />
+          </label>
+          <label>
+            <span>分组名称</span>
+            <input v-model.trim="formState.label" required maxlength="64" :disabled="saving" />
+          </label>
+          <label>
+            <span>分组计费倍率（0 &lt; 倍率 ≤ 1000，Coda Bot 账号按此倍率计费）</span>
+            <input v-model.trim="formState.ratio" type="number" step="any" min="0" max="1000" required :disabled="saving" />
+          </label>
+          <label>
+            <span>来源渠道（选择该分组使用的上游）</span>
+            <select v-model="formState.sourceChannelId" required :disabled="saving" @change="handleGroupSourceChange">
+              <option value="" disabled>选择上游渠道</option>
+              <option
+                v-if="formState.sourceChannelId && !channelMap.has(String(formState.sourceChannelId))"
+                :value="formState.sourceChannelId"
+                disabled
+              >
+                {{ formState.sourceChannelName || formState.sourceChannelId }}（渠道已不存在，请重新选择）
+              </option>
+              <option
+                v-for="ch in channelOptions"
+                :key="ch.id"
+                :value="ch.id"
+                :disabled="!ch.enabled && ch.id !== formState.sourceChannelId"
+              >
+                {{ ch.name }}{{ !ch.enabled ? " · 已停用" : "" }}{{ !ch.catalog || ch.catalog.syncStatus === "idle" ? " · 目录待同步" : "" }}{{ ch.catalog?.syncStatus === "error" || ch.catalog?.syncStatus === "sourceInvalid" ? " · 目录异常" : "" }}
+              </option>
+            </select>
+          </label>
+          <label>
+            <span>上游分组（由所选渠道目录提供，上游倍率仅供参考）</span>
+            <select
+              v-model="formState.upstreamGroupId"
+              required
+              :disabled="saving || !formState.sourceChannelId || (selectedChannelCatalogGroups.length === 0 && !formState.upstreamGroupId)"
+            >
+              <option value="" disabled>
+                {{ !formState.sourceChannelId ? "请先选择上游渠道" : selectedChannelCatalogGroups.length === 0 ? "该渠道暂无已同步分组" : "选择上游分组" }}
+              </option>
+              <option
+                v-if="formState.upstreamGroupId && !selectedChannelHasCurrentUpstreamGroup"
+                :value="formState.upstreamGroupId"
+                disabled
+              >
+                {{ formState.upstreamGroupId }}（映射已失效：渠道目录中不存在该分组）
+              </option>
+              <option
+                v-for="ug in selectedChannelCatalogGroups"
+                :key="ug.id"
+                :value="ug.id"
+                :disabled="isUpstreamGroupOptionDisabled(ug)"
+              >
+                {{ formatUpstreamGroupOptionLabel(ug) }}
+              </option>
+            </select>
+          </label>
+          <div v-if="groupFormChannelNotice" class="infoBanner" role="status">
+            <span>{{ groupFormChannelNotice }}</span>
+          </div>
+          <div v-if="groupFormMappingWarning" class="errorBanner" role="alert">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+              <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <span>{{ groupFormMappingWarning }}</span>
+          </div>
+          <div v-if="groupFormConflictWarning" class="errorBanner" role="alert">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+              <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <span>{{ groupFormConflictWarning }}</span>
+          </div>
+          <p class="mutedText">所有 Coda Bot 账号模型调用统一使用本地分组倍率计费；每个模型只能归属唯一分组，重复归属将报错或停用冲突模型。</p>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button
+              type="submit"
+              class="primaryButton"
+              :disabled="saving || Boolean(groupFormMappingWarning) || Boolean(groupFormDraftConflictText)"
+              :aria-busy="saving"
+            >
+              保存分组
+            </button>
           </div>
         </form>
 
@@ -834,169 +942,6 @@
     </div>
 
     <div
-      v-if="categoryGroupDialogOpen"
-      class="dialogScrim"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="categoryGroupDialogTitle"
-      @click.self="closeCategoryGroupDialog"
-      @keydown="handleCategoryGroupDialogKeydown"
-    >
-      <div ref="categoryGroupDialogRef" class="dialogSurface editorDialogSurface categoryGroupDialog" tabindex="-1">
-        <header class="dialogHeader">
-          <span class="dialogBadge" data-tone="brand" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <path d="M4 4h6v6h-6z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M14 4h6v6h-6z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M4 14h6v6h-6z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M17 17m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </span>
-          <h3 id="categoryGroupDialogTitle">计费分组</h3>
-          <p class="dialogSubtitle">已选 {{ categoryGroupDraftCount }} 个分组</p>
-          <button type="button" class="iconCloseButton" aria-label="关闭计费分组窗口" @click="closeCategoryGroupDialog">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-          </button>
-        </header>
-        <div class="groupPickerBody">
-          <section
-            v-for="(report, reportIndex) in categoryGroupReports"
-            :key="report.categoryId"
-            class="groupCategory"
-            role="group"
-            :aria-labelledby="`groupCategory${reportIndex}`"
-          >
-            <div class="groupCategoryHead">
-              <h4 :id="`groupCategory${reportIndex}`">{{ report.name }}</h4>
-              <span>{{ report.modelCount }} 个模型</span>
-            </div>
-            <div class="groupOptionGrid">
-              <label
-                v-for="(option, optionIndex) in report.options"
-                :key="option.id"
-                :class="['groupOption', {
-                  groupOptionChecked: isDraftChecked(report.categoryId, option.id),
-                  groupOptionConflict: isDraftChecked(report.categoryId, option.id) && draftBlockers(option).length > 0,
-                }]"
-                :title="option.label"
-              >
-                <input
-                  type="checkbox"
-                  :checked="isDraftChecked(report.categoryId, option.id)"
-                  :disabled="!isDraftChecked(report.categoryId, option.id) && draftBlockers(option).length > 0"
-                  :aria-describedby="draftBlockers(option).length ? `groupHint${reportIndex}x${optionIndex}` : undefined"
-                  @change="toggleDraftGroup(report.categoryId, option.id, ($event.target as HTMLInputElement).checked)"
-                />
-                <span class="groupOptionText">
-                  <span class="groupOptionName">{{ option.id }}</span>
-                  <span class="groupOptionDesc">{{ option.label !== option.id ? `${option.label} · ` : "" }}{{ option.modelCount }} 个模型</span>
-                  <span
-                    v-if="draftBlockers(option).length"
-                    :id="`groupHint${reportIndex}x${optionIndex}`"
-                    class="groupOptionHint"
-                    :role="isDraftChecked(report.categoryId, option.id) ? 'alert' : undefined"
-                  >
-                    与 {{ draftBlockers(option).join("、") }} 模型重叠
-                  </span>
-                </span>
-                <span class="groupOptionRatio">×{{ option.ratio }}</span>
-              </label>
-            </div>
-            <p v-if="draftInvalidGroups(report).length" class="fieldError" role="alert">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-              已失效：{{ draftInvalidGroups(report).join("、") }}，确定后移除
-            </p>
-          </section>
-        </div>
-        <div class="buttonRow">
-          <button type="button" class="ghostButton" @click="closeCategoryGroupDialog">取消</button>
-          <button type="button" class="primaryButton" :disabled="categoryGroupDraftHasConflict" @click="confirmCategoryGroupDialog">确定</button>
-        </div>
-      </div>
-    </div>
-
-    <div
-      v-if="syncModalOpen"
-      class="dialogScrim"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="syncDialogTitle"
-      @click.self="closeChannelSyncModal"
-      @keydown="handleSyncDialogKeydown"
-    >
-      <div ref="syncDialogRef" class="dialogSurface editorDialogSurface channelSyncDialog" tabindex="-1">
-        <header class="dialogHeader">
-          <span class="dialogBadge" data-tone="info" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </span>
-          <h3 id="syncDialogTitle">绑定渠道模型</h3>
-          <p v-if="syncChannelName" class="dialogSubtitle">{{ syncChannelName }}</p>
-          <button type="button" class="iconCloseButton" :disabled="syncingChannel" aria-label="关闭同步窗口" @click="closeChannelSyncModal">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-          </button>
-        </header>
-
-        <div v-if="syncError" class="errorBanner" role="alert">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-            <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          <span>{{ syncError }}</span>
-        </div>
-
-        <div class="syncSummary" aria-live="polite">
-          <strong v-if="channelCatalog">{{ availableSyncModelCount }} 个可绑定模型</strong>
-          <span v-else class="mutedText">{{ syncingChannel ? "正在读取可绑定模型…" : "尚未读取模型目录" }}</span>
-          <button type="button" :disabled="syncingChannel" :aria-busy="syncingChannel" @click="loadChannelCatalog">重新读取模型</button>
-        </div>
-
-        <template v-if="channelCatalog">
-          <switchField
-            :modelValue="allSyncModelsSelected"
-            label="选择全部可绑定模型"
-            :disabled="syncingChannel || availableSyncModelCount === 0"
-            @update:modelValue="toggleAllSyncModels"
-          />
-          <p v-if="availableSyncModelCount === 0" class="mutedText">暂无可绑定模型</p>
-          <div class="syncModelList" aria-label="可绑定模型">
-            <article v-for="model in channelCatalog.models" :key="model.modelId" class="syncModelCard">
-              <switchField
-                v-model="selectedSyncModels[model.modelId]"
-                :label="model.modelId"
-                :disabled="syncingChannel"
-              />
-              <p class="mutedText">{{ model.label }} · {{ model.mediaType }}</p>
-            </article>
-          </div>
-        </template>
-
-        <div class="buttonRow">
-          <button type="button" class="ghostButton" :disabled="syncingChannel" @click="closeChannelSyncModal">取消</button>
-          <button
-            v-if="channelCatalog"
-            type="button"
-            class="primaryButton"
-            :disabled="syncingChannel || selectedSyncModelCount === 0"
-            :aria-busy="syncingChannel"
-            @click="applyChannelSync"
-          >
-            绑定 {{ selectedSyncModelCount }} 个模型
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <div
       v-if="issuedSecretModal"
       class="dialogScrim"
       role="dialog"
@@ -1036,11 +981,11 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { tenantLabels } from "@coda/identity/types";
 import { ssoAdminApi } from "./adminApi";
 import type {
-  SsoAdminCategoryGroup,
-  SsoAdminCategoryGroupOption,
-  SsoAdminChannelCatalog,
+  SsoAdminCatalogGroup,
+  SsoAdminChannelCatalogSummary,
   SsoAdminChannelItem,
   SsoAdminClientId,
+  SsoAdminLocalGroupOption,
   SsoAdminPricingSyncSummary,
   SsoAdminSection,
   SsoAdminTokenPriceRates,
@@ -1076,8 +1021,9 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   users: { id: "users", label: "用户与权限", shortLabel: "用户" },
   points: { id: "points", label: "积分规则与调账", shortLabel: "积分" },
   packages: { id: "packages", label: "充值套餐", shortLabel: "套餐" },
-  models: { id: "models", label: "模型管理", shortLabel: "模型" },
+  models: { id: "models", label: "模型定价管理", shortLabel: "模型" },
   channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
+  groups: { id: "groups", label: "分组定价管理", shortLabel: "分组" },
   mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
   turnstile: { id: "turnstile", label: "人机验证", shortLabel: "Turnstile" },
   registration: { id: "registration", label: "公开注册开关", shortLabel: "注册" },
@@ -1102,7 +1048,7 @@ const navGroups: { title: string; items: SectionMeta[] }[] = [
   },
   {
     title: "模型与渠道",
-    items: [sectionMetaMap.models, sectionMetaMap.channels],
+    items: [sectionMetaMap.models, sectionMetaMap.channels, sectionMetaMap.groups],
   },
   {
     title: "认证与接入",
@@ -1139,22 +1085,76 @@ const filterState = ref("");
 
 const tableRows = ref<Record<string, unknown>[]>([]);
 const modelGroupFilter = ref("");
+const modelSearchQuery = ref("");
+const localBillingGroups = ref<SsoAdminLocalGroupOption[]>([]);
+const localGroupsMap = computed(() => new Map(localBillingGroups.value.map(g => [g.id, g])));
+
+function rowGroupKey(row: Record<string, unknown>): string {
+  return typeof row.billingGroupId === "string" && row.billingGroupId ? row.billingGroupId.toLowerCase() : "";
+}
+
+const unassignedModelCount = computed(() => {
+  if (activeSection.value !== "models") return 0;
+  return tableRows.value.filter(row => !rowGroupKey(row)).length;
+});
+
 const modelGroupOptions = computed(() => {
   if (activeSection.value !== "models") return [];
   const counts = new Map<string, number>();
-  for (const row of tableRows.value) {
-    if (typeof row.pricingGroup === "string" && row.pricingGroup) counts.set(row.pricingGroup, (counts.get(row.pricingGroup) ?? 0) + 1);
+  const metaMap = new Map<string, { label: string; ratio: number | null }>();
+  for (const g of localBillingGroups.value) {
+    const id = g.id.toLowerCase();
+    metaMap.set(id, { label: g.label || id, ratio: g.ratio });
+    counts.set(id, 0);
   }
-  return [...counts].map(([id, count]) => ({ id, count })).sort((left, right) => left.id.localeCompare(right.id));
+  for (const row of tableRows.value) {
+    const key = rowGroupKey(row);
+    if (!key) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!metaMap.has(key)) {
+      const label = typeof row.billingGroupLabel === "string" && row.billingGroupLabel ? row.billingGroupLabel : key;
+      const ratio = typeof row.billingGroupRatio === "number" ? row.billingGroupRatio : null;
+      metaMap.set(key, { label, ratio });
+    }
+  }
+  return [...counts.entries()]
+    .map(([id, count]) => {
+      const meta = metaMap.get(id) ?? { label: id, ratio: null };
+      return { id, count, label: meta.label, ratio: meta.ratio };
+    })
+    .sort((left, right) => left.label.localeCompare(right.label));
 });
-const visibleRows = computed(() =>
-  activeSection.value === "models" && modelGroupFilter.value
-    ? tableRows.value.filter(row => row.pricingGroup === modelGroupFilter.value)
-    : tableRows.value);
-// 重新加载后所选分组已不存在时回到全部，避免列表被空筛选隐藏。
-watch(modelGroupOptions, options => {
-  if (modelGroupFilter.value && !options.some(group => group.id === modelGroupFilter.value)) modelGroupFilter.value = "";
+
+const visibleRows = computed(() => {
+  if (activeSection.value !== "models") return tableRows.value;
+  const groupFilter = modelGroupFilter.value;
+  const query = modelSearchQuery.value.trim().toLowerCase();
+  return tableRows.value.filter(row => {
+    if (groupFilter === "__unassigned__") {
+      if (rowGroupKey(row)) return false;
+    } else if (groupFilter) {
+      if (rowGroupKey(row) !== groupFilter) return false;
+    }
+    if (query) {
+      const label = String(row.label ?? "").toLowerCase();
+      const modelId = String(row.modelId ?? "").toLowerCase();
+      if (!label.includes(query) && !modelId.includes(query)) return false;
+    }
+    return true;
+  });
 });
+
+watch([modelGroupOptions, unassignedModelCount], ([options, unassigned]) => {
+  if (!modelGroupFilter.value) return;
+  if (modelGroupFilter.value === "__unassigned__") {
+    if (unassigned === 0) modelGroupFilter.value = "";
+    return;
+  }
+  if (!options.some(group => group.id === modelGroupFilter.value)) {
+    modelGroupFilter.value = "";
+  }
+});
+
 const singletonData = ref<Record<string, unknown>>({});
 const selectedRowKey = ref<string | null>(null);
 
@@ -1168,45 +1168,26 @@ const adjustState = reactive({
 
 const issuedSecretModal = ref<{ clientId: string; secret: string } | null>(null);
 const secretDialogRef = ref<HTMLElement>();
-const anyDialogOpen = computed(() => editorModalOpen.value || syncModalOpen.value || categoryGroupDialogOpen.value || usageResolveModalOpen.value || Boolean(usageDetail.value) || Boolean(issuedSecretModal.value));
 const editorModalOpen = ref(false);
 const pointsEditorMode = ref<"config" | "adjust">("config");
 const editorDialogRef = ref<HTMLElement>();
-const syncModalOpen = ref(false);
-const syncingChannel = ref(false);
-const syncError = ref("");
-const syncChannelId = ref("");
-const syncChannelName = ref("");
-const channelCatalog = ref<SsoAdminChannelCatalog | null>(null);
-const pricingSourceCategoryReports = ref<SsoAdminCategoryGroup[]>([]);
-const pricingGroupsChannelId = ref("");
-const loadingPricingGroups = ref(false);
-const pricingGroupsError = ref("");
-let pricingGroupsRevision = 0;
-const selectedSyncModels = ref<Record<string, boolean>>({});
-const syncDialogRef = ref<HTMLElement>();
+const syncingChannelId = ref("");
 const pricingSyncState = ref<SsoAdminPricingSyncSummary | null>(null);
 const savedPricingSourceBaseline = ref<{
   sourceChannelId: string;
   pointsPerUsd: string;
-  categoryGroups: Record<string, string[]>;
 } | null>(null);
 const pricingSourceDraftInitialized = ref(false);
 const channelOptions = ref<SsoAdminChannelItem[]>([]);
+const channelMap = computed(() => new Map(channelOptions.value.map(ch => [ch.id.toLowerCase(), ch])));
 const pricingSourceChannelInput = ref("");
 const pricingSourceRateInput = ref("1");
-const pricingSourceCategoryGroupsInput = ref<Record<string, string[]>>({});
-const categoryGroupDialogOpen = ref(false);
-const categoryGroupDraft = ref<Record<string, string[]>>({});
-const categoryGroupDialogRef = ref<HTMLElement>();
-let lastCategoryGroupTrigger: HTMLElement | null = null;
 const syncingPricingSource = ref(false);
 const usageResolveModalOpen = ref(false);
 const usageResolveTarget = ref<SsoAdminUsageItem | null>(null);
 const usageResolveDecision = ref<"release" | "charge">("release");
 const usageResolveNote = ref("");
 const usageResolveLabels = { release: "释放预扣（退回积分）", charge: "按预扣扣费" } as const;
-// 可选处置由服务端按用量状态给出；提交结果未知的异步任务没有可交付产物，不提供扣费。
 const usageResolveChoices = computed(() => (usageResolveTarget.value?.resolveDecisions ?? []).map(value => ({ value, label: usageResolveLabels[value] })));
 const usageResolveError = ref("");
 const usageResolveDialogRef = ref<HTMLElement>();
@@ -1216,7 +1197,13 @@ const usageDetailDialogRef = ref<HTMLElement>();
 let lastUsageDetailTrigger: HTMLElement | null = null;
 let lastFocusedElement: HTMLElement | null = null;
 let lastEditorTrigger: HTMLElement | null = null;
-let lastSyncTrigger: HTMLElement | null = null;
+
+const anyDialogOpen = computed(() =>
+  editorModalOpen.value ||
+  usageResolveModalOpen.value ||
+  Boolean(usageDetail.value) ||
+  Boolean(issuedSecretModal.value),
+);
 
 const currentSectionMeta = computed(() => sectionMetaMap[activeSection.value]);
 
@@ -1233,114 +1220,201 @@ const isPaginatedSection = computed(() =>
 );
 
 const isEditableListSection = computed(() =>
-  ["users", "packages", "models", "channels", "clients"].includes(activeSection.value),
+  ["users", "packages", "models", "channels", "groups", "clients"].includes(activeSection.value),
 );
 
 const hasActionColumn = computed(() => isEditableListSection.value || activeSection.value === "usage");
 
 const supportsCreateNew = computed(() =>
-  ["packages", "channels", "clients"].includes(activeSection.value),
+  ["packages", "channels", "groups", "clients"].includes(activeSection.value),
 );
 
 const hasFilterControls = computed(() =>
   ["users", "orders", "usage", "ledger", "payNotifications"].includes(activeSection.value),
 );
 
-const availableSyncModelCount = computed(() => channelCatalog.value?.models.length ?? 0);
-const selectedSyncModelCount = computed(() =>
-  (channelCatalog.value?.models ?? []).filter(model => selectedSyncModels.value[model.modelId] === true).length,
+const isChannelBaseUrlChanged = computed(() =>
+  Boolean(formState.id) &&
+  String(formState.baseUrl ?? "").trim() !== String(formState.originalBaseUrl ?? "").trim(),
 );
-const allSyncModelsSelected = computed(() => {
-  const available = channelCatalog.value?.models ?? [];
-  return available.length > 0 && available.every(model => selectedSyncModels.value[model.modelId] === true);
+
+const isChannelAccessTokenRequired = computed(() =>
+  !formState.id ||
+  isChannelBaseUrlChanged.value ||
+  !formState.accessTokenLast4 ||
+  formState.accessTokenLast4 === "invalid",
+);
+
+const selectedGroupChannel = computed(() => {
+  const cid = String(formState.sourceChannelId ?? "").trim().toLowerCase();
+  return cid ? channelMap.value.get(cid) ?? null : null;
 });
-const categoryGroupReports = computed<SsoAdminCategoryGroup[]>(() => {
-  const sourceId = pricingSourceChannelInput.value;
-  if (!sourceId) return [];
-  if (sourceId === pricingGroupsChannelId.value) return pricingSourceCategoryReports.value;
-  return sourceId === pricingSyncState.value?.sourceChannelId ? pricingSyncState.value.categoryGroupReports : [];
+
+const selectedChannelCatalogGroups = computed<SsoAdminCatalogGroup[]>(() => {
+  const groups = selectedGroupChannel.value?.catalog?.groups;
+  return Array.isArray(groups) ? groups : [];
 });
-// 未保存过的分类沿用服务端默认（selectedGroups）；保存过的（含空数组）严格按保存值。
-function draftGroupsOf(report: SsoAdminCategoryGroup, groups: Record<string, string[]>) {
-  return Object.hasOwn(groups, report.categoryId) ? groups[report.categoryId]! : report.selectedGroups;
-}
-function categoryGroupsKey(groups: Record<string, string[]>) {
-  return JSON.stringify(
-    Object.entries(groups)
-      .map(([id, list]) => [id, [...list].sort()] as const)
-      .sort(([left], [right]) => left.localeCompare(right)),
-  );
-}
-const categoryGroupDraftEnabled = computed(() => new Set(Object.values(categoryGroupDraft.value).flat()));
-function isDraftChecked(categoryId: string, groupId: string) {
-  return categoryGroupDraft.value[categoryId]?.includes(groupId) === true;
-}
-// 与已启用的其他分组共享模型的分组：未勾选时置灰，已勾选时报错。
-function draftBlockers(option: SsoAdminCategoryGroupOption) {
-  return option.conflicts
-    .filter(id => categoryGroupDraftEnabled.value.has(id));
-}
-function draftInvalidGroups(report: SsoAdminCategoryGroup) {
-  return (categoryGroupDraft.value[report.categoryId] ?? []).filter(id => !report.options.some(option => option.id === id));
-}
-const categoryGroupDraftCount = computed(() =>
-  categoryGroupReports.value.reduce((sum, report) => sum + report.options.filter(option => isDraftChecked(report.categoryId, option.id)).length, 0));
-const categoryGroupDraftHasConflict = computed(() =>
-  categoryGroupReports.value.some(report =>
-    report.options.some(option => isDraftChecked(report.categoryId, option.id) && draftBlockers(option).length > 0)));
-function toggleDraftGroup(categoryId: string, groupId: string, checked: boolean) {
-  const current = (categoryGroupDraft.value[categoryId] ?? []).filter(id => id !== groupId);
-  categoryGroupDraft.value = { ...categoryGroupDraft.value, [categoryId]: checked ? [...current, groupId] : current };
-}
-const categoryGroupSummary = computed(() => {
-  if (!pricingSourceChannelInput.value) return "未绑定来源";
-  if (loadingPricingGroups.value) return "读取中…";
-  const reports = categoryGroupReports.value;
-  if (!reports.length) return "无可用分组";
-  const groups = pricingSourceCategoryGroupsInput.value;
-  const enabledCount = reports.reduce((sum, report) =>
-    sum + draftGroupsOf(report, groups).filter(id => report.options.some(option => option.id === id)).length, 0);
-  const enabled = new Set(reports.flatMap(report => draftGroupsOf(report, groups)));
-  const attention = reports.filter(report => {
-    const list = draftGroupsOf(report, groups);
-    return list.some(id => !report.options.some(option => option.id === id)) ||
-      report.options.some(option => list.includes(option.id) && option.conflicts.some(other => enabled.has(other)));
-  }).length;
-  return `${enabledCount} 个分组 · ${reports.length} 个分类${attention ? ` · ${attention} 个需处理` : ""}`;
+
+const selectedChannelHasCurrentUpstreamGroup = computed(() => {
+  const gid = String(formState.upstreamGroupId ?? "").trim();
+  if (!gid) return true;
+  return selectedChannelCatalogGroups.value.some(ug => ug.id === gid);
 });
+
+function isUpstreamGroupOptionDisabled(ug: SsoAdminCatalogGroup): boolean {
+  return Boolean(ug.subscriptionOnly || ug.autoRouting);
+}
+
+function formatUpstreamGroupOptionLabel(ug: SsoAdminCatalogGroup): string {
+  const title = ug.label && ug.label !== ug.id ? `${ug.id}（${ug.label}）` : ug.id;
+  const ratioText = typeof ug.ratio === "number" ? ` · 上游参考 ×${ug.ratio}` : "";
+  const countText = Array.isArray(ug.modelIds) ? ` · ${ug.modelIds.length} 个模型` : "";
+  const tagText = ug.subscriptionOnly
+    ? " · 订阅专属（不可选）"
+    : ug.autoRouting
+      ? " · 自动路由（不可选）"
+      : "";
+  return `${title}${ratioText}${countText}${tagText}`;
+}
+
+function findUpstreamCatalogGroup(sourceChannelId: string, upstreamGroupId: string): SsoAdminCatalogGroup | null {
+  if (!sourceChannelId || !upstreamGroupId) return null;
+  const ch = channelMap.value.get(sourceChannelId.toLowerCase());
+  const groups = ch?.catalog?.groups;
+  if (!Array.isArray(groups)) return null;
+  return groups.find(g => g.id === upstreamGroupId) ?? null;
+}
+
+const groupFormChannelNotice = computed(() => {
+  if (activeSection.value !== "groups") return "";
+  const ch = selectedGroupChannel.value;
+  if (!ch) return "";
+  const catalog = ch.catalog;
+  if (!catalog || catalog.syncStatus === "idle") {
+    return "所选渠道目录尚未完成首次同步，可前往「上游模型渠道」点击「刷新目录」。";
+  }
+  if (catalog.syncStatus === "stale") {
+    return `所选渠道最近一次刷新异常，当前使用已缓存的目录快照${catalog.lastError ? `（${catalog.lastError}）` : ""}。`;
+  }
+  return "";
+});
+
+const groupFormMappingWarning = computed(() => {
+  if (activeSection.value !== "groups") return "";
+  const cid = String(formState.sourceChannelId ?? "").trim().toLowerCase();
+  const gid = String(formState.upstreamGroupId ?? "").trim();
+  if (!cid) return "";
+  const ch = channelMap.value.get(cid);
+  if (!ch) {
+    return "当前绑定的上游渠道已不存在，请重新选择有效的上游渠道。";
+  }
+  if (!ch.enabled) {
+    return "所选上游渠道处于停用状态，请先启用该渠道或切换其他上游渠道。";
+  }
+  const catalog = ch.catalog;
+  if (catalog?.syncStatus === "sourceInvalid") {
+    return catalog.lastError || "所选上游渠道访问令牌已失效，无法绑定其分组。";
+  }
+  if (catalog?.syncStatus === "error" && selectedChannelCatalogGroups.value.length === 0) {
+    return catalog.lastError || "所选上游渠道目录同步失败，暂无可选分组。";
+  }
+  if (!gid) return "";
+  if (selectedChannelCatalogGroups.value.length > 0 && !selectedChannelHasCurrentUpstreamGroup.value) {
+    return `当前绑定的上游分组「${gid}」在该渠道目录中不存在（映射已失效），请重新选择。`;
+  }
+  const matched = selectedChannelCatalogGroups.value.find(ug => ug.id === gid);
+  if (matched && (matched.subscriptionOnly || matched.autoRouting)) {
+    return `所选上游分组「${gid}」为订阅专属或自动路由分组，不能作为固定计费分组。`;
+  }
+  return "";
+});
+
+const groupFormDraftConflictText = computed(() => {
+  if (activeSection.value !== "groups") return "";
+  const cid = String(formState.sourceChannelId ?? "").trim().toLowerCase();
+  const gid = String(formState.upstreamGroupId ?? "").trim();
+  const currentId = String(formState.id ?? "").trim().toLowerCase();
+  if (!cid || !gid) return "";
+  const selectedGroup = findUpstreamCatalogGroup(cid, gid);
+  const selectedModels = Array.isArray(selectedGroup?.modelIds) ? selectedGroup.modelIds : [];
+  if (!selectedModels.length) return "";
+  const selectedSet = new Set(selectedModels);
+  const overlaps: { label: string; models: string[] }[] = [];
+  for (const row of tableRows.value) {
+    const otherId = String(row.id ?? "").toLowerCase();
+    if (otherId === currentId) continue;
+    const otherChannelId = typeof row.sourceChannelId === "string" ? row.sourceChannelId.toLowerCase() : "";
+    const otherUpstreamId = typeof row.upstreamGroupId === "string" ? row.upstreamGroupId : "";
+    if (!otherChannelId || !otherUpstreamId) continue;
+    const otherCatalogGroup = findUpstreamCatalogGroup(otherChannelId, otherUpstreamId);
+    const otherModels = Array.isArray(otherCatalogGroup?.modelIds) ? otherCatalogGroup.modelIds : [];
+    const shared = otherModels.filter(m => selectedSet.has(m));
+    if (shared.length > 0) {
+      overlaps.push({
+        label: String(row.label ?? otherId),
+        models: shared,
+      });
+    }
+  }
+  if (!overlaps.length) return "";
+  const detail = overlaps
+    .map(item => `与分组「${item.label}」重叠模型：${item.models.slice(0, 4).join("、")}${item.models.length > 4 ? ` 等 ${item.models.length} 个` : ""}`)
+    .join("；");
+  return `每个模型只能归属唯一分组，当前选择存在冲突（${detail}）。`;
+});
+
+const groupFormConflictWarning = computed(() => {
+  if (activeSection.value !== "groups") return "";
+  if (groupFormDraftConflictText.value) return groupFormDraftConflictText.value;
+  const savedConflicts = Array.isArray(formState.conflictModelIds) ? (formState.conflictModelIds as string[]) : [];
+  const savedError = typeof formState.syncError === "string" && formState.syncError ? formState.syncError : "";
+  const unchangedBinding =
+    String(formState.sourceChannelId ?? "").toLowerCase() === String(formState.originalSourceChannelId ?? "").toLowerCase() &&
+    String(formState.upstreamGroupId ?? "") === String(formState.originalUpstreamGroupId ?? "");
+  if (!unchangedBinding) return "";
+  const parts: string[] = [];
+  if (savedConflicts.length > 0) {
+    parts.push(`冲突模型（${savedConflicts.length}）：${savedConflicts.slice(0, 6).join("、")}${savedConflicts.length > 6 ? " 等" : ""}`);
+  }
+  if (savedError) parts.push(savedError);
+  return parts.join("；");
+});
+
 const hasUnsavedPricingSourceChanges = computed(() => {
   const baseline = savedPricingSourceBaseline.value;
   if (!baseline) return false;
   return (
     pricingSourceChannelInput.value.trim() !== baseline.sourceChannelId ||
-    pricingSourceRateInput.value.trim() !== baseline.pointsPerUsd ||
-    categoryGroupsKey(pricingSourceCategoryGroupsInput.value) !== categoryGroupsKey(baseline.categoryGroups)
+    pricingSourceRateInput.value.trim() !== baseline.pointsPerUsd
   );
 });
+
 const pricingSyncStatusLabel = computed(() => {
   const s = pricingSyncState.value?.syncStatus;
   if (!s || s === "disabled") return "未绑定（无 Coda Bot 模型）";
   if (s === "syncing" || s === "idle") return "正在同步";
-  if (s === "succeeded") return "已自动同步";
-  if (s === "partial") return "部分同步";
-  if (s === "failed") return "同步失败（保留原价）";
+  if (s === "succeeded" || s === "synced") return "已自动同步";
+  if (s === "partial" || s === "stale") return "部分同步";
+  if (s === "failed" || s === "error") return "同步失败（保留原价）";
   if (s === "sourceInvalid") return "来源渠道不可用";
   return s;
 });
+
 const pricingSyncStatusTone = computed(() => {
   const s = pricingSyncState.value?.syncStatus;
-  if (s === "succeeded") return "toneSuccess";
-  if (s === "partial") return "toneWarning";
+  if (s === "succeeded" || s === "synced") return "toneSuccess";
+  if (s === "partial" || s === "stale") return "toneWarning";
   if (s === "syncing" || s === "idle") return "toneInfo";
-  if (s === "failed" || s === "sourceInvalid") return "toneDanger";
+  if (s === "failed" || s === "error" || s === "sourceInvalid") return "toneDanger";
   return "toneNeutral";
 });
+
 function setNavigationBlocked(blocked: boolean) {
-  setRouterNavigationBlocked(blocked || hasUnsavedPricingSourceChanges.value || loadingPricingGroups.value);
+  setRouterNavigationBlocked(blocked || hasUnsavedPricingSourceChanges.value);
 }
 
 watch(hasUnsavedPricingSourceChanges, () => {
-  setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value || Boolean(issuedSecretModal.value));
+  setNavigationBlocked(saving.value || Boolean(syncingChannelId.value) || syncingPricingSource.value || Boolean(issuedSecretModal.value));
 }, { flush: "sync" });
 
 const editorHeadingText = computed(() => {
@@ -1383,7 +1457,7 @@ const currentColumns = computed<ColumnDef[]>(() => {
         { key: "label", label: "模型" },
         { key: "mediaType", label: "类型" },
         { key: "billingMode", label: "计费" },
-        { key: "modelPricing", label: "费率 / 分组倍率" },
+        { key: "modelPricing", label: "基础单价 / 分组倍率" },
         { key: "modelAvailability", label: "可用状态" },
         { key: "modelEnabled", label: "启用" },
       ];
@@ -1392,12 +1466,19 @@ const currentColumns = computed<ColumnDef[]>(() => {
         { key: "name", label: "渠道名称" },
         { key: "baseUrl", label: "上游地址", mono: true },
         { key: "isPricingSource", label: "定价来源" },
-        { key: "apiKeyLast4", label: "API Key 尾号", mono: true },
         { key: "accessTokenLast4", label: "访问令牌尾号", mono: true },
-        { key: "models", label: "绑定模型数" },
-        { key: "priority", label: "优先级", mono: true },
-        { key: "weight", label: "权重", mono: true },
+        { key: "channelCatalogSummary", label: "同步目录" },
+        { key: "channelCatalogStatus", label: "目录状态" },
         { key: "enabled", label: "状态" },
+      ];
+    case "groups":
+      return [
+        { key: "label", label: "分组名称" },
+        { key: "id", label: "分组 ID", mono: true },
+        { key: "groupRatio", label: "计费倍率", mono: true },
+        { key: "assignmentSummary", label: "上游渠道与分组" },
+        { key: "modelCount", label: "覆盖模型数", mono: true },
+        { key: "groupStatus", label: "状态与冲突" },
       ];
     case "clients":
       return [
@@ -1558,15 +1639,261 @@ const mediaTypeLabels: Record<string, string> = { text: "文本", image: "图像
 const billingModeLabels: Record<string, string> = { tokens: "按 Token", perCall: "按次", perSecond: "按秒" };
 
 function formatGroupRatio(row: Record<string, unknown>): string {
-  return typeof row.pricingGroupRatio === "number" ? `${row.pricingGroup ?? "分组"} ×${row.pricingGroupRatio}` : "分组倍率未知";
+  const groupId = rowGroupKey(row);
+  const groupReason = typeof row.billingGroupReason === "string" && row.billingGroupReason ? row.billingGroupReason : "";
+  if (!groupId) {
+    return groupReason || "本地分组：未分配分组";
+  }
+  const localMeta = localGroupsMap.value.get(groupId);
+  const label = (typeof row.billingGroupLabel === "string" && row.billingGroupLabel) || localMeta?.label || groupId;
+  const ratio = typeof row.billingGroupRatio === "number"
+    ? row.billingGroupRatio
+    : typeof localMeta?.ratio === "number"
+      ? localMeta.ratio
+      : null;
+  const ratioText = ratio !== null ? ` · 本地倍率 ×${ratio}` : "";
+  return `本地分组：${label}${ratioText}${groupReason ? `（${groupReason}）` : ""}`;
 }
 
 function modelAvailability(row: Record<string, unknown>): { label: string; tone: string; title?: string } {
-  const reason = typeof row.pricingSyncReason === "string" && row.pricingSyncReason ? row.pricingSyncReason : undefined;
+  const syncReason = typeof row.pricingSyncReason === "string" && row.pricingSyncReason ? row.pricingSyncReason : "";
+  const groupReason = typeof row.billingGroupReason === "string" && row.billingGroupReason ? row.billingGroupReason : "";
+  const reason = [syncReason, groupReason].filter(Boolean).join("；") || undefined;
   if (row.enabled !== true) return { label: "已停用", tone: "toneNeutral", title: reason };
-  if (row.hasEnabledChannel !== true) return { label: "未配渠道", tone: "toneWarning", title: reason };
-  if (row.pricingSyncStatus !== "synced") return { label: "沿用旧价", tone: "toneWarning", title: reason };
+  if (row.pricingSyncStatus === "unsupported") return { label: "不支持计价", tone: "toneDanger", title: reason || "上游计费方式暂不支持" };
+  if (row.pricingSyncStatus === "missing") return { label: "待同步价格", tone: "toneWarning", title: reason || "基础价格待同步或已下线" };
+  const groupId = rowGroupKey(row);
+  if (!groupId) {
+    if (groupReason.includes("冲突")) return { label: "分组冲突", tone: "toneDanger", title: reason };
+    return { label: "未分配分组", tone: "toneWarning", title: reason || "尚未被任何分组定价管理覆盖" };
+  }
+  const canRoute = typeof row.canRoute === "boolean"
+    ? row.canRoute
+    : row.hasEnabledChannel === true && !groupReason;
+  if (!canRoute) {
+    if (groupReason.includes("冲突")) return { label: "分组冲突", tone: "toneDanger", title: reason };
+    return { label: "分组不可用", tone: "toneWarning", title: reason || "所属分组凭据或上游目录未就绪" };
+  }
+  if (row.pricingSyncStatus !== "synced") return { label: "可调用（旧价）", tone: "toneWarning", title: reason };
   return { label: "可调用", tone: "toneSuccess", title: reason };
+}
+
+function formatChannelCatalogCounts(row: Record<string, unknown>): string {
+  const catalog = row.catalog as SsoAdminChannelCatalogSummary | null | undefined;
+  const groupCount = typeof catalog?.groupCount === "number"
+    ? catalog.groupCount
+    : Array.isArray(catalog?.groups)
+      ? catalog.groups.length
+      : 0;
+  const modelCount = typeof catalog?.modelCount === "number"
+    ? catalog.modelCount
+    : Array.isArray(row.models)
+      ? row.models.length
+      : 0;
+  return `${groupCount} 个分组 · ${modelCount} 个模型`;
+}
+
+function formatChannelCatalogTime(row: Record<string, unknown>): string {
+  const catalog = row.catalog as SsoAdminChannelCatalogSummary | null | undefined;
+  if (catalog?.lastSuccessAt) return `同步：${formatDateTimeText(catalog.lastSuccessAt)}`;
+  if (catalog?.lastAttemptAt) return `尝试：${formatDateTimeText(catalog.lastAttemptAt)}`;
+  return "尚未同步";
+}
+
+function formatChannelCatalogTooltip(row: Record<string, unknown>): string {
+  const catalog = row.catalog as SsoAdminChannelCatalogSummary | null | undefined;
+  const parts = [
+    formatChannelCatalogCounts(row),
+    `最近成功：${formatDateTimeText(catalog?.lastSuccessAt)}`,
+    `最近尝试：${formatDateTimeText(catalog?.lastAttemptAt)}`,
+  ];
+  if (catalog?.lastError) parts.push(`错误：${catalog.lastError}`);
+  return parts.join(" · ");
+}
+
+function channelCatalogBadge(row: Record<string, unknown>): { label: string; tone: string; error?: string; title?: string } {
+  const catalog = row.catalog as SsoAdminChannelCatalogSummary | null | undefined;
+  const status = catalog?.syncStatus ?? (row.enabled === false ? "disabled" : "idle");
+  const lastError = typeof catalog?.lastError === "string" && catalog.lastError ? catalog.lastError : undefined;
+  if (row.enabled === false || status === "disabled") {
+    return { label: "已停用", tone: "toneNeutral", error: lastError, title: lastError };
+  }
+  if (status === "synced") {
+    return { label: "已同步", tone: "toneSuccess", error: lastError, title: lastError };
+  }
+  if (status === "stale") {
+    return { label: "沿用旧目录", tone: "toneWarning", error: lastError, title: lastError };
+  }
+  if (status === "sourceInvalid") {
+    return { label: "令牌失效", tone: "toneDanger", error: lastError, title: lastError || "访问令牌已失效" };
+  }
+  if (status === "error") {
+    return { label: "同步失败", tone: "toneDanger", error: lastError, title: lastError || "目录同步失败" };
+  }
+  return { label: "待同步", tone: "toneInfo", error: lastError, title: lastError };
+}
+
+function extractGroupBinding(row: Record<string, unknown>): {
+  sourceChannelId: string;
+  channelName: string;
+  upstreamGroupId: string;
+} {
+  const directChannelId = typeof row.sourceChannelId === "string" && row.sourceChannelId ? row.sourceChannelId.toLowerCase() : "";
+  const directUpstreamId = typeof row.upstreamGroupId === "string" && row.upstreamGroupId ? row.upstreamGroupId : "";
+  const directChannelName = typeof row.channelName === "string" && row.channelName ? row.channelName : "";
+  if (directChannelId || directUpstreamId) {
+    return {
+      sourceChannelId: directChannelId,
+      channelName: directChannelName || (directChannelId ? channelMap.value.get(directChannelId)?.name ?? "" : ""),
+      upstreamGroupId: directUpstreamId,
+    };
+  }
+  const legacyList = Array.isArray(row.assignments)
+    ? (row.assignments as { sourceChannelId?: string; channelName?: string | null; upstreamGroupId?: string }[])
+    : [];
+  if (legacyList.length === 1) {
+    const first = legacyList[0]!;
+    const cid = typeof first.sourceChannelId === "string" ? first.sourceChannelId.toLowerCase() : "";
+    return {
+      sourceChannelId: cid,
+      channelName: (typeof first.channelName === "string" && first.channelName) || (cid ? channelMap.value.get(cid)?.name ?? "" : ""),
+      upstreamGroupId: typeof first.upstreamGroupId === "string" ? first.upstreamGroupId : "",
+    };
+  }
+  return { sourceChannelId: "", channelName: "", upstreamGroupId: "" };
+}
+
+function formatGroupAssignmentDetail(row: Record<string, unknown>): string {
+  const binding = extractGroupBinding(row);
+  if (!binding.sourceChannelId || !binding.upstreamGroupId) {
+    return "请在分组编辑中选择唯一上游渠道与上游分组";
+  }
+  const ch = channelMap.value.get(binding.sourceChannelId);
+  if (!ch) return "所绑定的上游渠道不存在（映射已失效）";
+  const catalog = ch.catalog;
+  if (!catalog || catalog.syncStatus === "idle") return "上游渠道目录待同步";
+  const ug = findUpstreamCatalogGroup(binding.sourceChannelId, binding.upstreamGroupId);
+  if (!ug) {
+    return Array.isArray(catalog.groups) && catalog.groups.length > 0
+      ? "渠道目录中不存在该上游分组（映射已失效）"
+      : (catalog.lastError || "上游渠道目录暂无分组数据");
+  }
+  const parts: string[] = [];
+  if (ug.label && ug.label !== ug.id) parts.push(ug.label);
+  parts.push(typeof ug.ratio === "number" ? `上游参考 ×${ug.ratio}` : "上游未标倍率");
+  if (Array.isArray(ug.modelIds)) parts.push(`上游含 ${ug.modelIds.length} 个模型`);
+  if (ug.subscriptionOnly) parts.push("订阅专属（不可选）");
+  if (ug.autoRouting) parts.push("自动路由（不可选）");
+  return parts.join(" · ");
+}
+
+function billingGroupStatus(row: Record<string, unknown>): { label: string; tone: string; detail?: string; title?: string } {
+  const binding = extractGroupBinding(row);
+  const conflicts = Array.isArray(row.conflictModelIds) ? (row.conflictModelIds as string[]) : [];
+  const syncError = typeof row.syncError === "string" && row.syncError ? row.syncError : "";
+  const status = typeof row.syncStatus === "string" ? row.syncStatus : "idle";
+
+  if (!binding.sourceChannelId || !binding.upstreamGroupId) {
+    return {
+      label: "待配置",
+      tone: "toneWarning",
+      detail: syncError || "未绑定上游渠道与分组",
+      title: syncError || "尚未配置上游渠道与上游分组",
+    };
+  }
+
+  if (conflicts.length > 0) {
+    const conflictSummary = `冲突模型：${conflicts.slice(0, 3).join("、")}${conflicts.length > 3 ? ` 等 ${conflicts.length} 个` : ""}`;
+    const fullTitle = [syncError, `冲突模型：${conflicts.join("、")}`].filter(Boolean).join("；");
+    return {
+      label: `模型冲突（${conflicts.length}）`,
+      tone: "toneDanger",
+      detail: conflictSummary,
+      title: fullTitle,
+    };
+  }
+
+  const ch = channelMap.value.get(binding.sourceChannelId);
+  if (!ch) {
+    return {
+      label: "映射失效",
+      tone: "toneDanger",
+      detail: syncError || "上游渠道不存在",
+      title: syncError || "绑定的上游渠道已不存在",
+    };
+  }
+  if (!ch.enabled) {
+    return {
+      label: "渠道已停用",
+      tone: "toneWarning",
+      detail: syncError || "所选上游渠道已停用",
+      title: syncError || "所选上游渠道已停用",
+    };
+  }
+  const catalog = ch.catalog;
+  if (!catalog || catalog.syncStatus === "idle") {
+    return {
+      label: "目录待同步",
+      tone: "toneInfo",
+      detail: syncError || "等待渠道目录首次同步",
+      title: syncError || "等待渠道目录首次同步",
+    };
+  }
+  const ug = findUpstreamCatalogGroup(binding.sourceChannelId, binding.upstreamGroupId);
+  if (!ug && Array.isArray(catalog.groups) && catalog.groups.length > 0) {
+    return {
+      label: "映射失效",
+      tone: "toneDanger",
+      detail: syncError || `目录中无分组「${binding.upstreamGroupId}」`,
+      title: syncError || `渠道目录中不存在分组「${binding.upstreamGroupId}」`,
+    };
+  }
+  if (ug && (ug.subscriptionOnly || ug.autoRouting)) {
+    return {
+      label: "分组不可用",
+      tone: "toneDanger",
+      detail: syncError || "订阅或自动路由分组不可用",
+      title: syncError || "订阅专属或自动路由分组不能用于固定计费",
+    };
+  }
+  if (status === "sourceInvalid" || catalog.syncStatus === "sourceInvalid") {
+    return {
+      label: "凭据失效",
+      tone: "toneDanger",
+      detail: syncError || catalog.lastError || "访问令牌或分组密钥失效",
+      title: syncError || catalog.lastError || "访问令牌或分组密钥失效",
+    };
+  }
+  if (status === "error") {
+    return {
+      label: "同步失败",
+      tone: "toneDanger",
+      detail: syncError || "分组凭据或目录同步失败",
+      title: syncError || "分组凭据或目录同步失败",
+    };
+  }
+  if (status === "stale" || catalog.syncStatus === "stale") {
+    return {
+      label: "沿用旧快照",
+      tone: "toneWarning",
+      detail: syncError || catalog.lastError || undefined,
+      title: syncError || catalog.lastError || undefined,
+    };
+  }
+  if (status === "synced") {
+    return {
+      label: "已就绪",
+      tone: "toneSuccess",
+      detail: syncError || undefined,
+      title: syncError || undefined,
+    };
+  }
+  return {
+    label: "待同步",
+    tone: "toneInfo",
+    detail: syncError || undefined,
+    title: syncError || undefined,
+  };
 }
 
 // 缓存率 = 缓存读取 Token ÷ 输入 Token（OpenAI 用量语义，输入已含缓存读取）。
@@ -1584,34 +1911,47 @@ function formatCell(row: Record<string, unknown>, key: string): string {
     if (row.billingMode === "tokens") {
       const input = row.pricingInputPer1mText;
       const output = row.pricingOutputPer1mText;
-      return `输入 ${typeof input === "string" && input ? input : "未知"} · 输出 ${typeof output === "string" && output ? output : "未知"} 积分/1M`;
+      if (typeof input === "string" && input && typeof output === "string" && output) {
+        return `基础单价：输入 ${input} · 输出 ${output} 积分/1M`;
+      }
+      return "基础单价待同步";
     }
     if (row.billingMode === "perCall") {
       const rate = row.pricingPerCallText;
-      return typeof rate === "string" && rate ? `${rate} 积分/次` : "精确费率暂不可用";
+      return typeof rate === "string" && rate ? `基础单价：${rate} 积分/次` : "基础单价待同步";
     }
-    return "精确费率暂不可用";
+    return "基础单价不可用";
   }
   if (key === "upstreamPricingSummary") {
     const parts: string[] = [];
     const rates = row.pricingTokenRates as SsoAdminTokenRates | null | undefined;
     if (row.billingMode === "tokens") {
       if (rates) {
-        parts.push(formatUpstreamRates(rates.base));
+        parts.push(`上游基础单价：${formatUpstreamRates(rates.base)}`);
         if (rates.longContext) parts.push(`长上下文档 ${formatUpstreamRates(rates.longContext)}`);
         if (rates.timeBased) parts.push("含时段加价，基础价为非高峰价");
       } else {
         parts.push("上游计费表达式不可用");
       }
     } else if (row.billingMode === "perCall") {
-      if (typeof row.pricingModelPrice === "number") parts.push(`${row.pricingModelPrice} 积分/次`);
-      else if (typeof row.pricingModelRatio === "number") parts.push(`按次倍率 ×${row.pricingModelRatio}（÷500 = ${row.pricingModelRatio / 500} 积分/次）`);
+      if (typeof row.pricingModelPrice === "number") parts.push(`上游基础单价：${row.pricingModelPrice} 美元/次`);
+      else if (typeof row.pricingModelRatio === "number") parts.push(`上游按次倍率 ×${row.pricingModelRatio}（÷500 = ${row.pricingModelRatio / 500} 美元/次）`);
     }
-    parts.push(typeof row.pricingGroupRatio === "number" ? `计费分组 ${row.pricingGroup ?? ""} ×${row.pricingGroupRatio}` : "计费分组倍率未知");
+    parts.push(formatGroupRatio(row));
     return parts.join(" · ");
   }
   if (key === "isPricingSource") {
-    return String(row.id) === pricingSyncState.value?.sourceChannelId ? "定价来源" : "-";
+    if (typeof row.isPricingSource === "boolean") return row.isPricingSource ? "定价来源" : "-";
+    return String(row.id).toLowerCase() === pricingSyncState.value?.sourceChannelId?.toLowerCase() ? "定价来源" : "-";
+  }
+  if (key === "groupRatio") {
+    return typeof row.ratio === "number" ? `×${row.ratio}` : "倍率待确认";
+  }
+  if (key === "assignmentSummary") {
+    const binding = extractGroupBinding(row);
+    if (!binding.sourceChannelId || !binding.upstreamGroupId) return "未绑定上游";
+    const channelLabel = binding.channelName || binding.sourceChannelId;
+    return `${channelLabel} · ${binding.upstreamGroupId}`;
   }
   if (key === "tokensSummary") {
     return `${row.inputTokens ?? 0} / ${row.outputTokens ?? 0}`;
@@ -1670,15 +2010,26 @@ function initDefaultFormForSection(section: SsoAdminSection) {
       id: "",
       name: "",
       baseUrl: "",
-      apiKey: "",
-      apiKeyLast4: "",
+      originalBaseUrl: "",
       accessToken: "",
       accessTokenLast4: "",
-      modelsText: "",
-      weight: 1,
-      priority: 0,
       downloadOriginsText: "",
       enabled: true,
+    });
+    return;
+  }
+  if (section === "groups") {
+    replaceFormState({
+      id: generateUuid(),
+      label: "",
+      ratio: "1",
+      sourceChannelId: "",
+      sourceChannelName: "",
+      upstreamGroupId: "",
+      originalSourceChannelId: "",
+      originalUpstreamGroupId: "",
+      conflictModelIds: [],
+      syncError: "",
     });
     return;
   }
@@ -1771,21 +2122,30 @@ function applyRowToForm(row: Record<string, unknown>) {
       enabled: Boolean(row.enabled),
     });
   } else if (sec === "channels") {
-    const models = Array.isArray(row.models) ? row.models : [];
     const origins = Array.isArray(row.downloadOrigins) ? row.downloadOrigins : [];
     replaceFormState({
       id: String(row.id),
       name: String(row.name ?? ""),
       baseUrl: String(row.baseUrl ?? ""),
-      apiKeyLast4: String(row.apiKeyLast4 ?? ""),
+      originalBaseUrl: String(row.baseUrl ?? ""),
       accessTokenLast4: String(row.accessTokenLast4 ?? ""),
-      apiKey: "",
       accessToken: "",
-      modelsText: models.join("\n"),
-      weight: Number(row.weight ?? 1),
-      priority: Number(row.priority ?? 0),
       downloadOriginsText: origins.join("\n"),
       enabled: Boolean(row.enabled),
+    });
+  } else if (sec === "groups") {
+    const binding = extractGroupBinding(row);
+    replaceFormState({
+      id: String(row.id ?? generateUuid()),
+      label: String(row.label ?? ""),
+      ratio: typeof row.ratio === "number" ? String(row.ratio) : "",
+      sourceChannelId: binding.sourceChannelId,
+      sourceChannelName: binding.channelName,
+      upstreamGroupId: binding.upstreamGroupId,
+      originalSourceChannelId: binding.sourceChannelId,
+      originalUpstreamGroupId: binding.upstreamGroupId,
+      conflictModelIds: Array.isArray(row.conflictModelIds) ? [...row.conflictModelIds] : [],
+      syncError: typeof row.syncError === "string" ? row.syncError : "",
     });
   } else if (sec === "clients") {
     const redirects = Array.isArray(row.redirectUris) ? row.redirectUris : [];
@@ -1980,6 +2340,11 @@ function openSingletonEditor(mode: "config" | "adjust" = "config") {
   void openEditorModal();
 }
 
+function handleGroupSourceChange() {
+  // 切换来源渠道时清空上游分组，避免把旧渠道的分组 id 错绑到新渠道。
+  formState.upstreamGroupId = "";
+}
+
 function handleClientIdPresetChange() {
   const cid = formState.clientId as SsoAdminClientId;
   if (cid === "codaDesktop") {
@@ -2049,20 +2414,38 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
       };
     }
     case "channels": {
+      const baseUrl = String(formState.baseUrl ?? "").trim();
+      const rawAccessToken = String(formState.accessToken ?? "").trim();
+      if (isChannelAccessTokenRequired.value && !rawAccessToken) {
+        throw new Error(formState.id && isChannelBaseUrlChanged.value ? "修改上游服务地址时必须重新提供访问令牌" : "必须提供有效的访问令牌");
+      }
       const payload: Record<string, unknown> = {
         name: String(formState.name ?? "").trim(),
-        baseUrl: String(formState.baseUrl ?? "").trim(),
-        models: splitLines(formState.modelsText),
-        weight: Math.trunc(Number(formState.weight ?? 1)),
-        priority: Math.trunc(Number(formState.priority ?? 0)),
+        baseUrl,
         downloadOrigins: splitLines(formState.downloadOriginsText),
         enabled: Boolean(formState.enabled),
       };
       if (formState.id) payload.id = String(formState.id).trim();
-      const rawKey = String(formState.apiKey ?? "").trim();
-      if (rawKey) payload.apiKey = rawKey;
-      const rawAccessToken = String(formState.accessToken ?? "").trim();
       if (rawAccessToken) payload.accessToken = rawAccessToken;
+      return payload;
+    }
+    case "groups": {
+      const rawRatio = String(formState.ratio ?? "").trim();
+      const ratio = Number(rawRatio);
+      if (!rawRatio || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1000) {
+        throw new Error("分组计费倍率必须是大于 0 且不超过 1000 的有效数值");
+      }
+      const sourceChannelId = String(formState.sourceChannelId ?? "").trim();
+      const upstreamGroupId = String(formState.upstreamGroupId ?? "").trim();
+      if (!sourceChannelId) throw new Error("请选择来源渠道");
+      if (!upstreamGroupId) throw new Error("请选择上游分组");
+      const payload: Record<string, unknown> = {
+        label: String(formState.label ?? "").trim(),
+        ratio,
+        sourceChannelId,
+        upstreamGroupId,
+      };
+      if (formState.id) payload.id = String(formState.id).trim();
       return payload;
     }
     case "mail": {
@@ -2123,13 +2506,30 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
   }
 }
 
+function normalizeLocalGroupsList(rawList: unknown): SsoAdminLocalGroupOption[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: SsoAdminLocalGroupOption[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" && rec.id ? rec.id.toLowerCase() : "";
+    if (!id) continue;
+    out.push({
+      id,
+      label: typeof rec.label === "string" && rec.label ? rec.label : id,
+      ratio: typeof rec.ratio === "number" && Number.isFinite(rec.ratio) ? rec.ratio : null,
+    });
+  }
+  return out;
+}
+
 async function loadSection(preserveSelection = false) {
   const revision = ++sectionLoadRevision;
   loading.value = true;
   const sec = activeSection.value;
   const singleton = isSingletonSection.value;
   try {
-    const [data, extraChannels] = await Promise.all([
+    const [data, extraChannels, extraGroups] = await Promise.all([
       ssoAdminApi.read<Record<string, any>>(sec, {
         limit: isPaginatedSection.value ? pageLimit.value : undefined,
         offset: isPaginatedSection.value ? pageOffset.value : undefined,
@@ -2138,7 +2538,12 @@ async function loadSection(preserveSelection = false) {
         state: (sec === "orders" || sec === "usage") && filterState.value ? filterState.value : undefined,
         orderId: sec === "payNotifications" && filterOrderId.value ? filterOrderId.value : undefined,
       }),
-      sec === "models" ? ssoAdminApi.read<{ items?: SsoAdminChannelItem[] }>("channels").catch(() => null) : Promise.resolve(null),
+      (sec === "models" || sec === "groups")
+        ? ssoAdminApi.read<{ items?: SsoAdminChannelItem[] }>("channels").catch(() => null)
+        : Promise.resolve(null),
+      sec === "models"
+        ? ssoAdminApi.read<{ items?: Record<string, unknown>[] }>("groups").catch(() => null)
+        : Promise.resolve(null),
     ]);
     if (revision !== sectionLoadRevision || sec !== activeSection.value) return;
     if (data.pricingSync && typeof data.pricingSync === "object") {
@@ -2148,26 +2553,28 @@ async function loadSection(preserveSelection = false) {
       savedPricingSourceBaseline.value = {
         sourceChannelId: ps.sourceChannelId ?? "",
         pointsPerUsd: ps.pointsPerUsd || "1",
-        categoryGroups: { ...ps.categoryGroups },
       };
       if (!keepDraft) {
         pricingSourceChannelInput.value = ps.sourceChannelId ?? "";
         pricingSourceRateInput.value = ps.pointsPerUsd || "1";
-        pricingSourceCategoryGroupsInput.value = { ...ps.categoryGroups };
         pricingSourceDraftInitialized.value = true;
       }
-      if (!keepDraft) {
-        pricingGroupsRevision++;
-        pricingGroupsChannelId.value = "";
-        pricingSourceCategoryReports.value = [];
-        loadingPricingGroups.value = false;
-        pricingGroupsError.value = "";
-      }
     }
-    if (sec === "models" && extraChannels && Array.isArray(extraChannels.items)) {
+    if ((sec === "models" || sec === "groups") && extraChannels && Array.isArray(extraChannels.items)) {
       channelOptions.value = extraChannels.items;
     } else if (sec === "channels" && Array.isArray(data.items)) {
       channelOptions.value = data.items as SsoAdminChannelItem[];
+    }
+    if (sec === "groups" && Array.isArray(data.items)) {
+      localBillingGroups.value = normalizeLocalGroupsList(data.items);
+    } else if (sec === "models") {
+      const fromModels = normalizeLocalGroupsList(data.groups);
+      const fromGroups = normalizeLocalGroupsList(extraGroups?.items);
+      const mergedMap = new Map<string, SsoAdminLocalGroupOption>();
+      for (const g of [...fromGroups, ...fromModels]) {
+        mergedMap.set(g.id, g);
+      }
+      localBillingGroups.value = [...mergedMap.values()];
     }
     if (singleton) {
       singletonData.value = data;
@@ -2175,18 +2582,21 @@ async function loadSection(preserveSelection = false) {
       populateSingletonForm(sec, data);
     } else {
       const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
-      tableRows.value = sec === "models"
-        ? items.filter(item => item.pricingSyncStatus === "synced" || item.pricingSyncStatus === "stale")
-        : items;
+      tableRows.value = items;
       singletonData.value = {};
       if (preserveSelection && selectedRowKey.value) {
         const matched = tableRows.value.find(r => rowKey(r) === selectedRowKey.value);
-        if (matched) {
+        if (matched && !editorModalOpen.value) {
           applyRowToForm(matched);
           return;
         }
+        if (matched && editorModalOpen.value) {
+          return;
+        }
       }
-      initDefaultFormForSection(sec);
+      if (!editorModalOpen.value) {
+        initDefaultFormForSection(sec);
+      }
     }
   } catch (err) {
     if (revision === sectionLoadRevision && sec === activeSection.value) {
@@ -2245,58 +2655,16 @@ async function changePage(deltaPages: number) {
   await loadSection(false);
 }
 
-async function handlePricingSourceChannelSelectChange() {
-  const revision = ++pricingGroupsRevision;
-  const sourceId = pricingSourceChannelInput.value.trim();
-  pricingSourceCategoryGroupsInput.value = {};
-  pricingGroupsChannelId.value = "";
-  pricingSourceCategoryReports.value = [];
-  pricingGroupsError.value = "";
-  loadingPricingGroups.value = false;
-  if (!sourceId) {
-    setNavigationBlocked(false);
-    return;
-  }
-  if (sourceId === pricingSyncState.value?.sourceChannelId) {
-    pricingSourceCategoryGroupsInput.value = { ...savedPricingSourceBaseline.value?.categoryGroups };
-    setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value);
-    return;
-  }
-  loadingPricingGroups.value = true;
-  setNavigationBlocked(true);
-  try {
-    const catalog = await ssoAdminApi.previewChannel(sourceId);
-    if (revision !== pricingGroupsRevision || sourceId !== pricingSourceChannelInput.value) return;
-    pricingSourceCategoryReports.value = catalog.categoryGroups;
-    pricingGroupsChannelId.value = sourceId;
-  } catch (err) {
-    if (revision === pricingGroupsRevision) {
-      pricingGroupsError.value = err instanceof Error ? err.message : "读取计费分组失败，请重新选择渠道重试";
-    }
-  } finally {
-    if (revision === pricingGroupsRevision) {
-      loadingPricingGroups.value = false;
-      setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value);
-    }
-  }
-}
-
 function resetPricingSourceDraft() {
-  pricingGroupsRevision++;
-  pricingGroupsChannelId.value = "";
-  pricingSourceCategoryReports.value = [];
-  loadingPricingGroups.value = false;
-  pricingGroupsError.value = "";
   const base = savedPricingSourceBaseline.value;
   const ps = pricingSyncState.value;
   pricingSourceChannelInput.value = base?.sourceChannelId ?? ps?.sourceChannelId ?? "";
   pricingSourceRateInput.value = base?.pointsPerUsd ?? ps?.pointsPerUsd ?? "1";
-  pricingSourceCategoryGroupsInput.value = { ...(base?.categoryGroups ?? ps?.categoryGroups) };
-  setNavigationBlocked(saving.value || syncingChannel.value || syncingPricingSource.value);
+  setNavigationBlocked(saving.value || Boolean(syncingChannelId.value) || syncingPricingSource.value);
 }
 
 async function submitPricingSourceConfig() {
-  if (loading.value || syncingPricingSource.value || saving.value || loadingPricingGroups.value) return;
+  if (loading.value || syncingPricingSource.value || saving.value) return;
   if (!/^[1-9][0-9]{0,9}$/.test(pricingSourceRateInput.value)) {
     errorMessage.value = "每 1 美元折算积分必须是 1 到 1000000000 之间的正整数（默认 1，即 1 积分 = 500000 quota）";
     return;
@@ -2306,24 +2674,26 @@ async function submitPricingSourceConfig() {
   setNavigationBlocked(true);
   try {
     const sourceId = pricingSourceChannelInput.value.trim() ? pricingSourceChannelInput.value.trim() : null;
-    const categoryGroups = sourceId ? { ...pricingSourceCategoryGroupsInput.value } : {};
-    const res = await ssoAdminApi.setPricingSource(sourceId, pricingSourceRateInput.value, categoryGroups);
+    const res = await ssoAdminApi.setPricingSource(sourceId, pricingSourceRateInput.value);
     pricingSyncState.value = res.pricingSync;
     savedPricingSourceBaseline.value = {
       sourceChannelId: res.pricingSync.sourceChannelId ?? "",
       pointsPerUsd: res.pricingSync.pointsPerUsd || "1",
-      categoryGroups: { ...res.pricingSync.categoryGroups },
     };
     pricingSourceChannelInput.value = res.pricingSync.sourceChannelId ?? "";
     pricingSourceRateInput.value = res.pricingSync.pointsPerUsd || "1";
-    pricingSourceCategoryGroupsInput.value = { ...res.pricingSync.categoryGroups };
     pricingSourceDraftInitialized.value = true;
     await loadSection(true);
     if (!sourceId) {
       noticeMessage.value = "已解除定价来源绑定，当前不提供 Coda Bot 模型。";
-    } else if (res.pricingSync.syncStatus === "succeeded" || res.pricingSync.syncStatus === "partial") {
+    } else if (
+      res.pricingSync.syncStatus === "succeeded" ||
+      res.pricingSync.syncStatus === "synced" ||
+      res.pricingSync.syncStatus === "partial" ||
+      res.pricingSync.syncStatus === "stale"
+    ) {
       const counts = res.pricingSync.counts;
-      noticeMessage.value = `定价来源与分类计费分组已保存：已列出 ${counts.listed} 个模型，可路由 ${counts.routable} 个，未配渠道 ${counts.unrouted} 个。`;
+      noticeMessage.value = `全局定价来源已保存并同步：已列出 ${counts.listed} 个模型，可路由 ${counts.routable} 个，未就绪 ${counts.unrouted} 个。`;
     } else {
       errorMessage.value = res.pricingSync.lastError || "同步默认定价来源失败，已保留最近一次可验证价格";
     }
@@ -2344,9 +2714,14 @@ async function triggerSyncPricingNow() {
     const res = await ssoAdminApi.syncPricingNow();
     pricingSyncState.value = res.pricingSync;
     await loadSection(true);
-    if (res.pricingSync.syncStatus === "succeeded" || res.pricingSync.syncStatus === "partial") {
+    if (
+      res.pricingSync.syncStatus === "succeeded" ||
+      res.pricingSync.syncStatus === "synced" ||
+      res.pricingSync.syncStatus === "partial" ||
+      res.pricingSync.syncStatus === "stale"
+    ) {
       const counts = res.pricingSync.counts;
-      noticeMessage.value = `已完成同步：已列出 ${counts.listed} 个模型，可路由 ${counts.routable} 个，未配渠道 ${counts.unrouted} 个。`;
+      noticeMessage.value = `已完成基础价格同步：已列出 ${counts.listed} 个模型，可路由 ${counts.routable} 个，未就绪 ${counts.unrouted} 个。`;
     } else {
       errorMessage.value = res.pricingSync.lastError || "立即同步失败，已保留最近一次可验证价格";
     }
@@ -2358,127 +2733,29 @@ async function triggerSyncPricingNow() {
   }
 }
 
-async function openChannelSyncModal(row: Record<string, unknown>) {
-  if (syncingChannel.value) return;
+async function refreshChannelCatalog(row: Record<string, unknown>) {
+  const channelId = String(row.id ?? "").trim();
+  if (!channelId || syncingChannelId.value || saving.value) return;
   const accessTokenLast4 = String(row.accessTokenLast4 ?? "");
   if (!accessTokenLast4 || accessTokenLast4 === "invalid") {
     clearBanners();
-    errorMessage.value = "请先点击编辑并保存该渠道的有效访问令牌，再同步模型。";
+    errorMessage.value = "该渠道缺少有效访问令牌，请先编辑并保存访问令牌后再刷新目录。";
     return;
   }
   clearBanners();
-  lastSyncTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  syncChannelId.value = String(row.id);
-  syncChannelName.value = String(row.name ?? row.id);
-  selectedRowKey.value = syncChannelId.value;
-  channelCatalog.value = null;
-  selectedSyncModels.value = {};
-  syncError.value = "";
-  syncModalOpen.value = true;
-  await nextTick();
-  focusFirstAction(syncDialogRef.value);
-  await loadChannelCatalog();
-}
-
-async function loadChannelCatalog() {
-  if (syncingChannel.value || !syncModalOpen.value) return;
-  channelCatalog.value = null;
-  selectedSyncModels.value = {};
-  syncingChannel.value = true;
-  syncError.value = "";
+  syncingChannelId.value = channelId;
   setNavigationBlocked(true);
   try {
-    const catalog = await ssoAdminApi.previewChannel(syncChannelId.value);
-    channelCatalog.value = catalog;
-    const selected: Record<string, boolean> = {};
-    for (const model of catalog.models) selected[model.modelId] = true;
-    selectedSyncModels.value = selected;
-  } catch (err) {
-    syncError.value = err instanceof Error ? err.message : "读取可绑定模型失败";
-  } finally {
-    syncingChannel.value = false;
-    setNavigationBlocked(false);
-    await nextTick();
-    if (syncModalOpen.value) focusFirstAction(syncDialogRef.value);
-  }
-}
-
-function toggleAllSyncModels(selected: boolean) {
-  const next = { ...selectedSyncModels.value };
-  for (const model of channelCatalog.value?.models ?? []) {
-    next[model.modelId] = selected;
-  }
-  selectedSyncModels.value = next;
-}
-
-async function applyChannelSync() {
-  if (syncingChannel.value || !channelCatalog.value) return;
-  const modelIds = channelCatalog.value.models.filter(model => selectedSyncModels.value[model.modelId] === true).map(model => model.modelId);
-  if (!modelIds.length) return;
-  syncingChannel.value = true;
-  syncError.value = "";
-  setNavigationBlocked(true);
-  try {
-    const result = await ssoAdminApi.syncChannel(syncChannelId.value, modelIds);
-    syncModalOpen.value = false;
-    noticeMessage.value = `已绑定 ${result.boundCount} 个模型，渠道共绑定 ${result.models.length} 个模型。`;
+    await ssoAdminApi.syncChannelCatalog(channelId);
     await loadSection(true);
-    await nextTick();
-    lastSyncTrigger?.focus();
+    noticeMessage.value = `已刷新渠道「${row.name ?? channelId}」的分组与模型目录。`;
   } catch (err) {
-    syncError.value = err instanceof Error ? err.message : "绑定模型失败";
+    errorMessage.value = err instanceof Error ? err.message : "刷新渠道目录失败";
+    await loadSection(true);
   } finally {
-    syncingChannel.value = false;
+    syncingChannelId.value = "";
     setNavigationBlocked(false);
   }
-}
-
-function openCategoryGroupDialog() {
-  lastCategoryGroupTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  categoryGroupDraft.value = Object.fromEntries(
-    categoryGroupReports.value.map(report => [report.categoryId, [...draftGroupsOf(report, pricingSourceCategoryGroupsInput.value)]]),
-  );
-  categoryGroupDialogOpen.value = true;
-  void nextTick(() => focusFirstAction(categoryGroupDialogRef.value));
-}
-
-async function closeCategoryGroupDialog() {
-  categoryGroupDialogOpen.value = false;
-  await nextTick();
-  lastCategoryGroupTrigger?.focus();
-}
-
-function confirmCategoryGroupDialog() {
-  if (categoryGroupDraftHasConflict.value) return;
-  // 只覆盖弹层中列出的分类；其他已保存分类的选择原样保留。
-  const next = { ...pricingSourceCategoryGroupsInput.value };
-  for (const report of categoryGroupReports.value) {
-    // 整个分类已无可选分组：移除失效的保存值；否则点击确定即显式保存该分类勾选的分组（含空数组）。
-    if (!report.options.length) {
-      delete next[report.categoryId];
-      continue;
-    }
-    const optionIds = report.options.map(option => option.id);
-    next[report.categoryId] = (categoryGroupDraft.value[report.categoryId] ?? []).filter(id => optionIds.includes(id));
-  }
-  pricingSourceCategoryGroupsInput.value = next;
-  void closeCategoryGroupDialog();
-}
-
-function handleCategoryGroupDialogKeydown(event: KeyboardEvent) {
-  trapDialogKeydown(event, categoryGroupDialogRef.value, () => void closeCategoryGroupDialog());
-}
-
-async function closeChannelSyncModal() {
-  if (syncingChannel.value) return;
-  syncModalOpen.value = false;
-  syncError.value = "";
-  await nextTick();
-  lastSyncTrigger?.focus();
-}
-
-function handleSyncDialogKeydown(event: KeyboardEvent) {
-  trapDialogKeydown(event, syncDialogRef.value, () => void closeChannelSyncModal());
 }
 
 async function submitSave() {
@@ -2597,11 +2874,8 @@ async function closeSecretModal() {
 watch(() => props.section, section => {
   if (activeSection.value === section) return;
   editorModalOpen.value = false;
-  syncModalOpen.value = false;
   usageResolveModalOpen.value = false;
   usageDetail.value = null;
-  channelCatalog.value = null;
-  selectedSyncModels.value = {};
   pointsEditorMode.value = "config";
   clearBanners();
   activeSection.value = section;
@@ -2612,6 +2886,7 @@ watch(() => props.section, section => {
   filterOrderId.value = "";
   filterState.value = "";
   modelGroupFilter.value = "";
+  modelSearchQuery.value = "";
   tableRows.value = [];
   singletonData.value = {};
   initDefaultFormForSection(section);
@@ -2629,7 +2904,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   sectionLoadRevision++;
-  pricingGroupsRevision++;
   setRouterNavigationBlocked(false);
   mobileNav.removeEventListener("change", handleViewportChange);
 });
@@ -3011,165 +3285,6 @@ watch(currentSectionMeta, meta => {
   line-height: var(--uiLineTitleSm);
 }
 
-.groupPickerBody {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace20);
-}
-
-.groupCategory {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace12);
-}
-
-.groupCategoryHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--uiSpace12);
-}
-
-.groupCategoryHead h4 {
-  margin: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--uiTextPrimary);
-  font-size: var(--uiFontTitleSm);
-  font-weight: 600;
-  line-height: var(--uiLineTitleSm);
-}
-
-.groupCategoryHead span {
-  flex-shrink: 0;
-  color: var(--uiTextTertiary);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-}
-
-.groupOptionGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--uiSpace8);
-}
-
-.groupOption {
-  min-width: 0;
-  min-height: 64px;
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: start;
-  gap: var(--uiSpace12);
-  padding: var(--uiSpace12) var(--uiSpace16);
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
-  color: var(--uiTextPrimary);
-  cursor: pointer;
-  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-}
-
-.groupOption:hover:not(:has(> input:disabled)) {
-  background: var(--uiFillDefault);
-}
-
-.groupOptionChecked,
-.groupOptionChecked:hover:not(:has(> input:disabled)) {
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
-}
-
-.groupOptionConflict,
-.groupOptionConflict:hover:not(:has(> input:disabled)) {
-  background: var(--uiDangerTint);
-  box-shadow: none;
-}
-
-.groupOption:has(> input:focus-visible) {
-  background: var(--uiBrandTintStrong);
-}
-
-.groupOption:has(> input:disabled) {
-  cursor: not-allowed;
-  color: var(--uiTextDisabled);
-}
-
-.groupOption > input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  min-height: 16px;
-  margin: var(--uiSpace2) 0 0;
-  padding: 0;
-  accent-color: var(--uiBrand);
-  cursor: inherit;
-}
-
-.groupOption > input[type="checkbox"]:disabled {
-  opacity: 0.5;
-}
-
-.groupOptionText {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace2);
-}
-
-.groupOptionName,
-.groupOptionDesc {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.groupOptionName {
-  font-size: var(--uiFontTitleSm);
-  font-weight: 600;
-  line-height: var(--uiLineTitleSm);
-}
-
-.groupOptionDesc {
-  color: var(--uiTextSecondary);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-}
-
-.groupOption:has(> input:disabled) .groupOptionDesc {
-  color: var(--uiTextDisabled);
-}
-
-.groupOptionHint {
-  color: var(--uiTextTertiary);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-}
-
-.groupOptionConflict .groupOptionHint {
-  color: var(--uiDangerText);
-  font-weight: 500;
-}
-
-.groupOptionRatio {
-  padding: var(--uiSpace2) var(--uiSpace8);
-  border-radius: var(--uiRadiusFull);
-  background: var(--uiBgElevated);
-  color: var(--uiTextSecondary);
-  font-family: var(--uiFontMono);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-  white-space: nowrap;
-}
-
-.groupOptionChecked .groupOptionRatio {
-  background: var(--uiFillDefault);
-  color: var(--uiTextPrimary);
-}
-
-.groupOptionConflict .groupOptionRatio {
-  background: var(--uiBgElevated);
-}
-
 .pricingSyncCard {
   gap: var(--uiSpace16);
 }
@@ -3195,16 +3310,6 @@ watch(currentSectionMeta, meta => {
 
 .pricingRateField {
   flex: 0 0 112px;
-}
-
-.pricingGroupField {
-  flex: 0 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace8);
-  color: var(--uiTextSecondary);
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
 }
 
 .pricingSyncForm button {
@@ -3246,11 +3351,17 @@ watch(currentSectionMeta, meta => {
   font-variant-numeric: tabular-nums;
 }
 
+.modelSearchFilter,
 .modelGroupFilter {
   flex-direction: row;
   align-items: center;
   gap: var(--uiSpace12);
   white-space: nowrap;
+}
+
+.modelSearchFilter input {
+  width: auto;
+  min-width: 180px;
 }
 
 .modelGroupFilter select {
@@ -3316,6 +3427,14 @@ watch(currentSectionMeta, meta => {
   line-height: var(--uiLineLabel);
 }
 
+.catalogErrorText {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--uiDangerText);
+}
+
 .tableSwitch {
   min-height: 0;
 }
@@ -3361,34 +3480,6 @@ watch(currentSectionMeta, meta => {
 
 .usageDetailList .monoValue {
   font-family: var(--uiFontMono);
-}
-
-.syncSummary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--uiSpace8);
-}
-
-.syncModelList {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--uiSpace12);
-}
-
-.syncModelCard {
-  min-width: 0;
-  padding: var(--uiSpace16);
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace8);
-}
-
-.syncModelCard :deep(.switchLabel) {
-  overflow-wrap: anywhere;
 }
 
 .dualFormsStack {
@@ -3499,25 +3590,20 @@ watch(currentSectionMeta, meta => {
     justify-content: flex-start;
   }
 
-  .summaryDlGrid,
-  .syncModelList {
+  .summaryDlGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .pricingSourceField,
   .pricingRateField,
-  .pricingGroupField {
+  .modelSearchFilter,
+  .modelGroupFilter {
     flex: 1 1 100%;
   }
 
   .pricingSyncActions {
     margin-left: 0;
     flex-wrap: wrap;
-  }
-
-  .syncSummary {
-    align-items: flex-start;
-    flex-direction: column;
   }
 
   .tableActionButtons {

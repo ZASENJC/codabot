@@ -1,25 +1,30 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { createSafeOutboundFetch, isPrivateOrReservedIp } from "@coda/identity/oidc";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
+import type { PriceRoutingSnapshot, PriceSnapshot } from "@coda/billing";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import { assertHttpsOrLoopbackOrigin } from "@coda/server-kit/net";
-import type { ChannelRecord, SealedGatewayTask } from "./schemas";
-import { upstreamUnavailable, weightedOrder } from "./helpers";
+import type { SealedGatewayTask } from "./schemas";
+import { upstreamUnavailable } from "./helpers";
 import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 
-// 上游分发：渠道与站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
+// 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
   const { database, billing, globalDownloadOrigins } = ctx;
 
-  async function loadChannelsForModel(modelId: string): Promise<ChannelRecord[]> {
+  async function readHoldRouting(
+    userId: string,
+    requestId: string | undefined,
+    priceSnapshot: PriceSnapshot | null | undefined,
+  ): Promise<PriceRoutingSnapshot | undefined> {
+    if (priceSnapshot?.routing) return priceSnapshot.routing;
+    if (!requestId) return undefined;
     const rows = await database.sql`
-      SELECT "id", "name", "baseUrl", "sealedApiKey", "models", "weight", "priority", "downloadOrigins", "enabled"
-      FROM "channels"
-      WHERE "enabled" = true AND "models" ? ${modelId}
-      ORDER BY "priority" DESC, "createdAt" ASC
-    ` as ChannelRecord[];
-    return weightedOrder(rows);
+      SELECT "priceSnapshot" FROM "holds"
+      WHERE "userId" = ${userId}::uuid AND "requestId" = ${requestId}
+    ` as { priceSnapshot: PriceSnapshot | null }[];
+    return rows[0]?.priceSnapshot?.routing;
   }
 
   function validateDownloadUrl(rawUrl: string, allowedOrigins: readonly string[]) {
@@ -73,6 +78,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     usageId: string;
     mediaType?: "video" | "audio" | "music";
     musicAction?: string;
+    priceSnapshot?: PriceSnapshot | null;
     resolvedSiteTarget?: Awaited<ReturnType<typeof resolveSiteTarget>>;
   }): Promise<{
     response: Response;
@@ -142,8 +148,15 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       };
     }
 
-    const channels = await loadChannelsForModel(input.modelId);
-    if (!channels.length) {
+    const routing = await readHoldRouting(input.claims.sub, input.requestId, input.priceSnapshot);
+    if (
+      !routing ||
+      !routing.billingGroupId ||
+      !routing.sourceChannelId ||
+      !routing.upstreamGroupId ||
+      !routing.credentialRevision ||
+      !routing.bindingRevision
+    ) {
       throw Object.assign(new Error("当前模型暂无可用上游渠道"), {
         status: 503,
         code: "no_available_channel",
@@ -151,80 +164,197 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       });
     }
 
-    let lastStatus = 503;
-    for (let i = 0; i < channels.length; i++) {
-      const channel = channels[i]!;
-      const isLast = i + 1 === channels.length;
-      let originUrl: URL;
-      let channelOrigins: string[];
-      let apiKey: string;
-      try {
-        originUrl = assertHttpsOrLoopbackOrigin(channel.baseUrl, `渠道 ${channel.name}`);
-        channelOrigins = (channel.downloadOrigins ?? []).map(o => assertHttpsOrLoopbackOrigin(o, "渠道下载白名单").origin);
-        apiKey = database.unseal<string>(channel.sealedApiKey, `channel:${channel.id}`);
-      } catch (error) {
-        console.error("上游渠道配置无效", { channelId: channel.id, ...formatSafeErrorSummary(error) });
-        lastStatus = 503;
-        if (!isLast) continue;
-        throw upstreamUnavailable(lastStatus);
-      }
-      if (input.usageId && input.mediaType) {
-        const preTask: SealedGatewayTask = {
-          channelId: channel.id,
-          channelApiKey: apiKey,
-          upstreamOrigin: originUrl.origin,
-          upstreamSubmitPath: input.path,
-          tenant: input.claims.tenant,
-          modelId: input.modelId,
-          mediaType: input.mediaType,
-          ...(input.musicAction ? { musicAction: input.musicAction } : {}),
-          downloadOrigins: channelOrigins,
-          ...(input.requestId ? { submitRequestId: input.requestId } : {}),
-        };
-        const sealed = database.seal(preTask, `usageTask:${input.usageId}:${input.claims.sub}`);
-        await billing.prepareDispatch({
-          userId: input.claims.sub,
-          usageId: input.usageId,
-          channelId: channel.id,
-          sealedTask: sealed,
-          nextCheckAt: new Date(Date.now() + Math.max(input.timeoutMs + 30_000, 150_000)),
-          channelSnapshot: { baseUrl: channel.baseUrl, sealedApiKey: channel.sealedApiKey, modelId: input.modelId },
-        });
-      }
-      const safeFetch = createSafeOutboundFetch([originUrl.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
-      let response: Response;
-      try {
-        response = await safeFetch(`${originUrl.origin}${input.path}`, {
-          method: input.method,
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            Accept: "application/json, text/event-stream",
-            ...idempotencyHeaders,
-            ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
-          },
-          ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
-          signal: AbortSignal.timeout(input.timeoutMs),
-        });
-      } catch (error) {
-        if ((error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true) {
-          lastStatus = 503;
-          if (!isLast) continue;
-          throw upstreamUnavailable(lastStatus);
-        }
-        if ((error as { status?: number })?.status === 502) throw error;
-        throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
-      }
+    const routeRows = await database.sql`
+      SELECT mp."enabled" AS "modelEnabled",
+             mp."pricingSyncStatus",
+             mp."pricingSourceChannelId",
+             mp."pricingSyncedAt",
+             mp."billingGroupId",
+             mp."billingGroupReason",
+             ps."sourceChannelId" AS "psSourceChannelId",
+             ps."catalogSourceRevision"::text AS "psCatalogSourceRevision",
+             pc."enabled" AS "priceChannelEnabled",
+             pcc."sourceRevision"::text AS "priceCatalogRevision",
+             pcc."syncStatus" AS "priceCatalogSyncStatus",
+             pcc."lastSuccessAt" AS "priceCatalogLastSuccessAt",
+             bg."id" AS "billingGroupId",
+             bg."ratio" AS "billingGroupRatio",
+             bg."sourceChannelId",
+             bg."upstreamGroupId",
+             bg."sealedApiKey",
+             bg."credentialRevision"::text AS "credentialRevision",
+             bg."bindingRevision"::text AS "bindingRevision",
+             bg."syncStatus" AS "groupSyncStatus",
+             bg."conflictModelIds",
+             c."id" AS "channelId",
+             c."name" AS "channelName",
+             c."baseUrl",
+             c."downloadOrigins",
+             c."enabled" AS "channelEnabled",
+             cc."sourceRevision"::text AS "catalogRevision",
+             cc."syncStatus" AS "catalogSyncStatus",
+             cc."lastSuccessAt"
+      FROM "modelPrices" mp
+      JOIN "pricingSyncState" ps ON ps."id" = 1
+      JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
+      JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
+      JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+      JOIN "channels" c ON c."id" = bg."sourceChannelId"
+      JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+      WHERE mp."modelId" = ${input.modelId}
+        AND bg."id" = ${routing.billingGroupId}::uuid
+        AND c."id" = ${routing.sourceChannelId}::uuid
+    ` as {
+      modelEnabled: boolean;
+      pricingSyncStatus: string;
+      pricingSourceChannelId: string | null;
+      pricingSyncedAt: Date | null;
+      billingGroupId: string;
+      billingGroupReason: string | null;
+      psSourceChannelId: string | null;
+      psCatalogSourceRevision: string | null;
+      priceChannelEnabled: boolean;
+      priceCatalogRevision: string | null;
+      priceCatalogSyncStatus: string | null;
+      priceCatalogLastSuccessAt: Date | null;
+      billingGroupRatio: number | null;
+      sourceChannelId: string;
+      upstreamGroupId: string;
+      sealedApiKey: string | null;
+      credentialRevision: string | null;
+      bindingRevision: string | null;
+      groupSyncStatus: string;
+      conflictModelIds: unknown;
+      channelId: string;
+      channelName: string;
+      baseUrl: string;
+      downloadOrigins: string[];
+      channelEnabled: boolean;
+      catalogRevision: string;
+      catalogSyncStatus: string;
+      lastSuccessAt: Date | null;
+    }[];
 
-      return {
-        response,
-        channelId: channel.id,
-        upstreamOrigin: originUrl.origin,
-        downloadOrigins: channelOrigins,
-        channelApiKey: apiKey,
-      };
+    const route = routeRows[0];
+    const groupRatio = Number(route?.billingGroupRatio);
+    if (
+      !route ||
+      !route.modelEnabled ||
+      (route.pricingSyncStatus !== "synced" && route.pricingSyncStatus !== "stale") ||
+      !route.pricingSyncedAt ||
+      !route.pricingSourceChannelId ||
+      !route.psSourceChannelId ||
+      route.pricingSourceChannelId.toLowerCase() !== route.psSourceChannelId.toLowerCase() ||
+      !route.priceChannelEnabled ||
+      !route.priceCatalogLastSuccessAt ||
+      (route.priceCatalogSyncStatus !== "synced" && route.priceCatalogSyncStatus !== "stale") ||
+      !route.psCatalogSourceRevision ||
+      route.psCatalogSourceRevision !== route.priceCatalogRevision ||
+      route.billingGroupReason !== null ||
+      route.billingGroupId.toLowerCase() !== routing.billingGroupId.toLowerCase() ||
+      route.sourceChannelId.toLowerCase() !== routing.sourceChannelId.toLowerCase() ||
+      route.upstreamGroupId !== routing.upstreamGroupId ||
+      !Number.isFinite(groupRatio) ||
+      groupRatio <= 0 ||
+      groupRatio > 1000 ||
+      !route.sealedApiKey ||
+      (routing.sealedApiKey !== undefined && route.sealedApiKey !== routing.sealedApiKey) ||
+      route.credentialRevision !== String(routing.credentialRevision) ||
+      route.bindingRevision !== String(routing.bindingRevision) ||
+      route.catalogRevision !== String(routing.credentialRevision) ||
+      (route.groupSyncStatus !== "synced" && route.groupSyncStatus !== "stale") ||
+      (route.catalogSyncStatus !== "synced" && route.catalogSyncStatus !== "stale") ||
+      !route.lastSuccessAt ||
+      !route.channelEnabled ||
+      (routing.baseUrl !== undefined && route.baseUrl !== routing.baseUrl) ||
+      !Array.isArray(route.conflictModelIds) ||
+      route.conflictModelIds.includes(input.modelId)
+    ) {
+      throw Object.assign(new Error("渠道或分组配置已变化，请重新提交请求"), {
+        status: 409,
+        code: "channel_changed",
+        upstreamNotAccepted: true,
+      });
     }
 
-    throw upstreamUnavailable(lastStatus);
+    let originUrl: URL;
+    let channelOrigins: string[];
+    let apiKey: string;
+    try {
+      originUrl = assertHttpsOrLoopbackOrigin(route.baseUrl, `渠道 ${route.channelName}`);
+      channelOrigins = (route.downloadOrigins ?? []).map(o => assertHttpsOrLoopbackOrigin(o, "渠道下载白名单").origin);
+      const aad = `billingGroup:${route.billingGroupId.toLowerCase()}:${route.sourceChannelId.toLowerCase()}:${route.upstreamGroupId}`;
+      apiKey = database.unseal<string>(route.sealedApiKey, aad);
+      if (typeof apiKey !== "string" || !apiKey.trim()) {
+        throw new Error("empty_group_api_key");
+      }
+    } catch (error) {
+      console.error("上游分组或渠道配置无效", { channelId: route.channelId, billingGroupId: route.billingGroupId, ...formatSafeErrorSummary(error) });
+      throw upstreamUnavailable(503);
+    }
+
+    if (input.usageId && input.mediaType) {
+      const preTask: SealedGatewayTask = {
+        channelId: route.channelId,
+        channelApiKey: apiKey,
+        upstreamOrigin: originUrl.origin,
+        upstreamSubmitPath: input.path,
+        tenant: input.claims.tenant,
+        modelId: input.modelId,
+        mediaType: input.mediaType,
+        ...(input.musicAction ? { musicAction: input.musicAction } : {}),
+        downloadOrigins: channelOrigins,
+        ...(input.requestId ? { submitRequestId: input.requestId } : {}),
+      };
+      const sealed = database.seal(preTask, `usageTask:${input.usageId}:${input.claims.sub}`);
+      await billing.prepareDispatch({
+        userId: input.claims.sub,
+        usageId: input.usageId,
+        channelId: route.channelId,
+        sealedTask: sealed,
+        nextCheckAt: new Date(Date.now() + Math.max(input.timeoutMs + 30_000, 150_000)),
+        channelSnapshot: {
+          modelId: input.modelId,
+          baseUrl: route.baseUrl,
+          billingGroupId: route.billingGroupId,
+          sourceChannelId: route.sourceChannelId,
+          upstreamGroupId: route.upstreamGroupId,
+          credentialRevision: route.credentialRevision,
+          bindingRevision: route.bindingRevision,
+          sealedApiKey: route.sealedApiKey,
+        },
+      });
+    }
+
+    const safeFetch = createSafeOutboundFetch([originUrl.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
+    let response: Response;
+    try {
+      response = await safeFetch(`${originUrl.origin}${input.path}`, {
+        method: input.method,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json, text/event-stream",
+          ...idempotencyHeaders,
+          ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+        signal: AbortSignal.timeout(input.timeoutMs),
+      });
+    } catch (error) {
+      if ((error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true) {
+        throw upstreamUnavailable(503);
+      }
+      if ((error as { status?: number })?.status === 502) throw error;
+      throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+    }
+
+    return {
+      response,
+      channelId: route.channelId,
+      upstreamOrigin: originUrl.origin,
+      downloadOrigins: channelOrigins,
+      channelApiKey: apiKey,
+    };
   }
 
   function respondDuplicateUsage(res: ExpressResponse, usage: Awaited<ReturnType<typeof billing.getUsageByRequest>> & {}) {

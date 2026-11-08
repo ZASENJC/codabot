@@ -75,6 +75,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
         maxResponseBytes: isStream ? 16 * 1024 * 1024 : 2 * 1024 * 1024,
         requestId,
         usageId: hold.usageId,
+        priceSnapshot: hold.priceSnapshot,
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;

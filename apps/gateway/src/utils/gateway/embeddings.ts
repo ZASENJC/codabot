@@ -72,6 +72,7 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
         maxResponseBytes,
         requestId,
         usageId: hold.usageId,
+        priceSnapshot: hold.priceSnapshot,
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
