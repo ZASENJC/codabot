@@ -9,7 +9,7 @@ export default router.get("/", (req, res) => {
   const canManage = u.workspace.isLocalWorkspaceRequest(req);
   const servers = u.mcpServers.listMcpServers();
   res.json(success({
-    servers: canManage ? servers : servers.map(({ id, name, transport, enabled, status, toolCount }) => ({ id, name, transport, enabled, status, toolCount })),
+    servers: canManage ? servers : servers.map(({ id, name, transport, enabled, codaEnabled, status, toolCount }) => ({ id, name, transport, enabled, codaEnabled, status, toolCount })),
     canManage,
     localSupported: !getRuntimePlatform().mobile,
   }));

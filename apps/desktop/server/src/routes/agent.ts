@@ -44,8 +44,9 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   res.once("close", close);
   req.once("aborted", close);
   req.socket.once("close", close);
+  const localClient = u.workspace.isLocalWorkspaceRequest(req);
   try {
-    await u.agent.run({ ...options, providerId: "newApi", cwd, canvas: bridge?.context, question: questions.context, signal: controller.signal, onCancel: close }, send);
+    await u.agent.run({ ...options, providerId: "newApi", cwd, canvas: bridge?.context, question: questions.context, localClient, signal: controller.signal, onCancel: close }, send);
     send({ type: "done" });
   } catch (error) {
     send({ type: "error", message: error instanceof Error ? translateError(error) : translateMessage("Agent 运行失败") });

@@ -116,9 +116,10 @@ async function agentConnect(request: Request, env: Env) {
 // 浏览器进入：一次性进入票据经 Web 工作台换成浏览器票据，写入本域 Cookie 后打开接力页面。
 async function enter(url: URL, env: Env) {
   const raw = url.searchParams.get("t") ?? "";
+  const hash = url.searchParams.get("target") === "coda" ? "#/coda" : "#/home";
   const result = raw ? await renew(env, raw) : null;
   if (!result || !("ticket" in result)) return backToWeb(env);
-  return new Response(null, { status: 302, headers: { location: "/?relay=1#/home", "set-cookie": ticketCookie(result.ticket), "cache-control": "no-store" } });
+  return new Response(null, { status: 302, headers: { location: `/?relay=1${hash}`, "set-cookie": ticketCookie(result.ticket), "cache-control": "no-store" } });
 }
 
 async function client(request: Request, env: Env, ctx: ExecutionContext, url: URL) {
@@ -126,6 +127,9 @@ async function client(request: Request, env: Env, ctx: ExecutionContext, url: UR
   const raw = readCookie(request);
   const ticket = raw ? await openTicket(env, raw) : null;
   if (!raw || !ticket || ticket.r !== "client") return page ? backToWeb(env) : json(401, "请先在线上 Web 的“接力”里进入");
+  if (page && url.searchParams.get("relay") !== "1") {
+    return new Response(null, { status: 302, headers: { location: "/?relay=1", "cache-control": "no-store" } });
+  }
   const write = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   if (request.headers.get("sec-fetch-site") === "cross-site" || (write && request.headers.get("origin") !== url.origin)) return json(403, "页面来源无效");
   // 写请求每次回 Web 工作台实时核验；读请求在票据 5 分钟有效期内只在这里校验，过期后续签。

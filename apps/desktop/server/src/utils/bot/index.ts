@@ -16,7 +16,7 @@ import { createAgentTools } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
 import { readDocument } from "@/utils/personalization";
 import { createHarnessTools, type HarnessToolOptions } from "@/utils/bot/harness";
-import { createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
+import { callWorkbench, createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
 import { createCollabTools } from "@/utils/bot/collab";
 import { reviewTools, type OwnerIntent } from "@/utils/bot/review";
 import { judgeOwnerIntent } from "@/utils/bot/intent";
@@ -41,7 +41,7 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 // relay 是这一轮不是主人亲自发起时的来源（其他 Coda、群聊主持、例行任务），决定记忆能写哪些作用域。
 export type BotRunOptions = HarnessToolOptions & {
   modelId: string; thinkingLevel?: ThinkingLevel; question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
-  room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">;
+  room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean;
 };
 
 function speakerOf(relay: BotRunOptions["relay"]) {
@@ -120,7 +120,16 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const [{ bot, bots }, persona, { storeId, directory: botDirectory }] = await Promise.all([
     findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file),
   ]);
-  const plugins = await createAgentTools(home, undefined, options.question, false, internal, storeId);
+  const wrapTools = (items: import("@earendil-works/pi-coding-agent").ToolDefinition[]) =>
+    reviewTools(toolsForSender(items, appOwner), options.question, intent);
+  const workbench = !options.relay && options.workbench ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
+  const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
+    modelId: options.modelId,
+    thinkingLevel: options.thinkingLevel,
+    localClient: options.localClient,
+    callDocument: workbench ? (directory, name, args, signal) => callWorkbench(workbench, directory, name, args, signal) : undefined,
+    wrapTeamTools: wrapTools,
+  });
   const members = bot.members && bots.filter(item => bot.members!.includes(item.file)).map(item => item.name);
   const depth = options.depth ?? 0;
   const tools = [
@@ -128,9 +137,9 @@ export async function createBotProfile(home: string, file: string, options: BotR
     createShellTool(botDirectory),
     createOtherMemoryTool(),
     ...createHarnessTools(options),
-    ...(options.workbench ? [createWorkbenchTool({ resolveDirectory: options.resolveDirectory, bridge: options.workbench })] : []),
+    ...(workbench ? [createWorkbenchTool(workbench)] : []),
     ...createCollabTools({
-      home, self: bot, modelId: options.modelId, depth,
+      home, self: bot, modelId: options.modelId, localClient: options.localClient, depth,
       runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, { ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal }, onEvent),
     }),
   ];
@@ -147,7 +156,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
       extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
     } : undefined,
     systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, storeId, members, isDefault: bot.isDefault, room: options.room?.name }, pinned }),
-    tools: reviewTools(toolsForSender(tools, appOwner), options.question, intent),
+    tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。
     onOwnerMessage: (content: string) => { if (content.trim()) intent.words.push(content); },
@@ -168,7 +177,7 @@ export async function runBotTurn(
   });
   const reply = await runAgentForReply({
     prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct }, source.content), relay: source, profile,
-    cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile, signal: options.signal,
+    cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile, localClient: options.localClient, signal: options.signal,
   }, onEvent);
   if (room) reportGroupTurn(home, file, { group: room.name, groupFile: room.file, request: source.content, reply: reply.text });
   return reply;

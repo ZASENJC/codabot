@@ -6,6 +6,7 @@ import type { McpServerConfig, SavedMcpServer } from "@coda/mcp/client";
 import conf from "@/utils/conf";
 import { getRuntimePlatform } from "@/lib/platform";
 import { removeMcpBundle } from "@/utils/mcp/dxt";
+import { redactSecrets } from "@/utils/mcp/operations";
 
 export { mcpServerSchema };
 
@@ -16,9 +17,18 @@ const serverStates = new Map<string, ServerState>();
 
 export function listMcpServers() {
   return conf.get("mcpServers", []).map(server => ({
-    ...server, status: server.enabled ? "idle" : "disabled",
+    ...server,
+    codaEnabled: server.codaEnabled !== false,
+    status: server.enabled ? "idle" : "disabled",
     ...(server.enabled ? serverStates.get(server.id) : {}),
   }));
+}
+
+function connectionRevision(server: SavedMcpServer) {
+  const parsed = validateServer(server);
+  const { id: serverId, codaEnabled, ...config } = parsed;
+  void codaEnabled;
+  return JSON.stringify({ id: serverId ?? server.id, ...config });
 }
 
 function validateServer(input: McpServerConfig) {
@@ -47,11 +57,15 @@ export async function saveMcpServer(input: McpServerConfig) {
   const index = parsed.id ? servers.findIndex(server => server.id === parsed.id) : -1;
   if (parsed.id && index < 0) throw Object.assign(new Error("MCP 配置不存在，请刷新后重试"), { status: 404 });
   if (index < 0 && servers.length >= 128) throw Object.assign(new Error("最多添加 128 个 MCP 服务"), { status: 400 });
-  const server: SavedMcpServer = { ...parsed, id: parsed.id ?? randomUUID() };
+  const previous = index >= 0 ? servers[index] : undefined;
+  const id = parsed.id ?? randomUUID();
+  const server: SavedMcpServer = { ...validateServer({ ...parsed, id }), id };
   if (index < 0) servers.push(server);
   else servers[index] = server;
   conf.set("mcpServers", servers);
-  await closeServer(server.id);
+  if (!previous || !server.enabled || connectionRevision(previous) !== connectionRevision(server)) {
+    await closeServer(server.id);
+  }
   return server;
 }
 
@@ -85,7 +99,7 @@ export function importMcpServers(source: string) {
     entries = [[undefined, parsed]];
   } else return invalid("请提供 mcpServers 对象或带名称的 MCP 配置");
   if (!entries.length || entries.length > 128) return invalid("一次可导入 1 至 128 个 MCP 服务");
-  const fields = new Set(["id", "name", "type", "transport", "enabled", "disabled", "command", "args", "env", "cwd", "url", "headers"]);
+  const fields = new Set(["id", "name", "type", "transport", "enabled", "disabled", "codaEnabled", "command", "args", "env", "cwd", "url", "headers"]);
   const servers = entries.map(([key, value], index) => {
     const label = `第 ${index + 1} 个 MCP 配置`;
     if (!isRecord(value)) return invalid(`${label}必须是 JSON 对象`);
@@ -112,10 +126,14 @@ export function importMcpServers(source: string) {
   return saveImportedMcpServers(servers);
 }
 
-export async function setMcpServerEnabled(id: string, enabled: boolean) {
+export async function setMcpServerEnabled(id: string, patch: { enabled?: boolean; codaEnabled?: boolean }) {
   const server = conf.get("mcpServers", []).find(item => item.id === id);
   if (!server) throw Object.assign(new Error("MCP 配置不存在，请刷新后重试"), { status: 404 });
-  return saveMcpServer({ ...server, enabled });
+  return saveMcpServer({
+    ...server,
+    enabled: patch.enabled ?? server.enabled,
+    codaEnabled: patch.codaEnabled ?? (server.codaEnabled !== false),
+  });
 }
 
 export async function removeMcpServer(id: string) {
@@ -151,9 +169,9 @@ export async function testMcpServer(input: McpServerConfig) {
 }
 
 async function getConnection(server: SavedMcpServer) {
-  const revision = JSON.stringify(server);
+  const revision = connectionRevision(server);
   const current = conf.get("mcpServers", []).find(item => item.id === server.id);
-  if (!current?.enabled || JSON.stringify(current) !== revision) throw new Error("MCP 配置已修改，请重新连接");
+  if (!current?.enabled || connectionRevision(current) !== revision) throw new Error("MCP 配置已修改，请重新连接");
   const existing = connections.get(server.id);
   if (existing?.revision === revision) return existing.pending;
   const entry = {
@@ -186,8 +204,8 @@ function toolName(id: string, name: string) {
   return `mcp_${name.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 32)}_${createHash("sha256").update(`${id}\0${name}`).digest("hex").slice(0, 16)}`;
 }
 
-export async function createMcpAgentTools(): Promise<ToolDefinition[]> {
-  const servers = conf.get("mcpServers", []).filter(server => server.enabled);
+export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Promise<ToolDefinition[]> {
+  const servers = conf.get("mcpServers", []).filter(server => server.enabled && (scope !== "coda" || server.codaEnabled !== false));
   const groups = await Promise.all(servers.map(async server => {
     try {
       validateServer(server);
@@ -199,22 +217,28 @@ export async function createMcpAgentTools(): Promise<ToolDefinition[]> {
         label: `${server.name} · ${definition.title ?? definition.name}`,
         description: `[MCP: ${server.name}] ${definition.description ?? definition.name}`,
         parameters: definition.inputSchema,
-        async execute(_id, args, signal) {
+        async execute(toolCallId, args, signal) {
+          void toolCallId;
           signal?.throwIfAborted();
           const current = conf.get("mcpServers", []).find(item => item.id === server.id);
-          if (!current?.enabled) throw new Error(`MCP ${server.name} 已停用或删除`);
-          if (JSON.stringify(current) !== JSON.stringify(server)) throw new Error(`MCP ${server.name} 配置已修改，请重新发送消息以加载工具`);
+          if (!current?.enabled || (scope === "coda" && current.codaEnabled === false)) throw new Error(`MCP ${server.name} 已停用或删除`);
+          if (connectionRevision(current) !== connectionRevision(server)) throw new Error(`MCP ${server.name} 配置已修改，请重新发送消息以加载工具`);
           const active = await getConnection(current);
-          const result = await active.client.callTool({ name: definition.name, arguments: args as Record<string, unknown> }, { signal, timeout: 30 * 60_000 });
+          const result = await active.client.callTool({ name: definition.name, arguments: args as Record<string, unknown> }, { signal, timeout: 30 * 60_000 })
+            .catch(error => { throw new Error(getMcpError(error, current)); });
+          const structuredContent = result.structuredContent !== undefined ? redactSecrets(result.structuredContent) : undefined;
           const content = result.content.map(part => {
-            if (part.type === "text") return { type: "text" as const, text: part.text };
+            if (part.type === "text") return { type: "text" as const, text: String(redactSecrets(part.text)) };
             if (part.type === "image") return { type: "image" as const, data: part.data, mimeType: part.mimeType };
-            return { type: "text" as const, text: JSON.stringify(part) };
+            return { type: "text" as const, text: JSON.stringify(redactSecrets(part)) };
           });
           // ACT: Pi 只把抛出的错误记为工具失败；MCP isError 不能作为普通成功结果返回。
-          if (result.isError) throw new Error(content.filter(part => part.type === "text").map(part => part.text).join("\n") || `MCP ${server.name} 工具执行失败`);
-          if (!content.length && result.structuredContent !== undefined) content.push({ type: "text", text: JSON.stringify(result.structuredContent) });
-          return { content, details: { serverId: server.id, toolName: definition.name, structuredContent: result.structuredContent } };
+          if (result.isError) {
+            const errorText = content.filter(part => part.type === "text").map(part => part.text).join("\n") || `MCP ${server.name} 工具执行失败`;
+            throw new Error(getMcpError(new Error(errorText), current));
+          }
+          if (!content.length && structuredContent !== undefined) content.push({ type: "text", text: JSON.stringify(structuredContent) });
+          return { content, details: { serverId: server.id, toolName: definition.name, structuredContent } };
         },
       }));
     } catch (error) {

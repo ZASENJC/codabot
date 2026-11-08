@@ -175,6 +175,7 @@ function applyAiModels(models: ResolvedAiModel[]) {
 }
 
 let aiModelGeneration = 0;
+let aiModelsInflight: Promise<void> | undefined;
 export function effectiveCloudSite() {
   const workspace = useWorkspaceStore();
   // 桌面来源工程不绑定账号，跟随当前登录租户；线上来源工程固定为清单绑定的租户。
@@ -184,29 +185,34 @@ export function effectiveCloudSite() {
 
 export async function refreshAiModels() {
   const generation = ++aiModelGeneration;
-  availableModels.value = [];
   invalidateNodeModels("language");
   invalidateNodeModels("media");
   const workspace = useWorkspaceStore();
   const boundSiteId = workspace.editing && !workspace.isDesktopProject
     ? (workspace.manifest?.siteId ?? workspace.project?.siteId ?? undefined)
     : undefined;
-  const account = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection
-    ? await readAccount(boundSiteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }))
-    : { enabled: false, signedIn: false, user: undefined };
-  const siteId = effectiveCloudSite();
-  const userId = account.signedIn ? account.user?.id : undefined;
-  const { data } = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
-    params: hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId ? { siteId: boundSiteId } : undefined,
-    headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
-  });
-  if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
-  const current = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection
-    ? await readAccount(boundSiteId).catch(() => ({ enabled: false, signedIn: false, user: undefined }))
-    : account;
-  const currentUserId = current.signedIn ? current.user?.id : undefined;
-  if (generation !== aiModelGeneration || effectiveCloudSite() !== siteId || currentUserId !== userId) return;
-  applyAiModels(data.data);
+  const requestSiteId = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId
+    ? boundSiteId
+    : undefined;
+  const task = (async () => {
+    const { data } = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
+      params: requestSiteId ? { siteId: requestSiteId } : undefined,
+      headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
+    });
+    if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
+    if (generation !== aiModelGeneration) return;
+    applyAiModels(data.data);
+  })();
+  aiModelsInflight = task;
+  try {
+    await task;
+  } finally {
+    if (aiModelsInflight === task) aiModelsInflight = undefined;
+  }
+}
+export function ensureAiModelsLoaded() {
+  if (availableModels.value.length || aiModelsInflight) return;
+  void refreshAiModels().catch(() => {});
 }
 if (typeof window !== "undefined") {
   window.addEventListener("coda:cloud-site-changed", () => { void refreshAiModels().catch(() => {}); });

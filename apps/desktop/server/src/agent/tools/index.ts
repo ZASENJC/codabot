@@ -1,6 +1,7 @@
+import { z } from "zod";
 import { t } from "@/lib/i18n";
 import { createMusicClient, type MusicTaskTransport } from "@coda/media/client";
-import { cancelDesktopMedia, generateDesktopMedia, listDesktopMediaModels, recoverDesktopMusic, statusDesktopMusic, submitDesktopMusic } from "@/utils/desktop/media";
+import { cancelDesktopMedia, generateDesktopMedia, listDesktopMediaModels, recoverDesktopMusic, statusDesktopMedia, statusDesktopMusic, submitDesktopMusic } from "@/utils/desktop/media";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import { musicRequest } from "@/utils/desktop/music";
 import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
@@ -9,19 +10,97 @@ import { importImage } from "@/utils/workspace/chatImages";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { access, constants, copyFile, lstat, mkdir, readFile, readdir, rm, rmdir, stat, withFileAccess } from "@coda/file";
 import { botSharedDirectory, isBotStoreId } from "@coda/bot";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
   defineTool, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
   detectSupportedImageMimeTypeFromFile, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@coda/tools-scaffold/runtime";
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
-import conf from "@/utils/conf";
+import u from "@/utils";
 import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot } from "@/utils/workspace/files";
 import { listTools, loadTool, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
 import { createAssetContext } from "@/agent/assets";
+import { createRunTeamTool } from "@/agent/tools/subAgent";
 import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
+
+export const documentToolSchemas = {
+  switchPanel: z.strictObject({ panel: z.enum(["canvas", "document"]) }),
+  getDocument: z.strictObject({}),
+  openDocument: z.strictObject({ path: z.string().max(4096).optional(), canvasPath: z.string().max(4096).optional(), nodeId: z.string().max(256).optional(), handleId: z.string().max(256).optional() }),
+  writeDocument: z.strictObject({ text: z.string().max(10_000_000), expectedText: z.string().max(10_000_000) }),
+};
+
+export const documentToolDescriptions: Record<keyof typeof documentToolSchemas, string> = {
+  switchPanel: "切换工作区的 canvas 工作台或 document 文档面板，先保存当前编辑。",
+  getDocument: "读取当前文档内容和选择状态。writeDocument 必须携带本次读取的 text 作为 expectedText。",
+  openDocument: "打开工作区中的文档文件(path)，或工作台中的文本节点(canvasPath、nodeId，可选handleId)。",
+  writeDocument: "通过文档编辑器保存当前文档；expectedText 必须匹配当前内容，防止覆盖用户新输入。",
+};
+
+export const workspaceFilesSchema = z.strictObject({
+  action: z.enum(["list", "mkdir", "rename", "remove", "readBinary", "writeBinary"]),
+  path: z.string().max(4096).default(""),
+  target: z.string().max(4096).optional(),
+  recursive: z.boolean().default(false),
+  base64: z.string().max(28_000_000).base64().optional(),
+  exclusive: z.boolean().default(true),
+});
+
+export async function assertWorkspaceFileNotOpen(directory: string, path: string) {
+  const target = (await resolveWorkspacePath(directory, relative(directory, resolve(directory, path)), true)).path;
+  for (const { state } of u.mcpControl.listConnections()) {
+    if (state.directory !== directory) continue;
+    const document = state.document as { selection?: { filePath?: string; canvasPath?: string } } | undefined;
+    const openPaths = [state.canvasId, document?.selection?.filePath, document?.selection?.canvasPath];
+    for (const file of openPaths) {
+      if (!file) continue;
+      const opened = (await resolveWorkspacePath(directory, relative(directory, resolve(directory, file)), true)).path;
+      if (isWithin(target, opened)) throw new Error("文件正在 Coda Bot 中打开，请使用工作台或文档工具修改，关闭后再执行文件操作");
+    }
+  }
+}
+
+export async function executeWorkspaceFiles(
+  cwd: string, context: ToolContext, input: unknown, signal?: AbortSignal,
+) {
+  const args = workspaceFilesSchema.parse(input);
+  const workspaceTool = (await listTools()).find(tool => tool.name === "workspace");
+  if (!workspaceTool?.enabled || workspaceTool.loadError) throw new Error("工作区文件工具未启用或加载失败");
+  if (!["list", "readBinary"].includes(args.action) && "readOnly" in workspaceTool.config && workspaceTool.config.readOnly === true) {
+    throw new Error("当前工作区文件工具为只读模式");
+  }
+  signal?.throwIfAborted();
+  const readOnly = args.action === "list" || args.action === "readBinary";
+  const sourcePath = await context.resolvePath(args.path, readOnly);
+  if (args.action === "list") {
+    return (await readdir(sourcePath, { withFileTypes: true }))
+      .filter(item => item.isFile() || item.isDirectory())
+      .map(item => ({ name: item.name, type: item.isDirectory() ? "directory" as const : "file" as const }));
+  }
+  if (args.action === "readBinary") {
+    const info = await stat(sourcePath);
+    if (!info.isFile() || info.size > 20 * 1024 * 1024) throw new Error("文件必须是不超过20MB的普通文件");
+    return { path: args.path, base64: (await readFile(sourcePath, { signal })).toString("base64") };
+  }
+  await assertWorkspaceFileNotOpen(cwd, relative(cwd, sourcePath));
+  if (args.action === "writeBinary") {
+    if (args.base64 === undefined) throw new Error("写入二进制文件需要 base64");
+    const bytes = Buffer.from(args.base64, "base64");
+    if (bytes.length > 20 * 1024 * 1024) throw new Error("文件不能超过20MB");
+    await context.files.writeFile(args.path, bytes, args.exclusive);
+  } else if (args.action === "mkdir") {
+    await context.files.mkdir(args.path, args.recursive);
+  } else if (args.action === "rename") {
+    if (!args.target) throw new Error("重命名需要提供 args.target");
+    await context.files.rename(args.path, args.target);
+  } else {
+    await context.files.remove(args.path, args.recursive);
+  }
+  return { success: true };
+}
 
 // protectedPaths：宿主的内部文件或目录（如 bot 的会话与登记），工具只能读取不能修改。
 // botStoreId：Coda 模式下当前 bot 的专属子目录名（cd-<uuid>），平时默认读写自己的子目录，允许读写 shared/ 与只读其他 Coda 的 cd-<uuid>/。
@@ -29,7 +108,7 @@ export function createAgentToolContext(
   cwd: string, config: Record<string, unknown> = {}, canvas?: CanvasContext, question?: QuestionContext, workspaceAvailable = true, protectedPaths: string[] = [],
   botStoreId?: string,
 ): ToolContext {
-  const skillsDirectory = join(dirname(conf.path), "skills");
+  const skillsDirectory = join(dirname(u.conf.path), "skills");
   const botRoot = botStoreId ? join(cwd, botStoreId) : cwd;
   const requireWorkspace = () => { if (!workspaceAvailable) throw new Error("此对话未提供工作目录，无法使用文件或媒体操作"); };
   // 大小写不敏感的文件系统上换个大小写也是同一个文件，统一按小写比较。
@@ -132,13 +211,20 @@ export function createAgentToolContext(
       async transcribe(path, options = {}) {
         requireWorkspace();
         options.signal?.throwIfAborted();
-        if (!canvas) throw new Error("当前对话未连接工作台，无法执行音频转写");
-        const source = await resolvePath(path);
-        const args = asrRequestSchema.parse({ path: relative(cwd, source).replaceAll("\\", "/"), lang: options.lang });
+        const source = await resolvePath(path, true);
+        const file = await lstat(source);
+        if (!file.isFile()) throw new Error("请选择支持的音频文件");
+        if (!file.size || file.size > 100 * 1024 * 1024) throw new Error("音频不能为空且不能超过 100 MB");
+        const status = await u.audioTranscription.getStatus(undefined, options.lang);
         options.signal?.throwIfAborted();
-        const result = await canvas.call({ name: "transcribeAudio", args }, options.signal);
-        if (typeof result !== "string") throw new Error("语音识别返回了无效的文本");
-        return result;
+        if (status.supported) return u.audioTranscription.transcribe(source, options.lang, options.signal);
+        if (status.browserFallback && canvas && canvas.id !== "mcp") {
+          const args = asrRequestSchema.parse({ path: relative(cwd, source).replaceAll("\\", "/"), lang: options.lang });
+          const result = await canvas.call({ name: "transcribeAudio", args }, options.signal);
+          if (typeof result !== "string") throw new Error("语音识别返回了无效的文本");
+          return result;
+        }
+        throw new Error(status.reason || "本机音频转写未就绪");
       },
     },
     ffmpeg: signal => { requireWorkspace(); return createWorkspaceFfmpeg(cwd, signal); },
@@ -147,6 +233,11 @@ export function createAgentToolContext(
         const project = await readDesktopManifestAllowOffline(cwd);
         const session = await desktopProjectSession(project);
         return listDesktopMediaModels(session?.tenant);
+      },
+      getStatus: async (requestId, signal) => {
+        const project = await readDesktopManifestAllowOffline(cwd);
+        await desktopProjectSession(project);
+        return (await statusDesktopMedia(cwd, [requestId], signal))[0] ?? { taskId: requestId };
       },
       generateImage: (request, signal, requestId) => generateDesktopMedia(cwd, "image", request, signal, requestId),
       generateVideo: (request, signal, requestId) => generateDesktopMedia(cwd, "video", request, signal, requestId),
@@ -178,11 +269,26 @@ export function createAgentToolContext(
   };
 }
 
+export type AgentToolsOptions = {
+  modelId?: string;
+  thinkingLevel?: ThinkingLevel;
+  localClient?: boolean;
+  connectionId?: string;
+  callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+  wrapTeamTools?: (tools: ToolDefinition[]) => ToolDefinition[];
+};
+
 export async function createAgentTools(
   cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, protectedPaths: string[] = [], botStoreId?: string,
+  agentOptions: AgentToolsOptions = {},
 ): Promise<ToolDefinition[]> {
   const tools: ToolDefinition[] = [];
   const names = new Set<string>();
+  const register = (tool: ToolDefinition) => {
+    if (names.has(tool.name)) throw new Error(t`工具名称重复：${tool.name}`);
+    names.add(tool.name);
+    tools.push(tool);
+  };
   const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths, botStoreId);
   for (const item of await listTools()) {
     if (!item.enabled) continue;
@@ -192,9 +298,7 @@ export async function createAgentTools(
     const definitions = await plugin.createTools({ ...context, config });
     for (const tool of definitions) {
       if (!tool.name || typeof tool.execute !== "function") throw new Error(t`${item.displayName} 返回了无效的工具`);
-      if (names.has(tool.name)) throw new Error(t`工具名称重复：${tool.name}`);
-      names.add(tool.name);
-      tools.push({
+      register({
         ...tool,
         promptGuidelines: [
           ...(metadata.prompt ? [metadata.prompt] : []),
@@ -203,6 +307,50 @@ export async function createAgentTools(
       });
     }
   }
-  if (includeMcp) tools.push(...await createMcpAgentTools());
+  register({
+    name: "workspaceFiles",
+    label: "工作区文件与二进制传输",
+    description: "列出、创建目录、重命名或删除工作区文件；readBinary/writeBinary通过base64传输不超过20MB的媒体，写入默认不覆盖。文本读写复用已启用的文件工具；打开中的工作台或文档必须通过专门工具修改。",
+    parameters: z.toJSONSchema(workspaceFilesSchema, { io: "input", target: "draft-07" }),
+    executionMode: "sequential",
+    async execute(toolCallId, params, signal) {
+      void toolCallId;
+      const result = await executeWorkspaceFiles(cwd, context, params, signal);
+      return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+    },
+  });
+  for (const [name, schema] of Object.entries(documentToolSchemas)) {
+    if (botStoreId && !agentOptions.callDocument) continue;
+    const botSchema = schema.extend({ directory: z.string().min(1).max(4096).describe("目标工程的绝对路径，取自 listProjects 的 directory") });
+    register({
+      name,
+      label: name === "getDocument" ? "读取当前文档" : name === "openDocument" ? "打开文档" : name === "writeDocument" ? "保存当前文档" : "切换工作区面板",
+      description: documentToolDescriptions[name as keyof typeof documentToolSchemas],
+      parameters: z.toJSONSchema(botStoreId ? botSchema : schema, { io: "input", target: "draft-07" }),
+      executionMode: "sequential",
+      async execute(toolCallId, params, signal) {
+        void toolCallId;
+        let result: unknown;
+        if (botStoreId) {
+          const { directory, ...args } = botSchema.parse(params);
+          result = await agentOptions.callDocument!(directory, name, args, signal);
+        } else {
+          const args = schema.parse(params);
+          const connection = u.mcpControl.getConnection(agentOptions.connectionId, cwd);
+          if (!connection) throw new Error("请先打开 Coda Bot 桌面或网页");
+          result = await u.mcpControl.callControl(connection.id, name, args, signal ?? new AbortController().signal, cwd);
+        }
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+      },
+    });
+  }
+  for (const tool of u.mcpOperations.createAppOperationTools(() => cwd, agentOptions.localClient ?? true)) register(tool);
+  if (includeMcp) {
+    for (const tool of await createMcpAgentTools(botStoreId ? "coda" : "work")) register(tool);
+  }
+  const defaultModel = agentOptions.modelId ? { modelId: agentOptions.modelId, thinkingLevel: agentOptions.thinkingLevel } : undefined;
+  register(await createRunTeamTool({
+    cwd, getTools: () => tools, canvas, protectedPaths, botStoreId, defaultModel, wrapTools: agentOptions.wrapTeamTools,
+  }));
   return tools;
 }

@@ -57,8 +57,9 @@ export async function createApp({
   if (webRoot) {
     // 线上只提供 Web 工作台构建产物；页面使用 hash 路由，入口只有根路径。
     app.use("/assets", express.static(resolve(webRoot, "assets"), { dotfiles: "deny", immutable: true, maxAge: "1y" }));
-    app.get("/", (_req, res, next) => {
+    app.get("/", (req, res, next) => {
       res.set("Cache-Control", "no-store");
+      if (req.query.relay !== undefined) return void res.redirect(302, "/");
       // 工作树等绝对路径可能包含点号目录段，仅对已知入口文件放开 dotfiles，静态目录仍为 deny。
       res.sendFile(resolve(webRoot, "index.html"), { dotfiles: "allow" }, cause => { if (cause) next(cause); });
     });

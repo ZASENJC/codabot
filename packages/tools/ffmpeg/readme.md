@@ -1,6 +1,6 @@
 # FFmpeg 媒体处理
 
-为 Agent 提供 `ffmpeg` 和 `ffprobe`，直接连接 `context.ffmpeg()`，复用插件管理配置的执行程序及节点已有的调用桥接。
+为 Agent 提供 `ffmpeg`、`ffprobe` 与 `transcribeAudio`，直接连接 `context.ffmpeg()` 与 `context.asr.transcribe()`，复用插件管理配置的执行程序及本机音频转写引擎。
 
 ## 调用方式
 
