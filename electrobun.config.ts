@@ -42,8 +42,7 @@ export default {
       "packages/music/assets/lyrics": "lyrics",
       "build/tools": "tools",
       "build/modules": "modules",
-      // ACT: 团队暂不打包，恢复时取消注释。
-      // "build/agents": "agents",
+      "build/agents": "agents",
       "build/nodes": "nodes",
       "build/ext": "ext",
       "packages/skills": "skills",
