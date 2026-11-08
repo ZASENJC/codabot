@@ -132,6 +132,10 @@ async function client(request: Request, env: Env, ctx: ExecutionContext, url: UR
   }
   const write = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   if (request.headers.get("sec-fetch-site") === "cross-site" || (write && request.headers.get("origin") !== url.origin)) return json(403, "页面来源无效");
+  const expectedUser = request.headers.get("x-coda-user");
+  if (expectedUser !== ticket.u && (expectedUser !== null || write)) {
+    return json(409, "页面登录身份已变化，请刷新后再操作", { "x-coda-identity": "mismatch" });
+  }
   // 写请求每次回 Web 工作台实时核验；读请求在票据 5 分钟有效期内只在这里校验，过期后续签。
   let renewedCookie: string | undefined;
   if (write || ticket.e <= Date.now()) {

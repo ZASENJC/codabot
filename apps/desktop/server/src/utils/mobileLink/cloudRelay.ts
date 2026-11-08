@@ -3,6 +3,7 @@ import type { Application, Response as ExpressResponse } from "express";
 import type { TenantId } from "@coda/contracts/projectManifest";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Server } from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import { hostname, networkInterfaces } from "node:os";
@@ -11,6 +12,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import * as desktopAccount from "@/utils/desktop/account";
+import { ensureDeviceLanTls, isLanCertificateExpiringSoon } from "@/utils/mobileLink/lanTls";
 import { getKnownProjects, saveKnownProjects } from "@/utils/workspace/projects";
 import { errorFromCause } from "@/lib/responseFormat";
 
@@ -43,9 +45,10 @@ type Link = {
 type State = {
   app: Application;
   server?: Server;
-  lanServer?: Server;
+  lanServer?: HttpsServer;
   port: number;
   lanPort: number;
+  lanCertificate: string;
   secret: string;
   running: boolean;
   enabled: boolean;
@@ -79,12 +82,12 @@ function getLanAddresses(lanPort: number): string[] {
     .split(",")
     .map(item => item.trim())
     .filter(item => ipv4LiteralPattern.test(item) && !item.startsWith("127."))
-    .map(address => `http://${address}:${lanPort}`);
+    .map(address => `https://${address}:${lanPort}`);
   const addresses = Object.values(networkInterfaces())
     .flatMap(entries => entries ?? [])
     .filter(entry => entry.family === "IPv4" && !entry.internal && privateIpv4Pattern.test(entry.address))
     .sort((left, right) => Number(right.address.startsWith("192.168.")) - Number(left.address.startsWith("192.168.")))
-    .map(entry => `http://${entry.address}:${lanPort}`);
+    .map(entry => `https://${entry.address}:${lanPort}`);
   return [...new Set([...hostAddresses, ...addresses])].slice(0, 16);
 }
 
@@ -147,32 +150,57 @@ function listConnectedClients(): RelayConnectedClient[] {
 }
 
 function currentLanAddresses(current?: State): string[] {
-  const config = getCloudRelayConfig();
   const activeState = current ?? state;
-  if (activeState?.running) {
-    return activeState.lanPort ? getLanAddresses(activeState.lanPort) : [];
+  if (activeState?.running && activeState.lanPort && activeState.lanCertificate) {
+    return getLanAddresses(activeState.lanPort);
   }
-  return getLanAddresses(config.lanPort);
+  return [];
 }
 
-function stateSignature(enabled: boolean, primary: boolean, primaryDirectory: string, lanAddresses: string[]): string {
-  return JSON.stringify([enabled, primary, primaryDirectory, lanAddresses]);
+function currentLanCertificate(current?: State): string {
+  const activeState = current ?? state;
+  if (activeState?.running && activeState.lanPort && activeState.lanCertificate) {
+    return activeState.lanCertificate;
+  }
+  return "";
+}
+
+function stateSignature(
+  enabled: boolean,
+  primary: boolean,
+  primaryDirectory: string,
+  lanAddresses: string[],
+  lanCertificate: string,
+): string {
+  return JSON.stringify([enabled, primary, primaryDirectory, lanAddresses, lanCertificate]);
 }
 
 function syncDeviceMetadata(current?: State) {
   const config = getCloudRelayConfig();
   const activeState = current ?? state;
   const appVersion = String(activeState?.app.locals.appVersion ?? "");
-  void desktopAccount.publishRelayDeviceMetadata({
-    deviceId: config.deviceId,
-    name: hostname().slice(0, 100) || "Coda Bot",
-    appVersion: /^[\w.+-]{0,64}$/.test(appVersion) ? appVersion : "",
-    enabled: Boolean(activeState ? (activeState.enabled || config.primaryWorkspace) : (config.autoStart || config.primaryWorkspace)),
-    primary: config.primaryWorkspace,
-    primaryDirectory: config.primaryDirectory,
-    lanAddresses: currentLanAddresses(activeState),
-    platform: process.platform,
-  });
+  void (async () => {
+    let lanCertificate = currentLanCertificate(activeState);
+    let lanAddresses = currentLanAddresses(activeState);
+    if (!activeState && !lanCertificate) {
+      const tls = await ensureDeviceLanTls(config.deviceId).catch(() => null);
+      if (tls?.cert) {
+        lanCertificate = tls.cert;
+        lanAddresses = getLanAddresses(config.lanPort);
+      }
+    }
+    await desktopAccount.publishRelayDeviceMetadata({
+      deviceId: config.deviceId,
+      name: hostname().slice(0, 100) || "Coda Bot",
+      appVersion: /^[\w.+-]{0,64}$/.test(appVersion) ? appVersion : "",
+      enabled: Boolean(activeState ? (activeState.enabled || config.primaryWorkspace) : (config.autoStart || config.primaryWorkspace)),
+      primary: config.primaryWorkspace,
+      primaryDirectory: config.primaryDirectory,
+      lanAddresses,
+      ...(lanCertificate ? { lanCertificate } : {}),
+      platform: process.platform,
+    });
+  })();
 }
 
 export function getCloudRelayConfig(): CloudRelayConfig {
@@ -204,11 +232,13 @@ export function getCloudRelayStatus() {
   const config = getCloudRelayConfig();
   const connected = Boolean(state?.running && state.control?.ready);
   const viaWorker = connected && state!.route.mode === "worker";
+  const lanCertificate = currentLanCertificate(state);
   return {
     autoStart: config.autoStart,
     primaryWorkspace: config.primaryWorkspace,
     primaryDirectory: config.primaryDirectory,
-    lanAddresses: state?.running && state.lanPort ? getLanAddresses(state.lanPort) : getLanAddresses(config.lanPort),
+    lanAddresses: currentLanAddresses(state),
+    ...(lanCertificate ? { lanCertificate } : {}),
     enabled: Boolean(state?.running && state.enabled),
     connected,
     mode: viaWorker ? "worker" as const : "server" as const,
@@ -271,8 +301,35 @@ async function listen(app: Application, secret: string, mark: (res: ExpressRespo
   return server;
 }
 
-// 同账号内网接力直连入口：逐请求校验同一登录账号的 Bearer 令牌与设备 ID，并进入接力上下文（仅限账号模型）。
+let rotatingLanTls = false;
+async function rotateLanTlsIfNeeded(current: State) {
+  if (rotatingLanTls || !current.running || !current.lanServer) return;
+  const config = getCloudRelayConfig();
+  if (!isLanCertificateExpiringSoon(current.lanCertificate, config.deviceId)) return;
+  rotatingLanTls = true;
+  try {
+    const fresh = await ensureDeviceLanTls(config.deviceId, true);
+    if (!current.running || !current.lanServer) return;
+    current.lanServer.setSecureContext({ key: fresh.key, cert: fresh.cert });
+    current.lanCertificate = fresh.cert;
+    reportState(current);
+  } catch (cause) {
+    console.warn("局域网接力 TLS 证书轮换失败：", cause instanceof Error ? cause.message : String(cause));
+  } finally {
+    rotatingLanTls = false;
+  }
+}
+
+// 同账号内网接力直连入口：基于设备自签 TLS 证书监听 HTTPS，逐请求校验同一登录账号的立即可用工作台 Bearer 令牌与设备 ID。
 async function listenLan(current: State, preferredPort: number, mark: (res: ExpressResponse) => void) {
+  const initialConfig = getCloudRelayConfig();
+  let tlsCreds: Awaited<ReturnType<typeof ensureDeviceLanTls>>;
+  try {
+    tlsCreds = await ensureDeviceLanTls(initialConfig.deviceId);
+  } catch (cause) {
+    console.error("局域网接力 TLS 凭据不可用，仅启用云端中继：", cause instanceof Error ? cause.message : String(cause));
+    return undefined;
+  }
   const gateway = express();
   gateway.use((req, res, next) => {
     void (async () => {
@@ -280,17 +337,22 @@ async function listenLan(current: State, preferredPort: number, mark: (res: Expr
         return void res.status(503).set("x-coda-relay-reject", "1").json({ code: 503, data: null, message: "这台电脑已关闭接力" });
       }
       const config = getCloudRelayConfig();
+      if (isLanCertificateExpiringSoon(current.lanCertificate, config.deviceId)) {
+        void rotateLanTlsIfNeeded(current);
+      }
       const targetDevice = req.get("x-coda-relay-device") ?? "";
       if (targetDevice !== config.deviceId) {
         return void res.status(404).set("x-coda-relay-reject", "1").json({ code: 404, data: null, message: "目标接力设备不匹配" });
       }
-      const match = /^Bearer ([A-Za-z0-9._~-]+)$/.exec(req.get("authorization") ?? "");
+      const authHeader = req.get("authorization") ?? "";
+      const match = authHeader.length <= 16400 ? /^Bearer ([A-Za-z0-9._~-]{16,16384})$/.exec(authHeader) : null;
       if (!match) {
         return void res.status(401).set("x-coda-relay-reject", "1").json({ code: 401, data: null, message: "缺少登录账号接力凭证" });
       }
+      const isReadonlyMethod = ["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase());
       let verified: { userId: string; tenant: TenantId };
       try {
-        verified = await desktopAccount.verifySameAccountToken(match[1]!);
+        verified = await desktopAccount.verifySameAccountToken(match[1]!, { requireLiveCheck: !isReadonlyMethod });
       } catch (err) {
         res.set("x-coda-relay-reject", "1");
         throw err;
@@ -306,14 +368,14 @@ async function listenLan(current: State, preferredPort: number, mark: (res: Expr
             appVersion: String(current.app.locals.appVersion ?? ""),
             primary: config.primaryWorkspace,
             primaryDirectory: config.primaryDirectory,
-            lanAddresses: current.lanPort ? getLanAddresses(current.lanPort) : getLanAddresses(config.lanPort),
+            lanAddresses: currentLanAddresses(current),
           },
         });
       }
       if (isForbiddenRelayPath(req.method, req.path)) {
         return void res.status(403).json({ code: 403, data: null, message: "接力连接不能访问本机管理接口" });
       }
-      const hostOrigin = `http://${req.get("host") || `127.0.0.1:${current.lanPort}`}`;
+      const hostOrigin = `https://${req.get("host") || `127.0.0.1:${current.lanPort}`}`;
       req.headers.origin = hostOrigin;
       req.headers.referer = `${hostOrigin}/`;
       delete req.headers.authorization;
@@ -328,8 +390,10 @@ async function listenLan(current: State, preferredPort: number, mark: (res: Expr
   });
   for (const candidatePort of [preferredPort, 0]) {
     try {
-      const server = gateway.listen(candidatePort, "0.0.0.0");
+      const server = createHttpsServer({ key: tlsCreds.key, cert: tlsCreds.cert, minVersion: "TLSv1.2" }, gateway);
+      server.listen(candidatePort, "0.0.0.0");
       await once(server, "listening");
+      current.lanCertificate = tlsCreds.cert;
       return server;
     } catch {
       // 首选端口被占用时回退到系统分配端口。
@@ -373,15 +437,24 @@ function reportState(current: State, id?: string) {
   const config = getCloudRelayConfig();
   const enabled = current.enabled || config.primaryWorkspace;
   const lanAddresses = currentLanAddresses(current);
-  current.lastReportedSignature = stateSignature(enabled, config.primaryWorkspace, config.primaryDirectory, lanAddresses);
+  const lanCertificate = currentLanCertificate(current);
+  current.lastReportedSignature = stateSignature(
+    enabled,
+    config.primaryWorkspace,
+    config.primaryDirectory,
+    lanAddresses,
+    lanCertificate,
+  );
   if (current.control?.ready) {
+    // ACT: register/state 帧的 lanAddresses 置空并通过可选 lanTls 携带 HTTPS 地址与证书，兼容旧中继服务（不触发 4400 且不向旧客户端暴露 HTTP 地址）。
     sendJson(current.control, {
       t: "state",
       enabled,
       worker: Boolean(current.worker?.ready),
       primary: config.primaryWorkspace,
       primaryDirectory: config.primaryDirectory,
-      lanAddresses,
+      lanAddresses: [],
+      ...(lanCertificate ? { lanTls: { certificate: lanCertificate, addresses: lanAddresses } } : {}),
       ...(id ? { id } : {}),
     });
   }
@@ -676,10 +749,15 @@ async function connect(current: State, tenant: TenantId, userId: string) {
         }
         ping(link);
         if (link.ready) {
+          void rotateLanTlsIfNeeded(current);
           const config = getCloudRelayConfig();
           const enabled = current.enabled || config.primaryWorkspace;
           const lanAddresses = currentLanAddresses(current);
-          if (stateSignature(enabled, config.primaryWorkspace, config.primaryDirectory, lanAddresses) !== current.lastReportedSignature) {
+          const lanCertificate = currentLanCertificate(current);
+          if (
+            stateSignature(enabled, config.primaryWorkspace, config.primaryDirectory, lanAddresses, lanCertificate) !==
+            current.lastReportedSignature
+          ) {
             reportState(current);
           }
         }
@@ -714,7 +792,14 @@ async function connect(current: State, tenant: TenantId, userId: string) {
       const config = getCloudRelayConfig();
       const enabled = current.enabled || config.primaryWorkspace;
       const lanAddresses = currentLanAddresses(current);
-      current.lastReportedSignature = stateSignature(enabled, config.primaryWorkspace, config.primaryDirectory, lanAddresses);
+      const lanCertificate = currentLanCertificate(current);
+      current.lastReportedSignature = stateSignature(
+        enabled,
+        config.primaryWorkspace,
+        config.primaryDirectory,
+        lanAddresses,
+        lanCertificate,
+      );
       sendJson(link, {
         t: "register",
         token,
@@ -724,7 +809,8 @@ async function connect(current: State, tenant: TenantId, userId: string) {
         enabled,
         primary: config.primaryWorkspace,
         primaryDirectory: config.primaryDirectory,
-        lanAddresses,
+        lanAddresses: [],
+        ...(lanCertificate ? { lanTls: { certificate: lanCertificate, addresses: lanAddresses } } : {}),
       });
     };
     link.socket.onmessage = event => onMessage(current, link, event.data as string | ArrayBuffer);
@@ -811,6 +897,7 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
     app,
     port: 0,
     lanPort: 0,
+    lanCertificate: "",
     secret: randomBytes(32).toString("base64url"),
     running: true,
     enabled: config.autoStart || config.primaryWorkspace,
@@ -823,7 +910,10 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
   state = current;
   void Promise.all([
     listen(app, current.secret, mark),
-    listenLan(current, config.lanPort, mark),
+    listenLan(current, config.lanPort, mark).catch(cause => {
+      console.error("局域网接力监听启动失败，仅启用云端中继：", cause instanceof Error ? cause.message : String(cause));
+      return undefined;
+    }),
   ]).then(([server, lanServer]) => {
     if (!current.running) {
       server.close();
