@@ -59,6 +59,15 @@ for (const id of ["music-lyria3pro-generate", "music-lyria35-generate", "music-q
   musicProfiles[`${id}-2`] = musicProfiles[id]!;
 }
 
+// AITREEZ 的 SunoAPI 目录保留 -aitreez 后缀；仅为已登记的 -3 模型复用能力，实际请求仍使用完整模型 ID。
+for (const [id, profile] of Object.entries(musicProfiles)) {
+  if (!id.endsWith("-3")) continue;
+  const alias = `${id}-aitreez`;
+  musicProfiles[alias] = { ...profile };
+  const version = musicBoundVersions[id];
+  if (version) musicBoundVersions[alias] = version;
+}
+
 // 司凤化只允许 V6 系列（V6、V6_MINI、V6_WILD）的固定版本模型；桌面自定义供应商模型按 custom:<供应商 ID>:<上游模型 ID> 取上游模型 ID（与 @coda/contracts/customModel 同一格式，此处不依赖 contracts 以免循环依赖）。
 export function isV6MusicModel(modelId: string) {
   const upstream = /^custom:[^:\s]+:(.+)$/.exec(modelId)?.[1] ?? modelId;
