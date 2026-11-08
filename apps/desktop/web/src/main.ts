@@ -14,7 +14,7 @@ import "element-plus/es/components/result/style/css";
 import router from "@/router";
 import { registerDesktopProtocol } from "@/lib/desktopProtocol";
 import { registerDownloads } from "@/lib/saveFile";
-import { isMobile, isDesktop, isRemoteConnection } from "@/lib/platform";
+import { isMobile, isDesktop, isRemoteConnection, isCloudRelay } from "@/lib/platform";
 import "@/lib/mobile";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
 import { registerAnonymousData } from "@/lib/anonymousData";
@@ -52,14 +52,16 @@ async function notifyDesktopReady(failed = false) {
   if (!response.ok) throw new Error((await response.json()).message || `通知桌面就绪失败（${response.status}）`);
 }
 
-// 线上 Web：未登录时只挂登录页，登录跳转后整页重新进入；会话失效或身份错位按服务端状态整页重载。
+// Web 与浏览器接力先固定页面身份，再启动业务请求；接力会话失效时回到线上 Web 重新进入。
 async function bootWeb() {
-  if (!isWeb) return;
-  setSignedOutHandler(() => { saveFailureNotice("登录已失效，请重新登录"); location.reload(); });
-  setIdentityMismatchHandler(() => { saveFailureNotice("页面登录身份已变化，请重新登录"); location.reload(); });
+  if (!isWeb && !isCloudRelay) return;
+  const leaveSession = () => isCloudRelay ? location.assign("/api/cloud/relay/exit") : location.reload();
+  setSignedOutHandler(() => { saveFailureNotice("登录已失效，请重新登录"); leaveSession(); });
+  setIdentityMismatchHandler(() => { saveFailureNotice("页面登录身份已变化，请重新登录"); leaveSession(); });
   if (await bootSession()) return;
-  createApp(webLogin).mount("#app");
-  // ACT: 登录页通过整页跳转离开，主应用不再继续启动。
+  if (isCloudRelay) leaveSession();
+  else createApp(webLogin).mount("#app");
+  // ACT: 登录页与接力退出通过整页跳转离开，主应用不再继续启动。
   await new Promise(() => {});
 }
 

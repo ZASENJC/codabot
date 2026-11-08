@@ -101,6 +101,8 @@ export type PriceRoutingSnapshot = {
 };
 
 export type ExactPricingSnapshot = {
+  // 新快照的 Exact 费率文本单位为积分；缺省字段的历史快照沿用原有兼容规则。
+  rateUnit?: "points";
   pointsPerUsd: string;
   group: string;
   groupRatio: number;
@@ -332,7 +334,9 @@ function calculateExprQuota(exact: ExactPricingSnapshot, expr: string, params: S
 
 export function calculatePointsFromSnapshot(snapshot: PriceSnapshot, params: SnapshotUsage): bigint {
   const exactPricing = snapshot.exactPricing;
-  const legacyPoints = BigInt(exactPricing?.pointsPerUsd ?? "1") >= legacyPointsPerUsdThreshold;
+  // 只有未标记单位的历史快照才沿用旧阈值判断，当前高汇率快照不再被误判为 quota。
+  const legacyPoints = exactPricing?.rateUnit !== "points"
+    && BigInt(exactPricing?.pointsPerUsd ?? "1") >= legacyPointsPerUsdThreshold;
   if (snapshot.billingMode === "tokens") {
     if (exactPricing?.billingExpr) return calculateExprQuota(exactPricing, exactPricing.billingExpr, params);
     // 无表达式的行只有基础输入、输出两个单价：新快照每百万 Token，旧在途快照每千 Token。
@@ -347,7 +351,7 @@ export function calculatePointsFromSnapshot(snapshot: PriceSnapshot, params: Sna
       const scaledInRate = exactIn.num * 10n ** BigInt(maxScale - exactIn.scale);
       const scaledOutRate = exactOut.num * 10n ** BigInt(maxScale - exactOut.scale);
       // 每百万 Token 积分 × 500000 quota/积分 ÷ 1e6 = 每 Token × 0.5 quota；旧每千 Token 快照每 Token × 500 quota，仅对最终总 quota 向上取整。
-      // 更早的快照（pointsPerUsd >= 100000）费率已直接是 quota 单位，不再重复换算。
+      // 未标记单位的更早快照（pointsPerUsd >= 100000）费率已直接是 quota 单位，不再重复换算。
       const unitFactor = perMillion || legacyPoints ? 1n : quotaPerPoint / 1000n;
       const denominator = 10n ** BigInt(legacyPoints ? maxScale + 3 : maxScale) * (perMillion ? 2n : 1n);
       const totalNumerator = (safeInTokens * scaledInRate + safeOutTokens * scaledOutRate) * unitFactor;

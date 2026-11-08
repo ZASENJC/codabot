@@ -40,7 +40,17 @@ const forwardRequestHeaders = new Set(["accept", "accept-language", "content-typ
 const forwardResponseHeaders = new Set(["content-type", "content-length", "content-range", "accept-ranges", "content-disposition", "cache-control", "etag", "last-modified", "location", "x-content-type-options", "content-security-policy"]);
 
 const tokenSchema = z.string().min(16).max(16384);
-const lanAddressSchema = z.string().max(128).regex(/^http:\/\/(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}$/);
+const rawLanAddressSchema = z.string().max(128);
+const httpsLanAddressSchema = z.string().max(128).regex(/^https:\/\/(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}$/);
+const lanCertificateSchema = z
+  .string()
+  .min(128)
+  .max(8192)
+  .regex(/^-----BEGIN CERTIFICATE-----[\r\n]+[\s\S]+[\r\n]+-----END CERTIFICATE-----[\r\n]*$/);
+const lanTlsSchema = z.object({
+  certificate: lanCertificateSchema,
+  addresses: z.array(httpsLanAddressSchema).max(16),
+});
 // 注册和状态帧允许新客户端附带额外元数据；已知身份、开关与地址字段仍逐项校验。
 // 旧中继使用 strictObject 会在认证前拒绝 primary/lanAddresses，必须随客户端协议同步部署。
 const registerSchema = z.object({
@@ -52,7 +62,9 @@ const registerSchema = z.object({
   enabled: z.boolean(),
   primary: z.boolean().optional(),
   primaryDirectory: z.string().max(4096).optional(),
-  lanAddresses: z.array(lanAddressSchema).max(16).optional(),
+  lanAddresses: z.array(rawLanAddressSchema).max(16).optional(),
+  lanCertificate: lanCertificateSchema.optional(),
+  lanTls: lanTlsSchema.optional(),
 });
 const frameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("auth"), token: tokenSchema }),
@@ -63,7 +75,9 @@ const frameSchema = z.discriminatedUnion("t", [
     worker: z.boolean().optional(),
     primary: z.boolean().optional(),
     primaryDirectory: z.string().max(4096).optional(),
-    lanAddresses: z.array(lanAddressSchema).max(16).optional(),
+    lanAddresses: z.array(rawLanAddressSchema).max(16).optional(),
+    lanCertificate: lanCertificateSchema.optional(),
+    lanTls: lanTlsSchema.optional(),
     id: z.uuid().optional(),
   }),
   z.object({ t: z.literal("ticket"), id: z.uuid() }),
@@ -85,6 +99,7 @@ type Device = {
   primary: boolean;
   primaryDirectory: string;
   lanAddresses: string[];
+  lanCertificate: string;
   workerLinked: boolean;
   lastSeenAt: number;
   agent?: Agent;
@@ -187,8 +202,36 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
     }
   }
 
+  function resolveLanTls(frame: {
+    lanTls?: z.infer<typeof lanTlsSchema>;
+    lanCertificate?: string;
+    lanAddresses?: string[];
+  }): { lanCertificate: string; lanAddresses: string[] } | undefined {
+    if (frame.lanTls) {
+      return {
+        lanCertificate: frame.lanTls.certificate.trim(),
+        lanAddresses: frame.lanTls.addresses,
+      };
+    }
+    if (frame.lanCertificate) {
+      const httpsList = (frame.lanAddresses ?? []).filter(addr => httpsLanAddressSchema.safeParse(addr).success);
+      return {
+        lanCertificate: frame.lanCertificate.trim(),
+        lanAddresses: httpsList,
+      };
+    }
+    if (frame.lanAddresses !== undefined) {
+      return {
+        lanCertificate: "",
+        lanAddresses: [],
+      };
+    }
+    return undefined;
+  }
+
   function view(device: Device) {
     const online = Boolean(device.agent);
+    const hasLanTls = online && Boolean(device.lanCertificate);
     return {
       id: device.id,
       name: device.name,
@@ -197,7 +240,8 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
       enabled: online && device.enabled,
       primary: device.primary,
       primaryDirectory: device.primaryDirectory,
-      lanAddresses: online ? device.lanAddresses : [],
+      lanAddresses: hasLanTls ? device.lanAddresses : [],
+      ...(hasLanTls ? { lanCertificate: device.lanCertificate } : {}),
       lastSeenAt: online ? Date.now() : device.lastSeenAt,
     };
   }
@@ -232,6 +276,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
     const primaryReplaced = frame.primary === true && Boolean(demoted?.has(frame.deviceId));
     if (primaryReplaced) demoted?.delete(frame.deviceId);
     const primary = frame.primary === true && !primaryReplaced;
+    const resolvedLan = resolveLanTls(frame) ?? { lanCertificate: "", lanAddresses: [] };
     if (!device) {
       const owned = [...devices.values()].filter(item => item.userId === session.userId);
       if (owned.length >= maxDevicesPerUser) {
@@ -247,7 +292,8 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
         enabled: frame.enabled || primary,
         primary,
         primaryDirectory: frame.primaryDirectory ?? "",
-        lanAddresses: frame.lanAddresses ?? [],
+        lanAddresses: resolvedLan.lanAddresses,
+        lanCertificate: resolvedLan.lanCertificate,
         workerLinked: false,
         lastSeenAt: Date.now(),
         waiters: new Map(),
@@ -269,7 +315,8 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
       enabled: frame.enabled || primary,
       ...(frame.primary !== undefined ? { primary } : {}),
       ...(frame.primaryDirectory !== undefined ? { primaryDirectory: frame.primaryDirectory } : {}),
-      ...(frame.lanAddresses !== undefined ? { lanAddresses: frame.lanAddresses } : {}),
+      lanAddresses: resolvedLan.lanAddresses,
+      lanCertificate: resolvedLan.lanCertificate,
       workerLinked: false,
       agent,
     });
@@ -354,8 +401,10 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
       if (frame.primaryDirectory !== undefined) {
         agent.device.primaryDirectory = frame.primaryDirectory;
       }
-      if (frame.lanAddresses !== undefined) {
-        agent.device.lanAddresses = frame.lanAddresses;
+      const nextLan = resolveLanTls(frame);
+      if (nextLan !== undefined) {
+        agent.device.lanCertificate = nextLan.lanCertificate;
+        agent.device.lanAddresses = nextLan.lanAddresses;
       }
       agent.device.enabled = frame.enabled || agent.device.primary;
       agent.device.workerLinked = agent.device.enabled && frame.worker === true;

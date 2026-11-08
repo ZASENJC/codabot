@@ -92,6 +92,8 @@ export async function initialize(app: Application, env = process.env) {
     const isCookieOnlyPath = (lowerPath: string) =>
       lowerPath === "/admin" ||
       lowerPath.startsWith("/admin/") ||
+      lowerPath === "/oidc" ||
+      lowerPath.startsWith("/oidc/") ||
       lowerPath === "/account/totp" ||
       lowerPath.startsWith("/account/totp/");
 

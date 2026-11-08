@@ -2,6 +2,7 @@ import axios from "axios";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import type { TenantId } from "@coda/identity/types";
 import { isWeb } from "./host";
+import { isCloudRelay } from "./platform";
 
 // 线上 Web 工作台会话：SSO 由服务端 BFF 写入 Cookie，页面不保存任何令牌。
 // 跨标签页规则沿用工作台会话约定：改写 Cookie 在 Web Locks 内串行，完成水位写入 localStorage 后广播，
@@ -193,7 +194,7 @@ const relayPaths = new Set(["/api/ai/media/generate", "/api/ai/media/tasks/statu
 // 同源 /api 请求统一经会话层：带预期身份头、身份错位时清空页面、会话失效时回到登录；其他地址原样转发。
 const sessionFetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, location.origin);
-  if (url.origin === location.origin && relayPaths.has(url.pathname)) {
+  if (isWeb && url.origin === location.origin && relayPaths.has(url.pathname)) {
     const { relayFetch } = await import("./webRelay");
     if (input instanceof Request) {
       const method = (init?.method ?? input.method).toUpperCase();
@@ -221,12 +222,12 @@ async function sendSession(input: Parameters<typeof fetch>[0], init?: RequestIni
 
 // 页面、axios（改用 fetch 适配器）与节点插件都使用全局 fetch。axios.create 创建实例时会复制默认适配器，
 // 所以在本模块求值时立即安装：打包后本模块与业务模块可能同在一个共享 chunk，入口里的调用会晚于模块级 axios.create。
-if (isWeb) {
+if (isWeb || isCloudRelay) {
   globalThis.fetch = sessionFetch;
   axios.defaults.adapter = "fetch";
 }
 
-export const identity = createIdentityClient(sessionFetch);
+export const identity = createIdentityClient(sessionFetch, isCloudRelay ? "/api/desktop/account" : "/api/cloud/auth");
 
 const loginNonceKey = "coda.cloud.loginNonce";
 

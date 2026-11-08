@@ -194,6 +194,7 @@ export function createSsoBilling(database: SsoDatabase) {
         pricingInputPer1mText = scaledIn.text;
         pricingOutputPer1mText = scaledOut.text;
         exactPricing = {
+          rateUnit: "points",
           pointsPerUsd: String(base.pricingPointsPerUsd),
           group: route.billingGroupId,
           groupRatio,
@@ -210,6 +211,7 @@ export function createSsoBilling(database: SsoDatabase) {
         pointsPerCall = scaledCall.quota;
         pricingPerCallText = scaledCall.text;
         exactPricing = {
+          rateUnit: "points",
           pointsPerUsd: String(base.pricingPointsPerUsd),
           group: route.billingGroupId,
           groupRatio,

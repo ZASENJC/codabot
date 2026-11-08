@@ -681,6 +681,21 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
       }
     }
 
+    if (meta.mediaType === "audio") validatedAudioUrl ??= sanitizedArtifacts?.find(item => item.type === "audio")?.content_url;
+    if (meta.mediaType === "audio" && canonicalStatus === "succeeded" && !validatedAudioUrl) {
+      if (!alreadyTerminal) {
+        await billing.settleRequest({
+          userId: usage.userId,
+          requestId: usage.requestId,
+          reconcileVersion: usage.reconcileVersion,
+          state: "unknown",
+          reconcileReason: "missing_audio_result",
+          nextCheckAt: new Date(Date.now() + 60_000),
+        });
+      }
+      throw Object.assign(new Error("上游语音任务尚未返回有效音频产物"), { status: 503, transient: true });
+    }
+
     const remoteAudioReceiptUrl = validatedAudioUrl && (validatedAudioUrl.startsWith("https://") || validatedAudioUrl.startsWith("http://"))
       ? validatedAudioUrl
       : undefined;
