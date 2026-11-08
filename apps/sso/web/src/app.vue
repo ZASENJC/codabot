@@ -75,7 +75,7 @@ const loading = ref(true);
 const refreshingTenants = ref(false);
 let sessionRevision = 0;
 const tenants = ref<SsoTenantEntry[]>([
-  { id: "coda", label: tenantLabels.coda, available: true, options: { passwordLogin: true, registration: false, emailVerification: true } },
+  { id: "coda", label: tenantLabels.coda, available: true, options: { passwordLogin: true, registration: true, emailVerification: true } },
 ]);
 const user = ref<SsoMe | null>(null);
 const entitlement = ref<SiteEntitlement | null>(null);
