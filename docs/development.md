@@ -109,6 +109,54 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 
 2026-10-31，按用户要求停用 beroDE 上旧的 `coda-web`，保留数据目录与配置。后续构建不再使用旧域名；需要旧工作台工程或素材 API 时，先确认可用部署，不自动恢复旧服务。
 
+### 跨平台开发与 Windows 验证
+
+硬性约定见[开发规范](../AGENTS.md)中的“跨平台与桌面发布”。日常开发在 macOS 上进行，Windows、Linux、Android 与之共用 `dev` 一条主线：差异写进平台适配层，由 Windows 测试机验证，不靠分支同步。
+
+**整理路线**（按顺序推进，前一步完成再做下一步）：
+
+| 步骤 | 内容 | 完成标准 |
+| --- | --- | --- |
+| 1. 准备测试机 | 在 `Windows 构建机` 安装 Git、Bun（版本同根 `package.json` 的 `packageManager`）、Rust 与 `wasm32-unknown-unknown`、wasm-bindgen-cli 0.2.105、NSIS、VS 2022 Build Tools（C++），克隆仓库 | 2026-11-09 已完成：该机 `bun install --frozen-lockfile`、`bun run typecheck` 与 `bun run build:desktop`（约 200 秒）通过 |
+| 2. 统一行尾 | 新增 `.gitattributes`：`* text=auto eol=lf`，图片、字体、`.ico`/`.icns`、`.keystore`、`.pdf` 等标为 `binary` | Windows 克隆后 `git status` 干净，`.sh` 在 Linux/macOS 可直接执行 |
+| 3. 差异清单 | 与 Windows 维护者逐条列出现有差异，归为“可抹平”“平台专属”“依赖不兼容”三类 | 每条差异有归类与处理方式 |
+| 4. 外壳适配层 | 把 `apps/desktop/shell/src/index.ts` 的平台分支迁到 `src/platform/{win32,darwin,linux}.ts`（更新器、开机自启、协议注册、卸载、菜单与托盘、窗口样式）；`native/`、`installer/` 只被对应平台引用 | `index.ts` 不再直接判断 `process.platform` |
+| 5. 业务侧收口 | 改到 `routes/workspaces/selectDirectory.ts`、`files/reveal.ts`、`utils/workspace/files.ts`、`agent/runtime/sessions.ts` 等模块时，把平台分支收进所属模块的单个函数，可共用的并入 `@coda/file` 或 `@coda/server-kit` | 同一判断不在多个调用方重复出现 |
+
+**Windows 测试机**：`ssh Windows 构建机`，Windows Server 2025（10.0.26100），8 逻辑核、约 4 GB 内存，当前账户为管理员，SSH 默认进入 `cmd`（命令建议用 `powershell -NoProfile -Command` 包一层）。2026-11-09 已装好：
+
+| 工具 | 版本或位置 |
+| --- | --- |
+| Git | 2.55，`C:\Program Files\Git\cmd` |
+| Bun | 1.3.14，`C:\bun\bin` |
+| NSIS | 3.12，`C:\Program Files (x86)\NSIS` |
+| Rust | stable MSVC + `wasm32-unknown-unknown`，`%USERPROFILE%\.cargo\bin` |
+| wasm-bindgen-cli | 0.2.105 |
+| VS 2022 Build Tools | 仅 C++ 工具集与 Windows 11 SDK（Rust MSVC 链接器所需） |
+| .NET Framework `csc.exe` | 系统自带，编译 `native/*.cs` |
+
+前三项已写入系统 `Path`；Cargo 目录只在 Administrator 的用户 `Path` 中，非交互 SSH 会话需手动追加。仓库在 `<Windows 仓库目录>`（`core.autocrlf=false`），已执行过 `electrobun prepare`。装完后 C 盘剩余约 20 GB，`node_modules` 与 Rust 构建缓存较大，空间不足时先清 `target/` 与 `build/`。
+
+测试机没有 GitHub 凭据，代码通过本机 `git bundle` 传过去，不在该机推送：
+
+```sh
+git bundle create /tmp/coda.bundle dev
+scp /tmp/coda.bundle Windows 构建机:<Windows 用户目录>/coda.bundle
+ssh Windows 构建机 "git -C <Windows 仓库目录> pull <Windows 用户目录>\coda.bundle dev"
+```
+
+改动涉及平台分支、`native/`、`installer/`、打包脚本或新依赖时，在该机检出同一提交，依次运行：
+
+```powershell
+bun install --frozen-lockfile
+bun run typecheck
+bun run build:desktop
+```
+
+新克隆或 Electrobun 升级后，先运行一次 `bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare`，否则 `typecheck` 会因缺少 `.hutch/devkit` 的类型而失败。构建时按 [本地测试与桌面落地](#本地测试与桌面落地) 设置三个 `CODA_DESKTOP_*_ORIGIN`。
+
+需要验证安装包时再运行 `bun run package:desktop`。编译与打包通过不等于安装、启动和更新已验证；结果按实际情况报告。
+
 ### 常用命令
 
 以下命令在仓库根目录执行：
@@ -347,7 +395,7 @@ bun run typecheck
 2. 填写完整标签名，例如 `v2.0.0`，确认标签指向要发布的提交。
 3. 在左侧标签列表右键这个新标签，选择 **推送标签**，目标选择正式仓库 `origin`。只推送本次标签，不勾选“推送所有标签”。
 
-推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建 Windows x64、macOS ARM64 和 Android ARM64，全部成功后创建对应 GitHub Release。Release 标题固定为 `Coda Bot v<版本号>`，正文采用无任何 emoji 的精简格式（仅含 `## <版本号>` 及 `### Features`、`### Bug Fixes` 列表，不附带下载表格、安装教程或自动生成的 Changelog 链接）。
+推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建全部平台，全部成功后创建对应 GitHub Release（只发部分平台改用手动运行并填写 `targets`）。Release 标题固定为 `Coda Bot v<版本号>`，正文采用无任何 emoji 的精简格式（仅含 `## <版本号>` 及 `### Features`、`### Bug Fixes` 列表，不附带下载表格、安装教程或自动生成的 Changelog 链接）。
 
 也可在仓库终端执行下面两条命令（将 `2.0.0` 换成本次版本）：
 
@@ -368,11 +416,15 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 处理方式：递增对应的结构版本（`accountStateVersion` / `providerStateVersion`），在 `accountStateSteps` / `providerStateSteps` 里补上"旧版本 → 新版本"的转换；只新增可选字段则不需要。读到转不了的账号记录时，会把旧文件改名为 `state<哈希>.json.stale-<时间戳>` 并按未登录处理，用户重新登录即可；离线供应商记录含用户手填的 API Key，转不了时报错并保留原文件，不自动丢弃。记录来自更新版本（用户降级）时两者都报错且不改动文件。发版说明里写明是否需要重新登录。
 
-**一次构建三个平台**
+**一次构建全部或部分平台**
 
-在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。推送 `vX.Y.Z` 标签同样会触发发布。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 时仍可指定其他 `ref`。
+在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。`targets` 默认 `all`，也可填 `windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个（英文逗号分隔），例如只发 Windows 填 `windowsX64`。推送 `vX.Y.Z` 标签始终发布全部平台。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 时仍可指定其他 `ref`。
 
-工作流分别在 Windows 和 Apple Silicon 运行器上构建，全部成功后统一上传安装包到对应 GitHub Release：
+**各平台更新互不影响**：同一主源目录里，每个平台只读写自己前缀的文件（`stable-win-x64-*`、`stable-macos-arm64-*` 等），补丁也只基于该平台上一次发布的清单生成。只发 Windows 时，Mac 用户的清单、签名和补丁链都不会变动，反之亦然。版本号全仓唯一且递增，建议每个版本号只发布一次：例如 `0.0.2-dev.1` 只发 Windows，`0.0.2-dev.2` 只发 Mac，`0.0.2-dev.3` 再发 Windows（Windows 补丁基于 `dev.1`，跳过的版本不影响补丁链）。工作流允许在**同一提交**上用同一版本号补发另一个平台，但会覆盖该 Release 的说明且不设为 latest，因此不作为常规做法；标签已指向其他提交时直接中止。
+
+只发部分平台时：GitHub Release 只附带所选平台的安装包，不设为 latest（正式版也一样）；发布说明从所选平台中最早的上一次发布算起；GitHub 备源不更新（备源经 `releases/latest/download` 只能指向一个发布）；只发 Android 时没有桌面更新清单，跳过签名与主源清单切换。
+
+工作流在各平台运行器上构建所选平台，全部成功后统一上传安装包到对应 GitHub Release：
 
 | 平台 | GitHub Release 安装包 | R2 主更新源自动更新文件 |
 | --- | --- | --- |
@@ -418,7 +470,7 @@ Release 工作流在签名后推送到两个源；任一必需配置缺失会在
 | `CODA_UPDATE_GITHUB_REPOSITORY` | 变量，可选 | 公开发布仓库 `owner/name`，须至少有一个提交；未设置时跳过备源并给出警告。 |
 | `CODA_UPDATE_GITHUB_TOKEN` | Secret | 对该仓库有 Contents 写权限的细粒度令牌。 |
 
-主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。工作流先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Windows 更新器与 Electrobun 2.0 的清单、完整包请求都带随机参数（补丁按旧 hash 命名，请求不带参数；Intel 1.18.1 的请求方式尚未核实），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再一次性设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
+主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。工作流先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Windows 更新器与 Electrobun 2.0 的清单、完整包请求都带随机参数（补丁按旧 hash 命名，请求不带参数；Intel 1.18.1 的请求方式尚未核实），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再一次性设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
 
 [Debug 工作流](../.github/workflows/debug.yml) 可单独选择平台或全部平台，产物保留 7 天，不创建 Release。默认只打完整包，勾选 `generatePatch` 可验证增量构建。CI 构建和归档检查不等于已验证真实安装、GUI 启动或 macOS Gatekeeper。
 

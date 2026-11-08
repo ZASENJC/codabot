@@ -8,6 +8,10 @@ on:
         description: 发布版本号（如 2.1.0、2.1.0-rc.1 或 0.0.1-dev.2）
         type: string
         required: true
+      targets:
+        description: 发布平台，all 或英文逗号分隔的 windowsX64、macArm64、linuxX64、androidArm64；各平台更新互不影响
+        type: string
+        default: all
       ref:
         description: 留空使用当前选择的版本；签名构建要求与所选工作流版本为同一提交
         type: string
@@ -27,7 +31,7 @@ jobs:
     name: 构建所有平台版本
     uses: ./.github/workflows/debug.yml
     with:
-      target: all
+      target: ${{ inputs.targets || 'all' }}
       ref: ${{ inputs.ref || github.sha }}
       version: ${{ inputs.version || github.ref_name }}
       generatePatch: true
@@ -107,6 +111,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           releaseVersion: ${{ needs.build.outputs.version }}
           buildCommit: ${{ needs.build.outputs.commit }}
+          buildTargets: ${{ needs.build.outputs.targets }}
         run: |
           node --input-type=module <<'JS'
           import { execFileSync } from "node:child_process";
@@ -114,15 +119,19 @@ jobs:
 
           const files = readdirSync("artifacts");
           const version = process.env.releaseVersion;
-          const findInstaller = (label, matches) => {
-            const names = files.filter(matches);
-            if (names.length !== 1) throw new Error(`${label} 安装包数量应为 1，实际为 ${names.length}`);
-            return names[0];
+          const targets = process.env.buildTargets.split(",");
+          // 每个平台按安装包识别：本次只校验所选平台，并据此找各平台的上一版。
+          const installers = {
+            windowsX64: { label: "Windows", current: name => name === `coda-${version}-Setup.exe`, any: name => name.endsWith("-Setup.exe") },
+            macArm64: { label: "macOS ARM64", current: name => name === "macos-arm64-CodaBot.dmg", any: name => name.endsWith(".dmg") },
+            linuxX64: { label: "Linux x64", current: name => name === `coda-${version}-linux-x64.deb`, any: name => name.endsWith(".deb") },
+            androidArm64: { label: "Android ARM64", current: name => name === `coda-${version}-android-arm64.apk`, any: name => name.endsWith(".apk") },
           };
-          findInstaller("Windows", name => name === `coda-${version}-Setup.exe`);
-          findInstaller("macOS ARM64", name => name === "macos-arm64-CodaBot.dmg");
-          findInstaller("Linux x64", name => name === `coda-${version}-linux-x64.deb`);
-          findInstaller("Android ARM64", name => name === `coda-${version}-android-arm64.apk`);
+          for (const target of targets) {
+            const { label, current } = installers[target];
+            const count = files.filter(current).length;
+            if (count !== 1) throw new Error(`${label} 安装包数量应为 1，实际为 ${count}`);
+          }
 
           const stripEmoji = text =>
             text.replace(/[\p{Extended_Pictographic}️‍]/gu, "").replace(/[ \t]{2,}/g, " ").trim();
@@ -132,15 +141,19 @@ jobs:
           let previousRef = "";
           const currentTag = `v${version}`;
           try {
-            const api = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/releases?per_page=20`;
+            const api = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/releases?per_page=100`;
             const response = await fetch(api, {
               headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json" },
               signal: AbortSignal.timeout(30000),
             });
             if (response.ok) {
-              const releases = await response.json();
-              const prev = releases.find(item => !item.draft && item.tag_name && item.tag_name !== currentTag);
-              if (prev?.tag_name) previousRef = git("rev-list", "-n", "1", prev.tag_name);
+              const releases = (await response.json()).filter(item => !item.draft && item.tag_name && item.tag_name !== currentTag);
+              // 说明从所选平台中最早的上一版算起，单平台发布也不漏掉该平台没发过的改动。
+              const previous = targets
+                .map(target => releases.find(item => item.assets?.some(asset => installers[target].any(asset.name))))
+                .filter(Boolean)
+                .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0];
+              if (previous) previousRef = git("rev-list", "-n", "1", previous.tag_name);
             }
           } catch {}
           if (!previousRef) {
@@ -212,7 +225,9 @@ jobs:
         env:
           CODA_UPDATE_SIGNING_KEY: ${{ secrets.CODA_UPDATE_SIGNING_KEY }}
           CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
-        run: bun run sign:update artifacts
+        run: |
+          # 只发 Android 时没有桌面更新清单，无需签名。
+          if compgen -G "artifacts/*-update.json" > /dev/null; then bun run sign:update artifacts; else echo "本次无桌面更新清单，跳过签名"; fi
       - name: 发布安装包到 GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -220,15 +235,16 @@ jobs:
           target_commitish: ${{ needs.build.outputs.commit }}
           name: Coda Bot v${{ needs.build.outputs.version }}
           prerelease: ${{ contains(needs.build.outputs.version, '-') }}
-          make_latest: ${{ !contains(needs.build.outputs.version, '-') && 'true' || 'false' }}
+          # 只发部分平台时不设为 latest，避免最新发布页缺少其他平台的安装包。
+          make_latest: ${{ !contains(needs.build.outputs.version, '-') && needs.build.outputs.complete == 'true' && 'true' || 'false' }}
           body_path: releaseBody.md
           generate_release_notes: false
           fail_on_unmatched_files: true
           files: |
-            artifacts/*.exe
-            artifacts/*.dmg
-            artifacts/*.deb
-            artifacts/*.apk
+            ${{ contains(needs.build.outputs.targets, 'windowsX64') && 'artifacts/*.exe' || '' }}
+            ${{ contains(needs.build.outputs.targets, 'macArm64') && 'artifacts/*.dmg' || '' }}
+            ${{ contains(needs.build.outputs.targets, 'linuxX64') && 'artifacts/*.deb' || '' }}
+            ${{ contains(needs.build.outputs.targets, 'androidArm64') && 'artifacts/*.apk' || '' }}
       - name: 发布到主更新源
         timeout-minutes: 60
         env:
@@ -242,7 +258,9 @@ jobs:
           s3Target: ${{ vars.CODA_UPDATE_S3_TARGET }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           upload() { aws s3 cp "artifacts/$1" "${s3Target%/}/$1" --endpoint-url "$s3Endpoint" --cache-control "$2" --only-show-errors; }
+          # 产物只含本次所选平台；文件名带平台前缀，未选平台的清单与补丁链保持不变。
           # 先传安装包、完整包与补丁，再传签名，最后切换清单；旧补丁保留供多跳升级。
           for path in artifacts/*; do
             name="${path##*/}"
@@ -258,8 +276,12 @@ jobs:
           GH_TOKEN: ${{ secrets.CODA_UPDATE_GITHUB_TOKEN }}
           mirrorRepository: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
           releaseVersion: ${{ needs.build.outputs.version }}
+          complete: ${{ needs.build.outputs.complete }}
         run: |
           set -euo pipefail
+          # ACT: 备源经 releases/latest/download 只能指向一个发布，部分平台发布会让其他平台读不到清单，
+          # 因此只同步全平台版本；以后需要时改为每个平台一个固定标签。
+          if [ "$complete" != "true" ]; then echo "::warning::本次只发布部分平台，GitHub 备源不更新。"; exit 0; fi
           # 先建草稿上传全部文件，再一次性设为 latest，客户端不会读到缺文件的发布。
           gh release create "v$releaseVersion" artifacts/* --repo "$mirrorRepository" --title "Coda Bot v$releaseVersion" --notes-file releaseBody.md --draft
           gh release edit "v$releaseVersion" --repo "$mirrorRepository" --draft=false --latest
