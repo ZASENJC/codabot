@@ -1,6 +1,7 @@
 import { t, translateMessage, validationOptions } from "@/lib/i18n";
 import { createHash } from "node:crypto";
-import { lstat, readFile, readdir } from "@coda/file";
+import { lstat, mkdir, readFile, readdir } from "@coda/file";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as zod from "zod";
@@ -20,6 +21,23 @@ Bun.plugin({
 });
 
 export const toolsDirectory = resolve(dirname(conf.path), "tools");
+const loadedTools = new Map<string, ToolPlugin>();
+const require = createRequire(import.meta.url);
+
+export async function toolDataDirectory(name: string) {
+  toolNameSchema.parse(name, validationOptions());
+  const directory = resolve(dirname(conf.path), "toolData", name);
+  await mkdir(directory, { recursive: true });
+  return directory;
+}
+
+export async function disposeTool(name: string) {
+  const path = resolve(toolsDirectory, `${name}.tool.js`);
+  const plugin = loadedTools.get(path);
+  if (plugin?.dispose) await plugin.dispose();
+  loadedTools.delete(path);
+  delete require.cache[path];
+}
 
 export function parseTool(source: string, name: string) {
   let metadata: zod.infer<typeof toolMetadataSchema>;
@@ -31,7 +49,7 @@ export function parseTool(source: string, name: string) {
     throw Object.assign(new Error("工具元数据无效，或文件名与工具名称不一致"), { status: 400 });
   }
   const client = parseToolClient(source);
-  if (metadata.components.length && !client) throw Object.assign(new Error("工具声明了组件但缺少客户端界面"), { status: 400 });
+  if ((metadata.components.length || metadata.configComponent) && !client) throw Object.assign(new Error("工具声明了组件但缺少客户端界面"), { status: 400 });
   return { metadata, client };
 }
 
@@ -81,7 +99,7 @@ export async function listTools() {
         return { ...metadata, enabled, config: getToolConfig(metadata), revision, loadError: "" };
       } catch (err) {
         const loadError = translateMessage(err instanceof Error ? err.message : "工具文件无法读取");
-        return { name, version: "", displayName: name, description: loadError, author: "", github: "", components: [], configRules: [], enabled, config: {}, revision: "", loadError };
+        return { name, version: "", displayName: name, description: loadError, author: "", github: "", components: [], configComponent: false, configRules: [], enabled, config: {}, revision: "", loadError };
       }
     }));
 }
@@ -93,6 +111,7 @@ export async function loadTool(name: string, directory = toolsDirectory) {
   if (typeof plugin?.createTools !== "function" || typeof plugin.validateConfig !== "function") {
     throw Object.assign(new Error(t`${metadata.displayName} 未导出有效的工具插件`), { status: 400 });
   }
+  if (directory === toolsDirectory) loadedTools.set(path, plugin);
   return { plugin, metadata };
 }
 

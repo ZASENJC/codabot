@@ -25,6 +25,12 @@
 - 路由生成默认挂载在 `/api` 下，宿主可覆盖；字段校验默认读取请求体，不将解析结果写回请求。
 - 本包提供工具而不单独启动 HTTP 服务；具体路由装配、请求授权和业务规则由宿主负责。
 
+## Windows 流式模型请求
+
+开发、构建及 Windows 客户端统一使用 Bun 1.4.0。该版本原生 `fetch` 在部分模型服务返回 HTTP 200 后读取 SSE 时会报 `ECONNRESET`。`ai` 入口仅在 Windows 1.4.0 下使用项目已有的 Undici 8.9.0 npm `request`，通过 `Readable.toWeb` 转为标准 `Response`；不能直接用 Undici `fetch`，其响应流在该运行时下可能吞掉取消或断连通知，导致 Agent 会话一直占用。取消和连接错误由 Node 响应流传给模型 SDK，并释放当前运行。
+
+请求仍经同一个 `trackedFetch` 保留鉴权、幂等键、错误摘要和流式读取。Undici 的解压拦截器处理压缩正文（包括 HTTP 错误），不缓冲整个响应；HEAD、204、205、304 不创建响应正文。模型接口不跟随重定向，`manual` 保留原始响应，否则报错；不自动重试生成请求，也不关闭 TLS 校验。使用 `undici/index.js` 避免 Bun 将裸模块名映射到内置实现。代理沿用 HTTP(S) 代理环境变量及 `ALL_PROXY` 回退，`NO_PROXY` 由 Undici 处理；不修改 Windows 系统代理。其他运行环境继续使用原生 `fetch`。
+
 ## 常用命令
 
 在本包目录执行：

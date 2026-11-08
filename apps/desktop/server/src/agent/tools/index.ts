@@ -19,7 +19,7 @@ import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@co
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
 import u from "@/utils";
 import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot } from "@/utils/workspace/files";
-import { listTools, loadTool, validateToolConfig } from "@/utils/plugins/tools";
+import { getToolConfig, listTools, loadTool, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
 import { createAssetContext } from "@/agent/assets";
 import { createRunTeamTool } from "@/agent/tools/subAgent";
@@ -269,6 +269,8 @@ export function createAgentToolContext(
   };
 }
 
+export type AgentToolDefinition = ToolDefinition & { pluginName?: string };
+
 export type AgentToolsOptions = {
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
@@ -281,10 +283,10 @@ export type AgentToolsOptions = {
 export async function createAgentTools(
   cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, protectedPaths: string[] = [], botStoreId?: string,
   agentOptions: AgentToolsOptions = {},
-): Promise<ToolDefinition[]> {
-  const tools: ToolDefinition[] = [];
+): Promise<AgentToolDefinition[]> {
+  const tools: AgentToolDefinition[] = [];
   const names = new Set<string>();
-  const register = (tool: ToolDefinition) => {
+  const register = (tool: AgentToolDefinition) => {
     if (names.has(tool.name)) throw new Error(t`工具名称重复：${tool.name}`);
     names.add(tool.name);
     tools.push(tool);
@@ -293,19 +295,28 @@ export async function createAgentTools(
   for (const item of await listTools()) {
     if (!item.enabled) continue;
     if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);
-    const { plugin, metadata } = await loadTool(item.name);
-    const config = validateToolConfig(plugin, item.config);
-    const definitions = await plugin.createTools({ ...context, config });
-    for (const tool of definitions) {
-      if (!tool.name || typeof tool.execute !== "function") throw new Error(t`${item.displayName} 返回了无效的工具`);
-      register({
-        ...tool,
-        promptGuidelines: [
-          ...(metadata.prompt ? [metadata.prompt] : []),
-          ...(tool.promptGuidelines ?? []),
-        ],
+    const release = lockWorkspaceFiles([resolve(toolsDirectory, `${item.name}.tool.js`)]);
+    try {
+      const disabled = await lstat(resolve(toolsDirectory, `${item.name}.disabled`)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
       });
-    }
+      if (disabled) continue;
+      const { plugin, metadata } = await loadTool(item.name);
+      const config = validateToolConfig(plugin, getToolConfig(metadata));
+      const definitions = await plugin.createTools({ ...context, config, dataDirectory: await toolDataDirectory(item.name) });
+      for (const tool of definitions) {
+        if (!tool.name || typeof tool.execute !== "function") throw new Error(t`${item.displayName} 返回了无效的工具`);
+        register({
+          ...tool,
+          pluginName: item.name,
+          promptGuidelines: [
+            ...(metadata.prompt ? [metadata.prompt] : []),
+            ...(tool.promptGuidelines ?? []),
+          ],
+        });
+      }
+    } finally { release(); }
   }
   register({
     name: "workspaceFiles",

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { thinkingLevels } from "@coda/contracts/modelReasoning";
-import { pickBotAvatar } from "@coda/bot";
+import { botPresetIds, getBotPreset, pickBotAvatar } from "@coda/bot";
 import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
@@ -10,6 +10,7 @@ import { getRuntimePlatform } from "@/lib/platform";
 // 新建 bot 或群聊：名称由用户手动输入，是它的身份；群聊的成员必须是已有的单个 bot；模型是新建页选定的，之后在对话里随时可换。
 const inputSchema = z.object({
   name: z.string().trim().min(1).max(40),
+  preset: z.enum(botPresetIds).optional(),
   members: z.array(u.bot.botFileSchema).min(2).max(12).optional(),
   modelId: z.string().min(1).max(256).optional(),
   thinkingLevel: z.enum(thinkingLevels).optional(),
@@ -17,7 +18,7 @@ const inputSchema = z.object({
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
-  const { name, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
+  const { name, preset: presetId, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
   if (members && getRuntimePlatform().mobile) throw Object.assign(new Error("手机首版只支持独立聊天，群聊协作请在电脑端使用"), { status: 403 });
   const home = await u.bot.botHome();
   if (members) {
@@ -30,9 +31,14 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
   await u.agent.renameAgentSession(home, path, name);
   await u.bot.ensureBotDirectory(home, file);
-  // 群聊用成员的头像；单个 Coda 随机分一个现有 Coda 里用得最少的形象头像。
+  const preset = !members && presetId ? getBotPreset(presetId) : undefined;
+  // 群聊用成员的头像；选了预设时写入预设标识、专属形象、开场推荐与默认绑定的插件表；普通单个 Coda 不强制绑定插件，随机分一个现有 Coda 里用得最少的形象头像。
   await u.bot.updateBotRegistry(home, registry => {
-    registry.bots[file] = members ? { members, timers: [] } : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), timers: [] };
+    registry.bots[file] = members
+      ? { members, timers: [] }
+      : preset
+      ? { preset: preset.id, avatar: preset.avatar, intro: preset.intro, plugins: { tools: [...preset.plugins.tools], skills: [...preset.plugins.skills] }, timers: [] }
+      : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), timers: [] };
   });
   res.json(success((await u.bot.findBot(home, file)).bot));
 });

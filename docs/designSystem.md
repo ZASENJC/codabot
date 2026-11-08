@@ -418,8 +418,10 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 群聊成员回复 | 左侧 28 头像 + fillSubtle 气泡（md 12，8 12，最大宽 85%） |
 | 时间分隔 | label 12/16 textTertiary，上 12 下 16 |
 | 消息操作 | 24 ghost 图标按钮，图标 14，在主体出现后 160ms 淡入 |
+| 代码块工具栏 | 在代码块顶部正常占位；共享 `messageMarkdown` 禁用工具栏的 sticky 定位，避免虚拟消息行的 transform 与外层滚动使工具栏遮住代码。复制、折叠、下载和全屏功能保留；折叠按钮随当前状态显示「展开」或「折叠」，并同步 `aria-expanded`。通过 vue-stream-markdown 1.1.0 的公开控件定制接口读取箭头状态，升级依赖时复核该约定。 |
 | 思考中 | 三个 5px textSecondary 圆点依次明暗 |
 | 错误块 | dangerTint 底、dangerText 字、label 12/16、圆角 sm 8、内边距 6 10 |
+| 主动停止 | 保留已输出正文，显示「已停止生成」；textSecondary、label 12/16、`role="status"`，不使用错误块。重新打开会话后沿用同样状态。 |
 | 工具调用行 | 居中的 full 圆角胶囊：内边距 4 10，label 12/16 textSecondary，图标 14；悬停 fillSubtle，按下 scale 0.96；运行中文字扫光；出错或中断改 dangerText；展开详情为 fillSubtle、md 12、内边距 12 的块 |
 | 内嵌卡片（授权卡、模型选择卡、打开 Work 卡） | fillSubtle 底、圆角 md 12、内边距 12、内部间距 8；头部图标 16；折叠的参数用 mono 字、fillDefault 底、圆角 sm 8、最大高 200；等待时显示操作按钮（每张卡最多一个 primary），完成后换成 label 12/16 textSecondary 状态文字 |
 | 媒体 | 圆角 md 12，最大高 360；加载前按已知宽高比用 fillSubtle 占位，首次解码后淡入并从 scale 0.97 放大 |

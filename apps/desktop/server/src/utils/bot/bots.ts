@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { readFile, readdir, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
-import { botStoreId, defaultCodaIntro } from "@coda/bot";
+import { botStoreId, defaultCodaIntro, getBotPreset, type BotPresetId } from "@coda/bot";
 import { getActiveAgentSession, getToolResultText } from "@/agent";
-import { botFileSchema, readBotRegistry, type BotIntro, type BotTimer } from "@/utils/bot/registry";
+import { botFileSchema, readBotRegistry, type BotIntro, type BotPlugins, type BotTimer } from "@/utils/bot/registry";
 
 export type BotSummary = {
   file: string; storeId: string; name: string; modified: string; preview: string; running: boolean;
-  intro?: BotIntro; members?: string[]; timers: BotTimer[]; isDefault?: true; avatar?: string;
+  intro?: BotIntro; members?: string[]; timers: BotTimer[]; isDefault?: true; avatar?: string; preset?: BotPresetId; plugins?: BotPlugins;
 };
 type SessionSummary = { name: string; preview: string; child: boolean };
 
@@ -67,9 +67,10 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     });
     if (!info || !summary || summary.child) continue;
     const meta = registry.bots[file];
+    const preset = getBotPreset(meta?.preset);
     bots.push({
       file, storeId: botStoreId(file), name: summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(getActiveAgentSession(path)),
-      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.avatar,
+      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.avatar, preset: preset?.id, plugins: meta?.members ? undefined : meta?.plugins,
     });
   }
   return bots.sort((left, right) => right.modified.localeCompare(left.modified));

@@ -20,10 +20,11 @@
 - [多语言维护说明](../packages/i18n/readme.md)：字典抽取、动态文案、前后端接入和语言回退。
 - [多语言回归记录](../packages/i18n/regression.md)：已完成的检查与已知范围。
 - [MCP 接入说明](../packages/mcp/README.md)：外部客户端连接与工具能力。
-- [Bot 模式与 Harness 模式](./botMode.md)：个人 Agent 的模块划分、委派 harness、权限与三端运行位置。
+- [Bot 模式与 Harness 模式](./botMode.md)：个人 Agent 的模块划分、共享运行时与工作台桥接、权限与三端运行位置。
 
 ## 云端与架构
 
+- [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：当前源码的整体关系、插件接入、Bot 工具调用时序与数据边界。
 - [Cloud SSO 规则](./cloudSso.md)：三租户身份、OIDC、模型网关与计费的硬性规则（已批准生效）。
 - [多用户后端](./cloudRuntime.md)：云端对象存储与多用户运行；身份与计费部分已由 Cloud SSO 规则取代，其余旧双站点内容仅作历史记录。
 - [双端模块边界](./moduleBoundaries.md)：共享核心与轻量在线版、完整客户端的组装边界。

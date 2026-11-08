@@ -32,7 +32,7 @@
 
 ## 开发
 
-需要 Git 和 Bun 1.3.14：
+需要 Git 和 Bun 1.4.0：
 
 ```sh
 bun install --frozen-lockfile
@@ -45,6 +45,7 @@ bun run dev:desktop   # 桌面开发客户端
 
 - [文档目录](./docs/readme.md)：架构、身份与计费、Bot 本体、各应用与包的说明。
 - [开发与扩展指南](./docs/development.md)：源码运行、插件扩展、桌面打包和更新发布。
+- [Coda for Windows v0.0.1b 修复日志](./docs/windowsFixLog.md)：Windows 缺陷修复、Agent 授权验证、安装包校验值和已知限制。
 - [开发规范](./AGENTS.md)与[贡献指南](./CONTRIBUTING.md)。
 
 ## 许可证

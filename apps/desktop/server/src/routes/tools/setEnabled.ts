@@ -25,6 +25,7 @@ export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, 
       u.plugins.validateToolConfig(plugin, u.plugins.getToolConfig(metadata));
       if (marker) await unlink(markerPath);
     } else if (!marker) {
+      await u.plugins.disposeTool(name);
       await writeFile(markerPath, "", { flag: "wx" });
     }
     res.json(success({ name, enabled }));

@@ -36,12 +36,16 @@ import { getRuntimePlatform } from "@/lib/platform";
 // 换用另一套身份与工具运行同一会话运行时（如 bot）；不传时为工作区内置 Agent。
 // 带身份的会话允许主人在回复进行中追加消息；追加的消息送达模型时经 onOwnerMessage 交给本轮（如记入权限复核的主人原话）。
 // memory 是这一轮能读写的记忆作用域，不传时按 Work 处理（只有主人的记忆）；toolGroups 是默认折叠、用 loadTools 展开的工具组；
+// isToolAllowed 与 allowedSkills 用于按身份（如单个 Coda 的插件表）过滤可用工具和技能；onBindReload 在插件绑定变更时刷新会话激活工具与提示词；
 // onCompaction 在上下文压缩成功后拿到摘要（例如顺带整理记忆）。
 export type AgentProfile = {
   systemPrompt: string; tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; toolGroups?: readonly ToolGroup[];
   onCompaction?: (summary: string) => void;
   // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
   buildProgressNote?: (steps: number, elapsedMs: number) => string | undefined;
+  isToolAllowed?: (tool: ToolDefinition) => boolean;
+  allowedSkills?: () => ReadonlySet<string> | undefined;
+  onBindReload?: (reload: (expandTools?: readonly string[]) => Promise<void>) => void;
 };
 // 不是主人亲自发送的消息（其他 bot、群聊主持、例行任务）：会话记下来源与原文，界面按来源展示。
 // direct：主人在群聊里右键 @ 这位成员单独传话，不经主持。
@@ -198,6 +202,7 @@ export async function run(
       }),
     }));
     // 折叠的工具不进工具列表与提示词，展开后本会话一直保留；SDK 在同一轮的下一次模型调用前刷新工具与提示词。
+    const allowedTools = () => tools.filter(tool => !profile?.isToolAllowed || profile.isToolAllowed(tool));
     const toolGroups = (profile?.toolGroups ?? []).map(group => ({ ...group, tools: group.tools.filter(name => tools.some(tool => tool.name === name)) }))
       .filter(group => group.tools.length);
     // 展开状态记在会话分支上：重发历史消息切换分支后重新读取。
@@ -208,10 +213,11 @@ export async function run(
     };
     readLoadedGroups();
     const activeTools = () => {
+      const allowed = allowedTools();
       const hidden = new Set(toolGroups.filter(group => !loadedGroups.has(group.name)).flatMap(group => group.tools));
-      return tools.filter(tool => !hidden.has(tool.name));
+      return allowed.filter(tool => !hidden.has(tool.name));
     };
-    let applyToolGroups = async () => {};
+    let applyToolGroups = async (_expandTools?: readonly string[]) => {};
     if (toolGroups.length) {
       if (tools.some(tool => tool.name === "loadTools")) throw new Error("工具名称 loadTools 已被内置展开工具占用");
       tools.push(createLoadToolsTool(toolGroups, async names => {
@@ -223,7 +229,7 @@ export async function run(
     }
     const resources = await createAgentResources(cwd, tools, undefined, child
       ? `## 子 Agent 职责\n你正在执行委派任务：${JSON.stringify({ name: child.name, task: child.task })}。遵守当前工作区规则与授权，用户可以进入此子会话补充要求。重要进展与最终结论使用 report 上报父 Agent。`
-      : "", profile?.systemPrompt, activeTools);
+      : "", profile?.systemPrompt, activeTools, profile?.allowedSkills);
     const resendEntry = resendFrom ? history.getBranch().find((item) => item.id === resendFrom) : undefined;
     if (resendFrom && (resendEntry?.type !== "message" || resendEntry.message.role !== "user")) {
       throw Object.assign(new Error("重发消息不在当前对话中，请重新打开对话"), { status: 400 });
@@ -248,13 +254,23 @@ export async function run(
       tools: tools.map((tool) => tool.name),
       customTools: tools,
     });
-    // SDK 的 tools 同时决定能注册哪些工具，所以全部注册后再切到当前可用的；展开时重新生成提示词再切换。
-    applyToolGroups = async () => {
+    // SDK 的 tools 同时决定能注册哪些工具，所以全部注册后再切到当前可用的；展开或更改绑定时重新生成提示词再切换。
+    applyToolGroups = async (expandTools?: readonly string[]) => {
+      if (expandTools?.length) {
+        const groupNames = toolGroups
+          .filter(group => group.tools.some(name => expandTools.includes(name)) && !loadedGroups.has(group.name))
+          .map(group => group.name);
+        if (groupNames.length) {
+          groupNames.forEach(name => loadedGroups.add(name));
+          saveToolGroups(history, [...loadedGroups]);
+        }
+      }
       await resources.resourceLoader.reload();
       session.setActiveToolsByName(activeTools().map(tool => tool.name));
       (session as unknown as { _runSystemPromptOptions?: undefined })._runSystemPromptOptions = undefined;
     };
-    if (toolGroups.length) session.setActiveToolsByName(activeTools().map(tool => tool.name));
+    profile?.onBindReload?.(applyToolGroups);
+    if (toolGroups.length || profile?.isToolAllowed) session.setActiveToolsByName(activeTools().map(tool => tool.name));
     configureAgentRequests(session);
     active.session = session;
     // 压缩分层见 docs/memoryAndContext.md：发给模型前裁剪较早的工具输出；上下文超过阈值时本轮开始前先压缩。

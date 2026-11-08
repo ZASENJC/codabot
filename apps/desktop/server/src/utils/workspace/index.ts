@@ -10,10 +10,10 @@ import { assertAppRequest, getAppOrigin } from "@/utils/mcp/control";
 import { getRuntimePlatform } from "@/lib/platform";
 import { isWithin } from "@coda/server-kit/files";
 
-// Coda 的顶层工作区：用户主目录下的 .coda（~/.coda；安卓为应用私有目录下的 .coda），
+// Coda 的顶层工作区：宿主可通过 CODA_BOT_HOME 指定目录，否则使用用户主目录下的 .coda。
 // 保存所有 Coda 的会话、登记、shared/ 共享目录及各自的 cd-<uuid> 专属文件夹，与 Work 的工程互不相通；访问规则见 resolveWorkspace。
 export function botHomeDirectory() {
-  return resolve(homedir(), ".coda");
+  return resolve(process.env.CODA_BOT_HOME ?? resolve(homedir(), ".coda"));
 }
 
 export function isLocalWorkspaceRequest(req: Request): boolean {

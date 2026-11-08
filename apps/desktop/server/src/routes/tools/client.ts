@@ -22,7 +22,7 @@ export default Router().get("/", validateFields({
   });
   if (!tool) return res.status(404).json(error("工具不存在", null, 404));
   const { revision, metadata, client } = tool;
-  if (!metadata.components?.length || !client || revision !== version) {
+  if ((!metadata.components?.length && !metadata.configComponent) || !client || revision !== version) {
     return res.status(404).json(error("工具界面不存在或版本已更新", null, 404));
   }
   const styleId = JSON.stringify(`codaToolStyle:${name}`);

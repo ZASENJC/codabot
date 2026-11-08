@@ -20,7 +20,7 @@
 其他一级目录：
 
 - `scripts/`：桌面构建与发布脚本（`build.ts`、`prepareMacExtractor.ts`、`macDmg.ts`、`localizeMac.ts`、`macXcrun.ts`、`packageWindows.ts`、`release.ts`、`signUpdate.ts`、`version.ts`）
-- `native/`：Windows 原生辅助程序 C# 源码（`startupLauncher.cs`、`protocolLauncher.cs`、`saveFileDialog.cs`、`updateHelper.cs`）
+- `native/`：Windows 原生启动、协议、文件保存及更新辅助程序；`shellJob.cs` 将一次 Agent 终端调用的 Git Bash 及后代进程放入同一个 Windows Job，以便超时或取消时统一终止。
 - `installer/`：Windows NSIS 安装器脚本与启动/WebView2 检查（`installer.nsi`、`webview2.nsh`、`initializeInstall.ts`、`checkRunning.cs`、`checkWebView2.cs`）
 - `assets/`：桌面应用图标资源
 
@@ -44,6 +44,7 @@
 ## 关键约定
 
 - **单进程复用后端**：桌面端通过 `@coda/server/app` 在同一进程内复用后端服务，不额外启动 cluster（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **Windows 桌宠隔离**：`src/overlayHost.ts` 通过异步标准输入/输出管道管理 `native/overlayHost.cs`，独立 STA 进程使用 System.Drawing 与 UpdateLayeredWindow 绘制透明角色，不使用 WebView2，也不在主进程创建第二个 Electrobun 窗口。桌宠置顶、无边框，按角色像素命中，实体可拖动，透明区域放行；默认只显示角色，交互出现六秒短气泡，右键提供少量操作。精灵和业务状态经 fishPet 的本地 HTTP/SSE 加载，第一次绘制成功才确认打开；请求与退出均异步且有超时。父进程退出或管道断开时宿主退出；主窗口隐藏到后台不关闭桌宠。缓存位图与 GDI 对象在关闭时释放，不写入新的 WebView profile，已有 `data/overlayWebview` 保留。`scripts/webviewSdk.ts` 继续为安装器准备微软启动检测组件；`overlay/` 宿主随应用和更新归档打包。macOS 仍使用原有窗口路径展示角色页面，未在 Windows 验证中覆盖。
 - **关窗后台运行**：关闭窗口只隐藏（否决 `will-close`），页面、进行中的回复、例行任务和接力都继续；状态栏菜单、Dock 与 Windows 再次启动都回到窗口。退出走状态栏菜单、⌘Q 或系统关机，`before-quit` 后不再否决关窗。Windows 启动器发现已有实例时调用 `POST /api/desktop/activate` 显示窗口，更新事务除外。
 - **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录），更新安装不覆盖用户数据（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
 - **构建 Origin 配置**：构建桌面应用时须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`（以及网关与工作台 Origin），不得把 `/sso/` 页面路径当作 Origin 或回退到旧域名（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
