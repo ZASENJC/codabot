@@ -16,13 +16,13 @@ export function botHomeDirectory() {
   return resolve(homedir(), ".coda");
 }
 
-export function isLocalWorkspaceRequest(req: Request) {
+export function isLocalWorkspaceRequest(req: Request): boolean {
   if (isMobileLinkRequest(req)) return false;
   const localAddress = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") && req.get("x-coda-local-client") !== "0";
   const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(req.hostname);
   const origin = req.get("origin");
   const localOrigin = `${req.protocol}://${req.get("host")}`;
-  const sameOrigin = origin === undefined ? req.get("referer")?.startsWith(`${localOrigin}/`) : origin === localOrigin;
+  const sameOrigin = origin === undefined ? req.get("referer")?.startsWith(`${localOrigin}/`) === true : origin === localOrigin;
   return localAddress && localHost && sameOrigin && req.get("x-coda-workspace") === "1";
 }
 

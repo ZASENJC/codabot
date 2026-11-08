@@ -6,7 +6,7 @@ import type { AgentEvent } from "@coda/contracts/agent/types";
 import { getKnownProjects } from "@/utils/workspace/projects";
 
 type WorkbenchResult = { result?: unknown; error?: string };
-export type WorkbenchBridge = { call(directory: string, name: CanvasOperationName, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> };
+export type WorkbenchBridge = { call(directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> };
 
 // ACT: 回传只在当前 Server 进程内有效，与 Work 的工作台回传一致；多进程部署需共享请求通道。
 const pendingCalls = new Map<string, (response: WorkbenchResult) => void>();
@@ -65,8 +65,17 @@ const workbenchSchema = z.strictObject({
   args: z.record(z.string(), z.unknown()).default({}).describe("该操作的参数，按下方说明填写"),
 });
 
-// 在后台的 Work 工作台里操作最近工程：只接受本机最近打开过、且当前请求有权访问的工程；参数按工作台操作的 schema 校验。
-export function createWorkbenchTool(options: { resolveDirectory(directory: string): Promise<string>; bridge: WorkbenchBridge }): ToolDefinition {
+type WorkbenchOptions = { resolveDirectory(directory: string): Promise<string>; bridge: WorkbenchBridge };
+
+// 工作台与文档共用请求授权和最近工程边界，执行目标始终是发起本轮对话的页面。
+export async function callWorkbench(options: WorkbenchOptions, requested: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+  const directory = await options.resolveDirectory(requested);
+  if (!getKnownProjects().some(project => project.directory === directory)) throw new Error("只能操作最近打开过的工程，请先用 listProjects 确认目录");
+  return options.bridge.call(directory, name, args, signal);
+}
+
+// 在后台的 Work 工作台里操作最近工程；参数按工作台操作的 schema 校验。
+export function createWorkbenchTool(options: WorkbenchOptions): ToolDefinition {
   const operations = canvasOperations.map(item => `- ${item.name}（${item.label}）：${item.description}\n  args schema：${JSON.stringify(z.toJSONSchema(item.parameters, { io: "input", target: "draft-07" }))}`).join("\n");
   return {
     name: harnessTools.workbench,
@@ -75,11 +84,9 @@ export function createWorkbenchTool(options: { resolveDirectory(directory: strin
     promptSnippet: "在 Work 工程的工作台里创作。",
     parameters: z.toJSONSchema(workbenchSchema, { io: "input", target: "draft-07" }),
     async execute(_id, params, signal) {
-      const { directory: requested, operation, args } = workbenchSchema.parse(params);
-      const directory = await options.resolveDirectory(requested);
-      if (!getKnownProjects().some(project => project.directory === directory)) throw new Error("只能操作最近打开过的工程，请先用 listProjects 确认目录");
+      const { directory, operation, args } = workbenchSchema.parse(params);
       const parsed = canvasSchemas[operation].parse(args) as Record<string, unknown>;
-      const result = await options.bridge.call(directory, operation, parsed, signal);
+      const result = await callWorkbench(options, directory, operation, parsed, signal);
       return { content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }], details: result ?? null };
     },
   };
