@@ -21,6 +21,7 @@ import * as cloudRelay from "@/utils/mobileLink/cloudRelay";
 import * as chatImages from "@/utils/workspace/chatImages";
 import * as skillFile from "@/utils/skills/files";
 import * as mcpControl from "@/utils/mcp/control";
+import * as mcpOperations from "@/utils/mcp/operations";
 import * as mcpRuntime from "@/utils/mcp/runtime";
 import * as mcpServers from "@/utils/mcp/servers";
 import * as mcpDxt from "@/utils/mcp/dxt";
@@ -67,6 +68,7 @@ export default {
   chatImages,
   skillFile,
   mcpControl,
+  mcpOperations,
   mcpRuntime,
   mcpServers,
   mcpDxt,

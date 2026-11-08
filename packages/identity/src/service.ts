@@ -17,6 +17,8 @@ export function createIdentityService({ provider, store, sessionTtlSeconds = 604
 }) {
   const checks = new Map<string, Promise<IdentitySession>>();
   const verifications = new Set<string>();
+  const profileVerifiedAt = new Map<string, number>();
+  const profileCacheTtlMs = 60_000;
 
   function sameIdentity(left: IdentityProfile, right: IdentityProfile) {
     if (right.issuer !== provider.issuer || left.issuer !== right.issuer || left.subject !== right.subject) {
@@ -94,14 +96,26 @@ export function createIdentityService({ provider, store, sessionTtlSeconds = 604
               session.credentials = await provider.refresh(session.credentials);
               if (!(await store.saveSession(session))) throw Object.assign(new Error("登录已退出"), { status: 401 });
             }
-          } catch (error) { await store.deleteSession(id); throw error; }
+            profileVerifiedAt.set(id, Date.now());
+          } catch (error) {
+            if ((error as { status?: number })?.status === 401) await store.deleteSession(id);
+            throw error;
+          }
         }
         if (options.verifyProfile === false) return { ...session };
+        const lastVerified = profileVerifiedAt.get(id) ?? 0;
+        if (Date.now() - lastVerified < profileCacheTtlMs) {
+          return { ...session };
+        }
         const profile = await provider.profile(session.credentials);
         sameIdentity(session.profile, profile);
+        profileVerifiedAt.set(id, Date.now());
         return { ...session, profile };
       } catch (error) {
-        if ((error as { status?: number })?.status === 401) await store.deleteSession(id);
+        if ((error as { status?: number })?.status === 401) {
+          profileVerifiedAt.delete(id);
+          await store.deleteSession(id);
+        }
         throw error;
       }
     })();

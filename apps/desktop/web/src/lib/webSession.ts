@@ -193,8 +193,13 @@ const relayPaths = new Set(["/api/ai/media/generate", "/api/ai/media/tasks/statu
 // 同源 /api 请求统一经会话层：带预期身份头、身份错位时清空页面、会话失效时回到登录；其他地址原样转发。
 const sessionFetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, location.origin);
-  if (url.origin === location.origin && relayPaths.has(url.pathname) && !(input instanceof Request)) {
+  if (url.origin === location.origin && relayPaths.has(url.pathname)) {
     const { relayFetch } = await import("./webRelay");
+    if (input instanceof Request) {
+      const method = (init?.method ?? input.method).toUpperCase();
+      const body = init?.body !== undefined ? init.body : !["GET", "HEAD"].includes(method) ? await input.clone().text() : undefined;
+      return relayFetch(url, { method: input.method, headers: input.headers, signal: init?.signal ?? input.signal, ...(body !== undefined ? { body } : {}), ...init }, sendSession);
+    }
     return relayFetch(url, init, sendSession);
   }
   return sendSession(input, init);
@@ -225,7 +230,7 @@ export const identity = createIdentityClient(sessionFetch);
 
 const loginNonceKey = "coda.cloud.loginNonce";
 
-export function startLogin(tenantHint: TenantId) {
+export function startLogin(tenantHint: TenantId, options?: { prompt?: "select_account" | "login" }) {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   let binary = "";
@@ -236,6 +241,7 @@ export function startLogin(tenantHint: TenantId) {
   const target = new URL("/api/cloud/auth/login", location.origin);
   target.searchParams.set("login_nonce", nonce);
   target.searchParams.set("tenant_hint", tenantHint);
+  if (options?.prompt) target.searchParams.set("prompt", options.prompt);
   location.assign(target.toString());
 }
 

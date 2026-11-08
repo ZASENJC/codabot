@@ -20,6 +20,23 @@ const projects = new Map<string, Promise<{ projectId: string; name: string }>>()
 const ensured = new Map<string, Promise<void>>();
 const materialized = new Map<string, Promise<string>>();
 const maxTextReference = 1000000;
+// 服务端同时上传数限制为每用户 3 个、进程内 3 个，客户端排队保持最多 3 个并发上传。
+const maxConcurrentUploads = 3;
+let activeUploads = 0;
+const uploadWaiters: (() => void)[] = [];
+
+async function withUploadLimit<T>(run: () => Promise<T>): Promise<T> {
+  if (activeUploads >= maxConcurrentUploads) {
+    await new Promise<void>(resolve => uploadWaiters.push(resolve));
+  }
+  activeUploads++;
+  try {
+    return await run();
+  } finally {
+    activeUploads--;
+    uploadWaiters.shift()?.();
+  }
+}
 
 function isLocalDirectory(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("local:");
@@ -75,14 +92,16 @@ async function clientRef(...parts: string[]) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-async function upload(send: Send, directory: string, projectId: string, reference: Reference, ref: string) {
-  const bytes = await useWorkspaceFiles(directory).read(reference.path);
-  const name = reference.path.split("/").at(-1) || "reference";
-  const query = new URLSearchParams({ projectId, name, mimeType: reference.mimeType, kind: "input", clientRef: ref });
-  const asset = await readEnvelope<{ id: string }>(await send(`/api/cloud/assets/upload?${query}`, {
-    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: new Blob([bytes], { type: reference.mimeType }),
-  }), "参考素材上传失败");
-  return asset.id;
+async function uploadReference(send: Send, directory: string, projectId: string, reference: Reference, ref: string) {
+  return withUploadLimit(async () => {
+    const bytes = await useWorkspaceFiles(directory).read(reference.path);
+    const name = reference.path.split("/").at(-1) || "reference";
+    const query = new URLSearchParams({ projectId, name, mimeType: reference.mimeType, kind: "input", clientRef: ref });
+    const asset = await readEnvelope<{ id: string }>(await send(`/api/cloud/assets/upload?${query}`, {
+      method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: new Blob([bytes], { type: reference.mimeType }),
+    }), "参考素材上传失败");
+    return asset.id;
+  });
 }
 
 async function relayReferences(send: Send, directory: string, projectId: string, taskId: string, body: Body) {
@@ -92,7 +111,7 @@ async function relayReferences(send: Send, directory: string, projectId: string,
     if (!value) continue;
     const items = Array.isArray(value) ? value : [value];
     const relayed = await Promise.all(items.map(async (item, index) => ({
-      ...item, path: await upload(send, directory, projectId, item, await clientRef(taskId, key, String(index), item.path)),
+      ...item, path: await uploadReference(send, directory, projectId, item, await clientRef(taskId, key, String(index), item.path)),
     })));
     next[key] = Array.isArray(value) ? relayed : relayed[0];
   }
@@ -112,7 +131,7 @@ async function relayTextReferences(send: Send, directory: string, projectId: str
       if (text.length > maxTextReference) throw new Error("参考文档超过 100 万字符，请拆分后再试");
       return { dataType: "STRING" as const, value: text };
     }
-    const id = await upload(send, directory, projectId, { path: url, mimeType }, await clientRef(requestId, "reference", String(index), url));
+    const id = await uploadReference(send, directory, projectId, { path: url, mimeType }, await clientRef(requestId, "reference", String(index), url));
     return { ...item, value: { url: id, mimeType } };
   }));
 }

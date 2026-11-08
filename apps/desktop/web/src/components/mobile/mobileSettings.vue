@@ -128,7 +128,7 @@ async function loadAccount() {
     failure.value = "";
     if (result.signedIn && result.tenant) {
       const entitlement = await readEntitlement(result.tenant);
-      if (current === generation) quota.value = entitlement.quota ? `${entitlement.quota.remaining} ${entitlement.quota.unit}` : "未提供";
+      if (current === generation) quota.value = entitlement?.quota ? `${entitlement.quota.remaining} ${entitlement.quota.unit}` : "未提供";
     } else {
       quota.value = "";
     }

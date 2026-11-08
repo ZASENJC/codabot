@@ -157,8 +157,13 @@ export async function initialize(app: Application, { dataDirectory }: {
         if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) http.assertOrigin(req);
         // 打开页面时电脑已离线、关闭接力或登录失效：清掉接力 Cookie，回到普通线上 Web，不卡在错误页。
         const page = req.method === "GET" && req.path === "/";
+        const cookieOptions = { httpOnly: true, secure: relayCookie.startsWith("__Host-"), sameSite: "lax" as const, path: "/" };
+        if (page && (req.query.auth_ticket !== undefined || req.query.auth_error !== undefined)) {
+          res.clearCookie(relayCookie, cookieOptions);
+          return next();
+        }
         const leave = () => {
-          res.clearCookie(relayCookie, { httpOnly: true, secure: relayCookie.startsWith("__Host-"), sameSite: "lax", path: "/" });
+          res.clearCookie(relayCookie, cookieOptions);
           res.redirect(302, "/");
         };
         let token: string;
@@ -171,7 +176,9 @@ export async function initialize(app: Application, { dataDirectory }: {
               if (page) return leave();
               throw Object.assign(new Error("接力链路已切换，请回到线上 Web 重新进入"), { status: 409 });
             }
-            return page && !relay.isAvailable(session.userId, deviceId, "server") ? leave() : relay.forward(session.userId, deviceId, req, res);
+            if (page && !relay.isAvailable(session.userId, deviceId, "server")) return leave();
+            if (page && req.query.relay !== "1") return void res.redirect(302, "/?relay=1");
+            return relay.forward(session.userId, deviceId, req, res);
           })
           .catch(error => { if (page) leave(); else next(error); });
       } catch (error) { next(error); }

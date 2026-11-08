@@ -36,12 +36,15 @@
       <span>{{ errorMessage }}</span>
     </div>
 
-    <ul class="usageList" :aria-busy="loading">
+    <p v-if="loading && items.length === 0" class="mutedText emptyUsageState" role="status" aria-busy="true">正在加载调用明细…</p>
+    <p v-else-if="items.length === 0" class="mutedText emptyUsageState">暂无调用明细</p>
+
+    <ul v-else class="usageList" :aria-busy="loading">
       <li v-for="item in items" :key="item.id" class="usageRow">
         <div class="usageMain">
           <strong class="usageModel">{{ item.modelId }}</strong>
           <span class="mutedText">{{ mediaLabels[item.mediaType] ?? item.mediaType }} · {{ formatTime(item.createdAt) }}</span>
-          <span v-if="tokenSummary(item)" class="mutedText">{{ tokenSummary(item) }}</span>
+          <span v-if="tokenSummary(item)" class="mutedText usageTokens">{{ tokenSummary(item) }}</span>
           <span class="mutedText usageRequestId">请求 ID {{ item.requestId }}</span>
         </div>
         <div class="usageSide">
@@ -102,7 +105,12 @@ function tokenSummary(item: SsoUsageItem): string {
     ["缓存命中", item.cachedTokens],
     ["缓存写入", item.cacheCreationTokens],
   ];
-  return parts.filter(([, count]) => count > 0).map(([label, count]) => `${label} ${count.toLocaleString("zh-CN")} Token`).join(" · ");
+  const segments = parts.filter(([, count]) => count > 0).map(([label, count]) => `${label} ${count.toLocaleString("zh-CN")} Token`);
+  if (item.inputTokens > 0) {
+    const rate = Number((Math.min(item.cachedTokens, item.inputTokens) / item.inputTokens * 100).toFixed(1));
+    segments.push(`缓存率 ${rate}%`);
+  }
+  return segments.join(" · ");
 }
 
 function pointsText(item: SsoUsageItem): string {
@@ -155,6 +163,11 @@ onMounted(reload);
   max-width: 280px;
 }
 
+.emptyUsageState {
+  padding: var(--uiSpace24) 0;
+  text-align: center;
+}
+
 .usageList {
   display: flex;
   flex-direction: column;
@@ -184,14 +197,20 @@ onMounted(reload);
 .usageModel {
   color: var(--uiTextPrimary);
   font-family: var(--uiFontMono);
-  font-size: 14px;
+  font-size: var(--uiFontTitleSm);
+  line-height: var(--uiLineTitleSm);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
+.usageTokens {
+  font-variant-numeric: tabular-nums;
+}
+
 .usageRequestId {
   font-family: var(--uiFontMono);
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
   overflow-wrap: anywhere;
 }
 
@@ -205,18 +224,20 @@ onMounted(reload);
 
 .usagePoints {
   color: var(--uiTextPrimary);
-  font-size: 16px;
+  font-size: var(--uiFontTitle);
+  line-height: var(--uiLineTitle);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .stateBadge {
   padding: var(--uiSpace2) var(--uiSpace8);
-  border-radius: var(--uiRadiusSm);
+  border-radius: var(--uiRadiusFull);
   background: var(--uiFillSubtle);
   color: var(--uiTextSecondary);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .succeededState {
@@ -243,7 +264,7 @@ onMounted(reload);
   justify-content: center;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .usageFilters {
     flex-direction: column;
     align-items: stretch;

@@ -116,11 +116,12 @@ URI 结构为 `coda://skills/<技能名称编码>/<技能内文件路径分段�
 
 | 能力 | 调用方式 |
 | --- | --- |
-| 应用管理 | `listAppOperations` 使用 `{ "args": {} }` 查询当前 27 项管理操作，或 `{ "args": { "name": "操作名" } }` 查询单项描述和 schema；随后 `appOperation` 使用 `{ "args": { "name": "操作名", "parameters": {} } }` 执行。覆盖插件、技能、素材库和 Agent 历史；以实际返回的操作列表和 schema 为准。 |
+| 应用管理 | `listAppOperations` 使用 `{ "args": {} }` 查询当前 34 项管理操作（含 `readOnly` 标记），或 `{ "args": { "name": "操作名" } }` 查询单项描述和 schema；随后 `appOperation` 使用 `{ "args": { "name": "操作名", "parameters": {} } }` 执行。覆盖节点、工具、技能、团队、素材库和 Agent 历史；与 Coda 及内置 Agent 共用同一实现。 |
 | 会话管理 | 通过 `appOperation` 调用对应操作，工作目录由 `target.directory` 或指定页面的工作区注入，不在 `parameters` 中另填目录。 |
+| 调用团队 | `runTeam` 支持调用已安装的本地多成员团队或远端 A2A 团队，提供 `{ "team": "团队名", "task": "任务描述" }` 或 `tasks` 数组；与 Coda 及内置 Agent 共用同一实现。 |
 | 委托内置 Agent | 按用户请求调用 `runAgent`，`args` 提供 `modelId`、`prompt`，可选 `sessionFile` 继续已有对话；等待本轮完成后返回回复及对话文件。调用会使用当前站点模型。 |
 | 文件和媒体传输 | `workspaceFiles` 的 `action` 支持 `list`、`mkdir`、`rename`、`remove`、`readBinary`、`writeBinary`。二进制通过 Base64 传输，解码后不超过 20 MiB；写入默认 `exclusive: true`，不覆盖已有文件。文本读写复用已启用的文件工具。 |
-| 媒体生成状态 | `getMediaStatus` 使用原 `requestId` 查询图片、视频或音频任务，不重新提交。支持生成工具的 `requestId` 时应保存该标识；同标识重复调用仅查询已有任务，参数不一致时拒绝。 |
+| 媒体生成状态与音频转写 | `getMediaStatus` 使用原 `requestId` 查询图片、视频或音频任务，不重新提交；`transcribeAudio` 将工作区音频文件识别为文本。均由 `createAgentTools()` 统一提供。 |
 | 文档编辑 | 先 `getDocument` 取得 `text`，再 `writeDocument` 传入新 `text` 和原文 `expectedText`；原文不匹配时拒绝写入。已打开的工作台和文档拒绝通过原始文件操作修改，应使用对应界面工具。 |
 
 管理结果中的供应商密钥等敏感字段显示为 `[REDACTED]`。不要将读到的脱敏对象整体回写；按操作 schema 提交需要修改的字段，必须提供密钥时填写真实值。

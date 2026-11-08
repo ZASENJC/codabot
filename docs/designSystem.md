@@ -2,7 +2,7 @@
 
 前端的唯一视觉依据。v1.1 在 v1.0（定稿，PDF 已归档至 `docs/archive/`）的基础上：改为可维护的 Markdown；路径与名称对齐 Coda Bot 现状；token 取值以仓库现行 token 文件为准；补上 v1.0 导出时缺失的决策表与实施部分；新增 Coda 对话界面与弹簧动效。v1.2 新增 Work 首页。
 
-- **数值真值**：`apps/desktop/web/src/assets/main.scss`（完整 token、Element Plus 映射与全局覆盖）。`apps/sso/web/src/style.scss` 与 `apps/lite/web/src/style.scss` 复制其中的语义 token 子集（§15.4）。本文与 token 文件不一致时，先确认哪边是有意修改，再同步另一边，不允许长期分叉。
+- **数值真值**：`apps/desktop/web/src/assets/main.scss`（完整 token、Element Plus 映射与全局覆盖）。`apps/sso/web/src/style.scss` 复制其中的语义 token 子集（§15.4）。本文与 token 文件不一致时，先确认哪边是有意修改，再同步另一边，不允许长期分叉。
 - **改规范的方式**：先改本文，再改 token 文件与组件；改数值时同步写变更记录。对比度按 WCAG 2.x 相对亮度公式计算（sRGB → 线性 → `L = 0.2126R + 0.7152G + 0.0722B`，比值 `(L1 + 0.05) / (L2 + 0.05)`），半透明填充先按 alpha 合成到实际底色再算，保留两位小数。
 
 ## 变更记录
@@ -31,8 +31,8 @@ D1–D20 全部定稿：品牌固定为 `#FF3D24` 体系，取消用户自定义
 
 ## 0. 范围与约定
 
-- **适用范围**：`apps/desktop/web`（桌面、安卓、设备互联与 Web 接力共用）、`apps/sso/web`、`apps/lite/web`，以及 `packages` 中带界面的 `nodeScaffold`、`nodeShared`、`nodes`、插件组件。三个前端共用同一套语义 token（D14）。官网 `apps/site` 同样遵守本规范，差异见 §11.9。
-- **框架边界**：`apps/desktop/web` 与 `packages` 使用 Element Plus，经 §15.2 映射到 `--ui*` 并在全局覆盖中去掉外框；`apps/sso/web` 与 `apps/lite/web` 只用 Vue 3 与原生语义元素，不引入任何第三方 UI 组件库（§15.4）。
+- **适用范围**：`apps/desktop/web`（桌面、安卓、设备互联、线上 Web 与跨端接力共用）、`apps/sso/web`，以及 `packages` 中带界面的 `nodeScaffold`、`nodeShared`、`nodes`、插件组件。两个前端共用同一套语义 token（D14）。官网 `apps/site` 同样遵守本规范，差异见 §11.9。
+- **框架边界**：`apps/desktop/web` 与 `packages` 使用 Element Plus，经 §15.2 映射到 `--ui*` 并在全局覆盖中去掉外框；`apps/sso/web` 只用 Vue 3 与原生语义元素，不引入任何第三方 UI 组件库（§15.4）。
 - **约定**：token 以 CSS 变量提供，前缀 `--ui`，名称 lowerCamelCase（D12）；组件只引用语义 token，原始色值只存在于 token 文件。
 - **参照**：克制的中性界面；工具条与按钮采用独立胶囊；浮层排版参照参考图 P2（实测见 §11.3）。
 
@@ -577,10 +577,10 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 
 已移除（D11），不再引入；原 ConfigProvider、QRCode、chat-item、chat-reasoning 已由自有组件替代。
 
-### 15.4 轻量前端（`apps/sso/web` 与 `apps/lite/web`）
+### 15.4 轻量前端（`apps/sso/web`）
 
 - 只用 Vue 3 与原生语义 HTML 元素，不安装、不引入 Element Plus、TDesign 或任何第三方 UI 组件库。
-- 复制桌面端 token 文件中的语义 token：背景、填充、文字、边框、品牌、语义状态、圆角、阴影、遮罩、常规动效与字体栈；SSO 另带间距与 `--uiMenuItemPaddingX`。新增或修改这些 token 时三处同步（D14），官网用到的子集（`apps/site/src/styles/tokens.css`）一并同步。
+- 复制桌面端 token 文件中的语义 token：背景、填充、文字、边框、品牌、语义状态、圆角、阴影、遮罩、动效、字号阶梯、间距与 `--uiMenuItemPaddingX`。新增或修改这些 token 时两处同步（D14），官网用到的子集（`apps/site/src/styles/tokens.css`）一并同步。
 - 组件样式禁止裸色值、裸圆角、裸阴影（仅主按钮 brandFill 上的 `#FFFFFF` 与 `--uiOnNodeSolid` `#18181B` 例外）。
 - 控件、对话框、移动端弹层与无障碍按 §11.1、§11.3、§11.4、§12、§14 实现；具体约束清单见 `docs/cloudSso.md` §11.1。
 
@@ -630,7 +630,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 项目 | 位置 |
 |---|---|
 | 完整 token、Element Plus 映射与全局无外框覆盖 | `apps/desktop/web/src/assets/main.scss` |
-| 轻量前端 token 与原生控件样式 | `apps/sso/web/src/style.scss`、`apps/lite/web/src/style.scss` |
+| 轻量前端 token 与原生控件样式 | `apps/sso/web/src/style.scss` |
 | 节点颜色变量写入 | `packages/nodeScaffold/src/nodeSkeleton.vue`（`--uiNode*` 四个变量） |
 | 节点编号与 `nextNodeSerial` | `apps/desktop/web/src/pages/workspace/panels/canvas/index.vue`、`components/canvasMenu.vue` |
 | 动效工具 | `apps/desktop/web/src/pages/home/dockMotion.ts`（`reducedMotion()`）、`apps/desktop/web/src/components/bot/modeMotion.ts`、`apps/desktop/web/src/lib/easedFollow.ts`（指针跟随） |
@@ -651,6 +651,5 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | Coda 界面写死的时长：卡牌 420–480ms、分组展开错峰 40ms、模式选择页 620–720ms、`dockMotion.ts` 弹窗 720 / 520ms、扫光 2s、呼吸 1.2s | `components/bot/`、`pages/home/dockMotion.ts` | 收敛为 `--uiDuration*`；循环动效（扫光、呼吸）可加专用 token |
 | 全屏层级写死：模式层 1000、模式开关 1001、模式选择页 1500、页面展开遮罩 3000，输入区内部 12 / 13 | `components/bot/`、`messageInput.vue`、`dockMotion.ts` | 在 §8 增加模式层档位后替换；组件内部只用 0 / 1 / 2 |
 | `modeSwitch.vue` 未单独处理减弱动效（依赖时长 token 归零，但其中一条曲线时长写死） | `components/bot/modeSwitch.vue` | §9.5 |
-| SSO 与工作台缺少 `--uiEaseEnter` / `--uiEaseExit` 与字号 token，减弱动效时未把时长置 0 | `apps/sso/web/src/style.scss`、`apps/lite/web/src/style.scss` | 与桌面端同步（§15.4） |
 | 组件内裸圆角约 110 处（6 / 5 / 4 / 3 / 10 / 14px 等），以及 `calc(var(--uiRadiusSm) * 1.25)` 一类派生值 | 主要在 `packages/nodes`、`packages/nodeShared` 与桌面端设置面板 | 只用四档 token（§6） |
 | 组件内裸色值约 60 处 | 主要在 `packages/nodeShared` 音乐组件、3D 灯光组件 | 只用语义 token（§15.1） |

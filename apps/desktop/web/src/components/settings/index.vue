@@ -126,12 +126,14 @@ const settingsTabs: SettingsTab[] = [
       ...(hostCapabilities.mcp ? [part("mcp", "MCP", () => import("./panels/mcp/index.vue"))] : []),
     ],
   },
-  {
-    id: "personalization",
-    label: "个性化",
-    icon: IconUserCog,
-    parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
-  },
+  ...(hostCapabilities.agent
+    ? [{
+        id: "personalization",
+        label: "个性化",
+        icon: IconUserCog,
+        parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
+      }]
+    : []),
   {
     id: "about",
     label: "关于",

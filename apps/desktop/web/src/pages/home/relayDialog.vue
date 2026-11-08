@@ -1,24 +1,37 @@
 <template>
-  <el-dialog v-model="visible" class="relayDialog" title="接力" width="420px" alignCenter appendToBody @open="refresh">
+  <el-dialog v-model="visible" class="relayDialog" title="接力" width="420px" alignCenter appendToBody @open="startPolling" @close="stopPolling">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="info"><icon-device-desktop aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">接力</span>
       <span class="dialogSubtitle">打开我的电脑上的项目</span>
     </template>
+    <div class="relayHeaderBar">
+      <span class="relayHint">仅可使用当前登录账号有权限的站点模型</span>
+      <el-button text :icon="IconRefresh" :loading="loading" :disabled="!!switching" aria-label="刷新电脑列表" title="刷新电脑列表" @click="refresh" />
+    </div>
     <div v-loading="loading" class="deviceList" :aria-busy="loading">
       <p v-if="!loading && !devices.length" class="dialogMessage">暂无在线电脑，请在电脑上登录同一账号。</p>
       <div v-for="device in devices" :key="device.id" class="deviceRow">
         <icon-device-desktop :size="20" aria-hidden="true" />
         <span class="deviceInfo">
-          <span class="deviceName">{{ device.name }}</span>
+          <span class="deviceTitleRow">
+            <span class="deviceName">{{ device.name }}</span>
+            <span v-if="device.primary" class="primaryBadge">主工作区</span>
+            <span v-if="device.appVersion" class="deviceVersion">v{{ device.appVersion }}</span>
+          </span>
           <span class="deviceState" :class="{ online: device.enabled }">{{ stateText(device) }}</span>
+          <span v-if="device.primaryDirectory" class="deviceDirectory" dir="ltr">主工作区目录：{{ device.primaryDirectory }}</span>
         </span>
-        <el-switch
-          :modelValue="device.enabled"
-          :loading="switching === device.id"
-          :disabled="!device.online || !!switching"
-          :aria-label="`接力 ${device.name}`"
-          @change="value => toggle(device, value === true)" />
+        <el-tooltip :disabled="!device.primary" content="主工作区保持开启接力" placement="top" :showArrow="false">
+          <span>
+            <el-switch
+              :modelValue="device.enabled"
+              :loading="switching === device.id"
+              :disabled="!device.online || !!switching || Boolean(device.primary)"
+              :aria-label="`接力 ${device.name}`"
+              @change="value => toggle(device, value === true)" />
+          </span>
+        </el-tooltip>
         <el-button type="primary" :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</el-button>
       </div>
     </div>
@@ -28,25 +41,46 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { ref } from "vue";
+import { onBeforeUnmount, ref } from "vue";
 import { locale } from "@coda/i18n/vue";
-import { IconDeviceDesktop } from "@tabler/icons-vue";
+import { IconDeviceDesktop, IconRefresh } from "@tabler/icons-vue";
+import { appMode, saveMode } from "@/lib/appMode";
 
-type Device = { id: string; name: string; appVersion: string; online: boolean; enabled: boolean; lastSeenAt: number };
+type Device = {
+  id: string;
+  name: string;
+  appVersion: string;
+  online: boolean;
+  enabled: boolean;
+  primary?: boolean;
+  primaryDirectory?: string;
+  lanAddresses?: string[];
+  lastSeenAt?: number;
+};
 
 const visible = defineModel<boolean>({ default: false });
 const loading = ref(false);
 const switching = ref("");
 const error = ref("");
 const devices = ref<Device[]>([]);
+let pollTimer: ReturnType<typeof setInterval> | undefined;
 
 function message(cause: unknown, fallback: string) {
   return axios.isAxiosError<{ message?: string }>(cause) ? cause.response?.data?.message || fallback : cause instanceof Error ? cause.message : fallback;
 }
 
 function stateText(device: Device) {
-  if (!device.online) return `离线 · 最后在线 ${new Date(device.lastSeenAt).toLocaleString(locale.value, { hour12: false })}`;
-  return device.enabled ? "接力已开启" : "在线 · 接力未开启";
+  if (!device.online) {
+    return device.lastSeenAt
+      ? `离线 · 最后在线 ${new Date(device.lastSeenAt).toLocaleString(locale.value, { hour12: false })}`
+      : "离线";
+  }
+  const base = device.primary
+    ? "接力已开启 · 主工作区保持开启"
+    : device.enabled
+      ? "接力已开启"
+      : "在线 · 接力未开启";
+  return device.lanAddresses?.length ? `${base} · 内网可达（${device.lanAddresses[0]}）` : base;
 }
 
 async function refresh() {
@@ -57,36 +91,69 @@ async function refresh() {
   finally { loading.value = false; }
 }
 
+function startPolling() {
+  void refresh();
+  stopPolling();
+  pollTimer = setInterval(() => {
+    if (!loading.value && !switching.value && document.visibilityState === "visible") void refresh();
+  }, 10000);
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
+}
+onBeforeUnmount(stopPolling);
+
 // 整页进入接力：之后页面由所选电脑提供，Dock 的“断开接力”回到线上 Web。
 function openDevice(deviceId: string) {
-  window.location.href = `/api/cloud/relay/open?${new URLSearchParams({ deviceId })}`;
+  const target = appMode.value === "bot" ? "coda" : "home";
+  saveMode(appMode.value);
+  window.location.href = `/api/cloud/relay/open?${new URLSearchParams({ deviceId, target })}`;
 }
 
 // 打开接力后直接进入这台电脑；关闭后这台电脑不再接受接力请求。
 async function toggle(device: Device, enabled: boolean) {
+  if (device.primary && !enabled) return;
   switching.value = device.id;
   error.value = "";
   try {
     const updated = (await axios.post<{ data: Device }>("/api/cloud/relay/toggle", { deviceId: device.id, enabled })).data.data;
     devices.value = devices.value.map(item => item.id === updated.id ? updated : item);
-    if (updated.enabled) openDevice(updated.id);
+    if (enabled && updated.enabled) openDevice(updated.id);
   } catch (cause) { error.value = message(cause, enabled ? "打开接力失败，请重试" : "关闭接力失败，请重试"); }
   finally { switching.value = ""; }
 }
 </script>
 
 <style lang="scss" scoped>
+.relayHeaderBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  margin-bottom: var(--uiSpace8);
+
+  .relayHint {
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
+}
+
 .deviceList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--uiSpace8);
   min-height: 48px;
 
   .deviceRow {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 12px;
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillDefault);
     color: var(--uiTextSecondary);
@@ -95,26 +162,67 @@ async function toggle(device: Device, enabled: boolean) {
       display: flex;
       flex: 1;
       flex-direction: column;
-      gap: 2px;
+      gap: var(--uiSpace2);
       min-width: 0;
       color: var(--uiTextPrimary);
-      font-size: 14px;
-      line-height: 20px;
+      font-size: var(--uiFontBody);
+      line-height: var(--uiLineBody);
 
-      .deviceName { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+      .deviceTitleRow {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--uiSpace6);
+        min-width: 0;
+      }
+
+      .deviceName {
+        overflow: hidden;
+        font-weight: 600;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .primaryBadge {
+        padding: 0 var(--uiSpace6);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        line-height: var(--uiLineCaption);
+        white-space: nowrap;
+      }
+
+      .deviceVersion {
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .deviceDirectory {
+        overflow: hidden;
+        color: var(--uiTextTertiary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
     }
 
     .deviceState {
       color: var(--uiTextSecondary);
-      font-size: 12px;
-      line-height: 16px;
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
 
-      &.online { color: var(--uiBrandFill); }
+      &.online { color: var(--uiSuccessText); }
     }
 
     .el-button { margin: 0; }
   }
 }
 
-.el-alert { margin-top: 12px; }
+.el-alert { margin-top: var(--uiSpace12); }
 </style>

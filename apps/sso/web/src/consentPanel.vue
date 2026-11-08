@@ -212,7 +212,8 @@ async function confirmLogout() {
     border-radius: var(--uiRadiusFull);
     background: var(--uiBrandTint);
     color: var(--uiBrandText);
-    font-size: 16px;
+    font-size: var(--uiFontTitle);
+    line-height: var(--uiLineTitle);
     font-weight: 600;
   }
 
@@ -224,15 +225,15 @@ async function confirmLogout() {
 
     strong {
       color: var(--uiTextPrimary);
-      font-size: 14px;
-      line-height: 20px;
+      font-size: var(--uiFontTitleSm);
+      line-height: var(--uiLineTitleSm);
       overflow-wrap: anywhere;
     }
 
     span {
       color: var(--uiTextSecondary);
-      font-size: 12px;
-      line-height: 18px;
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
       overflow-wrap: anywhere;
     }
   }
@@ -249,8 +250,8 @@ async function confirmLogout() {
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
   color: var(--uiTextPrimary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
   overflow-wrap: anywhere;
 }
 </style>

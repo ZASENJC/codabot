@@ -705,20 +705,10 @@
             <span>登出回调地址（postLogoutRedirectUris，每行一个 URL，可留空）</span>
             <textarea v-model="formState.postLogoutRedirectUrisText" rows="3" :disabled="saving" />
           </label>
-          <fieldset v-if="formState.clientId === 'codaWorkbench' || formState.clientId === 'codaDesktop'">
-            <span class="fieldLegend">允许登录的租户</span>
-            <div class="switchGroup">
-              <switchField
-                v-for="t in allTenantOptions"
-                :key="t.id"
-                :label="t.label"
-                :modelValue="Array.isArray(formState.allowedTenants) && formState.allowedTenants.includes(t.id)"
-                :disabled="saving"
-                @update:modelValue="toggleClientTenant(t.id)"
-              />
-            </div>
-          </fieldset>
-          <p v-else class="mutedText">站点客户端仅允许 Coda Bot 租户与基础权限。</p>
+          <p v-if="formState.clientId === 'codaWorkbench' || formState.clientId === 'codaDesktop'" class="mutedText">
+            官方客户端固定支持全部三个租户（{{ allTenantOptions.map(t => t.label).join("、") }}）。
+          </p>
+          <p v-else class="mutedText">站点客户端固定仅允许 Coda Bot 租户与基础权限。</p>
           <switchField v-model="formState.enabled" label="启用该 OIDC 客户端" :disabled="saving" />
           <switchField
             v-if="formState.clientId !== 'codaDesktop'"
@@ -1029,7 +1019,7 @@
             </svg>
           </button>
         </header>
-        <p class="mutedText">
+        <p class="dialogMessage">
           客户端 <strong>{{ issuedSecretModal.clientId }}</strong> 的新密钥如下。服务端仅存储单向哈希，关闭窗口后将无法再次查看：
         </p>
         <div class="codeBadge">{{ issuedSecretModal.secret }}</div>
@@ -1800,7 +1790,8 @@ function applyRowToForm(row: Record<string, unknown>) {
   } else if (sec === "clients") {
     const redirects = Array.isArray(row.redirectUris) ? row.redirectUris : [];
     const postLogouts = Array.isArray(row.postLogoutRedirectUris) ? row.postLogoutRedirectUris : [];
-    const tenants = Array.isArray(row.allowedTenants) ? [...row.allowedTenants] : ["coda"];
+    const isOfficialClient = row.clientId === "codaWorkbench" || row.clientId === "codaDesktop";
+    const tenants = isOfficialClient ? ["coda", "siteA", "siteB"] : ["coda"];
     replaceFormState({
       clientId: String(row.clientId),
       name: String(row.name ?? ""),
@@ -2002,17 +1993,6 @@ function handleClientIdPresetChange() {
   }
 }
 
-function toggleClientTenant(tenantId: SsoAdminTenantId) {
-  const current: SsoAdminTenantId[] = Array.isArray(formState.allowedTenants) ? [...formState.allowedTenants] : [];
-  const idx = current.indexOf(tenantId);
-  if (idx >= 0) {
-    if (current.length > 1) current.splice(idx, 1);
-  } else {
-    current.push(tenantId);
-  }
-  formState.allowedTenants = current;
-}
-
 function splitLines(raw: unknown): string[] {
   return String(raw ?? "")
     .split(/\r?\n/)
@@ -2134,9 +2114,7 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
       };
       if (clientId === "codaWorkbench" || clientId === "codaDesktop") {
         payload.allowedScopes = Array.isArray(formState.allowedScopes) && formState.allowedScopes.length ? formState.allowedScopes : ["openid", "profile", "email", "offline_access", "coda.gateway", "coda.workbench"];
-        payload.allowedTenants = Array.isArray(formState.allowedTenants) && formState.allowedTenants.length
-          ? formState.allowedTenants
-          : ["coda"];
+        payload.allowedTenants = ["coda", "siteA", "siteB"];
       }
       return payload;
     }
@@ -2671,7 +2649,7 @@ watch(currentSectionMeta, meta => {
 .adminTopbar {
   position: sticky;
   top: 0;
-  z-index: 10;
+  z-index: var(--uiZSticky);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2690,8 +2668,8 @@ watch(currentSectionMeta, meta => {
 }
 
 .adminTopbarTitle h1 {
-  font-size: 16px;
-  line-height: 24px;
+  font-size: var(--uiFontTitle);
+  line-height: var(--uiLineTitle);
 }
 
 .adminBody {
@@ -2736,10 +2714,10 @@ watch(currentSectionMeta, meta => {
 .adminNavGroupLabel {
   padding: 0 var(--uiSpace12);
   color: var(--uiTextTertiary);
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
   font-weight: 600;
   letter-spacing: 0.04em;
-  line-height: 16px;
+  line-height: var(--uiLineLabel);
 }
 
 .adminNavPills {
@@ -2753,18 +2731,25 @@ watch(currentSectionMeta, meta => {
   align-items: center;
   min-height: 36px;
   padding: var(--uiSpace8) var(--uiSpace12);
-  border-radius: var(--uiRadiusSm);
+  border-radius: var(--uiRadiusMd);
   color: var(--uiTextSecondary);
   background: transparent;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
   text-decoration: none;
   transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
 }
 
-.navPillButton:hover,
-.navPillButton:focus-visible {
+.navPillButton:hover {
   background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  text-decoration: none;
+}
+
+.navPillButton:focus-visible {
+  outline: none;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBrandTintStrong);
   color: var(--uiTextPrimary);
   text-decoration: none;
 }
@@ -2795,8 +2780,8 @@ watch(currentSectionMeta, meta => {
 .dialogSubtitle {
   margin-top: var(--uiSpace2);
   color: var(--uiTextTertiary);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
   overflow-wrap: anywhere;
 }
 
@@ -2811,7 +2796,8 @@ watch(currentSectionMeta, meta => {
 .dialogSurface form > .buttonRow > button {
   width: 100%;
   min-height: 40px;
-  font-size: 14px;
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
 }
 
 .editorDialogSurface .inlineRow {
@@ -2854,13 +2840,13 @@ watch(currentSectionMeta, meta => {
 
 .pageStatus {
   color: var(--uiTextSecondary);
-  font-size: 13px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 .tableWrap {
   width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--uiBorderSubtle);
   border-radius: var(--uiRadiusMd);
 }
 
@@ -2869,7 +2855,8 @@ watch(currentSectionMeta, meta => {
   min-width: 760px;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
   text-align: left;
 }
 
@@ -2884,7 +2871,8 @@ watch(currentSectionMeta, meta => {
 .adminTable th {
   background: var(--uiFillSubtle);
   color: var(--uiTextSecondary);
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
   font-weight: 600;
 }
 
@@ -2904,14 +2892,16 @@ watch(currentSectionMeta, meta => {
   display: inline-block;
   max-width: 280px;
   padding: var(--uiSpace2) var(--uiSpace6);
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
   white-space: normal;
 }
 
 .adminTable button {
   min-height: 30px;
   padding: var(--uiSpace4) var(--uiSpace12);
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .tableActionButtons {
@@ -2925,8 +2915,8 @@ watch(currentSectionMeta, meta => {
 }
 
 .adminTable tbody tr:focus-visible {
-  outline: 2px solid var(--uiBrand);
-  outline-offset: -2px;
+  outline: none;
+  background: var(--uiBrandTintStrong);
 }
 
 .usageResolveSummary {
@@ -2934,8 +2924,8 @@ watch(currentSectionMeta, meta => {
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--uiSpace8) var(--uiSpace16);
   margin: 0;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 .usageResolveSummary dt {
@@ -2951,8 +2941,8 @@ watch(currentSectionMeta, meta => {
 .usageResolveLegend {
   padding: 0;
   color: var(--uiTextSecondary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 .usageResolveChoice {
@@ -2960,14 +2950,21 @@ watch(currentSectionMeta, meta => {
   align-items: center;
   gap: var(--uiSpace8);
   min-height: 44px;
+  padding: 0 var(--uiSpace8);
+  border-radius: var(--uiRadiusSm);
   color: var(--uiTextPrimary);
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+.usageResolveChoice:has(> input:focus-visible) {
+  background: var(--uiBrandTintStrong);
 }
 
 .usageResolveChoice input {
-  width: 18px;
-  height: 18px;
-  min-height: 18px;
-  flex: 0 0 18px;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  flex: 0 0 16px;
   padding: 0;
   accent-color: var(--uiBrand);
 }
@@ -3009,15 +3006,9 @@ watch(currentSectionMeta, meta => {
   padding: 0;
   background: transparent;
   font-family: var(--uiFontSans);
-  font-size: 14px;
+  font-size: var(--uiFontTitleSm);
   font-weight: 600;
-  line-height: 1.5;
-}
-
-.switchGroup {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--uiSpace8);
+  line-height: var(--uiLineTitleSm);
 }
 
 .groupPickerBody {
@@ -3046,16 +3037,16 @@ watch(currentSectionMeta, meta => {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--uiTextPrimary);
-  font-size: 14px;
+  font-size: var(--uiFontTitleSm);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--uiLineTitleSm);
 }
 
 .groupCategoryHead span {
   flex-shrink: 0;
   color: var(--uiTextTertiary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .groupOptionGrid {
@@ -3068,37 +3059,35 @@ watch(currentSectionMeta, meta => {
   min-width: 0;
   min-height: 64px;
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: start;
   gap: var(--uiSpace12);
   padding: var(--uiSpace12) var(--uiSpace16);
-  border: 1px solid transparent;
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
   color: var(--uiTextPrimary);
   cursor: pointer;
-  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), border-color var(--uiDurationInstant) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 }
 
 .groupOption:hover:not(:has(> input:disabled)) {
   background: var(--uiFillDefault);
 }
 
-.groupOption:has(> input:focus-visible) {
-  outline: 2px solid var(--uiBrand);
-  outline-offset: 2px;
-}
-
 .groupOptionChecked,
 .groupOptionChecked:hover:not(:has(> input:disabled)) {
-  border-color: var(--uiBorderControl);
   background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowNode);
 }
 
 .groupOptionConflict,
 .groupOptionConflict:hover:not(:has(> input:disabled)) {
-  border-color: var(--uiDangerIcon);
   background: var(--uiDangerTint);
+  box-shadow: none;
+}
+
+.groupOption:has(> input:focus-visible) {
+  background: var(--uiBrandTintStrong);
 }
 
 .groupOption:has(> input:disabled) {
@@ -3107,12 +3096,12 @@ watch(currentSectionMeta, meta => {
 }
 
 .groupOption > input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  min-height: 0;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
   margin: var(--uiSpace2) 0 0;
   padding: 0;
-  accent-color: var(--uiBrandFill);
+  accent-color: var(--uiBrand);
   cursor: inherit;
 }
 
@@ -3135,15 +3124,15 @@ watch(currentSectionMeta, meta => {
 }
 
 .groupOptionName {
-  font-size: 14px;
+  font-size: var(--uiFontTitleSm);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--uiLineTitleSm);
 }
 
 .groupOptionDesc {
   color: var(--uiTextSecondary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .groupOption:has(> input:disabled) .groupOptionDesc {
@@ -3152,8 +3141,8 @@ watch(currentSectionMeta, meta => {
 
 .groupOptionHint {
   color: var(--uiTextTertiary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .groupOptionConflict .groupOptionHint {
@@ -3167,8 +3156,8 @@ watch(currentSectionMeta, meta => {
   background: var(--uiBgElevated);
   color: var(--uiTextSecondary);
   font-family: var(--uiFontMono);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
   white-space: nowrap;
 }
 
@@ -3214,8 +3203,8 @@ watch(currentSectionMeta, meta => {
   flex-direction: column;
   gap: var(--uiSpace8);
   color: var(--uiTextSecondary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 .pricingSyncForm button {
@@ -3241,8 +3230,8 @@ watch(currentSectionMeta, meta => {
   display: flex;
   align-items: baseline;
   gap: var(--uiSpace8);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
   white-space: nowrap;
 }
 
@@ -3275,9 +3264,9 @@ watch(currentSectionMeta, meta => {
   gap: var(--uiSpace6);
   padding: var(--uiSpace2) var(--uiSpace8);
   border-radius: var(--uiRadiusFull);
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--uiLineBodySm);
   white-space: nowrap;
 }
 
@@ -3318,13 +3307,13 @@ watch(currentSectionMeta, meta => {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
-  line-height: 20px;
+  line-height: var(--uiLineBodySm);
   font-variant-numeric: tabular-nums;
 }
 
 .stackedCell .mutedText {
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .tableSwitch {
@@ -3358,68 +3347,20 @@ watch(currentSectionMeta, meta => {
 
 .usageDetailList dt {
   color: var(--uiTextSecondary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 .usageDetailList dd {
   margin: 0;
   color: var(--uiTextPrimary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
   overflow-wrap: anywhere;
 }
 
 .usageDetailList .monoValue {
   font-family: var(--uiFontMono);
-}
-
-.pricingSyncDisclosure {
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
-  padding: var(--uiSpace12) var(--uiSpace16);
-}
-
-.pricingSyncDisclosure > summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--uiSpace12);
-  min-height: 36px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--uiTextPrimary);
-  cursor: pointer;
-}
-
-.pricingSyncDetailsBody {
-  margin-top: var(--uiSpace16);
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace16);
-}
-
-.pricingSyncSubBlock {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace8);
-}
-
-.pricingSyncSubBlock h4 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--uiTextSecondary);
-}
-
-.syncToolbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  align-items: end;
-  gap: var(--uiSpace12);
-  padding: var(--uiSpace16);
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
 }
 
 .syncSummary {
@@ -3428,71 +3369,6 @@ watch(currentSectionMeta, meta => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--uiSpace8);
-}
-
-.syncCategoryList {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--uiSpace8);
-}
-
-.syncGroupTable {
-  max-height: 220px;
-  overflow-y: auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--uiSpace8);
-}
-
-.syncGroupRow {
-  min-width: 0;
-  padding: var(--uiSpace12);
-  border-radius: var(--uiRadiusSm);
-  background: var(--uiFillSubtle);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--uiSpace12);
-}
-
-.syncGroupRow > div:first-child {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace4);
-}
-
-.syncGroupRow .codeBadge {
-  flex-shrink: 0;
-  padding: var(--uiSpace2) var(--uiSpace6);
-  font-size: 11px;
-}
-
-.syncModelGroups {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace20);
-}
-
-.syncModelCategory {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace12);
-}
-
-.syncModelCategoryHeader {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--uiSpace12);
-}
-
-.syncModelCategoryHeader h4 {
-  margin: 0;
-  color: var(--uiTextSecondary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 20px;
 }
 
 .syncModelList {
@@ -3513,23 +3389,6 @@ watch(currentSectionMeta, meta => {
 
 .syncModelCard :deep(.switchLabel) {
   overflow-wrap: anywhere;
-}
-
-.syncModelMeta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--uiSpace6);
-}
-
-.syncModelMeta .codeBadge {
-  padding: var(--uiSpace2) var(--uiSpace6);
-  font-size: 11px;
-}
-
-.fieldLegend {
-  color: var(--uiTextSecondary);
-  font-size: 13px;
 }
 
 .dualFormsStack {
@@ -3595,7 +3454,8 @@ watch(currentSectionMeta, meta => {
     padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusSm);
     background: var(--uiFillDefault);
-    font-size: 14px;
+    font-size: var(--uiFontTitleSm);
+    line-height: var(--uiLineTitleSm);
     font-weight: 600;
     cursor: pointer;
   }
@@ -3640,13 +3500,8 @@ watch(currentSectionMeta, meta => {
   }
 
   .summaryDlGrid,
-  .syncGroupTable,
   .syncModelList {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .pricingSyncDisclosure > summary {
-    min-height: 44px;
   }
 
   .pricingSourceField,
@@ -3658,14 +3513,6 @@ watch(currentSectionMeta, meta => {
   .pricingSyncActions {
     margin-left: 0;
     flex-wrap: wrap;
-  }
-
-  .syncToolbar {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .syncToolbar > button {
-    justify-self: start;
   }
 
   .syncSummary {

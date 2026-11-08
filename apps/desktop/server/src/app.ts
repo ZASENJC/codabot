@@ -4,6 +4,7 @@ import cors from "cors";
 import { resolve } from "node:path";
 import { readdir } from "@coda/file";
 import type { Request, Response, NextFunction } from "express";
+import type { DesktopRuntime } from "@coda/contracts/desktop";
 import buildRoute from "@/core";
 import { errorFromCause } from "@/lib/responseFormat";
 import desktopRequest from "@/lib/desktop";
@@ -56,6 +57,8 @@ export async function createApp({
   }
   const app = express();
   app.locals.appVersion = appVersion;
+  const { setDesktopRuntime } = await import("@/utils/audioTranscription");
+  setDesktopRuntime(() => app.locals.desktop as DesktopRuntime | undefined);
   // ACT: 内置身份取自当前发行包的目录，不依赖作者或安装记录；更新后的同名插件仍属于内置插件。
   app.locals.builtinPlugins = Object.fromEntries(await Promise.all(
     Object.entries({ tool: toolsRoot, node: nodesRoot, ext: extRoot, skill: skillsRoot, agent: agentsRoot }).map(async ([type, root]) => {

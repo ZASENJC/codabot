@@ -8,6 +8,7 @@ const serverFields = {
   id: z.uuid().optional(),
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
+  codaEnabled: z.boolean().default(true),
 };
 const urlSchema = z.url().max(8192).refine(value => {
   const url = new URL(value);
@@ -31,8 +32,8 @@ export const mcpServerSchema = z.discriminatedUnion("transport", [
   }),
 ]);
 
-export type McpServerConfig = z.infer<typeof mcpServerSchema>;
-export type SavedMcpServer = McpServerConfig & { id: string };
+export type McpServerConfig = z.input<typeof mcpServerSchema>;
+export type SavedMcpServer = z.output<typeof mcpServerSchema> & { id: string };
 
 export function getMcpError(error: unknown, server: McpServerConfig) {
   let message = error instanceof Error ? error.message : String(error);

@@ -2,19 +2,20 @@ import { computed, ref } from "vue";
 import { loadRouteLocation } from "vue-router";
 import router from "@/router";
 import { workRoute, type AppMode } from "@/lib/appMode";
+import { hostCapabilities } from "@/lib/host";
 import { currentWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 export const onCoda = computed(() => router.currentRoute.value.path === "/coda");
 // 在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
-export const workspaceInBackground = computed(() => onCoda.value && workRoute.value?.path === "/workspace");
+export const workspaceInBackground = computed(() => onCoda.value && hostCapabilities.agent && workRoute.value?.path === "/workspace");
 // Coda 自己在后台打开的工程；主人在 Work 里打开它之后就归主人。
 const codaProject = ref<string>();
 router.afterEach((to, _from, failure) => { if (!failure && to.path === "/workspace") codaProject.value = undefined; });
 // 从 Coda 直接去 Work 的其他页面时后台工作区随之关闭：先保存并释放占用；保存失败时回到工作区，由它的离开守卫处理。
 router.beforeEach(async (to, from) => {
-  if (from.path !== "/coda" || workRoute.value?.path !== "/workspace" || to.path === "/workspace" || to.path === "/coda") return;
+  if (from.path !== "/coda" || !hostCapabilities.agent || workRoute.value?.path !== "/workspace" || to.path === "/workspace" || to.path === "/coda") return;
   try { await currentWorkspaceControl()?.flushSave(); } catch { return "/workspace"; }
   await releaseLease();
 });
