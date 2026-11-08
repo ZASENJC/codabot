@@ -11,5 +11,5 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const { file, ...timer } = inputSchema.parse(req.body);
   const home = await u.bot.botHome();
   await u.bot.findBot(home, file);
-  res.json(success(await u.bot.saveBotTimer(home, file, timer)));
+  res.json(success(await u.bot.saveBotTimer(home, file, timer, u.workspace.isLocalWorkspaceRequest(req))));
 });

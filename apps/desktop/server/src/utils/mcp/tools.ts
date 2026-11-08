@@ -151,7 +151,7 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
       id: connection.state.canvasId ?? "mcp", tools: connection.state.tools,
       call: (request, callSignal) => callControl(connection.id, request.name, request.args, callSignal ?? signal, directory),
     } : undefined;
-    return runAgentForReply({ ...args, providerId: "newApi", cwd: directory!, canvas, signal });
+    return runAgentForReply({ ...args, providerId: "newApi", cwd: directory!, canvas, localClient: true, signal });
   }));
   return tools.map(tool => ({
     ...tool,

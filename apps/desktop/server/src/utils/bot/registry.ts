@@ -19,6 +19,8 @@ export const timerSchema = z.strictObject({
   schedule: scheduleSchema,
   enabled: z.boolean(),
   modelId: z.string().min(1).max(256),
+  // 来源由服务端写入；旧任务缺少记录时不授予本机管理权限。
+  localClient: z.boolean().default(false),
   lastRunAt: z.iso.datetime({ offset: true }).optional(),
   lastError: z.string().max(500).optional(),
   nextRunAt: z.iso.datetime({ offset: true }).optional(),
@@ -89,7 +91,7 @@ export type BotTimerInput = z.infer<typeof timerInputSchema>;
 const maxTimers = 20;
 
 // 新增或修改例行任务；修改了时间安排时重新计时，单次任务可以再次执行。
-export async function saveBotTimer(home: string, file: string, input: BotTimerInput) {
+export async function saveBotTimer(home: string, file: string, input: BotTimerInput, localClient: boolean) {
   if (input.enabled) {
     const model = await findDesktopAiModel(await readDesktopProject(home), input.modelId);
     if (!model?.streaming) throw Object.assign(new Error("例行任务模型未开放流式生成，请选择当前可用的模型"), { status: 400 });
@@ -102,7 +104,7 @@ export async function saveBotTimer(home: string, file: string, input: BotTimerIn
     const previous = index < 0 ? undefined : meta.timers[index];
     const rescheduled = !previous || JSON.stringify(previous.schedule) !== JSON.stringify(input.schedule);
     const timer = {
-      ...input, id: previous?.id ?? crypto.randomUUID(),
+      ...input, id: previous?.id ?? crypto.randomUUID(), localClient,
       lastRunAt: rescheduled ? undefined : previous.lastRunAt, lastError: rescheduled ? undefined : previous.lastError,
     };
     const saved = { ...timer, nextRunAt: nextRunAt(timer) };
