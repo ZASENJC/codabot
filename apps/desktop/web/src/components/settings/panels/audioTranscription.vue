@@ -1,36 +1,58 @@
 <template>
-  <div class="transcriptionPanel" :aria-busy="loading || saving">
+  <form class="transcriptionPanel" :aria-busy="loading || saving" @submit.prevent="save">
     <div class="settingRow">
       <div class="settingRowText">
-        <span class="settingRowTitle">{{ status?.label || '本机转写' }}</span>
-        <span v-if="status" class="settingRowDesc">{{ status.supported ? '已配置，可在音频节点点击转文本' : status.reason }}</span>
+        <span class="settingRowTitle">{{ status?.label || "本机转写" }}</span>
+        <span v-if="status" class="settingRowDesc">{{ status.supported ? "已配置，可在音频节点点击转文本" : status.reason }}</span>
       </div>
       <div class="settingRowControl">
         <el-button :loading="loading" :disabled="saving" @click="refresh()">刷新状态</el-button>
       </div>
     </div>
-    <form class="transcriptionForm" @submit.prevent="save">
-      <label for="transcriptionEngine">转写引擎</label>
-      <el-select id="transcriptionEngine" v-model="draft.engine" :disabled="!canConfigure || saving" aria-label="转写引擎">
-        <el-option value="auto" label="自动（优先系统转写）" />
-        <el-option value="native" label="系统转写（macOS）" :disabled="status?.platform !== 'darwin'" />
-        <el-option value="whisper" label="Whisper 本机转写" />
-      </el-select>
-      <label for="whisperExecutable">Whisper 程序绝对路径</label>
-      <el-input id="whisperExecutable" v-model="draft.executablePath" :disabled="!canConfigure || saving" :spellcheck="false" />
-      <span class="settingRowDesc">留空时查找数据目录中的 asr/bin/whisper-cli 或系统 PATH；Windows 程序名为 whisper-cli.exe。</span>
-      <label for="whisperModel">Whisper 模型绝对路径</label>
-      <el-input id="whisperModel" v-model="draft.modelPath" :disabled="!canConfigure || saving" :spellcheck="false" />
-      <span class="settingRowDesc">留空时使用数据目录中的 asr/ggml-small-q5_1.bin。中文需要多语言模型，不能使用仅英语的 .en 模型。</span>
-      <div class="resources">
-        <a href="https://github.com/ggml-org/whisper.cpp/releases" target="_blank" rel="noopener noreferrer">获取官方程序</a>
-        <a href="https://huggingface.co/ggerganov/whisper.cpp" target="_blank" rel="noopener noreferrer">获取模型</a>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <label for="transcriptionEngine" class="settingRowTitle">转写引擎</label>
+        <span v-if="!canConfigure && status" class="settingRowDesc">引擎与模型路径只能在执行设备本机配置。</span>
       </div>
-      <span v-if="!canConfigure && status" class="settingRowDesc">引擎与模型路径只能在执行设备本机配置。</span>
-      <span v-if="error" class="settingRowDesc" role="alert">{{ error }}</span>
-      <el-button type="primary" nativeType="submit" :disabled="!canConfigure || loading || !changed" :loading="saving">保存</el-button>
-    </form>
-  </div>
+      <div class="settingRowControl">
+        <el-select id="transcriptionEngine" v-model="draft.engine" class="engineSelect" :disabled="!canConfigure || saving" aria-label="转写引擎">
+          <el-option value="auto" label="自动（优先系统转写）" />
+          <el-option value="native" label="系统转写（macOS）" :disabled="status?.platform !== 'darwin'" />
+          <el-option value="whisper" label="Whisper 本机转写" />
+        </el-select>
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <label for="whisperExecutable" class="settingRowTitle">Whisper 程序绝对路径</label>
+        <span class="settingRowDesc">
+          留空时查找数据目录中的 asr/bin/whisper-cli 或系统 PATH；Windows 程序名为 whisper-cli.exe。
+          <a class="resourceLink" href="https://github.com/ggml-org/whisper.cpp/releases" target="_blank" rel="noopener noreferrer">获取官方程序</a>
+        </span>
+      </div>
+      <div class="settingRowControl pathControl">
+        <el-input id="whisperExecutable" v-model="draft.executablePath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <label for="whisperModel" class="settingRowTitle">Whisper 模型绝对路径</label>
+        <span class="settingRowDesc">
+          留空时使用数据目录中的 asr/ggml-small-q5_1.bin。中文需要多语言模型，不能使用仅英语的 .en 模型。
+          <a class="resourceLink" href="https://huggingface.co/ggerganov/whisper.cpp" target="_blank" rel="noopener noreferrer">获取模型</a>
+        </span>
+      </div>
+      <div class="settingRowControl pathControl">
+        <el-input id="whisperModel" v-model="draft.modelPath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
+        <el-button type="primary" nativeType="submit" :disabled="!canConfigure || loading || !changed" :loading="saving">保存</el-button>
+      </div>
+    </div>
+
+    <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+  </form>
 </template>
 
 <script setup lang="ts">
@@ -82,11 +104,34 @@ async function save() {
 
 <style scoped lang="scss">
 .transcriptionPanel {
-  .transcriptionForm {
-    display: grid;
-    gap: 12px;
-    label { font-weight: 500; }
-    .resources { display: flex; gap: 16px; flex-wrap: wrap; }
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  .engineSelect {
+    width: 200px;
+  }
+
+  .pathControl {
+    flex: 1 1 240px;
+
+    .pathInput {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+  }
+
+  .resourceLink {
+    color: var(--uiBrandText);
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  .el-alert {
+    margin-top: var(--uiSpace8);
   }
 }
 </style>

@@ -1,6 +1,6 @@
 # 新版本内核、插件与 Bot 架构关系图
 
-依据 2026-11-08 当前工作树整理，根 `package.json` 版本为 `0.0.1-dev.10`，包含工作树中尚未提交的实现。图示描述源码现状，不代表已安装客户端或线上部署版本。
+依据 2026-11-08 Windows 分支合并后的源码整理，根 `package.json` 版本为 `0.0.1-dev.10`，包含 Bot 插件绑定、统一工具注册与 MCP/团队接入。图示描述源码现状，不代表已安装客户端或线上部署版本。
 
 Coda 与 Work 复用同一个 Agent 执行内核。Bot 核心提供身份与策略，宿主负责装配和持久化，插件通过各自的接口提供能力。
 
@@ -21,7 +21,7 @@ flowchart TB
   work -->|默认 Agent 身份| kernel
   kernel -->|调用已装配工具| tools
   kernel -->|经工作台页面桥接| nodes
-  kernel -->|仅 Work 的 subAgent| teams
+  kernel -->|统一 runTeam 与 Work subAgent| teams
 
   classDef mode fill:#EFF6FF,stroke:#3B82F6,color:#1E3A8A
   classDef runtime fill:#F5F3FF,stroke:#8B5CF6,color:#4C1D95
@@ -64,11 +64,11 @@ flowchart LR
   server --> adapter["getMcpTools"]
   adapter --> shared["共享工具插件实现"]
 
-  work["Work Agent"] --> client["MCP 客户端"]
+  work["Coda / Work Agent"] --> client["MCP 客户端"]
   client --> remote["外部 MCP 服务"]
 ```
 
-对外 MCP 从 `createAgentTools` 复用插件实现，走自己的凭证与工作区校验；当前 Coda 的外部 MCP 加载开关关闭。Bot、Work 和 MCP 的可用工具受各自上下文限制。
+对外 MCP 从 `createAgentTools` 复用工具注册，走自己的凭证与工作区校验。Coda 与 Work 均可加载外部 MCP，服务可单独关闭 Coda 可用；Coda 调用继续经过工具审查。Bot、Work 和 MCP 的可用工具受各自上下文限制。
 
 
 ## 插件怎样接入
@@ -77,7 +77,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 工具插件 | `packages/tools` + `toolScaffold`，产物 `.tool.js` | `createTools(context)` 返回工具定义，宿主统一注册 | Bot 按绑定过滤，并包装发送者权限与调用审查；未绑定时默认可用全部已启用插件 |
 | 节点插件 | `packages/nodes` + `nodeScaffold`，产物 `.umd.js` | Work 页面加载 UI，注册节点函数 | Bot 通过 `workbench` 向页面发出操作，再调用实际节点函数 |
-| 团队 | `packages/teams` + `teamScaffold`，产物 `.agent.zip` | 当前由 Work 的 `subAgent` 调用，成员按团队清单获得能力 | 当前 Bot profile 不装配 `subAgent`；Bot 之间的 `messageBot` 协作是另一条链路 |
+| 团队 | `packages/teams` + `teamScaffold`，产物 `.agent.zip` | 统一 `runTeam` 供 Coda、Work 与 MCP 使用，Work 另有 `subAgent`；成员按团队清单获得能力 | Bot 团队调用受插件绑定与工具审查约束；Bot 之间的 `messageBot` 协作是另一条链路 |
 | 文档扩展 | `packages/ext` + `extScaffold` | 前端通过宿主 context 加载编辑器、预览器 | 属于界面扩展；文档操作使用既有工具与页面控制链路 |
 | Skill | `packages/skills` 及宿主支持的技能目录 | 作为流程说明和领域规则加载 | 可按单个 Bot 的技能绑定过滤；不承担工具执行实现 |
 
@@ -152,14 +152,14 @@ flowchart LR
 - Android 独立运行时只做模型对话，不启用本机工具；连接电脑后使用电脑宿主上的能力和数据。
 - 设备互联与 Web 接力把请求交给执行设备。云端中继不承担 Bot 内核，也不保存工程副本。
 
-## 当前实现与目标约定的差别
+## 当前接入与权限边界
 
 | 项目 | 当前源码 | 图示处理 |
 | --- | --- | --- |
-| 外部 MCP 供 Coda/Work 共用 | `createBotProfile` 调用 `createAgentTools` 时传 `includeMcp=false`；Work 默认启用加载 | 仅画 Work 的外部 MCP 接入 |
-| 团队统一 `runTeam` 入口 | 当前运行时在没有 Bot profile 时加入 `subAgent`；团队文档也以 `subAgent` 为入口 | 不画尚未接通的 Bot 团队调用或 `runTeam` |
-| 一份工具实现供 Coda、Work、MCP 使用 | 工具插件通过同一 `createAgentTools` 装配；可用工具还受配置、页面和调用上下文限制 | 表示插件实现复用，不表示所有入口能力完全相同 |
-| Bot 与 MCP 权限 | Bot 使用发送者过滤和调用审查；MCP 使用自身开关、凭证、目标目录与页面校验 | 不把 Bot 授权卡串到对外 MCP 请求中 |
+| 外部 MCP 供 Coda/Work 共用 | `createBotProfile` 启用外部 MCP 加载，并遵守各服务的 Coda 开关；Work 按服务启用状态加载 | Coda 与 Work 共用 MCP 客户端 |
+| 团队统一 `runTeam` 入口 | `createAgentTools` 注册 `runTeam`；没有 Bot profile 时运行时另加 `subAgent` | 两种入口复用团队执行实现 |
+| 一份工具实现供 Coda、Work、MCP 使用 | 工具通过同一 `createAgentTools` 装配；可用工具还受配置、页面和调用上下文限制 | 表示工具实现复用，不表示所有入口能力完全相同 |
+| Bot 与 MCP 权限 | Bot 使用发送者过滤、插件绑定和调用审查；MCP 使用自身开关、凭证、目标目录与页面校验 | 不把 Bot 授权卡串到对外 MCP 请求中 |
 
 ## 源码索引
 

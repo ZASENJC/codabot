@@ -41,6 +41,7 @@
           <span>验证码</span>
           <input
             v-model="verifyCode"
+            dir="ltr"
             autocomplete="one-time-code"
             required
             :disabled="formLocked"
@@ -69,6 +70,7 @@
             <input
               v-model="email"
               type="email"
+              dir="ltr"
               autocomplete="email"
               required
               :disabled="formLocked"
@@ -92,6 +94,7 @@
           <span>邮箱验证码</span>
           <input
             v-model="verificationCode"
+            dir="ltr"
             autocomplete="one-time-code"
             required
             :disabled="formLocked"
@@ -112,6 +115,7 @@
           <input
             v-model="password"
             type="password"
+            dir="ltr"
             autocomplete="new-password"
             required
             minlength="8"
@@ -133,7 +137,7 @@
           v-if="currentOptions?.turnstileSiteKey"
           :key="`${selectedTenant}:reset:${turnstileKey}`"
           :siteKey="currentOptions.turnstileSiteKey"
-          @token="turnstileToken = $event"
+          @token="onTurnstileToken"
           @failure="errorMessage = $event"
         />
         <div class="buttonRow">
@@ -147,6 +151,7 @@
           <span>用户名</span>
           <input
             v-model="username"
+            dir="ltr"
             autocomplete="username"
             required
             :disabled="formLocked"
@@ -168,6 +173,7 @@
             <input
               v-model="email"
               type="email"
+              dir="ltr"
               autocomplete="email"
               required
               :disabled="formLocked"
@@ -191,6 +197,7 @@
           <span>邮箱验证码</span>
           <input
             v-model="verificationCode"
+            dir="ltr"
             autocomplete="one-time-code"
             required
             :disabled="formLocked"
@@ -211,6 +218,7 @@
           <input
             v-model="password"
             type="password"
+            dir="ltr"
             autocomplete="new-password"
             required
             minlength="8"
@@ -232,7 +240,7 @@
           v-if="currentOptions?.turnstileSiteKey"
           :key="`${selectedTenant}:register:${turnstileKey}`"
           :siteKey="currentOptions.turnstileSiteKey"
-          @token="turnstileToken = $event"
+          @token="onTurnstileToken"
           @failure="errorMessage = $event"
         />
         <div class="buttonRow">
@@ -259,6 +267,7 @@
           <input
             v-model="username"
             :type="selectedTenant === 'coda' ? 'email' : 'text'"
+            dir="ltr"
             autocomplete="username"
             required
             :disabled="formLocked || !currentTenant?.available"
@@ -278,6 +287,7 @@
           <input
             v-model="password"
             type="password"
+            dir="ltr"
             autocomplete="current-password"
             required
             :disabled="formLocked || !currentTenant?.available"
@@ -296,7 +306,7 @@
           v-if="currentOptions?.turnstileSiteKey"
           :key="`${selectedTenant}:login:${turnstileKey}`"
           :siteKey="currentOptions.turnstileSiteKey"
-          @token="turnstileToken = $event"
+          @token="onTurnstileToken"
           @failure="errorMessage = $event"
         />
         <div class="buttonRow">
@@ -391,6 +401,13 @@ const titleText = computed(() => {
   if (viewMode.value === "reset") return "重置 Coda Bot 账号密码";
   return `登录 ${currentTenant.value?.label ?? ""}`;
 });
+
+function onTurnstileToken(token: string) {
+  turnstileToken.value = token;
+  if (token && (errorMessage.value.includes("人机验证") || errorMessage.value.includes("安全验证"))) {
+    errorMessage.value = "";
+  }
+}
 
 function consumeTurnstileToken(): string {
   const token = turnstileToken.value;
@@ -606,7 +623,6 @@ async function submitReset() {
   const targetEmail = email.value.trim();
   const targetCode = verificationCode.value.trim();
   const targetPwd = password.value;
-  consumeTurnstileToken();
   try {
     await ssoApi.resetPassword({
       email: targetEmail,
@@ -637,7 +653,8 @@ async function submitReset() {
     gap: var(--uiSpace12);
     margin: 0;
     color: var(--uiTextSecondary);
-    font-size: 13px;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
 
     &::before, &::after { content: ""; flex: 1; height: 1px; background: var(--uiBorderSubtle); }
   }
@@ -655,7 +672,7 @@ async function submitReset() {
 
 .sendCodeRow > button {
   flex: 0 0 auto;
-  margin-top: calc(20px + var(--uiSpace8));
+  margin-top: calc(var(--uiLineBodySm) + var(--uiSpace8));
   white-space: nowrap;
 }
 

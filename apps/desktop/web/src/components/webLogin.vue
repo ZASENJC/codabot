@@ -4,6 +4,11 @@
       <div class="loginContent">
         <p class="brand">Coda Bot</p>
         <h1 id="webLoginTitle">登录在线创作</h1>
+        <el-alert
+          v-if="!localDirectorySupported"
+          type="info"
+          :closable="false"
+          title="当前浏览器不支持直接打开本地文件夹；登录后可通过「接力」连接已登录的电脑，或使用桌面版 Chrome / Edge 打开本地工程。" />
         <el-alert v-if="sessionBusy" type="info" :closable="false" title="账号正在其他标签页操作，完成后再试" />
         <el-alert v-if="error" type="error" :title="error" @close="dismissError" />
         <form class="loginForm" @submit.prevent="submit">
@@ -27,6 +32,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from "vue";
+import { localDirectorySupported } from "@/lib/browserCapabilities";
 import { clearFailureNotice, isRemoteTransitioning, message, onSessionNotice, readFailureNotice, startLogin } from "@/lib/webSession";
 import brandLogo from "@/components/brandLogo.vue";
 import bg from "@/pages/hello/bg.vue";
@@ -63,32 +69,32 @@ function submit() {
   display: grid;
   grid-template-columns: 1fr 1fr;
   min-height: 100dvh;
-  padding: 8px;
+  padding: var(--uiSpace8);
   color: var(--uiTextPrimary);
-  background: var(--el-bg-color);
+  background: var(--uiBgSurface);
 
   .loginPanel {
     display: grid;
     grid-template-rows: 1fr auto 1fr;
     justify-items: center;
-    gap: 32px;
+    gap: var(--uiSpace32);
     min-width: 0;
-    padding: 48px clamp(24px, 4.4vw, 64px);
+    padding: var(--uiSpace48) clamp(24px, 4.4vw, 64px);
 
     .loginContent {
       grid-row: 2;
       display: grid;
-      gap: 16px;
+      gap: var(--uiSpace16);
       width: 100%;
       max-width: 420px;
 
       .brand { margin: 0; font-weight: 600; letter-spacing: 0.08em; color: var(--uiTextSecondary); }
-      h1 { margin: 0; font-size: clamp(28px, 3vw, 36px); font-weight: 650; line-height: 1.35; }
+      h1 { margin: 0; font-size: var(--uiFontDisplay); font-weight: 600; line-height: var(--uiLineDisplay); }
     }
 
     .loginForm {
       display: grid;
-      gap: 16px;
+      gap: var(--uiSpace16);
 
       .submitButton { width: 100%; min-height: 44px; }
     }
@@ -97,9 +103,10 @@ function submit() {
       grid-row: 3;
       align-self: end;
       color: var(--uiTextSecondary);
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
 
-      p { margin: 10px 0 0; line-height: 1.6; }
+      p { margin: var(--uiSpace8) 0 0; }
     }
   }
 
@@ -109,11 +116,10 @@ function submit() {
     display: flex;
     align-items: flex-start;
     justify-content: flex-end;
-    padding: 28px;
-    border-radius: calc(var(--uiRadiusSm) * 1.125);
+    padding: var(--uiSpace24);
+    border-radius: var(--uiRadiusLg);
     overflow: hidden;
-    background: radial-gradient(ellipse at 76% 82%, #f3dcb1 0%, transparent 46%), radial-gradient(ellipse at 25% 52%, #667ab5 0%, transparent 52%),
-      radial-gradient(ellipse at 90% 18%, #369889 0%, transparent 48%), linear-gradient(145deg, #123f38, #467f72 48%, #a8c9ad);
+    background: var(--uiFillSubtle);
 
     .artBg { z-index: 0; }
 
@@ -129,7 +135,7 @@ function submit() {
   @media (max-width: 700px) {
     grid-template-columns: 1fr;
 
-    .loginPanel { padding: 32px 20px; }
+    .loginPanel { padding: var(--uiSpace32) var(--uiSpace20); }
     .artPanel { display: none; }
   }
 }

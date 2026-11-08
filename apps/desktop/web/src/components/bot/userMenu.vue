@@ -29,7 +29,7 @@
       </component>
       <button v-if="canConnect" type="button" class="menuRow" :title="hostCapabilities.deviceConnection ? mobileConnectionLabel : undefined" @click="openConnect">
         <icon-devices :size="18" aria-hidden="true" />
-        <span class="rowLabel">互联</span>
+        <span class="rowLabel">{{ isWeb ? "接力" : "互联" }}</span>
         <span v-if="connected" class="rowDot connected" aria-label="已连接" />
       </button>
       <div class="submenuHost" @pointerenter="hoverOpen('support')" @pointerleave="hoverClose('support')">
@@ -150,7 +150,7 @@ const buttonLabel = computed(() => userName.value ? `用户：${userName.value}`
 const canConnect = hostCapabilities.deviceConnection || isWeb;
 const connected = computed(() => hostCapabilities.deviceConnection && (deviceHubEnabled.value || mobileConnection.value.online === true));
 const hasAccountEntry = hostCapabilities.desktopAccount || isWeb;
-const showQuota = computed(() => hostCapabilities.desktopAccount && account.value.signedIn);
+const showQuota = computed(() => (hostCapabilities.desktopAccount || isCloudRelay || isWeb) && account.value.signedIn);
 // quota 为空表示站点没有提供额度，不是无限额度。
 const quotaText = computed(() => {
   if (quotaLoading.value && !entitlement.value) return "读取中…";
@@ -169,7 +169,6 @@ const quotaTitle = computed(() => [userName.value, quotaText.value].filter(Boole
 
 let accountRequest = 0;
 async function loadAccount() {
-  if (isCloudRelay) return;
   const current = ++accountRequest;
   const status = await readAccount(selectedSite()).catch((): DesktopAccount => ({ enabled: false, signedIn: false }));
   if (current !== accountRequest) return;
@@ -180,16 +179,19 @@ void loadAccount();
 
 // 积分是实时数据，每次打开弹层都重新读取；读取期间先显示上次的结果。
 async function refresh() {
-  await loadAccount();
-  const tenant = account.value.tenant;
-  if (!showQuota.value || !tenant) return;
-  const current = accountRequest;
-  quotaLoading.value = true;
+  if (!entitlement.value) quotaLoading.value = true;
   try {
-    const result = await readEntitlement(tenant);
-    if (current === accountRequest) entitlement.value = result;
-  } catch {
-    if (current === accountRequest) entitlement.value = undefined;
+    await loadAccount();
+    const tenant = account.value.tenant;
+    if (!showQuota.value || !tenant) return;
+    const current = accountRequest;
+    quotaLoading.value = true;
+    try {
+      const result = await readEntitlement(tenant);
+      if (current === accountRequest) entitlement.value = result ?? undefined;
+    } catch {
+      if (current === accountRequest) entitlement.value = undefined;
+    }
   } finally {
     quotaLoading.value = false;
   }

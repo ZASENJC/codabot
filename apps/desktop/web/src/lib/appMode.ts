@@ -19,7 +19,7 @@ function savedMode(): AppMode | undefined {
   return undefined;
 }
 
-function saveMode(value: AppMode | undefined) {
+export function saveMode(value: AppMode | undefined) {
   try {
     if (value) localStorage.setItem(modeKey, value);
     else localStorage.removeItem(modeKey);
@@ -35,7 +35,7 @@ export const modeChosen = computed(() => !hostCapabilities.agent || Boolean(chos
 export const appMode = ref<AppMode>(savedMode() ?? "harness");
 // 设置在页面挂载前加载完成；本页还没切过模式时从首次选的模式开始。
 watch(chosenMode, mode => { if (mode && !savedMode()) appMode.value = mode; }, { immediate: true });
-watch(appMode, value => { if (modeChosen.value) saveMode(value); });
+watch(appMode, value => { if (hostCapabilities.agent && Boolean(chosenMode.value)) saveMode(value); });
 
 // 先保存到应用设置，成功后再切换；失败原样抛出，由分屏页提示。
 export async function chooseMode(mode: AppMode) {

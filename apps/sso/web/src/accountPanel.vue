@@ -162,13 +162,14 @@
         </div>
 
         <form v-if="stagedTotp" @submit.prevent="confirmTotpEnable">
-          <p class="mutedText">将以下密钥添加到身份验证器，再输入 6 位验证码：</p>
+          <p class="dialogMessage">将以下密钥添加到身份验证器，再输入 6 位验证码：</p>
           <div class="codeBadge">{{ stagedTotp.secret }}</div>
           <div class="codeBadge">{{ stagedTotp.otpauthUri }}</div>
           <label>
             <span>6 位验证码</span>
             <input
               v-model="totpCode"
+              dir="ltr"
               autocomplete="one-time-code"
               required
               pattern="\d{6}"
@@ -197,6 +198,7 @@
             <input
               v-model="disablePassword"
               type="password"
+              dir="ltr"
               autocomplete="current-password"
               required
               :disabled="busy"
@@ -222,6 +224,7 @@
             <span>验证码 / 恢复码</span>
             <input
               v-model="disableCode"
+              dir="ltr"
               autocomplete="one-time-code"
               required
               :disabled="busy"
@@ -272,7 +275,7 @@
             </svg>
           </button>
         </header>
-        <p class="mutedText">以下 10 个恢复码仅显示这一次。无法使用验证器时，每个恢复码可代替一次双重验证。</p>
+        <p class="dialogMessage">以下 10 个恢复码仅显示这一次。无法使用验证器时，每个恢复码可代替一次双重验证。</p>
         <ul class="codeGrid">
           <li v-for="code in recoveryCodesModal" :key="code" class="codeBadge">{{ code }}</li>
         </ul>
@@ -541,9 +544,10 @@ onUnmounted(() => setNavigationBlocked(false));
 
 .entitlementStat strong {
   color: var(--uiTextPrimary);
-  font-size: 20px;
+  font-size: var(--uiFontHeading);
   font-weight: 600;
-  line-height: 1.4;
+  line-height: var(--uiLineHeading);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
@@ -569,7 +573,8 @@ onUnmounted(() => setNavigationBlocked(false));
 
 .securityStatusRow strong {
   color: var(--uiTextPrimary);
-  font-size: 16px;
+  font-size: var(--uiFontTitle);
+  line-height: var(--uiLineTitle);
   font-weight: 600;
 }
 
@@ -584,7 +589,8 @@ onUnmounted(() => setNavigationBlocked(false));
 .dialogSurface form > .buttonRow > button {
   width: 100%;
   min-height: 40px;
-  font-size: 14px;
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
 }
 
 @media (max-width: 760px) {

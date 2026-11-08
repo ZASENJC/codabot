@@ -615,7 +615,7 @@ export function createSsoOidc({
           throw new OidcError("invalid_grant", "刷新令牌已被使用，相关会话已撤销");
         }
         const status = (cause as { status?: number })?.status ?? 500;
-        if (status >= 500) throw cause;
+        if (status !== 401 && status !== 403) throw cause;
         throw new OidcError("invalid_grant", "上游登录会话已失效");
       }
     }
@@ -811,8 +811,15 @@ export function createSsoOidc({
       ` as { sessionId: string; clientId: string; invalidated: boolean }[];
       const current = currentRows[0];
       if (!current || current.invalidated || current.clientId !== currentClient.clientId || current.sessionId !== lookup.sessionId) return;
-      await tx`UPDATE "sessions" SET "revoked" = true WHERE "id" = ${lookup.sessionId}`;
-      await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "sessionId" = ${lookup.sessionId}`;
+      await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "familyId" = ${lookup.familyId}::uuid`;
+      const remainingActive = await tx`
+        SELECT 1 FROM "oidcRefreshTokens"
+        WHERE "sessionId" = ${lookup.sessionId} AND "state" = 'active' AND "invalidated" = false
+        LIMIT 1
+      ` as { "?column?"?: number }[];
+      if (remainingActive.length === 0) {
+        await tx`UPDATE "sessions" SET "revoked" = true WHERE "id" = ${lookup.sessionId}`;
+      }
     });
   }
 

@@ -160,8 +160,7 @@ async function start() {
       extRoot: resolve(PATHS.VIEWS_FOLDER, "../ext"),
       modulesRoot: resolve(PATHS.VIEWS_FOLDER, "../modules"),
       skillsRoot: resolve(PATHS.VIEWS_FOLDER, "../skills"),
-      // ACT: 暂不安装内置团队，随团队打包一同恢复。
-      // agentsRoot: resolve(PATHS.VIEWS_FOLDER, "../agents"),
+      agentsRoot: resolve(PATHS.VIEWS_FOLDER, "../agents"),
       pluginRevision: hash,
     });
     // 调度模块会加载配置，须在 createApp() 设置数据目录之后导入。

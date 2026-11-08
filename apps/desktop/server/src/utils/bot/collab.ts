@@ -14,6 +14,7 @@ export type BotCollabOptions = {
   home: string;
   self: BotSummary;
   modelId: string;
+  localClient: boolean;
   // 当前协作链的深度：主人直接对话为 0，每转达一次加 1。
   depth: number;
   // 让另一个 bot 回复一条转达消息，等它本轮完成后返回回复正文。
@@ -244,7 +245,7 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         if (!args.title || !args.prompt || !args.schedule) throw new Error("保存例行任务需要 title、prompt 和 schedule");
         const timers = await saveBotTimer(options.home, self.file, {
           id: args.id, title: args.title, prompt: args.prompt, schedule: args.schedule, enabled: args.enabled ?? true, modelId: options.modelId,
-        });
+        }, options.localClient);
         return result({ action: "save", title: args.title, timers });
       },
     },

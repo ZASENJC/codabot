@@ -52,9 +52,10 @@ if (isWin) {
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。
   await $`${process.execPath} run build:musicAudio`.cwd(projectDir);
-  for (const group of ["nodes", "tools", "ext"]) {
+  for (const group of ["nodes", "tools", "ext", "teams"]) {
     const groupDir = resolve(projectDir, "packages", group);
-    if (mode !== "dev") rmSync(resolve(projectDir, "build", group), { recursive: true, force: true });
+    const outputDirectory = group === "teams" ? "agents" : group;
+    if (mode !== "dev") rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
     for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       await $`${process.execPath} run build`
@@ -63,12 +64,11 @@ if (isLinux) {
     }
   }
 } else {
-  // ACT: 团队暂不打包；恢复时也在 package.json 的 dev:plugins 中加回 --filter './packages/teams/*'。
   for (const script of mode === "dev" ? ["dev:plugins"] : [
     "build:tools",
     "build:nodes",
     "build:ext",
-    // "build:teams",
+    "build:teams",
   ]) {
     await $`${process.execPath} run ${script}`.cwd(projectDir);
   }

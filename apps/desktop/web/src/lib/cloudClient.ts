@@ -33,9 +33,21 @@ export async function readAccount(siteId?: TenantId): Promise<DesktopAccount> {
   return { enabled: true, signedIn: true, tenant: actualTenant, user: me.data };
 }
 
-// 本机账号的实时权益（积分、套餐与充值地址），只用于展示；线上 Web 没有这个本机接口。
-export async function readEntitlement(siteId: TenantId) {
-  const { data } = await axios.get<{ data: SiteEntitlement }>("/api/desktop/account/entitlement", { headers: localHeaders, params: { siteId }, timeout: 30000 });
+// 账号的实时权益（积分、套餐与充值地址），只用于展示。
+export async function readEntitlement(siteId?: TenantId): Promise<SiteEntitlement | null> {
+  if (isWeb) {
+    try {
+      const { data } = await axios.get<{ data: SiteEntitlement }>("/api/cloud/account/entitlement", { timeout: 30000 });
+      return data.data;
+    } catch {
+      return null;
+    }
+  }
+  const { data } = await axios.get<{ data: SiteEntitlement }>("/api/desktop/account/entitlement", {
+    headers: localHeaders,
+    params: siteId ? { siteId } : undefined,
+    timeout: 30000,
+  });
   return data.data;
 }
 
