@@ -1,0 +1,102 @@
+export type ConnectionMode = "forward" | "reverse";
+
+export type ConnectionSource = "websocket" | "qr";
+
+export interface QqConnectionStatus {
+  source: ConnectionSource;
+  phase: "idle" | "preparing" | "starting" | "waitingScan" | "waitingConfirm" | "connecting" | "ready" | "expired" | "error";
+  connected: boolean;
+  qrDataUrl?: string;
+  message?: string;
+  account?: { id: string; nickname: string };
+}
+
+export interface QqOnebotConfig {
+  connectionSource: ConnectionSource;
+  mode: ConnectionMode;
+  wsUrl: string;
+  accessToken: string;
+  ownerQq: string;
+  longMessageThreshold: number;
+  redactSecrets: boolean;
+  readOnly: boolean;
+}
+
+export interface OnebotSegment {
+  type: string;
+  data?: Record<string, unknown>;
+}
+
+export interface OnebotRawEvent {
+  time?: number;
+  self_id?: number | string;
+  post_type?: string;
+  message_type?: string;
+  sub_type?: string;
+  notice_type?: string;
+  message_id?: number | string;
+  user_id?: number | string;
+  group_id?: number | string;
+  target_id?: number | string;
+  operator_id?: number | string;
+  raw_message?: string;
+  message?: string | OnebotSegment[];
+  sender?: {
+    user_id?: number | string;
+    nickname?: string;
+    card?: string;
+    role?: string;
+  };
+  echo?: string;
+  status?: string;
+  retcode?: number;
+  data?: unknown;
+  msg?: string;
+  wording?: string;
+}
+
+export interface ParsedImageAttachment {
+  file: string;
+  url: string;
+  summary?: string;
+}
+
+export interface ParsedMessageItem {
+  messageId: string;
+  chatKey: string;
+  chatType: "private" | "group";
+  targetId: string;
+  senderId: string;
+  senderName: string;
+  senderRole?: string;
+  isOwner: boolean;
+  isSelf: boolean;
+  mentionedBot: boolean;
+  timestamp: number;
+  timeText: string;
+  text: string;
+  replyToId?: string;
+  forwardIds: string[];
+  expandedForwards?: Record<string, string>;
+  images: ParsedImageAttachment[];
+  voiceFiles: string[];
+  rawKind: "message" | "poke";
+}
+
+export interface ChatBufferSummary {
+  chatKey: string;
+  chatType: "private" | "group";
+  targetId: string;
+  unreadCount: number;
+  totalBuffered: number;
+  lastMessageAt: number;
+  lastSenderName: string;
+  lastPreview: string;
+}
+
+export interface NormalizedForwardNode {
+  senderName: string;
+  senderId: string;
+  timestamp?: number;
+  content: unknown;
+}

@@ -125,6 +125,11 @@ async function start() {
     // Windows 与便携式 Linux 的 data 与 app 同级；系统级只读安装时回退到 XDG_DATA_HOME；macOS 的 data 与 .app 同级。
     const installDirectory = resolve(PATHS.RESOURCES_FOLDER, process.platform === "darwin" ? "../../.." : "../..");
     const dataDirectory = process.env.CODA_DATA_DIR ?? resolveDefaultDataDirectory(installDirectory);
+    // ACT: 本地 Windows 包将助手工作区随数据保存在安装盘，避免写入系统盘用户目录。
+    if (process.platform === "win32") {
+      process.env.CODA_BOT_HOME ??= resolve(dataDirectory, "coda");
+      process.env.CODA_SHELL_JOB = resolve(PATHS.RESOURCES_FOLDER, "app/shellJob.exe");
+    }
     if (process.platform === "linux") {
       const protocolArg = process.argv.find(arg => arg.startsWith("coda://"));
       if (protocolArg) {
@@ -361,7 +366,62 @@ async function start() {
         user32.close();
       });
     }
+    let overlayWindow: BrowserWindow | undefined;
+    function openOverlayWindow(url: string, title = "大肥鱼桌面伴侣") {
+      if (isClosing) return;
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port) return;
+      if (overlayWindow) {
+        try {
+          if (overlayWindow.webview?.url !== url) {
+            overlayWindow.webview?.loadURL(url);
+          }
+          overlayWindow.show();
+          overlayWindow.setAlwaysOnTop(true);
+          return;
+        } catch {
+          overlayWindow = undefined;
+        }
+      }
+      const { workArea } = Screen.getPrimaryDisplay();
+      const overlayWidth = 384;
+      const overlayHeight = 472;
+      const win = new BrowserWindow({
+        title,
+        url,
+        titleBarStyle: "hidden",
+        transparent: true,
+        styleMask: { Resizable: false, Miniaturizable: false },
+        frame: {
+          width: overlayWidth,
+          height: overlayHeight,
+          x: Math.max(workArea.x + 16, workArea.x + workArea.width - overlayWidth - 24),
+          y: Math.max(workArea.y + 16, workArea.y + workArea.height - overlayHeight - 24),
+        },
+      });
+      win.setAlwaysOnTop(true);
+      win.on("close", () => {
+        if (overlayWindow?.id === win.id) overlayWindow = undefined;
+      });
+      overlayWindow = win;
+    }
+    function closeOverlayWindow() {
+      if (!overlayWindow) return;
+      const win = overlayWindow;
+      overlayWindow = undefined;
+      try { win.close(); } catch { /* ignore */ }
+    }
+    const windowsOverlay = process.platform === "win32"
+      ? (await import("./overlayHost")).default(PATHS.RESOURCES_FOLDER)
+      : undefined;
+    (globalThis as Record<string, unknown>).__codaDesktopOverlayHost = windowsOverlay ?? {
+      openOverlayWindow,
+      closeOverlayWindow,
+    };
     mainWindow.on("close", () => {
+      windowsOverlay?.dispose();
+      closeOverlayWindow();
+      delete (globalThis as Record<string, unknown>).__codaDesktopOverlayHost;
       tray.remove();
       stopBotScheduler();
       void connection.close().catch(error => console.error("设备连接关闭失败：", error));

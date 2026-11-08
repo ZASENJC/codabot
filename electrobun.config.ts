@@ -32,6 +32,8 @@ export default {
       "build/desktop/node_modules/@firecrawl": "bun/node_modules/@firecrawl",
       ...(process.platform === "win32" ? {
         "build/desktop/protocol/startupLauncher.exe": "startupLauncher.exe",
+        "build/desktop/protocol/shellJob.exe": "shellJob.exe",
+        "build/desktop/overlay": "overlay",
         "build/desktop/protocol/protocolLauncher.exe": "protocolLauncher.exe",
         "build/desktop/protocol/saveFileDialog.exe": "saveFileDialog.exe",
         "build/desktop/protocol/updateHelper.exe": "updateHelper.exe",

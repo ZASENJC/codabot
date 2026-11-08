@@ -3,11 +3,12 @@ import { basename, dirname, join, relative } from "node:path";
 import { mkdir } from "@coda/file";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
-import { botSharedDirectory, botTools, summarizeBotProgress } from "@coda/bot";
-import { getAgentSession, type AgentRelay } from "@/agent";
+import { botSharedDirectory, botTools, builtinToolPlugins, coreBotToolPlugins, getBotPreset, summarizeBotProgress } from "@coda/bot";
+import { getAgentSession, loadAgentSkills, type AgentRelay } from "@/agent";
 import { listBots, type BotSummary } from "@/utils/bot/bots";
-import { botFileSchema, removeBotTimer, saveBotTimer, scheduleSchema, timerSchema } from "@/utils/bot/registry";
+import { botFileSchema, botPluginNameSchema, removeBotTimer, saveBotPlugins, saveBotTimer, scheduleSchema, timerSchema, type BotPlugins } from "@/utils/bot/registry";
 import { copyWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
+import { listTools } from "@/utils/plugins/tools";
 
 export type BotCollabOptions = {
   home: string;
@@ -18,6 +19,8 @@ export type BotCollabOptions = {
   depth: number;
   // 让另一个 bot 回复一条转达消息，等它本轮完成后返回回复正文。
   runBot(file: string, relay: AgentRelay, signal: AbortSignal | undefined, onEvent: (event: AgentEvent) => void): Promise<{ text: string }>;
+  // 更新当前 bot 的插件绑定后刷新本轮会话的工具与技能。
+  onPluginsChange?(plugins: BotPlugins | undefined, activeToolPlugins?: readonly string[]): Promise<void>;
 };
 
 const maxDepth = 3;
@@ -43,6 +46,11 @@ const routineSchema = z.strictObject({
   prompt: timerSchema.shape.prompt.optional().describe("save 时必填：到点后交给你自己执行的完整指令"),
   schedule: scheduleSchema.optional().describe("save 时必填：daily 每天定时、once 单次、interval 持续监控"),
   enabled: z.boolean().optional().describe("是否启用，默认 true"),
+});
+const pluginsSchema = z.strictObject({
+  action: z.enum(["list", "set", "bind", "unbind", "reset"]).describe("list 查看可用与已绑定插件；set 覆盖设置为指定插件列表；bind 追加绑定插件；unbind 解绑指定插件；reset 恢复默认（不限制，可用全部已启用插件）"),
+  tools: z.array(botPluginNameSchema).max(200).optional().describe("工具插件名列表，取自 list 返回的 available.tools[].name（如 webSearch、webFetch、browser、mediaGeneration、ffmpeg、assetOperator、skillOperator）"),
+  skills: z.array(botPluginNameSchema).max(200).optional().describe("技能名列表，取自 list 返回的 available.skills[].name"),
 });
 
 function result<T extends object>(details: T) {
@@ -87,10 +95,11 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
       async execute() {
         const all = await listBots(options.home);
         const bots = all.filter(bot => bot.file !== self.file);
-        // 默认 Coda 还能看到群聊成员和各自的例行任务，对其他 Coda 的安排有全貌。
+        // 默认 Coda 还能看到群聊成员、例行任务和插件绑定，对其他 Coda 的安排有全貌。
         const overview = (bot: BotSummary) => self.isDefault ? {
           members: bot.members && all.filter(item => bot.members!.includes(item.file)).map(item => item.name),
           routines: bot.timers.map(timer => ({ title: timer.title, schedule: timer.schedule, enabled: timer.enabled, lastRunAt: timer.lastRunAt })),
+          plugins: bot.plugins ?? "all",
         } : {};
         return result({ bots: bots.map(bot => ({
           name: bot.name, file: bot.file, storeId: bot.storeId, group: Boolean(bot.members), preview: bot.preview, modified: bot.modified, running: bot.running, ...overview(bot),
@@ -240,5 +249,95 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         return result({ action: "save", title: args.title, timers });
       },
     },
+    ...(self.members ? [] : [{
+      name: botTools.plugins,
+      label: "插件绑定",
+      description: "查看或设置你自己绑定的工具插件（tools）与技能（skills）。普通 Coda 默认可用全部已启用插件；预设或自定义绑定后只使用已绑定的插件，更改后本轮立即生效。",
+      promptSnippet: "查看或调整当前 Coda 绑定的工具插件与技能。",
+      parameters: parameters(pluginsSchema),
+      executionMode: "sequential" as const,
+      async execute(_id: string, params: unknown) {
+        const args = pluginsSchema.parse(params);
+        const coreSet = new Set<string>(coreBotToolPlugins);
+        const [bot, allTools] = await Promise.all([
+          findBot(options, self.file),
+          listTools(),
+        ]);
+        const bindableTools = allTools.filter(item => item.enabled && !item.loadError && !coreSet.has(item.name));
+        const bindableSkills = loadAgentSkills(options.home).skills;
+        const current = bot.plugins;
+        if (args.action === "list") {
+          const preset = getBotPreset(bot.preset);
+          return result({
+            mode: current ? "bound" : "all",
+            coreTools: [...coreBotToolPlugins],
+            bound: current ?? null,
+            ...(preset ? { presetRecommended: preset.plugins } : {}),
+            available: {
+              tools: bindableTools.map(item => ({
+                name: item.name,
+                displayName: item.displayName,
+                description: item.description,
+                bound: current ? current.tools.includes(item.name) : true,
+              })),
+              skills: bindableSkills.map(item => ({
+                name: item.name,
+                description: item.description,
+                bound: current ? current.skills.includes(item.name) : true,
+              })),
+            },
+          });
+        }
+        if (args.action === "reset") {
+          await saveBotPlugins(options.home, self.file, null);
+          await options.onPluginsChange?.(undefined);
+          return result({ action: "reset", mode: "all", bound: null });
+        }
+        const validTools = new Set([
+          ...Object.keys(builtinToolPlugins).filter(name => !coreSet.has(name)),
+          ...bindableTools.map(item => item.name),
+          ...(current?.tools ?? []),
+        ]);
+        const validSkills = new Set([
+          ...bindableSkills.map(item => item.name),
+          ...(current?.skills ?? []),
+        ]);
+        const reqTools = (args.tools ?? []).filter(name => !coreSet.has(name));
+        const reqSkills = args.skills ?? [];
+        if (args.action !== "unbind") {
+          const unknownTools = reqTools.filter(name => !validTools.has(name));
+          const unknownSkills = reqSkills.filter(name => !validSkills.has(name));
+          if (unknownTools.length || unknownSkills.length) {
+            throw new Error([
+              unknownTools.length ? `未知或未启用的工具插件：${unknownTools.join("、")}` : "",
+              unknownSkills.length ? `未知或未启用的技能：${unknownSkills.join("、")}` : "",
+              "请先用 botPlugins 的 list 查看可用名称",
+            ].filter(Boolean).join("；"));
+          }
+        }
+        let next: BotPlugins;
+        if (args.action === "set") {
+          next = {
+            tools: args.tools ? reqTools : (current?.tools ?? []),
+            skills: args.skills ? reqSkills : (current?.skills ?? []),
+          };
+        } else if (args.action === "bind") {
+          next = {
+            tools: [...new Set([...(current?.tools ?? []), ...reqTools])],
+            skills: [...new Set([...(current?.skills ?? []), ...reqSkills])],
+          };
+        } else {
+          const baseTools = current ? current.tools : (bindableTools.length ? bindableTools.map(item => item.name) : [...validTools]);
+          const baseSkills = current ? current.skills : bindableSkills.map(item => item.name);
+          next = {
+            tools: baseTools.filter(name => !reqTools.includes(name)),
+            skills: baseSkills.filter(name => !reqSkills.includes(name)),
+          };
+        }
+        const saved = await saveBotPlugins(options.home, self.file, next);
+        await options.onPluginsChange?.(saved, saved?.tools);
+        return result({ action: args.action, mode: "bound", bound: saved });
+      },
+    }]),
   ];
 }

@@ -26,6 +26,7 @@ export const toolMetadataSchema = z.object({
   readme: z.string().max(200000).default(""),
   components: z.array(z.string().max(96).regex(/^[a-z][a-zA-Z0-9_]*$/)).max(100)
     .refine(names => new Set(names).size === names.length, "工具组件名称不能重复").default([]),
+  configComponent: z.boolean().default(false),
   author: z.string().max(100),
   github: z.string().refine(value => !value || (URL.canParse(value) && new URL(value).origin === "https://github.com" && !new URL(value).username && !new URL(value).password)),
   configRules: z.array(z.record(z.string(), z.json())).max(100),
@@ -39,6 +40,7 @@ export interface ToolMetadata {
   prompt?: string;
   readme?: string;
   components?: string[];
+  configComponent?: boolean;
   author: string;
   github: string;
   configRules: Rule[];
@@ -163,6 +165,7 @@ export interface ToolContext {
   question?: QuestionContext;
   skills?: SkillContext;
   cwd: string;
+  dataDirectory?: string;
   config: Record<string, unknown>;
   files: ToolFiles;
   resolvePath(path: string, readOnly?: boolean): Promise<string>;
@@ -172,7 +175,16 @@ export interface ToolContext {
     "createEditToolDefinition" | "createLsToolDefinition" | "detectSupportedImageMimeTypeFromFile">;
 }
 
+export interface ToolManagementContext {
+  config: Record<string, unknown>;
+  dataDirectory: string;
+  signal?: AbortSignal;
+  saveConfig(config: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
 export interface ToolPlugin {
   validateConfig(config: Record<string, unknown>): Record<string, unknown>;
   createTools(context: ToolContext): ToolDefinition[] | Promise<ToolDefinition[]>;
+  manage?(action: string, input: Record<string, unknown>, context: ToolManagementContext): Promise<unknown>;
+  dispose?(): void | Promise<void>;
 }

@@ -18,6 +18,7 @@ export type AgentMessage = {
   parts?: AgentMessagePart[];
   streaming?: boolean;
   error?: string;
+  cancelled?: boolean;
   report?: { file: string; name: string; kind?: "group" };
   // bot：不是主人亲自发送的消息（其他 bot、群聊主持、例行任务）的来源。
   relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };

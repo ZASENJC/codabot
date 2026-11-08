@@ -369,7 +369,7 @@ async function sendMessage(source?: AgentMessage) {
         ...(scope.kind === "bot" ? { directTo: directTo?.file } : { directory }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
-        canvas: canvasContext && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
+        canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
       }),
       signal: requestController.signal,
     });
@@ -440,8 +440,16 @@ async function sendMessage(source?: AgentMessage) {
     emit("sent", mentionPlainText(prompt, mentions) || attachments[0]?.name || "新对话");
   } catch (error) {
     finishStats(requestController.signal.aborted ? "cancelled" : "failed");
+    if (requestController.signal.aborted) {
+      if ((source && !accepted) || !ownsStream) ElMessage.info("已停止生成");
+      else currentReply.cancelled = true;
+      if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {
+        emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "done", cancelled: true } });
+      }
+      return;
+    }
     const responseMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
-    const message = requestController.signal.aborted ? "已停止生成" : responseMessage || (error instanceof Error ? error.message : "发送失败，请重试");
+    const message = responseMessage || (error instanceof Error ? error.message : "发送失败，请重试");
     if ((source && !accepted) || !ownsStream) { userMessage.error = message; ElMessage.error(message); }
     else currentReply.error = message;
     if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {

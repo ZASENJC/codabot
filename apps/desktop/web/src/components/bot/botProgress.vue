@@ -67,7 +67,8 @@ function findLatestStage(parts: NonNullable<AgentMessage["parts"]>) {
 }
 
 function toolSummary(tool: AgentToolCall) {
-  if (tool.question) return tool.question.permission ? "等你授权" : tool.question.modelChoice ? "等你选模型" : "等你回答";
+  if (tool.status !== "running") return thinking;
+  if (tool.question && !tool.question.answered) return tool.question.permission ? "等你授权" : tool.question.modelChoice ? "等你选模型" : "等你回答";
   if (tool.name === hostTools.bash) {
     const live = latestToolOutputLine(tool.result, 60);
     if (live) return `${toolLabel(tool.name, "running")}：${live}`;
@@ -83,7 +84,8 @@ function toolSummary(tool: AgentToolCall) {
     }
     if (detail) return detail;
   } catch { /* 结果还不是 JSON，用工具自己的文案 */ }
-  return toolLabel(tool.name, "running");
+  const action = tool.args && typeof tool.args === "object" ? (tool.args as { action?: unknown }).action : undefined;
+  return toolLabel(tool.name, "running", typeof action === "string" ? action : undefined);
 }
 
 const summary = computed(() => {

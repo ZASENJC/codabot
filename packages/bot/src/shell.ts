@@ -85,7 +85,8 @@ const dangerous: [RegExp, string][] = [
   [/\b(chmod|chown|chgrp|chflags|xattr)\b/, "会修改文件权限"],
   [/\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|crontab|defaults\s+write|osascript|networksetup|scutil)\b/, "会改动系统或其他进程"],
   [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\|\s*(python3?|node|bun|perl|ruby)\b|\beval\b|\bbase64\s+(-d|--decode)/, "会运行下载或解码出来的代码"],
-  [/\b(ssh|scp|sftp|rsync)\b/, "会连接远程服务器"],
+  // ssh-work 等带连字符的普通目录不是 ssh 命令。保留远程工具和 OpenSSH 辅助程序的审查。
+  [/\b(?:ssh(?:-add|-agent|-copy-id|-keygen|-keyscan|-keysign|-pkcs11-helper|-sk-helper)?|scp|sftp|rsync(?:-ssl)?)(?![\w-])/i, "会连接远程服务器"],
   [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据"],
   [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)/, "会在系统里安装或卸载软件"],
   [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥"],

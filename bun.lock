@@ -775,6 +775,7 @@
         "@coda/identity": "workspace:*",
         "@earendil-works/pi-ai": "1.5.0",
         "fast-glob": "^3.3.3",
+        "undici": "8.9.0",
         "zod": "^4.6.2",
       },
       "devDependencies": {
@@ -871,6 +872,16 @@
         "@coda/tools-scaffold": "workspace:*",
       },
     },
+    "packages/tools/biliEyes": {
+      "name": "@coda/tool-bili-eyes",
+      "version": "1.0.0",
+      "dependencies": {
+        "zod": "^4.6.2",
+      },
+      "devDependencies": {
+        "@coda/tools-scaffold": "workspace:*",
+      },
+    },
     "packages/tools/browser": {
       "name": "@coda/tool-browser",
       "version": "1.0.0",
@@ -918,6 +929,18 @@
         "@coda/tools-scaffold": "workspace:*",
       },
     },
+    "packages/tools/fishPet": {
+      "name": "@coda/tool-fish-pet",
+      "version": "1.0.0",
+      "dependencies": {
+        "element-plus": "^2.13.6",
+        "vue": "^3.5.32",
+        "zod": "^4.6.2",
+      },
+      "devDependencies": {
+        "@coda/tools-scaffold": "workspace:*",
+      },
+    },
     "packages/tools/mediaGeneration": {
       "name": "@coda/tool-media-generation",
       "version": "2.0.0",
@@ -928,6 +951,22 @@
       },
       "devDependencies": {
         "@coda/tools-scaffold": "workspace:*",
+      },
+    },
+    "packages/tools/qqOnebot": {
+      "name": "@coda/tool-qq-onebot",
+      "version": "1.0.0",
+      "dependencies": {
+        "@coda/file": "workspace:*",
+        "fflate": "^0.8.3",
+        "zod": "^4.6.2",
+      },
+      "devDependencies": {
+        "@coda/tools-scaffold": "workspace:*",
+      },
+      "peerDependencies": {
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
       },
     },
     "packages/tools/skillOperator": {
@@ -1131,13 +1170,19 @@
 
     "@coda/tool-asset-operator": ["@coda/tool-asset-operator@workspace:packages/tools/assetOperator"],
 
+    "@coda/tool-bili-eyes": ["@coda/tool-bili-eyes@workspace:packages/tools/biliEyes"],
+
     "@coda/tool-browser": ["@coda/tool-browser@workspace:packages/tools/browser"],
 
     "@coda/tool-canvas": ["@coda/tool-canvas@workspace:packages/tools/canvas"],
 
     "@coda/tool-ffmpeg": ["@coda/tool-ffmpeg@workspace:packages/tools/ffmpeg"],
 
+    "@coda/tool-fish-pet": ["@coda/tool-fish-pet@workspace:packages/tools/fishPet"],
+
     "@coda/tool-media-generation": ["@coda/tool-media-generation@workspace:packages/tools/mediaGeneration"],
+
+    "@coda/tool-qq-onebot": ["@coda/tool-qq-onebot@workspace:packages/tools/qqOnebot"],
 
     "@coda/tool-skill-operator": ["@coda/tool-skill-operator@workspace:packages/tools/skillOperator"],
 
@@ -1275,7 +1320,7 @@
 
     "@formatjs/intl-localematcher": ["@formatjs/intl-localematcher@0.6.2", "https://registry.npmmirror.com/@formatjs/intl-localematcher/-/intl-localematcher-0.6.2.tgz", { "dependencies": { "tslib": "^2.8.0" } }, "sha512-XOMO2Hupl0wdd172Y06h6kLpBz6Dv+J4okPLl4LPtzbr8f66WbIoy4ev98EBuZ6ZK4h5ydTN6XneT4QVpD7cdA=="],
 
-    "@google/genai": ["@google/genai@2.21.0", "", { "dependencies": { "google-auth-library": "^10.3.0", "p-retry": "^4.6.2", "protobufjs": "^7.5.4", "ws": "^8.18.0" }, "peerDependencies": { "@modelcontextprotocol/sdk": "^1.25.2" }, "optionalPeers": ["@modelcontextprotocol/sdk"], "hasInstallScript": true }, "sha512-+PDtco2/Z0ONdzCGekCoCT+O1VJS9xJQNN4XzQpXG/t3El/SWWMkCWlFRO1KmivOHPa4Q0VjUYu1HBKCZ/v33Q=="],
+    "@google/genai": ["@google/genai@2.21.0", "", { "dependencies": { "google-auth-library": "^10.3.0", "p-retry": "^4.6.2", "protobufjs": "^7.5.4", "ws": "^8.18.0" }, "peerDependencies": { "@modelcontextprotocol/sdk": "^1.25.2" }, "optionalPeers": ["@modelcontextprotocol/sdk"] }, "sha512-+PDtco2/Z0ONdzCGekCoCT+O1VJS9xJQNN4XzQpXG/t3El/SWWMkCWlFRO1KmivOHPa4Q0VjUYu1HBKCZ/v33Q=="],
 
     "@hono/node-server": ["@hono/node-server@1.19.17", "https://registry.npmmirror.com/@hono/node-server/-/node-server-1.19.17.tgz", { "peerDependencies": { "hono": "^4" } }, "sha512-dSneS5qhiauZWGDCeK4o695Xd9nUNjviSZCMQrj10eetr8Uln1ucn6bbphOM6UynAMMtNIzZNSpL9vnASJwrPQ=="],
 
@@ -2609,7 +2654,7 @@
 
     "uint8array-extras": ["uint8array-extras@1.5.0", "https://registry.npmmirror.com/uint8array-extras/-/uint8array-extras-1.5.0.tgz", {}, "sha512-rvKSBiC5zqCCiDZ9kAOszZcDvdAHwwIKJG33Ykj43OKcWsnmcBRL09YTU4nOeHZ8Y2a7l1MgTd08SBe9A8Qj6A=="],
 
-    "undici": ["undici@8.12.3", "", {}, "sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw=="],
+    "undici": ["undici@8.9.0", "", {}, "sha512-aWZpUj7XoGonMClx4gdDRfgBjqeA+F473aDmROQQbM9n6PRfK/u1q/a0X4wMTgcHfT8H6fpbt98PFuDUwFg2YA=="],
 
     "undici-types": ["undici-types@8.9.0", "https://registry.npmmirror.com/undici-types/-/undici-types-8.9.0.tgz", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
@@ -2746,6 +2791,8 @@
     "@coda/web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@earendil-works/pi-coding-agent/semver": ["semver@7.8.5", "http://registry.npm.taobao.org/semver/-/semver-7.8.5.tgz", { "bin": { "semver": "bin/semver.js" } }, "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA=="],
+
+    "@earendil-works/pi-coding-agent/undici": ["undici@8.12.3", "", {}, "sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw=="],
 
     "@earendil-works/pi-tui/marked": ["marked@18.0.11", "", { "bin": { "marked": "bin/marked.js" } }, "sha512-HnslJfsZkRPBDJRHvVtAaWlZHEpSu7u8LgQuJCELjRKuWR+hpq4A7sLq3p8HaI9ypVoXDXxV34CsQJEe1+J5Aw=="],
 

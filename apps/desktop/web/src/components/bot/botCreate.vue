@@ -3,7 +3,14 @@
     <div class="hero">
       <span class="halo" aria-hidden="true" />
       <span class="heroFrame" data-rise>
-        <botAvatar :key="isGroup ? 'group' : 'single'" class="heroFace" :neutral="!isGroup" :members="isGroup ? pickedMembers : undefined" follow size="var(--heroSize)" />
+        <botAvatar
+          :key="isGroup ? 'group' : activePreset?.id ?? 'single'"
+          class="heroFace"
+          :neutral="!isGroup && !activePreset"
+          :avatar="!isGroup ? activePreset?.avatar : undefined"
+          :members="isGroup ? pickedMembers : undefined"
+          follow
+          size="var(--heroSize)" />
       </span>
       <form class="nameForm" @submit.prevent="submit" @keydown.esc.prevent="cancel">
         <div class="nameField">
@@ -16,12 +23,29 @@
             maxlength="40"
             enterkeyhint="done"
             aria-label="名称，名称就是它的角色"
-            :placeholder="isGroup ? '群聊名称，比如：选题会' : '它的角色，比如：数据调研'"
+            :placeholder="isGroup ? '群聊名称，比如：选题会' : activePreset ? `预设名称，比如：${activePreset.defaultName}` : '它的角色，比如：数据调研'"
             :disabled="saving" />
           <button type="submit" class="submit" :class="{ ready: canSubmit }" :disabled="!canSubmit" :aria-busy="saving" aria-label="创建">
             <icon-loader-2 v-if="saving" class="spin" :size="18" aria-hidden="true" />
             <icon-arrow-up v-else :size="18" stroke="2.2" aria-hidden="true" />
           </button>
+        </div>
+        <div v-if="botPresets.length" class="presetPicker" role="group" aria-labelledby="presetPickerLabel">
+          <span id="presetPickerLabel" class="pickerLabel">{{ activePreset ? activePreset.description : "预设角色" }}</span>
+          <div class="chips">
+            <button
+              v-for="preset in botPresets"
+              :key="preset.id"
+              type="button"
+              class="chip"
+              :class="{ on: selectedPreset === preset.id }"
+              :aria-pressed="selectedPreset === preset.id"
+              :disabled="saving"
+              @click="pickPreset(preset)">
+              <botAvatar :avatar="preset.avatar" :size="24" />
+              <span>{{ preset.label }} · {{ preset.defaultName }}</span>
+            </button>
+          </div>
         </div>
         <div v-if="canGroup" ref="picker" class="memberPicker" :class="{ dropReady, dropOver }" role="group" aria-labelledby="memberPickerLabel">
           <span id="memberPickerLabel" class="pickerLabel">{{ pickedMembers.length === 1 ? "再选一位就是群聊" : "选择或拖动卡片到此处，创建群聊" }}</span>
@@ -50,15 +74,17 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { IconArrowUp, IconLoader2 } from "@tabler/icons-vue";
+import { botPresets, getBotPreset, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode } from "@/lib/appMode";
 import modelPopover from "@/components/modelPopover.vue";
 import botAvatar from "./botAvatar.vue";
 import { draggingFiles, dropKey } from "./cardDrag";
 import { botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, rememberBotModel, type BotSummary } from "./botState";
 
-// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；选两位以上已有的 bot（或把底部卡牌拖进来）就是群聊。Esc 取消。
+// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼），或选两位以上已有的 bot 创建群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
 const name = ref("");
+const selectedPreset = ref<BotPresetId>();
 const selectedModel = ref("");
 const reasoningEffort = ref("");
 const saving = ref(false);
@@ -71,9 +97,18 @@ const memberChoices = computed(() => [
   ...singles.value.filter(bot => !pickedMembers.value.includes(bot.file)),
 ]);
 const isGroup = computed(() => pickedMembers.value.length >= 2);
+const activePreset = computed(() => !pickedMembers.value.length ? getBotPreset(selectedPreset.value) : undefined);
 const canSubmit = computed(() => name.value.trim().length > 0 && pickedMembers.value.length !== 1 && !saving.value);
 const dropReady = computed(() => draggingFiles.value.some(canPickMember));
 const dropOver = computed(() => dropKey.value === "members");
+
+// 选中群聊成员（含从底部卡牌栏拖入）时自动取消单个 Coda 的预设选择。
+watch(pickedMembers, list => {
+  if (!list.length || !selectedPreset.value) return;
+  const previous = getBotPreset(selectedPreset.value);
+  selectedPreset.value = undefined;
+  if (previous && name.value.trim() === previous.defaultName) name.value = "";
+});
 
 // 选中状态与卡牌栏共享，离开新建页即清空。
 onBeforeUnmount(() => { pickedMembers.value = []; });
@@ -112,6 +147,22 @@ watch(() => appMode.value === "bot", async active => {
   nameInput.value?.focus({ preventScroll: true });
 }, { immediate: true });
 
+function pickPreset(preset: BotPreset) {
+  const previous = getBotPreset(selectedPreset.value);
+  if (selectedPreset.value === preset.id) {
+    selectedPreset.value = undefined;
+    if (name.value.trim() === preset.defaultName) name.value = "";
+    nameInput.value?.focus();
+    return;
+  }
+  pickedMembers.value = [];
+  selectedPreset.value = preset.id;
+  if (!name.value.trim() || (previous && name.value.trim() === previous.defaultName)) {
+    name.value = preset.defaultName;
+  }
+  nameInput.value?.focus();
+}
+
 function toggle(file: string) {
   pickedMembers.value = pickedMembers.value.includes(file) ? pickedMembers.value.filter(item => item !== file) : [...pickedMembers.value, file];
 }
@@ -119,6 +170,7 @@ function toggle(file: string) {
 function cancel() {
   if (saving.value) return;
   name.value = "";
+  selectedPreset.value = undefined;
   pickedMembers.value = [];
   emit("cancel");
 }
@@ -129,6 +181,7 @@ async function submit() {
   try {
     const bot = await botRequest<BotSummary>("post", "/api/bot/create", {
       name: name.value.trim(),
+      preset: activePreset.value?.id,
       modelId: selectedModel.value || undefined,
       thinkingLevel: reasoningEffort.value || undefined,
       ...(isGroup.value ? { members: pickedMembers.value } : {}),
@@ -251,7 +304,7 @@ async function submit() {
     }
   }
 
-  .memberPicker {
+  .presetPicker, .memberPicker {
     position: relative;
     display: flex;
     flex-direction: column;

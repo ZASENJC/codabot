@@ -172,7 +172,7 @@
           复制 Card
         </el-button>
         <el-button
-          v-if="(selectedPlugin.type === 'tool' || selectedPlugin.type === 'node' || selectedPlugin.type === 'ext') && selectedPlugin.configRules?.length"
+          v-if="(selectedPlugin.type === 'tool' || selectedPlugin.type === 'node' || selectedPlugin.type === 'ext') && (selectedPlugin.configRules?.length || (selectedPlugin.type === 'tool' && selectedPlugin.configComponent))"
           type="primary"
           :icon="IconSettings"
           :disabled="!canConfigurePlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key)"
