@@ -44,7 +44,7 @@
         </button>
       </div>
 
-      <div v-if="!editingId" class="settingRow">
+      <div v-if="!editingId && !isMobile" class="settingRow">
         <div class="settingRowText">
           <div class="rowTitleGroup">
             <span id="magpieRecommendTitle" class="settingRowTitle">推荐：Magpie 本地代理</span>
@@ -431,6 +431,7 @@ import {
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { invalidateNodeModels } from "@coda/nodes-scaffold/nodeAi";
 import { refreshAiModels } from "@/stores/settings";
+import { isMobile } from "@/lib/platform";
 
 type ModelType = "text" | "image" | "video" | "audio" | "embedding";
 type ProviderProtocol = "openai" | "anthropic";

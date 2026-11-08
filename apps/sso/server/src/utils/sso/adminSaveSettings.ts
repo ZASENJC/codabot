@@ -276,7 +276,7 @@ export function createAdminSaveSettings(ctx: AdminContext) {
       clientType = "public";
       defaultAudience = "codaGateway";
       allowedAudiences = ["codaGateway", "codaWorkbench"];
-      allowedTenants = Array.from(new Set(input.allowedTenants));
+      allowedTenants = ["coda", "siteA", "siteB"];
       allowedScopes = Array.from(new Set([...input.allowedScopes, "coda.gateway", "coda.workbench"]));
       requireConsent = false;
       if (input.redirectUris.length !== 1 || input.redirectUris[0] !== "http://127.0.0.1/oidc/callback") {
@@ -293,7 +293,7 @@ export function createAdminSaveSettings(ctx: AdminContext) {
       clientType = "confidential";
       defaultAudience = "codaWorkbench";
       allowedAudiences = ["codaWorkbench", "codaGateway"];
-      allowedTenants = Array.from(new Set(input.allowedTenants));
+      allowedTenants = ["coda", "siteA", "siteB"];
       allowedScopes = Array.from(new Set([...input.allowedScopes, "coda.workbench", "coda.gateway"]));
       requireConsent = false;
       redirectUris = Array.from(new Set(input.redirectUris.map(u => validateHttpsRedirectUri(u, "回调地址"))));

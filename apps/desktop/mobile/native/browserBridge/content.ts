@@ -10,6 +10,10 @@ declare function cloneInto(value: unknown, target: Window): unknown;
 
 const port = browser.runtime.connectNative("coda");
 port.onMessage.addListener(message => {
+  if (message.type === "back") {
+    window.dispatchEvent(new CustomEvent("coda:mobile-back"));
+    return;
+  }
   if (message.type !== "save" || typeof message.detail?.requestId !== "string" || typeof message.detail.saved !== "boolean") return;
   window.dispatchEvent(new CustomEvent("coda:mobile-save", { detail: cloneInto(message.detail, window) }));
 });

@@ -150,7 +150,7 @@ async function compose(signal?: AbortSignal) {
 
 在组件 setup 中取得 `const { asr } = useNode()`，再调用 `await asr.transcribe("assets/audio.wav", { lang: "zh-CN", signal })`，返回识别全文。也可以单独从 runtime 或 `@coda/nodes-scaffold/nodeAsr` 导入 `useNodeAsr()`；麦克风 API `createBrowserAsr` 及支持检测同时公开导出。
 
-输入为当前工作区内的音频路径，非空且不超过 100 MB；读取时固定本次工作区，节点卸载或传入的 signal 取消会终止识别并释放音频资源。底层复用 `@coda/asr` 的浏览器音轨识别，按音频原速处理；不支持的宿主或识别服务错误直接抛出，不回退到麦克风。API 存在不代表实际 WebView 的识别服务可用，需要目标安装包验证。
+输入为当前工作区内的音频路径，非空且不超过 100 MB；读取时固定本次工作区，节点卸载或传入的 signal 取消会终止识别并释放音频资源。`supported` 和 `title` 为响应式能力状态。宿主可注入 `NodeAsrHost`（`nodeAsrHost`）提供系统或 Whisper 本机转写，单任务、20 分钟音频上限、10 分钟处理超时，结果完整后才成功；Web 接力由实际执行设备处理。只有自动模式在本机能力不可用时允许浏览器音轨识别，显式选择系统或 Whisper 后不静默回退。设置保存通过 `coda:audio-transcription-updated` 清除能力缓存并更新已有节点；识别失败不回退到麦克风或其他供应商。
 
 ### AI 模型调用
 

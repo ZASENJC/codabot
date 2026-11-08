@@ -12,7 +12,7 @@
 
 ## 与其他应用和包的边界
 
-- **调用方**：当管理员在 SSO 后台将跨端接力链路切到 Worker 时，桌面端（`apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`）连接 `/__relay/agent` 建立长连接，用户浏览器访问 `relay.toneagent.app` 经该 Worker 将页面与接口请求转发给所选桌面。
+- **调用方**：当管理员在 SSO 后台将跨端接力链路切到 Worker 时，桌面端（`apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`）连接 `/__relay/agent` 建立长连接，用户浏览器访问 `relay.codabot.app` 经该 Worker 将页面与接口请求转发给所选桌面。
 - **依赖的 `@coda/*` 包**：无（本目录不设 `package.json`，仅依赖 Cloudflare Workers 运行时 `cloudflare:workers`）。
 - **边界与不做事项**：与仓库内其他应用源码互不导入，只经 HTTP / WebSocket 交互；**不签发票据、不保存任何工程内容或状态副本**，只在内存中转发字节流；浏览器进入票据换取、续签及所有非只读（写）请求的每次实时核验均通过 `POST ${WORKBENCH_ORIGIN}/api/cloud/relay/renew` 回调 Web 工作台（`apps/lite/server`）完成。
 
@@ -25,7 +25,7 @@
 
 ## 部署相关文件
 
-- `wrangler.jsonc`：Cloudflare Workers 配置文件，声明自定义域名 `relay.toneagent.app`、`RelayTunnel` Durable Object 绑定与 SQLite 迁移，以及默认环境变量 `WORKBENCH_ORIGIN`（`https://web.toneagent.app`）。
+- `wrangler.jsonc`：Cloudflare Workers 配置文件，声明自定义域名 `relay.codabot.app`、`RelayTunnel` Durable Object 绑定与 SQLite 迁移，以及默认环境变量 `WORKBENCH_ORIGIN`（`https://web.codabot.app`）。
 - `worker-configuration.d.ts`：Cloudflare Workers 运行时类型声明文件。
 - `tsconfig.json`：Worker 独立 TypeScript 编译检查配置。
 

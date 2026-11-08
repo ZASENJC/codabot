@@ -8,6 +8,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.list]: ["查看", "其他 Coda"],
   [botTools.read]: ["读取", "对话"],
   [botTools.message]: ["等", "回复"],
+  [botTools.copy]: ["复制", "文件"],
   [botTools.routine]: ["设置", "例行任务"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
@@ -46,4 +47,26 @@ const toolActions: Record<string, [verb: string, object: string]> = {
 export function toolLabel(name: string, state: "running" | "done" | "failed") {
   const [verb, object] = toolActions[name] ?? ["调用", ` ${name}`];
   return { running: `正在${verb}${object}`, done: `${verb}了${object}`, failed: `没能${verb}${object}` }[state];
+}
+
+// 匹配终端输出中的 ANSI 颜色与光标控制序列（ESC = \x1b）。
+// eslint-disable-next-line no-control-regex
+const ansiPattern = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+// 从流式输出的终端文本中提取最新一行有效进度（去掉 ANSI 控制符与回车覆盖帧）。
+export function latestToolOutputLine(output: unknown, maxLength = 80): string {
+  if (typeof output !== "string" || !output) return "";
+  const lines = output.replace(ansiPattern, "").split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
+  const last = lines.at(-1) ?? "";
+  return last.length > maxLength ? `${last.slice(0, maxLength)}…` : last;
+}
+
+export function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}秒`;
+  const minutes = Math.floor(seconds / 60);
+  const remainSeconds = seconds % 60;
+  if (minutes < 60) return remainSeconds ? `${minutes}分${String(remainSeconds).padStart(2, "0")}秒` : `${minutes}分`;
+  const hours = Math.floor(minutes / 60);
+  const remainMinutes = minutes % 60;
+  return `${hours}时${String(remainMinutes).padStart(2, "0")}分`;
 }

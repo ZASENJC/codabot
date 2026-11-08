@@ -1,7 +1,7 @@
 import { canvasSchemas, type CanvasToolCall } from "@coda/tool-canvas/runtime";
 import type { NodeToolsContext } from "@coda/tools-scaffold/runtime";
 
-type CanvasNode = { id: string; type?: string; label?: unknown; position: { x: number; y: number }; selected?: boolean; data: Record<string, unknown> };
+type CanvasNode = { id: string; serial?: number; type?: string; label?: unknown; position: { x: number; y: number }; selected?: boolean; data: Record<string, unknown> };
 type CanvasEdge = { id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null };
 type ValueOptions = { textOffset: number; textLimit: number; valueOffset: number; valueLimit: number };
 type OmittedValue = { path: string[]; reason: string; total?: number; nextOffset?: number };
@@ -124,7 +124,7 @@ function projectValue(value: unknown, options: ValueOptions, path: string[] = []
 
 export function canvasNodeSummary(node: CanvasNode) {
   const label = typeof node.data.label === "string" ? node.data.label : typeof node.label === "string" ? node.label : node.id;
-  return { id: node.id, type: node.type, label: label.slice(0, 512), ...(label.length > 512 ? { labelTruncated: true } : {}), selected: !!node.selected };
+  return { id: node.id, serial: node.serial, type: node.type, label: label.slice(0, 512), ...(label.length > 512 ? { labelTruncated: true } : {}), selected: !!node.selected };
 }
 
 export function canvasEdgeSummary(edge: CanvasEdge) {
@@ -226,7 +226,8 @@ export function createCanvasQueries(source: {
           const node = nodes[offset]!;
           const summary = canvasNodeSummary(node);
           const label = typeof node.data.label === "string" ? node.data.label : typeof node.label === "string" ? node.label : node.id;
-          if ((!types || types.has(node.type ?? "")) && (!args.selectedOnly || node.selected) && (!keyword || `${node.id} ${label}`.toLocaleLowerCase().includes(keyword))) {
+          const matches = !keyword || (/^#\d+$/.test(keyword) ? node.serial === Number(keyword.slice(1)) : `${node.id} ${label}`.toLocaleLowerCase().includes(keyword));
+          if ((!types || types.has(node.type ?? "")) && (!args.selectedOnly || node.selected) && matches) {
             if (!append(summary)) break;
           }
           offset++;

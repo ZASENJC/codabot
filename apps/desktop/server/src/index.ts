@@ -1,5 +1,9 @@
-import { resolve } from "node:path";
+import express from "express";
+import { hostname } from "node:os";
+import { posix, resolve } from "node:path";
 import { createApp } from "./app";
+import { createRemoteConnection } from "./remoteConnection";
+import { translateMessage } from "./lib/i18n";
 import config from "../../../../electrobun.config";
 
 const startTime = Date.now();
@@ -21,7 +25,40 @@ const app = await createApp({
   // agentsRoot: resolve(appDirectory, "build/agents"),
   skillsRoot: resolve(appDirectory, fromSource ? "packages/skills" : "build/skills"),
 });
-app.listen(realPort, process.env.CODA_SERVER_HOST || "0.0.0.0", async (error?: Error) => {
+const connection = await createRemoteConnection(dataDirectory, {
+  deviceName: `Coda Bot Server ${hostname()}`,
+  appVersion: config.app.version,
+  reload: true,
+});
+const gateway = express();
+gateway.disable("x-powered-by");
+gateway.use("/api/connection", connection.router);
+gateway.use((req, res, next) => {
+  if (req.method === "GET" && req.path === "/") {
+    const hasRemoteParam = req.query.remote === "1";
+    if (connection.remote && !hasRemoteParam) {
+      const search = new URLSearchParams(req.originalUrl.split("?")[1] ?? "");
+      search.set("remote", "1");
+      return void res.redirect(`/?${search.toString()}`);
+    }
+    if (!connection.remote && hasRemoteParam) {
+      const search = new URLSearchParams(req.originalUrl.split("?")[1] ?? "");
+      search.delete("remote");
+      const query = search.toString();
+      return void res.redirect(query ? `/?${query}` : "/");
+    }
+  }
+  if (!connection.remote) return app(req, res, next);
+  const path = posix.normalize(decodeURIComponent(req.path).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
+  if (path.startsWith("/api/desktop/account/") || path.startsWith("/api/desktop/providers/")) {
+    return app(req, res, next);
+  }
+  if (path === "/api/desktop" || path.startsWith("/api/desktop/")) {
+    return void res.status(403).json({ message: translateMessage("请先断开设备连接，再管理本机功能") });
+  }
+  connection.proxy!(req, res, next);
+});
+gateway.listen(realPort, process.env.CODA_SERVER_HOST || "0.0.0.0", async (error?: Error) => {
   if (error) throw error;
   // ACT: 附加服务加载失败只记录日志，不能变成监听后的未处理 rejection，HTTP 路由继续可用。
   const [mcp, mobile, bot] = await Promise.allSettled([import("./utils/mcp/runtime"), import("./utils/mobileLink"), import("./utils/bot/scheduler")]);

@@ -27,7 +27,9 @@ export async function readAccount(siteId?: TenantId): Promise<DesktopAccount> {
   if (!data.data.signedIn) return { enabled: true, signedIn: false, tenant: data.data.tenant };
   const { data: me } = await client.get<{ data: { id: string; username: string; displayName: string; email?: string; tenant?: TenantId } }>("/me", { params });
   const actualTenant = me.data.tenant ?? data.data.tenant;
-  if (actualTenant && selectedSite() !== actualTenant) selectSite(actualTenant);
+  if (actualTenant && selectedSite() !== actualTenant) {
+    try { localStorage.setItem(siteKey, actualTenant); } catch { /* 存储不可用时仅本次会话有效 */ }
+  }
   return { enabled: true, signedIn: true, tenant: actualTenant, user: me.data };
 }
 

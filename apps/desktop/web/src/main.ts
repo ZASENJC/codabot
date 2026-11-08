@@ -1,5 +1,6 @@
 // 必须是入口的第一个导入：线上 Web 的会话层在模块求值时接管 fetch 与 axios 默认适配器。
 import "@/lib/webSession";
+import "@/lib/viewport";
 import { createApp, h, nextTick, ref } from "vue";
 import { ElButton, ElResult } from "element-plus";
 import { createPinia } from "pinia";

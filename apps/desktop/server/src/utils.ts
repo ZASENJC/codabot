@@ -39,6 +39,7 @@ import * as lyricsAssets from "@/utils/music/lyricsAssets";
 import * as musicConfig from "@/utils/music/config";
 import * as modules from "@/utils/modules";
 import * as bot from "@/utils/bot";
+import * as audioTranscription from "@/utils/audioTranscription";
 
 export default {
   assets,
@@ -84,4 +85,5 @@ export default {
   musicConfig,
   modules,
   bot,
+  audioTranscription,
 };

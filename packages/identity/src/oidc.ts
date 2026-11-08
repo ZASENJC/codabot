@@ -488,8 +488,14 @@ export function createSafeOutboundFetch(
       const cleanupAbort = () => {
         signal.removeEventListener("abort", onAbort);
       };
+      const isSocketConnecting = () =>
+        !req.socket ||
+        req.socket.connecting ||
+        Boolean((req.socket as { secureConnecting?: boolean }).secureConnecting);
       const onAbort = () => {
-        const abortErr = new Error("出站请求超时或已中止");
+        const abortErr = isSocketConnecting()
+          ? markNotDispatched(new Error("出站请求超时或已中止"))
+          : new Error("出站请求超时或已中止");
         responseRes?.destroy(abortErr);
         req.destroy(abortErr);
         if (!settled) {
@@ -518,11 +524,16 @@ export function createSafeOutboundFetch(
           responseRes = res;
           const status = res.statusCode ?? 502;
           if (status >= 300 && status < 400 && status !== 304) {
+            const location = typeof res.headers.location === "string" ? res.headers.location : undefined;
             cleanupAbort();
             res.destroy();
             req.destroy();
             settled = true;
-            rejectPromise(Object.assign(new Error("禁止跟随上游重定向"), { status: 502, code: "upstream_redirect_rejected" }));
+            rejectPromise(Object.assign(new Error("禁止跟随上游重定向"), {
+              status: 502,
+              code: "upstream_redirect_rejected",
+              ...(location ? { location } : {}),
+            }));
             return;
           }
           const declared = Number(res.headers["content-length"]);
@@ -605,7 +616,11 @@ export function createSafeOutboundFetch(
         if (!settled) {
           settled = true;
           cleanupAbort();
-          rejectPromise(notDispatchedErrorCodes.has(String((err as { code?: unknown }).code)) ? markNotDispatched(err) : err);
+          const notDispatched =
+            notDispatchedErrorCodes.has(String((err as { code?: unknown }).code)) ||
+            (err as { upstreamNotAccepted?: boolean }).upstreamNotAccepted === true ||
+            isSocketConnecting();
+          rejectPromise(notDispatched ? markNotDispatched(err) : err);
         } else {
           responseRes?.destroy(err);
         }
@@ -714,7 +729,11 @@ export function createOidcClient({
       text = await readResponseTextLimited(response);
     } catch (error) {
       if ((error as { status?: number })?.status === 502) throw error;
-      throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+      const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
+      throw Object.assign(new Error("服务暂时不可用，请稍后再试"), {
+        status: 503,
+        ...(notAccepted ? { upstreamNotAccepted: true as const } : {}),
+      });
     }
     let json: unknown;
     try { json = text ? JSON.parse(text) : {}; }
@@ -723,7 +742,17 @@ export function createOidcClient({
       if (response.status >= 500) {
         throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
       }
-      throw Object.assign(new Error("登录凭证校验失败"), { status: response.status === 400 || response.status === 401 ? 401 : response.status });
+      if (response.status === 429) {
+        throw Object.assign(new Error("请求过于频繁，请稍后再试"), { status: 429 });
+      }
+      const rawOauthError = json && typeof json === "object" && typeof (json as { error?: unknown }).error === "string"
+        ? (json as { error: string }).error
+        : undefined;
+      throw Object.assign(new Error("登录凭证校验失败"), {
+        status: response.status === 400 || response.status === 401 ? 401 : response.status,
+        httpStatus: response.status,
+        ...(rawOauthError ? { oauthError: rawOauthError } : {}),
+      });
     }
     const parsed = schema.safeParse(json);
     if (!parsed.success) {

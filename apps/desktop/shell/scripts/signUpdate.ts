@@ -48,20 +48,19 @@ const names = readdirSync(directory, { withFileTypes: true }).filter(entry => en
 const manifests = names.filter(name => name.endsWith("-update.json"));
 if (!manifests.length) throw new Error("产物目录中没有 *-update.json。");
 for (const manifestName of manifests) {
-  const parts = /^([a-z]+)-(win|macos)-(x64|arm64)-update\.json$/.exec(manifestName);
+  const parts = /^([a-z]+)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64|arm64))-update\.json$/.exec(manifestName);
+  const expectedPlatform = parts?.[2] ?? parts?.[4] ?? parts?.[6];
+  const expectedArch = parts?.[3] ?? parts?.[5] ?? parts?.[7];
   const manifest = JSON.parse(readFileSync(join(directory, manifestName), "utf8"));
-  if (!parts || manifest.platform !== parts[2] || manifest.arch !== parts[3]
+  if (!parts || manifest.platform !== expectedPlatform || manifest.arch !== expectedArch
     || (manifest.channel ?? parts[1]) !== parts[1] || (manifest.identifier ?? desktopConfig.app.identifier) !== desktopConfig.app.identifier
     || typeof manifest.version !== "string" || !/^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/.test(manifest.version)
     || typeof manifest.hash !== "string" || !/^[a-zA-Z0-9]{1,64}$/.test(manifest.hash)) {
     throw new Error(`更新清单的应用标识、渠道、平台、版本或 Hash 无效：${manifestName}`);
   }
   const prefix = manifestName.slice(0, -"update.json".length);
-  // ACT: 与发布器一致，仅 Intel Mac 1.18.1 旧清单从同前缀 .app.tar.zst 推断归档。
-  const archives = manifest.artifact === undefined && manifest.platform === "macos" && manifest.arch === "x64"
-    ? names.filter(name => name.startsWith(prefix) && name.endsWith(".app.tar.zst")) : [manifest.artifact?.file];
-  const archiveName = archives[0];
-  if (archives.length !== 1 || typeof archiveName !== "string" || !archiveName.startsWith(prefix) || !archiveName.endsWith(".tar.zst") || !names.includes(archiveName)) {
+  const archiveName = manifest.artifact?.file;
+  if (typeof archiveName !== "string" || !archiveName.startsWith(prefix) || !archiveName.endsWith(".tar.zst") || !names.includes(archiveName)) {
     throw new Error(`更新清单引用的完整更新包不存在：${manifestName}`);
   }
   const payload: desktopReleasePayload = {

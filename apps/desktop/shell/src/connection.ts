@@ -27,9 +27,6 @@ export default async function createDesktopConnection(app: express.Express, dire
       validateTarget(source) {
         const target = new URL(source);
         const sharing = getMobileLinkStatus(app);
-        if (sharing.enabled || getMobileLinkConfig().enabled) {
-          throw Object.assign(new Error("请先在设置 → 设备互联中关闭“允许其他设备连接”"), { status: 409 });
-        }
         const localHost = /^(127\.|localhost$|\[::1\]$)/.test(target.hostname);
         const port = Number(target.port || (target.protocol === "https:" ? 443 : 80));
         if ([...sharing.addresses, sharing.publicUrl].includes(target.origin) ||
@@ -86,7 +83,10 @@ export default async function createDesktopConnection(app: express.Express, dire
       if (req.method === "GET" && req.path === "/api/desktop/update" || req.method === "POST" && nativePosts.has(req.path)) {
         return app(req, res, next);
       }
-      const path = posix.normalize(decodeURIComponent(req.path).replaceAll("\\", "/")).toLowerCase();
+      const path = posix.normalize(decodeURIComponent(req.path).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
+      if (path.startsWith("/api/desktop/account/") || path.startsWith("/api/desktop/providers/")) {
+        return app(req, res, next);
+      }
       if (path === "/api/desktop" || path.startsWith("/api/desktop/")) {
         return void res.status(403).json({ message: translateMessage("请先断开设备连接，再管理本机功能") });
       }

@@ -1,14 +1,15 @@
 <template>
   <el-popover
+    ref="popoverRef"
     v-model:visible="visible"
-    trigger="hover"
+    :trigger="touchInput ? 'click' : 'hover'"
     placement="top"
     :width="280"
     :offset="10"
     :showArrow="false"
     popperClass="agentContextPopover">
     <template #reference>
-      <el-button class="contextButton" text circle :disabled="disabled" :aria-label="usage?.tokens == null ? '查看上下文用量，暂无数据' : `查看上下文用量，已使用 ${contextPercent.toFixed(1)}%`" title="查看上下文用量">
+      <el-button class="contextButton" text circle :disabled="disabled" :aria-label="usage?.tokens == null ? '查看上下文用量，暂无数据' : `查看上下文用量，已使用 ${contextPercent.toFixed(1)}%`" title="查看上下文用量" @pointerdown="touchInput && $event.preventDefault()">
         <el-progress type="circle" :width="14" :strokeWidth="2" :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" />
       </el-button>
     </template>
@@ -34,11 +35,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import type { ElPopover } from "element-plus";
 import type { AgentContext, AgentStats } from "@coda/contracts/agent/types";
+import { touchInput } from "@/lib/viewport";
 
 const props = defineProps<{ usage?: AgentContext; stats?: AgentStats; contextWindow: number; disabled: boolean }>();
 const visible = defineModel<boolean>("visible", { default: false });
+const popoverRef = ref<InstanceType<typeof ElPopover>>();
+function syncPopper() {
+  if (visible.value) void popoverRef.value?.popperRef?.popperInstanceRef?.update();
+}
+onMounted(() => window.addEventListener("coda:viewport-resize", syncPopper));
+onBeforeUnmount(() => window.removeEventListener("coda:viewport-resize", syncPopper));
 const contextPercent = computed(() => (props.usage?.tokens ?? 0) / props.contextWindow * 100);
 const contextColor = computed(() => contextPercent.value >= 90 ? "var(--el-color-danger)" : contextPercent.value >= 75 ? "var(--el-color-warning)" : "var(--el-color-primary)");
 const inputTokens = computed(() => props.stats ? props.stats.tokens.input + props.stats.tokens.cacheRead + props.stats.tokens.cacheWrite : 0);

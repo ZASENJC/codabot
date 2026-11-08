@@ -1,0 +1,179 @@
+<template>
+  <section class="mobileSettings" aria-label="设置">
+    <header class="mobileHeader">
+      <button class="mobileIconButton" type="button" :aria-label="panel ? '返回设置' : '关闭设置'" @click="emit('back')"><icon-chevron-left v-if="panel" :size="24" /><icon-x v-else :size="24" /></button>
+      <h1>{{ titles[panel ?? ""] ?? "设置" }}</h1>
+      <span class="headerSpacer" />
+    </header>
+    <div class="settingsBody">
+      <div class="settingsScroll" :inert="!!panel">
+        <div v-if="hostCapabilities.desktopAccount" class="mobileGroup">
+          <button type="button" class="mobileRow accountRow" @click="emit('openPanel', 'account')">
+            <span class="accountAvatar">{{ initial }}</span>
+            <span class="rowText">
+              <strong>{{ account.user?.displayName || account.user?.username || "登录账号（Coda / AITREEZ / 🍑Code）" }}</strong>
+              <small v-if="account.user?.email">{{ account.user.email }}</small>
+              <small v-else-if="!account.signedIn">已登录默认使用账号接力（仅限站点模型）；未登录可配对连接并使用自定义模型</small>
+            </span>
+            <icon-chevron-right :size="20" />
+          </button>
+          <button v-if="account.signedIn" type="button" class="mobileRow" @click="emit('openPanel', 'account')"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'providers')">
+            <span class="rowText">
+              <strong>模型供应商</strong>
+              <small>{{ mobileConnection.mode === "remote" && mobileConnection.kind === "relay" ? "当前账号接力中，仅允许使用账号站点模型" : "本机独立运行或配对连接时可使用自定义供应商模型" }}</small>
+            </span>
+            <icon-chevron-right :size="20" />
+          </button>
+        </div>
+        <div v-else class="mobileGroup">
+          <button type="button" class="mobileRow accountRow" @click="emit('connect')">
+            <span class="accountAvatar">{{ initial }}</span>
+            <span class="rowText">
+              <strong>{{ account.user?.displayName || account.user?.username || "电脑端未登录账号" }}</strong>
+              <small>{{ account.signedIn ? `${account.user?.email ? `${account.user.email} · ` : ""}已同步电脑端登录状态` : "当前使用所连接电脑的模型配置" }}</small>
+            </span>
+            <icon-chevron-right :size="20" />
+          </button>
+          <div v-if="account.signedIn" class="mobileRow"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span></div>
+        </div>
+        <h2>Coda</h2>
+        <div class="mobileGroup">
+          <button type="button" class="mobileRow" @click="emit('connect')"><icon-device-desktop :size="22" /><span class="rowText"><strong>连接电脑</strong><small>{{ connectionDescription }}</small></span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'permissions')"><span class="rowText"><strong>权限</strong><small>{{ permissionModeLabels[mode].label }}</small></span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'personalization')"><span class="rowText">个性化</span><icon-chevron-right :size="20" /></button>
+        </div>
+        <div class="mobileGroup">
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'appearance')"><span class="rowText">外观</span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'about')"><span class="rowText">关于 Coda</span><icon-chevron-right :size="20" /></button>
+        </div>
+        <p v-if="failure" class="mobileError" role="alert">{{ failure }}</p>
+      </div>
+      <transition name="mobilePageSlide">
+        <div v-if="panel" :key="panel" class="settingsScroll settingsSubPage">
+          <accountPanel v-if="panel === 'account'" offlineEntry @authenticated="loadAccount" @openProviders="emit('openPanel', 'providers')" />
+          <providersPanel v-else-if="panel === 'providers'" />
+          <personalizationPanel v-else-if="panel === 'personalization'" visible />
+          <div v-else-if="panel === 'permissions'" class="mobileGroup" role="radiogroup" aria-label="权限">
+            <button v-for="value in permissionModes" :key="value" type="button" class="mobileRow" role="radio" :aria-checked="mode === value" :disabled="saving" :aria-busy="saving" @click="setPermission(value)">
+              <span class="rowText"><strong>{{ permissionModeLabels[value].label }}</strong><small>{{ permissionModeLabels[value].description }}</small></span><icon-check v-if="mode === value" :size="20" />
+            </button>
+          </div>
+          <div v-else-if="panel === 'appearance'" class="mobileGroup" role="radiogroup" aria-label="外观">
+            <button v-for="theme in themes" :key="theme.value" class="mobileRow" type="button" role="radio" :aria-checked="uiSettings.theme === theme.value" @click="updateUiSettings({ theme: theme.value })"><span class="rowText">{{ theme.label }}</span><icon-check v-if="uiSettings.theme === theme.value" :size="20" /></button>
+          </div>
+          <aboutPanel v-else-if="panel === 'about'" />
+        </div>
+      </transition>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import { IconCheck, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconX } from "@tabler/icons-vue";
+import { ElMessage } from "element-plus";
+import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
+import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
+import { hostCapabilities } from "@/lib/host";
+import { fetchAccountDevices, mobileConnection, type AccountRelayDevice } from "@/lib/mobile";
+import { saveSettings, settings, uiSettings, updateUiSettings } from "@/stores/settings";
+
+defineProps<{ panel?: string }>();
+const emit = defineEmits<{ back: []; openPanel: [panel: string]; connect: [] }>();
+const accountPanel = defineAsyncComponent(() => import("@/components/settings/panels/account.vue"));
+const providersPanel = defineAsyncComponent(() => import("@/components/settings/panels/providers.vue"));
+const personalizationPanel = defineAsyncComponent(() => import("@/components/settings/panels/personalization.vue"));
+const aboutPanel = defineAsyncComponent(() => import("@/components/settings/panels/about.vue"));
+const titles: Record<string, string> = { account: "账号", providers: "模型供应商", personalization: "个性化", appearance: "外观", permissions: "权限", about: "关于 Coda" };
+const themes = [{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "system", label: "跟随系统" }];
+const account = ref<DesktopAccount>({ enabled: true, signedIn: false });
+const accountDevices = ref<AccountRelayDevice[]>([]);
+const quota = ref("");
+const failure = ref("");
+const saving = ref(false);
+let generation = 0;
+const initial = computed(() => [...(account.value.user?.displayName || account.value.user?.username || "C")][0]);
+const mode = computed(() => parsePermissionMode(settings.value.botPermissionMode));
+const onlineDevices = computed(() => accountDevices.value.filter(item => item.online));
+const connectionDescription = computed(() => {
+  const connection = mobileConnection.value;
+  if (connection.mode !== "remote") {
+    if (connection.pairedConnection) {
+      return `已保存配对「${connection.pairedConnection.name}」· 默认优先走配对（允许自定义模型 + 账号模型）`;
+    }
+    const primary = onlineDevices.value.find(item => item.primary);
+    if (primary) return `已识别同账号主工作区「${primary.name}」· 点击接力同步（仅限账号模型）`;
+    if (onlineDevices.value.length) return `已识别同账号电脑「${onlineDevices.value[0]!.name}」· 点击接力连接（仅限账号模型）`;
+    if (account.value.signedIn) return "未连接 · 已登录默认走接力（仅限站点模型），亦可配置内/公网配对";
+    return "未连接 · 无登录态可配置内/公网配对连接 + 使用自定义模型";
+  }
+  const statusText = connection.online
+    ? connection.kind === "relay"
+      ? connection.transport === "lan" ? "同账号内网接力直连（仅限站点模型）" : "同账号云端接力中继（仅限站点模型）"
+      : `${connection.url?.startsWith("https://") ? "公网配对直连" : "内网配对直连"}（允许自定义 + 账号模型）`
+    : "离线";
+  return `${connection.name || "电脑"} · ${statusText}`;
+});
+async function loadAccount() {
+  const current = ++generation;
+  try {
+    const [result, devicesResult] = await Promise.all([
+      readAccount(),
+      fetchAccountDevices().catch(() => ({ signedIn: false, tenant: null, devices: [] as AccountRelayDevice[] })),
+    ]);
+    if (current !== generation) return;
+    account.value = result;
+    accountDevices.value = devicesResult.devices;
+    failure.value = "";
+    if (result.signedIn && result.tenant) {
+      const entitlement = await readEntitlement(result.tenant);
+      if (current === generation) quota.value = entitlement.quota ? `${entitlement.quota.remaining} ${entitlement.quota.unit}` : "未提供";
+    } else {
+      quota.value = "";
+    }
+  } catch (error) {
+    if (current === generation) failure.value = error instanceof Error ? error.message : "读取账号失败";
+  }
+}
+async function setPermission(value: PermissionMode) {
+  if (saving.value || value === mode.value) return;
+  saving.value = true;
+  try { await saveSettings(() => ({ botPermissionMode: value })); }
+  catch { ElMessage.error("保存权限失败，请重试"); }
+  finally { saving.value = false; }
+}
+onMounted(() => { void loadAccount(); window.addEventListener("coda:account-authenticated", loadAccount); });
+onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-authenticated", loadAccount); });
+</script>
+
+<style scoped lang="scss">
+.mobileSettings {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--uiBgCanvas);
+  .settingsBody {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .settingsScroll {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    padding: var(--uiSpace24) var(--uiSpace16) max(var(--uiSpace24), env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+    background: var(--uiBgCanvas);
+    h2 { margin: var(--uiSpace24) var(--uiSpace16) var(--uiSpace8); color: var(--uiTextTertiary); font-size: var(--uiFontBodySm); font-weight: 500; }
+  }
+  .settingsSubPage {
+    z-index: 1;
+    box-shadow: var(--uiShadowDialog);
+  }
+  .accountRow { min-height: 88px; }
+  .accountAvatar { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBrandFill); color: var(--uiTextOnBrand); font-size: var(--uiFontHeading); }
+}
+</style>

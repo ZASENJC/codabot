@@ -1,0 +1,536 @@
+<template>
+  <main class="mobileCoda">
+    <section class="conversationList mobilePage" :inert="screen !== 'list'" aria-label="Coda 会话">
+      <header class="mobileHeader listHeader">
+        <button class="mobileIconButton profileButton" :class="{ isSignedIn: account.signedIn }" type="button" :aria-label="account.signedIn ? `设置（已登录 ${accountName}）` : '设置'" @click="navigate('settings', undefined)">
+          <span v-if="account.signedIn" class="profileInitial">{{ accountInitial }}</span>
+          <icon-user v-else :size="23" />
+        </button>
+        <span class="headerSpacer" />
+        <button class="mobileIconButton" type="button" aria-label="新建 Coda" @click="openCreate"><icon-plus :size="26" /></button>
+      </header>
+      <div class="listScroll" :aria-busy="loading">
+        <div v-if="mobileConnection.mode === 'local' && onlineAccountDevices.length" class="syncBanner" role="region" aria-label="同账号在线电脑">
+          <icon-device-desktop :size="20" aria-hidden="true" />
+          <div class="syncBannerText">
+            <strong>{{ primaryAccountDevice ? `已识别主工作区「${primaryAccountDevice.name}」` : onlineAccountDevices.length === 1 ? `已识别电脑「${onlineAccountDevices[0]!.name}」` : `已识别 ${onlineAccountDevices.length} 台同账号在线电脑` }}</strong>
+            <span>{{ primaryAccountDevice ? '可直接接力同步主工作区会话（内网自动直连，外出走 Relay）' : '可直接接力连接并同步电脑上的 Coda 会话' }}</span>
+          </div>
+          <el-button type="primary" size="small" :loading="quickConnecting" @click="quickConnectAccountDevice">
+            {{ primaryAccountDevice ? '同步主工作区' : onlineAccountDevices.length === 1 ? '连接同步' : '选择连接' }}
+          </el-button>
+        </div>
+        <p v-if="error" class="mobileError" role="alert">{{ error }}<el-button text @click="load">重试</el-button></p>
+        <section v-for="group in visibleGroups" :key="group.id" class="conversationGroup" :class="{ isCollapsed: collapsed.has(group.id) && !search }">
+          <button class="groupHeading" type="button" :aria-expanded="!collapsed.has(group.id) || !!search" @click="toggleGroup(group.id)">
+            <span>{{ group.name }}</span><small>{{ group.bots.length }}</small><icon-chevron-down class="groupChevron" :size="17" />
+          </button>
+          <div class="groupCollapse" :inert="collapsed.has(group.id) && !search">
+            <div class="groupCollapseInner">
+              <button v-for="bot in group.bots" :key="bot.file" class="conversationRow" type="button" @click="openChat(bot.file)">
+                <span class="listAvatar"><botAvatar :file="bot.file" :members="bot.members" :size="48" /><span v-if="bot.running" class="runningDot" aria-label="正在回复" /></span>
+                <span class="conversationText"><strong>{{ bot.name }}</strong><span v-if="bot.preview">{{ bot.preview }}</span></span>
+                <time :datetime="bot.modified">{{ timeLabel(bot.modified) }}</time>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+      <footer class="listFooter">
+        <button class="mobileIconButton connectButton" :class="{ isConnected: mobileConnection.mode === 'remote' && mobileConnection.online === true }" type="button" aria-label="连接电脑" @click="connectVisible = true">
+          <icon-devices :size="23" />
+          <span v-if="mobileConnection.mode === 'remote' || onlineAccountDevices.length" class="connectDot" :class="{ isOffline: mobileConnection.mode === 'remote' && mobileConnection.online === false }" />
+        </button>
+        <label class="conversationSearch"><icon-search :size="22" aria-hidden="true" /><input v-model="search" type="search" aria-label="搜索会话" placeholder="搜索" /></label>
+      </footer>
+    </section>
+
+    <!-- 与桌面复用同一个聊天实例；返回列表、查看详情和设置不取消正在接收的回复。 -->
+    <transition name="mobilePageSlide">
+      <section v-show="chatVisible" class="mobileChatPage mobilePage" :inert="screen !== 'chat'" aria-label="聊天">
+        <header class="mobileHeader chatHeader">
+          <button class="mobileIconButton" type="button" aria-label="返回会话列表" @click="goBack"><icon-chevron-left :size="26" /></button>
+          <button v-if="currentBot" class="chatIdentity" type="button" @click="navigate('detail', currentBot.file)"><botAvatar :file="currentBot.file" :members="currentBot.members" :size="28" /><strong>{{ currentBot.name }}</strong></button>
+          <span v-else class="headerSpacer" />
+          <button class="mobileIconButton" type="button" aria-label="会话详情" :disabled="!currentBot" @click="navigate('detail', currentBot?.file)"><icon-dots :size="25" /></button>
+        </header>
+        <div class="chatStage">
+          <botChat v-for="bot in openedBots" :key="bot.file" v-show="bot.file === current" :bot="bot" :active="screen === 'chat' && bot.file === current" @open="openChat" @detail="file => navigate('detail', file)" />
+        </div>
+      </section>
+    </transition>
+
+    <transition name="mobilePageSlide">
+      <section v-if="screen === 'detail' && currentBot" key="detail" class="mobileDetail mobilePage overlayPage" :aria-label="`${currentBot.name} 的详情`">
+        <header class="mobileHeader"><button type="button" class="mobileIconButton" aria-label="返回聊天" @click="goBack"><icon-chevron-left :size="26" /></button><span class="headerSpacer" /><el-dropdown trigger="click" :showArrow="false" @command="runCommand">
+          <button class="mobileIconButton" type="button" aria-label="会话操作"><icon-dots :size="25" /></button>
+          <template #dropdown><el-dropdown-menu><el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item><el-dropdown-item command="folder" :icon="IconFolder">移到分组</el-dropdown-item><el-dropdown-item v-if="!currentBot.isDefault" command="remove" :icon="IconTrash" class="dangerItem">删除</el-dropdown-item></el-dropdown-menu></template>
+        </el-dropdown></header>
+        <div class="detailScroll">
+          <div class="detailHero"><botAvatar :file="currentBot.file" :members="currentBot.members" :size="88" /><h1>{{ currentBot.name }}</h1><el-button @click="runCommand('rename')">编辑</el-button></div>
+          <div class="mobileGroup">
+            <button class="mobileRow" type="button" @click="libraryVisible = true"><icon-books :size="23" /><span class="rowText">资料库</span><icon-chevron-right :size="20" /></button>
+            <button class="mobileRow" type="button" @click="connectVisible = true"><icon-device-desktop :size="23" /><span class="rowText">电脑</span><span class="rowValue">{{ computerLabel }}</span><icon-chevron-right :size="20" /></button>
+            <button class="mobileRow" type="button" @click="openSettingsPanel('permissions')"><icon-shield-check :size="23" /><span class="rowText">权限</span><span class="rowValue">{{ permissionModeLabels[permission].label }}</span><icon-chevron-right :size="20" /></button>
+          </div>
+        </div>
+      </section>
+      <mobileSettings v-else-if="screen === 'settings'" key="settings" class="mobilePage overlayPage" :panel="settingsPanel" @back="goBack" @openPanel="openSettingsPanel" @connect="connectVisible = true" />
+      <section v-else-if="screen === 'create'" key="create" class="mobileCreate mobilePage overlayPage" aria-label="新建 Coda">
+        <header class="mobileHeader"><button class="mobileIconButton" type="button" aria-label="取消新建" :disabled="creating" @click="goBack"><icon-chevron-left :size="26" /></button><h1>新建 Coda</h1><span class="headerSpacer" /></header>
+        <form class="createForm" @submit.prevent="create">
+          <botAvatar neutral :size="88" />
+          <label for="mobileBotName">名称</label><el-input id="mobileBotName" v-model="newName" :maxlength="40" :disabled="creating" aria-label="Coda 名称" />
+          <label>模型</label><modelPopover v-model="newModel" v-model:reasoningEffort="newThinking" :disabled="creating" :fallback="botLastModel" @picked="rememberBotModel" />
+          <el-button type="primary" nativeType="submit" :disabled="!newName.trim()" :loading="creating" :aria-busy="creating">创建</el-button>
+        </form>
+      </section>
+    </transition>
+
+    <mobileConnect v-model="connectVisible" @openAccount="openSettingsPanel('account')" />
+    <el-dialog v-model="libraryVisible" width="420px" appendToBody>
+      <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-books /></span><span :id="titleId" :class="titleClass">资料库</span></template>
+      <botDetailBody v-if="currentBot && libraryVisible" :bot="currentBot" libraryOnly />
+    </el-dialog>
+    <el-dialog v-model="folderVisible" width="300px" appendToBody>
+      <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-folder /></span><span :id="titleId" :class="titleClass">移到分组</span></template>
+      <div class="folderChoices">
+        <button class="mobileRow" type="button" @click="move(null)">未分组</button>
+        <button v-for="folder in folders" :key="folder.id" class="mobileRow" type="button" @click="move(folder.id)">{{ folder.name }}</button>
+        <button class="mobileRow" type="button" @click="newFolder"><icon-plus :size="20" />新建分组</button>
+      </div>
+    </el-dialog>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconFolder, IconPencil, IconPlus, IconSearch, IconShieldCheck, IconTrash, IconUser } from "@tabler/icons-vue";
+import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
+import { agentScopeKey } from "@/components/agent/scope";
+import { settings } from "@/stores/settings";
+import { readAccount, type DesktopAccount } from "@/lib/cloudClient";
+import { changeDeviceConnection, fetchAccountDevices, mobileConnection, syncPrimaryWorkspace, type AccountDevicesResponse, type AccountRelayDevice } from "@/lib/mobile";
+import { registerMobileBack } from "@/lib/viewport";
+import botAvatar from "@/components/bot/botAvatar.vue";
+import botChat from "@/components/bot/botChat.vue";
+import modelPopover from "@/components/modelPopover.vue";
+import {
+  botLastModel, botRequest, bots, createFolder, errorMessage, folders, loadBots, moveToFolder, nextFolderName,
+  rememberBotModel, renameBot, type BotSummary,
+} from "@/components/bot/botState";
+import mobileSettings from "./mobileSettings.vue";
+
+const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
+const botDetailBody = defineAsyncComponent(() => import("@/components/bot/botDetailBody.vue"));
+const route = useRoute();
+const router = useRouter();
+type Screen = "list" | "chat" | "detail" | "settings" | "create";
+const screen = computed<Screen>(() => ["chat", "detail", "settings", "create"].includes(String(route.query.view)) ? route.query.view as Screen : "list");
+const settingsPanel = computed(() => typeof route.query.panel === "string" ? route.query.panel : undefined);
+const directory = ref<string>();
+provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
+const current = ref<string>();
+const currentBot = computed(() => bots.value.find(bot => bot.file === current.value));
+const chatVisible = computed(() => screen.value === "chat" || Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.chat))));
+const opened = ref<string[]>([]);
+const openedBots = computed(() => directory.value ? bots.value.filter(bot => opened.value.includes(bot.file)) : []);
+const loading = ref(false);
+const error = ref("");
+const search = ref("");
+const collapsed = ref(new Set<string>());
+const connectVisible = ref(false);
+const libraryVisible = ref(false);
+const folderVisible = ref(false);
+const creating = ref(false);
+const newName = ref("");
+const newModel = ref("");
+const newThinking = ref("");
+const account = ref<DesktopAccount>({ enabled: true, signedIn: false });
+const accountDevices = ref<AccountRelayDevice[]>([]);
+const quickConnecting = ref(false);
+const accountName = computed(() => account.value.user?.displayName || account.value.user?.username || "已登录");
+const accountInitial = computed(() => [...(accountName.value || "C")][0]);
+const onlineAccountDevices = computed(() => accountDevices.value.filter(item => item.online));
+const primaryAccountDevice = computed(() => onlineAccountDevices.value.find(item => item.primary) ?? onlineAccountDevices.value.find(item => Boolean(item.primaryDirectory)));
+const permission = computed(() => parsePermissionMode(settings.value.botPermissionMode));
+const computerLabel = computed(() => {
+  const connection = mobileConnection.value;
+  if (connection.mode !== "remote") {
+    return onlineAccountDevices.value.length ? `可接力 ${onlineAccountDevices.value[0]!.name}` : "未连接";
+  }
+  if (!connection.online) return "离线";
+  const prefix = connection.kind === "relay" ? (connection.transport === "lan" ? "内网接力" : "云端接力") : "本地直连";
+  return `${prefix} · ${connection.name || "已连接"}`;
+});
+const visibleGroups = computed(() => {
+  const assigned = new Set(folders.value.flatMap(folder => folder.items));
+  const entries = [...folders.value.map(folder => ({ id: folder.id, name: folder.name, bots: bots.value.filter(bot => folder.items.includes(bot.file)) })),
+    { id: "ungrouped", name: folders.value.length ? "未分组" : "Coda", bots: bots.value.filter(bot => !assigned.has(bot.file)) }];
+  const query = search.value.trim().toLocaleLowerCase();
+  return entries.map(group => ({ ...group, bots: group.bots.filter(bot => !query || `${bot.name} ${bot.preview}`.toLocaleLowerCase().includes(query))
+    .sort((left, right) => Number(Boolean(right.isDefault)) - Number(Boolean(left.isDefault)) || right.modified.localeCompare(left.modified)) }))
+    .filter(group => group.bots.length);
+});
+watch(() => route.query.chat, file => {
+  if (typeof file !== "string") return;
+  current.value = file;
+  if (!opened.value.includes(file)) opened.value.push(file);
+}, { immediate: true });
+watch(bots, list => { opened.value = opened.value.filter(file => list.some(bot => bot.file === file)); });
+function navigate(view: Screen, file: string | undefined = current.value) {
+  return router.replace({ path: "/coda", query: { ...(view === "list" ? {} : { view }), ...(file && view !== "list" ? { chat: file } : {}) } });
+}
+function goBack(): boolean {
+  if (screen.value === "settings" && settingsPanel.value) {
+    void router.replace({ path: "/coda", query: { view: "settings", ...(route.query.chat ? { chat: route.query.chat } : {}), ...(route.query.from === "detail" ? { from: "detail" } : {}) } });
+    return true;
+  }
+  if (screen.value === "settings" && route.query.from === "detail" && current.value) {
+    void navigate("detail", current.value);
+    return true;
+  }
+  if ((screen.value === "detail" || (screen.value === "settings" && route.query.chat)) && current.value) {
+    void navigate("chat", current.value);
+    return true;
+  }
+  if (screen.value !== "list") {
+    void navigate("list", undefined);
+    return true;
+  }
+  return false;
+}
+function openChat(file: string) { void navigate("chat", file); }
+function openSettingsPanel(panel: string) {
+  const fromDetail = screen.value === "detail" || route.query.from === "detail";
+  void router.replace({ path: "/coda", query: { view: "settings", panel, ...(route.query.chat ? { chat: route.query.chat } : {}), ...(fromDetail ? { from: "detail" } : {}) } });
+}
+function openCreate() { newName.value = ""; newModel.value = ""; newThinking.value = ""; void navigate("create", undefined); }
+function removed() { current.value = undefined; void router.replace("/coda"); }
+function toggleGroup(id: string) { const next = new Set(collapsed.value); if (next.has(id)) next.delete(id); else next.add(id); collapsed.value = next; }
+function timeLabel(value: string) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : `${date.getMonth() + 1}/${date.getDate()}`;
+}
+async function loadAccountState() {
+  try {
+    const [currentAccount, devicesResult] = await Promise.all([
+      readAccount().catch((): DesktopAccount => ({ enabled: true, signedIn: false })),
+      fetchAccountDevices().catch((): AccountDevicesResponse => ({ signedIn: false, tenant: null, devices: [] })),
+    ]);
+    account.value = currentAccount.signedIn
+      ? currentAccount
+      : devicesResult.signedIn && devicesResult.user
+        ? { enabled: true, signedIn: true, tenant: devicesResult.tenant ?? undefined, user: devicesResult.user }
+        : currentAccount;
+    accountDevices.value = devicesResult.devices;
+    if (mobileConnection.value.mode === "local" && onlineAccountDevices.value.length > 0) {
+      void syncPrimaryWorkspace(false);
+    }
+  } catch {
+    // 忽略后台状态刷新异常
+  }
+}
+async function quickConnectAccountDevice() {
+  const target = primaryAccountDevice.value ?? (onlineAccountDevices.value.length === 1 ? onlineAccountDevices.value[0] : undefined);
+  if (!target) {
+    connectVisible.value = true;
+    return;
+  }
+  if (quickConnecting.value) return;
+  quickConnecting.value = true;
+  try {
+    await changeDeviceConnection("connect", { deviceId: target.deviceId });
+  } catch (cause) {
+    quickConnecting.value = false;
+    ElMessage.error(errorMessage(cause, "连接电脑失败"));
+  }
+}
+async function load() {
+  if (loading.value) return;
+  loading.value = true;
+  try {
+    const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
+    directory.value = state.directory;
+    await loadBots();
+    error.value = "";
+  } catch (cause) { error.value = errorMessage(cause, "无法读取会话"); }
+  finally { loading.value = false; }
+}
+async function create() {
+  if (!newName.value.trim() || creating.value) return;
+  creating.value = true;
+  try {
+    const bot = await botRequest<BotSummary>("post", "/api/bot/create", { name: newName.value.trim(), modelId: newModel.value || undefined, thinkingLevel: newThinking.value || undefined });
+    await loadBots();
+    await router.replace({ path: "/coda", query: { view: "chat", chat: bot.file } });
+  } catch (cause) { ElMessage.error(errorMessage(cause, "创建失败")); }
+  finally { creating.value = false; }
+}
+async function runCommand(command: string) {
+  const bot = currentBot.value;
+  if (!bot) return;
+  if (command === "folder") { folderVisible.value = true; return; }
+  try {
+    if (command === "rename") {
+      const answer = await ElMessageBox.prompt("", "重命名", { inputValue: bot.name, confirmButtonText: "保存", cancelButtonText: "取消", inputValidator: value => !!value.trim() && value.trim().length <= 40 || "请输入 1–40 个字符" });
+      await renameBot(directory.value, bot.file, answer.value.trim());
+    } else if (command === "remove" && !bot.isDefault) {
+      await ElMessageBox.confirm(`删除「${bot.name}」及其聊天记录？`, "删除会话", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
+      await botRequest("delete", "/api/bot/remove", { file: bot.file });
+      await loadBots();
+      removed();
+    }
+  } catch (cause) { if (cause !== "cancel" && cause !== "close") ElMessage.error(errorMessage(cause, "操作失败")); }
+}
+async function move(folder: string | null) {
+  if (!current.value) return;
+  try { await moveToFolder([current.value], folder); folderVisible.value = false; }
+  catch (cause) { ElMessage.error(errorMessage(cause, "移动失败")); }
+}
+async function newFolder() {
+  if (!current.value) return;
+  try {
+    const { value } = await ElMessageBox.prompt("", "新建分组", { inputValue: nextFolderName(), confirmButtonText: "创建", cancelButtonText: "取消", inputValidator: name => !!name.trim() && name.trim().length <= 40 || "请输入 1–40 个字符" });
+    await createFolder(value.trim(), [current.value]);
+    folderVisible.value = false;
+  } catch (cause) { if (cause !== "cancel" && cause !== "close") ElMessage.error(errorMessage(cause, "创建分组失败")); }
+}
+let polling = false;
+async function refreshAll() {
+  if (document.hidden || loading.value || polling) return;
+  polling = true;
+  try {
+    if (!directory.value || error.value) {
+      await Promise.all([load(), loadAccountState()]);
+    } else {
+      await Promise.all([loadBots(), loadAccountState()]);
+    }
+  } catch { /* 错误由用户主动操作时显示，不打断正在输入的内容。 */ }
+  finally { polling = false; }
+}
+const poll = setInterval(() => {
+  void refreshAll();
+}, 5000);
+watch(() => mobileConnection.value.online, (isOnline, wasOnline) => {
+  if (isOnline === true && wasOnline === false) {
+    void refreshAll();
+  }
+});
+function handleVisibilityOrOnline() {
+  if (!document.hidden) void refreshAll();
+}
+async function handleAccountAuthenticated() {
+  const synced = await syncPrimaryWorkspace().catch(() => false);
+  if (synced) {
+    location.reload();
+    return;
+  }
+  await loadAccountState();
+}
+let unregisterBack: (() => void) | undefined;
+onMounted(() => {
+  unregisterBack = registerMobileBack(goBack);
+  void load();
+  void loadAccountState();
+  document.addEventListener("visibilitychange", handleVisibilityOrOnline);
+  window.addEventListener("pageshow", handleVisibilityOrOnline);
+  window.addEventListener("online", handleVisibilityOrOnline);
+  window.addEventListener("coda:account-authenticated", handleAccountAuthenticated);
+  window.addEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
+});
+onBeforeUnmount(() => {
+  unregisterBack?.();
+  clearInterval(poll);
+  document.removeEventListener("visibilitychange", handleVisibilityOrOnline);
+  window.removeEventListener("pageshow", handleVisibilityOrOnline);
+  window.removeEventListener("online", handleVisibilityOrOnline);
+  window.removeEventListener("coda:account-authenticated", handleAccountAuthenticated);
+  window.removeEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
+});
+</script>
+
+<style lang="scss">
+.mobileCoda {
+  position: fixed;
+  top: var(--appTop);
+  inset-inline: 0;
+  height: var(--appHeight);
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--uiBgSurface);
+  color: var(--uiTextPrimary);
+
+  .mobilePage {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .mobileChatPage {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--uiBgCanvas);
+    box-shadow: var(--uiShadowDialog);
+  }
+
+  .overlayPage {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: var(--uiBgCanvas);
+    box-shadow: var(--uiShadowDialog);
+  }
+
+  .mobilePageSlide-enter-active {
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+  }
+
+  .mobilePageSlide-leave-active {
+    pointer-events: none;
+    transition: transform var(--uiDurationFast) var(--uiEaseExit);
+  }
+
+  .mobilePageSlide-enter-from,
+  .mobilePageSlide-leave-to {
+    transform: translate3d(100%, 0, 0);
+  }
+
+  .mobileHeader {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12);
+    flex-shrink: 0; min-height: 76px; padding: max(var(--uiSpace12), env(safe-area-inset-top)) var(--uiSpace16) var(--uiSpace12);
+    h1 { margin: 0; font-size: var(--uiFontTitle); font-weight: 600; }
+    .headerSpacer { width: 44px; height: 44px; }
+  }
+  .mobileIconButton {
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--uiRadiusFull);
+    background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiShadowFloat); cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:active:not(:disabled) { background: var(--uiFillDefault); transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
+    &:disabled { opacity: 0.4; cursor: not-allowed; }
+  }
+  .mobileGroup { margin-bottom: var(--uiSpace24); border-radius: var(--uiRadiusLg); overflow: hidden; background: var(--uiBgElevated); }
+  @at-root .mobileRow {
+    display: flex; align-items: center; gap: var(--uiSpace12); width: 100%; min-height: 60px; padding: var(--uiSpace16);
+    border: 0; background: transparent; color: var(--uiTextPrimary); font: inherit; font-size: var(--uiFontTitle); text-align: start; cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+    & + .mobileRow { border-top: 1px solid var(--uiBorderSubtle); }
+    > svg { flex-shrink: 0; color: var(--uiTextTertiary); }
+    .rowText { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: var(--uiSpace4); strong { font-weight: 500; } small { color: var(--uiTextTertiary); font-size: var(--uiFontBodySm); line-height: var(--uiLineBodySm); } }
+    .rowValue { flex-shrink: 1; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--uiTextTertiary); font-size: var(--uiFontBodySm); }
+    &:focus-visible { outline: none; background: var(--uiFillSubtle); }
+    &:active:not(:disabled) { outline: none; background: var(--uiFillSubtle); transform: scale(0.99); }
+    &:disabled { opacity: 0.4; cursor: not-allowed; }
+  }
+  .mobileError { padding: var(--uiSpace12); color: var(--uiDangerText); font-size: var(--uiFontBody); overflow-wrap: anywhere; }
+  .conversationList, .mobileChatPage, .mobileDetail, .mobileCreate { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .listHeader {
+    padding-bottom: var(--uiSpace20);
+    .profileButton.isSignedIn {
+      background: var(--uiBrandFill);
+      color: var(--uiTextOnBrand);
+      .profileInitial { font-size: var(--uiFontTitle); font-weight: 600; line-height: 1; }
+    }
+  }
+  .listScroll {
+    flex: 1; min-height: 0; overflow: auto; padding: 0 var(--uiSpace16) var(--uiSpace16); overscroll-behavior: contain;
+    .syncBanner {
+      display: flex; align-items: center; gap: var(--uiSpace12); margin-bottom: var(--uiSpace12); padding: var(--uiSpace12) var(--uiSpace16);
+      border-radius: var(--uiRadiusLg); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat);
+      > svg { flex-shrink: 0; color: var(--uiBrand); }
+      .syncBannerText {
+        display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0;
+        strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontBody); font-weight: 600; }
+        span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--uiTextTertiary); font-size: var(--uiFontLabel); }
+      }
+    }
+  }
+  .conversationGroup {
+    .groupHeading {
+      display: flex; align-items: center; gap: var(--uiSpace8); min-height: 44px; padding: var(--uiSpace12) var(--uiSpace4); border: 0; background: transparent; color: var(--uiTextTertiary); font: inherit; font-weight: 500; cursor: pointer;
+      small { font: inherit; }
+      .groupChevron { transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
+      &:focus-visible { outline: none; background: var(--uiFillSubtle); border-radius: var(--uiRadiusSm); }
+    }
+    .groupCollapse {
+      display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--uiDurationSlow) var(--uiEaseOutExpo);
+      .groupCollapseInner { min-height: 0; overflow: hidden; }
+    }
+    &.isCollapsed {
+      .groupHeading .groupChevron { transform: rotate(-90deg); }
+      .groupCollapse { grid-template-rows: 0fr; }
+    }
+  }
+  .conversationRow {
+    display: flex; align-items: center; gap: var(--uiSpace12); width: 100%; min-height: 88px; padding: var(--uiSpace12) 0;
+    border: 0; border-radius: var(--uiRadiusMd); background: transparent; text-align: start; color: inherit; font: inherit; cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+    &:focus-visible { outline: none; background: var(--uiFillSubtle); }
+    &:active { outline: none; background: var(--uiFillSubtle); transform: scale(0.98); }
+    .listAvatar { position: relative; flex-shrink: 0; .runningDot { position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; background: var(--uiSuccessIcon); border-radius: var(--uiRadiusFull); } }
+    .conversationText { display: flex; flex: 1; flex-direction: column; gap: var(--uiSpace4); min-width: 0; strong { font-size: var(--uiFontTitle); font-weight: 600; } > span { color: var(--uiTextTertiary); font-size: var(--uiFontBody); } > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+    time { align-self: flex-start; flex-shrink: 0; padding-top: var(--uiSpace4); color: var(--uiTextTertiary); font-size: var(--uiFontLabel); }
+  }
+  .listFooter {
+    display: flex; align-items: center; gap: var(--uiSpace12); flex-shrink: 0; padding: var(--uiSpace12) var(--uiSpace16) max(var(--uiSpace16), env(safe-area-inset-bottom));
+    .connectButton {
+      position: relative;
+      &.isConnected { color: var(--uiBrand); }
+      .connectDot {
+        position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: var(--uiRadiusFull); background: var(--uiSuccessIcon);
+        &.isOffline { background: var(--uiDangerText); }
+      }
+    }
+    .conversationSearch {
+      display: flex; align-items: center; flex: 1; gap: var(--uiSpace8); min-width: 0; height: 48px; padding: 0 var(--uiSpace16); background: var(--uiBgElevated); border-radius: var(--uiRadiusFull); box-shadow: var(--uiShadowFloat);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+      input { flex: 1; min-width: 0; border: 0; background: transparent; color: inherit; caret-color: var(--uiBrand); font-size: var(--uiFontTitle); outline: none; }
+      &:focus-within { box-shadow: var(--uiShadowNode); background: var(--uiBgElevated); }
+    }
+  }
+  .mobileChatPage { background: var(--uiBgCanvas); }
+  .chatHeader {
+    .chatIdentity {
+      display: flex; align-items: center; gap: var(--uiSpace8); min-width: 0; min-height: 44px; padding: var(--uiSpace6) var(--uiSpace12); border: 0; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); color: inherit; font: inherit; cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+      strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontTitle); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:active { transform: scale(0.96); transition-duration: var(--uiDurationInstant); }
+    }
+  }
+  .chatStage { position: relative; flex: 1; min-height: 0; > .botChat { position: absolute; inset: 0; padding-top: 0; padding-bottom: env(safe-area-inset-bottom); } }
+  .botChat .composerDock.covering {
+    background: transparent;
+    pointer-events: none;
+    > * { pointer-events: auto; }
+    > .botProgress { pointer-events: none; }
+  }
+  .botChat .chatBody {
+    width: 100%;
+    .messageContent .messageMarkdown, .messageContent .messageText { font-size: var(--uiFontTitle); line-height: 1.65; }
+    .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown { max-width: 94%; padding: var(--uiSpace12) var(--uiSpace16); background: var(--uiFillDefault); }
+    .chatEntry.user .chatDetail {
+      max-width: 88%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusLg); background: var(--uiBrandFill); color: var(--uiTextOnBrand);
+      .messageText, .messageMarkdown { color: var(--uiTextOnBrand); }
+    }
+    .messageRow { padding-inline: var(--uiSpace16); }
+    .messageActions { min-height: 24px; }
+  }
+  .mobileDetail { background: var(--uiBgCanvas); .detailScroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--uiSpace16); } .detailHero { display: flex; flex-direction: column; align-items: center; gap: var(--uiSpace16); padding: var(--uiSpace24) 0 var(--uiSpace32); h1 { margin: 0; font-size: var(--uiFontHeading); font-weight: 600; } } }
+  .createForm { display: flex; flex-direction: column; align-items: stretch; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow-y: auto; > .botAvatar { align-self: center; margin-block: var(--uiSpace16); } > .modelPopover { width: 100%; } > .el-button { margin-top: var(--uiSpace16); min-height: 44px; } }
+}
+.folderChoices .mobileRow { min-height: 44px; }
+.el-dropdown-menu__item.dangerItem { color: var(--uiDangerText); }
+</style>

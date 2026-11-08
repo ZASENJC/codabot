@@ -1,5 +1,7 @@
 <template>
   <el-config-provider :locale="elementLocale" :zIndex="2000">
+    <mobileCoda v-if="isMobile" />
+    <template v-else>
     <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染。 -->
     <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || choosing">
       <router-view v-if="!onCoda || workspaceInBackground" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
@@ -46,14 +48,15 @@
       </div>
       <template #footer>
         <el-button @click="installFailureVisible = false">稍后</el-button>
-        <el-button tag="a" type="primary" :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <el-button v-if="installFailure.downloadUrl" tag="a" type="primary" :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
       </template>
     </el-dialog>
+    </template>
   </el-config-provider>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
 import { ElMessage, useZIndex } from "element-plus";
 import { IconAlertTriangle } from "@tabler/icons-vue";
 import { useRoute } from "vue-router";
@@ -67,16 +70,17 @@ import { desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/de
 import { useMcpControl } from "@/lib/mcpControl";
 import { modeChosen, workRoute } from "@/lib/appMode";
 import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
-import botMode from "@/components/bot/botMode.vue";
-import modeSwitch from "@/components/bot/modeSwitch.vue";
-import modeChooser from "@/components/bot/modeChooser.vue";
 import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
-import ffmpegRequired from "@/components/settings/ffmpegRequired.vue";
-import updateBox from "@/components/updateBox.vue";
 import updateNotes from "@/components/updateBox.md?raw";
 import "element-plus/theme-chalk/dark/css-vars.css";
 
-useMcpControl();
+const mobileCoda = defineAsyncComponent(() => import("@/components/mobile/mobileCoda.vue"));
+const botMode = defineAsyncComponent(() => import("@/components/bot/botMode.vue"));
+const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitch.vue"));
+const modeChooser = defineAsyncComponent(() => import("@/components/bot/modeChooser.vue"));
+const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
+const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
+if (!isMobile) useMcpControl();
 
 // 本设备还没选过模式时，先左右分屏选模式。
 const route = useRoute();
@@ -166,8 +170,7 @@ watchEffect(() => document.documentElement.style.setProperty("--markdown-tooltip
 
 watchEffect(() => {
   if (!isMobile) return;
-  // ACT: 使用 WebView 视口缩放，保持工作台触摸坐标和弹出层在同一坐标系。
-  document.querySelector('meta[name="viewport"]')?.setAttribute("content", `width=device-width, initial-scale=${uiSettings.value.mobileScale / 100}`);
+  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content");
 });
 
 watchEffect(() => {
@@ -184,7 +187,7 @@ watchEffect(() => {
 
 <style lang="scss">
 html {
-  --windowInsetTop: 0px;
+  --windowInsetTop: env(safe-area-inset-top, 0px);
   --windowInsetLeft: 0px;
   background-color: var(--uiBgCanvas);
   color: var(--uiTextPrimary);

@@ -500,7 +500,7 @@
     function start() {
       cancelAnimationFrame(raf);
       raf = 0;
-      if (destroyed || gl.isContextLost()) return;
+      if (destroyed || document.hidden || gl.isContextLost()) return;
       if (reduceMotion.matches) { still(); return; }
       lastFrame = performance.now();
       raf = requestAnimationFrame(frame);
@@ -550,7 +550,10 @@
     }
 
     function onLeave() { lastTrail = null; }
-    function onVisible() { if (!document.hidden) wake(); }
+    function onVisible() {
+      if (document.hidden) { cancelAnimationFrame(raf); raf = 0; }
+      else wake();
+    }
 
     var resizeObs = new ResizeObserver(function () {
       if (gl.isContextLost()) return;

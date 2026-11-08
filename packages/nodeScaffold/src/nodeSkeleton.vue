@@ -34,6 +34,9 @@
       @visibleChange="onMenuVisibleChange">
       <template #dropdown>
         <el-dropdown-menu class="nodeContextMenu">
+          <el-dropdown-item command="rename" :icon="IconPencil">重命名节点</el-dropdown-item>
+          <el-dropdown-item command="refresh" :icon="IconRefresh" :disabled="loading || reloading || !reloadRemoteNode">刷新节点</el-dropdown-item>
+          <el-dropdown-item v-if="!documentTarget && fullscreenVisible && downloadUrl" command="preview" :icon="IconMaximize">全屏预览</el-dropdown-item>
           <el-dropdown-item v-if="assetOutputs.length && saveNodeToAssets" command="saveAsset" :icon="IconFolderPlus">保存到素材库</el-dropdown-item>
           <el-dropdown-item :divided="!!(assetOutputs.length && saveNodeToAssets)" command="copy" :icon="IconCopy">复制节点</el-dropdown-item>
           <el-dropdown-item command="duplicate" :icon="IconCopyPlus">创建副本</el-dropdown-item>
@@ -171,6 +174,7 @@
         {{ label }}
       </span>
       <div v-if="!readOnly" class="nodeActions nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
+        <el-button class="touchNodeMenu" :icon="IconDots" text aria-label="节点操作" @click.stop="openMenu" />
         <el-button
           :icon="IconRefresh"
           :loading="loading || reloading"
@@ -258,6 +262,8 @@ import {
   IconPalette,
   IconChevronRight,
   IconCheck,
+  IconDots,
+  IconPencil,
 } from "@tabler/icons-vue";
 import { ElCard, ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElPopover, ElMessage } from "element-plus";
 import type { DropdownInstance } from "element-plus";
@@ -698,6 +704,9 @@ const assetOutputs = computed(() =>
 
 async function handleCommand(command: string) {
   if (props.readOnly) return;
+  if (command === "rename") { editLabel(); return; }
+  if (command === "refresh") { await reloadNode(); return; }
+  if (command === "preview") { openViewer(); return; }
   if (command === "colorMenu") {
     colorMenuVisible.value = !colorMenuVisible.value;
     return;
@@ -1048,6 +1057,18 @@ watch(
         margin: 0;
         padding: 0;
         border-radius: var(--uiRadiusSm);
+      }
+      .touchNodeMenu { display: none; }
+    }
+  }
+
+  @media (pointer: coarse) {
+    .titleBar {
+      min-height: 44px;
+      .nodeActions {
+        visibility: visible;
+        .el-button { display: none; }
+        .touchNodeMenu { display: inline-flex; width: 40px; height: 40px; border-radius: var(--uiRadiusFull); }
       }
     }
   }

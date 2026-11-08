@@ -8,7 +8,7 @@ on:
         description: 构建平台
         type: choice
         default: windowsX64
-        options: [windowsX64, macArm64, macX64, androidArm64, all]
+        options: [windowsX64, macArm64, linuxX64, androidArm64, all]
       ref:
         description: 代码分支、标签或提交；签名构建要求与所选工作流版本为同一提交
         type: string
@@ -101,7 +101,7 @@ jobs:
           const targets = [
             { target: "windowsX64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/desktop/releases" },
             { target: "macArm64", os: "macos-15", platform: "darwin", arch: "arm64", releaseFolder: "build/desktop/releases/macArm64" },
-            { target: "macX64", os: "macos-15-intel", platform: "darwin", arch: "x64", releaseFolder: "build/desktop/releases/macX64" },
+            { target: "linuxX64", os: "ubuntu-24.04", platform: "linux", arch: "x64", releaseFolder: "build/desktop/releases/linuxX64" },
             { target: "androidArm64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/mobile/releases" },
           ];
           const selected = process.env.buildTarget || "all";
@@ -126,8 +126,8 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       appVersion: ${{ needs.prepare.outputs.version }}
-      releaseMode: ${{ (inputs.generatePatch && !contains(needs.prepare.outputs.version, '-')) && '--auto' || '--initial' }}
-      macCodesign: ${{ matrix.target == 'macArm64' && '1' || '0' }}
+      releaseMode: ${{ inputs.generatePatch && '--auto' || '--initial' }}
+      macCodesign: ${{ matrix.target == 'macArm64' && secrets.MACOS_CERTIFICATE_BASE64 != '' && '1' || '0' }}
       CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN }}
       CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN }}
       CODA_DESKTOP_WORKBENCH_ORIGIN: ${{ vars.CODA_DESKTOP_WORKBENCH_ORIGIN }}
@@ -174,15 +174,8 @@ jobs:
         run: cargo install wasm-bindgen-cli --version 0.2.105 --locked
       - name: 安装依赖
         run: bun install --frozen-lockfile
-      - name: 安装 Intel Mac 兼容 SDK
-        if: matrix.target == 'macX64'
-        working-directory: compat/macIntel
-        run: bun install --frozen-lockfile
-      - name: 编译 macOS 13 Intel 原生 SDK
-        if: matrix.target == 'macX64'
-        run: bun compat/macIntel/prepareNative.ts
       - name: 准备 Electrobun SDK
-        if: matrix.target != 'macX64' && matrix.target != 'androidArm64'
+        if: matrix.target != 'androidArm64'
         run: bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
       - name: 准备 macOS ARM 安装器
         if: matrix.target == 'macArm64'
@@ -203,6 +196,14 @@ jobs:
         # ACT: 使用原生环境，避免 Git Bash 的 GNU tar 将 Windows 盘符识别为远程主机。
         shell: pwsh
         run: bun run release:desktop "$env:appVersion" "$env:releaseMode"
+      - name: 安装 Linux 桌面构建系统依赖
+        if: matrix.target == 'linuxX64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev dpkg-dev zstd
+      - name: 构建 Linux 安装包及更新文件
+        if: matrix.target == 'linuxX64'
+        run: bun run release:desktop "$appVersion" "$releaseMode"
       - name: 准备 Android Bun、GeckoView 与构建依赖
         if: matrix.target == 'androidArm64'
         shell: pwsh
@@ -214,7 +215,7 @@ jobs:
           androidRelease: ${{ inputs.androidRelease && '1' || '0' }}
         run: bun run --cwd apps/desktop/mobile build
       - name: 准备 ARM 签名与公证凭据
-        if: matrix.target == 'macArm64'
+        if: matrix.target == 'macArm64' && env.macCodesign == '1'
         id: signing
         env:
           certificateBase64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
@@ -266,7 +267,7 @@ jobs:
           printf 'identity=%s\n' "$identity" >> "$GITHUB_OUTPUT"
           printf 'notarizationKeyPath=%s\n' "$notarizationKeyPath" >> "$GITHUB_OUTPUT"
       - name: 为 Apple 公证票据网络错误启用有限重试
-        if: matrix.target == 'macArm64'
+        if: matrix.target == 'macArm64' && env.macCodesign == '1'
         run: |
           bun -e '
           import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "@coda/file";
@@ -283,12 +284,12 @@ jobs:
         if: runner.os == 'macOS'
         env:
           ELECTROBUN_DEVELOPER_ID: ${{ steps.signing.outputs.identity }}
-          ELECTROBUN_APPLEAPIKEY: ${{ matrix.target == 'macArm64' && secrets.MACOS_NOTARIZATION_KEY_ID || '' }}
-          ELECTROBUN_APPLEAPIISSUER: ${{ matrix.target == 'macArm64' && secrets.MACOS_NOTARIZATION_ISSUER_ID || '' }}
+          ELECTROBUN_APPLEAPIKEY: ${{ matrix.target == 'macArm64' && env.macCodesign == '1' && secrets.MACOS_NOTARIZATION_KEY_ID || '' }}
+          ELECTROBUN_APPLEAPIISSUER: ${{ matrix.target == 'macArm64' && env.macCodesign == '1' && secrets.MACOS_NOTARIZATION_ISSUER_ID || '' }}
           ELECTROBUN_APPLEAPIKEYPATH: ${{ steps.signing.outputs.notarizationKeyPath }}
         run: bun run release:desktop "$appVersion" "$releaseMode"
       - name: 清理 ARM 签名与公证凭据
-        if: always() && matrix.target == 'macArm64'
+        if: always() && matrix.target == 'macArm64' && env.macCodesign == '1'
         run: |
           rm -f "$RUNNER_TEMP/codaSigning.p12" "$RUNNER_TEMP/codaNotarization.p8"
           keychainPath="$RUNNER_TEMP/codaSigning.keychain-db"
@@ -321,7 +322,7 @@ jobs:
           await write(join(process.env.inspectionDirectory, "app.tar"), Bun.zstdDecompressSync(await file(join(directory, archives[0])).arrayBuffer()));
           '
           tar -xf "$inspectionDirectory/app.tar" -C "$inspectionDirectory"
-          app="$inspectionDirectory/coda.app"
+          app="$inspectionDirectory/Coda Bot.app"
           test -s "$app/Contents/Resources/app/bun/index.js"
           test -x "$app/Contents/MacOS/bun"
           verifyMacArtifact "$app"
@@ -332,8 +333,8 @@ jobs:
             verifyMacArtifact "$dmg"
             hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mountDirectory"
             trap 'hdiutil detach "$mountDirectory"' EXIT
-            test -x "$mountDirectory/coda.app/Contents/MacOS/launcher"
-            verifyMacArtifact "$mountDirectory/coda.app"
+            test -x "$mountDirectory/Coda Bot.app/Contents/MacOS/launcher"
+            verifyMacArtifact "$mountDirectory/Coda Bot.app"
             hdiutil detach "$mountDirectory"
             trap - EXIT
           done

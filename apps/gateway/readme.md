@@ -46,7 +46,7 @@
 
 - 所有在线模型调用必须经 `/v1` 网关实时查库核验 `sid`、用户状态与模型权益并预扣积分，不使用缓存放行计费请求（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../AGENTS.md#三租户身份与-cloud-sso)）。
 - 网关须在 SSO 完成初始化后启动，Host/Origin 校验直接比对配置中的 `CODA_GATEWAY_ORIGIN`（未设置时与 `CODA_SSO_ORIGIN` 同源，不得与站点 Origin 相同），不信任未经验证的转发头（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../AGENTS.md#三租户身份与-cloud-sso)）。
-- 线上网关域名为 `https://gateway.toneagent.app`（见 [`AGENTS.md` 本地测试与桌面落地](../../AGENTS.md#本地测试与桌面落地)）。
+- 线上网关域名为 `https://gateway.codabot.app`（见 [`AGENTS.md` 本地测试与桌面落地](../../AGENTS.md#本地测试与桌面落地)）。
 
 ## 相关文档
 

@@ -314,6 +314,18 @@ export function createSessionAccess({
     return { session: { ...stored, profile: live.profile, tenant: claims.tenant }, entitlement: shapeSiteEntitlement(entry, live.entitlement) };
   }
 
+  async function resolveSiteApiKey(
+    session: IdentitySession & { tenant?: TenantId },
+    input: { modelId: string; group?: string },
+  ): Promise<string> {
+    const tenant = session.tenant ?? resolveTenantByIssuer(session.profile.issuer);
+    const entry = sites.sites.find(item => item.id === tenant);
+    if (entry?.identityProvider.resolveGroupApiKey && session.credentials.siteUserId !== undefined) {
+      return entry.identityProvider.resolveGroupApiKey(session.credentials, input);
+    }
+    return session.credentials.apiKey ?? session.credentials.accessToken;
+  }
+
   return {
     store,
     resolveTenantByIssuer,
@@ -322,6 +334,7 @@ export function createSessionAccess({
     authenticateAccessSession,
     entitlement,
     authorizeSiteAccess,
+    resolveSiteApiKey,
   };
 }
 

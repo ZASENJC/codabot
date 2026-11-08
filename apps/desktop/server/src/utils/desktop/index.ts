@@ -85,9 +85,9 @@ function configuredUrl(value: string | undefined) {
 const officialUpdateUrl = () => configuredUrl(process.env.CODA_DESKTOP_UPDATE_URL ?? process.env.codaUpdateUrl);
 const githubUpdateUrl = () => configuredUrl(process.env.CODA_DESKTOP_UPDATE_GITHUB_URL ?? process.env.codaUpdateGithubUrl);
 
-// GitHub 备源同时是人工下载入口：releases/latest/download 对应的发布页为 releases/latest。
+// GitHub 备源配置时指向其发布页，否则回退到官网下载区。
 function getDownloadPageUrl() {
-  return githubUpdateUrl().replace(/\/releases\/latest\/download\/?$/, "/releases/latest");
+  return githubUpdateUrl().replace(/\/releases\/latest\/download\/?$/, "/releases/latest") || "https://codabot.app/#download";
 }
 
 // key 标识用户所选的更新源；urls 为按顺序尝试的目录，只有“自动选择”会有多个。
@@ -163,7 +163,7 @@ export async function getDesktopUpdate(req: Request): Promise<updateSnapshot> {
   const state = getDesktopState(req);
   const local = await updater.getLocalInfo();
   const { version, channel, hash } = local;
-  // ACT: Intel 1.18.1 首次检查前没有状态，旧清单也可能缺少状态字段。
+  // ACT: 首次检查前没有更新状态。
   const update = updater.updateInfo();
   const source = getUpdateSource();
   const validUpdate = state.checkedSource === source.key;

@@ -1,11 +1,13 @@
 import { z } from "zod";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { mkdir } from "@coda/file";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
-import { botTools } from "@coda/bot";
+import { botSharedDirectory, botTools, summarizeBotProgress } from "@coda/bot";
 import { getAgentSession, type AgentRelay } from "@/agent";
 import { listBots, type BotSummary } from "@/utils/bot/bots";
 import { botFileSchema, removeBotTimer, saveBotTimer, scheduleSchema, timerSchema } from "@/utils/bot/registry";
+import { copyWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
 
 export type BotCollabOptions = {
   home: string;
@@ -28,6 +30,11 @@ const readSchema = z.strictObject({
   before: z.number().int().min(0).optional().describe("翻页：只读这个序号之前的消息，取上次返回的 before；不传时从最新一条往前读"),
 });
 const messageSchema = z.strictObject({ bot: botParameter, message: z.string().trim().min(1).max(8000).describe("发给对方的完整消息：说清背景、要它做什么、需要返回什么") });
+const copySchema = z.strictObject({
+  fromBot: z.string().trim().min(1).max(128).describe("源 Coda 的 file 或 storeId（cd-<uuid>），取自 listBots"),
+  sourcePath: z.string().trim().min(1).max(1024).describe("源 Coda 专属文件夹内的相对路径"),
+  targetPath: z.string().trim().min(1).max(1024).optional().describe("复制到你自己的专属文件夹或 shared/ 下的相对路径；留空时使用原文件名，不覆盖已有文件"),
+});
 const routineSchema = z.strictObject({
   action: z.enum(["list", "save", "remove"]).describe("list 查看；save 新增或修改（修改时传 id）；remove 删除"),
   id: timerSchema.shape.id.optional(),
@@ -73,8 +80,8 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
     {
       name: botTools.list,
       label: "其他 Coda",
-      description: "列出用户的其他 Coda 与群聊：名称、file、最近一条消息和是否正在回复。",
-      promptSnippet: "看看用户还有哪些 Coda。",
+      description: "列出用户的其他 Coda 与群聊：名称、file、专属文件夹 storeId（cd-<uuid>）、最近一条消息和是否正在回复。",
+      promptSnippet: "看看用户还有哪些 Coda 及其 storeId。",
       parameters: parameters(z.strictObject({})),
       async execute() {
         const all = await listBots(options.home);
@@ -85,7 +92,7 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           routines: bot.timers.map(timer => ({ title: timer.title, schedule: timer.schedule, enabled: timer.enabled, lastRunAt: timer.lastRunAt })),
         } : {};
         return result({ bots: bots.map(bot => ({
-          name: bot.name, file: bot.file, group: Boolean(bot.members), preview: bot.preview, modified: bot.modified, running: bot.running, ...overview(bot),
+          name: bot.name, file: bot.file, storeId: bot.storeId, group: Boolean(bot.members), preview: bot.preview, modified: bot.modified, running: bot.running, ...overview(bot),
         })) });
       },
     },
@@ -138,14 +145,77 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         const details = { bot: bot.name, file: bot.file, group };
         onUpdate?.(result(details));
         let toolId = "";
+        let status = "";
+        let progress = "";
+        const thinkingBlocks = new Map<string, string>();
+        const publishProgress = () => {
+          onUpdate?.(result({ ...details, ...(status ? { status } : {}), ...(progress ? { progress } : {}) }));
+        };
         const reply = await options.runBot(bot.file, {
           kind: group ? "group" : "bot", name: self.name, file: self.file, content: args.message,
         }, signal, event => {
-          if (event.type !== "tool" || event.tool.status !== "running" || !event.tool.name || event.tool.id === toolId) return;
-          toolId = event.tool.id;
-          onUpdate?.(result({ ...details, status: event.tool.name }));
+          if (event.type === "thinking") {
+            const current = event.content ?? (thinkingBlocks.get(event.blockId) ?? "") + (event.delta ?? "");
+            thinkingBlocks.set(event.blockId, current);
+            const nextProgress = summarizeBotProgress(current);
+            if (nextProgress && nextProgress !== progress) {
+              progress = nextProgress;
+              publishProgress();
+            }
+            return;
+          }
+          if (event.type !== "tool") return;
+          if (event.tool.status === "running" && event.tool.name) {
+            if (event.tool.id === toolId && event.tool.name === status) return;
+            toolId = event.tool.id;
+            status = event.tool.name;
+            publishProgress();
+          } else if (event.tool.id === toolId && status) {
+            status = "";
+            publishProgress();
+          }
         });
         return result({ ...details, reply: reply.text });
+      },
+    },
+    {
+      name: botTools.copy,
+      label: "复制 Coda 文件",
+      description: "把另一个 Coda 专属文件夹（cd-<uuid>）里的文件或子文件夹复制到你自己的专属文件夹或顶层 shared/ 共享目录中（不覆盖已有文件）。只读查看对方文件可直接用 read 或 ls。",
+      promptSnippet: "将其他 Coda 专属文件夹里的文件复制到自己的文件夹或 shared/。",
+      parameters: parameters(copySchema),
+      executionMode: "sequential",
+      async execute(_id, params) {
+        const args = copySchema.parse(params);
+        const all = await listBots(options.home);
+        const sourceBot = all.find(item => item.file === args.fromBot || item.storeId.toLowerCase() === args.fromBot.toLowerCase());
+        if (!sourceBot) throw new Error("找不到源 Coda，请先用 listBots 确认 file 或 storeId");
+        if (sourceBot.file === self.file) throw new Error("不能从自己的文件夹复制，请直接操作当前文件夹");
+        const sourceRoot = join(options.home, sourceBot.storeId);
+        const { path: source } = await resolveWorkspacePath(sourceRoot, args.sourcePath);
+        protectWorkspaceRoot(sourceRoot, source);
+        const rawTarget = (args.targetPath ?? basename(source)).replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+        const toShared = rawTarget.startsWith(`${botSharedDirectory}/`) || rawTarget.startsWith(`../${botSharedDirectory}/`);
+        const targetRoot = join(options.home, toShared ? botSharedDirectory : self.storeId);
+        const cleanTarget = toShared
+          ? rawTarget.replace(/^(?:\.\.\/)?shared\/+/, "")
+          : rawTarget.toLowerCase().startsWith(`${self.storeId.toLowerCase()}/`) ? rawTarget.slice(self.storeId.length + 1) : rawTarget;
+        if (!cleanTarget) throw new Error("请指定有效的目标文件名或相对路径");
+        const { path: destination } = await resolveWorkspacePath(targetRoot, cleanTarget, true);
+        protectWorkspaceRoot(targetRoot, destination);
+        await mkdir(dirname(destination), { recursive: true });
+        const release = lockWorkspaceFiles([source, destination]);
+        try {
+          await copyWorkspaceFile(source, destination);
+        } finally {
+          release();
+        }
+        return result({
+          fromBot: sourceBot.name,
+          storeId: sourceBot.storeId,
+          sourcePath: relative(sourceRoot, source).replaceAll("\\", "/"),
+          targetPath: relative(options.home, destination).replaceAll("\\", "/"),
+        });
       },
     },
     {

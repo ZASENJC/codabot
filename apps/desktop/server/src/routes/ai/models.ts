@@ -4,10 +4,10 @@ import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
 import u from "@/utils";
 
-const schema = z.strictObject({ siteId: z.enum(["coda", "siteA", "siteB"]) });
+const schema = z.strictObject({ siteId: z.enum(["coda", "siteA", "siteB"]).optional() });
 
 export default Router().get("/", validateFields(schema.shape, "query"), async (req, res) => {
   u.desktopAccount.guard(req);
-  const { siteId } = schema.parse(req.query);
+  const siteId = u.mobileLink.isMobileLinkRequest(req) || u.mobileLink.isCloudRelayRequest(req) ? undefined : schema.parse(req.query).siteId;
   res.json(success(await u.desktopAi.listDesktopAiModels(siteId)));
 });

@@ -37,7 +37,7 @@ async function readSignature(url: URL): Promise<desktopReleaseSignature> {
 // 签名声明是唯一可信的发布信息；清单只用于驱动 SDK，必须与声明逐项一致。
 export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
   const keys = getPublicKeys();
-  const platform = process.platform === "win32" ? "win" : "macos";
+  const platform = process.platform === "win32" ? "win" : process.platform === "darwin" ? "macos" : "linux";
   const url = new URL(`${local.channel}-${platform}-${process.arch}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
   url.searchParams.set("transaction", crypto.randomUUID());
   const { payload, signature } = await readSignature(url);

@@ -16,7 +16,7 @@
         </div>
       </div>
       <div class="settingRowControl">
-        <el-button v-if="isMobile" tag="a" type="primary" :href="`${repositoryUrl}/releases/latest`" target="_blank" rel="noopener noreferrer">
+        <el-button v-if="isMobile" tag="a" type="primary" :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">
           前往 GitHub 更新
         </el-button>
         <template v-else>
@@ -109,8 +109,8 @@
       </div>
       <template #footer>
         <el-button @click="resultVisible = false">关闭</el-button>
-        <el-button v-if="updateError && !snapshot?.installFailure && !updateInProgress" tag="a" :href="`${repositoryUrl}/releases/latest`" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
-        <el-button v-if="snapshot?.installFailure" tag="a" type="primary" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <el-button v-if="updateError && !snapshot?.installFailure && !updateInProgress" tag="a" :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <el-button v-if="snapshot?.installFailure?.downloadUrl" tag="a" type="primary" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
         <el-button v-else-if="snapshot?.updating && !working" type="primary" @click="runUpdate('read')">重新读取状态</el-button>
         <el-button
           v-else-if="snapshot?.canUpdate && snapshot.updateAvailable"
@@ -155,7 +155,7 @@ import {
   runDesktopUpdate,
 } from "@/stores/desktopUpdate";
 
-const repositoryUrl = "https://github.com/ZASENJC/codabot";
+const downloadPageUrl = computed(() => snapshot.value?.installFailure?.downloadUrl || "https://codabot.app/#download");
 const clientBuild = ref<{ version: string; channel: string }>();
 const currentVersion = computed(() => isDesktop && isRemoteConnection
   ? clientBuild.value?.version || "" : snapshot.value?.version || import.meta.env.appVersion);

@@ -165,6 +165,26 @@ const relayTokenSchema = z.object({
 type RelayTokenRecord = z.infer<typeof relayTokenSchema>;
 const relayTokenPageSchema = z.object({ total: z.number().int().nonnegative(), items: z.array(relayTokenSchema) });
 const relayTokenKeySchema = z.object({ key: z.string().regex(/^[A-Za-z0-9]{48}$/) });
+const siteTokenItemSchema = z.object({
+  id: z.number().int().positive(),
+  name: z.string().max(256).nullish(),
+  key: z.string().max(256).nullish(),
+  status: z.number().int(),
+  expired_time: z.number().int(),
+  remain_quota: z.number().int().nullish(),
+  unlimited_quota: z.boolean().nullish(),
+  model_limits_enabled: z.boolean().nullish(),
+  model_limits: z.string().max(16384).nullish(),
+  allow_ips: z.string().max(16384).nullish(),
+  group: z.string().max(256).nullish(),
+  groups: z.array(z.string().max(256)).nullish(),
+});
+type SiteTokenItem = z.infer<typeof siteTokenItemSchema>;
+const siteTokenListSchema = z.union([
+  z.object({ items: z.array(siteTokenItemSchema) }),
+  z.array(siteTokenItemSchema).transform(items => ({ items })),
+]);
+const siteTokenKeySchema = z.object({ key: z.string().regex(/^(?:sk-)?[A-Za-z0-9_-]{16,256}$/) });
 // 任务名必须可精确搜索：NewAPI 的 search 是 LIKE 匹配，禁用通配符与空白。
 const relayTokenNamePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,49}$/;
 
@@ -846,10 +866,124 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     });
   }
 
+  // 缓存在进程内存中：同一站点令牌 ID 的完整 sk- 密钥不会改变，避免重复触发上游 /api/token/:id/key 的严格频控。
+  const tokenKeyCache = new Map<string, string>();
+
+  function rememberTokenKey(cacheKey: string, fullKey: string) {
+    if (tokenKeyCache.size >= 512 && !tokenKeyCache.has(cacheKey)) {
+      const oldest = tokenKeyCache.keys().next().value;
+      if (oldest !== undefined) tokenKeyCache.delete(oldest);
+    }
+    tokenKeyCache.set(cacheKey, fullKey);
+  }
+
+  function bridgedKeyMatchesItem(bridgedApiKey: string | undefined, itemKey: string | null | undefined): boolean {
+    if (!bridgedApiKey || !itemKey) return false;
+    const rawBridged = bridgedApiKey.replace(/^sk-/, "");
+    const maskedBridged = rawBridged.length > 8 ? `${rawBridged.slice(0, 4)}**********${rawBridged.slice(-4)}` : "";
+    return itemKey === rawBridged || itemKey === bridgedApiKey || (Boolean(maskedBridged) && itemKey === maskedBridged);
+  }
+
+  function matchesSiteGroupToken(item: SiteTokenItem, targetGroup: string, modelId: string): boolean {
+    if (item.status !== 1) return false;
+    if (item.expired_time !== -1 && item.expired_time * 1000 <= Date.now() + 60_000) return false;
+    if (item.unlimited_quota !== true && (typeof item.remain_quota !== "number" || item.remain_quota <= 0)) return false;
+    if (typeof item.allow_ips === "string" && item.allow_ips.trim().length > 0) return false;
+    if (item.model_limits_enabled === true) {
+      const allowed = (item.model_limits ?? "").split(",").map(s => s.trim()).filter(Boolean);
+      if (!allowed.includes(modelId)) return false;
+    }
+    if (!targetGroup) return true;
+    const groups = Array.isArray(item.groups) && item.groups.length > 0
+      ? item.groups.map(g => g.trim()).filter(Boolean)
+      : (item.group?.trim() ? [item.group.trim()] : []);
+    return groups.length === 1 && groups[0] === targetGroup;
+  }
+
+  async function readFullSiteTokenKey(credentials: IdentityCredentials, userScope: string, item: SiteTokenItem): Promise<string> {
+    const cacheKey = `${userScope}:${item.id}`;
+    const cached = tokenKeyCache.get(cacheKey);
+    if (cached) return cached;
+    if (credentials.apiKey && bridgedKeyMatchesItem(credentials.apiKey, item.key)) {
+      const normalized = credentials.apiKey.startsWith("sk-") ? credentials.apiKey : `sk-${credentials.apiKey}`;
+      rememberTokenKey(cacheKey, normalized);
+      return normalized;
+    }
+    const { data } = await request(`/api/token/${item.id}/key`, { credentials, method: "POST" });
+    const parsed = parse(siteTokenKeySchema, data);
+    const fullKey = parsed.key.startsWith("sk-") ? parsed.key : `sk-${parsed.key}`;
+    rememberTokenKey(cacheKey, fullKey);
+    return fullKey;
+  }
+
+  // 仅支持 sk- 令牌访问 /v1 的站点（如 XPeach）：用系统 accessToken 在 /api/token 按模型所属分组查找或创建对应 sk- 令牌。
+  async function resolveGroupApiKey(
+    credentials: IdentityCredentials,
+    input: { group?: string; modelId: string },
+  ): Promise<string> {
+    const targetGroup = input.group?.trim() ?? "";
+    const modelId = input.modelId.trim();
+    const userScope = String(credentials.siteUserId ?? credentials.accessToken);
+    return serialize(`groupKey:${userScope}`, async () => {
+      const { data } = await request("/api/token/?p=1&size=100", { credentials });
+      const items = parse(siteTokenListSchema, data).items;
+      const hasKnownKey = (item: SiteTokenItem) =>
+        tokenKeyCache.has(`${userScope}:${item.id}`) || bridgedKeyMatchesItem(credentials.apiKey, item.key);
+      const matching = items
+        .filter(item => matchesSiteGroupToken(item, targetGroup, modelId))
+        .sort((left, right) => {
+          const score = (t: SiteTokenItem) =>
+            (hasKnownKey(t) ? 8 : 0) +
+            ((t.name ?? "").startsWith("coda:") ? 4 : 0) +
+            (t.model_limits_enabled !== true ? 2 : 0) +
+            (t.unlimited_quota === true && t.expired_time === -1 ? 1 : 0);
+          return score(right) - score(left) || right.id - left.id;
+        });
+      if (matching[0]) {
+        return readFullSiteTokenKey(credentials, userScope, matching[0]);
+      }
+
+      const tokenName = (targetGroup ? `coda:${targetGroup}` : "coda").slice(0, 50);
+      const tokenBody = {
+        name: tokenName,
+        expired_time: -1,
+        remain_quota: 0,
+        unlimited_quota: true,
+        model_limits_enabled: false,
+        model_limits: "",
+        cross_group_retry: false,
+        ...(targetGroup ? { group: targetGroup, groups: [targetGroup] } : {}),
+      };
+      let targetToken: SiteTokenItem | undefined;
+      try {
+        const created = await request("/api/token/", { credentials, failureStatus: 400, body: tokenBody });
+        const parsedCreated = siteTokenItemSchema.safeParse(created.data);
+        if (parsedCreated.success) targetToken = parsedCreated.data;
+      } catch (error) {
+        const codaExisting = items.find(item => (item.name ?? "").startsWith("coda"));
+        if (!codaExisting) throw error;
+        const updated = await request("/api/token/", {
+          credentials,
+          method: "PUT",
+          failureStatus: 400,
+          body: { id: codaExisting.id, status: 1, ...tokenBody },
+        });
+        const parsedUpdated = siteTokenItemSchema.safeParse(updated.data);
+        targetToken = parsedUpdated.success ? parsedUpdated.data : { ...codaExisting, status: 1, ...tokenBody };
+      }
+      if (!targetToken) {
+        const refreshed = parse(siteTokenListSchema, (await request("/api/token/?p=1&size=100", { credentials })).data).items;
+        targetToken = refreshed.find(item => matchesSiteGroupToken(item, targetGroup, modelId));
+      }
+      if (!targetToken) throw relayFailure("站点未能创建对应分组的访问密钥", 502);
+      return readFullSiteTokenKey(credentials, userScope, targetToken);
+    });
+  }
+
   // 上游单次请求：返回原始状态与业务结果，不把业务失败折叠成统一语义；调用方自行决定是否可幂等处理。
   // 只有 2xx 才要求约定 envelope；非 2xx 一律保留真实 HTTP 状态，空 body 或非 JSON 不得覆盖。
   async function send(path: string, { body, credentials, turnstileToken, method }: {
-    body?: unknown; credentials?: IdentityCredentials; turnstileToken?: string; method?: "GET" | "POST" | "DELETE";
+    body?: unknown; credentials?: IdentityCredentials; turnstileToken?: string; method?: "GET" | "POST" | "PUT" | "DELETE";
   } = {}) {
     const httpMethod = method ?? (body === undefined ? "GET" : "POST");
     const target = new URL(path, issuer);
@@ -896,7 +1030,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
   }
 
   async function request(path: string, { body, credentials, turnstileToken, failureStatus = 401, method }: {
-    body?: unknown; credentials?: IdentityCredentials; turnstileToken?: string; failureStatus?: number; method?: "GET" | "POST" | "DELETE";
+    body?: unknown; credentials?: IdentityCredentials; turnstileToken?: string; failureStatus?: number; method?: "GET" | "POST" | "PUT" | "DELETE";
   } = {}) {
     const result = await send(path, { body, credentials, turnstileToken, method });
     // 限流等错误上游可能返回空 body，先看 HTTP 状态，避免被误判成响应结构无效。
@@ -1086,5 +1220,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     createRelayToken,
     revokeRelayToken,
     revokeRelayTokensByName,
+    resolveGroupApiKey,
   };
 }
