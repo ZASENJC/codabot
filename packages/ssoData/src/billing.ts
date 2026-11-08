@@ -300,12 +300,14 @@ export function createSsoBilling(database: SsoDatabase) {
     const channelMap = new Map<string, LockedChannel>();
     const catalogMap = new Map<string, LockedCatalog>();
 
-    if (candidateChannels.length > 0) {
+    // ACT: 逐个按升序加锁，而非 ANY(${candidateChannels}::uuid[])。
+    // Bun SQL 在部分版本把单元素数组序列化成标量串，Postgres 报 malformed array literal；
+    // candidateChannels 已按 id 升序去重，逐条等值加锁保持同一锁序、避开数组绑定。
+    for (const channelId of candidateChannels) {
       const chRows = await tx`
         SELECT "id", "baseUrl", "downloadOrigins", "enabled"
         FROM "channels"
-        WHERE "id" = ANY(${candidateChannels}::uuid[])
-        ORDER BY "id" ASC
+        WHERE "id" = ${channelId}::uuid
         FOR SHARE
       ` as LockedChannel[];
       for (const ch of chRows) channelMap.set(ch.id.toLowerCase(), ch);
@@ -313,8 +315,7 @@ export function createSsoBilling(database: SsoDatabase) {
       const ccRows = await tx`
         SELECT "channelId", "sourceRevision"::text AS "sourceRevision", "syncStatus", "lastSuccessAt"
         FROM "channelCatalogs"
-        WHERE "channelId" = ANY(${candidateChannels}::uuid[])
-        ORDER BY "channelId" ASC
+        WHERE "channelId" = ${channelId}::uuid
         FOR SHARE
       ` as LockedCatalog[];
       for (const cc of ccRows) catalogMap.set(cc.channelId.toLowerCase(), cc);
