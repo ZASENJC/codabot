@@ -367,7 +367,62 @@ async function start() {
         user32.close();
       });
     }
+    let overlayWindow: BrowserWindow | undefined;
+    function openOverlayWindow(url: string, title = "大肥鱼桌面伴侣") {
+      if (isClosing) return;
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port) return;
+      if (overlayWindow) {
+        try {
+          if (overlayWindow.webview?.url !== url) {
+            overlayWindow.webview?.loadURL(url);
+          }
+          overlayWindow.show();
+          overlayWindow.setAlwaysOnTop(true);
+          return;
+        } catch {
+          overlayWindow = undefined;
+        }
+      }
+      const { workArea } = Screen.getPrimaryDisplay();
+      const overlayWidth = 384;
+      const overlayHeight = 472;
+      const win = new BrowserWindow({
+        title,
+        url,
+        titleBarStyle: "hidden",
+        transparent: true,
+        styleMask: { Resizable: false, Miniaturizable: false },
+        frame: {
+          width: overlayWidth,
+          height: overlayHeight,
+          x: Math.max(workArea.x + 16, workArea.x + workArea.width - overlayWidth - 24),
+          y: Math.max(workArea.y + 16, workArea.y + workArea.height - overlayHeight - 24),
+        },
+      });
+      win.setAlwaysOnTop(true);
+      win.on("close", () => {
+        if (overlayWindow?.id === win.id) overlayWindow = undefined;
+      });
+      overlayWindow = win;
+    }
+    function closeOverlayWindow() {
+      if (!overlayWindow) return;
+      const win = overlayWindow;
+      overlayWindow = undefined;
+      try { win.close(); } catch { /* ignore */ }
+    }
+    const windowsOverlay = process.platform === "win32"
+      ? (await import("./overlayHost")).default(PATHS.RESOURCES_FOLDER)
+      : undefined;
+    (globalThis as Record<string, unknown>).__codaDesktopOverlayHost = windowsOverlay ?? {
+      openOverlayWindow,
+      closeOverlayWindow,
+    };
     mainWindow.on("close", () => {
+      windowsOverlay?.dispose();
+      closeOverlayWindow();
+      delete (globalThis as Record<string, unknown>).__codaDesktopOverlayHost;
       tray.remove();
       stopBotScheduler();
       void connection.close().catch(error => console.error("设备连接关闭失败：", error));

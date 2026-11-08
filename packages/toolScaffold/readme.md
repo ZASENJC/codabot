@@ -20,11 +20,13 @@
 
 `configRules` 直接使用 `@form-create/element-ui` 的 `Rule[]`，与节点配置使用相同格式；`type`、`field`、`title`、`value`、`props`、`options`、`validate` 等遵循库的原生规则。`field` 对应配置属性，`value` 为默认值。规则以 JSON 写入元数据，最多 100 项，不能包含函数或其它非 JSON 值。前端共用配置弹窗，通过 `<form-create>` 渲染，并使用 `copyRules` 隔离表单修改。插件必须在 `validateConfig` 中校验配置，不能仅依赖前端表单限制。
 
-配置 `components` 时，构建器使用 Vite 编译 Vue 组件，第二行 `/*! codaToolClient:<JSON> */` 保存独立 UMD 代码及 CSS，元数据只保存组件对应的工具名称。组件必须显式导入所用 UI 组件与样式，不依赖 web 自动导入；Vue、Element Plus、Axios 和 form-create 复用 `codaToolHost` 的宿主实例。其余客户端依赖随组件打包，不生成安装包外的资源文件。
+配置 `components` 时，构建器使用 Vite 编译 Vue 组件，第二行 `/*! codaToolClient:<JSON> */` 保存独立 UMD 代码及 CSS，元数据只保存组件对应的工具名称。`config` 是保留名称，不可用作聊天组件键。可用 `configComponent: "src/config.vue"` 声明配置界面，元数据的同名布尔值默认为 false，配置界面不进入 `components` 列表。组件必须显式导入所用 UI 组件与样式，不依赖 web 自动导入；Vue、Element Plus、Axios 和 form-create 复用 `codaToolHost` 的宿主实例。其余客户端依赖随组件打包，不生成安装包外的资源文件。
 
 `/api/tools/renderers` 仅列出已启用的组件映射及内容版本地址，`/api/tools/client` 只下发对应浏览器代码与样式，不执行或暴露服务端入口、配置和密钥。web 使用 `@coda/tools-scaffold/client` 的 `loadToolComponent(tool.name)`，统一向组件传入 `{ tool: ToolCall, directory?: string }`；无组件时展示普通工具消息，加载失败时提示用户停止后重试。历史消息可能只有 `args/result`，组件不能假定一定存在实时交互信息。`askUser` 的回答、跳过和历史展示均由包内 `src/questionCard.vue` 维护，web 不导入该组件。
 
-`createTools(context)` 返回 Pi 的工具定义数组，一个插件可提供多个工具。宿主传入当前工作区 `cwd`、仅属于该工具且已校验的配置 `config`、统一文件能力 `files`，以及 Pi SDK 工具构造函数。不传入应用全局设置或其他工具的配置；工具需要的密钥通过自身配置项填写。工作区文件插件通过宿主方法限制路径；只读模式只注册 `read` 与 `ls`。
+配置组件接收 `modelValue`、`disabled`、`callAction(action, input?)`，通过 `update:modelValue` 更新草稿，宿主保存按钮提交草稿。`callAction` 调用本机 `/api/tools/action`，插件可实现 `manage(action, input, context)` 短时返回，耗时准备留在插件后台。管理上下文只提供该插件的已校验 `config`、`dataDirectory`、请求中断 `signal` 和 `saveConfig(config)`；后者校验并持久化配置，不销毁当前实例。`dispose()` 可用于释放后台资源，保存、禁用、卸载和替换时调用；插件目录 `data/toolData/<name>` 保留。浏览器可通过 `loadToolConfigComponent(pluginName)` 按版本加载配置组件。
+
+`createTools(context)` 返回 Pi 的工具定义数组，一个插件可提供多个工具。全局工具的 `context.dataDirectory` 指向同一个插件专属目录；团队工具可不提供此字段。宿主传入当前工作区 `cwd`、仅属于该工具且已校验的配置 `config`、统一文件能力 `files`，以及 Pi SDK 工具构造函数。不传入应用全局设置或其他工具的配置；工具需要的密钥通过自身配置项填写。工作区文件插件通过宿主方法限制路径；只读模式只注册 `read` 与 `ls`。
 
 `context.files` 提供 `readFile`、`access`、`stat`、`readdir`、`detectImageMimeType`、`writeFile`、`mkdir`、`rename`、`remove` 和 `copyFile`，全部接入宿主的统一文件层。读取方法第二个参数 `readOnly=true` 时额外允许读取全局技能目录；写入始终限制在当前工作区。`writeFile(path, content, exclusive?)` 原子保存，`exclusive=true` 禁止覆盖；`mkdir(path, recursive?)` 和 `remove(path, recursive?)` 默认不递归；`rename` 禁止覆盖已有目标；`copyFile(path, target, exclusive?)` 默认允许覆盖。旧 `resolvePath`、`writeFile` 入口继续保留，新工具使用 `files`，避免直接导入文件 API 或把文件层实现打入插件。已有直接调用系统 API 的旧工具需要更新其源码后重新构建。
 

@@ -33,6 +33,7 @@ export default {
       ...(process.platform === "win32" ? {
         "build/desktop/protocol/startupLauncher.exe": "startupLauncher.exe",
         "build/desktop/protocol/shellJob.exe": "shellJob.exe",
+        "build/desktop/overlay": "overlay",
         "build/desktop/protocol/protocolLauncher.exe": "protocolLauncher.exe",
         "build/desktop/protocol/saveFileDialog.exe": "saveFileDialog.exe",
         "build/desktop/protocol/updateHelper.exe": "updateHelper.exe",

@@ -84,7 +84,8 @@ function toolSummary(tool: AgentToolCall) {
     }
     if (detail) return detail;
   } catch { /* 结果还不是 JSON，用工具自己的文案 */ }
-  return toolLabel(tool.name, "running");
+  const action = tool.args && typeof tool.args === "object" ? (tool.args as { action?: unknown }).action : undefined;
+  return toolLabel(tool.name, "running", typeof action === "string" ? action : undefined);
 }
 
 const summary = computed(() => {

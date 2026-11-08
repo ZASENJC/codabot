@@ -1,0 +1,178 @@
+# 新版本内核、插件与 Bot 架构关系图
+
+依据 2026-11-08 当前工作树整理，根 `package.json` 版本为 `0.0.1-dev.10`，包含工作树中尚未提交的实现。图示描述源码现状，不代表已安装客户端或线上部署版本。
+
+Coda 与 Work 复用同一个 Agent 执行内核。Bot 核心提供身份与策略，宿主负责装配和持久化，插件通过各自的接口提供能力。
+
+## 总体关系
+
+从上到下读：**产品模式 → 共享内核 → 扩展能力**。主图只表示调用关系，注册和权限细节放在下表。
+
+```mermaid
+flowchart TB
+  coda["Coda / Bot<br/>人设 · 权限 · 多 Bot 协作"]
+  work["Work<br/>工作台 · 内置 Agent"]
+  kernel["共享 Agent 内核<br/>模型循环 · 会话 · 上下文 · 流式输出"]
+  tools["工具插件<br/>文件 · 搜索 · 媒体 · 社交"]
+  nodes["节点插件<br/>画布节点 · 节点函数"]
+  teams["团队插件<br/>成员分工 · 任务协作"]
+
+  coda -->|宿主注入 Bot 身份| kernel
+  work -->|默认 Agent 身份| kernel
+  kernel -->|调用已装配工具| tools
+  kernel -->|经工作台页面桥接| nodes
+  kernel -->|仅 Work 的 subAgent| teams
+
+  classDef mode fill:#EFF6FF,stroke:#3B82F6,color:#1E3A8A
+  classDef runtime fill:#F5F3FF,stroke:#8B5CF6,color:#4C1D95
+  classDef plugin fill:#F0FDFA,stroke:#14B8A6,color:#134E4A
+  class coda,work mode
+  class kernel runtime
+  class tools,nodes,teams plugin
+```
+
+| 层级 | 负责什么 | 对应代码 |
+| --- | --- | --- |
+| Bot 核心 | 人设、提示词、发送者权限与工具审查规则 | `packages/bot` |
+| Bot 宿主 | 登记、独立目录、协作、定时任务；把身份与工具装配为 profile | `apps/desktop/server/src/utils/bot` |
+| 共享执行内核 | 运行模型循环，维护会话、上下文、取消和流式输出 | `apps/desktop/server/src/agent` |
+| 工具装配 | 加载已启用插件，注入宿主 context；Bot 再应用绑定与审查 | `createAgentTools` → `createBotProfile` |
+| 扩展能力 | 工具、节点、团队各自实现具体业务 | `packages/tools`、`packages/nodes`、`packages/teams` |
+
+`packages/bot` 不访问磁盘或网络，模型循环由宿主中的共享运行时执行。当前没有独立的 `packages/kernel`。文档编辑器与预览器属于前端扩展，由 Work 页面加载，详见下方插件接入表。
+
+## 配套关系
+
+### 模型调用
+
+```mermaid
+flowchart LR
+  kernel["共享内核"] --> router["模型路由"]
+  router -->|在线| gateway["Gateway /v1<br/>实时鉴权与计费"]
+  router -->|显式离线配置| custom["自定义供应商"]
+```
+
+SSO 独立负责登录、OIDC 与账号管理，为在线模型访问签发令牌；Gateway 是独立进程。`packages/media`、`packages/providers`、`packages/file` 等提供共享业务与基础能力。
+
+### MCP 接入
+
+两行分别表示对外提供能力和接入外部能力。
+
+```mermaid
+flowchart LR
+  external["外部 Agent / DSH"] --> server["本机 MCP 服务"]
+  server --> adapter["getMcpTools"]
+  adapter --> shared["共享工具插件实现"]
+
+  work["Work Agent"] --> client["MCP 客户端"]
+  client --> remote["外部 MCP 服务"]
+```
+
+对外 MCP 从 `createAgentTools` 复用插件实现，走自己的凭证与工作区校验；当前 Coda 的外部 MCP 加载开关关闭。Bot、Work 和 MCP 的可用工具受各自上下文限制。
+
+
+## 插件怎样接入
+
+| 类型 | 定义与构建 | 运行时接法 | 与 Bot 的关系 |
+| --- | --- | --- | --- |
+| 工具插件 | `packages/tools` + `toolScaffold`，产物 `.tool.js` | `createTools(context)` 返回工具定义，宿主统一注册 | Bot 按绑定过滤，并包装发送者权限与调用审查；未绑定时默认可用全部已启用插件 |
+| 节点插件 | `packages/nodes` + `nodeScaffold`，产物 `.umd.js` | Work 页面加载 UI，注册节点函数 | Bot 通过 `workbench` 向页面发出操作，再调用实际节点函数 |
+| 团队 | `packages/teams` + `teamScaffold`，产物 `.agent.zip` | 当前由 Work 的 `subAgent` 调用，成员按团队清单获得能力 | 当前 Bot profile 不装配 `subAgent`；Bot 之间的 `messageBot` 协作是另一条链路 |
+| 文档扩展 | `packages/ext` + `extScaffold` | 前端通过宿主 context 加载编辑器、预览器 | 属于界面扩展；文档操作使用既有工具与页面控制链路 |
+| Skill | `packages/skills` 及宿主支持的技能目录 | 作为流程说明和领域规则加载 | 可按单个 Bot 的技能绑定过滤；不承担工具执行实现 |
+
+工具插件可同时提供服务端工具、聊天结果组件与配置组件；浏览器只加载对应客户端部分，服务端执行与配置由宿主管理。`qqOnebot`、`biliEyes`、`fishPet` 等能力留在工具插件中。
+
+一个插件可以提供多个工具。宿主向插件注入工作目录、该插件配置、专属数据目录及文件等能力，不把应用全局设置直接交给插件。插件机制和 shell 均不等于操作系统级沙箱。
+
+## Bot 调用插件的链路
+
+```mermaid
+sequenceDiagram
+  actor owner as 用户
+  participant ui as Coda 页面
+  participant host as Bot 宿主
+  participant core as packages/bot
+  participant runtime as 共享 Agent run
+  participant review as 宿主 reviewTools
+  participant tool as 插件工具
+  owner->>ui: 发送消息
+  ui->>host: POST /api/bot
+  host->>core: 获取人设、提示词与发送者权限规则
+  host->>host: 加载插件、应用绑定、包装审查
+  host->>runtime: 注入 profile 并运行
+  runtime->>review: 调用插件工具
+  review->>core: reviewToolCall 判定
+  alt 允许执行
+    review->>tool: 执行
+    tool-->>review: 结果
+  else 需要授权
+    opt 自动模式
+      review->>review: 复核主人本轮原话
+    end
+    opt 仍需授权且存在提问通道
+      review->>ui: 显示授权卡
+      owner->>ui: 允许或拒绝
+      ui->>review: 返回决定
+    end
+    alt 已获准
+      review->>tool: 执行
+      tool-->>review: 结果
+    else 未获准或无法提问
+      review->>review: 拒绝执行
+    end
+  else 硬性禁止
+    review->>review: 拒绝执行
+  end
+  review-->>runtime: 返回结果或错误
+  runtime-->>ui: NDJSON 流式事件
+```
+
+该时序描述经 `reviewTools` 包装的插件工具。运行时另行装配记忆、工具组展开等内部工具，其边界由各自实现负责。
+
+媒体生成还有专门的模型选择流程：用户在场时，宿主先提供模型选择卡，选中同时授权本次生成；无提问通道时走普通审查。自动模式的原话复核失败会退回授权流程；硬性禁止不因“完全访问”而放行。
+
+## 数据与运行边界
+
+```mermaid
+flowchart LR
+  bot["Bot 宿主"] --> home["~/.coda" ]
+  home --> sessions[".agent/sessions<br/>Bot 会话与群聊线程"]
+  home --> register["bots.json<br/>Bot / 分组 / 插件绑定 / 定时任务"]
+  home --> own["cd-uuid<br/>每个 Bot 的专属文件夹"]
+  home --> shared["shared / assets / skill<br/>共享文件、媒体与技能"]
+  work["Work"] --> project["用户工程目录<br/>工程文件与独立的 .agent 会话"]
+  bot --> memories["应用数据目录<br/>persona.md / memory.md / memories/memory.db"]
+  work -->|共享主人记忆| memories
+```
+
+- Bot 文件工具写入限定在当前 Bot 的 `cd-<uuid>/` 与顶层 `shared/`、`assets/`、`skill/`；其他 Bot 的专属目录可读，协作复制使用 `copyBotFile`。内部会话、清单和登记文件受写保护。shell 的能力另外由权限模式约束。
+- Bot 操作 Work 经 `workbenchCall` 下发到当前对话页面，再由页面回传结果；必须核对最近项目、工作区授权与工程占用。转达、群聊成员交接与例行任务没有这条页面通道。
+- Bot 与 Work 共享执行实现，分别保存会话；主人记忆可共享，个人与群聊记忆按作用域读写。
+- Android 独立运行时只做模型对话，不启用本机工具；连接电脑后使用电脑宿主上的能力和数据。
+- 设备互联与 Web 接力把请求交给执行设备。云端中继不承担 Bot 内核，也不保存工程副本。
+
+## 当前实现与目标约定的差别
+
+| 项目 | 当前源码 | 图示处理 |
+| --- | --- | --- |
+| 外部 MCP 供 Coda/Work 共用 | `createBotProfile` 调用 `createAgentTools` 时传 `includeMcp=false`；Work 默认启用加载 | 仅画 Work 的外部 MCP 接入 |
+| 团队统一 `runTeam` 入口 | 当前运行时在没有 Bot profile 时加入 `subAgent`；团队文档也以 `subAgent` 为入口 | 不画尚未接通的 Bot 团队调用或 `runTeam` |
+| 一份工具实现供 Coda、Work、MCP 使用 | 工具插件通过同一 `createAgentTools` 装配；可用工具还受配置、页面和调用上下文限制 | 表示插件实现复用，不表示所有入口能力完全相同 |
+| Bot 与 MCP 权限 | Bot 使用发送者过滤和调用审查；MCP 使用自身开关、凭证、目标目录与页面校验 | 不把 Bot 授权卡串到对外 MCP 请求中 |
+
+## 源码索引
+
+| 关系 | 源码入口 |
+| --- | --- |
+| Bot HTTP 入口创建 profile 并调用共享 run | [routes/bot/index.ts](../apps/desktop/server/src/routes/bot/index.ts) |
+| Bot profile、绑定过滤、审查装配、跨 Bot 回合 | [utils/bot/index.ts](../apps/desktop/server/src/utils/bot/index.ts) |
+| Bot 纯策略与权限规则 | [packages/bot](../packages/bot/readme.md) |
+| 共享运行时与 Work 子 Agent 装配 | [agent/runtime/index.ts](../apps/desktop/server/src/agent/runtime/index.ts) |
+| 工具插件统一注册 | [agent/tools/index.ts](../apps/desktop/server/src/agent/tools/index.ts) |
+| Bot 调用审查与模型选择 | [utils/bot/review.ts](../apps/desktop/server/src/utils/bot/review.ts) |
+| Bot 工作台页面桥接 | [utils/bot/workbench.ts](../apps/desktop/server/src/utils/bot/workbench.ts) |
+| 对外 MCP 复用工具注册 | [utils/mcp/tools.ts](../apps/desktop/server/src/utils/mcp/tools.ts) |
+| 工具、节点、团队与界面扩展规范 | [工具](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[界面扩展](../packages/extScaffold/readme.md) |
+
+详细行为参见 [Bot 模式](./botMode.md)、[记忆与上下文](./memoryAndContext.md)、[跨端接力](./crossDeviceHandoff.md) 与 [Cloud SSO](./cloudSso.md)。

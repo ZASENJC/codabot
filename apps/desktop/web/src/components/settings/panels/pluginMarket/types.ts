@@ -19,6 +19,7 @@ export interface Plugin {
   canConfigure?: boolean;
   canManage?: boolean;
   configRules?: Raw<Rule[]>;
+  configComponent?: boolean;
   config?: Record<string, unknown>;
   url?: string;
   fileName?: string;

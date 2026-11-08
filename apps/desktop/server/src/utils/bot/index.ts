@@ -6,7 +6,7 @@ import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, botSharedDirectory, botStoreId, botToolGroups, buildBotSystemPrompt, createProgressTracker, formatRelayMessage, memoryAccess, toolsForSender, type MemoryScope } from "@coda/bot";
+import { appOwner, botSharedDirectory, botStoreId, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, formatRelayMessage, memoryAccess, toolsForSender, type BotPlugins, type MemoryScope } from "@coda/bot";
 import { runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
@@ -65,14 +65,14 @@ function botMemory(bot: BotSummary, bots: BotSummary[], options: BotRunOptions):
 }
 
 // Coda 的顶层工作区（~/.coda）：会话、登记、shared/ 共享目录及各 Coda 的 cd-<uuid> 专属文件夹都在这里，访问规则见 resolveWorkspace；不登记为最近项目。
-// 清单只为复用会话与模型运行时（离线桌面身份，不绑定账号），首次使用时创建，不覆盖已有清单；若旧 ~/Coda 存在且 ~/.coda 尚未创建，自动迁移。
+// 清单只为复用会话与模型运行时（离线桌面身份，不绑定账号），首次使用时创建，不覆盖已有清单；未指定 CODA_BOT_HOME 且旧 ~/Coda 存在、~/.coda 尚未创建时自动迁移。
 export async function botHome() {
   const directory = botHomeDirectory();
   const exists = await stat(directory).then(() => true, (error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return false;
     throw error;
   });
-  if (!exists) {
+  if (!exists && process.env.CODA_BOT_HOME === undefined) {
     const legacy = resolve(homedir(), "Coda");
     const legacyExists = await stat(join(legacy, "bots.json")).then(() => true, () => false)
       || await stat(join(legacy, ".agent")).then(() => true, () => false);
@@ -123,6 +123,23 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const plugins = await createAgentTools(home, undefined, options.question, false, internal, storeId);
   const members = bot.members && bots.filter(item => bot.members!.includes(item.file)).map(item => item.name);
   const depth = options.depth ?? 0;
+  const corePlugins = new Set<string>(coreBotToolPlugins);
+  const pluginByToolName = new Map<string, string>();
+  for (const [pluginName, toolNames] of Object.entries(builtinToolPlugins)) {
+    for (const toolName of toolNames) pluginByToolName.set(toolName, pluginName);
+  }
+  for (const item of plugins) {
+    if (item.pluginName) pluginByToolName.set(item.name, item.pluginName);
+  }
+  let boundPlugins: BotPlugins | undefined = bot.plugins;
+  let reloadSession: ((expandTools?: readonly string[]) => Promise<void>) | undefined;
+  const isToolAllowed = (tool: { name: string }) => {
+    if (!boundPlugins) return true;
+    const pluginName = pluginByToolName.get(tool.name);
+    if (!pluginName) return true;
+    return corePlugins.has(pluginName) || boundPlugins.tools.includes(pluginName);
+  };
+  const allowedSkills = () => boundPlugins ? new Set(boundPlugins.skills) : undefined;
   const tools = [
     ...plugins,
     createShellTool(botDirectory),
@@ -132,6 +149,16 @@ export async function createBotProfile(home: string, file: string, options: BotR
     ...createCollabTools({
       home, self: bot, modelId: options.modelId, depth,
       runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, { ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal }, onEvent),
+      onPluginsChange: async (next, activeToolPlugins) => {
+        boundPlugins = next;
+        const expandTools = activeToolPlugins?.length
+          ? [...new Set([
+            ...activeToolPlugins.flatMap(pluginName => builtinToolPlugins[pluginName] ?? []),
+            ...plugins.filter(item => item.pluginName && activeToolPlugins.includes(item.pluginName)).map(item => item.name),
+          ])]
+          : undefined;
+        await reloadSession?.(expandTools);
+      },
     }),
   ];
   const memory = botMemory(bot, bots, options);
@@ -139,14 +166,20 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const pinned = isMemoryEnabled() ? {
     self: memory.read.self?.flatMap(pinnedMemories), room: memory.write.room ? pinnedMemories(memory.write.room) : undefined,
   } : undefined;
+  const toolGroups = botToolGroups
+    .map(group => ({ ...group, tools: group.tools.filter(name => isToolAllowed({ name })) }))
+    .filter(group => group.tools.length);
   return {
     memory,
-    toolGroups: botToolGroups,
+    toolGroups,
+    isToolAllowed,
+    allowedSkills,
+    onBindReload: reload => { reloadSession = reload; },
     // 主人在场的对话（单聊与群聊主持）压缩后在后台整理记忆；转达、例行任务与群里的回合不整理。失败只记日志，不影响对话。
     onCompaction: isMemoryEnabled() && !options.relay ? summary => {
       extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
     } : undefined,
-    systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, storeId, members, isDefault: bot.isDefault, room: options.room?.name }, pinned }),
+    systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, storeId, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, plugins: bot.plugins }, pinned }),
     tools: reviewTools(toolsForSender(tools, appOwner), options.question, intent),
     buildProgressNote: createProgressTracker(),
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。

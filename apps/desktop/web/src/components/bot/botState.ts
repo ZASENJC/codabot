@@ -1,6 +1,7 @@
 import { computed, ref } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
+import type { BotPresetId } from "@coda/bot";
 import { saveSettings, settings } from "@/stores/settings";
 
 // 与服务端 utils/bot/registry 与 bots 的返回保持一致。
@@ -15,6 +16,8 @@ export type BotSummary = {
   intro?: BotIntro; members?: string[]; timers: BotTimer[];
   // 默认 Coda：每台设备唯一，无法删除，头像是固定的形象。
   isDefault?: boolean;
+  // 新建单个 Coda 时选的预设 id（见 @coda/bot 的 botPresetIds）。
+  preset?: BotPresetId;
   // 新建单个 Coda 时随机分到的形象头像 id；老的 Coda 没有，仍是色块头像。
   avatar?: string;
 };
