@@ -115,15 +115,20 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 
 | 命令 | 用途 |
 | --- | --- |
-| `bun run dev:web` | 单独启动 Web 开发服务。 |
-| `bun run dev:server` | 单独启动业务 Server；cloud 需按下方显式设置 `CODA_SERVER_MODE=cloud`。 |
-| `bun run dev:plugins` | 构建节点和工具，并同步到开发数据目录。 |
+| `bun run dev:web` | 单独启动桌面统一前端的 Web 开发服务。 |
+| `bun run dev:server` | 单独启动本地业务 Server；线上 Web 工作台不使用此入口。 |
+| `bun run dev:webWorkbench` | 启动线上 Web 工作台的 Vite 开发服务，默认地址为 `http://localhost:5173`。 |
+| `bun run dev:liteServer` | 启动线上 Web 工作台的 Lite Server，默认监听 `3000`。 |
+| `bun run dev:plugins` | 构建节点、工具、扩展和团队，并同步到开发数据目录。 |
 | `bun run dev:desktop` | 同步开发插件、构建 Web，并启动桌面应用。 |
 | `bun run build` | 构建节点、工具、扩展、Web 和 Server。 |
-| `bun run build:server` | 构建独立部署所需的节点、工具、Web、Server、MCP 和技能，支持 Linux。 |
+| `bun run build:server` | 构建本地独立部署所需的节点、工具、Web、Server、MCP 和技能，支持 Linux。 |
+| `bun run build:webWorkbench` | 构建线上 Web 工作台到 `build/webWorkbench/`。 |
+| `bun run build:liteServer` | 构建线上 Web 工作台后端到 `build/liteServer/`。 |
 | `bun run build:nodes` | 构建节点到 `build/nodes/`，不写入 `data/nodes/`。 |
 | `bun run build:tools` | 构建工具到 `build/tools/`，不写入 `data/tools/`。 |
-| `bun run start:server` | 运行 `build/server/` 中已构建的服务。 |
+| `bun run build:teams` | 构建团队到 `build/agents/`。 |
+| `bun run start:server` | 运行 `build/server/` 中已构建的本地服务；线上工作台使用 `bun run --cwd apps/lite/server start`。 |
 | `bun run build:desktop` | 构建当前平台的桌面应用及随包资源。 |
 | `bun run package:desktop` | 生成当前平台的 Windows NSIS 安装包或 macOS DMG。 |
 | `bun run version [阶段\|版本] [--tag]` | 查看或推进四阶段版本号（`dev` / `alpha` / `beta` / `rc` / `stable` / `patch` / `minor` / `major`），可选创建 Git 标签。 |
@@ -131,13 +136,13 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 | `bun run typecheck` | 单独执行各工作区的类型检查。 |
 | `bun run --cwd packages/i18n extract` | 手动抽取中文源文案和来源索引，不生成其他语言的译文。 |
 
-构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:tools`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见根目录 `Dockerfile`。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build:server`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 或构建后的 `build/server/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
+构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:tools`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见根目录 `Dockerfile`。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build:server`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 或构建后的 `build/server/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
 
 音频工具写回工作区前会校验文件签名，并使用 FFprobe 验证容器和音频流；FFmpeg/FFprobe 缺失时沿用安装引导，不自动安装或重试，工具不可用时不会写入结果。真实桌面 GUI 全流程仍需单独验收。新增、移动或删除业务接口后，在 `apps/desktop/server` 执行 `bun run routes` 生成路由。
 
 ### 音乐整合验证记录（2026-10-28）
 
-各评审的 Important 问题已闭合；这不等于音乐域完成验收。最新完整命令依次执行 routes、typecheck、build、build:cloudWeb、build:desktop 和 `git diff --check`，退出码均为 0；日志为本次会话的 `main/tasks/bash-9d0lqe9d/output.log`。本轮桌面只重打包，未混入主工作区未提交的安装器修改。
+各评审的 Important 问题已闭合；这不等于音乐域完成验收。以下为 2026-10-28 的历史验证记录，其中 `build:cloudWeb` 是当时的旧命令，现已删除，不能作为当前操作指引。当时完整命令依次执行 routes、typecheck、build、build:cloudWeb、build:desktop 和 `git diff --check`，退出码均为 0；日志为本次会话的 `main/tasks/bash-9d0lqe9d/output.log`。本轮桌面只重打包，未混入主工作区未提交的安装器修改。
 
 重新读取 macOS ARM 完整更新包 `.tar.zst`，确认 `app/lyrics/` 含 `jaHomophones.txt`（869242 字节）、`jaReadingsV1.txt`（16142335 字节）、`jaCostsV1.bin`（3463716 字节），三者 SHA-256 均与源文件一致，且包内含两个音频节点 UMD。七格式短音频的 WASM、MIME 和 FFprobe 内联验证通过；此前 Vite 实测过转换、增益、变速和频谱，不代表当前桌面 GUI 全流程通过。
 
@@ -176,49 +181,54 @@ bun run start:server
 </details>
 
 <details>
-<summary><strong>运行 cloud（多用户）模式</strong></summary>
+<summary><strong>运行线上 Web 工作台（SSO + Lite Server）</strong></summary>
 
-cloud 模式与本地桌面开发互不影响：`bun run dev`、`bun run dev:desktop` 和本地工作区文件仍按原方式运行，不需要任何对象存储。
+线上 Web 工作台与本地桌面开发互不影响：`bun run dev`、`bun run dev:desktop` 和本地工作区文件仍按原方式运行，不需要任何对象存储。线上后端是 `apps/lite/server`，前端由 `apps/desktop/web` 的 Web 模式提供；不要再使用旧 `apps/lite/web`、`dev:cloudWeb` / `build:cloudWeb`，也不要把本地 `dev:server` / `start:server` 当作云端部署入口。
 
-cloud 模式必须有可用的 S3 兼容私有 Bucket，仓库不内置 MinIO，也不自动创建 Bucket、账号或凭据。主要目标是 Cloudflare R2：创建默认私有的 Bucket 和限定该 Bucket 的 `Object Read & Write` API Token，设置 Endpoint 为 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`、`CODA_S3_REGION=auto`，保持默认 path-style；R2 不需要 Bucket Policy。AWS 兼容服务才需要开启 Block Public Access 并配置只允许服务密钥的 Bucket Policy。应用不设置对象级 ACL，不会替未配置为私有的 Bucket 兜底。完整配置与官方链接见 [多用户后端](cloudRuntime.md#cloudflare-r2主要目标)。
+线上工作台必须有可用的 S3 兼容私有 Bucket，仓库不内置 MinIO，也不自动创建 Bucket、账号或凭据。主要目标是 Cloudflare R2：创建默认私有的 Bucket 和限定该 Bucket 的 `Object Read & Write` API Token，设置 Endpoint 为 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`、`CODA_S3_REGION=auto`，保持默认 path-style；R2 不需要 Bucket Policy。AWS 兼容服务才需要开启 Block Public Access 并配置只允许服务密钥的 Bucket Policy。应用不设置对象级 ACL，不会替未配置为私有的 Bucket 兜底。完整配置与官方链接见 [多用户后端](cloudRuntime.md#cloudflare-r2主要目标)。
 
-另外，`CODA_CLOUD_SECRET` 与 R2 无关但同样必需：它必须是固定的 64 位十六进制密钥，可用 `openssl rand -hex 32` 生成一次并安全保管；不要复用 R2 密钥，也不要写进仓库、镜像或日志。`CODA_CLOUD_ORIGIN`、`CODA_SITE_A_ORIGIN` 和 `CODA_SITE_B_ORIGIN` 也必须配置；缺任一项、两个站点 Origin 相同或不是合法根地址同样会在监听前退出。`CODA_CLOUD_ORIGIN` 的取值按入口区分：开发模式填 `http://127.0.0.1:5174`，构建后由 3000 自身提供网页时填 `http://127.0.0.1:3000`（见下方命令块）。已废弃的 `CODA_ACCOUNT_ORIGIN` 不再被读取，也不会回退成单站点身份。
+`CODA_CLOUD_SECRET` 与 R2 无关但同样必需：它必须是固定的 64 位十六进制密钥，可用 `openssl rand -hex 32` 生成一次并安全保管；不要复用 R2 密钥，也不要写进仓库、镜像或日志。`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN` 和 `CODA_WORKBENCH_CLIENT_SECRET` 也必须配置；网关使用独立域名时另设 `CODA_GATEWAY_ORIGIN`。`CODA_SITE_A_ORIGIN` / `CODA_SITE_B_ORIGIN` 只在 SSO / 网关配置，不再传给工作台。`CODA_CLOUD_ORIGIN` 的取值按入口区分：开发模式填 `dev:webWorkbench` 的 Vite 实际地址（默认 `http://localhost:5173`），构建后由 Lite Server 提供网页时填其对外 Origin（本机默认 `http://127.0.0.1:3000`）。
 
 ```sh
-# 开发：server 与轻量网页分别启动，两边都要显式 cloud
-# CODA_CLOUD_ORIGIN 必须是 cloudWeb 的 Vite 端口 5174：
+# 开发：Lite Server 与统一前端 Web 模式分别启动
+# CODA_CLOUD_ORIGIN 必须等于 dev:webWorkbench 的实际访问 Origin：
 # Vite 代理保留原 Host（changeOrigin: false），assertHost 要求 Host 与 Origin 完全一致。
 CODA_CLOUD_SECRET="<64 位十六进制密钥>" \
-CODA_CLOUD_ORIGIN=http://127.0.0.1:5174 \
-CODA_SITE_A_ORIGIN=http://127.0.0.1:3001 \
-CODA_SITE_B_ORIGIN=http://127.0.0.1:3002 \
+CODA_CLOUD_ORIGIN=http://localhost:5173 \
+CODA_SSO_ORIGIN=http://127.0.0.1:3010 \
+CODA_GATEWAY_ORIGIN=http://127.0.0.1:3020 \
+CODA_WORKBENCH_CLIENT_SECRET="<至少 16 位且无首尾空白的客户端密钥>" \
 CODA_S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
 CODA_S3_BUCKET="<bucket>" \
 CODA_S3_ACCESS_KEY_ID=<token-access-key-id> \
 CODA_S3_SECRET_ACCESS_KEY=<token-secret-access-key> \
 CODA_S3_REGION=auto \
-CODA_SERVER_MODE=cloud bun run dev:server
-bun run dev:cloudWeb
+bun run dev:liteServer
+bun run dev:webWorkbench
 
-# 构建后运行：cloudWeb 由 server 自己在 3000 提供，Origin 才用 3000
-bun run build:server
+# 构建后运行：build/webWorkbench 由 Lite Server 在 3000 提供
+bun run build:webWorkbench
+bun run build:liteServer
 CODA_CLOUD_SECRET="<64 位十六进制密钥>" \
 CODA_CLOUD_ORIGIN=http://127.0.0.1:3000 \
-CODA_SITE_A_ORIGIN=http://127.0.0.1:3001 \
-CODA_SITE_B_ORIGIN=http://127.0.0.1:3002 \
+CODA_SSO_ORIGIN=http://127.0.0.1:3010 \
+CODA_GATEWAY_ORIGIN=http://127.0.0.1:3020 \
+CODA_WORKBENCH_CLIENT_SECRET="<至少 16 位且无首尾空白的客户端密钥>" \
 CODA_S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
 CODA_S3_BUCKET="<bucket>" \
 CODA_S3_ACCESS_KEY_ID=<token-access-key-id> \
 CODA_S3_SECRET_ACCESS_KEY=<token-secret-access-key> \
 CODA_S3_REGION=auto \
-CODA_SERVER_MODE=cloud bun run start:server
+bun run --cwd apps/lite/server start
 ```
 
-`CODA_SERVER_MODE` 缺省为 `local`；只执行 `bun run start:server` 或 `bun run dev:server` 会静默启动单机模式，不注册 cloud API，也不读取 `CODA_S3_*`。必须显式设为 `cloud`（Windows PowerShell 为 `$env:CODA_SERVER_MODE='cloud'; bun run start:server`）。其余变量写在启动命令同一环境里，例如 `CODA_SERVER_MODE=cloud CODA_DATA_DIR=... bun run start:server`。cloud 不初始化、也不监听 MCP 服务与设备互联；这两项只在 local 分支初始化。注意 `@/utils` 是共享 barrel，静态 import 仍会在 cloud 进程中评估 MCP/设备互联模块和 `conf`，因此“不初始化/不监听”不等于“不加载模块”。
+自定义 `CODA_SERVER_PORT` 时，开发模式的 Lite Server 与 Vite 要使用相同值，以便代理到正确端口。完整部署还需 `build/nodes` 与 `build/ext`，Linux 按根目录 `Dockerfile` 逐包构建。`apps/lite/server` 始终初始化多用户工作台，不读取 `CODA_SERVER_MODE`；路由变更后在 `apps/lite/server` 执行 `bun run routes`。云端不初始化或监听本机 MCP 服务，也不提供本地工作区文件接口。
 
-音乐伙伴连接还需各站管理员配置服务端专用 S2S 客户端；六个变量、准确回调和注册步骤见 [音乐伙伴部署](cloudRuntime.md#音乐伙伴部署)。本轮只验证隔离环境实际可用；正式站点须配置可信 S2S 并启用真实模型及对应权益。
+音乐伙伴连接由 SSO 管理站点客户端凭据与回调；配置步骤见 [音乐伙伴部署](cloudRuntime.md#音乐伙伴部署)。历史双站点直连验证不构成当前 SSO 链路的验收结论。
 
-### 双站点配置与真实验证
+### 双站点配置与真实验证（历史）
+
+> 以下是迁移到 Cloud SSO 之前的双站点直连记录，仅用于保留当时验证范围；其中旧端口、旧环境变量与 `cloudWeb` 命令均不是当前操作指引。
 
 - 站点地址来自 `CODA_SITE_A_ORIGIN`（默认内置 `https://aitreez.com`）与 `CODA_SITE_B_ORIGIN`，显示名可用 `CODA_SITE_A_LABEL` / `CODA_SITE_B_LABEL` 覆盖（默认「AITREEZ」/「🍑Code」）；两项 Origin 必须不同，且都是 HTTPS 根地址，本机验收允许 `http://127.0.0.1:<port>` 这类 loopback 地址。缺项、相同或带路径/查询/凭据都会在监听前退出。
 - 端口按入口区分：开发模式 cloudWeb 由 Vite 固定在 `http://127.0.0.1:5174`（`CODA_CLOUD_ORIGIN` 必须与之一致）；`build:server` 后由 server 自身在 `CODA_SERVER_PORT`（默认 `3000`）提供 cloudWeb，Origin 改为 `http://127.0.0.1:3000`。混用会让 `assertHost` 返回 403。
