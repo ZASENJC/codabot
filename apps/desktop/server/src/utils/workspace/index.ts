@@ -4,16 +4,16 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import conf from "@/utils/conf";
 import { getMobileLinkConfig, isCloudRelayRequest, isMobileLinkRequest } from "@/utils/mobileLink";
+import { getCloudRelayConfig } from "@/utils/mobileLink/cloudRelay";
 import { getKnownProjects } from "@/utils/workspace/projects";
 import { assertAppRequest, getAppOrigin } from "@/utils/mcp/control";
 import { getRuntimePlatform } from "@/lib/platform";
 import { isWithin } from "@coda/server-kit/files";
 
-// Coda 的工作区：宿主可通过 CODA_BOT_HOME 指定目录，否则使用用户主目录下的 Coda。
-// 保存它的会话和做的文件（安卓默认位于应用私有目录），
-// 与 Work 的工程互不相通；不放在服务器工作区内，访问规则见 resolveWorkspace。
+// Coda 的顶层工作区：宿主可通过 CODA_BOT_HOME 指定目录，否则使用用户主目录下的 .coda。
+// 保存所有 Coda 的会话、登记、shared/ 共享目录及各自的 cd-<uuid> 专属文件夹，与 Work 的工程互不相通；访问规则见 resolveWorkspace。
 export function botHomeDirectory() {
-  return resolve(process.env.CODA_BOT_HOME ?? resolve(homedir(), "Coda"));
+  return resolve(process.env.CODA_BOT_HOME ?? resolve(homedir(), ".coda"));
 }
 
 export function isLocalWorkspaceRequest(req: Request) {
@@ -56,7 +56,10 @@ export async function resolveWorkspace(req: Request, path: string) {
   }
 
   if (isMobileLinkRequest(req)) {
-    const relayRoots = isCloudRelayRequest(req) ? getKnownProjects().map(item => item.directory) : [];
+    const primaryDirectory = isCloudRelayRequest(req) ? getCloudRelayConfig().primaryDirectory : "";
+    const relayRoots = isCloudRelayRequest(req)
+      ? [...getKnownProjects().map(item => item.directory), ...(primaryDirectory ? [primaryDirectory] : [])]
+      : [];
     for (const root of [...getMobileLinkConfig().directories, ...relayRoots]) {
       const offset = relative(root, directory);
       if (offset !== ".." && !offset.startsWith(`..${sep}`) && !isAbsolute(offset)) return directory;

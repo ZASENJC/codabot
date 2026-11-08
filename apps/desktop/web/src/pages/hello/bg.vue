@@ -6,6 +6,7 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import GlyphTide, { type GlyphTideHandle } from "./glyphTide.js";
 import { tideSettings } from "@/stores/settings";
+import { touchInput } from "@/lib/viewport";
 
 const tideContainer = ref<HTMLDivElement>();
 let tide: GlyphTideHandle | undefined;
@@ -23,7 +24,8 @@ onMounted(() => {
     ...tideOptions(),
     calm: container.parentElement?.querySelector(".artBrand") ?? null,
     budget: 8,
-    fps: 0,
+    fps: touchInput.value ? 30 : 0,
+    maxDpr: touchInput.value ? 1.5 : 2,
   });
 });
 

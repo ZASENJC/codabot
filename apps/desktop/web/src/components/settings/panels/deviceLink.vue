@@ -1,34 +1,224 @@
 <template>
   <div v-loading="loading" class="deviceLink">
+    <div class="settingRow policyBanner" aria-label="连接策略与模型权限说明">
+      <div class="settingRowText">
+        <div class="settingRowTitle">连接方式与模型权限规则</div>
+        <div class="settingRowDesc">
+          1. <strong>有登录 + 有部署公网（或已配置配对连接）</strong>：默认优先走用户配置的配对连接，<strong>允许自定义模型 + 账号模型</strong>。<br />
+          2. <strong>有登录 + 只有内网（未配置配对连接）</strong>：默认走<strong>账号接力</strong>（同内网自动直连，外出自动切换云端中继），<strong>仅允许使用登录账号站点模型（禁用自定义模型）</strong>。<br />
+          3. <strong>无登录 + 有部署公网</strong>：走<strong>部署公网 HTTPS 配对连接</strong>，<strong>允许使用自定义模型</strong>。<br />
+          4. <strong>无登录 + 只有内网</strong>：<strong>仅内网配对或本机独立使用</strong>，<strong>允许使用自定义模型</strong>。
+        </div>
+      </div>
+    </div>
+
     <template v-if="isRemoteConnection">
       <div class="settingRow" aria-label="当前连接设备">
         <div class="settingRowText">
           <div class="settingRowTitle">{{ mobileConnection.name || "Coda Bot" }}</div>
-          <div class="settingRowDesc"><code dir="ltr">{{ mobileConnection.url }}</code></div>
+          <div class="settingRowDesc">
+            <template v-if="mobileConnection.kind === 'relay'">
+              {{ mobileConnection.transport === 'lan' ? `同账号内网接力直连（${mobileConnection.url}）· 仅可使用登录账号有权限的站点模型（禁用自定义模型）` : '同账号云端接力中继 · 仅可使用登录账号有权限的站点模型（禁用自定义模型）' }}
+            </template>
+            <template v-else>
+              配对直连（<code dir="ltr">{{ mobileConnection.url }}</code>）· 允许使用自定义模型与已登录账号站点模型
+            </template>
+          </div>
+          <div v-if="mobileConnection.primaryDirectory" class="settingRowDesc">
+            主工作区目录：<code dir="ltr">{{ mobileConnection.primaryDirectory }}</code>
+          </div>
         </div>
         <div class="settingRowControl">
           <span class="settingTag">{{ mobileConnectionLabel }}</span>
-          <el-button type="primary" :loading="saving" @click="disconnectRemote">断开并独立运行</el-button>
+          <el-button
+            v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
+            :loading="saving"
+            @click="reconnectSavedDirect"
+          >
+            切换为配对连接
+          </el-button>
+          <el-button type="primary" :loading="saving" @click="disconnectRemote(false)">断开并独立运行</el-button>
+          <el-button
+            v-if="mobileConnection.kind !== 'relay' || mobileConnection.pairedConnection"
+            type="danger"
+            plain
+            :loading="saving"
+            @click="disconnectRemote(true)"
+          >
+            清除配对记录并断开
+          </el-button>
         </div>
       </div>
+
+      <div v-if="onlinePeerDevices.length" class="settingRow" aria-label="切换为同账号接力">
+        <div class="settingRowText">
+          <div class="settingRowTitle">切换为同账号接力连接</div>
+          <div class="settingRowDesc">
+            当前已有配对连接记录时仍可随时切换为账号接力（切换后仅可使用该账号有权限的站点模型）。
+          </div>
+        </div>
+        <div class="settingRowControl">
+          <el-button
+            v-for="peer in onlinePeerDevices"
+            :key="peer.deviceId"
+            type="primary"
+            plain
+            size="small"
+            :loading="connectingPeerId === peer.deviceId"
+            :disabled="saving || Boolean(connectingPeerId)"
+            @click="connectPeerDevice(peer)"
+          >
+            {{ peer.primary ? `接力主工作区「${peer.name}」` : `接力「${peer.name}」` }}
+          </el-button>
+        </div>
+      </div>
+
       <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
       <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
     </template>
     <template v-else>
-      <div v-if="hostCapabilities.desktopAccount" class="settingRow" aria-labelledby="cloudRelayTitle">
+      <template v-if="hostCapabilities.desktopAccount">
+        <div class="settingSubTitle">账号接力与主工作区（已登录默认方式 · 仅限站点模型）</div>
+        <div class="settingRow" aria-labelledby="primaryWorkspaceTitle">
+          <div class="settingRowText">
+            <div id="primaryWorkspaceTitle" class="settingRowTitle">设为主工作区</div>
+            <div class="settingRowDesc">
+              将本机设为当前登录账号的主工作区（支持 Coda、AITREEZ、🍑Code 账号）。未配置配对连接时，登录同一账号的设备默认走接力同步到此工作区；同一内网下自动走内网接力直连，外出自动切换云端中继。<strong>接力连接严格限制仅可使用当前登录账号有权限的站点模型，不允许调用自定义供应商模型。</strong>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <el-switch
+              :modelValue="relay?.primaryWorkspace ?? false"
+              :loading="relaySaving"
+              :disabled="!relay"
+              aria-label="设为主工作区"
+              @change="value => savePrimaryWorkspace(value === true)"
+            />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="primaryDirectoryTitle">
+          <div class="settingRowText">
+            <div id="primaryDirectoryTitle" class="settingRowTitle">主工作区目录</div>
+            <div class="settingRowDesc">
+              <template v-if="relay?.primaryDirectory">
+                <code class="codeText" dir="ltr">{{ relay.primaryDirectory }}</code>
+              </template>
+              <template v-else>
+                未指定项目目录（默认同步本机 Coda 会话与最近项目）
+              </template>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <el-button :icon="IconFolderPlus" :loading="relaySaving || selecting" :disabled="!relay || busy" @click="choosePrimaryDirectory">
+              {{ relay?.primaryDirectory ? "更换目录" : "选择目录" }}
+            </el-button>
+            <el-button v-if="relay?.primaryDirectory" link :disabled="relaySaving || busy" @click="clearPrimaryDirectory">清除</el-button>
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="cloudRelayTitle">
+          <div class="settingRowText">
+            <div id="cloudRelayTitle" class="settingRowTitle">默认开启接力</div>
+            <div class="settingRowDesc">
+              {{ relay?.primaryWorkspace ? "已设为主工作区，接力将保持自动开启。" : "有账号登录态时默认自动开启接力，可在线上 Web、移动端或其他同账号设备接力访问本机（仅限使用账号站点模型）。" }}
+            </div>
+            <div v-if="relay" class="settingRowDesc" aria-live="polite">{{ relayStateText }}</div>
+          </div>
+          <div class="settingRowControl">
+            <el-switch
+              :modelValue="(relay?.autoStart || relay?.primaryWorkspace) ?? false"
+              :loading="relaySaving"
+              :disabled="!relay || relay.primaryWorkspace"
+              aria-label="默认开启接力"
+              @change="value => saveRelay(value === true)"
+            />
+          </div>
+        </div>
+
+        <div v-if="peerDevices.length || accountClients.length" class="settingRow" aria-labelledby="peerDevicesTitle">
+          <div class="settingRowText">
+            <div id="peerDevicesTitle" class="settingRowTitle">同账号设备与接力状态</div>
+            <div class="settingRowDesc">
+              同一账号下的在线电脑、服务器后端与移动端设备。电脑之间可一键接力同步工作区；移动端连接本机时同一内网自动直连、外出自动走云端中继（均仅限使用账号站点模型）。
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <el-button :icon="IconRefresh" size="small" :disabled="busy" @click="loadRelay">刷新</el-button>
+          </div>
+        </div>
+        <div v-for="peer in peerDevices" :key="`peer-${peer.deviceId}`" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">
+              {{ peer.name }}
+              <span v-if="peer.primary" class="settingTag">主工作区</span>
+            </div>
+            <div class="settingRowDesc">
+              {{ peer.online ? "在线" : "离线" }} · v{{ peer.appVersion || "未知" }}{{ peer.lanAddresses?.length ? ` · 内网可达（${peer.lanAddresses[0]}）` : "" }}
+              <template v-if="peer.primaryDirectory"> · 目录 <code class="codeText" dir="ltr">{{ peer.primaryDirectory }}</code></template>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <span class="settingTag">{{ peer.online ? "在线" : "离线" }}</span>
+            <el-button
+              type="primary"
+              size="small"
+              :loading="connectingPeerId === peer.deviceId"
+              :disabled="busy || !peer.online || Boolean(connectingPeerId)"
+              @click="connectPeerDevice(peer)"
+            >
+              {{ peer.primary ? "同步主工作区" : "接力连接" }}
+            </el-button>
+          </div>
+        </div>
+        <div v-for="client in accountClients" :key="`client-${client.id}`" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">{{ client.name }}</div>
+            <div class="settingRowDesc">
+              {{ client.platform === "mobile" ? "移动端客户端" : client.platform }} · v{{ client.appVersion || "未知" }} ·
+              <template v-if="!client.online">离线，显示的是上次连接记录</template>
+              <template v-else-if="client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected)">
+                {{ client.transport === "lan" ? "已通过同账号内网接力连接本机" : "已通过同账号云端接力连接本机" }}
+              </template>
+              <template v-else-if="client.connectedDeviceName">
+                上次连接 {{ client.connectedDeviceName }}
+              </template>
+              <template v-else>
+                已登录同一账号
+              </template>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <span class="settingTag">{{ !client.online ? "离线" : client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected) ? "已接力连接本机" : "在线" }}</span>
+          </div>
+        </div>
+
+        <div class="settingSubTitle">内 / 公网配对连接（支持自定义模型 · 同时配置时默认优先）</div>
+      </template>
+
+      <div v-if="mobileConnection.pairedConnection" class="settingRow" aria-label="已保存的配对连接">
         <div class="settingRowText">
-          <div id="cloudRelayTitle" class="settingRowTitle">默认开启接力</div>
-          <div class="settingRowDesc">启动后自动开启接力，可在线上 Web 或手机浏览器继续操作本机项目。</div>
-          <div v-if="relay" class="settingRowDesc" aria-live="polite">{{ relayStateText }}</div>
+          <div class="settingRowTitle">已保存的配对设备：{{ mobileConnection.pairedConnection.name }}</div>
+          <div class="settingRowDesc">
+            {{ mobileConnection.pairedConnection.isPublic ? "公网 HTTPS 部署配对" : "同一 Wi-Fi 内网配对" }}（<code dir="ltr">{{ mobileConnection.pairedConnection.url }}</code>）· 同时有登录态与配对连接时默认优先走此配对连接，允许使用自定义模型与账号模型；清除后默认走账号接力。
+          </div>
         </div>
         <div class="settingRowControl">
-          <el-switch :modelValue="relay?.autoStart ?? false" :loading="relaySaving" :disabled="!relay" aria-label="默认开启接力" @change="value => saveRelay(value === true)" />
+          <el-button type="primary" size="small" :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
+            恢复此配对连接
+          </el-button>
+          <el-button type="danger" plain size="small" :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
+            清除配对记录
+          </el-button>
         </div>
       </div>
 
       <div class="settingRow" aria-labelledby="deviceLinkTitle">
         <div class="settingRowText">
-          <div id="deviceLinkTitle" class="settingRowTitle">允许其他设备连接</div>
+          <div id="deviceLinkTitle" class="settingRowTitle">允许其他设备连接（内 / 公网配对）</div>
+          <div class="settingRowDesc">
+            支持同一 Wi-Fi（内网 HTTP）或自部署公网（HTTPS）扫码 / 12 位配对码直连。无登录态时可通过此方式连接并使用自定义模型；同时有登录态且配置了配对连接时，默认优先走此配对连接，同时允许使用自定义模型与登录账号站点模型。
+          </div>
         </div>
         <div class="settingRowControl">
           <el-switch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备连接" @change="value => saveConfig(value === true)" />
@@ -37,10 +227,35 @@
 
       <template v-if="status?.enabled">
         <div class="settingSubTitle">连接新设备</div>
+        <div class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">配对网络模式</div>
+            <div class="settingRowDesc">
+              {{ addressMode === 'lan' ? '同一 Wi-Fi（内网连接）：在局域网内直接配对，允许使用自定义模型（已登录时亦可同时使用账号模型）。' : '公网连接（自部署 HTTPS）：通过反向代理或公网 HTTPS 地址配对，允许使用自定义模型（已登录时亦可同时使用账号模型）。' }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <el-radio-group v-model="addressMode" class="modeRadioGroup" :disabled="busy || !status" aria-label="连接方式">
+              <el-radio-button value="lan">同一 Wi-Fi</el-radio-button>
+              <el-radio-button value="public">公网连接</el-radio-button>
+            </el-radio-group>
+          </div>
+        </div>
+        <div v-if="addressMode === 'public'" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">公网 HTTPS 地址</div>
+            <div class="settingRowDesc">需将公网 HTTPS 根地址转发到互联端口（{{ form.port }}），填写后点击保存即可生成公网配对码。</div>
+          </div>
+          <div class="settingRowControl">
+            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
+            <el-button type="primary" :loading="saving" :disabled="busy || !status || form.publicUrl.trim() === status.publicUrl" @click="saveConfig()">保存地址</el-button>
+          </div>
+        </div>
         <div class="settingRow" aria-labelledby="pairingTitle">
           <div class="settingRowText">
-            <div id="pairingTitle" class="settingRowTitle">配对二维码</div>
+            <div id="pairingTitle" class="settingRowTitle">配对二维码与 12 位配对码</div>
             <div v-if="addressMode === 'lan'" class="settingRowDesc">需在同一 Wi-Fi 下扫码或手动输入。</div>
+            <div v-else class="settingRowDesc">可通过公网 HTTPS 地址扫码或手动输入 12 位配对码连接。</div>
             <div v-if="generating" class="settingRowDesc" role="status">正在准备二维码…</div>
           </div>
           <div class="settingRowControl">
@@ -151,7 +366,7 @@
             <div class="settingRowDesc">需转发到下方互联端口并保留请求路径。</div>
           </div>
           <div class="settingRowControl">
-            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://toneagent.example.com" aria-label="公网 HTTPS 地址" />
+            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
           </div>
         </div>
 
@@ -209,7 +424,17 @@ import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, I
 import { useWorkspaceStore } from "@/stores/workspace";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { writeClipboardText } from "@/lib/clipboard";
-import { changeDeviceConnection, deviceHubEnabled, getDeviceVersionWarning, mobileConnection, mobileConnectionLabel, mobileConnectionVersionWarning } from "@/lib/mobile";
+import {
+  changeDeviceConnection,
+  deviceHubEnabled,
+  fetchAccountDevices,
+  getDeviceVersionWarning,
+  mobileConnection,
+  mobileConnectionLabel,
+  mobileConnectionVersionWarning,
+  type AccountRelayClient,
+  type AccountRelayDevice,
+} from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
 
@@ -254,32 +479,105 @@ let pairingDeviceIds = new Set<string>();
 let polling = false;
 let timer: ReturnType<typeof setInterval> | undefined;
 
-// 云端接力：本机只保存“默认开启接力”，接力的打开与关闭主要在线上 Web 操作。
-type RelayStatus = { autoStart: boolean; enabled: boolean; connected: boolean; mode: "server" | "worker"; workerConnected: boolean; deviceName: string; error: string; latencyMs: number | null };
+// 云端接力与同账号主工作区设置。
+type RelayStatus = {
+  autoStart: boolean;
+  primaryWorkspace: boolean;
+  primaryDirectory: string;
+  lanAddresses: string[];
+  enabled: boolean;
+  connected: boolean;
+  mode: "server" | "worker";
+  workerConnected: boolean;
+  deviceId: string;
+  deviceName: string;
+  error: string;
+  latencyMs: number | null;
+  clients?: { id: string; name: string; platform: string; appVersion: string; channel: "lan" | "cloud"; lastSeenAt: number }[];
+};
 const desktopHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
 const relay = ref<RelayStatus>();
 const relaySaving = ref(false);
+const peerDevices = ref<AccountRelayDevice[]>([]);
+const accountClients = ref<AccountRelayClient[]>([]);
+const connectingPeerId = ref("");
+const onlinePeerDevices = computed(() => peerDevices.value.filter(item => item.online));
 const relayStateText = computed(() => {
   const value = relay.value;
   if (!value) return "";
-  if (!value.connected) return value.error ? `未连接接力服务：${value.error}` : "正在连接接力服务…";
+  const lanHint = value.lanAddresses?.length ? ` · 内网接力地址 ${value.lanAddresses[0]}` : "";
+  if (!value.connected) return value.error ? `未连接接力服务：${value.error}${lanHint}` : `正在连接接力服务…${lanHint}`;
   const latency = value.latencyMs === null ? "" : ` · 往返 ${value.latencyMs} 毫秒`;
-  if (!value.enabled) return `已连接，接力未开启（${value.deviceName}）${latency}`;
-  if (value.mode === "worker") return value.workerConnected ? `接力已开启，经 Cloudflare 中继（${value.deviceName}）${latency}` : `接力已开启，正在连接 Cloudflare 中继…${value.error ? ` ${value.error}` : ""}`;
-  return `接力已开启（${value.deviceName}）${latency}`;
+  if (!value.enabled) return `已连接，接力未开启（${value.deviceName}）${latency}${lanHint}`;
+  if (value.mode === "worker") return value.workerConnected ? `接力已开启，经 Cloudflare 中继（${value.deviceName}）${latency}${lanHint}` : `接力已开启，正在连接 Cloudflare 中继…${value.error ? ` ${value.error}` : ""}${lanHint}`;
+  return `接力已开启（${value.deviceName}）${latency}${lanHint}`;
 });
 let relayTimer: ReturnType<typeof setInterval> | undefined;
 
 async function loadRelay() {
   if (!hostCapabilities.desktopAccount) return;
-  relay.value = (await axios.get<ApiResponse<RelayStatus>>("/api/desktop/relay/status", { headers: desktopHeaders })).data.data;
+  const [relayRes, devicesRes] = await Promise.allSettled([
+    isRemoteConnection ? Promise.reject(new Error("remote")) : axios.get<ApiResponse<RelayStatus>>("/api/desktop/relay/status", { headers: desktopHeaders }),
+    fetchAccountDevices(),
+  ]);
+  if (relayRes.status === "fulfilled") relay.value = relayRes.value.data.data;
+  if (devicesRes.status === "fulfilled") {
+    peerDevices.value = devicesRes.value.devices.filter(
+      item => !(mobileConnection.value.kind === "relay" && mobileConnection.value.deviceId === item.deviceId),
+    );
+    accountClients.value = devicesRes.value.clients ?? [];
+  }
+}
+
+async function updateRelayConfig(patch: { autoStart?: boolean; primaryWorkspace?: boolean; primaryDirectory?: string }) {
+  relaySaving.value = true;
+  try {
+    relay.value = (await axios.post<ApiResponse<RelayStatus>>("/api/desktop/relay/config", patch, { headers: desktopHeaders })).data.data;
+  } catch (cause) {
+    ElMessage.error(errorMessage(cause));
+  } finally {
+    relaySaving.value = false;
+  }
 }
 
 async function saveRelay(autoStart: boolean) {
-  relaySaving.value = true;
-  try { relay.value = (await axios.post<ApiResponse<RelayStatus>>("/api/desktop/relay/config", { autoStart }, { headers: desktopHeaders })).data.data; }
-  catch (cause) { ElMessage.error(errorMessage(cause)); }
-  finally { relaySaving.value = false; }
+  await updateRelayConfig({ autoStart });
+}
+
+async function savePrimaryWorkspace(primaryWorkspace: boolean) {
+  const defaultDir = primaryWorkspace && !relay.value?.primaryDirectory && workspaceStore.project?.directory
+    ? workspaceStore.project.directory
+    : undefined;
+  await updateRelayConfig({
+    primaryWorkspace,
+    ...(defaultDir ? { primaryDirectory: defaultDir } : {}),
+  });
+}
+
+async function choosePrimaryDirectory() {
+  if (busy.value || relaySaving.value) return;
+  selecting.value = true;
+  try {
+    const directory = await directoryPicker.value?.chooseDirectory();
+    if (directory) await updateRelayConfig({ primaryDirectory: directory, primaryWorkspace: true });
+  } finally {
+    selecting.value = false;
+  }
+}
+
+async function clearPrimaryDirectory() {
+  await updateRelayConfig({ primaryDirectory: "" });
+}
+
+async function connectPeerDevice(peer: AccountRelayDevice) {
+  if (connectingPeerId.value || busy.value) return;
+  connectingPeerId.value = peer.deviceId;
+  try {
+    await changeDeviceConnection("connect", { deviceId: peer.deviceId });
+  } catch (cause) {
+    connectingPeerId.value = "";
+    ElMessage.error(errorMessage(cause));
+  }
 }
 
 onMounted(() => {
@@ -301,14 +599,43 @@ async function copyConnectionInfo(value: string) {
   }
 }
 
-async function disconnectRemote() {
+async function disconnectRemote(clearSavedDirect = false) {
   if (saving.value) return;
   saving.value = true;
   error.value = "";
   try {
-    await changeDeviceConnection("disconnect");
+    await changeDeviceConnection("disconnect", clearSavedDirect ? { clearSavedDirect: true } : undefined);
   } catch (cause) {
     error.value = errorMessage(cause);
+    saving.value = false;
+  }
+}
+
+async function reconnectSavedDirect() {
+  if (saving.value) return;
+  saving.value = true;
+  error.value = "";
+  try {
+    await changeDeviceConnection("connect", { useSavedDirect: true });
+  } catch (cause) {
+    error.value = errorMessage(cause);
+    ElMessage.error(error.value);
+    saving.value = false;
+  }
+}
+
+async function clearSavedDirectRecord() {
+  if (saving.value) return;
+  saving.value = true;
+  error.value = "";
+  try {
+    await axios.post("/api/connection/disconnect", { clearSavedDirect: true }, { headers: { "x-coda-workspace": "1" } });
+    mobileConnection.value = { ...mobileConnection.value, pairedConnection: null };
+    ElMessage.success("已清除配对连接记录，已登录时将默认使用账号接力");
+  } catch (cause) {
+    error.value = errorMessage(cause);
+    ElMessage.error(error.value);
+  } finally {
     saving.value = false;
   }
 }
@@ -341,10 +668,15 @@ async function loadStatus(resetForm = true, quiet = false) {
     }
     status.value = data.data;
     deviceHubEnabled.value = data.data.hubEnabled ?? data.data.enabled;
-    if (!preserveForm) Object.assign(form, {
-      enabled: data.data.hubEnabled ?? data.data.enabled, port: data.data.port, publicUrl: data.data.publicUrl,
-      directories: data.data.initialized === false ? [...new Set(workspaceStore.projectList.map(project => project.directory))] : [...data.data.directories],
-    });
+    if (!preserveForm) {
+      Object.assign(form, {
+        enabled: data.data.hubEnabled ?? data.data.enabled, port: data.data.port, publicUrl: data.data.publicUrl,
+        directories: data.data.initialized === false ? [...new Set(workspaceStore.projectList.map(project => project.directory))] : [...data.data.directories],
+      });
+      if (data.data.publicUrl && !data.data.addresses.length) {
+        addressMode.value = "public";
+      }
+    }
     if (!data.data.addresses.includes(selectedAddress.value)) selectedAddress.value = data.data.addresses[0] ?? "";
     if (!data.data.enabled) pairing.value = undefined;
     if (!quiet && !pairing.value && !pairingFinished.value) autoPairingUrl = "";

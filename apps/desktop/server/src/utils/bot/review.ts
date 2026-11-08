@@ -4,7 +4,7 @@ import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices,
 import conf from "@/utils/conf";
 
 // 权限模式由主人在 Coda 输入框里切换，存在应用设置 botPermissionMode，所有 Coda 共用；每次调用时读取，切换后下一次调用即生效。
-export function botPermissionMode() {
+function botPermissionMode() {
   return parsePermissionMode(conf.get("settings", {}).botPermissionMode);
 }
 

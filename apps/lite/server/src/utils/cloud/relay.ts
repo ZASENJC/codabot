@@ -40,29 +40,56 @@ const forwardRequestHeaders = new Set(["accept", "accept-language", "content-typ
 const forwardResponseHeaders = new Set(["content-type", "content-length", "content-range", "accept-ranges", "content-disposition", "cache-control", "etag", "last-modified", "location", "x-content-type-options", "content-security-policy"]);
 
 const tokenSchema = z.string().min(16).max(16384);
-const registerSchema = z.strictObject({
+const lanAddressSchema = z.string().max(128).regex(/^http:\/\/(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}$/);
+// 注册和状态帧允许新客户端附带额外元数据；已知身份、开关与地址字段仍逐项校验。
+// 旧中继使用 strictObject 会在认证前拒绝 primary/lanAddresses，必须随客户端协议同步部署。
+const registerSchema = z.object({
   t: z.literal("register"),
   token: tokenSchema,
   deviceId: z.uuid(),
   name: z.string().trim().min(1).max(100),
   appVersion: z.string().max(64).regex(/^[\w.+-]*$/),
   enabled: z.boolean(),
+  primary: z.boolean().optional(),
+  primaryDirectory: z.string().max(4096).optional(),
+  lanAddresses: z.array(lanAddressSchema).max(16).optional(),
 });
 const frameSchema = z.discriminatedUnion("t", [
-  z.strictObject({ t: z.literal("auth"), token: tokenSchema }),
-  z.strictObject({ t: z.literal("ping") }),
-  z.strictObject({ t: z.literal("state"), enabled: z.boolean(), worker: z.boolean().optional(), id: z.uuid().optional() }),
-  z.strictObject({ t: z.literal("ticket"), id: z.uuid() }),
-  z.strictObject({ t: z.literal("hres"), id: z.uuid(), status: z.number().int().min(100).max(599), headers: z.record(z.string().max(128), z.string().max(8192)) }),
-  z.strictObject({ t: z.literal("hend"), id: z.uuid() }),
-  z.strictObject({ t: z.literal("herr"), id: z.uuid(), message: z.string().max(500) }),
-  z.strictObject({ t: z.literal("hack"), id: z.uuid(), n: z.number().int().positive() }),
+  z.object({ t: z.literal("auth"), token: tokenSchema }),
+  z.object({ t: z.literal("ping") }),
+  z.object({
+    t: z.literal("state"),
+    enabled: z.boolean(),
+    worker: z.boolean().optional(),
+    primary: z.boolean().optional(),
+    primaryDirectory: z.string().max(4096).optional(),
+    lanAddresses: z.array(lanAddressSchema).max(16).optional(),
+    id: z.uuid().optional(),
+  }),
+  z.object({ t: z.literal("ticket"), id: z.uuid() }),
+  z.object({ t: z.literal("hres"), id: z.uuid(), status: z.number().int().min(100).max(599), headers: z.record(z.string().max(128), z.string().max(8192)) }),
+  z.object({ t: z.literal("hend"), id: z.uuid() }),
+  z.object({ t: z.literal("herr"), id: z.uuid(), message: z.string().max(500) }),
+  z.object({ t: z.literal("hack"), id: z.uuid(), n: z.number().int().positive() }),
 ]);
 
 export type RelayRoute = { mode: "server" | "worker"; workerOrigin: string };
 type Ticket = { r: "agent" | "enter" | "client"; u: string; d: string; s?: string; n?: string; e: number };
 type Agent = { socket: WebSocket; userId: string; device?: Device; registering: boolean; authUntil: number; heardAt: number; jobs: Map<string, Job> };
-type Device = { id: string; userId: string; name: string; appVersion: string; enabled: boolean; workerLinked: boolean; lastSeenAt: number; agent?: Agent; waiters: Map<string, () => void> };
+type Device = {
+  id: string;
+  userId: string;
+  name: string;
+  appVersion: string;
+  enabled: boolean;
+  primary: boolean;
+  primaryDirectory: string;
+  lanAddresses: string[];
+  workerLinked: boolean;
+  lastSeenAt: number;
+  agent?: Agent;
+  waiters: Map<string, () => void>;
+};
 type Job = { id: string; agent: Agent; req: Request; res: Response; received: number; unacked: number; paused: boolean; done: boolean; timer?: ReturnType<typeof setTimeout> };
 
 function fail(message: string, status: number) {
@@ -138,9 +165,26 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
     return value;
   }
 
+  function setPrimary(userId: string, primaryDeviceId: string, primary: boolean) {
+    if (!primary) return;
+    for (const item of devices.values()) {
+      if (item.userId === userId && item.id !== primaryDeviceId) item.primary = false;
+    }
+  }
+
   function view(device: Device) {
     const online = Boolean(device.agent);
-    return { id: device.id, name: device.name, appVersion: device.appVersion, online, enabled: online && device.enabled, lastSeenAt: online ? Date.now() : device.lastSeenAt };
+    return {
+      id: device.id,
+      name: device.name,
+      appVersion: device.appVersion,
+      online,
+      enabled: online && device.enabled,
+      primary: device.primary,
+      primaryDirectory: device.primaryDirectory,
+      lanAddresses: online ? device.lanAddresses : [],
+      lastSeenAt: online ? Date.now() : device.lastSeenAt,
+    };
   }
 
   function finish(job: Job) {
@@ -169,6 +213,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
   async function register(agent: Agent, frame: z.infer<typeof registerSchema>) {
     const session = await identity.authenticateBearer(frame.token, { requireIntrospect: true });
     let device = devices.get(key(session.userId, frame.deviceId));
+    const primary = frame.primary === true;
     if (!device) {
       const owned = [...devices.values()].filter(item => item.userId === session.userId);
       if (owned.length >= maxDevicesPerUser) {
@@ -176,16 +221,38 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
         if (!stale) throw fail("同一账号同时在线的电脑已达到上限", 429);
         devices.delete(key(stale.userId, stale.id));
       }
-      device = { id: frame.deviceId, userId: session.userId, name: frame.name, appVersion: frame.appVersion, enabled: frame.enabled, workerLinked: false, lastSeenAt: Date.now(), waiters: new Map() };
+      device = {
+        id: frame.deviceId,
+        userId: session.userId,
+        name: frame.name,
+        appVersion: frame.appVersion,
+        enabled: frame.enabled || primary,
+        primary,
+        primaryDirectory: frame.primaryDirectory ?? "",
+        lanAddresses: frame.lanAddresses ?? [],
+        workerLinked: false,
+        lastSeenAt: Date.now(),
+        waiters: new Map(),
+      };
       devices.set(key(session.userId, frame.deviceId), device);
     }
+    setPrimary(session.userId, frame.deviceId, primary);
     // 同一台电脑重连时旧连接让位（关闭码 4000），之后的请求只走新连接。
     const previous = device.agent;
     if (previous && previous !== agent) {
       disconnect(previous);
       previous.socket.close(4000, "replaced");
     }
-    Object.assign(device, { name: frame.name, appVersion: frame.appVersion, enabled: frame.enabled, workerLinked: false, agent });
+    Object.assign(device, {
+      name: frame.name,
+      appVersion: frame.appVersion,
+      enabled: frame.enabled || primary,
+      ...(frame.primary !== undefined ? { primary } : {}),
+      ...(frame.primaryDirectory !== undefined ? { primaryDirectory: frame.primaryDirectory } : {}),
+      ...(frame.lanAddresses !== undefined ? { lanAddresses: frame.lanAddresses } : {}),
+      workerLinked: false,
+      agent,
+    });
     Object.assign(agent, { userId: session.userId, device, authUntil: Date.now() + authWindowMs });
     send(agent, { t: "registered", route: await route(frame.token) });
   }
@@ -256,8 +323,18 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
       return;
     }
     if (frame.t === "state") {
-      agent.device.enabled = frame.enabled;
-      agent.device.workerLinked = frame.enabled && frame.worker === true;
+      if (frame.primary !== undefined) {
+        setPrimary(agent.userId, agent.device.id, frame.primary);
+        agent.device.primary = frame.primary;
+      }
+      if (frame.primaryDirectory !== undefined) {
+        agent.device.primaryDirectory = frame.primaryDirectory;
+      }
+      if (frame.lanAddresses !== undefined) {
+        agent.device.lanAddresses = frame.lanAddresses;
+      }
+      agent.device.enabled = frame.enabled || agent.device.primary;
+      agent.device.workerLinked = agent.device.enabled && frame.worker === true;
       if (frame.id) agent.device.waiters.get(frame.id)?.();
       return;
     }
@@ -309,7 +386,10 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
   sweep.unref?.();
 
   function list(userId: string) {
-    return [...devices.values()].filter(device => device.userId === userId).map(view).sort((left, right) => right.lastSeenAt - left.lastSeenAt);
+    return [...devices.values()]
+      .filter(device => device.userId === userId)
+      .map(view)
+      .sort((left, right) => Number(right.primary) - Number(left.primary) || Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt);
   }
 
   function isAvailable(userId: string, deviceId: string, mode: RelayRoute["mode"]) {
@@ -379,7 +459,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       if (typeof value !== "string") continue;
-      if (forwardRequestHeaders.has(name) || (name.startsWith("x-coda-") && name !== "x-coda-user")) headers[name] = value;
+      if (forwardRequestHeaders.has(name) || (name.startsWith("x-coda-") && name !== "x-coda-user" && name !== "x-coda-relay-device")) headers[name] = value;
     }
     const hasBody = !["GET", "HEAD"].includes(req.method) && (declared > 0 || req.get("transfer-encoding") !== undefined);
     const job: Job = { id: crypto.randomUUID(), agent, req, res, received: 0, unacked: 0, paused: false, done: false };

@@ -26,6 +26,9 @@ if (![major, minor, patch, stageSequence].every(Number.isSafeInteger) || major >
 }
 
 if (!sdkRoot) throw new Error("请设置 ANDROID_HOME 为 Android SDK 目录。");
+if (!process.env.CODA_DESKTOP_ACCOUNT_ORIGIN || !process.env.CODA_DESKTOP_GATEWAY_ORIGIN || !process.env.CODA_DESKTOP_WORKBENCH_ORIGIN) {
+  throw new Error("构建移动应用前请显式设置 CODA_DESKTOP_ACCOUNT_ORIGIN、CODA_DESKTOP_GATEWAY_ORIGIN 与 CODA_DESKTOP_WORKBENCH_ORIGIN。");
+}
 
 function requireFile(path: string, help: string) {
   if (!existsSync(path)) throw new Error(`找不到 ${path}。${help}`);
@@ -59,16 +62,19 @@ const payload = join(staging, "assets/payload");
 await mkdir(payload, { recursive: true });
 
 const result = await Bun.build({
-  // ACT: 服务端与 stdio 共用构建依赖，避免在 APK 中重复携带 MCP、Zod 和语言包。
-  entrypoints: [join(mobileRoot, "src/server.ts"), join(projectRoot, "packages/mcp/src/stdio.ts")],
+  // 手机首版只保留聊天宿主，不携带可执行插件、技能或 MCP stdio 入口。
+  entrypoints: [join(mobileRoot, "src/server.ts")],
   target: "bun", format: "esm", splitting: true, outdir: payload,
   naming: "[name].js", minify: true, external: ["@silvia-odwyer/photon-node", "@firecrawl/anydoc", "@firecrawl/anydoc-wasm"],
-  define: { "process.env.appVersion": JSON.stringify(version) },
+  define: {
+    "process.env.appVersion": JSON.stringify(version),
+    "process.env.codaAccountOrigin": JSON.stringify(process.env.CODA_DESKTOP_ACCOUNT_ORIGIN),
+    "process.env.codaGatewayOrigin": JSON.stringify(process.env.CODA_DESKTOP_GATEWAY_ORIGIN),
+    "process.env.codaWorkbenchOrigin": JSON.stringify(process.env.CODA_DESKTOP_WORKBENCH_ORIGIN),
+  },
 });
 if (!result.success) throw new AggregateError(result.logs, "构建移动端服务失败");
-for (const directory of ["web", "nodes", "tools", "ext", "skills"]) {
-  await cp(join(projectRoot, "build", directory), join(payload, directory), { recursive: true });
-}
+await cp(join(projectRoot, "build/web"), join(payload, "web"), { recursive: true });
 // ACT: Photon 与 anydoc 按自身目录读取 WASM，沿用 server 的完整 external 包布局。
 await cp(join(projectRoot, "build/server/node_modules"), join(payload, "node_modules"), { recursive: true });
 const revision = new Bun.CryptoHasher("sha256");
@@ -107,8 +113,22 @@ await writeAtomic(manifest, manifestSource.replace(/ package="[^"]+"/, "").repla
 await mkdir(resources, { recursive: true });
 const nativeResources = join(mobileRoot, "native/res");
 if (existsSync(nativeResources)) await cp(nativeResources, resources, { recursive: true });
+const androidIcons = join(projectRoot, "brand/logo/android");
+for (const entry of await readdir(androidIcons, { withFileTypes: true })) {
+  if (entry.isDirectory() && entry.name.startsWith("mipmap-")) {
+    await cp(join(androidIcons, entry.name), join(resources, entry.name), { recursive: true });
+  }
+}
+const anydpi = join(resources, "mipmap-anydpi-v26");
+const valuesDir = join(resources, "values");
+await mkdir(anydpi, { recursive: true });
+await mkdir(valuesDir, { recursive: true });
+await writeAtomic(join(valuesDir, "ic_launcher_background.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n`);
+const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n  <background android:drawable="@color/ic_launcher_background" />\n  <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n</adaptive-icon>\n`;
+await writeAtomic(join(anydpi, "ic_launcher.xml"), adaptiveXml);
+await writeAtomic(join(anydpi, "ic_launcher_round.xml"), adaptiveXml);
 await run([
-  java, "-cp", gradleLauncher, "org.gradle.launcher.GradleMain", "--offline", "--no-daemon", "--console=plain",
+  java, "-cp", gradleLauncher, "org.gradle.launcher.GradleMain", "--offline", "--no-daemon", "--console=plain", "--stacktrace",
   "--gradle-user-home", join(buildRoot, "gradleHome"), "--project-cache-dir", join(buildRoot, "gradleProject"),
   "-Pandroid.builder.sdkDownload=false",
   `-Pandroid.aapt2FromMavenOverride=${aapt}`, `-PmobileVersion=${version}`, `-PmobileVersionCode=${versionCode}`,

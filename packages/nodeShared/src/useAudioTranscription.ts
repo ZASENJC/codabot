@@ -15,6 +15,7 @@ export function useAudioTranscription(source: MaybeRefOrGetter<NodeMediaValue | 
   });
   const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
   const processing = ref(false);
+  const { supported, title } = asr;
   let controller: AbortController | undefined;
   let job: Promise<void> | undefined;
 
@@ -69,5 +70,5 @@ export function useAudioTranscription(source: MaybeRefOrGetter<NodeMediaValue | 
     }
   }
 
-  return { processing, transcribe, cancel, cancelAndWait };
+  return { supported, title, processing, transcribe, cancel, cancelAndWait };
 }

@@ -91,6 +91,16 @@ Work 首页版式见[设计规范](./designSystem.md) §11.8：项目分排列�
 
 工作台实时保存：改动后 500ms 写盘，窗口隐藏或关闭时立刻写出，退出项目不再确认。还有任务在运行时提醒一次，主人仍可退出：带 `requestId` 的媒体与音乐任务在服务端继续，重新打开节点时续查原任务；文本、局部重绘和 Agent 回复依赖页面，退出后中止。
 
+节点 UMD 共用宿主的 pi SDK：`codaNodeHost.ai` 同时提供运行循环、消息流及 transcript 的系统提示词、工具和初始消息转换函数，升级 SDK 时须同步这些导出。工作台工具的节点摘要包含 `serial`，支持用 `#4` 等画面编号精确查找；连线仍使用真实节点 ID 与端口方向。Coda 的工作台操作说明保留完整 JSON Schema（含 required）。
+
+旧内置文件扩展使用 `toneagentExt` 文件头时，只有文件内容仍匹配 `ext/bundled.json` 登记哈希、且随包版本不低于原版本，才会备份旧包并替换为当前 `codaExt` 包。市场安装、用户修改、删除标记和无法确认来源的文件不会被覆盖。
+
+图片像素尺寸（如 `1024x1024`）已决定比例，节点只展示与当前尺寸相符的比例；服务端拒绝同时携带冲突尺寸和比例的请求。K 单位模型仍支持独立选比例。通用目录的图片默认比例与像素尺寸一致，明确的图片模型名称优先于视频或音乐计费分组，避免把图片模型送入视频接口。
+
+音频转文本通过同一个服务端接口选择系统或 Whisper 引擎。在“设置 → 扩展 → 音频转写”可选择自动、系统、Whisper 并配置程序/模型路径。Windows/Linux 共用 whisper.cpp + 已配置 FFmpeg 的本地 CPU 后端，macOS 自动模式优先 `SpeechAnalyzer` / `SpeechTranscriber`，也可显式改选 Whisper。引擎和模型是单独准备的本地运行依赖，启动及构建不自动安装。程序/模型路径只允许本机配置；接力客户端只调用执行设备已配置的引擎。显式选择引擎后不静默切换到浏览器或付费服务，详见 `packages/asr/readme.md`。
+
+macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK；旧 macOS 仍可启动应用，并可配置 Whisper。系统语言模型在首次使用系统转写时安装。没有可用能力时入口禁用并说明原因，不录制麦克风替代音频文件。DuckDuckGo 上游限流以 429 标识，提示停止本轮重复检索及当前设置路径，不自动更换付费服务。
+
 首页与欢迎页共用字符潮汐背景，参数在“设置 → 界面设置 → 字符潮汐”调整，不单独占用设置分类。阵风云层使用独立于字符亮度的平滑密度遮罩，沿现有风向与速度移动；云心完全遮住字符、涟漪和拖尾辉光，边缘柔和渐隐。遮罩通过场纹理的 alpha 通道传递，在字符最终透明度计算后生效。
 
 ### 本地测试与桌面落地
@@ -99,7 +109,7 @@ Work 首页版式见[设计规范](./designSystem.md) §11.8：项目分排列�
 
 落地过程中需要联调时可临时构建并运行 Docker APP，测试完成即停用并删除本次容器。执行前核实资源归属并保护持久数据；其他会话正在同一工作树实时修改时，默认暂不构建和更新。桌面构建时显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（接力中继与素材上传等 `/api/cloud` 接口，未设置时与 SSO 同源）；账户中心总览在 SSO 根路径，`/sso/` 是子页面路径，API 使用 `/api/sso/`，OIDC issuer 为 `<SSO Origin>/oidc`，不能将页面路径写入 Origin。
 
-2026-10-31，按用户要求停用 beroDE 上 `toneagenttest.aitreez.com` 对应的 `coda-web`，保留数据目录、配置和 `coda-r2` 桶。后续构建不再使用旧域名；需要旧工作台工程或素材 API 时，先确认可用部署，不自动恢复旧服务。
+2026-10-31，按用户要求停用 beroDE 上旧的 `coda-web`，保留数据目录与配置。后续构建不再使用旧域名；需要旧工作台工程或素材 API 时，先确认可用部署，不自动恢复旧服务。
 
 ### 常用命令
 
@@ -242,9 +252,17 @@ npx --yes bun@1.3.14 run typecheck && npx --yes bun@1.3.14 run build:server && n
 接手和上传跨多个请求时，沿用 `files.list()` 返回的规范化 `directory`；macOS 下不要自行把 `/tmp` 与 `/private/tmp` 当作两个工作区。结束验收只停止当次进程和容器，保留卷不代表已完成备份恢复验证。
 
 <details>
-<summary><strong>桌面构建准备：Windows 与 macOS</strong></summary>
+<summary><strong>桌面构建准备：Windows、macOS 与 Linux</strong></summary>
 
-桌面脚本支持 Windows x64、macOS arm64 和 macOS x64，需要在对应系统与架构上构建。桌面构建、打包和发布入口须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 为自有 cloud 服务根地址；仅在明确不需要账号服务时设为空字符串。本机测试使用已确认的服务地址，生产使用 HTTPS。CI 通过仓库变量 `CODA_DESKTOP_ACCOUNT_ORIGIN` 配置，未配置时为空。网关地址 `CODA_DESKTOP_GATEWAY_ORIGIN` 与工作台地址 `CODA_DESKTOP_WORKBENCH_ORIGIN`（CI 均为同名仓库变量）可选，未设置时与 SSO 同源；模型目录校验令牌签发方始终使用 SSO 地址。请使用项目脚本而非直接调用 Electrobun 构建，否则主配置无法阻止遗漏账号地址。macOS 构建内部名称仍为 `coda`，bundle identifier 不变；本机实际安装路径已由 `~/Applications/coda.app` 改为 `~/Applications/Coda Bot.app`。
+桌面脚本支持 Windows x64、macOS arm64、Linux x64/arm64，需要在对应系统与架构上构建。桌面构建、打包和发布入口须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 为自有 cloud 服务根地址；仅在明确不需要账号服务时设为空字符串。本机测试使用已确认的服务地址，生产使用 HTTPS。CI 通过仓库变量 `CODA_DESKTOP_ACCOUNT_ORIGIN` 配置，未配置时为空。网关地址 `CODA_DESKTOP_GATEWAY_ORIGIN` 与工作台地址 `CODA_DESKTOP_WORKBENCH_ORIGIN`（CI 均为同名仓库变量）可选，未设置时与 SSO 同源；模型目录校验令牌签发方始终使用 SSO 地址。请使用项目脚本而非直接调用 Electrobun 构建，否则主配置无法阻止遗漏账号地址。`electrobun.config.ts` 的 `app.name`、应用显示名称与 macOS DMG 卷名固定为 **Coda Bot**，磁盘应用包名固定为 `Coda Bot.app`（如 `~/Applications/Coda Bot.app` 或 `/Applications/Coda Bot.app`），不得改回 `coda` / `coda.app`。
+
+**Linux（容器版与原生桌面安装版）**
+
+提供交互式安装向导 `apps/desktop/shell/scripts/installLinux.sh`（或 `bun run install:linux`），安装时可选择三种模式：
+
+1. **容器版 · 仅后端服务（远程连接版，`--headless`）**：基于 `apps/desktop/shell/scripts/linuxContainer.dockerfile`（`WITH_DESKTOP=0`）构建并运行，自动开启设备互联（默认 `43123` 端口）与云端接力，并在终端直接输出连接地址与 12 位配对码；随时可执行 `bash apps/desktop/shell/scripts/installLinux.sh pair` 重新生成配对码。
+2. **容器版 · 完整桌面支持（`--desktop`）**：在容器内额外集成 `Xvfb`、`openbox`、`x11vnc`、`noVNC`（默认 `6080` 端口）与 Chromium 桌面窗口（`WITH_DESKTOP=1`），兼具远程桌面操作、内置浏览器工具和设备互联/云端接力能力。
+3. **原生 Linux 桌面安装版（`--native`）**：在 Linux x64/arm64 桌面系统（需 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`dpkg-dev`、`zstd`）上执行 `bun run build:desktop` 与 `bun run package:desktop`，在 `build/desktop/artifacts/linuxX64/`（或 `linuxArm64/`）产出 `coda-<版本>-linux-<架构>.deb` 安装包与 `.tar.zst` 更新包。
 
 **Windows x64**
 
@@ -265,14 +283,7 @@ bun run package:desktop
 
 **macOS**
 
-先安装 Xcode Command Line Tools。Apple Silicon 使用 Electrobun 2.0.1；Intel Mac 使用 `compat/macIntel/` 中的 Electrobun 1.18.1 兼容构建，需先准备其依赖：
-
-```sh
-# 仅 Intel Mac 需要
-cd compat/macIntel
-bun install --frozen-lockfile
-cd ../..
-```
+先安装 Xcode Command Line Tools。macOS 仅支持 Apple Silicon（`arm64`），使用 Electrobun 2.0.1。
 
 Rust 只用 rustup 工具链：`musicAudio` 需要 `wasm32-unknown-unknown` 目标（`rustup target add wasm32-unknown-unknown`），不要另装 Homebrew 的 `rust`，并确保 `~/.cargo/bin` 在 PATH 最前；否则会用到没有 wasm 目标的 rustc，报 `can't find crate for core`。
 
@@ -284,19 +295,19 @@ bun apps/desktop/shell/scripts/prepareMacExtractor.ts
 
 修复版安装器先把新包解到目标旁的 `<应用>.app.stage-<随机串>`（与目标同卷，避免跨卷 rename 报 `CrossDevice`），换位成功后立即删除该目录。不能把清理留到进程退出：安装器换位后会停在“安装完成”窗口，等用户点关闭才退出，此时被结束就会留下空目录。脚本每次都从校验过的归档重新解出源码再打补丁；构建命令只检查产物是否存在，所以补丁改动后，已准备过的机器要重新运行上面的脚本。
 
-在对应架构的 Mac 上构建：
+在 Apple Silicon Mac 上构建：
 
 ```sh
 bun run build:desktop
 bun run package:desktop
 ```
 
-产物分别位于 `build/desktop/artifacts/macArm64/` 和 `build/desktop/artifacts/macX64/`。
+产物位于 `build/desktop/artifacts/macArm64/`。
 
-本机默认生成未做 Developer ID 签名与公证的测试包；GitHub Actions 的 ARM 包会按下方配置自动签名并公证，Intel 仍不重签。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
+本机默认生成未做 Developer ID 签名与公证的测试包；GitHub Actions 的 macOS 包在配置 Apple 签名凭据后自动签名并公证，未配置时生成未公证包。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/coda.app"
+xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"
 ```
 
 **类型检查与 SDK**
@@ -308,7 +319,7 @@ bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
 bun run typecheck
 ```
 
-Intel Mac 在安装兼容 SDK 后，先运行桌面开发或构建命令生成适配文件。类型检查不会隐式安装依赖或编译原生库。
+类型检查不会隐式安装依赖或编译原生库。
 
 </details>
 
@@ -317,26 +328,26 @@ Intel Mac 在安装兼容 SDK 后，先运行桌面开发或构建命令生成�
 
 **四阶段版本流转与自动化管理**
 
-全仓以根 `package.json` 的 `version` 为唯一版本源（当前为 `0.0.1-dev.1`），通过 `bun run version` 自动管理四个研发阶段：
+全仓以根 `package.json` 的 `version` 为唯一版本源（当前为 `0.0.1-dev.3`），通过 `bun run version` 自动管理四个研发阶段：
 
 | 阶段 | 版本号格式 | 命令示例 | 发布与更新行为 |
 | --- | --- | --- | --- |
-| 开发版（Dev） | `X.Y.Z-dev.N` | `bun run version dev` | 本机开发构建，界面标识为“内测开发版”。 |
-| 内测 / 公测（Alpha / Beta） | `X.Y.Z-alpha.N`<br>`X.Y.Z-beta.N` | `bun run version alpha`<br>`bun run version beta` | 进入 Beta 即功能冻结；推送标签或运行工作流时生成完整安装包（`--initial`），发布为 GitHub Pre-release，不推送正式更新源。 |
-| 候选版（RC） | `X.Y.Z-rc.N` | `bun run version rc --tag` | 候选定型版，自动设为 GitHub Pre-release（`make_latest: false`），不污染正式更新源补丁基线。 |
-| 正式版（Stable） | `X.Y.Z` | `bun run version stable --tag` | 去掉预发布后缀；CI 自动基于上一正式版生成增量 `.patch`、签名更新清单，设为 `latest` Release，并推送到主更新源和 GitHub 备源。 |
+| 开发版（Dev） | `X.Y.Z-dev.N` | `bun run version dev [--tag]` | 本机开发或内测构建，界面标识为“内测开发版”；推送标签时自动构建全平台、生成增量 `.patch`、签名更新清单，发布为 GitHub Pre-release 并推送到更新源。 |
+| 内测 / 公测（Alpha / Beta） | `X.Y.Z-alpha.N`<br>`X.Y.Z-beta.N` | `bun run version alpha [--tag]`<br>`bun run version beta [--tag]` | 进入 Beta 即功能冻结；推送标签或运行工作流时构建全平台安装包与增量 `.patch`、签名更新清单，发布为 GitHub Pre-release 并推送到更新源。 |
+| 候选版（RC） | `X.Y.Z-rc.N` | `bun run version rc --tag` | 候选定型版，自动设为 GitHub Pre-release（`make_latest: false`），生成增量 `.patch`、签名更新清单并推送到更新源。 |
+| 正式版（Stable） | `X.Y.Z` | `bun run version stable --tag` | 去掉预发布后缀；CI 自动基于上一版生成增量 `.patch`、签名更新清单，设为 `latest` Release，并推送到主更新源和 GitHub 备源。 |
 
 开启下一版本周期时，可执行 `bun run version patch`、`bun run version minor` 或 `bun run version major`（默认进入对应版本的 `-dev.1`，也可追加 `stable` 等阶段名如 `bun run version patch stable`）。
 
 **通过版本标签自动发布**
 
-发布直接使用现有提交上的 `vX.Y.Z`（或预发布标签 `vX.Y.Z-rc.N`）标签，无需 Git Flow 或 release 分支。
+发布直接使用现有提交上的 `vX.Y.Z`（或预发布标签 `vX.Y.Z-(dev|alpha|beta|rc).N`）标签，无需 Git Flow 或 release 分支。
 
 1. 提交要发布的代码，在 SourceTree 中选中该提交，点击 **标签**。
 2. 填写完整标签名，例如 `v2.0.0`，确认标签指向要发布的提交。
 3. 在左侧标签列表右键这个新标签，选择 **推送标签**，目标选择正式仓库 `origin`。只推送本次标签，不勾选“推送所有标签”。
 
-推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release desktop v2.0.0**，构建 Windows x64、macOS ARM64 和 macOS x64，全部成功后创建对应 GitHub Release。
+推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建 Windows x64、macOS ARM64 和 Android ARM64，全部成功后创建对应 GitHub Release。Release 标题固定为 `Coda Bot v<版本号>`，正文采用无任何 emoji 的精简格式（仅含 `## <版本号>` 及 `### Features`、`### Bug Fixes` 列表，不附带下载表格、安装教程或自动生成的 Changelog 链接）。
 
 也可在仓库终端执行下面两条命令（将 `2.0.0` 换成本次版本）：
 
@@ -359,17 +370,18 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 **一次构建三个平台**
 
-在 GitHub 仓库打开 **Actions → Release desktop → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。推送 `vX.Y.Z` 标签同样会触发发布。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 或 Intel 时仍可指定其他 `ref`。
+在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。推送 `vX.Y.Z` 标签同样会触发发布。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 时仍可指定其他 `ref`。
 
-工作流分别在 Windows、Intel Mac 和 Apple Silicon 运行器上构建，全部成功后统一上传到对应 GitHub Release：
+工作流分别在 Windows 和 Apple Silicon 运行器上构建，全部成功后统一上传安装包到对应 GitHub Release：
 
-| 平台 | 安装包 | 更新文件 |
+| 平台 | GitHub Release 安装包 | R2 主更新源自动更新文件 |
 | --- | --- | --- |
 | Windows x64 | `coda-<版本号>-Setup.exe` | `stable-win-x64-*` |
-| macOS Intel | DMG | `stable-macos-x64-*` |
-| macOS Apple Silicon | DMG | `stable-macos-arm64-*` |
+| macOS Apple Silicon | `macos-arm64-CodaBot.dmg` | `stable-macos-arm64-*` |
+| Linux x64 | `coda-<版本号>-linux-x64.deb` | `stable-linux-x64-*` |
+| Android ARM64 | `coda-<版本号>-android-arm64.apk` | — |
 
-各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、正式版的更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
+各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
 
 **更新源与签名**
 
@@ -379,7 +391,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 | 变量 | 说明 |
 | --- | --- |
-| `CODA_DESKTOP_UPDATE_URL` | 主更新源目录，例如 `https://dl.codabot.app/desktop`；同时是发布时读取上一版、生成补丁的基线。 |
+| `CODA_DESKTOP_UPDATE_URL` | 主更新源目录，打包默认 `https://dl.codabot.app/desktop`；显式空字符串关闭内置更新源。仍需配置可信签名公钥后才能验证并安装更新，不降低签名校验。也是发布时读取上一版、生成补丁的基线。 |
 | `CODA_DESKTOP_UPDATE_GITHUB_URL` | GitHub 备源，例如 `https://github.com/<公开发布仓库>/releases/latest/download`；其发布页也是“更新失败”提示里的下载页。 |
 | `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` | 可信公钥（Ed25519 原始公钥的 Base64URL），多把用英文逗号分隔，用于轮换。 |
 
@@ -393,9 +405,9 @@ bun run sign:update --generate ~/codaUpdateSigning.pem
 
 命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到仓库 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名在 Release 工作流中单独执行，私钥只注入签名步骤，不进入三个平台的构建任务；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
 
-**正式版推送到更新源**
+**推送到更新源**
 
-正式版在 Release 工作流中签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止：
+Release 工作流在签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止：
 
 | 名称 | 类型 | 内容 |
 | --- | --- | --- |
@@ -406,7 +418,7 @@ bun run sign:update --generate ~/codaUpdateSigning.pem
 | `CODA_UPDATE_GITHUB_REPOSITORY` | 变量，可选 | 公开发布仓库 `owner/name`，须至少有一个提交；未设置时跳过备源并给出警告。 |
 | `CODA_UPDATE_GITHUB_TOKEN` | Secret | 对该仓库有 Contents 写权限的细粒度令牌。 |
 
-主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-04）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.toneagent.app`（最低 TLS 1.2，在控制台的桶设置中连接），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。工作流先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Windows 更新器与 Electrobun 2.0 的清单、完整包请求都带随机参数（补丁按旧 hash 命名，请求不带参数；Intel 1.18.1 的请求方式尚未核实），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再一次性设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
+主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。工作流先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Windows 更新器与 Electrobun 2.0 的清单、完整包请求都带随机参数（补丁按旧 hash 命名，请求不带参数；Intel 1.18.1 的请求方式尚未核实），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再一次性设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
 
 [Debug 工作流](../.github/workflows/debug.yml) 可单独选择平台或全部平台，产物保留 7 天，不创建 Release。默认只打完整包，勾选 `generatePatch` 可验证增量构建。CI 构建和归档检查不等于已验证真实安装、GUI 启动或 macOS Gatekeeper。
 
@@ -468,7 +480,7 @@ bun run publish:update build/desktop/releases/2.0.1
 
 本机联调时，构建前把 `CODA_DESKTOP_UPDATE_URL` 设为本机更新服务地址，并用测试密钥的公钥设置 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`；`publish:update` 要求目录内有签名文件。
 
-Mac 发布目录增加 `macX64/` 或 `macArm64/`，例如 `build/desktop/releases/macArm64/2.0.1`。所有 release 模式都会生成安装包；`--auto` 自动判断基线，不带选项要求已有上一版，`--initial` 跳过基线检查且不生成 patch。同一平台、架构和版本不能重复生成快照。普通 `build:desktop`、`package:desktop` 不访问更新服务器。
+Mac 发布目录增加 `macArm64/`，例如 `build/desktop/releases/macArm64/2.0.1`。所有 release 模式都会生成安装包；`--auto` 自动判断基线，不带选项要求已有上一版，`--initial` 跳过基线检查且不生成 patch。同一平台、架构和版本不能重复生成快照。普通 `build:desktop`、`package:desktop` 不访问更新服务器。
 
 应用版本在关于页、更新说明和更新状态中标注为“内测开发版”；版本号和更新渠道仍用于构建识别及更新检查。桌面用户可在“设置 → 关于”检查更新、下载并重启应用。关于页的交流群为 QQ 交流群，“展示二维码”弹层使用 `apps/desktop/web/src/assets/qqCommunity.png` 原图按比例完整显示；关于页不再加载或展示赞助商。Windows 更新交换程序目录，保留 `data/` 和 `WebView2/`；卸载时也默认保留这些数据，选择“同时删除用户数据”才会一并清理。
 
@@ -495,7 +507,6 @@ packages/
   mcp/                 MCP 服务与协议适配
   ffmpeg/              FFmpeg 能力
 docs/                  项目介绍译版、开发文档与图片
-compat/macIntel/       Intel Mac 兼容构建
 build/                 构建产物
 data/                  本机运行数据，不提交到仓库
 ```

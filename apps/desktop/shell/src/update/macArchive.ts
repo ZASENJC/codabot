@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 type macUpdater = { updateInfo(): { hash?: string } | undefined; appDataFolder(): Promise<string> };
 
-// 2.0 与 Intel 1.18.1 的 SDK 都把待安装包放在 appDataFolder/self-extraction/<hash>.tar，并直接从该文件安装。
+// Electrobun SDK 把待安装包放在 appDataFolder/self-extraction/<hash>.tar，并直接从该文件安装。
 export default function createMacArchiveVerifier(updater: macUpdater) {
   return async function verifyPrepared(tarSha256: string) {
     const hash = updater.updateInfo()?.hash;

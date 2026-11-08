@@ -5,19 +5,13 @@
       <span :id="titleId" :class="titleClass">设备互联</span>
     </template>
     <div v-loading="loading" class="mobileConnect">
-      <el-segmented v-if="choosingConnection" class="inputModes" :modelValue="view" :options="connectionModes" :disabled="loading || submitting" block ariaLabel="连接方式" @change="value => value === 'manual' ? showManual() : scanAgain()">
+      <el-segmented v-if="choosingConnection" class="inputModes" :modelValue="view" :options="connectionModes" :disabled="loading || submitting" block ariaLabel="连接方式" @change="onModeChange">
         <template #default="{ item }">
           <span class="modeOption"><component :is="item.icon" :size="18" aria-hidden="true" />{{ item.label }}</span>
         </template>
       </el-segmented>
       <div class="connectionBody">
-      <section v-if="deviceHubEnabled" class="connectionInfo" aria-label="本机共享状态">
-        <icon-device-desktop :size="40" aria-hidden="true" />
-        <el-tag type="success">共享中</el-tag>
-        <h3>本机已开启共享</h3>
-        <p class="description">连接其他设备前，请先在“设置 → 设备互联”中关闭共享。</p>
-      </section>
-      <section v-else-if="!deviceConnectionSupported" class="connectionInfo" aria-label="设备互联说明">
+      <section v-if="!deviceConnectionSupported" class="connectionInfo" aria-label="设备互联说明">
         <icon-device-desktop :size="40" aria-hidden="true" />
         <p class="description">请使用桌面端或 Android 客户端连接其他设备。</p>
       </section>
@@ -25,12 +19,34 @@
         <icon-device-desktop :size="40" aria-hidden="true" />
         <el-tag :type="mobileConnection.online === true ? mobileConnectionVersionWarning ? 'warning' : 'success' : mobileConnection.online === false ? 'danger' : 'info'">{{ mobileConnectionLabel }}</el-tag>
         <h3>{{ mobileConnection.name || 'Coda Bot' }}</h3>
-        <code>{{ mobileConnection.url }}</code>
+        <code>{{ mobileConnection.kind === 'relay' ? (mobileConnection.transport === 'lan' ? `内网接力直连 · ${mobileConnection.url}` : '云端接力中继 · 自动切换') : mobileConnection.url }}</code>
+        <p v-if="mobileConnection.kind === 'relay'" class="description">
+          当前走账号接力链路：同一内网自动直连、外出自动切换云端中继；<strong>仅可使用当前登录账号有权限的站点模型（禁用自定义模型）</strong>。
+        </p>
+        <p v-else class="description">
+          当前走用户配对连接（{{ mobileConnection.url?.startsWith('https://') ? '公网 HTTPS 部署' : '同一 Wi-Fi 内网' }}）：<strong>允许使用自定义供应商模型与已登录账号站点模型</strong>。
+        </p>
         <p v-if="mobileConnection.online !== true" class="description">{{ mobileConnection.online === false ? '无法连接，请检查对方是否运行及网络。' : '正在连接…' }}</p>
         <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
         <div class="connectionActions">
-          <el-button type="primary" :disabled="submitting" @click="scanAgain">连接其他设备</el-button>
-          <el-button :loading="submitting" @click="disconnect">断开并独立运行</el-button>
+          <el-button type="primary" :disabled="submitting" @click="chooseOtherDevice">切换连接 / 账号接力</el-button>
+          <el-button
+            v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
+            :loading="submitting"
+            @click="reconnectSavedDirect"
+          >
+            切回配对连接
+          </el-button>
+          <el-button :loading="submitting" @click="disconnect(false)">{{ isMobile ? "断开电脑" : "断开并独立运行" }}</el-button>
+          <el-button
+            v-if="mobileConnection.kind !== 'relay' || mobileConnection.pairedConnection"
+            type="danger"
+            plain
+            :loading="submitting"
+            @click="disconnect(true)"
+          >
+            清除配对记录
+          </el-button>
         </div>
       </section>
       <section v-else-if="view === 'confirm' && candidate" class="connectionInfo" aria-label="连接目标">
@@ -38,16 +54,123 @@
         <el-tag>已识别设备</el-tag>
         <h3>{{ candidate.name }}</h3>
         <code>{{ candidate.url }}</code>
+        <p class="description">配对连接成功后将优先使用此连接，允许使用自定义模型与已登录账号模型。</p>
         <el-alert v-if="candidateVersionWarning" :title="candidateVersionWarning" type="warning" :closable="false" showIcon />
         <div class="connectionActions">
           <el-button type="primary" :loading="submitting" @click="connect">连接这个设备</el-button>
           <el-button :disabled="submitting" @click="scanAgain">重新扫描</el-button>
         </div>
       </section>
-      <section v-else-if="view === 'manual'" class="manualPanel" aria-label="手动连接">
-        <p class="description">在对方“设备互联”中展开“手动连接信息”，查看地址和配对码。</p>
+      <section v-else-if="view === 'account'" class="accountDevicesPanel" aria-label="账号接力">
+        <div v-if="savedPairedConnection && mobileConnection.mode !== 'remote'" class="deviceCard" role="region" aria-label="已保存的配对连接">
+          <div class="deviceMain">
+            <div class="deviceTitle">
+              <icon-device-desktop :size="20" aria-hidden="true" />
+              <strong>{{ savedPairedConnection.name }}</strong>
+              <el-tag size="small" type="success">{{ savedPairedConnection.isPublic ? '公网配对' : '内网配对' }}</el-tag>
+            </div>
+            <span class="deviceMeta" dir="ltr">{{ savedPairedConnection.url }} · 允许自定义模型 + 账号模型</span>
+          </div>
+          <el-button type="primary" size="default" :loading="submitting" @click="reconnectSavedDirect">恢复配对</el-button>
+        </div>
+        <template v-if="accountState.signedIn">
+          <div class="accountStatusBar">
+            <span class="accountBadge">{{ accountInitial }}</span>
+            <div class="accountSummary">
+              <strong>{{ accountState.user?.displayName || accountState.user?.username || '已登录账号' }}</strong>
+              <span>{{ accountState.user?.email || '账号接力仅限使用站点模型；若同时配置配对连接则默认优先走配对连接' }}</span>
+            </div>
+            <el-button text :icon="IconRefresh" :loading="loadingDevices" :disabled="submitting" aria-label="刷新已登录设备" @click="loadAccountDevices" />
+          </div>
+          <div v-if="accountState.devices.length || (!isMobile && accountState.selfDevice) || (accountState.clients?.length ?? 0) > 0" class="deviceList" role="list">
+            <div v-if="!isMobile && accountState.selfDevice" class="deviceCard" role="listitem">
+              <div class="deviceMain">
+                <div class="deviceTitle">
+                  <icon-device-desktop :size="20" aria-hidden="true" />
+                  <strong>{{ accountState.selfDevice.name }}</strong>
+                  <el-tag size="small" type="primary">本机</el-tag>
+                  <el-tag v-if="accountState.selfDevice.primary" size="small" type="warning">主工作区</el-tag>
+                  <el-tag size="small" :type="accountState.selfDevice.online ? 'success' : 'info'">{{ accountState.selfDevice.online ? '接力就绪' : '待连接' }}</el-tag>
+                </div>
+                <span class="deviceMeta">
+                  v{{ accountState.selfDevice.appVersion || mobileConnection.appVersion || '未知' }}{{ accountState.selfDevice.lanAddresses?.length ? ` · 内网接力 ${accountState.selfDevice.lanAddresses[0]}` : '' }} · 可供手机与其他电脑接力
+                </span>
+                <span v-if="accountState.selfDevice.primaryDirectory" class="deviceMeta" dir="ltr">主工作区：{{ accountState.selfDevice.primaryDirectory }}</span>
+              </div>
+              <el-tag size="default" type="success">当前主机</el-tag>
+            </div>
+            <div v-for="item in accountState.devices" :key="item.deviceId" class="deviceCard" role="listitem">
+              <div class="deviceMain">
+                <div class="deviceTitle">
+                  <icon-device-desktop :size="20" aria-hidden="true" />
+                  <strong>{{ item.name }}</strong>
+                  <el-tag v-if="item.primary" size="small" type="warning">主工作区</el-tag>
+                  <el-tag size="small" :type="item.online ? 'success' : 'info'">{{ item.online ? '在线' : '离线' }}</el-tag>
+                </div>
+                <span class="deviceMeta">
+                  {{ item.platform }} · v{{ item.appVersion || '未知' }}{{ item.lanAddresses?.length ? ' · 内网可达' : '' }} · 仅限账号模型
+                </span>
+                <span v-if="item.primaryDirectory" class="deviceMeta" dir="ltr">{{ item.primaryDirectory }}</span>
+                <p v-if="getDeviceVersionWarning(mobileConnection.appVersion, item.appVersion)" class="deviceWarning">
+                  {{ getDeviceVersionWarning(mobileConnection.appVersion, item.appVersion) }}
+                </p>
+              </div>
+              <el-button
+                type="primary"
+                size="default"
+                :loading="submitting && connectingDeviceId === item.deviceId"
+                :disabled="submitting || !item.online || isCurrentRelayDevice(item.deviceId)"
+                @click="connectAccountDevice(item)"
+              >
+                {{ isCurrentRelayDevice(item.deviceId) ? '已连接' : item.primary ? '同步主工作区' : '接力连接' }}
+              </el-button>
+            </div>
+            <div v-for="client in accountState.clients ?? []" :key="`client-${client.id}`" class="deviceCard" role="listitem">
+              <div class="deviceMain">
+                <div class="deviceTitle">
+                  <icon-devices :size="20" aria-hidden="true" />
+                  <strong>{{ client.name }}</strong>
+                  <el-tag size="small" :type="client.online ? 'success' : 'info'">{{ client.online ? '在线' : '离线' }}</el-tag>
+                </div>
+                <span class="deviceMeta">
+                  {{ client.platform === 'mobile' ? '移动端' : client.platform }} · v{{ client.appVersion || '未知' }}
+                  <template v-if="client.connectedDeviceId === accountState.localDeviceId">
+                    · {{ client.transport === 'lan' ? '已通过内网接力连接本机' : '已通过云端接力连接本机' }}
+                  </template>
+                  <template v-else-if="client.connectedDeviceName">
+                    · 已接力连接 {{ client.connectedDeviceName }}
+                  </template>
+                  <template v-else>
+                    · 同账号已登录客户端
+                  </template>
+                </span>
+              </div>
+              <el-tag size="default" :type="client.connectedDeviceId === accountState.localDeviceId ? 'success' : 'info'">
+                {{ client.connectedDeviceId === accountState.localDeviceId ? '已连接本机' : '同账号设备' }}
+              </el-tag>
+            </div>
+          </div>
+          <div v-else class="emptyDevices">
+            <icon-device-desktop :size="36" aria-hidden="true" />
+            <p class="description">暂未发现同一账号下的在线设备。请在桌面端或服务器后端登录同一账号（支持 Coda、AITREEZ、🍑Code），或使用内 / 公网扫码与配对码连接。</p>
+            <el-button :loading="loadingDevices" :disabled="submitting" @click="loadAccountDevices">刷新设备列表</el-button>
+          </div>
+          <el-button v-if="mobileConnection.mode === 'remote'" link :disabled="submitting" @click="showCurrent">返回当前连接</el-button>
+        </template>
+        <div v-else class="connectionInfo">
+          <icon-user :size="40" aria-hidden="true" />
+          <h3>尚未登录账号</h3>
+          <p class="description">有账号登录态时默认使用接力（仅限使用站点模型）；无登录态时可配置内 / 公网配对连接并使用自定义模型。若同时有登录态与配对连接，默认优先走配对连接。</p>
+          <div class="connectionActions">
+            <el-button v-if="canOpenAccount" type="primary" :disabled="submitting" @click="openAccountLogin">前往登录账号</el-button>
+            <el-button :disabled="submitting" @click="scanAgain">使用内 / 公网配对连接</el-button>
+          </div>
+        </div>
+      </section>
+      <section v-else-if="view === 'manual'" class="manualPanel" aria-label="配对码连接">
+        <p class="description">内 / 公网配对连接：在对方“设置 → 设备互联”中开启配对（可选同一 Wi-Fi 或公网 HTTPS），允许使用自定义模型（已登录时亦可同时使用账号模型）。</p>
         <el-form labelPosition="top" size="large" :disabled="submitting" @submit.prevent="connectManually">
-          <el-form-item label="服务器地址">
+          <el-form-item label="服务器地址（局域网 IP:端口 或 公网 HTTPS 地址）">
             <el-input v-model="manualUrl" placeholder="192.168.1.10:43123 或 https://example.com" inputmode="url" autocomplete="off" autocapitalize="none" :spellcheck="false" aria-label="服务器地址" />
           </el-form-item>
           <el-form-item label="12 位配对码">
@@ -61,8 +184,8 @@
       </section>
       <section v-else class="scanPanel" aria-label="扫描二维码">
         <div class="scanInfo">
-          <h3>扫描另一台设备上的二维码</h3>
-          <p class="description">在对方“设置 → 设备互联”中开启共享。</p>
+          <h3>扫描内 / 公网配对二维码</h3>
+          <p class="description">在对方“设置 → 设备互联”中开启配对（支持同一 Wi-Fi 或公网 HTTPS），配对后允许使用自定义模型。</p>
         </div>
         <div class="scannerView">
           <video v-show="scanning" ref="video" autoplay muted playsinline aria-label="扫码摄像头预览" />
@@ -90,19 +213,39 @@
 import axios from "axios";
 import jsQR from "jsqr";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconCamera, IconPhoto, IconQrcode, IconDeviceDesktop, IconDevices, IconKeyboard } from "@tabler/icons-vue";
-import { changeDeviceConnection, deviceConnectionSupported, deviceHubEnabled, getDeviceVersionWarning, mobileConnection, mobileConnectionLabel, mobileConnectionVersionWarning, refreshMobileConnection } from "@/lib/mobile";
-import { isDesktop } from "@/lib/platform";
+import { IconCamera, IconPhoto, IconQrcode, IconDeviceDesktop, IconDevices, IconKeyboard, IconRefresh, IconUser } from "@tabler/icons-vue";
+import {
+  changeDeviceConnection,
+  deviceConnectionSupported,
+  fetchAccountDevices,
+  getDeviceVersionWarning,
+  mobileConnection,
+  mobileConnectionLabel,
+  mobileConnectionVersionWarning,
+  refreshMobileConnection,
+  type AccountDevicesResponse,
+  type AccountRelayDevice,
+} from "@/lib/mobile";
+import { hostCapabilities } from "@/lib/host";
+import { isDesktop, isMobile } from "@/lib/platform";
 
 type Candidate = { name: string; url: string; qrCode: string; appVersion?: string };
 
+const emit = defineEmits<{ openAccount: [] }>();
 const visible = defineModel<boolean>({ default: false });
-const view = ref<"scan" | "manual" | "confirm" | "current">("scan");
+const view = ref<"account" | "scan" | "manual" | "confirm" | "current">("account");
 const connectionModes = [
-  { label: "扫码连接", value: "scan", icon: IconQrcode },
-  { label: "手动输入", value: "manual", icon: IconKeyboard },
+  { label: "账号接力", value: "account", icon: IconDeviceDesktop },
+  { label: "扫码配对", value: "scan", icon: IconQrcode },
+  { label: "配对码连接", value: "manual", icon: IconKeyboard },
 ];
-const choosingConnection = computed(() => !deviceHubEnabled.value && deviceConnectionSupported.value && (view.value === "scan" || view.value === "manual"));
+const choosingConnection = computed(() => deviceConnectionSupported.value && (view.value === "account" || view.value === "scan" || view.value === "manual"));
+const accountState = ref<AccountDevicesResponse>({ signedIn: false, tenant: null, devices: [] });
+const savedPairedConnection = computed(() => mobileConnection.value.pairedConnection ?? accountState.value.pairedConnection ?? null);
+const loadingDevices = ref(false);
+const connectingDeviceId = ref("");
+const canOpenAccount = computed(() => hostCapabilities.desktopAccount);
+const accountInitial = computed(() => [...(accountState.value.user?.displayName || accountState.value.user?.username || "C")][0]);
 const manualUrl = ref("");
 const manualCode = ref("");
 const candidate = ref<Candidate>();
@@ -183,7 +326,7 @@ function normalizeConnectionUrl(value: string) {
 }
 
 async function startCamera() {
-  if (!visible.value || deviceHubEnabled.value || !deviceConnectionSupported.value || view.value !== "scan" || submitting.value || starting.value || document.hidden) return;
+  if (!visible.value || !deviceConnectionSupported.value || view.value !== "scan" || submitting.value || starting.value || document.hidden) return;
   stopCamera();
   const run = cameraRun;
   starting.value = true;
@@ -225,6 +368,61 @@ async function startCamera() {
       : "暂时无法开启摄像头，可选择二维码图片";
   } finally {
     if (run === cameraRun) starting.value = false;
+  }
+}
+
+function showAccount() {
+  stopCamera();
+  dialogRun++;
+  loading.value = false;
+  candidate.value = undefined;
+  view.value = "account";
+  error.value = "";
+  void loadAccountDevices();
+}
+
+function chooseOtherDevice() {
+  showAccount();
+}
+
+function onModeChange(value: string | number | boolean) {
+  if (value === "account") showAccount();
+  else if (value === "manual") showManual();
+  else scanAgain();
+}
+
+function isCurrentRelayDevice(deviceId: string) {
+  return mobileConnection.value.mode === "remote" && mobileConnection.value.deviceId === deviceId;
+}
+
+function openAccountLogin() {
+  visible.value = false;
+  emit("openAccount");
+}
+
+async function loadAccountDevices() {
+  if (!deviceConnectionSupported.value || loadingDevices.value) return;
+  loadingDevices.value = true;
+  try {
+    const result = await fetchAccountDevices();
+    accountState.value = result;
+    if (result.error && view.value === "account") {
+      error.value = result.error;
+    }
+  } catch (cause) {
+    if (view.value === "account") error.value = errorMessage(cause);
+  } finally {
+    loadingDevices.value = false;
+  }
+}
+
+async function connectAccountDevice(device: AccountRelayDevice) {
+  if (submitting.value || !device.online) return;
+  connectingDeviceId.value = device.deviceId;
+  try {
+    await changeConnection("connect", { deviceId: device.deviceId });
+  } finally {
+    if (!restarting.value) connectingDeviceId.value = "";
   }
 }
 
@@ -289,8 +487,12 @@ async function connect() {
   await changeConnection("connect", { qrCode: candidate.value.qrCode });
 }
 
-async function disconnect() {
-  await changeConnection("disconnect");
+async function disconnect(clearSavedDirect = false) {
+  await changeConnection("disconnect", clearSavedDirect ? { clearSavedDirect: true } : undefined);
+}
+
+async function reconnectSavedDirect() {
+  await changeConnection("connect", { useSavedDirect: true });
 }
 
 async function connectManually() {
@@ -299,14 +501,24 @@ async function connectManually() {
   try {
     const url = normalizeConnectionUrl(manualUrl.value);
     const code = manualCode.value.replace(/[\s-]/g, "");
-    if (!/^\d{12}$/.test(code)) throw new Error("请输入对方显示的 12 位数字配对码");
+    if (!/^\d{12}$/.test(code)) {
+      throw new Error("请输入对方显示的 12 位数字配对码");
+    }
     await changeConnection("connect", { url, code });
   } catch (cause) {
     error.value = errorMessage(cause);
   }
 }
 
-async function changeConnection(action: "connect" | "disconnect", body?: { qrCode: string } | { url: string; code: string }) {
+async function changeConnection(
+  action: "connect" | "disconnect",
+  body?:
+    | { qrCode: string }
+    | { url: string; code: string }
+    | { deviceId: string }
+    | { useSavedDirect: boolean }
+    | { clearSavedDirect: boolean },
+) {
   if (submitting.value) return;
   stopCamera();
   submitting.value = true;
@@ -320,28 +532,30 @@ async function changeConnection(action: "connect" | "disconnect", body?: { qrCod
   }
 }
 
-watch(deviceHubEnabled, enabled => {
-  if (!enabled) return;
-  stopCamera();
-  candidate.value = undefined;
-  view.value = "scan";
-  error.value = "";
-});
-
 watch(visible, async open => {
   stopCamera();
   const run = ++dialogRun;
   if (!open) return;
   candidate.value = undefined;
-  view.value = mobileConnection.value.mode === "remote" ? "current" : "scan";
+  view.value = mobileConnection.value.mode === "remote" ? "current" : "account";
   error.value = "";
+  connectingDeviceId.value = "";
   restarting.value = submitting.value = false;
   loading.value = true;
   try {
-    const connection = await refreshMobileConnection();
+    const [connection, devicesResult] = await Promise.all([
+      refreshMobileConnection(),
+      fetchAccountDevices().catch((): AccountDevicesResponse => ({ signedIn: false, tenant: null, devices: [] })),
+    ]);
     if (!visible.value || run !== dialogRun) return;
-    view.value = connection.mode === "remote" ? "current" : "scan";
-    if (connection.mode === "local") void startCamera();
+    accountState.value = devicesResult;
+    if (connection.mode === "remote") {
+      view.value = "current";
+    } else if (devicesResult.signedIn) {
+      view.value = "account";
+    } else {
+      view.value = "account";
+    }
   } catch (cause) {
     if (visible.value && run === dialogRun) error.value = errorMessage(cause);
   } finally {
@@ -412,6 +626,100 @@ onBeforeUnmount(() => {
         gap: var(--uiSpace8);
         margin-top: var(--uiSpace12);
         .el-button { width: 100%; height: 40px; margin-left: 0; }
+      }
+    }
+
+    .accountDevicesPanel {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace12);
+
+      .accountStatusBar {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace12);
+        padding: var(--uiSpace12);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+
+        .accountBadge {
+          display: grid;
+          place-items: center;
+          flex-shrink: 0;
+          width: 36px;
+          height: 36px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandFill);
+          color: var(--uiTextOnBrand);
+          font-weight: 600;
+        }
+
+        .accountSummary {
+          display: flex;
+          flex: 1;
+          flex-direction: column;
+          gap: 2px;
+          min-width: 0;
+          strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontBody); font-weight: 600; }
+          span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
+        }
+      }
+
+      .deviceList {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace8);
+        max-height: 260px;
+        overflow-y: auto;
+
+        .deviceCard {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: var(--uiSpace12);
+          padding: var(--uiSpace12);
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiBgElevated);
+          box-shadow: var(--uiShadowFloat);
+
+          .deviceMain {
+            display: flex;
+            flex: 1;
+            flex-direction: column;
+            gap: var(--uiSpace4);
+            min-width: 0;
+
+            .deviceTitle {
+              display: flex;
+              align-items: center;
+              gap: var(--uiSpace6);
+              min-width: 0;
+              strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontBody); font-weight: 600; }
+            }
+
+            .deviceMeta {
+              color: var(--uiTextTertiary);
+              font-size: var(--uiFontLabel);
+            }
+
+            .deviceWarning {
+              margin: 0;
+              color: var(--uiWarningText);
+              font-size: var(--uiFontLabel);
+              line-height: var(--uiLineLabel);
+            }
+          }
+        }
+      }
+
+      .emptyDevices {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--uiSpace12);
+        padding: var(--uiSpace16) var(--uiSpace8);
+        color: var(--uiTextSecondary);
+        text-align: center;
       }
     }
 

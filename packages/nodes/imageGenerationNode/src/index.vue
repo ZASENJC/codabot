@@ -174,7 +174,15 @@ let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;
 const selectedModel = computed(() => models.value.find((item) => item.modelId === readNodeModelId(data.value.model)));
 const sizeOptions = computed(() => selectedModel.value?.imageSizes ?? []);
-const ratioOptions = computed(() => selectedModel.value?.imageRatios ?? []);
+const ratioOptions = computed(() => {
+  const ratios = selectedModel.value?.imageRatios ?? [];
+  if (!/^\d+x\d+$/.test(data.value.size)) return ratios;
+  const [width, height] = data.value.size.split("x").map(Number);
+  return ratios.filter(ratio => {
+    const [ratioWidth, ratioHeight] = ratio.split(":").map(Number);
+    return width! * ratioHeight! === height! * ratioWidth!;
+  });
+});
 watch(
   selectedModel,
   (choice) => {
@@ -187,6 +195,10 @@ watch(
   },
   { flush: "sync" }
 );
+// 像素尺寸已经决定比例，不能同时发送与它冲突的独立比例。
+watch(ratioOptions, ratios => {
+  if (!ratios.includes(data.value.ratio)) data.value.ratio = ratios[0] ?? "";
+}, { flush: "sync" });
 const generationPrompt = computed(() =>
   [
     (editor.value?.mode === "inpaint" ? data.value.inpaintPrompt : data.value.prompt).trim(),
@@ -204,7 +216,7 @@ const generationInput = computed<Omit<NodeImageRequest, "directory"> | undefined
     modelId: choice.modelId,
     prompt: generationPrompt.value,
     size: choice.imageSizes?.includes(data.value.size) ? data.value.size : undefined,
-    ratio: choice.imageRatios?.includes(data.value.ratio) ? data.value.ratio : undefined,
+    ratio: ratioOptions.value.includes(data.value.ratio) ? data.value.ratio : undefined,
     outputDirectory: `assets/${id}`,
     images: references.flatMap(item => item.dataType === "IMAGE" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []),
   };
@@ -465,6 +477,12 @@ nodeTools.register({
     const ratios = choice.imageRatios ?? [];
     if (args.size !== undefined && !sizes.includes(args.size)) throw new Error(`当前模型不支持分辨率 ${args.size}，可选：${sizes.join("、")}`);
     if (args.ratio !== undefined && !ratios.includes(args.ratio)) throw new Error(`当前模型不支持比例 ${args.ratio}，可选：${ratios.join("、")}`);
+    const size = args.size ?? (sizes.includes(data.value.size) ? data.value.size : sizes[0]);
+    if (args.ratio && size && /^\d+x\d+$/.test(size)) {
+      const [width, height] = size.split("x").map(Number);
+      const [ratioWidth, ratioHeight] = args.ratio.split(":").map(Number);
+      if (width! * ratioHeight! !== height! * ratioWidth!) throw new Error("图片像素尺寸与比例不一致，请同时选择匹配的尺寸");
+    }
     data.value.model = choice.modelId;
     if (args.size !== undefined) data.value.size = args.size;
     if (args.ratio !== undefined) data.value.ratio = args.ratio;

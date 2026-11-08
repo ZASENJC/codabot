@@ -1,7 +1,8 @@
 html:root {
   color-scheme: light;
   --uiFontScale: 1;
-  --uiMobileScale: 1;
+  --appHeight: 100dvh;
+  --appTop: 0px;
 
   /* 2.1 表面与填充 */
   --uiBgCanvas: #F7F7F8;
@@ -24,6 +25,7 @@ html:root {
   /* 2.3 品牌色 (#FF3D24) */
   --uiBrand: #FF3D24;
   --uiBrandFill: #D02E19;
+  --uiTextOnBrand: #FFFFFF;
   --uiBrandFillHover: #BD2815;
   --uiBrandFillPressed: #B32512;
   --uiBrandText: #D02E19;
@@ -401,8 +403,11 @@ body,
   line-height: var(--uiLineBody);
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 button,
@@ -424,6 +429,10 @@ textarea {
   &:focus-visible {
     outline: none !important;
     box-shadow: none !important;
+  }
+
+  &:active:not(:disabled):not(.is-disabled) {
+    transform: scale(0.97);
   }
 
   &.is-circle,
@@ -1032,15 +1041,44 @@ textarea {
   .el-select-dropdown__item {
     min-height: 44px;
   }
+
+  button, [role="button"], .el-select__wrapper { touch-action: manipulation; }
+
+  .el-button {
+    position: relative;
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      min-width: 44px;
+      min-height: 44px;
+      width: 100%;
+      height: 100%;
+      transform: translate(-50%, -50%);
+    }
+  }
 }
 
 /* 14. 移动端对话框改为底部弹层（上沿圆角 lg 18，带拖拽条 4×36） */
 @media (max-width: 640px) {
+  .el-input, .el-select, .el-button { --el-component-size: 40px; --el-component-size-small: 40px; }
+  .el-input__wrapper, .el-select__wrapper { min-height: 40px; }
+  .el-input__inner, .el-textarea__inner { font-size: max(16px, var(--uiFontBody)); }
+  .el-popper:not(.is-dark) { max-width: calc(100vw - 24px); }
+  .el-select-dropdown__wrap { max-height: min(320px, calc(var(--appHeight) * 0.5)); }
+  .el-message { max-width: calc(100vw - 24px); }
+  .el-notification { max-width: calc(100vw - 24px); }
+
   .el-overlay-dialog {
     display: flex !important;
     align-items: flex-end !important;
     justify-content: stretch !important;
     padding: 0 !important;
+    top: var(--appTop);
+    bottom: auto;
+    height: var(--appHeight);
+    overflow: hidden;
   }
 
   // 选择器多一层，压过上面卡片规则的 margin: auto。
@@ -1048,11 +1086,12 @@ textarea {
     position: relative;
     width: 100% !important;
     max-width: 100vw !important;
-    max-height: 90dvh;
+    max-height: calc(var(--appHeight) - max(12px, env(safe-area-inset-top))) !important;
     margin: auto 0 0 !important;
     padding-top: 24px !important;
     padding-bottom: calc(20px + env(safe-area-inset-bottom)) !important;
     border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0 !important;
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo), opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 
     &::before {
       content: "";
@@ -1067,6 +1106,67 @@ textarea {
       pointer-events: none;
     }
   }
+
+  .dialog-fade-enter-active {
+    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo) !important;
+    .el-dialog:not(.is-fullscreen) {
+      animation: none !important;
+      transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo) !important;
+    }
+  }
+
+  .dialog-fade-leave-active {
+    transition: opacity var(--uiDurationFast) var(--uiEaseExit) !important;
+    .el-dialog:not(.is-fullscreen) {
+      animation: none !important;
+      transition: transform var(--uiDurationFast) var(--uiEaseExit) !important;
+    }
+  }
+
+  .dialog-fade-enter-from,
+  .dialog-fade-leave-to {
+    opacity: 0;
+    .el-dialog:not(.is-fullscreen) {
+      transform: translate3d(0, 100%, 0) !important;
+    }
+  }
+
+  // 确认、删除和输入框由 MessageBox 创建，也使用同一底部弹层。
+  .el-overlay-message-box {
+    display: flex;
+    align-items: flex-end;
+    top: var(--appTop);
+    bottom: auto;
+    height: var(--appHeight);
+    padding: 0;
+
+    &::after { display: none; }
+    .el-message-box {
+      position: relative;
+      width: 100%;
+      max-width: 100%;
+      max-height: calc(var(--appHeight) - 12px);
+      margin: 0;
+      overflow: auto;
+      padding-top: 24px !important;
+      padding-bottom: calc(20px + env(safe-area-inset-bottom)) !important;
+      border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0 !important;
+
+      &::before {
+        content: "";
+        position: absolute;
+        top: 8px;
+        left: calc(50% - 18px);
+        width: 36px;
+        height: 4px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillStrong);
+      }
+    }
+  }
+
+  .el-dialog.is-fullscreen { height: var(--appHeight); overflow: auto; }
+  .settingRowControl { max-width: 100%; }
 }
 
 /* 11.7 设置面板共用版式：面板内不叠底板，分组靠小标题、留白和细分隔线。设置中心与单独打开的账号登录弹窗共用。 */

@@ -4,11 +4,74 @@ import { t, translate } from "@coda/i18n/vue";
 import { isMobile, isDesktop, isRemoteConnection } from "./platform";
 import { hostCapabilities } from "./host";
 
-type MobileConnection = { mode: "local" | "remote"; name?: string; url?: string; online?: boolean | null; appVersion?: string; remoteAppVersion?: string };
+export type PairedConnectionSummary = {
+  name: string;
+  url: string;
+  isPublic: boolean;
+};
+
+export type MobileConnection = {
+  mode: "local" | "remote";
+  kind?: "direct" | "relay";
+  transport?: "direct" | "lan" | "relay";
+  deviceId?: string;
+  name?: string;
+  url?: string;
+  primary?: boolean;
+  primaryDirectory?: string;
+  lanAddresses?: string[];
+  online?: boolean | null;
+  appVersion?: string;
+  remoteAppVersion?: string;
+  pairedConnection?: PairedConnectionSummary | null;
+  allowCustomModels?: boolean;
+};
+
+export type AccountRelayDevice = {
+  deviceId: string;
+  name: string;
+  platform: string;
+  appVersion: string;
+  enabled: boolean;
+  online: boolean;
+  primary: boolean;
+  primaryDirectory: string;
+  lanAddresses: string[];
+  connectedAt: number;
+  lastSeenAt: number;
+};
+
+export type AccountRelayClient = {
+  id: string;
+  name: string;
+  platform: string;
+  appVersion: string;
+  online: boolean;
+  connectedDeviceId?: string;
+  connectedDeviceName?: string;
+  transport?: "lan" | "relay" | "direct" | "local";
+  lastSeenAt: number;
+};
+
+export type AccountDevicesResponse = {
+  signedIn: boolean;
+  tenant: "coda" | "siteA" | "siteB" | null;
+  user?: { id: string; username: string; displayName: string; email?: string; tenant?: "coda" | "siteA" | "siteB" };
+  selfDevice?: AccountRelayDevice;
+  localDeviceId?: string;
+  localPrimary?: boolean;
+  localPrimaryDirectory?: string;
+  pairedConnection?: PairedConnectionSummary | null;
+  devices: AccountRelayDevice[];
+  clients?: AccountRelayClient[];
+  error?: string;
+};
 
 export const mobileConnection = ref<MobileConnection>({ mode: isRemoteConnection ? "remote" : "local" });
 export const deviceHubEnabled = ref(false);
 export const deviceConnectionSupported = ref(true);
+const skipAutoSyncKey = "coda.skipAutoPrimarySync";
+
 export function getDeviceVersionWarning(appVersion?: string, remoteAppVersion?: string) {
   if (appVersion && remoteAppVersion && appVersion === remoteAppVersion) return "";
   const label = translate("内测开发版");
@@ -24,7 +87,15 @@ export const mobileConnectionLabel = computed(() => {
   if (mobileConnection.value.online && mobileConnectionVersionWarning.value) {
     return mobileConnection.value.appVersion && mobileConnection.value.remoteAppVersion ? translate("已连接设备 · 版本不一致") : translate("已连接设备 · 版本待确认");
   }
-  return mobileConnection.value.online === true ? translate("已连接设备") : mobileConnection.value.online === false ? translate("连接已断开") : translate("正在连接设备");
+  if (mobileConnection.value.online === true) {
+    if (mobileConnection.value.kind === "relay") {
+      return mobileConnection.value.transport === "lan"
+        ? translate("内网接力 · 已连接")
+        : translate("云端接力 · 已连接");
+    }
+    return translate("已连接设备");
+  }
+  return mobileConnection.value.online === false ? translate("连接已断开") : translate("正在连接设备");
 });
 let connectionRequest: Promise<MobileConnection> | undefined;
 let connectionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -68,15 +139,67 @@ export async function refreshMobileConnection() {
   return connectionRequest;
 }
 
-export async function changeDeviceConnection(action: "connect" | "disconnect", body?: { qrCode: string } | { url: string; code: string }) {
+export async function fetchAccountDevices(): Promise<AccountDevicesResponse> {
+  if (!deviceConnectionSupported.value) {
+    return { signedIn: false, tenant: null, devices: [] };
+  }
+  const { data } = await axios.get<AccountDevicesResponse>("/api/connection/devices", { timeout: 15000 });
+  return data;
+}
+
+export async function changeDeviceConnection(
+  action: "connect" | "disconnect",
+  body?:
+    | { qrCode: string }
+    | { url: string; code: string }
+    | { deviceId: string }
+    | { useSavedDirect: boolean }
+    | { clearSavedDirect: boolean },
+) {
   if (action === "connect") {
     await refreshMobileConnection();
-    if (deviceHubEnabled.value) throw new Error("请先在设置 → 设备互联中关闭“允许其他设备连接”");
+    try { sessionStorage.removeItem(skipAutoSyncKey); } catch { /* 忽略 */ }
+  } else {
+    try { sessionStorage.setItem(skipAutoSyncKey, "1"); } catch { /* 忽略 */ }
   }
-  if (!deviceConnectionSupported.value) throw new Error("请使用 Coda Bot 桌面端或移动客户端连接其他设备");
-  const { data } = await axios.post<{ restart: "mobile" | "host"; message?: string }>(`/api/connection/${action}`, body ?? {}, { headers: { "x-coda-workspace": "1" } });
-  if (data?.restart !== "mobile" && data?.restart !== "host") throw new Error(data?.message || "设备未返回有效的切换方式，请重试");
+  if (!deviceConnectionSupported.value) throw new Error("请使用 Coda Bot 客户端连接其他设备");
+  const { data } = await axios.post<{ restart: "mobile" | "host" | "reload"; message?: string }>(`/api/connection/${action}`, body ?? {}, { headers: { "x-coda-workspace": "1" } });
+  if (data?.restart !== "mobile" && data?.restart !== "host" && data?.restart !== "reload") {
+    throw new Error(data?.message || "设备未返回有效的切换方式，请重试");
+  }
   if (data.restart === "mobile") window.location.href = "coda://restart";
+  else if (data.restart === "reload") window.location.href = action === "connect" ? "/?remote=1" : "/";
+}
+
+let syncingPrimary = false;
+export async function syncPrimaryWorkspace(force = false, forceRelay = false): Promise<boolean> {
+  if (syncingPrimary || !deviceConnectionSupported.value) return false;
+  if (!force) {
+    const skipped = (() => { try { return sessionStorage.getItem(skipAutoSyncKey) === "1"; } catch { return false; } })();
+    if (skipped) return false;
+  } else {
+    try { sessionStorage.removeItem(skipAutoSyncKey); } catch { /* 忽略 */ }
+  }
+  syncingPrimary = true;
+  try {
+    const conn = await refreshMobileConnection().catch(() => mobileConnection.value);
+    if (!forceRelay && conn.mode === "remote" && conn.online !== false) return false;
+    const { data } = await axios.post<{
+      synced?: boolean;
+      restart?: "mobile" | "host" | "reload";
+      message?: string;
+    }>("/api/connection/syncPrimary", forceRelay ? { forceRelay: true } : {}, { headers: { "x-coda-workspace": "1" }, timeout: 15000 });
+    if (data?.synced) {
+      if (data.restart === "mobile") window.location.href = "coda://restart";
+      else if (data.restart === "reload") window.location.href = "/?remote=1";
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    syncingPrimary = false;
+  }
 }
 
 // 线上 Web 没有设备互联，不轮询连接状态。
@@ -87,5 +210,12 @@ if (hostCapabilities.deviceConnection) {
   });
   window.addEventListener("pagehide", () => clearTimeout(connectionTimer));
   window.addEventListener("pageshow", () => { void refreshMobileConnection().catch(() => {}); });
-  void refreshMobileConnection().catch(() => {});
+  window.addEventListener("online", () => { void refreshMobileConnection().catch(() => {}); });
+  window.addEventListener("coda:account-authenticated", () => {
+    try { sessionStorage.removeItem(skipAutoSyncKey); } catch { /* 忽略 */ }
+    void syncPrimaryWorkspace(true);
+  });
+  void refreshMobileConnection().then(conn => {
+    if (conn.mode === "local") void syncPrimaryWorkspace(false);
+  }).catch(() => {});
 }

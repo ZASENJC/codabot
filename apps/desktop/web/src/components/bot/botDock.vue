@@ -247,6 +247,9 @@ function pinLeaving(element: Element) {
   }
 }
 
+// 键盘打开时卡牌仍保留挂载与会话状态，把竖向空间让给当前对话。
+:global(html.keyboardOpen) .botDock { display: none; }
+
 // 牌进出：从下方浮起，离场时缩小淡出，其余的牌弹性补位。
 .card-enter-active, .card-leave-active, .card-move { transition: opacity 280ms var(--uiEaseStandard), transform 460ms var(--uiEaseSpring); }
 .card-leave-active { position: absolute; }

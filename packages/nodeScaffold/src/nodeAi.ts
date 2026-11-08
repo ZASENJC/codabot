@@ -1,7 +1,7 @@
 import { inject, onScopeDispose, ref, type Ref } from "vue";
 import { useNodeId, useVueFlow } from "@vue-flow/core";
 import { runAgentLoop, type AgentTool, type AgentToolResult } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Message, type Model } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, withoutInitialSystemMessage, type AssistantMessage, type Context, type Message, type Model, type TranscriptContext } from "@earendil-works/pi-ai";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import { buildModelPricingRows, estimateMediaPrice, type MediaGenerationRequest, type MediaModel, type MediaModelPricing } from "@coda/media/types";
 import { createMediaClient, createWorkspaceMediaTransport, createMusicClient, createWorkspaceMusicTransport } from "@coda/media/client";
@@ -239,8 +239,15 @@ async function readModels<T>(url: string, signal: AbortSignal): Promise<T[]> {
   }
 }
 
-async function requestModel(input: NodeAiRequest, context: Context, model: Model<NodeAiModel["protocol"]>, signal: AbortSignal, target: NodeAiTarget) {
+async function requestModel(input: NodeAiRequest, rawContext: Context | TranscriptContext, model: Model<NodeAiModel["protocol"]>, signal: AbortSignal, target: NodeAiTarget) {
   const { modelId, references, onEvent } = input;
+  const systemPrompt = ("systemPrompt" in rawContext && rawContext.systemPrompt) || getCurrentSystemPrompt(rawContext.messages) || undefined;
+  const tools = ("tools" in rawContext && rawContext.tools?.length ? rawContext.tools : getCurrentTools(rawContext.messages));
+  const context: Context = {
+    ...(systemPrompt ? { systemPrompt } : {}),
+    messages: withoutInitialSystemMessage(rawContext.messages).filter(message => message.role !== "system"),
+    ...(tools.length ? { tools } : {}),
+  };
   const stream = createAssistantMessageEventStream();
   try {
     signal.throwIfAborted();
@@ -602,11 +609,12 @@ export function useNodeAi() {
         },
       }));
       let turns = 0;
+      const initialMessages: Message[] = systemPrompt ? [{ role: "system", content: systemPrompt, timestamp: 0 }] : [];
       const messages = await runAgentLoop([{ role: "user", content: prompt, timestamp: Date.now() }], {
-        systemPrompt: systemPrompt ?? "", messages: [], tools,
+        messages: initialMessages, tools,
       }, {
         model, convertToLlm: messages => messages as Message[], toolExecution: "sequential",
-        shouldStopAfterTurn: ({ message }) => ++turns >= 40 || message.stopReason === "length",
+        finishTurn: ({ message }) => ++turns >= 40 || message.stopReason === "length" ? { action: "end" } : undefined,
       }, event => {
         callSignal.throwIfAborted();
         if (event.type === "tool_execution_start") onEvent?.({ type: "toolStart", id: event.toolCallId, name: event.toolName, args: event.args });

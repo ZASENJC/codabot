@@ -1,5 +1,5 @@
 <template>
-  <component v-if="renderer" :is="renderer" :tool="tool" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
+  <component v-if="renderer" :is="renderer" :key="tool.question?.callId ?? tool.id" :tool="tool" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
   <el-text v-if="rendererError" type="danger">工具界面加载失败，请停止后重试：{{ rendererError }}</el-text>
   <div v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)" class="messageReasoning toolCall">
     <button
@@ -30,11 +30,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
-import { loadToolComponent } from "@coda/tools-scaffold/client";
+import { computed, defineAsyncComponent, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
 import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { botTools, harnessTools } from "@coda/bot";
+import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
 import botToolLine from "@/components/bot/botToolLine.vue";
@@ -44,6 +44,7 @@ import { useAgentScope } from "./scope";
 
 // bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
+const questionCard = defineAsyncComponent(() => import("@coda/tool-ask-user/questionCard"));
 
 const { tool, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 const emit = defineEmits<{ copy: [content: string] }>();
@@ -61,9 +62,11 @@ watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previou
   if (tool.question?.permission) { renderer.value = permissionCard; return; }
   // Coda 生成媒体前先显示模型选择卡，由主人选用哪个模型。
   if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
+  if (isMobile) { renderer.value = tool.question ? questionCard : botToolLine; return; }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
   if (botLineTools.has(name)) { renderer.value = botToolLine; return; }
   try {
+    const { loadToolComponent } = await import("@coda/tools-scaffold/client");
     const component = await loadToolComponent(name);
     if (active) {
       renderer.value = component ?? (scope.kind === "bot" ? botToolLine : undefined);

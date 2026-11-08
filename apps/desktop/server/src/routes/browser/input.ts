@@ -12,8 +12,8 @@ const inputSchema = z.strictObject({
 }).refine(input => !!input.directory !== !!input.toolSessionId, "请提供工作目录或临时对话身份，不能同时提供");
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
-  u.mcpControl.assertAppRequest(req);
-  if (!req.app.locals.desktop && !getRuntimePlatform().development) throw Object.assign(new Error("浏览器操作仅在桌面客户端中可用"), { status: 404 });
+  u.workspace.assertWorkspaceRequest(req);
+  if (!req.app.locals.desktop && getRuntimePlatform().mobile) throw Object.assign(new Error("浏览器操作仅在桌面客户端中可用"), { status: 404 });
   const input = inputSchema.parse(req.body);
   if (!input.toolSessionId) u.singleAgent.assertWorkspaceBrowserAccess(input.sessionId);
   const cwd = input.toolSessionId

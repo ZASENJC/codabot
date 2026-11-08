@@ -8,13 +8,12 @@
           v-for="bot in openedBots"
           v-show="!showCreate && bot.file === current"
           :key="bot.file"
-          :ref="instance => setChat(bot.file, instance)"
           :bot="bot"
           :active="appMode === 'bot' && !showCreate && bot.file === current"
-          @removed="current = undefined"
           @open="select"
           @detail="showDetail" />
         <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @close="detailBot = undefined" />
+        <botTimers v-if="timerTarget" :bot="timerTarget" @close="timerBot = undefined" />
       </template>
       <div v-else-if="!hostCapabilities.agent" class="stageNotice">
         <h2>Coda 运行在你的设备上</h2>
@@ -59,7 +58,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
 import { IconClock, IconFolderMinus, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
 import { hostCapabilities } from "@/lib/host";
@@ -72,6 +71,7 @@ import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
 import botDetail from "./botDetail.vue";
 import botDock, { type DockMenuTarget } from "./botDock.vue";
+import botTimers from "./botTimers.vue";
 import userMenu from "./userMenu.vue";
 import {
   botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
@@ -100,12 +100,6 @@ watch(current, file => {
 // ACT: 打开过的 bot 保留对话实例到页面关闭，切换后进行中的回复继续接收；数量很多时可改为按最近使用回收。
 const opened = ref<string[]>([]);
 const openedBots = computed(() => opened.value.flatMap(file => bots.value.filter(bot => bot.file === file)));
-type ChatHandle = { command(name: "timers" | "remove"): void };
-const chats = new Map<string, ChatHandle>();
-function setChat(file: string, instance: Element | ComponentPublicInstance | null) {
-  if (instance) chats.set(file, instance as unknown as ChatHandle);
-  else chats.delete(file);
-}
 
 watch(current, file => {
   if (file && !opened.value.includes(file)) opened.value = [...opened.value, file];
@@ -135,6 +129,8 @@ const stage = ref<HTMLElement>();
 const stageWidth = ref(0);
 const roomForDetail = computed(() => stageWidth.value >= chatWidth + 2 * (detailWidth + detailGap));
 const detailTarget = computed(() => detailBot.value ? findBot(detailBot.value) : undefined);
+const timerBot = ref<string>();
+const timerTarget = computed(() => timerBot.value ? findBot(timerBot.value) : undefined);
 const stageObserver = new ResizeObserver(([entry]) => { stageWidth.value = entry.contentRect.width; });
 onMounted(() => { if (stage.value) stageObserver.observe(stage.value); });
 onBeforeUnmount(() => stageObserver.disconnect());
@@ -163,10 +159,9 @@ const otherFolders = computed(() => folders.value.filter(folder => folder !== me
 // 默认 Coda 无法删除（服务端也会拒绝）：批量菜单里不算它，选中里只有它时不显示删除。
 const batchRemovable = computed(() => menuTarget.value?.kind === "bots" ? menuTarget.value.files.filter(file => !isDefaultBot(file)) : []);
 
-// 对 bot 的操作先把它抽出来（对话实例随之就绪），菜单立即在牌上方打开。
+// 右键或再点当前卡牌打开操作菜单，不切换当前对话。
 async function openMenu(anchor: DOMRect, target: DockMenuTarget) {
   menu.value?.handleClose();
-  if (target.kind === "bot") select(target.file);
   menuTarget.value = target;
   menuAnchor.value = { getBoundingClientRect: () => anchor };
   await nextTick();
@@ -183,6 +178,18 @@ async function promptName(title: string, initial: string) {
   } catch {
     return undefined;
   }
+}
+
+async function removeBot(file: string) {
+  const bot = findBot(file);
+  if (!bot || bot.isDefault) return;
+  try {
+    await ElMessageBox.confirm(`删除后「${bot.name}」的对话记录和例行任务都会删除，无法恢复。`, bot.members ? "删除群聊" : "删除 Coda", {
+      type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
+    });
+  } catch { return; }
+  await botRequest("delete", "/api/bot/remove", { file: bot.file });
+  await loadBots();
 }
 
 // 批量删除逐个进行：正在回复的会被服务端拒绝（409），其余照常删除，最后一起提示。
@@ -223,7 +230,8 @@ async function runCommand(command: string) {
     const { file } = target;
     if (command === "rename") renamingCard.value = `bot:${file}`;
     else if (command === "detail") showDetail(file);
-    else if (command === "timers" || command === "remove") chats.get(file)?.command(command);
+    else if (command === "timers") timerBot.value = file;
+    else if (command === "remove") await removeBot(file);
     else if (command.startsWith("move:")) await moveToFolder([file], command.slice("move:".length));
     else if (command === "leaveFolder") await moveToFolder([file], null);
     else if (command === "newFolder") {
@@ -265,6 +273,9 @@ onBeforeUnmount(() => clearInterval(poll));
   --heroSize: 116px;
   position: fixed;
   inset: 0;
+  top: var(--appTop);
+  bottom: auto;
+  height: var(--appHeight);
   z-index: 1000;
   display: grid;
   // 列宽锁定视口：卡牌再多也只在卡牌栏里横向滚动，不把对话区和卡牌栏撑出屏幕。

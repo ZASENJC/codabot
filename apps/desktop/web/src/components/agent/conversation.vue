@@ -1,5 +1,5 @@
 <template>
-  <div class="agentConversation">
+  <div ref="root" class="agentConversation">
     <messageList
       :messages="messages"
       :directory="directory"
@@ -97,6 +97,19 @@ const compacting = ref(false);
 const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const input = ref<InstanceType<typeof messageInput>>();
+const root = ref<HTMLDivElement>();
+function pauseAllMedia() {
+  if (!root.value) return;
+  if (document.fullscreenElement && root.value.contains(document.fullscreenElement)) {
+    void document.exitFullscreen().catch(() => {});
+  }
+  for (const media of root.value.querySelectorAll<HTMLMediaElement>("video, audio")) {
+    if (!media.paused) media.pause();
+  }
+}
+watch(() => props.active, active => {
+  if (!active) pauseAllMedia();
+});
 // 输入区高度（进度行 + 输入框，多行输入时会变高），消息流按它在底部留出位置。
 const dock = ref<HTMLDivElement>();
 const dockHeight = ref(0);
@@ -498,7 +511,7 @@ async function appendMessage() {
   if (input.value === instance && !instance.getDraft().prompt.trim()) await instance.fillPrompt(prompt);
 }
 
-onBeforeUnmount(() => { controller?.abort(); appendController?.abort(); });
+onBeforeUnmount(() => { pauseAllMedia(); controller?.abort(); appendController?.abort(); });
 </script>
 
 <style lang="scss">

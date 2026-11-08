@@ -5,6 +5,7 @@ import { pickBotAvatar } from "@coda/bot";
 import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
+import { getRuntimePlatform } from "@/lib/platform";
 
 // 新建 bot 或群聊：名称由用户手动输入，是它的身份；群聊的成员必须是已有的单个 bot；模型是新建页选定的，之后在对话里随时可换。
 const inputSchema = z.object({
@@ -17,6 +18,7 @@ const inputSchema = z.object({
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
   const { name, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
+  if (members && getRuntimePlatform().mobile) throw Object.assign(new Error("手机首版只支持独立聊天，群聊协作请在电脑端使用"), { status: 403 });
   const home = await u.bot.botHome();
   if (members) {
     const bots = await u.bot.listBots(home);
@@ -27,6 +29,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const { file } = await u.agent.createAgentConversation(home, undefined, modelId ? { modelId, thinkingLevel } : undefined);
   const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
   await u.agent.renameAgentSession(home, path, name);
+  await u.bot.ensureBotDirectory(home, file);
   // 群聊用成员的头像；单个 Coda 随机分一个现有 Coda 里用得最少的形象头像。
   await u.bot.updateBotRegistry(home, registry => {
     registry.bots[file] = members ? { members, timers: [] } : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), timers: [] };

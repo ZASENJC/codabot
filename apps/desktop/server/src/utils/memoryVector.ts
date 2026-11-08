@@ -4,6 +4,7 @@ import { readResponseTextLimited } from "@coda/identity/oidc";
 import conf from "@/utils/conf";
 import * as desktopAccount from "@/utils/desktop/account";
 import * as desktopProviders from "@/utils/desktop/providers";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { isMemoryEnabled } from "@/utils/personalization";
 import { hybridSearch, pendingEmbeddings, saveEmbeddings, searchMemories } from "@/utils/memoryStore";
 
@@ -28,6 +29,9 @@ function invalidResponse() {
 
 // 返回归一化后的向量，点积即余弦相似度；条数、下标、维度对不上或含非有限数时报错，不写入半截结果。
 export async function embedTexts(modelId: string, texts: string[], signal?: AbortSignal) {
+  if (parseCustomModelKey(modelId) && isCloudRelayActive()) {
+    throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403 });
+  }
   const custom = parseCustomModelKey(modelId) ? await desktopProviders.resolveCustomEmbeddingModel(modelId) : undefined;
   if (custom === null) throw Object.assign(new Error("所选的向量模型已停用或已移除，请在设置的个性化里重新选择"), { status: 409 });
   // 网关按 request_id 幂等计费；自定义供应商不一定认识这个参数，不带。

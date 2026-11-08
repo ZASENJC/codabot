@@ -66,7 +66,8 @@ async function choose(value: PermissionMode) {
   color: var(--uiTextSecondary);
 
   &.full { color: var(--uiWarningIcon); }
-  &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 1px; }
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  @media (max-width: 640px) { width: 40px; height: 40px; }
 }
 
 .botPermissionPopper.el-popover.el-popper { padding: var(--uiSpace6); }

@@ -122,13 +122,15 @@
         :saveNode="saveDocumentNode" />
     </keep-alive>
     <codaWork
-      v-if="workMode === 'work'"
+      v-if="workMode === 'work' || (piWorkOpened && isBuiltinHarness(workModule))"
+      v-show="workMode === 'work'"
+      ref="codaWorkRef"
       class="codaWorkLayer"
       :embeddedName="workModule"
       :projectDirectory="workDirectory"
       @exit="workMode = 'builtin'"
-      @changeHarness="workModule = $event" />
-    <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" v-show="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
+      @changeHarness="changeWorkHarness" />
+    <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" :active="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <settings v-model="settingsVisible" />
     <el-dialog v-model="contactVisible" :title="contactInfo.title" width="300px" alignCenter appendToBody>
       <template #header="{ titleId, titleClass }">
@@ -168,7 +170,7 @@ import { useMenuCommand } from "@/lib/menuCommand";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { saveSettings } from "@/stores/settings";
 import { mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue } from "@/lib/mcpControl";
-import { selectedHarness } from "@/lib/codaWork";
+import { isBuiltinHarness, selectedHarness } from "@/lib/codaWork";
 import { hostCapabilities } from "@/lib/host";
 import anonymousData from "@/lib/anonymousData";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
@@ -220,20 +222,28 @@ onMounted(() => {
   });
 });
 onScopeDispose(() => window.removeEventListener("coda:lease-lost", onLeaseLost));
-// 工作台 / Work：Work 覆盖在工作区之上，工作区保持挂载，所选本地 harness 经现有 MCP 控制连接操作当前工作区。
+// 工作台 / Work：Work 覆盖在工作区之上，工作区保持挂载，内置 pi-coding-agent 直接复用工作区上下文，外部本地 harness 经现有 MCP 控制连接操作当前工作区。
 const workMode = ref<"builtin" | "work">("builtin");
 const workModule = ref("");
 const workDirectory = ref("");
+const piWorkOpened = ref(false);
 const switchingMode = ref(false);
-const codaWorkAvailable = ref(false);
+const enabledModuleIds = ref<string[]>([]);
+const codaWorkAvailable = computed(() =>
+  hostCapabilities.agent || (hostCapabilities.modules && enabledModuleIds.value.includes(selectedHarness().module)),
+);
 let codaWorkCheck = 0;
 async function checkCodaWork() {
-  if (!hostCapabilities.modules) return;
+  if (!hostCapabilities.modules) {
+    enabledModuleIds.value = [];
+    return;
+  }
   const request = ++codaWorkCheck;
-  const module = selectedHarness().module;
   const list = await axios.get<{ code?: number; data?: { id?: string; enabled?: boolean }[] }>("/api/modules/list", { headers: { "x-coda-workspace": "1" } })
     .then(({ data }) => data?.code === 200 && Array.isArray(data.data) ? data.data : [], () => []);
-  if (request === codaWorkCheck) codaWorkAvailable.value = list.some(item => item?.id === module && item.enabled === true);
+  if (request === codaWorkCheck) {
+    enabledModuleIds.value = list.filter(item => item?.enabled === true && typeof item.id === "string").map(item => item.id!);
+  }
 }
 watch(codaWorkAvailable, available => { if (!available) workMode.value = "builtin"; });
 watch(() => workspaceStore.project?.directory, directory => { if (workMode.value === "work") workDirectory.value = directory ?? ""; });
@@ -243,27 +253,55 @@ onMounted(() => {
 });
 onScopeDispose(() => window.removeEventListener("coda:modules-updated", checkCodaWork));
 
+function resolveWorkModule() {
+  const module = selectedHarness().module;
+  if (isBuiltinHarness(module)) return hostCapabilities.agent ? module : "";
+  if (hostCapabilities.modules && enabledModuleIds.value.includes(module)) return module;
+  return hostCapabilities.agent ? "piCodingAgent" : "";
+}
+
+async function ensureWorkMcp(targetModule: string) {
+  if (isBuiltinHarness(targetModule) || mcpEnabled()) return true;
+  // 关闭对话框视为放弃切换；明确选择不开启时仍进入 Work，只是不能控制工作区。
+  const enable = await ElMessageBox.confirm(
+    "Coda Bot Work 通过 MCP 控制当前工作区。开启后，Coda Bot 会在本机 127.0.0.1 启动带访问令牌的 MCP 服务，并把令牌保存在本机运行信息文件中；本机持有该令牌的其他 MCP 客户端也能读取和修改工作区、设置与插件。可随时在「设置 → MCP」关闭。不开启也能使用 Coda Bot Work，但不能控制当前工作区。",
+    "开启 MCP 以控制工作区",
+    { confirmButtonText: "开启并进入 Work", cancelButtonText: "不开启，直接进入", distinguishCancelAndClose: true, type: "warning" },
+  ).then(() => true, action => action === "cancel" ? false : undefined);
+  if (enable === undefined) return false;
+  if (enable) await setMcpEnabled(true);
+  return true;
+}
+
 async function switchMode(value: string | number | boolean) {
   if (value === workMode.value || switchingMode.value) return;
   if (value !== "work") {
     workMode.value = "builtin";
     return;
   }
+  const targetModule = resolveWorkModule();
+  if (!targetModule) return;
   switchingMode.value = true;
   try {
-    if (!mcpEnabled()) {
-      // 关闭对话框视为放弃切换；明确选择不开启时仍进入 Work，只是不能控制工作区。
-      const enable = await ElMessageBox.confirm(
-        "Coda Bot Work 通过 MCP 控制当前工作区。开启后，Coda Bot 会在本机 127.0.0.1 启动带访问令牌的 MCP 服务，并把令牌保存在本机运行信息文件中；本机持有该令牌的其他 MCP 客户端也能读取和修改工作区、设置与插件。可随时在「设置 → MCP」关闭。不开启也能使用 Coda Bot Work，但不能控制当前工作区。",
-        "开启 MCP 以控制工作区",
-        { confirmButtonText: "开启并进入 Work", cancelButtonText: "不开启，直接进入", distinguishCancelAndClose: true, type: "warning" },
-      ).then(() => true, action => action === "cancel" ? false : undefined);
-      if (enable === undefined) return;
-      if (enable) await setMcpEnabled(true);
-    }
-    workModule.value = selectedHarness().module;
+    if (!(await ensureWorkMcp(targetModule))) return;
+    workModule.value = targetModule;
+    if (isBuiltinHarness(targetModule)) piWorkOpened.value = true;
     workDirectory.value = workspaceStore.project?.directory ?? "";
     workMode.value = "work";
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "开启 MCP 失败");
+  } finally {
+    switchingMode.value = false;
+  }
+}
+
+async function changeWorkHarness(targetModule: string) {
+  if (!targetModule || targetModule === workModule.value || switchingMode.value) return;
+  switchingMode.value = true;
+  try {
+    if (!(await ensureWorkMcp(targetModule))) return;
+    workModule.value = targetModule;
+    if (isBuiltinHarness(targetModule)) piWorkOpened.value = true;
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "开启 MCP 失败");
   } finally {
@@ -416,6 +454,7 @@ async function refreshWorkspace() {
 
 const { tasks: canvasTasks } = useCanvasTasks();
 const agentPanel = ref<InstanceType<typeof floatingAgent>>();
+const codaWorkRef = ref<InstanceType<typeof codaWork>>();
 
 // 还有任务在运行时提醒一次，主人仍可退出。带 requestId 的媒体与音乐任务在服务端运行，退出只停止跟踪，重新打开节点后续查原任务；
 // 文本、局部重绘和 Agent 回复依赖这个页面，退出后会中止，如实告知。
@@ -424,7 +463,7 @@ async function confirmLeaveWithTasks() {
   const running = canvasTasks.value.filter(task => task.directory === directory && (task.state === "queued" || task.state === "running"));
   const detached = running.filter(task => task.requestId).length;
   const attached = running.length - detached;
-  const agentBusy = agentPanel.value?.isBusy() ?? false;
+  const agentBusy = (agentPanel.value?.isBusy() ?? false) || (codaWorkRef.value?.isBusy() ?? false);
   if (!running.length && !agentBusy) return true;
   const stopped = [attached ? `${attached} 个文本或局部重绘任务` : "", agentBusy ? "Agent 的回复" : ""].filter(Boolean).join("和");
   const message = [
@@ -542,7 +581,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 .workspacePage {
   position: relative;
   width: 100%;
-  height: 100dvh;
+  height: var(--appHeight);
   background-color: var(--uiBgCanvas);
 
   .canvasPanel {
@@ -657,7 +696,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 
     .bottomTools {
       position: absolute;
-      bottom: 16px;
+      bottom: max(16px, env(safe-area-inset-bottom));
       left: 50%;
       z-index: 5;
       display: flex;
@@ -715,6 +754,17 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
           }
 
           .toolTrigger { display: inline-flex; }
+        }
+      }
+    }
+
+    @media (max-width: 640px) {
+      .workspaceHeader { inset-inline: 12px; }
+      .bottomTools .toolMenu {
+        height: 48px;
+        .toolMenuContent {
+          height: 40px;
+          .toolButton { width: 40px; height: 40px; }
         }
       }
     }

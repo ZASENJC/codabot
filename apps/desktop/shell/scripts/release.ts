@@ -17,18 +17,25 @@ if (positionals.length !== 1 || !version || !versionPattern.test(version)) {
 if (values.initial && values.auto) throw new Error("--initial 与 --auto 不能同时使用。");
 if (process.env.CODA_DESKTOP_ACCOUNT_ORIGIN === undefined) throw new Error("构建桌面应用前请显式设置 CODA_DESKTOP_ACCOUNT_ORIGIN；无需账号服务时设为空字符串。");
 const isMac = process.platform === "darwin";
-if ((!isMac || !["x64", "arm64"].includes(process.arch)) && (process.platform !== "win32" || process.arch !== "x64")) {
-  throw new Error("增量发布需在 Windows x64 或 macOS x64/arm64 本机执行。");
+const isWin = process.platform === "win32";
+const isLinux = process.platform === "linux";
+if (
+  (!isMac || process.arch !== "arm64") &&
+  (!isWin || process.arch !== "x64") &&
+  (!isLinux || (process.arch !== "x64" && process.arch !== "arm64"))
+) {
+  throw new Error("增量发布需在 Windows x64、macOS arm64 或 Linux x64/arm64 本机执行。");
 }
 
 const projectDir = resolve(import.meta.dirname, "../../../..");
-const platform = isMac ? "macos" : "win";
-const targetFolder = isMac ? process.arch === "x64" ? "macX64" : "macArm64" : "";
+const platform = isMac ? "macos" : isWin ? "win" : "linux";
+const targetFolder = isMac ? "macArm64" : isLinux ? (process.arch === "arm64" ? "linuxArm64" : "linuxX64") : "";
 const releasesDir = join(projectDir, "build/desktop/releases", targetFolder);
 const releaseDir = join(releasesDir, version);
 const artifactDir = resolve(projectDir, desktopConfig.build.artifactFolder);
 const prefix = `stable-${platform}-${process.arch}`;
 const manifestName = `${prefix}-update.json`;
+const expectedArchive = `${prefix}-${desktopConfig.app.name.replace(/\s+/g, "")}${isMac ? ".app" : ""}.tar.zst`;
 const releaseBaseUrl = desktopConfig.release.baseUrl.replace(/\/+$/, "");
 const manifestUrl = releaseBaseUrl ? `${releaseBaseUrl}/${manifestName}` : "";
 if (existsSync(releaseDir)) throw new Error(`版本已保留，请使用新版本号：${releaseDir}`);
@@ -47,7 +54,7 @@ if (!values.initial) {
     throw new Error("无法读取上一版本，请检查更新地址与网络；为避免漏打补丁，已停止构建。", { cause: error });
   }
 }
-const initial = values.initial || (values.auto && previousResponse?.status === 404);
+let initial = values.initial || (values.auto && previousResponse?.status === 404);
 let previousHash: string | undefined;
 if (!initial) {
   if (!previousResponse?.ok) {
@@ -63,20 +70,26 @@ if (!initial) {
       typeof previous.version !== "string" || !versionPattern.test(previous.version)) {
     throw new Error("更新清单的平台、架构、版本或 Hash 无效。");
   }
-  // ACT: Intel 固定使用 1.18.1 旧协议；不向独立发布服务器传递桌面配置。
-  const legacy = isMac && process.arch === "x64" && previous.schemaVersion === undefined;
-  if (!legacy && (previous.identifier !== desktopConfig.app.identifier || previous.channel !== "stable")) {
+  if (previous.identifier !== desktopConfig.app.identifier || previous.channel !== "stable") {
     throw new Error("更新清单的应用标识或通道不一致。");
   }
-  const archive = legacy ? `${prefix}-${desktopConfig.app.name.replace(/\s/g, "")}.app.tar.zst` : previous.artifact?.file;
+  const archive = previous.artifact?.file;
   if (typeof archive !== "string" || !archive.startsWith(`${prefix}-`) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.zst$/.test(archive)) {
     throw new Error("更新清单的归档名称无效。");
   }
-  previousHash = previous.hash;
   if (Bun.semver.order(version.replace("-dev.", "-0."), previous.version.replace("-dev.", "-0.")) <= 0) {
     throw new Error(`新版本 ${version} 必须高于服务器版本 ${previous.version}。`);
   }
-  console.log(`构建增量更新：${previous.version} → ${version}`);
+  if (archive !== expectedArchive) {
+    if (!values.auto) {
+      throw new Error(`更新清单的归档名称（${archive}）与当前应用（${expectedArchive}）不一致，请使用 --initial 或 --auto。`);
+    }
+    initial = true;
+    console.log(`远程基线归档（${archive}）与当前应用（${expectedArchive}）不一致，改按首次完整版本构建：${version}`);
+  } else {
+    previousHash = previous.hash;
+    console.log(`构建增量更新：${previous.version} → ${version}`);
+  }
 } else {
   console.log(`构建首次完整版本：${version}，不生成增量补丁。`);
 }
@@ -90,13 +103,13 @@ const manifest = await file(join(artifactDir, manifestName)).json();
 if (manifest.version !== version) {
   throw new Error("本次构建的更新 JSON 与请求版本不一致。");
 }
-const names: string[] = [isMac && process.arch === "x64"
-  ? `${prefix}-${desktopConfig.app.name.replace(/\s/g, "")}.app.tar.zst`
-  : manifest.artifact.file];
+const names: string[] = [manifest.artifact.file];
 if (isMac) {
   const installers = readdirSync(artifactDir).filter((name) => name.endsWith(".dmg"));
   if (installers.length !== 1) throw new Error("Mac 发布必须包含且仅包含一个 DMG 安装包。");
   names.push(installers[0]!);
+} else if (isLinux) {
+  names.push(`coda-${version}-linux-${process.arch}.deb`);
 } else names.push(`coda-${version}-Setup.exe`);
 if (previousHash) names.push(`${prefix}-${previousHash}.patch`);
 for (const name of names) {

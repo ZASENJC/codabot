@@ -2,15 +2,79 @@ import express from "express";
 import { request as httpRequest } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { isIP } from "node:net";
 import { readFile, rm, writeAtomic } from "@coda/file";
 import { getLocale, languageRequest, translateError, translateMessage } from "./lib/i18n";
+import { getRuntimePlatform } from "./lib/platform";
+import type { RelayClientItem, RelayDeviceItem } from "./utils/desktop/account";
 
-type RemoteConnection = { url: string; name: string; deviceToken: string; appVersion?: string };
+type DirectRemoteConnection = {
+  kind?: "direct";
+  url: string;
+  name: string;
+  deviceToken: string;
+  appVersion?: string;
+};
+
+type RelayRemoteConnection = {
+  kind: "relay";
+  url: string;
+  name: string;
+  deviceId: string;
+  appVersion?: string;
+  primary?: boolean;
+  primaryDirectory?: string;
+  lanAddresses?: string[];
+};
+
+type RemoteConnection = DirectRemoteConnection | RelayRemoteConnection;
 
 function readAppVersion(value: unknown) {
   return typeof value === "string" && /^[\w.+-]{1,64}$/.test(value) ? value : undefined;
+}
+
+function readLanAddresses(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const result: string[] = [];
+  for (const item of value) {
+    if (
+      typeof item === "string" &&
+      /^http:\/\/(?:(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9._-]+(?:\.lan|\.local)?):\d{1,5}$/i.test(item) &&
+      !result.includes(item)
+    ) {
+      result.push(item);
+      if (result.length >= 16) break;
+    }
+  }
+  return result;
+}
+
+function buildLanCandidates(
+  device: { name?: string; lanAddresses?: string[] },
+  preferredUrl?: string,
+  includeHostnames = false,
+): string[] {
+  const result: string[] = [];
+  const add = (candidate?: string) => {
+    if (!candidate) return;
+    const trimmed = candidate.trim().replace(/\/$/, "");
+    if (!trimmed || result.includes(trimmed)) return;
+    result.push(trimmed);
+  };
+  add(preferredUrl);
+  for (const addr of device.lanAddresses ?? []) add(addr);
+  const rawName = (device.name ?? "").trim();
+  if ((includeHostnames || result.length === 0) && rawName && /^[A-Za-z0-9._-]+$/.test(rawName) && !rawName.includes(" ")) {
+    const baseName = rawName.replace(/\.(lan|local)$/i, "");
+    if (baseName) {
+      add(`http://${rawName}:43124`);
+      add(`http://${baseName}.lan:43124`);
+      add(`http://${baseName}.local:43124`);
+    }
+  }
+  return result.slice(0, 20);
 }
 
 function serverUrl(value: unknown) {
@@ -18,7 +82,11 @@ function serverUrl(value: unknown) {
   const source = value.trim();
   const bare = !/^[a-z][\w+.-]*:\/\//i.test(source);
   let url = new URL(bare ? `https://${source}` : source);
-  const privateHost = isIP(url.hostname) === 4 && /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url.hostname) || url.hostname === "localhost";
+  const lowerHost = url.hostname.toLowerCase();
+  const privateHost = (isIP(lowerHost) === 4 && /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(lowerHost))
+    || lowerHost === "localhost"
+    || lowerHost.endsWith(".lan")
+    || lowerHost.endsWith(".local");
   if (bare && privateHost) url = new URL(`http://${source}`);
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && privateHost))
     || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
@@ -27,62 +95,356 @@ function serverUrl(value: unknown) {
   return url.origin;
 }
 
+type ClientHeaderMeta = {
+  clientId: string;
+  clientName: string;
+  platform: string;
+  appVersion: string;
+};
+
+async function probeRelayLan(
+  deviceId: string,
+  candidates: string[],
+  token: string,
+  clientMeta?: ClientHeaderMeta,
+  signal?: AbortSignal,
+): Promise<{
+  url: string;
+  name?: string;
+  appVersion?: string;
+  primary?: boolean;
+  primaryDirectory?: string;
+  lanAddresses?: string[];
+} | undefined> {
+  if (!candidates.length) return undefined;
+  const checks = candidates.map(async candidate => {
+    const timeout = AbortSignal.timeout(1200);
+    const res = await fetch(`${candidate}/api/cloud/relay/ping`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+        "x-coda-relay-device": deviceId,
+        ...(clientMeta
+          ? {
+              "x-coda-client-id": clientMeta.clientId,
+              "x-coda-client-name": encodeURIComponent(clientMeta.clientName),
+              "x-coda-client-platform": clientMeta.platform,
+              "x-coda-app-version": clientMeta.appVersion,
+            }
+          : {}),
+      },
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!res.ok) throw new Error("unreachable");
+    const body = await res.json() as {
+      code?: number;
+      data?: {
+        deviceId?: unknown;
+        name?: unknown;
+        appVersion?: unknown;
+        primary?: unknown;
+        primaryDirectory?: unknown;
+        lanAddresses?: unknown;
+      };
+    };
+    if (body.code !== 200 || body.data?.deviceId !== deviceId) throw new Error("mismatch");
+    return {
+      url: candidate,
+      name: typeof body.data.name === "string" ? body.data.name : undefined,
+      appVersion: readAppVersion(body.data.appVersion),
+      primary: body.data.primary === true,
+      primaryDirectory: typeof body.data.primaryDirectory === "string" ? body.data.primaryDirectory : "",
+      lanAddresses: readLanAddresses(body.data.lanAddresses),
+    };
+  });
+  try {
+    return await Promise.any(checks);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function createRemoteConnection(directory: string, options: {
   deviceName?: string;
   appVersion?: string;
   validateTarget?: (url: string) => void;
   onChange?: (remote: boolean) => Promise<void>;
   restart?: () => void;
+  reload?: boolean;
 } = {}) {
+  if (!process.env.CODA_DATA_DIR) process.env.CODA_DATA_DIR = resolve(directory);
+  const desktopAccount = await import("./utils/desktop/account");
+  const { getCloudRelayConfig, getCloudRelayStatus } = await import("./utils/mobileLink/cloudRelay");
   const path = resolve(directory, "mobileConnection.json");
+  const directPath = resolve(directory, "directConnection.json");
   let connection: RemoteConnection | undefined;
+  let savedDirect: DirectRemoteConnection | undefined;
   let savedText: string | undefined;
+  try {
+    const rawDirect = JSON.parse(await readFile(directPath, "utf8"));
+    if (
+      typeof rawDirect?.deviceToken === "string" &&
+      /^[\w-]{32,256}$/.test(rawDirect.deviceToken) &&
+      typeof rawDirect?.name === "string"
+    ) {
+      savedDirect = {
+        kind: "direct",
+        url: serverUrl(rawDirect.url),
+        deviceToken: rawDirect.deviceToken,
+        name: rawDirect.name.slice(0, 128),
+        appVersion: readAppVersion(rawDirect.appVersion),
+      };
+    }
+  } catch {
+    // 忽略未保存或损坏的配对记录
+  }
   try {
     savedText = await readFile(path, "utf8");
     const saved = JSON.parse(savedText);
-    if (typeof saved.deviceToken !== "string" || !/^[\w-]{32,256}$/.test(saved.deviceToken) || typeof saved.name !== "string") {
-      throw new Error("设备连接配置无效");
+    if (saved.kind === "relay") {
+      if (typeof saved.deviceId !== "string" || !/^[0-9a-f-]{36}$/.test(saved.deviceId) || typeof saved.name !== "string") {
+        throw new Error("设备连接配置无效");
+      }
+      connection = {
+        kind: "relay",
+        url: serverUrl(saved.url),
+        deviceId: saved.deviceId,
+        name: saved.name.slice(0, 128),
+        appVersion: readAppVersion(saved.appVersion),
+        primary: saved.primary === true,
+        primaryDirectory: typeof saved.primaryDirectory === "string" ? saved.primaryDirectory.slice(0, 4096) : "",
+        lanAddresses: readLanAddresses(saved.lanAddresses),
+      };
+    } else {
+      if (typeof saved.deviceToken !== "string" || !/^[\w-]{32,256}$/.test(saved.deviceToken) || typeof saved.name !== "string") {
+        throw new Error("设备连接配置无效");
+      }
+      connection = {
+        kind: "direct",
+        url: serverUrl(saved.url),
+        deviceToken: saved.deviceToken,
+        name: saved.name.slice(0, 128),
+        appVersion: readAppVersion(saved.appVersion),
+      };
+      if (!savedDirect) {
+        savedDirect = connection;
+        await writeAtomic(directPath, JSON.stringify(savedDirect), { mode: 0o600 }).catch(() => {});
+      }
     }
-    connection = { url: serverUrl(saved.url), deviceToken: saved.deviceToken, name: saved.name.slice(0, 128), appVersion: readAppVersion(saved.appVersion) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  // ACT: 切换只写下一次启动配置，当前进程继续使用原目标；重启换端口隔离旧页面和未完成请求。
-  const active = connection;
+  async function probeDirect(target: DirectRemoteConnection): Promise<boolean> {
+    try {
+      const result = await fetch(`${target.url}/api/mobileLink/heartbeat`, {
+        headers: { "X-CODA-Device-Token": target.deviceToken, "X-CODA-App-Version": readAppVersion(options.appVersion) ?? "" },
+        redirect: "error",
+        signal: AbortSignal.timeout(2500),
+      });
+      const body = await result.json() as { code?: number };
+      return result.ok && body.code === 200;
+    } catch {
+      return false;
+    }
+  }
+  const pairedSummary = () => savedDirect
+    ? {
+        name: savedDirect.name,
+        url: savedDirect.url,
+        isPublic: savedDirect.url.startsWith("https://"),
+      }
+    : null;
+  let active = connection;
   const appVersion = readAppVersion(options.appVersion);
+  const runtimePlatformInfo = getRuntimePlatform();
+  const runtimePlatform = runtimePlatformInfo.mobile ? "mobile" : runtimePlatformInfo.os;
+  const clientDeviceName = (options.deviceName?.trim() || (runtimePlatformInfo.mobile ? "Coda Bot Android" : hostname())).slice(0, 100) || "Coda Bot";
+  const getClientMeta = (): ClientHeaderMeta => ({
+    clientId: getCloudRelayConfig().deviceId,
+    clientName: clientDeviceName,
+    platform: runtimePlatform,
+    appVersion: appVersion ?? "",
+  });
+  function publishClientPresence() {
+    const meta = getClientMeta();
+    void desktopAccount.publishRelayClientMetadata({
+      clientId: meta.clientId,
+      name: meta.clientName,
+      platform: meta.platform,
+      appVersion: meta.appVersion,
+      connectedDeviceId: active?.kind === "relay" ? active.deviceId : undefined,
+      connectedDeviceName: active?.kind === "relay" ? active.name : undefined,
+      transport: active?.kind === "relay" ? (activeLanUrl ? "lan" : "relay") : "none",
+    });
+  }
   let remoteAppVersion = active?.appVersion;
-  const restart = options.restart ? "host" : "mobile";
+  let activeLanUrl: string | undefined;
+  let lastLanProbeFailedAt = 0;
+  let activeLanProbe: { deviceId: string; promise: Promise<Awaited<ReturnType<typeof probeRelayLan>>> } | undefined;
+  const lanProbeCooldownMs = 8_000;
+  const restart = options.restart ? "host" : options.reload ? "reload" : "mobile";
   let changing = false;
   let online: boolean | null = null;
   let lastSuccess = 0;
   let heartbeatController: AbortController | undefined;
-  async function refreshConnection() {
-    if (!active || heartbeatController) return;
-    const controller = new AbortController();
-    heartbeatController = controller;
-    try {
-      const result = await fetch(`${active.url}/api/mobileLink/heartbeat`, {
-        headers: { "X-CODA-Device-Token": active.deviceToken, "X-CODA-App-Version": appVersion ?? "" }, redirect: "error",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
-      });
-      const body = await result.json() as { code?: number; data?: { appVersion?: unknown } };
-      online = result.ok && body.code === 200;
-      if (online) {
-        lastSuccess = Date.now();
-        remoteAppVersion = readAppVersion(body.data?.appVersion);
+  let heartbeatStartedAt = 0;
+
+  async function runActiveLanProbe(
+    candidates: string[],
+    token: string,
+    signal?: AbortSignal,
+    force = false,
+  ): Promise<Awaited<ReturnType<typeof probeRelayLan>>> {
+    const current = active;
+    if (!current || current.kind !== "relay" || !candidates.length) return undefined;
+    if (!force && lastLanProbeFailedAt > 0 && Date.now() - lastLanProbeFailedAt < lanProbeCooldownMs) {
+      return undefined;
+    }
+    if (activeLanProbe && activeLanProbe.deviceId === current.deviceId) {
+      return activeLanProbe.promise;
+    }
+    const probePromise = probeRelayLan(current.deviceId, candidates, token, getClientMeta(), signal).then(hit => {
+      if (active === current) {
+        lastLanProbeFailedAt = hit ? 0 : Date.now();
       }
-    } catch {
-      online = false;
-    } finally {
+      return hit;
+    }).finally(() => {
+      if (activeLanProbe?.promise === probePromise) activeLanProbe = undefined;
+    });
+    activeLanProbe = { deviceId: current.deviceId, promise: probePromise };
+    return probePromise;
+  }
+
+  async function refreshConnection() {
+    const current = active;
+    if (!current) return;
+    if (heartbeatController) {
+      if (Date.now() - heartbeatStartedAt < 12_000) return;
+      heartbeatController.abort();
       heartbeatController = undefined;
     }
+    const controller = new AbortController();
+    heartbeatController = controller;
+    heartbeatStartedAt = Date.now();
+    try {
+      if (current.kind === "relay") {
+        const creds = await desktopAccount.currentWorkbenchCredentials({ allowGatewayFallback: true }).catch(() => null);
+        if (controller.signal.aborted || active !== current) return;
+        if (!creds) {
+          activeLanUrl = undefined;
+          if (Date.now() - lastSuccess > 30_000) online = false;
+          return;
+        }
+        // 先并发探测局域网候选地址（毫微秒级），同一内网下无须等待云端列表即刻上线。
+        const initialCandidates = buildLanCandidates(current, activeLanUrl);
+        let lanHit = initialCandidates.length
+          ? await runActiveLanProbe(initialCandidates, creds.token, controller.signal, true)
+          : undefined;
+        if (controller.signal.aborted || active !== current) return;
+        if (lanHit) {
+          activeLanUrl = lanHit.url;
+          online = true;
+          lastSuccess = Date.now();
+          if (lanHit.appVersion) remoteAppVersion = lanHit.appVersion;
+          if (lanHit.primary !== undefined) current.primary = lanHit.primary;
+          if (lanHit.primaryDirectory) current.primaryDirectory = lanHit.primaryDirectory;
+          if (lanHit.lanAddresses?.length) current.lanAddresses = lanHit.lanAddresses;
+        }
+        const listed = await desktopAccount.listRelayDevices().catch(() => null);
+        if (controller.signal.aborted || active !== current) return;
+        const device = listed?.signedIn ? listed.devices.find(item => item.deviceId === current.deviceId) : undefined;
+        if (device) {
+          if (device.lanAddresses.length) current.lanAddresses = device.lanAddresses;
+          current.primary = device.online ? device.primary : (device.primary || current.primary);
+          if (device.primaryDirectory || device.online) current.primaryDirectory = device.primaryDirectory;
+          if (device.online && !device.enabled) {
+            await desktopAccount.enableRelayDevice(current.deviceId).catch(() => undefined);
+            if (controller.signal.aborted || active !== current) return;
+          }
+          if (!lanHit) {
+            const extraCandidates = buildLanCandidates(device).filter(addr => !initialCandidates.includes(addr));
+            if (extraCandidates.length) {
+              lanHit = await runActiveLanProbe(extraCandidates, creds.token, controller.signal, true);
+              if (controller.signal.aborted || active !== current) return;
+            }
+          }
+        }
+        if (lanHit) {
+          activeLanUrl = lanHit.url;
+          online = true;
+          lastSuccess = Date.now();
+          remoteAppVersion = lanHit.appVersion ?? readAppVersion(device?.appVersion) ?? remoteAppVersion;
+          if (lanHit.primary !== undefined) current.primary = lanHit.primary;
+          if (lanHit.primaryDirectory) current.primaryDirectory = lanHit.primaryDirectory;
+          if (lanHit.lanAddresses?.length) current.lanAddresses = lanHit.lanAddresses;
+        } else {
+          activeLanUrl = undefined;
+          if (device?.online) {
+            online = true;
+            lastSuccess = Date.now();
+            remoteAppVersion = readAppVersion(device.appVersion) ?? remoteAppVersion;
+          } else if (listed) {
+            online = false;
+          } else if (Date.now() - lastSuccess > 30_000) {
+            online = false;
+          }
+        }
+        publishClientPresence();
+      } else {
+        const result = await fetch(`${current.url}/api/mobileLink/heartbeat`, {
+          headers: { "X-CODA-Device-Token": current.deviceToken, "X-CODA-App-Version": appVersion ?? "" }, redirect: "error",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
+        });
+        const body = await result.json() as { code?: number; data?: { appVersion?: unknown } };
+        online = result.ok && body.code === 200;
+        if (online) {
+          lastSuccess = Date.now();
+          remoteAppVersion = readAppVersion(body.data?.appVersion);
+        }
+      }
+    } catch {
+      activeLanUrl = undefined;
+      if (Date.now() - lastSuccess > 30_000) online = false;
+    } finally {
+      if (heartbeatController === controller) {
+        heartbeatController = undefined;
+      }
+    }
   }
-  const heartbeatTimer = active ? setInterval(() => { void refreshConnection(); }, 5000) : undefined;
-  heartbeatTimer?.unref();
-  void refreshConnection();
+  const heartbeatTimer = setInterval(() => {
+    if (active) void refreshConnection();
+  }, 5000);
+  heartbeatTimer.unref();
+  if (active) void refreshConnection();
   const status = () => active
-    ? { mode: "remote", name: active.name, url: active.url, appVersion, remoteAppVersion, online: online === true ? Date.now() - lastSuccess < 15000 : online }
-    : { mode: "local", appVersion };
+    ? {
+        mode: "remote" as const,
+        kind: active.kind === "relay" ? "relay" as const : "direct" as const,
+        transport: active.kind === "relay" ? (activeLanUrl ? "lan" as const : "relay" as const) : "direct" as const,
+        name: active.name,
+        url: active.kind === "relay" ? (activeLanUrl || active.url) : active.url,
+        ...(active.kind === "relay"
+          ? {
+              deviceId: active.deviceId,
+              primary: active.primary === true,
+              primaryDirectory: active.primaryDirectory || "",
+              lanAddresses: active.lanAddresses ?? [],
+            }
+          : {}),
+        appVersion,
+        remoteAppVersion,
+        online: online === true ? Date.now() - lastSuccess < 30000 : online,
+        pairedConnection: pairedSummary(),
+        allowCustomModels: active.kind !== "relay",
+      }
+    : {
+        mode: "local" as const,
+        appVersion,
+        pairedConnection: pairedSummary(),
+        allowCustomModels: true,
+      };
   const router = express.Router();
   router.use(languageRequest);
   async function saveConnection(value?: RemoteConnection) {
@@ -90,18 +452,34 @@ export async function createRemoteConnection(directory: string, options: {
     const next = value ? JSON.stringify(value) : undefined;
     if (next) await writeAtomic(path, next, { mode: 0o600 });
     else await rm(path, { force: true });
+    if (value && value.kind !== "relay") {
+      savedDirect = value;
+      await writeAtomic(directPath, JSON.stringify(value), { mode: 0o600 }).catch(() => {});
+    }
     try {
       // 写入让出事件循环后也要复检，不能在配对期间开启共享后自动停掉它。
       if (value) options.validateTarget?.(value.url);
       await options.onChange?.(Boolean(value));
       savedText = next;
+      heartbeatController?.abort();
+      heartbeatController = undefined;
+      activeLanProbe = undefined;
+      active = value;
+      activeLanUrl = undefined;
+      lastLanProbeFailedAt = 0;
+      remoteAppVersion = value?.appVersion;
+      online = null;
+      if (value) void refreshConnection();
     } catch (error) {
       if (previous) await writeAtomic(path, previous, { mode: 0o600 });
       else await rm(path, { force: true });
       throw error;
     }
   }
-  function completeChange(response: express.Response, value: { mode: string; url?: string; name?: string }) {
+  function completeChange(
+    response: express.Response,
+    value: { mode: string; url?: string; name?: string; deviceId?: string; primaryDirectory?: string; synced?: boolean },
+  ) {
     if (options.restart) {
       let restarted = false;
       const restartHost = () => {
@@ -117,14 +495,320 @@ export async function createRemoteConnection(directory: string, options: {
     }
     response.json({ ...value, restart });
   }
+  async function enrichDevicesWithLanProbe(devices: RelayDeviceItem[]) {
+    if (!devices.length) return;
+    const creds = await desktopAccount.currentWorkbenchCredentials({ allowGatewayFallback: true }).catch(() => null);
+    if (!creds) return;
+    const clientMeta = getClientMeta();
+    await Promise.all(devices.map(async device => {
+      if (active?.kind === "relay" && active.deviceId === device.deviceId) {
+        if (activeLanUrl) {
+          device.online = true;
+          device.enabled = true;
+          const mergedLan = [...new Set([activeLanUrl, ...(active.lanAddresses ?? []), ...device.lanAddresses])];
+          device.lanAddresses = mergedLan.slice(0, 16);
+          device.lastSeenAt = Date.now();
+          return;
+        }
+        if (lastLanProbeFailedAt > 0 && Date.now() - lastLanProbeFailedAt < lanProbeCooldownMs) {
+          return;
+        }
+      }
+      const candidates = buildLanCandidates(device);
+      if (!candidates.length) return;
+      const lanHit = active?.kind === "relay" && active.deviceId === device.deviceId
+        ? await runActiveLanProbe(candidates, creds.token)
+        : await probeRelayLan(device.deviceId, candidates, creds.token, clientMeta);
+      if (!lanHit) return;
+      device.online = true;
+      device.enabled = true;
+      if (lanHit.appVersion) device.appVersion = lanHit.appVersion;
+      if (lanHit.primary !== undefined) device.primary = lanHit.primary;
+      if (lanHit.primaryDirectory) device.primaryDirectory = lanHit.primaryDirectory;
+      const mergedLan = [...new Set([lanHit.url, ...(lanHit.lanAddresses ?? []), ...device.lanAddresses])];
+      device.lanAddresses = mergedLan.slice(0, 16);
+      device.lastSeenAt = Date.now();
+    }));
+  }
+
   router.get("/connection", (_request, response) => { response.json(status()); });
+  router.get("/devices", async (_request, response) => {
+    const relayConfig = getCloudRelayConfig();
+    const relayStatus = getCloudRelayStatus();
+    publishClientPresence();
+    try {
+      const listed = await desktopAccount.listRelayDevices(relayConfig.deviceId);
+      if (listed.signedIn && listed.devices.length) {
+        await enrichDevicesWithLanProbe(listed.devices);
+      }
+      const clientMap = new Map<string, RelayClientItem>();
+      for (const client of listed.clients ?? []) {
+        if (client.id !== relayConfig.deviceId) clientMap.set(client.id, client);
+      }
+      for (const lanClient of relayStatus.clients ?? []) {
+        if (lanClient.id !== relayConfig.deviceId) {
+          clientMap.set(lanClient.id, {
+            id: lanClient.id,
+            clientId: lanClient.id,
+            name: lanClient.name,
+            platform: lanClient.platform,
+            appVersion: lanClient.appVersion,
+            online: true,
+            connectedDeviceId: relayConfig.deviceId,
+            connectedDeviceName: relayStatus.deviceName,
+            transport: lanClient.channel === "lan" ? "lan" : "relay",
+            lastSeenAt: lanClient.lastSeenAt,
+          });
+        }
+      }
+      const selfDevice: RelayDeviceItem = listed.selfDevice ?? {
+        deviceId: relayConfig.deviceId,
+        name: relayStatus.deviceName,
+        platform: runtimePlatform,
+        appVersion: appVersion ?? "",
+        online: relayStatus.connected || relayStatus.lanAddresses.length > 0,
+        enabled: relayStatus.enabled || relayConfig.primaryWorkspace,
+        primary: relayConfig.primaryWorkspace,
+        primaryDirectory: relayConfig.primaryDirectory,
+        lanAddresses: relayStatus.lanAddresses,
+        connectedAt: Date.now(),
+        lastSeenAt: Date.now(),
+      };
+      if (relayStatus.lanAddresses.length) selfDevice.lanAddresses = relayStatus.lanAddresses;
+      if (relayConfig.primaryWorkspace) selfDevice.primary = true;
+      if (relayConfig.primaryDirectory) selfDevice.primaryDirectory = relayConfig.primaryDirectory;
+      if (relayStatus.connected || relayStatus.lanAddresses.length > 0) selfDevice.online = true;
+      if (relayStatus.enabled || relayConfig.primaryWorkspace) selfDevice.enabled = true;
+      response.json({
+        ...listed,
+        selfDevice,
+        clients: [...clientMap.values()].sort((left, right) => Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt),
+        localDeviceId: relayConfig.deviceId,
+        localPrimary: relayConfig.primaryWorkspace,
+        localPrimaryDirectory: relayConfig.primaryDirectory,
+        pairedConnection: pairedSummary(),
+      });
+    } catch (error) {
+      const current = await desktopAccount.currentAccount().catch(() => ({ signedIn: false, tenant: null }));
+      response.json({
+        ...current,
+        localDeviceId: relayConfig.deviceId,
+        localPrimary: relayConfig.primaryWorkspace,
+        localPrimaryDirectory: relayConfig.primaryDirectory,
+        pairedConnection: pairedSummary(),
+        devices: [],
+        clients: [],
+        error: error instanceof Error ? translateError(error) : translateMessage("获取已登录设备失败"),
+      });
+    }
+  });
   router.use(express.json({ limit: "8kb" }));
   router.use((request, response, next) => {
     if (request.get("x-coda-workspace") !== "1") return void response.sendStatus(403);
     if (changing) return void response.status(409).json({ message: translateMessage("正在切换连接，请稍候") });
     next();
   });
+  async function connectToRelayDevice(deviceId: string) {
+    const origin = serverUrl(desktopAccount.workbenchOrigin());
+    options.validateTarget?.(origin);
+    const [enabledDevice, listed, creds] = await Promise.all([
+      desktopAccount.enableRelayDevice(deviceId).catch(() => null),
+      desktopAccount.listRelayDevices().catch(() => null),
+      desktopAccount.currentWorkbenchCredentials({ allowGatewayFallback: true }).catch(() => null),
+    ]);
+    const listedDevice = listed?.devices.find(item => item.deviceId === deviceId);
+    const baseDevice = listedDevice ?? enabledDevice;
+    const candidates = buildLanCandidates(
+      {
+        name: baseDevice?.name,
+        lanAddresses: [
+          ...(listedDevice?.lanAddresses ?? []),
+          ...(enabledDevice?.lanAddresses ?? []),
+        ],
+      },
+      undefined,
+      true,
+    );
+    const lanHit = creds && candidates.length
+      ? await probeRelayLan(deviceId, candidates, creds.token, getClientMeta())
+      : undefined;
+    if (!enabledDevice && !lanHit && !listedDevice?.online) {
+      throw Object.assign(new Error("这台电脑当前不在线，请确认电脑上的 Coda Bot 已打开并登录同一账号"), { status: 503 });
+    }
+    const name = (lanHit?.name || baseDevice?.name || "Coda Bot").slice(0, 128);
+    const resolvedAppVersion = lanHit?.appVersion ?? readAppVersion(baseDevice?.appVersion);
+    const primary = Boolean(lanHit?.primary ?? baseDevice?.primary);
+    const primaryDirectory = lanHit?.primaryDirectory || baseDevice?.primaryDirectory || "";
+    const lanAddresses = [...new Set([
+      ...(lanHit ? [lanHit.url, ...(lanHit.lanAddresses ?? [])] : []),
+      ...(listedDevice?.lanAddresses ?? []),
+      ...(enabledDevice?.lanAddresses ?? []),
+    ])].slice(0, 16);
+    await saveConnection({
+      kind: "relay",
+      url: origin,
+      deviceId,
+      name,
+      appVersion: resolvedAppVersion,
+      primary,
+      primaryDirectory,
+      lanAddresses,
+    });
+    if (lanHit && active?.kind === "relay" && active.deviceId === deviceId) {
+      activeLanUrl = lanHit.url;
+      online = true;
+      lastSuccess = Date.now();
+    }
+    publishClientPresence();
+    return {
+      url: activeLanUrl || origin,
+      name,
+      deviceId,
+      primaryDirectory,
+    };
+  }
+  router.post("/syncPrimary", async (request, response) => {
+    const forceRelay = request.body?.forceRelay === true;
+    const relayConfig = getCloudRelayConfig();
+    if (relayConfig.primaryWorkspace) {
+      response.json({ synced: false, reason: "selfPrimary" });
+      return;
+    }
+    changing = true;
+    try {
+      // 若用户配置了内/公网配对连接且当前可达，默认优先走用户配对连接（同时允许自定义模型与账号模型）。
+      if (!forceRelay && active && active.kind !== "relay") {
+        const directOk = await probeDirect(active);
+        if (directOk) {
+          online = true;
+          lastSuccess = Date.now();
+          response.json({
+            synced: false,
+            alreadyConnected: true,
+            reason: "preferDirect",
+            name: active.name,
+            url: active.url,
+          });
+          return;
+        }
+      }
+      if (!forceRelay && !active && savedDirect) {
+        const directOk = await probeDirect(savedDirect);
+        if (directOk) {
+          await saveConnection(savedDirect);
+          completeChange(response, {
+            synced: true,
+            mode: "remote",
+            url: savedDirect.url,
+            name: savedDirect.name,
+          });
+          return;
+        }
+      }
+      const listed = await desktopAccount.listRelayDevices(relayConfig.deviceId);
+      if (!listed.signedIn) {
+        response.json({ synced: false, reason: "unsigned" });
+        return;
+      }
+      if (listed.devices.length) {
+        await enrichDevicesWithLanProbe(listed.devices);
+      }
+      const primaryDevice =
+        listed.devices.find(item => item.primary && item.online) ??
+        listed.devices.find(item => Boolean(item.primaryDirectory) && item.online) ??
+        (listed.devices.filter(item => item.online).length === 1 ? listed.devices.find(item => item.online) : undefined);
+      if (!primaryDevice) {
+        response.json({ synced: false, reason: "noPrimary" });
+        return;
+      }
+      if (active?.kind === "relay" && active.deviceId === primaryDevice.deviceId) {
+        response.json({
+          synced: false,
+          alreadyConnected: true,
+          deviceId: primaryDevice.deviceId,
+          name: primaryDevice.name,
+          primaryDirectory: primaryDevice.primaryDirectory,
+        });
+        return;
+      }
+      const connected = await connectToRelayDevice(primaryDevice.deviceId);
+      completeChange(response, {
+        synced: true,
+        mode: "remote",
+        url: connected.url,
+        name: connected.name,
+        deviceId: connected.deviceId,
+        primaryDirectory: connected.primaryDirectory,
+      });
+    } catch (error) {
+      const status = (error as { status?: number })?.status;
+      response.status(Number.isInteger(status) && status! >= 400 && status! <= 599 ? status! : 502).json({
+        synced: false,
+        message: error instanceof Error ? translateError(error) : translateMessage("同步主工作区失败"),
+      });
+    } finally {
+      changing = false;
+    }
+  });
   router.post("/connect", async (request, response) => {
+    if (request.body?.useSavedDirect === true) {
+      if (!savedDirect) {
+        response.status(400).json({ message: translateMessage("当前没有已保存的配对连接记录") });
+        return;
+      }
+      changing = true;
+      try {
+        const reachable = await probeDirect(savedDirect);
+        if (!reachable) {
+          throw Object.assign(new Error("已保存的配对设备当前不可达，请检查网络或重新扫码配对"), { status: 502 });
+        }
+        await saveConnection(savedDirect);
+        completeChange(response, {
+          mode: "remote",
+          url: savedDirect.url,
+          name: savedDirect.name,
+        });
+      } catch (error) {
+        const status = (error as { status?: number })?.status;
+        response.status(Number.isInteger(status) && status! >= 400 && status! <= 599 ? status! : 502).json({
+          message: error instanceof Error ? translateError(error) : translateMessage("无法恢复配对连接"),
+        });
+      } finally {
+        changing = false;
+      }
+      return;
+    }
+    if (request.body?.deviceId !== undefined) {
+      const deviceId = request.body.deviceId;
+      if (typeof deviceId !== "string" || !/^[0-9a-f-]{36}$/.test(deviceId)) {
+        response.status(400).json({ message: translateMessage("请选择有效的已登录设备") });
+        return;
+      }
+      if (deviceId === getCloudRelayConfig().deviceId) {
+        response.status(400).json({ message: translateMessage("不能连接当前设备自己") });
+        return;
+      }
+      changing = true;
+      try {
+        const connected = await connectToRelayDevice(deviceId);
+        completeChange(response, {
+          mode: "remote",
+          url: connected.url,
+          name: connected.name,
+          deviceId: connected.deviceId,
+          primaryDirectory: connected.primaryDirectory,
+        });
+      } catch (error) {
+        const status = (error as { status?: number })?.status;
+        response.status(Number.isInteger(status) && status! >= 400 && status! <= 599 ? status! : 502).json({
+          message: error instanceof Error ? translateError(error) : translateMessage("无法连接已登录设备"),
+        });
+      } finally {
+        changing = false;
+      }
+      return;
+    }
+
     let pair: { url: string; code: string };
     try {
       if (request.body?.qrCode !== undefined) {
@@ -136,9 +820,8 @@ export async function createRemoteConnection(directory: string, options: {
         }
         pair = { url: serverUrl(value.url), code: value.code };
       } else {
-        const code = request.body?.code;
-        if (typeof code !== "string" || !/^\d{12}$/.test(code)) throw new Error("请输入 12 位数字配对码");
-        pair = { url: serverUrl(request.body?.url), code };
+        if (typeof request.body?.code !== "string" || !/^\d{12}$/.test(request.body.code.trim())) throw new Error("请输入 12 位数字配对码");
+        pair = { url: serverUrl(request.body?.url), code: request.body.code.trim() };
       }
       options.validateTarget?.(pair.url);
     } catch (error) {
@@ -150,14 +833,15 @@ export async function createRemoteConnection(directory: string, options: {
     try {
       const result = await fetch(`${pair.url}/api/mobileLink/pair`, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
-        headers: { "Content-Type": "application/json", "Accept-Language": request.get("accept-language") ?? "" }, body: JSON.stringify({ code: pair.code, name: options.deviceName?.trim().slice(0, 100) || "Coda Bot" }),
+        headers: { "Content-Type": "application/json", "Accept-Language": request.get("accept-language") ?? "" },
+        body: JSON.stringify({ code: pair.code, name: options.deviceName?.trim().slice(0, 100) || "Coda Bot" }),
       });
-      const body = await result.json() as { code?: number; message?: string; data?: RemoteConnection };
+      const body = await result.json() as { code?: number; message?: string; data?: DirectRemoteConnection };
       if (!result.ok || body.code !== 200) throw Object.assign(new Error(body.message || "连接失败，请刷新二维码重试"), { status: result.ok ? 502 : result.status });
       if (!body.data || typeof body.data.name !== "string" || typeof body.data.deviceToken !== "string"
         || !/^[\w-]{32,256}$/.test(body.data.deviceToken)) throw new Error("服务器返回了无效的连接凭据");
       options.validateTarget?.(pair.url);
-      await saveConnection({ url: pair.url, name: body.data.name.slice(0, 128), deviceToken: body.data.deviceToken, appVersion: readAppVersion(body.data.appVersion) });
+      await saveConnection({ kind: "direct", url: pair.url, name: body.data.name.slice(0, 128), deviceToken: body.data.deviceToken, appVersion: readAppVersion(body.data.appVersion) });
       completeChange(response, { mode: "remote", url: pair.url, name: body.data.name });
     } catch (error) {
       // 不将请求对象或设备凭据写入日志/错误页。
@@ -167,83 +851,353 @@ export async function createRemoteConnection(directory: string, options: {
       changing = false;
     }
   });
-  router.post("/disconnect", async (_request, response) => {
+  router.post("/disconnect", async (request, response) => {
     changing = true;
     try {
+      if (request.body?.clearSavedDirect === true) {
+        savedDirect = undefined;
+        await rm(directPath, { force: true }).catch(() => {});
+      }
       await saveConnection();
       completeChange(response, { mode: "local" });
     } finally {
       changing = false;
     }
   });
-  return { router, remote: Boolean(active), proxy: active ? remoteProxy(active) : undefined,
-    stop() { clearInterval(heartbeatTimer); heartbeatController?.abort(); } };
+  const proxyHandler = remoteProxy(
+    () => active,
+    () => activeLanUrl,
+    (url?: string) => {
+      activeLanUrl = url;
+      if (url) {
+        online = true;
+        lastSuccess = Date.now();
+      }
+    },
+    () => {
+      online = true;
+      lastSuccess = Date.now();
+    },
+    (token: string) => {
+      const target = active;
+      if (!target || target.kind !== "relay") return;
+      const candidates = buildLanCandidates(target);
+      if (!candidates.length) return;
+      void runActiveLanProbe(candidates, token).then(hit => {
+        if (hit && active === target) {
+          activeLanUrl = hit.url;
+          online = true;
+          lastSuccess = Date.now();
+          if (hit.lanAddresses?.length) target.lanAddresses = hit.lanAddresses;
+        }
+      });
+    },
+    getClientMeta,
+    desktopAccount,
+  );
+  return {
+    router,
+    get remote() { return Boolean(active); },
+    get proxy() { return active ? proxyHandler : undefined; },
+    stop() { clearInterval(heartbeatTimer); heartbeatController?.abort(); },
+  };
 }
 
-function remoteProxy(connection: RemoteConnection): express.RequestHandler {
-  return (request, response) => {
-    const localOrigin = `http://${request.get("host")}`;
-    const target = new URL(connection.url);
-    // 用 pathname/search 赋值，不让 //evil.example 这类路径替换目标主机。
-    const queryStart = request.originalUrl.indexOf("?");
-    target.pathname = queryStart < 0 ? request.originalUrl : request.originalUrl.slice(0, queryStart);
-    target.search = queryStart < 0 ? "" : request.originalUrl.slice(queryStart);
-    const headers = { ...request.headers };
-    const hopHeaders = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
-    for (const name of [...hopHeaders, ...(request.get("connection") ?? "").toLowerCase().split(/\s*,\s*/), "cookie", "host", "origin", "referer", "forwarded", "x-coda-desktop", "x-coda-local-client"]) delete headers[name];
-    for (const name of Object.keys(headers)) if (name.startsWith("x-forwarded-")) delete headers[name];
-    headers.origin = connection.url;
-    headers.referer = `${connection.url}/`;
-    headers["x-coda-device-token"] = connection.deviceToken;
-    let upstreamResponse: IncomingMessage | undefined;
-    const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, { method: request.method, headers }, result => {
-      upstreamResponse = result;
-      clearTimeout(headerTimeout);
-      if (request.path === "/" && (result.statusCode ?? 500) >= 400) {
-        result.resume();
-        showConnectionError(response, result.statusCode === 401 ? "连接已失效，请切回本机后重新扫码。" : "服务器暂时不可用。");
+const maxReplayableBodyBytes = 256 * 1024;
+
+function readReplayableBody(request: express.Request, maxBytes: number): Promise<Buffer | null> {
+  const declared = Number(request.headers["content-length"]);
+  if (!Number.isInteger(declared) || declared < 0 || declared > maxBytes || request.headers["transfer-encoding"]) {
+    return Promise.resolve(null);
+  }
+  if (declared === 0) return Promise.resolve(Buffer.alloc(0));
+  return new Promise(resolve => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        cleanup();
+        resolve(null);
         return;
       }
-      const location = result.headers.location;
-      if (location) {
-        const redirect = URL.canParse(location, target.href) ? new URL(location, target) : undefined;
-        if (!redirect || redirect.origin !== connection.url) {
-          result.resume();
-          showConnectionError(response, "服务器返回了其他地址，请重新扫码连接。", request.path === "/");
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(Buffer.concat(chunks, total));
+    };
+    const onError = () => {
+      cleanup();
+      resolve(null);
+    };
+    const cleanup = () => {
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+    };
+    request.on("data", onData);
+    request.on("end", onEnd);
+    request.on("error", onError);
+  });
+}
+
+function remoteProxy(
+  getConnection: () => RemoteConnection | undefined,
+  getActiveLanUrl: () => string | undefined,
+  setActiveLanUrl: (url?: string) => void,
+  markProxySuccess: () => void,
+  triggerBackgroundLanProbe: (token: string) => void,
+  getClientMeta: () => ClientHeaderMeta,
+  desktopAccount: typeof import("./utils/desktop/account"),
+): express.RequestHandler {
+  return (request, response) => {
+    void (async () => {
+      const connection = getConnection();
+      if (!connection) {
+        showConnectionError(response, "当前未连接远端设备。", request.path === "/");
+        return;
+      }
+      const localOrigin = `http://${request.get("host")}`;
+      const queryStart = request.originalUrl.indexOf("?");
+      const pathname = queryStart < 0 ? request.originalUrl : request.originalUrl.slice(0, queryStart);
+      const search = queryStart < 0 ? "" : request.originalUrl.slice(queryStart);
+      const hopHeaders = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
+      const baseHeaders = { ...request.headers };
+      for (const name of [...hopHeaders, ...(request.get("connection") ?? "").toLowerCase().split(/\s*,\s*/), "cookie", "host", "origin", "referer", "forwarded", "x-coda-desktop", "x-coda-local-client"]) delete baseHeaders[name];
+      for (const name of Object.keys(baseHeaders)) if (name.startsWith("x-forwarded-")) delete baseHeaders[name];
+
+      let relayToken = "";
+      let relayAudience: "codaWorkbench" | "codaGateway" = "codaWorkbench";
+      if (connection.kind === "relay") {
+        try {
+          const creds = await desktopAccount.currentWorkbenchCredentials({ allowGatewayFallback: Boolean(getActiveLanUrl()) });
+          relayToken = creds.token;
+          relayAudience = creds.audience;
+        } catch (error) {
+          const status = (error as { status?: number })?.status;
+          const msg = status === 401 || status === 403
+            ? "登录状态已失效，请切回本机重新登录账号。"
+            : "网络暂时不可用，正在恢复接力连接，请稍后重试。";
+          showConnectionError(response, msg, request.path === "/");
           return;
         }
-        result.headers.location = `${localOrigin}${redirect.pathname}${redirect.search}${redirect.hash}`;
+        const clientMeta = getClientMeta();
+        baseHeaders.authorization = `Bearer ${relayToken}`;
+        baseHeaders["x-coda-relay-device"] = connection.deviceId;
+        baseHeaders["x-coda-client-id"] = clientMeta.clientId;
+        baseHeaders["x-coda-client-name"] = encodeURIComponent(clientMeta.clientName);
+        baseHeaders["x-coda-client-platform"] = clientMeta.platform;
+        baseHeaders["x-coda-app-version"] = clientMeta.appVersion;
+      } else {
+        baseHeaders["x-coda-device-token"] = connection.deviceToken;
       }
-      response.status(result.statusCode ?? 502);
-      const skip = [...hopHeaders, ...(result.headers.connection ?? "").toLowerCase().split(/\s*,\s*/), "set-cookie", "content-security-policy", "cache-control", "strict-transport-security", "referrer-policy"];
-      for (const [name, value] of Object.entries(result.headers)) {
-        // 页面的 CSP 由本机入口决定，上游的不转发；素材响应的 sandbox 是文件隔离策略，丢掉后 HTML/SVG 素材能以本机来源执行。
-        const sandbox = name === "content-security-policy" && value === "sandbox";
-        if (value !== undefined && (sandbox || !skip.includes(name))) response.setHeader(name, value);
+
+      const isSafeMethod = ["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase());
+      const hasBody = Boolean(request.headers["content-length"] || request.headers["transfer-encoding"]);
+      const bufferedBody = hasBody ? await readReplayableBody(request, maxReplayableBodyBytes) : Buffer.alloc(0);
+      const streamedBody = hasBody && bufferedBody === null;
+
+      const initialLanUrl = connection.kind === "relay" ? getActiveLanUrl() : undefined;
+      if (connection.kind === "relay" && !initialLanUrl && relayToken) {
+        triggerBackgroundLanProbe(relayToken);
       }
-      result.on("error", () => response.destroy());
-      result.pipe(response);
-    });
-    const headerTimeout = setTimeout(() => upstream.destroy(new Error("连接服务器超时")), 20000);
-    headerTimeout.unref();
-    upstream.on("error", () => {
-      clearTimeout(headerTimeout);
-      if (response.destroyed) return;
-      if (response.headersSent) return void response.destroy();
-      showConnectionError(response, "无法连接服务器，请检查电脑是否运行、网络和防火墙设置。", request.path === "/");
-    });
-    const close = () => {
-      clearTimeout(headerTimeout);
-      upstreamResponse?.destroy();
-      upstream.destroy();
-      request.socket.off("close", close);
-    };
-    request.once("aborted", close);
-    request.socket.once("close", close);
-    response.once("close", close);
-    // ACT: 原始请求/响应流直接管道传输，保留 Range、上传与 Agent/SSE 增量数据，并传播取消。
-    if (request.headers["content-length"] || request.headers["transfer-encoding"]) request.pipe(upstream);
-    else upstream.end();
+
+      let retriedAuth = false;
+      let retriedEnable = false;
+
+      const sendToUpstream = (baseUrl: string, isLanAttempt: boolean) => {
+        if (!isLanAttempt && connection.kind === "relay" && relayAudience !== "codaWorkbench") {
+          showConnectionError(response, "当前账号凭据不支持云端接力中继，请使用同一内网或重新登录。", request.path === "/");
+          return;
+        }
+        const target = new URL(baseUrl);
+        target.pathname = pathname;
+        target.search = search;
+        const headers = {
+          ...baseHeaders,
+          origin: baseUrl,
+          referer: `${baseUrl}/`,
+        };
+        let upstreamResponse: IncomingMessage | undefined;
+        let settled = false;
+        let bodySent = false;
+        let socketConnectTimer: ReturnType<typeof setTimeout> | undefined;
+        const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, { method: request.method, headers }, result => {
+          settled = true;
+          upstreamResponse = result;
+          clearTimeout(socketConnectTimer);
+          clearTimeout(headerTimeout);
+          const statusCode = result.statusCode ?? 502;
+          const isLanRelayReject = isLanAttempt && result.headers["x-coda-relay-reject"] === "1";
+
+          // 内网直连在入口处因设备不匹配、接力关闭或令牌过期被拒绝（业务尚未执行）且请求可重放时，清除失效 LAN 缓存并无缝回退到云端中继。
+          if (isLanRelayReject && !streamedBody && !response.destroyed && !response.headersSent) {
+            result.resume();
+            setActiveLanUrl(undefined);
+            void (async () => {
+              if (statusCode === 401 || relayAudience !== "codaWorkbench") {
+                await desktopAccount.invalidateWorkbenchAccessToken(relayToken);
+                const fresh = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
+                if (fresh) {
+                  relayToken = fresh.token;
+                  relayAudience = fresh.audience;
+                  baseHeaders.authorization = `Bearer ${relayToken}`;
+                }
+              }
+              if (!response.destroyed && !response.headersSent) {
+                sendToUpstream(connection.url, false);
+              }
+            })();
+            return;
+          }
+
+          // 云端接力入口返回 401（令牌刚过期或服务端会话刷新，尚未转发给电脑）时，作废旧缓存并刷新令牌自动重试一次。
+          if (!isLanAttempt && connection.kind === "relay" && statusCode === 401 && !retriedAuth && !streamedBody && !response.destroyed && !response.headersSent) {
+            retriedAuth = true;
+            result.resume();
+            void (async () => {
+              await desktopAccount.invalidateWorkbenchAccessToken(relayToken);
+              const fresh = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
+              if (fresh && !response.destroyed && !response.headersSent) {
+                relayToken = fresh.token;
+                relayAudience = fresh.audience;
+                baseHeaders.authorization = `Bearer ${relayToken}`;
+                sendToUpstream(connection.url, false);
+                return;
+              }
+              if (!response.destroyed && !response.headersSent) {
+                showConnectionError(response, "登录状态已失效，请切回本机重新登录账号。", request.path === "/");
+              }
+            })();
+            return;
+          }
+
+          // 云端接力返回 503（中继入口因电脑未开启接力直接拒绝，尚未转发给电脑）时，尝试主动唤醒开启并重试一次。
+          if (!isLanAttempt && connection.kind === "relay" && statusCode === 503 && !retriedEnable && !streamedBody && !response.destroyed && !response.headersSent) {
+            retriedEnable = true;
+            result.resume();
+            void (async () => {
+              const enabled = await desktopAccount.enableRelayDevice(connection.deviceId).catch(() => null);
+              if (enabled?.online && !response.destroyed && !response.headersSent) {
+                sendToUpstream(connection.url, false);
+                return;
+              }
+              if (!response.destroyed && !response.headersSent) {
+                showConnectionError(response, "这台电脑当前不在线或未开启接力，请确认电脑端 Coda Bot 正在运行。", request.path === "/");
+              }
+            })();
+            return;
+          }
+
+          if (statusCode < 500 && statusCode !== 401) {
+            if (isLanAttempt) setActiveLanUrl(baseUrl);
+            else markProxySuccess();
+          }
+
+          if (request.path === "/" && statusCode >= 400) {
+            result.resume();
+            showConnectionError(response, statusCode === 401 ? "连接已失效，请切回本机后重新连接。" : "服务器暂时不可用。");
+            return;
+          }
+          const location = result.headers.location;
+          if (location) {
+            const redirect = URL.canParse(location, target.href) ? new URL(location, target) : undefined;
+            if (!redirect || (redirect.origin !== baseUrl && redirect.origin !== connection.url)) {
+              result.resume();
+              showConnectionError(response, "服务器返回了其他地址，请重新连接。", request.path === "/");
+              return;
+            }
+            result.headers.location = `${localOrigin}${redirect.pathname}${redirect.search}${redirect.hash}`;
+          }
+          response.status(statusCode);
+          const skip = [...hopHeaders, ...(result.headers.connection ?? "").toLowerCase().split(/\s*,\s*/), "set-cookie", "content-security-policy", "cache-control", "strict-transport-security", "referrer-policy"];
+          for (const [name, value] of Object.entries(result.headers)) {
+            // 页面的 CSP 由本机入口决定，上游的不转发；素材响应的 sandbox 是文件隔离策略，丢掉后 HTML/SVG 素材能以本机来源执行。
+            const sandbox = name === "content-security-policy" && value === "sandbox";
+            if (value !== undefined && (sandbox || !skip.includes(name))) response.setHeader(name, value);
+          }
+          result.on("error", () => response.destroy());
+          result.pipe(response);
+        });
+        const flushBufferedRequest = () => {
+          if (bodySent) return;
+          bodySent = true;
+          if (bufferedBody && bufferedBody.length > 0) upstream.end(bufferedBody);
+          else upstream.end();
+        };
+        if (isLanAttempt) {
+          socketConnectTimer = setTimeout(() => {
+            upstream.destroy(new Error("局域网连接超时"));
+          }, 2000);
+          socketConnectTimer.unref();
+          upstream.once("socket", socket => {
+            if (!socket.connecting) {
+              clearTimeout(socketConnectTimer);
+              if (!streamedBody) flushBufferedRequest();
+              return;
+            }
+            socket.once("connect", () => {
+              clearTimeout(socketConnectTimer);
+              if (!streamedBody) flushBufferedRequest();
+            });
+          });
+        }
+        const timeoutMs = isLanAttempt && !hasBody ? 3000 : 20000;
+        const headerTimeout = setTimeout(() => upstream.destroy(new Error("连接服务器超时")), timeoutMs);
+        headerTimeout.unref();
+        const close = () => {
+          clearTimeout(socketConnectTimer);
+          clearTimeout(headerTimeout);
+          upstreamResponse?.destroy();
+          upstream.destroy();
+          request.socket.off("close", close);
+        };
+        upstream.on("error", () => {
+          clearTimeout(socketConnectTimer);
+          clearTimeout(headerTimeout);
+          request.off("aborted", close);
+          request.socket.off("close", close);
+          response.off("close", close);
+          if (isLanAttempt) {
+            setActiveLanUrl(undefined);
+            // 安全方法（GET/HEAD）或局域网 TCP 尚未连上（请求字节尚未发出）时，可安全重放至云端中继而不会造成重复写操作。
+            if (!settled && !streamedBody && (isSafeMethod || !bodySent) && !response.destroyed && !response.headersSent) {
+              void (async () => {
+                if (relayAudience !== "codaWorkbench") {
+                  const fresh = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
+                  if (fresh) {
+                    relayToken = fresh.token;
+                    relayAudience = fresh.audience;
+                    baseHeaders.authorization = `Bearer ${relayToken}`;
+                  }
+                }
+                if (!response.destroyed && !response.headersSent) {
+                  sendToUpstream(connection.url, false);
+                }
+              })();
+              return;
+            }
+          }
+          if (response.destroyed) return;
+          if (response.headersSent) return void response.destroy();
+          showConnectionError(response, "无法连接服务器，请检查电脑是否运行、网络和防火墙设置。", request.path === "/");
+        });
+        request.once("aborted", close);
+        request.socket.once("close", close);
+        response.once("close", close);
+        // ACT: LAN 尝试等待 TCP 连接建立后再写出缓冲体，确保切网导致 LAN 不可达时写请求零副作用秒切云端；大体积上传保持流式管道传输。
+        if (streamedBody) {
+          bodySent = true;
+          request.pipe(upstream);
+        } else if (!isLanAttempt) {
+          flushBufferedRequest();
+        }
+      };
+
+      sendToUpstream(initialLanUrl || connection.url, Boolean(initialLanUrl));
+    })();
   };
 }
 
@@ -256,5 +1210,5 @@ function showConnectionError(response: express.Response, message: string, page =
   const disconnect = Bun.escapeHTML(translateMessage("断开并独立运行"));
   const failure = Bun.escapeHTML(translateMessage("切换失败，请重试"));
   // 错误页来自本机，远端离线时仍可主动独立运行。返回200避免原生HTTP错误遮住恢复按钮。
-  response.status(200).type("html").send(`<!doctype html><html lang="${locale}" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Coda Bot</title><style>body{font:16px system-ui;background:#fff;color:#303133;text-align:center;padding:8vh 24px}button{padding:12px 20px;margin:12px;border:1px solid #dcdfe6;border-radius:8px;background:#fff;color:#409eff;font:inherit}</style></head><body><h2>${title}</h2><p>${Bun.escapeHTML(message)}</p><button onclick="location.reload()">${retry}</button><button data-error="${failure}" onclick="this.disabled=true;fetch('/api/connection/disconnect',{method:'POST',headers:{'x-coda-workspace':'1','Accept-Language':'${locale}'}}).then(async r=>{if(!r.ok)throw Error();if((await r.json()).restart==='mobile')location.href='coda://restart'}).catch(()=>{this.disabled=false;alert(this.dataset.error)})">${disconnect}</button><script>if(new URLSearchParams(location.search).get("desktop")==="1")fetch("/api/desktop/ready",{method:"POST",headers:{"x-coda-desktop":"1","Content-Type":"application/json"},body:JSON.stringify({failed:true})}).catch(()=>{});</script></body></html>`);
+  response.status(200).type("html").send(`<!doctype html><html lang="${locale}" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Coda Bot</title><style>body{font:16px system-ui;background:#fff;color:#303133;text-align:center;padding:8vh 24px}button{padding:12px 20px;margin:12px;border:1px solid #dcdfe6;border-radius:8px;background:#fff;color:#409eff;font:inherit}</style></head><body><h2>${title}</h2><p>${Bun.escapeHTML(message)}</p><button onclick="location.reload()">${retry}</button><button data-error="${failure}" onclick="this.disabled=true;fetch('/api/connection/disconnect',{method:'POST',headers:{'x-coda-workspace':'1','Accept-Language':'${locale}'}}).then(async r=>{if(!r.ok)throw Error();const d=await r.json();if(d.restart==='mobile')location.href='coda://restart';else if(d.restart==='reload')location.href='/'}).catch(()=>{this.disabled=false;alert(this.dataset.error)})">${disconnect}</button><script>if(new URLSearchParams(location.search).get("desktop")==="1")fetch("/api/desktop/ready",{method:"POST",headers:{"x-coda-desktop":"1","Content-Type":"application/json"},body:JSON.stringify({failed:true})}).catch(()=>{});</script></body></html>`);
 }

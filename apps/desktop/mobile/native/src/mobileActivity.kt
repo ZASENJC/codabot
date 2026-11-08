@@ -19,10 +19,14 @@ import android.provider.OpenableColumns
 import android.text.method.ScrollingMovementMethod
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -92,6 +96,7 @@ class mobileActivity : Activity() {
   private var failed = false
   private var browserStage = "waiting"
   private var systemMissing = ""
+  private var backCallback: OnBackInvokedCallback? = null
 
   private val browserTimeout = Runnable {
     val suffix = if (systemMissing.isEmpty()) "" else "\n系统 WebView 缺少：$systemMissing"
@@ -112,14 +117,15 @@ class mobileActivity : Activity() {
     uploadDirectory = File(cacheDir, "browserUploads/${UUID.randomUUID()}")
     if (Build.VERSION.SDK_INT >= 28) {
       val attributes = window.attributes
-      attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
       window.attributes = attributes
     }
     root = FrameLayout(this)
     if (Build.VERSION.SDK_INT >= 30) {
       root.setOnApplyWindowInsetsListener { view, insets ->
-        view.setPadding(0, 0, 0, insets.getInsets(WindowInsets.Type.ime()).bottom)
-        WindowInsets.Builder(insets).setInsets(WindowInsets.Type.ime(), Insets.NONE).build()
+        val safe = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
+        view.setPadding(safe.left, safe.top, safe.right, maxOf(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom))
+        WindowInsets.Builder(insets).setInsets(WindowInsets.Type.ime() or WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(), Insets.NONE).build()
       }
     }
     statusView = TextView(this).apply {
@@ -138,6 +144,11 @@ class mobileActivity : Activity() {
     val progressSize = (32 * resources.displayMetrics.density).toInt()
     root.addView(progressView, FrameLayout.LayoutParams(progressSize, progressSize, Gravity.CENTER))
     setContentView(root)
+    if (Build.VERSION.SDK_INT >= 33) {
+      val callback = OnBackInvokedCallback { handleBackNavigation() }
+      backCallback = callback
+      onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+    }
     initializeSystemWebView()
     Thread(::startBun, "mobileBun").start()
   }
@@ -146,6 +157,10 @@ class mobileActivity : Activity() {
     try {
       val view = WebView(this)
       webView = view
+      CookieManager.getInstance().apply {
+        setAcceptCookie(true)
+        setAcceptThirdPartyCookies(view, true)
+      }
       view.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
@@ -246,6 +261,10 @@ class mobileActivity : Activity() {
       restartApp()
       return true
     }
+    if (mainFrame && uri.scheme == "coda" && uri.host == "exit") {
+      finish()
+      return true
+    }
     if (mainFrame && uri.scheme == "coda" && uri.host == "save") {
       requestSave(uri)
       return true
@@ -253,6 +272,7 @@ class mobileActivity : Activity() {
     if (isLocalOrigin(uri)) return false
     if (uri.scheme == "https" || uri.scheme == "http") {
       if (!mainFrame) return false
+      if (uri.host == "challenges.cloudflare.com") return true
       try {
         startActivity(Intent(Intent.ACTION_VIEW, uri))
       } catch (_: ActivityNotFoundException) {
@@ -1030,31 +1050,63 @@ class mobileActivity : Activity() {
     if (Build.VERSION.SDK_INT >= 30) {
       window.setDecorFitsSystemWindows(false)
       val controller = window.insetsController ?: return
-      controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-      controller.hide(WindowInsets.Type.systemBars())
+      controller.show(WindowInsets.Type.systemBars())
     } else {
       @Suppress("DEPRECATION")
-      window.decorView.systemUiVisibility = (
-        View.SYSTEM_UI_FLAG_FULLSCREEN or
-          View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-          View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-          View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-          View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-          View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-      )
+      window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
     }
+  }
+
+  private fun handleBackNavigation() {
+    val session = geckoSession
+    val view = webView
+    if (!isLocalPage() || browserStage != "ready") {
+      finish()
+      return
+    }
+    if (session != null) {
+      val port = geckoPort
+      if (port != null) {
+        try {
+          val message = HashMap<String, Any>()
+          message["type"] = "back"
+          port.postMessage(JSONObject(message as Map<*, *>))
+          return
+        } catch (_: RuntimeException) {}
+      }
+      if (geckoCanGoBack) session.goBack() else finish()
+      return
+    }
+    if (view == null) {
+      finish()
+      return
+    }
+    view.evaluateJavascript("Boolean(typeof window.codaHandleBack==='function'&&window.codaHandleBack())") { value ->
+      if (value == "true") return@evaluateJavascript
+      if (view.canGoBack()) view.goBack() else finish()
+    }
+  }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+      if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+        handleBackNavigation()
+      }
+      return true
+    }
+    return super.dispatchKeyEvent(event)
   }
 
   @Deprecated("Deprecated in Java")
   override fun onBackPressed() {
-    val session = geckoSession
-    val view = webView
-    if (session != null && geckoCanGoBack) session.goBack()
-    else if (session == null && view != null && view.canGoBack()) view.goBack()
-    else finish()
+    handleBackNavigation()
   }
 
   override fun onDestroy() {
+    if (Build.VERSION.SDK_INT >= 33) {
+      backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+      backCallback = null
+    }
     // ACT: 当前版本仅随 Activity 运行；后台长任务需另行接入前台服务。
     finishMedia(false)
     mediaPermissionPending = false

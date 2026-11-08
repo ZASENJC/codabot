@@ -45,7 +45,7 @@
 
 ## 关键约定
 
-- 轻量工作台业务冻结，只作为 OIDC 机密客户端（BFF）接入 SSO，线上域名为 `https://web.toneagent.app`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
+- 轻量工作台业务冻结，只作为 OIDC 机密客户端（BFF）接入 SSO，线上域名为 `https://web.codabot.app`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
 - 素材字节只经 `src/utils/cloud/objectStorage.ts` 的 `createCloudObjects()` 读写，上传只经 `/api/cloud/assets/upload`，预览返回 600 秒签名地址，缺少 `CODA_S3_*` 配置时直接启动失败（见 [`AGENTS.md` 云端对象存储](../../../AGENTS.md#云端对象存储详见-docscloudruntimemd)）。
 - 跨端接力中继在 `src/utils/cloud/relay.ts`（`/api/cloud/relay/*`）实现，只在内存中转发，不保存云端工程副本（见 [`AGENTS.md` 工程清单与工程位置](../../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)）。
 

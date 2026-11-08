@@ -1,4 +1,4 @@
-import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools, normalizeContext, type AssistantMessage, type Context, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { isEmbeddingModelId } from "@coda/providers/compat";
@@ -11,6 +11,7 @@ import * as desktopAccount from "@/utils/desktop/account";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { officialThinkingLevels } from "@/utils/desktop/officialReasoning";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 
 export type DesktopAiCatalogModel = {
   providerLabel: string; customProviderId?: string; protocol: "openai-completions" | "anthropic-messages"; modelId: string; label: string;
@@ -46,9 +47,12 @@ function sanitize<T>(value: T, directory: string): T {
   return visit(value) as T;
 }
 
-// 账号模型在前，自定义模型以独立标识追加；网关不可用（未登录、断网、故障）时只返回自定义模型，网关错误随结果带回。
+// 账号模型在前，自定义模型以独立标识追加；接力连接仅允许使用当前登录账号的模型，不包含本机离线自定义供应商。
 async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
-  const customModels: DesktopAiCatalogModel[] = (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
+  const relayOnlyAccount = isCloudRelayActive();
+  const customModels: DesktopAiCatalogModel[] = relayOnlyAccount
+    ? []
+    : (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
   try {
     const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal);
     // 账号模型：SSO 后台声明的档位优先；上游 NewAPI 不提供档位，没声明时查官方目录，再没有由客户端用通用档位。
@@ -66,11 +70,13 @@ export async function listDesktopAiModels(siteId?: TenantId, signal?: AbortSigna
   return (await desktopTextCatalog(siteId, signal)).models;
 }
 
-// 记忆检索可选的向量模型：当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。
+// 记忆检索可选的向量模型：当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型（接力连接仅含账号模型）。
 // 未登录、断网或网关故障时照常返回自定义的，网关错误随结果带回（未登录不算错误）。
 export async function listDesktopEmbeddingModels(signal?: AbortSignal) {
-  const custom = (await desktopProviders.listEnabledCustomEmbeddingModels())
-    .map(({ modelId, label, providerLabel }) => ({ modelId, label, providerLabel }));
+  const custom = isCloudRelayActive()
+    ? []
+    : (await desktopProviders.listEnabledCustomEmbeddingModels())
+        .map(({ modelId, label, providerLabel }) => ({ modelId, label, providerLabel }));
   try {
     const { modelIds } = await desktopAccount.listGatewayModels(undefined, signal);
     return { models: [...modelIds.filter(isEmbeddingModelId).map(modelId => ({ modelId, label: modelId, providerLabel: "账号模型" })), ...custom] };
@@ -81,19 +87,27 @@ export async function listDesktopEmbeddingModels(signal?: AbortSignal) {
   }
 }
 
-// 自定义模型直接查本机配置，不读取账号会话、不请求网关。
+// 自定义模型直接查本机配置，不读取账号会话、不请求网关；接力连接禁止使用自定义供应商模型。
 export async function findDesktopAiModel(project: Awaited<ReturnType<typeof readDesktopProject>>, modelId: string, signal?: AbortSignal): Promise<DesktopAiCatalogModel | undefined> {
-  if (parseCustomModelKey(modelId)) return (await desktopProviders.resolveCustomTextModel(modelId))?.model;
-  return (await listDesktopAiModels((await desktopProjectSession(project))?.tenant, signal)).find(model => model.modelId === modelId);
+  if (parseCustomModelKey(modelId)) {
+    if (isCloudRelayActive()) {
+      throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403 });
+    }
+    return (await desktopProviders.resolveCustomTextModel(modelId))?.model;
+  }
+  const catalog = await desktopTextCatalog((await desktopProjectSession(project))?.tenant, signal);
+  // 目录加载失败不能伪装成模型下线，后台任务也必须保留实际的鉴权或网络错误。
+  if (catalog.gatewayError) throw catalog.gatewayError;
+  return catalog.models.find(model => model.modelId === modelId);
 }
 
 // reasoning 为本次选定的思考强度（不传则不带推理参数）；maxOutputTokens 不超过模型声明的输出上限。
 export async function fetchDesktopAi(input: {
-  directory: string; projectId?: string; requestId: string; modelId: string; context: Context;
+  directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
-  const context = sanitize(input.context, input.directory);
+  const context = normalizeContext(sanitize(input.context, input.directory));
   const references = sanitize(input.references, input.directory) as Awaited<ReturnType<typeof readAiReferences>> | undefined;
   const messages = sanitize(input.messages, input.directory);
   const toolHistory = context.messages.some(message => message.role === "toolResult" || message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
@@ -102,8 +116,11 @@ export async function fetchDesktopAi(input: {
     return value.role === "tool" || value.role === "assistant" && Array.isArray(value.tool_calls) && value.tool_calls.length > 0;
   });
 
-  // 自定义模型只经本机供应商配置路由，与登录状态、工程绑定和网关可用性无关。
+  // 自定义模型只经本机供应商配置路由，与登录状态、工程绑定和网关可用性无关；接力连接严禁调用自定义供应商模型。
   const customSelected = Boolean(parseCustomModelKey(input.modelId));
+  if (customSelected && isCloudRelayActive()) {
+    throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403 });
+  }
   const custom = customSelected ? await desktopProviders.resolveCustomTextModel(input.modelId) : undefined;
   if (customSelected && !custom) throw Object.assign(new Error("所选自定义供应商已停用或模型已移除，请重新选择"), { status: 409 });
   if (!custom && project.origin === "cloud" && (!project.boundSiteId || !project.userId)) {
@@ -118,7 +135,7 @@ export async function fetchDesktopAi(input: {
     throw Object.assign(new Error("所选文本模型未开放或已下线，请重新选择"), { status: 400 });
   }
   if (!selected.streaming) throw Object.assign(new Error("所选文本模型未开放流式生成"), { status: 400 });
-  if ((context.tools?.length || toolHistory || rawToolHistory) && !selected.toolCalls) {
+  if ((("tools" in input.context && input.context.tools?.length) || getCurrentTools(context.messages).length || toolHistory || rawToolHistory) && !selected.toolCalls) {
     throw Object.assign(new Error("所选文本模型未声明工具调用能力"), { status: 400 });
   }
   if (input.reasoning && !modelThinkingLevels(selected.reasoningLevels).includes(input.reasoning)) {
@@ -214,7 +231,7 @@ export function desktopAiModel(model: Pick<DesktopAiCatalogModel, "modelId" | "l
 }
 
 // reasoning 默认取 SDK 传来的会话档位；“关闭”不会经 SDK 传来，由调用方显式给出。
-export function streamDesktopAi(directory: string, model: Model<"openai-completions">, context: Context, options?: SimpleStreamOptions, reasoning: ThinkingLevel | undefined = options?.reasoning) {
+export function streamDesktopAi(directory: string, model: Model<"openai-completions">, context: Context | TranscriptContext, options?: SimpleStreamOptions, reasoning: ThinkingLevel | undefined = options?.reasoning) {
   const output = createAssistantMessageEventStream();
   void (async () => {
     const partial: AssistantMessage = {
@@ -253,7 +270,8 @@ export function streamDesktopAi(directory: string, model: Model<"openai-completi
     };
     try {
       options?.signal?.throwIfAborted();
-      const converted = convertMessages({ ...model, compat: openAiCompat }, sanitize(context, directory), openAiCompat);
+      const normalized = normalizeContext(sanitize(context, directory));
+      const converted = convertMessages({ ...model, compat: openAiCompat }, normalized, openAiCompat);
       const initial = { model: model.id, messages: converted, stream: true };
       const payload = await options?.onPayload?.(initial, model) ?? initial;
       if (!payload || typeof payload !== "object" || !Array.isArray((payload as { messages?: unknown }).messages)) throw new Error("本机模型消息转换失败");
@@ -263,7 +281,7 @@ export function streamDesktopAi(directory: string, model: Model<"openai-completi
         throw new Error("模型请求超过附件或请求体字节预算，请减少附件或上下文后重试");
       }
       const response = await fetchDesktopAi({
-        directory, requestId: crypto.randomUUID(), modelId: model.id, context, messages, signal: options?.signal,
+        directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, messages, signal: options?.signal,
         reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
       });
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();

@@ -13,7 +13,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "0.85.1",
+    "@earendil-works/pi-ai": "1.5.0",
     "@coda/contracts": "workspace:*",
     "@coda/ffmpeg": "workspace:*",
     "@coda/file": "workspace:*",

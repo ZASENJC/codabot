@@ -4,7 +4,7 @@ import axios from "axios";
 import { createManifest, readManifest, writeManifest, blankCanvas, defaultCanvasName, type ProjectManifest, type ProjectOrigin, type SiteId } from "@/lib/projectManifest";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { isCloudRelay } from "@/lib/platform";
+import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
 import { checkLocalDirectory } from "@/lib/localDirectory";
 
 export type Project = {
@@ -151,8 +151,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   };
 }, {
   persist: {
-    // 接力页面与线上 Web 工作台同源，单独保存，避免互相覆盖项目列表。
-    key: isCloudRelay ? "coda.relayProjectList" : "coda.projectList",
+    // 接力页面与远端连接单独保存，避免覆盖本机项目列表。
+    key: isCloudRelay || isRemoteConnection ? "coda.relayProjectList" : "coda.projectList",
     pick: ["project", "projectList"],
   },
 });
