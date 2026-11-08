@@ -393,7 +393,7 @@
           <span>{{ errorMessage }}</span>
         </div>
 
-        <form v-if="activeSection === 'users'" @submit.prevent="submitSave">
+        <form v-if="activeSection === 'users' && isRoot" @submit.prevent="submitSave">
           <label>
             <span>用户 ID（只读）</span>
             <input :value="String(formState.userId ?? '')" disabled />
@@ -425,6 +425,7 @@
             <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存用户变更</button>
           </div>
         </form>
+        <p v-else-if="activeSection === 'users'" class="mutedText">仅总管理员可修改用户</p>
 
         <div v-else-if="activeSection === 'points'" class="dualFormsStack">
           <div class="segmentedBar" role="tablist" aria-label="积分操作类型">
@@ -999,6 +1000,7 @@ import { focusFirstAction, trapDialogKeydown } from "./dialogFocus";
 
 const props = defineProps<{
   section: SsoAdminSection;
+  actorRole: "user" | "admin" | "root";
 }>();
 
 const emit = defineEmits<{
@@ -1219,8 +1221,11 @@ const isPaginatedSection = computed(() =>
   ["users", "orders", "usage", "ledger", "audit", "payNotifications"].includes(activeSection.value),
 );
 
+const isRoot = computed(() => props.actorRole === "root");
+
 const isEditableListSection = computed(() =>
-  ["users", "packages", "models", "channels", "groups", "clients"].includes(activeSection.value),
+  ["users", "packages", "models", "channels", "groups", "clients"].includes(activeSection.value) &&
+  (activeSection.value !== "users" || isRoot.value),
 );
 
 const hasActionColumn = computed(() => isEditableListSection.value || activeSection.value === "usage");

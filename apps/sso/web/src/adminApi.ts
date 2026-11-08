@@ -43,7 +43,7 @@ export type SsoAdminUserItem = {
   username: string;
   displayName: string;
   totpEnabled: boolean;
-  role: "user" | "admin";
+  role: "user" | "admin" | "root";
   status: "active" | "disabled";
   balance: string;
   createdAt: string;

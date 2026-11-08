@@ -14,7 +14,7 @@ export type AdminContext = {
   sql: SsoDatabase["sql"];
 };
 
-export type AdminSaveInput = { actorId: string; rawInput: unknown; ip: string };
+export type AdminSaveInput = { actorId: string; actorRole: "admin" | "root"; rawInput: unknown; ip: string };
 
 export type AdminChannelSaveInput = AdminSaveInput & {
   // 渠道保存后需要在事务外触发该渠道目录刷新与分组密钥签发时登记。

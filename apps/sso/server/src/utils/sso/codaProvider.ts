@@ -201,10 +201,10 @@ export function createCodaIdentityProvider({
     if (!lockedBootstrapEmail) return;
     await database.sql.begin(async tx => {
       await tx`SELECT pg_advisory_xact_lock(70645894)`;
-      const admins = await tx`SELECT 1 FROM "users" WHERE "role" = 'admin' LIMIT 1` as unknown[];
+      const admins = await tx`SELECT 1 FROM "users" WHERE "role" IN ('admin', 'root') LIMIT 1` as unknown[];
       if (admins.length) return;
       await tx`
-        UPDATE "users" SET "role" = 'admin', "updatedAt" = now()
+        UPDATE "users" SET "role" = 'root', "updatedAt" = now()
         WHERE "id" = ${userId}::uuid
           AND "tenant" = 'coda'
           AND "status" = 'active'
@@ -562,7 +562,7 @@ export function createCodaIdentityProvider({
           if (!row || row.status !== "active" || !row.totpEnabled || !row.sealedTotpSecret || !row.passwordHash) {
             return { ok: false as const, status: 400, message: "当前未启用双重验证", countFailure: false };
           }
-          if (row.role === "admin") {
+          if (row.role === "admin" || row.role === "root") {
             return { ok: false as const, status: 403, message: "管理员账号必须保持启用 TOTP 双重验证", countFailure: false };
           }
           const pwdValid = await Bun.password.verify(input.password, row.passwordHash);

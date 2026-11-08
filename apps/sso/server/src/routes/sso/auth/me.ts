@@ -9,7 +9,7 @@ export default Router().get("/", async (req, res) => {
     SELECT "email", "emailVerified", "role", "totpEnabled"
     FROM "users"
     WHERE "id" = ${session.userId}::uuid
-  ` as { email: string | null; emailVerified: boolean; role: "user" | "admin"; totpEnabled: boolean }[];
+  ` as { email: string | null; emailVerified: boolean; role: "user" | "admin" | "root"; totpEnabled: boolean }[];
   const userRow = rows[0];
   res.json(success({
     id: session.userId,

@@ -97,9 +97,9 @@ export function createSsoAdmin({
         // 否则会与同一管理员 sid 的令牌刷新互相等待。新客户端（行不存在）由 ssoAdmin:write 串行化。
         await tx`SELECT "clientId" FROM "oidcClients" WHERE "clientId" = ${preParsedClient.clientId} FOR UPDATE`;
       }
-      const { actorId } = await verifyAdminActor(tx, session, true);
+      const { actorId, role: actorRole } = await verifyAdminActor(tx, session, true);
 
-      const input = { actorId, rawInput, ip };
+      const input = { actorId, actorRole, rawInput, ip };
       switch (section) {
         case "usage": return saveUsage(tx, input);
         case "users": return saveUsers(tx, input);

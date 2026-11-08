@@ -226,10 +226,11 @@ export function createAdminCatalogSync(ctx: AdminContext, deps: AdminCatalogSync
               totpEnabled: boolean;
             }[];
             const actor = actorRows[0];
+            const actorRole = actor?.role === "admin" || actor?.role === "root" ? actor.role : null;
             if (
               !actor ||
               actor.tenant !== "coda" ||
-              actor.role !== "admin" ||
+              actorRole === null ||
               actor.status !== "active" ||
               !actor.emailVerified ||
               !actor.totpEnabled
