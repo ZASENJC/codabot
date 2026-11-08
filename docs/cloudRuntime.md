@@ -2,15 +2,14 @@
 
 > 身份、模型调用、计费、音乐伙伴、设备授权及其验证记录已由 [Cloud SSO 规则](./cloudSso.md) 取代；本文其他涉及旧双站点直连的内容仅作历史记录，不能作为当前部署指引。素材对象存储、工程和工作区相关规则继续适用。
 
-`apps/desktop/server` 的 cloud 模式提供用户偏好、项目、私有素材、持久媒体任务与文本对话。`apps/lite/web` 是冻结业务的轻量工作台，通过服务端 OIDC 客户端接入三租户 SSO；身份、积分、充值、音乐伙伴和模型网关由 `apps/sso/server` 承担。所有新模型生成经 SSO `/v1`，不向浏览器或桌面暴露上游凭据。
+`apps/lite/server` 提供用户偏好、项目、私有素材、持久媒体任务与文本对话，作为服务端 OIDC 机密客户端（BFF）接入三租户 SSO，前端由 `apps/desktop/web` 的 Web 模式（`build/webWorkbench`）提供（旧 `apps/lite/web` 已移除）；身份、积分、充值、音乐伙伴和模型网关由 `apps/sso/server` 与 `apps/gateway` 承担。所有新模型生成经 SSO `/v1`，不向浏览器或桌面暴露上游凭据。
 
 ## 启动与配置
 
-先使用根目录 `package.json` 指定的 Bun 版本安装依赖，执行 `bun run build:server`。路由变更后先在 `apps/desktop/server` 执行 `bun run routes`；构建不会隐式生成路由。容器镜像的运行时版本由各 Dockerfile 独立固定。
+先使用根目录 `package.json` 指定的 Bun 版本安装依赖，执行 `bun run build:webWorkbench` 与 `bun run build:liteServer`。路由变更后先在 `apps/lite/server` 执行 `bun run routes`；构建不会隐式生成路由。完整部署还需要 `build/nodes` 与 `build/ext`，Linux 按根目录 `Dockerfile` 逐包构建，容器镜像的运行时版本由各 Dockerfile 独立固定。
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `CODA_SERVER_MODE=cloud` | 启用独立的多用户 API；默认仍为 `local` |
 | `CODA_SERVER_PORT` | 监听端口，默认 3000 |
 | `CODA_SERVER_HOST` | 可选监听地址；本地验证可设为 `127.0.0.1` |
 | `CODA_DATA_DIR` | 独立的数据目录；云端数据保存在其中的 `cloud/` |
@@ -53,22 +52,25 @@ R2 是当前首选对象存储。配置步骤：
 # 不要反复执行下面这条命令，重新生成会让已有加密记录无法解密。
 openssl rand -hex 32
 
-CODA_SERVER_MODE=cloud \
-CODA_CLOUD_ORIGIN="<站点 Origin，例如 https://cloud.example.com>" \
+bun run build:webWorkbench
+bun run build:liteServer
+
+CODA_CLOUD_ORIGIN="<工作台 Origin，例如 https://web.codabot.app>" \
+CODA_SSO_ORIGIN="<SSO Origin，例如 https://auth.codabot.app>" \
+CODA_GATEWAY_ORIGIN="<网关 Origin，例如 https://gateway.codabot.app>" \
+CODA_WORKBENCH_CLIENT_SECRET="<SSO 中 codaWorkbench 客户端的密钥>" \
 CODA_CLOUD_SECRET="<上一步生成并保存的 64 位十六进制密钥>" \
-CODA_SITE_A_ORIGIN="<站点 A 的 NewAPI 根地址，例如 https://a.example.com>" \
-CODA_SITE_B_ORIGIN="<站点 B 的 NewAPI 根地址，例如 https://b.example.com>" \
 CODA_S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
 CODA_S3_BUCKET="<bucket>" \
 CODA_S3_ACCESS_KEY_ID=<token-access-key-id> \
 CODA_S3_SECRET_ACCESS_KEY=<token-secret-access-key> \
 CODA_S3_REGION=auto \
-bun run start:server
+bun run --cwd apps/lite/server start
 ```
 
-上面是 cloud + R2 的完整最小变量集：`CODA_CLOUD_ORIGIN`、`CODA_SITE_A_ORIGIN`、`CODA_SITE_B_ORIGIN`、`CODA_CLOUD_SECRET` 和四个必填 `CODA_S3_*` 缺一不可，照抄时只需替换尖括号占位符。两个站点 Origin 都不是可选项：只要进程以 `CODA_SERVER_MODE=cloud` 启动，就会创建双站点身份模块，缺少任一 Origin、两者相同或不是合法根地址时会直接在监听前退出。这里不再读取已废弃的 `CODA_ACCOUNT_ORIGIN`，也不会回退到单站点配置。
+上面是 Web 工作台 + R2 的启动变量示例：`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN`、`CODA_WORKBENCH_CLIENT_SECRET`、`CODA_CLOUD_SECRET` 和四个必填 `CODA_S3_*` 缺一不可；`CODA_GATEWAY_ORIGIN` 未设置时与 SSO 同源。`CODA_SITE_A_ORIGIN` 与 `CODA_SITE_B_ORIGIN` 只在 SSO / 网关配置，不再传给工作台。这里不读取已废弃的 `CODA_ACCOUNT_ORIGIN`，也不使用 `CODA_SERVER_MODE` 或单机 Server 的 `start:server`。
 
-`CODA_CLOUD_ORIGIN` 的取值随入口变化：**开发模式**用 `http://127.0.0.1:5174`（`apps/lite/web` 的 Vite 固定端口，`changeOrigin: false` 保留原 Host，`assertHost` 要求完全一致）；**构建后由 3000 自身提供 cloudWeb** 时才用 `http://127.0.0.1:3000`。
+`CODA_CLOUD_ORIGIN` 的取值随入口变化：**开发模式**使用 `dev:webWorkbench` 的 Vite 实际地址（默认 `http://localhost:5173`，端口占用时以输出为准）；**构建后由 Lite Server 提供 Web 工作台**时使用其对外 Origin，本机默认可以是 `http://127.0.0.1:3000`。Origin 必须与实际访问地址完全一致。
 
 - **不要为 R2 照抄 AWS Bucket Policy**。R2 的授权由 API Token 作用域决定，不需要 Bucket Policy，也没有 Block Public Access 开关要配置；下方 AWS 段落只适用于 AWS S3 或其他要求 Bucket Policy 的兼容服务。
 - R2 Bucket 默认不公开，**不要启用 Public Development URL（`r2.dev`）或公开自定义域名**。私有性由默认私有和限定 Bucket 的 Token 共同保证。
@@ -114,7 +116,7 @@ bun run start:server
 - 上传只经工具服务端，浏览器不直传 S3，因此**无需为上传开放 CORS**。预览 `302` 是浏览器直接 GET 签名地址，只需该地址对终端网络可达，不需要 CORS 配置。
 - 建议为 Bucket 配置约 1 天的 `AbortIncompleteMultipartUpload` 生命周期规则，兜底清理异常中断的残留分片。S3 写入按对象大小选择传输方式：小对象走单次 PUT，达到客户端阈值的对象由 Bun 自动分片，因此中断可能留下未完成的分片上传，需由该规则清理。正常失败路径仍由服务端删除对象，该规则属于 Bucket 侧保险，不是应用逻辑。
 
-配置完成后执行 `CODA_SERVER_MODE=cloud bun run start:server`。`CODA_SERVER_MODE` 缺省为 `local`，缺少该变量时只启动单机模式，不会注册 cloud API，也不读取 `CODA_S3_*`。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
+配置完成后按上方命令启动 `apps/lite/server`。该进程始终初始化多用户工作台，不再使用 `CODA_SERVER_MODE=cloud` 或 `dev:server` / `start:server`；单机桌面 Server 不是云端部署入口。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
 
 ### 反向代理要求
 
@@ -123,13 +125,15 @@ bun run start:server
 - 请求体上限至少 200 MB，且不要先把完整请求体缓存到磁盘再转发；服务端按声明的 `Content-Length` 边接收边写 S3，前置缓存只会额外增加延迟与磁盘占用。
 - 上传响应统一带 `Connection: close`。代理若自行复用上游连接，需保证该响应头生效，避免未消费的请求体字节被当作同一连接的下一个请求。
 
-`build:server` 同时构建 `build/web` 和 `build/cloudWeb`；cloud 只在 `/` 提供后者及其哈希资源，不回退到完整网页。仅构建轻量网页可执行 `bun run build:cloudWeb`。开发时分别启动 server 与 `bun run dev:cloudWeb`：server 必须以 `CODA_SERVER_MODE=cloud bun run dev:server` 启动（缺省为 local，不会注册 `/api/cloud/*`），将 `CODA_CLOUD_ORIGIN` 配置为 `http://127.0.0.1:5174`，两边使用相同的 `CODA_SERVER_PORT`；Vite 保留原 Host 代理 `/api/cloud`，不放宽来源校验。
+`build:webWorkbench` 输出 `build/webWorkbench`，`build:liteServer` 输出 `build/liteServer`；Lite Server 只在 `/` 提供该 Web 工作台及其哈希资源。开发时分别启动 `dev:liteServer` 与 `dev:webWorkbench`，将 `CODA_CLOUD_ORIGIN` 配置为 Vite 实际地址（默认 `http://localhost:5173`）；自定义 `CODA_SERVER_PORT` 时两个进程要使用相同值。Vite 保留原 Host 代理 `/api`，不放宽来源校验。
 
-cloud 首页只对已知的 `build/cloudWeb/index.html` 放开 dotfiles，`/assets/*` 静态目录仍为 `deny`。因此仓库检出位于 `.worktrees/...` 这类含点号目录段的路径时，`GET /` 仍能返回云网页，无需复制 `build/`；其他点号路径不会被静态服务暴露。
+Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfiles，`/assets/*` 静态目录仍为 `deny`。因此仓库检出位于 `.worktrees/...` 这类含点号目录段的路径时，`GET /` 仍能返回工作台页面，无需复制 `build/`；其他点号路径不会被静态服务暴露。
 
-生产 cloudWeb 的 Service Worker 在联网安装时缓存首页和构建生成的静态资源，用于之后断网启动；不缓存 API、认证响应、素材或签名地址。首页导航优先请求网络，网络失败才使用缓存；只有同源、无查询参数的构建资源走静态缓存。本机音乐作品的音频和元数据另存于浏览器 IndexedDB，同一浏览器配置中的使用者可以从只读入口选择本机用户/工程分区读取，退出账号不等于删除这些副本。分区标识不是在线身份或授权证明，共享设备应考虑本机数据隐私；在线请求仍以服务端会话鉴权。
+旧 `cloudWeb` 已移除。以下两段仅保留其历史 Service Worker 行为与离线验证记录，不是当前部署或操作指引；当前服务端通过 `/cloudServiceWorker.js` 注销旧 Service Worker。
 
-离线专项用生产 cloudWeb 的 Vite preview（54323 端口）在内置浏览器完成缓存准备，停服并确认 curl 连接拒绝后关闭页面重新打开，进入了本机音乐作品只读入口。该浏览器分区没有作品，未实证作品保存或播放；该专项未验证真实 cloud 登录，后续音乐伙伴连接验证见上文。
+历史记录：旧生产 cloudWeb 的 Service Worker 在联网安装时缓存首页和构建生成的静态资源，用于之后断网启动；不缓存 API、认证响应、素材或签名地址。首页导航优先请求网络，网络失败才使用缓存；只有同源、无查询参数的构建资源走静态缓存。本机音乐作品的音频和元数据另存于浏览器 IndexedDB，同一浏览器配置中的使用者可以从只读入口选择本机用户/工程分区读取，退出账号不等于删除这些副本。分区标识不是在线身份或授权证明，共享设备应考虑本机数据隐私；在线请求仍以服务端会话鉴权。
+
+历史记录：旧离线专项用生产 cloudWeb 的 Vite preview（54323 端口）在内置浏览器完成缓存准备，停服并确认 curl 连接拒绝后关闭页面重新打开，进入了本机音乐作品只读入口。该浏览器分区没有作品，未实证作品保存或播放；该专项未验证真实 cloud 登录，后续音乐伙伴连接验证见上文。
 
 ## 身份与数据
 
@@ -164,7 +168,7 @@ cloud 首页只对已知的 `build/cloudWeb/index.html` 放开 dotfiles，`/asse
 
 服务端另加一层可核对的预期身份一致性条件，防止跨标签页通知之外的旧页面提交：
 
-- 前端在已认证后从 `IdentityUser.id` 设置预期身份，统一由 `apps/lite/web/src/api.ts` 的 `sessionFetch` 以 `x-coda-user` 头发出；不逐组件拼接，也不写入 localStorage。
+- 前端在已认证后从 `IdentityUser.id` 设置预期身份，统一由 `apps/desktop/web/src/lib/webSession.ts` 的 `sessionFetch` 以 `x-coda-user` 头发出；不逐组件拼接，也不写入 localStorage。
 - 服务端在统一中间层认证完成后比较该头与 `session.userId`，不一致时返回 409 并附 `x-coda-identity: mismatch`，不执行项目、素材、任务、设置、设备批准等任何写操作；前端收到后立即作废旧界面。写请求（非 GET/HEAD/OPTIONS）**必须**带该头，缺少标记的旧页面写请求同样 409。
 - `GET /auth/me` 是身份探测端点（首屏与手动确认用），不受该头校验限制；其余读请求带错该头同样 409，避免旧身份读到新站数据。
 - 退出接口额外核对 Cookie 会话记录的本地 `userId`：旧标签页的迟到退出（预期身份是 A、Cookie 已是 B）返回 409 且不清 Cookie、不删 B 的会话。

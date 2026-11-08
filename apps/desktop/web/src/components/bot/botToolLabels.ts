@@ -13,16 +13,24 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.plugins]: ["配置", "绑定插件"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
+  [hostTools.listAppOperations]: ["查看", "应用操作"],
+  [hostTools.appOperation]: ["执行", "应用操作"],
   read: ["读取", "文件"],
   ls: ["查看", "文件"],
   write: ["写", "文件"],
   edit: ["修改", "文件"],
+  workspaceFiles: ["操作", "工作区文件"],
+  getDocument: ["读取", "当前文档"],
+  openDocument: ["打开", "文档"],
+  writeDocument: ["保存", "当前文档"],
+  switchPanel: ["切换", "面板"],
   downloadImage: ["下载", "图片"],
   generateImage: ["生成", "图片"],
   generateVideo: ["生成", "视频"],
   generateAudio: ["生成", "音频"],
   generateMusic: ["生成", "音乐"],
   listMediaModels: ["查看", "媒体模型"],
+  getMediaStatus: ["查询", "媒体任务"],
   web_search: ["搜索", "网页"],
   web_fetch: ["读取", "网页"],
   memory: ["查看", "记忆"],
@@ -31,7 +39,9 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   assetOperator: ["管理", "素材库"],
   ffmpeg: ["处理", "音视频"],
   ffprobe: ["查看", "媒体信息"],
+  transcribeAudio: ["转写", "音频"],
   browser: ["操作", "浏览器"],
+  runTeam: ["调用", "团队"],
   getMusicStatus: ["查询", "音乐任务"],
   stopMusic: ["停止", "音乐任务"],
   recoverMusic: ["恢复", "音乐任务"],
@@ -55,7 +65,7 @@ export function toolLabel(name: string, state: "running" | "done" | "failed", ac
     if (action === "unbind") return { running: "正在解绑插件", done: "已解绑插件", failed: "没能解绑插件" }[state];
     return { running: "正在配置绑定插件", done: "已更新绑定插件", failed: "没能配置绑定插件" }[state];
   }
-  const [verb, object] = toolActions[name] ?? ["调用", ` ${name}`];
+  const [verb, object] = toolActions[name] ?? (name.startsWith("mcp_") ? ["调用", "外部 MCP 工具"] : ["调用", ` ${name}`]);
   return { running: `正在${verb}${object}`, done: `${verb}了${object}`, failed: `没能${verb}${object}` }[state];
 }
 

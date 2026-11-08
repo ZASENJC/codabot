@@ -253,6 +253,9 @@ async function listen(app: Application, secret: string, mark: (res: ExpressRespo
       if (!account.signedIn || !account.tenant || !account.user?.id) {
         return void res.status(401).json({ code: 401, data: null, message: "电脑端尚未登录账号，无法使用接力" });
       }
+      if (req.method === "GET" && req.path === "/" && req.query.relay !== "1") {
+        return void res.redirect(302, "/?relay=1");
+      }
       recordConnectedClient(req, "cloud");
       mark(res);
       runInCloudRelayContext({ userId: account.user.id, tenant: account.tenant }, () => app(req, res, next));
@@ -441,9 +444,12 @@ async function handle(current: State, link: Link, request: RelayRequest) {
       method: request.method, headers, body, redirect: "manual", signal: job.abort.signal, duplex: "half",
     } as RequestInit & { duplex: "half" });
     const responseHead: Record<string, string> = Object.fromEntries([...local.headers].filter(([name]) => responseHeaders.has(name) || name.startsWith("x-coda-")));
-    // 页面脚本与样式文件名带内容哈希，接力时允许浏览器长期缓存，之后打开项目不再经过接力取这些文件。
-    if (request.method === "GET" && local.status === 200 && new URL(request.url, localOrigin).pathname.startsWith("/assets/")) {
+    const requestPath = new URL(request.url, localOrigin).pathname;
+    // 页面脚本与样式文件名带内容哈希，接力时允许浏览器长期缓存，之后打开项目不再经过接力取这些文件；入口 HTML 禁止缓存。
+    if (request.method === "GET" && local.status === 200 && requestPath.startsWith("/assets/")) {
       responseHead["cache-control"] = "public, max-age=31536000, immutable";
+    } else if (request.method === "GET" && requestPath === "/") {
+      responseHead["cache-control"] = "no-store";
     }
     sendJson(link, { t: "hres", id: request.id, status: local.status, headers: responseHead });
     headSent = true;
@@ -530,6 +536,8 @@ function onMessage(current: State, link: Link, data: string | ArrayBuffer) {
     current.error = typeof frame.message === "string" ? frame.message.slice(0, 200) : "接力服务拒绝了连接";
   } else if (frame.t === "config" && typeof frame.enabled === "boolean" && typeof frame.id === "string") {
     void setEnabled(current, frame.enabled, frame.id);
+  } else if (frame.t === "primaryReplaced") {
+    void updateCloudRelayConfig({ primaryWorkspace: false }).catch(() => {});
   } else if (frame.t === "ticket" && typeof frame.id === "string") {
     current.tickets.get(frame.id)?.({ ...(typeof frame.ticket === "string" ? { ticket: frame.ticket } : {}), error: typeof frame.error === "string" ? frame.error : undefined });
   }
@@ -752,6 +760,7 @@ function ensureAccountChangeListener() {
 
 async function connectLoop(current: State) {
   let delay = 2000;
+  let replacedCount = 0;
   while (isCurrent(current)) {
     const account = await desktopAccount.me().catch(() => null);
     if (!account?.tenant) {
@@ -765,6 +774,10 @@ async function connectLoop(current: State) {
       return 0;
     });
     if (!isCurrent(current)) return;
+    if (Date.now() - startedAt > 30_000) {
+      delay = 2000;
+      replacedCount = 0;
+    }
     let authRejected = false;
     if (code === 4401) {
       // 4401 可能是休眠/切网导致服务端 10 分钟认证窗口到期，先作废缓存令牌并尝试获取新令牌；仅当真实 401/403 拒绝时才进入长退避。
@@ -778,10 +791,14 @@ async function connectLoop(current: State) {
       );
       if (authRejected && !current.error) current.error = "登录已失效，请重新登录";
     }
-    if (code === 4000) current.error = "这台电脑的另一个 Coda Bot 已连接接力";
-    // 连接维持过 30 秒视为正常断开，从短间隔重连；真实登录失效或被另一实例替换时等一分钟。
-    if (Date.now() - startedAt > 30_000) delay = 2000;
-    await waitLoop(current, authRejected || code === 4000 ? 60_000 : delay);
+    if (code === 4000) {
+      replacedCount++;
+      current.error = "这台电脑的另一个 Coda Bot 已连接接力";
+    } else {
+      replacedCount = 0;
+    }
+    // 连接维持过 30 秒视为正常断开，从短间隔重连；首次被替换先在 3 秒后尝试恢复，连续被替换或真实登录失效时等一分钟。
+    await waitLoop(current, authRejected || (code === 4000 && replacedCount >= 2) ? 60_000 : code === 4000 ? 3000 : delay);
     delay = Math.min(delay * 2, 15_000);
   }
 }
@@ -853,7 +870,7 @@ export async function updateCloudRelayConfig(input: {
       ? !input.autoStart
       : prev.userDisabledRelay === true;
   const autoStart = primaryWorkspace || !userDisabledRelay;
-  if (primaryDirectory) {
+  if ((primaryWorkspace || input.primaryDirectory !== undefined) && primaryDirectory) {
     if (!isAbsolute(primaryDirectory)) {
       throw Object.assign(new Error("主工作区目录必须是绝对路径"), { status: 400 });
     }

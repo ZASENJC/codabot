@@ -70,6 +70,7 @@ type AgentOptions = {
   resendFrom?: string;
   canvas?: CanvasContext;
   question?: QuestionContext;
+  localClient: boolean;
   signal?: AbortSignal;
   onCancel?: () => void;
 };
@@ -92,6 +93,7 @@ export async function run(
     resendFrom,
     canvas,
     question,
+    localClient,
     signal,
     onCancel,
   }: AgentOptions,
@@ -182,7 +184,7 @@ export async function run(
     unregister = registerAgentSession(history.getSessionFile()!, active);
     const mobile = getRuntimePlatform().mobile;
     const tools = mobile ? []
-      : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question);
+      : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question, true, [], undefined, { modelId, thinkingLevel, localClient });
     if (!mobile && isMemoryEnabled()) {
       const memoryTool = createMemoryTool(profile?.memory);
       if (tools.some(tool => tool.name === memoryTool.name)) throw new Error("工具名称 memory 已被内置全局记忆工具占用");
@@ -196,7 +198,7 @@ export async function run(
     if (!mobile && !profile) tools.push(await createSubAgentTool({
       cwd, tools, canvas, modelRuntime: runtime, model: runtime.getModel(providerId, modelId), thinkingLevel: effectiveThinkingLevel,
       runTask: (name, task, taskSignal, onProgress) => runDelegatedAgent({
-        cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, signal: taskSignal, send, onProgress,
+        cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, localClient, signal: taskSignal, send, onProgress,
       }),
     }));
     // 折叠的工具不进工具列表与提示词，展开后本会话一直保留；SDK 在同一轮的下一次模型调用前刷新工具与提示词。

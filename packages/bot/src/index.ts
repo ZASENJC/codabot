@@ -67,9 +67,18 @@ export const appOwner: BotSender = { id: "owner", name: "主人", owner: true };
 export const harnessTools = { list: "listProjects", open: "openInHarness", workbench: "workbench" } as const;
 // bot 之间协作：查看其他 bot、读它们的对话、互发消息、跨 bot 复制文件，以及管理自己的例行任务与绑定插件。
 export const botTools = { list: "listBots", read: "readBotChat", message: "messageBot", copy: "copyBotFile", routine: "routine", plugins: "botPlugins" } as const;
-// bash 在 Coda 专属目录里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆。
-export const hostTools = { bash: "bash", otherMemory: "otherAgentMemory" } as const;
-const ownerOnlyTools = new Set<string>([...Object.values(harnessTools), ...Object.values(botTools), ...Object.values(hostTools)]);
+// bash 在 Coda 专属目录里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆；
+// listAppOperations 与 appOperation 查询和执行应用管理操作，仅对本机主人开放。
+export const hostTools = {
+  bash: "bash",
+  otherMemory: "otherAgentMemory",
+  listAppOperations: "listAppOperations",
+  appOperation: "appOperation",
+} as const;
+const ownerOnlyTools = new Set<string>([
+  ...Object.values(harnessTools), ...Object.values(botTools), ...Object.values(hostTools),
+  "switchPanel", "getDocument", "openDocument", "writeDocument",
+]);
 
 // 参照 Grok Bot（gb-<uuid> + user store）：顶层 ~/.coda 下每个 Coda 拥有独立的 cd-<uuid> 专属文件夹，
 // 另有 shared/ 供所有 Coda 共用读写，assets/ 存放生成的媒体。
@@ -129,12 +138,12 @@ export type BotIdentity = { name: string; storeId?: string; members?: string[]; 
 
 // 按组折叠的工具（docs/memoryAndContext.md）：闲聊用不到、定义又长的工具默认不进工具列表，模型用 loadTools 展开；没列出的常驻。
 export const botToolGroups = [
-  { name: "media", label: "媒体生成", description: "生成图片、视频、配音与音效、音乐，查看可用的媒体模型（生成会消耗算力）", tools: ["generateImage", "generateVideo", "generateAudio", "generateMusic", "listMediaModels"] },
+  { name: "media", label: "媒体生成", description: "生成图片、视频、配音与音效、音乐，查看可用的媒体模型与生成任务状态（生成会消耗算力）", tools: ["generateImage", "generateVideo", "generateAudio", "generateMusic", "listMediaModels", "getMediaStatus"] },
   {
     name: "music", label: "音乐服务", description: "音乐任务的状态、停止与恢复，作品列表，音乐服务连接，B 站音乐解析与提取，音乐来源上传",
     tools: ["getMusicStatus", "stopMusic", "recoverMusic", "listMusicWorks", "getMusicConnection", "resolveMusicBilibili", "extractMusicBilibili", "createMusicUpload", "sendMusicUpload", "getMusicUpload", "removeMusicUpload"],
   },
-  { name: "ffmpeg", label: "音视频处理", description: "用 FFmpeg 剪辑、转码、合成音视频，用 ffprobe 查看媒体信息", tools: ["ffmpeg", "ffprobe"] },
+  { name: "ffmpeg", label: "音视频处理", description: "用 FFmpeg 剪辑、转码、合成音视频，用 ffprobe 查看媒体信息，用 transcribeAudio 将音频转写为文字", tools: ["ffmpeg", "ffprobe", "transcribeAudio"] },
   { name: "browser", label: "浏览器", description: "打开网页并点击、输入、截图（独立的临时浏览器资料，不带主人的登录）", tools: ["browser"] },
   { name: "assets", label: "素材库", description: "查看、导入与管理全局素材库（Work 也会用到）", tools: ["assetOperator"] },
 ] as const;
@@ -305,24 +314,54 @@ export function parsePermissionMode(value: unknown): PermissionMode {
 
 // 只读、只动 bot 自己工作区或 bot 之间协作的工具，任何模式都直接放行。
 const autoTools = new Set<string>([
-  harnessTools.list, harnessTools.open, ...Object.values(botTools),
-  "read", "ls", "write", "edit", "downloadImage", "web_search", "web_fetch", "askUser", "ffprobe",
-  "listMediaModels", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
+  harnessTools.list, harnessTools.open, ...Object.values(botTools), hostTools.listAppOperations,
+  "read", "ls", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
+  "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
-// 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 只在工作区里读写，B 站解析与音乐任务恢复只查询，大肥鱼桌宠与 B 站浏览只读或写工作区。
-const autoModeTools = new Set<string>(["browser", "ffmpeg", "recoverMusic", "resolveMusicBilibili", "extractMusicBilibili", "fishPet", "biliEyes"]);
+// 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 与音频转写只在工作区里读写，文档面板、B 站解析、音乐任务恢复与桌宠互动。
+const autoModeTools = new Set<string>([
+  "browser", "ffmpeg", "transcribeAudio", "openDocument", "writeDocument", "switchPanel",
+  "recoverMusic", "resolveMusicBilibili", "extractMusicBilibili", "fishPet", "biliEyes",
+]);
 // QQ 连接器只读或保存到工作区的动作：自动模式下直接放行，发言、贴表情、戳一戳、撤回等对外动作需主人确认。
 const qqReadOnlyActions = new Set<string>(["status", "connect", "listContacts", "readMessages", "getForward", "downloadImage", "proactiveCheck"]);
 // 工作台里只读或只改视图的操作；其他操作会改动工程内容，节点函数可能消耗算力。
 const workbenchViewOperations = new Set<string>(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools", "selectNodes", "fitCanvas"]);
 
-type ToolArgs = { action?: unknown; scope?: unknown; operation?: unknown; command?: unknown };
+type ToolArgs = { name?: unknown; action?: unknown; scope?: unknown; operation?: unknown; command?: unknown };
+export type ReviewToolOptions = { isReadOnlyAppOperation?: (operationName: string) => boolean };
+
+function extractCommandCandidates(name: string, args: ToolArgs & Record<string, unknown>): string[] {
+  if (name === hostTools.bash) return [String(args.command ?? "")];
+  if (!name.startsWith("mcp_")) return [];
+  const candidates: string[] = [];
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "string" && value.trim()) candidates.push(value);
+    else if (key === "args" && Array.isArray(value)) {
+      const joined = value.filter((item): item is string => typeof item === "string").join(" ");
+      if (joined.trim()) candidates.push(joined);
+    }
+  }
+  return candidates;
+}
 
 // 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
-function reviewStrict(name: string, args: ToolArgs): ToolReview {
-  const { action, scope, operation, command } = args;
+function reviewStrict(name: string, args: ToolArgs, options?: ReviewToolOptions): ToolReview {
+  const { name: operationName, action, scope, operation, command } = args;
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
+  if (name === "runTeam") return { allow: false, reason: "会运行多成员团队，消耗算力或连接外部团队" };
+  if (name === "transcribeAudio") return { allow: false, reason: "会调用音频转写引擎识别工作区音频" };
+  if (name === "openDocument" || name === "switchPanel") return { allow: false, reason: "会切换或打开 Work 页面中的文档面板" };
+  if (name === "writeDocument") return { allow: false, reason: "会修改 Work 页面中打开的文档" };
+  if (name === "workspaceFiles") return action === "remove" ? { allow: false, reason: "会删除工作区中的文件或文件夹" } : { allow: true };
+  if (name === "teamResources") return action === "write" ? { allow: false, reason: "会修改全局团队的私有资料" } : { allow: true };
+  if (name === hostTools.appOperation) {
+    return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
+      ? { allow: true }
+      : { allow: false, reason: "会修改应用插件、技能、团队、素材库或会话配置" };
+  }
+  if (name.startsWith("mcp_")) return { allow: false, reason: "会调用外部 MCP 服务工具" };
   if (name === hostTools.bash) return reviewShellCommand(String(command ?? ""));
   if (name === hostTools.otherMemory) return action === "list" ? { allow: true } : { allow: false, reason: "会读取本机其他 Agent 的记忆并交给模型" };
   if (name === harnessTools.workbench) {
@@ -349,13 +388,21 @@ function reviewStrict(name: string, args: ToolArgs): ToolReview {
 }
 
 // 自动模式的规则：主人交代的事默认直接做，只拦有后果的操作（Grok Bot 的建议：发送、发布、购买、删除覆盖、改权限要先问）。
-function reviewAuto(name: string, args: ToolArgs): ToolReview {
-  const { action, operation, command } = args;
-  if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator") return { allow: true };
+function reviewAuto(name: string, args: ToolArgs, options?: ReviewToolOptions): ToolReview {
+  const { name: operationName, action, operation, command } = args;
+  if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
   if (name === "qqOnebot") {
     return qqReadOnlyActions.has(String(action)) ? { allow: true } : { allow: false, reason: "会通过 QQ 对外发送消息或互动" };
   }
+  if (name === "workspaceFiles") return action === "remove" ? { allow: false, reason: "会删除工作区中的文件或文件夹" } : { allow: true };
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
+  if (name === "runTeam") return { allow: false, reason: "会运行多成员团队，消耗算力或连接外部团队" };
+  if (name === hostTools.appOperation) {
+    return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
+      ? { allow: true }
+      : { allow: false, reason: "会修改应用插件、技能、团队、素材库或会话配置" };
+  }
+  if (name.startsWith("mcp_")) return { allow: false, reason: "会调用外部 MCP 服务工具" };
   if (name === hostTools.bash) return reviewShellDanger(String(command ?? ""));
   if (name === harnessTools.workbench) return operation === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
   if (name === "assetOperator") return action === "delete" ? { allow: false, reason: "会删除全局素材库里的内容" } : { allow: true };
@@ -365,14 +412,14 @@ function reviewAuto(name: string, args: ToolArgs): ToolReview {
 
 // 自动审查：bot 的每次工具调用先经过这里，宿主按结果直接执行、在对话里请主人授权，或直接拒绝（blocked）。
 // ACT: 规则判定，不额外调用模型；需要更细时再加 Hermes smart 模式那样的模型审查。
-export function reviewToolCall(name: string, params: unknown, mode: PermissionMode = defaultPermissionMode): ToolReview {
-  const args = (params && typeof params === "object" ? params : {}) as ToolArgs;
-  if (name === hostTools.bash) {
-    const blocked = blockedShellCommand(String(args.command ?? ""));
+export function reviewToolCall(name: string, params: unknown, mode: PermissionMode = defaultPermissionMode, options?: ReviewToolOptions): ToolReview {
+  const args = (params && typeof params === "object" ? params : {}) as ToolArgs & Record<string, unknown>;
+  for (const candidate of extractCommandCandidates(name, args)) {
+    const blocked = blockedShellCommand(candidate);
     if (blocked) return { allow: false, reason: `${blocked}，任何权限模式下都不执行`, blocked: true };
   }
   if (autoTools.has(name) || mode === "full") return { allow: true };
-  return mode === "auto" ? reviewAuto(name, args) : reviewStrict(name, args);
+  return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);
 }
 
 export const defaultPersona = `你叫 Coda，是用户的个人 Agent，也是陪在身边的老朋友。

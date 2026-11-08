@@ -110,7 +110,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconFolder, IconPencil, IconPlus, IconSearch, IconShieldCheck, IconTrash, IconUser } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
-import { settings } from "@/stores/settings";
+import { ensureAiModelsLoaded, refreshAiModels, settings } from "@/stores/settings";
 import { readAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { changeDeviceConnection, fetchAccountDevices, mobileConnection, syncPrimaryWorkspace, type AccountDevicesResponse, type AccountRelayDevice } from "@/lib/mobile";
 import { registerMobileBack } from "@/lib/viewport";
@@ -301,28 +301,36 @@ async function newFolder() {
   } catch (cause) { if (cause !== "cancel" && cause !== "close") ElMessage.error(errorMessage(cause, "创建分组失败")); }
 }
 let polling = false;
-async function refreshAll() {
+let lastAccountRefreshAt = 0;
+async function refreshAll(includeAccount = false) {
   if (document.hidden || loading.value || polling) return;
   polling = true;
   try {
+    ensureAiModelsLoaded();
+    const shouldRefreshAccount = includeAccount || !account.value.signedIn || Date.now() - lastAccountRefreshAt >= 30_000;
+    if (shouldRefreshAccount) lastAccountRefreshAt = Date.now();
     if (!directory.value || error.value) {
-      await Promise.all([load(), loadAccountState()]);
+      await Promise.all([load(), ...(shouldRefreshAccount ? [loadAccountState()] : [])]);
     } else {
-      await Promise.all([loadBots(), loadAccountState()]);
+      await Promise.all([loadBots(), ...(shouldRefreshAccount ? [loadAccountState()] : [])]);
     }
   } catch { /* 错误由用户主动操作时显示，不打断正在输入的内容。 */ }
   finally { polling = false; }
 }
 const poll = setInterval(() => {
-  void refreshAll();
+  void refreshAll(false);
 }, 5000);
 watch(() => mobileConnection.value.online, (isOnline, wasOnline) => {
-  if (isOnline === true && wasOnline === false) {
-    void refreshAll();
+  if (isOnline === true && wasOnline !== true) {
+    void refreshAiModels().catch(() => {});
+    void refreshAll(true);
   }
 });
 function handleVisibilityOrOnline() {
-  if (!document.hidden) void refreshAll();
+  if (!document.hidden) {
+    ensureAiModelsLoaded();
+    void refreshAll(true);
+  }
 }
 async function handleAccountAuthenticated() {
   const synced = await syncPrimaryWorkspace().catch(() => false);

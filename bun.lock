@@ -199,23 +199,6 @@
         "@types/express": "^5.0.6",
       },
     },
-    "apps/lite/web": {
-      "name": "@coda/cloud-web",
-      "dependencies": {
-        "@coda/identity": "workspace:*",
-        "@coda/media": "workspace:*",
-        "@coda/music": "workspace:*",
-        "@coda/node-shared": "workspace:*",
-        "vue": "^3.5.42",
-      },
-      "devDependencies": {
-        "@vitejs/plugin-vue": "^6.0.8",
-        "sass": "^1.104.0",
-        "typescript": "~6.0.3",
-        "vite": "^8.2.2",
-        "vue-tsc": "^3.3.11",
-      },
-    },
     "apps/sso/server": {
       "name": "@coda/cloud-sso",
       "dependencies": {
@@ -1104,8 +1087,6 @@
     "@coda/cloud-sso": ["@coda/cloud-sso@workspace:apps/sso/server"],
 
     "@coda/cloud-sso-web": ["@coda/cloud-sso-web@workspace:apps/sso/web"],
-
-    "@coda/cloud-web": ["@coda/cloud-web@workspace:apps/lite/web"],
 
     "@coda/contracts": ["@coda/contracts@workspace:packages/contracts"],
 
@@ -2764,8 +2745,6 @@
     "@aws-sdk/credential-provider-sso/@aws-sdk/token-providers": ["@aws-sdk/token-providers@3.1129.0", "https://registry.npmmirror.com/@aws-sdk/token-providers/-/token-providers-3.1129.0.tgz", { "dependencies": { "@aws-sdk/core": "^3.978.0", "@aws-sdk/nested-clients": "^3.997.45", "@aws-sdk/types": "^3.974.5", "@smithy/core": "^3.33.3", "@smithy/types": "^4.17.2", "tslib": "^2.6.2" } }, "sha512-Sbl3rpzQdsG4ZK2zh0JWUYyZPKKorJlVOddA2T0DVbKJFrsW8J6wgnslxxUH04+WaBMr4A1HzJZvZX0xUvkniA=="],
 
     "@coda/cloud-sso-web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
-
-    "@coda/cloud-web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/ext-canvas-node/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

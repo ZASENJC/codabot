@@ -84,7 +84,6 @@ declare module 'vue' {
     HarnessPicker: typeof import('./../components/harnessPicker.vue')['default']
     HarnessTaskCard: typeof import('./../components/bot/harnessTaskCard.vue')['default']
     IconLoader2: typeof import('@tabler/icons-vue')['IconLoader2']
-    IconLogout: typeof import('@tabler/icons-vue')['IconLogout']
     IconPlus: typeof import('@tabler/icons-vue')['IconPlus']
     IconSwitchHorizontal: typeof import('@tabler/icons-vue')['IconSwitchHorizontal']
     KeyInput: typeof import('./../components/settings/panels/general/keyInput.vue')['default']

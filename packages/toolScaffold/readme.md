@@ -32,7 +32,7 @@
 
 `context.skills` 提供统一的技能扫描、读取、新建和修改，复用宿主的 SDK 扫描与文件落盘。`skillOperator` 据此操作工作区 `skill/` 和全局 `data/skills/`，无需把 Pi SDK 打入工具。读取、新建、修改默认开启，可在工具配置中分别关闭；目录查询始终保留，普通工作区文件的写入范围不因此扩大。
 
-`await context.asr.transcribe(path, { lang?, signal? })` 将工作区音频识别为文本，`path` 支持工作区内的相对路径或绝对路径，默认语言为 `zh-CN`。音频不能为空且不能超过 100 MB。工具通过本轮绑定工作台调用与节点按钮相同的转写入口；优先使用执行设备上已选择的系统或 Whisper 引擎，只有自动模式才允许在本机能力不可用时回退到浏览器。未连接工作台时明确报错。此宿主能力不额外注册 Agent 工具。当前复用工作台通道的串行队列，转写不受普通工作台操作的 120 秒总时限限制；本机引擎限制 20 分钟音频和 10 分钟处理时间，浏览器沿用 30 秒无响应/播放停滞与 15 秒收尾超时。停止整轮对话或切换工作区会取消对应请求；单独取消工具的 `signal` 会立即结束服务端等待，页面仍可能运行至自然结束或自身超时。浏览器原生识别可能使用其供应商的在线服务，不能视为离线识别。
+`await context.asr.transcribe(path, { lang?, signal? })` 将工作区音频识别为文本，`path` 支持工作区内的相对路径或绝对路径，默认语言为 `zh-CN`。音频不能为空且不能超过 100 MB。优先直接调用执行设备服务端已就绪的本机系统转写（SpeechAnalyzer）或 Whisper 引擎；只有自动模式且本机能力不可用、同时当前轮次连接了工作台时才回退到浏览器识别。`packages/tools/ffmpeg` 通过 `transcribeAudio` 工具将此能力统一提供给 Coda、内置 Agent 与对外 MCP。本机引擎限制 20 分钟音频和 10 分钟处理时间，浏览器沿用 30 秒无响应/播放停滞与 15 秒收尾超时。停止整轮对话或切换工作区会取消对应请求；浏览器原生识别可能使用其供应商的在线服务，不能视为离线识别。
 
 工具的浏览器组件可从 `@coda/tools-scaffold/client` 导入 `createBrowserAsr`、`isBrowserAsrSupported`、`isBrowserAudioAsrSupported`、`transcribeBrowserAudio` 及相关类型，直接复用 `@coda/asr`。这些浏览器函数不从服务端 `runtime` 入口导出。
 

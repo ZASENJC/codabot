@@ -23,6 +23,16 @@
         </div>
         <div class="settingRowControl">
           <template v-if="canManage">
+            <label class="codaSwitch">
+              <span>Coda 可用</span>
+              <el-switch
+                size="small"
+                :modelValue="server.codaEnabled !== false"
+                :loading="pendingServers.has(server.id)"
+                :disabled="loading || pendingServers.has(server.id) || !server.enabled || (server.transport === 'stdio' && !localSupported)"
+                :aria-label="`允许 Coda 使用 ${server.name}`"
+                @change="setCodaEnabled(server, $event === true)" />
+            </label>
             <el-switch
               :modelValue="server.enabled"
               :loading="pendingServers.has(server.id)"
@@ -134,11 +144,17 @@
             </el-collapse-item>
           </el-collapse>
           <div class="enabledRow">
-            <label class="enabledControl">
-              <el-switch v-model="form.enabled" aria-label="启用 MCP 服务" />
-              <span>启用此 MCP</span>
-            </label>
-            <span class="settingTag">保存后在下一轮 Agent 对话生效</span>
+            <div class="enabledSwitches">
+              <label class="enabledControl">
+                <el-switch v-model="form.enabled" aria-label="启用 MCP 服务" />
+                <span>启用此 MCP</span>
+              </label>
+              <label class="enabledControl">
+                <el-switch v-model="form.codaEnabled" :disabled="!form.enabled" aria-label="允许 Coda 对话使用此 MCP" />
+                <span>允许 Coda 使用</span>
+              </label>
+            </div>
+            <span class="settingTag">保存后在下一轮对话生效</span>
           </div>
         </el-form>
         <mcpImportForm
@@ -209,6 +225,7 @@ type McpServerConfig = {
   name: string;
   transport: "stdio" | "http" | "sse";
   enabled: boolean;
+  codaEnabled?: boolean;
   command?: string;
   args?: string[];
   env?: Record<string, string>;
@@ -244,7 +261,7 @@ const testResult = ref<TestResult>();
 const feedbackVisible = computed(() => creationMode.value === "quick" && (testing.value || !!editorError.value || !!testResult.value));
 const form = ref({
   id: undefined as string | undefined, name: "", transport: "stdio" as McpServerConfig["transport"],
-  enabled: true, command: "", args: "", cwd: "", env: "", url: "", headers: "",
+  enabled: true, codaEnabled: true, command: "", args: "", cwd: "", env: "", url: "", headers: "",
 });
 const settingsSummary = computed(() => {
   const local = form.value.transport === "stdio";
@@ -309,7 +326,8 @@ watch(
 
 function formatServerDesc(server: McpServerConfig) {
   const address = canManage.value ? (server.transport === "stdio" ? server.command : server.url) : undefined;
-  return [transportLabels[server.transport], address].filter(Boolean).join(" · ");
+  const scope = server.codaEnabled === false ? "仅 Work 可用" : "Work 与 Coda 共用";
+  return [transportLabels[server.transport], scope, address].filter(Boolean).join(" · ");
 }
 
 function errorMessage(cause: unknown) {
@@ -321,7 +339,7 @@ function openEditor(server?: McpServerConfig) {
   originalArgs = [...(server?.args ?? [])];
   form.value = {
     id: server?.id, name: server?.name ?? "", transport: server?.transport ?? (localSupported.value ? "stdio" : "http"),
-    enabled: server?.enabled ?? true, command: server?.command ?? "", args: originalArgs.join("\n"),
+    enabled: server?.enabled ?? true, codaEnabled: server?.codaEnabled !== false, command: server?.command ?? "", args: originalArgs.join("\n"),
     cwd: server?.cwd ?? "", env: server?.env ? JSON.stringify(server.env, null, 2) : "",
     url: server?.url ?? "", headers: server?.headers ? JSON.stringify(server.headers, null, 2) : "",
   };
@@ -353,7 +371,13 @@ function serverFromForm(): McpServerConfig {
   const value = form.value;
   const name = value.name.trim();
   if (!name) throw new Error("请填写 MCP 名称");
-  const server: McpServerConfig = { ...(value.id ? { id: value.id } : {}), name, transport: value.transport, enabled: value.enabled };
+  const server: McpServerConfig = {
+    ...(value.id ? { id: value.id } : {}),
+    name,
+    transport: value.transport,
+    enabled: value.enabled,
+    codaEnabled: value.codaEnabled,
+  };
   if (value.transport === "stdio") {
     if (!localSupported.value) throw new Error("当前平台不支持本地 MCP，请改用远程连接");
     const command = value.command.trim();
@@ -416,6 +440,19 @@ async function setEnabled(server: McpServerConfig, enabled: boolean) {
     if (controller.signal.aborted) return;
     if (data.code !== 200) throw new Error(data.message || "更新 MCP 状态失败");
     server.enabled = enabled;
+  } catch (cause) {
+    if (!controller.signal.aborted) ElMessage.error(errorMessage(cause));
+  } finally { pendingServers.value.delete(server.id); }
+}
+
+async function setCodaEnabled(server: McpServerConfig, codaEnabled: boolean) {
+  if (!canManage.value || loading.value || !server.id || pendingServers.value.has(server.id)) return;
+  pendingServers.value.add(server.id);
+  try {
+    const { data } = await axios.post("/api/mcp/servers/setEnabled", { id: server.id, codaEnabled }, { headers: requestHeaders, signal: controller.signal });
+    if (controller.signal.aborted) return;
+    if (data.code !== 200) throw new Error(data.message || "更新 Coda 可用状态失败");
+    server.codaEnabled = codaEnabled;
   } catch (cause) {
     if (!controller.signal.aborted) ElMessage.error(errorMessage(cause));
   } finally { pendingServers.value.delete(server.id); }
@@ -493,8 +530,20 @@ async function removeServer(server: McpServerConfig) {
       }
     }
 
-    .settingRowControl .el-button {
-      margin-left: 0;
+    .settingRowControl {
+      .codaSwitch {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        margin-right: var(--uiSpace6);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+      }
+
+      .el-button {
+        margin-left: 0;
+      }
     }
   }
 
@@ -570,6 +619,13 @@ async function removeServer(server: McpServerConfig) {
       justify-content: space-between;
       flex-wrap: wrap;
       gap: var(--uiSpace8) var(--uiSpace12);
+
+      .enabledSwitches {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--uiSpace8) var(--uiSpace16);
+      }
 
       .enabledControl {
         display: flex;

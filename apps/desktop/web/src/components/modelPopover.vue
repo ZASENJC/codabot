@@ -126,7 +126,7 @@ import { IconChevronDown, IconSparkles } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
-import { aiModelGroups, modelChoices, type ResolvedAiModel } from "@/stores/settings";
+import { aiModelGroups, ensureAiModelsLoaded, modelChoices, type ResolvedAiModel } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
 import modelDetails from "./modelDetails.vue";
 
@@ -365,6 +365,7 @@ function openMobileSheet() {
     closeMobileSheet();
     return;
   }
+  ensureAiModelsLoaded();
   hoveredModel.value = selectedModelChoice.value ?? modelChoices.value[0];
   mobileSheetOpen.value = true;
   void nextTick(() => {
@@ -416,6 +417,7 @@ function handleVisibleChange(visible: boolean) {
     activeRowEl = null;
     activePopperEl = null;
   } else {
+    ensureAiModelsLoaded();
     void nextTick(refreshOverflowAnimations);
   }
 }

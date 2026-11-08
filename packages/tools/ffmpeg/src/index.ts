@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { chainMethods, executeRemoteFfmpeg, queryMethods, runMethods } from "@coda/ffmpeg/remote";
-import type { ToolPlugin } from "@coda/tools-scaffold/runtime";
+import { asrRequestSchema, type ToolPlugin } from "@coda/tools-scaffold/runtime";
 
 const configSchema = z.strictObject({});
 // ffprobe 只做探测：只接受不写文件、不另指输入的选项（如 -o、-report、-i、-f 不在其中），需要写文件时用 ffmpeg。
@@ -99,6 +99,19 @@ const plugin: ToolPlugin = {
       executionMode: "sequential",
       execute(_id, params, signal) {
         return execute(processSchema.parse(params), signal);
+      },
+    }, {
+      name: "transcribeAudio",
+      label: "音频转文字",
+      description: "将工作区内的音频文件（wav、mp3、m4a、aac、aif、aiff、caf、flac、ogg、opus、webm，不超过 100 MB）识别为文本，优先使用执行设备本机系统转写或 Whisper 引擎。",
+      promptSnippet: "使用 transcribeAudio 将工作区音频文件转写为文字。",
+      parameters: z.toJSONSchema(asrRequestSchema, { io: "input", target: "draft-07" }),
+      executionMode: "sequential",
+      async execute(toolCallId, params, signal) {
+        void toolCallId;
+        const { path, lang } = asrRequestSchema.parse(params);
+        const text = await context.asr.transcribe(path, { lang, signal });
+        return { content: [{ type: "text" as const, text }], details: { path, lang: lang ?? "zh-CN", text } };
       },
     }];
   },
