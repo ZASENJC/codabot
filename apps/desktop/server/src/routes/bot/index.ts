@@ -66,7 +66,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
         workbench: workbench.bridge, intent: options.prompt, localClient,
       });
       await u.agent.run({
-        ...options, profile, providerId: "newApi", cwd, question: questions.context, signal: controller.signal, onCancel: close,
+        ...options, profile, providerId: "newApi", cwd, localClient, question: questions.context, signal: controller.signal, onCancel: close,
       }, send);
     }
     send({ type: "done" });

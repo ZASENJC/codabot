@@ -75,7 +75,10 @@ export const hostTools = {
   listAppOperations: "listAppOperations",
   appOperation: "appOperation",
 } as const;
-const ownerOnlyTools = new Set<string>([...Object.values(harnessTools), ...Object.values(botTools), ...Object.values(hostTools)]);
+const ownerOnlyTools = new Set<string>([
+  ...Object.values(harnessTools), ...Object.values(botTools), ...Object.values(hostTools),
+  "switchPanel", "getDocument", "openDocument", "writeDocument",
+]);
 
 // 参照 Grok Bot（gb-<uuid> + user store）：顶层 ~/.coda 下每个 Coda 拥有独立的 cd-<uuid> 专属文件夹，
 // 另有 shared/ 供所有 Coda 共用读写，assets/ 存放生成的媒体。

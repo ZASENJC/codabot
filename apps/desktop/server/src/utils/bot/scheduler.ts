@@ -78,7 +78,7 @@ async function fire(file: string, id: string) {
   const { timer, lastRunAt } = claim;
   try {
     await runBotTurn(home, file, { kind: "timer", name: timer.title, content: timer.prompt, monitor: timer.schedule.kind === "interval" }, {
-      modelId: timer.modelId,
+      modelId: timer.modelId, localClient: timer.localClient,
       // ACT: 后台没有请求上下文，只按真实路径解析；打开 Work 的目标仍须在最近项目中（见 harness）。
       resolveDirectory: directory => realpath(directory),
     });

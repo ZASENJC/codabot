@@ -274,6 +274,7 @@ export type AgentToolsOptions = {
   thinkingLevel?: ThinkingLevel;
   localClient?: boolean;
   connectionId?: string;
+  callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
   wrapTeamTools?: (tools: ToolDefinition[]) => ToolDefinition[];
 };
 
@@ -319,19 +320,26 @@ export async function createAgentTools(
     },
   });
   for (const [name, schema] of Object.entries(documentToolSchemas)) {
+    if (botStoreId && !agentOptions.callDocument) continue;
+    const botSchema = schema.extend({ directory: z.string().min(1).max(4096).describe("目标工程的绝对路径，取自 listProjects 的 directory") });
     register({
       name,
       label: name === "getDocument" ? "读取当前文档" : name === "openDocument" ? "打开文档" : name === "writeDocument" ? "保存当前文档" : "切换工作区面板",
       description: documentToolDescriptions[name as keyof typeof documentToolSchemas],
-      parameters: z.toJSONSchema(schema, { io: "input", target: "draft-07" }),
+      parameters: z.toJSONSchema(botStoreId ? botSchema : schema, { io: "input", target: "draft-07" }),
       executionMode: "sequential",
       async execute(toolCallId, params, signal) {
         void toolCallId;
-        const args = schema.parse(params);
-        const connection = u.mcpControl.getConnection(agentOptions.connectionId, botStoreId ? undefined : cwd);
-        if (!connection) throw new Error("请先打开 Coda Bot 桌面或网页");
-        const targetDir = botStoreId ? (connection.state.directory ?? undefined) : cwd;
-        const result = await u.mcpControl.callControl(connection.id, name, args, signal ?? new AbortController().signal, targetDir);
+        let result: unknown;
+        if (botStoreId) {
+          const { directory, ...args } = botSchema.parse(params);
+          result = await agentOptions.callDocument!(directory, name, args, signal);
+        } else {
+          const args = schema.parse(params);
+          const connection = u.mcpControl.getConnection(agentOptions.connectionId, cwd);
+          if (!connection) throw new Error("请先打开 Coda Bot 桌面或网页");
+          result = await u.mcpControl.callControl(connection.id, name, args, signal ?? new AbortController().signal, cwd);
+        }
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
       },
     });
