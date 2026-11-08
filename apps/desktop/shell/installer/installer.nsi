@@ -160,6 +160,8 @@ tarReady:
     RMDir /r "$INSTDIR\app\Resources\app\tools"
   IfFileExists "$INSTDIR\app\Resources\app\skills\*.*" 0 +2
     RMDir /r "$INSTDIR\app\Resources\app\skills"
+  IfFileExists "$INSTDIR\app\Resources\app\overlay\*.*" 0 +2
+    RMDir /r "$INSTDIR\app\Resources\app\overlay"
   IfErrors installFailed
   ; ACT: 仅打包一份 tar，释放应用后保留原文件作为增量更新基线。
   nsExec::ExecToStack '"$WINDIR\Sysnative\tar.exe" -xf "$INSTDIR\self-extraction\${appHash}.tar" -C "$INSTDIR\app" --strip-components=1'

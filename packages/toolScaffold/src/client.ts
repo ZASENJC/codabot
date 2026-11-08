@@ -7,7 +7,7 @@ import type { Component } from "vue";
 export { createBrowserAsr, isBrowserAsrSupported, isBrowserAudioAsrSupported, transcribeBrowserAudio } from "@coda/asr";
 export type { BrowserAsrState, BrowserAsrResult, BrowserAsrError, BrowserAsrOptions, BrowserAudioAsrOptions } from "@coda/asr";
 
-type ToolRenderer = { name: string; tools: string[]; url: string };
+type ToolRenderer = { name: string; tools: string[]; configComponent?: boolean; url: string };
 const toolWindow = window as typeof window & {
   codaToolHost?: { vue: typeof vueRuntime; elementPlus: typeof elementPlusRuntime; axios: typeof axios; formCreate: typeof formCreate };
   codaToolViews?: Record<string, Record<string, Component>>;
@@ -16,17 +16,29 @@ toolWindow.codaToolHost = { vue: vueRuntime, elementPlus: elementPlusRuntime, ax
 const componentLoads = new Map<string, Promise<Record<string, Component>>>();
 let rendererRequest: Promise<ToolRenderer[]> | undefined;
 
-export async function loadToolComponent(toolName: string): Promise<Component | undefined> {
-  // ACT: 只合并并发查询；新卡片重新查询安装状态，组件按内容版本复用。
+async function getRenderers() {
   rendererRequest ??= axios.get<{ code: number; data: ToolRenderer[]; message?: string }>("/api/tools/renderers")
     .then(({ data }) => {
       if (data.code !== 200 || !Array.isArray(data.data)) throw new Error(data.message || "工具界面列表无效");
       return data.data;
     }).finally(() => { rendererRequest = undefined; });
-  const matches = (await rendererRequest).filter(item => Array.isArray(item?.tools) && item.tools.includes(toolName));
+  return rendererRequest;
+}
+
+export async function loadToolComponent(toolName: string): Promise<Component | undefined> {
+  const matches = (await getRenderers()).filter(item => Array.isArray(item?.tools) && item.tools.includes(toolName));
   if (matches.length > 1) throw new Error(`工具界面名称重复：${toolName}`);
-  const renderer = matches[0];
+  if (!matches[0]) return;
+  return loadComponent(matches[0], toolName);
+}
+
+export async function loadToolConfigComponent(pluginName: string): Promise<Component | undefined> {
+  const renderer = (await getRenderers()).find(item => item.name === pluginName && item.configComponent);
   if (!renderer) return;
+  return loadComponent(renderer, "config");
+}
+
+async function loadComponent(renderer: ToolRenderer, toolName: string): Promise<Component> {
   if (!/^[a-z][a-zA-Z0-9]*$/.test(renderer.name) ||
     !new RegExp(`^/api/tools/client\\?name=${renderer.name}&version=[a-f0-9]{64}$`).test(renderer.url)) {
     throw new Error("工具界面地址无效");

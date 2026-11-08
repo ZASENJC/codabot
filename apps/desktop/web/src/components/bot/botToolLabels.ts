@@ -10,6 +10,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.message]: ["等", "回复"],
   [botTools.copy]: ["复制", "文件"],
   [botTools.routine]: ["设置", "例行任务"],
+  [botTools.plugins]: ["配置", "绑定插件"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
   read: ["读取", "文件"],
@@ -42,9 +43,18 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   sendMusicUpload: ["上传", "音乐来源"],
   getMusicUpload: ["查看", "音乐来源"],
   removeMusicUpload: ["删除", "音乐来源"],
+  fishPet: ["互动", "大肥鱼桌宠"],
+  biliEyes: ["刷", "B 站"],
+  qqOnebot: ["操作", "QQ"],
 };
 
-export function toolLabel(name: string, state: "running" | "done" | "failed") {
+export function toolLabel(name: string, state: "running" | "done" | "failed", action?: string) {
+  if (name === botTools.plugins) {
+    if (action === "list") return { running: "正在查看绑定插件", done: "查看了绑定插件", failed: "没能查看绑定插件" }[state];
+    if (action === "reset") return { running: "正在恢复全部插件", done: "已恢复全部插件", failed: "没能恢复全部插件" }[state];
+    if (action === "unbind") return { running: "正在解绑插件", done: "已解绑插件", failed: "没能解绑插件" }[state];
+    return { running: "正在配置绑定插件", done: "已更新绑定插件", failed: "没能配置绑定插件" }[state];
+  }
   const [verb, object] = toolActions[name] ?? ["调用", ` ${name}`];
   return { running: `正在${verb}${object}`, done: `${verb}了${object}`, failed: `没能${verb}${object}` }[state];
 }

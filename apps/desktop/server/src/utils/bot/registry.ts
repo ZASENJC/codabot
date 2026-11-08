@@ -31,14 +31,25 @@ export const introSchema = z.strictObject({
 });
 export type BotIntro = z.infer<typeof introSchema>;
 
+export const botPluginNameSchema = z.string().trim().min(1).max(128);
+export const botPluginsSchema = z.strictObject({
+  tools: z.array(botPluginNameSchema).max(200).default([]),
+  skills: z.array(botPluginNameSchema).max(200).default([]),
+});
+export type BotPlugins = z.infer<typeof botPluginsSchema>;
+
 const botMetaSchema = z.strictObject({
   // 默认 Coda 的标记：每台设备只有一个，无法删除。
   isDefault: z.literal(true).optional(),
+  // 新建单个 Coda 时选的预设 id（见 @coda/bot 的 botPresetIds）；不在这里限制枚举，未知预设回退为普通 Coda。
+  preset: z.string().regex(/^[a-z][A-Za-z0-9]{1,39}$/).optional(),
   // 新建单个 Coda 时随机分到的形象头像 id（见 @coda/bot 的 botAvatarIds）；不在这里校验取值，页面不认识的 id 回退成色块头像。
   avatar: z.string().regex(/^[a-z][A-Za-z0-9]{1,39}$/).optional(),
   intro: introSchema.optional(),
   members: z.array(botFileSchema).min(2).max(12).optional(),
   timers: z.array(timerSchema).max(20).default([]),
+  // 该 Coda 绑定的工具插件与技能；群聊主持不绑定插件。
+  plugins: botPluginsSchema.optional(),
 });
 export type BotMeta = z.infer<typeof botMetaSchema>;
 
@@ -117,6 +128,24 @@ export function removeBotTimer(home: string, file: string, id: string) {
     if (!meta?.timers.some(timer => timer.id === id)) throw Object.assign(new Error("例行任务不存在，请刷新后重试"), { status: 404 });
     meta.timers = meta.timers.filter(timer => timer.id !== id);
     return meta.timers;
+  });
+}
+
+// 保存单个 Coda 绑定的工具插件与技能（传 null 恢复默认全部可用）；群聊主持不支持绑定插件。
+export function saveBotPlugins(home: string, file: string, plugins: BotPlugins | null) {
+  return updateBotRegistry(home, registry => {
+    const meta = registry.bots[file] ??= { timers: [] };
+    if (meta.members) throw Object.assign(new Error("群聊主持不直接绑定插件，请为群成员分别绑定"), { status: 400 });
+    if (!plugins) {
+      delete meta.plugins;
+      return undefined;
+    }
+    const saved: BotPlugins = {
+      tools: [...new Set(plugins.tools.map(item => item.trim()).filter(Boolean))],
+      skills: [...new Set(plugins.skills.map(item => item.trim()).filter(Boolean))],
+    };
+    meta.plugins = saved;
+    return saved;
   });
 }
 

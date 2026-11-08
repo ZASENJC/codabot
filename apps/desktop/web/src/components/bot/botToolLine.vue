@@ -101,7 +101,7 @@ const label = computed(() => {
   const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";
   if (tool.name === botTools.message) return { running: "正在等回复", failed: "没能发消息给", done: "已发消息给" }[state];
   if (tool.name === botTools.routine && state === "done") return { save: "已更新 例行任务", remove: "已删除 例行任务" }[action.value ?? ""] ?? "查看了例行任务";
-  return toolLabel(tool.name, state);
+  return toolLabel(tool.name, state, action.value);
 });
 const liveBashLine = computed(() => tool.status === "running" && tool.name === hostTools.bash ? latestToolOutputLine(tool.result, 60) : "");
 // 行尾补上这次操作的对象，和协作行里的对话对象一样一眼看出做了什么；长耗时命令执行中附带最新一行输出。

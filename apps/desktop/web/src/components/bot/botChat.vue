@@ -143,9 +143,9 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
   if (modified !== seenModified || running) void sync();
 });
 
-// 还没聊过时改了名（卡牌上或其他客户端），开场推荐跟着新名称重新准备；默认 Coda 的开场推荐是固定的，不重新生成。
+// 还没聊过时改了名（卡牌上或其他客户端），开场推荐跟着新名称重新准备；默认 Coda 与预设 Coda 的开场推荐是固定的，不重新生成。
 watch(() => bot.name, () => {
-  if (!bot.isDefault && session.value && !session.value.messages.length && !bot.preview) void generateIntro();
+  if (!bot.isDefault && !bot.preset && session.value && !session.value.messages.length && !bot.preview) void generateIntro();
 });
 
 // 群聊里成员消息的头像：左键进入和它的单聊，右键弹出菜单：@它让下一条消息只交给它，或查看它的详情。其他位置的右键保持系统菜单。

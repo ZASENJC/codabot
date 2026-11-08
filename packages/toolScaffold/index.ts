@@ -9,8 +9,10 @@ import { toolMetadataSchema, type ToolMetadata } from "./src/runtime";
 
 export type { ToolMetadata } from "./src/runtime";
 
-export async function createToolConfig(config: Omit<ToolMetadata, "components" | "readme" | "version"> & { components?: Record<string, string> }, configUrl: string) {
-  const { components, ...toolConfig } = config;
+export async function createToolConfig(config: Omit<ToolMetadata, "components" | "configComponent" | "readme" | "version"> & { components?: Record<string, string>; configComponent?: string }, configUrl: string) {
+  const { components, configComponent, ...toolConfig } = config;
+  if (configComponent !== undefined && (typeof configComponent !== "string" || !configComponent.trim())) throw new Error("工具配置组件入口无效");
+  if (components && Object.hasOwn(components, "config")) throw new Error("config 是保留的配置组件名称");
   if (components !== undefined && (!components || Array.isArray(components) || typeof components !== "object" ||
     Object.entries(components).some(([name, entry]) => !name.trim() || typeof entry !== "string" || !entry.trim()))) {
     throw new Error("工具组件必须是工具名称到组件入口路径的映射");
@@ -27,6 +29,7 @@ export async function createToolConfig(config: Omit<ToolMetadata, "components" |
   const metadata = toolMetadataSchema.parse({
     ...toolConfig,
     version: version.trim(),
+    configComponent: !!configComponent,
     ...(components ? { components: Object.keys(components) } : {}),
     displayName: config.displayName.trim(),
     description: config.description.trim(),
@@ -41,6 +44,7 @@ export async function createToolConfig(config: Omit<ToolMetadata, "components" |
   const dataDir = fileURLToPath(new URL("../../data/tools", import.meta.url));
   let clientBanner = "";
   const componentEntries = Object.entries(components ?? {});
+  if (configComponent) componentEntries.push(["config", configComponent]);
   if (componentEntries.length) {
     const entryId = "\0codaToolClient";
     const clientResult = await build({

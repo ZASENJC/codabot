@@ -14,6 +14,7 @@ export default router.delete("/", validateFields({ name: u.plugins.toolNameSchem
   const release = u.workspaceFile.lockWorkspaceFiles([path]);
   try {
     if (!(await lstat(path)).isFile()) return res.status(400).json(error("工具文件无效", null, 400));
+    await u.plugins.disposeTool(name);
     await unlink(path);
     await unlink(resolve(u.plugins.toolsDirectory, `${name}.disabled`)).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== "ENOENT") throw err;
