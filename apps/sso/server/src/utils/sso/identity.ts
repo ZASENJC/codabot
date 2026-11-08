@@ -32,7 +32,7 @@ export function createSsoIdentity({
   function resolveProvider(tenant: TenantId) {
     if (tenant === "coda") return { issuer: codaProvider.issuer, provider: codaProvider, service: codaService };
     const found = sites.sites.find(site => site.id === tenant);
-    if (!found) throw Object.assign(new Error("租户不存在"), { status: 400 });
+    if (!found) throw Object.assign(new Error("站点不存在"), { status: 400 });
     return { issuer: found.origin, provider: found.identityProvider, service: access.siteServiceByIssuer(found.origin) };
   }
 

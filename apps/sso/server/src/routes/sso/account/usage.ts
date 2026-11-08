@@ -12,7 +12,7 @@ const querySchema = z.object({
   modelId: z.string().trim().min(1).max(256).optional(),
 });
 
-// 当前用户自己的模型调用明细；站点租户也有调用记录，但积分由站点计费，这里为 0。
+// 当前用户自己的模型调用明细；站点账号也有调用记录，但积分由站点计费，这里为 0。
 // ACT: 按用户筛选后排序，没有 (userId, createdAt) 专用索引；单用户记录量很大时再加索引或改游标分页。
 export default Router().get("/", validateFields(querySchema.shape, "query"), async (req, res) => {
   const runtime = u.sso.runtime(req);

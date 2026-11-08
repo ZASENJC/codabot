@@ -207,9 +207,9 @@
           <form v-if="isPaginatedSection" class="filterBar" @submit.prevent="applyFilters">
             <div v-if="hasFilterControls" class="filterControls">
               <label v-if="activeSection === 'users'">
-                <span>租户筛选</span>
+                <span>站点筛选</span>
                 <select v-model="filterTenant" :disabled="loading || saving">
-                  <option value="">全部租户</option>
+                  <option value="">全部站点</option>
                   <option v-for="item in allTenantOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
                 </select>
               </label>
@@ -399,8 +399,8 @@
             <input :value="String(formState.userId ?? '')" disabled />
           </label>
           <label>
-            <span>所属租户（只读）</span>
-            <input :value="String(formState.tenant ?? '')" disabled />
+            <span>所属站点（只读）</span>
+            <input :value="tenantName(formState.tenant)" disabled />
           </label>
           <label>
             <span>显示名称</span>
@@ -814,9 +814,9 @@
             <textarea v-model="formState.postLogoutRedirectUrisText" rows="3" :disabled="saving" />
           </label>
           <p v-if="formState.clientId === 'codaWorkbench' || formState.clientId === 'codaDesktop'" class="mutedText">
-            官方客户端固定支持全部三个租户（{{ allTenantOptions.map(t => t.label).join("、") }}）。
+            官方客户端固定支持全部三个站点（{{ allTenantOptions.map(t => t.label).join("、") }}）。
           </p>
-          <p v-else class="mutedText">站点客户端固定仅允许 Coda Bot 租户与基础权限。</p>
+          <p v-else class="mutedText">站点客户端固定仅允许 Coda Bot 账号与基础权限。</p>
           <switchField v-model="formState.enabled" label="启用该 OIDC 客户端" :disabled="saving" />
           <switchField
             v-if="formState.clientId !== 'codaDesktop'"
@@ -1436,7 +1436,7 @@ const currentColumns = computed<ColumnDef[]>(() => {
       return [
         { key: "username", label: "用户名" },
         { key: "displayName", label: "显示名称" },
-        { key: "tenant", label: "租户", mono: true },
+        { key: "tenant", label: "站点", mono: true },
         { key: "role", label: "角色", mono: true },
         { key: "status", label: "状态", mono: true },
         { key: "balance", label: "积分余额", mono: true },
@@ -1502,7 +1502,7 @@ const currentColumns = computed<ColumnDef[]>(() => {
     case "usage":
       return [
         { key: "modelId", label: "模型", mono: true },
-        { key: "tenant", label: "租户", mono: true },
+        { key: "tenant", label: "站点", mono: true },
         { key: "tokensSummary", label: "输入/输出 Token", mono: true },
         { key: "cacheRate", label: "缓存率", mono: true },
         { key: "pointsCharged", label: "扣费积分", mono: true },
@@ -1897,6 +1897,11 @@ function billingGroupStatus(row: Record<string, unknown>): { label: string; tone
 }
 
 // 缓存率 = 缓存读取 Token ÷ 输入 Token（OpenAI 用量语义，输入已含缓存读取）。
+function tenantName(id: unknown): string {
+  if (id === "coda" || id === "siteA" || id === "siteB") return tenantLabels[id];
+  return typeof id === "string" && id ? id : "-";
+}
+
 function formatCacheRate(row: Record<string, unknown>): string {
   const input = Number(row.inputTokens ?? 0);
   if (!(input > 0)) return "-";
@@ -1906,6 +1911,7 @@ function formatCacheRate(row: Record<string, unknown>): string {
 function formatCell(row: Record<string, unknown>, key: string): string {
   if (activeSection.value === "models" && key === "mediaType") return mediaTypeLabels[String(row.mediaType)] ?? String(row.mediaType);
   if (activeSection.value === "models" && key === "billingMode") return billingModeLabels[String(row.billingMode)] ?? String(row.billingMode);
+  if (key === "tenant") return tenantName(row.tenant);
   if (key === "cacheRate") return formatCacheRate(row);
   if (key === "rateSummary") {
     if (row.billingMode === "tokens") {
@@ -2203,7 +2209,7 @@ const usageDetailEntries = computed<{ label: string; value: string; mono?: boole
   const text = (value: unknown) => (value === null || value === undefined || value === "" ? "-" : String(value));
   return [
     { label: "状态", value: text(row.state), mono: true },
-    { label: "租户", value: text(row.tenant), mono: true },
+    { label: "站点", value: tenantName(row.tenant), mono: true },
     { label: "媒体类型", value: mediaTypeLabels[String(row.mediaType)] ?? text(row.mediaType) },
     { label: "输入 Token", value: text(row.inputTokens), mono: true },
     { label: "输出 Token", value: text(row.outputTokens), mono: true },
