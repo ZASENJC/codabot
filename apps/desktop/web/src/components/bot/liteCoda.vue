@@ -1,0 +1,402 @@
+<template>
+  <section class="liteCoda" aria-label="Coda Cloud">
+    <ol ref="timeline" class="timeline" aria-live="polite" :aria-busy="loading">
+      <li v-if="error" class="notice" role="alert">{{ error }} <el-button text size="small" @click="load">重试</el-button></li>
+      <li v-else-if="!loading && !items.length" class="notice intro">
+        <botAvatar neutral size="var(--heroSize)" />
+        <p>我是 Coda Cloud，可以陪你聊天，也能生成图片、视频和音乐。生成结果保留 24 小时，请及时下载。</p>
+      </li>
+      <li v-for="item in items" :key="item.requestId" class="entry">
+        <div class="chatEntry user"><p class="chatDetail">{{ item.prompt }}</p></div>
+        <div class="chatEntry" :data-state="item.state">
+          <div class="chatDetail">
+            <template v-if="item.kind === 'chat'">
+              <p v-if="item.reply" class="replyText">{{ item.reply }}</p>
+              <p v-else class="status">{{ item.message || stateText[item.state] }}</p>
+            </template>
+            <template v-else>
+              <p v-if="!item.assets.length" class="status">{{ item.message || stateText[item.state] }}</p>
+              <figure v-for="asset in item.assets" :key="asset.path" class="asset">
+                <img v-if="asset.mediaType === 'image'" :src="assetUrl(asset.path)" alt="生成的图片" loading="lazy" />
+                <video v-else-if="asset.mediaType === 'video'" :src="assetUrl(asset.path)" controls preload="metadata" />
+                <audio v-else :src="assetUrl(asset.path)" controls preload="metadata" />
+                <a :href="assetUrl(asset.path, true)" download>下载</a>
+              </figure>
+            </template>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <form class="composer" @submit.prevent="send">
+      <div class="modeRow">
+        <button v-for="option in modeOptions" :key="option.value" type="button" class="modeChip" :class="{ on: mode === option.value }" :aria-pressed="mode === option.value" :disabled="sending" @click="mode = option.value">
+          <component :is="option.icon" :size="14" aria-hidden="true" />{{ option.label }}
+        </button>
+      </div>
+      <div class="inputBar">
+        <el-select v-model="modelId" class="modelSelect" placeholder="选择模型" aria-label="模型" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型" :teleported="false">
+          <el-option v-for="model in modelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
+        </el-select>
+        <textarea
+          ref="input"
+          v-model="prompt"
+          class="promptInput"
+          rows="1"
+          maxlength="32000"
+          :placeholder="placeholder"
+          aria-label="输入内容"
+          :disabled="sending"
+          @input="fitInput"
+          @keydown.enter.exact.prevent="send" />
+        <el-button class="sendButton" type="primary" circle nativeType="submit" :loading="sending" :disabled="!prompt.trim() || !modelId || chatRunning" aria-label="发送" title="发送">
+          <icon-arrow-up v-if="!sending" :size="16" />
+        </el-button>
+      </div>
+    </form>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import axios from "axios";
+import { ElMessage } from "element-plus";
+import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
+import botAvatar from "./botAvatar.vue";
+
+// 线上 Web 的 Coda Cloud：跑在服务器上，只用登录账号有权益的模型；文本对话走 /api/cloud/chat，图片、视频、音乐走异步任务 /api/cloud/tasks。
+// 每个账号只有一个会话（服务端固定工程），不读写本地文件夹，也没有 Agent 工具。
+type Mode = "chat" | "image" | "video" | "music";
+type State = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "unknown";
+type Item = { kind: "chat" | "task"; requestId: string; prompt: string; state: State; createdAt: number; reply?: string; message?: string; assets: GeneratedMedia[] };
+type TextModel = { modelId: string; label: string };
+// 只取用到的字段；完整结构见 @coda/media/types（前端未依赖该包）。
+type GeneratedMedia = { path: string; mimeType: string; mediaType: "image" | "video" | "audio" };
+type MediaModel = TextModel & { type: "image" | "video" | "audio"; protocol?: string; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean } };
+type TaskView = { requestId: string; state: State; prompt?: string; createdAt: number; result?: { code: number; data: unknown; message: string } };
+type ChatView = { requestId: string; state: State; prompt: string; reply?: string; message?: string; createdAt: number };
+
+const stateText: Record<State, string> = { queued: "排队中…", running: "生成中…", succeeded: "已完成", failed: "生成失败", cancelled: "已取消", unknown: "结果待确认，请勿重复提交" };
+const modeOptions: { label: string; value: Mode; icon: typeof IconPhoto }[] = [
+  { label: "对话", value: "chat", icon: IconMessageCircle }, { label: "图片", value: "image", icon: IconPhoto },
+  { label: "视频", value: "video", icon: IconMovie }, { label: "音乐", value: "music", icon: IconMusic },
+];
+const placeholders: Record<Mode, string> = { chat: "给 Coda Cloud 发消息", image: "描述要生成的图片", video: "描述要生成的视频", music: "描述想要的音乐风格与内容" };
+
+const projectId = ref("");
+const items = ref<Item[]>([]);
+const textModels = ref<TextModel[]>([]);
+const mediaModels = ref<MediaModel[]>([]);
+const mode = ref<Mode>("chat");
+const modelId = ref("");
+const prompt = ref("");
+const loading = ref(false);
+const sending = ref(false);
+const error = ref("");
+const timeline = ref<HTMLElement>();
+const input = ref<HTMLTextAreaElement>();
+// 输入框高度跟随内容，最多 8 行。
+function fitInput() {
+  const element = input.value;
+  if (!element) return;
+  element.style.height = "auto";
+  element.style.height = `${Math.min(element.scrollHeight, 192)}px`;
+}
+const placeholder = computed(() => placeholders[mode.value]);
+const chatRunning = computed(() => mode.value === "chat" && items.value.some(item => item.kind === "chat" && item.state === "running"));
+const modelChoices = computed<TextModel[]>(() => mode.value === "chat" ? textModels.value
+  : mediaModels.value.filter(model => mode.value === "music" ? model.protocol === "newApiMusicAsync" && model.music?.operations.includes("generate")
+    : model.type === mode.value));
+watch(modelChoices, list => { if (!list.some(model => model.modelId === modelId.value)) modelId.value = list[0]?.modelId ?? ""; }, { immediate: true });
+
+function failure(cause: unknown, fallback: string) {
+  return axios.isAxiosError<{ message?: string }>(cause) ? cause.response?.data?.message || fallback : cause instanceof Error ? cause.message : fallback;
+}
+function assetUrl(id: string, download = false) {
+  const query = new URLSearchParams({ projectId: projectId.value, id, ...(download ? { download: "1" } : {}) });
+  return `/api/cloud/assets/read?${query}`;
+}
+// 普通媒体任务结果是素材数组，音乐任务是 { kind: "media", assets }。
+function taskAssets(result: TaskView["result"]): GeneratedMedia[] {
+  if (result?.code !== 200) return [];
+  const data = result.data as GeneratedMedia[] | { kind?: string; assets?: GeneratedMedia[] } | null;
+  return Array.isArray(data) ? data : data?.kind === "media" ? data.assets ?? [] : [];
+}
+function fromTask(task: TaskView): Item {
+  return { kind: "task", requestId: task.requestId, prompt: task.prompt ?? "音乐生成", state: task.state, createdAt: task.createdAt, assets: taskAssets(task.result),
+    message: task.result && task.result.code !== 200 ? task.result.message : undefined };
+}
+function fromChat(turn: ChatView): Item {
+  return { kind: "chat", requestId: turn.requestId, prompt: turn.prompt, state: turn.state, createdAt: turn.createdAt, reply: turn.reply, message: turn.message, assets: [] };
+}
+function upsert(item: Item) {
+  items.value = [...items.value.filter(entry => entry.requestId !== item.requestId), item].sort((left, right) => left.createdAt - right.createdAt);
+}
+async function scrollToEnd() {
+  await nextTick();
+  timeline.value?.scrollTo({ top: timeline.value.scrollHeight });
+}
+
+async function load() {
+  loading.value = true;
+  error.value = "";
+  try {
+    const { data: session } = await axios.post<{ data: { projectId: string } }>("/api/cloud/lite/session");
+    projectId.value = session.data.projectId;
+    const params = { projectId: projectId.value, limit: 100 };
+    const [chats, tasks, text, media] = await Promise.all([
+      axios.get<{ data: ChatView[] }>("/api/cloud/chat/list", { params }),
+      axios.get<{ data: TaskView[] }>("/api/cloud/tasks/list", { params }),
+      axios.get<{ data: TextModel[] }>("/api/cloud/chat/models"),
+      axios.get<{ data: MediaModel[] }>("/api/cloud/media/models"),
+    ]);
+    textModels.value = text.data.data;
+    mediaModels.value = media.data.data;
+    items.value = [...chats.data.data.map(fromChat), ...tasks.data.data.map(fromTask)].sort((left, right) => left.createdAt - right.createdAt);
+    schedulePoll();
+    void scrollToEnd();
+  } catch (cause) {
+    error.value = failure(cause, "Coda Cloud 暂时不可用，请稍后重试");
+  } finally {
+    loading.value = false;
+  }
+}
+
+// 进行中的对话与任务每 3 秒查询一次，全部结束后停止。
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let stopped = false;
+const pending = (item: Item) => item.state === "queued" || item.state === "running";
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (!stopped && items.value.some(pending)) pollTimer = setTimeout(poll, 3000);
+}
+async function poll() {
+  const params = { projectId: projectId.value };
+  try {
+    for (const item of items.value.filter(entry => pending(entry) && entry.kind === "chat")) {
+      const { data } = await axios.get<{ data: ChatView }>("/api/cloud/chat/status", { params: { ...params, requestId: item.requestId } });
+      upsert(fromChat(data.data));
+    }
+    const taskIds = items.value.filter(entry => pending(entry) && entry.kind === "task").map(entry => entry.requestId);
+    if (taskIds.length) {
+      const { data } = await axios.post<{ data: { taskId: string; state?: State; result?: TaskView["result"] }[] }>("/api/cloud/tasks/status", { ...params, requestIds: taskIds });
+      for (const status of data.data) {
+        const item = items.value.find(entry => entry.requestId === status.taskId);
+        if (item && status.state) upsert({ ...item, state: status.state, assets: taskAssets(status.result), message: status.result && status.result.code !== 200 ? status.result.message : undefined });
+      }
+    }
+  } catch { /* 临时失败下一轮再查，不重新提交 */ }
+  schedulePoll();
+}
+onBeforeUnmount(() => { stopped = true; clearTimeout(pollTimer); });
+
+// 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐。
+function musicInput(model: MediaModel, text: string) {
+  const custom = model.music?.simpleMode === false || model.music?.customOnly;
+  return custom
+    ? { op: "generate", modelId: model.modelId, mode: "custom", title: text.slice(0, 40), style: text.slice(0, 1000), instrumental: true }
+    : { op: "generate", modelId: model.modelId, mode: "simple", prompt: text };
+}
+
+async function send() {
+  const text = prompt.value.trim();
+  if (!text || !modelId.value || sending.value || chatRunning.value) return;
+  sending.value = true;
+  const requestId = crypto.randomUUID();
+  try {
+    if (mode.value === "chat") {
+      const { data } = await axios.post<{ data: ChatView }>("/api/cloud/chat/send", { projectId: projectId.value, requestId, modelId: modelId.value, prompt: text });
+      upsert(fromChat(data.data));
+    } else {
+      const model = mediaModels.value.find(item => item.modelId === modelId.value);
+      if (!model) throw new Error("请选择模型");
+      const body = mode.value === "music"
+        ? { projectId: projectId.value, requestId, mediaType: "audio", kind: "music", modelId: model.modelId, input: musicInput(model, text) }
+        : { projectId: projectId.value, requestId, mediaType: mode.value, modelId: model.modelId, input: { prompt: text } };
+      const { data } = await axios.post<{ data: TaskView }>("/api/cloud/tasks/generate", body);
+      upsert({ ...fromTask(data.data), prompt: text });
+    }
+    prompt.value = "";
+    await nextTick();
+    fitInput();
+    schedulePoll();
+    void scrollToEnd();
+  } catch (cause) {
+    ElMessage.error(failure(cause, "发送失败，请稍后重试"));
+  } finally {
+    sending.value = false;
+  }
+}
+
+void load();
+</script>
+
+<style scoped lang="scss">
+// 版式与桌面端 Coda 对话一致：820px 居中一栏，用户消息靠右气泡，回复平铺，底部一横条输入框。
+.liteCoda {
+  --heroSize: 116px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding-top: var(--windowInsetTop);
+
+  .timeline {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uiSpace16);
+    align-self: center;
+    box-sizing: border-box;
+    width: min(100%, 820px);
+    min-height: 0;
+    margin: 0;
+    padding: var(--uiSpace24) var(--uiSpace12);
+    overflow-y: auto;
+    scrollbar-width: none;
+    list-style: none;
+    font-size: var(--uiFontBody);
+
+    &::-webkit-scrollbar { display: none; }
+
+    .notice {
+      margin: auto;
+      color: var(--uiTextSecondary);
+      text-align: center;
+
+      &.intro {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--uiSpace16);
+
+        p { max-width: 420px; margin: 0; line-height: var(--uiLineBody); }
+      }
+    }
+
+    .entry {
+      display: grid;
+      gap: var(--uiSpace12);
+    }
+
+    .chatEntry {
+      display: flex;
+      min-width: 0;
+
+      .chatDetail {
+        display: grid;
+        gap: var(--uiSpace8);
+        min-width: 0;
+        margin: 0;
+      }
+
+      &.user {
+        justify-content: flex-end;
+
+        .chatDetail {
+          max-width: 85%;
+          padding: var(--uiSpace8) var(--uiSpace12);
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillDefault);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+      }
+
+      .replyText { margin: 0; line-height: var(--uiLineBody); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .status { margin: 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
+      &[data-state="failed"] .status, &[data-state="unknown"] .status { color: var(--uiDangerText); }
+
+      .asset {
+        display: grid;
+        justify-items: start;
+        gap: var(--uiSpace4);
+        margin: 0;
+
+        img, video { max-width: min(480px, 100%); border-radius: var(--uiRadiusMd); }
+        audio { width: min(480px, 100%); }
+        a { color: var(--uiBrandText); font-size: var(--uiFontCaption); }
+      }
+    }
+  }
+
+  .composer {
+    display: grid;
+    gap: var(--uiSpace8);
+    align-self: center;
+    box-sizing: border-box;
+    width: min(100%, 820px);
+    padding: 0 var(--uiSpace12) var(--uiSpace8);
+
+    .modeRow {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--uiSpace6);
+
+      .modeChip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        padding: var(--uiSpace4) var(--uiSpace12);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextSecondary);
+        font: inherit;
+        font-size: var(--uiFontLabel);
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &.on { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+        &:disabled { cursor: not-allowed; opacity: 0.6; }
+      }
+    }
+
+    .inputBar {
+      display: flex;
+      align-items: flex-end;
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace8);
+      border-radius: var(--uiRadiusLg);
+      background: var(--uiFillDefault);
+
+      .modelSelect {
+        flex-shrink: 0;
+        width: 168px;
+
+        :deep(.el-select__wrapper) { border-radius: var(--uiRadiusFull); background: var(--uiBgCanvas); box-shadow: none; }
+      }
+
+      .promptInput {
+        flex: 1;
+        min-width: 0;
+        max-height: 192px;
+        padding: 6px 0;
+        border: 0;
+        outline: none;
+        resize: none;
+        background: transparent;
+        color: var(--uiTextPrimary);
+        font: inherit;
+        font-size: var(--uiFontBodySm);
+        line-height: 20px;
+
+        &::placeholder { color: var(--uiTextTertiary); }
+      }
+
+      .sendButton { flex-shrink: 0; width: 32px; height: 32px; }
+    }
+  }
+
+  @media (max-width: 760px) {
+    --heroSize: 90px;
+
+    .composer .inputBar .modelSelect { width: 120px; }
+  }
+}
+</style>

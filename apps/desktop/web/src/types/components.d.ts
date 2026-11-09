@@ -88,6 +88,7 @@ declare module 'vue' {
     IconSwitchHorizontal: typeof import('@tabler/icons-vue')['IconSwitchHorizontal']
     KeyInput: typeof import('./../components/settings/panels/general/keyInput.vue')['default']
     LanguageSelect: typeof import('./../components/languageSelect.vue')['default']
+    LiteCoda: typeof import('./../components/bot/liteCoda.vue')['default']
     MarkdownImage: typeof import('./../components/markdownImage.vue')['default']
     Mcp: typeof import('./../components/settings/panels/mcp/index.vue')['default']
     McpImportForm: typeof import('./../components/settings/panels/pluginMarket/mcpImportForm.vue')['default']
