@@ -3,7 +3,7 @@
 .eyes{animation:glance 8.5s ease-in-out 6.60s infinite}
 .lid{fill:#141418;transform-box:fill-box;transform-origin:center;animation:blink 8.5s ease-in-out 6.60s infinite}
 @keyframes blink{0%,38%,43%,78%,90%,100%{transform:scaleY(1)}40.5%,81%,86.5%{transform:scaleY(.1)}83.5%{transform:scaleY(1)}}
-@keyframes glance{0%,16%,36%,56%,74%,100%{transform:translate(0,0)}20%,32%{transform:translate(-6px,2px)}60%,70%{transform:translate(6px,-2px)}}
+@keyframes glance{0%,16%,36%,56%,74%,100%{transform:translate(0,0)}20%,32%{transform:translate(-5px,1px)}60%,70%{transform:translate(5px,-1px)}}
 @media (prefers-reduced-motion:reduce){.eyes,.lid{animation:none}}
 </style>
 <path d="M0 0 C1.1 0.7 2.1 1.5 3.2 2.2 C24.1 17.5 39.3 37.2 51 60 C51.3 60.6 51.6 61.2 52 61.9 C71 98.4 79.1 146.4 67 186.3 C60.9 204.9 50.8 221.1 33.3 230.8 C21.9 236 9.8 236.5 -2.6 236.5 C-4.2 236.5 -5.8 236.5 -7.4 236.5 C-11.7 236.5 -16.1 236.6 -20.4 236.6 C-23.1 236.6 -25.8 236.6 -28.6 236.6 C-38.1 236.6 -47.6 236.7 -57.1 236.7 C-65.9 236.7 -74.7 236.7 -83.6 236.8 C-91.2 236.8 -98.8 236.9 -106.4 236.9 C-110.9 236.9 -115.5 236.9 -120 236.9 C-124.3 237 -128.5 237 -132.8 237 C-134.3 237 -135.9 237 -137.4 237 C-154.8 237.3 -168.2 229.4 -181 218 C-182.2 216.7 -183.3 215.3 -184.4 213.9 C-187 211 -187 211 -190.7 210.8 C-191.8 210.9 -192.9 210.9 -194 211 C-194.2 190 -194.4 168.9 -194.5 147.9 C-194.6 138.2 -194.6 128.4 -194.8 118.6 C-194.9 110.1 -194.9 101.6 -194.9 93.1 C-195 88.6 -195 84.1 -195.1 79.6 C-195.1 75.3 -195.1 71.1 -195.1 66.8 C-195.1 65.3 -195.2 63.7 -195.2 62.2 C-195.5 50 -192.1 43.6 -184 35 C-183.3 34.2 -182.6 33.4 -181.8 32.6 C-180 30.6 -178.2 28.7 -176.3 26.9 C-175.6 26.2 -175 25.5 -174.3 24.8 C-167.7 18.5 -160.6 13 -153 8 C-152.4 7.6 -151.8 7.2 -151.2 6.8 C-134.5 -4.1 -116.4 -12.1 -97 -17 C-95.7 -17.3 -94.5 -17.7 -93.2 -18 C-61.1 -25.5 -26.9 -18.6 0 0 Z M-193 201 C-192 203 -192 203 -192 203 Z M-192 203 C-191 205 -191 205 -191 205 Z M-191 205 C-190 207 -190 207 -190 207 Z " fill="#ECC2D1" transform="translate(194,84)"/>
@@ -34,5 +34,5 @@
 <path d="" fill="#000000" transform="translate(0,0)"/>
 <path d="" fill="#000000" transform="translate(0,0)"/>
 <path d="" fill="#000000" transform="translate(0,0)"/>
-<g class="eyes"><g transform="translate(63.6 215.4) rotate(19.6)"><rect class="lid" x="-12.2" y="-35" width="24.4" height="70" rx="12.2"/></g><g transform="translate(150.7 250.1) rotate(19.6)"><rect class="lid" x="-12.2" y="-35" width="24.4" height="70" rx="12.2"/></g></g>
+<g class="eyes"><g transform="translate(85.0 235.5) rotate(8.0)"><rect class="lid" x="-10.0" y="-27.0" width="20" height="54" rx="10.0"/></g><g transform="translate(149.0 244.5) rotate(8.0)"><rect class="lid" x="-10.0" y="-27.0" width="20" height="54" rx="10.0"/></g></g>
 </svg>

@@ -4,11 +4,12 @@
     ref="root"
     :type="editing ? undefined : 'button'"
     class="botCard"
-    :class="[kind, { active, open, selected, dropTarget, dropBefore, dropAfter, dragging, editing }]"
+    :class="[kind, { active, open, selected, dropTarget, dropBefore, dropAfter, dragging, editing, tinted: bot }]"
     :aria-label="editing ? undefined : label"
     :aria-current="active ? 'true' : undefined"
     :aria-expanded="kind === 'folder' && !editing ? open : undefined"
-    :data-drop="kind === 'add' ? undefined : ''">
+    :data-drop="kind === 'add' ? undefined : ''"
+    :style="bot ? { '--cardTint': botTint(bot.file) } : undefined">
     <span v-if="kind === 'folder'" class="deck" aria-hidden="true"><i /><i /></span>
     <span class="surface" aria-hidden="true" />
     <span class="cardFace">
@@ -43,7 +44,7 @@ import { ElMessage } from "element-plus";
 import { IconCheck, IconClock, IconPlus } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import botAvatar from "./botAvatar.vue";
-import { errorMessage, hasPendingTimer, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
+import { botTint, errorMessage, hasPendingTimer, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
 
 // 底部卡牌栏里的一张牌：bot 或群聊、一叠分组，或者新建。卡面背景放在 surface 上，分组的牌背叠在它后面。
 // 改名时整张牌换成非按钮容器（按钮里不能放输入框），名称处就地输入：回车或失焦保存，Esc 放弃。
@@ -137,7 +138,7 @@ const label = computed(() => {
     border-radius: inherit;
     background: var(--uiBgElevated);
     box-shadow: var(--uiShadowNode);
-    transition: box-shadow var(--uiDurationBase) var(--uiEaseStandard), transform 420ms var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard), transform 420ms var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseStandard);
   }
 
   // 牌背与卡面同样是圆角卡片：deck 铺满整张牌并继承圆角，两张牌背再从它继承。
@@ -151,6 +152,9 @@ const label = computed(() => {
     &:first-child { transform: translate(-4px, 3px) rotate(-7deg); }
     &:last-child { transform: translate(4px, 2px) rotate(6deg); }
   }
+
+  // bot 牌的卡面铺一层头像色，只是淡淡一层，不抢头像和名字。
+  &.tinted .surface { background: color-mix(in srgb, var(--cardTint) var(--uiCardTintMix), var(--uiBgElevated)); }
 
   .cardFace, .cardName { position: relative; }
 
