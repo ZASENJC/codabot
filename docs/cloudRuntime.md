@@ -173,6 +173,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 | 素材 | `GET /assets/list`、`PUT /assets/upload`、`GET /assets/read`、`DELETE /assets/remove` |
 | 媒体目录 | `GET /media/models` |
 | 任务 | `POST /tasks/generate`、`POST /tasks/status`、`POST /tasks/cancel`、`POST /tasks/recover`、`GET /tasks/list`、`GET /tasks/get` |
+| Coda Cloud 会话 | `POST /lite/session`（按用户派生固定 UUID 幂等返回唯一的 `Coda 轻量版` 线上工程 `projectId`，仅限 Web 渠道） |
 | 文本对话 | `GET /chat/models`、`POST /chat/send`、`GET /chat/list`、`GET /chat/status` |
 | 文本与 Agent 推理 | `GET /ai/models`、`POST /ai/generate`（SSE）；重复流式 requestId 返回 409/`duplicate_request` |
 

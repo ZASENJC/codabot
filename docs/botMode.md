@@ -18,7 +18,7 @@ Android 首版只做 Coda 聊天界面：会话列表、聊天、详情与设置
 | `packages/bot`（`@coda/bot`） | 宿主无关的核心：默认人设、bot 系统提示词模板（会话身份、群聊主持、协作规则）、默认 Coda 的名称、固定开场推荐与产品指引、形象头像 id 与随机分配 `pickBotAvatar()`、工具名约定、发送者身份与工具权限规则、权限模式（`permissionModes`）、自动审查规则 `reviewToolCall()`（bash 命令的硬性禁止、危险判定与只读判定在 `shell.ts`）与授权选项、转达消息正文。不读写磁盘、不依赖任何 `apps/*` |
 | `apps/desktop/server/src/utils/bot` | 桌面与安卓服务端的宿主胶水：Coda 工作区、bot 登记 `bots.json`（`registry.ts`）、默认 Coda 的创建与自愈（`defaultBot.ts`）、bot 列表摘要（`bots.ts`）、启动推荐（`intro.ts`）、在 Work 中打开工程（`harness.ts`）、自动审查与授权（`review.ts`）、主人原话复核的模型调用（`intent.ts`）、终端命令（`shell.ts`）、读取其他 Agent 的记忆（`otherMemory.ts`）、bot 间协作与例行任务工具（`collab.ts`）、例行任务调度（`scheduler.ts`） |
 | `apps/desktop/server/src/routes/bot` | 对话流、工作区、bot 列表、新建、启动推荐、删除与例行任务接口，见下文「接口」 |
-| `apps/desktop/web/src/components/bot` | 首次选模式的分屏页、模式切换与过渡动画（`modeMotion.ts`）、bot 页面（对话区与底部卡牌栏）、正中头像新建 bot 与群聊、分组拖拽（`cardDrag.ts`）、例行任务、协作状态行、授权卡（`permissionCard.vue`）、生成前的模型选择卡（`modelChoiceCard.vue`）、输入框里的权限模式按钮（`permissionMode.vue`）、打开 Work 的卡片 |
+| `apps/desktop/web/src/components/bot` | 首次选模式的分屏页、线上 Web 的 Coda Cloud（`liteCoda.vue`）、模式切换与过渡动画（`modeMotion.ts`）、bot 页面（对话区与底部卡牌栏）、正中头像新建 bot 与群聊、分组拖拽（`cardDrag.ts`）、例行任务、协作状态行、授权卡（`permissionCard.vue`）、生成前的模型选择卡（`modelChoiceCard.vue`）、输入框里的权限模式按钮（`permissionMode.vue`）、打开 Work 的卡片 |
 | `apps/desktop/web/src/lib/appMode.ts` | 当前模式、本设备是否已选过模式、Work 最后停留的页面、待打开的 harness 会话 |
 | `apps/desktop/web/src/lib/modeRoute.ts` | 模式切换导航、后台工作区的去留、执行 Coda 的工作台调用 |
 
@@ -30,7 +30,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 - 桌面与安卓本机：直接使用本机服务端里的 bot。
 - 设备互联、线上 Web 接力：页面与接口转给电脑执行，使用电脑上的 bot。
-- 纯线上 Web 未接力：bot 页面提示连接电脑；`hostCapabilities.agent` 为 `false` 时默认进入 harness 模式。
+- 纯线上 Web 未接力：与桌面端一样先分屏选模式；Coda 页面并列提供「完整版」（需安装桌面版、登录同一账号并开启接力）与「Coda Cloud」（`liteCoda.vue`，点击进入时未登录则弹出登录框，登录后使用服务端按用户固定的单会话工程，仅支持账号有权益的模型对话聊天，以及异步生图、生视频、生音乐任务，上面对话、底部单张 `Coda Cloud` 卡牌）。
 
 每台设备是独立的家。手机单独使用时是手机自己的 bot，记忆与电脑分开；两端不同步，与工程和配置的规则一致。云端宿主属于后续阶段。
 

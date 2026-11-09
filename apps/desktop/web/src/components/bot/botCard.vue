@@ -15,7 +15,7 @@
     <span v-if="kind === 'folder'" class="deck" aria-hidden="true"><i /><i /></span>
     <span class="surface" aria-hidden="true" />
     <span class="cardFace">
-      <botAvatar v-if="bot" :file="bot.file" :members="bot.members" :mood="botMood(bot)" :animate="bot.running || hovered || active" size="var(--cardAvatar)" />
+      <botAvatar v-if="bot" :file="bot.file" :avatar="bot.isDefault && !bot.members?.length ? 'codaAvatar' : undefined" :members="bot.members" :mood="botMood(bot)" :animate="bot.running || hovered || active" size="var(--cardAvatar)" />
       <span v-else-if="kind === 'folder'" class="folderFaces">
         <botAvatar v-for="item in members.slice(0, 4)" :key="item.file" :file="item.file" :members="item.members" :mood="botMood(item)" :animate="item.running || hovered" size="var(--folderAvatar)" />
       </span>

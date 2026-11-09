@@ -15,10 +15,28 @@
         <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @close="detailBot = undefined" />
         <botTimers v-if="timerTarget" :bot="timerTarget" @close="timerBot = undefined" />
       </template>
-      <div v-else-if="!hostCapabilities.agent" class="stageNotice">
-        <h2>Coda 运行在你的设备上</h2>
-        <p>线上 Web 需要先连接一台已登录的电脑，开启接力后才能和 Coda 对话。</p>
-        <el-button type="primary" @click="relayVisible = requireLogin()">连接电脑</el-button>
+      <liteCoda v-else-if="cloudOpen" />
+      <div v-else-if="!hostCapabilities.agent" class="stageNotice editionChoice">
+        <section class="edition" aria-labelledby="fullEditionTitle">
+          <h2 id="fullEditionTitle">完整版</h2>
+          <p>Coda 运行在你自己的设备上，可读写工程、使用本机工具和多个 Coda。</p>
+          <ol class="steps">
+            <li>在电脑上安装 Coda Bot 桌面版</li>
+            <li>在桌面版登录同一账号</li>
+            <li>在这里连接该电脑并开启接力</li>
+          </ol>
+          <div class="actions">
+            <el-button tag="a" href="https://codabot.app/#download" target="_blank" rel="noopener noreferrer">下载桌面版</el-button>
+            <el-button type="primary" @click="relayVisible = requireLogin()">连接电脑</el-button>
+          </div>
+        </section>
+        <section class="edition" aria-labelledby="liteEditionTitle">
+          <h2 id="liteEditionTitle">Coda Cloud</h2>
+          <p>无需安装，登录后直接在线使用账号可用的模型：对话聊天，异步生成图片、视频与音乐；仅一个会话。</p>
+          <div class="actions">
+            <el-button type="primary" plain @click="enterLite">进入 Coda Cloud</el-button>
+          </div>
+        </section>
         <relayDialog v-model="relayVisible" />
       </div>
       <div v-else-if="error" class="stageNotice" role="alert">
@@ -29,6 +47,10 @@
         <botAvatar neutral size="var(--heroSize)" />
       </div>
     </section>
+    <!-- Coda Cloud 只有一个会话，卡牌栏只放这一张牌，版式与桌面端一致。 -->
+    <nav v-if="cloudOpen" class="cloudDock" aria-label="Coda">
+      <botCard kind="bot" :bot="cloudCard" active />
+    </nav>
     <botDock v-if="hostCapabilities.agent" :active="showCreate ? undefined : current" :creating="creating" @select="select" @create="creating = true" @menu="openMenu" />
     <userMenu coda />
     <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand">
@@ -62,7 +84,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRe
 import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
 import { IconClock, IconFolderMinus, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
 import { hostCapabilities } from "@/lib/host";
-import { requireLogin } from "@/lib/webSession";
+import { requireLogin, sessionUser } from "@/lib/webSession";
 import { isMacWindow } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
@@ -71,7 +93,9 @@ import botAvatar from "./botAvatar.vue";
 import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
 import botDetail from "./botDetail.vue";
+import botCard from "./botCard.vue";
 import botDock, { type DockMenuTarget } from "./botDock.vue";
+import liteCoda from "./liteCoda.vue";
 import botTimers from "./botTimers.vue";
 import userMenu from "./userMenu.vue";
 import {
@@ -84,6 +108,17 @@ const directory = ref<string>();
 const error = ref("");
 const loading = ref(false);
 const relayVisible = ref(false);
+// 线上 Web 轻量版：进入后未登录先弹登录框；选择记在本浏览器，登录跳转回来直接打开。
+const liteKey = "coda.liteCoda";
+const signedIn = Boolean(sessionUser());
+const liteActive = ref((() => { try { return localStorage.getItem(liteKey) === "1"; } catch { return false; } })());
+watch(liteActive, value => { try { if (value) localStorage.setItem(liteKey, "1"); else localStorage.removeItem(liteKey); } catch { /* 只在本页生效 */ } });
+const cloudOpen = computed(() => !hostCapabilities.agent && liteActive.value && signedIn);
+const cloudCard: BotSummary = { file: "codaCloud", storeId: "codaCloud", name: "Coda Cloud", modified: "", preview: "", running: false, timers: [], isDefault: true };
+function enterLite() {
+  liteActive.value = true;
+  requireLogin();
+}
 const root = ref<HTMLElement>();
 const creating = creatingBot;
 const showCreate = computed(() => creating.value || !bots.value.length);
@@ -325,6 +360,46 @@ onBeforeUnmount(() => clearInterval(poll));
     }
 
     p { max-width: 420px; margin: 0; }
+  }
+
+  .cloudDock {
+    display: flex;
+    justify-content: center;
+    padding: var(--uiSpace32) var(--uiSpace16) calc(var(--uiSpace24) + env(safe-area-inset-bottom));
+  }
+
+  // 完整版与轻量版并排，窄屏上下排列；完整版强调需要桌面版与接力。
+  .editionChoice {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: var(--uiSpace16);
+    overflow-y: auto;
+
+    .edition {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace12);
+      width: min(360px, 100%);
+      padding: var(--uiSpace24);
+      border: 1px solid var(--uiBorderSubtle);
+      border-radius: var(--uiRadiusLg);
+      background: var(--uiBgElevated);
+      text-align: left;
+
+      &:first-child { border-color: var(--uiBrand); box-shadow: var(--uiShadowFloat); }
+      p { max-width: none; }
+
+      .steps {
+        display: grid;
+        gap: var(--uiSpace6);
+        margin: 0;
+        padding-left: var(--uiSpace20);
+        color: var(--uiTextPrimary);
+      }
+
+      .actions { display: flex; flex-wrap: wrap; gap: var(--uiSpace8); margin-top: auto; }
+    }
   }
 }
 
