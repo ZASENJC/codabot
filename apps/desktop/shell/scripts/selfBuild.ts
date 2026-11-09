@@ -5,7 +5,6 @@
 // 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh Windows 构建机 与 Linux 构建机。
 // 发布所需环境变量见 publishRelease.ts。
 import { $ } from "bun";
-import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeAtomicSync } from "@coda/file";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,13 +49,16 @@ for (const target of selected) {
 await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manifest ?? []));
 
 const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded/;
-function ssh(host: string, command: string) {
-  const child = Bun.spawnSync(["ssh", host, command], { stdout: "inherit", stderr: "pipe" });
-  const stderr = child.stderr.toString().split("\n").filter(line => line && !sshNoise.test(line)).join("\n");
+// 远端构建要几十分钟且常长时间无输出：保活防止连接被判超时；异步执行，三台机器才能真正并行。
+const keepAlive = ["-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=20"];
+async function run(command: string[], label: string) {
+  const child = Bun.spawn(command, { stdout: "inherit", stderr: "pipe" });
+  const stderr = (await new Response(child.stderr).text()).split("\n").filter(line => line && !sshNoise.test(line)).join("\n");
   if (stderr) console.error(stderr);
-  if (child.exitCode !== 0) throw new Error(`${host} 执行失败（退出码 ${child.exitCode}）`);
+  if (await child.exited !== 0) throw new Error(`${label} 执行失败（退出码 ${child.exitCode}）`);
 }
-const scp = (...args: string[]) => execFileSync("scp", ["-q", ...args], { stdio: ["ignore", "inherit", "pipe"] });
+const ssh = (host: string, command: string) => run(["ssh", ...keepAlive, host, command], host);
+const scp = (...args: string[]) => run(["scp", "-q", ...keepAlive, ...args], "scp");
 
 const workDir = join(tmpdir(), `codaSelfBuild-${version}`);
 rmSync(workDir, { recursive: true, force: true });
@@ -105,20 +107,20 @@ async function buildWindows() {
   const scriptPath = join(workDir, "winBuild.ps1");
   // PowerShell 5 按系统代码页读无 BOM 的脚本，中文提示会乱码，写入 UTF-8 BOM。
   writeAtomicSync(scriptPath, `\uFEFF${script}\r\n`);
-  scp(bundle, `Windows 构建机:${winHome.replace(/\\/g, "/")}/coda.bundle`);
-  scp(scriptPath, `Windows 构建机:${winHome.replace(/\\/g, "/")}/codaBuild.ps1`);
-  ssh("Windows 构建机", `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`);
+  await scp(bundle, `Windows 构建机:${winHome.replace(/\\/g, "/")}/coda.bundle`);
+  await scp(scriptPath, `Windows 构建机:${winHome.replace(/\\/g, "/")}/codaBuild.ps1`);
+  await ssh("Windows 构建机", `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`);
   const directory = join(releasesRoot, "windowsX64", version);
   mkdirSync(directory, { recursive: true });
-  scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/build/desktop/releases/${version}/*`, directory);
+  await scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/build/desktop/releases/${version}/*`, directory);
 }
 
 // Linux：在 Linux 构建机 用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
 async function buildLinux() {
   const env = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `-e ${key}='${value.replace(/'/g, "'\\''")}'`).join(" ");
   const output = `build/desktop/releases/linuxX64/${version}`;
-  scp(bundle, "Linux 构建机:/tmp/coda.bundle");
-  ssh("Linux 构建机", [
+  await scp(bundle, "Linux 构建机:/tmp/coda.bundle");
+  await ssh("Linux 构建机", [
     "set -euo pipefail",
     `cd ${linuxRepo}`,
     `git fetch /tmp/coda.bundle 'refs/tags/v${version}:refs/tags/v${version}' --force`,
@@ -130,7 +132,7 @@ async function buildLinux() {
   ].join(" && "));
   const directory = join(releasesRoot, "linuxX64", version);
   mkdirSync(directory, { recursive: true });
-  scp("-r", `Linux 构建机:${linuxRepo}/${output}/*`, directory);
+  await scp("-r", `Linux 构建机:${linuxRepo}/${output}/*`, directory);
 }
 
 const builders: Record<TargetName, () => Promise<void>> = {
