@@ -195,3 +195,18 @@ export function botLook(file: string) {
   for (const char of file) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   return { color: hash % 12, shape: (hash >>> 4) % 5 };
 }
+
+// 形象头像的发色（取自 assets 下各头像 SVG 的主色），给卡面铺一层淡色；默认 Coda 用 codaAvatar。
+const avatarColors: Record<string, string> = {
+  codaAvatar: "#D3D2D7", creamYellowShortHair: "#ECDDB8", iceBlueSideBraid: "#BBDEE1", lavenderPonytail: "#D4C6EE",
+  lilacSingleBun: "#E0C0D8", mintDoubleBuns: "#C6E4DA", peachHimeCut: "#F3CDC0", periwinkleLowTwintails: "#C3CBED",
+  pinkShortHair: "#ECC2D1", silverBlueCurlyHair: "#CAD6E9", skyBlueWavyHair: "#C0D7F0",
+};
+
+// 卡面淡色跟着头像走：形象头像用发色，色块头像用色块色；群聊取第一位成员。
+export function botTint(file: string): string {
+  const bot = findBot(file);
+  if (bot?.members?.length) return botTint(bot.members[0]);
+  const color = avatarColors[bot?.isDefault ? "codaAvatar" : bot?.avatar ?? ""];
+  return color ?? `var(--uiNode${botLook(file).color}Mid)`;
+}
