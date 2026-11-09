@@ -4,7 +4,7 @@ import { findVideoChannelAdapter } from "./videoChannels";
 import type { reasoningLevelsSchema } from "./catalog";
 
 export type UpstreamCompatCatalogEntry =
-  | { id: string; label: string; type: "text"; protocol: "openaiChatCompletions"; streaming: boolean; toolCalls: boolean; contextWindow: number; maxOutputTokens: number; reasoningLevels?: z.infer<typeof reasoningLevelsSchema> }
+  | { id: string; label: string; type: "text"; protocol: "openaiChatCompletions"; streaming: boolean; toolCalls: boolean; contextWindow?: number; maxOutputTokens: number; reasoningLevels?: z.infer<typeof reasoningLevelsSchema> }
   | (Omit<CompatModelSpec, "modelId" | "mode"> & { id: string; label: string; modes?: CompatModelSpec["mode"] });
 
 export const fixedCanonicalPorts = {
@@ -165,7 +165,7 @@ export function resolveUpstreamCompatModel(modelId: string, metadata?: { categor
       imageRatios: ["1:1", "3:2", "2:3"],
     };
   }
-  return { id, label: id, type: "text", protocol: "openaiChatCompletions", streaming: true, toolCalls: true, contextWindow: 262144, maxOutputTokens: 32768 };
+  return { id, label: id, type: "text", protocol: "openaiChatCompletions", streaming: true, toolCalls: true, maxOutputTokens: 32768 };
 }
 
 export function getOfficialEndpoints(vendor: MediaVendorFamily, style: EndpointStyle = "auto"): readonly OfficialEndpointSpec[] {

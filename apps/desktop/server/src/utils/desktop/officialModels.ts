@@ -13,7 +13,7 @@ import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
 import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 
-// “上上游”：pi-ai 随包的官方供应商模型目录。同一模型在各聚合平台的档位常不一致，只取官方供应商，排在前面的优先。
+// “上上游”：pi-ai 随包的官方供应商模型目录。同一模型在各聚合平台的档位与上下文常不一致，只取官方供应商，排在前面的优先。
 // ACT: 按模型 ID（不区分大小写，或去掉 vendor/ 前缀后）精确匹配，不做模糊匹配；目录随 pi-ai 升级更新。
 const officialCatalogs: Record<string, Model<never>>[] = [
   OPENAI_MODELS, OPENAI_CODEX_MODELS, ANTHROPIC_MODELS, GOOGLE_MODELS, DEEPSEEK_MODELS, XAI_MODELS, MISTRAL_MODELS,
@@ -31,22 +31,35 @@ function supportedLevels(model: Model<never>): ThinkingLevel[] {
   });
 }
 
-let index: Map<string, ThinkingLevel[]> | undefined;
+let index: Map<string, Model<never>> | undefined;
 
-function buildIndex() {
-  const map = new Map<string, ThinkingLevel[]>();
-  for (const catalog of officialCatalogs) {
-    for (const model of Object.values(catalog)) {
-      const key = model.id.toLowerCase();
-      if (!map.has(key)) map.set(key, supportedLevels(model));
+function findOfficialModel(modelId: string) {
+  if (!index) {
+    index = new Map();
+    for (const catalog of officialCatalogs) {
+      for (const model of Object.values(catalog)) {
+        const key = model.id.toLowerCase();
+        if (!index.has(key)) index.set(key, model);
+      }
     }
   }
-  return map;
+  const id = modelId.trim().toLowerCase();
+  return index.get(id) ?? index.get(id.slice(id.lastIndexOf("/") + 1));
 }
 
 // 官方目录里查不到时返回 undefined，由调用方回退到通用档位。
 export function officialThinkingLevels(modelId: string): ThinkingLevel[] | undefined {
-  index ??= buildIndex();
-  const id = modelId.trim().toLowerCase();
-  return index.get(id) ?? index.get(id.slice(id.lastIndexOf("/") + 1));
+  const model = findOfficialModel(modelId);
+  return model && supportedLevels(model);
+}
+
+// 官方声明的最大上下文与最大输出；查不到时返回 undefined，由调用方回退到通用默认值。
+export function officialContextWindow(modelId: string): number | undefined {
+  const value = findOfficialModel(modelId)?.contextWindow;
+  return value && value > 0 ? value : undefined;
+}
+
+export function officialMaxOutputTokens(modelId: string): number | undefined {
+  const value = findOfficialModel(modelId)?.maxTokens;
+  return value && value > 0 ? value : undefined;
 }
