@@ -9,7 +9,7 @@
 | `id` | `"ext-image"` |
 | 包名 | `@coda/ext-image` |
 | `displayName` | `"图片"` |
-| `version` | `"0.1.0"`（取自 `package.json`） |
+| `version` | `"0.0.1"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |

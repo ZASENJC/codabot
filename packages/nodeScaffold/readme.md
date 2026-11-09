@@ -455,7 +455,7 @@ server 从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/no
 ```json
 {
   "name": "@coda/node-example",
-  "version": "2.0.0",
+  "version": "0.0.1",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -484,12 +484,12 @@ export default createNodeConfig({
 构建后写入 `build/nodes/exampleNode.umd.js` 首行的元数据格式：
 
 ```js
-/*! codaNode:{"schemaVersion":1,"type":"node","apiVersion":1,"displayName":"示例节点","description":"示例节点功能说明","version":"2.0.0","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例节点\n...","environments":["desktop","web"],"configRules":[]} */
+/*! codaNode:{"schemaVersion":1,"type":"node","apiVersion":1,"displayName":"示例节点","description":"示例节点功能说明","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例节点\n...","environments":["desktop","web"],"configRules":[]} */
 ```
 
 `name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。
 
-版本和许可证由每个节点子包的 `package.json`（`version` 与可选 `license`）维护，例如 `"version": "2.0.0"`、`"license": "MIT"`，发布新版本时修改该字段，无需在 Vite 配置重复填写。构建要求 `version` 为严格 SemVer 2.0.0，并监听 `package.json` 与 `readme.md` 的变化。
+版本和许可证由每个节点子包的 `package.json`（`version` 与可选 `license`）维护，例如 `"version": "0.0.1"`、`"license": "MIT"`，发布新版本时修改该字段，无需在 Vite 配置重复填写。构建要求 `version` 为严格 SemVer 2.0.0，并监听 `package.json` 与 `readme.md` 的变化。
 
 构建通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 与 `pluginHeader("node", metadata)` 把 `schemaVersion: 1`、`type: "node"`、`apiVersion: 1`、`displayName`、`description`、`version`、`author`、`repository`、`license`、`readme`、`environments` 和 `configRules` 写入 UMD 第一行的 `/*! codaNode:<JSON> */` 注释，无需额外清单文件。服务端通过 `@coda/server-kit/plugins` 的 `parseNodeMetadata` 只解析首行 JSON，不执行节点代码，且不做无头部或旧版格式兼容层：缺少或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 会直接报错（HTTP `400`），在已安装列表中写入 `loadError`。非强制安装同名节点时要求新版本严格高于已安装版本，否则返回 HTTP `409`。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
 

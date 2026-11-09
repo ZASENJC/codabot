@@ -9,7 +9,7 @@
 | `id` | `"ext-txt"` |
 | 包名 | `@coda/ext-txt` |
 | `displayName` | `"文本编辑器"` |
-| `version` | `"0.1.0"`（取自 `package.json`） |
+| `version` | `"0.0.1"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |

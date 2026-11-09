@@ -9,7 +9,7 @@
 | `id` | `"ext-media"` |
 | 包名 | `@coda/ext-media` |
 | `displayName` | `"音视频"` |
-| `version` | `"0.1.0"`（取自 `package.json`） |
+| `version` | `"0.0.1"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |

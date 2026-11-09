@@ -2,7 +2,7 @@
 name: episodeWorkflow
 description: 融合编剧方法、12 类叙事技法、11 种美术风格及资产、分镜、图像和视频提示词知识，将小说或剧本逐阶段制作并确认。统一维护剧本工作台、资产工作台和每集制作工作台；用于分集制作或续作，讨论或编辑技能本身时不启动制作。
 metadata:
-  version: "1.1.0"
+  version: "0.0.1"
   displayName: 分集制作流程
   author: Coda Bot
   repository: https://github.com/ZASENJC/codabot

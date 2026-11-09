@@ -35,7 +35,7 @@ await createTeamConfig(import.meta.url, {
 ```json
 {
   "name": "@coda/team-storyboard",
-  "version": "2.0.0",
+  "version": "0.0.1",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -53,7 +53,7 @@ await createTeamConfig(import.meta.url, {
   "name": "storyboardTeam",
   "displayName": "分镜创作团队",
   "description": "由导演统筹编写与审阅成员，根据已有故事和约束整理可审阅的文字分镜方案。",
-  "version": "2.0.0",
+  "version": "0.0.1",
   "author": "Coda Bot",
   "repository": "https://github.com/ZASENJC/codabot",
   "license": "MIT",

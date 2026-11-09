@@ -15,7 +15,7 @@
 ```json
 {
   "name": "@coda/tool-example",
-  "version": "1.0.0",
+  "version": "0.0.1",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -53,7 +53,7 @@ await createToolConfig({
 构建后写入 `build/tools/exampleTool.tool.js` 首行的元数据格式：
 
 ```js
-/*! codaTool:{"schemaVersion":1,"type":"tool","apiVersion":1,"displayName":"示例工具","description":"在桌面后端执行示例操作并返回结构化结果。","version":"1.0.0","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例工具\n...","name":"exampleTool","prompt":"使用 exampleTool 执行示例任务。","components":["exampleTool"],"configComponent":true,"configRules":[{"type":"input","field":"apiKey","title":"API Key","value":"","sensitive":true,"props":{"type":"password","showPassword":true}}]} */
+/*! codaTool:{"schemaVersion":1,"type":"tool","apiVersion":1,"displayName":"示例工具","description":"在桌面后端执行示例操作并返回结构化结果。","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例工具\n...","name":"exampleTool","prompt":"使用 exampleTool 执行示例任务。","components":["exampleTool"],"configComponent":true,"configRules":[{"type":"input","field":"apiKey","title":"API Key","value":"","sensitive":true,"props":{"type":"password","showPassword":true}}]} */
 ```
 
 在工具包目录执行 `bun run build`，只输出 `build/tools/<name>.tool.js`。开发时在根目录执行 `bun run dev:plugins`，或以 `NODE_ENV=dev` 构建工具，才复制同步到 `data/tools/`。Pi 工具构造函数由宿主的 `context.sdk` 注入；`zod` 由 Server 共享，其余运行依赖随插件打包。单包构建保留其他工具的已有产物。
