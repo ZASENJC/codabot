@@ -205,17 +205,13 @@ SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web �
 - 出站传输按 HTTP 状态判定重定向：拒绝除 `304` 外的全部 `3xx`，不跟随任何 `Location` 地址；`2xx` 附带的 `Location` 是资源位置元数据，不作为重定向拒绝或另行请求，也不透传给图片调用方。
 - 错误格式采用 OpenAI 兼容的 `{ error: { type, code, message } }`，状态码语义沿用第 10 节。图片 5xx 日志带已校验的请求 ID，并以 `upstream_redirect_rejected`、`upstream_response_too_large`、`media_origin_not_allowed`、`invalid_image_json`、`invalid_image_content` 等固定错误码区分原因，不记录图片正文、提示词、下载签名或凭据；结果未知仍不自动重发。
 
-2026-10-31 生图修复实测：在 Linux 构建机 更新 SSO 后，从现有桌面 APP 通过 siteA 调用 `gpt-image-2.5`，请求 `ce930cda-c7d4-4f02-9a04-8898c01a357b` 在网关约 18 秒后记为 `succeeded`，桌面收到 200 并显示图片；生成 PNG 为 1024×1536、约 2.9 MiB，已核对本地落盘与系统图片解码。本次已验证 Base64 链路，未验证 URL 下载链路；原两笔失败请求无响应正文留存，仍保持 `unknown`，没有重写历史状态或自动重发。
-
-2026-11-01 音乐恢复实测：原 `music-v6mini-generate-2` 任务的两段音频和两张封面均来自 AITREEZ 的 HTTPS 来源。Linux 构建机 SSO 配置该精确下载来源，并支持同账号以当前站点会话查询原任务后，桌面执行原任务恢复，本地任务记录为 `succeeded`，四项产物已落盘；未重发音乐生成。旧版节点需手动查询状态后显示两首音频；新版自动跟踪的桌面界面仍需验证。
-
 ### 7.1 音乐伙伴授权
 
 - 音乐伙伴 OAuth 从工作台迁入 SSO，作为站点租户的上游能力；回调地址改为 `${CODA_SSO_ORIGIN}/api/sso/music/connection/callback`，需在站点重新登记。
 - 绑定的上游账号必须与当前 SSO 用户的 `issuer + subject` 一致；伙伴会话密封存于 SSO。
 - 历史伙伴音乐任务仍只查不重发；伙伴专用的来源上传与作品引用继续不对新任务开放（沿用现有规则）。
 - coda 租户的音乐生成只经渠道号池，不使用伙伴授权。
-- 站点租户的生成请求由网关以 SSO 密封保存并自动刷新的站点登录 access token 直接调用站点 `/v1`（上游 `上游合作站点` 的 `authenticateDashboardRelay` 将非 `sk-` 令牌按登录令牌中继），不签发站点 `sk-` 令牌。跳转登录的站点（siteB）例外：因站点 `/v1` 仅接受 `sk-` 令牌，网关使用凭据桥接返回的站点系统 `accessToken` 经 `/api/token` 按模型主分组（`modelMetadata.group`）查找可用 `sk-` 令牌或自动创建 `coda:<group>` 令牌（令牌达上限时更新已有 `coda` 令牌分组）调用站点 `/v1` 与任务查询。提交时以 `X-Coda-Group` 指定权益展示与计价所用的主分组（`modelMetadata.group`），分组名可能含非 ASCII 字符，值经 `encodeURIComponent` 编码，站点按 URL 解码；未指定分组且用户有多个可用分组时站点走 `auto`，2026-11-03 实测被拒（403 `access_denied`）。任务查询不传分组。编码分组头需站点部署含解码的版本后才生效，端到端调用尚未验证。2026-11-03 实测线上 aitreez.com（v4.0.59）尚未部署解码（上游合作站点 `741cf756e` 仅在本地）：ASCII 分组名可正常选组，中文分组名（如 `生图专用`、`视频分组`、`音乐分组`，覆盖站点约 153/178 个模型）编码后被拒（403 `token_group_invalid`），站点租户生图、视频、音乐因此全部失败；原始 UTF-8 头站点可识别，但 Bun `fetch` 不允许非 ASCII 头值，网关无法改用。`gpt-5.5` 的主分组 `GPT-Plus` 另返回 500 `get_channel_failed`，属站点渠道配置。同步请求被上游拒绝时，网关记录上游状态、错误码与 `x-oneapi-request-id`。
+- 站点租户的生成请求由网关以 SSO 密封保存并自动刷新的站点登录 access token 直接调用站点 `/v1`（上游 `上游合作站点` 的 `authenticateDashboardRelay` 将非 `sk-` 令牌按登录令牌中继），不签发站点 `sk-` 令牌。跳转登录的站点（siteB）例外：因站点 `/v1` 仅接受 `sk-` 令牌，网关使用凭据桥接返回的站点系统 `accessToken` 经 `/api/token` 按模型主分组（`modelMetadata.group`）查找可用 `sk-` 令牌或自动创建 `coda:<group>` 令牌（令牌达上限时更新已有 `coda` 令牌分组）调用站点 `/v1` 与任务查询。提交时以 `X-Coda-Group` 指定权益展示与计价所用的主分组（`modelMetadata.group`），分组名可能含非 ASCII 字符，值经 `encodeURIComponent` 编码，站点按 URL 解码；未指定分组且用户有多个可用分组时站点走 `auto`，2026-11-03 实测被拒（403 `access_denied`）。任务查询不传分组。编码分组头需站点部署含解码的版本后才生效，端到端调用尚未验证（2026-11-03 线上实测记录见[归档](./archive/legacyRecords.md#cloud-sso-实测记录)）。同步请求被上游拒绝时，网关记录上游状态、错误码与 `x-oneapi-request-id`。
 - 已绑定上游任务的站点租户用户主动查询时，SSO 可使用当前有效会话的站点凭据查询原任务；必须核对 SSO 用户、租户、上游 issuer 与 subject 均与任务绑定一致，不改变任务归属或重新提交。非终态任务以原密封任务为条件原子更新密封凭据并恢复对账调度；后台只使用密封保存且尚未过期的查询凭据。后台领取时记录数据库行版本，查询结果仅在该版本未变化时写入，包括运行状态、异常及终态结算；竞争导致版本不符时丢弃旧结果，主动查询返回 409 供调用方重新查询。
 - 新音乐任务按请求标识恢复边界（经上游 `上游合作站点` 源码核实）：上游仅在伙伴路由 `GET /api/partner/tone/v1/tasks?idempotency_key=...`（硬性要求 `X-Partner-Session` 与 S2S 签名，且幂等键作用域为 `client:<clientId>\0<key>`）提供只读反查，普通账号或渠道 Bearer Token（`POST /music/v1/tasks`）无任何只查不重发的按 `Idempotency-Key` 查询接口，而重发 `POST /music/v1/tasks` 在首次未建任务释放占位时会触发二次计费。因此：
   1. 当 SSO 已收到上游 `task_id` 并绑定到 `usage.sealedTask`（仅客户端到 SSO 丢失响应）时，`GET /v1/music/requests/:requestId` 返回绑定的网关 `task_id` 并驱动状态对账；
@@ -249,6 +245,7 @@ SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web �
 - 新库从空开始，不读取、不迁移现有 SQLite 身份数据与旧单站点数据。
 - 金额与积分用 `BIGINT`，时间用 `timestamptz`；私密字段（上游凭据、TOTP 密钥、渠道 Key、商户密钥、签名私钥）统一用 `CODA_SSO_SECRET` 密封；令牌只存 SHA-256 哈希；验证码与恢复码存以数据密钥按用途派生的 HMAC-SHA256（`h1:` 前缀），兼容校验旧哈希。
 - ACT：首期单实例部署，限流按用途分桶、进程内有界计数，满额时淘汰最早条目；IPv6 按 /64 聚合；以后多实例时改为 PostgreSQL 或共享缓存。
+- 网关突发保护（进程内，多实例时改为共享状态）：同一用户同时处理中的 `/v1` 请求最多 16 个（含流式响应，连接关闭即释放），超出返回 429 `too_many_concurrent_requests`；上游熔断按凭据计数（coda 为计费分组 + 渠道，站点租户为站点 + 上游用户），上游 429 按 `Retry-After` 冷却（最长 60 秒），连续 3 次 5xx、超时或连接失败后冷却 5 秒并逐次翻倍至 60 秒，任一非 5xx 响应清零。冷却期内不发送请求，按未派发释放预扣并返回 429 或 503。网关数据库连接池默认 20（`CODA_GATEWAY_DATABASE_POOL_MAX`，2–200），建连超时 10 秒。
 
 ## 10. HTTP 与错误语义
 
@@ -371,6 +368,7 @@ Android 首版只提供 Coda，与桌面共用本节账号存储与令牌机制�
 | `apps/sso/server` | `CODA_SSO_HOST` / `CODA_SSO_PORT` | 可选 | 监听地址与端口，默认 `0.0.0.0` / `3010` |
 | `apps/gateway` | `CODA_GATEWAY_HOST` / `CODA_GATEWAY_PORT` | 可选 | 网关监听地址与端口，默认 `0.0.0.0` / `3020`；其余变量与 SSO 共用：`CODA_SSO_SECRET`、`CODA_SSO_ORIGIN`、`CODA_SSO_TRUSTED_PROXIES`、站点 Origin/名称/模型声明与 `CODA_CLOUD_DOWNLOAD_ORIGINS` |
 | `apps/gateway` | `CODA_GATEWAY_DATABASE_URL` | 是 | 以 `codaGateway` 角色连接 SSO 数据库的连接串（§17.6）；不得复用 `CODA_SSO_DATABASE_URL`，超级用户、表所有者或能读取 SSO 私密列的角色会被拒绝启动 |
+| `apps/gateway` | `CODA_GATEWAY_DATABASE_POOL_MAX` | 否 | 网关数据库连接池上限，默认 20，取值 2–200；须小于 PostgreSQL `max_connections` 减去 SSO 占用 |
 | `apps/sso/server` | `CODA_SSO_TRUSTED_PROXIES` | 经代理部署时必填 | 逗号分隔的可信代理 IP 或 CIDR，缺省不信任转发头，禁止 `true`、主机名及 `/0` |
 | `apps/sso/server` | `CODA_SSO_DATABASE_URL` | 是 | PostgreSQL 连接串 |
 | `apps/sso/server` | `CODA_SSO_SECRET` | 是 | 64 位十六进制主密钥（32 字节），用于 AES-256-GCM 密封 |
@@ -527,23 +525,7 @@ ACT：网关仍持有主密钥以解封数据库存储密钥，签名私钥等 S
 
 ## 18. 已验证范围与未验证边界
 
-- 已验证范围：
-  - 构建使用 `gemini-4-argon` 生成实现，审查使用 `gpt-6-astra`；OIDC 生命周期、规格计价与账务锁、媒体恢复、音乐伙伴、支付、管理配置和独立部署的所提交静态审查范围均已有通过结论。工作台/SSO 解耦首轮静态审查指出旧 relay 阻断未覆盖后台调度与执行入口；修复后的复审请求收到 HTTP 429，尚未完成复审。临时 SQLite 手动验证覆盖了各一条 `queued` 和 `unknown` 音乐任务：启动后调度表为空，状态结果中的 `code` 为 409，手动恢复抛出状态 409；出站回调替身未被调用。这些结果不证明真实 HTTP 状态码或实际出站门控已验证。静态审查不替代下列未执行的功能验收。
-  - 全仓工作区包（含 `apps/sso/server`、`apps/sso/web`、`apps/desktop/server`、`apps/lite/web`、`apps/desktop/web`、`apps/desktop/shell`、`packages/identity`、`packages/music`、`packages/providers`、`packages/dshHarness` 等）的 `bun run typecheck` 通过；SSO 与工作台路由表已重新生成。
-  - `apps/sso/server`、`apps/sso/web`、`apps/lite/web`、`apps/desktop/server`、`apps/desktop/web`、`packages/dshHarness`、`packages/mcp`、`build:tools`、`build:ext` 生产构建通过。
-  - macOS Apple Silicon 完整桌面构建在显式将 Rustup 的 `~/.cargo/bin` 放到本次命令 `PATH` 首位、并设置 `CODA_DESKTOP_ACCOUNT_ORIGIN` 后通过，生成 DMG 和完整更新包。随后安装到本机 `~/Applications/Coda Bot.app`，真实窗口已显示项目首页及原有项目，本机首页返回 HTTP 200；指定生产测试地址的未登录账号状态接口返回 503。此结果不代表登录后功能通过。
-  - 本机独立 Docker Compose 项目 `codassotest` 已启动 SSO 与 PostgreSQL 16，绑定 `127.0.0.1:3310`，健康检查通过；状态、SSO 页面与 OIDC 发现文档返回 HTTP 200，未登录管理接口返回 401。该实例尚未配置真实邮件、Turnstile 或真实站点 B，公开注册保持关闭。
-  - 已在本机 Chromium 登录态下验证账户概览、钱包、安全页面及后台多个模块的 URL 切换；后台深链接刷新保持模块，浏览器前进后退、旧钱包返回地址和退出确认取消正常。排版整理后已复查桌面端用户、积分、模型、支付、账户概览与钱包页面，并在窄屏视口下核验账户页、后台折叠导航的呈现及表格横向滚动。未验证真实支付和一次性密钥弹窗的导航拦截；窄屏折叠菜单的展开交互尚未完成核验。
-  - 本机测试库已应用 `m014ChannelAccessToken`，`channels.sealedAccessToken` 已创建；Chromium 已核验五类侧栏、渠道访问令牌输入、渠道启用开关状态切换及注册配置弹层。真实 AITREEZ 访问令牌读取初次因本机代理将域名解析为 `198.18.0.0/15` fake-ip、触发 SSRF 保留地址拦截而返回 503；仅在本机测试 Compose 中为该域名设置 DoH 核实地址的精确映射后，真实目录预览成功返回 169 个模型、6 个大分类与 22 个计费分组，未放宽生产 SSRF 规则。模型价格与渠道绑定的最终写入未代替管理员执行。
-  - 解除音乐模型强制 `specs.music` 后，真实 AITREEZ 预览中的 `music-v6mini-mashup-3` 已恢复为可选择的自动配置项，按当前换算比例建议 378 积分/次；Coda 与站点音乐任务在缺少能力声明时使用统一 `musicInputSchema` 做协议校验，已有声明时继续兼容模型能力校验。未发起真实音乐生成或扣费。
-  - 为本机隔离测试库直接创建了一个邮箱验证状态仅供测试的 Coda Bot 管理员，通过实际 HTTP 接口验证密码登录、启用 TOTP、恢复码二次登录和管理员读取接口。密码、TOTP 密钥及剩余恢复码仅保存在本机受限权限文件；这些操作不代表真实邮箱注册或生产部署验收。
-  - `apps/sso/web` 登录、找回密码和不可用租户界面在真实 Chromium 浏览器中的渲染与交互核验；恢复码窗口改动后重新检查了登录和找回密码入口，未输入凭据。恢复码窗口本身仍待登录后验证。
-  - 使用独立临时数据目录，经真实宿主 HTTP 模块入口启动本机 DSH `0.2.0-rc.2`，已确认 `running=true`、未登录模型目录为空、导入本机凭据动作返回 403；这不等同于完整桌面 APP 或登录后生成验证。
-  - 在隔离的临时 PostgreSQL 16 容器与 `apps/sso/server` 实例上，以直接写入的测试账号执行了部分本机 HTTP 验证，容器已删除。观测结果包括：启用 TOTP 前管理接口返回 403、启用后取得 10 个恢复码；桌面客户端授权码及 PKCE 流程返回令牌；`codaGateway` 令牌访问账户权益接口返回 401、Cookie 权益返回中未包含 `specPricing`；图片规格错误为 400、余额不足为 402；无渠道时图片和视频预扣记录分别为 250、600 积分并进入 `released`；本地签名的 EZpay 成功通知及重放均返回 `success`，错误金额通知返回 `fail`，订单状态为 `disputed`；将会话到期时间手动提前后 Cookie 返回 401、刷新返回 200，重放旧刷新令牌返回 400，之后的网关访问返回 401。该验证使用本机写入的账号和自行构造的支付通知，未覆盖真实注册、第三方支付、实际付费生成、工作台 BFF 或 NewAPI OIDC 用户信息授权；最后一次脚本仅输出状态，未逐项断言错误代码、JWT 声明、账本笔数或积分有效期快照。
-  - 在隔离的临时 PostgreSQL 16 容器与本机 `apps/sso/server`、`apps/desktop/server`（工作台 BFF `createCloudIdentity`）上完成了 OIDC BFF 全链路实测（验证后已删除临时容器与临时 SQLite 目录）：修复了 `/oidc/introspect` 在客户端同时使用 HTTP Basic 与表单 `client_id` 时被 `strictObject` 拒绝的问题；实测确认 `beginLogin`、`completeCallback`、`commitCallback` 签发并保存 `profile.issuer="${ssoOrigin}/oidc"`、`profile.tenant="coda"` 的工作台会话，只读验签与写请求实时 `/oidc/introspect` 均通过，`gatewayAccessToken` 换取 `aud="codaGateway"` 令牌并调用 SSO `/v1/models` 返回 200，桌面设备 `aud="codaWorkbench"` Bearer 经 `authenticateBearer` 实时核验通过，工作台 `logout` 调用 `/oidc/revoke` 撤销会话后原桌面 Bearer 再次核验立即返回 401。
-  - 在隔离的临时 PostgreSQL 16 容器与本机 `apps/sso/server` 实例上完成了 `newApiSiteA` OIDC 授权与受众隔离实测（验证后已删除临时容器）：首次 `GET /oidc/authorize` 返回 302 跳转至 `?mode=consent` 同意页，`POST /api/sso/oidc/consent` 批准后签发授权码，`POST /oidc/token`（HTTP Basic 客户端认证 + PKCE `S256`）返回 `aud="oidcUserinfo"`、`azp="newApiSiteA"`、`tenant="coda"` 的 ES256 Access Token 与 ID Token 且不签发 `refresh_token`；该令牌调用 `GET /oidc/userinfo` 返回 200（`sub` 为 coda 用户内部 UUID，`tenant="coda"`），调用 `/v1/models` 与 `/api/sso/account/entitlement` 均返回 401，`newApiSiteA` 调用 `/oidc/introspect` 返回 403，请求 `coda.gateway` scope 返回 400。
-  - 网关修复了 Zod v4 下禁用倍率字段缺少 `.optional()` 导致普通生成请求被拒的问题。独立 PostgreSQL 16 与本机 SSO 实测：图像请求的顶层 `best_of`、`options.num_outputs`、`metadata.batch_size` 和数组形式的 `options` 均返回 400 `invalid_request` 且没有创建预扣；正常规格请求进入预扣，无渠道时返回 503。该验证未覆盖其他生成协议，也未向真实上游派发。
-  - 按 `docs/archive/ssoRemediationPlan.md` 完成 P0 与 W1–W5 整改：`packages/identity`、`apps/sso/server`、`apps/sso/web`、`apps/desktop/server` 的 `bun run typecheck` 与生产构建（`build:cloudSso`、`apps/sso/web build`）通过，路由表校验无变更。隔离数据库下的 `m015SsoIndexes.sql` 迁移执行、未知同步用量人工处置、TOTP 跨挑战限流、流式断连结算与站点上游并行调用仍属静态与编译验证，尚未在真实上游或浏览器环境逐项实测。
+- 已验证范围：OIDC 生命周期、计价与账务锁、媒体恢复、音乐伙伴、支付、管理配置与独立部署已完成静态审查、类型检查、生产构建，以及隔离 PostgreSQL 16 上的本机 HTTP 与浏览器实测；逐项记录见[归档](./archive/legacyRecords.md#cloud-sso-实测记录)。
 - 未验证边界（不宣称为已通过）：
   - 桌面构建首次因 Homebrew Rust 缺少 `wasm32-unknown-unknown` 报 `E0463`，后经用户授权指定已安装该目标的 Rustup 工具链构建成功。已验证隔离数据目录下的进程启动和本机首页响应；最终安装、页面显示、交互及登录后的功能仍需验证。
   - 未连接真实 Resend、Turnstile、EZpay 生产商户或付费模型/音乐上游执行真实扣费、发信或在线支付回调。
