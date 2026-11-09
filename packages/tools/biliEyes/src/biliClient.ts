@@ -431,35 +431,39 @@ export class BiliClient {
     items: BiliVideoCardItem[];
   }> {
     const limit = Math.min(Math.max(count ?? this.config.defaultCount, 1), 30);
-    const hasCookie = (await loginStatus(this.config.cookie, this.config.userAgent, signal)).phase === "ready";
+    let hasCookie = false;
 
-    if (hasCookie) {
+    if (this.config.cookie.trim()) {
       try {
-        const signedParams = await this.signWbiParams({
-          ps: Math.min(limit, 20),
-          fresh_type: 4,
-          feed_version: "V8",
-        }, signal);
-        const res = await this.requestJson<{ item?: Array<Record<string, unknown>> }>(
-          "/x/web-interface/wbi/index/top/feed/rcmd",
-          signedParams,
-          { includeCookie: true, signal },
-        );
-        const rawItems = res.data?.item ?? [];
-        if (res.code === 0 && rawItems.length > 0) {
-          const items = rawItems
-            .filter(item => Boolean(item.bvid))
-            .slice(0, limit)
-            .map(mapRawVideoCard);
-          if (items.length > 0) {
-            return {
-              source: "personalizedFeed",
-              authenticated: true,
-              items,
-            };
+        hasCookie = (await loginStatus(this.config.cookie, this.config.userAgent, signal)).phase === "ready";
+        if (hasCookie) {
+          const signedParams = await this.signWbiParams({
+            ps: Math.min(limit, 20),
+            fresh_type: 4,
+            feed_version: "V8",
+          }, signal);
+          const res = await this.requestJson<{ item?: Array<Record<string, unknown>> }>(
+            "/x/web-interface/wbi/index/top/feed/rcmd",
+            signedParams,
+            { includeCookie: true, signal },
+          );
+          const rawItems = res.data?.item ?? [];
+          if (res.code === 0 && rawItems.length > 0) {
+            const items = rawItems
+              .filter(item => Boolean(item.bvid))
+              .slice(0, limit)
+              .map(mapRawVideoCard);
+            if (items.length > 0) {
+              return {
+                source: "personalizedFeed",
+                authenticated: true,
+                items,
+              };
+            }
           }
         }
       } catch {
+        signal?.throwIfAborted();
         // 个性化推荐流请求失败时自动回退到全站热门
       }
     }
