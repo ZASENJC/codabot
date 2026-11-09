@@ -205,16 +205,13 @@ export function botTint(file: string): string {
   return color ?? `var(--uiNode${botLook(file).color}Mid)`;
 }
 
-// 头像表情跟着对话状态：回复中沉思，刚回完（2 分钟内）微笑，久未对话（30 分钟以上）睡觉，其余平静。
+// 头像表情跟着对话状态：默认平静，回复中沉思，刚回完（2 分钟内）微笑。睡觉表情已支持，暂不按空闲时长自动切换。
 export type BotMood = "calm" | "smile" | "think" | "sleep";
 const smileWindowMs = 2 * 60_000;
-const sleepAfterMs = 30 * 60_000;
 export const moodClock = ref(Date.now());
 setInterval(() => { moodClock.value = Date.now(); }, 30_000);
 
 export function botMood(bot: Pick<BotSummary, "running" | "modified">): BotMood {
   if (bot.running) return "think";
-  const idle = moodClock.value - Date.parse(bot.modified);
-  if (idle < smileWindowMs) return "smile";
-  return idle > sleepAfterMs ? "sleep" : "calm";
+  return moodClock.value - Date.parse(bot.modified) < smileWindowMs ? "smile" : "calm";
 }
