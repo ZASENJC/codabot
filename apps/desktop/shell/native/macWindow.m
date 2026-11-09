@@ -5,6 +5,7 @@
 static NSEvent *lastMouseDownEvent = nil;
 static id mouseDownMonitor = nil;
 static __weak NSWindow *trackedWindow = nil;
+static __weak NSWindow *trackedOverlayWindow = nil;
 static void (*originalSetFrameOrigin)(id, SEL, NSPoint) = NULL;
 static void (*stopWindowMoveFn)(void) = NULL;
 static BOOL isSwizzled = NO;
@@ -12,7 +13,7 @@ static BOOL isSwizzled = NO;
 static void codaSetFrameOrigin(id self, SEL cmd, NSPoint newOrigin) {
   NSEvent *current = [NSApp currentEvent];
   if (
-    self == trackedWindow &&
+    (self == trackedWindow || self == trackedOverlayWindow) &&
     lastMouseDownEvent &&
     [lastMouseDownEvent window] == self &&
     current &&
@@ -86,7 +87,7 @@ void configureMacWindow(void *windowPtr, double minWidth, double minHeight) {
     if (!mouseDownMonitor) {
       mouseDownMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
                                                                handler:^NSEvent *(NSEvent *event) {
-        if ([event window] == trackedWindow) {
+        if ([event window] == trackedWindow || [event window] == trackedOverlayWindow) {
           lastMouseDownEvent = event;
         }
         return event;
@@ -128,5 +129,58 @@ void performMacTitlebarDoubleClick(void *windowPtr) {
     } else {
       [window performZoom:nil];
     }
+  });
+}
+
+static void applyClearWebViewBackground(NSView *view) {
+  if (!view) return;
+  @try {
+    [view setWantsLayer:YES];
+    if (view.layer) {
+      view.layer.backgroundColor = [[NSColor clearColor] CGColor];
+    }
+    if ([view respondsToSelector:NSSelectorFromString(@"_setDrawsBackground:")] ||
+        [view respondsToSelector:NSSelectorFromString(@"setDrawsBackground:")]) {
+      [view setValue:@NO forKey:@"drawsBackground"];
+    }
+  } @catch (NSException *exception) {
+  }
+  for (NSView *subview in [view subviews]) {
+    applyClearWebViewBackground(subview);
+  }
+}
+
+void configureMacOverlayWindow(void *windowPtr) {
+  if (!windowPtr) return;
+  NSWindow *window = (__bridge NSWindow *)windowPtr;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    trackedOverlayWindow = window;
+    [window setOpaque:NO];
+    [window setBackgroundColor:[NSColor clearColor]];
+    [window setHasShadow:NO];
+    [window setTitleVisibility:NSWindowTitleHidden];
+    [window setTitlebarAppearsTransparent:YES];
+    [[window standardWindowButton:NSWindowCloseButton] setHidden:YES];
+    [[window standardWindowButton:NSWindowMiniaturizeButton] setHidden:YES];
+    [[window standardWindowButton:NSWindowZoomButton] setHidden:YES];
+    [window setLevel:NSFloatingWindowLevel];
+    NSWindowCollectionBehavior behavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+    [window setCollectionBehavior:behavior];
+    if ([window contentView]) {
+      applyClearWebViewBackground([window contentView]);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+      [[window standardWindowButton:NSWindowCloseButton] setHidden:YES];
+      [[window standardWindowButton:NSWindowMiniaturizeButton] setHidden:YES];
+      [[window standardWindowButton:NSWindowZoomButton] setHidden:YES];
+      if ([window contentView]) {
+        applyClearWebViewBackground([window contentView]);
+      }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+      if ([window contentView]) {
+        applyClearWebViewBackground([window contentView]);
+      }
+    });
   });
 }

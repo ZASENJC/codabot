@@ -11,7 +11,7 @@ export interface QqConnectionStatus {
   account?: { id: string; nickname: string };
 }
 
-export interface QqOnebotConfig {
+export type QqOnebotConfig = {
   connectionSource: ConnectionSource;
   mode: ConnectionMode;
   wsUrl: string;
@@ -20,7 +20,7 @@ export interface QqOnebotConfig {
   longMessageThreshold: number;
   redactSecrets: boolean;
   readOnly: boolean;
-}
+};
 
 export interface OnebotSegment {
   type: string;

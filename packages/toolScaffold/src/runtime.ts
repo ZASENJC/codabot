@@ -89,12 +89,15 @@ export interface QuestionField {
   required?: boolean;
   options?: string[];
   placeholder?: string;
+  defaultValue?: string | number | boolean | string[];
 }
 
 export interface QuestionRequest {
   title: string;
   question: string;
   options?: string[];
+  multiple?: boolean;
+  defaultValue?: string[];
   fields?: QuestionField[];
   // 跨设备转发授权时展示电脑上实际工具的参数，不能据此扩展授权。
   toolArgs?: Record<string, unknown>;

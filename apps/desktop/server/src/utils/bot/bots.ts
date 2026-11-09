@@ -70,7 +70,7 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     const preset = getBotPreset(meta?.preset);
     bots.push({
       file, storeId: botStoreId(file), name: summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(getActiveAgentSession(path)),
-      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.avatar, preset: preset?.id, plugins: meta?.members ? undefined : meta?.plugins,
+      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: preset?.avatar ?? meta?.avatar, preset: preset?.id, plugins: meta?.members ? undefined : meta?.plugins,
     });
   }
   return bots.sort((left, right) => right.modified.localeCompare(left.modified));
