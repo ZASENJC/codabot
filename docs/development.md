@@ -78,7 +78,7 @@ git clone https://github.com/ZASENJC/codabot.git
 cd codabot
 bun install
 
-# 首次开发或修改插件后，构建节点和工具并同步到 data/
+# 首次开发或修改插件后，构建工具、节点、扩展与团队并同步到 data/
 bun run dev:plugins
 
 # 同时启动 Web 与业务 Server
@@ -560,23 +560,31 @@ Mac 发布目录增加 `macArm64/`，例如 `build/desktop/releases/macArm64/2.0
 
 ```text
 apps/
-  web/                 Vue 页面、设置、工作区与工作台
-  server/              业务接口与 Agent 运行时，桌面共享此服务
-  desktop/             Electrobun 入口、构建脚本与安装器
-  updateServer/        独立更新文件服务器与发布脚本
+  desktop/
+    web/               Vue 前端，桌面、Android、设备互联与线上 Web 共用
+    server/            本机业务接口、Agent 运行时与 Bot 宿主胶水
+    shell/             Electrobun 桌面外壳、构建脚本与安装器
+    mobile/            Android 客户端
+    updateServer/      独立更新文件服务器与发布脚本
+  lite/                线上 Web 工作台后端（server）、前端（web）与接力中继（relayWorker）
+  sso/                 三租户统一身份与计费（server、web）
+  gateway/             独立的 /v1 模型与计费网关
+  site/                官网静态站点
 packages/
-  i18n/                多语言字典、运行时与文案抽取
-  nodes/               内置工作台节点
-  nodeScaffold/        节点开发脚手架与运行时
-  tools/               Agent 工具插件
-  toolScaffold/        工具开发脚手架与运行时
-  providers/           服务端内部 NewAPI 文本与媒体协议
-  skills/              Markdown 技能及附属资料
+  contracts/           前后端共用类型、插件清单与工具调用契约
+  serverKit/           路由生成、响应、校验与插件清单解析
+  bot/                 Bot 本体人设、工具登记与权限审查
+  tools/ toolScaffold/ Agent 工具插件与脚手架
+  nodes/ nodeScaffold/ nodeShared/   工作台节点、脚手架与共用组件
+  ext/ extScaffold/    文档页文件扩展与脚手架
+  teams/ teamScaffold/ 团队与脚手架
+  skills/              内置技能
+  providers/ media/    服务端内部模型协议与媒体编排
   mcp/                 MCP 服务与协议适配
-  ffmpeg/              FFmpeg 能力
-docs/                  项目介绍译版、开发文档与图片
+  i18n/                多语言字典、运行时与文案抽取
+  其余                  音乐、语音识别、FFmpeg、身份与计费等，见 docs/readme.md 的包列表
+docs/                  开发文档、规范与版本记录（入口 docs/readme.md）
 build/                 构建产物
 data/                  本机运行数据，不提交到仓库
 ```
-
 ---

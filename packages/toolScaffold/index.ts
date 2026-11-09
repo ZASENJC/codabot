@@ -16,7 +16,7 @@ export interface ToolConfig {
   displayName: string;
   description: string;
   prompt?: string;
-  author: string;
+  author?: string;
   repository?: string;
   configRules?: Rule[];
   components?: Record<string, string>;
