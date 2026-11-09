@@ -4,13 +4,29 @@
 
 每个工具包包含：
 
-- `build.ts`：调用 `createToolConfig(config, import.meta.url)`，声明 `name`、`displayName`、`description`（必填，最多 4000 个字符）、`author`、可选 `repository`（无凭据的 `https://` 地址，最多 2048 个字符）、可选工具包提示词 `prompt`（最多 20000 个字符）与 form-create 的纯 JSON 配置规则 `configRules`（最多 100 项）。工具只在桌面后端运行，不能声明 `environments`（清单解析固定为 `["desktop"]`）。
+- `build.ts`：调用 `createToolConfig(config, import.meta.url)`，声明 `name`、`displayName`、`description`（必填，最多 4000 个字符）、可选 `author`（缺省为空字符串，最多 100 个字符）、可选 `repository`（无凭据的 `https://` 地址，最多 2048 个字符）、可选工具包提示词 `prompt`（最多 20000 个字符）、form-create 的纯 JSON 配置规则 `configRules`（最多 100 项），以及可选的对话组件映射 `components` 与配置面板组件 `configComponent`。工具只在桌面后端运行，不能声明 `environments`（清单解析固定为 `["desktop"]`）。
 - 可选的 `readme.md`：构建时自动读取并嵌入首行元数据的 `readme`，无需在 `build.ts` 配置；缺失时为空字符串，最多 200000 个字符。
 - `src/index.ts`：默认导出 `ToolPlugin`，实现 `validateConfig` 与 `createTools`。
 - 可选的 Vue 组件：通过 `components: { askUser: "src/questionCard.vue" }` 声明工具名到组件入口的映射；一个工具包可提供多个组件。
 - `package.json` 与 `tsconfig.json`：声明自身依赖及构建、类型检查命令。构建器自动读取工具子包的 `package.json.version` 与 `package.json.license` 并通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 严格校验后嵌入元数据：`version` 必须是严格 SemVer 2.0.0（最多 100 个字符），`license` 最多 64 个字符，不在 `build.ts` 重复配置；发布更新时修改 `package.json.version`。
 
-以脚手架源码（`packages/toolScaffold/index.ts` 与 `src/runtime.ts`）为准，可通过校验的 `package.json`、`build.ts` 与产物首行清单示例如下（旧 `github` 字段已移除、不兼容）：
+## 最小可运行模板
+
+以脚手架源码（`packages/toolScaffold/index.ts` 与 `src/runtime.ts`）和现有工具（纯服务端参考 `packages/tools/webFetch`，带 Vue 组件参考 `packages/tools/askUser`）为准。旧 `github` 字段已移除、不兼容。
+
+目录结构：
+
+```text
+packages/tools/exampleTool/
+  build.ts
+  package.json
+  tsconfig.json
+  readme.md          7 个章节，见 docs/pluginSpecification.md 第 11 节
+  src/index.ts       默认导出 ToolPlugin
+  src/exampleCard.vue    可选，对话卡片组件
+```
+
+纯服务端工具的 `package.json`（`typecheck` 用 `tsc`，`tsconfig.base.json` 已开启 `noEmit`）：
 
 ```json
 {
@@ -21,10 +37,95 @@
   "type": "module",
   "scripts": {
     "build": "bun build.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "zod": "^4.6.2"
+  },
+  "devDependencies": {
+    "@coda/tools-scaffold": "workspace:*"
   }
 }
 ```
+
+带 Vue 组件（`components` 或 `configComponent`）的工具改用 `vue-tsc`，并声明宿主提供的前端依赖：
+
+```json
+{
+  "name": "@coda/tool-example",
+  "version": "0.0.1",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.6.2"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.42",
+    "element-plus": "^2.14.5"
+  },
+  "devDependencies": {
+    "@coda/tools-scaffold": "workspace:*",
+    "typescript": "~6.0.3",
+    "vue-tsc": "^3.3.11"
+  }
+}
+```
+
+`tsconfig.json`（仓库根目录只有 `tsconfig.base.json`；纯服务端工具删去 `compilerOptions` 一行）：
+
+```json
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": { "lib": ["ESNext", "DOM"] },
+  "include": ["build.ts", "src"]
+}
+```
+
+`src/index.ts`：用 Zod 校验配置与参数，参数 Schema 用 `z.toJSONSchema(schema, { io: "input", target: "draft-07" })` 生成，`execute` 返回 `{ content, details }`：
+
+```ts
+import { z } from "zod";
+import type { ToolDefinition, ToolPlugin } from "@coda/tools-scaffold/runtime";
+
+const configSchema = z.object({
+  apiKey: z.string().default(""),
+}).strict();
+const argsSchema = z.object({
+  text: z.string().min(1).max(2000).describe("要处理的文本"),
+}).strict();
+
+const plugin: ToolPlugin = {
+  validateConfig: config => configSchema.parse(config),
+  createTools(context) {
+    const config = configSchema.parse(context.config);
+    const tool: ToolDefinition = {
+      name: "exampleTool",
+      label: "示例工具",
+      description: "处理一段文本并返回结果。",
+      promptSnippet: "需要处理文本时使用 exampleTool。",
+      parameters: z.toJSONSchema(argsSchema, { io: "input", target: "draft-07" }),
+      async execute(_id, params, signal) {
+        signal?.throwIfAborted();
+        const { text } = argsSchema.parse(params);
+        return {
+          content: [{ type: "text", text: `已处理：${text}` }],
+          details: { length: text.length, configured: config.apiKey !== "" },
+        };
+      },
+    };
+    return [tool];
+  },
+};
+
+export default plugin;
+```
+
+`ToolPlugin` 还可实现 `manage(action, input, context)`（配置面板的管理动作）与 `dispose()`（卸载或重载时释放连接）；`context` 可用能力见 `src/runtime.ts` 的 `ToolContext`。工具名（`ToolDefinition.name`）可与插件名不同，一个插件可返回多个工具。
 
 ```ts
 // build.ts
@@ -58,7 +159,9 @@ await createToolConfig({
 
 在工具包目录执行 `bun run build`，只输出 `build/tools/<name>.tool.js`。开发时在根目录执行 `bun run dev:plugins`，或以 `NODE_ENV=dev` 构建工具，才复制同步到 `data/tools/`。Pi 工具构造函数由宿主的 `context.sdk` 注入；`zod` 由 Server 共享，其余运行依赖随插件打包。单包构建保留其他工具的已有产物。
 
-`import { z } from "zod"` 无需修改：构建时将 `zod` 转为外部模块 `coda:tool-zod`，Server 在加载工具前通过 Bun 虚拟模块提供完整的 Zod 4 导出。仅共享精确的 `zod` 导入，子路径仍随工具打包。发布这些新产物时须同步更新 Server；旧版自带 Zod 的工具仍可加载。
+`import { z } from "zod"` 无需修改：构建时将 `zod` 转为外部模块 `coda:tool-zod`，Server 在加载工具前通过 Bun 虚拟模块提供完整的 Zod 4 导出。仅共享精确的 `zod` 导入，子路径仍随工具打包。共享 Zod 只影响运行时依赖，不影响清单校验：任何工具都必须带现行格式的首行清单才能加载。
+
+新增工具后还需完成宿主登记，清单见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 第 12 节。
 
 在仓库根目录运行 `bun run build:tools` 会清空 `build/tools` 后构建全部工具，不改动 `data/tools`；`dev:desktop` 会先执行 `dev:plugins` 同步开发产物。在“设置 → 插件管理”中安装 `.tool.js`、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。桌面启动时通过 `initializeBundled` 和 `data/tools/bundled.json` 哈希同步内置工具；用户卸载工具时会写入 `<name>.removed` 标记，后续启动和更新不会自动恢复已卸载的工具。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
 

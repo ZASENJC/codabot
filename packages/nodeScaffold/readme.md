@@ -429,8 +429,8 @@ bun run dev
 只构建或监听一个节点：
 
 ```powershell
-bun run --filter '@coda/node-image' build
-bun run --filter '@coda/node-image' dev
+bun run --cwd packages/nodes/imageNode build
+bun run --cwd packages/nodes/imageNode dev
 ```
 
 节点监听命令与根目录 `bun run dev` 分别在两个终端运行；修改源码后刷新宿主页面。默认构建只输出到根目录 `build/nodes`；`dev:plugins` 设置 `NODE_ENV=dev`，节点监听或 Vite `--mode development` 也会同步当前节点到 `data/nodes`。同步先写临时文件，再替换正式文件，避免服务读取到未写完的脚本；同步失败会报告构建错误。
@@ -447,7 +447,7 @@ server 从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/no
 ## 新增节点
 
 1. 参考 `packages/nodes/imageNode`，在尚不存在的目录（例如 `packages/nodes/exampleNode`）创建源码与配置，按新节点需求编写内容，修改 `package.json` 的包名，例如 `@coda/node-example`，并把 `vite.config.ts` 的节点名改为 `exampleNode`。
-2. 修改 `src/index.vue`，在这个子包的 `dependencies` 中声明自己使用的 UI 框架和第三方库。需要 Sass 或其它构建插件时，加入该子包的 `devDependencies`。
+2. 修改 `src/index.vue`。宿主已提供的 `vue`、`@vue-flow/core`、`element-plus` 写在 `peerDependencies`；随节点打包的第三方库（如 `@tabler/icons-vue`）写在 `dependencies`；`@coda/nodes-scaffold`、`@coda/node-shared` 等 workspace 包以及 `vite`、`vue-tsc`、`typescript`、Sass 等构建工具写在 `devDependencies`。
 3. 根目录运行 `bun install` 和 `bun run dev:plugins`，得到 `build/nodes/exampleNode.umd.js` 并同步到 `data/nodes/exampleNode.umd.js`；启动 `bun run dev` 或刷新已打开的首页即可加载，浏览器导出为 `window.codaNodes.exampleNode`。仅生成发布产物使用 `bun run build:nodes`。
 
 节点名必须唯一且使用小驼峰；显式指定名字可避免 Windows 工具链路径大小写变化影响导出名。以 `packages/nodeScaffold/index.ts` 为准，各包的 `package.json`、`vite.config.ts` 与首行清单示例如下：
@@ -463,7 +463,34 @@ server 从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/no
     "build": "vite build",
     "dev": "vite build --watch",
     "typecheck": "vue-tsc --noEmit"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.42",
+    "@vue-flow/core": "^1.48.2",
+    "element-plus": "^2.14.5"
+  },
+  "dependencies": {
+    "@tabler/icons-vue": "^3.46.0"
+  },
+  "devDependencies": {
+    "@coda/node-shared": "workspace:*",
+    "@coda/nodes-scaffold": "workspace:*",
+    "typescript": "~6.0.3",
+    "vite": "^8.2.2",
+    "vue-tsc": "^3.3.11"
   }
+}
+```
+
+```json
+// tsconfig.json（仓库根目录只有 tsconfig.base.json）
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"]
+  },
+  "include": ["src", "vite.config.ts"]
 }
 ```
 
@@ -487,7 +514,7 @@ export default createNodeConfig({
 /*! codaNode:{"schemaVersion":1,"type":"node","apiVersion":1,"displayName":"示例节点","description":"示例节点功能说明","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例节点\n...","environments":["desktop","web"],"configRules":[]} */
 ```
 
-`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。
+`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空（省略 `description` 时首行清单不写该键，解析后为空字符串）；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。新节点无需改宿主即可加载；如需自定义菜单默认顺序、设置页图标或匿名统计，见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 第 12 节。
 
 版本和许可证由每个节点子包的 `package.json`（`version` 与可选 `license`）维护，例如 `"version": "0.0.1"`、`"license": "MIT"`，发布新版本时修改该字段，无需在 Vite 配置重复填写。构建要求 `version` 为严格 SemVer 2.0.0，并监听 `package.json` 与 `readme.md` 的变化。
 

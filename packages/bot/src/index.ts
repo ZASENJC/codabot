@@ -122,7 +122,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   webSearch: ["web_search"],
   webFetch: ["web_fetch"],
   browser: ["browser"],
-  ffmpeg: ["ffmpeg", "ffprobe"],
+  ffmpeg: ["ffmpeg", "ffprobe", "transcribeAudio"],
   mediaGeneration: [
     "generateImage", "generateVideo", "generateAudio", "generateMusic", "listMediaModels",
     "getMusicStatus", "stopMusic", "recoverMusic", "listMusicWorks", "getMusicConnection",

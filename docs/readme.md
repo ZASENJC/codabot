@@ -8,6 +8,7 @@
 
 ## 使用与开发
 
+- [文档地图](./docMap.md)：新对话按任务类型决定先读哪些文档、查不到时按什么顺序补信息。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [视频生产 SaaS 顶层架构与工程规则](./videoSaasArchitecture.md)：已确认的目标设计、模块边界和验收规则，不代表当前实现。
@@ -76,6 +77,7 @@
 ```text
 docs/
   readme.md                  文档入口
+  docMap.md                  文档地图：阅读顺序与补全顺序
   development.md             开发与扩展指南
   pluginSpecification.md     插件清单与运行规范
   videoSaasArchitecture.md   视频生产 SaaS 目标架构与工程规则

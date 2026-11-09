@@ -48,7 +48,7 @@ bun install
 ### Web 与业务 Server
 
 ```sh
-# 首次开发或修改节点、工具后，构建并同步到 data/
+# 首次开发或修改插件后，构建工具、节点、扩展与团队并同步到 data/
 bun run dev:plugins
 
 # 同时启动 Web 与业务 Server
@@ -63,24 +63,17 @@ bun run dev
 | --- | --- |
 | `bun run dev:web` | 只启动 Vite；需要接口的功能仍依赖另行启动的业务 Server。 |
 | `bun run dev:server` | 只启动业务 Server，使用 Bun 监听源码变化。 |
-| `bun run dev:plugins` | 一次性构建节点、工具并同步到 `data/`，不是持续监听命令。 |
+| `bun run dev:plugins` | 一次性构建工具、节点、扩展与团队并同步到 `data/`，不是持续监听命令。 |
 | `bun run dev:desktop` | 完成下方平台准备后，构建并启动桌面应用。 |
 
 更新服务与业务 Server 相互独立，普通开发无需启动。涉及更新功能时再按 [更新服务说明](./apps/desktop/updateServer/readme.md) 使用 `bun run dev:updateServer`。
 
 ### 桌面开发（按需）
 
-桌面脚本支持 **Windows x64、macOS arm64 和 macOS x64**，需要在对应系统与架构上运行；当前不支持 Linux 桌面构建。
+桌面脚本支持 **Windows x64、macOS arm64 和 Linux x64/arm64**，需要在对应系统与架构上运行；Intel Mac（macOS x64）已不再支持。Linux 准备见 [开发与构建指南](./docs/development.md)。
 
 - **Windows x64**：使用 Electrobun 2.0.1。运行窗口需要 WebView2；构建脚本会调用 `%WINDIR%/Microsoft.NET/Framework64/v4.0.30319/csc.exe` 编译原生辅助程序。NSIS 是制作 Windows 安装包的要求，不是普通 Web 开发或桌面开发的前置条件。
-- **macOS**：先安装 Xcode Command Line Tools。Apple Silicon 使用 Electrobun 2.0.1；Intel Mac 使用独立的 Electrobun 1.18.1 兼容构建，先安装其依赖：
-
-```sh
-# 仅 Intel Mac 需要；执行后回到仓库根目录
-cd compat/macIntel
-bun install --frozen-lockfile
-cd ../..
-```
+- **macOS**：先安装 Xcode Command Line Tools。仅支持 Apple Silicon（`arm64`），使用 Electrobun 2.0.1。
 
 完成对应平台准备后，启动桌面开发：
 
@@ -98,14 +91,16 @@ bun run dev:desktop
 | --- | --- |
 | 页面、画布、设置与前端状态 | `apps/desktop/web/src/` |
 | HTTP 接口、Agent 运行时与服务端工具 | `apps/desktop/server/src/` |
-| 桌面宿主、原生交互、安装与更新 | `apps/desktop/shell/`；Intel Mac 兼容层在 `compat/macIntel/` |
+| 桌面宿主、原生交互、安装与更新 | `apps/desktop/shell/` |
 | 画布节点 | `packages/nodes/`、[节点脚手架](./packages/nodeScaffold/readme.md) |
+| 文档页文件扩展 | `packages/ext/`、[扩展脚手架](./packages/extScaffold/readme.md) |
+| 团队 | `packages/teams/`、[团队脚手架](./packages/teamScaffold/readme.md) |
 | Agent 工具及其交互组件 | `packages/tools/`、[工具脚手架](./packages/toolScaffold/readme.md) |
 | 内部站点模型协议与技能 | `packages/providers/src/`、`packages/skills/` |
 
-修改节点或工具时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。它会写入 `build/nodes/`、`build/tools/`，并**覆盖 `data/nodes/`、`data/tools/` 中的同名开发产物**；不要直接修改这些产物来代替源码改动。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
+修改插件时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。它会写入 `build/tools/`、`build/nodes/`、`build/ext/`、`build/agents/`，并**覆盖 `data/` 对应目录中的同名开发产物**；不要直接修改这些产物来代替源码改动。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
 
-`bun run build:nodes` 和 `bun run build:tools` 则分别清空对应的 `build/` 子目录后重新构建，不同步到 `data/`。不要把生产构建当作开发插件同步。其他扩展方式见 [开发与扩展指南](./docs/development.md)。
+`bun run build:tools`、`build:nodes`、`build:ext`、`build:teams` 只构建到 `build/`，不同步到 `data/`；前三者会先清空对应子目录。不要把生产构建当作开发插件同步。插件清单规则、宿主登记与验证清单见 [插件清单与运行规范](./docs/pluginSpecification.md)。
 
 ## 数据与工作区边界
 
@@ -152,13 +147,13 @@ bun run dev:desktop
 
 ### 类型检查的桌面前置条件
 
-根目录 `bun run typecheck` 会检查各工作区，包括桌面端。Windows x64 或 Apple Silicon 在首次桌面构建前单独检查类型时，先准备 Electrobun SDK：
+根目录 `bun run typecheck` 会检查各工作区，包括桌面端。Windows x64、Apple Silicon 或 Linux 在首次桌面构建前单独检查类型时，先准备 Electrobun SDK：
 
 ```sh
 bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
 ```
 
-Intel Mac 则先安装兼容 SDK，并运行一次桌面开发或构建命令生成适配文件。类型检查本身不会安装依赖、生成适配文件或编译原生库。只改 Web 或 Server 时，可以先执行下面对应工作区的检查。
+类型检查本身不会安装依赖、生成适配文件或编译原生库。只改 Web 或 Server 时，可以先执行下面对应工作区的检查。
 
 ### 按改动选择命令
 
@@ -172,7 +167,7 @@ Intel Mac 则先安装兼容 SDK，并运行一次桌面开发或构建命令生
 | `bun run typecheck` | 完成对应环境准备后，检查各工作区类型；适合共享接口或跨包改动。 |
 | `bun run --cwd apps/desktop/web build` | 验证 Web 构建，输出到 `build/web/`。 |
 | `bun run --cwd apps/desktop/server build` | 构建 Server、MCP，并输出技能与提供方文件；不代替路由生成。 |
-| `bun run build` | 构建工具、Web、Server、MCP，并输出技能与提供方；**不包含节点、桌面构建或类型检查**。 |
+| `bun run build` | 构建节点、工具、扩展、Web 与 Server（含 MCP 与随包技能）；**不包含团队、桌面构建或类型检查**。 |
 | `bun run build:desktop` | 构建当前平台桌面应用及随包资源，包含节点、工具、Web 与 MCP 构建。 |
 | `bun run package:desktop` | 重新构建并制作 Windows NSIS 安装包或 macOS DMG，需满足对应平台的打包要求。 |
 

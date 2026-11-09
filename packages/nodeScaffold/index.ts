@@ -32,7 +32,7 @@ export interface NodeConfig {
   name: string;
   displayName: string;
   description?: string;
-  author: string;
+  author?: string;
   repository?: string;
   environments?: PluginEnvironment[];
   configRules?: Rule[];
