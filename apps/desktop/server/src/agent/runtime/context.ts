@@ -15,7 +15,6 @@ const pruneEntryType = "codaPrune";
 
 // 第 2 层：上一次请求的上下文超过阈值时，本轮开始前先压缩。
 const compactRatio = 0.75;
-const compactCap = 200000;
 const keepRecentCap = 20000;
 
 function textLength(message: ContextMessage) {
@@ -71,7 +70,7 @@ export function createToolResultPruner(history: SessionManager) {
 }
 
 export function compactionPolicy(contextWindow: number) {
-  const threshold = Math.min(Math.floor(contextWindow * compactRatio), compactCap);
+  const threshold = Math.floor(contextWindow * compactRatio);
   return { threshold, keepRecentTokens: Math.min(keepRecentCap, Math.floor(threshold / 4)) };
 }
 

@@ -10,7 +10,7 @@ import { createCloudModelCatalog } from "@/utils/modelCatalog";
 import * as desktopAccount from "@/utils/desktop/account";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
-import { officialThinkingLevels } from "@/utils/desktop/officialReasoning";
+import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels } from "@/utils/desktop/officialModels";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 
 export type DesktopAiCatalogModel = {
@@ -47,6 +47,11 @@ function sanitize<T>(value: T, directory: string): T {
   return visit(value) as T;
 }
 
+function declaredContextWindow(spec: unknown) {
+  const value = spec && typeof spec === "object" ? (spec as { contextWindow?: unknown }).contextWindow : undefined;
+  return typeof value === "number" && value > 0 ? value : undefined;
+}
+
 // 账号模型在前，自定义模型以独立标识追加；接力连接仅允许使用当前登录账号的模型，不包含本机离线自定义供应商。
 async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
   const relayOnlyAccount = isCloudRelayActive();
@@ -55,10 +60,16 @@ async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
     : (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
   try {
     const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal);
-    // 账号模型：SSO 后台声明的档位优先；上游 NewAPI 不提供档位，没声明时查官方目录，再没有由客户端用通用档位。
+    // 账号模型：SSO 后台声明的档位与上下文优先；上游 NewAPI 不提供，没声明时查官方目录（最大输出直接以官方目录为准），再没有由目录默认值与客户端通用档位兜底。
     // 向量模型不能聊天，只在记忆检索的模型选择里出现（listDesktopEmbeddingModels）。
     const gatewayModels = (createDesktopCatalog().text(session.profile.issuer, modelIds.filter(id => !isEmbeddingModelId(id)), modelMetadata) as DesktopAiCatalogModel[])
-      .map(model => model.reasoningLevels.length ? model : { ...model, reasoningLevels: officialThinkingLevels(model.modelId) ?? [] });
+      .map(model => ({
+        ...model,
+        reasoningLevels: model.reasoningLevels.length ? model.reasoningLevels : officialThinkingLevels(model.modelId) ?? [],
+        contextWindow: declaredContextWindow(modelMetadata?.[model.modelId]?.modelSpec) ?? officialContextWindow(model.modelId) ?? model.contextWindow,
+        // SSO 的 defaultMaxTokens 是计费默认值而非模型上限，官方目录有声明时以官方为准。
+        maxOutputTokens: officialMaxOutputTokens(model.modelId) ?? model.maxOutputTokens,
+      }));
     return { session, models: [...gatewayModels, ...customModels] };
   } catch (error) {
     if (signal?.aborted) throw error;
