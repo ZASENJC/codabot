@@ -1,4 +1,5 @@
 import axios from "axios";
+import { ref } from "vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import type { TenantId } from "@coda/identity/types";
 import { isWeb } from "./host";
@@ -20,6 +21,14 @@ export function resetSession() { epoch++; }
 export function setExpectedUser(user: IdentityUser | null) { expectedUserId = user?.id ?? ""; currentUser = user; }
 export function sessionUser() { return currentUser; }
 export function sessionTenant(): TenantId { return currentUser?.tenant ?? "coda"; }
+
+// 线上 Web 未登录也能浏览界面；用户要发起请求（输入、新建、接力等）时弹出登录框。
+export const loginPrompt = ref(false);
+export function requireLogin() {
+  if (!isWeb || currentUser) return true;
+  loginPrompt.value = true;
+  return false;
+}
 
 // 跨标签页只广播“开始/结束”和一个仅在 Web Locks 内分配的单调修订号；不含身份、结果或任何凭据。
 type SessionNotice = { type: "transition"; revision: number } | { type: "changed"; revision: number };

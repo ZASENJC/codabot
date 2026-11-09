@@ -6,12 +6,26 @@ import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import { assertHttpsOrLoopbackOrigin } from "@coda/server-kit/net";
 import type { SealedGatewayTask } from "./schemas";
 import { upstreamUnavailable } from "./helpers";
+import { createUpstreamBreaker } from "./breaker";
 import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 
 // 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
   const { database, billing, globalDownloadOrigins } = ctx;
+  const breaker = createUpstreamBreaker();
+
+  // 发送并按结果更新熔断状态；连接失败与超时计入失败，响应过大（502）不计入。
+  async function fetchWithBreaker(breakerKey: string, send: () => Promise<Response>): Promise<Response> {
+    try {
+      const response = await send();
+      breaker.recordResponse(breakerKey, response.status, response.headers.get("retry-after"));
+      return response;
+    } catch (error) {
+      if ((error as { status?: number })?.status !== 502) breaker.recordFailure(breakerKey);
+      throw error;
+    }
+  }
 
   async function readHoldRouting(
     userId: string,
@@ -95,6 +109,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
 
     if (input.claims.tenant !== "coda") {
       const target = input.resolvedSiteTarget ?? await resolveSiteTarget(input.claims, input.modelId);
+      const breakerKey = `site:${target.origin}:${target.subject}`;
+      breaker.assertClosed(breakerKey);
       if (input.usageId && input.mediaType) {
         const preTask: SealedGatewayTask = {
           channelId: null,
@@ -121,7 +137,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       const safeFetch = createSafeOutboundFetch([target.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
       let response: Response;
       try {
-        response = await safeFetch(`${target.origin}${input.path}`, {
+        response = await fetchWithBreaker(breakerKey, () => safeFetch(`${target.origin}${input.path}`, {
           method: input.method,
           headers: {
             Authorization: `Bearer ${target.apiKey}`,
@@ -133,7 +149,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           },
           ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
           signal: AbortSignal.timeout(input.timeoutMs),
-        });
+        }));
       } catch (error) {
         if ((error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true) throw upstreamUnavailable();
         if ((error as { status?: number })?.status === 502) throw error;
@@ -293,6 +309,9 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       throw upstreamUnavailable(503);
     }
 
+    const breakerKey = `group:${route.billingGroupId.toLowerCase()}:${route.channelId.toLowerCase()}`;
+    breaker.assertClosed(breakerKey);
+
     if (input.usageId && input.mediaType) {
       const preTask: SealedGatewayTask = {
         channelId: route.channelId,
@@ -329,7 +348,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     const safeFetch = createSafeOutboundFetch([originUrl.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
     let response: Response;
     try {
-      response = await safeFetch(`${originUrl.origin}${input.path}`, {
+      response = await fetchWithBreaker(breakerKey, () => safeFetch(`${originUrl.origin}${input.path}`, {
         method: input.method,
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -339,7 +358,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         },
         ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
         signal: AbortSignal.timeout(input.timeoutMs),
-      });
+      }));
     } catch (error) {
       if ((error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true) {
         throw upstreamUnavailable(503);

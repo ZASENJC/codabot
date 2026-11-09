@@ -25,11 +25,14 @@ export async function createSsoDatabase({
   secret,
   ssoOrigin,
   migrations,
+  poolMax,
 }: {
   databaseUrl: string;
   secret: string;
   ssoOrigin: string;
   migrations?: SsoMigration[];
+  // 连接池上限，不传时用 Bun 默认值（10）。
+  poolMax?: number;
 }) {
   if (!databaseUrl.trim()) throw new Error("必须配置 CODA_SSO_DATABASE_URL");
   if (!/^[a-f0-9]{64}$/i.test(secret)) throw new Error("CODA_SSO_SECRET 必须为 64 位十六进制密钥");
@@ -56,7 +59,7 @@ export async function createSsoDatabase({
     return JSON.parse(text) as T;
   }
 
-  const sql = new SQL(databaseUrl);
+  const sql = new SQL(databaseUrl, { connectionTimeout: 10, ...(poolMax ? { max: poolMax } : {}) });
   try {
     if (migrations) await sql.begin(async tx => {
       await tx`SELECT pg_advisory_xact_lock(70645891)`;

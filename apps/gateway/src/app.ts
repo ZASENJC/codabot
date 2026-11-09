@@ -2,7 +2,7 @@ import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import { normalizeClientIp, parseTrustedProxies } from "@coda/server-kit/net";
-import { createWindowCounter } from "@coda/server-kit/rateLimit";
+import { createConcurrencyLimiter, createWindowCounter } from "@coda/server-kit/rateLimit";
 import { createSsoDatabase } from "@coda/sso-data/database";
 import { createSsoSites } from "@coda/sso-data/sites";
 import { createSessionAccess } from "@coda/sso-data/identity";
@@ -18,12 +18,15 @@ export async function createApp(env = process.env) {
     databaseUrl: env.CODA_GATEWAY_DATABASE_URL ?? "",
     secret: env.CODA_SSO_SECRET ?? "",
     ssoOrigin: sites.ssoOrigin,
+    poolMax: parsePoolMax(env.CODA_GATEWAY_DATABASE_POOL_MAX),
   });
 
   try {
     await assertLeastPrivilege(database.sql);
     // ACT: 进程内单实例配额；网关多实例部署时改为共享限流。
-    const rateQuotas = { floodPerIp: 3000, authFailurePerIp: 600, perUser: 300 } as const;
+    // concurrentPerUser 限制同一用户同时在处理的 /v1 请求（含流式响应），突发时先挡在查库与上游之前。
+    const rateQuotas = { floodPerIp: 3000, authFailurePerIp: 600, perUser: 300, concurrentPerUser: 16 } as const;
+    const inFlight = createConcurrencyLimiter();
     const limiters = {
       ip: createWindowCounter({ windowMs: 60_000, maxEntries: 20_000 }),
       authFailure: createWindowCounter({ windowMs: 60_000, maxEntries: 20_000 }),
@@ -73,7 +76,11 @@ export async function createApp(env = process.env) {
         next(error);
         return;
       }
-      gateway.authenticateRequest(req).then(() => next(), next);
+      gateway.authenticateRequest(req).then(claims => {
+        const release = inFlight.acquire(claims.sub, rateQuotas.concurrentPerUser);
+        res.once("close", release);
+        next();
+      }).catch(next);
     }, express.json({ limit: "40mb" }));
 
     if (process.env.NODE_ENV === "dev") await buildRoute();
@@ -114,6 +121,14 @@ async function assertLeastPrivilege(sql: Awaited<ReturnType<typeof createSsoData
   if (rows[0]?.overPrivileged !== false) {
     throw new Error(`网关数据库角色 ${rows[0]?.role ?? "未知"} 权限过大，请改用 SSO 迁移创建的 codaGateway 角色连接（CODA_GATEWAY_DATABASE_URL）`);
   }
+}
+
+// 网关每个请求要实时核验与预扣，连接池是突发时的首个瓶颈；默认 20，须小于 PostgreSQL max_connections 减去 SSO 占用。
+function parsePoolMax(raw: string | undefined): number {
+  if (!raw?.trim()) return 20;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 2 || value > 200) throw new Error("CODA_GATEWAY_DATABASE_POOL_MAX 必须是 2 到 200 的整数");
+  return value;
 }
 
 // /v1 错误按 OpenAI 兼容格式返回。

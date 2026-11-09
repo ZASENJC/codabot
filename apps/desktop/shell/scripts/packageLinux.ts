@@ -82,7 +82,8 @@ try {
     "Section: utils",
     "Priority: optional",
     `Architecture: ${debArch}`,
-    "Depends: libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, xdg-utils",
+    // ACT: 托盘与图标渲染库是 Electrobun 原生层的硬依赖，缺任一项应用启动即退出（干净 Debian 容器实测）。
+    "Depends: libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libayatana-appindicator3-1, librsvg2-2, xdg-utils",
     "Recommends: ffmpeg, zenity",
     "Maintainer: Coda Bot <support@codabot.app>",
     "Description: Coda Bot AI 创作助手桌面客户端",

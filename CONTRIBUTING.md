@@ -112,34 +112,12 @@ bun run dev:desktop
 
 ## 保持修改集中
 
-开始前先阅读 [AGENTS.md](./AGENTS.md)，再跟踪相关实现与调用方。修复共享逻辑中的根因，优先复用已有工具、Store 和依赖。
+开始前先阅读 [AGENTS.md](./AGENTS.md)：命名、Vue 组件、Server 接口、模块边界与文件操作的硬性约定都以它为准，这里不再重复。贡献时额外注意：
 
-- 一次 PR 解决一个明确问题，避免夹带无关重构、格式化或依赖升级。
-- 默认使用 TypeScript；新增文件、目录、自有变量、函数及常量统一小驼峰命名，如 `userStore.ts`、`editorPanel/`，不使用短横线、蛇形、大驼峰或全大写。已有例外不是新增代码的依据，类型名保持 TypeScript 的类型命名习惯。
-- 函数保持小而聚焦，仅在复用或可读性有明确收益时抽取逻辑。不为简单需求增加抽象层、新框架或重复封装；只实现已经讨论清楚的范围，不擅自添加占位内容或扩展功能。
-- 跨工作区使用包名及声明的 exports，不直接穿透其他包的 `src/`。第三方导入保留原始导出名，不为转换大小写添加 `as`；新增 Node 内置模块引用使用 `node:`，仅用于类型的引用使用 `import type`。
-- 保留现有格式；Server 使用双引号、分号、两空格缩进。删除未使用的 import 与变量，不添加无意义的 `async` 包装。
-- 有意的简化使用 `ACT:` 注释说明；存在已知上限时写清限制和后续升级方向。不以精简为由省略入参校验、安全、无障碍或防止数据丢失的处理。
+- 一次 PR 解决一个明确问题，避免夹带无关重构、格式化或依赖升级；修复共享逻辑中的根因，优先复用已有工具、Store 和依赖。
+- 只实现已经讨论清楚的范围，不擅自添加占位内容或扩展功能；有意的简化用 `ACT:` 注释写清上限与升级方向。
+- 修改模型提供方时，以实际接口文档和请求、响应为依据；涉及持久化、工作区文件或插件安装时，保留现有的数据边界与失败处理。
 - 不提交密钥、个人配置、运行数据、工作区素材或无关构建产物。
-
-修改模型提供方时，以实际接口文档和请求、响应为依据。涉及持久化、工作区文件或插件安装时，保留现有的数据边界与失败处理。
-
-### Vue 组件约定
-
-- 自有组件的文件名、导入绑定和模板标签都用小驼峰，例如 `showBox.vue`、`import showBox from "./showBox.vue"`、`<showBox />`。
-- 第三方组件优先使用短横线标签，如 `<el-button />`、`<vue-flow />`，脚本导入仍保留 `ElButton`、`VueFlow` 等原始导出名。所有组件模板标签都禁止大驼峰。
-- 所有组件属性、动态绑定和具名 `v-model` 参数使用小驼峰，如 `showArrow`、`:nodeTypes`、`v-model:snapEnabled`。`v-if`、`aria-label`、`data-*` 等 Vue 语法、HTML 标准或接口强制名称保留原样。
-- `.vue` 顶层区块按 `<template>` → `<script>` → `<style>` 排列；不需要的区块可以省略。DOM 类名及样式选择器使用小驼峰，SCSS 按 DOM 结构嵌套；不手改工具自动生成的声明文件。
-
-### Server 接口约定
-
-- 沿用 Bun、TypeScript、ES Modules 和 Express。独立入口 `src/index.ts` 单进程监听；桌面通过 `@coda/server/app` 复用 `createApp`，不导入独立启动入口，不增加 cluster。
-- **一个接口一个文件**：`src/routes/` 下的每个 `.ts` 都会被扫描为路由，文件默认导出 Router，只注册一个 HTTP 方法与路径，接口内使用 `"/"`。工具、类型和配置不要放进路由目录，也不为简单接口增加 controller、service、repository 层。
-- 路由按文件相对路径生成 `/api` 前缀，大小写与路径一致，`index.ts` 对应所在目录。例如 `routes/settings/get.ts` 对应 `/api/settings/get`，HTTP 方法由文件内的注册语句决定。
-- 新增、移动、重命名或删除路由后，执行 `bun run --cwd apps/desktop/server routes`。**不要手改 `src/router.ts` 的 imports、注册项或 hash**，也不要依赖构建或文件监听自动补齐；更改 URL 或 HTTP 方法前搜索并同步所有调用方。
-- Server 的 `@/` 指向 `apps/desktop/server/src/`；业务工具放在 `utils/` 对应模块，通过 `src/utils.ts` 统一导出，接口使用 `import u from "@/utils"`。
-- 外部输入复用 `validateFields` 与 Zod，查询参数和路径参数显式指定来源。该中间件只校验，不把默认值、转换或裁剪结果写回请求；需要规范化时显式处理。
-- JSON 响应复用 `success`、`error`，保持 `{ code, data, message }`。包装函数不会设置 HTTP 状态，需要时显式调用 `res.status(...)`；普通异常交给统一错误处理中间件，流式响应沿用流内错误处理和资源清理。
 
 ## 验证你的改动
 
@@ -169,7 +147,7 @@ bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
 | `bun run --cwd apps/desktop/server build` | 构建 Server、MCP，并输出技能与提供方文件；不代替路由生成。 |
 | `bun run build` | 构建节点、工具、扩展、Web 与 Server（含 MCP 与随包技能）；**不包含团队、桌面构建或类型检查**。 |
 | `bun run build:desktop` | 构建当前平台桌面应用及随包资源，包含节点、工具、Web 与 MCP 构建。 |
-| `bun run package:desktop` | 重新构建并制作 Windows NSIS 安装包或 macOS DMG，需满足对应平台的打包要求。 |
+| `bun run package:desktop` | 重新构建并制作当前平台安装包（Windows NSIS、macOS DMG、Linux deb），需满足对应平台的打包要求；Android 见 [Android 说明](./apps/desktop/mobile/readme.md)。 |
 
 需要验证构建后的 Web 与独立 Server 时，首次仍先执行 `bun run dev:plugins`，再执行 `bun run build`、`bun run start:server`，访问 `http://localhost:3000`。独立 Server 不负责初始化节点；不能只复制 `build/` 就视作完整安装，也不要与开发 Server 同时占用 `3000`。
 

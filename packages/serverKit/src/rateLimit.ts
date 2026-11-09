@@ -103,6 +103,30 @@ export function createWindowCounter({ windowMs, maxEntries }: { windowMs: number
   return { count, add, hit, assertBelow, retryAfter, remove, close: () => clearInterval(timer) };
 }
 
+// ACT: 进程内并发槽位，按键计数进行中的请求；多实例部署时改为共享计数（如 Redis INCR + 过期兜底）。
+export function createConcurrencyLimiter({ retryAfterSeconds = 2 }: { retryAfterSeconds?: number } = {}) {
+  const inFlight = new Map<string, number>();
+
+  // 占用一个槽位并返回幂等的释放函数；已满时抛出 429。
+  function acquire(key: string, max: number): () => void {
+    const current = inFlight.get(key) ?? 0;
+    if (current >= max) {
+      throw Object.assign(new Error("同时进行的请求过多，请稍后再试"), { status: 429, code: "too_many_concurrent_requests", retryAfterSeconds });
+    }
+    inFlight.set(key, current + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (inFlight.get(key) ?? 1) - 1;
+      if (left > 0) inFlight.set(key, left);
+      else inFlight.delete(key);
+    };
+  }
+
+  return { acquire, count: (key: string) => inFlight.get(key) ?? 0 };
+}
+
 function rateLimited(resetAt: number) {
   return Object.assign(new Error("请求过于频繁，请稍后再试"), {
     status: 429,
