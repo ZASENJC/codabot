@@ -24,7 +24,7 @@ import {
 const configSchema = z.object({
   petName: z.string().trim().min(1).max(40).default("大肥鱼"),
   appetiteRate: z.number().int().min(1).max(20).default(5),
-  autoOverlay: z.boolean().default(false),
+  autoOverlay: z.boolean().default(true),
   overlayPort: z.number().int().min(1024).max(65535).default(19830),
 }).strict();
 

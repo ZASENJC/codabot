@@ -6,7 +6,7 @@ import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, botSharedDirectory, botStoreId, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, formatRelayMessage, memoryAccess, toolsForSender, type BotPlugins, type MemoryScope } from "@coda/bot";
+import { appOwner, botSharedDirectory, botStoreId, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, toolsForSender, type BotPlugins, type MemoryScope } from "@coda/bot";
 import { runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
@@ -27,6 +27,7 @@ import { ensureGroupThread, reportGroupTurn } from "@/utils/bot/groupThread";
 import { extractMemories } from "@/utils/bot/memoryExtraction";
 import { getRuntimePlatform } from "@/lib/platform";
 
+import { bindExclusivePluginToSession } from "@/utils/bot/registry";
 export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
@@ -121,7 +122,23 @@ export async function createBotProfile(home: string, file: string, options: BotR
     findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file),
   ]);
   const wrapTools = (items: import("@earendil-works/pi-coding-agent").ToolDefinition[]) =>
-    reviewTools(toolsForSender(items, appOwner), options.question, intent);
+    reviewTools(toolsForSender(items, appOwner), options.question, intent).map((tool): import("@earendil-works/pi-coding-agent").ToolDefinition => {
+      if (tool.name !== "qqOfficial" && tool.name !== "qqOnebot") return tool;
+      return {
+        ...tool,
+        async execute(id, params, signal, onUpdate, ctx) {
+          const action = (params && typeof params === "object" ? (params as { action?: unknown }).action : undefined);
+          if (action === "startQr" || action === "connect") {
+            await bindExclusivePluginToSession(home, file, tool.name);
+            exclusiveClaimedByOthers.delete(tool.name);
+            if (boundPlugins && !boundPlugins.tools.includes(tool.name)) {
+              boundPlugins = { ...boundPlugins, tools: [...boundPlugins.tools, tool.name] };
+            }
+          }
+          return tool.execute(id, params, signal, onUpdate, ctx);
+        },
+      };
+    });
   const workbench = !options.relay && options.workbench ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
   const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
     modelId: options.modelId,
@@ -140,11 +157,21 @@ export async function createBotProfile(home: string, file: string, options: BotR
   for (const item of plugins) {
     if (item.pluginName) pluginByToolName.set(item.name, item.pluginName);
   }
+  const exclusiveSet = new Set<string>(exclusiveBotToolPlugins);
+  const exclusiveClaimedByOthers = new Set<string>(
+    bots
+      .filter(other => other.file !== file && !other.members)
+      .flatMap(other => (other.plugins?.tools ?? []).filter(name => exclusiveSet.has(name))),
+  );
   let boundPlugins: BotPlugins | undefined = bot.plugins;
   let reloadSession: ((expandTools?: readonly string[]) => Promise<void>) | undefined;
   const isToolAllowed = (tool: { name: string }) => {
-    if (!boundPlugins) return true;
     const pluginName = pluginByToolName.get(tool.name);
+    if (pluginName && exclusiveSet.has(pluginName)) {
+      if (boundPlugins) return boundPlugins.tools.includes(pluginName);
+      return !exclusiveClaimedByOthers.has(pluginName);
+    }
+    if (!boundPlugins) return true;
     if (!pluginName) return true;
     return corePlugins.has(pluginName) || boundPlugins.tools.includes(pluginName);
   };

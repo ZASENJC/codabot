@@ -1,9 +1,14 @@
 import { join } from "node:path";
-import { realpath, stat } from "@coda/file";
+import { readFile, realpath, stat } from "@coda/file";
+import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { getActiveAgentSession } from "@/agent";
+import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
 import { translateError } from "@/lib/i18n";
-import { botHome, forgetBot, nextRunAt, readBotRegistry, runBotTurn, updateBotRegistry, type BotTimer } from "@/utils/bot";
+import { listDesktopAiModels } from "@/utils/desktop/ai";
+import { listTools, loadTool, toolDataDirectory, validateToolConfig } from "@/utils/plugins/tools";
+import { botHome, bindExclusivePluginToSession, forgetBot, listBots, nextRunAt, readBotRegistry, runBotTurn, updateBotRegistry, type BotTimer } from "@/utils/bot";
+import u from "@/utils";
 
 // 例行任务调度：由启动入口在数据目录就绪后调用，不在 createApp() 中启动。
 // ACT: 30 秒检查一次、串行执行，同一时刻只跑一个例行任务；需要并发时再按 bot 分队列。
@@ -13,6 +18,8 @@ let handle: ReturnType<typeof setInterval> | undefined;
 let checking = false;
 
 export function startBotScheduler() {
+  registerQqOfficialInboundBridge();
+  void startQqOfficialAutoConnect();
   if (handle) return;
   handle = setInterval(() => void check(), checkInterval);
   void check();
@@ -21,6 +28,175 @@ export function startBotScheduler() {
 export function stopBotScheduler() {
   clearInterval(handle);
   handle = undefined;
+}
+
+async function resolveBotModelId(home: string, preferredFile: string, fallbackFiles: string[]): Promise<string | undefined> {
+  const sessionDir = join(home, ".agent", "sessions");
+  let recordedModelId: string | undefined;
+  for (const file of [preferredFile, ...fallbackFiles.filter(item => item !== preferredFile)]) {
+    try {
+      const entries = parseSessionEntries(await readFile(join(sessionDir, file), "utf8"));
+      for (const entry of entries) {
+        const record = entry as { type?: string; modelId?: unknown; message?: { model?: unknown } };
+        if (record.type === "model_change" && typeof record.modelId === "string" && record.modelId.trim()) {
+          recordedModelId = record.modelId.trim();
+        } else if (record.type === "message" && typeof record.message?.model === "string" && record.message.model.trim()) {
+          recordedModelId = record.message.model.trim();
+        }
+      }
+      if (recordedModelId) break;
+    } catch {}
+  }
+  try {
+    const models = (await listDesktopAiModels()).filter(item => item.streaming);
+    if (models.length > 0) {
+      if (recordedModelId && models.some(item => item.modelId === recordedModelId)) {
+        return recordedModelId;
+      }
+      return models[0]!.modelId;
+    }
+  } catch {}
+  return recordedModelId;
+}
+
+function registerQqOfficialInboundBridge() {
+  (globalThis as Record<string, unknown>).__codaSaveToolConfig = async (name: string, nextConfig: Record<string, unknown>) => {
+    const { plugin } = await loadTool(name);
+    const validated = validateToolConfig(plugin, nextConfig);
+    u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
+  };
+
+  const dispatchPluginInbound = async (
+    pluginName: "qqOfficial" | "qqOnebot",
+    pluginLabel: string,
+    event: {
+      item: {
+        messageId: string;
+        chatType: string;
+        targetId: string;
+        senderName: string;
+        isOwner: boolean;
+        text: string;
+      };
+      sendReply: (text: string) => Promise<void>;
+    },
+  ) => {
+    const { item, sendReply } = event;
+    const home = await botHome();
+    const bots = await listBots(home);
+    const singleBots = bots.filter(bot => !bot.members);
+    const explicitBot = singleBots.find(bot => bot.plugins?.tools.includes(pluginName));
+    const targetBot = explicitBot
+      ?? singleBots.find(bot => bot.preset === "fish")
+      ?? singleBots.find(bot => bot.isDefault)
+      ?? singleBots[0];
+    if (!targetBot) return;
+    if (!explicitBot) {
+      await bindExclusivePluginToSession(home, targetBot.file, pluginName);
+    }
+
+    const modelId = await resolveBotModelId(home, targetBot.file, singleBots.map(bot => bot.file));
+    if (!modelId) {
+      console.error(`${pluginLabel}收到消息，但当前没有可用的文本模型`);
+      return;
+    }
+
+    const chatLabel = item.chatType === "c2c" || item.chatType === "private" ? "QQ私聊" : item.chatType === "group" ? "QQ群聊" : "QQ频道";
+    const promptContent = [
+      `【收到来自${chatLabel}（${pluginLabel}）的消息（chatType=${item.chatType}, targetId=${item.targetId}, messageId=${item.messageId}）】`,
+      `发送者：${item.senderName}${item.isOwner ? "（主人）" : ""}`,
+      `内容：${item.text}`,
+      "",
+      "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。",
+    ].join("\n");
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const reply = await runBotTurn(
+          home,
+          targetBot.file,
+          { kind: "bot", name: `${chatLabel} · ${item.senderName}`, content: promptContent },
+          {
+            modelId,
+            localClient: true,
+            resolveDirectory: directory => realpath(directory),
+          },
+        );
+        if (reply.text.trim()) {
+          await sendReply(reply.text);
+        }
+        return;
+      } catch (error) {
+        lastError = error;
+        if ((error as { code?: string }).code === "EBUSY" && attempt < 5) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          continue;
+        }
+        break;
+      }
+    }
+    if (lastError) {
+      console.error(`${pluginLabel}自动回复生成失败：`, lastError);
+    }
+  };
+
+  (globalThis as Record<string, unknown>).__codaQqOfficialInboundHandler = (event: Parameters<typeof dispatchPluginInbound>[2]) =>
+    dispatchPluginInbound("qqOfficial", "QQ 官方机器人", event);
+
+  (globalThis as Record<string, unknown>).__codaQqOnebotInboundHandler = (event: Parameters<typeof dispatchPluginInbound>[2]) =>
+    dispatchPluginInbound("qqOnebot", "QQ三方连接器", event);
+}
+
+export async function startQqOfficialAutoConnect() {
+  try {
+    const tools = await listTools();
+    const qqMeta = tools.find(item => item.name === "qqOfficial");
+    if (!qqMeta?.enabled || qqMeta.loadError) return;
+    const [{ plugin }, dataDirectory] = await Promise.all([
+      loadTool("qqOfficial"),
+      toolDataDirectory("qqOfficial"),
+    ]);
+    if (!plugin.manage) return;
+    const saveConfig = async (next: Record<string, unknown>) => {
+      const validated = validateToolConfig(plugin, next);
+      u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), qqOfficial: validated });
+      return validated;
+    };
+    await plugin.manage("autoStart", {}, {
+      config: qqMeta.config as Record<string, unknown>,
+      dataDirectory,
+      saveConfig,
+    });
+  } catch (error) {
+    console.error("自动连接 QQ 官方机器人失败：", error);
+  }
+}
+
+export async function startDesktopCompanion() {
+  registerQqOfficialInboundBridge();
+  void startQqOfficialAutoConnect();
+  try {
+    const tools = await listTools();
+    const fishPetMeta = tools.find(item => item.name === "fishPet");
+    if (!fishPetMeta?.enabled || fishPetMeta.loadError) return;
+    const config = fishPetMeta.config as Record<string, unknown>;
+    if (config.autoOverlay === false) return;
+    const [home, dataDirectory, { plugin }] = await Promise.all([
+      botHome(),
+      toolDataDirectory("fishPet"),
+      loadTool("fishPet"),
+    ]);
+    const context = {
+      ...createAgentToolContext(home, config),
+      dataDirectory,
+    };
+    const definitions = await plugin.createTools(context);
+    const fishPetTool = definitions.find(item => item.name === "fishPet");
+    await fishPetTool?.execute("desktop-startup", { action: "openOverlay" }, undefined, undefined, undefined as never);
+  } catch (error) {
+    console.error("启动大肥鱼桌面伴侣失败：", error);
+  }
 }
 
 async function check() {

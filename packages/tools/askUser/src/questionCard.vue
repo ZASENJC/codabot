@@ -16,7 +16,10 @@
     <template v-if="waiting">
       <form-create v-if="formRules.length" v-model="formValues" v-model:api="formApi" :rule="formRules" :option="formOptions" />
       <template v-else>
-        <el-radio-group v-if="options.length" v-model="selected" class="questionOptions" :disabled="submitting" :aria-label="question">
+        <el-checkbox-group v-if="options.length && isMultiple" v-model="selectedMultiple" class="questionOptions" :disabled="submitting" :aria-label="question">
+          <el-checkbox v-for="option in options" :key="option" :value="option" border>{{ option }}</el-checkbox>
+        </el-checkbox-group>
+        <el-radio-group v-else-if="options.length" v-model="selected" class="questionOptions" :disabled="submitting" :aria-label="question">
           <el-radio v-for="option in options" :key="option" :value="option" border>{{ option }}</el-radio>
           <el-radio value="" border>自行填写</el-radio>
         </el-radio-group>
@@ -42,7 +45,7 @@
 </template>
 
 <script lang="ts">
-import { computed, ref, shallowRef } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import axios from "axios";
 import formCreate, { type Api, type Options, type Rule } from "@form-create/element-ui";
 import {
@@ -82,6 +85,7 @@ for (const component of [
 const props = defineProps<{ tool: ToolCall; directory?: string; toolSessionId?: string }>();
 const title = computed(() => props.tool.question?.title || (typeof props.tool.args?.title === "string" ? props.tool.args.title.trim() : "") || "请确认");
 const selected = ref("");
+const selectedMultiple = ref<string[]>([]);
 const text = ref("");
 const submitting = ref(false);
 const submittedAnswer = ref("");
@@ -89,31 +93,50 @@ const submittedSkipped = ref(false);
 const formApi = shallowRef<Api>();
 const formValues = ref<Record<string, unknown>>({});
 const formOptions = computed<Options>(() => ({ form: { labelPosition: "top", disabled: submitting.value }, submitBtn: false, resetBtn: false }));
-const formRules = computed<Rule[]>(() => (props.tool.question?.fields ?? []).map(field => ({
-  type: field.type === "textarea" ? "input" : field.type,
-  field: field.field,
-  title: field.title,
-  value: field.type === "checkbox" ? [] : field.type === "switch" ? false : field.type === "inputNumber" ? undefined : "",
-  props: {
-    placeholder: field.placeholder,
-    ...(field.type === "textarea" ? { type: "textarea", autosize: { minRows: 2, maxRows: 6 } } : {}),
-    ...(["input", "textarea"].includes(field.type) ? { maxlength: 8000 } : {}),
-    ...(field.type === "select" ? { clearable: true } : {}),
-  },
-  options: field.options?.map(value => ({ label: value, value })),
-  validate: field.required ? [{
-    required: true,
-    type: field.type === "checkbox" ? "array" : field.type === "inputNumber" ? "number" : field.type === "switch" ? "boolean" : "string",
-    message: `请填写${field.title}`,
-    ...(field.type === "checkbox" ? { min: 1 } : {}),
-    ...(["input", "textarea"].includes(field.type) ? { whitespace: true } : {}),
-  }] : [],
-})));
+const formRules = computed<Rule[]>(() => (props.tool.question?.fields ?? []).map(field => {
+  const allowedOptions = new Set(field.options ?? []);
+  const initialValue = field.type === "checkbox"
+    ? (Array.isArray(field.defaultValue) ? field.defaultValue.filter((item): item is string => typeof item === "string" && allowedOptions.has(item)) : [])
+    : field.type === "switch"
+      ? (typeof field.defaultValue === "boolean" ? field.defaultValue : false)
+      : field.type === "inputNumber"
+        ? (typeof field.defaultValue === "number" ? field.defaultValue : undefined)
+        : (typeof field.defaultValue === "string" && (!["radio", "select"].includes(field.type) || allowedOptions.has(field.defaultValue)) ? field.defaultValue : "");
+  return {
+    type: field.type === "textarea" ? "input" : field.type,
+    field: field.field,
+    title: field.title,
+    value: initialValue,
+    props: {
+      placeholder: field.placeholder,
+      ...(field.type === "textarea" ? { type: "textarea", autosize: { minRows: 2, maxRows: 6 } } : {}),
+      ...(["input", "textarea"].includes(field.type) ? { maxlength: 8000 } : {}),
+      ...(field.type === "select" ? { clearable: true } : {}),
+    },
+    options: field.options?.map(value => ({ label: value, value })),
+    validate: field.required ? [{
+      required: true,
+      type: field.type === "checkbox" ? "array" : field.type === "inputNumber" ? "number" : field.type === "switch" ? "boolean" : "string",
+      message: `请填写${field.title}`,
+      ...(field.type === "checkbox" ? { min: 1 } : {}),
+      ...(["input", "textarea"].includes(field.type) ? { whitespace: true } : {}),
+    }] : [],
+  };
+}));
 const question = computed(() => props.tool.question?.question ?? (typeof props.tool.args?.question === "string" ? props.tool.args.question : ""));
+const isMultiple = computed(() => Boolean(props.tool.question?.multiple ?? props.tool.args?.multiple));
 const options = computed(() => {
   const values = props.tool.question?.options ?? props.tool.args?.options;
   return Array.isArray(values) ? [...new Set(values.filter((value): value is string => typeof value === "string" && value.trim().length > 0))] : [];
 });
+watch([() => props.tool.question?.callId, options, isMultiple], () => {
+  if (!isMultiple.value) return;
+  const rawDefaults = props.tool.question?.defaultValue ?? props.tool.args?.defaultValue;
+  const allowed = new Set(options.value);
+  selectedMultiple.value = Array.isArray(rawDefaults)
+    ? [...new Set(rawDefaults.filter((value): value is string => typeof value === "string" && allowed.has(value)))]
+    : [];
+}, { immediate: true });
 const toolResult = computed(() => {
   if (props.tool.status !== "success" || !props.tool.result) return;
   try {
@@ -127,7 +150,8 @@ const answer = computed(() => {
   return typeof toolResult.value?.answer === "string" ? toolResult.value.answer : props.tool.result ?? "";
 });
 const waiting = computed(() => props.tool.status === "running" && !!props.tool.question?.callId && !answer.value);
-const draftAnswer = computed(() => [selected.value, text.value.trim()].filter(Boolean).join("\n"));
+const choiceAnswer = computed(() => isMultiple.value ? selectedMultiple.value.join("、") : selected.value);
+const draftAnswer = computed(() => [choiceAnswer.value, text.value.trim()].filter(Boolean).join("\n"));
 const statusText = computed(() => {
   if (props.tool.status === "error") return "待重新生成";
   if (skipped.value) return "已跳过";
@@ -209,13 +233,15 @@ async function submitAnswer(skip: boolean) {
     gap: 8px;
     margin-bottom: 12px;
 
-    .el-radio {
+    .el-radio,
+    .el-checkbox {
       width: 100%;
       height: auto;
       margin: 0;
       padding: 8px 12px;
 
-      :deep(.el-radio__label) {
+      :deep(.el-radio__label),
+      :deep(.el-checkbox__label) {
         white-space: normal;
         overflow-wrap: anywhere;
       }

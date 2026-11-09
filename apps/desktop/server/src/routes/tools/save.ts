@@ -13,9 +13,23 @@ export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, 
   const release = u.workspaceFile.lockWorkspaceFiles([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)]);
   try {
     const { plugin } = await u.plugins.loadTool(name);
-    const parsed = u.plugins.validateToolConfig(plugin, config);
+    const existingConfigs = u.conf.get("toolConfigs", {}) as Record<string, Record<string, unknown>>;
+    const prevConfig = existingConfigs[name] ?? {};
+    const mergedInput = name === "qqOfficial" && !config.appSecret && typeof prevConfig.appSecret === "string" && prevConfig.appSecret
+      ? { ...config, appSecret: prevConfig.appSecret }
+      : config;
+    const parsed = u.plugins.validateToolConfig(plugin, mergedInput);
     await u.plugins.disposeTool(name);
-    u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: parsed });
+    const saveConfig = async (next: Record<string, unknown>) => {
+      const validated = u.plugins.validateToolConfig(plugin, next);
+      u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
+      return validated;
+    };
+    await saveConfig(parsed);
+    if (name === "qqOfficial" && plugin.manage) {
+      const dataDirectory = await u.plugins.toolDataDirectory(name);
+      void plugin.manage("autoStart", {}, { config: parsed, dataDirectory, saveConfig }).catch(() => {});
+    }
     res.json(success(parsed, "工具配置已保存"));
   } finally { release(); }
 });

@@ -954,6 +954,21 @@
         "@coda/tools-scaffold": "workspace:*",
       },
     },
+    "packages/tools/qqOfficial": {
+      "name": "@coda/tool-qq-official",
+      "version": "1.0.0",
+      "dependencies": {
+        "@coda/file": "workspace:*",
+        "zod": "^4.6.2",
+      },
+      "devDependencies": {
+        "@coda/tools-scaffold": "workspace:*",
+      },
+      "peerDependencies": {
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
     "packages/tools/qqOnebot": {
       "name": "@coda/tool-qq-onebot",
       "version": "1.0.0",
@@ -1182,6 +1197,8 @@
     "@coda/tool-fish-pet": ["@coda/tool-fish-pet@workspace:packages/tools/fishPet"],
 
     "@coda/tool-media-generation": ["@coda/tool-media-generation@workspace:packages/tools/mediaGeneration"],
+
+    "@coda/tool-qq-official": ["@coda/tool-qq-official@workspace:packages/tools/qqOfficial"],
 
     "@coda/tool-qq-onebot": ["@coda/tool-qq-onebot@workspace:packages/tools/qqOnebot"],
 

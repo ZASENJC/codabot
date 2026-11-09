@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { join } from "node:path";
 import { readFile, writeAtomic } from "@coda/file";
+import { exclusiveBotToolPlugins } from "@coda/bot";
 import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
 
 // bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
@@ -136,6 +137,21 @@ export function removeBotTimer(home: string, file: string, id: string) {
   });
 }
 
+const exclusivePluginSet = new Set<string>(exclusiveBotToolPlugins);
+
+// 单会话独占插件（qqOnebot / qqOfficial）：绑定到指定 Coda 会话时，自动从其他所有 Coda 会话解绑，保证全局唯一绑定一个会话。
+export function releaseExclusivePluginsFromOthers(registry: BotRegistry, ownerFile: string, tools: readonly string[]) {
+  const claimed = tools.filter(name => exclusivePluginSet.has(name));
+  if (!claimed.length) return;
+  for (const [otherFile, otherMeta] of Object.entries(registry.bots)) {
+    if (otherFile === ownerFile || !otherMeta.plugins?.tools.length) continue;
+    otherMeta.plugins = {
+      ...otherMeta.plugins,
+      tools: otherMeta.plugins.tools.filter(name => !claimed.includes(name)),
+    };
+  }
+}
+
 // 保存单个 Coda 绑定的工具插件与技能（传 null 恢复默认全部可用）；群聊主持不支持绑定插件。
 export function saveBotPlugins(home: string, file: string, plugins: BotPlugins | null) {
   return updateBotRegistry(home, registry => {
@@ -149,8 +165,27 @@ export function saveBotPlugins(home: string, file: string, plugins: BotPlugins |
       tools: [...new Set(plugins.tools.map(item => item.trim()).filter(Boolean))],
       skills: [...new Set(plugins.skills.map(item => item.trim()).filter(Boolean))],
     };
+    releaseExclusivePluginsFromOthers(registry, file, saved.tools);
     meta.plugins = saved;
     return saved;
+  });
+}
+
+// 将单会话独占的 QQ 插件（qqOnebot / qqOfficial）固定绑定到当前 Coda 会话，并从其他会话移除。
+export function bindExclusivePluginToSession(home: string, file: string, pluginName: string) {
+  if (!exclusivePluginSet.has(pluginName)) return Promise.resolve();
+  return updateBotRegistry(home, registry => {
+    const meta = registry.bots[file] ??= { timers: [] };
+    if (meta.members) return;
+    releaseExclusivePluginsFromOthers(registry, file, [pluginName]);
+    if (meta.plugins) {
+      if (!meta.plugins.tools.includes(pluginName)) {
+        meta.plugins = {
+          ...meta.plugins,
+          tools: [...meta.plugins.tools, pluginName],
+        };
+      }
+    }
   });
 }
 
