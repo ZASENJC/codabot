@@ -66,6 +66,7 @@ git("bundle", "create", bundle, `v${version}`);
 
 async function buildMac() {
   const env = { ...process.env, ...origins, appVersion: version };
+  await $`bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare`.cwd(projectDir).env(env);
   if (!existsSync(join(projectDir, ".cottontail-tmp/macExtractor/extractor"))) await $`bun apps/desktop/shell/scripts/prepareMacExtractor.ts`.cwd(projectDir).env(env);
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
   await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir);
