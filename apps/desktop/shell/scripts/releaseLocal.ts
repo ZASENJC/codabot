@@ -5,7 +5,7 @@
 //   CODA_UPDATE_S3_ACCESS_KEY_ID、CODA_UPDATE_S3_SECRET_ACCESS_KEY、CODA_UPDATE_S3_ENDPOINT、
 //   CODA_UPDATE_S3_TARGET=s3://<桶>/<目录>、gh 已登录或 GH_TOKEN、rclone（用于带 Cache-Control 的上传）。
 // 分工（本地发布固定编排）：macOS 与 Android 在本机 macOS 构建，Windows 在 Windows 构建机 构建，
-//   Linux 在 Linux 构建机（原生 x64）构建；各平台把 build/desktop/releases/<target>/<version>/
+//   Linux 在 Linux 构建机（原生 x64，scripts/linuxRelease.sh）构建；详见 docs/development.md「自构建链路发布」；各平台把 build/desktop/releases/<target>/<version>/
 //   放回本机对应位置后统一在本机执行本脚本签名、上传与建 Release。
 // GitHub Release 只带安装包（dmg/exe/deb/apk）；stable-* 更新清单/签名/补丁/完整包只传 R2 主源，不进 Release。
 
