@@ -28,7 +28,7 @@
           <div class="groupCollapse" :inert="collapsed.has(group.id) && !search">
             <div class="groupCollapseInner">
               <button v-for="bot in group.bots" :key="bot.file" class="conversationRow" type="button" @click="openChat(bot.file)">
-                <span class="listAvatar"><botAvatar :file="bot.file" :members="bot.members" :size="48" /><span v-if="bot.running" class="runningDot" aria-label="正在回复" /></span>
+                <span class="listAvatar"><botAvatar :file="bot.file" :members="bot.members" :mood="botMood(bot)" :animate="bot.running" :size="48" /><span v-if="bot.running" class="runningDot" aria-label="正在回复" /></span>
                 <span class="conversationText"><strong>{{ bot.name }}</strong><span v-if="bot.preview">{{ bot.preview }}</span></span>
                 <time :datetime="bot.modified">{{ timeLabel(bot.modified) }}</time>
               </button>
@@ -50,7 +50,7 @@
       <section v-show="chatVisible" class="mobileChatPage mobilePage" :inert="screen !== 'chat'" aria-label="聊天">
         <header class="mobileHeader chatHeader">
           <button class="mobileIconButton" type="button" aria-label="返回会话列表" @click="goBack"><icon-chevron-left :size="26" /></button>
-          <button v-if="currentBot" class="chatIdentity" type="button" @click="navigate('detail', currentBot.file)"><botAvatar :file="currentBot.file" :members="currentBot.members" :size="28" /><strong>{{ currentBot.name }}</strong></button>
+          <button v-if="currentBot" class="chatIdentity" type="button" @click="navigate('detail', currentBot.file)"><botAvatar :file="currentBot.file" :members="currentBot.members" :mood="botMood(currentBot)" :size="28" /><strong>{{ currentBot.name }}</strong></button>
           <span v-else class="headerSpacer" />
           <button class="mobileIconButton" type="button" aria-label="会话详情" :disabled="!currentBot" @click="navigate('detail', currentBot?.file)"><icon-dots :size="25" /></button>
         </header>
@@ -118,7 +118,7 @@ import botAvatar from "@/components/bot/botAvatar.vue";
 import botChat from "@/components/bot/botChat.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import {
-  botLastModel, botRequest, bots, createFolder, errorMessage, folders, loadBots, moveToFolder, nextFolderName,
+  botLastModel, botMood, botRequest, bots, createFolder, errorMessage, folders, loadBots, moveToFolder, nextFolderName,
   rememberBotModel, renameBot, type BotSummary,
 } from "@/components/bot/botState";
 import mobileSettings from "./mobileSettings.vue";

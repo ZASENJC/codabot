@@ -9,13 +9,15 @@
     :aria-current="active ? 'true' : undefined"
     :aria-expanded="kind === 'folder' && !editing ? open : undefined"
     :data-drop="kind === 'add' ? undefined : ''"
+    @pointerenter="hovered = true"
+    @pointerleave="hovered = false"
     :style="bot ? { '--cardTint': botTint(bot.file) } : undefined">
     <span v-if="kind === 'folder'" class="deck" aria-hidden="true"><i /><i /></span>
     <span class="surface" aria-hidden="true" />
     <span class="cardFace">
-      <botAvatar v-if="bot" :file="bot.file" :members="bot.members" size="var(--cardAvatar)" />
+      <botAvatar v-if="bot" :file="bot.file" :members="bot.members" :mood="botMood(bot)" :animate="bot.running || hovered || active" size="var(--cardAvatar)" />
       <span v-else-if="kind === 'folder'" class="folderFaces">
-        <botAvatar v-for="item in members.slice(0, 4)" :key="item.file" :file="item.file" :members="item.members" size="var(--folderAvatar)" />
+        <botAvatar v-for="item in members.slice(0, 4)" :key="item.file" :file="item.file" :members="item.members" :mood="botMood(item)" :animate="item.running || hovered" size="var(--folderAvatar)" />
       </span>
       <icon-plus v-else class="plus" :size="22" aria-hidden="true" />
     </span>
@@ -44,7 +46,7 @@ import { ElMessage } from "element-plus";
 import { IconCheck, IconClock, IconPlus } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import botAvatar from "./botAvatar.vue";
-import { botTint, errorMessage, hasPendingTimer, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
+import { botMood, botTint, errorMessage, hasPendingTimer, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
 
 // 底部卡牌栏里的一张牌：bot 或群聊、一叠分组，或者新建。卡面背景放在 surface 上，分组的牌背叠在它后面。
 // 改名时整张牌换成非按钮容器（按钮里不能放输入框），名称处就地输入：回车或失焦保存，Esc 放弃。
@@ -57,6 +59,8 @@ const root = ref<HTMLElement>();
 const nameInput = ref<HTMLInputElement>();
 const draft = ref("");
 const renaming = ref(false);
+// 卡牌上的头像只在对话运行中、指针停在牌上或这张牌正打开时才动，其余时候只显示当前表情。
+const hovered = ref(false);
 const name = computed(() => bot?.name ?? folder?.name ?? "");
 const editing = computed(() => Boolean(renamingCard.value) && renamingCard.value === (folder ? `folder:${folder.id}` : bot && `bot:${bot.file}`));
 
