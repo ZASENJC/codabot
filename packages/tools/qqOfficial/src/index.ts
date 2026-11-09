@@ -414,7 +414,7 @@ const plugin: ToolPlugin = {
             message: "已生成 QQ 官方机器人绑定二维码（单会话绑定单账号）。请使用手机 QQ 扫描二维码选择机器人并确认授权，扫码完成后将自动连接并发送测试消息。",
           };
           return {
-            content: [{ type: "text", text: JSON.stringify({ ...qrResult, qrDataUrl: "[二维码已在对话卡片展示]" }, null, 2) }],
+            content: [{ type: "text", text: JSON.stringify(qrResult, null, 2) }],
             details: qrResult,
           };
         }

@@ -6,7 +6,7 @@ import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
 import { translateError } from "@/lib/i18n";
 import { listDesktopAiModels } from "@/utils/desktop/ai";
-import { listTools, loadTool, toolDataDirectory, validateToolConfig } from "@/utils/plugins/tools";
+import { listTools, loadTool, setToolEnabled, toolDataDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import { botHome, bindExclusivePluginToSession, forgetBot, listBots, nextRunAt, readBotRegistry, runBotTurn, updateBotRegistry, type BotTimer } from "@/utils/bot";
 import u from "@/utils";
 
@@ -177,13 +177,19 @@ export async function startDesktopCompanion() {
   registerQqOfficialInboundBridge();
   void startQqOfficialAutoConnect();
   try {
+    const home = await botHome();
+    const registry = await readBotRegistry(home);
+    const hasFishBot = Object.values(registry.bots).some(meta => meta.preset === "fish");
+    if (!hasFishBot) {
+      await setToolEnabled("fishPet", false).catch(() => {});
+      return;
+    }
     const tools = await listTools();
     const fishPetMeta = tools.find(item => item.name === "fishPet");
     if (!fishPetMeta?.enabled || fishPetMeta.loadError) return;
     const config = fishPetMeta.config as Record<string, unknown>;
-    if (config.autoOverlay === false) return;
-    const [home, dataDirectory, { plugin }] = await Promise.all([
-      botHome(),
+    if (config.autoOverlay !== true) return;
+    const [dataDirectory, { plugin }] = await Promise.all([
       toolDataDirectory("fishPet"),
       loadTool("fishPet"),
     ]);

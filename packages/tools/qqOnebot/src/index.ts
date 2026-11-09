@@ -209,7 +209,14 @@ const plugin: ToolPlugin = {
           currentKey = "";
           const nextConfig: QqOnebotConfig = { ...config, connectionSource: "qr" };
           await persistOnebotConfig(nextConfig);
-          const status = await runtimeFor(dataDirectory ?? "").start();
+          const runtime = runtimeFor(dataDirectory ?? "");
+          let status = await runtime.start();
+          const deadline = Date.now() + 15_000;
+          while (!status.qrDataUrl && ["preparing", "starting", "waitingScan"].includes(status.phase) && Date.now() < deadline) {
+            signal?.throwIfAborted();
+            await new Promise(resolve => setTimeout(resolve, 600));
+            status = await runtime.status();
+          }
           const qrResult = {
             action: "startQr",
             source: "qr",
@@ -217,7 +224,7 @@ const plugin: ToolPlugin = {
             singleSessionExclusive: true,
           };
           return {
-            content: [{ type: "text", text: JSON.stringify({ ...qrResult, ...(qrResult.qrDataUrl ? { qrDataUrl: "[二维码已在对话卡片展示]" } : {}) }, null, 2) }],
+            content: [{ type: "text", text: JSON.stringify(qrResult, null, 2) }],
             details: qrResult,
           };
         }

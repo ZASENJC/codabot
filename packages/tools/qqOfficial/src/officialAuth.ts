@@ -204,12 +204,22 @@ export function renderQrSvgDataUrl(text: string): string {
   let d = "";
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r]!;
-    for (let c = 0; c < row.length; c++) {
-      if (row[c]) d += `M${c + pad},${r + pad}h1v1h-1z`;
+    let c = 0;
+    while (c < row.length) {
+      if (!row[c]) {
+        c++;
+        continue;
+      }
+      let len = 1;
+      while (c + len < row.length && row[c + len]) len++;
+      d += `M${c + pad},${r + pad}h${len}v1h-${len}z`;
+      c += len;
     }
   }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewSize} ${viewSize}" width="200" height="200"><rect width="100%" height="100%" fill="#FFFFFF"/><path d="${d}" fill="#18181B"/></svg>`;
-  return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
+  return `data:image/svg+xml;encodeURIComponent` in globalThis
+    ? `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
+    : `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
 function decryptBindSecret(encryptedBase64: string, keyBase64: string): string {

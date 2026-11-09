@@ -39,6 +39,11 @@ export default async function initializePlugins(targetDirectory: string, sourceD
     }
   }
   // 同一构建只同步一次；安装器移除标记以支持同版本重装，构建变化支持升级和降级。
+  if (initialized === null && files.some(file => file.name === "fishPet.tool.js")) {
+    await writeFile(resolve(targetDirectory, "fishPet.disabled"), "", { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
   await (revision === undefined ? writeFile(marker, "", { flag: "wx" }) : writeAtomic(marker, revision, { mode: 0o666 })).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error;
   });
