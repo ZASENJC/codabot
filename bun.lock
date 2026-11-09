@@ -974,6 +974,7 @@
         "@coda/tools-scaffold": "workspace:*",
       },
       "peerDependencies": {
+        "axios": "^1.20.0",
         "element-plus": "^2.14.5",
         "vue": "^3.5.42",
       },
@@ -990,6 +991,7 @@
         "@coda/tools-scaffold": "workspace:*",
       },
       "peerDependencies": {
+        "axios": "^1.20.0",
         "element-plus": "^2.14.5",
         "vue": "^3.5.42",
       },
