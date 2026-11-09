@@ -336,7 +336,12 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         }
         const saved = await saveBotPlugins(options.home, self.file, next);
         await options.onPluginsChange?.(saved, saved?.tools);
-        return result({ action: args.action, mode: "bound", bound: saved });
+        return result({
+          action: args.action,
+          mode: "bound",
+          bound: saved,
+          note: "注意：qqOnebot 与 qqOfficial 为单会话独占插件，绑定到当前会话后会自动从其他 Coda 会话解绑，收到的 QQ 消息也将固定回传到当前会话。",
+        });
       },
     }]),
   ];

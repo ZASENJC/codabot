@@ -18,6 +18,20 @@
       </div>
       <div v-else class="chatNotice" aria-busy="true" aria-label="正在打开" />
     </div>
+    <button
+      v-if="bot.preset === 'fish' && !isMobile"
+      type="button"
+      class="fishPetShortcut floatButton"
+      :class="{ on: overlayRunning }"
+      :disabled="togglingOverlay"
+      :aria-busy="togglingOverlay"
+      :aria-pressed="overlayRunning"
+      :aria-label="overlayRunning ? '收起大肥鱼桌宠' : '打开大肥鱼桌宠'"
+      :title="overlayRunning ? '收起大肥鱼桌宠' : '打开大肥鱼桌宠'"
+      @click="toggleFishPetOverlay">
+      <icon-fish :size="20" aria-hidden="true" />
+      <span v-if="overlayRunning" class="activeDot" aria-hidden="true" />
+    </button>
     <el-dropdown v-if="bot.members" ref="memberMenu" trigger="contextmenu" virtualTriggering :virtualRef="memberAnchor" placement="bottom-start" :showArrow="false" @command="runMemberCommand">
       <template #dropdown>
         <el-dropdown-menu v-if="menuMember" :aria-label="menuMember.name">
@@ -31,8 +45,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import type { ElDropdown } from "element-plus";
-import { IconAt, IconInfoCircle } from "@tabler/icons-vue";
+import { ElMessage, type ElDropdown } from "element-plus";
+import { IconAt, IconFish, IconInfoCircle } from "@tabler/icons-vue";
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
@@ -179,6 +193,44 @@ function runMemberCommand(command: string) {
   if (command === "mention") view.value?.talkTo({ file: member.file, name: member.name });
   else if (command === "detail") emit("detail", member.file);
 }
+
+const overlayRunning = ref(false);
+const togglingOverlay = ref(false);
+
+async function syncFishPetStatus() {
+  if (bot.preset !== "fish" || isMobile) return;
+  try {
+    const status = await botRequest<{ running?: boolean }>("post", "/api/tools/action", {
+      name: "fishPet",
+      action: "status",
+      input: {},
+    });
+    overlayRunning.value = Boolean(status?.running);
+  } catch {
+    overlayRunning.value = false;
+  }
+}
+
+async function toggleFishPetOverlay() {
+  if (togglingOverlay.value) return;
+  togglingOverlay.value = true;
+  try {
+    const next = await botRequest<{ running?: boolean }>("post", "/api/tools/action", {
+      name: "fishPet",
+      action: "toggle",
+      input: {},
+    });
+    overlayRunning.value = Boolean(next?.running);
+  } catch (err) {
+    ElMessage.error(errorMessage(err, "切换大肥鱼桌宠失败"));
+  } finally {
+    togglingOverlay.value = false;
+  }
+}
+
+watch(() => active, isActive => {
+  if (isActive && bot.preset === "fish") void syncFishPetStatus();
+}, { immediate: true });
 </script>
 
 <style scoped lang="scss">
@@ -236,6 +288,28 @@ function runMemberCommand(command: string) {
     color: var(--uiTextSecondary);
 
     p { margin: 0; }
+  }
+
+  .fishPetShortcut {
+    position: fixed;
+    right: max(var(--uiSpace16), env(safe-area-inset-right));
+    bottom: max(var(--uiSpace16), env(safe-area-inset-bottom));
+    z-index: 2;
+
+    &.on {
+      color: var(--uiBrandText);
+      background: var(--uiBrandTint);
+    }
+
+    .activeDot {
+      position: absolute;
+      top: 3px;
+      inset-inline-end: 3px;
+      width: 8px;
+      height: 8px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiSuccessIcon, #22c55e);
+    }
   }
 }
 

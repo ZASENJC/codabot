@@ -1,14 +1,13 @@
 <template>
   <div v-loading="loading" class="deviceLink">
-    <div class="settingRow policyBanner" aria-label="连接策略与模型权限说明">
+    <div class="settingRow" aria-labelledby="linkModesTitle">
       <div class="settingRowText">
-        <div class="settingRowTitle">连接方式与模型权限规则</div>
-        <div class="settingRowDesc">
-          1. <strong>有登录 + 有部署公网（或已配置配对连接）</strong>：默认优先走用户配置的配对连接，<strong>允许自定义模型 + 账号模型</strong>。<br />
-          2. <strong>有登录 + 只有内网（未配置配对连接）</strong>：默认走<strong>账号接力</strong>（同内网自动直连，外出自动切换云端中继），<strong>仅允许使用登录账号站点模型（禁用自定义模型）</strong>。<br />
-          3. <strong>无登录 + 有部署公网</strong>：走<strong>部署公网 HTTPS 配对连接</strong>，<strong>允许使用自定义模型</strong>。<br />
-          4. <strong>无登录 + 只有内网</strong>：<strong>仅内网配对或本机独立使用</strong>，<strong>允许使用自定义模型</strong>。
-        </div>
+        <div id="linkModesTitle" class="settingRowTitle">两种连接方式</div>
+        <ul class="settingRowDesc modeList">
+          <li>账号接力：登录同一账号即可连接，内网直连、外出走云端中继；只能用账号站点模型。</li>
+          <li>配对连接：同一 Wi-Fi 或自部署公网 HTTPS，扫码配对；可用自定义模型，已登录时也可用账号模型。未登录时只能用这种方式。</li>
+          <li>两种都可用时，优先配对连接。</li>
+        </ul>
       </div>
     </div>
 
@@ -18,10 +17,10 @@
           <div class="settingRowTitle">{{ mobileConnection.name || "Coda Bot" }}</div>
           <div class="settingRowDesc">
             <template v-if="mobileConnection.kind === 'relay'">
-              {{ mobileConnection.transport === 'lan' ? `同账号内网接力直连（${mobileConnection.url}）· 仅可使用登录账号有权限的站点模型（禁用自定义模型）` : '同账号云端接力中继 · 仅可使用登录账号有权限的站点模型（禁用自定义模型）' }}
+              {{ mobileConnection.transport === 'lan' ? `账号接力 · 内网直连（${mobileConnection.url}）· 仅账号站点模型` : '账号接力 · 云端中继 · 仅账号站点模型' }}
             </template>
             <template v-else>
-              配对直连（<code dir="ltr">{{ mobileConnection.url }}</code>）· 允许使用自定义模型与已登录账号站点模型
+              配对连接（<code dir="ltr">{{ mobileConnection.url }}</code>）· 可用自定义模型与账号模型
             </template>
           </div>
           <div v-if="mobileConnection.primaryDirectory" class="settingRowDesc">
@@ -52,10 +51,8 @@
 
       <div v-if="onlinePeerDevices.length" class="settingRow" aria-label="切换为同账号接力">
         <div class="settingRowText">
-          <div class="settingRowTitle">切换为同账号接力连接</div>
-          <div class="settingRowDesc">
-            当前已有配对连接记录时仍可随时切换为账号接力（切换后仅可使用该账号有权限的站点模型）。
-          </div>
+          <div class="settingRowTitle">切换到账号接力</div>
+          <div class="settingRowDesc">切换后只能用账号站点模型。</div>
         </div>
         <div class="settingRowControl">
           <el-button
@@ -78,13 +75,11 @@
     </template>
     <template v-else>
       <template v-if="hostCapabilities.desktopAccount">
-        <div class="settingSubTitle">账号接力与主工作区（已登录默认方式 · 仅限站点模型）</div>
+        <div class="settingSubTitle">账号接力</div>
         <div class="settingRow" aria-labelledby="primaryWorkspaceTitle">
           <div class="settingRowText">
             <div id="primaryWorkspaceTitle" class="settingRowTitle">设为主工作区</div>
-            <div class="settingRowDesc">
-              将本机设为当前登录账号的主工作区（支持 Coda、AITREEZ、🍑Code 账号）。未配置配对连接时，登录同一账号的设备默认走接力同步到此工作区；同一内网下自动走内网接力直连，外出自动切换云端中继。<strong>接力连接严格限制仅可使用当前登录账号有权限的站点模型，不允许调用自定义供应商模型。</strong>
-            </div>
+            <div class="settingRowDesc">没有配对连接时，同账号的其他设备默认接力到本机。</div>
           </div>
           <div class="settingRowControl">
             <el-switch
@@ -105,7 +100,7 @@
                 <code class="codeText" dir="ltr">{{ relay.primaryDirectory }}</code>
               </template>
               <template v-else>
-                未指定项目目录（默认同步本机 Coda 会话与最近项目）
+                未指定，默认同步本机 Coda 会话与最近项目
               </template>
             </div>
           </div>
@@ -121,7 +116,7 @@
           <div class="settingRowText">
             <div id="cloudRelayTitle" class="settingRowTitle">默认开启接力</div>
             <div class="settingRowDesc">
-              {{ relay?.primaryWorkspace ? "已设为主工作区，接力将保持自动开启。" : "有账号登录态时默认自动开启接力，可在线上 Web、移动端或其他同账号设备接力访问本机（仅限使用账号站点模型）。" }}
+              {{ relay?.primaryWorkspace ? "主工作区会保持接力开启。" : "登录后自动开启，线上 Web、手机和同账号设备可接力访问本机。" }}
             </div>
             <div v-if="relay" class="settingRowDesc" aria-live="polite">{{ relayStateText }}</div>
           </div>
@@ -138,10 +133,8 @@
 
         <div v-if="peerDevices.length || accountClients.length" class="settingRow" aria-labelledby="peerDevicesTitle">
           <div class="settingRowText">
-            <div id="peerDevicesTitle" class="settingRowTitle">同账号设备与接力状态</div>
-            <div class="settingRowDesc">
-              同一账号下的在线电脑、服务器后端与移动端设备。电脑之间可一键接力同步工作区；移动端连接本机时同一内网自动直连、外出自动走云端中继（均仅限使用账号站点模型）。
-            </div>
+            <div id="peerDevicesTitle" class="settingRowTitle">同账号设备</div>
+            <div class="settingRowDesc">同一账号下的电脑、服务器与手机；电脑之间可一键接力。</div>
           </div>
           <div class="settingRowControl">
             <el-button :icon="IconRefresh" size="small" :disabled="busy" @click="loadRelay">刷新</el-button>
@@ -154,7 +147,7 @@
               <span v-if="peer.primary" class="settingTag">主工作区</span>
             </div>
             <div class="settingRowDesc">
-              {{ peer.online ? "在线" : "离线" }} · v{{ peer.appVersion || "未知" }}{{ peer.lanAddresses?.length ? ` · 内网可达（${peer.lanAddresses[0]}）` : "" }}
+              {{ peer.online ? "在线" : "离线" }} · v{{ peer.appVersion || "未知" }}{{ peer.lanAddresses?.length ? ` · 内网 ${peer.lanAddresses[0]}` : "" }}
               <template v-if="peer.primaryDirectory"> · 目录 <code class="codeText" dir="ltr">{{ peer.primaryDirectory }}</code></template>
             </div>
           </div>
@@ -175,37 +168,37 @@
           <div class="settingRowText">
             <div class="settingRowTitle">{{ client.name }}</div>
             <div class="settingRowDesc">
-              {{ client.platform === "mobile" ? "移动端客户端" : client.platform }} · v{{ client.appVersion || "未知" }} ·
-              <template v-if="!client.online">离线，显示的是上次连接记录</template>
+              {{ client.platform === "mobile" ? "手机" : client.platform }} · v{{ client.appVersion || "未知" }} ·
+              <template v-if="!client.online">离线（上次记录）</template>
               <template v-else-if="client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected)">
-                {{ client.transport === "lan" ? "已通过同账号内网接力连接本机" : "已通过同账号云端接力连接本机" }}
+                {{ client.transport === "lan" ? "正在接力本机（内网直连）" : "正在接力本机（云端中继）" }}
               </template>
               <template v-else-if="client.connectedDeviceName">
                 上次连接 {{ client.connectedDeviceName }}
               </template>
               <template v-else>
-                已登录同一账号
+                在线
               </template>
             </div>
           </div>
           <div class="settingRowControl">
-            <span class="settingTag">{{ !client.online ? "离线" : client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected) ? "已接力连接本机" : "在线" }}</span>
+            <span class="settingTag">{{ !client.online ? "离线" : client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected) ? "接力中" : "在线" }}</span>
           </div>
         </div>
 
-        <div class="settingSubTitle">内 / 公网配对连接（支持自定义模型 · 同时配置时默认优先）</div>
+        <div class="settingSubTitle">配对连接</div>
       </template>
 
       <div v-if="mobileConnection.pairedConnection" class="settingRow" aria-label="已保存的配对连接">
         <div class="settingRowText">
-          <div class="settingRowTitle">已保存的配对设备：{{ mobileConnection.pairedConnection.name }}</div>
+          <div class="settingRowTitle">已保存的配对：{{ mobileConnection.pairedConnection.name }}</div>
           <div class="settingRowDesc">
-            {{ mobileConnection.pairedConnection.isPublic ? "公网 HTTPS 部署配对" : "同一 Wi-Fi 内网配对" }}（<code dir="ltr">{{ mobileConnection.pairedConnection.url }}</code>）· 同时有登录态与配对连接时默认优先走此配对连接，允许使用自定义模型与账号模型；清除后默认走账号接力。
+            {{ mobileConnection.pairedConnection.isPublic ? "公网 HTTPS" : "同一 Wi-Fi" }}（<code dir="ltr">{{ mobileConnection.pairedConnection.url }}</code>）· 优先于账号接力，清除后改用账号接力。
           </div>
         </div>
         <div class="settingRowControl">
           <el-button type="primary" size="small" :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
-            恢复此配对连接
+            恢复连接
           </el-button>
           <el-button type="danger" plain size="small" :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
             清除配对记录
@@ -215,10 +208,8 @@
 
       <div class="settingRow" aria-labelledby="deviceLinkTitle">
         <div class="settingRowText">
-          <div id="deviceLinkTitle" class="settingRowTitle">允许其他设备连接（内 / 公网配对）</div>
-          <div class="settingRowDesc">
-            支持同一 Wi-Fi（内网 HTTP）或自部署公网（HTTPS）扫码 / 12 位配对码直连。无登录态时可通过此方式连接并使用自定义模型；同时有登录态且配置了配对连接时，默认优先走此配对连接，同时允许使用自定义模型与登录账号站点模型。
-          </div>
+          <div id="deviceLinkTitle" class="settingRowTitle">允许其他设备配对连接</div>
+          <div class="settingRowDesc">扫码或输入 12 位配对码，经同一 Wi-Fi 或公网 HTTPS 直连本机。</div>
         </div>
         <div class="settingRowControl">
           <el-switch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备连接" @change="value => saveConfig(value === true)" />
@@ -229,10 +220,8 @@
         <div class="settingSubTitle">连接新设备</div>
         <div class="settingRow">
           <div class="settingRowText">
-            <div class="settingRowTitle">配对网络模式</div>
-            <div class="settingRowDesc">
-              {{ addressMode === 'lan' ? '同一 Wi-Fi（内网连接）：在局域网内直接配对，允许使用自定义模型（已登录时亦可同时使用账号模型）。' : '公网连接（自部署 HTTPS）：通过反向代理或公网 HTTPS 地址配对，允许使用自定义模型（已登录时亦可同时使用账号模型）。' }}
-            </div>
+            <div class="settingRowTitle">网络</div>
+            <div class="settingRowDesc">{{ addressMode === 'lan' ? '在局域网内直接配对。' : '经反向代理或公网 HTTPS 地址配对。' }}</div>
           </div>
           <div class="settingRowControl">
             <el-radio-group v-model="addressMode" class="modeRadioGroup" :disabled="busy || !status" aria-label="连接方式">
@@ -244,7 +233,7 @@
         <div v-if="addressMode === 'public'" class="settingRow">
           <div class="settingRowText">
             <div class="settingRowTitle">公网 HTTPS 地址</div>
-            <div class="settingRowDesc">需将公网 HTTPS 根地址转发到互联端口（{{ form.port }}），填写后点击保存即可生成公网配对码。</div>
+            <div class="settingRowDesc">转发到互联端口 {{ form.port }}，保存后生成配对码。</div>
           </div>
           <div class="settingRowControl">
             <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
@@ -253,9 +242,8 @@
         </div>
         <div class="settingRow" aria-labelledby="pairingTitle">
           <div class="settingRowText">
-            <div id="pairingTitle" class="settingRowTitle">配对二维码与 12 位配对码</div>
-            <div v-if="addressMode === 'lan'" class="settingRowDesc">需在同一 Wi-Fi 下扫码或手动输入。</div>
-            <div v-else class="settingRowDesc">可通过公网 HTTPS 地址扫码或手动输入 12 位配对码连接。</div>
+            <div id="pairingTitle" class="settingRowTitle">配对码</div>
+            <div class="settingRowDesc">{{ addressMode === 'lan' ? '在同一 Wi-Fi 下扫码或输入配对码。' : '扫码或输入配对码。' }}</div>
             <div v-if="generating" class="settingRowDesc" role="status">正在准备二维码…</div>
           </div>
           <div class="settingRowControl">
@@ -631,7 +619,7 @@ async function clearSavedDirectRecord() {
   try {
     await axios.post("/api/connection/disconnect", { clearSavedDirect: true }, { headers: { "x-coda-workspace": "1" } });
     mobileConnection.value = { ...mobileConnection.value, pairedConnection: null };
-    ElMessage.success("已清除配对连接记录，已登录时将默认使用账号接力");
+    ElMessage.success("已清除配对记录，登录后默认使用账号接力");
   } catch (cause) {
     error.value = errorMessage(cause);
     ElMessage.error(error.value);
@@ -837,6 +825,14 @@ onBeforeUnmount(() => {
 
   .warningText {
     color: var(--uiWarningText);
+  }
+
+  .modeList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    margin: var(--uiSpace4) 0 0;
+    padding-left: var(--uiSpace16);
   }
 
   .pairingBody {

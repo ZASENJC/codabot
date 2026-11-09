@@ -33,7 +33,7 @@
 import { computed, defineAsyncComponent, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
 import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
-import { botTools, harnessTools } from "@coda/bot";
+import { botTools, harnessTools, hostTools } from "@coda/bot";
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
@@ -44,6 +44,7 @@ import { useAgentScope } from "./scope";
 
 // bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
+const hostLineTools = new Set<string>(Object.values(hostTools));
 const questionCard = defineAsyncComponent(() => import("@coda/tool-ask-user/questionCard"));
 
 const { tool, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
@@ -64,7 +65,8 @@ watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previou
   if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
   if (isMobile) { renderer.value = tool.question ? questionCard : botToolLine; return; }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
-  if (botLineTools.has(name)) { renderer.value = botToolLine; return; }
+  if (botLineTools.has(name) || (scope.kind === "bot" && hostLineTools.has(name))) { renderer.value = botToolLine; return; }
+  if (scope.kind === "bot" && !tool.question) renderer.value = botToolLine;
   try {
     const { loadToolComponent } = await import("@coda/tools-scaffold/client");
     const component = await loadToolComponent(name);

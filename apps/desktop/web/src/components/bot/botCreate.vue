@@ -40,10 +40,10 @@
               class="chip"
               :class="{ on: selectedPreset === preset.id }"
               :aria-pressed="selectedPreset === preset.id"
-              :disabled="saving"
+              :disabled="saving || existingPresetIds.has(preset.id)"
               @click="pickPreset(preset)">
               <botAvatar :avatar="preset.avatar" :size="24" />
-              <span>{{ preset.label }} · {{ preset.defaultName }}</span>
+              <span>{{ preset.label }} · {{ preset.defaultName }}{{ existingPresetIds.has(preset.id) ? "（已创建）" : "" }}</span>
             </button>
           </div>
         </div>
@@ -97,7 +97,8 @@ const memberChoices = computed(() => [
   ...singles.value.filter(bot => !pickedMembers.value.includes(bot.file)),
 ]);
 const isGroup = computed(() => pickedMembers.value.length >= 2);
-const activePreset = computed(() => !pickedMembers.value.length ? getBotPreset(selectedPreset.value) : undefined);
+const existingPresetIds = computed(() => new Set(bots.value.map(bot => bot.preset).filter((id): id is BotPresetId => Boolean(id))));
+const activePreset = computed(() => !pickedMembers.value.length && selectedPreset.value && !existingPresetIds.value.has(selectedPreset.value) ? getBotPreset(selectedPreset.value) : undefined);
 const canSubmit = computed(() => name.value.trim().length > 0 && pickedMembers.value.length !== 1 && !saving.value);
 const dropReady = computed(() => draggingFiles.value.some(canPickMember));
 const dropOver = computed(() => dropKey.value === "members");
@@ -148,6 +149,7 @@ watch(() => appMode.value === "bot", async active => {
 }, { immediate: true });
 
 function pickPreset(preset: BotPreset) {
+  if (existingPresetIds.value.has(preset.id)) return;
   const previous = getBotPreset(selectedPreset.value);
   if (selectedPreset.value === preset.id) {
     selectedPreset.value = undefined;

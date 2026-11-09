@@ -3,7 +3,7 @@
   <div v-if="inline" class="detailSlot">
     <aside class="detailPanel" :aria-label="`${bot.name} 的详情`" @keydown.esc.stop="emit('close')">
       <header class="detailHead">
-        <botAvatar :file="bot.file" :members="bot.members" :size="32" />
+        <botAvatar :file="bot.file" :members="bot.members" :mood="botMood(bot)" :size="32" />
         <div class="headText">
           <strong>{{ bot.name }}</strong>
           <span v-if="bot.members">群聊 · {{ bot.members.length }} 位成员</span>
@@ -27,7 +27,7 @@
 import { IconInfoCircle, IconX } from "@tabler/icons-vue";
 import botAvatar from "./botAvatar.vue";
 import botDetailBody from "./botDetailBody.vue";
-import type { BotSummary } from "./botState";
+import { botMood, type BotSummary } from "./botState";
 
 const { bot, inline } = defineProps<{ bot: BotSummary; inline: boolean }>();
 const emit = defineEmits<{ close: [] }>();
