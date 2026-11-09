@@ -448,9 +448,9 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 适用于设置中心与其他工作窗里的设置类内容。共用类由 `apps/desktop/web/src/assets/main.scss` 全局提供：`.settingSubTitle`、`.settingRow`（可加 `.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag`。
 
 - **两层为止**：对话框卡片底之上只有控件自身的底板（输入框、选择器、按钮、分段控件、开关）和选中 / 悬停底板。不用 `el-card`，不在面板里再铺 fillSubtle / fillDefault 的分组块或卡中卡。确需框住一段只读内容（代码、密钥、ID）时用一层 fillSubtle、圆角 md 12。自定义供应商列表例外：每个供应商一张 fillSubtle、md 12、内边距 12 的卡片，间距 8，卡内按钮悬停用 fillDefault；卡片外只列前三个模型，多出的写“等 N 个”。
-- **分组**：分类内的多项用小标题（14/20 600）+ 1px borderDefault 分隔；项内再分组用 `.settingSubTitle`（label 12/16 500 textTertiary）。
-- **小节折叠**：分类内有多个小节时，小节标题是整行可点的折叠按钮（高 52，悬停 fillSubtle，行尾 chevron 16，折叠时转 -90°），内容底部留 20。超过三项（`.settingRow`）的小节默认折叠；内容读取中（面板根 `aria-busy`）先折叠，读完再按项数决定。主人点过这一节或跳转到这一节后不再自动改变。只有一个小节的分类不折叠。
-- **设置行**：左侧标题 bodySm 13/20 500 + 说明 label 12/16 textTertiary，右侧控件；最小高 48，上下内边距 12，相邻行一条 1px borderSubtle。宽度不够时控件换到下一行，不挤压文字。整行可点（打开详情、展开）时加 `.clickable`，悬停 fillSubtle，行尾 chevron 14。
+- **分组**：分类内的多项用小标题（14/20 600）+ 1px borderDefault 分隔；项内再分组用 `.settingSubTitle`（label 12/16 400 textSecondary，上方留 24，标题后接一条 1px borderDefault 细线铺到行尾；同一行有操作按钮时细线延伸到按钮前）。
+- **小节折叠**：分类内有多个小节时，小节标题是整行可点的折叠按钮（高 52，悬停 fillSubtle，标题前 3×14 圆头色标：展开为 brand、折叠为 borderControl，行尾 chevron 16，折叠时转 -90°），内容底部留 20。展开的小节标题吸附在分类栏下方（不透明 bgElevated 底，下沿 1px borderSubtle），滚到小节中段也能直接折叠，只在本小节范围内吸附。超过三项（`.settingRow`）的小节默认折叠；内容读取中（面板根 `aria-busy`）先折叠，读完再按项数决定。主人点过这一节或跳转到这一节后不再自动改变。只有一个小节的分类不折叠。
+- **设置行**：左侧标题 bodySm 13/20 400 + 说明 label 12/16 textTertiary，右侧控件；最小高 48，上下内边距 12，相邻行一条 1px borderSubtle。宽度不够时控件换到下一行，不挤压文字。整行可点（打开详情、展开）时加 `.clickable`，悬停 fillSubtle，行尾 chevron 14。
 - **列表**：插件、供应商、模型、快捷键等一律单列行列表，不用卡片网格；次要操作（分享、卸载、配置）放进详情或行尾 ghost 图标按钮，危险操作用淡底 danger。
 - **标签与计数**：类型、状态、计数用纯文字 `.settingTag`，不加底、不加描边；只有表达状态的标签可用语义 Tint 淡底胶囊（无描边）。
 - **不滚动、不横向溢出**：面板根不设高度、`overflow` 或 `max-height`，列表不分页、不内嵌滚动（小节可整体折叠），只由对话框正文滚动（不显示滚动条）。任何宽度下不出现横向滚动，放不下就换行或改竖排。

@@ -1173,13 +1173,24 @@ textarea {
 
 /* 11.7 设置面板共用版式：面板内不叠底板，分组靠小标题、留白和细分隔线。设置中心与单独打开的账号登录弹窗共用。 */
 :root {
-  // 小节标题：一个分类小标题下的再下一级分组
+  // 小节标题：一个分类小标题下的再下一级分组；标题后拖一条细线，把上下两组隔开。
   .settingSubTitle {
-    margin: var(--uiSpace20) 0 var(--uiSpace4);
-    color: var(--uiTextTertiary);
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    margin: var(--uiSpace24) 0 var(--uiSpace4);
+    color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
-    font-weight: 500;
+    font-weight: 400;
     line-height: var(--uiLineLabel);
+
+    &::after {
+      content: "";
+      flex: 1;
+      min-width: var(--uiSpace16);
+      height: 1px;
+      background: var(--uiBorderDefault);
+    }
 
     &:first-child { margin-top: 0; }
   }
@@ -1217,7 +1228,7 @@ textarea {
   .settingRowTitle {
     color: var(--uiTextPrimary);
     font-size: var(--uiFontBodySm);
-    font-weight: 500;
+    font-weight: 400;
     line-height: var(--uiLineBodySm);
   }
 

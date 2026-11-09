@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
 <style lang="scss" scoped>
 .nodeMenuSettings {
   min-width: 0;
-  margin-top: var(--uiSpace20);
+  margin-top: var(--uiSpace24);
 
   .menuHeader {
     display: flex;
@@ -389,6 +389,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
 
     .settingSubTitle {
+      flex: 1;
       margin: 0;
     }
 
@@ -551,7 +552,6 @@ onBeforeUnmount(() => {
               flex: 1;
               min-width: 0;
               font-size: var(--uiFontBodySm);
-              font-weight: 500;
               line-height: var(--uiLineBodySm);
               overflow-wrap: anywhere;
             }

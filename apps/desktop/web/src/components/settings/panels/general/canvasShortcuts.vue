@@ -123,7 +123,7 @@ function resetShortcuts() {
 <style lang="scss" scoped>
 .canvasShortcuts {
   min-width: 0;
-  margin-top: var(--uiSpace20);
+  margin-top: var(--uiSpace24);
 
   .shortcutHeader {
     display: flex;
@@ -133,6 +133,7 @@ function resetShortcuts() {
     flex-wrap: wrap;
 
     .settingSubTitle {
+      flex: 1;
       margin: 0;
     }
 

@@ -323,6 +323,16 @@ onBeforeUnmount(() => {
     // 吸顶时盖住下面滚过的内容，所以 fillSubtle 叠在不透明的 bgElevated 上。
     background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgElevated);
 
+    // 分类栏与内容之间的 20px 间隙也要盖住，吸顶的小节标题紧贴在它下面。
+    &::after {
+      content: "";
+      position: absolute;
+      top: 100%;
+      inset-inline: 0;
+      height: var(--uiSpace20);
+      background: var(--uiBgElevated);
+      pointer-events: none;
+    }
     .settingsTab {
       display: flex;
       flex-direction: column;
@@ -387,22 +397,33 @@ onBeforeUnmount(() => {
 
   .settingsPart {
     min-width: 0;
-    scroll-margin-top: 72px;
+    scroll-margin-top: calc(48px + var(--uiSpace4) * 2 + var(--uiSpace20));
 
     & + .settingsPart {
       border-top: 1px solid var(--uiBorderDefault);
     }
 
+    // 小节标题吸在分类栏（高 48 + 上下内边距 4）及其下方 20px 间隙之后，滚到小节中段也能随手折叠；只在本小节范围内吸附。
+    // 不透明底盖住滚过的内容，左右外扩 8px 与正文内边距对齐。
     .partTitle {
-      margin: 0;
+      position: sticky;
+      top: calc(48px + var(--uiSpace4) * 2 + var(--uiSpace20));
+      z-index: 1;
+      margin: 0 calc(var(--uiSpace8) * -1);
+      padding-inline: var(--uiSpace8);
+      background: var(--uiBgElevated);
       font: inherit;
+    }
+
+    // 展开的小节标题下加一条细线，与正文隔开。
+    &:not(.collapsed) .partTitle {
+      box-shadow: 0 1px 0 var(--uiBorderSubtle);
     }
 
     // 小节标题整行可点，悬停底板与可点击设置行一样左右外扩 8px。
     .partToggle {
       display: flex;
       align-items: center;
-      justify-content: space-between;
       gap: var(--uiSpace8);
       box-sizing: border-box;
       width: calc(100% + var(--uiSpace16));
@@ -425,6 +446,22 @@ onBeforeUnmount(() => {
       &:focus-visible {
         outline: 0;
         background: var(--uiFillSubtle);
+      }
+
+      // 标题前一条色标：展开时品牌色，折叠时灰，一眼分清小节边界与开合。
+      &::before {
+        content: "";
+        flex-shrink: 0;
+        width: 3px;
+        height: 14px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      }
+
+      > span {
+        flex: 1;
+        min-width: 0;
       }
 
       .partChevron {
@@ -455,6 +492,7 @@ onBeforeUnmount(() => {
     }
 
     &.collapsed {
+      .partToggle::before { background: var(--uiBorderControl); }
       .partChevron { transform: rotate(-90deg); }
       .partBody { grid-template-rows: 0fr; }
       .partInner { opacity: 0; }
