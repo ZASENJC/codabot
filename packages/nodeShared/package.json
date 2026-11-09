@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./qrCode": "./src/components/qrCode.vue",
     "./promptInput": "./src/components/promptInput.vue",
     "./referenceItem": "./src/components/referenceItem.vue",
     "./mediaHistory": "./src/components/mediaHistory.vue",

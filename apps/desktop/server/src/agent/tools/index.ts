@@ -227,7 +227,7 @@ export function createAgentToolContext(
         throw new Error(status.reason || "本机音频转写未就绪");
       },
     },
-    ffmpeg: signal => { requireWorkspace(); return createWorkspaceFfmpeg(cwd, signal); },
+    ffmpeg: signal => { requireWorkspace(); return createWorkspaceFfmpeg(botRoot, signal); },
     media: workspaceAvailable ? {
       listModels: async () => {
         const project = await readDesktopManifestAllowOffline(cwd);

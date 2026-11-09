@@ -386,7 +386,7 @@ bun run typecheck
 
 **四阶段版本流转与自动化管理**
 
-全仓以根 `package.json` 的 `version` 为唯一版本源（当前为 `0.0.1-dev.3`），通过 `bun run version` 自动管理四个研发阶段：
+全仓以根 `package.json` 的 `version` 为唯一版本源，通过 `bun run version` 自动管理四个研发阶段：
 
 | 阶段 | 版本号格式 | 命令示例 | 发布与更新行为 |
 | --- | --- | --- | --- |
