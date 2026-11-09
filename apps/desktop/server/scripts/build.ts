@@ -1,5 +1,5 @@
 import { $ } from "bun";
-import { cp, realpath, rm } from "@coda/file";
+import { cp, mkdir, realpath, rm } from "@coda/file";
 import { dirname, resolve } from "node:path";
 import config from "../../../../electrobun.config";
 import copyDocumentPackages from "./copyDocumentPackages";
@@ -18,6 +18,8 @@ const defineFlags = [
   ["process.env.codaWorkbenchOrigin", process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? "https://web.codabot.app"],
 ].flatMap(([key, value]) => ["--define", `${key}:${JSON.stringify(value)}`]);
 await rm(resolve(projectDir, "build/server"), { recursive: true, force: true });
+// bun build 在 Windows 上对不存在的多级 --outdir 报 ENOENT（不递归建父目录），先显式建好。
+await mkdir(resolve(projectDir, "build/server"), { recursive: true });
 await $`${process.execPath} build src/index.ts --target=bun --minify --external @silvia-odwyer/photon-node --external @firecrawl/anydoc --external @firecrawl/anydoc-wasm ${defineFlags} --outdir ../../../build/server`.cwd(resolve(projectDir, "apps/desktop/server"));
 await $`${process.execPath} build scripts/remotePair.ts --target=bun --minify --outdir ../../../build/server`.cwd(resolve(projectDir, "apps/desktop/server"));
 const photonOutput = resolve(projectDir, "build/server/node_modules/@silvia-odwyer/photon-node");
