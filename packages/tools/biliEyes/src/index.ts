@@ -84,6 +84,7 @@ const plugin: ToolPlugin = {
         const { loginId } = z.object({ loginId: z.string().uuid() }).strict().parse(input);
         if (action === "pollQr") return session.poll(loginId, config.userAgent, context.signal);
         session.cancel(loginId);
+        return { canceled: true };
       } else {
         z.object({}).strict().parse(input);
         if (action === "startQr") return session.start(config.userAgent, context.signal);
