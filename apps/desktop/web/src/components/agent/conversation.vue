@@ -71,7 +71,7 @@ import anonymousData from "@/lib/anonymousData";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import { modelChoices } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage } from "./types";
+import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart } from "./types";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import { createConversationStream, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
@@ -87,7 +87,11 @@ const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
-const messages = ref<AgentMessage[]>((props.initialSession?.messages ?? []).map(message => ({ ...message })));
+function normalizeSessionMessage(message: AgentMessage): AgentMessage {
+  return { ...message, id: message.id === "streaming" ? crypto.randomUUID() : message.id };
+}
+
+const messages = ref<AgentMessage[]>((props.initialSession?.messages ?? []).map(normalizeSessionMessage));
 const stream = createConversationStream(messages);
 const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
@@ -163,10 +167,72 @@ function receiveEvent(event: AgentEvent) {
   applyEvent(event);
 }
 
-// 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，换成服务端的最新内容。
+function samePart(left: AgentMessagePart, right: AgentMessagePart) {
+  if (left.type !== right.type) return false;
+  if (left.type !== "tool" && right.type !== "tool") {
+    const leftCollapsed = left.type === "thinking" ? left.collapsed : undefined;
+    const rightCollapsed = right.type === "thinking" ? right.collapsed : undefined;
+    return left.content === right.content && leftCollapsed === rightCollapsed;
+  }
+  if (left.type !== "tool" || right.type !== "tool") return false;
+  return left.collapsed === right.collapsed
+    && left.tool.id === right.tool.id
+    && left.tool.name === right.tool.name
+    && left.tool.status === right.tool.status
+    && left.tool.result === right.tool.result
+    && JSON.stringify(left.tool.args) === JSON.stringify(right.tool.args)
+    && left.tool.question?.callId === right.tool.question?.callId
+    && left.tool.question?.answered === right.tool.question?.answered;
+}
+
+function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage {
+  const previousParts = previous.parts ?? [];
+  const nextParts = next.parts?.map((part, index) => {
+    const old = previousParts[index];
+    if (!old || old.type !== part.type || (part.type === "tool" && old.type === "tool" && old.tool.id !== part.tool.id)) return part;
+    if (part.type === "thinking" && old.type === "thinking") {
+      return { ...part, id: old.id, collapsed: old.collapsed ?? part.collapsed, duration: part.duration ?? old.duration };
+    }
+    if (part.type === "tool" && old.type === "tool") {
+      const question = part.tool.question ?? (part.tool.status === "running" ? old.tool.question : undefined);
+      return { ...part, id: old.id, collapsed: old.collapsed ?? part.collapsed, tool: { ...part.tool, question } };
+    }
+    return { ...part, id: old.id };
+  });
+  const at = previous.at ?? next.at;
+  const unchanged = previous.entryId === next.entryId
+    && previous.replyTo === next.replyTo
+    && previous.content === next.content
+    && Boolean(previous.streaming) === Boolean(next.streaming)
+    && previous.error === next.error
+    && Boolean(previous.cancelled) === Boolean(next.cancelled)
+    && previous.at === at
+    && (previous.attachments?.length ?? 0) === (next.attachments?.length ?? 0)
+    && previousParts.length === (nextParts?.length ?? 0)
+    && previousParts.every((part, index) => samePart(part, nextParts![index]!));
+  if (unchanged) return previous;
+  return { ...next, id: previous.id, at, parts: nextParts };
+}
+
+// 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，对齐服务端最新内容，复用已有消息与分段 ID 避免整行重建闪屏。
 function refresh(session: AgentConversation) {
   if (busy.value || editingId.value !== undefined || deletingId.value !== undefined) return false;
-  messages.value = session.messages.map(message => ({ ...message }));
+  const used = new Set<AgentMessage>();
+  const next = session.messages.map(item => {
+    const matched = messages.value.find(old => !used.has(old) && old.role === item.role && Boolean(old.report) === Boolean(item.report) && (
+      item.role === "user"
+        ? (item.entryId !== undefined && (old.entryId === item.entryId || old.id === item.entryId)) || old.id === item.id
+        : item.report
+          ? old.id === item.id || (item.entryId !== undefined && old.entryId === item.entryId)
+          : (item.replyTo !== undefined && old.replyTo === item.replyTo) || (item.entryId !== undefined && item.entryId !== "streaming" && (old.entryId === item.entryId || old.id === item.entryId)) || (item.id !== "streaming" && old.id === item.id)
+    ));
+    if (!matched) return normalizeSessionMessage(item);
+    used.add(matched);
+    return mergeMessage(matched, item);
+  });
+  if (next.length !== messages.value.length || next.some((item, index) => item !== messages.value[index])) {
+    messages.value = next;
+  }
   remoteRunning.value = session.running ?? false;
   stats.value = session.stats;
   contextUsage.value = session.contextUsage;
@@ -335,8 +401,9 @@ async function sendMessage(source?: AgentMessage) {
   controller = requestController;
   busy.value = true;
   compacting.value = false;
-  const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true });
-  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, directTo });
+  const now = new Date().toISOString();
+  const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, at: now });
+  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, directTo, at: now });
   directTarget.value = undefined;
   let ownsStream = !remoteRunning.value;
   let forwarded = false;
@@ -482,7 +549,7 @@ async function appendMessage() {
   const model = selectedModelChoice.value;
   if (!model) return ElMessage.warning("请先选择模型");
   appending.value = true;
-  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt });
+  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, at: new Date().toISOString() });
   messages.value.push(userMessage);
   const requestController = new AbortController();
   appendController = requestController;

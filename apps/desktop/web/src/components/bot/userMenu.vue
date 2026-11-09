@@ -266,13 +266,19 @@ onBeforeUnmount(() => {
 <style scoped lang="scss">
 .userButton {
   position: fixed;
-  // 叠在模式开关（44px）正上方。
+  // 叠在模式开关（44px）正上方；作为 Popover 定位锚点保持固定尺寸，避免关闭重算时浮窗位移与模糊重绘卡顿。
   left: max(var(--uiSpace16), env(safe-area-inset-left));
   bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + 44px + var(--uiSpace8));
   z-index: 2;
   font: inherit;
   font-size: var(--uiFontTitle);
   font-weight: 600;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(:disabled),
+  &:active:not(:disabled) {
+    transform: none;
+  }
 
   .updateDot {
     position: absolute;

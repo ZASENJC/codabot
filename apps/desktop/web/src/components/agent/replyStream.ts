@@ -129,7 +129,7 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
     if (!reply) {
       const user = messages.value.findLast(message => message.role === "user");
       const last = messages.value.findLast(message => message.role === "assistant" && message.streaming);
-      const message = last ?? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, replyTo: userId ?? user?.entryId });
+      const message = last ?? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, replyTo: userId ?? user?.entryId, at: new Date().toISOString() });
       if (!last) {
         // 回复中连续追加了几条时，新回复放在所回复的消息之后、下一条排队消息之前。
         const index = userId ? messages.value.findIndex(item => item.entryId === userId) : -1;
@@ -148,7 +148,7 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
       const existing = messages.value.find(message => message.entryId === event.id)
         ?? messages.value.find(message => message.role === "user" && !message.entryId && message.content === event.content);
       if (existing) { existing.entryId = event.id; existing.error = undefined; existing.mentions = event.mentions; }
-      else messages.value.push({ id: event.id, entryId: event.id, role: "user", content: event.content ?? "", attachments: event.attachments, mentions: event.mentions });
+      else messages.value.push({ id: event.id, entryId: event.id, role: "user", content: event.content ?? "", attachments: event.attachments, mentions: event.mentions, at: new Date().toISOString() });
       ensureReply(event.id);
     } else if (["text", "thinking", "tool", "question"].includes(event.type)) {
       ensureReply().receive(event as Extract<AgentEvent, { type: "text" | "thinking" | "tool" | "question" }>);

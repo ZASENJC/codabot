@@ -2,7 +2,7 @@
   <div class="messageMarkdown">
     <markdown
       v-for="(chunk, index) in chunks"
-      :key="index + '-' + !!definitions"
+      :key="index"
       v-memo="[chunk, streaming && index === chunks.length - 1, codeOptions, directory, markdownLocale]"
       class="markdownChunk"
       :content="chunk"
@@ -16,7 +16,7 @@
       :components="markdownOverlays"
       :nodeRenderers="nodeRenderers"
       :postnormalize="resolveImageReferences"
-      :parseMarkdownIntoBlocks="definitions ? keepChunk : undefined"
+      :parseMarkdownIntoBlocks="splitMarkdownBlocks"
       :locale="markdownLocale" />
   </div>
 </template>
@@ -50,12 +50,12 @@ const markdownControls: ControlsConfig = {
     }),
   },
 };
-const keepChunk = (value: string) => [value];
 const blocks = computed(() => parseMarkdownIntoBlocks(content));
 const definitionParser = new MarkdownAstParser({ mode: "static" });
 const isDefinition = (block: string) => /^ {0,3}\[(?!\^)[^\]\n]+\]:/.test(block)
   && definitionParser.markdownToAst(block).children.every(node => node.type === "definition");
 const definitions = computed(() => blocks.value.length > 1 ? blocks.value.filter(isDefinition).join("\n\n") : "");
+const splitMarkdownBlocks = (value: string) => definitions.value ? [value] : parseMarkdownIntoBlocks(value);
 
 // 工作区相对路径的媒体链接（如生成的视频）。加固无法解析相对地址，交给库渲染只会显示“已拦截”。
 function workspaceMediaPath(link: LinkNodeRendererProps) {
