@@ -356,7 +356,46 @@ bun run typecheck
 
 开启下一版本周期时，可执行 `bun run version patch`、`bun run version minor` 或 `bun run version major`（默认进入对应版本的 `-dev.1`，也可追加 `stable` 等阶段名如 `bun run version patch stable`）。
 
-**通过版本标签自动发布**
+**两条发布链路**
+
+| 链路 | 构建位置 | 怎么触发 |
+| --- | --- | --- |
+| CI 链路 | 全部在 GitHub 托管运行器：Windows/Android `windows-2025`、macOS `macos-15`、Linux `ubuntu-24.04` | 推送 `v*` 标签，或 **Actions → Release Coda Bot → Run workflow** |
+| 自构建链路 | macOS ARM64 与 Android ARM64 在本机 维护者本机；Windows x64 在局域网虚拟机 `ssh Windows 构建机`；Linux x64 在开发机 `ssh Linux 构建机` 的原生 amd64 容器 | 本机运行 `bun apps/desktop/shell/scripts/selfBuild.ts <版本> [平台]` |
+
+两条链路只是构建位置不同，发布都经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts)，规则完全一致：
+
+1. **启动检查**：每个平台构建后先把应用真正启动一次（[`smokeLaunch.ts`](../apps/desktop/shell/scripts/smokeLaunch.ts)），用临时数据目录，要求应用内版本号与发布版本一致、本机服务返回首页、5 秒后进程仍在。Linux 在干净容器里只按 deb 的依赖声明安装后用虚拟显示启动（[`linuxSmoke.sh`](../apps/desktop/shell/scripts/linuxSmoke.sh)），依赖声明漏掉的运行库会在这里失败。任一平台失败都不发布。
+2. **不回退更新源**：构建前、清单上传前各读一次线上 `stable-*-update.json`，线上已是更高版本时停止（同版本允许重传）。用旧版本号或旧分支误跑时，客户端不会被退回旧版。
+3. **草稿先行**：先建草稿 Release 并上传安装包与 `SHA256SUMS`，R2 按“安装包、完整包与补丁 → 签名 → 清单”上传完成后才公开；上传失败只留下草稿。
+4. **latest 只给最高版本**：主仓库只有全平台正式版才设 latest，且仓库里不能已有更高的已发布正式版；公开后再核对一次，latest 必须落在最高的全平台正式版上（两次发布同时进行时会各自判断成最新）。重跑的旧版本晚发布也不会抢走 latest。GitHub 备源同理，但预发布版也参与，因为客户端经 `releases/latest/download` 读取。
+5. **SHA256SUMS**：Release 附带一份 `SHA256SUMS`，覆盖本次所有安装包，可用 `shasum -a 256 -c SHA256SUMS`（Linux 为 `sha256sum -c`）核对下载。
+6. **中英文发布说明**：先按提交类型整理出 Features / Bug Fixes，再交给 DeepSeek 一次写出英文与简体中文，正文为英文、`<!-- lang:zh -->` 标记后为中文，格式仍是 `## <版本>` + `### Features` / `### Bug Fixes`，无 emoji。DeepSeek 失败（未配置、余额不足、返回无法解析）时**照常发布**，正文退回提交标题并带 `<!-- notes:pending -->` 标记，同时在仓库唯一一个标题为“发布说明未生成中英文版本”的 issue 中留言写明原因；之后 [Release notes 工作流](../.github/workflows/releaseNotes.yml) 每小时补写，自构建链路可在本机运行 `bun apps/desktop/shell/scripts/releaseNotes.ts retry`。补写只改带待补标记的发布，DeepSeek 一失败就停，等下次再试；手写说明时删掉该标记即不再被改动。
+
+**自构建链路发布**
+
+用户要求“使用自构建链路构建并发布 xxx”时按此执行，不再询问。前提：工作树干净、HEAD 已打 `v<版本>` 标签（`bun run version <阶段> --tag`）、本机能免密 `ssh Windows 构建机` 与 `ssh Linux 构建机`。
+
+```sh
+CODA_DESKTOP_UPDATE_PUBLIC_KEYS=<公钥> \
+CODA_UPDATE_SIGNING_KEY_FILE=~/codaUpdateSigning.pem \
+CODA_UPDATE_S3_ACCESS_KEY_ID=<R2 Key> CODA_UPDATE_S3_SECRET_ACCESS_KEY=<R2 Secret> \
+DEEPSEEK_API_KEY=<可选> \
+bun apps/desktop/shell/scripts/selfBuild.ts <版本> [macArm64,androidArm64,windowsX64,linuxX64]
+```
+
+脚本先确认标签指向 HEAD、线上清单没有更高版本，再用 `git bundle` 把这个提交同步到两台远端，三处并行构建（本机的 macOS 与 Android 依次进行）：
+
+| 平台 | 机器 | 做法 |
+| --- | --- | --- |
+| macOS ARM64 | 本机 | `bun run release:desktop <版本> --auto`（首次缺 macOS 安装器时自动准备），再启动检查 |
+| Android ARM64 | 本机 | `ANDROID_HOME` 默认 `/opt/homebrew/share/android-commandlinetools`，JDK 默认 Homebrew `openjdk@17`（可用 `JAVA_HOME_17` 覆盖）；`setup` 后以 `androidRelease=1` 构建 APK |
+| Windows x64 | `Windows 构建机`（`<Windows 仓库目录>`） | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、检出该提交、`bun install --frozen-lockfile`、`electrobun prepare`、`release:desktop`、启动检查 |
+| Linux x64 | `Linux 构建机`（`<服务器路径>`） | 一次性容器 `oven/bun:1.3.14` 运行 [`linuxRelease.sh`](../apps/desktop/shell/scripts/linuxRelease.sh)（缓存卷 `coda-linux-nm`、`coda-linux-cargo`、`coda-linux-rustup` 保留），再在另一个干净容器运行 `linuxSmoke.sh` |
+
+全部通过后产物归入本机 `build/desktop/releases/<平台>/<版本>/`，自动调用 `publishRelease.ts`。只想构建不发布时加 `--skipPublish`，之后单独运行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台>`。首次发布某平台（更新源没有基线）加 `--initial`。Linux x64 不能在本机 Docker 经 Rosetta 构建（Electrobun 的 Hutch 二进制报 `rosetta error: bss_size overflow`）。某平台晚到时可先发其余平台，之后用同一版本号单独发该平台：同一提交上的草稿或部分平台 Release 会追加安装包并更新 `SHA256SUMS`，已公开的全平台 Release 不允许覆盖。
+
+**通过版本标签自动发布（CI 链路）**
 
 发布直接使用现有提交上的 `vX.Y.Z`（或预发布标签 `vX.Y.Z-(dev|alpha|beta|rc).N`）标签，无需 Git Flow 或 release 分支。
 
@@ -364,7 +403,7 @@ bun run typecheck
 2. 填写完整标签名，例如 `v2.0.0`，确认标签指向要发布的提交。
 3. 在左侧标签列表右键这个新标签，选择 **推送标签**，目标选择正式仓库 `origin`。只推送本次标签，不勾选“推送所有标签”。
 
-推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建全部平台，全部成功后创建对应 GitHub Release（只发部分平台改用手动运行并填写 `targets`）。Release 标题固定为 `Coda Bot v<版本号>`，正文采用无任何 emoji 的精简格式（仅含 `## <版本号>` 及 `### Features`、`### Bug Fixes` 列表，不附带下载表格、安装教程或自动生成的 Changelog 链接）。
+推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建并启动检查全部平台，全部成功后交给 `publishRelease.ts` 发布（只发部分平台改用手动运行并填写 `targets`）。Release 标题固定为 `Coda Bot v<版本号>`，正文格式见上文“中英文发布说明”，不附带下载表格、安装教程或自动生成的 Changelog 链接。GitHub Actions 账单异常时运行器不会启动（2026-11-09 起 dev.12 之后的发布即因此失败），改用自构建链路。
 
 也可在仓库终端执行下面两条命令（将 `2.0.0` 换成本次版本）：
 
@@ -393,7 +432,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 只发部分平台时：GitHub Release 只附带所选平台的安装包，不设为 latest（正式版也一样）；发布说明从所选平台中最早的上一次发布算起；GitHub 备源不更新（备源经 `releases/latest/download` 只能指向一个发布）；只发 Android 时没有桌面更新清单，跳过签名与主源清单切换。
 
-工作流在各平台运行器上构建所选平台，全部成功后统一上传安装包到对应 GitHub Release：
+两条链路产出相同的文件：
 
 | 平台 | GitHub Release 安装包 | R2 主更新源自动更新文件 |
 | --- | --- | --- |
@@ -424,11 +463,11 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 bun run sign:update --generate ~/codaUpdateSigning.pem
 ```
 
-命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到仓库 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名在 Release 工作流中单独执行，私钥只注入签名步骤，不进入三个平台的构建任务；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
+命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到仓库 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名只在 `publishRelease.ts` 中执行：CI 只把私钥注入发布任务，不进入各平台构建任务；自构建链路的私钥只在本机，不传到 Windows 构建机 或 Linux 构建机；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
 
 **推送到更新源**
 
-Release 工作流在签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止：
+`publishRelease.ts` 在签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止。CI 用下表的仓库 Secret 与变量，自构建链路用同名环境变量（私钥也可用 `CODA_UPDATE_SIGNING_KEY_FILE` 指向文件，S3 端点与目标默认为当前 R2 主源）：
 
 | 名称 | 类型 | 内容 |
 | --- | --- | --- |
@@ -438,10 +477,11 @@ Release 工作流在签名后推送到两个源；任一必需配置缺失会在
 | `CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY` | Secret | 仅限该桶写入的 API 令牌。 |
 | `CODA_UPDATE_GITHUB_REPOSITORY` | 变量，可选 | 公开发布仓库 `owner/name`，须至少有一个提交；未设置时跳过备源并给出警告。 |
 | `CODA_UPDATE_GITHUB_TOKEN` | Secret | 对该仓库有 Contents 写权限的细粒度令牌。 |
+| `DEEPSEEK_API_KEY` | Secret，可选 | 写中英文发布说明；未设置时按“说明写不成”处理，照常发布并留 issue 提醒。可用 `DEEPSEEK_MODEL` 改模型（默认 `deepseek-v4-pro`）。 |
 
-主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。工作流先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Windows 更新器与 Electrobun 2.0 的清单、完整包请求都带随机参数（补丁按旧 hash 命名，请求不带参数；Intel 1.18.1 的请求方式尚未核实），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再一次性设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
+主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Windows 更新器与 Electrobun 2.0 的清单、完整包请求都带随机参数（补丁按旧 hash 命名，请求不带参数；Intel 1.18.1 的请求方式尚未核实），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
 
-[Debug 工作流](../.github/workflows/debug.yml) 可单独选择平台或全部平台，产物保留 7 天，不创建 Release。默认只打完整包，勾选 `generatePatch` 可验证增量构建。CI 构建和归档检查不等于已验证真实安装、GUI 启动或 macOS Gatekeeper。
+[Debug 工作流](../.github/workflows/debug.yml) 可单独选择平台或全部平台，产物保留 7 天，不创建 Release。默认只打完整包，勾选 `generatePatch` 可验证增量构建。各平台构建后都会做启动检查（见“两条发布链路”）；它验证应用能启动并提供本机服务，不等于验证了真实安装流程、窗口界面或 macOS Gatekeeper。
 
 **ARM 自动签名与公证：首次配置**
 
@@ -480,29 +520,6 @@ Release 工作流在签名后推送到两个源；任一必需配置缺失会在
 ARM 的 CI 构建强制同时签名与公证，本机构建默认不启用；Intel 的旧 SDK 重签限制保持不变。公证无需上架 App Store，首次打开仍可能出现确认打开互联网下载应用的提示。CI 验收不代替实际 Mac 上从浏览器下载、安装、启动及升级的验证，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
 
 若凭据准备步骤提示“未找到唯一有效的 Developer ID Application 身份”，查看该步骤后续输出的证书类别、有效期和系统诊断。`Apple Development`、`Apple Distribution`、`Developer ID Installer` 均不能替代当前所需的 `Developer ID Application`。若类别正确，仍需检查是否含匹配私钥、是否过期，以及证书信任链；成功导入 P12 不等于存在有效的代码签名身份。诊断不会打印私钥、密码或证书姓名。
-
-**自构建链路发布（不经 GitHub Actions）**
-
-用户要求“使用自构建链路构建并发布 xxx”时，固定按以下分工执行，不再询问：
-
-| 平台 | 构建位置 | 做法 |
-| --- | --- | --- |
-| macOS ARM64、Android ARM64 | 本机 macOS | `bun run release:desktop <版本>`（Xcode 工具链由 `build.ts` 自动选含 macOS 26 SDK 的版本）；Android 用 `bun run --cwd apps/desktop/mobile setup` 后 `androidRelease=1 bun run --cwd apps/desktop/mobile build`，APK 放到 `build/desktop/releases/androidArm64/<版本>/` |
-| Windows x64 | `ssh Windows 构建机`（`<Windows 仓库目录>`） | `git bundle` + `scp` 同步同一提交，用 `.ps1` 脚本设置 `CODA_DESKTOP_*` 环境变量后运行 `bun run release:desktop <版本>`；产物 `build\desktop\releases\<版本>\` 拉回本机 `build/desktop/releases/windowsX64/<版本>/` |
-| Linux x64 | `ssh Linux 构建机`（仓库 `<服务器路径>`） | 同步同一提交后起原生 amd64 容器：`docker run -d --name coda-linux -v <服务器路径>:/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app oven/bun:1.3.14 sleep infinity`，再 `docker exec coda-linux bash apps/desktop/shell/scripts/linuxRelease.sh <版本>`；产物拉回本机 `build/desktop/releases/linuxX64/<版本>/`，完成后删除容器（缓存卷保留） |
-
-各平台产物归回本机后，统一在本机执行一次：
-
-```sh
-CODA_UPDATE_SIGNING_KEY_FILE=~/codaUpdateSigning.pem \
-CODA_DESKTOP_UPDATE_PUBLIC_KEYS=<公钥> \
-CODA_UPDATE_S3_ACCESS_KEY_ID=<R2 Key> CODA_UPDATE_S3_SECRET_ACCESS_KEY=<R2 Secret> \
-bun run apps/desktop/shell/scripts/releaseLocal.ts <版本> [macArm64,windowsX64,linuxX64,androidArm64]
-```
-
-脚本逐目录签名，按 CI 顺序用 rclone 上传 R2 主源（安装包/完整包/补丁 `no-cache` → 签名 `no-store` → 清单 `no-store`），再创建 GitHub Release（标题 `Coda Bot v<版本>`，正文 `## <版本>` + Features / Bug Fixes，dev 版为 prerelease 且不设 latest）。**Release 只带安装包**（dmg/exe/deb/apk），`stable-*` 清单、签名、补丁与完整包只进 R2。
-
-注意：Linux x64 不能在本机 Docker（Rosetta 模拟 amd64）构建——Electrobun 的 Hutch 二进制加载即报 `rosetta error: bss_size overflow`，必须用 Linux 构建机 原生 x64。某平台晚到时可先发其余平台，之后单平台执行 `releaseLocal.ts <版本> linuxX64` 只传 R2，再用 `gh release upload` 把安装包追加到已有 Release。
 
 **本机打包与独立更新服务**
 

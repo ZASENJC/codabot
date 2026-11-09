@@ -1,0 +1,114 @@
+// CI 与自构建两条发布链路共用的平台表、版本比较与 GitHub 调用。
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { file } from "@coda/file/bun";
+import { resolve } from "node:path";
+
+export const projectDir = resolve(import.meta.dirname, "../../../..");
+export const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
+
+export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"] as const;
+export type TargetName = typeof targetNames[number];
+
+export const targets: Record<TargetName, { label: string; installer: (version: string) => string; isInstaller: (name: string) => boolean; manifest?: string }> = {
+  windowsX64: { label: "Windows x64", installer: v => `coda-${v}-Setup.exe`, isInstaller: n => n.endsWith("-Setup.exe"), manifest: "stable-win-x64-update.json" },
+  macArm64: { label: "macOS ARM64", installer: () => "macos-arm64-CodaBot.dmg", isInstaller: n => n.endsWith(".dmg"), manifest: "stable-macos-arm64-update.json" },
+  linuxX64: { label: "Linux x64", installer: v => `coda-${v}-linux-x64.deb`, isInstaller: n => n.endsWith(".deb"), manifest: "stable-linux-x64-update.json" },
+  androidArm64: { label: "Android ARM64", installer: v => `coda-${v}-android-arm64.apk`, isInstaller: n => n.endsWith(".apk") },
+};
+
+export function parseVersion(raw: string | undefined) {
+  const version = raw?.replace(/^v/, "");
+  if (!version || !versionPattern.test(version)) throw new Error("版本号必须为 X.Y.Z 或 X.Y.Z-(dev|alpha|beta|rc).N");
+  return version;
+}
+
+export function parseTargets(raw: string | undefined): TargetName[] {
+  const names = (raw || "all").split(",").map(name => name.trim()).filter(Boolean);
+  if (names.includes("all")) return [...targetNames];
+  const unknown = names.filter(name => !targetNames.includes(name as TargetName));
+  if (!names.length || unknown.length) throw new Error(`不支持的平台：${unknown.join(",") || "（空）"}`);
+  return targetNames.filter(name => names.includes(name));
+}
+
+// semver 中数字预发布标识低于字母标识，dev 映射为 0 后顺序为 dev < alpha < beta < rc < 正式版。
+export function compareVersions(a: string, b: string) {
+  return Bun.semver.order(a.replace("-dev.", "-0."), b.replace("-dev.", "-0."));
+}
+
+export const isStable = (version: string) => !version.includes("-");
+
+// 旧版本不能覆盖更新源：任一平台的线上清单已是更高版本时停止发布（同版本允许重传）。
+export async function assertRemoteNotNewer(version: string, manifests: string[]) {
+  const baseUrl = (process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop").replace(/\/+$/, "");
+  if (!baseUrl) return;
+  for (const name of manifests) {
+    let response: Response;
+    try {
+      response = await fetch(`${baseUrl}/${name}?t=${Date.now()}`, { signal: AbortSignal.timeout(30_000) });
+    } catch (error) {
+      throw new Error(`读取线上更新清单失败：${name}；无法确认不会回退版本，已停止发布。`, { cause: error });
+    }
+    if (response.status === 404) continue;
+    if (!response.ok) throw new Error(`读取线上更新清单失败（HTTP ${response.status}）：${name}；已停止发布。`);
+    const remote = await response.json().catch(() => undefined) as { version?: unknown } | undefined;
+    if (typeof remote?.version !== "string" || !versionPattern.test(remote.version)) throw new Error(`线上更新清单版本无效：${name}`);
+    if (compareVersions(remote.version, version) > 0) {
+      throw new Error(`线上 ${name} 已是 ${remote.version}，高于本次 ${version}；旧版本不能覆盖更新源。`);
+    }
+  }
+}
+
+export async function sha256File(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of file(path).stream()) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export function git(...args: string[]) {
+  return execFileSync("git", args, { cwd: projectDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+export function gh(args: string[], options: { repo?: string; input?: string } = {}) {
+  const full = options.repo ? [...args, "--repo", options.repo] : args;
+  return execFileSync("gh", full, { cwd: projectDir, encoding: "utf8", input: options.input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+}
+
+export type ReleaseInfo = { tag: string; draft: boolean; prerelease: boolean; createdAt: string; body: string; assets: string[] };
+
+export function listReleases(repo: string): ReleaseInfo[] {
+  const raw = gh(["api", `repos/${repo}/releases?per_page=100`, "--jq",
+    "[.[] | {tag: .tag_name, draft, prerelease, createdAt: .created_at, body: (.body // \"\"), assets: [.assets[].name]}]"]);
+  return JSON.parse(raw);
+}
+
+export const currentRepo = () => process.env.GITHUB_REPOSITORY || gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+
+const isComplete = (release: ReleaseInfo) => targetNames.every(name => release.assets.some(targets[name].isInstaller));
+
+// 主仓库只有正式版能设为 latest；GitHub 备源靠 releases/latest/download 分发更新，预发布版也要设。
+// 两者都要求全平台齐全，且仓库里没有更高的已发布版本（重跑的旧版本晚发布时不能抢走 latest）。
+export function shouldBeLatest(repo: string, version: string, complete: boolean, options: { stableOnly: boolean }) {
+  if (!complete || (options.stableOnly && !isStable(version))) return false;
+  const newer = listReleases(repo).find(r => !r.draft && (!options.stableOnly || !r.prerelease)
+    && versionPattern.test(r.tag.slice(1)) && compareVersions(r.tag.slice(1), version) > 0);
+  if (newer) console.log(`${repo} 已有更高的 ${newer.tag}，v${version} 不设为 latest`);
+  return !newer;
+}
+
+// 两次发布同时进行时可能各自判断成最新：发布后再核对一次，latest 必须落在最高的全平台正式版上。
+export function keepLatestOnNewest(repo: string) {
+  const top = listReleases(repo)
+    .filter(r => !r.draft && !r.prerelease && versionPattern.test(r.tag.slice(1)) && isComplete(r))
+    .sort((a, b) => compareVersions(b.tag.slice(1), a.tag.slice(1)))[0];
+  if (!top) return;
+  let now = "";
+  try {
+    now = gh(["api", `repos/${repo}/releases/latest`, "-q", ".tag_name"]);
+  } catch {
+    // 仓库还没有 latest。
+  }
+  if (now === top.tag) return;
+  gh(["release", "edit", top.tag, "--latest"], { repo });
+  console.log(`${repo} 的 latest 由 ${now || "（无）"} 改为 ${top.tag}`);
+}

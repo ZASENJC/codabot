@@ -1,0 +1,53 @@
+name: Release notes
+# 补写发布说明：DeepSeek 失败时发布照常进行，正文暂为提交标题并带 <!-- notes:pending --> 标记。
+# 这里每小时只处理带标记的发布，DeepSeek 恢复后自动写上中英文；手写说明删掉标记即不再被改动。
+# 自构建链路在本机运行同一命令：bun apps/desktop/shell/scripts/releaseNotes.ts retry
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: 只补写这些标签，空格分隔（默认全部待补发布）
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: coda-release-notes
+  cancel-in-progress: false
+
+jobs:
+  notes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 查找待补写的发布
+        id: find
+        run: |
+          count=$(gh release list -R "$GITHUB_REPOSITORY" -L 100 --json tagName -q '.[].tagName' |
+            while read -r tag; do gh release view "$tag" -R "$GITHUB_REPOSITORY" --json body -q .body | grep -qF '<!-- notes:pending -->' && echo "$tag"; done | wc -l)
+          echo "待补写 $count 个"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.find.outputs.count != '0'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        if: steps.find.outputs.count != '0'
+        with:
+          bun-version-file: package.json
+      - name: 补写说明
+        if: steps.find.outputs.count != '0'
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          tags: ${{ inputs.tags }}
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          # shellcheck disable=SC2086
+          bun apps/desktop/shell/scripts/releaseNotes.ts retry $tags
