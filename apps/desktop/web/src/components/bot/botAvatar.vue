@@ -20,13 +20,13 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
-import defaultAvatar from "@/assets/codaAvatar.png";
+import defaultAvatar from "@/assets/codaAvatar.svg";
 import { botLook, findBot } from "./botState";
 
-// 随机分配的形象头像：文件名就是登记里的 avatar id（与 @coda/bot 的 botAvatarIds 一致）。
+// 随机分配的形象头像：文件名就是登记里的 avatar id（与 @coda/bot 的 botAvatarIds 一致）。SVG 自带眨眼与左右张望动画，用 img 加载即可播放。
 const portraits = Object.fromEntries(
-  Object.entries(import.meta.glob<string>("../../assets/avatars/*.png", { eager: true, import: "default" }))
-    .map(([path, url]) => [path.slice(path.lastIndexOf("/") + 1, -".png".length), url]),
+  Object.entries(import.meta.glob<string>("../../assets/avatars/*.svg", { eager: true, import: "default" }))
+    .map(([path, url]) => [path.slice(path.lastIndexOf("/") + 1, -".svg".length), url]),
 );
 
 // 默认 Coda 是固定形象，新建的单个 Coda 是随机分到的形象；老的 Coda 或不认识的 id 没有形象，仍是色块。
