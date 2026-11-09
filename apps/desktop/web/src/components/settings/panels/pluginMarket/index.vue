@@ -2,9 +2,6 @@
   <div class="pluginMarket" :aria-busy="loading">
     <div class="marketToolbar">
       <div class="marketActions">
-        <el-button tag="a" href="https://qcn7xdsqgc4z.feishu.cn/docx/KNBNd9naqolsy6xjAOCcEAkqnRd" target="_blank" rel="noopener noreferrer" text :icon="IconBook">
-          开发者文档
-        </el-button>
         <div class="marketPrimaryActions">
           <el-button v-if="selectedType === 'ext' || selectedType === 'all'" :icon="IconSettings" @click="associationsVisible = true">默认打开方式</el-button>
           <template v-if="agentMarketEnabled && selectedType === 'agent'">
@@ -85,7 +82,6 @@
     <p v-if="loading" class="listStatus" role="status">正在加载插件…</p>
     <p v-else-if="!visiblePlugins.length && !visibleLoadErrors.length" class="listStatus">暂无符合条件的已安装插件</p>
 
-    <pluginConfigDialog v-if="selectedConfigPlugin" v-model="configVisible" :plugin="selectedConfigPlugin" :canManage="canConfigurePlugin(selectedConfigPlugin)" />
     <extensionAssociationsDialog v-model="associationsVisible" />
     <agentEditorDialog v-if="selectedAgent" :key="selectedAgent.key" :agent="selectedAgent" :canManage="canManageAgents" @saved="refreshInstalled" @closed="selectedAgent = undefined" />
     <agentConnectDialog v-if="agentConnectVisible" @saved="refreshInstalled" @closed="agentConnectVisible = false" />
@@ -102,7 +98,10 @@
       width="520px"
       alignCenter
       appendToBody
-      destroyOnClose>
+      destroyOnClose
+      :closeOnPressEscape="!configForm?.busy"
+      :showClose="!configForm?.busy"
+      :beforeClose="closeDetails">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" :data-tone="selectedPlugin.loadError ? 'danger' : 'info'">
           <component :is="pluginTypes[selectedPlugin.type].icon" aria-hidden="true" />
@@ -129,59 +128,69 @@
           <icon-alert-triangle :size="16" aria-hidden="true" />
           <span>{{ selectedPlugin.loadError }}</span>
         </div>
-        <div v-if="selectedPlugin.readme?.trim()" class="pluginContent" tabindex="0" aria-label="插件说明">
-          <messageMarkdown :content="selectedPlugin.readme" />
-        </div>
+        <pluginConfigForm
+          v-if="hasConfig(selectedPlugin)"
+          ref="configForm"
+          :key="selectedPlugin.key"
+          class="pluginConfigSection"
+          :plugin="selectedPlugin"
+          :canManage="canConfigurePlugin(selectedPlugin)" />
+        <details v-if="selectedPlugin.readme?.trim()" class="pluginReadme" :open="!hasConfig(selectedPlugin)">
+          <summary>使用说明</summary>
+          <div class="pluginContent" tabindex="0" aria-label="插件说明">
+            <messageMarkdown :content="selectedPlugin.readme" />
+          </div>
+        </details>
         <p v-else-if="selectedPlugin.description" class="pluginDescription">{{ selectedPlugin.description }}</p>
       </div>
       <template #footer>
-        <el-button @click="detailsVisible = false">关闭</el-button>
-        <el-popconfirm
-          v-if="selectedPlugin.author !== 'Coda Bot' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'agent' || selectedPlugin.type === 'ext'"
-          :title="`确定卸载“${selectedPlugin.displayName}”${selectedPlugin.type === 'skill' ? '及其附属文件' : ''}吗？`"
-          width="280"
-          confirmButtonText="卸载"
-          cancelButtonText="取消"
-          confirmButtonType="danger"
-          hideIcon
-          @confirm="updatePlugin(selectedPlugin, 'uninstall')">
-          <template #reference>
-            <el-button
-              type="danger"
-              :icon="IconTrash"
-              :loading="pendingPlugins.has(selectedPlugin.key)"
-              :disabled="!canEditPlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key) || exportingPlugins.has(selectedPlugin.key)"
-              :aria-label="`卸载 ${selectedPlugin.displayName}`">
-              卸载
-            </el-button>
-          </template>
-        </el-popconfirm>
+        <div class="detailSecondaryActions">
+          <el-button
+            v-if="selectedPlugin.type === 'node' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'tool' || selectedPlugin.type === 'ext' || (selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local')"
+            text
+            :icon="IconShare"
+            :loading="exportingPlugins.has(selectedPlugin.key)"
+            :disabled="loading || pendingPlugins.has(selectedPlugin.key) || (selectedPlugin.type === 'tool' && !canManageTools) || (selectedPlugin.type === 'agent' && !canManageAgents) || (selectedPlugin.type === 'ext' && !selectedPlugin.canManage)"
+            :aria-label="`导出分享 ${selectedPlugin.displayName}`"
+            @click="exportPlugin(selectedPlugin)">
+            导出分享
+          </el-button>
+          <el-button
+            v-if="selectedPlugin.type === 'agent' && selectedPlugin.cardUrl"
+            text
+            :icon="IconCopy"
+            @click="copyCard(selectedPlugin.cardUrl)">
+            复制 Card
+          </el-button>
+          <el-popconfirm
+            v-if="selectedPlugin.author !== 'Coda Bot' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'agent' || selectedPlugin.type === 'ext'"
+            :title="`确定卸载“${selectedPlugin.displayName}”${selectedPlugin.type === 'skill' ? '及其附属文件' : ''}吗？`"
+            width="280"
+            confirmButtonText="卸载"
+            cancelButtonText="取消"
+            confirmButtonType="danger"
+            hideIcon
+            @confirm="updatePlugin(selectedPlugin, 'uninstall')">
+            <template #reference>
+              <el-button
+                text
+                type="danger"
+                :icon="IconTrash"
+                :loading="pendingPlugins.has(selectedPlugin.key)"
+                :disabled="!canEditPlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key) || exportingPlugins.has(selectedPlugin.key)"
+                :aria-label="`卸载 ${selectedPlugin.displayName}`">
+                卸载
+              </el-button>
+            </template>
+          </el-popconfirm>
+        </div>
         <el-button
-          v-if="selectedPlugin.type === 'node' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'tool' || selectedPlugin.type === 'ext' || (selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local')"
-          :icon="IconShare"
-          :loading="exportingPlugins.has(selectedPlugin.key)"
-          :disabled="loading || pendingPlugins.has(selectedPlugin.key) || (selectedPlugin.type === 'tool' && !canManageTools) || (selectedPlugin.type === 'agent' && !canManageAgents) || (selectedPlugin.type === 'ext' && !selectedPlugin.canManage)"
-          :aria-label="`导出分享 ${selectedPlugin.displayName}`"
-          @click="exportPlugin(selectedPlugin)">
-          导出分享
-        </el-button>
-        <el-button
-          v-if="selectedPlugin.type === 'agent' && selectedPlugin.cardUrl"
-          :icon="IconCopy"
-          @click="copyCard(selectedPlugin.cardUrl)">
-          复制 Card
-        </el-button>
-        <el-button
-          v-if="(selectedPlugin.type === 'tool' || selectedPlugin.type === 'node' || selectedPlugin.type === 'ext') && (selectedPlugin.configRules?.length || (selectedPlugin.type === 'tool' && selectedPlugin.configComponent))"
+          v-if="hasConfig(selectedPlugin)"
           type="primary"
-          :icon="IconSettings"
-          :disabled="!canConfigurePlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key)"
-          :aria-label="`配置 ${selectedPlugin.displayName}${hasMissingConfig(selectedPlugin) ? '，有必填配置未填写' : ''}`"
-          @click="
-            selectedConfigPlugin = selectedPlugin;
-            configVisible = true;
-          ">
-          {{ hasMissingConfig(selectedPlugin) ? "配置（有必填项未填）" : "配置" }}
+          :loading="configForm?.saving"
+          :disabled="!canConfigurePlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key) || configForm?.busy || !configForm?.ready"
+          @click="configForm?.save()">
+          保存配置
         </el-button>
         <el-button
           v-if="selectedPlugin.type === 'skill'"
@@ -213,7 +222,7 @@
 <script setup lang="ts">
 import { translate } from "@coda/i18n/vue";
 import axios from "axios";
-import { computed, defineAsyncComponent, markRaw, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { computed, defineAsyncComponent, markRaw, onMounted, onBeforeUnmount, ref, useTemplateRef, watch } from "vue";
 import {
   IconAlertTriangle,
   IconBook,
@@ -233,7 +242,7 @@ import {
 import { ElMessage, ElMessageBox } from "element-plus";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
-import pluginConfigDialog from "./pluginConfigDialog.vue";
+import pluginConfigForm from "./pluginConfigForm.vue";
 import extensionAssociationsDialog from "./extensionAssociationsDialog.vue";
 import skillEditorDialog from "./skillEditorDialog.vue";
 import agentEditorDialog from "./agentEditorDialog.vue";
@@ -276,8 +285,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("coda:plugin-installed", refreshInstalled);
   clearTimeout(searchTimer);
 });
-const selectedConfigPlugin = ref<Plugin>();
-const configVisible = ref(false);
+const configForm = useTemplateRef<InstanceType<typeof pluginConfigForm>>("configForm");
 const selectedPlugin = ref<Plugin>();
 const selectedSkill = ref<Plugin>();
 const detailsVisible = ref(false);
@@ -335,6 +343,15 @@ function formatPluginMeta(plugin: Plugin) {
     plugin.builtin ? "内置" : undefined,
     plugin.version ? `v${plugin.version}` : undefined,
   ].filter(Boolean).join(" · ");
+}
+
+function hasConfig(plugin: Plugin) {
+  return (plugin.type === "tool" || plugin.type === "node" || plugin.type === "ext") &&
+    !!(plugin.configRules?.length || (plugin.type === "tool" && plugin.configComponent));
+}
+
+function closeDetails(done: () => void) {
+  void (configForm.value?.prepareClose() ?? Promise.resolve()).then(done, () => {});
 }
 
 function openPlugin(plugin: Plugin) {
@@ -518,10 +535,6 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
       installedPlugins.value = installedPlugins.value.filter((item) => item.key !== plugin.key);
       if (selectedSkill.value?.key === plugin.key) selectedSkill.value = undefined;
       if (selectedAgent.value?.key === plugin.key) selectedAgent.value = undefined;
-      if (selectedConfigPlugin.value?.key === plugin.key) {
-        configVisible.value = false;
-        selectedConfigPlugin.value = undefined;
-      }
       if (selectedPlugin.value?.key === plugin.key) {
         detailsVisible.value = false;
         selectedPlugin.value = undefined;
@@ -763,6 +776,31 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
     }
   }
 
+  .pluginConfigSection {
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillDefault);
+  }
+
+  .pluginReadme {
+    > summary {
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      cursor: pointer;
+
+      &:hover,
+      &:focus-visible {
+        outline: 0;
+        color: var(--uiTextPrimary);
+      }
+    }
+
+    &[open] > summary {
+      margin-bottom: var(--uiSpace8);
+    }
+  }
+
   .pluginContent {
     overflow-wrap: anywhere;
     font-size: var(--uiFontBody);
@@ -775,6 +813,21 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
     font-size: var(--uiFontBody);
     line-height: var(--uiLineBody);
     overflow-wrap: anywhere;
+  }
+}
+
+.detailSecondaryActions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--uiSpace4);
+
+  &:empty {
+    display: none;
+  }
+
+  .el-button {
+    margin-left: 0;
   }
 }
 </style>
