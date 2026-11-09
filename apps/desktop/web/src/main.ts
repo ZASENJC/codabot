@@ -23,8 +23,7 @@ import { checkDesktopUpdate } from "@/stores/desktopUpdate";
 import { registerLanguage } from "@/lib/i18n";
 import { locale, translate } from "@coda/i18n/vue";
 import { isWeb } from "@/lib/host";
-import { bootSession, saveFailureNotice, setIdentityMismatchHandler, setSignedOutHandler } from "@/lib/webSession";
-import webLogin from "@/components/webLogin.vue";
+import { bootSession, saveFailureNotice, sessionUser, setIdentityMismatchHandler, setSignedOutHandler } from "@/lib/webSession";
 
 // 不显示浏览器自带的右键菜单（返回、重新载入、检查元素等）；各处的业务右键菜单自行处理。
 // 输入框与可编辑区域保留系统菜单，便于剪切、复制、粘贴。
@@ -53,15 +52,19 @@ async function notifyDesktopReady(failed = false) {
 }
 
 // Web 与浏览器接力先固定页面身份，再启动业务请求；接力会话失效时回到线上 Web 重新进入。
+// 线上 Web 未登录也照常进入（与桌面端一样先分屏选模式），发起请求时再弹登录框；未登录时后台请求的 401 不处理。
 async function bootWeb() {
   if (!isWeb && !isCloudRelay) return;
   const leaveSession = () => isCloudRelay ? location.assign("/api/cloud/relay/exit") : location.reload();
-  setSignedOutHandler(() => { saveFailureNotice("登录已失效，请重新登录"); leaveSession(); });
+  setSignedOutHandler(() => {
+    if (isWeb && !sessionUser()) return;
+    saveFailureNotice("登录已失效，请重新登录");
+    leaveSession();
+  });
   setIdentityMismatchHandler(() => { saveFailureNotice("页面登录身份已变化，请重新登录"); leaveSession(); });
-  if (await bootSession()) return;
-  if (isCloudRelay) leaveSession();
-  else createApp(webLogin).mount("#app");
-  // ACT: 登录页与接力退出通过整页跳转离开，主应用不再继续启动。
+  if (await bootSession() || isWeb) return;
+  leaveSession();
+  // ACT: 接力退出通过整页跳转离开，主应用不再继续启动。
   await new Promise(() => {});
 }
 

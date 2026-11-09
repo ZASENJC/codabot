@@ -117,6 +117,7 @@ import accountPanel from "@/components/settings/panels/account.vue";
 import webAccount from "@/components/webAccount.vue";
 import { readAccount, readEntitlement, selectedSite, signOutAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
+import { requireLogin } from "@/lib/webSession";
 import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
 import { isCloudRelay } from "@/lib/platform";
 import { touchInput } from "@/lib/viewport";
@@ -232,12 +233,12 @@ onBeforeUnmount(() => closeTimers.forEach(timer => clearTimeout(timer)));
 
 function openAccount() {
   open.value = false;
-  accountVisible.value = true;
+  if (requireLogin()) accountVisible.value = true;
 }
 
 function openConnect() {
   open.value = false;
-  connectVisible.value = true;
+  if (requireLogin()) connectVisible.value = true;
 }
 defineExpose({ openConnect });
 
