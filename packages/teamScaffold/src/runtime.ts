@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { PluginManifestError, parsePluginManifest, pluginLimits, pluginNamePattern, pluginSpecificFields } from "@coda/contracts/pluginManifest";
 
 export const teamLimits = { maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 20 * 1024 * 1024, maxEntries: 2000 };
 
 const reservedName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-export const teamNameSchema = z.string().min(1).max(96).regex(/^[a-z][a-zA-Z0-9]*$/)
+export const teamNameSchema = z.string().min(1).max(pluginLimits.name).regex(pluginNamePattern)
   .refine(name => !reservedName.test(name) && !["constructor", "prototype", "__proto__"].includes(name), "名称不能使用保留字");
 
 export const teamResourcePathSchema = z.string().min(1).max(512).refine(path => {
@@ -21,13 +22,8 @@ const memberSchema = z.strictObject({
   knowledge: z.array(teamResourcePathSchema).max(128).optional(),
 });
 
-export const teamSchema = z.strictObject({
+const teamSpecificSchema = z.strictObject({
   name: teamNameSchema,
-  displayName: z.string().trim().min(1).max(100),
-  description: z.string().trim().min(1).max(4000),
-  version: z.string().trim().min(1).max(100),
-  author: z.string().trim().max(100),
-  github: z.string().max(2048).refine(value => !value || (URL.canParse(value) && new URL(value).origin === "https://github.com" && !new URL(value).username && !new URL(value).password), "GitHub 地址无效"),
   entry: teamNameSchema,
   members: z.record(teamNameSchema, memberSchema).refine(members => Object.keys(members).length > 0 && Object.keys(members).length <= 64, "团队需要 1 至 64 位成员"),
   tools: z.record(teamNameSchema, z.record(z.string(), z.json())).optional(),
@@ -54,6 +50,33 @@ export const teamSchema = z.strictObject({
     visited.add(name);
   }
   memberNames.forEach(visit);
+});
+
+export const teamSchema = z.record(z.string(), z.unknown()).transform((value, context) => {
+  const common = parsePluginManifest(value, "team");
+  if (!common.displayName || !common.description) {
+    throw new PluginManifestError("corrupt", "团队清单的 displayName 与 description 不能为空");
+  }
+  const specific = teamSpecificSchema.safeParse(pluginSpecificFields(value));
+  if (!specific.success) {
+    for (const issue of specific.error.issues) context.addIssue({ code: "custom", path: issue.path, message: issue.message });
+    return z.NEVER;
+  }
+  return {
+    schemaVersion: common.schemaVersion,
+    type: "team" as const,
+    apiVersion: common.apiVersion,
+    name: specific.data.name,
+    displayName: common.displayName,
+    description: common.description,
+    version: common.version,
+    author: common.author,
+    repository: common.repository,
+    license: common.license,
+    entry: specific.data.entry,
+    members: specific.data.members,
+    ...(specific.data.tools ? { tools: specific.data.tools } : {}),
+  };
 });
 
 export type TeamManifest = z.infer<typeof teamSchema>;

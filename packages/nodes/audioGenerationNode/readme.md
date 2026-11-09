@@ -1,9 +1,56 @@
-# 音频生成节点
+# 音频生成节点（`@coda/node-audio-generation`）
 
-语音模式优先选择 seed-audio-1.0，支持文本及可选参考图片或音频。文本数量不限，图片和音频合计最多一个，另可连接一个视频；视频时长会自动填入生成时长。生成后可播放、下载、编辑、转换、变速变调和查看频谱。
+## 清单与标识
 
-音乐模式按当前目录的模型能力展示操作和字段，每项功能只列出声明支持该操作的模型；所选模型不支持当前功能时自动改选支持的模型，目录中暂未出现的模型保留原选择。音乐模型列表统一显示全音图标，展开列表只读取模型，不清缓存或重载功能配置。创作歌曲、歌词、风格优化、音效和语音无需来源；参考创作需要卡片内选择来源。「改编续写」与「分轨提取」必须先把音频上传到工作区并连线到此卡片，未连线时点击只显示提示、不切换；提交时自动把连线音频上传为来源，混搭的第二个来源在卡片内选择。来源能力仍受站点限制。模板页的每个模板默认折叠，点击标题栏展开；司凤化只使用 V6 系列（V6、V6_MINI、V6_WILD）模型，展开后可直接完成歌词处理、模型与来源选择、参数调整和创作提交，无需跳转到音乐面板。草稿和结果保存在工作台节点中；选择歌曲或分轨更新 AUDIO 输出，选择文本版本更新 STRING 输出。
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"node"` |
+| `name` | `"audioGenerationNode"` |
+| 包名 | `@coda/node-audio-generation` |
+| `displayName` | `"音频生成"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop"]` |
+| 全局导出与构建产物 | `window.codaNodes.audioGenerationNode` / `build/nodes/audioGenerationNode.umd.js`（开发同步至 `data/nodes/`） |
 
-连接图片或视频后，节点自动切换到「配乐」模板，连线状态下仅提供「配乐」与「语音」两种模式；断开视觉连线后恢复「音乐」与「模板」模式。配乐模板与其他模板使用一致的卡片与表单布局，视觉理解模型只列出 Gemini 模型，默认 `gemini-3.8-flash-high`（不可用时取第一个 Gemini 模型），用于分析画面并填写音乐草稿；生成操作在视觉引用发生变化或草稿缺少必要内容时会先执行视觉分析。视频优先通过浏览器抽取最多四张关键帧，浏览器不能解码时回退使用 FFmpeg 抽帧，仍失败时传入视频引用；可用时长按音乐模型限制处理。节点工具提供 `analyzeVisualForMusic` 和音乐配置读取。
+## 功能职责
 
-音乐提交保存原请求 ID。提交结果不确定时请查询原任务，必要时显式恢复；恢复只查询原任务，不重新生成。停止跟踪不保证取消上游任务或费用。有待处理任务时，「查询状态」「恢复任务」「停止跟踪」位于选中节点后显示的顶部编辑菜单，卡片内只显示任务状态与说明。当前按请求 ID 的上游恢复仍受伙伴认证能力限制。
+提供语音合成与音乐创作节点：语音模式优先选择 `seed-audio-1.0`，支持无限文本、最多 1 个图片或音频参考及最多 1 个视频参考（自动带入视频时长）；音乐模式按模型目录能力提供歌曲创作、歌词、风格优化、音效、改编续写、分轨提取及司凤化（V6 系列）模板；连接图片或视频后自动切换至「配乐」模式，使用 Gemini 视觉模型（默认 `gemini-3.8-flash-high`）分析画面并填写音乐草稿。生成结果支持试听、下载、音频编辑、格式转换、变速变调与频谱查看。
+
+## 接口与能力
+
+1. **连接端口（`handles`）**：
+   - `in`（`target`，`["IMAGE", "VIDEO", "AUDIO", "STRING"]`）：图片或音频合计最多 1 个，视频最多 1 个，文本数量不限。
+   - `audio`（`source`，`"AUDIO"`）：输出当前选中的生成语音、歌曲或分轨音频 `{ url, mimeType }`。
+   - `text`（`source`，`"STRING"`）：输出当前选中的歌词或文本版本。
+2. **注册的节点函数（`nodeTools.register`）**：
+   - 语音生成：`getConfig`、`setConfig`、`setPrompt`、`generateAudio`，以及 `@coda/node-shared` 注入的 `getGenerationStatus`、`cancelGeneration`。
+   - 音乐与配乐：`getMusicConfig`、`setMusicConfig`、`analyzeVisualForMusic`、`generateMusic`、`getMusicStatus`、`recoverMusic`、`stopMusic`。
+
+## 配置规则
+
+- `configRules: []`：本节点无独立插件配置表单，模型与音频/音乐任务通过宿主媒体接口调用。
+
+## 运行环境与边界
+
+- `environments` 声明为 `["desktop"]`：音乐身份与来源操作调用桌面本机 `/api/desktop/account/*` 与 `/api/ai/music/*`，且视频无法在浏览器解码时回退使用宿主 FFmpeg 抽帧，因此仅在桌面端提供，线上 Web 后端（`apps/lite/server`）不列出且不允许读取本节点。
+- Vue、`@vue-flow/core`、`element-plus` 从宿主 `window.codaNodeHost` 复用。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/nodes/audioGenerationNode typecheck
+bun run --cwd packages/nodes/audioGenerationNode build
+```
+
+执行 `bun run --cwd packages/nodes/audioGenerationNode dev` 或设置 `NODE_ENV=dev` 构建会自动同步至 `data/nodes/audioGenerationNode.umd.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

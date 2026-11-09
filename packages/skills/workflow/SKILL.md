@@ -5,7 +5,8 @@ metadata:
   version: "2.7.0"
   displayName: 视频制作工作流
   author: Coda Bot
-  github: https://github.com/ZASENJC/codabot
+  repository: https://github.com/ZASENJC/codabot
+  license: MIT
 ---
 
 # Coda Bot 工作台制作工作流

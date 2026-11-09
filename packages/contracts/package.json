@@ -12,11 +12,12 @@
     "./nodeMenu": "./src/nodeMenu.ts",
     "./modelReasoning": "./src/modelReasoning.ts",
     "./customModel": "./src/customModel.ts",
-    "./documentFormats": "./src/documentFormats.ts"
+    "./documentFormats": "./src/documentFormats.ts",
+    "./agent/toolCalls": "./src/agent/toolCalls.ts",
+    "./pluginManifest": "./src/pluginManifest.ts"
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {
-    "@coda/identity": "workspace:*",
-    "@coda/tools-scaffold": "workspace:*"
+    "@coda/identity": "workspace:*"
   }
 }

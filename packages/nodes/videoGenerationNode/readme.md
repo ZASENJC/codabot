@@ -1,19 +1,58 @@
-# 视频生成节点
+# 视频生成节点（`@coda/node-video-generation`）
 
-根据提示词和参考素材生成视频，支持所选模型提供的文生视频、单图、首尾帧或混合参考模式。
+## 清单与标识
 
-## 输入与输出
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"node"` |
+| `name` | `"videoGenerationNode"` |
+| 包名 | `@coda/node-video-generation` |
+| `displayName` | `"视频生成"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop", "web"]` |
+| 全局导出与构建产物 | `window.codaNodes.videoGenerationNode` / `build/nodes/videoGenerationNode.umd.js`（开发同步至 `data/nodes/`） |
 
-- 输入支持文本、图片、视频和音频，实际可用的素材组合取决于模型与生成模式。
-- 输出生成的视频；播放器还能将当前帧、首帧或尾帧截取为图片节点。
+## 功能职责
 
-## 使用方法
+根据提示词与参考素材（文本、图片、视频、音频）调用视频模型生成视频，支持模型声明的文生视频、单图、首尾帧及多模态参考模式，并支持播放、把当前帧/首帧/尾帧截取为图片节点或创建逐帧拉片节点。
 
-1. 选中节点，选择视频模型；没有模型时先在设置中添加视频模型。
-2. 输入动作、运镜和声音要求，按需连接参考素材并调整引用顺序。
-3. 打开生成设置，选择模式、时长、分辨率和画面比例；模型允许时可切换“生成音频”。
-4. 使用首尾帧模式时，图片按引用顺序分配；“首帧可选”模式仅有一张图片时，该图片作为尾帧。
-5. 点击“生成视频”，需要中止时点击“停止生成”。
-6. 完成后可播放、拖动进度、调整音量，或从上方下载和全屏预览。
+## 接口与能力
 
-截帧需要启用图片节点。时长与分辨率选项随模型变化，通用画面比例的实际支持范围由供应商决定。
+1. **连接端口（`handles`）**：
+   - `in`（`target`，`["IMAGE", "VIDEO", "AUDIO", "STRING"]`）：接收图片、视频、音频和文本参考输入。
+   - `video`（`source`，`"VIDEO"`）：输出生成的视频 `{ url, mimeType }`。
+2. **注册的节点函数（`nodeTools.register`）**：
+   - `getConfig`：读取当前配置、可选视频模型能力及适配当前引用的模式与 `durationResolutionMap`。
+   - `setConfig`：修改节点的 `modelId`、`duration`、`resolution`、`mode` 或 `generateAudio`。
+   - `setPrompt`：修改视频生成提示词（支持 `{{ref 1}}` 等参考标记）。
+   - `generateVideo`：启动后台视频生成。
+   - `getGenerationStatus`、`cancelGeneration`：由 `@coda/node-shared` 的 `useNodeGeneration` 统一注册，用于查询生成状态或请求停止。
+
+## 配置规则
+
+- `configRules: []`：本节点无独立插件配置表单，视频模型由宿主媒体服务提供。
+
+## 运行环境与边界
+
+- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- 播放器与操作栏复用 `@coda/node-video/videoPlayer` 与 `@coda/node-video/videoActions`；视频画面截帧需启用 `imageNode` 插件。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/nodes/videoGenerationNode typecheck
+bun run --cwd packages/nodes/videoGenerationNode build
+```
+
+执行 `bun run --cwd packages/nodes/videoGenerationNode dev` 或设置 `NODE_ENV=dev` 构建会自动同步至 `data/nodes/videoGenerationNode.umd.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

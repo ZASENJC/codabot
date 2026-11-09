@@ -28,7 +28,7 @@ await createTeamConfig(import.meta.url, {
 });
 ```
 
-`createTeamConfig` 从 `build.ts` 同目录读取 `team.json` 与 `package.json`，发布版本以 `package.json.version` 为准，输出项目根目录 `build/agents/<name>/` 和 `build/agents/<name>.agent.zip`。构建同时检查清单、资源引用、委派环及路径，不发布 package.json、源码依赖或构建脚本。
+`createTeamConfig` 从 `build.ts` 同目录读取 `team.json`、`readme.md` 与 `package.json`，将 `schemaVersion: 1`、`type: "team"`、`apiVersion: 1`、`package.json.version`（严格 SemVer 2.0.0）与 `package.json.license` 合并写入发布产物中的 `team.json`，输出项目根目录 `build/agents/<name>/` 和 `build/agents/<name>.agent.zip`。`teamSchema` 复用 `@coda/contracts/pluginManifest` 的 `parsePluginManifest` 严格校验新格式公共字段（`displayName` 与 `description` 必填，`repository` 为无凭据 `https://` 地址，已移除旧 `github` 字段，且团队不声明 `environments`，固定仅在桌面后端运行），不再保留旧版清单兼容层。构建同时检查清单、资源引用、委派环及路径，不发布 `package.json`、源码依赖或构建脚本。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
 
 仅 `NODE_ENV=dev` 时同步 `data/agents/<name>`。默认仅安装缺失团队，已有安装目录完整保留，避免覆盖用户修改的提示词、技能和知识。显式 `sync: "replace"` 才用本次产物完整替换，包括删除源码中不存在的旧文件；使用前应备份需要保留的修改。正式安装和升级的确认由宿主处理。
 
@@ -51,7 +51,7 @@ await createTeamConfig(import.meta.url, {
 
 ## A2A
 
-在 Coda Bot 的「设置 → 插件管理 → Agent」中安装 `.agent.zip`，可以启用、禁用、导出、卸载或编辑成员说明、技能、知识与 `team.json`。团队安装在 `data/agents/<name>`；更新发现本地修改时会要求明确覆盖，开发构建也不会默认覆盖它们。团队资料工具允许成员在清单授予的范围内读写文本，不能借此修改工具代码或扩大成员授权。
+在 Coda Bot 的「设置 → 插件管理 → Agent」中安装 `.agent.zip`，可以启用、禁用、导出、卸载或编辑成员说明、技能、知识与 `team.json`。团队安装在 `data/agents/<name>`，安装器记录 `.codaInstall.json` 文件指纹并通过 `validateFiles` 与 `requireNewerVersion` 校验已安装版本与待安装版本：非强制安装时，若本地文件被修改、缺少安装记录、已安装清单损坏或待安装版本不高于现有严格 SemVer 版本，均返回 HTTP `409` 拒绝覆盖；`schemaVersion` 或 `apiVersion` 高于宿主支持版本或清单损坏时返回 HTTP `400`。团队资料工具允许成员在清单授予的范围内读写文本，不能借此修改工具代码或扩大成员授权。`createTeamAgentCard` 使用 `team.repository` 填充 AgentCard 的 `provider.url` 与 `documentationUrl`。
 
 Coda、内置 Agent 与对外 MCP 统一使用 `runTeam` 工具调用已安装团队（Work 内置 Agent 的 `subAgent` 工具也兼容传入 `team`），例如：
 

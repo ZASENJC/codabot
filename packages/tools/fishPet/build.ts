@@ -11,8 +11,8 @@ await createToolConfig({
 - 需要切换大肥鱼表情或说傲娇台词时调用 action="setMood" 或 action="sayBubble"。
 - 同步当前工作或冲浪状态时调用 action="activity"（支持 thinking/reading/writing/executing/idle/surfingQq/surfingBili）。
 - 主人想打开或收起透明角色桌宠时调用 action="openOverlay" 或 action="closeOverlay"；桌宠是独立角色，没有常驻状态面板。`,
-  author: "Coda",
-  github: "https://github.com/ZASENJC/codabot",
+  author: "Coda Bot",
+  repository: "https://github.com/ZASENJC/codabot",
   components: { fishPet: "src/fishPetCard.vue" },
   configRules: [
     {

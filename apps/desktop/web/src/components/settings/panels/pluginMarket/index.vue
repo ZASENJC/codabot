@@ -114,15 +114,16 @@
         <div class="pluginDetailMeta">
           <span class="settingTag" :title="selectedPlugin.name">标识：{{ selectedPlugin.name }}</span>
           <span v-if="selectedPlugin.author" class="settingTag">作者：{{ selectedPlugin.author }}</span>
+          <span v-if="selectedPlugin.license" class="settingTag">许可：{{ selectedPlugin.license }}</span>
           <a
-            v-if="selectedPlugin.github"
+            v-if="selectedPlugin.repository"
             class="repoLink"
-            :href="selectedPlugin.github"
+            :href="selectedPlugin.repository"
             target="_blank"
             rel="noopener noreferrer"
-            :aria-label="`${selectedPlugin.displayName} 的 GitHub`">
+            :aria-label="`${selectedPlugin.displayName} 的代码仓库`">
             <icon-external-link :size="14" aria-hidden="true" />
-            <span>GitHub</span>
+            <span>代码仓库</span>
           </a>
         </div>
         <div v-if="selectedPlugin.loadError" class="detailError" role="alert">
@@ -137,7 +138,7 @@
       <template #footer>
         <el-button @click="detailsVisible = false">关闭</el-button>
         <el-popconfirm
-          v-if="selectedPlugin.author !== 'Coda Bot' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'agent' || selectedPlugin.type === 'ext'"
+          v-if="!(selectedPlugin.builtin && (selectedPlugin.type === 'node' || selectedPlugin.type === 'tool'))"
           :title="`确定卸载“${selectedPlugin.displayName}”${selectedPlugin.type === 'skill' ? '及其附属文件' : ''}吗？`"
           width="280"
           confirmButtonText="卸载"
@@ -333,7 +334,7 @@ function formatPluginMeta(plugin: Plugin) {
   return [
     pluginTypes[plugin.type].label,
     plugin.builtin ? "内置" : undefined,
-    plugin.version ? `v${plugin.version}` : undefined,
+    plugin.version ? `v${plugin.version}` : "版本未知",
   ].filter(Boolean).join(" · ");
 }
 
@@ -502,7 +503,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
     loading.value ||
     pendingPlugins.value.has(plugin.key) ||
     exportingPlugins.value.has(plugin.key) ||
-    (action === "uninstall" && plugin.author === "Coda Bot" && (plugin.type === "node" || plugin.type === "tool"))
+    (action === "uninstall" && plugin.builtin && (plugin.type === "node" || plugin.type === "tool"))
   )
     return;
   pendingPlugins.value.add(plugin.key);

@@ -5,7 +5,8 @@ metadata:
   version: "2.1.0"
   displayName: 工作台操作手册
   author: Coda Bot
-  github: https://github.com/ZASENJC/codabot
+  repository: https://github.com/ZASENJC/codabot
+  license: MIT
 ---
 
 # 工作台操作手册

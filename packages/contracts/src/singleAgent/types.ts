@@ -1,4 +1,4 @@
-import type { ToolDefinition } from "@coda/tools-scaffold/runtime";
+import type { ToolResult } from "../agent/toolCalls";
 import type { AgentEvent } from "../agent/types";
 
 export type SingleAgentToolDescriptor = {
@@ -10,7 +10,7 @@ export type SingleAgentToolDescriptor = {
 };
 
 export type SingleAgentToolReference = string | { plugin: string; names?: string[] };
-export type SingleAgentToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
+export type SingleAgentToolResult = ToolResult;
 export type SingleAgentResult = { text: string; toolResults: { id: string; name: string; result: SingleAgentToolResult }[] };
 export type SingleAgentStatus = "idle" | "running" | "pausing" | "paused";
 

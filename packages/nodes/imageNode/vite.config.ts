@@ -4,5 +4,6 @@ export default createNodeConfig({
   name: "imageNode",
   displayName: "图片",
   author: "Coda Bot",
-  github: "https://github.com/ZASENJC/codabot",
+  repository: "https://github.com/ZASENJC/codabot",
+  environments: ["desktop", "web"],
 }, import.meta.url);

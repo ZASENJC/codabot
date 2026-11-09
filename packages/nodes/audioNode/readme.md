@@ -1,16 +1,53 @@
-# 音频节点
+# 音频节点（`@coda/node-audio`）
 
-将音频素材放到工作台中试听，并提供给支持音频参考的下游节点。
+## 清单与标识
 
-## 输入与输出
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"node"` |
+| `name` | `"audioNode"` |
+| 包名 | `@coda/node-audio` |
+| `displayName` | `"音频"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop", "web"]` |
+| 全局导出与构建产物 | `window.codaNodes.audioNode` / `build/nodes/audioNode.umd.js`（开发同步至 `data/nodes/`） |
 
-- 导入本地音频文件，单个文件不能为空且不超过 100 MB。
-- 输出当前音频素材，可连接支持音频输入的节点。
+## 功能职责
 
-## 使用方法
+在工作台中导入、试听本地音频素材（非空且不超过 `100 MB`），提供音频剪辑、变速变调、格式转换、频谱分析与语音转文本，并将音频作为 `AUDIO` 参考输出给下游节点。同时向其他节点公开导出 `./audioPlayer` 与 `./audioActions` 子组件。
 
-1. 点击上传按钮，选择音频文件。
-2. 上传完成后，使用节点内的播放器试听、暂停或调整播放进度；选中节点后轻按空格也可播放或暂停。
-3. 将音频输出连接到需要该素材的节点。
-4. 点击“音频编辑”打开浮动面板，在剪辑、变速变调、格式转换和频谱分析之间切换，剪辑与变速变调共享同一编辑历史。面板可拖动标题栏移动，最小化后收为左下角的悬浮球，点击悬浮球或再次点击“音频编辑”还原；按 Esc 最小化，关闭才结束会话。导出结果可直接拖到工作台生成音频节点、点击“添加到工作台”在右侧生成，或下载为音频文件，均不覆盖原素材。音频生成节点使用同一模块。
-5. 需要换素材时，将鼠标移到节点上，点击“替换音频”。
+## 接口与能力
+
+1. **连接端口（`handles`）**：
+   - `audio`（`source`，`"AUDIO"`）：输出当前音频素材 `{ url, mimeType }`。
+2. **注册的节点函数（`nodeTools.register`）**：
+   - `setAudio`：接收工作区相对路径 `path` 与 `mimeType`（`/^audio\/[a-zA-Z0-9.+-]+$/`），校验文件存在且大小不超过 `100 MB` 后设为当前节点的 `AUDIO` 输出。
+
+## 配置规则
+
+- `configRules: []`：本节点无独立配置项。
+
+## 运行环境与边界
+
+- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- 文件读写通过 `useNode().files` 固定在当前工作区（线上 Web 经浏览器 File System Access API 本地目录适配器执行）；音频编辑结果导出为新文件或新节点，不覆盖原音频素材。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/nodes/audioNode typecheck
+bun run --cwd packages/nodes/audioNode build
+```
+
+执行 `bun run --cwd packages/nodes/audioNode dev` 或设置 `NODE_ENV=dev` 构建会自动同步至 `data/nodes/audioNode.umd.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

@@ -42,7 +42,7 @@ export function declaredConfig(rules: ConfigRule[], config: Record<string, unkno
 
 export function getNodeConfig(node: { name: string; configRules: ConfigRule[] }) {
   const configs = conf.get("nodeConfigs", {});
-  return declaredConfig(node.configRules, Object.hasOwn(configs, node.name) ? configs[node.name]! : {});
+  return validateNodeConfig(node.configRules, Object.hasOwn(configs, node.name) ? configs[node.name]! : {});
 }
 
 export function validateNodeConfig(rules: ConfigRule[], config: Record<string, unknown>) {

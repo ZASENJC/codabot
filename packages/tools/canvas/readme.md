@@ -1,21 +1,63 @@
-# 工作台操作
+# 工作台操作（`@coda/tool-canvas`）
 
-让 Agent 直接操作项目中打开的工作台，搭建和整理节点流程。
+## 清单与标识
 
-## 使用方式
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"tool"` |
+| `name` | `"canvas"` |
+| 包名 | `@coda/tool-canvas` |
+| `displayName` | `"工作台操作"` |
+| `version` | `"3.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `components` | `addNode`、`moveNodes`、`renameNodes`、`nodeTools`、`connectNodes`、`deleteEdges`、`selectNodes`、`arrangeCanvas`、`fitCanvas` 均映射至 `src/nodeFocusCard.vue`（`configComponent: false`） |
+| 构建产物与运行目录 | `build/tools/canvas.tool.js` / `data/tools/canvas.tool.js` |
 
-先打开目标项目的工作台，再向 Agent 描述希望完成的操作。
-例如：“把当前工作台整理整齐”“添加一个文本节点写入这段分镜”“把这张参考图接到视频生成节点”。
-Agent 会先读取实际节点和可用能力，再执行操作；已有节点可以继续复用。
+## 功能职责
 
-## 支持的功能
+通过 `context.canvas` 操作当前对话绑定的激活工作台，提供工作台分页读取、新增/切换/重命名工作台、批量增删改节点与连线、自动排列布局、视口定位，以及调用节点注册的 `node:<functionName>` 业务函数。
 
-- 新建、切换和重命名工作台。
-- 添加节点；批量移动、重命名、选择和删除节点，一次可处理多个节点。
-- 批量连接兼容的节点端口，批量删除指定连线。
-- 根据节点尺寸与连线自动整理整个工作台，或调整视图展示指定节点。
-- 调用节点提供的功能，例如修改文本、设置提示词或生成媒体；具体以该节点支持的功能为准。
+## 接口与能力
 
-需要保持目标工作台可用。新增节点的类型取决于当前安装的节点插件，连线也须满足节点的输入要求。
-节点生成任务启动后仍需等待实际结果；自动整理工作台不会触发生成。
-本工具没有配置项，无需单独填写 API Key；媒体生成所需配置由对应供应商提供。
+当本轮存在 `context.canvas` 时，按 `./src/runtime.ts`（公开导出为 `@coda/tool-canvas/runtime`）的 `canvasOperations` 注册 17 个顺序执行工具：
+
+- **五个分页读取工具（单次响应上限 `64 KiB`，支持 `hasMore` / `nextCursor`）**：
+  - `getCanvas`：读取激活工作台概览，可选 `include: ["canvases", "nodeTypes"]`。
+  - `findCanvasNodes`：按 `query`、`types`、`selectedOnly` 筛选节点（每页默认 `30`、最多 `100`，每次最多扫描 `2000` 个节点）。
+  - `getCanvasNodes`：按最多 `20` 个去重 `nodeIds` 读取投影字段（`label`、`type`、`position`、`ports`、`data`、`outputs`），支持 `dataKeys` 及沿 `path` 以 `textOffset`/`textLimit` 或 `valueOffset`/`valueLimit` 分段读取大值。
+  - `getCanvasEdges`：分页读取 `nodeIds` 关联或全图的连线（`direction: "incoming" | "outgoing" | "both"`）。
+  - `getNodeTools`：按最多 `20` 个去重 `nodeIds` 查询节点实际注册的函数完整 JSON Schema。
+- **十二个工作台变更与执行工具**：
+  - 工作台管理：`addCanvas`、`switchCanvas`、`renameCanvas`。
+  - 节点与连线批量操作：`addNode`、`deleteNodes`（最多 64 个）、`moveNodes`（最多 64 个）、`renameNodes`（最多 64 个）、`connectNodes`（最多 64 条）、`deleteEdges`（最多 64 条）、`selectNodes`。
+  - 布局与视口：`arrangeCanvas`（按尺寸与连线自动排列顶层节点）、`fitCanvas`。
+  - 节点函数执行：`nodeTools`（传入 `{ nodeId, name: "node:...", args }`，不受 64 KiB 读取限制）。
+
+## 配置规则
+
+- `configRules: []`：本插件无配置项，`validateConfig` 校验配置对象必须为空对象 `{}`。
+
+## 运行环境与边界
+
+- 仅在桌面后端运行；当前轮次没有激活工作台上下文（`!context.canvas`）时 `createTools` 返回空数组 `[]`。
+- 所有工作台修改均通过前端活动 Vue Flow 实例执行并等待工作台保存完成，禁止直接读写工作台 JSON 文件绕过校验。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/tools/canvas typecheck
+bun run --cwd packages/tools/canvas build
+```
+
+开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/canvas.tool.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

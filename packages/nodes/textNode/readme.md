@@ -1,22 +1,54 @@
-# 文本节点
+# 文本节点（`@coda/node-text`）
 
-使用 Markdown 编写、保存和生成正文，可用于剧本、分镜说明或素材分析。
+## 清单与标识
 
-## 输入与输出
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"node"` |
+| `name` | `"textNode"` |
+| 包名 | `@coda/node-text` |
+| `displayName` | `"文本"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop", "web"]` |
+| 全局导出与构建产物 | `window.codaNodes.textNode` / `build/nodes/textNode.umd.js`（开发同步至 `data/nodes/`） |
 
-- 输入支持文本、图片和视频参考。
-- 输出节点当前的完整 Markdown 字符串，可连接支持文本输入的下游节点。
+## 功能职责
 
-## 使用方法
+使用 Markdown 编写、自动保存（工作区节点目录下的 `content.md`）和调用语言模型流式生成正文，支持连接文本、图片、视频与文件参考，可用于剧本、分镜说明或素材分析。同时公开导出 `./markdownPreview`。
 
-1. 节点内以 Markdown 预览正文；点击“编辑”打开富文本编辑器，也可切换到原文编辑 Markdown。
-2. 需要 AI 生成时，选中节点，在下方输入要求并选择模型；没有模型时先在设置中添加。
-3. 可连接参考节点，在提示词中说明如何使用这些参考内容。
-4. 点击生成按钮，文本会逐步显示；新生成的内容会替换当前文本输出。
-5. 生成结束后可继续手工编辑，再将文本输出连接到后续制作节点。
+## 接口与能力
 
-正文自动保存到节点的 `content.md`，下载使用 `.md` 格式。磁盘内容发生冲突时，可先查看并复制当前正文，再选择重新读取磁盘；下方的 AI 提示词仍独立编辑。
+1. **连接端口（`handles`）**：
+   - `in`（`target`，`["VIDEO", "IMAGE", "STRING", "FILE"]`）：接收上游视频、图片、文本与文件参考输入。
+   - `text`（`source`，`"STRING"`）：输出节点当前的完整 Markdown 字符串。
+2. **注册的节点函数（`nodeTools.register`）**：
+   - `setText`：接收 `{ text: string }`，直接更新当前节点的 Markdown 正文输出并持久化到 `content.md`。
 
-节点自带 Markdown 编辑和预览实现，仅复用宿主提供的 Tiptap、Marked 与 DOMPurify 依赖。富文本编辑会规范化 Markdown；需要保留原始 HTML 写法时，请使用原文模式。
+## 配置规则
 
-图片与视频参考的理解能力取决于所选模型。
+- `configRules: []`：本节点无独立配置项。
+
+## 运行环境与边界
+
+- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- 富文本与 Markdown 预览通过脚手架 external 复用宿主 `window.codaTiptapHost` 中的 Tiptap `3.31.3`、`marked` `18.0.13` 与 `dompurify` `3.4.16`；磁盘内容发生外部冲突时提示用户比对并选择保留或重新载入。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/nodes/textNode typecheck
+bun run --cwd packages/nodes/textNode build
+```
+
+执行 `bun run --cwd packages/nodes/textNode dev` 或设置 `NODE_ENV=dev` 构建会自动同步至 `data/nodes/textNode.umd.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

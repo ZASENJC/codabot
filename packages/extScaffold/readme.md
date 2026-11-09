@@ -40,6 +40,10 @@ import type { ExtDefinition } from "@coda/ext-scaffold/runtime";
 export default {
   id: "ext-myEditor",
   displayName: "我的编辑器",
+  description: "我的编辑器文件扩展。",
+  author: "Coda Bot",
+  repository: "https://github.com/ZASENJC/codabot",
+  environments: ["desktop", "web"],
   extensions: ["txt"],
   resourceKind: "file",
   text: true,
@@ -56,9 +60,9 @@ import metadata from "./metadata";
 export default defineExt({ ...metadata, load: () => import("./index.vue") });
 ```
 
-`id` 在所有扩展中唯一，格式为 `ext-` 加小驼峰名称，例如 `ext-image`、`ext-canvasNode`；目录与变量仍使用小驼峰。后缀不带点，使用小写字母或数字。`resourceKind` 为 `file` 或 `canvasNode`，工作台节点扩展允许空后缀数组。文本编辑器设置 `text: true`，宿主才会预载文本并开放文档读写能力；图片等二进制预览省略此标记。
+`id` 在所有扩展中唯一，格式为 `ext-` 加小驼峰名称（最多 96 个字符），例如 `ext-image`、`ext-canvasNode`；目录与变量仍使用小驼峰。`extensions` 最多 64 项，每项为不超过 32 个字符的不带点小写字母或数字且不可重复。`resourceKind` 为 `file` 或 `canvasNode`，工作台节点扩展允许空后缀数组。文本编辑器设置 `text: true`，宿主才会预载文本并开放文档读写能力；图片等二进制预览省略此标记。公共字段 `description`（最多 4000 字符）、`author`（最多 100 字符）、`repository`（无凭据的 `https://` 地址，最多 2048 字符，替代旧 `github` 字段）、`license`（最多 64 字符，未填写时取 `package.json.license`）与 `environments`（`"desktop"`、`"web"`，缺省 `["desktop"]`）按 `@coda/contracts/pluginManifest` 统一校验。
 
-可选 `icon` 是图片 URL，允许 `http:`、`https:`，或 SVG、PNG、JPEG、WebP、GIF、AVIF 的 `data:image` URL。图标随扩展产物声明，宿主只按图片展示；未声明时使用通用文件图标。内置扩展和生成模板使用内嵌 SVG，无需额外图片请求。
+可选 `icon` 是图片 URL（最多 64 KiB），允许 `http:`、`https:`，或 SVG、PNG、JPEG、WebP、GIF、AVIF 的 `data:image` URL。图标随扩展产物声明，宿主只按图片展示；未声明时使用通用文件图标。内置扩展和生成模板使用内嵌 SVG，无需额外图片请求。
 
 可选 `configRules` 复用插件管理现有的 form-create `Rule[]`，每条 `rule.value` 提供默认值，不另建设置 schema。规则必须可序列化为 JSON，最多 100 项；不能包含函数。未声明或空数组时不显示该扩展的设置入口。
 
@@ -148,4 +152,4 @@ Object.assign(window, { codaExtHost: { vue, elementPlus, i18n } });
 
 `bun run --cwd packages/ext/myEditor dev` 持续构建，并把产物原子替换到 `data/ext/`，供本机插件管理与文档宿主读取。`NODE_ENV=dev` 或 `--mode development` 的单次构建同样同步；生产构建只输出 `build/ext/`。
 
-市场元数据包含 `id`、`displayName`、可选 `icon`、`configRules`、`extensions`、`resourceKind`、可选 `text`、`version` 和 `readme`。`load` 留在运行时导出，不写入 JSON 元数据。插件管理负责安装、更新与启停，脚手架负责声明、生成和独立构建。
+首行 `/*! codaExt:<JSON> */` 元数据由 `createPluginManifest` 与 `pluginHeader("ext", ...)` 生成，包含 `schemaVersion: 1`、`type: "ext"`、`apiVersion: 1`、`displayName`、可选 `description`、严格 SemVer `version`（取自 `package.json.version`）、`author`、可选 `repository`、可选 `license`（取自 `metadata.ts` 或 `package.json.license`）、`readme`、`environments` 以及扩展专属字段 `id`、`extensions`、`resourceKind`、可选 `text`、可选 `icon` 和 `configRules`。`load` 留在运行时导出，不写入 JSON 元数据。服务端 `@coda/server-kit/plugins` 的 `parseExtMetadata` 严格校验新格式首行，不做旧版兼容回退；线上 Web（`apps/lite/server`）只提供并只允许读取 `environments` 包含 `"web"` 的扩展。桌面内置同步与卸载保留（`bundled.json` 与 `.removed`）及安装版本比较（HTTP `409`）见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。

@@ -15,11 +15,13 @@
 | `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级与类型 |
 | `@coda/contracts/customModel` | [src/customModel.ts](./src/customModel.ts) | 自定义供应商模型标识的生成、解析与展示 |
 | `@coda/contracts/documentFormats` | [src/documentFormats.ts](./src/documentFormats.ts) | 文档和文本格式、MIME 类型识别与文本解码 |
+| `@coda/contracts/agent/toolCalls` | [src/agent/toolCalls.ts](./src/agent/toolCalls.ts) | 工作台调用、提问卡片、工具调用状态与工具执行结果的共享类型 |
+| `@coda/contracts/pluginManifest` | [src/pluginManifest.ts](./src/pluginManifest.ts) | 四类插件共用的清单字段规则、长度上限、严格 SemVer 比较与文件头解析 |
 
 ## 职责与边界
 
-- 依赖 `@coda/identity` 和 `@coda/tools-scaffold` 的类型。
-- [桌面服务](../../apps/desktop/server)、[桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
+- 仅依赖 `@coda/identity`，不依赖 `@coda/tools-scaffold` 或任何插件实现包；四个插件脚手架（`@coda/tools-scaffold`、`@coda/nodes-scaffold`、`@coda/ext-scaffold`、`@coda/teams-scaffold`）和 [`@coda/server-kit`](../serverKit) 反向依赖本包。
+- [桌面服务](../../apps/desktop/server)、[桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
 - 工程清单入口只定义结构、解析和路径规则；清单文件的读写由宿主负责。清单中的站点和用户标识只用于提示，不是授权依据。
 - 本包不提供 Agent 运行时或桌面宿主的具体实现；宿主按契约装配相应能力。
 
@@ -34,4 +36,5 @@
 ## 相关规范
 
 - [仓库模块边界](../../AGENTS.md#模块边界)
+- [插件清单与运行规范](../../docs/pluginSpecification.md)
 - [跨端接力：工程清单与素材路径](../../docs/crossDeviceHandoff.md#2-严格工程清单与素材路径)
