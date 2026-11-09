@@ -17,7 +17,7 @@
 ### v1.1（2026-11-06）
 
 - **形式**：PDF 转为本文，原 PDF 归档为 `docs/archive/designSystemV1.0.pdf`。v1.0 导出在 §15.2 处截断，§15.3 以后（含决策表与实施清单）没有进入 PDF；本文按 v1.0 变更记录重建决策表（§16），实施清单改写为实施现状（§17）。
-- **名称与范围**：「TONE AGENT」改为 Coda Bot；适用范围从 `apps/web`、`cloudWeb` 改为 `apps/desktop/web`、`apps/sso/web`、`apps/lite/web` 与 `packages` 下的节点、插件组件。删除「截至本版仍未改动仓库任何文件」等已过时的表述。
+- **名称与范围**：「TONE AGENT」改为 Coda Bot；适用范围从 `apps/web`、`cloudWeb` 改为 `apps/desktop/web`、`apps/sso/web` 与 `packages` 下的节点、插件组件（v1.1 当时还列有 `apps/lite/web`，该前端已删除，线上工作台由 `apps/desktop/web` 的 Web 模式提供）。删除「截至本版仍未改动仓库任何文件」等已过时的表述。
 - **取值以代码为准**（D21）：阴影四档、输入框聚焦阴影改为 eNode（v1.0 写 e1，实现与 SSO 规则一直用 `--uiShadowNode`）、玻璃材质 alpha（浅 0.84 / 深 0.82）、浅色遮罩 `rgba(15,15,18,0.36)`、`--uiEaseEnter` / `--uiEaseExit` 曲线、字体栈顺序；补上深色语义色（§2.4）与节点选中底板（§3.1）的具体值。
 - **新增 token**：字号 token `--uiFont*` / `--uiLine*` 与 `--uiFontScale`（D23）；层级 `--uiZPopover` 2050、`--uiZNotification` 2100（D24）；弹簧动效 `--uiDurationSpring`、`--uiEaseSpring` 与指数减速 `--uiEaseOutExpo`（D22）。
 - **新增章节**：§9.3 弹簧与编排动效、§9.4 模式切换；§11.6 Coda 对话界面（含卡牌上浮与选区环例外，D25）；§16 决策记录；§17 实施现状；§18 已知偏差。
