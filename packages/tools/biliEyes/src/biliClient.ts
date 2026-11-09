@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { biliRequest } from "./biliRequest";
+import { loginStatus } from "./biliSession";
 import { gunzipSync, inflateRawSync, inflateSync } from "node:zlib";
 import type { FfmpegFactory, ToolFiles } from "@coda/tools-scaffold/runtime";
 import type {
@@ -262,10 +264,11 @@ function mapRawVideoCard(raw: Record<string, unknown>): BiliVideoCardItem {
   const rawTitle = String(raw.title ?? "");
   const author = String(owner.name ?? raw.author ?? "");
   const mid = Number(owner.mid ?? raw.mid ?? 0);
-  const duration = (raw.duration as number | string | undefined) ?? 0;
+  const duration = ((raw.duration ?? raw.length) as number | string | undefined) ?? 0;
   const view = Number(stat.view ?? raw.play ?? 0);
   const danmaku = Number(stat.danmaku ?? raw.video_review ?? raw.dm ?? 0);
-  const like = Number(stat.like ?? raw.like ?? 0);
+  const rawLike = stat.like ?? raw.like;
+  const like = rawLike === undefined || rawLike === null ? null : Number(rawLike);
   const pubdate = Number(raw.pubdate ?? raw.created ?? 0);
   const pic = normalizeHttpsUrl(String(raw.pic ?? ""));
   const desc = raw.desc ? String(raw.desc) : (raw.description ? String(raw.description) : undefined);
@@ -354,7 +357,7 @@ export class BiliClient {
         }
       }
     }
-    const response = await fetch(url.toString(), {
+    const response = await biliRequest(url.toString(), {
       method: "GET",
       headers: this.buildHeaders(options?.includeCookie ?? true),
       signal: options?.signal,
@@ -428,7 +431,7 @@ export class BiliClient {
     items: BiliVideoCardItem[];
   }> {
     const limit = Math.min(Math.max(count ?? this.config.defaultCount, 1), 30);
-    const hasCookie = Boolean(normalizeCookieHeader(this.config.cookie));
+    const hasCookie = (await loginStatus(this.config.cookie, this.config.userAgent, signal)).phase === "ready";
 
     if (hasCookie) {
       try {
@@ -702,7 +705,7 @@ export class BiliClient {
     let lastError: Error | null = null;
     for (const dmUrl of dmUrls) {
       try {
-        const res = await fetch(dmUrl, {
+        const res = await biliRequest(dmUrl, {
           headers: this.buildHeaders(true),
           signal,
         });
@@ -728,7 +731,7 @@ export class BiliClient {
 
     const allEntries = parseDanmakuXml(xmlText);
     const totalCount = allEntries.length;
-    const maxSample = Math.min(Math.max(options.maxCount ?? this.config.maxDanmaku, 10), 500);
+    const maxSample = Math.min(Math.max(options.maxCount ?? this.config.maxDanmaku, 1), 500);
 
     // 统计 15 秒窗口的弹幕密度高能时刻
     const bucketSize = 15;
@@ -899,7 +902,7 @@ export class BiliClient {
       };
     }
 
-    const subResp = await fetch(preferredTrack.subtitleUrl, {
+    const subResp = await biliRequest(preferredTrack.subtitleUrl, {
       headers: this.buildHeaders(false),
       signal,
     });
@@ -1116,7 +1119,7 @@ export class BiliClient {
     const coverUrl = normalizeHttpsUrl(view.pic);
     if (coverUrl) {
       try {
-        const coverResp = await fetch(coverUrl, { headers: this.buildHeaders(false), signal });
+        const coverResp = await biliRequest(coverUrl, { headers: this.buildHeaders(false), signal });
         const coverBytes = await readLimitedBytes(coverResp, 5 * 1024 * 1024, "视频封面", signal);
         const ext = new URL(coverUrl).pathname.endsWith(".png") ? "png" : "jpg";
         const coverFile = `${frameDir}/${runId}Cover.${ext}`;
@@ -1138,7 +1141,7 @@ export class BiliClient {
     let tempVideoWritten = false;
     const frameWorkspacePaths: string[] = [];
     const extractedTimestamps: number[] = [];
-    const failedTimestamps: number[] = [];
+    const frameErrors: string[] = [];
     try {
       const playRes = await this.requestJson<{
         durl?: Array<{ url?: string; size?: number }>;
@@ -1160,7 +1163,7 @@ export class BiliClient {
       if (!streamUrl) throw new Error("未获取到可用视频流地址");
 
       const maxDownloadBytes = 10 * 1024 * 1024;
-      const streamResp = await fetch(normalizeHttpsUrl(streamUrl), {
+      const streamResp = await biliRequest(normalizeHttpsUrl(streamUrl), {
         headers: this.buildHeaders(false, { Range: `bytes=0-${maxDownloadBytes - 1}` }),
         signal,
       });
@@ -1199,21 +1202,22 @@ export class BiliClient {
           if ((await files.stat(outputFramePath, true)).size === 0) throw new Error("截帧文件为空");
           frameWorkspacePaths.push(outputFramePath);
           extractedTimestamps.push(sec);
-        } catch {
+        } catch (error) {
           await files.remove(outputFramePath).catch((error: NodeJS.ErrnoException) => {
             if (error.code !== "ENOENT") throw error;
           });
           signal?.throwIfAborted();
-          failedTimestamps.push(sec);
+          const reason = error instanceof Error ? error.message : String(error);
+          frameErrors.push(`${sec} 秒：${reason.slice(0, 1000)}`);
         }
       }
       if (!frameWorkspacePaths.length) {
-        throw new Error(`在 10 MiB 视频片段内无法解码所需时间点：${timestamps.join("、")} 秒`);
+        throw new Error(`截帧失败：${frameErrors.join("；")}`);
       }
       return {
         bvid: view.bvid, aid: view.aid, cid, title: view.title, duration,
         coverWorkspacePath, frameWorkspacePaths, timestampsSec: extractedTimestamps, streamSource: "mp4Frames",
-        ...(failedTimestamps.length ? { note: `以下时间点未能截帧：${failedTimestamps.join("、")} 秒；未使用其他时间的画面替代。` } : {}),
+        ...(frameErrors.length ? { note: `以下时间点未能截帧：${frameErrors.join("；")}；未使用其他时间的画面替代。` } : {}),
       };
     } catch (error) {
       signal?.throwIfAborted();

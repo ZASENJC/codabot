@@ -41,6 +41,7 @@
     "@coda/i18n": "workspace:*",
     "@coda/identity": "workspace:*",
     "@coda/model-icons": "workspace:*",
+    "@coda/node-shared": "workspace:*",
     "@coda/node-text": "workspace:*",
     "@coda/node-video": "workspace:*",
     "@coda/nodes-scaffold": "workspace:*",

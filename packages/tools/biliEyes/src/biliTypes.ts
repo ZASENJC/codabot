@@ -16,7 +16,7 @@ export type BiliVideoCardItem = {
   duration: number | string;
   view: number;
   danmaku: number;
-  like: number;
+  like: number | null;
   pubdate: number;
   pic: string;
   desc?: string;
