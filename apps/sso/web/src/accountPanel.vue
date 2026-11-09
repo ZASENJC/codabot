@@ -8,7 +8,7 @@
           <p class="mutedText accountMeta">{{ tenantName }} · @{{ user.username }}<span v-if="user.email"> · {{ user.email }}</span></p>
         </div>
         <div class="buttonRow">
-          <button v-if="user.tenant === 'coda' && user.role === 'admin' && user.totpEnabled" type="button" :disabled="busy || walletBusy" @click="emit('openAdmin')">管理后台</button>
+          <button v-if="user.tenant === 'coda' && (user.role === 'admin' || user.role === 'root') && user.totpEnabled" type="button" :disabled="busy || walletBusy" @click="emit('openAdmin')">管理后台</button>
           <button type="button" class="dangerButton" :disabled="busy || walletBusy" :aria-busy="loggingOut" @click="handleLogout">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M6 2.5H3.5V13.5H6M10.5 5L13.5 8L10.5 11M6.5 8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />

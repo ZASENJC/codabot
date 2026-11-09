@@ -30,7 +30,11 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
     return { id: input.usageId, state: updated.state, pointsCharged: formatQuotaToPoints(updated.pointsCharged), alreadyApplied };
   }
 
-  async function saveUsers(tx: SsoDatabase["sql"], { actorId, rawInput, ip }: AdminSaveInput) {
+  // saveUsers 仅限 root：admin 可读用户列表，但用户状态、角色与显示名只允许 root 修改。
+  async function saveUsers(tx: SsoDatabase["sql"], { actorId, actorRole, rawInput, ip }: AdminSaveInput) {
+    if (actorRole !== "root") {
+      throw Object.assign(new Error("仅总管理员可修改用户"), { status: 403 });
+    }
     const input = userUpdateSchema.parse(rawInput);
     const targetRows = await tx`
             SELECT "id", "tenant", "role", "status", "displayName", "emailVerified", "totpEnabled"
@@ -40,7 +44,7 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
           ` as {
       id: string;
       tenant: TenantId;
-      role: "user" | "admin";
+      role: "user" | "admin" | "root";
       status: "active" | "disabled";
       displayName: string;
       emailVerified: boolean;
@@ -52,19 +56,23 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
     }
 
     const nextStatus = input.status ?? target.status;
-    const nextRole = input.role ?? target.role;
+    const nextRole: "user" | "admin" | "root" = input.role ?? target.role;
     const nextDisplayName = input.displayName ?? target.displayName;
 
+    if (target.role === "root") {
+      throw Object.assign(new Error("不能修改总管理员账号"), { status: 403 });
+    }
     if (target.id.toLowerCase() === actorId && (nextStatus !== "active" || nextRole !== "admin")) {
       throw Object.assign(new Error("不能停用当前登录的管理员自身或降级自身权限"), { status: 400 });
     }
-    if (nextRole === "admin" && target.tenant !== "coda") {
-      throw Object.assign(new Error("仅 Coda Bot 租户账号可设为系统管理员"), { status: 400 });
+    if ((nextRole === "admin" || nextRole === "root") && target.tenant !== "coda") {
+      throw Object.assign(new Error("仅 Coda Bot 账号可设为系统管理员"), { status: 400 });
     }
-    if (nextRole === "admin" && target.role !== "admin" && (!target.emailVerified || !target.totpEnabled)) {
+    if ((nextRole === "admin" || nextRole === "root") && target.role === "user" && (!target.emailVerified || !target.totpEnabled)) {
       throw Object.assign(new Error("设为管理员前，该账号必须已完成邮箱验证并启用 TOTP"), { status: 400 });
     }
 
+    // 上面已 return target.role === "root"；此处 target.role 收窄为 'user' | 'admin'。
     const wasActiveAdmin =
       target.tenant === "coda" &&
       target.role === "admin" &&
@@ -83,7 +91,7 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
               SELECT "id"
               FROM "users"
               WHERE "tenant" = 'coda'
-                AND "role" = 'admin'
+                AND "role" IN ('admin', 'root')
                 AND "status" = 'active'
                 AND "emailVerified" = true
                 AND "totpEnabled" = true
@@ -176,7 +184,7 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
           ` as { id: string; tenant: TenantId; status: string }[];
     const target = targetRows[0];
     if (!target || target.tenant !== "coda") {
-      throw Object.assign(new Error("仅 Coda Bot 租户账号支持积分调账"), { status: 400 });
+      throw Object.assign(new Error("仅 Coda Bot 账号支持积分调账"), { status: 400 });
     }
 
     await tx`

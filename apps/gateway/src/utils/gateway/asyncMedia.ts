@@ -133,6 +133,7 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
         requestId,
         usageId: hold.usageId,
         mediaType,
+        priceSnapshot: hold.priceSnapshot,
         resolvedSiteTarget,
       });
     } catch (error) {

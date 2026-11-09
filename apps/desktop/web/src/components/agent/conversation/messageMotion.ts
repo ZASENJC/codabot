@@ -15,14 +15,20 @@ function springTiming() {
   return { duration: Number.parseFloat(token("--uiDurationSpring")) || 0, easing: token("--uiEaseSpring") || "ease-out" };
 }
 
-function translateY(element: Element) {
-  const transform = getComputedStyle(element).transform;
-  return transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0;
+// cubic-bezier(0.3333, 1, 0.6667, 1) 的横轴满足 x(t) === t，纵轴精确等于 1 - (1 - t)^3，保证续接计算与 WAAPI 曲线完全一致。
+function streamTiming() {
+  return { duration: Number.parseFloat(token("--uiDurationBase")) || 0, easing: "cubic-bezier(0.3333, 1, 0.6667, 1)" };
+}
+
+function easeOutCubic(progress: number) {
+  const clamped = Math.min(Math.max(progress, 0), 1);
+  return 1 - (1 - clamped) ** 3;
 }
 
 // 消息列表的滚动跟随与动效：
-// - 贴底时内容变高：本帧内直接把滚动设到底（不等虚拟列表下一帧再调，避免先下移再拉回），
+// - 贴底时内容变高：本帧内直接同步容器高度并把滚动设到底（不等虚拟列表下一帧再调，避免先下移再拉回），
 //   再给整块内容一个从原位置滑到新位置的位移动画（FLIP），看起来是被平滑顶上去；
+// - 流式输出时气泡宽高增长：用同曲线的圆角 clip-path 平滑展开气泡边界，既不拉伸文字也不影响行高测量；
 // - 本页发出的消息一律滚到底，并从输入框弹出飞到气泡位置；
 // - 其他新到的消息、回复中的每段内容各自入场（CSS 类，见 messageList.vue）。
 // 是否算新消息按条数增长判断：回复结束换成服务端 ID、打开对话、滚动重新挂载都不播放。
@@ -39,6 +45,17 @@ export function useMessageMotion(options: {
   let following = true;
   let lastTop = 0;
   let push: Animation | undefined;
+  let pushFrom = 0;
+  let pushStart = 0;
+  let pushDuration = 0;
+  let activeBubble: HTMLElement | undefined;
+  let bubbleAnim: Animation | undefined;
+  let bubbleFromW = 0;
+  let bubbleFromH = 0;
+  let bubbleToW = 0;
+  let bubbleToH = 0;
+  let bubbleStart = 0;
+  let bubbleDuration = 0;
 
   // 贴底只在往上滚离底部时解除：跳到底部途中虚拟列表先按估算高度滚动、还没到底，这时向下的滚动不算离开。
   watch(options.list, (element, _previous, onCleanup) => {
@@ -54,17 +71,66 @@ export function useMessageMotion(options: {
 
   function pushUp(distance: number) {
     const track = options.track.value;
-    const { duration } = springTiming();
+    const { duration, easing } = streamTiming();
     if (!track || !duration) return;
-    // 上一段还没走完时从当前位置接着走，连续流式输出时是一条平滑的上移。
-    const from = (push?.playState === "running" ? translateY(track) : 0) + distance;
+    // 上一段还没走完时按同曲线进度接着走，不读取 getComputedStyle 避免同步强制布局。
+    const now = performance.now();
+    const progress = push?.playState === "running" && pushDuration > 0 ? (now - pushStart) / pushDuration : 1;
+    const current = progress < 1 ? pushFrom * (1 - easeOutCubic(progress)) : 0;
+    pushFrom = current + distance;
+    pushStart = now;
+    pushDuration = duration;
     push?.cancel();
-    push = track.animate([{ transform: `translateY(${from}px)` }, { transform: "none" }], { duration, easing: token("--uiEaseOutExpo") || "ease-out" });
+    push = track.animate([{ transform: `translateY(${pushFrom.toFixed(1)}px)` }, { transform: "none" }], { duration, easing });
+  }
+
+  function adaptBubble(row: HTMLDivElement) {
+    if (!options.animated() || !row.classList.contains("streamingMessage")) return;
+    const bubble = row.querySelector<HTMLElement>(":scope > .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown:last-of-type") ?? undefined;
+    if (!bubble) return;
+    const width = bubble.offsetWidth;
+    const height = bubble.offsetHeight;
+    if (!width || !height) return;
+    if (bubble !== activeBubble) {
+      bubbleAnim?.cancel();
+      activeBubble = bubble;
+      bubbleFromW = width;
+      bubbleFromH = height;
+      bubbleToW = width;
+      bubbleToH = height;
+      bubbleStart = 0;
+      return;
+    }
+    const { duration, easing } = streamTiming();
+    if (!duration) return;
+    const now = performance.now();
+    const running = bubbleAnim?.playState === "running" && bubbleDuration > 0;
+    const eased = running ? easeOutCubic((now - bubbleStart) / bubbleDuration) : 1;
+    const shownW = running ? bubbleFromW + (bubbleToW - bubbleFromW) * eased : bubbleToW;
+    const shownH = running ? bubbleFromH + (bubbleToH - bubbleFromH) * eased : bubbleToH;
+    const nextFromW = Math.min(shownW, width);
+    const nextFromH = Math.min(shownH, height);
+    const dw = Math.max(0, width - nextFromW);
+    const dh = Math.max(0, height - nextFromH);
+    bubbleFromW = nextFromW;
+    bubbleFromH = nextFromH;
+    bubbleToW = width;
+    bubbleToH = height;
+    if (dw < 0.5 && dh < 0.5) return;
+    bubbleStart = now;
+    bubbleDuration = duration;
+    bubbleAnim?.cancel();
+    bubbleAnim = bubble.animate([
+      { clipPath: `inset(0 ${dw.toFixed(1)}px ${dh.toFixed(1)}px 0 round var(--uiRadiusLg))` },
+      { clipPath: "inset(0 0 0 0 round var(--uiRadiusLg))" },
+    ], { duration, easing });
   }
 
   watch(() => options.virtualizer.value.getTotalSize(), (size, previous) => {
     const element = options.list.value;
     if (!element || !options.active() || !element.clientHeight) return;
+    const space = options.track.value?.parentElement;
+    if (space) space.style.height = `${size}px`;
     if (!following) { lastTop = element.scrollTop; return; }
     const target = Math.max(element.scrollHeight - element.clientHeight, 0);
     const moved = target - lastTop;
@@ -107,5 +173,5 @@ export function useMessageMotion(options: {
     requestAnimationFrame(() => flyFromInput(sent.id));
   });
 
-  return { enteringIds, flyingIds, settle: () => { enteringIds.value = new Set(); } };
+  return { enteringIds, flyingIds, adaptBubble, settle: () => { enteringIds.value = new Set(); } };
 }

@@ -1,4 +1,5 @@
 import type { OidcTokenAudience, TenantId } from "@coda/identity/oidc";
+import type { SiteModelCatalog } from "@coda/identity/types";
 import type { UsageRecord } from "@coda/billing";
 import { formatQuotaToPoints } from "@coda/billing";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
@@ -6,7 +7,13 @@ import type { MailConfig } from "@/utils/sso/mail";
 import type { TurnstileConfig } from "@/utils/sso/turnstile";
 import { capabilitySpecs, describeBillingExpr, paginationQuerySchema, sectionSchema, usageStateFilterSchema } from "@/utils/sso/adminSchemas";
 import type { AdminContext } from "@/utils/sso/adminContext";
-import { readPricingSyncSummary } from "@/utils/sso/adminCatalog";
+import {
+  formatChannelCatalogView,
+  getCatalogGroupModelIds,
+  normalizeFullCatalog,
+  readPricingSyncSummary,
+  type BillingGroupSyncStatus,
+} from "@/utils/sso/adminCatalog";
 import { verifyAdminActor } from "@/utils/sso/adminActor";
 import { readRelayRoute } from "@/utils/sso/relayRoute";
 
@@ -135,8 +142,68 @@ export function createAdminRead(ctx: AdminContext) {
         };
       }
 
+      case "groups": {
+        const [rows, sourceRows] = await Promise.all([
+          sql`
+            SELECT bg."id", bg."label", bg."ratio",
+                   bg."sourceChannelId", c."name" AS "channelName", bg."upstreamGroupId",
+                   bg."syncStatus", bg."syncError", bg."conflictModelIds",
+                   bg."createdAt", bg."updatedAt",
+                   cc."catalog",
+                   (SELECT COUNT(*)::int FROM "modelPrices" mp WHERE mp."billingGroupId" = bg."id") AS "assignedModelCount"
+            FROM "billingGroups" bg
+            LEFT JOIN "channels" c ON c."id" = bg."sourceChannelId"
+            LEFT JOIN "channelCatalogs" cc ON cc."channelId" = bg."sourceChannelId"
+            ORDER BY bg."label" ASC, bg."id" ASC
+          ` as Promise<{
+            id: string;
+            label: string;
+            ratio: number | null;
+            sourceChannelId: string | null;
+            channelName: string | null;
+            upstreamGroupId: string | null;
+            syncStatus: BillingGroupSyncStatus;
+            syncError: string | null;
+            conflictModelIds: unknown;
+            createdAt: Date;
+            updatedAt: Date;
+            catalog: SiteModelCatalog | null;
+            assignedModelCount: number;
+          }[]>,
+          sql`
+            SELECT "id", "name", "enabled" FROM "channels" ORDER BY "createdAt" ASC, "id" ASC
+          ` as Promise<{ id: string; name: string; enabled: boolean }[]>,
+        ]);
+        return {
+          items: rows.map(row => {
+            const assignedCount = Number(row.assignedModelCount ?? 0);
+            const catalogCount = row.catalog && row.upstreamGroupId
+              ? getCatalogGroupModelIds(normalizeFullCatalog(row.catalog), row.upstreamGroupId).length
+              : 0;
+            const conflictModelIds = Array.isArray(row.conflictModelIds)
+              ? row.conflictModelIds.filter((id): id is string => typeof id === "string")
+              : [];
+            return {
+              id: row.id.toLowerCase(),
+              label: row.label,
+              ratio: row.ratio === null ? null : Number(row.ratio),
+              sourceChannelId: row.sourceChannelId ? row.sourceChannelId.toLowerCase() : null,
+              channelName: row.channelName ?? null,
+              upstreamGroupId: row.upstreamGroupId ?? null,
+              modelCount: assignedCount > 0 ? assignedCount : catalogCount,
+              syncStatus: row.syncStatus,
+              syncError: row.syncError ?? null,
+              conflictModelIds,
+              createdAt: row.createdAt.toISOString(),
+              updatedAt: row.updatedAt.toISOString(),
+            };
+          }),
+          channels: sourceRows.map(row => ({ id: row.id.toLowerCase(), name: row.name, enabled: row.enabled })),
+        };
+      }
+
       case "models": {
-        const [rows, pricingSync] = await Promise.all([
+        const [rows, groupRows, pricingSync] = await Promise.all([
           sql`
             SELECT mp."modelId", mp."label", mp."mediaType", mp."billingMode",
                    mp."inputPointsPer1m"::text AS "inputPointsPer1m",
@@ -146,20 +213,48 @@ export function createAdminRead(ctx: AdminContext) {
                    mp."defaultMaxTokens", mp."enabled", mp."specs",
                    mp."pricingSourceChannelId",
                    mp."pricingPointsPerUsd"::text AS "pricingPointsPerUsd",
-                   mp."pricingCategory", mp."pricingGroup", mp."pricingGroupRatio",
+                   mp."pricingCategory", mp."pricingGroup", mp."billingGroupId", mp."billingGroupReason",
+                   bg."label" AS "billingGroupLabel",
+                   bg."ratio" AS "billingGroupRatio",
+                   mp."pricingGroupRatio",
                    mp."pricingModelRatio", mp."pricingCompletionRatio", mp."pricingModelPrice",
                    mp."pricingInputPer1mText", mp."pricingOutputPer1mText", mp."pricingPerCallText", mp."pricingBillingExpr",
                    mp."pricingManualLocked",
                    mp."pricingSyncStatus", mp."pricingSyncReason", mp."pricingSyncedAt", mp."updatedAt",
-                   EXISTS (
-                     SELECT 1 FROM "channels" c
-                     WHERE c."enabled" = true AND c."models" ? mp."modelId"
-                   ) AS "hasEnabledChannel"
+                   (
+                     mp."enabled" = true
+                     AND mp."pricingSyncStatus" IN ('synced', 'stale')
+                     AND mp."pricingSyncedAt" IS NOT NULL
+                     AND mp."billingMode" IN ('tokens', 'perCall')
+                     AND mp."billingGroupId" IS NOT NULL
+                     AND mp."billingGroupReason" IS NULL
+                     AND pc."enabled" = true
+                     AND pcc."lastSuccessAt" IS NOT NULL
+                     AND pcc."syncStatus" IN ('synced', 'stale')
+                     AND ps."catalogSourceRevision" IS NOT NULL
+                     AND ps."catalogSourceRevision" = pcc."sourceRevision"
+                     AND bg."id" IS NOT NULL
+                     AND bg."sourceChannelId" IS NOT NULL
+                     AND bg."upstreamGroupId" IS NOT NULL
+                     AND NOT (COALESCE(bg."conflictModelIds", '[]'::jsonb) ? mp."modelId")
+                     AND bg."ratio" > 0 AND bg."ratio" <= 1000
+                     AND bg."sealedApiKey" IS NOT NULL
+                     AND bg."syncStatus" IN ('synced', 'stale')
+                     AND bg."credentialRevision" IS NOT NULL
+                     AND bg."credentialRevision" = cc."sourceRevision"
+                     AND c."enabled" = true
+                     AND cc."lastSuccessAt" IS NOT NULL
+                     AND cc."syncStatus" IN ('synced', 'stale')
+                   ) AS "canRoute"
             FROM "modelPrices" mp
-            WHERE mp."pricingSyncStatus" IN ('synced', 'stale')
-              AND mp."pricingSourceChannelId" = (SELECT "sourceChannelId" FROM "pricingSyncState" WHERE "id" = 1)
-              AND mp."pricingSyncedAt" IS NOT NULL
-              AND mp."billingMode" IN ('tokens', 'perCall')
+            JOIN "pricingSyncState" ps ON ps."id" = 1
+            LEFT JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
+            LEFT JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
+            LEFT JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+            LEFT JOIN "channels" c ON c."id" = bg."sourceChannelId"
+            LEFT JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+            WHERE ps."sourceChannelId" IS NOT NULL
+              AND mp."pricingSourceChannelId" = ps."sourceChannelId"
             ORDER BY mp."modelId" ASC
           ` as Promise<{
             modelId: string;
@@ -177,6 +272,10 @@ export function createAdminRead(ctx: AdminContext) {
             pricingPointsPerUsd: string | null;
             pricingCategory: string | null;
             pricingGroup: string | null;
+            billingGroupId: string | null;
+            billingGroupReason: string | null;
+            billingGroupLabel: string | null;
+            billingGroupRatio: number | null;
             pricingGroupRatio: number | null;
             pricingModelRatio: number | null;
             pricingCompletionRatio: number | null;
@@ -190,40 +289,58 @@ export function createAdminRead(ctx: AdminContext) {
             pricingSyncReason: string | null;
             pricingSyncedAt: Date | null;
             updatedAt: Date;
-            hasEnabledChannel: boolean;
+            canRoute: boolean;
           }[]>,
+          sql`
+            SELECT "id", "label", "ratio"
+            FROM "billingGroups"
+            ORDER BY "label" ASC, "id" ASC
+          ` as Promise<{ id: string; label: string; ratio: number | null }[]>,
           readPricingSyncSummary(sql),
         ]);
         return {
-          items: rows.map(r => ({
-            modelId: r.modelId,
-            label: r.label,
-            mediaType: r.mediaType,
-            billingMode: r.billingMode,
-            inputPointsPer1m: formatQuotaToPoints(r.inputPointsPer1m),
-            outputPointsPer1m: formatQuotaToPoints(r.outputPointsPer1m),
-            pointsPerCall: formatQuotaToPoints(r.pointsPerCall),
-            defaultMaxTokens: Number(r.defaultMaxTokens),
-            enabled: r.enabled,
-            hasEnabledChannel: Boolean(r.hasEnabledChannel),
-            specs: capabilitySpecs(r.specs),
-            pricingSourceChannelId: r.pricingSourceChannelId ? r.pricingSourceChannelId.toLowerCase() : null,
-            pricingPointsPerUsd: r.pricingPointsPerUsd ? String(r.pricingPointsPerUsd) : null,
-            pricingCategory: r.pricingCategory ?? null,
-            pricingGroup: r.pricingGroup ?? null,
-            pricingGroupRatio: r.pricingGroupRatio !== null && r.pricingGroupRatio !== undefined ? Number(r.pricingGroupRatio) : null,
-            pricingModelRatio: r.pricingModelRatio !== null && r.pricingModelRatio !== undefined ? Number(r.pricingModelRatio) : null,
-            pricingCompletionRatio: r.pricingCompletionRatio !== null && r.pricingCompletionRatio !== undefined ? Number(r.pricingCompletionRatio) : null,
-            pricingModelPrice: r.pricingModelPrice !== null && r.pricingModelPrice !== undefined ? Number(r.pricingModelPrice) : null,
-            pricingInputPer1mText: r.pricingInputPer1mText ?? null,
-            pricingOutputPer1mText: r.pricingOutputPer1mText ?? null,
-            pricingPerCallText: r.pricingPerCallText ?? null,
-            pricingBillingExpr: r.pricingBillingExpr ?? null,
-            pricingTokenRates: describeBillingExpr(r.pricingBillingExpr),
-            pricingSyncStatus: r.pricingSyncStatus ?? "manual",
-            pricingSyncReason: r.pricingSyncReason ?? null,
-            pricingSyncedAt: r.pricingSyncedAt ? r.pricingSyncedAt.toISOString() : null,
-            updatedAt: r.updatedAt.toISOString(),
+          items: rows.map(r => {
+            const canRoute = Boolean(r.canRoute);
+            return {
+              modelId: r.modelId,
+              label: r.label,
+              mediaType: r.mediaType,
+              billingMode: r.billingMode === "perCall" ? ("perCall" as const) : ("tokens" as const),
+              inputPointsPer1m: formatQuotaToPoints(r.inputPointsPer1m),
+              outputPointsPer1m: formatQuotaToPoints(r.outputPointsPer1m),
+              pointsPerCall: formatQuotaToPoints(r.pointsPerCall),
+              defaultMaxTokens: Number(r.defaultMaxTokens),
+              enabled: r.enabled,
+              canRoute,
+              hasEnabledChannel: canRoute,
+              specs: capabilitySpecs(r.specs),
+              pricingSourceChannelId: r.pricingSourceChannelId ? r.pricingSourceChannelId.toLowerCase() : null,
+              pricingPointsPerUsd: r.pricingPointsPerUsd ? String(r.pricingPointsPerUsd) : null,
+              pricingCategory: r.pricingCategory ?? null,
+              pricingGroup: r.pricingGroup ?? "base",
+              billingGroupId: r.billingGroupId ? r.billingGroupId.toLowerCase() : null,
+              billingGroupLabel: r.billingGroupLabel ?? null,
+              billingGroupRatio: r.billingGroupRatio !== null && r.billingGroupRatio !== undefined ? Number(r.billingGroupRatio) : null,
+              billingGroupReason: r.billingGroupReason ?? null,
+              pricingGroupRatio: r.pricingGroupRatio !== null && r.pricingGroupRatio !== undefined ? Number(r.pricingGroupRatio) : 1,
+              pricingModelRatio: r.pricingModelRatio !== null && r.pricingModelRatio !== undefined ? Number(r.pricingModelRatio) : null,
+              pricingCompletionRatio: r.pricingCompletionRatio !== null && r.pricingCompletionRatio !== undefined ? Number(r.pricingCompletionRatio) : null,
+              pricingModelPrice: r.pricingModelPrice !== null && r.pricingModelPrice !== undefined ? Number(r.pricingModelPrice) : null,
+              pricingInputPer1mText: r.pricingInputPer1mText ?? null,
+              pricingOutputPer1mText: r.pricingOutputPer1mText ?? null,
+              pricingPerCallText: r.pricingPerCallText ?? null,
+              pricingBillingExpr: r.pricingBillingExpr ?? null,
+              pricingTokenRates: describeBillingExpr(r.pricingBillingExpr),
+              pricingSyncStatus: r.pricingSyncStatus ?? "manual",
+              pricingSyncReason: r.pricingSyncReason ?? null,
+              pricingSyncedAt: r.pricingSyncedAt ? r.pricingSyncedAt.toISOString() : null,
+              updatedAt: r.updatedAt.toISOString(),
+            };
+          }),
+          groups: groupRows.map(g => ({
+            id: g.id.toLowerCase(),
+            label: g.label,
+            ratio: g.ratio === null ? null : Number(g.ratio),
           })),
           pricingSync,
         };
@@ -232,55 +349,68 @@ export function createAdminRead(ctx: AdminContext) {
       case "channels": {
         const [rows, pricingSync] = await Promise.all([
           sql`
-            SELECT "id", "name", "baseUrl", "sealedApiKey", "sealedAccessToken", "models", "weight",
-                   "priority", "downloadOrigins", "enabled", "createdAt", "updatedAt"
-            FROM "channels"
-            ORDER BY "priority" DESC, "createdAt" ASC, "id" ASC
+            SELECT c."id", c."name", c."baseUrl", c."sealedAccessToken", c."models",
+                   c."downloadOrigins", c."enabled", c."createdAt", c."updatedAt",
+                   cc."catalog", cc."syncStatus" AS "catalogSyncStatus",
+                   cc."lastAttemptAt" AS "catalogLastAttemptAt",
+                   cc."lastSuccessAt" AS "catalogLastSuccessAt",
+                   cc."lastError" AS "catalogLastError"
+            FROM "channels" c
+            LEFT JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+            ORDER BY c."createdAt" ASC, c."id" ASC
           ` as Promise<{
             id: string;
             name: string;
             baseUrl: string;
-            sealedApiKey: string;
             sealedAccessToken: string | null;
             models: string[];
-            weight: number;
-            priority: number;
             downloadOrigins: string[];
             enabled: boolean;
             createdAt: Date;
             updatedAt: Date;
+            catalog: SiteModelCatalog | null;
+            catalogSyncStatus: string | null;
+            catalogLastAttemptAt: Date | null;
+            catalogLastSuccessAt: Date | null;
+            catalogLastError: string | null;
           }[]>,
           readPricingSyncSummary(sql),
         ]);
+        const pricingSourceId = pricingSync.sourceChannelId ? pricingSync.sourceChannelId.toLowerCase() : null;
         return {
           items: rows.map(r => {
-            let apiKeyLast4 = "****";
-            try {
-              const rawKey = database.unseal<string>(r.sealedApiKey, `channel:${r.id.toLowerCase()}`);
-              apiKeyLast4 = rawKey.slice(-4);
-            } catch {
-              apiKeyLast4 = "invalid";
-            }
+            const channelId = r.id.toLowerCase();
             let accessTokenLast4 = "";
             if (r.sealedAccessToken) {
               try {
-                const rawToken = database.unseal<string>(r.sealedAccessToken, `channelAccess:${r.id.toLowerCase()}`);
+                const rawToken = database.unseal<string>(r.sealedAccessToken, `channelAccess:${channelId}`);
                 accessTokenLast4 = rawToken.slice(-4);
               } catch {
                 accessTokenLast4 = "invalid";
               }
             }
+            const catalog = formatChannelCatalogView({
+              enabled: r.enabled,
+              models: r.models,
+              catalog: r.catalog,
+              syncStatus: r.catalogSyncStatus,
+              lastAttemptAt: r.catalogLastAttemptAt,
+              lastSuccessAt: r.catalogLastSuccessAt,
+              lastError: r.catalogLastError,
+            });
+            const models = r.catalog && Array.isArray(r.catalog.availableModelIds)
+              ? r.catalog.availableModelIds
+              : (Array.isArray(r.models) ? r.models : []);
             return {
-              id: r.id,
+              id: channelId,
               name: r.name,
               baseUrl: r.baseUrl,
-              apiKeyLast4,
               accessTokenLast4,
-              models: Array.isArray(r.models) ? r.models : [],
-              weight: Number(r.weight),
-              priority: Number(r.priority),
+              models,
               downloadOrigins: Array.isArray(r.downloadOrigins) ? r.downloadOrigins : [],
               enabled: r.enabled,
+              isPricingSource: pricingSourceId === channelId,
+              catalog,
               createdAt: r.createdAt.toISOString(),
               updatedAt: r.updatedAt.toISOString(),
             };

@@ -10,7 +10,7 @@ export type ChannelRecord = {
   id: string;
   name: string;
   baseUrl: string;
-  sealedApiKey: string;
+  sealedApiKey: string | null;
   models: string[];
   weight: number;
   priority: number;

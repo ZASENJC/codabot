@@ -1,91 +1,41 @@
-import { randomUUID } from "node:crypto";
-import { z } from "zod";
-import { createNewApiIdentityProvider } from "@coda/identity/newApi";
+// 全局基础模型定价同步（不按分组过滤，保留全部模型与 unsupported 诊断）与定价来源编排。
+// 组合三个聚焦模块：渠道目录（adminCatalogSync）、基础价格（本文件）、分组密钥（adminGroupKeys），共享锁与节奏见 adminSyncShared。
+// 死锁约束：所有写事务统一按 users -> sessions -> pricingSyncState -> channels -> channelCatalogs -> billingGroups -> modelPrices 顺序加锁。
+import { uncategorizedCategoryName } from "@coda/identity/newApi";
 import type { SiteModelCatalog } from "@coda/identity/types";
+import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import type { SsoDatabase } from "@/utils/sso/database";
-import { assertHttpsOrLoopbackOrigin, createSafeOutboundFetch } from "@/utils/sso/database";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
-import { capabilitySpecs, channelSyncSchema, modelSaveSchema, syncedModelSchema, validateAndNormalizeSpecs } from "@/utils/sso/adminSchemas";
+import {
+  capabilitySpecs,
+  modelIdSchema,
+  modelSaveSchema,
+  syncedModelSchema,
+  validateAndNormalizeSpecs,
+} from "@/utils/sso/adminSchemas";
 import type { AdminContext } from "@/utils/sso/adminContext";
-import { normalizeCategoryGroups, enrichCatalogGroups, buildAutoModelSuggestion, readPricingSyncSummary, type ExistingModelConfig, type ModelPricingSyncMeta } from "@/utils/sso/adminCatalog";
+import {
+  buildAutoModelSuggestion,
+  inferMediaType,
+  normalizeFullCatalog,
+  readPricingSyncSummary,
+  recomputeModelBillingGroupsInTx,
+  type ChannelCatalogSyncStatus,
+  type ExistingModelConfig,
+  type ModelPricingSyncMeta,
+} from "@/utils/sso/adminCatalog";
 import { verifyAdminActor, writeAudit } from "@/utils/sso/adminActor";
+import { createAdminCatalogSync } from "@/utils/sso/adminCatalogSync";
+import { createAdminGroupKeys } from "@/utils/sso/adminGroupKeys";
+import { lockAdminWrite, logSyncFailure } from "@/utils/sso/adminSyncShared";
 
-// 定价同步：读取渠道目录、按定价来源同步模型价格与写入模型配置。
 export function createAdminPricingSync(ctx: AdminContext) {
-  const { database, sql } = ctx;
-
-  const pricingSyncIntervalMs = 15 * 60 * 1000;
-
-  const pricingSyncLeaseMs = 60 * 1000;
-
-  async function readChannelCatalog(session: SsoAuthenticatedSession, input: z.infer<typeof channelSyncSchema>) {
-    await verifyAdminActor(sql, session, false);
-    const [channelRows, stateRows] = await Promise.all([
-      sql`
-        SELECT "id", "baseUrl", "sealedApiKey", "sealedAccessToken", "enabled"
-        FROM "channels"
-        WHERE "id" = ${input.id}::uuid
-      ` as Promise<{
-        id: string;
-        baseUrl: string;
-        sealedApiKey: string;
-        sealedAccessToken: string | null;
-        enabled: boolean;
-      }[]>,
-      sql`
-        SELECT "sourceChannelId", "sourceRevision"::text AS "sourceRevision", "categoryGroups"
-        FROM "pricingSyncState"
-        WHERE "id" = 1
-      ` as Promise<{
-        sourceChannelId: string | null;
-        sourceRevision: string;
-        categoryGroups: unknown;
-      }[]>,
-    ]);
-    const channel = channelRows[0];
-    if (!channel) throw Object.assign(new Error("上游渠道不存在"), { status: 404 });
-    if (!channel.sealedAccessToken) throw Object.assign(new Error("请先在渠道编辑中保存访问令牌"), { status: 400 });
-    const baseOrigin = assertHttpsOrLoopbackOrigin(channel.baseUrl, "渠道上游地址").origin;
-    const accessToken = database.unseal<string>(channel.sealedAccessToken, `channelAccess:${channel.id.toLowerCase()}`);
-    const provider = createNewApiIdentityProvider({
-      baseUrl: baseOrigin,
-      fetchRequest: createSafeOutboundFetch([baseOrigin], 2 * 1024 * 1024),
-    });
-    if (!provider.readCatalog) throw Object.assign(new Error("当前上游不支持访问令牌目录读取"), { status: 502 });
-    const isCurrentDefaultSource = Boolean(
-      stateRows[0]?.sourceChannelId && stateRows[0].sourceChannelId.toLowerCase() === channel.id.toLowerCase(),
-    );
-    const categoryGroups = isCurrentDefaultSource ? normalizeCategoryGroups(stateRows[0]?.categoryGroups) : {};
-    const catalog: SiteModelCatalog = await provider.readCatalog(accessToken, { categoryGroups });
-    const existingRows = await sql`
-      SELECT "modelId", "label", "mediaType" FROM "modelPrices"
-      WHERE "pricingSyncStatus" IN ('synced', 'stale')
-        AND "pricingSourceChannelId" = (SELECT "sourceChannelId" FROM "pricingSyncState" WHERE "id" = 1)
-        AND "pricingSyncedAt" IS NOT NULL
-        AND "billingMode" IN ('tokens', 'perCall')
-    ` as { modelId: string; label: string; mediaType: string }[];
-    const available = new Set(catalog.availableModelIds);
-    return {
-      preview: {
-        channelId: channel.id,
-        baseUrl: baseOrigin,
-        userGroup: catalog.userGroup ?? "default",
-        categories: catalog.categories,
-        categoryGroups: catalog.categoryGroups,
-        unresolvedCount: catalog.unresolvedModels.length,
-        groups: enrichCatalogGroups(catalog.groups),
-        models: existingRows.filter(row => available.has(row.modelId)),
-      },
-      rawCatalog: catalog,
-      snapshot: {
-        baseUrl: baseOrigin,
-        sealedApiKey: channel.sealedApiKey,
-        sealedAccessToken: channel.sealedAccessToken,
-        enabled: channel.enabled,
-        sourceRevision: String(stateRows[0]?.sourceRevision ?? "1"),
-      },
-    };
-  }
+  const { sql } = ctx;
+  const groupKeys = createAdminGroupKeys(ctx);
+  const catalogSync = createAdminCatalogSync(ctx, {
+    syncPricesFromChannelCatalogInTx,
+    provisionPendingGroupKeysForChannel: groupKeys.provisionPendingGroupKeysForChannel,
+  });
 
   async function saveModelInTx(
     tx: SsoDatabase["sql"],
@@ -107,19 +57,12 @@ export function createAdminPricingSync(ctx: AdminContext) {
     ` as (ExistingModelConfig & { modelId: string })[];
     const existing = existingRows[0];
     if (!pricingMeta) {
-      const stateRows = await tx`
-        SELECT "sourceChannelId" FROM "pricingSyncState" WHERE "id" = 1
-      ` as { sourceChannelId: string | null }[];
-      if (!existing || !["synced", "stale"].includes(existing.pricingSyncStatus) ||
-          !existing.pricingSyncedAt || !["tokens", "perCall"].includes(existing.billingMode) ||
-          !existing.pricingSourceChannelId ||
-          existing.pricingSourceChannelId.toLowerCase() !== stateRows[0]?.sourceChannelId?.toLowerCase()) {
-        throw Object.assign(new Error("仅可编辑已同步或同步失败保留价格的现有模型"), { status: 400 });
+      if (!existing) {
+        throw Object.assign(new Error("仅可管理已同步的现有模型，不支持手动新建模型价格"), { status: 404 });
       }
       if (existing.billingMode === "tokens" && input.mediaType !== "text") {
         throw Object.assign(new Error("按 Token 计费的模型仅支持文本媒体类型，不能修改为其他媒体类型"), { status: 400 });
       }
-      // 没有上游按次单价的按次模型是由 model_ratio 折算而来的媒体模型，改成文本会让客户端按文本口径估价。
       if (existing.billingMode === "perCall" && input.mediaType === "text" && existing.pricingModelPrice === null) {
         throw Object.assign(new Error("按倍率折算为按次计费的媒体模型不能直接改为文本类型"), { status: 400 });
       }
@@ -134,22 +77,32 @@ export function createAdminPricingSync(ctx: AdminContext) {
         WHERE "modelId" = ${input.modelId}
       `;
       await writeAudit(tx, {
-        actorId, targetType: "modelPrice", targetId: input.modelId,
+        actorId,
+        targetType: "modelPrice",
+        targetId: input.modelId,
         beforeSummary: {
-          modelId: existing.modelId, label: existing.label, mediaType: existing.mediaType,
-          defaultMaxTokens: existing.defaultMaxTokens, enabled: existing.enabled,
+          modelId: existing.modelId,
+          label: existing.label,
+          mediaType: existing.mediaType,
+          defaultMaxTokens: existing.defaultMaxTokens,
+          enabled: existing.enabled,
           specs: capabilitySpecs(existing.specs),
         },
-        afterSummary: { ...input, specs: normalizedSpecs }, ip,
+        afterSummary: { ...input, specs: normalizedSpecs },
+        ip,
       });
       return { ...input, specs: normalizedSpecs };
     }
+
     const synced = syncedModelSchema.parse(rawInput);
+    const billingGroupId = pricingMeta.billingGroupId && /^[0-9a-f-]{36}$/i.test(pricingMeta.billingGroupId)
+      ? pricingMeta.billingGroupId.toLowerCase()
+      : null;
     await tx`
       INSERT INTO "modelPrices" (
         "modelId", "label", "mediaType", "billingMode", "inputPointsPer1m", "outputPointsPer1m", "pointsPerCall",
         "defaultMaxTokens", "enabled", "specs", "pricingSourceChannelId", "pricingPointsPerUsd",
-        "pricingCategory", "pricingGroup", "pricingGroupRatio", "pricingModelRatio", "pricingCompletionRatio",
+        "pricingCategory", "pricingGroup", "billingGroupId", "billingGroupReason", "pricingGroupRatio", "pricingModelRatio", "pricingCompletionRatio",
         "pricingModelPrice", "pricingInputPer1mText", "pricingOutputPer1mText", "pricingPerCallText", "pricingBillingExpr",
         "pricingSyncStatus", "pricingSyncReason", "pricingSyncedAt", "updatedAt"
       ) VALUES (
@@ -157,7 +110,8 @@ export function createAdminPricingSync(ctx: AdminContext) {
         ${synced.inputPointsPer1m}::bigint, ${synced.outputPointsPer1m}::bigint, ${synced.pointsPerCall}::bigint,
         ${input.defaultMaxTokens}, ${input.enabled}, ${normalizedSpecs}::jsonb,
         ${pricingMeta.sourceChannelId}::uuid, ${pricingMeta.pointsPerUsd}::bigint,
-        ${pricingMeta.category}, ${pricingMeta.group}, ${pricingMeta.groupRatio}, ${pricingMeta.modelRatio},
+        ${pricingMeta.category}, ${pricingMeta.group}, ${billingGroupId}::uuid, ${pricingMeta.billingGroupReason ?? null},
+        ${pricingMeta.groupRatio}, ${pricingMeta.modelRatio},
         ${pricingMeta.completionRatio}, ${pricingMeta.modelPrice}, ${pricingMeta.inputPer1mText},
         ${pricingMeta.outputPer1mText}, ${pricingMeta.perCallText}, ${pricingMeta.billingExpr}, ${pricingMeta.syncStatus},
         ${pricingMeta.syncReason}, ${pricingMeta.syncedAt}, now()
@@ -170,7 +124,8 @@ export function createAdminPricingSync(ctx: AdminContext) {
           THEN jsonb_build_object('specPricing', "modelPrices"."specs"->'specPricing') ELSE '{}'::jsonb END,
         "pricingSourceChannelId" = EXCLUDED."pricingSourceChannelId",
         "pricingPointsPerUsd" = EXCLUDED."pricingPointsPerUsd", "pricingCategory" = EXCLUDED."pricingCategory",
-        "pricingGroup" = EXCLUDED."pricingGroup", "pricingGroupRatio" = EXCLUDED."pricingGroupRatio",
+        "pricingGroup" = EXCLUDED."pricingGroup",
+        "pricingGroupRatio" = EXCLUDED."pricingGroupRatio",
         "pricingModelRatio" = EXCLUDED."pricingModelRatio", "pricingCompletionRatio" = EXCLUDED."pricingCompletionRatio",
         "pricingModelPrice" = EXCLUDED."pricingModelPrice", "pricingInputPer1mText" = EXCLUDED."pricingInputPer1mText",
         "pricingOutputPer1mText" = EXCLUDED."pricingOutputPer1mText", "pricingPerCallText" = EXCLUDED."pricingPerCallText",
@@ -181,507 +136,542 @@ export function createAdminPricingSync(ctx: AdminContext) {
     return { ...input, specs: normalizedSpecs };
   }
 
+  // 从已持久化的 channelCatalogs 同步全局基础模型定价；pricingSyncState.sourceRevision 仅作全局配置 CAS 计数，
+  // 可路由性以 catalogSourceRevision 与价格源目录版本核对为准（见 adminRead / adminCatalog 的 canRoute）。
+  // 严格遵循 pricingSyncState -> channels -> channelCatalogs -> billingGroups -> modelPrices 加锁顺序。
+  async function syncPricesFromChannelCatalogInTx(
+    tx: SsoDatabase["sql"],
+    options?: {
+      actorId?: string | null;
+      ip?: string;
+      expectedPricingSourceRevision?: string;
+    },
+  ) {
+    await tx`INSERT INTO "pricingSyncState" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
+    const stateRows = await tx`
+      SELECT "sourceChannelId", "pointsPerUsd"::text AS "pointsPerUsd",
+             "sourceRevision"::text AS "sourceRevision", "syncStatus"
+      FROM "pricingSyncState"
+      WHERE "id" = 1
+      FOR UPDATE
+    ` as {
+      sourceChannelId: string | null;
+      pointsPerUsd: string;
+      sourceRevision: string;
+      syncStatus: string;
+    }[];
+    const state = stateRows[0];
+    if (
+      options?.expectedPricingSourceRevision !== undefined &&
+      (!state || String(state.sourceRevision) !== options.expectedPricingSourceRevision)
+    ) {
+      return;
+    }
+    if (!state || !state.sourceChannelId) {
+      if (state && state.syncStatus !== "disabled") {
+        await tx`
+          UPDATE "pricingSyncState"
+          SET "syncStatus" = 'disabled',
+              "catalogSourceRevision" = NULL,
+              "lastError" = NULL,
+              "leaseOwner" = NULL,
+              "leaseExpiresAt" = NULL,
+              "updatedAt" = now()
+          WHERE "id" = 1
+        `;
+      }
+      await recomputeModelBillingGroupsInTx(tx);
+      return;
+    }
+
+    // 预先按固定顺序锁 channels -> channelCatalogs -> billingGroups -> modelPrices，防止后续重算时出现 modelPrices -> billingGroups 逆序锁。
+    const sourceChannelId = state.sourceChannelId.toLowerCase();
+    await tx`SELECT "id" FROM "channels" ORDER BY "id" ASC FOR SHARE`;
+    await tx`SELECT "channelId" FROM "channelCatalogs" ORDER BY "channelId" ASC FOR SHARE`;
+    await tx`SELECT "id" FROM "billingGroups" ORDER BY "id" ASC FOR UPDATE`;
+
+    const chRows = await tx`
+      SELECT "id", "name", "baseUrl", "sealedAccessToken", "enabled"
+      FROM "channels"
+      WHERE "id" = ${sourceChannelId}::uuid
+    ` as {
+      id: string;
+      name: string;
+      baseUrl: string;
+      sealedAccessToken: string | null;
+      enabled: boolean;
+    }[];
+    const catRows = await tx`
+      SELECT "channelId", "catalog", "sourceRevision"::text AS "sourceRevision",
+             "syncStatus", "lastAttemptAt", "lastSuccessAt", "lastError"
+      FROM "channelCatalogs"
+      WHERE "channelId" = ${sourceChannelId}::uuid
+    ` as {
+      channelId: string;
+      catalog: SiteModelCatalog | null;
+      sourceRevision: string;
+      syncStatus: ChannelCatalogSyncStatus;
+      lastAttemptAt: Date | null;
+      lastSuccessAt: Date | null;
+      lastError: string | null;
+    }[];
+    const ch = chRows[0];
+    const cat = catRows[0];
+
+    if (!ch || !ch.enabled || !ch.sealedAccessToken || cat?.syncStatus === "sourceInvalid") {
+      const errReason = !ch
+        ? "默认定价来源渠道不存在"
+        : !ch.enabled
+          ? "默认定价来源渠道已停用"
+          : !ch.sealedAccessToken
+            ? "默认定价来源渠道未配置访问令牌"
+            : (cat?.lastError ?? "默认定价来源渠道访问令牌已失效");
+      await tx`
+        UPDATE "pricingSyncState"
+        SET "syncStatus" = 'sourceInvalid',
+            "catalogSourceRevision" = NULL,
+            "lastAttemptAt" = now(),
+            "lastError" = ${errReason},
+            "leaseOwner" = NULL,
+            "leaseExpiresAt" = NULL,
+            "updatedAt" = now()
+        WHERE "id" = 1
+      `;
+      await tx`
+        UPDATE "modelPrices"
+        SET "pricingSyncStatus" = 'missing',
+            "pricingSyncReason" = ${errReason},
+            "updatedAt" = now()
+        WHERE "pricingSourceChannelId" = ${sourceChannelId}::uuid
+          AND "pricingSyncStatus" IN ('synced', 'stale')
+      `;
+      await recomputeModelBillingGroupsInTx(tx);
+      return;
+    }
+
+    if (!cat || !cat.catalog || !cat.lastSuccessAt) {
+      const errMsg = cat?.lastError ?? "默认定价来源渠道目录尚未完成同步";
+      const nextStateStatus = cat?.syncStatus === "error" ? "failed" : "idle";
+      await tx`
+        UPDATE "pricingSyncState"
+        SET "syncStatus" = ${nextStateStatus},
+            "catalogSourceRevision" = NULL,
+            "lastAttemptAt" = now(),
+            "lastError" = ${errMsg},
+            "leaseOwner" = NULL,
+            "leaseExpiresAt" = NULL,
+            "updatedAt" = now()
+        WHERE "id" = 1
+      `;
+      await tx`
+        UPDATE "modelPrices"
+        SET "pricingSyncStatus" = 'missing',
+            "pricingSyncReason" = ${errMsg},
+            "updatedAt" = now()
+        WHERE "pricingSourceChannelId" = ${sourceChannelId}::uuid
+          AND "pricingSyncStatus" IN ('synced', 'stale')
+      `;
+      await recomputeModelBillingGroupsInTx(tx);
+      return;
+    }
+
+    const catalog = normalizeFullCatalog(cat.catalog);
+    const existingRows = await tx`
+      SELECT "modelId", "label", "mediaType", "billingMode",
+             "inputPointsPer1m"::text AS "inputPointsPer1m",
+             "outputPointsPer1m"::text AS "outputPointsPer1m",
+             "pointsPerCall"::text AS "pointsPerCall",
+             "pointsPerSecond"::text AS "pointsPerSecond",
+             "defaultMaxTokens", "enabled", "specs",
+             "pricingSourceChannelId",
+             "pricingPointsPerUsd"::text AS "pricingPointsPerUsd",
+             "pricingCategory", "pricingGroup", "billingGroupId", "billingGroupReason", "pricingGroupRatio",
+             "pricingModelRatio", "pricingCompletionRatio", "pricingModelPrice",
+             "pricingInputPer1mText", "pricingOutputPer1mText", "pricingPerCallText", "pricingBillingExpr",
+             "pricingManualLocked",
+             "pricingSyncStatus", "pricingSyncReason", "pricingSyncedAt"
+      FROM "modelPrices"
+      ORDER BY "modelId" ASC
+      FOR UPDATE
+    ` as (ExistingModelConfig & { modelId: string })[];
+    const existingById = new Map(existingRows.map(row => [row.modelId, row]));
+
+    const pointsPerUsdBigInt = BigInt(state.pointsPerUsd);
+    const syncedAt = cat.lastSuccessAt;
+    const isCatalogStale = cat.syncStatus === "stale";
+    const modelSyncStatus: "synced" | "stale" = isCatalogStale ? "stale" : "synced";
+    const modelSyncReason = isCatalogStale
+      ? `最近一次渠道目录刷新失败（${cat.lastError ?? "上游暂时不可用"}），当前保留上次可验证基础价格`
+      : null;
+
+    const allCatalogModelIds = Array.from(
+      new Set([
+        ...catalog.availableModelIds,
+        ...catalog.modelIds,
+        ...Object.keys(catalog.modelMetadata ?? {}),
+      ]),
+    );
+    const catalogModelSet = new Set(allCatalogModelIds);
+    const unresolvedById = new Map(catalog.unresolvedModels.map(item => [item.modelId, item.reason]));
+
+    let syncedCount = 0;
+    let unsupportedCount = 0;
+    let firstUnsupportedReason: string | null = null;
+    let missingCount = 0;
+    let changedPriceCount = 0;
+
+    for (const modelId of allCatalogModelIds) {
+      const existing = existingById.get(modelId);
+      const metadata = catalog.modelMetadata[modelId];
+      const suggestion = buildAutoModelSuggestion(
+        modelId,
+        metadata,
+        pointsPerUsdBigInt,
+        existing,
+      );
+      if (suggestion.input) {
+        syncedCount += 1;
+        const priceChanged =
+          !existing ||
+          existing.mediaType !== suggestion.input.mediaType ||
+          existing.billingMode !== suggestion.input.billingMode ||
+          String(existing.inputPointsPer1m) !== suggestion.input.inputPointsPer1m ||
+          String(existing.outputPointsPer1m) !== suggestion.input.outputPointsPer1m ||
+          String(existing.pointsPerCall) !== suggestion.input.pointsPerCall ||
+          existing.pricingInputPer1mText !== (suggestion.exactRates?.inputPer1mText ?? null) ||
+          existing.pricingOutputPer1mText !== (suggestion.exactRates?.outputPer1mText ?? null) ||
+          existing.pricingPerCallText !== (suggestion.exactRates?.perCallText ?? null) ||
+          existing.pricingBillingExpr !== (suggestion.exactRates?.billingExpr ?? null);
+        if (priceChanged) changedPriceCount += 1;
+
+        await saveModelInTx(
+          tx,
+          suggestion.input,
+          options?.actorId ?? "00000000-0000-4000-8000-000000000000",
+          options?.ip ?? "system",
+          {
+            sourceChannelId,
+            pointsPerUsd: state.pointsPerUsd,
+            category: suggestion.category || null,
+            group: "base",
+            billingGroupId: existing?.billingGroupId ?? null,
+            billingGroupReason: existing?.billingGroupReason ?? null,
+            groupRatio: 1,
+            modelRatio: suggestion.basis.modelRatio,
+            completionRatio: suggestion.basis.completionRatio,
+            modelPrice: suggestion.basis.modelPrice,
+            inputPer1mText: suggestion.exactRates?.inputPer1mText ?? null,
+            outputPer1mText: suggestion.exactRates?.outputPer1mText ?? null,
+            perCallText: suggestion.exactRates?.perCallText ?? null,
+            billingExpr: suggestion.exactRates?.billingExpr ?? null,
+            syncStatus: modelSyncStatus,
+            syncReason: modelSyncReason,
+            syncedAt,
+            skipAudit: true,
+          },
+        );
+      } else {
+        unsupportedCount += 1;
+        const reason = unresolvedById.get(modelId) ?? suggestion.reason ?? "上游未提供可同步的基础价格";
+        firstUnsupportedReason ??= `${modelId}：${reason}`;
+        if (!modelIdSchema.safeParse(modelId).success) continue;
+        const inferredMediaType = inferMediaType(modelId, metadata);
+        const mediaType = existing?.mediaType ?? inferredMediaType;
+        const billingMode = existing?.billingMode === "perCall" || existing?.billingMode === "tokens"
+          ? existing.billingMode
+          : (mediaType === "text" ? "tokens" : "perCall");
+        const compatLabel = resolveUpstreamCompatModel(modelId, metadata).label;
+        const label = (existing?.label ?? (compatLabel || modelId)).trim().slice(0, 128) || modelId;
+        const category = metadata?.category ?? existing?.pricingCategory ?? uncategorizedCategoryName;
+        await tx`
+          INSERT INTO "modelPrices" (
+            "modelId", "label", "mediaType", "billingMode", "inputPointsPer1m", "outputPointsPer1m", "pointsPerCall",
+            "defaultMaxTokens", "enabled", "specs", "pricingSourceChannelId", "pricingPointsPerUsd",
+            "pricingCategory", "pricingGroup", "pricingGroupRatio",
+            "pricingSyncStatus", "pricingSyncReason", "updatedAt"
+          ) VALUES (
+            ${modelId}, ${label}, ${mediaType}, ${billingMode}, 0, 0, 0,
+            ${existing?.defaultMaxTokens ?? 4096}, ${existing?.enabled ?? true}, ${existing?.specs ?? {}}::jsonb,
+            ${sourceChannelId}::uuid, ${state.pointsPerUsd}::bigint,
+            ${category}, 'base', 1,
+            'unsupported', ${reason}, now()
+          ) ON CONFLICT ("modelId") DO UPDATE SET
+            "pricingSourceChannelId" = EXCLUDED."pricingSourceChannelId",
+            "pricingPointsPerUsd" = EXCLUDED."pricingPointsPerUsd",
+            "pricingCategory" = EXCLUDED."pricingCategory",
+            "pricingGroup" = 'base',
+            "pricingGroupRatio" = 1,
+            "pricingSyncStatus" = 'unsupported',
+            "pricingSyncReason" = EXCLUDED."pricingSyncReason",
+            "updatedAt" = now()
+        `;
+      }
+    }
+
+    for (const existing of existingRows) {
+      if (catalogModelSet.has(existing.modelId)) continue;
+      missingCount += 1;
+      const missingReason = unresolvedById.get(existing.modelId) ?? "默认定价来源当前未供应可用的模型价格，已暂停新请求";
+      await tx`
+        UPDATE "modelPrices"
+        SET "pricingSourceChannelId" = ${sourceChannelId}::uuid,
+            "pricingSyncStatus" = 'missing',
+            "pricingSyncReason" = ${missingReason},
+            "updatedAt" = now()
+        WHERE "modelId" = ${existing.modelId}
+      `;
+    }
+
+    await recomputeModelBillingGroupsInTx(tx);
+
+    const summaryCounts = await tx`
+      SELECT COUNT(*)::int AS "listed",
+             COUNT(*) FILTER (
+               WHERE mp."enabled" = true
+                 AND mp."billingGroupId" IS NOT NULL
+                 AND mp."billingGroupReason" IS NULL
+                 AND EXISTS (
+                   SELECT 1
+                   FROM "pricingSyncState" ps
+                   JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
+                   JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
+                   WHERE ps."id" = 1
+                     AND mp."pricingSourceChannelId" = ps."sourceChannelId"
+                     AND pc."enabled" = true
+                     AND pcc."lastSuccessAt" IS NOT NULL
+                     AND pcc."syncStatus" IN ('synced', 'stale')
+                     AND ps."catalogSourceRevision" IS NOT NULL
+                     AND ps."catalogSourceRevision" = pcc."sourceRevision"
+                 )
+                 AND EXISTS (
+                   SELECT 1
+                   FROM "billingGroups" bg
+                   JOIN "channels" c ON c."id" = bg."sourceChannelId"
+                   JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+                   WHERE bg."id" = mp."billingGroupId"
+                     AND bg."sourceChannelId" IS NOT NULL
+                     AND bg."upstreamGroupId" IS NOT NULL
+                     AND NOT (COALESCE(bg."conflictModelIds", '[]'::jsonb) ? mp."modelId")
+                     AND bg."ratio" > 0 AND bg."ratio" <= 1000
+                     AND bg."sealedApiKey" IS NOT NULL
+                     AND bg."syncStatus" IN ('synced', 'stale')
+                     AND bg."credentialRevision" IS NOT NULL
+                     AND bg."credentialRevision" = cc."sourceRevision"
+                     AND c."enabled" = true
+                     AND cc."lastSuccessAt" IS NOT NULL
+                     AND cc."syncStatus" IN ('synced', 'stale')
+                 )
+             )::int AS "routable",
+             COUNT(*) FILTER (
+               WHERE mp."billingGroupId" IS NULL
+                 AND mp."billingGroupReason" LIKE '分组冲突%'
+             )::int AS "conflicted"
+      FROM "modelPrices" mp
+      WHERE mp."pricingSyncStatus" IN ('synced', 'stale')
+        AND mp."pricingSourceChannelId" = ${sourceChannelId}::uuid
+        AND mp."pricingSyncedAt" IS NOT NULL
+        AND mp."billingMode" IN ('tokens', 'perCall')
+    ` as { listed: number; routable: number; conflicted: number }[];
+    const routableCount = Number(summaryCounts[0]?.routable ?? 0);
+    const unroutedCount = Math.max(0, syncedCount - routableCount);
+    const conflictedCount = Number(summaryCounts[0]?.conflicted ?? 0);
+
+    // 基础价同步状态只描述价格；分组冲突和可路由数量由管理读取接口实时返回。
+    const nextStatus = isCatalogStale
+      ? "failed"
+      : (unsupportedCount > 0 || missingCount > 0 ? "partial" : "succeeded");
+    const errorParts: string[] = [];
+    if (isCatalogStale && cat.lastError) {
+      errorParts.push(`最近一次目录刷新失败（${cat.lastError}），当前保留上次可验证价格`);
+    }
+    if (unsupportedCount > 0) {
+      errorParts.push(`${unsupportedCount} 个模型不受支持（首个：${firstUnsupportedReason}）`);
+    }
+    if (missingCount > 0) {
+      errorParts.push(`${missingCount} 个模型已无可用上游价格，已暂停新请求`);
+    }
+    const lastError = errorParts.length ? errorParts.join("；") : null;
+
+    // 同步落库后将 pricingSyncState.catalogSourceRevision 与价格源 channelCatalogs.sourceRevision 对齐，供网关与计费实时核对；
+    // pricingSyncState.sourceRevision 仅保留作为全局配置 CAS 计数，由 setPricingSource 等配置变更递增，严禁回退为目录版本。
+    await tx`
+      UPDATE "pricingSyncState"
+      SET "catalogSourceRevision" = ${cat.sourceRevision}::bigint,
+          "syncStatus" = ${nextStatus},
+          "lastAttemptAt" = now(),
+          "lastSuccessAt" = ${syncedAt},
+          "lastError" = ${lastError},
+          "upstreamUserGroup" = ${catalog.userGroup ?? "default"},
+          "categories" = ${catalog.categories}::jsonb,
+          "groups" = ${catalog.groups}::jsonb,
+          "categoryGroupReports" = '[]'::jsonb,
+          "leaseOwner" = NULL,
+          "leaseExpiresAt" = NULL,
+          "updatedAt" = now()
+      WHERE "id" = 1
+    `;
+
+    if (options?.actorId) {
+      await writeAudit(tx, {
+        actorId: options.actorId,
+        targetType: "pricingSync",
+        targetId: sourceChannelId,
+        beforeSummary: { pointsPerUsd: state.pointsPerUsd },
+        afterSummary: {
+          syncStatus: nextStatus,
+          catalogSourceRevision: String(cat.sourceRevision),
+          syncedCount,
+          routableCount,
+          unroutedCount,
+          changedPriceCount,
+          unsupportedCount,
+          missingCount,
+          conflictedCount,
+          pointsPerUsd: state.pointsPerUsd,
+        },
+        ip: options.ip ?? "unknown",
+      });
+    }
+  }
+
   async function syncDefaultPricingSource(options?: {
     force?: boolean;
+    throwOnBusy?: boolean;
     actorId?: string | null;
     session?: SsoAuthenticatedSession;
     ip?: string;
   }) {
     const force = options?.force === true;
-    const claim = await sql.begin(async tx => {
+    const throwOnBusy = options?.throwOnBusy === true;
+
+    const stateCheck = await sql.begin(async tx => {
+      await lockAdminWrite(tx);
+      if (options?.session) {
+        await verifyAdminActor(tx, options.session, true);
+      }
       await tx`INSERT INTO "pricingSyncState" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
-      const stateRows = await tx`
-        SELECT "sourceChannelId", "pointsPerUsd"::text AS "pointsPerUsd",
-               "categoryGroups",
-               "sourceRevision"::text AS "sourceRevision", "syncStatus",
-               "lastAttemptAt", "lastSuccessAt", "leaseOwner", "leaseExpiresAt"
+      const psRows = await tx`
+        SELECT "sourceChannelId", "syncStatus", "leaseOwner", "leaseExpiresAt"
         FROM "pricingSyncState"
         WHERE "id" = 1
         FOR UPDATE
       ` as {
         sourceChannelId: string | null;
-        pointsPerUsd: string;
-        categoryGroups: unknown;
-        sourceRevision: string;
         syncStatus: string;
-        lastAttemptAt: Date | null;
-        lastSuccessAt: Date | null;
         leaseOwner: string | null;
         leaseExpiresAt: Date | null;
       }[];
-      const state = stateRows[0];
+      const state = psRows[0];
       if (!state || !state.sourceChannelId) {
-        if (state && (state.syncStatus !== "disabled" || state.leaseOwner)) {
-          await tx`
-            UPDATE "pricingSyncState"
-            SET "syncStatus" = 'disabled', "lastError" = NULL, "leaseOwner" = NULL, "leaseExpiresAt" = NULL, "updatedAt" = now()
-            WHERE "id" = 1
-          `;
-        }
+        await syncPricesFromChannelCatalogInTx(tx, {
+          actorId: options?.actorId,
+          ip: options?.ip,
+        });
         return { kind: "disabled" as const };
       }
-      const nowMs = Date.now();
-      const leaseActive = Boolean(state.leaseExpiresAt && state.leaseExpiresAt.getTime() > nowMs);
-      if (!force) {
-        if (leaseActive) return { kind: "busy" as const };
-        const lastAttemptMs = state.lastAttemptAt?.getTime() ?? 0;
-        const needsImmediate = state.syncStatus === "idle";
-        if (!needsImmediate && lastAttemptMs > 0 && nowMs - lastAttemptMs < pricingSyncIntervalMs) {
-          return { kind: "notDue" as const };
-        }
+      const sourceChannelId = state.sourceChannelId.toLowerCase();
+      const sourceRows = await tx`
+        SELECT "enabled", "sealedAccessToken" FROM "channels" WHERE "id" = ${sourceChannelId}::uuid FOR SHARE
+      ` as { enabled: boolean; sealedAccessToken: string | null }[];
+      if (!sourceRows[0]?.enabled || !sourceRows[0].sealedAccessToken) {
+        await syncPricesFromChannelCatalogInTx(tx, { actorId: options?.actorId, ip: options?.ip });
+        return { kind: "unavailable" as const };
       }
-      const chRows = await tx`
-        SELECT "id", "name", "baseUrl", "sealedApiKey", "sealedAccessToken", "enabled"
-        FROM "channels"
-        WHERE "id" = ${state.sourceChannelId}::uuid
+      const catRows = await tx`
+        SELECT "catalog" IS NOT NULL AS "hasCatalog",
+               "syncStatus" AS "catalogSyncStatus",
+               "lockToken", "lockUntil"
+        FROM "channelCatalogs"
+        WHERE "channelId" = ${sourceChannelId}::uuid
+        FOR SHARE
       ` as {
-        id: string;
-        name: string;
-        baseUrl: string;
-        sealedApiKey: string;
-        sealedAccessToken: string | null;
-        enabled: boolean;
+        hasCatalog: boolean;
+        catalogSyncStatus: string | null;
+        lockToken: string | null;
+        lockUntil: Date | null;
       }[];
-      const ch = chRows[0];
-      if (!ch || !ch.enabled || !ch.sealedAccessToken) {
-        const errReason = !ch
-          ? "默认定价来源渠道不存在"
-          : !ch.enabled
-            ? "默认定价来源渠道已停用"
-            : "默认定价来源渠道未配置访问令牌";
-        await tx`
-          UPDATE "pricingSyncState"
-          SET "syncStatus" = 'sourceInvalid',
-              "lastAttemptAt" = now(),
-              "lastError" = ${errReason},
-              "leaseOwner" = NULL,
-              "leaseExpiresAt" = NULL,
-              "updatedAt" = now()
-          WHERE "id" = 1
-        `;
-        await tx`
-          UPDATE "modelPrices"
-          SET "pricingSyncStatus" = 'missing',
-              "pricingSyncReason" = ${errReason},
-              "updatedAt" = now()
-          WHERE "pricingSourceChannelId" = ${state.sourceChannelId}::uuid
-            AND "pricingSyncStatus" IN ('synced', 'stale')
-        `;
-        return { kind: "invalid" as const, reason: errReason };
+      const cat = catRows[0];
+      const nowMs = Date.now();
+      const pricingLeaseActive = Boolean(state.leaseOwner && state.leaseExpiresAt && state.leaseExpiresAt.getTime() > nowMs);
+      const catalogLeaseActive = Boolean(cat?.lockToken && cat?.lockUntil && cat.lockUntil.getTime() > nowMs);
+      if (pricingLeaseActive || catalogLeaseActive) {
+        if (throwOnBusy) {
+          throw Object.assign(new Error("默认定价来源目录正在同步中，请稍后再试"), { status: 409 });
+        }
+        return { kind: "busy" as const };
       }
-      const leaseToken = randomUUID();
-      const leaseExpiresAt = new Date(nowMs + pricingSyncLeaseMs);
-      await tx`
-        UPDATE "pricingSyncState"
-        SET "syncStatus" = 'syncing',
-            "lastAttemptAt" = now(),
-            "leaseOwner" = ${leaseToken},
-            "leaseExpiresAt" = ${leaseExpiresAt},
-            "updatedAt" = now()
-        WHERE "id" = 1
-      `;
+      const needsCatalogFetch = force || !cat?.hasCatalog || cat.catalogSyncStatus === "idle";
       return {
-        kind: "claimed" as const,
-        snapshot: {
-          sourceChannelId: ch.id.toLowerCase(),
-          channelName: ch.name,
-          baseUrl: ch.baseUrl,
-          sealedApiKey: ch.sealedApiKey,
-          sealedAccessToken: ch.sealedAccessToken,
-          pointsPerUsd: String(state.pointsPerUsd),
-          categoryGroups: normalizeCategoryGroups(state.categoryGroups),
-          sourceRevision: String(state.sourceRevision),
-          leaseToken,
-        },
+        kind: "ready" as const,
+        sourceChannelId,
+        needsCatalogFetch,
+        needsPriceRecalc: state.syncStatus === "idle" || force,
       };
     });
 
-    if (claim.kind !== "claimed") {
+    if (stateCheck.kind !== "ready") {
       return readPricingSyncSummary(sql);
     }
 
-    let catalog: SiteModelCatalog | null = null;
-    let fetchError: string | null = null;
-    let fetchErrorStatus: number | null = null;
-    try {
-      const baseOrigin = assertHttpsOrLoopbackOrigin(claim.snapshot.baseUrl, "默认定价来源渠道地址").origin;
-      const accessToken = database.unseal<string>(
-        claim.snapshot.sealedAccessToken,
-        `channelAccess:${claim.snapshot.sourceChannelId}`,
-      );
-      const provider = createNewApiIdentityProvider({
-        baseUrl: baseOrigin,
-        fetchRequest: createSafeOutboundFetch([baseOrigin], 2 * 1024 * 1024),
+    if (stateCheck.needsCatalogFetch) {
+      await catalogSync.syncChannelCatalog(stateCheck.sourceChannelId, {
+        force: true,
+        throwOnBusy,
+        actorId: options?.actorId,
+        session: options?.session,
+        ip: options?.ip,
       });
-      if (!provider.readCatalog) {
-        throw new Error("当前上游不支持访问令牌目录读取");
-      }
-      catalog = await provider.readCatalog(accessToken, {
-        categoryGroups: claim.snapshot.categoryGroups,
+    } else if (stateCheck.needsPriceRecalc) {
+      await sql.begin(async tx => {
+        await lockAdminWrite(tx);
+        let verifiedActorId = options?.actorId ?? null;
+        if (options?.session) {
+          const verified = await verifyAdminActor(tx, options.session, true);
+          verifiedActorId = verified.actorId;
+        }
+        await syncPricesFromChannelCatalogInTx(tx, {
+          actorId: verifiedActorId,
+          ip: options?.ip,
+        });
       });
-    } catch (error) {
-      fetchError = error instanceof Error && error.message ? error.message.slice(0, 256) : "读取上游定价目录失败";
-      const status = (error as { status?: unknown } | null | undefined)?.status;
-      fetchErrorStatus = typeof status === "number" ? status : null;
     }
 
-    try {
-      await sql.begin(async tx => {
-        await tx`SELECT pg_advisory_xact_lock(hashtext('ssoAdmin:write'))`;
-        // 死锁与权限约束：网关 holdForRequest 的加锁顺序是 users FOR UPDATE → modelPrices FOR SHARE；
-        // 当本次同步由管理员触发时，必须在锁任何定价表之前先锁定并完整复核管理员用户行（active + emailVerified + totpEnabled）与会话行，
-        // 若在拉取上游目录期间管理员被降权/停用或会话失效，立即抛错中止写入，绝不降级为无审计后台写入。
-        let verifiedActorId: string | null = null;
-        if (options?.session || options?.actorId) {
-          if (options.session) {
-            const verified = await verifyAdminActor(tx, options.session, true);
-            if (options.actorId && verified.actorId !== options.actorId.toLowerCase()) {
-              throw Object.assign(new Error("管理员身份不一致，请重新登录"), { status: 403 });
-            }
-            verifiedActorId = verified.actorId;
-          } else if (options.actorId) {
-            const actorRows = await tx`
-              SELECT "id", "tenant", "role", "status", "emailVerified", "totpEnabled"
-              FROM "users"
-              WHERE "id" = ${options.actorId}::uuid
-              FOR UPDATE
-            ` as {
-              id: string;
-              tenant: string;
-              role: string;
-              status: string;
-              emailVerified: boolean;
-              totpEnabled: boolean;
-            }[];
-            const actor = actorRows[0];
-            if (
-              !actor ||
-              actor.tenant !== "coda" ||
-              actor.role !== "admin" ||
-              actor.status !== "active" ||
-              !actor.emailVerified ||
-              !actor.totpEnabled
-            ) {
-              throw Object.assign(new Error("需要已启用 TOTP 且验证邮箱的活跃 Coda Bot 管理员权限"), { status: 403 });
-            }
-            verifiedActorId = actor.id.toLowerCase();
-          }
-        }
-        const stateRows = await tx`
-          SELECT "sourceChannelId", "pointsPerUsd"::text AS "pointsPerUsd",
-                 "sourceRevision"::text AS "sourceRevision", "leaseOwner"
-          FROM "pricingSyncState"
-          WHERE "id" = 1
-          FOR UPDATE
-        ` as {
-          sourceChannelId: string | null;
-          pointsPerUsd: string;
-          sourceRevision: string;
-          leaseOwner: string | null;
-        }[];
-        const currentState = stateRows[0];
-        if (!currentState) return;
-        const chRows = currentState.sourceChannelId
-          ? await tx`
-              SELECT "id", "baseUrl", "sealedApiKey", "sealedAccessToken", "enabled"
-              FROM "channels"
-              WHERE "id" = ${currentState.sourceChannelId}::uuid
-              FOR SHARE
-            ` as {
-              id: string;
-              baseUrl: string;
-              sealedApiKey: string;
-              sealedAccessToken: string | null;
-              enabled: boolean;
-            }[]
-          : [];
-        const currentCh = chRows[0];
+    return readPricingSyncSummary(sql);
+  }
 
-        const snapshotMatches =
-          currentState.sourceChannelId?.toLowerCase() === claim.snapshot.sourceChannelId &&
-          String(currentState.sourceRevision) === claim.snapshot.sourceRevision &&
-          String(currentState.pointsPerUsd) === claim.snapshot.pointsPerUsd &&
-          currentState.leaseOwner === claim.snapshot.leaseToken &&
-          Boolean(currentCh?.enabled) &&
-          currentCh?.baseUrl === claim.snapshot.baseUrl &&
-          currentCh?.sealedApiKey === claim.snapshot.sealedApiKey &&
-          currentCh?.sealedAccessToken === claim.snapshot.sealedAccessToken;
+  // 每 60 秒后台 tick：轮询全部有效渠道并在满 30 分钟或首次 idle 时刷新目录（含 sourceInvalid 渠道按节奏重试），错误按渠道隔离记录并继续。
+  async function runPricingSyncIfDue() {
+    const enabledChannels = await sql`
+      SELECT "id"
+      FROM "channels"
+      WHERE "enabled" = true
+      ORDER BY "createdAt" ASC, "id" ASC
+    ` as { id: string }[];
 
-        if (!snapshotMatches) {
-          if (currentState.leaseOwner === claim.snapshot.leaseToken) {
-            await tx`
-              UPDATE "pricingSyncState"
-              SET "leaseOwner" = NULL, "leaseExpiresAt" = NULL, "updatedAt" = now()
-              WHERE "id" = 1
-            `;
-          }
-          return;
-        }
+    for (const ch of enabledChannels) {
+      try {
+        await catalogSync.syncChannelCatalog(ch.id, { force: false, throwOnBusy: false });
+      } catch (error) {
+        logSyncFailure(`后台渠道目录同步失败 channel=${ch.id}`, error);
+      }
+    }
 
-        if (fetchError !== null || !catalog) {
-          const errMsg = fetchError ?? "上游未返回有效定价目录";
-          const sourceInvalid = fetchErrorStatus === 401 || fetchErrorStatus === 403;
-          await tx`
-            UPDATE "pricingSyncState"
-            SET "syncStatus" = ${sourceInvalid ? "sourceInvalid" : "failed"},
-                "lastError" = ${errMsg},
-                "leaseOwner" = NULL,
-                "leaseExpiresAt" = NULL,
-                "updatedAt" = now()
-            WHERE "id" = 1
-          `;
-          if (sourceInvalid) {
-            await tx`
-              UPDATE "modelPrices"
-              SET "pricingSyncStatus" = 'missing',
-                  "pricingSyncReason" = ${errMsg},
-                  "updatedAt" = now()
-              WHERE "pricingSourceChannelId" = ${claim.snapshot.sourceChannelId}::uuid
-                AND "pricingSyncStatus" IN ('synced', 'stale')
-            `;
-          } else {
-            await tx`
-              UPDATE "modelPrices"
-              SET "pricingSyncStatus" = 'stale',
-                  "pricingSyncReason" = ${`最近一次同步失败（${errMsg}），当前保留最近一次可验证价格`},
-                  "updatedAt" = now()
-              WHERE "pricingSourceChannelId" = ${claim.snapshot.sourceChannelId}::uuid
-                AND "pricingSyncStatus" = 'synced'
-            `;
-          }
-          return;
-        }
+    const psRows = await sql`
+      SELECT "sourceChannelId", "syncStatus" FROM "pricingSyncState" WHERE "id" = 1
+    ` as { sourceChannelId: string | null; syncStatus: string }[];
+    if (psRows[0]?.sourceChannelId && psRows[0].syncStatus === "idle") {
+      try {
+        await syncDefaultPricingSource({ force: false, throwOnBusy: false });
+      } catch (error) {
+        logSyncFailure("后台默认定价来源同步失败", error);
+      }
+    }
 
-        const enabledChannels = await tx`
-          SELECT "models" FROM "channels" WHERE "enabled" = true
-        ` as { models: string[] }[];
-        const routableModelSet = new Set<string>();
-        for (const ch of enabledChannels) {
-          if (Array.isArray(ch.models)) {
-            for (const m of ch.models) {
-              if (typeof m === "string" && m) routableModelSet.add(m);
-            }
-          }
-        }
-
-        const existingRows = await tx`
-          SELECT "modelId", "label", "mediaType", "billingMode",
-                 "inputPointsPer1m"::text AS "inputPointsPer1m",
-                 "outputPointsPer1m"::text AS "outputPointsPer1m",
-                 "pointsPerCall"::text AS "pointsPerCall",
-                 "pointsPerSecond"::text AS "pointsPerSecond",
-                 "defaultMaxTokens", "enabled", "specs",
-                 "pricingSourceChannelId",
-                 "pricingPointsPerUsd"::text AS "pricingPointsPerUsd",
-                 "pricingCategory", "pricingGroup", "pricingGroupRatio",
-                 "pricingModelRatio", "pricingCompletionRatio", "pricingModelPrice",
-                 "pricingInputPer1mText", "pricingOutputPer1mText", "pricingPerCallText", "pricingBillingExpr",
-                 "pricingManualLocked",
-                 "pricingSyncStatus", "pricingSyncReason", "pricingSyncedAt"
-          FROM "modelPrices"
-          FOR UPDATE
-        ` as (ExistingModelConfig & { modelId: string })[];
-        const existingById = new Map(existingRows.map(row => [row.modelId, row]));
-        const pointsPerUsdBigInt = BigInt(claim.snapshot.pointsPerUsd);
-        const syncedNow = new Date();
-        const catalogModelSet = new Set(catalog.modelIds);
-        const unresolvedById = new Map(catalog.unresolvedModels.map(item => [item.modelId, item.reason]));
-        let syncedCount = 0;
-        let routableCount = 0;
-        let unroutedCount = 0;
-        let unsupportedCount = 0;
-        let firstUnsupportedReason: string | null = null;
-        let missingCount = 0;
-        let changedPriceCount = 0;
-
-        for (const modelId of catalog.modelIds) {
-          const existing = existingById.get(modelId);
-          const suggestion = buildAutoModelSuggestion(
-            modelId,
-            catalog.modelMetadata[modelId],
-            pointsPerUsdBigInt,
-            existing,
-          );
-          if (suggestion.input) {
-            syncedCount += 1;
-            const isRoutable = Boolean(suggestion.input.enabled && routableModelSet.has(modelId));
-            if (isRoutable) routableCount += 1;
-            else unroutedCount += 1;
-            const priceChanged =
-              !existing ||
-              existing.mediaType !== suggestion.input.mediaType ||
-              existing.billingMode !== suggestion.input.billingMode ||
-              String(existing.inputPointsPer1m) !== suggestion.input.inputPointsPer1m ||
-              String(existing.outputPointsPer1m) !== suggestion.input.outputPointsPer1m ||
-              String(existing.pointsPerCall) !== suggestion.input.pointsPerCall ||
-              existing.pricingInputPer1mText !== (suggestion.exactRates?.inputPer1mText ?? null) ||
-              existing.pricingOutputPer1mText !== (suggestion.exactRates?.outputPer1mText ?? null) ||
-              existing.pricingPerCallText !== (suggestion.exactRates?.perCallText ?? null) ||
-              existing.pricingBillingExpr !== (suggestion.exactRates?.billingExpr ?? null) ||
-              existing.pricingGroup !== (suggestion.group || null) ||
-              Number(existing.pricingGroupRatio ?? 0) !== Number(suggestion.groupRatio ?? 0);
-            if (priceChanged) changedPriceCount += 1;
-
-            await saveModelInTx(
-              tx,
-              suggestion.input,
-              options?.actorId ?? "00000000-0000-4000-8000-000000000000",
-              options?.ip ?? "system",
-              {
-                sourceChannelId: claim.snapshot.sourceChannelId,
-                pointsPerUsd: claim.snapshot.pointsPerUsd,
-                category: suggestion.category || null,
-                group: suggestion.group || null,
-                groupRatio: suggestion.groupRatio,
-                modelRatio: suggestion.basis.modelRatio,
-                completionRatio: suggestion.basis.completionRatio,
-                modelPrice: suggestion.basis.modelPrice,
-                inputPer1mText: suggestion.exactRates?.inputPer1mText ?? null,
-                outputPer1mText: suggestion.exactRates?.outputPer1mText ?? null,
-                perCallText: suggestion.exactRates?.perCallText ?? null,
-                billingExpr: suggestion.exactRates?.billingExpr ?? null,
-                syncStatus: "synced",
-                syncReason: null,
-                syncedAt: syncedNow,
-                skipAudit: true,
-              },
-            );
-
-          } else {
-            unsupportedCount += 1;
-            const reason = suggestion.reason ?? "上游未提供可同步的定价倍率";
-            firstUnsupportedReason ??= `${modelId}：${reason}`;
-            if (existing) {
-              await tx`
-                UPDATE "modelPrices"
-                SET "pricingSourceChannelId" = ${claim.snapshot.sourceChannelId}::uuid,
-                    "pricingSyncStatus" = 'unsupported',
-                    "pricingSyncReason" = ${reason},
-                    "updatedAt" = now()
-                WHERE "modelId" = ${modelId}
-              `;
-            }
-
-          }
-        }
-
-        for (const existing of existingRows) {
-          if (catalogModelSet.has(existing.modelId)) continue;
-          const unresolvedReason = unresolvedById.get(existing.modelId);
-          if (unresolvedReason) {
-            await tx`
-              UPDATE "modelPrices"
-              SET "pricingSourceChannelId" = COALESCE("pricingSourceChannelId", ${claim.snapshot.sourceChannelId}::uuid),
-                  "pricingSyncStatus" = 'missing',
-                  "pricingSyncReason" = ${unresolvedReason},
-                  "updatedAt" = now()
-              WHERE "modelId" = ${existing.modelId}
-            `;
-            continue;
-          }
-          missingCount += 1;
-          const missingReason = "默认定价来源当前未供应可用的模型价格，已暂停新请求";
-          await tx`
-            UPDATE "modelPrices"
-            SET "pricingSourceChannelId" = COALESCE("pricingSourceChannelId", ${claim.snapshot.sourceChannelId}::uuid),
-                "pricingSyncStatus" = 'missing',
-                "pricingSyncReason" = ${missingReason},
-                "updatedAt" = now()
-            WHERE "modelId" = ${existing.modelId}
-          `;
-
-        }
-
-        const enrichedGroups = enrichCatalogGroups(catalog.groups);
-        const unresolvedCount = catalog.unresolvedModels.length;
-        // 分组未启用是管理员的主动选择，本身不算 partial；已保存分组失效或与已启用分组重叠才需要处理。
-        const attentionCount = catalog.categoryGroups.filter(item => item.invalidGroups.length || item.conflictGroups.length).length;
-        const nextStatus = unsupportedCount > 0 || missingCount > 0 || attentionCount > 0 ? "partial" : "succeeded";
-        const errorParts: string[] = [];
-        if (attentionCount > 0) errorParts.push(`${attentionCount} 个分类的已保存计费分组已失效或存在重叠模型冲突，请重新选择`);
-        if (unsupportedCount > 0) errorParts.push(`${unsupportedCount} 个模型不受支持（首个：${firstUnsupportedReason}）`);
-        if (missingCount > 0) errorParts.push(`${missingCount} 个模型已无可用上游价格，已暂停新请求`);
-        if (unresolvedCount > 0) errorParts.push(`${unresolvedCount} 个模型所属分组未启用`);
-        if (unroutedCount > 0) errorParts.push(`已列出 ${syncedCount} 个模型，其中 ${routableCount} 个可调用，${unroutedCount} 个尚未绑定启用渠道`);
-        const lastError = errorParts.length ? errorParts.join("；") : null;
-
-        await tx`
-          UPDATE "pricingSyncState"
-          SET "syncStatus" = ${nextStatus},
-              "lastSuccessAt" = ${syncedNow},
-              "lastError" = ${lastError},
-              "upstreamUserGroup" = ${catalog.userGroup ?? "default"},
-              "categories" = ${catalog.categories}::jsonb,
-              "groups" = ${enrichedGroups}::jsonb,
-              "categoryGroupReports" = ${catalog.categoryGroups}::jsonb,
-              "leaseOwner" = NULL,
-              "leaseExpiresAt" = NULL,
-              "updatedAt" = now()
-          WHERE "id" = 1
-        `;
-
-        if (verifiedActorId) {
-          await writeAudit(tx, {
-            actorId: verifiedActorId,
-            targetType: "pricingSync",
-            targetId: claim.snapshot.sourceChannelId,
-            beforeSummary: { pointsPerUsd: claim.snapshot.pointsPerUsd },
-            afterSummary: {
-              syncStatus: nextStatus,
-              syncedCount,
-              routableCount,
-              unroutedCount,
-              changedPriceCount,
-              unsupportedCount,
-              missingCount,
-              unresolvedCount,
-              pointsPerUsd: claim.snapshot.pointsPerUsd,
-            },
-            ip: options?.ip ?? "unknown",
-          });
-        }
-      });
-    } catch (writeError) {
-      const safeMsg = writeError instanceof Error && writeError.message
-        ? writeError.message.slice(0, 256)
-        : "保存定价同步结果失败";
-      await sql.begin(async tx => {
-        await tx`SELECT pg_advisory_xact_lock(hashtext('ssoAdmin:write'))`;
-        const rows = await tx`
-          SELECT "sourceChannelId", "sourceRevision"::text AS "sourceRevision", "leaseOwner"
-          FROM "pricingSyncState"
-          WHERE "id" = 1
-          FOR UPDATE
-        ` as { sourceChannelId: string | null; sourceRevision: string; leaseOwner: string | null }[];
-        const cur = rows[0];
-        if (
-          cur &&
-          cur.sourceChannelId?.toLowerCase() === claim.snapshot.sourceChannelId &&
-          String(cur.sourceRevision) === claim.snapshot.sourceRevision &&
-          cur.leaseOwner === claim.snapshot.leaseToken
-        ) {
-          await tx`
-            UPDATE "pricingSyncState"
-            SET "syncStatus" = 'failed',
-                "lastError" = ${safeMsg},
-                "leaseOwner" = NULL,
-                "leaseExpiresAt" = NULL,
-                "updatedAt" = now()
-            WHERE "id" = 1
-          `;
-          await tx`
-            UPDATE "modelPrices"
-            SET "pricingSyncStatus" = 'stale',
-                "pricingSyncReason" = ${`最近一次同步写入异常（${safeMsg}），当前保留最近一次可验证价格`},
-                "updatedAt" = now()
-            WHERE "pricingSourceChannelId" = ${claim.snapshot.sourceChannelId}::uuid
-              AND "pricingSyncStatus" = 'synced'
-          `;
-        }
-      }).catch(() => {});
-      const errStatus = (writeError as { status?: number } | undefined)?.status;
-      if ((options?.session || options?.actorId) && (errStatus === 401 || errStatus === 403)) {
-        throw writeError;
+    for (const ch of enabledChannels) {
+      try {
+        await groupKeys.provisionPendingGroupKeysForChannel(ch.id);
+      } catch (error) {
+        logSyncFailure(`后台分组密钥同步失败 channel=${ch.id}`, error);
       }
     }
 
@@ -689,9 +679,14 @@ export function createAdminPricingSync(ctx: AdminContext) {
   }
 
   return {
-    readChannelCatalog,
+    isGroupKeySyncing: groupKeys.isGroupKeySyncing,
+    provisionBillingGroupKey: groupKeys.provisionBillingGroupKey,
+    provisionPendingGroupKeysForChannel: groupKeys.provisionPendingGroupKeysForChannel,
     saveModelInTx,
+    syncChannelCatalog: catalogSync.syncChannelCatalog,
+    syncPricesFromChannelCatalogInTx,
     syncDefaultPricingSource,
+    runPricingSyncIfDue,
   };
 }
 

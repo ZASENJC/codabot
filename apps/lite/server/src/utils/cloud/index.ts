@@ -1,4 +1,4 @@
-import type { Application, Request, RequestHandler } from "express";
+import type { Application, Request, RequestHandler, Response } from "express";
 import type { IdentitySession } from "@coda/identity/types";
 import { createHash } from "node:crypto";
 import { createIdentityHttp } from "@coda/identity/express";
@@ -79,22 +79,24 @@ export async function initialize(app: Application, { dataDirectory }: {
     stopTasks = tasks.stop;
 
     // 接力续签由 Worker 服务端调用，凭密封票据与其中的工作台会话实时核验，不带浏览器 Cookie。
-    const publicPaths = new Set(["GET /status", "GET /auth/login", "GET /auth/callback", "POST /auth/commit", "POST /relay/renew"]);
+    const publicPaths = new Set(["GET /status", "GET /auth/login", "GET /auth/callback", "POST /auth/commit", "GET /relay/exit", "POST /relay/renew"]);
     const identityHeader = "x-coda-user";
+    const expectedIdentity = (req: Request, res: Response, session: IdentitySession) => {
+      const expected = req.get(identityHeader);
+      if (expected === session.userId) return;
+      if (expected === undefined && ["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+      res.set("x-coda-identity", "mismatch");
+      throw Object.assign(new Error("页面登录身份已变化，请刷新后再操作"), { status: 409 });
+    };
     const middleware: RequestHandler = (req, res, next) => {
       try {
         http.assertHost(req);
         res.set({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) http.assertOrigin(req);
         const publicPath = publicPaths.has(`${req.method} ${req.path}`);
-        const expectedIdentity = (session: IdentitySession, required: boolean) => {
-          if (req.method === "GET" && req.path === "/auth/me") return;
-          const expected = req.get(identityHeader);
-          if (expected === session.userId) return;
-          if (expected === undefined && !required) return;
-          res.set("x-coda-identity", "mismatch");
-          throw Object.assign(new Error("页面登录身份已变化，请刷新后再操作"), { status: 409 });
-        };
+        if (req.path === "/relay/exit" && req.get("sec-fetch-site") === "cross-site") {
+          throw Object.assign(new Error("页面来源无效"), { status: 403 });
+        }
         // ACT: 接力回传分段只应答桌面已领取、且同账号同设备的请求，不改变云端状态，按读请求本地验签；领取请求（poll）仍实时核验。
         const isRead = ["GET", "HEAD", "OPTIONS"].includes(req.method) || (req.method === "POST" && req.path === "/tasks/status");
         const requireIntrospect = !isRead;
@@ -120,7 +122,7 @@ export async function initialize(app: Application, { dataDirectory }: {
           catch (err) { next(err); return; }
           void identity.authenticate(token, { requireIntrospect }).then(session => {
             res.locals.identity = session;
-            expectedIdentity(session, !["GET", "HEAD", "OPTIONS"].includes(req.method));
+            if (!(req.method === "GET" && req.path === "/auth/me")) expectedIdentity(req, res, session);
             next();
           }).catch(next);
         }
@@ -171,6 +173,7 @@ export async function initialize(app: Application, { dataDirectory }: {
         catch (error) { if (page) return leave(); throw error; }
         void identity.authenticate(token, { requireIntrospect: !["GET", "HEAD", "OPTIONS"].includes(req.method) })
           .then(async session => {
+            expectedIdentity(req, res, session);
             // 管理员已把链路切到 Worker：本服务不再转发，页面回到线上 Web 后经“接力”重新进入。
             if ((await relay.route(session.credentials.accessToken)).mode === "worker") {
               if (page) return leave();

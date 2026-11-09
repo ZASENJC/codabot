@@ -61,7 +61,16 @@ export interface GatewayBilling {
     channelId: string | null;
     sealedTask: string;
     nextCheckAt: Date;
-    channelSnapshot?: { baseUrl: string; sealedApiKey: string; modelId: string };
+    channelSnapshot?: {
+      modelId: string;
+      baseUrl: string;
+      billingGroupId: string;
+      sourceChannelId?: string;
+      upstreamGroupId: string;
+      credentialRevision: string;
+      bindingRevision: string;
+      sealedApiKey: string;
+    };
   }): Promise<void>;
   bindTaskUpstream(input: {
     userId: string;

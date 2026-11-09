@@ -34,10 +34,11 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
         return undefined;
       }
       if (meta.channelApiKey) return meta.channelApiKey;
+      // 仅用于兼容未写入 channelApiKey 的更早期历史任务：继续读取原绑定渠道的旧密封 Key，绝不按当前分组换绑路由到新上游。
       const rows = await database.sql`
         SELECT "sealedApiKey" FROM "channels" WHERE "id" = ${meta.channelId}::uuid
-      ` as { sealedApiKey: string }[];
-      if (!rows[0]) {
+      ` as { sealedApiKey: string | null }[];
+      if (!rows[0] || !rows[0].sealedApiKey) {
         if (canMutateSettlement) {
           await billing.settleRequest({
             userId: usage.userId,
@@ -50,7 +51,21 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
         }
         return undefined;
       }
-      return database.unseal<string>(rows[0].sealedApiKey, `channel:${meta.channelId}`);
+      try {
+        return database.unseal<string>(rows[0].sealedApiKey, `channel:${meta.channelId}`);
+      } catch {
+        if (canMutateSettlement) {
+          await billing.settleRequest({
+            userId: usage.userId,
+            requestId: usage.requestId,
+            reconcileVersion: usage.reconcileVersion,
+            state: "unknown",
+            reconcileReason: "channel_not_found",
+            nextCheckAt: null,
+          });
+        }
+        return undefined;
+      }
     }
 
     const site = sites.sites.find(s => s.id === meta.tenant);
@@ -664,6 +679,21 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
         }
         throw error;
       }
+    }
+
+    if (meta.mediaType === "audio") validatedAudioUrl ??= sanitizedArtifacts?.find(item => item.type === "audio")?.content_url;
+    if (meta.mediaType === "audio" && canonicalStatus === "succeeded" && !validatedAudioUrl) {
+      if (!alreadyTerminal) {
+        await billing.settleRequest({
+          userId: usage.userId,
+          requestId: usage.requestId,
+          reconcileVersion: usage.reconcileVersion,
+          state: "unknown",
+          reconcileReason: "missing_audio_result",
+          nextCheckAt: new Date(Date.now() + 60_000),
+        });
+      }
+      throw Object.assign(new Error("上游语音任务尚未返回有效音频产物"), { status: 503, transient: true });
     }
 
     const remoteAudioReceiptUrl = validatedAudioUrl && (validatedAudioUrl.startsWith("https://") || validatedAudioUrl.startsWith("http://"))

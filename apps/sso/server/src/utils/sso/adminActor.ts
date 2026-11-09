@@ -5,11 +5,13 @@ import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import { uuidSchema } from "@/utils/sso/adminSchemas";
 
 // 管理员身份：校验 Coda Bot 管理员与 TOTP、写入审计、撤销用户的会话与令牌。
+// root 拥有 admin 的全部能力；只有 root 能修改用户账号（saveUsers 在调用方另行校验）。
+export type AdminActorRole = "admin" | "root";
 export async function verifyAdminActor(
   sqlOrTx: SsoDatabase["sql"],
   session: SsoAuthenticatedSession,
   lockForUpdate: boolean,
-): Promise<{ actorId: string; sessionId: string }> {
+): Promise<{ actorId: string; sessionId: string; role: AdminActorRole }> {
   if (!session?.id || !session?.userId || session.tenant !== "coda") {
     throw Object.assign(new Error("仅 Coda Bot 管理员可访问管理后台"), { status: 403 });
   }
@@ -38,10 +40,11 @@ export async function verifyAdminActor(
     totpEnabled: boolean;
   }[];
   const actor = userRows[0];
+  const actorRole = actor?.role === "admin" || actor?.role === "root" ? actor.role : null;
   if (
     !actor ||
     actor.tenant !== "coda" ||
-    actor.role !== "admin" ||
+    actorRole === null ||
     actor.status !== "active" ||
     !actor.emailVerified ||
     !actor.totpEnabled
@@ -77,7 +80,7 @@ export async function verifyAdminActor(
     throw Object.assign(new Error("管理员会话已失效，请重新登录"), { status: 401 });
   }
 
-  return { actorId: actor.id.toLowerCase(), sessionId: liveSession.id };
+  return { actorId: actor.id.toLowerCase(), sessionId: liveSession.id, role: actorRole };
 }
 
 export async function writeAudit(

@@ -104,23 +104,35 @@
       </el-select>
       <!-- 思考强度只在侧边详情卡里调，输入框上不单独放选择框。 -->
       <!-- 侧边详情挂在下拉弹层内，点档位、拖滑动条都算弹层内操作，下拉框不会收起。 -->
-      <teleport v-if="detailVisible && hoveredDetail" :to="`.${popperId}`">
+      <el-popover
+        v-if="modelOpen && hoveredDetail && activeRowEl"
+        :visible="detailVisible"
+        :virtualRef="activeRowEl"
+        virtualTriggering
+        :appendTo="`.el-popper.${popperId}`"
+        placement="left-start"
+        :fallbackPlacements="['right-start', 'left-start']"
+        :offset="10"
+        :width="256"
+        :showArrow="false"
+        :popperOptions="detailPopperOptions"
+        :popperStyle="{ padding: '0' }"
+        popperClass="codaModelDetailPopover">
         <div
           ref="detailPanelRef"
-          class="codaModelDetailPopover"
-          :style="detailPositionStyle"
-          @mouseenter="cancelHideDetail"
+          class="modelDetailContent"
+          @mouseenter="keepDetailOpen"
           @mouseleave="scheduleHideDetail"
           @pointerdown="pinDetail">
           <modelDetails :detail="hoveredDetail" :limits="limits" @reasoning="pickReasoning" @limit="pickLimit" />
         </div>
-      </teleport>
+      </el-popover>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import type { ElSelect } from "element-plus";
 import { IconChevronDown, IconSparkles } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
@@ -149,6 +161,13 @@ const selectRef = ref<InstanceType<typeof ElSelect>>();
 const selectedTextRef = ref<HTMLElement>();
 const detailPanelRef = ref<HTMLElement>();
 const selectPopperOptions = { strategy: "fixed" as const };
+const detailPopperOptions = {
+  strategy: "absolute" as const,
+  modifiers: [
+    { name: "flip", options: { padding: 14 } },
+    { name: "preventOverflow", options: { padding: 14, tether: false } },
+  ],
+};
 const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "极致" };
 const reasoningHint = "思考越深，回答前想得越久，速度更慢、用量更多；默认按模型自身设置。";
 const modelGroups = aiModelGroups;
@@ -165,14 +184,8 @@ function levelOptions(levels: readonly ThinkingLevel[]) {
 const hoveredModel = ref<ResolvedAiModel>();
 const detailVisible = ref(false);
 const mobileSheetOpen = ref(false);
-const detailPosition = ref({ left: 0, top: 0 });
+const activeRowEl = shallowRef<HTMLElement>();
 let detailPinned = false;
-const detailPositionStyle = computed(() => ({
-  left: `${detailPosition.value.left}px`,
-  top: `${detailPosition.value.top}px`,
-}));
-let activeRowEl: HTMLElement | null = null;
-let activePopperEl: HTMLElement | null = null;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let overflowFrame = 0;
 let resizeObserver: ResizeObserver | undefined;
@@ -253,7 +266,7 @@ function pickLimit(key: "context" | "output", value: number | number[]) {
 // 拖动滑动条时指针可能移出详情卡，松开前不收起。
 function pinDetail() {
   detailPinned = true;
-  cancelHideDetail();
+  keepDetailOpen();
   window.addEventListener("pointerup", unpinDetail, { once: true });
 }
 
@@ -314,32 +327,6 @@ function refreshOverflowAnimations() {
   });
 }
 
-function updateDetailPosition() {
-  if (!activeRowEl || !activePopperEl) return;
-  const popperRect = activePopperEl.getBoundingClientRect();
-  const rowRect = activeRowEl.getBoundingClientRect();
-  const cardWidth = detailPanelRef.value?.offsetWidth || 248;
-  const cardHeight = detailPanelRef.value?.offsetHeight || 220;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const gap = 10;
-  const margin = 14;
-
-  let left = popperRect.left - cardWidth - gap;
-  if (left < margin && popperRect.right + gap + cardWidth <= vw - margin) {
-    left = popperRect.right + gap;
-  } else {
-    left = Math.max(margin, left);
-  }
-
-  const rawTop = Math.max(popperRect.top, Math.min(rowRect.top, popperRect.bottom - rowRect.height));
-  const maxTop = Math.max(margin, vh - cardHeight - margin);
-  const top = Math.max(margin, Math.min(rawTop, maxTop));
-
-  // 详情卡挂在弹层内，按弹层左上角换算为相对位置。
-  detailPosition.value = { left: Math.round(left - popperRect.left), top: Math.round(top - popperRect.top) };
-}
-
 function cancelHideDetail() {
   if (hideTimer !== undefined) {
     clearTimeout(hideTimer);
@@ -347,16 +334,18 @@ function cancelHideDetail() {
   }
 }
 
+function keepDetailOpen() {
+  cancelHideDetail();
+  detailVisible.value = true;
+}
+
 function showDetail(model: ResolvedAiModel, event: MouseEvent) {
   cancelHideDetail();
   const target = event.currentTarget as HTMLElement | null;
   updateOverflowElement(target?.querySelector<HTMLElement>(".modelScrollText"));
-  activeRowEl = (target?.closest(".el-select-dropdown__item") as HTMLElement | null) ?? target;
-  activePopperEl = (target?.closest(".codaModelSelectPopper") as HTMLElement | null) ?? activeRowEl;
+  activeRowEl.value = target?.closest<HTMLElement>(".el-select-dropdown__item") ?? target ?? undefined;
   hoveredModel.value = model;
   detailVisible.value = true;
-  updateDetailPosition();
-  void nextTick(updateDetailPosition);
 }
 
 function openMobileSheet() {
@@ -414,8 +403,7 @@ function handleVisibleChange(visible: boolean) {
     cancelHideDetail();
     detailVisible.value = false;
     if (!mobileSheetOpen.value) hoveredModel.value = undefined;
-    activeRowEl = null;
-    activePopperEl = null;
+    activeRowEl.value = undefined;
   } else {
     ensureAiModelsLoaded();
     void nextTick(refreshOverflowAnimations);
@@ -680,22 +668,20 @@ onBeforeUnmount(() => {
   }
 }
 
-// 挂在下拉弹层内，按弹层左上角绝对定位（弹层带位移，fixed 会以它为参照）。
-// 能力、调节项与价格合在一张卡里，行距收紧，常见模型不出现滚动条。
+// 详情仍在选择弹层内，由 Popper 跟随模型行定位，并响应滚动、窗口与卡片尺寸变化。
 .codaModelDetailPopover {
-  position: absolute;
-  z-index: 1;
-  width: 256px;
-  max-height: calc(100dvh - 28px);
-  padding: var(--uiSpace12) var(--uiSpace16);
-  box-sizing: border-box;
-  overflow-x: hidden;
-  overflow-y: auto;
-  border: 0;
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowFloat);
-  pointer-events: auto;
+  &[data-popper-reference-hidden="true"] {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .modelDetailContent {
+    max-height: calc(100dvh - 28px);
+    padding: var(--uiSpace12) var(--uiSpace16);
+    box-sizing: border-box;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
 }
 
 .modelPopover.isMobilePopover {

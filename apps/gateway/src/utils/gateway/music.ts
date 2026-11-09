@@ -111,6 +111,7 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
         usageId: hold.usageId,
         mediaType: "music",
         musicAction: effectiveAction,
+        priceSnapshot: hold.priceSnapshot,
         resolvedSiteTarget,
       });
     } catch (error) {

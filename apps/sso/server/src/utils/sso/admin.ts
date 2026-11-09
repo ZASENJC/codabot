@@ -6,15 +6,18 @@ import type { SsoSites } from "@coda/sso-data/sites";
 import { channelSyncSchema, clientSaveSchema, pricingSourceActionSchema, sectionSchema, ssoAdminSections, type SsoAdminSection } from "@/utils/sso/adminSchemas";
 import type { AdminContext } from "@/utils/sso/adminContext";
 import { verifyAdminActor } from "@/utils/sso/adminActor";
+import { readPricingSyncSummary } from "@/utils/sso/adminCatalog";
 import { createAdminPricingSync } from "@/utils/sso/adminPricingSync";
+import { createAdminGroups } from "@/utils/sso/adminGroups";
 import { createAdminRead } from "@/utils/sso/adminRead";
 import { createAdminSaveAccounts } from "@/utils/sso/adminSaveAccounts";
 import { createAdminSaveChannels } from "@/utils/sso/adminSaveChannels";
 import { createAdminSaveSettings } from "@/utils/sso/adminSaveSettings";
+import { lockAdminWrite } from "@/utils/sso/adminSyncShared";
 
 export { ssoAdminSections, type SsoAdminSection };
 
-// 组装管理后台各功能模块；save 只负责分发与全局写锁，对外返回的方法与拆分前一致。
+// 组装管理后台各功能模块；save 只在短事务中完成数据库校验与落库，外部网络同步与分组密钥签发均在事务外执行并通过 CAS 发布。
 export function createSsoAdmin({
   database,
   sites,
@@ -29,10 +32,22 @@ export function createSsoAdmin({
   const sql = database.sql;
   const ctx: AdminContext = { database, sites, payments, billing, sql };
   const pricingSync = createAdminPricingSync(ctx);
-  const { readChannelCatalog, syncDefaultPricingSource } = pricingSync;
+  const {
+    provisionBillingGroupKey,
+    syncChannelCatalog,
+    syncDefaultPricingSource,
+    runPricingSyncIfDue,
+  } = pricingSync;
   const { read } = createAdminRead(ctx);
+  const { readGroupItem, saveGroups } = createAdminGroups(ctx, pricingSync);
   const { saveUsage, saveUsers, savePoints, savePackages } = createAdminSaveAccounts(ctx);
-  const { savePricingAction, saveModels, saveChannels } = createAdminSaveChannels(ctx, pricingSync);
+  const {
+    readChannelItem,
+    saveChannelCatalogAction,
+    savePricingAction,
+    saveModels,
+    saveChannels,
+  } = createAdminSaveChannels(ctx, pricingSync);
   const { saveMail, saveTurnstile, saveRegistration, saveRelay, savePayment, saveClients } = createAdminSaveSettings(ctx);
 
   async function save(
@@ -59,36 +74,46 @@ export function createSsoAdmin({
       ? pricingSourceActionSchema.safeParse(rawInput)
       : undefined;
     const pricingAction = parsedPricingAction?.success ? parsedPricingAction.data : null;
-
-    if (pricingAction) return savePricingAction(session, pricingAction, ip);
+    if (pricingAction) {
+      return savePricingAction(session, pricingAction, ip);
+    }
 
     const parsedChannelSync = section === "channels" ? channelSyncSchema.safeParse(rawInput) : undefined;
     const channelSync = parsedChannelSync?.success ? parsedChannelSync.data : null;
-    const channelCatalogResult = channelSync ? await readChannelCatalog(session, channelSync) : null;
-    if (channelSync?.action === "preview") return channelCatalogResult?.preview;
+    if (channelSync) {
+      return saveChannelCatalogAction(session, channelSync, ip);
+    }
 
     const preParsedClient = section === "clients" ? clientSaveSchema.parse(rawInput) : undefined;
 
-    let triggerAutoSyncActorId = "";
+    let pendingCatalogSync: { channelId: string; actorId: string } | null = null;
+    let pendingGroupKeyProvision: { groupId: string; sampleModelId: string } | null = null;
 
     const txResult = await sql.begin(async tx => {
-      await tx`SELECT pg_advisory_xact_lock(hashtext('ssoAdmin:write'))`;
+      await lockAdminWrite(tx);
       if (preParsedClient) {
         // 死锁约束：令牌路径的加锁顺序是客户端行 FOR SHARE → sessions → 授权码 → 刷新令牌；
         // 管理端修改客户端时必须在锁操作者用户行与会话行之前取得客户端行 FOR UPDATE，
         // 否则会与同一管理员 sid 的令牌刷新互相等待。新客户端（行不存在）由 ssoAdmin:write 串行化。
         await tx`SELECT "clientId" FROM "oidcClients" WHERE "clientId" = ${preParsedClient.clientId} FOR UPDATE`;
       }
-      const { actorId } = await verifyAdminActor(tx, session, true);
+      const { actorId, role: actorRole } = await verifyAdminActor(tx, session, true);
 
-      const input = { actorId, rawInput, ip };
+      const input = { actorId, actorRole, rawInput, ip };
       switch (section) {
         case "usage": return saveUsage(tx, input);
         case "users": return saveUsers(tx, input);
         case "points": return savePoints(tx, input);
         case "packages": return savePackages(tx, input);
         case "models": return saveModels(tx, input);
-        case "channels": return saveChannels(tx, { ...input, channelSync, channelCatalogResult, requestAutoSync: id => { triggerAutoSyncActorId = id; } });
+        case "groups": return saveGroups(tx, {
+          ...input,
+          requestGroupKeyProvision: info => { pendingGroupKeyProvision = info; },
+        });
+        case "channels": return saveChannels(tx, {
+          ...input,
+          requestCatalogSync: (channelId, id) => { pendingCatalogSync = { channelId, actorId: id }; },
+        });
         case "mail": return saveMail(tx, input);
         case "turnstile": return saveTurnstile(tx, input);
         case "registration": return saveRegistration(tx, input);
@@ -98,16 +123,36 @@ export function createSsoAdmin({
       }
     });
 
-    if (triggerAutoSyncActorId) {
-      const pricingSync = await syncDefaultPricingSource({
+    if (pendingCatalogSync !== null) {
+      const target: { channelId: string; actorId: string } = pendingCatalogSync;
+      await syncChannelCatalog(target.channelId, {
         force: true,
-        actorId: triggerAutoSyncActorId,
+        throwOnBusy: false,
+        actorId: target.actorId,
         session,
         ip,
       });
-      return { ...(txResult as Record<string, unknown>), pricingSync };
     }
 
+    if (pendingGroupKeyProvision !== null) {
+      const target: { groupId: string; sampleModelId: string } = pendingGroupKeyProvision;
+      await provisionBillingGroupKey(target.groupId, {
+        sampleModelId: target.sampleModelId,
+        throwOnBusy: false,
+      });
+      const updatedGroup = await readGroupItem(target.groupId);
+      return updatedGroup ?? txResult;
+    }
+
+    if (section === "channels") {
+      const saved = txResult as Record<string, unknown> & { id: string };
+      const [channelItem, summary] = await Promise.all([readChannelItem(saved.id), readPricingSyncSummary(sql)]);
+      return {
+        ...(channelItem ?? saved),
+        ...(channelItem ? { channel: channelItem } : {}),
+        pricingSync: summary,
+      };
+    }
     return txResult;
   }
 
@@ -115,8 +160,9 @@ export function createSsoAdmin({
     sections: ssoAdminSections,
     read,
     save,
+    syncChannelCatalog,
     syncDefaultPricingSource,
-    runPricingSyncIfDue: () => syncDefaultPricingSource({ force: false }),
+    runPricingSyncIfDue,
   };
 }
 

@@ -474,7 +474,7 @@ export function createSsoOidc({
         return { ok: false as const, error: "授权码与客户端或回调地址不匹配" };
       }
       if (!currentClient.allowedTenants.includes(row.tenant)) {
-        return { ok: false as const, error: "当前客户端不允许该租户" };
+        return { ok: false as const, error: "当前客户端不允许该站点" };
       }
       if (
         !currentClient.allowedAudiences.includes(row.audience) ||
@@ -561,7 +561,7 @@ export function createSsoOidc({
       ` as { sessionId: string; familyId: string; userId: string; clientId: string; tenant: TenantId; state: "active" | "consumed" | "revoked" }[];
       const lookup = lookupRows[0];
       if (!lookup || lookup.clientId !== currentClient.clientId) return { ok: false as const, error: "刷新令牌无效" };
-      if (!currentClient.allowedTenants.includes(lookup.tenant)) return { ok: false as const, error: "当前客户端不允许该租户" };
+      if (!currentClient.allowedTenants.includes(lookup.tenant)) return { ok: false as const, error: "当前客户端不允许该站点" };
 
       await lockSessionGraph(tx, lookup.sessionId);
 
@@ -661,7 +661,7 @@ export function createSsoOidc({
       }[];
       const row = rows[0];
       if (!row || row.clientId !== currentClient.clientId) return { ok: false as const, error: "刷新令牌无效" };
-      if (!currentClient.allowedTenants.includes(row.tenant)) return { ok: false as const, error: "当前客户端不允许该租户" };
+      if (!currentClient.allowedTenants.includes(row.tenant)) return { ok: false as const, error: "当前客户端不允许该站点" };
       if (row.invalidated) {
         return { ok: false as const, error: "客户端安全配置已更新，请重新登录授权" };
       }
@@ -836,7 +836,7 @@ export function createSsoOidc({
     const scopes = claims.scope.split(" ");
     const user = await userClaims(claims.sub);
     if ((claims.azp === "newApiSiteA" || claims.azp === "newApiSiteB") && (claims.tenant !== "coda" || user.tenant !== "coda")) {
-      throw new OidcError("access_denied", "站点 OIDC 登录仅限 coda 租户账号", 403, "Bearer");
+      throw new OidcError("access_denied", "站点 OIDC 登录仅限 Coda Bot 账号", 403, "Bearer");
     }
     return {
       sub: user.id,

@@ -72,6 +72,7 @@ export function createImage(ctx: GatewayContext, { authenticateRequest, validate
         maxResponseBytes: maxImageResponseBytes,
         requestId,
         usageId: hold.usageId,
+        priceSnapshot: hold.priceSnapshot,
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;

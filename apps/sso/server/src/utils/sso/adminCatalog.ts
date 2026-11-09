@@ -1,10 +1,10 @@
 import { uncategorizedCategoryName } from "@coda/identity/newApi";
-import type { SiteCatalogCategoryGroup, SiteModelCatalog, SiteModelMetadata } from "@coda/identity/types";
+import type { SiteModelCatalog, SiteModelMetadata } from "@coda/identity/types";
 import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import type { SsoDatabase } from "@/utils/sso/database";
 import { capabilitySpecs, defaultPointsPerUsd, maxSafeIntegerBigInt, modelIdSchema, syncedModelSchema, validateAndNormalizeSpecs } from "@/utils/sso/adminSchemas";
 
-// 模型目录与定价换算：渠道目录整理、自动配置建议与定价同步摘要。
+// 模型目录、基础定价换算、渠道目录视图与独立计费分组归属重算。
 export type ExistingModelConfig = {
   label: string;
   mediaType: "text" | "image" | "video" | "audio" | "music";
@@ -20,6 +20,8 @@ export type ExistingModelConfig = {
   pricingPointsPerUsd: string | null;
   pricingCategory: string | null;
   pricingGroup: string | null;
+  billingGroupId: string | null;
+  billingGroupReason: string | null;
   pricingGroupRatio: number | null;
   pricingModelRatio: number | null;
   pricingCompletionRatio: number | null;
@@ -39,6 +41,8 @@ export type ModelPricingSyncMeta = {
   pointsPerUsd: string | null;
   category: string | null;
   group: string | null;
+  billingGroupId?: string | null;
+  billingGroupReason?: string | null;
   groupRatio: number | null;
   modelRatio: number | null;
   completionRatio: number | null;
@@ -47,11 +51,32 @@ export type ModelPricingSyncMeta = {
   outputPer1mText: string | null;
   perCallText: string | null;
   billingExpr: string | null;
-  syncStatus: "synced";
-
+  syncStatus: "synced" | "stale";
   syncReason: string | null;
   syncedAt: Date | null;
   skipAudit?: boolean;
+};
+
+export type ChannelCatalogSyncStatus = "idle" | "synced" | "stale" | "error" | "sourceInvalid" | "disabled";
+export type BillingGroupSyncStatus = "idle" | "synced" | "stale" | "error" | "sourceInvalid";
+
+export type ChannelCatalogGroupView = {
+  id: string;
+  label: string;
+  ratio?: number;
+  subscriptionOnly: boolean;
+  autoRouting?: boolean;
+  modelIds: string[];
+};
+
+export type ChannelCatalogView = {
+  groups: ChannelCatalogGroupView[];
+  modelCount: number;
+  groupCount: number;
+  syncStatus: ChannelCatalogSyncStatus;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
 };
 
 type PowerOf10Rational = { num: bigint; scale: number; den: bigint };
@@ -103,63 +128,116 @@ function ceilDivRationalToPoints(num: bigint, den: bigint): string | null {
   return result.toString();
 }
 
-function inferMediaType(modelId: string, metadata?: SiteModelMetadata): ExistingModelConfig["mediaType"] {
+export function inferMediaType(modelId: string, metadata?: SiteModelMetadata): ExistingModelConfig["mediaType"] {
   const compat = resolveUpstreamCompatModel(modelId, metadata);
   return compat.type === "audio" && compat.protocol === "newApiMusicAsync" ? "music" : compat.type;
 }
 
-// 键为分类 id（空串为未分类分组）；键缺失表示使用默认，空数组表示管理员明确不启用该分类。
-
-export function normalizeCategoryGroups(value: unknown): Record<string, string[]> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const out: Record<string, string[]> = {};
-  for (const [key, raw] of Object.entries(value)) {
-    // 兼容旧版单分组字符串；旧版空字符串视为未选择，即键缺失。
-    const list = typeof raw === "string" ? (raw.trim() ? [raw] : null) : Array.isArray(raw) ? raw : null;
-    if (list) out[key] = [...new Set(list.filter((group): group is string => typeof group === "string").map(group => group.trim()).filter(Boolean))];
+// 从全量目录快照中读取某个上游分组覆盖的模型列表（优先读 groups[].modelIds，兜底合并 modelMetadata[].groups）。
+export function getCatalogGroupModelIds(catalog: SiteModelCatalog | null | undefined, groupId: string): string[] {
+  if (!catalog || !groupId) return [];
+  const trimmedGroup = groupId.trim();
+  if (!trimmedGroup) return [];
+  const availableSet = Array.isArray(catalog.availableModelIds) && catalog.availableModelIds.length
+    ? new Set(catalog.availableModelIds)
+    : null;
+  const groupEntry = Array.isArray(catalog.groups)
+    ? catalog.groups.find(g => g.id === trimmedGroup) as (SiteModelCatalog["groups"][number] & { modelIds?: unknown }) | undefined
+    : undefined;
+  const fromGroupEntry = Array.isArray(groupEntry?.modelIds)
+    ? groupEntry.modelIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && (!availableSet || availableSet.has(id)))
+    : [];
+  const fromMetadata: string[] = [];
+  const metadataMap = catalog.modelMetadata ?? {};
+  const candidateModels = Array.isArray(catalog.availableModelIds) && catalog.availableModelIds.length
+    ? catalog.availableModelIds
+    : Object.keys(metadataMap);
+  for (const modelId of candidateModels) {
+    const meta = metadataMap[modelId];
+    if (!meta) continue;
+    if ((Array.isArray(meta.groups) && meta.groups.includes(trimmedGroup)) || meta.group === trimmedGroup) {
+      fromMetadata.push(modelId);
+    }
   }
-  return out;
+  return Array.from(new Set([...fromGroupEntry, ...fromMetadata]));
 }
 
-// 旧版单选报告没有 selectedGroups，直接丢弃，等下次同步重建。
-
-function normalizeCategoryReports(value: unknown): SiteCatalogCategoryGroup[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is SiteCatalogCategoryGroup =>
-    Array.isArray(item?.selectedGroups) && Array.isArray(item?.options));
+export function normalizeFullCatalog(catalog: SiteModelCatalog): SiteModelCatalog {
+  const availableModelIds = Array.from(
+    new Set(
+      (Array.isArray(catalog.availableModelIds) ? catalog.availableModelIds : [])
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+    ),
+  );
+  const modelIds = Array.from(
+    new Set(
+      (Array.isArray(catalog.modelIds) && catalog.modelIds.length ? catalog.modelIds : availableModelIds)
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+    ),
+  );
+  const rawGroups = Array.isArray(catalog.groups) ? catalog.groups : [];
+  const normalizedBase: SiteModelCatalog = {
+    ...catalog,
+    availableModelIds,
+    modelIds,
+    modelMetadata: catalog.modelMetadata ?? {},
+    groups: rawGroups,
+    categories: Array.isArray(catalog.categories) ? catalog.categories : [],
+    categoryGroups: Array.isArray(catalog.categoryGroups) ? catalog.categoryGroups : [],
+    unresolvedModels: Array.isArray(catalog.unresolvedModels) ? catalog.unresolvedModels : [],
+  };
+  const groups = rawGroups.map(group => ({
+    ...group,
+    modelIds: getCatalogGroupModelIds(normalizedBase, group.id),
+  }));
+  return {
+    ...normalizedBase,
+    groups,
+  };
 }
 
-export function enrichCatalogGroups(groups: SiteModelCatalog["groups"]) {
-  return groups.map(group => {
-    if (group.subscriptionOnly) {
-      return {
-        ...group,
-        status: "unsupported" as const,
-        reason: "订阅专属分组，无按量计费倍率",
-      };
-    }
-    if (group.autoRouting) {
-      return {
-        ...group,
-        status: "unsupported" as const,
-        reason: "动态自动路由分组（自动倍率），不作为静态计费分组",
-      };
-    }
-    if (typeof group.ratio !== "number" || !Number.isFinite(group.ratio) || group.ratio <= 0) {
-      return {
-        ...group,
-        status: "unsupported" as const,
-        reason: "上游未提供有效正数分组倍率",
-      };
-    }
-    return {
-      ...group,
-      status: "synced" as const,
-      reason: null,
-    };
-  });
+export function formatChannelCatalogView(row: {
+  enabled: boolean;
+  models: unknown;
+  catalog: SiteModelCatalog | null;
+  syncStatus: string | null;
+  lastAttemptAt: Date | null;
+  lastSuccessAt: Date | null;
+  lastError: string | null;
+}): ChannelCatalogView {
+  const normalized = row.catalog ? normalizeFullCatalog(row.catalog) : null;
+  const groups: ChannelCatalogGroupView[] = normalized
+    ? normalized.groups.map(group => {
+        const modelIds = getCatalogGroupModelIds(normalized, group.id);
+        return {
+          id: group.id,
+          label: group.label,
+          ...(typeof group.ratio === "number" && Number.isFinite(group.ratio) ? { ratio: group.ratio } : {}),
+          subscriptionOnly: Boolean(group.subscriptionOnly),
+          ...(group.autoRouting ? { autoRouting: true } : {}),
+          modelIds,
+        };
+      })
+    : [];
+  const fallbackModels = Array.isArray(row.models) ? row.models : [];
+  const rawStatus = row.syncStatus;
+  const syncStatus: ChannelCatalogSyncStatus =
+    rawStatus === "synced" || rawStatus === "stale" || rawStatus === "error" || rawStatus === "sourceInvalid" || rawStatus === "disabled" || rawStatus === "idle"
+      ? rawStatus
+      : (row.enabled ? "idle" : "disabled");
+  return {
+    groups,
+    modelCount: normalized ? normalized.availableModelIds.length : fallbackModels.length,
+    groupCount: groups.length,
+    syncStatus,
+    lastAttemptAt: row.lastAttemptAt ? row.lastAttemptAt.toISOString() : null,
+    lastSuccessAt: row.lastSuccessAt ? row.lastSuccessAt.toISOString() : null,
+    lastError: row.lastError ?? null,
+  };
 }
 
+// 基础价格换算：不再乘上游 groupRatio，基础 pricingGroup 固定为 "base"、pricingGroupRatio 恒为 1；
+// 分组倍率改由本地 billingGroups.ratio 在请求预扣时单独乘一次。
 export function buildAutoModelSuggestion(
   modelId: string,
   metadata: SiteModelMetadata | undefined,
@@ -170,9 +248,8 @@ export function buildAutoModelSuggestion(
   const base = {
     modelId,
     category: metadata?.category ?? uncategorizedCategoryName,
-    group: metadata?.group ?? "",
-    groupRatio: pricing?.groupRatio ?? null,
-    // 落库的上游原始价格：Token 模型取两个倍率，按次模型取单价或按次倍率。
+    group: "base",
+    groupRatio: 1,
     basis: {
       modelRatio: null as number | null,
       completionRatio: null as number | null,
@@ -193,30 +270,19 @@ export function buildAutoModelSuggestion(
       reason: parsedModelId.error.issues[0]?.message || "模型 ID 格式不符合网关规范（不能包含空白或逗号）",
     };
   }
-  if (!metadata) return { ...base, input: null, reason: "上游未提供该模型的价格倍率" };
-  if (!pricing) return { ...base, input: null, reason: "上游未提供该模型的价格倍率" };
-  // 价格以上游真实计费为准（tiered_expr 取 billing_expr 系数，倍率模型折算为等价表达式），单位美元/百万 Token 或美元/次；
-  // 未配置的 37.5 兜底倍率、按秒用量等无法对齐的计价方式由上游解析层标记为 unsupportedReason。
-  if (pricing.unsupportedReason) return { ...base, input: null, reason: pricing.unsupportedReason };
+  if (!metadata || !pricing) {
+    return { ...base, input: null, reason: "上游未提供该模型的价格倍率" };
+  }
+  if (pricing.unsupportedReason) {
+    return { ...base, input: null, reason: pricing.unsupportedReason };
+  }
   if (pricing.rawQuotaType !== undefined && pricing.rawQuotaType !== 0 && pricing.rawQuotaType !== 1) {
     return { ...base, input: null, reason: "上游计费单位（quota_type）无法确定" };
   }
-  if (metadata.subscriptionOnly) {
-    return { ...base, input: null, reason: "模型仅在订阅专属分组可用，无按量计费倍率" };
-  }
-  if (!metadata.group || pricing.groupRatio === undefined) {
-    return { ...base, input: null, reason: "模型所属分组缺少有效的数值分组倍率" };
-  }
-  const groupRatioRational = parsePositiveRational(pricing.groupRatio);
-  if (!groupRatioRational) {
-    return { ...base, input: null, reason: "模型所属分组倍率无效" };
-  }
   const inferredMediaType = inferMediaType(modelId, metadata);
-  // 已有记录若因旧版自动同步被误判为 text，允许在重新同步时修正为实际媒体类型。
   const mediaType = existing?.mediaType && (existing.mediaType !== "text" || inferredMediaType === "text")
     ? existing.mediaType
     : inferredMediaType;
-  // quota_type=0 的非文本媒体模型（如 seedream-v5-pro、music-*-inspire-*）按倍率折算为按次：每次 USD = model_ratio ÷ 500。
   const ratioPerCall = mediaType !== "text" && pricing.callPrice === undefined && typeof pricing.modelRatio === "number" && pricing.modelRatio > 0
     ? pricing.modelRatio / 500
     : undefined;
@@ -231,34 +297,34 @@ export function buildAutoModelSuggestion(
   let pointsPerCall = "0";
   let inputPer1mText: string | null = null;
   let outputPer1mText: string | null = null;
-  let perCallText: string | null = null;
-  // 美元价 × 分组倍率 × 积分换算 = 积分（精确十进制）；整数列存 quota = 积分 × 500000，向上取整。
-  const toPoints = (usdPrice: number) => {
+  let perCallText: string | null;
+  // 美元基础价 × 积分换算 = 基础积分（精确十进制）；整数列存 quota = 基础积分 × 500000，向上取整。
+  const toBasePoints = (usdPrice: number) => {
     const rational = parsePositiveRational(usdPrice);
     if (!rational) return null;
     const text = formatExactDecimalFromPowerOf10(
-      rational.num * groupRatioRational.num * pointsPerUsdBigInt,
-      rational.scale + groupRatioRational.scale,
+      rational.num * pointsPerUsdBigInt,
+      rational.scale,
     );
     const quota = ceilDivRationalToPoints(
-      rational.num * groupRatioRational.num * pointsPerUsdBigInt * 500000n,
-      rational.den * groupRatioRational.den,
+      rational.num * pointsPerUsdBigInt * 500000n,
+      rational.den,
     );
     return text && quota ? { text, quota } : null;
   };
   if (billingMode === "tokens") {
+    perCallText = null;
     const { input: inputUsd, output: outputUsd } = pricing.tokenPrices!;
     if (!(inputUsd > 0) || !(outputUsd > 0)) {
       return { ...base, input: null, reason: "上游输入或输出单价为 0 或非正数，不支持免费或零价自动同步" };
     }
-    const input = toPoints(inputUsd);
-    const output = toPoints(outputUsd);
+    const input = toBasePoints(inputUsd);
+    const output = toBasePoints(outputUsd);
     if (!input || !output) return { ...base, input: null, reason: "Token 单价无法精确表示为有效定点费率" };
     inputPer1mText = input.text;
     outputPer1mText = output.text;
     inputPointsPer1m = input.quota;
     outputPointsPer1m = output.quota;
-    // tiered_expr 模型的 model_ratio 只是未配置的兜底占位，不记为价格依据。
     const tiered = Boolean(pricing.billingExpr) && pricing.effectiveExpr === pricing.billingExpr;
     basis = {
       modelRatio: tiered ? null : pricing.modelRatio ?? null,
@@ -267,18 +333,16 @@ export function buildAutoModelSuggestion(
     };
   } else {
     if (!(callUsd! > 0)) return { ...base, input: null, reason: "上游按次调用价格为 0 或非正数，不支持免费或零价自动同步" };
-    const call = toPoints(callUsd!);
+    const call = toBasePoints(callUsd!);
     if (!call) return { ...base, input: null, reason: "按次价格无法精确表示为有效定点费率" };
     perCallText = call.text;
     pointsPerCall = call.quota;
-    // 倍率折算的按次模型只记录 model_ratio（无 model_price），与上游按次单价模型区分。
     basis = ratioPerCall !== undefined
       ? { modelRatio: pricing.modelRatio ?? null, completionRatio: null, modelPrice: null }
       : { modelRatio: null, completionRatio: null, modelPrice: callUsd! };
   }
   const compatLabel = resolveUpstreamCompatModel(modelId, metadata).label;
   const candidateLabel = (existing?.label ?? (compatLabel || modelId)).trim().slice(0, 128) || modelId;
-  // 媒体类型被自动修正时，旧类型的能力规格不适用于新类型；数据库中的 specPricing 由 upsert 单独保留。
   const candidateSpecs = existing?.mediaType === mediaType && existing.specs && typeof existing.specs === "object" && !Array.isArray(existing.specs)
     ? capabilitySpecs(existing.specs)
     : {};
@@ -326,6 +390,270 @@ export function buildAutoModelSuggestion(
   };
 }
 
+// 重算所有计费分组的被动模型冲突与 modelPrices 的唯一分组归属。
+// 死锁约束：固定按 channels -> channelCatalogs -> billingGroups -> modelPrices 顺序加锁，与网关 holdForRequest 保持完全一致。
+// 冲突隔离约束：每个模型只能归属唯一一个本地分组；多组覆盖同一模型时仅冲突模型取消归属（billingGroupId = null）并记入相关分组 conflictModelIds，不连带下线同组非冲突模型。
+export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
+  const channelRows = await tx`
+    SELECT "id", "name", "enabled", "sealedAccessToken"
+    FROM "channels"
+    ORDER BY "id" ASC
+    FOR SHARE
+  ` as {
+    id: string;
+    name: string;
+    enabled: boolean;
+    sealedAccessToken: string | null;
+  }[];
+
+  const catalogRows = await tx`
+    SELECT "channelId", "catalog", "sourceRevision"::text AS "sourceRevision",
+           "syncStatus", "lastSuccessAt", "lastError"
+    FROM "channelCatalogs"
+    ORDER BY "channelId" ASC
+    FOR SHARE
+  ` as {
+    channelId: string;
+    catalog: SiteModelCatalog | null;
+    sourceRevision: string;
+    syncStatus: ChannelCatalogSyncStatus;
+    lastSuccessAt: Date | null;
+    lastError: string | null;
+  }[];
+
+  const groupRows = await tx`
+    SELECT "id", "label", "ratio", "sourceChannelId", "upstreamGroupId",
+           "sealedApiKey", "credentialRevision"::text AS "credentialRevision",
+           "bindingRevision"::text AS "bindingRevision",
+           "syncStatus", "syncError", "conflictModelIds"
+    FROM "billingGroups"
+    ORDER BY "id" ASC
+    FOR UPDATE
+  ` as {
+    id: string;
+    label: string;
+    ratio: number | null;
+    sourceChannelId: string | null;
+    upstreamGroupId: string | null;
+    sealedApiKey: string | null;
+    credentialRevision: string | null;
+    bindingRevision: string;
+    syncStatus: BillingGroupSyncStatus;
+    syncError: string | null;
+    conflictModelIds: unknown;
+  }[];
+
+  const modelRows = await tx`
+    SELECT "modelId", "billingGroupId", "billingGroupReason"
+    FROM "modelPrices"
+    ORDER BY "modelId" ASC
+    FOR UPDATE
+  ` as {
+    modelId: string;
+    billingGroupId: string | null;
+    billingGroupReason: string | null;
+  }[];
+
+  const channelMap = new Map(channelRows.map(ch => [ch.id.toLowerCase(), ch]));
+  const catalogMap = new Map(
+    catalogRows.map(cat => [
+      cat.channelId.toLowerCase(),
+      {
+        ...cat,
+        normalizedCatalog: cat.catalog ? normalizeFullCatalog(cat.catalog) : null,
+      },
+    ]),
+  );
+
+  type GroupEvaluation = {
+    id: string;
+    label: string;
+    channelEnabled: boolean;
+    catalogUsable: boolean;
+    keyValid: boolean;
+    syncStatus: BillingGroupSyncStatus;
+    syncError: string | null;
+    conflictModelIds: string[];
+  };
+
+  const groupsByModel = new Map<string, { id: string; label: string }[]>();
+  const conflictsByGroupId = new Map<string, Set<string>>();
+  for (const bg of groupRows) {
+    conflictsByGroupId.set(bg.id.toLowerCase(), new Set());
+  }
+
+  for (const bg of groupRows) {
+    const groupId = bg.id.toLowerCase();
+    const chId = bg.sourceChannelId?.toLowerCase() ?? null;
+    const upstreamGroupId = bg.upstreamGroupId?.trim() ?? null;
+    if (!chId || !upstreamGroupId) continue;
+    const ch = channelMap.get(chId);
+    const cat = catalogMap.get(chId);
+    if (!ch || !cat?.normalizedCatalog || !cat.lastSuccessAt) continue;
+    const upstreamGroup = cat.normalizedCatalog.groups.find(g => g.id === upstreamGroupId);
+    if (!upstreamGroup || upstreamGroup.subscriptionOnly || upstreamGroup.autoRouting || upstreamGroupId === "auto") {
+      continue;
+    }
+    const coveredModels = getCatalogGroupModelIds(cat.normalizedCatalog, upstreamGroupId);
+    for (const modelId of coveredModels) {
+      const list = groupsByModel.get(modelId) ?? [];
+      list.push({ id: groupId, label: bg.label });
+      groupsByModel.set(modelId, list);
+    }
+  }
+
+  for (const [modelId, claiming] of groupsByModel.entries()) {
+    if (claiming.length <= 1) continue;
+    for (const g of claiming) {
+      conflictsByGroupId.get(g.id)?.add(modelId);
+    }
+  }
+
+  const groupEvalMap = new Map<string, GroupEvaluation>();
+  for (const bg of groupRows) {
+    const groupId = bg.id.toLowerCase();
+    const chId = bg.sourceChannelId?.toLowerCase() ?? null;
+    const upstreamGroupId = bg.upstreamGroupId?.trim() ?? null;
+    const conflictModelIds = Array.from(conflictsByGroupId.get(groupId) ?? []).sort();
+    const ch = chId ? channelMap.get(chId) : undefined;
+    const cat = chId ? catalogMap.get(chId) : undefined;
+    const upstreamGroup = cat?.normalizedCatalog && upstreamGroupId
+      ? cat.normalizedCatalog.groups.find(g => g.id === upstreamGroupId)
+      : undefined;
+
+    let nextSyncStatus: BillingGroupSyncStatus = bg.syncStatus;
+    let nextSyncError: string | null = bg.syncError;
+    let channelEnabled = false;
+    let catalogUsable = false;
+    let keyValid = false;
+
+    if (!chId || !upstreamGroupId) {
+      nextSyncStatus = "idle";
+      nextSyncError = bg.syncError ?? "尚未选择上游渠道与分组";
+    } else if (!ch) {
+      nextSyncStatus = "error";
+      nextSyncError = "关联的上游渠道不存在";
+    } else {
+      channelEnabled = Boolean(ch.enabled);
+      // sourceInvalid 必须等待重新认证成功才可恢复，不能因存有历史快照而在重算时回退为 stale/synced。
+      const ratio = Number(bg.ratio);
+      if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 1000) {
+        nextSyncStatus = "error";
+        nextSyncError = "请明确填写有效的本地分组倍率";
+      } else if (!ch.sealedAccessToken || cat?.syncStatus === "sourceInvalid" || bg.syncStatus === "sourceInvalid") {
+        nextSyncStatus = "sourceInvalid";
+        nextSyncError = cat?.lastError ?? bg.syncError ?? "上游渠道访问令牌已失效或未配置";
+      } else if (!cat || !cat.normalizedCatalog || !cat.lastSuccessAt) {
+        nextSyncStatus = cat?.syncStatus === "error" ? "error" : "idle";
+        nextSyncError = cat?.lastError ?? "等待上游渠道目录同步";
+      } else if (!upstreamGroup) {
+        nextSyncStatus = "error";
+        nextSyncError = `上游渠道目录中不存在分组 "${upstreamGroupId}"`;
+      } else if (upstreamGroup.subscriptionOnly || upstreamGroup.autoRouting || upstreamGroupId === "auto") {
+        nextSyncStatus = "error";
+        nextSyncError = `上游分组 "${upstreamGroupId}" 为订阅或自动路由分组，不可作为固定计费分组`;
+      } else {
+        catalogUsable = cat.syncStatus === "synced" || cat.syncStatus === "stale";
+        keyValid = Boolean(
+          bg.sealedApiKey &&
+          bg.credentialRevision !== null &&
+          String(bg.credentialRevision) === String(cat.sourceRevision),
+        );
+        if (keyValid && catalogUsable) {
+          nextSyncStatus = cat.syncStatus === "stale" ? "stale" : "synced";
+          if (conflictModelIds.length > 0) {
+            const preview = conflictModelIds.length <= 3
+              ? conflictModelIds.join("、")
+              : `${conflictModelIds.slice(0, 3).join("、")} 等 ${conflictModelIds.length} 个模型`;
+            nextSyncError = `部分模型存在跨分组冲突已暂停（${preview}）`;
+          } else if (cat.syncStatus === "stale") {
+            nextSyncError = cat.lastError ?? "渠道目录最近一次刷新失败，当前沿用上次有效快照";
+          } else {
+            nextSyncError = null;
+          }
+        } else if (!catalogUsable) {
+          nextSyncStatus = cat.syncStatus === "error" ? "error" : "idle";
+          nextSyncError = cat.lastError ?? "上游渠道目录当前不可用";
+        } else if (bg.syncStatus === "error") {
+          nextSyncStatus = "error";
+          nextSyncError = bg.syncError ?? "分组访问密钥同步失败";
+        } else {
+          nextSyncStatus = "idle";
+          nextSyncError = bg.syncError ?? "等待签发分组访问密钥";
+        }
+      }
+    }
+
+    const prevConflicts = Array.isArray(bg.conflictModelIds)
+      ? bg.conflictModelIds.filter((item): item is string => typeof item === "string")
+      : [];
+    const conflictsChanged =
+      prevConflicts.length !== conflictModelIds.length ||
+      prevConflicts.some((item, idx) => item !== conflictModelIds[idx]);
+    if (bg.syncStatus !== nextSyncStatus || (bg.syncError ?? null) !== nextSyncError || conflictsChanged) {
+      await tx`
+        UPDATE "billingGroups"
+        SET "syncStatus" = ${nextSyncStatus},
+            "syncError" = ${nextSyncError},
+            "conflictModelIds" = ${conflictModelIds}::jsonb,
+            "updatedAt" = now()
+        WHERE "id" = ${groupId}::uuid
+      `;
+    }
+
+    groupEvalMap.set(groupId, {
+      id: groupId,
+      label: bg.label,
+      channelEnabled,
+      catalogUsable,
+      keyValid,
+      syncStatus: nextSyncStatus,
+      syncError: nextSyncError,
+      conflictModelIds,
+    });
+  }
+
+  for (const mp of modelRows) {
+    const claiming = groupsByModel.get(mp.modelId) ?? [];
+    let nextBillingGroupId: string | null = null;
+    let nextReason: string | null = null;
+
+    if (claiming.length === 0) {
+      nextBillingGroupId = null;
+      nextReason = "未归属任何计费分组";
+    } else if (claiming.length > 1) {
+      nextBillingGroupId = null;
+      nextReason = `分组冲突：同时归属「${claiming.map(g => g.label).join("」、「")}」，每个模型只能归属唯一分组`;
+    } else {
+      const winner = claiming[0]!;
+      const evalState = groupEvalMap.get(winner.id)!;
+      nextBillingGroupId = winner.id;
+      if (!evalState.channelEnabled) {
+        nextReason = `所属分组「${winner.label}」关联的上游渠道已停用`;
+      } else if (!evalState.catalogUsable) {
+        nextReason = evalState.syncError ?? `所属分组「${winner.label}」渠道目录不可用`;
+      } else if (!evalState.keyValid || (evalState.syncStatus !== "synced" && evalState.syncStatus !== "stale")) {
+        nextReason = evalState.syncError ?? `所属分组「${winner.label}」尚未完成访问密钥同步`;
+      } else {
+        // 本模型仅归属单个分组且该组凭据与目录有效；同组内其他模型的冲突不连带禁用本模型。
+        nextReason = null;
+      }
+    }
+
+    const prevGroupId = mp.billingGroupId ? mp.billingGroupId.toLowerCase() : null;
+    const prevReason = mp.billingGroupReason ?? null;
+    if (prevGroupId !== nextBillingGroupId || prevReason !== nextReason) {
+      await tx`
+        UPDATE "modelPrices"
+        SET "billingGroupId" = ${nextBillingGroupId}::uuid,
+            "billingGroupReason" = ${nextReason},
+            "updatedAt" = now()
+        WHERE "modelId" = ${mp.modelId}
+      `;
+    }
+  }
+}
+
 export async function readPricingSyncSummary(sqlOrTx: SsoDatabase["sql"]) {
   const rows = await sqlOrTx`
       SELECT ps."sourceChannelId",
@@ -333,16 +661,13 @@ export async function readPricingSyncSummary(sqlOrTx: SsoDatabase["sql"]) {
              COALESCE(c."enabled", false) AS "sourceChannelEnabled",
              (c."sealedAccessToken" IS NOT NULL) AS "sourceChannelHasToken",
              ps."pointsPerUsd"::text AS "pointsPerUsd",
-             ps."categoryGroups",
-             ps."categoryGroupReports",
              ps."sourceRevision"::text AS "sourceRevision",
+             ps."catalogSourceRevision"::text AS "catalogSourceRevision",
              ps."syncStatus",
              ps."lastAttemptAt",
              ps."lastSuccessAt",
              ps."lastError",
              ps."upstreamUserGroup",
-             ps."categories",
-             ps."groups",
              ps."updatedAt"
       FROM "pricingSyncState" ps
       LEFT JOIN "channels" c ON c."id" = ps."sourceChannelId"
@@ -353,16 +678,13 @@ export async function readPricingSyncSummary(sqlOrTx: SsoDatabase["sql"]) {
     sourceChannelEnabled: boolean;
     sourceChannelHasToken: boolean;
     pointsPerUsd: string;
-    categoryGroups: unknown;
-    categoryGroupReports: unknown;
     sourceRevision: string;
+    catalogSourceRevision: string | null;
     syncStatus: "disabled" | "idle" | "syncing" | "succeeded" | "partial" | "failed" | "sourceInvalid";
     lastAttemptAt: Date | null;
     lastSuccessAt: Date | null;
     lastError: string | null;
     upstreamUserGroup: string | null;
-    categories: unknown[];
-    groups: unknown[];
     updatedAt: Date;
   }[];
   const row = rows[0];
@@ -373,25 +695,55 @@ export async function readPricingSyncSummary(sqlOrTx: SsoDatabase["sql"]) {
       sourceChannelEnabled: false,
       sourceChannelHasToken: false,
       pointsPerUsd: defaultPointsPerUsd,
-      categoryGroups: {},
-      categoryGroupReports: [],
       sourceRevision: "1",
+      catalogSourceRevision: null,
       syncStatus: "disabled" as const,
       lastAttemptAt: null,
       lastSuccessAt: null,
       lastError: null,
       upstreamUserGroup: null,
-      categories: [],
-      groups: [],
       counts: { listed: 0, routable: 0, unrouted: 0 },
       updatedAt: new Date(0).toISOString(),
     };
   }
   const countRows = await sqlOrTx`
       SELECT COUNT(*)::int AS "listed",
-             COUNT(*) FILTER (WHERE mp."enabled" AND EXISTS (
-               SELECT 1 FROM "channels" c WHERE c."enabled" AND c."models" ? mp."modelId"
-             ))::int AS "routable"
+             COUNT(*) FILTER (
+               WHERE mp."enabled" = true
+                 AND mp."billingGroupId" IS NOT NULL
+                 AND mp."billingGroupReason" IS NULL
+                 AND EXISTS (
+                   SELECT 1
+                   FROM "pricingSyncState" ps
+                   JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
+                   JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
+                   WHERE ps."id" = 1
+                     AND mp."pricingSourceChannelId" = ps."sourceChannelId"
+                     AND pc."enabled" = true
+                     AND pcc."lastSuccessAt" IS NOT NULL
+                     AND pcc."syncStatus" IN ('synced', 'stale')
+                     AND ps."catalogSourceRevision" IS NOT NULL
+                     AND ps."catalogSourceRevision" = pcc."sourceRevision"
+                 )
+                 AND EXISTS (
+                   SELECT 1
+                   FROM "billingGroups" bg
+                   JOIN "channels" c ON c."id" = bg."sourceChannelId"
+                   JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+                   WHERE bg."id" = mp."billingGroupId"
+                     AND bg."sourceChannelId" IS NOT NULL
+                     AND bg."upstreamGroupId" IS NOT NULL
+                     AND NOT (COALESCE(bg."conflictModelIds", '[]'::jsonb) ? mp."modelId")
+                     AND bg."ratio" > 0 AND bg."ratio" <= 1000
+                   AND bg."sealedApiKey" IS NOT NULL
+                     AND bg."syncStatus" IN ('synced', 'stale')
+                     AND bg."credentialRevision" IS NOT NULL
+                     AND bg."credentialRevision" = cc."sourceRevision"
+                     AND c."enabled" = true
+                     AND cc."lastSuccessAt" IS NOT NULL
+                     AND cc."syncStatus" IN ('synced', 'stale')
+                 )
+             )::int AS "routable"
       FROM "modelPrices" mp
       WHERE mp."pricingSyncStatus" IN ('synced', 'stale')
         AND mp."pricingSourceChannelId" = ${row.sourceChannelId}::uuid
@@ -406,16 +758,13 @@ export async function readPricingSyncSummary(sqlOrTx: SsoDatabase["sql"]) {
     sourceChannelEnabled: Boolean(row.sourceChannelEnabled),
     sourceChannelHasToken: Boolean(row.sourceChannelHasToken),
     pointsPerUsd: String(row.pointsPerUsd),
-    categoryGroups: normalizeCategoryGroups(row.categoryGroups),
-    categoryGroupReports: normalizeCategoryReports(row.categoryGroupReports),
     sourceRevision: String(row.sourceRevision),
+    catalogSourceRevision: row.catalogSourceRevision !== null && row.catalogSourceRevision !== undefined ? String(row.catalogSourceRevision) : null,
     syncStatus: row.syncStatus,
     lastAttemptAt: row.lastAttemptAt ? row.lastAttemptAt.toISOString() : null,
     lastSuccessAt: row.lastSuccessAt ? row.lastSuccessAt.toISOString() : null,
     lastError: row.lastError ?? null,
     upstreamUserGroup: row.upstreamUserGroup ?? null,
-    categories: Array.isArray(row.categories) ? row.categories : [],
-    groups: Array.isArray(row.groups) ? row.groups : [],
     counts: { listed, routable, unrouted: listed - routable },
     updatedAt: row.updatedAt.toISOString(),
   };

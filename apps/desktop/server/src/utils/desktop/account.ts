@@ -21,6 +21,7 @@ import type { Request } from "express";
 import { getRuntimePlatform } from "@/lib/platform";
 import conf from "@/utils/conf";
 import { isCloudRelayRequest, isMobileLinkRequest } from "@/utils/mobileLink";
+import { filterHttpsLanAddresses, normalizeLanCertificatePem } from "@/utils/mobileLink/lanTls";
 import { isLocalWorkspaceRequest } from "@/utils/workspace";
 import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 import {
@@ -2294,7 +2295,24 @@ const cloudRoutes = {
 const streamingCloudRoutes = new Set<CloudRoute>(["assetUpload"]);
 
 export type CloudRoute = keyof typeof cloudRoutes;
+export type DesktopAccountSnapshot = { issuer: string; userId: string; tenant: TenantId; sid: string; epoch: number };
+
+export function sameAccountSnapshot(left: DesktopAccountSnapshot, right: DesktopAccountSnapshot): boolean {
+  return left.issuer === right.issuer && left.userId === right.userId && left.tenant === right.tenant
+    && left.sid === right.sid && left.epoch === right.epoch;
+}
+
+export async function assertAccountSnapshot(expected: DesktopAccountSnapshot): Promise<void> {
+  await serial(async ({ issuer, store, epoch }) => {
+    const { account } = await store.read();
+    if (!account || epoch !== authEpoch || !sameAccountSnapshot(expected, {
+      issuer, userId: account.userId, tenant: account.tenant, sid: account.sid, epoch,
+    })) throw Object.assign(new Error("登录账号已变化，请重新操作"), { status: 409 });
+  });
+}
+
 type CloudOptions = {
+  account?: DesktopAccountSnapshot;
   query?: Record<string, string | number | undefined>;
   body?: unknown;
   binary?: { body: NonNullable<RequestInit["body"]>; length: number };
@@ -2322,7 +2340,10 @@ async function cloudCredentials(tenant: TenantId) {
       issuer,
       token: workbenchAccess.token,
       userId: workbenchAccess.account.userId,
+      tenant: workbenchAccess.account.tenant,
+      user: userFromAccount(workbenchAccess.account),
       sid: workbenchAccess.account.sid,
+      epoch,
     };
   });
 }
@@ -2344,6 +2365,7 @@ const rawRelayDeviceItemSchema = z.object({
   primary: z.boolean().optional(),
   primaryDirectory: z.string().max(4096).optional(),
   lanAddresses: z.array(z.string().max(128)).max(16).optional(),
+  lanCertificate: z.string().max(8192).optional(),
   connectedAt: z.number().optional(),
   lastSeenAt: z.number(),
 });
@@ -2358,6 +2380,7 @@ export type RelayDeviceItem = {
   primary: boolean;
   primaryDirectory: string;
   lanAddresses: string[];
+  lanCertificate?: string;
   connectedAt: number;
   lastSeenAt: number;
 };
@@ -2365,6 +2388,7 @@ export type RelayDeviceItem = {
 function normalizeRelayDeviceItem(raw: z.infer<typeof rawRelayDeviceItemSchema>): RelayDeviceItem | null {
   const deviceId = raw.deviceId ?? raw.id;
   if (!deviceId) return null;
+  const lanCertificate = normalizeLanCertificatePem(raw.lanCertificate, deviceId);
   return {
     deviceId,
     name: raw.name,
@@ -2374,7 +2398,8 @@ function normalizeRelayDeviceItem(raw: z.infer<typeof rawRelayDeviceItemSchema>)
     online: raw.online,
     primary: raw.primary === true,
     primaryDirectory: raw.primaryDirectory ?? "",
-    lanAddresses: raw.lanAddresses ?? [],
+    lanAddresses: filterHttpsLanAddresses(raw.lanAddresses),
+    ...(lanCertificate ? { lanCertificate } : {}),
     connectedAt: raw.connectedAt ?? raw.lastSeenAt,
     lastSeenAt: raw.lastSeenAt,
   };
@@ -2414,43 +2439,28 @@ export async function invalidateWorkbenchAccessToken(expectedToken?: string): Pr
   }).catch(() => {});
 }
 
-export async function currentWorkbenchCredentials(options?: { allowGatewayFallback?: boolean }): Promise<{
+export async function currentWorkbenchCredentials(): Promise<DesktopAccountSnapshot & {
   origin: string;
   token: string;
-  audience: DesktopAudience;
-  userId: string;
-  tenant: TenantId;
+  audience: "codaWorkbench";
   user: DesktopAccountUser;
 }> {
   const current = await currentAccount();
   if (!current.signedIn || !current.tenant || !current.user) {
     throw unauthorized("尚未登录账号");
   }
-  try {
-    const { token, userId } = await cloudCredentials(current.tenant);
-    return {
-      origin: workbenchOrigin(),
-      token,
-      audience: "codaWorkbench",
-      userId,
-      tenant: current.tenant,
-      user: current.user,
-    };
-  } catch (error) {
-    if (options?.allowGatewayFallback && (error as { status?: number })?.status === 403) {
-      const session = await siteSession(current.tenant);
-      return {
-        origin: workbenchOrigin(),
-        token: session.credentials.accessToken,
-        audience: "codaGateway",
-        userId: session.userId,
-        tenant: current.tenant,
-        user: current.user,
-      };
-    }
-    throw error;
-  }
+  const credentials = await cloudCredentials(current.tenant);
+  await assertAccountSnapshot(credentials);
+  return { ...credentials, origin: workbenchOrigin(), audience: "codaWorkbench" };
 }
+
+const ssoAuthMeEnvelopeSchema = z.object({
+  code: z.literal(200),
+  data: z.object({
+    id: z.uuid(),
+    tenant: tenantSchema,
+  }),
+});
 
 let sameAccountTokenCache: {
   key: string;
@@ -2460,7 +2470,14 @@ let sameAccountTokenCache: {
   expiresAt: number;
 } | null = null;
 
-export async function verifySameAccountToken(token: string): Promise<{ userId: string; tenant: TenantId }> {
+export async function verifySameAccountToken(
+  token: string,
+  options?: { requireLiveCheck?: boolean },
+): Promise<{ userId: string; tenant: TenantId }> {
+  if (typeof token !== "string" || token.length < 16 || token.length > 16384 || !/^[A-Za-z0-9._~-]+$/.test(token)) {
+    throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
+  }
+  const requireLiveCheck = options?.requireLiveCheck === true;
   const { origin, issuer, account, epoch } = await serial(async ({ origin, issuer, store, epoch }) => {
     const state = await store.read();
     return { origin, issuer, account: state.account, epoch };
@@ -2471,6 +2488,7 @@ export async function verifySameAccountToken(token: string): Promise<{ userId: s
   const tokenHash = createHash("sha256").update(token).digest("hex");
   const cacheKey = `${issuer}\n${account.userId}\n${account.tenant}\n${account.sid}\n${tokenHash}`;
   if (
+    !requireLiveCheck &&
     sameAccountTokenCache &&
     sameAccountTokenCache.key === cacheKey &&
     sameAccountTokenCache.epoch === epoch &&
@@ -2483,35 +2501,97 @@ export async function verifySameAccountToken(token: string): Promise<{ userId: s
   if (kid && !keys.some(k => k.kid === kid)) {
     keys = await getJwks(origin, true);
   }
-  for (const audience of ["codaWorkbench", "codaGateway"] as const) {
+  let claims: z.infer<typeof workbenchAccessClaimsSchema>;
+  try {
+    const rawClaims = verifyEs256Jwt({
+      token,
+      keys,
+      issuer,
+      audience: "codaWorkbench",
+      expectedTyp: "at+jwt",
+    });
+    const parsed = workbenchAccessClaimsSchema.safeParse(rawClaims);
+    if (!parsed.success || !hasRequiredScope(parsed.data.scope, expectedScopeForAudience("codaWorkbench"))) {
+      throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
+    }
+    if (parsed.data.sub !== account.userId || parsed.data.tenant !== account.tenant) {
+      throw Object.assign(new Error("两端登录的账号不一致，请切换为同一账号"), { status: 403 });
+    }
+    claims = parsed.data;
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (status === 403 || (typeof status === "number" && status >= 500)) throw error;
+    throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
+  }
+
+  if (requireLiveCheck) {
+    let response: Response;
+    let text: string;
     try {
-      const rawClaims = verifyEs256Jwt({
-        token,
-        keys,
-        issuer,
-        audience,
-        expectedTyp: "at+jwt",
+      response = await outboundFetch(origin)(`${origin}/api/sso/auth/me`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+          Origin: origin,
+        },
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
       });
-      const schema = audience === "codaGateway" ? gatewayAccessClaimsSchema : workbenchAccessClaimsSchema;
-      const parsed = schema.safeParse(rawClaims);
-      if (parsed.success && hasRequiredScope(parsed.data.scope, expectedScopeForAudience(audience))) {
-        if (parsed.data.sub !== account.userId || parsed.data.tenant !== account.tenant) {
-          throw Object.assign(new Error("两端登录的账号不一致，请切换为同一账号"), { status: 403 });
-        }
-        sameAccountTokenCache = {
-          key: cacheKey,
-          epoch,
-          userId: account.userId,
-          tenant: account.tenant,
-          expiresAt: Math.min(Date.now() + 15000, parsed.data.exp * 1000),
-        };
-        return { userId: account.userId, tenant: account.tenant };
-      }
+      text = await readResponseTextLimited(response);
     } catch (error) {
-      if ((error as { status?: number })?.status === 403) throw error;
+      throw serviceUnavailable(error);
+    }
+    if (response.status === 401) {
+      if (sameAccountTokenCache?.key === cacheKey) sameAccountTokenCache = null;
+      throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
+    }
+    if (response.status === 403) {
+      if (sameAccountTokenCache?.key === cacheKey) sameAccountTokenCache = null;
+      throw Object.assign(new Error("账号登录凭证权限无效"), { status: 403 });
+    }
+    if (!response.ok) {
+      throw serviceUnavailable();
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch (error) {
+      throw serviceUnavailable(error);
+    }
+    const meParsed = ssoAuthMeEnvelopeSchema.safeParse(json);
+    if (!meParsed.success) {
+      throw serviceUnavailable();
+    }
+    if (meParsed.data.data.id !== account.userId || meParsed.data.data.tenant !== account.tenant) {
+      if (sameAccountTokenCache?.key === cacheKey) sameAccountTokenCache = null;
+      throw Object.assign(new Error("两端登录的账号不一致，请切换为同一账号"), { status: 403 });
     }
   }
-  throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
+
+  const latest = await serial(async ({ issuer: currentIssuer, store, epoch: currentEpoch }) => {
+    const state = await store.read();
+    return { issuer: currentIssuer, account: state.account, epoch: currentEpoch };
+  });
+  if (
+    latest.epoch !== epoch ||
+    latest.issuer !== issuer ||
+    !latest.account ||
+    latest.account.userId !== account.userId ||
+    latest.account.tenant !== account.tenant ||
+    latest.account.sid !== account.sid
+  ) {
+    throw Object.assign(new Error("目标设备登录状态已变更，请重新连接"), { status: 401 });
+  }
+
+  sameAccountTokenCache = {
+    key: cacheKey,
+    epoch,
+    userId: account.userId,
+    tenant: account.tenant,
+    expiresAt: Math.min(Date.now() + 15000, claims.exp * 1000),
+  };
+  return { userId: account.userId, tenant: account.tenant };
 }
 
 const relayDeviceMetaSchema = z.object({
@@ -2523,6 +2603,7 @@ const relayDeviceMetaSchema = z.object({
   primary: z.boolean().optional(),
   primaryDirectory: z.string().max(4096).optional(),
   lanAddresses: z.array(z.string().max(128)).max(16).optional(),
+  lanCertificate: z.string().max(8192).optional(),
   updatedAt: z.number(),
 });
 
@@ -2567,14 +2648,17 @@ export async function publishRelayDeviceMetadata(input: {
   primary: boolean;
   primaryDirectory: string;
   lanAddresses: string[];
+  lanCertificate?: string;
 }): Promise<void> {
   return enqueueRelayMeta(async () => {
     const capturedEpoch = authEpoch;
     const current = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
     if (!current.signedIn || !current.tenant || !current.user?.id) return;
+    const account = await currentWorkbenchCredentials().catch(() => null);
+    if (!account || account.epoch !== capturedEpoch || account.userId !== current.user.id || account.tenant !== current.tenant) return;
     let rawSettings: Record<string, unknown>;
     try {
-      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet");
+      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet", { account });
     } catch {
       return;
     }
@@ -2603,6 +2687,7 @@ export async function publishRelayDeviceMetadata(input: {
         }
       }
     }
+    const validCert = normalizeLanCertificatePem(input.lanCertificate, input.deviceId);
     metaMap[input.deviceId] = {
       deviceId: input.deviceId,
       name: input.name.slice(0, 120) || "Coda Bot",
@@ -2611,14 +2696,15 @@ export async function publishRelayDeviceMetadata(input: {
       enabled: input.enabled,
       primary: input.primary,
       primaryDirectory: input.primaryDirectory.slice(0, 4096),
-      lanAddresses: input.lanAddresses.slice(0, 16),
+      lanAddresses: validCert ? filterHttpsLanAddresses(input.lanAddresses) : [],
+      ...(validCert ? { lanCertificate: validCert } : {}),
       updatedAt: now,
     };
     const entries = Object.entries(metaMap)
       .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
       .slice(0, 16);
     settings.relayDevicesMeta = Object.fromEntries(entries);
-    await cloudJson(current.tenant, "workbenchSettingsSave", { body: { settings } }).catch(() => {});
+    await cloudJson(current.tenant, "workbenchSettingsSave", { account, body: { settings } }).catch(() => {});
   });
 }
 
@@ -2646,9 +2732,11 @@ export async function publishRelayClientMetadata(
     const capturedEpoch = authEpoch;
     const current = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
     if (!current.signedIn || !current.tenant || !current.user?.id) return;
+    const account = await currentWorkbenchCredentials().catch(() => null);
+    if (!account || account.epoch !== capturedEpoch || account.userId !== current.user.id || account.tenant !== current.tenant) return;
     let rawSettings: Record<string, unknown>;
     try {
-      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet");
+      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet", { account });
     } catch {
       lastClientPublishAt = 0;
       return;
@@ -2690,13 +2778,14 @@ export async function publishRelayClientMetadata(
       .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
       .slice(0, 16);
     settings.relayClientsMeta = Object.fromEntries(entries);
-    await cloudJson(current.tenant, "workbenchSettingsSave", { body: { settings } }).catch(() => {
+    await cloudJson(current.tenant, "workbenchSettingsSave", { account, body: { settings } }).catch(() => {
       lastClientPublishAt = 0;
     });
   });
 }
 
-export async function listRelayDevices(excludeDeviceId?: string): Promise<{
+export async function listRelayDevices(excludeDeviceId?: string, expected?: DesktopAccountSnapshot): Promise<{
+  account?: DesktopAccountSnapshot;
   signedIn: boolean;
   tenant: TenantId | null;
   user?: DesktopAccountUser;
@@ -2708,10 +2797,20 @@ export async function listRelayDevices(excludeDeviceId?: string): Promise<{
   if (!current.signedIn || !current.tenant || !current.user) {
     return { signedIn: false, tenant: null, selfDevice: null, devices: [], clients: [] };
   }
+  const credentials = await currentWorkbenchCredentials();
+  if (credentials.userId !== current.user.id || credentials.tenant !== current.tenant
+    || (expected && !sameAccountSnapshot(expected, credentials))) {
+    throw Object.assign(new Error("登录账号已变化，请重新操作"), { status: 409 });
+  }
+  const account: DesktopAccountSnapshot = {
+    issuer: credentials.issuer, userId: credentials.userId, tenant: credentials.tenant,
+    sid: credentials.sid, epoch: credentials.epoch,
+  };
   const [devicesSettled, settingsSettled] = await Promise.allSettled([
-    cloudJson<unknown>(current.tenant, "relayDevices"),
-    cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet"),
+    cloudJson<unknown>(account.tenant, "relayDevices", { account }),
+    cloudJson<Record<string, unknown>>(account.tenant, "workbenchSettingsGet", { account }),
   ]);
+  await assertAccountSnapshot(account);
   const metaMap = new Map<string, z.infer<typeof relayDeviceMetaSchema>>();
   const clients: RelayClientItem[] = [];
   const now = Date.now();
@@ -2770,6 +2869,10 @@ export async function listRelayDevices(excludeDeviceId?: string): Promise<{
     const item = normalizeRelayDeviceItem(rawItem);
     if (!item) continue;
     const meta = metaMap.get(item.deviceId);
+    const lanCertificate = item.lanCertificate ?? normalizeLanCertificatePem(meta?.lanCertificate, item.deviceId);
+    const lanAddresses = lanCertificate
+      ? (item.lanAddresses.length ? item.lanAddresses : filterHttpsLanAddresses(meta?.lanAddresses))
+      : [];
     const primary = item.online ? (item.primary || meta?.primary === true) : (meta?.primary === true || item.primary);
     const primaryDirectory = item.primaryDirectory || meta?.primaryDirectory || "";
     byId.set(item.deviceId, {
@@ -2779,12 +2882,14 @@ export async function listRelayDevices(excludeDeviceId?: string): Promise<{
       appVersion: item.appVersion || meta?.appVersion || "",
       primary,
       primaryDirectory,
-      lanAddresses: item.lanAddresses.length ? item.lanAddresses : (meta?.lanAddresses ?? []),
+      lanAddresses,
+      ...(lanCertificate ? { lanCertificate } : {}),
       lastSeenAt: Math.max(item.lastSeenAt, meta?.updatedAt ?? 0),
     });
   }
   for (const [deviceId, meta] of metaMap.entries()) {
     if (!byId.has(deviceId)) {
+      const lanCertificate = normalizeLanCertificatePem(meta.lanCertificate, deviceId);
       byId.set(deviceId, {
         deviceId,
         name: meta.name,
@@ -2794,7 +2899,8 @@ export async function listRelayDevices(excludeDeviceId?: string): Promise<{
         online: false,
         primary: meta.primary === true,
         primaryDirectory: meta.primaryDirectory ?? "",
-        lanAddresses: meta.lanAddresses ?? [],
+        lanAddresses: lanCertificate ? filterHttpsLanAddresses(meta.lanAddresses) : [],
+        ...(lanCertificate ? { lanCertificate } : {}),
         connectedAt: meta.updatedAt,
         lastSeenAt: meta.updatedAt,
       });
@@ -2809,6 +2915,7 @@ export async function listRelayDevices(excludeDeviceId?: string): Promise<{
     ? normalized.filter(item => item.deviceId !== excludeDeviceId)
     : normalized;
   return {
+    account,
     signedIn: true,
     tenant: current.tenant,
     user: current.user,
@@ -2818,15 +2925,22 @@ export async function listRelayDevices(excludeDeviceId?: string): Promise<{
   };
 }
 
-export async function enableRelayDevice(deviceId: string): Promise<RelayDeviceItem> {
+export async function enableRelayDevice(deviceId: string, expected?: DesktopAccountSnapshot): Promise<RelayDeviceItem> {
   const validDeviceId = z.uuid().parse(deviceId);
   const current = await currentAccount();
   if (!current.signedIn || !current.tenant) {
     throw unauthorized("请先登录账号");
   }
-  const result = await cloudJson<unknown>(current.tenant, "relayToggle", {
+  const account = expected ?? await currentWorkbenchCredentials();
+  if (account.userId !== current.user?.id || account.tenant !== current.tenant) {
+    throw Object.assign(new Error("登录账号已变化，请重新操作"), { status: 409 });
+  }
+  await assertAccountSnapshot(account);
+  const result = await cloudJson<unknown>(account.tenant, "relayToggle", {
+    account,
     body: { deviceId: validDeviceId, enabled: true },
   });
+  await assertAccountSnapshot(account);
   const rawDevice = result && typeof result === "object" && "device" in (result as Record<string, unknown>)
     ? (result as { device?: unknown }).device
     : result;
@@ -2835,12 +2949,22 @@ export async function enableRelayDevice(deviceId: string): Promise<RelayDeviceIt
   if (!normalized) {
     throw serviceUnavailable();
   }
+  if (!normalized.lanCertificate) {
+    normalized.lanAddresses = [];
+  }
   return normalized;
 }
 
 export async function cloudFetch(tenant: TenantId, route: CloudRoute, options: CloudOptions = {}) {
   const definition = cloudRoutes[route];
-  const { origin, issuer, token, userId, sid } = await cloudCredentials(tenant);
+  const credentials = await cloudCredentials(tenant);
+  const { origin, issuer, token, userId, sid } = credentials;
+  if (options.account) {
+    if (!sameAccountSnapshot(options.account, credentials)) {
+      throw Object.assign(new Error("登录账号已变化，请重新操作"), { status: 409 });
+    }
+    await assertAccountSnapshot(options.account);
+  }
   const target = workbenchOrigin();
   const url = new URL(definition.path, target);
   if (url.origin !== target) {

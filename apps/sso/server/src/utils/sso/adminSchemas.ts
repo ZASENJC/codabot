@@ -12,6 +12,7 @@ export const ssoAdminSections = [
   "packages",
   "models",
   "channels",
+  "groups",
   "mail",
   "turnstile",
   "registration",
@@ -236,27 +237,59 @@ export const channelSaveSchema = z.strictObject({
   id: uuidSchema.optional(),
   name: z.string().trim().min(1, "渠道名称不能为空").max(64, "渠道名称过长"),
   baseUrl: z.string().trim().min(1, "上游地址不能为空").max(512),
-  apiKey: z.string().min(8, "API Key 长度不能少于 8 位").max(512, "API Key 过长").refine(v => v === v.trim(), "API Key 首尾不能包含空白字符").optional(),
   accessToken: z.string().max(16384, "访问令牌过长").refine(
     value => value === "" || (value.length >= 16 && value === value.trim() && !/\s/.test(value)),
     "访问令牌至少 16 位且不能包含空白字符",
   ).optional(),
-  models: z.array(modelIdSchema).max(1024).transform(list => Array.from(new Set(list))),
-  weight: z.number().int().min(1).max(10000),
-  priority: z.number().int().min(-10000).max(10000),
   downloadOrigins: z.array(z.string().trim().min(1).max(256)).max(32),
   enabled: z.boolean(),
 });
 
 export const channelSyncSchema = z.strictObject({
-  action: z.enum(["preview", "sync"]),
+  action: z.enum(["syncCatalog", "sync", "preview"]),
   id: uuidSchema,
   modelIds: z.array(modelIdSchema).max(1024).optional(),
-}).superRefine((input, ctx) => {
-  if (input.action === "sync" && !input.modelIds?.length) {
-    ctx.addIssue({ code: "custom", message: "至少选择一个需要自动配置的模型" });
-  }
 });
+
+export const upstreamGroupIdSchema = z.string().trim().min(1, "上游分组 ID 不能为空").max(128, "上游分组 ID 过长");
+
+export const billingGroupRatioSchema = z
+  .union([z.number(), z.string().trim().min(1, "分组倍率不能为空")])
+  .transform(v => Number(v))
+  .refine(v => Number.isFinite(v) && v > 0 && v <= 1000, "分组倍率必须为大于 0 且不超过 1000 的有效数字");
+
+export const billingGroupSaveSchema = z.strictObject({
+  id: uuidSchema.optional(),
+  label: z.string().trim().min(1, "分组名称不能为空").max(64, "分组名称过长"),
+  ratio: billingGroupRatioSchema,
+  sourceChannelId: uuidSchema,
+  upstreamGroupId: upstreamGroupIdSchema,
+});
+
+export function billingGroupKeyAad(groupId: string, sourceChannelId: string, upstreamGroupId: string): string {
+  return `billingGroup:${groupId.toLowerCase()}:${sourceChannelId.toLowerCase()}:${upstreamGroupId.trim()}`;
+}
+
+export function buildBillingGroupPersistentName(input: {
+  ssoOrigin: string;
+  groupId: string;
+  bindingRevision: string | bigint | number;
+  sourceChannelId: string;
+  sourceRevision: string | bigint | number;
+  upstreamGroupId: string;
+}): string {
+  const digest = sha256Hex(
+    JSON.stringify([
+      input.ssoOrigin,
+      input.groupId.toLowerCase(),
+      String(input.bindingRevision),
+      input.sourceChannelId.toLowerCase(),
+      String(input.sourceRevision),
+      input.upstreamGroupId.trim(),
+    ]),
+  ).slice(0, 32);
+  return `ssoGroup:${digest}`;
+}
 
 export const pricingSourceActionSchema = z.discriminatedUnion("action", [
   z.strictObject({
@@ -264,6 +297,8 @@ export const pricingSourceActionSchema = z.discriminatedUnion("action", [
     sourceChannelId: uuidSchema.nullable(),
     pointsPerUsd: pointsPerUsdSchema,
     categoryGroups: z.record(z.string().max(256), z.array(z.string().trim().min(1).max(128)).max(64))
+      .refine(v => Object.keys(v).length <= 64, "分类数量过多").optional(),
+    categoryGroupIds: z.record(z.string().max(256), z.array(uuidSchema).max(64))
       .refine(v => Object.keys(v).length <= 64, "分类数量过多").optional(),
   }),
   z.strictObject({

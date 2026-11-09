@@ -79,9 +79,30 @@ export type ModelPriceRecord = {
   pricingBillingExpr?: string | null;
   pricingSyncStatus?: "manual" | "synced" | "stale" | "unsupported" | "missing";
   pricingSyncReason?: string | null;
+  billingGroupId?: string | null;
+  billingGroupLabel?: string | null;
+  billingGroupRatio?: number | null;
+  billingGroupReason?: string | null;
+  sourceChannelId?: string | null;
+  upstreamGroupId?: string | null;
+  credentialRevision?: string | null;
+  bindingRevision?: string | null;
+};
+
+export type PriceRoutingSnapshot = {
+  billingGroupId: string;
+  sourceChannelId: string;
+  upstreamGroupId: string;
+  credentialRevision: string;
+  bindingRevision: string;
+  baseUrl?: string;
+  downloadOrigins?: string[];
+  sealedApiKey?: string;
 };
 
 export type ExactPricingSnapshot = {
+  // 新快照的 Exact 费率文本单位为积分；缺省字段的历史快照沿用原有兼容规则。
+  rateUnit?: "points";
   pointsPerUsd: string;
   group: string;
   groupRatio: number;
@@ -120,6 +141,7 @@ export type PriceSnapshot = {
   // 仅审计：网关从实际转发给上游的请求体提取的分辨率与输入素材类型，不参与计价分支。
   requested?: RequestedMedia;
   exactPricing?: ExactPricingSnapshot;
+  routing?: PriceRoutingSnapshot;
 };
 
 export type RequestedMedia = { resolution?: string; inputMedia: ("image" | "video" | "audio")[] };
@@ -204,6 +226,65 @@ export function parseExactDecimalRate(raw: string | undefined): { num: bigint; s
   return num > 0n ? { num, scale: fracPart.length } : null;
 }
 
+export function parseDecimalRatio(raw: number | string | undefined): { num: bigint; scale: number } | null {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+  } else if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = String(raw).trim().toLowerCase();
+  const match = /^([0-9]+)(?:\.([0-9]+))?(?:e([+-]?[0-9]+))?$/.exec(trimmed);
+  if (!match) return null;
+  const intPart = match[1]!;
+  const fracPart = match[2] ?? "";
+  const exp = match[3] ? Number(match[3]) : 0;
+  if (!Number.isSafeInteger(exp) || Math.abs(exp) > 100) return null;
+  const digits = (intPart + fracPart).replace(/^0+/, "");
+  if (!digits) return null;
+  let num = BigInt(digits);
+  let scale = fracPart.length - exp;
+  if (scale < 0) {
+    num *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  return num > 0n && scale <= 48 ? { num, scale } : null;
+}
+
+export function formatExactDecimalRate(num: bigint, scale: number): string | null {
+  if (num <= 0n || scale < 0 || scale > 48) return null;
+  let currentNum = num;
+  let currentScale = scale;
+  while (currentScale > 0 && currentNum % 10n === 0n) {
+    currentNum /= 10n;
+    currentScale -= 1;
+  }
+  const digits = currentNum.toString();
+  if (currentScale === 0) return digits;
+  if (digits.length <= currentScale) {
+    return `0.${"0".repeat(currentScale - digits.length)}${digits}`;
+  }
+  const splitIdx = digits.length - currentScale;
+  return `${digits.slice(0, splitIdx)}.${digits.slice(splitIdx)}`;
+}
+
+// 基础价格（已乘 pointsPerUsd、不含组倍率）精确乘一次本地分组 ratio，输出十进制积分费率文本与向上取整的 quota 整数字符串。
+export function scaleExactDecimalRate(
+  rawRate: string | null | undefined,
+  ratio: number | string | undefined,
+): { text: string; quota: string } | null {
+  const base = parseExactDecimalRate(rawRate ?? undefined);
+  const mult = parseDecimalRatio(ratio);
+  if (!base || !mult) return null;
+  const num = base.num * mult.num;
+  const scale = base.scale + mult.scale;
+  const text = formatExactDecimalRate(num, scale);
+  if (!text) return null;
+  const den = 10n ** BigInt(scale);
+  const quotaVal = (num * quotaPerPoint + den - 1n) / den;
+  if (quotaVal <= 0n || quotaVal > maxPostgresBigInt) return null;
+  return { text, quota: quotaVal.toString() };
+}
+
 export type SnapshotUsage = {
   inputTokens?: number;
   outputTokens?: number;
@@ -253,7 +334,9 @@ function calculateExprQuota(exact: ExactPricingSnapshot, expr: string, params: S
 
 export function calculatePointsFromSnapshot(snapshot: PriceSnapshot, params: SnapshotUsage): bigint {
   const exactPricing = snapshot.exactPricing;
-  const legacyPoints = BigInt(exactPricing?.pointsPerUsd ?? "1") >= legacyPointsPerUsdThreshold;
+  // 只有未标记单位的历史快照才沿用旧阈值判断，当前高汇率快照不再被误判为 quota。
+  const legacyPoints = exactPricing?.rateUnit !== "points"
+    && BigInt(exactPricing?.pointsPerUsd ?? "1") >= legacyPointsPerUsdThreshold;
   if (snapshot.billingMode === "tokens") {
     if (exactPricing?.billingExpr) return calculateExprQuota(exactPricing, exactPricing.billingExpr, params);
     // 无表达式的行只有基础输入、输出两个单价：新快照每百万 Token，旧在途快照每千 Token。
@@ -268,7 +351,7 @@ export function calculatePointsFromSnapshot(snapshot: PriceSnapshot, params: Sna
       const scaledInRate = exactIn.num * 10n ** BigInt(maxScale - exactIn.scale);
       const scaledOutRate = exactOut.num * 10n ** BigInt(maxScale - exactOut.scale);
       // 每百万 Token 积分 × 500000 quota/积分 ÷ 1e6 = 每 Token × 0.5 quota；旧每千 Token 快照每 Token × 500 quota，仅对最终总 quota 向上取整。
-      // 更早的快照（pointsPerUsd >= 100000）费率已直接是 quota 单位，不再重复换算。
+      // 未标记单位的更早快照（pointsPerUsd >= 100000）费率已直接是 quota 单位，不再重复换算。
       const unitFactor = perMillion || legacyPoints ? 1n : quotaPerPoint / 1000n;
       const denominator = 10n ** BigInt(legacyPoints ? maxScale + 3 : maxScale) * (perMillion ? 2n : 1n);
       const totalNumerator = (safeInTokens * scaledInRate + safeOutTokens * scaledOutRate) * unitFactor;

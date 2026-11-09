@@ -28,6 +28,7 @@
   <adminPanel
     v-else-if="pageRoute.name === 'admin' && canAdmin"
     :section="pageRoute.section"
+    :actorRole="user?.role ?? 'user'"
     @close="openAccount('overview')"
   />
 
@@ -74,12 +75,12 @@ const loading = ref(true);
 const refreshingTenants = ref(false);
 let sessionRevision = 0;
 const tenants = ref<SsoTenantEntry[]>([
-  { id: "coda", label: tenantLabels.coda, available: true, options: { passwordLogin: true, registration: false, emailVerification: true } },
+  { id: "coda", label: tenantLabels.coda, available: true, options: { passwordLogin: true, registration: true, emailVerification: true } },
 ]);
 const user = ref<SsoMe | null>(null);
 const entitlement = ref<SiteEntitlement | null>(null);
 const pageRoute = route;
-const canAdmin = computed(() => Boolean(user.value && user.value.tenant === "coda" && user.value.role === "admin" && user.value.totpEnabled));
+const canAdmin = computed(() => Boolean(user.value && user.value.tenant === "coda" && (user.value.role === "admin" || user.value.role === "root") && user.value.totpEnabled));
 
 watch([user, pageRoute], ([current, page]) => {
   if (current && current.tenant !== "coda" && page.name === "account" && page.view !== "overview" && page.view !== "usage") {

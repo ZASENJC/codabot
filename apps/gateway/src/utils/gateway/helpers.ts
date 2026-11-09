@@ -3,7 +3,7 @@ import type { Request } from "express";
 import type { z } from "zod";
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import { isValidTokenCount } from "@coda/billing";
-import { maxSafeInt32, type ChannelRecord } from "./schemas";
+import { maxSafeInt32 } from "./schemas";
 
 export async function readUpstreamRejection(response: Response) {
   let body: Record<string, unknown> = {};
@@ -77,34 +77,6 @@ export function parseBodyOrThrow<T>(schema: z.ZodType<T>, rawBody: unknown, mess
     });
   }
   return parsed.data;
-}
-
-export function weightedOrder(channels: ChannelRecord[]): ChannelRecord[] {
-  const byPriority = new Map<number, ChannelRecord[]>();
-  for (const ch of channels) {
-    const group = byPriority.get(ch.priority) ?? [];
-    group.push(ch);
-    byPriority.set(ch.priority, group);
-  }
-  const priorities = Array.from(byPriority.keys()).sort((a, b) => b - a);
-  const ordered: ChannelRecord[] = [];
-  for (const prio of priorities) {
-    const pool = [...(byPriority.get(prio) ?? [])];
-    while (pool.length > 0) {
-      const totalWeight = pool.reduce((sum, item) => sum + Math.max(1, item.weight), 0);
-      let pick = Math.random() * totalWeight;
-      let chosenIdx = 0;
-      for (let i = 0; i < pool.length; i++) {
-        pick -= Math.max(1, pool[i]!.weight);
-        if (pick <= 0) {
-          chosenIdx = i;
-          break;
-        }
-      }
-      ordered.push(pool.splice(chosenIdx, 1)[0]!);
-    }
-  }
-  return ordered;
 }
 
 export function canonicalizeValue(value: unknown): unknown {

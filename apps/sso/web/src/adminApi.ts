@@ -4,6 +4,7 @@ export const ssoAdminSections = [
   "packages",
   "models",
   "channels",
+  "groups",
   "mail",
   "turnstile",
   "registration",
@@ -42,7 +43,7 @@ export type SsoAdminUserItem = {
   username: string;
   displayName: string;
   totpEnabled: boolean;
-  role: "user" | "admin";
+  role: "user" | "admin" | "root";
   status: "active" | "disabled";
   balance: string;
   createdAt: string;
@@ -85,6 +86,12 @@ export type SsoAdminTokenRates = {
   timeBased: boolean;
 };
 
+export type SsoAdminLocalGroupOption = {
+  id: string;
+  label: string;
+  ratio: number | null;
+};
+
 export type SsoAdminModelItem = {
   modelId: string;
   label: string;
@@ -95,12 +102,17 @@ export type SsoAdminModelItem = {
   pointsPerCall: string;
   defaultMaxTokens: number;
   enabled: boolean;
-  hasEnabledChannel: boolean;
+  canRoute?: boolean;
+  hasEnabledChannel?: boolean;
   specs: Record<string, unknown>;
   pricingSourceChannelId: string | null;
   pricingPointsPerUsd: string | null;
   pricingCategory: string | null;
   pricingGroup: string | null;
+  billingGroupId: string | null;
+  billingGroupLabel: string | null;
+  billingGroupRatio: number | null;
+  billingGroupReason: string | null;
   pricingGroupRatio: number | null;
   pricingModelRatio: number | null;
   pricingCompletionRatio: number | null;
@@ -117,68 +129,45 @@ export type SsoAdminModelItem = {
   updatedAt: string;
 };
 
-export type SsoAdminChannelItem = {
-  id: string;
-  name: string;
-  baseUrl: string;
-  apiKeyLast4: string;
-  accessTokenLast4: string;
-  models: string[];
-  weight: number;
-  priority: number;
-  downloadOrigins: string[];
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
 export type SsoAdminCatalogGroup = {
   id: string;
   label: string;
   ratio?: number;
-  categoryId?: string;
-  category?: string;
-  categoryOrder?: number;
   subscriptionOnly: boolean;
   autoRouting?: boolean;
-  status?: "synced" | "unsupported";
-  reason?: string | null;
+  modelIds: string[];
 };
 
-export type SsoAdminCategoryGroupOption = {
-  id: string;
-  label: string;
-  ratio: number;
-  modelCount: number;
-  conflicts: string[];
-};
+export type SsoAdminChannelCatalogSyncStatus =
+  | "idle"
+  | "synced"
+  | "stale"
+  | "error"
+  | "sourceInvalid"
+  | "disabled";
 
-export type SsoAdminCategoryGroup = {
-  categoryId: string;
-  name: string;
-  order?: number;
-  selectedGroups: string[];
-  invalidGroups: string[];
-  conflictGroups: string[];
-  modelCount: number;
-  options: SsoAdminCategoryGroupOption[];
-};
-
-export type SsoAdminChannelCatalogModel = {
-  modelId: string;
-  label: string;
-  mediaType: SsoAdminMediaType;
-};
-
-export type SsoAdminChannelCatalog = {
-  channelId: string;
-  baseUrl: string;
-  userGroup: string;
-  categories: { id: string; name: string; order?: number }[];
-  categoryGroups: SsoAdminCategoryGroup[];
-  unresolvedCount: number;
+export type SsoAdminChannelCatalogSummary = {
   groups: SsoAdminCatalogGroup[];
-  models: SsoAdminChannelCatalogModel[];
+  modelCount: number;
+  groupCount: number;
+  syncStatus: SsoAdminChannelCatalogSyncStatus;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+};
+
+export type SsoAdminChannelItem = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  accessTokenLast4: string;
+  models: string[];
+  downloadOrigins: string[];
+  enabled: boolean;
+  isPricingSource?: boolean;
+  catalog: SsoAdminChannelCatalogSummary | null;
+  createdAt?: string;
+  updatedAt: string;
 };
 
 export type SsoAdminPricingSyncSummary = {
@@ -187,28 +176,27 @@ export type SsoAdminPricingSyncSummary = {
   sourceChannelEnabled: boolean;
   sourceChannelHasToken: boolean;
   pointsPerUsd: string;
-  categoryGroups: Record<string, string[]>;
-  categoryGroupReports: SsoAdminCategoryGroup[];
   sourceRevision: string;
-  syncStatus: "disabled" | "idle" | "syncing" | "succeeded" | "partial" | "failed" | "sourceInvalid";
+  syncStatus:
+    | "disabled"
+    | "idle"
+    | "syncing"
+    | "succeeded"
+    | "partial"
+    | "failed"
+    | "sourceInvalid"
+    | "synced"
+    | "stale"
+    | "error";
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
   lastError: string | null;
-  upstreamUserGroup: string | null;
-  categories: { id: string; name: string; order?: number }[];
-  groups: SsoAdminCatalogGroup[];
   counts: {
     listed: number;
     routable: number;
     unrouted: number;
   };
   updatedAt: string;
-};
-
-export type SsoAdminChannelSyncResult = {
-  id: string;
-  models: string[];
-  boundCount: number;
 };
 
 export type SsoAdminMailConfig = {
@@ -362,19 +350,16 @@ export const ssoAdminApi = {
       body: JSON.stringify({ section, input }),
     });
   },
-  previewChannel: (id: string): Promise<SsoAdminChannelCatalog> => {
-    return request<SsoAdminChannelCatalog>("/admin/save", {
+  syncChannelCatalog: (id: string): Promise<Record<string, unknown>> => {
+    return request<Record<string, unknown>>("/admin/save", {
       method: "POST",
-      body: JSON.stringify({ section: "channels", input: { action: "preview", id } }),
+      body: JSON.stringify({ section: "channels", input: { action: "syncCatalog", id } }),
     });
   },
-  syncChannel: (id: string, modelIds: string[]): Promise<SsoAdminChannelSyncResult> => {
-    return request<SsoAdminChannelSyncResult>("/admin/save", {
-      method: "POST",
-      body: JSON.stringify({ section: "channels", input: { action: "sync", id, modelIds } }),
-    });
-  },
-  setPricingSource: (sourceChannelId: string | null, pointsPerUsd: string, categoryGroups?: Record<string, string[]>): Promise<{ pricingSync: SsoAdminPricingSyncSummary }> => {
+  setPricingSource: (
+    sourceChannelId: string | null,
+    pointsPerUsd: string,
+  ): Promise<{ pricingSync: SsoAdminPricingSyncSummary }> => {
     return request<{ pricingSync: SsoAdminPricingSyncSummary }>("/admin/save", {
       method: "POST",
       body: JSON.stringify({
@@ -383,7 +368,6 @@ export const ssoAdminApi = {
           action: "setPricingSource",
           sourceChannelId,
           pointsPerUsd,
-          ...(categoryGroups !== undefined ? { categoryGroups } : {}),
         },
       }),
     });

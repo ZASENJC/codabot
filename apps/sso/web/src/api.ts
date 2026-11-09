@@ -20,7 +20,7 @@ export type SsoMe = {
   displayName: string;
   email: string | null;
   emailVerified: boolean;
-  role: "user" | "admin";
+  role: "user" | "admin" | "root";
   totpEnabled: boolean;
 };
 
