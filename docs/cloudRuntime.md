@@ -129,26 +129,9 @@ bun run --cwd apps/lite/server start
 
 Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfiles，`/assets/*` 静态目录仍为 `deny`。因此仓库检出位于 `.worktrees/...` 这类含点号目录段的路径时，`GET /` 仍能返回工作台页面，无需复制 `build/`；其他点号路径不会被静态服务暴露。
 
-旧 `cloudWeb` 已移除。以下两段仅保留其历史 Service Worker 行为与离线验证记录，不是当前部署或操作指引；当前服务端通过 `/cloudServiceWorker.js` 注销旧 Service Worker。
-
-历史记录：旧生产 cloudWeb 的 Service Worker 在联网安装时缓存首页和构建生成的静态资源，用于之后断网启动；不缓存 API、认证响应、素材或签名地址。首页导航优先请求网络，网络失败才使用缓存；只有同源、无查询参数的构建资源走静态缓存。本机音乐作品的音频和元数据另存于浏览器 IndexedDB，同一浏览器配置中的使用者可以从只读入口选择本机用户/工程分区读取，退出账号不等于删除这些副本。分区标识不是在线身份或授权证明，共享设备应考虑本机数据隐私；在线请求仍以服务端会话鉴权。
-
-历史记录：旧离线专项用生产 cloudWeb 的 Vite preview（54323 端口）在内置浏览器完成缓存准备，停服并确认 curl 连接拒绝后关闭页面重新打开，进入了本机音乐作品只读入口。该浏览器分区没有作品，未实证作品保存或播放；该专项未验证真实 cloud 登录，后续音乐伙伴连接验证见上文。
-
 ## 身份与数据
 
-注册、登录和鉴权都经过 `@coda/identity`。cloud 模式固定使用两个 NewAPI 站点（`siteA`、`siteB`），每站各有一个 `createIdentityService`，由 `apps/lite/server/src/utils/cloud/identity.ts` 按 `siteId` 路由登录、注册、验证码和双重验证；会话只按 `profile.issuer` 反查站点，不接受请求里的站点地址。服务端不再提供 `createApp({ identityProvider })` 单站点注入口。本地用户 ID 取自已验证的 issuer 和 subject，不接受请求中的 userId 或角色作为权限依据。
-
-- 未配置 `CODA_SITE_A_ORIGIN` / `CODA_SITE_B_ORIGIN`、两个 Origin 相同或不是 HTTPS 根地址（本机验收允许 loopback HTTP）时，cloud 进程在监听前退出。
-- 登录、注册、验证码和双重验证请求都必须带 `siteId`，缺省或未知值返回 400；该参数只用于选择站点，不参与后续鉴权。
-- 双重验证默认调用官方 `POST /api/user/login/2fa`；只有站点显式设置 `CODA_SITE_A_VERIFY_PATH` / `CODA_SITE_B_VERIFY_PATH=/api/user/login/verify` 时才改走 `/verify`，不在一次登录中自动尝试两条路径。
-- 预登录挑战绑定发起站点，用另一个 `siteId` 提交直接返回 400，不消耗验证次数，也不请求该站点的上游。
-- 密码仅用于当前账号站点请求，不落盘；上游访问/刷新凭据与验证码流程使用 AES-256-GCM 加密，密文绑定记录类型和 ID。
-- 浏览器只持有本站的随机 HttpOnly、SameSite=Strict Cookie；HTTPS 使用 Secure 和 `__Host-` 前缀，不返回上游 token。
-- 退出只撤销会话所属站点；上游撤销失败返回 `upstreamSignedOut: false`，本地会话已删除。会话记录的 issuer 不在已配置站点中时，本地会话同样先删除并按未撤销上报。
-- 用户偏好全量保存携带 `expectedRevision`，过期修订返回 409。旧手工 `credentials` 表由 `user_version=6` 不可逆删除，不再提供读取或保存用户 Key 的接口。
-- 项目、素材、任务查询同时限定已认证用户。素材以不透明 ID 访问，接口不返回服务器绝对路径。
-- 原单机设置、工作区、桌面和插件接口只在 local 模式注册。
+身份、积分与模型权益全部由三租户 SSO 负责（见 [Cloud SSO 规则](./cloudSso.md)）。工作台服务端作为 OIDC 机密客户端经 `apps/lite/server/src/utils/cloud/identity.ts` 登录，浏览器只持有工作台自己的 HttpOnly Cookie，不接触 SSO 令牌；项目、素材、任务查询都限定已认证用户，素材以不透明 ID 访问，不返回服务器绝对路径。旧双站点直连的登录、站点列表、设备授权与验证记录已移到[归档](./archive/legacyRecords.md#多用户后端)。
 
 ### 网页跨标签页会话与预期身份
 
@@ -163,7 +146,8 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 - **本地完成后的重载判断**：本地成功结果（含 2FA challenge）保留；只有 `pendingRevision` 确实大于本页已应用的修订号（说明存在更新的远端结果）时才在本地结束后重载。
 - **当前页的成功与失败**：登录/2FA 成功仍由本页 `accept`/`authenticated` 处理（2FA 的 challenge 只在当前页显示，不重载）。退出成功由本页清空界面。**进入锁回调后**失败（网络错误、超时、响应解析失败、其他页先改 Cookie）时，把非敏感错误文本写入 `sessionStorage` 后整页重载；`boot` **读取但不删除**该提示，所以启动读取失败后必要的补偿重载不会让它丢失，身份与主题加载完成后**继续显示**；主题读取失败以「主题读取失败：…」**追加**到当前提示，恢复流程本身失败则以「恢复失败：…」追加，三者都不会互相覆盖。提示只在用户点击「关闭提示」（同时清 `error` 与 `sessionStorage`）或主动登录成功时清除。网络失败、409、超时都不会被伪造成“已退出”或“已登录”；还没拿到锁的超时只提示“账号正在其他标签页操作”，由后续真实 `changed` 协调。
 - **普通 401 不改写共享 Cookie**：`packages/identity/src/express.ts` 的 `authenticate` 失败路径只返回 401，不再清除 session/flow Cookie。失效 Cookie 留在浏览器里直到过期、被登录覆盖或被显式退出清理，期间任何请求仍持续返回 401；界面失效由前端处理，与 Cookie 生命周期分开。显式 `POST /auth/logout` 仍清 session+flow 两个 Cookie。
-- **公开入口的 401 不当作会话失效**：`login`/`verify`/`register`/`sendCode`/`options`/`device/start`/`device/poll` 返回 401 表示“这次操作失败”（例如密码错误），`sessionFetch` 不会据此触发全局登出；只有已认证业务请求的 401 才会让当前页回到登录页。
+- **公开入口的 401 不当作会话失效**：`login`/`verify`/`register`/`sendCode`/`options`/`device/start`/`device/poll` 返回 401 表示“这次操作失败”（例如密码错误），`sessionFetch` 不会据此触发全局登出；只有已认证业务请求的 401 才会让当前页重载并弹出登录框。
+- **未登录也可进入**：线上 Web 未登录时照常进入（与桌面端一样先左右分屏选模式），设置只存本浏览器 `coda.guestSettings`，登录后改用账号设置并带入已选模式；新建或打开项目、接力、账号等发起请求的入口经 `requireLogin()` 弹出登录框（`components/webLogin.vue`），未登录期间后台请求的 401 不触发重载。
 - **退出期间不提前开放登录**：退出进行中即使收到业务 401 也不打开登录页，避免迟到的退出响应清掉新站点 Cookie。
 
 服务端另加一层可核对的预期身份一致性条件，防止跨标签页通知之外的旧页面提交：
@@ -174,57 +158,21 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 - 退出接口额外核对 Cookie 会话记录的本地 `userId`：旧标签页的迟到退出（预期身份是 A、Cookie 已是 B）返回 409 且不清 Cookie、不删 B 的会话。
 - 该头只是拒绝条件，不能用来登录或授权：Bearer 设备路径继续只由设备令牌鉴权，不读取该头；登录、注册、验证码、`options`、`sites/list`、`status` 等公开路径不受影响。读请求缺少该头仍按 Cookie 会话返回（向后兼容刷新后的首屏），带错该头则同样 409，避免旧身份读到新站数据。
 
-### 站点列表与可用性
-
-`GET /api/cloud/sites/list` 始终返回两个固定站点，字段为 `id`、`label`、`available` 和 `options`，不返回 Origin、密钥或管理配置：
-
-- `available` 表示该站点本次 `GET /api/status` 查询是否成功，只用于当前展示和禁用交互，不代表站点被隐藏或删除。
-- 查询失败的站点返回 `available: false` 与 `options: null`；另一站点独立返回自己的结果。单站故障不会让整个列表失败，也不会把两站都标成不可用。
-- 登录与注册页面按 `available` 禁用对应站点并提示「暂时不可用」；故障恢复后重新读取即可恢复。`/sites/list` 自身不缓存故障状态（桌面账号状态会回退到最近一次成功的站点列表，但不改动本地凭据）。
-- 登录页顶部始终提供「刷新站点列表」按钮，即使当前站点已有 `options` 也不隐藏。它复用同一把敏感操作锁与代数保护，手动触发、不轮询；站点恢复后无需整页刷新即可重新选择。
-- **可观测性边界**：`apps/desktop/server/src/routes/cloud/sites/list.ts` 在路由内捕获单站异常并转换成 `available: false`，整个请求仍返回 200，因此不会进入 `app.ts` 的统一 5xx 日志（`云端请求失败 …`）。运维不能靠统一错误日志判断某站的 `options` 查询失败，只能观察 `sites/list` 响应或该站点自身的可用性。本阶段不为此新增日志。
-
-### 权益映射与管理/充值链接
-
-`GET /api/cloud/account/entitlement` 只使用当前会话所属站点的用户凭据，返回统一结构，不把上游原始字段透给页面：
-
-| 字段 | 来源与实际语义 |
-| --- | --- |
-| `status` | `GET /api/user/self` 的 `status === 1` → `active`，其他 → `disabled`；额度为 0 不推断为 `expired` |
-| `plan` | `group` 原值作为 `code` 与默认 `name` |
-| `modelIds` | `GET /api/user/models` 返回的字符串数组去重保序；空数组表示无可用模型，不表示全部开放。`/v1/models` 只接受 `sk-` 令牌，登录用户 JWT 不走该路径 |
-| `quota` | `String(quota)`，即剩余额度；`used_quota` 不参与。`quota: null` 表示站点未提供展示值，不是无限额度 |
-| `manageUrl` | 当前站点 `${origin}/console` |
-| `rechargeUrl` | 当前站点 `${origin}/console/topup` |
-
-- 两个链接都来自服务端注册表中该站点的 Origin，页面只做外链跳转（`target="_blank"` + `rel="noopener noreferrer"`），不实现支付、充值或钱包表单，也不接受客户端提交的站点地址。
-- 权益接口 401 表示当前工具会话失效，只用当前站点处理，不跨站点重试；上游不可达或返回 5xx 时返回 503，上游响应结构无法解析时返回 502；权益适配缺失返回 501，均不伪造 `active` 或额度。5xx 对外文案统一为「服务暂时不可用，请稍后再试」（由 `apps/desktop/server/src/app.ts` 的统一错误处理改写），上面 503/502 的内部分类只用于日志与排障，客户端不区分二者。
-- 页面展示读取失败时如实提示失败原因，不显示缓存的旧站点权益，也不把缺失字段补成 0 或「无限」。
-
-### 跨站点与资源错误语义
-
-- 会话失效（Cookie 或设备令牌无效、会话记录缺失）统一返回 401，只清理当前用户的本地会话，不删除项目、素材或任务。
-- 跨站点访问返回 403 或 404：用 A 的会话批准 B 的设备返回 403；用 A 的 `siteId` 轮询 B 的设备码返回 403；用 A 的会话读取 B 的项目、素材或任务时按资源不存在返回 404，响应不包含对象键、签名地址或另一站点的任何标识。
-- 409 只用于真实状态冲突：设备请求已处理或授权记录已失效、请求标识内容冲突、偏好修订过期、项目仍有未结束任务、页面预期身份与当前会话不一致等。
-- 429 用于登录、注册、验证码和设备轮询限流，按站点提示或 `Retry-After` 处理，不自动重试。
-- 单站上游故障只影响该站点：`sites/list` 中该站 `available: false`、`options: null`，另一站仍可登录；已登录会话的权益请求返回 503，不把整体双站点描述为不可用。
-
 ## API 入口
 
 所有路径以 `/api/cloud` 开头，沿用 `{ code, data, message }` 响应格式。写操作需要与 `CODA_CLOUD_ORIGIN` 完全一致的 Origin。
 
 | 分类 | 接口 |
 | --- | --- |
-| 公共状态 | `GET /status`、`GET /sites/list`、`GET /auth/options?siteId=` |
-| 注册与登录 | `POST /auth/register`、`POST /auth/sendCode`、`POST /auth/login`、`POST /auth/verify`（均需 `siteId`） |
-| 权益 | `GET /account/entitlement`，返回当前会话所属站点的套餐、剩余额度、模型范围和充值/管理链接 |
-| 已登录身份 | `GET /auth/me`、`POST /auth/logout` |
-| 客户端设备授权 | `POST /auth/device/start`、`POST /auth/device/poll`；登录网页使用 `GET /auth/device/info`、`POST /auth/device/approve` |
+| 公共状态 | `GET /status` |
+| 登录（OIDC BFF） | `GET /auth/login`、`GET /auth/callback`、`POST /auth/commit`、`GET /auth/me`、`POST /auth/logout` |
+| 权益 | `GET /account/entitlement`，返回 SSO 给出的当前租户权益 |
+| 跨端接力 | `GET /relay/devices`、`GET /relay/open`、`POST /relay/renew`、`GET /relay/exit`、`POST /relay/toggle`（详见[跨端接力](./crossDeviceHandoff.md)） |
 | 用户偏好 | `GET /settings/get`、`PUT /settings/save`；旧 `credentials` 接口与存储已删除 |
 | 项目 | `GET /projects/list`、`GET /projects/get`、`POST /projects/create`、`PUT /projects/rename`、`DELETE /projects/remove` |
 | 素材 | `GET /assets/list`、`PUT /assets/upload`、`GET /assets/read`、`DELETE /assets/remove` |
 | 媒体目录 | `GET /media/models` |
-| 任务 | `POST /tasks/generate`、`POST /tasks/status`、`POST /tasks/cancel`、`GET /tasks/list`、`GET /tasks/get` |
+| 任务 | `POST /tasks/generate`、`POST /tasks/status`、`POST /tasks/cancel`、`POST /tasks/recover`、`GET /tasks/list`、`GET /tasks/get` |
 | 文本对话 | `GET /chat/models`、`POST /chat/send`、`GET /chat/list`、`GET /chat/status` |
 | 文本与 Agent 推理 | `GET /ai/models`、`POST /ai/generate`（SSE）；重复流式 requestId 返回 409/`duplicate_request` |
 
@@ -303,36 +251,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 - S3 挂起时活动上传槽会一直占用到客户端断开或进程退出，当前没有总时长或闲置超时；全局 3 个活动上传也会一起被占满，此时新上传（含其他用户）返回 429 直到槽位释放。此时成功响应也不会到达客户端。
 - 实测 200 MB 上传时进程 RSS 增量在 434–654 MB 之间波动，超过一份文件大小。业务代码不整体缓存文件，但 Bun HTTP/S3 writer 的平台缓冲来源尚未定位，不能宣称流式上传等同低内存；并发容量须按实测评估，见上方全局 3 并发与 4 GB 内存建议。
 - 启动失败（缺少 `CODA_S3_*`、旧素材校验失败、迁移冲突等）只打印固定文案 `云端服务启动失败`，不带具体原因、配置项或数据目录。这是有意的排障边界：不把路径、URL 或密钥带回日志，也不按错误消息白名单分类。定位需依赖退出码（`1`）、外部编排和人工检查数据目录与 Bucket。端口占用时由 Bun 打印 `EADDRINUSE` 堆栈，含 bundle 文件路径但不含数据目录、密钥或签名地址。`[服务启动成功]` 只在监听回调中打印，可用于确认初始化和监听均已完成。
-- 已用真实 MinIO、隔离账号和真实浏览器验证：登录、项目、图片/音频/视频上传、预览、下载文件名、Range/206/416、删除、配额、S3 暂停与恢复、重启前后一致、跨用户 404、24 小时清理，以及迁移哈希一致和重启不重写对象；后续定向修复另验证了迁移冲突拒绝、空 Bucket 首次迁移、无对象 ACL、全局并发 429、别名与 BMP/TIFF 识别、缺失对象 409 与存储故障 503、点号路径下 cloudWeb 首页、上传 MIME 归一一致性和 local 启动隔离。MinIO 只作为 S3 兼容实现用于本机验证，不代表 Cloudflare R2：未验证真实 R2、真实 AWS、虚拟主机风格、临时会话令牌、HTTPS 生产 Endpoint 和真实付费生成。
-
-### 工程来源、桌面接手与线上只读（Task 2 范围）
-
-> 2026-11-03 起线上工程、桌面接手与显式上传已下线，工程只保存在本地设备，R2 只作 24 小时生成中继；以下为下线前的历史记录，现行规则见 [crossDeviceHandoff.md](./crossDeviceHandoff.md)。
-
-
-- 云端只保存工程元数据和素材字节；完整工作台始终只在桌面，接手时由桌面重新生成空工作台。
-- 桌面 `POST /api/desktop/cloud/projects/create`（本机）幂等补建：本地清单 UUID 作为 `id`，服务端按设备渠道写入 `origin:"desktop"`。网页 `POST /api/cloud/projects/create` 带 `origin` 字段会被严格校验拒绝（400），网页无法创建桌面工程。该补建只在桌面工程首次实际联网生成或显式导出时发生，普通新建/打开不创建云端记录。
-- 桌面本机代理只开放固定动作：项目 `list/get/create`、素材 `list/download/upload`、文本 `models/generate` 与媒体 `models/generate/status/cancel`，没有通用 URL 透传或任意上游地址。`assets/read` 在本机下载路由中另有 `verify=1`/`discard=1` 两种凭据核对与清理模式，不新增 URL 或方法。
-- 接手先写 `.coda.json` 与 `工作台1.json`；每个素材先检查目标路径没有未知同名文件，再登记 `state:"pending"`（`complete` 缺省 false）并原子写入清单；`assets` 父目录缺失时先确认并创建（mkdir 的“已存在”可接受，其他错误不吞）。开始一次新下载会清除清单中的旧下载实例，避免补下载响应丢失后误用上一轮实例。`kind:"generated"` 的本地路径固定为 `assets/generated/<assetId>.<ext>`，`input`/`export` 使用既定 `assets/<assetId>.<ext>`。
-- 本机代理先把素材写入同目录 `.download-<transferId>.tmp` 临时文件，完整关闭并核对声明的 `Content-Length`（如有）后，通过同目录硬链接原子无覆盖发布最终目标，再在目标旁以 **exclusive** 原子写下载凭据（`formatVersion:2`、`projectId`、`assetId`、`transferId`、`size`、`sha256`），把同一下载实例 ID 随本机响应返回。目标或凭据已有同名文件都返回冲突，不覆盖也不删除；发布前失败只清理本次临时文件，发布后不按最终路径回滚。若目标已发布而凭据随后冲突，返回冲突并保留完整目标与既有凭据，不删除任何一方。
-- 清单提交前客户端用 `verify=1` 和响应中的 `transferId` 核对：目标与凭据存在、工程/素材/实例一致、大小一致、实算 `sha256` 与凭据一致。核对通过才写带该实例的 `state:"pending", complete:true`，再写 `state:"ready", complete:true`。若下载响应或完成标记丢失，恢复核对可不带实例读取当前凭据并取回实例，再按同一提交流程补登记，不重新下载；`complete !== true` 的 pending 不能仅凭大小升级为 ready。
-- `discard=1` 不是按后缀删除：它在目标、凭据和 `.coda.json` 的同一工作区业务锁内，用与前端相同的 `@coda/contracts/projectManifest` 严格解析真实清单，先核对已提交 `ready`、工程/站点/素材/路径/大小与下载实例。严格校验后凭据不存在时返回 `discarded:false`，这是幂等 no-op，不删除文件，也不再核对当前设备用户。实际存在凭据并可能删除时，才调用本机账号已认证 `me()` 核对 `manifest.userId`，并继续核对请求/凭据/清单三方 `transferId`；该用户核对仅保护本机清理，不替代云端授权。清单或凭据损坏、半绑定、非法路径、未知字段、pending、错实例以及确实需要删除时的错用户均返回 409 并保留文件；锁冲突同样不删除。旧 `formatVersion:1` 凭据没有实例 ID，只兼容同样无实例的旧清单，须先验证 JSON 结构、工程/素材归属、当前用户和 ready，目标仍存在时再核对实际大小与哈希；无法确认时保留。
-- 凭据清理失败不再静默吞掉：错误交给本次接手调用方，已写入的 ready 不回滚，凭据保留；以后每次显式刷新遇到 ready 或 `pending+complete:true` 且大小一致的记录都会重试清理。若删除已成功、仅响应丢失，下一次看到凭据不存在会按 `discarded:false` 的幂等 no-op 处理。ready 素材缺失时可先按上述 ready + 实例规则清理残留凭据，再 exclusive 补下载；pending 不能借 discard 清理或绕过未完成状态，不得把任何失败都写成可恢复。
-- 缺省 `state` 与 `complete` 按 `ready`/已完成兼容旧清单。清单命中时仍实读本地文件大小：`ready` 或 `pending+complete:true` 且大小一致才登记 ready 并跳过；文件存在但大小不符时停止并保留原文件。未知同名素材或凭据一律停止且不认领，`exclusive` 409 也不会建立归属。
-- 凭据是本机可信文件系统内的**未签名恢复证明**，不是授权、签名或防篡改机制；能同时改写素材和凭据的本机用户可以伪造它。ready 普通刷新只核对文件大小并重试凭据清理，不重新计算哈希，因此凭据删除后的同尺寸替换不会被发现。未完成 pending 若凭据缺失、损坏或哈希不符则停止并保留原文件，不会仅凭大小认领。
-- 首次接手只允许空目录或同 `projectId`、同 `origin`、同绑定的未完成清单。同一已绑定工程的显式刷新复用同一入口：补下载云端新增素材、补齐本地缺失的素材；不做自动轮询或通用双向同步。
-- 清单一旦创建成功就保留：失败、取消或 `mkdir assets` 之后中断都靠清单、`pending` 记录和下载凭据恢复，不会删除清单来制造“空目录”。素材临时文件下载中断、写满或关闭失败时，最终目标尚未发布，只清理本次临时文件，不登记完成；最终目标或凭据发布后不按路径回滚，不递归删除目录或用户文件。
-- 清单的 `siteId`/`userId` 必须同时为空（仅离线桌面工程）或同时为有效绑定；半绑定视为损坏。首次绑定后写死，换站或换用户只提示，不另建工程。清单不是授权依据，云端仍按会话与 `userId + projectId` 重新校验。
-- Fix round 4 已用隔离 Garage/NewAPI、真实 cloud 与桌面 `createApp` 本机 HTTP、真实 Chrome 执行客户端模块验证：同名目标/凭据冲突不覆盖，下载前/中失败不删既有凭据，错误工程/素材/实例与 pending 的 discard 均 409，后续下载的新凭据不被迟到清理，损坏 JSON 不修改文件，完成标记窗口可恢复，ready 残留清理失败后重试成功，ready 缺失素材可补，未知同尺寸文件仍拒绝，旧 v1 凭据按兼容路径核对。另用真实 20 MiB 下载确认持锁期间 discard 返回 `409/EBUSY`，完成后迟到清理仍保留新凭据。未制造磁盘写满或真实进程崩溃；未验证真实 R2、Windows/Intel、正式安装包或付费生成。
-- Fix round 5 复用了同类隔离环境：先在旧实现实测半绑定清单被错误清理、同名替换文件在失败后误删；修复后实测下载中外部同名目标与凭据在冲突后原字节保留，目标发布后凭据冲突保留完整目标与既有凭据。半绑定、非法路径、未知字段、MIME 派生路径不符、错用户、pending、损坏 JSON、迟到实例均为 409 且凭据不变；正确 ready + 实例 + 当前用户与 v1 兼容路径可清理。真实 20 MiB 下载再次验证 `409/EBUSY` 和迟到实例保护；真实 Chrome 验证完成响应丢失后 `promoted:1` 且不重下、缺失 ready 素材 `repaired:1`。未制造真实磁盘写满或进程崩溃；未验证真实 R2/AWS、Windows/Intel、正式安装包或付费生成。
-
-### 集中接力验证（2026-10-26）
-
-本次改用全新 SeaweedFS S3 与两个全新 NewAPI volume，完成真实 PNG 上传、桌面下载 SHA-256 核对、两个 H.264 export 上传及幂等配额。匿名 Bucket 读取为 403；实际 S3 对象树只有 `users/<userId>/projects/<projectId>/assets/<assetId>` 形式的 3 个媒体对象，没有画布或清单。并发首次上传出现 201 与 reserved 409 后，同 `clientRef` 重试返回同一素材，未重复占用用户配额。SeaweedFS 结果不扩展为真实 R2/AWS 验收。
-
-真实工作区锁冲突返回 409 时，观测到一次原始上游 `ReadableStream.cancel()` 透传调用，未发布文件。退出桌面后，严格清单校验后的无凭据 discard 返回 `discarded:false` 且文件哈希不变，实际证明该路径不再要求当前设备用户。接手/上传恢复使用 `files.list()` 返回的规范化目录，避免 macOS `/tmp` 与 `/private/tmp` 不一致。
-
-本次只停止容器并保留卷，未执行卷恢复、真实旧素材迁移或备份恢复演练；这些仍属未验证范围。完整主链路与未验证项见[跨端工程交接](crossDeviceHandoff.md#2026-10-26-集中验收)。
+- 已用真实 MinIO、隔离账号和真实浏览器验证：登录、项目、图片/音频/视频上传、预览、下载文件名、Range/206/416、删除、配额、S3 暂停与恢复、重启前后一致、跨用户 404、24 小时清理，以及迁移哈希一致和重启不重写对象；后续定向修复另验证了迁移冲突拒绝、空 Bucket 首次迁移、无对象 ACL、全局并发 429、别名与 BMP/TIFF 识别、缺失对象 409 与存储故障 503、点号路径下 Web 首页（当时为旧 cloudWeb）、上传 MIME 归一一致性和 local 启动隔离。MinIO 只作为 S3 兼容实现用于本机验证，不代表 Cloudflare R2：未验证真实 R2、真实 AWS、虚拟主机风格、临时会话令牌、HTTPS 生产 Endpoint 和真实付费生成。
 
 ## 持久任务与恢复
 
@@ -360,91 +279,6 @@ ACT：非流式对话每用户最多同时执行 1 条、保留 10000 条记录�
 网页在提交前把原请求标识及正文存入按用户、项目、类型区分的 localStorage；写入失败时停止提交，不保存 API Key 或身份令牌。断线或刷新后先查询原请求，用户也可明确选择「按原标识确认提交」，始终沿用同一 requestId 及正文。收到受理结果后清理本机记录。退出不删除尚待确认的记录，以便同一账号恢复；使用共享设备时应保留对浏览器本机数据的隐私意识。
 
 账号切换会卸载旧页面、清空显示状态并拒绝旧账号在途结果。偏好保存继续使用修订号；主题不覆盖用户的其他偏好。素材按页读取；轻量生成表单先支持文本生成及视频首尾帧，首尾帧选择器读取当前项目最近 100 项素材中的图片。图片参考目前未开放，不提供选择入口；未覆盖完整客户端的全部参数或多模态引用能力。
-
-## 客户端账号接入（macOS 功能收尾）
-
-完整客户端在「设置 → 账号」发起登录，打开 cloud 网页。用户按原有站点流程登录，核对两端短码后确认设备；确认成功后网页直接通过 `coda://login?siteId=<siteId>&id=<id>` 唤起本地客户端并立即拉取授权结果自动完成登录（协议链接不含令牌或校验值，未注册协议或拦截时仍由客户端约每 2 秒轮询与窗口切回前台兜底完成登录并激活窗口）。密码、验证码和外站刷新凭据仍由云端身份模块处理，不经本机登录表单传递。
-
-客户端的 `CODA_DESKTOP_ACCOUNT_ORIGIN` 指向自有 cloud 服务根地址，生产必须使用 HTTPS，本机验证可用 loopback HTTP。通过项目桌面构建、打包及发布脚本构建 ARM/Windows 或 Intel 兼容版本时必须显式设置该变量，避免重新打包时静默丢失账号服务；确实不需要账号服务时显式设置为空字符串。直接调用主 Electrobun CLI 不经过该校验，须自行设置该变量。运行环境同名变量优先。桌面开发默认数据目录仍为仓库 `data/`，显式 `CODA_DATA_DIR` 会被保留。
-
-本机仅在真实桌面宿主提供 `/api/desktop/account/{status,start,poll,me,logout}`。所有请求检查本机连接、同源信息及 `x-coda-desktop`、`x-coda-workspace`；远程设备连接模式不提供这些本机账号能力。接口不允许指定任意外站地址，也不把设备凭据返回给页面。
-
-授权请求包含 SHA-256 challenge 和由本机宿主持有的 verifier，十分钟失效。`start` 与 `poll` 都必须带 `siteId`，授权记录在加密密文中保存该站点；用另一站点会话批准返回 403，用另一 `siteId` 轮询返回 403。匿名 start/poll 有限流，网页 info/approve 需要已验证身份；设备令牌不能用来确认另一设备。重复领取尚未确认的授权返回同一凭据，首次持该凭据认证后清理领取副本（授权记录只保留 `siteId`，不再保留令牌密文）。未确认领取的凭据最多存续十分钟，确认后受原网页会话期限约束。当前原网页登录最长通常为七天，受外站期限进一步限制。
-
-授权记录的生命周期分两段，不能按挑战期限一把清掉：
-
-- `start` 只清理**没有被有效 `deviceSessions` 引用**的过期授权记录（`expiresAt <= now AND NOT EXISTS (SELECT 1 FROM deviceSessions WHERE requestId = deviceAuthorizations.id)`）。已确认的长期设备仍要读该记录的密封 `siteId` 做 issuer 校验，所以任一站点（甚至另一站）发起新的 `device/start` 都不能让它失效。
-- 1000 条短期挑战容量只统计 `state='pending' AND expiresAt > now`。长期 `consumed`/`approved` 记录不占挑战配额，不能通过反复登录把正常授权请求挤成 429。
-- 设备会话到期或被撤销（`deviceSessions` 删除）后，对应授权记录在下一次 `device/start` 时随过期清理删除；授权与设备都不会跨站点复用。
-
-缺少站点信息的历史授权记录（早期版本，或密文不含 `siteId`）按登录失效处理并返回 401，使客户端按约定清理本机凭据，而不是反复重试。
-
-设备会话关联原网页会话，继续走外站身份检查与共享刷新流程，不复制刷新凭据。网页退出会级联撤销关联设备；`Authorization: Bearer <设备凭据>` 的退出只撤销该设备，并可在外站临时不可用时执行。设备请求不接受同时混入 Cookie。
-
-本机数据目录下的 `account/` 保存 `0600` 密钥文件和按 cloud Origin + `siteId` 区分的加密记录；目录为 `0700`，文件名与 AES-256-GCM 的 AAD 都绑定站点，保存使用原子覆盖。该实现使用私有文件而非系统钥匙串，依赖本机用户与文件权限边界。密钥损坏或缺失不清空已有记录，恢复时需保留原密钥与加密记录。当前同样只支持单进程使用同一数据目录，进程内账号操作顺序执行。新项目不读取旧单站点记录 `state<hash(origin)>.json`，也不迁移或删除它们。
-
-本机退出先清理本机记录，再尝试撤销云端设备授权；云端暂未确认撤销时明确反馈。普通设置、localStorage 不保存账号凭据。工程与模型调用经受限设备代理使用当前站点，不提供用户手工 API Key；支付与充值只跳转当前站点页面，不在本机实现。
-
-本机账号请求统一设置二十秒超时；连接失败返回 HTTP 503 和中文提示，保留已有凭据。服务恢复后可直接刷新身份；仅在身份接口明确返回 HTTP 401 时清理失效的本机登录。
-
-已验证 macOS ARM 原生开发客户端的密码加密登录、真实 TOTP 双重验证、设备确认、拒绝、取消后迟到确认不登录、断网保留与恢复、客户端退出不影响浏览器、网页退出使关联设备失效。结束原客户端进程后以同一数据目录启动新进程和新监听端口，账号恢复无需重新授权；未将开发宿主的系统菜单退出行为计为通过。另已验证错误 verifier、匿名确认、重复领取、设备身份及本机请求头边界等实际 HTTP 行为。
-
-本轮按确认范围完成 macOS 收尾，Windows/Intel 留待后续实机验收；正式安装包签名/公证、外网 HTTPS 和站点图形验证码未计为通过，不据此宣称跨平台或正式发布就绪。验证使用隔离的真实本机 NewAPI 与临时账号，未配置付费模型密钥，未修改线上服务或已有 Docker 容器。
-
-### 双站点身份、权益与设备验证范围
-
-以下按“真实页面/HTTP 实测”“仅代码分支确认”“未验证”分别记录，后两类不计入通过范围。
-
-**真实页面或真实 HTTP 实测通过**（两个互相隔离的真实 NewAPI 实例、各自独立数据库、真实 HTTP、真实浏览器、macOS ARM 开发客户端）：
-
-- 同一用户名在两站分别注册/登录，得到不同 `userId`；A 的项目在 B 不可见，A 的会话读取 B 的项目、任务或素材返回 404，不泄露内容。
-- 登录、刷新、退出按站点独立；退出 A 不影响 B 的网页会话与 B 的设备凭据。
-- 网页换站：必须先在 B 登录页重新登录；A 退出后 `/auth/me` 401 且清 Cookie，切到 B 后表单为空，B 登录后只看到 B 的项目，刷新后仍是 B。该实测覆盖“先退出再登录”和“普通刷新不串站”。
-- 桌面分别完成 A/B 按 `siteId` 的设备授权与冷启动恢复；A 的会话批准 B 的设备返回 403，B 的设备令牌不能访问 A。桌面一次只显示并使用当前选中站点的凭据，另一站凭据是可恢复的持久化状态，不是网页的同 Cookie 双活动会话。
-- 两站「账号设置」分别显示真实 `status`、`plan`、模型数量、剩余额度和该站点的 `/console`、`/console/topup` 链接；刷新和重新登录后不串站。模型为空时显示「当前没有可用模型」。
-- 刷新锁：在真实浏览器里用当次会话的一次性 `fetch` 拦截让 `settings/get` 失败、并把 `account/entitlement` 延迟 4 秒（未写入仓库），观察到「重新读取」在权益请求结束前保持禁用、连续点击 3 次只产生 1 次权益请求，权益请求本身仍打到真实服务端并正常渲染。该拦截只存在于这一次浏览器会话，不是 mock 上游接口。
-- 默认官方 `/api/user/login/2fa` 完成验证；显式配置 `/verify` 的站点只走 `/verify`，没有自动回退，未配置的另一站仍走 `/2fa`。
-- 单站停机时 `sites/list` 中该站 `available: false`、`options: null`，另一站仍可正常登录；该站权益请求返回 503。
-- 设备授权生命周期（终审修复轮，隔离数据目录 + 两个真实 NewAPI）：设备确认并领取令牌后，只把该授权记录的 `expiresAt` 在隔离库中改为过去（人工只调整挑战期限，未 mock 接口），再由另一站点发起真实 `device/start`；原设备 `GET /auth/me` 与 `projects/list` 仍 200，授权记录保持 `consumed`。把该 `deviceSessions.expiresAt` 改为过去后设备 401 且会话被清，下一次 `device/start` 时授权记录被清。容量 SQL 改为只统计 `state='pending' AND expiresAt>now` 已由复审代码确认；**没有**执行“1000 个有效 pending 触发 429”的规模压测，不能据此声称已验证该上限。
-- 慢退出（终审修复轮，真实页面 + `docker pause` 隔离 NewAPI）：暂停上游后点击退出，期间不出现登录页；恢复后退出完成并如实提示「本站已退出，账号站点暂未确认退出」。本轮只验证到“退出完成后回到登录页、再登录 B 成功”，**没有**在同一时序里观测“B 登录之后 A 的迟到退出响应到达”这一跨步后果。锁覆盖请求与结果（`runCookieChange` 内），`clearUser()`/`accept()` 在锁返回后执行，界面更新不属于锁区间。另以真实 HTTP 验证：Cookie 已是 B 而预期身份仍是 A 时 `POST /auth/logout` 返回 409、不下发清 Cookie 头、B 会话仍 200。
-- 多标签页共享 Cookie（终审修复轮，同一浏览器上下文两个标签页）：两页都在 A 时，在标签页 1 退出并登录 B，标签页 2 同步为 B，不再展示 A 的界面；用带 A 预期身份的旧请求写 B 会被 409 拒绝（`x-coda-identity: mismatch`），B 不产生错位项目；正常 B 写请求 201。
-- 普通 401 无 Cookie 副作用（复审修复轮，真实 HTTP）：无 session 的 `GET /auth/me` 与伪造 session Cookie 的请求返回 401，响应**不含** `Set-Cookie`；密码错误的公开 `POST /auth/login` 同样 401 且不含 `Set-Cookie`，之后的 `GET /auth/me` 仍按现有会话返回 200。持有真实 flow Cookie 时该 401 之后仍可用同一 flow 完成 `POST /auth/verify` 得到 200。显式 `POST /auth/logout` 仍下发两条清 Cookie 头且会话随后 401。
-- 普通双标签页 2FA（复审修复轮，真实浏览器 + 真实 NewAPI，隔离库手工写入 TOTP secret）：页 1 用密码登录拿到 `challenge`，页 1 用真实 TOTP 完成 `POST /api/user/login/2fa` 登录成功。页 1 提交的流量确认 flow Cookie 未被另一页的 401 清掉（响应 `cleared:false`）。
-- **更正**：该轮记录的“页 2 收到 `unchanged`/`identity(B)` 事件”与当时的代码不一致（challenge 与退出当时实际广播 `signedOut`），且只覆盖了单次顺序转换，没有覆盖两页同时提交与晚到旧通知。这些结论不再作为证据，见下方第三轮。
-- 失败/注册/站点恢复不串状态（复审修复轮）：错误密码登录返回 401 后，其他标签页的既有会话仍 200；注册（公开路径）返回 201 且既有会话不变；站点恢复后登录页手动刷新即可重新选择。
-
-简化架构轮（第三轮，隔离数据目录 + 两个真实 NewAPI，另起 5193 端口）：
-
-- 退出无响应：停止 SaaS 后点击退出（请求未到达服务端），发起页整页重载后按真实 Cookie 恢复为已登录用户，其他标签页同样按真实 Cookie 恢复；没有出现“一页工作台、一页登录页”的分裂，也没有伪报退出成功。恢复 SaaS 后两页一致。
-- 并发转换：页 1 用正确密码登录、响应已返回 200 但延迟 5 秒交付，期间同上下文广播 `transition`；页 1 的登录结果未被丢弃，最终按真实 Cookie 显示该用户（同一场景在旧构建上会停在登录页而 Cookie 已属于该用户）。
-- 普通双标签页 2FA：页 1 拿到 challenge，页 2 收到 `changed` 后重载、flow Cookie 未被清除；页 1 用真实 TOTP 完成登录，页 2 重载后为同一身份。
-- 边界：错误预期身份写 409、正常写 201、B 读 A 素材/任务 404；普通 401 与密码错误登录均无 `Set-Cookie`；显式退出下发两条清 Cookie 头；身份不符的退出 409 且会话仍 200；保存 `dark` 主题后重载，页面主题为 `dark`。
-- 写请求缺少 `x-coda-user` 返回 409；身份一致时写请求 201、读请求 200；读请求带错身份 409。Bearer 设备路径不受该头影响。桌面设备全链路（本机客户端）本轮未重跑，只验证了服务端设备令牌的 `me`/`projects` 行为。
-- 登录页「刷新站点列表」在站点停机→恢复后，同一页面手动刷新即恢复可选，无需整页刷新。
-- 注册流程「发送注册验证码」：在隔离 NewAPI 容器临时打开邮件验证后，失败响应后密码输入仍保留（修复前同场景密码被清空）；`emailVerification` 默认关闭，其他站点未启用该功能。
-
-恢复顺序修复轮（第四轮，隔离数据目录 + 控制方提供的真实 NewAPI `3121/3122`，自起 5195 端口）：
-
-- 排队丢表单（N8）：前一页先持锁且其登录响应延迟交付，后一页在其锁内提交 2FA 账号并排队。旧构建下后一页被补偿重载、challenge 表单丢失（数据库遗留 1 条未使用的 `loginFlows`，页面显示前一页用户）；修复后同场景保留 challenge，并用真实 TOTP 完成 `POST /api/user/login/2fa` 登录，前一页重载后为同一身份。
-- 失联计时器（N9）：一页用真实原生锁执行真实请求并保持 50 秒，另一页在该页取得锁后广播 `transition` 后不再发 `changed`。45 秒到期时持锁页没有被 reload（页面内变量仍在），锁在 50 秒后正常释放；该观察的局限见下方「仅代码分支确认」。
-- 恢复提示（N7）：写入恢复提示后整页重载，`/auth/me` 200（身份有效）时 `[role=alert]` 仍显示该提示（旧构建的 `authenticated()` 会清空它）；未登录时同样保留。恢复本身失败时的合并文案只有代码确认。
-- 回归：普通双页 2FA 可用且 flow Cookie 未被另一页清除；错误预期身份写 409、正常写 201、B 读 A 素材/任务 404；普通 401 无 `Set-Cookie`、显式退出仍清两条、身份不符的退出 409 且会话仍 200。
-
-启动身份读取配对修复轮（第六轮，隔离数据目录 + 真实 NewAPI `3121/3122`，自起 5199 端口）：
-
-- N12：旧实现在 `navigator.locks.request()` 返回后、外层 `finally` 里才读完成水位。用页面内包层拉长“锁已释放、收尾未执行”的窗口，并让另一页在该窗口内完成真实登录后，修复前页面 `/auth/me` 已随 Cookie 变为 200（用户 `n10x`）却停在登录表单，`localStorage` 水位为 `1`；修复后同场景恢复正常工作台。该窗口是人为拉长的，不能据此认为自然时序下已稳定复现。
-- 回归：写请求缺 `x-coda-user` 409 / 正确头 201 / 错位头 409、B 站会话读 A 站项目 404、普通 401 无 `Set-Cookie`、显式退出两条清 Cookie、身份不符退出 409 且会话仍 200、普通 2FA 用真实 TOTP 完成、另一页持锁 6 秒期间本页 `/auth/me` 在锁释放后才发出。
-
-**仅代码分支确认（无专项实测）**：
-
-- `quota: null` 时页面显示「站点未提供额度信息」：NewAPI `/api/user/self` 始终返回 `quota`，本轮无法在不改上游的前提下制造该响应，文案未在真实页面观察到。
-- 慢 2FA 响应跨切换：本轮验证了普通 2FA 的跨标签页流程，但没有制造慢 2FA 响应复测。
-- 失联计时器的完整分支：第四轮的验证是“真实原生锁 + 真实 45 秒等待”，但当时广播的消息不含合法 revision，且未经过 `runCookieChange()`，所以不能证明计时器真的进入了 `applyResult()`（消息可能被修订号比较忽略）。本轮仍未构造“经过包装入口的慢请求 + 真实 45 秒计时器”场景，相关结论只到代码路径。
-- 新页面在转换进行中打开：本轮用真实慢登录（上游暂停）验证了 `boot` 的读锁会等待在途写锁，但未构造“上一轮 changed 触发 reload 后立即进入下一轮”的精确窗口。
-- 1000 个未过期 `pending` 触发 429 的容量上限未做规模压测。
-- 两页真正同一毫秒的极端并发未逐次命中；本轮用“先持锁 + 响应延迟交付 + 同上下文通知”覆盖了排队与会话转换交叠。
-
-**该身份专项未验证**：Windows/Intel、正式安装包签名与公证、真实 Cloudflare R2/AWS、真实 Turnstile、站点登录 OAuth、慢 2FA 响应的专项复测，以及真实付费模型调用。音乐伙伴 OAuth 的隔离验证范围见上文「音乐伙伴部署」。
 
 ## 当前容量与运维边界
 

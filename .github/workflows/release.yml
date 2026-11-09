@@ -1,5 +1,7 @@
 name: Release Coda Bot
 run-name: Release Coda Bot ${{ github.event_name == 'push' && github.ref_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) }}
+# CI 链路：在 GitHub 托管运行器上构建并启动检查所选平台，再统一交给 publishRelease.ts 发布。
+# 自构建链路（selfBuild.ts）走同一个发布脚本，两条链路的版本闸门、校验和、说明与 latest 规则一致。
 
 on:
   workflow_dispatch:
@@ -44,244 +46,48 @@ jobs:
       MACOS_NOTARIZATION_KEY_BASE64: ${{ secrets.MACOS_NOTARIZATION_KEY_BASE64 }}
 
   release:
-    name: 发布 GitHub Release
+    name: 发布 GitHub Release 与更新源
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     permissions:
       contents: write
+      issues: write # 说明缺中英文时在提醒 issue 留言
     steps:
-      - name: 校验更新源发布配置
-        env:
-          signingKey: ${{ secrets.CODA_UPDATE_SIGNING_KEY }}
-          publicKeys: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
-          s3Endpoint: ${{ vars.CODA_UPDATE_S3_ENDPOINT }}
-          s3Target: ${{ vars.CODA_UPDATE_S3_TARGET }}
-          s3AccessKeyId: ${{ secrets.CODA_UPDATE_S3_ACCESS_KEY_ID }}
-          s3SecretAccessKey: ${{ secrets.CODA_UPDATE_S3_SECRET_ACCESS_KEY }}
-          mirrorRepository: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
-          mirrorToken: ${{ secrets.CODA_UPDATE_GITHUB_TOKEN }}
-        run: |
-          # 发布前统一检查签名与主源配置，避免只发出一半。
-          missing=""
-          for name in signingKey publicKeys s3Endpoint s3Target s3AccessKeyId s3SecretAccessKey; do
-            [ -n "${!name}" ] || missing="$missing $name"
-          done
-          if [ -n "$mirrorRepository" ] && [ -z "$mirrorToken" ]; then missing="$missing mirrorToken"; fi
-          if [ -n "$missing" ]; then echo "::error::缺少更新源发布配置：$missing（变量与 Secret 名称见 docs/development.md）"; exit 1; fi
-          case "$s3Target" in s3://*) ;; *) echo "::error::CODA_UPDATE_S3_TARGET 须为 s3://<桶>/<目录>"; exit 1 ;; esac
-          if [ -z "$mirrorRepository" ]; then echo "::warning::未配置 CODA_UPDATE_GITHUB_REPOSITORY，本次不发布 GitHub 备源。"; fi
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.build.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - name: 校验已有版本标签
-        env:
-          GH_TOKEN: ${{ github.token }}
-          releaseVersion: ${{ needs.build.outputs.version }}
-          buildCommit: ${{ needs.build.outputs.commit }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: 安装发布脚本依赖
+        # ACT: 发布只需工作区源码与 Node 内置模块，跳过依赖安装脚本。
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: 安装 rclone
         run: |
-          node --input-type=module <<'JS'
-          const tag = `refs/tags/v${process.env.releaseVersion}`;
-          const api = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}`;
-          const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json" };
-          let response = await fetch(`${api}/git/ref/tags/v${process.env.releaseVersion}`, {
-            headers,
-            signal: AbortSignal.timeout(30000),
-          });
-          if (response.status !== 404) {
-            if (!response.ok) throw new Error(`读取版本标签失败（HTTP ${response.status}）`);
-            let { object } = await response.json();
-            while (object.type === "tag") {
-              response = await fetch(`${api}/git/tags/${object.sha}`, { headers, signal: AbortSignal.timeout(30000) });
-              if (!response.ok) throw new Error(`解析版本标签失败（HTTP ${response.status}）`);
-              ({ object } = await response.json());
-            }
-            if (object.type !== "commit" || object.sha !== process.env.buildCommit) throw new Error(`${tag} 与构建提交不一致，请使用新版本号或选择该标签对应的代码。`);
-          }
-          JS
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rclone
       - name: 下载各平台产物
         uses: actions/download-artifact@v8
         with:
           pattern: coda-${{ needs.build.outputs.version }}-*
           path: artifacts
-          merge-multiple: true
-      - name: 校验安装包并生成发布说明
+      - name: 签名、上传并发布
         env:
           GH_TOKEN: ${{ github.token }}
-          releaseVersion: ${{ needs.build.outputs.version }}
-          buildCommit: ${{ needs.build.outputs.commit }}
-          buildTargets: ${{ needs.build.outputs.targets }}
-        run: |
-          node --input-type=module <<'JS'
-          import { execFileSync } from "node:child_process";
-          import { readdirSync, writeFileSync } from "node:fs";
-
-          const files = readdirSync("artifacts");
-          const version = process.env.releaseVersion;
-          const targets = process.env.buildTargets.split(",");
-          // 每个平台按安装包识别：本次只校验所选平台，并据此找各平台的上一版。
-          const installers = {
-            windowsX64: { label: "Windows", current: name => name === `coda-${version}-Setup.exe`, any: name => name.endsWith("-Setup.exe") },
-            macArm64: { label: "macOS ARM64", current: name => name === "macos-arm64-CodaBot.dmg", any: name => name.endsWith(".dmg") },
-            linuxX64: { label: "Linux x64", current: name => name === `coda-${version}-linux-x64.deb`, any: name => name.endsWith(".deb") },
-            androidArm64: { label: "Android ARM64", current: name => name === `coda-${version}-android-arm64.apk`, any: name => name.endsWith(".apk") },
-          };
-          for (const target of targets) {
-            const { label, current } = installers[target];
-            const count = files.filter(current).length;
-            if (count !== 1) throw new Error(`${label} 安装包数量应为 1，实际为 ${count}`);
-          }
-
-          const stripEmoji = text =>
-            text.replace(/[\p{Extended_Pictographic}️‍]/gu, "").replace(/[ \t]{2,}/g, " ").trim();
-          const git = (...args) =>
-            execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-
-          let previousRef = "";
-          const currentTag = `v${version}`;
-          try {
-            const api = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/releases?per_page=100`;
-            const response = await fetch(api, {
-              headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json" },
-              signal: AbortSignal.timeout(30000),
-            });
-            if (response.ok) {
-              const releases = (await response.json()).filter(item => !item.draft && item.tag_name && item.tag_name !== currentTag);
-              // 说明从所选平台中最早的上一版算起，单平台发布也不漏掉该平台没发过的改动。
-              const previous = targets
-                .map(target => releases.find(item => item.assets?.some(asset => installers[target].any(asset.name))))
-                .filter(Boolean)
-                .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0];
-              if (previous) previousRef = git("rev-list", "-n", "1", previous.tag_name);
-            }
-          } catch {}
-          if (!previousRef) {
-            try {
-              previousRef = git("describe", "--tags", "--abbrev=0", `${process.env.buildCommit}^`);
-            } catch {}
-            const bumpCommit = git(
-              "log",
-              `${process.env.buildCommit}^`,
-              "--grep=^chore.*推进版本至",
-              "-n",
-              "1",
-              "--format=%H",
-            );
-            if (bumpCommit) {
-              if (!previousRef) {
-                previousRef = bumpCommit;
-              } else {
-                try {
-                  git("merge-base", "--is-ancestor", previousRef, bumpCommit);
-                  previousRef = bumpCommit;
-                } catch {}
-              }
-            }
-          }
-
-          const range = previousRef ? `${previousRef}..${process.env.buildCommit}` : process.env.buildCommit;
-          const subjects = git("log", "--no-merges", "--reverse", "--format=%s", range)
-            .split("\n")
-            .map(stripEmoji)
-            .filter(Boolean);
-
-          const features = [];
-          const fixes = [];
-          const fallbacks = [];
-          for (const raw of subjects) {
-            const bumpTail = /^chore(?:\([^)]*\))?:\s*推进版本至\s+\S+(?:\s*并(.+))?$/i.exec(raw);
-            if (bumpTail) {
-              if (bumpTail[1]) fallbacks.push(bumpTail[1].trim());
-              continue;
-            }
-            const match = /^([a-z]+)(?:\([^)]*\))?!?:\s*(.+)$/i.exec(raw);
-            const type = match ? match[1].toLowerCase() : "feat";
-            const text = (match ? match[2] : raw).trim();
-            if (!text || type === "docs" || type === "test") continue;
-            if (type === "fix") fixes.push(text);
-            else if (type === "feat" || type === "perf" || type === "refactor") features.push(text);
-            else fallbacks.push(text);
-          }
-          if (!features.length && !fixes.length) features.push(...fallbacks);
-
-          const lines = [`## ${version}`];
-          if (features.length) {
-            lines.push("", "### Features", ...features.map(item => `- ${item}`));
-          }
-          if (fixes.length) {
-            lines.push("", "### Bug Fixes", ...fixes.map(item => `- ${item}`));
-          }
-          lines.push("");
-          writeFileSync("releaseBody.md", lines.join("\n"));
-          JS
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - name: 安装签名脚本依赖
-        # ACT: 签名只需工作区源码与 Node 内置模块，跳过依赖安装脚本。
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: 签名更新清单
-        env:
           CODA_UPDATE_SIGNING_KEY: ${{ secrets.CODA_UPDATE_SIGNING_KEY }}
           CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
-        run: |
-          # 只发 Android 时没有桌面更新清单，无需签名。
-          if compgen -G "artifacts/*-update.json" > /dev/null; then bun run sign:update artifacts; else echo "本次无桌面更新清单，跳过签名"; fi
-      - name: 发布安装包到 GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: v${{ needs.build.outputs.version }}
-          target_commitish: ${{ needs.build.outputs.commit }}
-          name: Coda Bot v${{ needs.build.outputs.version }}
-          prerelease: ${{ contains(needs.build.outputs.version, '-') }}
-          # 只发部分平台时不设为 latest，避免最新发布页缺少其他平台的安装包。
-          make_latest: ${{ !contains(needs.build.outputs.version, '-') && needs.build.outputs.complete == 'true' && 'true' || 'false' }}
-          body_path: releaseBody.md
-          generate_release_notes: false
-          fail_on_unmatched_files: true
-          files: |
-            ${{ contains(needs.build.outputs.targets, 'windowsX64') && 'artifacts/*.exe' || '' }}
-            ${{ contains(needs.build.outputs.targets, 'macArm64') && 'artifacts/*.dmg' || '' }}
-            ${{ contains(needs.build.outputs.targets, 'linuxX64') && 'artifacts/*.deb' || '' }}
-            ${{ contains(needs.build.outputs.targets, 'androidArm64') && 'artifacts/*.apk' || '' }}
-      - name: 发布到主更新源
-        timeout-minutes: 60
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CODA_UPDATE_S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CODA_UPDATE_S3_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          # R2 不支持 AWS CLI 新版默认附加的校验和头。
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          s3Endpoint: ${{ vars.CODA_UPDATE_S3_ENDPOINT }}
-          s3Target: ${{ vars.CODA_UPDATE_S3_TARGET }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          upload() { aws s3 cp "artifacts/$1" "${s3Target%/}/$1" --endpoint-url "$s3Endpoint" --cache-control "$2" --only-show-errors; }
-          # 产物只含本次所选平台；文件名带平台前缀，未选平台的清单与补丁链保持不变。
-          # 先传安装包、完整包与补丁，再传签名，最后切换清单；旧补丁保留供多跳升级。
-          for path in artifacts/*; do
-            name="${path##*/}"
-            case "$name" in *-update.json|*-update.sig.json) ;; *) upload "$name" no-cache ;; esac
-          done
-          for path in artifacts/*-update.sig.json; do upload "${path##*/}" no-store; done
-          for path in artifacts/*-update.json; do upload "${path##*/}" no-store; done
-          echo "主更新源已发布 $(ls artifacts | wc -l) 个文件"
-      - name: 发布到 GitHub 备源
-        if: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY != '' }}
-        timeout-minutes: 60
-        env:
-          GH_TOKEN: ${{ secrets.CODA_UPDATE_GITHUB_TOKEN }}
-          mirrorRepository: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
-          releaseVersion: ${{ needs.build.outputs.version }}
-          complete: ${{ needs.build.outputs.complete }}
-        run: |
-          set -euo pipefail
-          # ACT: 备源经 releases/latest/download 只能指向一个发布，部分平台发布会让其他平台读不到清单，
-          # 因此只同步全平台版本；以后需要时改为每个平台一个固定标签。
-          if [ "$complete" != "true" ]; then echo "::warning::本次只发布部分平台，GitHub 备源不更新。"; exit 0; fi
-          # 先建草稿上传全部文件，再一次性设为 latest，客户端不会读到缺文件的发布。
-          gh release create "v$releaseVersion" artifacts/* --repo "$mirrorRepository" --title "Coda Bot v$releaseVersion" --notes-file releaseBody.md --draft
-          gh release edit "v$releaseVersion" --repo "$mirrorRepository" --draft=false --latest
+          CODA_DESKTOP_UPDATE_URL: ${{ vars.CODA_DESKTOP_UPDATE_URL }}
+          CODA_UPDATE_S3_ENDPOINT: ${{ vars.CODA_UPDATE_S3_ENDPOINT }}
+          CODA_UPDATE_S3_TARGET: ${{ vars.CODA_UPDATE_S3_TARGET }}
+          CODA_UPDATE_S3_ACCESS_KEY_ID: ${{ secrets.CODA_UPDATE_S3_ACCESS_KEY_ID }}
+          CODA_UPDATE_S3_SECRET_ACCESS_KEY: ${{ secrets.CODA_UPDATE_S3_SECRET_ACCESS_KEY }}
+          CODA_UPDATE_GITHUB_REPOSITORY: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
+          CODA_UPDATE_GITHUB_TOKEN: ${{ secrets.CODA_UPDATE_GITHUB_TOKEN }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: >-
+          bun apps/desktop/shell/scripts/publishRelease.ts
+          "${{ needs.build.outputs.version }}" "${{ needs.build.outputs.targets }}"
+          --source ci --artifacts artifacts --commit "${{ needs.build.outputs.commit }}"

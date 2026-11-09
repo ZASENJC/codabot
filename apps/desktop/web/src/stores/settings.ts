@@ -7,7 +7,8 @@ import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isSh
 import { normalizeNodeMenu, type StoredNodeMenuItem } from "@coda/contracts/nodeMenu";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { readAccount, selectedSite } from "@/lib/cloudClient";
-import { hostCapabilities } from "@/lib/host";
+import { hostCapabilities, isWeb } from "@/lib/host";
+import { sessionUser } from "@/lib/webSession";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
 import "element-plus/es/components/message/style/css";
@@ -219,14 +220,32 @@ if (typeof window !== "undefined") {
   window.addEventListener("coda:account-authenticated", () => { void refreshAiModels().catch(() => {}); });
 }
 
+// 线上 Web 未登录时设置（模式选择、主题等）只存在本浏览器，登录后改用账号下的设置。
+const guestSettingsKey = "coda.guestSettings";
+const isGuest = () => isWeb && !sessionUser();
+function readGuestSettings(): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(guestSettingsKey) ?? "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  } catch { return {}; }
+}
+
 export async function loadSettings() {
   if (settingsReady) return;
+  if (isGuest()) {
+    settings.value = readGuestSettings();
+    await nextTick();
+    settingsReady = true;
+    return;
+  }
   const { data } = await axios.get("/api/settings/get", { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
   if (settingsReady) return;
   if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) {
     throw new Error("读取设置失败");
   }
-  settings.value = data.data;
+  // 登录前在本浏览器选过的模式带入账号设置，登录跳转回来不再重复分屏。
+  const guestMode = readGuestSettings().botModeChoice;
+  settings.value = data.data.botModeChoice || !guestMode ? data.data : { ...data.data, botModeChoice: guestMode };
   // 等初始化引发的监听执行完，再允许自动保存。
   await nextTick();
   settingsReady = true;
@@ -237,6 +256,17 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
   const saving = saveQueue.then(async () => {
     const patch = update?.(settings.value);
     if (update && !patch) return false;
+    if (isGuest()) {
+      const next = { ...settings.value, ...patch };
+      try { localStorage.setItem(guestSettingsKey, JSON.stringify(next)); }
+      catch { throw new Error("当前浏览器禁止本地存储，设置无法保存"); }
+      if (patch) {
+        applyingSettings = true;
+        try { settings.value = next; }
+        finally { applyingSettings = false; }
+      }
+      return true;
+    }
     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
     const { data } = await axios.put<{ code: number; data: { nodeMenu?: StoredNodeMenuItem[] | null } | null }>(
       "/api/settings/save", { settings: { ...settings.value, ...patch } }, { headers: { "x-coda-workspace": "1" } },

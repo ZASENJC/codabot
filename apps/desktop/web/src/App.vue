@@ -20,6 +20,7 @@
     </transition>
     <div v-if="isMacWindow" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
     <ffmpegRequired v-if="hostCapabilities.ffmpeg" />
+    <webLogin v-if="isWeb" />
     <updateBox
       v-if="updateBoxBuild && !installFailure"
       v-model="updateBoxVisible"
@@ -63,7 +64,7 @@ import { useRoute } from "vue-router";
 import { elementLocales } from "@coda/i18n/elementPlus";
 import { locale } from "@coda/i18n/vue";
 import type { updateSnapshot } from "@coda/contracts/desktop";
-import { hostCapabilities } from "@/lib/host";
+import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile, isDesktop, isMacWindow } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
@@ -81,6 +82,7 @@ const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitc
 const modeChooser = defineAsyncComponent(() => import("@/components/bot/modeChooser.vue"));
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
+const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
 if (hostCapabilities.mcp) useMcpControl();
 
 // 本设备还没选过模式时，先左右分屏选模式。

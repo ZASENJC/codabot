@@ -6,7 +6,7 @@
 
 四层架构依次为：**登录鉴权与站内计费层 → 本项目固定通用端口层（`fixedCanonicalPorts`） → 独立兼容层模块 `@coda/providers/compat` → 上游官方端口层（`officialEndpointRegistry`）**。兼容层负责上游地址解析、请求结构转换、上游鉴权注入、响应校验、状态映射和产物归一，不负责用户身份会话、站点扣费账本、S3 素材持久化或工作台节点 UI。
 
-- **在线双站点模式（`mode: "site"`）**：兼容层内置固定双站点默认 `baseUrl`（`siteA` 默认 `https://aitreez.com`，`siteB` 默认 `https://site-b.aitreez.com`，支持 `CODA_SITE_A_ORIGIN` / `CODA_SITE_B_ORIGIN` 覆盖）。Web 端承担 SSO 鉴权与轻量工作台职能；桌面端 APP 在本机进程内加密持有站点会话令牌，发起图片、视频、音频与音乐生成时直接由桌面端本机经 `@coda/providers/compat` 请求对应站点的 `baseUrl`，扣费完全按照用户所在站点内部结算，生成产物直接落盘到本地工作区 `assets/generated/` 与 `.coda.json`。
+- **在线模式（经 SSO 网关）**：桌面、工作台与 DSH 的在线生成一律调用 SSO `/v1` 网关（见 [Cloud SSO 规则](./cloudSso.md)），不持有站点会话或上游 Key，也不直连站点。网关与 SSO 复用兼容层的模型声明（`modelCatalogEntrySchema`）、请求校验与视频渠道适配，上游鉴权由网关注入；生成产物由桌面下载到本地工作区 `assets/generated/` 并登记 `.coda.json`。类型中保留的 `mode: "site"` 与 `defaultSiteBaseUrls` 目前没有调用方，不作为客户端直连站点的依据。
 - **离线自定义 Provider 模式（`mode: "custom"`，桌面端已开放）**：兼容层 `CompatAuthContext` 原生支持传入 `{ mode: "custom", baseUrl, apiKey, endpointStyle, vendor }`。桌面端在任何登录状态下（未登录、已登录、断网、网关故障）都可直接使用已启用的自定义供应商。模型目录先列账号模型，再追加全部自定义模型；自定义模型的目录标识为 `custom:<供应商 ID>:<上游模型 ID>`（`@coda/contracts/customModel`），与网关模型 ID 互不重叠，同名模型并列显示、互不顶替，选中即决定路由与计费来源，网关故障时不会静默切换。选中自定义模型时只读本机供应商配置，不读取账号会话、不请求网关，也不受工程绑定限制；发往供应商的请求使用上游模型 ID，界面与图标也只显示上游模型 ID。旧媒体任务记录的是上游模型 ID，凭任务保存的 `customProviderId` 恢复。图片、视频、语音与音乐统一走同一媒体提交与任务流程；音频模型带音乐能力档案（`@coda/music`）时按音乐任务执行，否则按语音处理。为让目录标识落在请求校验的 256 字符内，新增模型 ID 上限为 200 字符。
 
 「添加供应商」编辑器顶部推荐 Magpie 本地代理：「一键接入 Magpie」预填名称 `Magpie`、OpenAI 兼容协议与 `http://127.0.0.1:3425/v1`（Magpie 默认本机网关，免 Key，提供对话、图片、视频与语音接口），随即拉取并全选其模型，由用户确认保存；Magpie 未启动时给出提示。供应商未填 API Key 时，拉取模型列表、Agent 对话（OpenAI 兼容与 Anthropic Messages）与媒体请求都不带 `Authorization` / `x-api-key` 头；需要 Key 的上游会直接拒绝（如 HTTP 401），不会收到占位凭据。

@@ -21,10 +21,10 @@
 | 文件扩展 | 规范第 3–9 节 → [`packages/extScaffold/readme.md`](../packages/extScaffold/readme.md) → 参考 `packages/ext/txt` | `src/metadata.ts` 与 `viteConfig.ts` 的写法 |
 | 团队或技能 | 规范第 2、3、11 节 → [`packages/teamScaffold/readme.md`](../packages/teamScaffold/readme.md) 或 [`packages/skills/readme.md`](../packages/skills/readme.md) | `team.json`、`SKILL.md` frontmatter 的 `metadata.repository` 与 `metadata.license` |
 | Bot、Coda 对话、权限审查 | [`docs/botMode.md`](./botMode.md) → [`docs/memoryAndContext.md`](./memoryAndContext.md) → [`docs/corePluginBotArchitecture.md`](./corePluginBotArchitecture.md) | 工具注册与审查链路、上下文折叠、会话与例行任务 |
-| MCP 或对外工具暴露 | [`packages/mcp/README.md`](../packages/mcp/README.md) → `AGENTS.md`“工具化与 MCP” | 一份实现同时对接 Coda、Agent 与 MCP |
+| MCP 或对外工具暴露 | [`packages/mcp/readme.md`](../packages/mcp/readme.md) → `AGENTS.md`“工具化与 MCP” | 一份实现同时对接 Coda、Agent 与 MCP |
 | 桌面 Server 接口 | [`apps/desktop/server/readme.md`](../apps/desktop/server/readme.md) → `AGENTS.md`“Server” | 路由生成（`bun run routes`）、响应格式 |
 | 前端界面 | [`apps/desktop/web/readme.md`](../apps/desktop/web/readme.md) → [`docs/designSystem.md`](./designSystem.md) | 组件位置、设计 token 与交互规范 |
-| 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) → [`docs/siteApiWhitepaper.md`](./siteApiWhitepaper.md) | 三租户规则与上游协议；`docs/archive/` 只作历史参考 |
+| 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则与上游协议；`docs/archive/` 只作历史参考 |
 | 媒体生成与兼容层 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) → [`packages/providers/readme.md`](../packages/providers/readme.md) | 固定通用端口、未实测的付费调用不写成已通过 |
 | 线上 Web、跨端接力 | [`docs/moduleBoundaries.md`](./moduleBoundaries.md) → [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 双端组装边界、工程清单、对象存储 |
 | 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” → Windows 另看 [`docs/windowsFixLog.md`](./windowsFixLog.md) | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
@@ -54,5 +54,4 @@
 | --- | --- | --- |
 | 现行规则 | `AGENTS.md`、`docs/pluginSpecification.md`、`docs/cloudSso.md`、各脚手架 README | 按规则执行 |
 | 现状说明 | `docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、各包 README | 描述当前实现，与源码不符时以源码为准并更正 |
-| 目标设计 | `docs/videoSaasArchitecture.md`、`docs/siteApiWhitepaper.md` | 已确认的方向，不代表已实现 |
-| 历史记录 | `docs/versionCheckpoints.md`、`docs/windowsFixLog.md`、`docs/development.md` 中带日期的“记录”小节、`docs/archive/` | 只用来判断来龙去脉与回退位置，不作为现行规则 |
+| 历史记录 | `docs/versionCheckpoints.md`、`docs/windowsFixLog.md`、`docs/archive/`（含 `legacyRecords.md` 中移出的逐项实测记录） | 只用来判断来龙去脉与回退位置，不作为现行规则 |

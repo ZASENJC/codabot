@@ -65,6 +65,7 @@ import {
 } from "@tabler/icons-vue";
 import { useWorkspaceStore, type Project } from "@/stores/workspace";
 import { hostCapabilities, isWeb } from "@/lib/host";
+import { requireLogin, sessionUser } from "@/lib/webSession";
 import { forgetLocalDirectory, localDirectorySupported } from "@/lib/localDirectory";
 import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
 import { acquireLease } from "@/lib/projectLease";
@@ -205,7 +206,7 @@ onMounted(() => {
   void loadModules();
   // 接力页面或远端连接显示主机登记的项目；不能选择本地文件夹的浏览器（如手机）直接打开接力。
   if (isCloudRelay || isRemoteConnection) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
-  if (isWeb && !localDirectorySupported) accountMenu.value?.openConnect();
+  if (isWeb && !localDirectorySupported && sessionUser()) accountMenu.value?.openConnect();
   window.addEventListener("coda:modules-updated", refreshHomeModules);
   window.addEventListener("coda:plugin-installed", refreshHomeModules);
 });
@@ -252,7 +253,7 @@ async function enterWorkspace() {
 }
 
 async function openProject(project: Project) {
-  if (creating.value || opening.value) return;
+  if (creating.value || opening.value || !requireLogin()) return;
   opening.value = true;
   try {
     const directory = project.directory;
@@ -301,7 +302,7 @@ function removeProject(project: Project) {
 
 // 工作区必选；name 留空时项目名取工作区文件夹名称。
 async function createProject(name?: string) {
-  if (creating.value || opening.value) return;
+  if (creating.value || opening.value || !requireLogin()) return;
   const path = await relocationPicker.value?.chooseDirectory();
   if (!path || creating.value || opening.value || pageLifetime.signal.aborted) return;
   creating.value = true;
