@@ -221,6 +221,17 @@ jobs:
       - name: 构建 Linux 安装包及更新文件
         if: matrix.target == 'linuxX64'
         run: bun run release:desktop "$appVersion" "$releaseMode"
+      - name: 启动检查（Windows）
+        if: matrix.target == 'windowsX64'
+        shell: pwsh
+        env:
+          releaseDirectory: ${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}
+        run: bun apps/desktop/shell/scripts/smokeLaunch.ts "$env:releaseDirectory"
+      - name: 启动检查（Linux，只按 deb 依赖安装）
+        if: matrix.target == 'linuxX64'
+        run: |
+          docker run --rm -v "$PWD:/app:ro" -w /app "oven/bun:$(bun -e 'console.log(Bun.version)')" \
+            bash apps/desktop/shell/scripts/linuxSmoke.sh "$appVersion"
       - name: 准备 Android Bun、GeckoView 与构建依赖
         if: matrix.target == 'androidArm64'
         shell: pwsh
@@ -355,6 +366,9 @@ jobs:
             hdiutil detach "$mountDirectory"
             trap - EXIT
           done
+      - name: 启动检查（macOS）
+        if: runner.os == 'macOS'
+        run: bun apps/desktop/shell/scripts/smokeLaunch.ts "${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}"
       - name: 命名 Android 安装包
         if: matrix.target == 'androidArm64'
         shell: pwsh

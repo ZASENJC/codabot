@@ -94,9 +94,9 @@
 - **单仓单主线**：Windows、macOS、Linux、Android 共用 `dev` 一条主线，不建长期平台分支或平台专属仓库；平台改动用几天内合回的短期功能分支。依赖不兼容时换跨平台依赖、用 `optionalDependencies` + `os` 字段按平台安装，或打补丁（`patchedDependencies`），不为单个平台维护另一份锁文件。
 - **差异收口**：桌面外壳的平台差异按 `apps/desktop/shell/src/platform/<win32|darwin|linux>.ts` 组织，入口按 `process.platform` 选一次，业务只调用平台接口。Server 与 packages 只在系统交互处判断平台，并收在所属模块的单个函数里（能共用的放 `@coda/file` 或 `@coda/server-kit`）；前端只经 `@/lib/platform` 判断。已有散落分支改到该模块时顺带迁移。
 - **默认跨平台写法**：路径一律用 `node:path` 拼接与比较，不手拼分隔符，不假设大小写敏感；子进程用参数数组，不拼 shell 字符串；新依赖须能在 Windows x64、macOS arm64、Linux x64 上安装。
-- **Windows 验证**：本地测试机为 `ssh Windows 构建机`（Windows Server 2025，环境准备见文档）。改动涉及平台分支、原生辅助程序、安装器、打包脚本或新依赖时，在该机检出同一提交，显式运行 `bun install --frozen-lockfile`、`bun run typecheck` 与 Windows 构建，如实报告结果。不在 CI 中新增自动检查入口。
-- **更新链路按平台独立**：R2 主源 `coda-updates/desktop` 内各平台只读写自己的 `stable-<平台>-<架构>-*` 文件，补丁基线也按平台读取；只发部分平台时未选平台的更新文件不动，版本号仍全仓唯一递增，该发布不设为 GitHub latest，也不同步 GitHub 备源。
-- **自构建链路发布**：用户要求“使用自构建链路构建并发布”时不走 GitHub Actions：macOS 与 Android 本机构建，Windows 在 `ssh Windows 构建机`，Linux 在 `ssh Linux 构建机` 的原生 amd64 容器（`apps/desktop/shell/scripts/linuxRelease.sh`，不得在本机 Rosetta 模拟构建）；产物拉回本机由 `apps/desktop/shell/scripts/releaseLocal.ts` 签名、上传 R2 并建 GitHub Release。Release 只带安装包，`stable-*` 更新文件只进 R2。步骤见 `docs/development.md`「自构建链路发布」。
+- **Windows 验证**：本地测试机为 `ssh Windows 构建机`（Windows Server 2025，环境准备见文档）。改动涉及平台分支、原生辅助程序、安装器、打包脚本或新依赖时，在该机检出同一提交，显式运行 `bun install --frozen-lockfile`、`bun run typecheck` 与 Windows 构建，如实报告结果。不在 CI 中新增自动检查入口；唯一例外是用户要求的发布前启动检查（`smokeLaunch.ts`），只在发布构建中运行，不扩展为测试。
+- **更新链路按平台独立**：同一 R2 主源目录（`coda-updates/desktop`）内，各平台只读写自己前缀 `stable-<平台>-<架构>-*` 的清单、签名、完整包与补丁，补丁基线也按平台读取；发布可只选部分平台，未选平台的更新文件保持不动。版本号仍全仓唯一且递增，未参与的平台直接跳过该版本；部分平台的发布不设为 GitHub latest，也不同步 GitHub 备源。
+- **两条发布链路，一个发布脚本**：CI 链路全部在 GitHub 托管运行器构建（`.github/workflows/release.yml`）；自构建链路由 `apps/desktop/shell/scripts/selfBuild.ts` 编排，macOS 与 Android 在本机，Windows 在 `ssh Windows 构建机`，Linux 在 `ssh Linux 构建机` 的原生 amd64 容器（不得在本机 Rosetta 模拟构建）。用户要求“使用自构建链路构建并发布”时直接走自构建链路。两条链路都只经 `publishRelease.ts` 发布，不另写发布逻辑：每个平台先启动检查；线上清单已是更高版本时停止；草稿 Release 带安装包与 `SHA256SUMS`，R2 传完才公开；latest 只给最高的全平台正式版；说明由 DeepSeek 写中英文，失败时照常发布、标记待补并在提醒 issue 留言。Release 只带安装包与 `SHA256SUMS`，`stable-*` 更新文件只进 R2。步骤见 `docs/development.md`「两条发布链路」。
 
 ## 本地测试与桌面落地
 
