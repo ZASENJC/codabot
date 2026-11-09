@@ -2,7 +2,7 @@
   <span
     ref="root"
     class="botAvatar"
-    :class="{ group: faces.length > 1, neutral: neutral && !avatar, follow }"
+    :class="{ group: faces.length > 1, follow }"
     :style="{ '--avatarSize': typeof size === 'number' ? `${size}px` : size, '--gazeX': gaze.x, '--gazeY': gaze.y }"
     aria-hidden="true">
     <span
@@ -10,8 +10,8 @@
       :key="face.file"
       class="face"
       :class="{ portrait: face.portrait }"
-      :data-shape="face.portrait ? undefined : neutral ? 1 : face.shape"
-      :style="(neutral && !avatar) || face.portrait ? undefined : { background: `var(--uiNode${face.color}Mid)` }">
+      :data-shape="face.portrait ? undefined : face.shape"
+      :style="face.portrait ? undefined : { background: `var(--uiNode${face.color}Mid)` }">
       <img v-if="face.portrait" :src="face.portrait" alt="" draggable="false" />
       <span v-else class="eyes"><i /><i /></span>
     </span>
@@ -35,13 +35,13 @@ function portraitOf(file: string) {
   return bot?.isDefault ? defaultAvatar : bot?.avatar ? portraits[bot.avatar] : undefined;
 }
 
-// 单个 bot 是一张有眼睛的色块或形象头像；群聊叠放前三位成员（各用各的头像）。neutral 为还没有名字的空白头像；follow 时色块的眼睛跟着指针并偶尔眨眼。
+// 单个 bot 是一张有眼睛的色块或形象头像；群聊叠放前三位成员（各用各的头像）。neutral 为还没有具体 Coda 时的默认形象（与默认 Coda 同一张 Q 版头像，自带眨眼）；follow 时色块的眼睛跟着指针并偶尔眨眼。
 // size 可以是像素数，也可以是 CSS 长度（例如随断点变化的变量）。
 const { file = "", avatar, members, size = 40, neutral = false, follow = false } = defineProps<{
   file?: string; avatar?: string; members?: string[]; size?: number | string; neutral?: boolean; follow?: boolean;
 }>();
 const faces = computed(() => (members?.length ? members.slice(0, 3) : [file]).map(item => ({
-  file: item, portrait: avatar ? portraits[avatar] : neutral ? undefined : portraitOf(item), ...botLook(item),
+  file: item, portrait: avatar ? portraits[avatar] : neutral ? defaultAvatar : portraitOf(item), ...botLook(item),
 })));
 const root = ref<HTMLElement>();
 const gaze = reactive({ x: 0, y: 0 });
@@ -130,12 +130,6 @@ onBeforeUnmount(() => {
       transform-origin: 38% 100%;
       pointer-events: none;
     }
-  }
-
-  &.neutral .face {
-    background: var(--uiTextPrimary);
-
-    i { background: var(--uiBgCanvas); }
   }
 
   &.follow .face i { animation: blink 5.2s var(--uiEaseStandard) infinite; }
