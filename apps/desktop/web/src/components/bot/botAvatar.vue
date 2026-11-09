@@ -163,11 +163,6 @@ onBeforeUnmount(() => {
       pointer-events: none;
     }
 
-    .eye > * {
-      opacity: 0;
-      transition: opacity var(--uiDurationBase) var(--uiEaseStandard);
-    }
-
     .open {
       fill: var(--uiOnNodeSolid);
       transform-box: fill-box;
@@ -185,6 +180,12 @@ onBeforeUnmount(() => {
   }
 
   // 表情：平静与沉思睁眼（沉思眼睛略收窄、偏向一侧），微笑弯成上弧，睡觉闭成下弧。
+  // 默认隐藏三种眼形的规则放在这一层（不嵌进 .face.portrait），选择器权重低于下面按表情显示的规则。
+  .eye > * {
+    opacity: 0;
+    transition: opacity var(--uiDurationBase) var(--uiEaseStandard);
+  }
+
   &[data-mood="calm"] .open, &[data-mood="think"] .open { opacity: 1; }
   &[data-mood="think"] .open { transform: scaleY(0.82); }
   &[data-mood="think"] .gaze { transform: translate(5px, -3px); }
