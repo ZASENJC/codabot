@@ -14,7 +14,7 @@ const result = await Bun.build({
 if (!result.success) throw new AggregateError(result.logs, "MCP 构建失败");
 await mkdir(output, { recursive: true });
 await cp(resolve(packageRoot, "skills"), resolve(output, "skills"), { recursive: true });
-await cp(resolve(packageRoot, "README.md"), resolve(output, "README.md"));
+await cp(resolve(packageRoot, "readme.md"), resolve(output, "README.md"));
 await cp(resolve(packageRoot, "src/skill.d.ts"), resolve(output, "skill.d.ts"));
 await writeFile(resolve(output, "package.json"), JSON.stringify({
   name: "@coda/mcp",

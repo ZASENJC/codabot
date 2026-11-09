@@ -13,6 +13,7 @@ test-results/
 /apps/desktop/updateServer/releases/
 /.hutch/
 /.cottontail-tmp/
+/.build/
 coverage/
 *.tsbuildinfo
 *.log
