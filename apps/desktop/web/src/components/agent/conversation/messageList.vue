@@ -116,7 +116,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import browserPanel from "@coda/tool-browser/panel";
@@ -229,11 +229,25 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     useCachedMeasurements: !props.active,
     // ACT: 实时行读取当前高度，避免延后执行的观察记录覆盖本轮同步测量；历史行仍使用缓存。
     measureElement: (element, entry, instance) => props.active && element.dataset.liveMessage ? element.offsetHeight : measureElement(element, entry, instance),
-    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单。
-    observeElementRect: (instance, onChange) => observeElementRect(instance, rect => { if (rect.height) onChange(rect); }),
+    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏。
+    observeElementRect: (instance, onChange) => observeElementRect(instance, rect => {
+      if (!rect.height) return;
+      if (!messageListInitialized && atLatestMessage.value) {
+        instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+        instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
+      }
+      onChange(rect);
+    }),
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...retained])].sort((left, right) => left - right),
     onChange(instance) {
-      if (!messageListInitialized || !props.active || !messageList.value?.clientHeight) return;
+      if (!messageListInitialized) {
+        const height = instance.scrollRect?.height;
+        if (atLatestMessage.value && height) {
+          instance.scrollOffset = Math.max(instance.getTotalSize() - height, 0);
+        }
+        return;
+      }
+      if (!props.active || !messageList.value?.clientHeight) return;
       atLatestMessage.value = instance.isAtEnd();
       messageScrollOffset = instance.scrollOffset ?? 0;
     },
@@ -242,10 +256,13 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
 const visibleMessages = computed(() => messageVirtualizer.value.getVirtualItems().map(row => ({ row, item: displayedMessages.value[row.index]! })));
 const messageTrack = ref<HTMLDivElement>();
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-// 本页发出的消息两种对话都滚到底；动效只在 bot 对话里播放。
+let motionReady = false;
+let motionFrame = 0;
+onBeforeUnmount(() => { if (motionFrame) cancelAnimationFrame(motionFrame); });
+// 本页发出的消息两种对话都滚到底；动效只在 bot 对话就绪后播放，避免首次打开历史消息时触发推移动画。
 const { enteringIds, flyingIds, adaptBubble, settle } = useMessageMotion({
   list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages,
-  active: () => props.active, animated: () => scope.kind === "bot" && !reducedMotion.matches,
+  active: () => props.active, animated: () => motionReady && scope.kind === "bot" && !reducedMotion.matches,
 });
 
 function measureMessage(element: Element | ComponentPublicInstance | null) {
@@ -264,12 +281,34 @@ function measureMessage(element: Element | ComponentPublicInstance | null) {
 }
 
 watch([() => props.active, messageList], async ([active, element]) => {
-  if (!active || !element) return;
+  if (motionFrame) {
+    cancelAnimationFrame(motionFrame);
+    motionFrame = 0;
+  }
+  if (!active || !element) {
+    motionReady = false;
+    return;
+  }
+  const syncScroll = () => {
+    const instance = messageVirtualizer.value;
+    const space = messageTrack.value?.parentElement;
+    if (space) space.style.height = `${instance.getTotalSize()}px`;
+    const target = !messageListInitialized || atLatestMessage.value
+      ? Math.max(element.scrollHeight - element.clientHeight, 0)
+      : messageScrollOffset;
+    element.scrollTop = target;
+    instance.scrollOffset = element.scrollTop;
+  };
+  syncScroll();
   await nextTick();
-  if (!props.active) return;
-  if (!messageListInitialized || atLatestMessage.value) messageVirtualizer.value.scrollToEnd();
-  else messageVirtualizer.value.scrollToOffset(messageScrollOffset);
+  if (!props.active || messageList.value !== element) return;
+  syncScroll();
+  messageVirtualizer.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
   messageListInitialized = true;
+  motionFrame = requestAnimationFrame(() => {
+    motionFrame = 0;
+    if (props.active && messageList.value === element) motionReady = true;
+  });
 }, { immediate: true, flush: "post" });
 const welcomeSuggestions = [
   { label: "搭建创作工作台", description: "把创意串成清晰的节点流程", icon: IconVector, prompt: "帮我搭建一个创作工作台，先和我确认需要的节点与流程。" },

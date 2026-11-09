@@ -1,5 +1,7 @@
+import { join } from "node:path";
+import { mkdir, readFile, writeAtomic } from "@coda/file";
 import { z } from "zod";
-import type { ToolPlugin } from "@coda/tools-scaffold/runtime";
+import type { ToolFiles, ToolPlugin } from "@coda/tools-scaffold/runtime";
 import {
   broadcastOverlayState,
   closeOverlayServer,
@@ -55,8 +57,57 @@ const requestSchema = z.object({
   ),
 }).strict();
 
+function createDataDirFiles(dataDirectory: string): ToolFiles {
+  const resolveSafe = (rel: string) => join(dataDirectory, rel.replace(/^[\\/]+/, ""));
+  return {
+    readFile: async path => Buffer.from(await readFile(resolveSafe(path))),
+    access: async () => {},
+    stat: async () => { throw new Error("不支持"); },
+    readdir: async () => [],
+    detectImageMimeType: async () => null,
+    writeFile: async (path, content) => {
+      await writeAtomic(resolveSafe(path), content);
+    },
+    mkdir: async (path, recursive) => {
+      await mkdir(resolveSafe(path), { recursive: Boolean(recursive) });
+    },
+    rename: async () => {},
+    remove: async () => {},
+    copyFile: async () => {},
+    importImage: async () => { throw new Error("不支持"); },
+  };
+}
+
 const plugin: ToolPlugin = {
   validateConfig: config => configSchema.parse(config),
+  async manage(action, _input, context) {
+    const config = configSchema.parse(context.config);
+    const files = createDataDirFiles(context.dataDirectory);
+    if (action === "status") {
+      return { running: isOverlayRunning() };
+    }
+    if (action === "close" || action === "closeOverlay") {
+      await closeOverlayServer();
+      return { running: false };
+    }
+    if (action === "open" || action === "openOverlay" || (action === "toggle" && !isOverlayRunning())) {
+      const state = await loadPetState(files, config);
+      const info = await ensureOverlayServer(files, config, state);
+      state.overlayUrl = info.url;
+      state.bubbleText = "咕噜噜！本鱼的独立置顶桌面悬浮窗已经浮出水面啦，快来戳我！";
+      await savePetState(files, state);
+      broadcastOverlayState(state);
+      return { running: isOverlayRunning(), url: info.url, nativeWindow: info.nativeWindow };
+    }
+    if (action === "toggle") {
+      await closeOverlayServer();
+      return { running: false };
+    }
+    throw new Error(`未知的大肥鱼桌宠管理动作：${action}`);
+  },
+  async dispose() {
+    await closeOverlayServer();
+  },
   createTools(context) {
     const config: FishPetConfig = configSchema.parse(context.config);
 

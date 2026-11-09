@@ -119,6 +119,7 @@ const dock = ref<HTMLDivElement>();
 const dockHeight = ref(0);
 watch(dock, (element, _previous, onCleanup) => {
   if (!element) return;
+  dockHeight.value = element.offsetHeight;
   const observer = new ResizeObserver(() => { dockHeight.value = element.offsetHeight; });
   observer.observe(element);
   onCleanup(() => observer.disconnect());

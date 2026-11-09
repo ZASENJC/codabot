@@ -28,7 +28,61 @@ await createTeamConfig(import.meta.url, {
 });
 ```
 
-`createTeamConfig` 从 `build.ts` 同目录读取 `team.json`、`readme.md` 与 `package.json`，将 `schemaVersion: 1`、`type: "team"`、`apiVersion: 1`、`package.json.version`（严格 SemVer 2.0.0）与 `package.json.license` 合并写入发布产物中的 `team.json`，输出项目根目录 `build/agents/<name>/` 和 `build/agents/<name>.agent.zip`。`teamSchema` 复用 `@coda/contracts/pluginManifest` 的 `parsePluginManifest` 严格校验新格式公共字段（`displayName` 与 `description` 必填，`repository` 为无凭据 `https://` 地址，已移除旧 `github` 字段，且团队不声明 `environments`，固定仅在桌面后端运行），不再保留旧版清单兼容层。构建同时检查清单、资源引用、委派环及路径，不发布 `package.json`、源码依赖或构建脚本。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
+`createTeamConfig` 从 `build.ts` 同目录读取 `team.json`、`readme.md` 与 `package.json`，将 `schemaVersion: 1`、`type: "team"`、`apiVersion: 1`、`package.json.version`（严格 SemVer 2.0.0）与 `package.json.license` 合并写入发布产物中的 `team.json`，输出项目根目录 `build/agents/<name>/` 和 `build/agents/<name>.agent.zip`。`teamSchema` 复用 `@coda/contracts/pluginManifest` 的 `parsePluginManifest` 严格校验新格式公共字段（`displayName` 与 `description` 必填，`repository` 为无凭据 `https://` 地址，旧 `github` 字段已移除、不兼容，且团队不声明 `environments`，固定仅在桌面后端运行），不再保留旧版清单兼容层。构建同时检查清单、资源引用、委派环及路径，不发布 `package.json`、源码依赖或构建脚本。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
+
+以 `packages/teamScaffold/src/runtime.ts` 与 `packages/teams/storyboardTeam` 为准，可通过 `teamSchema` 与 `validateTeamResources` 校验的 `package.json` 与 `team.json` 清单示例如下：
+
+```json
+{
+  "name": "@coda/team-storyboard",
+  "version": "2.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts"
+  }
+}
+```
+
+```json
+{
+  "schemaVersion": 1,
+  "type": "team",
+  "apiVersion": 1,
+  "name": "storyboardTeam",
+  "displayName": "分镜创作团队",
+  "description": "由导演统筹编写与审阅成员，根据已有故事和约束整理可审阅的文字分镜方案。",
+  "version": "2.0.0",
+  "author": "Coda Bot",
+  "repository": "https://github.com/ZASENJC/codabot",
+  "license": "MIT",
+  "entry": "director",
+  "members": {
+    "director": {
+      "description": "明确创作边界、分配编写与审阅任务，交付统一方案。",
+      "instructions": "members/director.md",
+      "delegates": ["writer", "reviewer"],
+      "tools": ["read", "ls"],
+      "skills": ["storyboard"],
+      "knowledge": ["continuity.md"]
+    },
+    "writer": {
+      "description": "根据明确的剧情、角色与时长约束编写文字分镜。",
+      "instructions": "members/writer.md",
+      "tools": ["read", "ls"],
+      "skills": ["storyboard"],
+      "knowledge": ["continuity.md"]
+    },
+    "reviewer": {
+      "description": "核查剧情覆盖、镜头可执行性和角色场景连续性。",
+      "instructions": "members/reviewer.md",
+      "tools": ["read", "ls"],
+      "knowledge": ["continuity.md"]
+    }
+  }
+}
+```
 
 仅 `NODE_ENV=dev` 时同步 `data/agents/<name>`。默认仅安装缺失团队，已有安装目录完整保留，避免覆盖用户修改的提示词、技能和知识。显式 `sync: "replace"` 才用本次产物完整替换，包括删除源码中不存在的旧文件；使用前应备份需要保留的修改。正式安装和升级的确认由宿主处理。
 

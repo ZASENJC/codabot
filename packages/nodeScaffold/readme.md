@@ -450,22 +450,44 @@ server 从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/no
 2. 修改 `src/index.vue`，在这个子包的 `dependencies` 中声明自己使用的 UI 框架和第三方库。需要 Sass 或其它构建插件时，加入该子包的 `devDependencies`。
 3. 根目录运行 `bun install` 和 `bun run dev:plugins`，得到 `build/nodes/exampleNode.umd.js` 并同步到 `data/nodes/exampleNode.umd.js`；启动 `bun run dev` 或刷新已打开的首页即可加载，浏览器导出为 `window.codaNodes.exampleNode`。仅生成发布产物使用 `bun run build:nodes`。
 
-节点名必须唯一且使用小驼峰；显式指定名字可避免 Windows 工具链路径大小写变化影响导出名。各包的 Vite 配置只需：
+节点名必须唯一且使用小驼峰；显式指定名字可避免 Windows 工具链路径大小写变化影响导出名。以 `packages/nodeScaffold/index.ts` 为准，各包的 `package.json`、`vite.config.ts` 与首行清单示例如下：
+
+```json
+{
+  "name": "@coda/node-example",
+  "version": "2.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch",
+    "typecheck": "vue-tsc --noEmit"
+  }
+}
+```
 
 ```ts
+// vite.config.ts
 import { createNodeConfig } from "@coda/nodes-scaffold";
 
 export default createNodeConfig({
   name: "exampleNode",
   displayName: "示例节点",
   description: "示例节点功能说明",
-  author: "", // 填写作者名称
-  repository: "", // 填写不含凭据的 https:// 仓库地址
+  author: "Coda Bot",
+  repository: "https://github.com/ZASENJC/codabot", // 不含凭据的 https:// 仓库地址
   environments: ["desktop", "web"], // 可选，缺省为 ["desktop"]
 }, import.meta.url);
 ```
 
-`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空；`repository` 非空时必须是不含账号密码的 `https://` 地址（不再使用旧 `github` 字段）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。
+构建后写入 `build/nodes/exampleNode.umd.js` 首行的元数据格式：
+
+```js
+/*! codaNode:{"schemaVersion":1,"type":"node","apiVersion":1,"displayName":"示例节点","description":"示例节点功能说明","version":"2.0.0","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例节点\n...","environments":["desktop","web"],"configRules":[]} */
+```
+
+`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。
 
 版本和许可证由每个节点子包的 `package.json`（`version` 与可选 `license`）维护，例如 `"version": "2.0.0"`、`"license": "MIT"`，发布新版本时修改该字段，无需在 Vite 配置重复填写。构建要求 `version` 为严格 SemVer 2.0.0，并监听 `package.json` 与 `readme.md` 的变化。
 
@@ -481,12 +503,15 @@ export default createNodeConfig({
 export default createNodeConfig({
   name: "exampleNode",
   displayName: "示例节点",
-  author: "",
-  repository: "",
+  description: "示例节点功能说明",
+  author: "Coda Bot",
+  repository: "https://github.com/ZASENJC/codabot",
+  environments: ["desktop", "web"],
   configRules: [{
     type: "input",
     field: "apiKey",
     title: "API Key",
+    sensitive: true,
     props: { type: "password", showPassword: true },
     validate: [{ required: true, whitespace: true, message: "请填写 API Key" }],
   }],

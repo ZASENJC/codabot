@@ -23,7 +23,16 @@ export default Router().post("/", validateFields({
       if (err.code === "ENOENT") return null;
       throw err;
     });
-    if (disabled) return res.status(403).json(error("工具已禁用", null, 403));
+    if (disabled) {
+      if (name === "fishPet" && action === "status") {
+        return res.json(success({ running: false, enabled: false }));
+      }
+      if (name === "fishPet" && ["open", "openOverlay", "toggle"].includes(action)) {
+        await u.plugins.setToolEnabled("fishPet", true);
+      } else {
+        return res.status(403).json(error("工具已禁用", null, 403));
+      }
+    }
     const { plugin, metadata } = await u.plugins.loadTool(name);
     if (!plugin.manage) return res.status(400).json(error("工具不支持管理操作", null, 400));
     const config = u.plugins.validateToolConfig(plugin, u.plugins.getToolConfig(metadata));

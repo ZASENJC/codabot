@@ -1046,8 +1046,11 @@ onBeforeUnmount(() => {
           flex-wrap: wrap;
           gap: var(--uiSpace8);
 
+          // 后面紧跟计数，不拖分隔线。
           .settingSubTitle {
             margin: 0;
+
+            &::after { display: none; }
           }
         }
       }
@@ -1074,6 +1077,7 @@ onBeforeUnmount(() => {
           flex-wrap: wrap;
 
           .settingSubTitle {
+            flex: 1;
             margin: 0;
           }
 

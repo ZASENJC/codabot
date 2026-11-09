@@ -9,7 +9,7 @@ import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { findVideoChannelAdapter, isEmbeddingModelId, parseUpstreamReasoningLevels, reasoningLevelsSchema, resolveModelVendor, resolveUpstreamCompatModel } from "@coda/providers/compat";
 import { z } from "zod";
 import conf from "@/utils/conf";
-import { officialThinkingLevels } from "@/utils/desktop/officialReasoning";
+import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels } from "@/utils/desktop/officialModels";
 import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 
 const directory = resolve(dirname(conf.path), "offlineProviders");
@@ -573,12 +573,13 @@ export async function fetchRemoteProviderModels(
   throw Object.assign(new Error(`获取上游模型列表失败（HTTP ${lastStatus}）`), { status: 502 });
 }
 
+const fallbackContextWindow = 262144;
+
 function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProviderModel): ResolvedCustomTextModel {
   const compat = resolveUpstreamCompatModel(model.id);
   const v1BaseUrl = toOpenAiV1BaseUrl(provider.baseUrl);
   const defaultStreaming = compat.type === "text" ? compat.streaming : true;
   const defaultToolCalls = compat.type === "text" ? compat.toolCalls : true;
-  const defaultContextWindow = compat.type === "text" ? compat.contextWindow : 131072;
   const defaultMaxOutput = compat.type === "text" ? compat.maxOutputTokens : 16384;
   return {
     providerId: provider.id,
@@ -595,8 +596,9 @@ function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProvider
       label: model.label || compat.label || model.id,
       streaming: model.streaming ?? defaultStreaming,
       toolCalls: model.toolCalls ?? defaultToolCalls,
-      contextWindow: model.contextWindow ?? defaultContextWindow,
-      maxOutputTokens: model.maxOutputTokens ?? defaultMaxOutput,
+      // 上下文与最大输出：手动声明优先，其次官方目录的模型上限，都没有时用通用默认值。
+      contextWindow: model.contextWindow ?? officialContextWindow(model.id) ?? fallbackContextWindow,
+      maxOutputTokens: model.maxOutputTokens ?? officialMaxOutputTokens(model.id) ?? defaultMaxOutput,
       // 手动声明优先，其次上游模型列表的声明，再查官方目录；都没有时为空，由客户端用通用档位。
       reasoningLevels: model.reasoningLevels ?? upstreamLevels.get(provider.id)?.levels.get(model.id) ?? officialThinkingLevels(model.id) ?? [],
       category: provider.name,

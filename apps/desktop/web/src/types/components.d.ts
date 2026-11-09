@@ -112,6 +112,7 @@ declare module 'vue' {
     PermissionCard: typeof import('./../components/bot/permissionCard.vue')['default']
     PermissionMode: typeof import('./../components/bot/permissionMode.vue')['default']
     Personalization: typeof import('./../components/settings/panels/personalization.vue')['default']
+    PluginConfigForm: typeof import('./../components/settings/panels/pluginMarket/pluginConfigForm.vue')['default']
     PluginMarket: typeof import('./../components/settings/panels/pluginMarket/index.vue')['default']
     Privacy: typeof import('./../components/settings/panels/privacy.vue')['default']
     Providers: typeof import('./../components/settings/panels/providers.vue')['default']

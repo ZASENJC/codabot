@@ -1,6 +1,6 @@
 import { t, translateMessage, validationOptions } from "@/lib/i18n";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir } from "@coda/file";
+import { lstat, mkdir, readFile, readdir, unlink, writeFile } from "@coda/file";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -114,4 +114,28 @@ export function validateToolConfig(plugin: ToolPlugin, config: Record<string, un
   } catch (err) {
     throw Object.assign(err instanceof Error ? err : new Error("工具配置无效"), { status: 400 });
   }
+}
+
+export async function setToolEnabled(name: string, enabled: boolean) {
+  toolNameSchema.parse(name, validationOptions());
+  const toolFile = await lstat(resolve(toolsDirectory, `${name}.tool.js`)).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  if (!toolFile?.isFile()) throw Object.assign(new Error("工具文件无效"), { status: 400 });
+  const markerPath = resolve(toolsDirectory, `${name}.disabled`);
+  const marker = await lstat(markerPath).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  if (marker && !marker.isFile()) throw Object.assign(new Error("工具状态文件无效"), { status: 409 });
+  if (enabled) {
+    const { plugin, metadata } = await loadTool(name);
+    validateToolConfig(plugin, getToolConfig(metadata));
+    if (marker) await unlink(markerPath);
+  } else {
+    await disposeTool(name);
+    if (!marker) await writeFile(markerPath, "", { flag: "wx" });
+  }
+  return { name, enabled };
 }

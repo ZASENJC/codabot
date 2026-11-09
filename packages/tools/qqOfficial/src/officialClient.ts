@@ -1,0 +1,1228 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { extname, posix } from "node:path";
+import type { ToolFiles } from "@coda/tools-scaffold/runtime";
+import { fetchOfficialAccessToken } from "./officialAuth";
+import type {
+  NormalizedOfficialChatType,
+  OfficialAttachmentItem,
+  OfficialChatSummary,
+  OfficialChatType,
+  OfficialMessageItem,
+  QqOfficialConfig,
+} from "./officialTypes";
+
+const secretPatterns: RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,}\.[A-Za-z0-9._-]{10,}\b/g,
+];
+
+function maskSecretToken(token: string): string {
+  const value = String(token ?? "");
+  if (value.length <= 10) return "***";
+  return `${value.slice(0, 6)}…${value.slice(-2)}（已隐藏 ${value.length} 字符）`;
+}
+
+export function redactSensitiveText(input: string, enabled = true): { text: string; redactedCount: number } {
+  const source = String(input ?? "");
+  if (!enabled || !source) return { text: source, redactedCount: 0 };
+
+  let redactedCount = 0;
+  let output = source.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    () => {
+      redactedCount += 1;
+      return "[私钥内容已隐藏]";
+    },
+  );
+
+  output = output.replace(/\b(Bearer\s+)([A-Za-z0-9._~+/=-]{16,})/gi, (whole, prefix: string, secret: string) => {
+    void whole;
+    redactedCount += 1;
+    return `${prefix}${maskSecretToken(secret)}`;
+  });
+
+  for (const pattern of secretPatterns) {
+    output = output.replace(pattern, matched => {
+      redactedCount += 1;
+      return maskSecretToken(matched);
+    });
+  }
+
+  return { text: output, redactedCount };
+}
+
+interface OutboundSignatureEntry {
+  signature: string;
+  sentAt: number;
+}
+
+const recentSignaturesByChat = new Map<string, OutboundSignatureEntry[]>();
+const duplicateWindowMs = 45_000;
+const maxTrackedSignatures = 12;
+
+function normalizeSignatureText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+export function checkDuplicateOutbound(chatKey: string, text: string, now = Date.now()): { duplicate: boolean; secondsAgo?: number } {
+  const normalized = normalizeSignatureText(text);
+  if (!normalized) return { duplicate: false };
+  const list = (recentSignaturesByChat.get(chatKey) ?? []).filter(entry => now - entry.sentAt <= duplicateWindowMs);
+  recentSignaturesByChat.set(chatKey, list);
+  const found = list.find(entry => entry.signature === normalized);
+  if (found) {
+    return { duplicate: true, secondsAgo: Math.max(1, Math.round((now - found.sentAt) / 1000)) };
+  }
+  return { duplicate: false };
+}
+
+export function recordOutboundSignature(chatKey: string, text: string, now = Date.now()): void {
+  const normalized = normalizeSignatureText(text);
+  if (!normalized) return;
+  if (!recentSignaturesByChat.has(chatKey) && recentSignaturesByChat.size >= 500) {
+    const oldestKey = recentSignaturesByChat.keys().next().value;
+    if (oldestKey !== undefined) recentSignaturesByChat.delete(oldestKey);
+  }
+  const list = (recentSignaturesByChat.get(chatKey) ?? []).filter(entry => now - entry.sentAt <= duplicateWindowMs);
+  list.push({ signature: normalized, sentAt: now });
+  while (list.length > maxTrackedSignatures) list.shift();
+  recentSignaturesByChat.set(chatKey, list);
+}
+
+interface ProactiveState {
+  lastSpokenAt: number;
+  consecutiveSkips: number;
+  spokenTimestamps: number[];
+}
+
+const proactiveStates = new Map<string, ProactiveState>();
+
+export function evaluateProactiveChat(options: {
+  chatKey: string;
+  unreadCount: number;
+  recentMessageCount: number;
+  ratePerHour?: number;
+  minMessages?: number;
+  cooldownMinutes?: number;
+  maxPerHour?: number;
+  quietStartHour?: number;
+  quietEndHour?: number;
+  recordOutcome?: "none" | "sent" | "skipped";
+}) {
+  const now = Date.now();
+  if (!proactiveStates.has(options.chatKey) && proactiveStates.size >= 500) {
+    const oldestKey = proactiveStates.keys().next().value;
+    if (oldestKey !== undefined) proactiveStates.delete(oldestKey);
+  }
+  const state = proactiveStates.get(options.chatKey) ?? {
+    lastSpokenAt: 0,
+    consecutiveSkips: 0,
+    spokenTimestamps: [],
+  };
+  state.spokenTimestamps = state.spokenTimestamps.filter(ts => now - ts <= 3_600_000);
+
+  if (options.recordOutcome === "sent") {
+    state.lastSpokenAt = now;
+    state.consecutiveSkips = 0;
+    state.spokenTimestamps.push(now);
+    proactiveStates.set(options.chatKey, state);
+    return { shouldSpeak: false, reason: "已记录本次主动发言并进入冷却", state };
+  }
+  if (options.recordOutcome === "skipped") {
+    state.consecutiveSkips += 1;
+    proactiveStates.set(options.chatKey, state);
+    return { shouldSpeak: false, reason: `已记录跳过（连续跳过 ${state.consecutiveSkips} 次）`, state };
+  }
+
+  const currentHour = new Date(now).getHours();
+  if (options.quietStartHour !== undefined && options.quietEndHour !== undefined) {
+    const start = options.quietStartHour;
+    const end = options.quietEndHour;
+    const inQuiet = start <= end
+      ? currentHour >= start && currentHour < end
+      : currentHour >= start || currentHour < end;
+    if (inQuiet) {
+      return { shouldSpeak: false, reason: `当前处于免打扰时段（${start}:00 - ${end}:00）`, probability: 0 };
+    }
+  }
+
+  const minMessages = options.minMessages ?? 3;
+  if (options.recentMessageCount < minMessages && options.unreadCount < minMessages) {
+    return { shouldSpeak: false, reason: `近期消息数不足（需至少 ${minMessages} 条）`, probability: 0 };
+  }
+
+  const cooldownMs = (options.cooldownMinutes ?? 20) * 60_000;
+  if (state.lastSpokenAt > 0 && now - state.lastSpokenAt < cooldownMs) {
+    const remainMin = Math.ceil((cooldownMs - (now - state.lastSpokenAt)) / 60_000);
+    return { shouldSpeak: false, reason: `冷却中（还需 ${remainMin} 分钟）`, probability: 0 };
+  }
+
+  const maxPerHour = options.maxPerHour ?? 2;
+  if (state.spokenTimestamps.length >= maxPerHour) {
+    return { shouldSpeak: false, reason: `已达到每小时主动发言上限（${maxPerHour} 次）`, probability: 0 };
+  }
+
+  const rate = options.ratePerHour ?? 1.2;
+  const elapsedHours = state.lastSpokenAt > 0 ? Math.min((now - state.lastSpokenAt) / 3_600_000, 2) : 0.5;
+  const backoffFactor = Math.pow(0.75, Math.min(state.consecutiveSkips, 6));
+  const probability = Number(Math.min(0.85, (1 - Math.exp(-rate * elapsedHours)) * backoffFactor).toFixed(3));
+  const roll = Number(Math.random().toFixed(3));
+  const shouldSpeak = roll < probability;
+
+  proactiveStates.set(options.chatKey, state);
+  return {
+    shouldSpeak,
+    probability,
+    roll,
+    unreadCount: options.unreadCount,
+    recentMessageCount: options.recentMessageCount,
+    reason: shouldSpeak ? "满足主动冒泡条件" : "泊松采样未命中，建议继续潜水",
+  };
+}
+
+function formatTimestamp(ms: number): string {
+  const date = new Date(ms);
+  const pad = (num: number) => String(num).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export function normalizeChatType(chatType?: OfficialChatType): NormalizedOfficialChatType {
+  if (!chatType || chatType === "group") return "group";
+  if (chatType === "private" || chatType === "c2c") return "c2c";
+  if (chatType === "channel") return "channel";
+  return "dms";
+}
+
+function isPrivateOrReservedIp(address: string): boolean {
+  const normalized = address.toLowerCase().replace(/^\[|\]$/g, "");
+  if (normalized.startsWith("::ffff:")) {
+    const mapped = normalized.slice(7);
+    if (isIP(mapped) === 4) return isPrivateOrReservedIp(mapped);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1]!, 16);
+      const lo = parseInt(hexMatch[2]!, 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrReservedIp(ipv4);
+    }
+    return true;
+  }
+  const family = isIP(normalized);
+  if (family === 4) {
+    const parts = normalized.split(".").map(Number);
+    const [a = 0, b = 0] = parts;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      a >= 224
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (family === 6) {
+    if (
+      normalized === "::1" ||
+      normalized === "::" ||
+      /^f[cd][0-9a-f]{2}:/.test(normalized) ||
+      /^fe[89ab][0-9a-f]:/.test(normalized) ||
+      /^ff[0-9a-f]{2}:/.test(normalized)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeAttachmentUrl(rawUrl: string, signal?: AbortSignal): Promise<string> {
+  const normalized = rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl;
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    throw new Error("无效的图片 URL");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error("仅允许下载 HTTPS 图片链接");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("图片链接不允许包含认证凭据");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    throw new Error("禁止访问本机或内网地址");
+  }
+  if (isIP(host)) {
+    if (isPrivateOrReservedIp(host)) throw new Error("禁止访问本机或内网 IP 地址");
+    return parsed.toString();
+  }
+  signal?.throwIfAborted();
+  const records = await lookup(host, { all: true });
+  if (!records.length || records.some(record => isPrivateOrReservedIp(record.address))) {
+    throw new Error("目标图片域名解析包含受限或内网地址，已拒绝访问");
+  }
+  return parsed.toString();
+}
+
+interface ChatRingBuffer {
+  chatKey: string;
+  chatType: NormalizedOfficialChatType;
+  targetId: string;
+  guildId?: string;
+  items: OfficialMessageItem[];
+  seenIds: Set<string>;
+  unreadIds: Set<string>;
+  lastInboundMsgId?: string;
+  lastInboundAt?: number;
+  seqByMsgId: Map<string, number>;
+}
+
+const maxBufferedPerChat = 200;
+
+// QQ 官方网关 Intents 位掩码：
+// 1 << 25: GROUP_AND_C2C_EVENT（群聊与 C2C 单聊事件）
+// 1 << 30: PUBLIC_GUILD_MESSAGES（公域频道 @ 消息事件）
+// 1 << 12: DIRECT_MESSAGE（频道私信事件）
+// 1 << 0 : GUILDS（频道基础事件）
+const intentGroupAndC2c = 1 << 25;
+const intentPublicGuild = (1 << 30) | (1 << 12) | (1 << 0);
+const intentCandidates = [
+  intentGroupAndC2c | intentPublicGuild,
+  intentGroupAndC2c,
+  intentPublicGuild,
+];
+
+interface GatewayPayload {
+  op: number;
+  s?: number;
+  t?: string;
+  d?: unknown;
+}
+
+export interface QqOfficialInboundEvent {
+  item: OfficialMessageItem;
+  sendReply: (text: string) => Promise<void>;
+}
+
+type InboundHandler = (event: QqOfficialInboundEvent) => void | Promise<void>;
+
+function getGlobalInboundHandler(): InboundHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqOfficialInboundHandler;
+  return typeof fn === "function" ? (fn as InboundHandler) : undefined;
+}
+
+const emptyFiles: ToolFiles = {
+  readFile: async () => { throw new Error("自动文本回复不支持读取工作区文件"); },
+  access: async () => {},
+  stat: async () => { throw new Error("不支持"); },
+  readdir: async () => [],
+  detectImageMimeType: async () => null,
+  writeFile: async () => {},
+  mkdir: async () => {},
+  rename: async () => {},
+  remove: async () => {},
+  copyFile: async () => {},
+  importImage: async () => { throw new Error("不支持"); },
+};
+
+export class OfficialBotConnectionManager {
+  private config: QqOfficialConfig;
+  private connectionKey = "";
+  private ws: WebSocket | null = null;
+  private connectingWs: WebSocket | null = null;
+  private generation = 0;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private intentIndex = 0;
+  private live = false;
+  private lastError = "";
+  private sessionId = "";
+  private lastSeq: number | null = null;
+  private selfId = "";
+  private selfNickname = "QQ官方机器人";
+  private cachedToken = "";
+  private tokenExpiresAt = 0;
+  private chatBuffers = new Map<string, ChatRingBuffer>();
+  private readyWaiters = new Set<{ resolve: () => void; reject: (err: Error) => void }>();
+  private replyQueues = new Map<string, Promise<void>>();
+  private lastOutboundAtByChat = new Map<string, number>();
+
+  constructor(config: QqOfficialConfig) {
+    this.config = config;
+    this.connectionKey = this.computeKey(config);
+  }
+
+  private computeKey(config: QqOfficialConfig): string {
+    return `${config.appId.trim()}|${config.appSecret.trim()}|${config.sandbox ? "sandbox" : "prod"}`;
+  }
+
+  hasCredentials(): boolean {
+    return Boolean(this.config.appId.trim() && this.config.appSecret.trim());
+  }
+
+  getConfig(): QqOfficialConfig {
+    return this.config;
+  }
+
+  updateConfig(nextConfig: QqOfficialConfig): void {
+    const nextKey = this.computeKey(nextConfig);
+    this.config = nextConfig;
+    if (nextKey !== this.connectionKey) {
+      this.connectionKey = nextKey;
+      this.cachedToken = "";
+      this.tokenExpiresAt = 0;
+      this.intentIndex = 0;
+      this.stopConnection();
+      if (this.hasCredentials()) this.ensureStarted();
+    }
+  }
+
+  private apiBase(): string {
+    return this.config.sandbox ? "https://sandbox.api.sgroup.qq.com" : "https://api.sgroup.qq.com";
+  }
+
+  async getAccessToken(forceRefresh = false, signal?: AbortSignal): Promise<string> {
+    if (!forceRefresh && this.cachedToken && Date.now() < this.tokenExpiresAt - 60_000) {
+      return this.cachedToken;
+    }
+    const { accessToken, expiresInSeconds } = await fetchOfficialAccessToken(
+      this.config.appId,
+      this.config.appSecret,
+      signal,
+    );
+    this.cachedToken = accessToken;
+    this.tokenExpiresAt = Date.now() + expiresInSeconds * 1000;
+    return accessToken;
+  }
+
+  async apiRequest<T = unknown>(
+    method: "GET" | "POST" | "DELETE" | "PUT",
+    path: string,
+    body?: Record<string, unknown>,
+    signal?: AbortSignal,
+    retried = false,
+  ): Promise<T> {
+    const token = await this.getAccessToken(false, signal);
+    const url = `${this.apiBase()}${path}`;
+    const response = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `QQBot ${token}`,
+        "X-Union-Appid": this.config.appId.trim(),
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+    });
+
+    if (response.status === 401 && !retried) {
+      await this.getAccessToken(true, signal);
+      return this.apiRequest<T>(method, path, body, signal, true);
+    }
+
+    const text = await response.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        if (!response.ok) throw new Error(`QQ 官方 API 请求失败（HTTP ${response.status}）：${text.slice(0, 200)}`);
+      }
+    }
+
+    if (!response.ok) {
+      const code = parsed.code !== undefined ? ` (code=${String(parsed.code)})` : "";
+      const msg = typeof parsed.message === "string" ? parsed.message : `HTTP ${response.status}`;
+      throw new Error(`QQ 官方 API 错误：${msg}${code}`);
+    }
+
+    return parsed as T;
+  }
+
+  ensureStarted(): void {
+    if (!this.hasCredentials()) return;
+    if (!this.ws && !this.connectingWs && !this.reconnectTimer) {
+      void this.connectGateway();
+    }
+  }
+
+  stopConnection(): void {
+    this.generation += 1;
+    this.reconnectAttempt = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.stopHeartbeat();
+    if (this.connectingWs) {
+      try { this.connectingWs.close(); } catch {}
+      this.connectingWs = null;
+    }
+    if (this.ws) {
+      try { this.ws.close(); } catch {}
+      this.ws = null;
+    }
+    this.live = false;
+    this.sessionId = "";
+    this.lastSeq = null;
+    for (const waiter of this.readyWaiters) {
+      waiter.reject(new Error("QQ 官方机器人连接已断开"));
+    }
+    this.readyWaiters.clear();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private scheduleReconnect(immediate = false): void {
+    if (!this.hasCredentials() || this.reconnectTimer) return;
+    const delayMs = immediate ? 300 : Math.min(1000 * Math.pow(2, this.reconnectAttempt), 30_000);
+    if (!immediate) this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectGateway();
+    }, delayMs);
+  }
+
+  private async connectGateway(): Promise<void> {
+    if (!this.hasCredentials()) return;
+    const generation = this.generation;
+    try {
+      const token = await this.getAccessToken();
+      if (generation !== this.generation) return;
+      const gatewayInfo = await this.apiRequest<{ url?: string }>("GET", "/gateway");
+      if (generation !== this.generation) return;
+      const wsUrl = gatewayInfo.url?.trim() || "wss://api.sgroup.qq.com/websocket/";
+
+      const socket = new WebSocket(wsUrl);
+      this.connectingWs = socket;
+      let receivedReadyThisSocket = false;
+
+      socket.addEventListener("open", () => {
+        if (generation !== this.generation || this.connectingWs !== socket) {
+          try { socket.close(); } catch {}
+          return;
+        }
+        this.connectingWs = null;
+        this.ws = socket;
+      });
+
+      socket.addEventListener("message", event => {
+        if (generation !== this.generation || (this.ws !== socket && this.connectingWs !== socket)) return;
+        const rawText = typeof event.data === "string"
+          ? event.data
+          : new TextDecoder().decode(event.data as ArrayBuffer);
+        let payload: GatewayPayload;
+        try {
+          payload = JSON.parse(rawText) as GatewayPayload;
+        } catch {
+          return;
+        }
+        if (typeof payload.s === "number") {
+          this.lastSeq = payload.s;
+        }
+        this.handleGatewayPayload(socket, payload, token, () => {
+          receivedReadyThisSocket = true;
+        });
+      });
+
+      socket.addEventListener("close", event => {
+        if (generation !== this.generation) return;
+        if (this.connectingWs === socket) this.connectingWs = null;
+        if (this.ws === socket) {
+          this.ws = null;
+          this.live = false;
+          this.stopHeartbeat();
+        }
+        // 如果尚未收到 READY 就因意图权限（如 4013/4014/4009）被关闭，自动尝试下一组 Intents
+        if (!receivedReadyThisSocket && this.intentIndex + 1 < intentCandidates.length) {
+          this.intentIndex += 1;
+          this.sessionId = "";
+          this.lastSeq = null;
+          this.scheduleReconnect(true);
+          return;
+        }
+        if (event.code === 4004 || event.code === 4914 || event.code === 4915) {
+          const errMsg = `QQ 官方网关鉴权或机器人状态异常（code=${event.code}）`;
+          this.lastError = errMsg;
+          for (const waiter of this.readyWaiters) waiter.reject(new Error(errMsg));
+          this.readyWaiters.clear();
+          return;
+        }
+        this.scheduleReconnect();
+      });
+
+      socket.addEventListener("error", () => {
+        if (generation !== this.generation) return;
+        this.lastError = "QQ 官方网关 WebSocket 连接异常";
+      });
+    } catch (error) {
+      if (generation !== this.generation) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      this.lastError = msg;
+      for (const waiter of this.readyWaiters) {
+        waiter.reject(error instanceof Error ? error : new Error(msg));
+      }
+      this.readyWaiters.clear();
+      if (!/鉴权失败|AppID|AppSecret/.test(msg)) {
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private handleGatewayPayload(
+    socket: WebSocket,
+    payload: GatewayPayload,
+    token: string,
+    onReady: () => void,
+  ): void {
+    switch (payload.op) {
+      case 10: {
+        // Hello: 启动心跳并发送 Identify 或 Resume
+        const hello = (payload.d && typeof payload.d === "object" ? payload.d : {}) as { heartbeat_interval?: number };
+        const interval = Math.max(10_000, Number(hello.heartbeat_interval) || 41_250);
+        this.stopHeartbeat();
+        this.heartbeatTimer = setInterval(() => {
+          if (this.ws === socket && socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ op: 1, d: this.lastSeq }));
+            } catch {}
+          }
+        }, interval);
+
+        if (this.sessionId && this.lastSeq !== null) {
+          socket.send(JSON.stringify({
+            op: 6,
+            d: {
+              token: `QQBot ${token}`,
+              session_id: this.sessionId,
+              seq: this.lastSeq,
+            },
+          }));
+        } else {
+          const intents = intentCandidates[this.intentIndex] ?? intentGroupAndC2c;
+          socket.send(JSON.stringify({
+            op: 2,
+            d: {
+              token: `QQBot ${token}`,
+              intents,
+              shard: [0, 1],
+              properties: {
+                $os: process.platform,
+                $browser: "coda-bot",
+                $device: "coda-bot",
+              },
+            },
+          }));
+        }
+        break;
+      }
+      case 11: {
+        // Heartbeat ACK
+        this.lastError = "";
+        break;
+      }
+      case 7: {
+        // Reconnect requested by server
+        try { socket.close(); } catch {}
+        break;
+      }
+      case 9: {
+        // Invalid Session
+        this.sessionId = "";
+        this.lastSeq = null;
+        if (this.intentIndex + 1 < intentCandidates.length) {
+          this.intentIndex += 1;
+        }
+        try { socket.close(); } catch {}
+        break;
+      }
+      case 0: {
+        // Dispatch Event
+        const eventType = String(payload.t ?? "");
+        const data = (payload.d && typeof payload.d === "object" ? payload.d : {}) as Record<string, unknown>;
+        if (eventType === "READY") {
+          onReady();
+          this.sessionId = String(data.session_id ?? "");
+          const user = (data.user && typeof data.user === "object" ? data.user : {}) as Record<string, unknown>;
+          if (user.id) this.selfId = String(user.id);
+          if (user.username) this.selfNickname = String(user.username);
+          this.live = true;
+          this.lastError = "";
+          this.reconnectAttempt = 0;
+          for (const waiter of this.readyWaiters) waiter.resolve();
+          this.readyWaiters.clear();
+        } else if (eventType === "RESUMED") {
+          onReady();
+          this.live = true;
+          this.lastError = "";
+          this.reconnectAttempt = 0;
+          for (const waiter of this.readyWaiters) waiter.resolve();
+          this.readyWaiters.clear();
+        } else {
+          this.handleDispatchEvent(eventType, data);
+        }
+        break;
+      }
+    }
+  }
+
+  private handleDispatchEvent(eventType: string, data: Record<string, unknown>): void {
+    const supportedEvents = new Set([
+      "C2C_MESSAGE_CREATE",
+      "GROUP_AT_MESSAGE_CREATE",
+      "GROUP_MESSAGE_CREATE",
+      "AT_MESSAGE_CREATE",
+      "MESSAGE_CREATE",
+      "DIRECT_MESSAGE_CREATE",
+    ]);
+    if (!supportedEvents.has(eventType)) return;
+
+    const messageId = String(data.id ?? "").trim();
+    if (!messageId) return;
+
+    const author = (data.author && typeof data.author === "object" ? data.author : {}) as Record<string, unknown>;
+    let chatType: NormalizedOfficialChatType = "group";
+    let targetId = "";
+    let guildId: string | undefined;
+    let channelId: string | undefined;
+    let senderId = "";
+
+    if (eventType === "C2C_MESSAGE_CREATE") {
+      chatType = "c2c";
+      senderId = String(author.user_openid ?? author.id ?? "").trim();
+      targetId = senderId;
+    } else if (eventType === "GROUP_AT_MESSAGE_CREATE" || eventType === "GROUP_MESSAGE_CREATE") {
+      chatType = "group";
+      targetId = String(data.group_openid ?? "").trim();
+      senderId = String(author.member_openid ?? author.id ?? "").trim();
+    } else if (eventType === "DIRECT_MESSAGE_CREATE") {
+      chatType = "dms";
+      guildId = String(data.guild_id ?? "").trim();
+      channelId = String(data.channel_id ?? "").trim();
+      targetId = guildId || channelId;
+      senderId = String(author.id ?? "").trim();
+    } else {
+      chatType = "channel";
+      guildId = String(data.guild_id ?? "").trim();
+      channelId = String(data.channel_id ?? "").trim();
+      targetId = channelId;
+      senderId = String(author.id ?? "").trim();
+    }
+
+    if (!targetId) return;
+    const senderName = String(author.username ?? author.nick ?? (senderId ? `用户(${senderId.slice(0, 8)})` : "QQ用户"));
+    const rawContent = String(data.content ?? "").replace(/^(?:<@!?\w+>\s*)+/, "").trim();
+    const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
+    const attachments: OfficialAttachmentItem[] = [];
+
+    for (const item of rawAttachments) {
+      if (!item || typeof item !== "object") continue;
+      const att = item as Record<string, unknown>;
+      const rawUrl = String(att.url ?? "").trim();
+      if (!rawUrl) continue;
+      const fullUrl = rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl.startsWith("http") ? rawUrl : `https://${rawUrl}`;
+      attachments.push({
+        contentType: String(att.content_type ?? "application/octet-stream"),
+        filename: String(att.filename ?? "attachment"),
+        url: fullUrl,
+        ...(typeof att.width === "number" ? { width: att.width } : {}),
+        ...(typeof att.height === "number" ? { height: att.height } : {}),
+        ...(typeof att.size === "number" ? { size: att.size } : {}),
+      });
+    }
+
+    const attachmentNotes = attachments.map(att =>
+      att.contentType.startsWith("image/") ? `[图片:${att.filename} url=${att.url}]` : `[附件:${att.filename} url=${att.url}]`,
+    );
+    const text = [rawContent, ...attachmentNotes].filter(Boolean).join(" ") || "[空消息]";
+    const parsedTime = typeof data.timestamp === "string" ? Date.parse(data.timestamp) : NaN;
+    const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+    const ownerOpenid = this.config.ownerOpenid.trim();
+
+    const item: OfficialMessageItem = {
+      messageId,
+      chatKey: `${chatType}:${targetId}`,
+      chatType,
+      targetId,
+      ...(guildId ? { guildId } : {}),
+      ...(channelId ? { channelId } : {}),
+      senderId,
+      senderName,
+      isOwner: Boolean(ownerOpenid && senderId === ownerOpenid),
+      isSelf: Boolean(this.selfId && senderId === this.selfId),
+      mentionedBot: eventType === "GROUP_AT_MESSAGE_CREATE" || eventType === "AT_MESSAGE_CREATE" || chatType === "c2c" || chatType === "dms",
+      timestamp,
+      timeText: formatTimestamp(timestamp),
+      text,
+      attachments,
+      eventType,
+    };
+
+    const buffer = this.getOrCreateBuffer(chatType, targetId, guildId);
+    if (buffer.seenIds.has(messageId)) return;
+    buffer.seenIds.add(messageId);
+    buffer.items.push(item);
+    buffer.unreadIds.add(messageId);
+    buffer.lastInboundMsgId = messageId;
+    buffer.lastInboundAt = Date.now();
+    if (!buffer.seqByMsgId.has(messageId)) {
+      buffer.seqByMsgId.set(messageId, 0);
+      while (buffer.seqByMsgId.size > maxBufferedPerChat) {
+        const oldestMsgId = buffer.seqByMsgId.keys().next().value;
+        if (oldestMsgId !== undefined) buffer.seqByMsgId.delete(oldestMsgId);
+      }
+    }
+
+    while (buffer.items.length > maxBufferedPerChat) {
+      const removed = buffer.items.shift();
+      if (removed) {
+        buffer.unreadIds.delete(removed.messageId);
+        buffer.seenIds.delete(removed.messageId);
+        buffer.seqByMsgId.delete(removed.messageId);
+      }
+    }
+
+    if (!item.isSelf && !this.config.readOnly) {
+      this.enqueueAutoReply(item);
+    }
+  }
+
+  private enqueueAutoReply(item: OfficialMessageItem): void {
+    const handler = getGlobalInboundHandler();
+    if (!handler) return;
+    const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
+    const next = prev
+      .then(async () => {
+        const activeHandler = getGlobalInboundHandler();
+        if (!activeHandler || this.config.readOnly) return;
+        const startedAt = Date.now();
+        await activeHandler({
+          item,
+          sendReply: async (replyText: string) => {
+            const trimmed = replyText.trim();
+            if (!trimmed) return;
+            const lastSent = this.lastOutboundAtByChat.get(item.chatKey) ?? 0;
+            // 若模型在回合内已经调用了 sendMessage 工具发过消息，则不再重复发送最终文本
+            if (lastSent >= startedAt) return;
+            await this.sendMessage(
+              {
+                chatType: item.chatType,
+                targetId: item.targetId,
+                text: trimmed,
+                replyToMessageId: item.messageId,
+              },
+              emptyFiles,
+            );
+          },
+        });
+      })
+      .catch(error => {
+        console.error("处理 QQ 官方机器人入站消息自动回复失败：", error);
+      });
+    this.replyQueues.set(item.chatKey, next);
+  }
+
+  private getOrCreateBuffer(chatType: NormalizedOfficialChatType, targetId: string, guildId?: string): ChatRingBuffer {
+    const chatKey = `${chatType}:${targetId}`;
+    let buffer = this.chatBuffers.get(chatKey);
+    if (!buffer) {
+      buffer = {
+        chatKey,
+        chatType,
+        targetId,
+        ...(guildId ? { guildId } : {}),
+        items: [],
+        seenIds: new Set(),
+        unreadIds: new Set(),
+        seqByMsgId: new Map(),
+      };
+      this.chatBuffers.set(chatKey, buffer);
+    } else if (guildId && !buffer.guildId) {
+      buffer.guildId = guildId;
+    }
+    return buffer;
+  }
+
+  async waitForConnection(timeoutMs = 15_000, signal?: AbortSignal): Promise<void> {
+    if (!this.hasCredentials()) {
+      throw new Error("尚未配置 QQ 官方机器人凭据，请在插件设置中扫码授权或填写 AppID 与 AppSecret");
+    }
+    if (this.live && this.ws?.readyState === WebSocket.OPEN) return;
+    this.ensureStarted();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.readyWaiters.delete(waiter);
+        reject(new Error(this.lastError || "等待 QQ 官方机器人网关连接超时"));
+      }, timeoutMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        this.readyWaiters.delete(waiter);
+        reject(new Error("操作已取消"));
+      };
+      const waiter = {
+        resolve: () => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        reject: (err: Error) => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.readyWaiters.add(waiter);
+    });
+  }
+
+  getBufferSummaries(): OfficialChatSummary[] {
+    const summaries: OfficialChatSummary[] = [];
+    for (const buffer of this.chatBuffers.values()) {
+      const lastItem = buffer.items.at(-1);
+      if (!lastItem) continue;
+      summaries.push({
+        chatKey: buffer.chatKey,
+        chatType: buffer.chatType,
+        targetId: buffer.targetId,
+        ...(buffer.guildId ? { guildId: buffer.guildId } : {}),
+        unreadCount: buffer.unreadIds.size,
+        totalBuffered: buffer.items.length,
+        lastMessageAt: lastItem.timestamp,
+        lastSenderName: lastItem.senderName,
+        lastPreview: lastItem.text.slice(0, 120),
+      });
+    }
+    return summaries.sort((left, right) => right.lastMessageAt - left.lastMessageAt);
+  }
+
+  async getStatus(signal?: AbortSignal, start = true) {
+    if (start && this.hasCredentials()) this.ensureStarted();
+    if (this.hasCredentials() && !this.selfId) {
+      try {
+        const me = await this.apiRequest<{ id?: string; username?: string }>("GET", "/users/@me", undefined, signal);
+        if (me.id) this.selfId = String(me.id);
+        if (me.username) this.selfNickname = String(me.username);
+      } catch (error) {
+        if (!this.lastError) this.lastError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    const summaries = this.getBufferSummaries();
+    const totalUnread = summaries.reduce((sum, item) => sum + item.unreadCount, 0);
+    return {
+      connected: Boolean(this.live && this.ws?.readyState === WebSocket.OPEN),
+      live: this.live,
+      appId: this.config.appId.trim() || null,
+      sandbox: this.config.sandbox,
+      selfId: this.selfId || null,
+      selfNickname: this.selfNickname,
+      ownerOpenid: this.config.ownerOpenid.trim() || null,
+      readOnly: this.config.readOnly,
+      lastError: this.lastError || null,
+      totalUnread,
+      activeChats: summaries.slice(0, 20),
+    };
+  }
+
+  async listContacts(signal?: AbortSignal) {
+    let guilds: { guildId: string; guildName: string; memberCount: number }[] = [];
+    if (this.hasCredentials()) {
+      try {
+        const rawGuilds = await this.apiRequest<Record<string, unknown>[]>("GET", "/users/@me/guilds", undefined, signal);
+        if (Array.isArray(rawGuilds)) {
+          guilds = rawGuilds.map(item => ({
+            guildId: String(item.id ?? ""),
+            guildName: String(item.name ?? ""),
+            memberCount: Number(item.member_count ?? 0),
+          }));
+        }
+      } catch {}
+    }
+    const summaries = this.getBufferSummaries();
+    return {
+      guilds,
+      activeGroups: summaries.filter(item => item.chatType === "group"),
+      activeC2cUsers: summaries.filter(item => item.chatType === "c2c"),
+      activeChannels: summaries.filter(item => item.chatType === "channel" || item.chatType === "dms"),
+    };
+  }
+
+  readMessages(options: {
+    chatType?: OfficialChatType;
+    targetId?: string;
+    limit?: number;
+    unreadOnly?: boolean;
+    markRead?: boolean;
+  }) {
+    if (this.hasCredentials()) this.ensureStarted();
+    const limit = Math.min(Math.max(1, options.limit ?? 25), 100);
+    const markRead = options.markRead ?? true;
+
+    if (!options.targetId) {
+      const summaries = this.getBufferSummaries();
+      const collected: OfficialMessageItem[] = [];
+      for (const summary of summaries) {
+        const buffer = this.chatBuffers.get(summary.chatKey);
+        if (!buffer) continue;
+        for (const item of buffer.items) {
+          if (!options.unreadOnly || buffer.unreadIds.has(item.messageId)) {
+            collected.push(item);
+          }
+        }
+      }
+      collected.sort((left, right) => left.timestamp - right.timestamp);
+      const selected = collected.slice(-limit);
+      if (markRead) {
+        for (const item of selected) {
+          this.chatBuffers.get(item.chatKey)?.unreadIds.delete(item.messageId);
+        }
+      }
+      return {
+        chatSummaries: summaries,
+        messages: selected,
+      };
+    }
+
+    const chatType = normalizeChatType(options.chatType);
+    const targetId = options.targetId.trim();
+    const buffer = this.getOrCreateBuffer(chatType, targetId);
+    const sourceList = options.unreadOnly
+      ? buffer.items.filter(item => buffer.unreadIds.has(item.messageId))
+      : buffer.items;
+    const selected = sourceList.slice(-limit);
+    if (markRead) {
+      for (const item of selected) {
+        buffer.unreadIds.delete(item.messageId);
+      }
+    }
+    return {
+      chatKey: buffer.chatKey,
+      chatType,
+      targetId,
+      remainingUnreadCount: buffer.unreadIds.size,
+      messages: selected,
+    };
+  }
+
+  private resolveReplyMsgId(
+    chatType: NormalizedOfficialChatType,
+    targetId: string,
+    explicitReplyId?: string,
+  ): { msgId?: string; msgSeq?: number } {
+    const buffer = this.getOrCreateBuffer(chatType, targetId);
+    if (explicitReplyId?.trim()) {
+      const msgId = explicitReplyId.trim();
+      const nextSeq = (buffer.seqByMsgId.get(msgId) ?? 0) + 1;
+      buffer.seqByMsgId.set(msgId, nextSeq);
+      return { msgId, msgSeq: nextSeq };
+    }
+    if (!buffer.lastInboundMsgId || !buffer.lastInboundAt) return {};
+    const msgId = buffer.lastInboundMsgId;
+    const usedSeq = buffer.seqByMsgId.get(msgId) ?? 0;
+    const ageMs = Date.now() - buffer.lastInboundAt;
+    const maxWindowMs = chatType === "c2c" ? 55 * 60_000 : 4.5 * 60_000;
+    const maxReplies = chatType === "c2c" ? 4 : 5;
+    if (ageMs <= maxWindowMs && usedSeq < maxReplies) {
+      const nextSeq = usedSeq + 1;
+      buffer.seqByMsgId.set(msgId, nextSeq);
+      return { msgId, msgSeq: nextSeq };
+    }
+    return {};
+  }
+
+  async sendMessage(
+    options: {
+      chatType: OfficialChatType;
+      targetId: string;
+      text?: string;
+      markdown?: boolean;
+      replyToMessageId?: string;
+      imageWorkspacePaths?: string[];
+    },
+    files: ToolFiles,
+    signal?: AbortSignal,
+  ) {
+    if (this.config.readOnly) {
+      throw new Error("当前 QQ 官方机器人处于只读潜水模式，禁止对外发送消息");
+    }
+    const chatType = normalizeChatType(options.chatType);
+    const targetId = options.targetId.trim();
+    if (!targetId) throw new Error("请提供目标会话 ID（targetId：group_openid / user_openid / channel_id / guild_id）");
+    const chatKey = `${chatType}:${targetId}`;
+
+    const rawText = String(options.text ?? "").trim();
+    const { text: cleanText, redactedCount } = redactSensitiveText(rawText, this.config.redactSecrets);
+    const imagePaths = options.imageWorkspacePaths ?? [];
+
+    if (!cleanText && imagePaths.length === 0) {
+      throw new Error("发送内容不能为空（需要提供 text 或 imageWorkspacePaths）");
+    }
+
+    if (cleanText) {
+      const duplicateCheck = checkDuplicateOutbound(chatKey, cleanText);
+      if (duplicateCheck.duplicate) {
+        throw new Error(`防复读拦截：相同内容已在 ${duplicateCheck.secondsAgo} 秒前发送到 ${chatKey}，请勿重复刷屏`);
+      }
+    }
+
+    const messageIds: string[] = [];
+
+    // 发送工作区图片（支持群聊与单聊富媒体上传）
+    if (imagePaths.length > 0) {
+      if (chatType !== "group" && chatType !== "c2c") {
+        throw new Error("当前仅群聊（group）与单聊（c2c）支持直接上传工作区图片文件");
+      }
+      const uploadEndpoint = chatType === "group" ? `/v2/groups/${encodeURIComponent(targetId)}/files` : `/v2/users/${encodeURIComponent(targetId)}/files`;
+      const messageEndpoint = chatType === "group" ? `/v2/groups/${encodeURIComponent(targetId)}/messages` : `/v2/users/${encodeURIComponent(targetId)}/messages`;
+
+      for (const imagePath of imagePaths) {
+        const bytes = await files.readFile(imagePath);
+        const fileData = Buffer.from(bytes).toString("base64");
+        const uploaded = await this.apiRequest<{ file_info?: string }>(
+          "POST",
+          uploadEndpoint,
+          { file_type: 1, file_data: fileData, srv_send_msg: false },
+          signal,
+        );
+        if (!uploaded.file_info) throw new Error(`上传图片失败：未返回 file_info（${imagePath}）`);
+        const replyMeta = this.resolveReplyMsgId(chatType, targetId, options.replyToMessageId);
+        const sent = await this.apiRequest<{ id?: string }>(
+          "POST",
+          messageEndpoint,
+          {
+            msg_type: 7,
+            media: { file_info: uploaded.file_info },
+            content: " ",
+            ...(replyMeta.msgId ? { msg_id: replyMeta.msgId, msg_seq: replyMeta.msgSeq } : {}),
+          },
+          signal,
+        );
+        if (sent.id) messageIds.push(String(sent.id));
+      }
+    }
+
+    if (cleanText) {
+      const replyMeta = this.resolveReplyMsgId(chatType, targetId, options.replyToMessageId);
+      let endpoint = "";
+      let body: Record<string, unknown>;
+
+      if (chatType === "group" || chatType === "c2c") {
+        endpoint = chatType === "group"
+          ? `/v2/groups/${encodeURIComponent(targetId)}/messages`
+          : `/v2/users/${encodeURIComponent(targetId)}/messages`;
+        body = options.markdown
+          ? {
+              msg_type: 2,
+              markdown: { content: cleanText },
+              ...(replyMeta.msgId ? { msg_id: replyMeta.msgId, msg_seq: replyMeta.msgSeq } : {}),
+            }
+          : {
+              msg_type: 0,
+              content: cleanText,
+              ...(replyMeta.msgId ? { msg_id: replyMeta.msgId, msg_seq: replyMeta.msgSeq } : {}),
+            };
+      } else {
+        endpoint = chatType === "channel"
+          ? `/channels/${encodeURIComponent(targetId)}/messages`
+          : `/dms/${encodeURIComponent(targetId)}/messages`;
+        body = {
+          content: cleanText,
+          ...(replyMeta.msgId ? { msg_id: replyMeta.msgId } : {}),
+        };
+      }
+
+      let sent: { id?: string };
+      try {
+        sent = await this.apiRequest<{ id?: string }>("POST", endpoint, body, signal);
+      } catch (error) {
+        // 如果被动回复 msg_id 已过期且非用户强制指定，降级为主动消息重试一次
+        if (replyMeta.msgId && !options.replyToMessageId) {
+          const activeBody = { ...body };
+          delete activeBody.msg_id;
+          delete activeBody.msg_seq;
+          sent = await this.apiRequest<{ id?: string }>("POST", endpoint, activeBody, signal);
+        } else {
+          throw error;
+        }
+      }
+      if (sent.id) messageIds.push(String(sent.id));
+      recordOutboundSignature(chatKey, cleanText);
+    }
+
+    this.lastOutboundAtByChat.set(chatKey, Date.now());
+    return {
+      ok: true,
+      chatKey,
+      chatType,
+      targetId,
+      messageId: messageIds.at(-1) ?? null,
+      messageIds,
+      redactedSecretsCount: redactedCount,
+    };
+  }
+
+  async downloadImageToWorkspace(
+    options: { imageUrl: string; savePath?: string },
+    files: ToolFiles,
+    signal?: AbortSignal,
+  ) {
+    const safeUrl = await assertSafeAttachmentUrl(options.imageUrl.trim(), signal);
+    const response = await fetch(safeUrl, {
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      throw new Error(`下载 QQ 官方机器人图片附件失败（HTTP ${response.status}）`);
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    let ext = extname(safeUrl.split("?")[0] ?? "").toLowerCase();
+    if (!ext || ext.length > 6) {
+      if (contentType.includes("png")) ext = ".png";
+      else if (contentType.includes("gif")) ext = ".gif";
+      else if (contentType.includes("webp")) ext = ".webp";
+      else ext = ".jpg";
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const safeExt = /^\.[a-z0-9]{2,5}$/.test(ext) ? ext : ".jpg";
+    const defaultName = `qqOfficialImages/qq-${Date.now()}${safeExt}`;
+    const targetPath = (options.savePath?.trim() || defaultName).replaceAll("\\", "/");
+    const dir = posix.dirname(targetPath);
+    if (dir && dir !== ".") {
+      await files.mkdir(dir, true);
+    }
+    await files.writeFile(targetPath, bytes);
+    return {
+      savedPath: targetPath,
+      byteLength: bytes.byteLength,
+    };
+  }
+}
+
+let sharedOfficialManager: OfficialBotConnectionManager | null = null;
+
+export function getOfficialBotManager(config: QqOfficialConfig): OfficialBotConnectionManager {
+  if (!sharedOfficialManager) {
+    sharedOfficialManager = new OfficialBotConnectionManager(config);
+  } else {
+    sharedOfficialManager.updateConfig(config);
+  }
+  return sharedOfficialManager;
+}

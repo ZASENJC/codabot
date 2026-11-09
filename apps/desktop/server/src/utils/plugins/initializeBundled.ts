@@ -14,8 +14,9 @@ export default async function initializeBundled(options: {
   suffix: string;
   version(source: string, name: string): string;
   revision?: string;
+  disabledOnFirstInstall?: string[];
 }) {
-  const { targetDirectory, sourceDirectory, pattern, suffix, version, revision } = options;
+  const { targetDirectory, sourceDirectory, pattern, suffix, version, revision, disabledOnFirstInstall = [] } = options;
   const files = await readdir(sourceDirectory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -61,6 +62,11 @@ export default async function initializeBundled(options: {
         }
       }
       await writeWorkspaceFile(path, source, !current);
+      if (!current && !state[name] && disabledOnFirstInstall.includes(name)) {
+        await writeWorkspaceFile(resolve(targetDirectory, `${name}.disabled`), "", true).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST") throw error;
+        });
+      }
       [state[name], changed] = [{ hash, revision }, true];
     } finally { release(); }
   }

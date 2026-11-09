@@ -10,6 +10,52 @@
 - 可选的 Vue 组件：通过 `components: { askUser: "src/questionCard.vue" }` 声明工具名到组件入口的映射；一个工具包可提供多个组件。
 - `package.json` 与 `tsconfig.json`：声明自身依赖及构建、类型检查命令。构建器自动读取工具子包的 `package.json.version` 与 `package.json.license` 并通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 严格校验后嵌入元数据：`version` 必须是严格 SemVer 2.0.0（最多 100 个字符），`license` 最多 64 个字符，不在 `build.ts` 重复配置；发布更新时修改 `package.json.version`。
 
+以脚手架源码（`packages/toolScaffold/index.ts` 与 `src/runtime.ts`）为准，可通过校验的 `package.json`、`build.ts` 与产物首行清单示例如下（旧 `github` 字段已移除、不兼容）：
+
+```json
+{
+  "name": "@coda/tool-example",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "typecheck": "tsc --noEmit"
+  }
+}
+```
+
+```ts
+// build.ts
+import { createToolConfig } from "@coda/tools-scaffold";
+
+await createToolConfig({
+  name: "exampleTool",
+  displayName: "示例工具",
+  description: "在桌面后端执行示例操作并返回结构化结果。",
+  prompt: "使用 exampleTool 执行示例任务。",
+  author: "Coda Bot",
+  repository: "https://github.com/ZASENJC/codabot",
+  components: { exampleTool: "src/exampleCard.vue" },
+  configComponent: "src/configPanel.vue",
+  configRules: [{
+    type: "input",
+    field: "apiKey",
+    title: "API Key",
+    value: "",
+    sensitive: true,
+    props: { type: "password", showPassword: true },
+  }],
+}, import.meta.url);
+```
+
+构建后写入 `build/tools/exampleTool.tool.js` 首行的元数据格式：
+
+```js
+/*! codaTool:{"schemaVersion":1,"type":"tool","apiVersion":1,"displayName":"示例工具","description":"在桌面后端执行示例操作并返回结构化结果。","version":"1.0.0","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例工具\n...","name":"exampleTool","prompt":"使用 exampleTool 执行示例任务。","components":["exampleTool"],"configComponent":true,"configRules":[{"type":"input","field":"apiKey","title":"API Key","value":"","sensitive":true,"props":{"type":"password","showPassword":true}}]} */
+```
+
 在工具包目录执行 `bun run build`，只输出 `build/tools/<name>.tool.js`。开发时在根目录执行 `bun run dev:plugins`，或以 `NODE_ENV=dev` 构建工具，才复制同步到 `data/tools/`。Pi 工具构造函数由宿主的 `context.sdk` 注入；`zod` 由 Server 共享，其余运行依赖随插件打包。单包构建保留其他工具的已有产物。
 
 `import { z } from "zod"` 无需修改：构建时将 `zod` 转为外部模块 `coda:tool-zod`，Server 在加载工具前通过 Bun 虚拟模块提供完整的 Zod 4 导出。仅共享精确的 `zod` 导入，子路径仍随工具打包。发布这些新产物时须同步更新 Server；旧版自带 Zod 的工具仍可加载。
@@ -71,14 +117,15 @@ ffmpeg.ffprobe("assets/first.mp4", (error, data) => {
 
 现有内置工具插件（详见 [`packages/tools/readme.md`](../tools/readme.md) 与各子包 `readme.md`）：
 
-- `askUser`：提问器，通过 `context.question.ask` 一次发送一个或多个问题，支持选项或最多 12 项动态表单字段，等待用户回答或明确跳过后继续执行。
+- `askUser`：提问器，通过 `context.question.ask` 一次发送一个或多个问题，支持单选/多选选项（`multiple` 与 `defaultValue`）或最多 12 项动态表单字段（含字段级 `defaultValue`），等待用户回答或明确跳过后继续执行。
 - `assetOperator`：全局资产管理，通过 `list`/`read`/`create`/`update`/`mkdir`/`move`/`delete`/`import` 查询、读取和维护全局素材库，或将素材复制到当前工作区，支持只读模式。
 - `biliEyes`：B 站冲浪，支持扫码登录管理、个性化推荐流、全站热门、分区排行榜、WBI 搜索、视频详情、弹幕热力分析、CC/AI 字幕文稿提取、评论读取、UP 主投稿查询与关键帧截取。
 - `browser`：网页浏览器，操作本机独立 Chrome 或 Edge 并在对话卡片中实时预览与交互。
 - `canvas`：工作台操作，通过 `context.canvas` 提供 `getCanvas`、`findCanvasNodes`、`getCanvasNodes`、`getCanvasEdges`、`getNodeTools`、`addCanvas`、`switchCanvas`、`renameCanvas`、`addNode`、`deleteNodes`、`moveNodes`、`renameNodes`、`connectNodes`、`deleteEdges`、`selectNodes`、`arrangeCanvas`、`fitCanvas` 与 `nodeTools`。
 - `ffmpeg`：FFmpeg 媒体处理，提供 `ffprobe`、`ffmpeg` 与 `transcribeAudio`。
-- `fishPet`：大肥鱼桌宠，提供伴侣状态联动、Token 投喂升级、互动、台词气泡、对话卡片与本地透明角色桌宠窗口。
+- `fishPet`：大肥鱼桌宠，提供伴侣状态联动、Token 投喂升级、互动、台词气泡、对话卡片与本地透明角色桌宠窗口（由 `initializeBundled` 的 `disabledOnFirstInstall` 在首次安装且无记录时默认写入 `fishPet.disabled`）。
 - `mediaGeneration`：媒体生成，查询已配置媒体模型并生成图片、视频、音频或操作音乐任务保存到当前工作区。
+- `qqOfficial`：QQ 官方机器人，连接 QQ 开放平台官方机器人（支持手机 QQ 扫码登录授权或填写 `AppID` + `AppSecret`），通过官方 WebSocket 网关与 API v2 收发群聊、单聊与频道消息。
 - `qqOnebot`：QQ 连接器，通过 OneBot v11 正向/反向 WebSocket 或托管扫码连接 QQ，支持收发群聊与私聊、展开合并转发、贴表情、戳一戳、保存图片及泊松主动搭话评估。
 - `skillOperator`：通过 `action: list/read/create/update` 聚合技能目录与读写，支持按 `name`、`scope`、技能相对 `path` 操作正文及资料。默认同名工作区技能优先；新建默认工作区，`SKILL.md` 校验名称和描述，新建不覆盖、修改只针对已有文件。启用后由此工具按需查询目录，保留 `/skill:名称` 调用。
 - `webFetch`：读取网页，使用 Bun 原生 fetch 读取公开网页、文本与 JSON（最多 5 次重定向、2 MiB 响应正文）。
