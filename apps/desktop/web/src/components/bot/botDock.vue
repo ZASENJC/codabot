@@ -10,8 +10,12 @@
               :members="entry.bots"
               :open="entry.folder.id === openFolder"
               :dropTarget="dropKey === `folder:${entry.folder.id}`"
+              :dropBefore="dropKey === `before:folder:${entry.folder.id}`"
+              :dropAfter="dropKey === `after:folder:${entry.folder.id}`"
+              :dragging="draggingFolderId === entry.folder.id"
               :data-folder-card="entry.folder.id"
-              @click="openFolder = openFolder === entry.folder.id ? undefined : entry.folder.id"
+              @pointerdown="pressFolder($event, entry.folder.id)"
+              @click="!wasDragging() && (openFolder = openFolder === entry.folder.id ? undefined : entry.folder.id)"
               @contextmenu.prevent="menuAt($event, { kind: 'folder', folder: entry.folder })" />
             <transition-group tag="ul" name="spread" class="folderMembers" @beforeLeave="pinLeaving">
               <li v-for="(bot, index) in entry.folder.id === openFolder ? entry.bots : []" :key="bot.file" :style="{ '--index': index }">
@@ -21,6 +25,8 @@
                   :active="bot.file === active"
                   :selected="selectedCards.includes(bot.file)"
                   :dropTarget="dropKey === `bot:${bot.file}`"
+                  :dropBefore="dropKey === `before:member:${bot.file}`"
+                  :dropAfter="dropKey === `after:member:${bot.file}`"
                   :dragging="draggingFiles.includes(bot.file)"
                   :data-file="bot.file"
                   :data-folder="entry.folder.id"
@@ -37,6 +43,8 @@
             :active="entry.bot.file === active"
             :selected="selectedCards.includes(entry.bot.file)"
             :dropTarget="dropKey === `bot:${entry.bot.file}`"
+            :dropBefore="dropKey === `before:${entry.bot.file}`"
+            :dropAfter="dropKey === `after:${entry.bot.file}`"
             :dragging="draggingFiles.includes(entry.bot.file)"
             :data-file="entry.bot.file"
             @pointerdown="press($event, entry.bot.file)"
@@ -57,7 +65,7 @@ import { ElMessage } from "element-plus";
 import { createEasedFollow } from "@/lib/easedFollow";
 import botCard from "./botCard.vue";
 import { useCardDrag } from "./cardDrag";
-import { bots, byCreation, errorMessage, folderOf, folders, selectedCards, toggleCardSelection, type BotFolder, type BotSummary } from "./botState";
+import { bots, byCreation, dockOrder, errorMessage, folderOf, folders, selectedCards, toggleCardSelection, type BotFolder, type BotSummary } from "./botState";
 
 export type DockMenuTarget = { kind: "bot"; file: string } | { kind: "bots"; files: string[] } | { kind: "folder"; folder: BotFolder };
 
@@ -74,34 +82,49 @@ const scroller = ref<HTMLElement>();
 const openFolder = ref<string>();
 
 type Entry = { key: string; bot?: BotSummary; folder?: BotFolder; bots: BotSummary[] };
-// 分组排在它最早的成员所在的位置。
+// 默认按创建先后排（分组排在最早成员的位置），拖动排列后按保存的 dockOrder 顺序渲染，分组内按 folder.items 顺序渲染。
 const entries = computed(() => {
   const ordered = [...bots.value].sort(byCreation);
+  const byFile = new Map(ordered.map(bot => [bot.file, bot]));
   const placed = new Set<string>();
-  const result: Entry[] = [];
+  const defaults: Entry[] = [];
   for (const bot of ordered) {
     if (placed.has(bot.file)) continue;
     const folder = folders.value.find(item => item.items.includes(bot.file));
     if (!folder) {
-      result.push({ key: bot.file, bot, bots: [] });
+      defaults.push({ key: bot.file, bot, bots: [] });
       continue;
     }
-    const members = ordered.filter(item => folder.items.includes(item.file));
+    const members = folder.items.flatMap(file => {
+      const matched = byFile.get(file);
+      return matched ? [matched] : [];
+    });
     members.forEach(item => placed.add(item.file));
-    result.push({ key: `folder:${folder.id}`, folder, bots: members });
+    defaults.push({ key: `folder:${folder.id}`, folder, bots: members });
   }
+  if (!dockOrder.value.length) return defaults;
+  const map = new Map(defaults.map(entry => [entry.key, entry]));
+  const result: Entry[] = [];
+  for (const key of dockOrder.value) {
+    const entry = map.get(key);
+    if (!entry) continue;
+    map.delete(key);
+    result.push(entry);
+  }
+  for (const entry of map.values()) result.push(entry);
   return result;
 });
 
-const { press, draggingFiles, dropKey, wasDragging } = useCardDrag({
+const { press, pressFolder, draggingFiles, draggingFolderId, dropKey, wasDragging } = useCardDrag({
   scroller,
+  getOrderKeys: () => entries.value.map(entry => entry.key),
   onDrop: async (drag, target) => {
     selectedCards.value = [];
     try {
       const folder = await target.apply(drag);
       if (folder) openFolder.value = folder;
     } catch (error) {
-      ElMessage.error(errorMessage(error, "整理分组失败，请重试"));
+      ElMessage.error(errorMessage(error, "调整卡片失败，请重试"));
     }
   },
 });
@@ -168,7 +191,7 @@ const panFollow = createEasedFollow({
 
 function pan(event: PointerEvent) {
   const element = scroller.value;
-  if (!element || event.pointerType !== "mouse" || draggingFiles.value.length) return;
+  if (!element || event.pointerType !== "mouse" || draggingFiles.value.length || draggingFolderId.value) return;
   const overflow = element.scrollWidth - element.clientWidth;
   if (overflow <= 0) return;
   const rect = element.getBoundingClientRect();

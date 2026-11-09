@@ -4,7 +4,7 @@
     ref="root"
     :type="editing ? undefined : 'button'"
     class="botCard"
-    :class="[kind, { active, open, selected, dropTarget, dragging, editing }]"
+    :class="[kind, { active, open, selected, dropTarget, dropBefore, dropAfter, dragging, editing }]"
     :aria-label="editing ? undefined : label"
     :aria-current="active ? 'true' : undefined"
     :aria-expanded="kind === 'folder' && !editing ? open : undefined"
@@ -49,7 +49,7 @@ import { errorMessage, hasPendingTimer, renameBot, renameFolder, renamingCard, t
 // 改名时整张牌换成非按钮容器（按钮里不能放输入框），名称处就地输入：回车或失焦保存，Esc 放弃。
 const { kind, bot, folder, members = [], active = false, open = false, selected = false } = defineProps<{
   kind: "bot" | "folder" | "add"; bot?: BotSummary; folder?: BotFolder; members?: BotSummary[];
-  active?: boolean; open?: boolean; selected?: boolean; dropTarget?: boolean; dragging?: boolean;
+  active?: boolean; open?: boolean; selected?: boolean; dropTarget?: boolean; dropBefore?: boolean; dropAfter?: boolean; dragging?: boolean;
 }>();
 const scope = useAgentScope();
 const root = ref<HTMLElement>();
@@ -237,6 +237,29 @@ const label = computed(() => {
     .surface { box-shadow: 0 0 0 2px var(--uiBrand), var(--uiShadowFloat); }
     .deck i:first-child { transform: translate(-10px, 2px) rotate(-14deg); }
     .deck i:last-child { transform: translate(10px, 0) rotate(13deg); }
+  }
+
+  &.dropBefore, &.dropAfter {
+    &::before {
+      content: "";
+      position: absolute;
+      top: 10px;
+      bottom: 10px;
+      width: 4px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrand);
+      pointer-events: none;
+    }
+  }
+
+  &.dropBefore {
+    transform: translateX(4px);
+    &::before { left: -8px; }
+  }
+
+  &.dropAfter {
+    transform: translateX(-4px);
+    &::before { right: -8px; }
   }
 
   // Shift 多选：品牌色描边与左上角的勾，和正在对话的牌（抬起加指示条）区分开。
