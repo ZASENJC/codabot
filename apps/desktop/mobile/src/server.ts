@@ -4,7 +4,6 @@ import { once } from "node:events";
 import { resolve } from "node:path";
 import { mkdir, readFile, readdir, rm, writeAtomic } from "@coda/file";
 import { getMissingBrowserFeatures } from "@coda/web/browserCapabilities";
-import { createRemoteConnection } from "@coda/server/remoteConnection";
 import { languageRequest, translateError, translateMessage } from "@coda/server-kit/i18n";
 import { getRuntimePlatform, setRuntimeHost } from "@coda/server/platform";
 import config from "../../../../electrobun.config";
@@ -20,6 +19,8 @@ let origin = "";
 
 setRuntimeHost("mobile");
 process.env.CODA_DATA_DIR = directory;
+// 远程连接模块会间接加载 utils/conf，须在设置数据目录后再导入。
+const { createRemoteConnection } = await import("@coda/server/remoteConnection");
 await mkdir(exportDirectory, { recursive: true });
 const connection = await createRemoteConnection(directory, { deviceName: process.env.CODA_MOBILE_DEVICE_NAME || "Coda Bot Android", appVersion: config.app.version });
 // ACT: 临时导出不属于项目数据；应用被系统终止后，下次启动清理未完成的导出。

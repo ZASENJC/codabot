@@ -122,11 +122,13 @@ const meta = computed(() => {
   display: flex;
   flex-shrink: 0;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--uiSpace8);
   box-sizing: border-box;
   height: 28px;
   margin: 0 12px 4px;
   padding-left: 52px;
+  text-align: right;
 
   // 一道明暗变化持续扫过文字，表示还在进行；两端同色，循环时没有接缝。
   .progressText {
@@ -156,7 +158,7 @@ const meta = computed(() => {
 // 离开的一句叠在原位淡出，不占位置。
 .progressSwap-leave-active {
   position: absolute;
-  left: 52px;
+  right: 0;
   max-width: calc(100% - 52px);
   transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationBase) var(--uiEaseExit);
 }

@@ -56,8 +56,11 @@
         <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
         <el-button class="voiceButton" :class="{ voiceActive }" text circle :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" /></el-button>
-        <el-button class="sendButton" type="primary" circle :disabled="!busy && locked" :aria-label="sendLabel" :title="sendLabel" @click="busy && !appendReady ? emit('stop') : emit('submit')">
-          <icon-player-stop-filled v-if="busy && !appendReady" :size="14" />
+        <el-button v-if="running && appendReady" class="sendButton stopButton" type="primary" circle :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
+          <icon-player-stop-filled :size="14" />
+        </el-button>
+        <el-button class="sendButton" type="primary" circle :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : emit('submit')">
+          <icon-player-stop-filled v-if="running && !appendReady" :size="14" />
           <icon-arrow-up v-else :size="16" />
         </el-button>
       </div>
@@ -131,13 +134,14 @@ const senderHeight = ref(44);
 const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
 const contextMenuVisible = ref(false);
+const running = computed(() => props.busy || props.remoteRunning);
 // appendable：回复进行中仍可输入并追加文字（Coda），附件要等回复结束。
-const locked = computed(() => props.disabled || (props.busy && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
-const attachmentLocked = computed(() => locked.value || props.busy);
+const locked = computed(() => props.disabled || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
+const attachmentLocked = computed(() => locked.value || running.value);
 const hasDraft = ref(false);
 // 回复中输入了文字时发送键改为追加，清空输入后恢复为停止。
-const appendReady = computed(() => props.busy && !!props.appendable && hasDraft.value);
-const sendLabel = computed(() => props.busy ? appendReady.value ? translate("追加消息") : translate("停止生成")
+const appendReady = computed(() => running.value && !!props.appendable && hasDraft.value);
+const sendLabel = computed(() => running.value ? appendReady.value ? translate("追加消息") : translate("停止生成")
   : editingId.value ? translate("重发消息") : translate("发送消息"));
 const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
   getSender: () => sender,

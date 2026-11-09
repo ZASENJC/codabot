@@ -176,6 +176,13 @@ watchEffect(() => {
   document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content");
 });
 
+// 安卓沉浸式系统栏：通知原生外壳按主题切换状态栏与小白条图标颜色；页面加载完成后再发，避免打断首屏导航。
+if (isMobile) watch(darkTheme, (dark) => {
+  const notify = () => { window.location.href = `coda://systemBars?dark=${dark ? 1 : 0}`; };
+  if (document.readyState === "complete") notify();
+  else window.addEventListener("load", notify, { once: true });
+}, { immediate: true });
+
 watchEffect(() => {
   const { fontScale } = uiSettings.value;
   const dark = darkTheme.value;

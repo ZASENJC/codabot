@@ -9,10 +9,10 @@ import { getAgentModelConfiguration } from "@/agent/runtime/model";
 
 // 与 bot 对话：每个 bot 是 Coda 工作区中的一个会话，不接受页面指定目录；操作 Work 工作台时经本轮对话流交给本页在后台执行。
 const inputSchema = z.object({
-  prompt: z.string().trim(),
+  prompt: z.string().trim().default(""),
   attachments: u.agent.agentAttachmentsSchema.optional(),
   mentions: u.agent.agentMentionsSchema.optional(),
-  modelId: z.string().min(1),
+  modelId: z.string().min(1).optional(),
   thinkingLevel: z.enum(thinkingLevels).optional(),
   // 本会话自选的上下文窗口与最大输出，服务端再按模型上限截取。
   contextWindow: z.number().int().positive().max(10485760).optional(),
@@ -20,6 +20,7 @@ const inputSchema = z.object({
   sessionFile: u.bot.botFileSchema,
   resendFrom: z.string().min(1).max(128).optional(),
   append: z.boolean().optional(),
+  stop: z.boolean().optional(),
   // 群聊里单独传话的成员：不经主持，只交给这一位，只能发文字。
   directTo: u.bot.botFileSchema.optional(),
 });
@@ -28,7 +29,15 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   u.mcpControl.assertAppRequest(req);
   const options = inputSchema.parse(req.body);
   const cwd = await u.bot.botHome();
-  getAgentModelConfiguration("newApi", options.modelId);
+  if (options.stop) {
+    const { path } = await u.workspaceFile.resolveWorkspacePath(cwd, `.agent/sessions/${options.sessionFile}`);
+    await u.agent.getActiveAgentSession(path)?.abort();
+    res.json({ code: 200, data: null });
+    return;
+  }
+  if (!options.modelId) throw Object.assign(new Error("请先选择模型"), { status: 400 });
+  const modelId = options.modelId;
+  getAgentModelConfiguration("newApi", modelId);
   res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
   res.flushHeaders();
   const send = (event: AgentEvent) => {
@@ -52,7 +61,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   try {
     if (options.directTo) {
       if (options.attachments?.length || options.mentions?.length || options.append || options.resendFrom) throw Object.assign(new Error("单独传话只能发文字"), { status: 400 });
-      const { directTo, modelId, thinkingLevel, prompt } = options;
+      const { directTo, thinkingLevel, prompt } = options;
       const { bot: group, bots } = await u.bot.findBot(cwd, options.sessionFile);
       const member = bots.find(item => item.file === directTo);
       if (!member) throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
@@ -62,11 +71,11 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       }, send);
     } else {
       const profile = await u.bot.createBotProfile(cwd, options.sessionFile, {
-        resolveDirectory, modelId: options.modelId, thinkingLevel: options.thinkingLevel, question: questions.context,
+        resolveDirectory, modelId, thinkingLevel: options.thinkingLevel, question: questions.context,
         workbench: workbench.bridge, intent: options.prompt, localClient,
       });
       await u.agent.run({
-        ...options, profile, providerId: "newApi", cwd, localClient, question: questions.context, signal: controller.signal, onCancel: close,
+        ...options, modelId, profile, providerId: "newApi", cwd, localClient, question: questions.context, signal: controller.signal, onCancel: close,
       }, send);
     }
     send({ type: "done", cancelled: controller.signal.aborted || undefined });

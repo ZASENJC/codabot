@@ -4,7 +4,7 @@ import type { convertMessages } from "@earendil-works/pi-ai/api/openai-completio
 import { normalizeContext, type Context, type Message, type Model, type ThinkingLevel, type TranscriptContext } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { Readable } from "node:stream";
-import { EnvHttpProxyAgent, interceptors, request as httpRequest, type Dispatcher } from "undici/index.js";
+import type { Dispatcher } from "undici/index.js";
 import { createFileTransport, FileRequestLimitError, getUnsupportedFileText, type FileProvider } from "./files";
 import { getRequestFiles, getRequestFileReferences, type RequestFile } from "./requestFiles";
 
@@ -155,23 +155,30 @@ function httpProxy(protocol: "http" | "https") {
 }
 
 // ACT: Windows Bun 1.4.0 会在 SSE 已返回 200 后丢失响应并报 ECONNRESET。
-// 显式加载 npm 实现，避免裸 undici 被 Bun 映射回原生 fetch；升级运行时并实测后再移除此兼容分支。
-const windowsBunHttpAgent = process.platform === "win32" && process.versions.bun === "1.4.0"
-  ? new EnvHttpProxyAgent({ httpProxy: httpProxy("http"), httpsProxy: httpProxy("https") })
-    .compose(interceptors.decompress({ skipErrorResponses: false }))
-  : undefined;
+// 按需加载 npm 实现，避免裸 undici 被 Bun 映射回原生 fetch，也避免 Linux 容器（Bun 1.3.14）在模块求值时触发 undici CacheStorage 报错。
+type WindowsBunHttp = { request: typeof import("undici/index.js").request; agent: Dispatcher };
+let windowsBunHttp: Promise<WindowsBunHttp> | undefined;
+function getWindowsBunHttp() {
+  if (process.platform !== "win32" || process.versions.bun !== "1.4.0") return undefined;
+  return windowsBunHttp ??= import("undici/index.js").then(({ EnvHttpProxyAgent, interceptors, request }) => ({
+    request,
+    agent: new EnvHttpProxyAgent({ httpProxy: httpProxy("http"), httpsProxy: httpProxy("https") })
+      .compose(interceptors.decompress({ skipErrorResponses: false })),
+  }));
+}
 
 async function fetchModel(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
-  if (!windowsBunHttpAgent) return fetch(input, init);
+  const http = await getWindowsBunHttp();
+  if (!http) return fetch(input, init);
   const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
   if (!request.headers.has("accept-encoding")) request.headers.set("accept-encoding", "gzip, deflate, br");
-  const response = await httpRequest(request.url, {
+  const response = await http.request(request.url, {
     method: request.method as Dispatcher.HttpMethod,
     headers: Object.fromEntries(request.headers),
     body: typeof init?.body === "string" ? init.body : request.body
       ? Readable.fromWeb(request.body as unknown as Parameters<typeof Readable.fromWeb>[0]) : null,
     signal: request.signal,
-    dispatcher: windowsBunHttpAgent,
+    dispatcher: http.agent,
   });
   const headers = new Headers();
   for (const [name, value] of Object.entries(response.headers)) {

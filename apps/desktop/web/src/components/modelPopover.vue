@@ -800,7 +800,6 @@ onBeforeUnmount(() => {
     min-height: 0;
     overflow-y: auto;
     padding: var(--uiSpace6);
-    border-inline-end: 1px solid var(--uiBorderSubtle);
     overscroll-behavior: contain;
 
     .mobileModelGroup {
