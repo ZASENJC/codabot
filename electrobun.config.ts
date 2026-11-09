@@ -27,7 +27,10 @@ export default {
       },
     },
     copy: {
-      ...(process.platform === "darwin" ? { "build/desktop/native/audioTranscriber": "audioTranscriber" } : {}),
+      ...(process.platform === "darwin" ? {
+        "build/desktop/native/audioTranscriber": "audioTranscriber",
+        "build/desktop/native/libmacWindow.dylib": "libmacWindow.dylib",
+      } : {}),
       "build/desktop/photon": "bun/node_modules/@silvia-odwyer/photon-node",
       "build/desktop/node_modules/@firecrawl": "bun/node_modules/@firecrawl",
       ...(process.platform === "win32" ? {
