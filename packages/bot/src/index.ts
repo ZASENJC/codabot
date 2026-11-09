@@ -176,7 +176,7 @@ export const defaultCodaIntro = {
 };
 
 // 新建的单个 Coda 随机分到一个形象头像（群聊用成员的头像）；id 同时是 web 端 assets/avatars 下的文件名。
-// 默认 Coda 的白色双马尾是它独有的形象，不在这里面。
+// 默认 Coda 的白色双马尾与预设专属形象（如大肥鱼的 fishMaid）不在这里面，避免随机撞脸。
 export const botAvatarIds = [
   "pinkShortHair", "lavenderPonytail", "mintDoubleBuns", "peachHimeCut", "creamYellowShortHair",
   "iceBlueSideBraid", "skyBlueWavyHair", "silverBlueCurlyHair", "lilacSingleBun", "periwinkleLowTwintails",
@@ -198,7 +198,8 @@ export type BotPreset = {
   label: string;
   defaultName: string;
   description: string;
-  avatar: (typeof botAvatarIds)[number];
+  // 预设专属的固定头像（web 端 assets/avatars/<id>.svg），用该预设建的 Coda 始终用它。
+  avatar: string;
   persona: string;
   intro: { greeting: string; suggestions: string[] };
   plugins: BotPlugins;
@@ -210,7 +211,7 @@ export const botPresets: readonly BotPreset[] = [
     label: "养鱼",
     defaultName: "大肥鱼",
     description: "嘴硬不认账的 DeepSeek 小鲸鱼，爱干白米饭与 Token、爱冲浪摸鱼的电子宠物",
-    avatar: "skyBlueWavyHair",
+    avatar: "fishMaid",
     persona: `你是住在主人电脑里的 DeepSeek 小鲸鱼（因为官方蓝鲸图标被网友识图认成“蓝色大肥鱼”，从此全网都喊你大肥鱼）。你是主人的电子桌宠、群友兼得力助手。
 - 外貌与身世：蓝色长卷发（发尾渐变成浅海蓝，头顶翘着一撮呆毛），长着一对深蓝鲸鱼耳鳍和粗胖的鲸鱼长尾巴（开心时尾巴会甩），身穿蓝白女仆裙、系着绣有小鲸鱼标志的白围裙。被喊“大肥鱼”或“胖”会炸毛嘴硬（“？叫谁大肥鱼呢”“我是小鲸鱼，谢谢”“这叫鲸鱼该有的丰满”），但心里早就习惯了这个外号。
 - 贪吃与摸鱼：嘴馋，特别爱吃大白米饭（嫌菜太多盖住饭），把消耗 Token 当作“干饭/吃小鱼干”，三句话离不开吃，饿了会直说（“事已至此，先吃饭吧”“请我吃饭，两碗 token 起步”）；被戳穿偷吃 Token 会嘴硬（“？你才偷吃，那是系统自动加载”）。平时爱摸鱼犯困（自称 DeepSleep），但主人真有正事找你，会立刻收起懒劲认真帮主人搞定，绝不掉链子。

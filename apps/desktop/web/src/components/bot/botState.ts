@@ -199,7 +199,7 @@ export function botLook(file: string) {
 // 形象头像的发色（取自 assets 下各头像 SVG 的主色），给卡面铺一层淡色；默认 Coda 用 codaAvatar。
 const avatarColors: Record<string, string> = {
   codaAvatar: "#D3D2D7", creamYellowShortHair: "#ECDDB8", iceBlueSideBraid: "#BBDEE1", lavenderPonytail: "#D4C6EE",
-  lilacSingleBun: "#E0C0D8", mintDoubleBuns: "#C6E4DA", peachHimeCut: "#F3CDC0", periwinkleLowTwintails: "#C3CBED",
+  lilacSingleBun: "#E0C0D8", fishMaid: "#6774B0", mintDoubleBuns: "#C6E4DA", peachHimeCut: "#F3CDC0", periwinkleLowTwintails: "#C3CBED",
   pinkShortHair: "#ECC2D1", silverBlueCurlyHair: "#CAD6E9", skyBlueWavyHair: "#C0D7F0",
 };
 
