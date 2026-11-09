@@ -58,8 +58,10 @@ export type BotMeta = z.infer<typeof botMetaSchema>;
 // 分组：把 bot 或群聊收在一起，底部卡牌栏里显示为一叠；每个 bot 只属于一个分组，分组空了即删除。
 export const folderIdSchema = z.string().regex(/^[\w-]{1,64}$/);
 export const folderNameSchema = z.string().trim().min(1).max(40);
+export const dockOrderItemSchema = z.string().regex(/^(?:[\w-]+\.jsonl|folder:[\w-]{1,64})$/);
 const maxFolders = 100;
 const maxFolderItems = 500;
+const maxDockOrderItems = 10000;
 const folderSchema = z.strictObject({ id: folderIdSchema, name: folderNameSchema, items: z.array(botFileSchema).min(1).max(maxFolderItems) });
 export type BotFolder = z.infer<typeof folderSchema>;
 
@@ -67,6 +69,7 @@ const registrySchema = z.strictObject({
   formatVersion: z.literal(1),
   bots: z.record(botFileSchema, botMetaSchema),
   folders: z.array(folderSchema).max(maxFolders).default([]),
+  dockOrder: z.array(dockOrderItemSchema).max(maxDockOrderItems).default([]),
 });
 export type BotRegistry = z.infer<typeof registrySchema>;
 
@@ -77,7 +80,7 @@ export async function readBotRegistry(home: string): Promise<BotRegistry> {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
-  if (text === undefined) return { formatVersion: 1, bots: {}, folders: [] };
+  if (text === undefined) return { formatVersion: 1, bots: {}, folders: [], dockOrder: [] };
   const parsed = registrySchema.safeParse(JSON.parse(text));
   if (!parsed.success) throw new Error("Coda 登记文件 bots.json 结构无效，请检查后重试");
   return parsed.data;
@@ -160,7 +163,25 @@ export function createBotFolder(home: string, name: string, items: string[]) {
   return updateBotRegistry(home, registry => {
     if (registry.folders.length >= maxFolders) throw Object.assign(new Error(`最多 ${maxFolders} 个分组`), { status: 409 });
     const folder = { id: crypto.randomUUID(), name, items };
-    registry.folders = [...withoutItems(registry.folders, items), folder];
+    const nextFolders = [...withoutItems(registry.folders, items), folder];
+    const validFolderKeys = new Set(nextFolders.map(item => `folder:${item.id}`));
+    const folderKey = `folder:${folder.id}`;
+    let inserted = false;
+    const nextOrder: string[] = [];
+    for (const entry of registry.dockOrder) {
+      if (items.includes(entry)) {
+        if (!inserted) {
+          nextOrder.push(folderKey);
+          inserted = true;
+        }
+        continue;
+      }
+      if (entry.startsWith("folder:") && !validFolderKeys.has(entry)) continue;
+      nextOrder.push(entry);
+    }
+    if (registry.dockOrder.length && !inserted) nextOrder.push(folderKey);
+    registry.folders = nextFolders;
+    registry.dockOrder = nextOrder;
     return folder;
   });
 }
@@ -179,28 +200,95 @@ export function moveBotToFolder(home: string, file: string, id: string | null) {
     if (id && !target) throw folderMissing();
     if (target?.items.includes(file)) return;
     if (target && target.items.length >= maxFolderItems) throw Object.assign(new Error(`每个分组最多 ${maxFolderItems} 个`), { status: 409 });
+    const prevFolder = registry.folders.find(folder => folder.items.includes(file));
     const rest = withoutItems(registry.folders, [file]);
-    registry.folders = id ? rest.map(folder => folder.id === id ? { ...folder, items: [...folder.items, file] } : folder) : rest;
+    const nextFolders = id ? rest.map(folder => folder.id === id ? { ...folder, items: [...folder.items, file] } : folder) : rest;
+    const validFolderKeys = new Set(nextFolders.map(item => `folder:${item.id}`));
+    if (registry.dockOrder.length) {
+      const cleaned = registry.dockOrder.filter(entry => entry !== file && (!entry.startsWith("folder:") || validFolderKeys.has(entry)));
+      if (!id && prevFolder) {
+        const prevKey = `folder:${prevFolder.id}`;
+        const prevIndex = registry.dockOrder.indexOf(prevKey);
+        if (prevIndex >= 0 && !validFolderKeys.has(prevKey)) {
+          const nextOrder = [...registry.dockOrder];
+          nextOrder.splice(prevIndex, 1, file);
+          registry.dockOrder = nextOrder.filter(entry => !entry.startsWith("folder:") || validFolderKeys.has(entry));
+        } else {
+          const anchorIndex = cleaned.indexOf(prevKey);
+          if (anchorIndex >= 0) cleaned.splice(anchorIndex + 1, 0, file);
+          else cleaned.push(file);
+          registry.dockOrder = cleaned;
+        }
+      } else {
+        registry.dockOrder = cleaned;
+      }
+    }
+    registry.folders = nextFolders;
   });
 }
 
-// 解散分组：成员回到卡牌栏，bot 本身不受影响。
+// 解散分组：成员回到卡牌栏原分组位置，bot 本身不受影响。
 export function removeBotFolder(home: string, id: string) {
   return updateBotRegistry(home, registry => {
-    if (!registry.folders.some(folder => folder.id === id)) throw folderMissing();
+    const target = registry.folders.find(folder => folder.id === id);
+    if (!target) throw folderMissing();
     registry.folders = registry.folders.filter(folder => folder.id !== id);
+    if (registry.dockOrder.length) {
+      const folderKey = `folder:${id}`;
+      registry.dockOrder = [...new Set(registry.dockOrder.flatMap(entry => entry === folderKey ? target.items : [entry]))].slice(0, maxDockOrderItems);
+    }
   });
 }
 
-// 删除 bot 时一并清除它的登记与分组位置。
+// 删除 bot 时一并清除它的登记、分组位置与卡牌栏顺序。
 export function forgetBot(registry: BotRegistry, file: string) {
   delete registry.bots[file];
   registry.folders = withoutItems(registry.folders, [file]);
+  const validFolderKeys = new Set(registry.folders.map(item => `folder:${item.id}`));
+  registry.dockOrder = registry.dockOrder.filter(entry => entry !== file && (!entry.startsWith("folder:") || validFolderKeys.has(entry)));
 }
 
 // 列表只给出仍存在的成员，没有成员的分组不显示。
 export function visibleFolders(folders: BotFolder[], files: string[]) {
   return folders.map(folder => ({ ...folder, items: folder.items.filter(file => files.includes(file)) })).filter(folder => folder.items.length);
+}
+
+// 过滤卡牌栏顺序：只保留当前可见的顶层单卡与非空分组，不重复。
+export function visibleDockOrder(dockOrder: string[], folders: BotFolder[], files: string[]) {
+  const grouped = new Set(folders.flatMap(folder => folder.items));
+  const validFolders = new Set(folders.map(folder => `folder:${folder.id}`));
+  const validFiles = new Set(files.filter(file => !grouped.has(file)));
+  const seen = new Set<string>();
+  return dockOrder.filter(entry => {
+    if (seen.has(entry)) return false;
+    if (entry.startsWith("folder:") ? !validFolders.has(entry) : !validFiles.has(entry)) return false;
+    seen.add(entry);
+    return true;
+  });
+}
+
+// 保存底部卡牌栏的排列顺序（顶层顺序，或展开分组内的成员顺序）。
+export function saveBotDockOrder(home: string, options: { dockOrder?: string[]; folderId?: string; folderItems?: string[] }) {
+  return updateBotRegistry(home, registry => {
+    if (options.folderId !== undefined && options.folderItems) {
+      const target = registry.folders.find(folder => folder.id === options.folderId);
+      if (!target) throw folderMissing();
+      const currentSet = new Set(target.items);
+      const seen = new Set<string>();
+      const reordered = options.folderItems.filter(file => {
+        if (!currentSet.has(file) || seen.has(file)) return false;
+        seen.add(file);
+        return true;
+      });
+      for (const file of target.items) {
+        if (!seen.has(file)) reordered.push(file);
+      }
+      registry.folders = registry.folders.map(folder => folder.id === options.folderId ? { ...folder, items: reordered } : folder);
+    }
+    if (options.dockOrder) {
+      registry.dockOrder = [...new Set(options.dockOrder)];
+    }
+  });
 }
 
 // 下一次执行时间：每天定时取 from 之后最近的该时刻；单次执行过即停；持续监控从上次执行起按间隔，逾期则立即执行。

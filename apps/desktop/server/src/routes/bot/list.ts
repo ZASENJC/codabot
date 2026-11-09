@@ -9,6 +9,8 @@ export default Router().get("/", async (req, res) => {
   // 默认 Coda 首次使用时在这里创建（页面进入 Coda 后立即读列表），被外部删掉时也在这里补回。
   await u.bot.ensureDefaultBot(home);
   const [bots, registry] = await Promise.all([u.bot.listBots(home), u.bot.readBotRegistry(home)]);
-  const folders = u.bot.visibleFolders(registry.folders, bots.map(bot => bot.file));
-  res.set("Cache-Control", "no-store").json(success({ bots, folders }));
+  const files = bots.map(bot => bot.file);
+  const folders = u.bot.visibleFolders(registry.folders, files);
+  const dockOrder = u.bot.visibleDockOrder(registry.dockOrder, folders, files);
+  res.set("Cache-Control", "no-store").json(success({ bots, folders, dockOrder }));
 });

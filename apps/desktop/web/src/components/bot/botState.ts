@@ -27,6 +27,7 @@ export type BotFolder = { id: string; name: string; items: string[] };
 // bot 与分组由 bot 页面统一加载与轮询，卡牌栏、对话和工具卡片共用。
 export const bots = ref<BotSummary[]>([]);
 export const folders = ref<BotFolder[]>([]);
+export const dockOrder = ref<string[]>([]);
 
 export function errorMessage(error: unknown, fallback: string) {
   if (axios.isAxiosError<{ message?: string }>(error)) return error.response?.data?.message || fallback;
@@ -48,10 +49,11 @@ export async function botRequest<T>(method: "get" | "post" | "patch" | "delete",
 let generation = 0;
 export async function loadBots() {
   const current = ++generation;
-  const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[] }>("get", "/api/bot/list");
+  const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[]; dockOrder?: string[] }>("get", "/api/bot/list");
   if (current === generation) {
     bots.value = list.bots;
     folders.value = list.folders;
+    dockOrder.value = list.dockOrder ?? [];
   }
   return list.bots;
 }
@@ -106,6 +108,18 @@ export async function moveToFolder(files: string[], folder: string | null) {
 export async function removeFolder(id: string) {
   await botRequest("delete", "/api/bot/folder/remove", { id });
   await loadBots();
+}
+
+export async function saveDockOrder(options: { dockOrder?: string[]; folderId?: string; folderItems?: string[] }) {
+  if (options.dockOrder) dockOrder.value = options.dockOrder;
+  if (options.folderId && options.folderItems) {
+    folders.value = folders.value.map(folder => folder.id === options.folderId ? { ...folder, items: options.folderItems! } : folder);
+  }
+  try {
+    await botRequest("post", "/api/bot/dock/order", options);
+  } finally {
+    await loadBots();
+  }
 }
 
 // 按住 Shift 点选的卡牌：一起拖动，或右键一起整理、删除；不改变正在对话的 bot。
