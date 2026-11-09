@@ -3,6 +3,7 @@ import axios from "axios";
 import { ElMessage } from "element-plus";
 import type { BotPresetId } from "@coda/bot";
 import { saveSettings, settings } from "@/stores/settings";
+import { avatarFaces } from "./avatarFaces";
 
 // 与服务端 utils/bot/registry 与 bots 的返回保持一致。
 export type BotSchedule = { kind: "daily"; time: string } | { kind: "once"; at: string } | { kind: "interval"; minutes: number };
@@ -196,17 +197,24 @@ export function botLook(file: string) {
   return { color: hash % 12, shape: (hash >>> 4) % 5 };
 }
 
-// 形象头像的发色（取自 assets 下各头像 SVG 的主色），给卡面铺一层淡色；默认 Coda 用 codaAvatar。
-const avatarColors: Record<string, string> = {
-  codaAvatar: "#D3D2D7", creamYellowShortHair: "#ECDDB8", iceBlueSideBraid: "#BBDEE1", lavenderPonytail: "#D4C6EE",
-  lilacSingleBun: "#E0C0D8", fishMaid: "#6774B0", mintDoubleBuns: "#C6E4DA", peachHimeCut: "#F3CDC0", periwinkleLowTwintails: "#C3CBED",
-  pinkShortHair: "#ECC2D1", silverBlueCurlyHair: "#CAD6E9", skyBlueWavyHair: "#C0D7F0",
-};
-
 // 卡面淡色跟着头像走：形象头像用发色，色块头像用色块色；群聊取第一位成员。
 export function botTint(file: string): string {
   const bot = findBot(file);
   if (bot?.members?.length) return botTint(bot.members[0]);
-  const color = avatarColors[bot?.isDefault ? "codaAvatar" : bot?.avatar ?? ""];
+  const color = avatarFaces[bot?.isDefault ? "codaAvatar" : bot?.avatar ?? ""]?.color;
   return color ?? `var(--uiNode${botLook(file).color}Mid)`;
+}
+
+// 头像表情跟着对话状态：回复中沉思，刚回完（2 分钟内）微笑，久未对话（30 分钟以上）睡觉，其余平静。
+export type BotMood = "calm" | "smile" | "think" | "sleep";
+const smileWindowMs = 2 * 60_000;
+const sleepAfterMs = 30 * 60_000;
+export const moodClock = ref(Date.now());
+setInterval(() => { moodClock.value = Date.now(); }, 30_000);
+
+export function botMood(bot: Pick<BotSummary, "running" | "modified">): BotMood {
+  if (bot.running) return "think";
+  const idle = moodClock.value - Date.parse(bot.modified);
+  if (idle < smileWindowMs) return "smile";
+  return idle > sleepAfterMs ? "sleep" : "calm";
 }

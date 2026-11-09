@@ -2,17 +2,31 @@
   <span
     ref="root"
     class="botAvatar"
-    :class="{ group: faces.length > 1, follow }"
+    :class="{ group: faces.length > 1, follow, animate: animated }"
+    :data-mood="mood"
     :style="{ '--avatarSize': typeof size === 'number' ? `${size}px` : size, '--gazeX': gaze.x, '--gazeY': gaze.y }"
     aria-hidden="true">
     <span
-      v-for="face in faces"
+      v-for="(face, index) in faces"
       :key="face.file"
       class="face"
       :class="{ portrait: face.portrait }"
       :data-shape="face.portrait ? undefined : face.shape"
-      :style="face.portrait ? undefined : { background: `var(--uiNode${face.color}Mid)` }">
-      <img v-if="face.portrait" :src="face.portrait" alt="" draggable="false" />
+      :style="face.portrait ? { '--cycle': `${6.4 + (index % 3) * 0.9}s` } : { background: `var(--uiNode${face.color}Mid)` }">
+      <template v-if="face.portrait">
+        <img :src="face.portrait" alt="" draggable="false" />
+        <svg v-if="face.eyes" class="eyeLayer" viewBox="0 0 320 320">
+          <g class="gaze">
+            <g v-for="([x, y], side) in face.eyes" :key="side" :transform="`translate(${x} ${y}) rotate(8)`">
+              <g class="eye">
+                <rect class="open" x="-10" y="-27" width="20" height="54" rx="10" />
+                <path class="arc" d="M-14 4 Q0 -14 14 4" />
+                <path class="shut" d="M-14 -2 Q0 12 14 -2" />
+              </g>
+            </g>
+          </g>
+        </svg>
+      </template>
       <span v-else class="eyes"><i /><i /></span>
     </span>
   </span>
@@ -21,28 +35,34 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import defaultAvatar from "@/assets/codaAvatar.svg";
-import { botLook, findBot } from "./botState";
+import { avatarFaces } from "./avatarFaces";
+import { botLook, findBot, type BotMood } from "./botState";
 
-// 随机分配的形象头像：文件名就是登记里的 avatar id（与 @coda/bot 的 botAvatarIds 一致）。SVG 自带眨眼与左右张望动画，用 img 加载即可播放。
+// 形象头像：文件名就是登记里的 avatar id（与 @coda/bot 的 botAvatarIds 一致）。SVG 只画头发和脸，眼睛按 avatarFaces 的位置另画，才能换表情。
 const portraits = Object.fromEntries(
   Object.entries(import.meta.glob<string>("../../assets/avatars/*.svg", { eager: true, import: "default" }))
     .map(([path, url]) => [path.slice(path.lastIndexOf("/") + 1, -".svg".length), url]),
 );
+portraits.codaAvatar = defaultAvatar;
 
 // 默认 Coda 是固定形象，新建的单个 Coda 是随机分到的形象；老的 Coda 或不认识的 id 没有形象，仍是色块。
-function portraitOf(file: string) {
+function portraitIdOf(file: string) {
   const bot = findBot(file);
-  return bot?.isDefault ? defaultAvatar : bot?.avatar ? portraits[bot.avatar] : undefined;
+  return bot?.isDefault ? "codaAvatar" : bot?.avatar;
 }
 
-// 单个 bot 是一张有眼睛的色块或形象头像；群聊叠放前三位成员（各用各的头像）。neutral 为还没有具体 Coda 时的默认形象（与默认 Coda 同一张 Q 版头像，自带眨眼）；follow 时色块的眼睛跟着指针并偶尔眨眼。
+// 单个 bot 是一张有眼睛的色块或形象头像；群聊叠放前三位成员（各用各的头像）。neutral 为还没有具体 Coda 时的默认形象（与默认 Coda 同一张 Q 版头像）。
+// mood 是表情：calm 平静、smile 微笑、think 沉思、sleep 睡觉。animate 时眼睛眨眼、张望（沉思时左右转动，睡觉时轻轻起伏），否则静止；follow 时色块的眼睛跟着指针。
 // size 可以是像素数，也可以是 CSS 长度（例如随断点变化的变量）。
-const { file = "", avatar, members, size = 40, neutral = false, follow = false } = defineProps<{
-  file?: string; avatar?: string; members?: string[]; size?: number | string; neutral?: boolean; follow?: boolean;
+const { file = "", avatar, members, size = 40, neutral = false, follow = false, mood = "calm", animate } = defineProps<{
+  file?: string; avatar?: string; members?: string[]; size?: number | string; neutral?: boolean; follow?: boolean; mood?: BotMood; animate?: boolean;
 }>();
-const faces = computed(() => (members?.length ? members.slice(0, 3) : [file]).map(item => ({
-  file: item, portrait: avatar ? portraits[avatar] : neutral ? defaultAvatar : portraitOf(item), ...botLook(item),
-})));
+// 未指定 animate 时默认播放：卡牌栏外（首页、新建页、详情）的头像照常眨眼，卡牌自己决定何时播放。
+const animated = computed(() => animate ?? true);
+const faces = computed(() => (members?.length ? members.slice(0, 3) : [file]).map(item => {
+  const id = avatar ?? (neutral ? "codaAvatar" : portraitIdOf(item));
+  return { file: item, portrait: id ? portraits[id] : undefined, eyes: id ? avatarFaces[id]?.eyes : undefined, ...botLook(item) };
+}));
 const root = ref<HTMLElement>();
 const gaze = reactive({ x: 0, y: 0 });
 
@@ -130,6 +150,53 @@ onBeforeUnmount(() => {
       transform-origin: 38% 100%;
       pointer-events: none;
     }
+
+    // 眼睛层与形象图同样放大、贴左下，坐标沿用 320×320 原图。
+    .eyeLayer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform: scale(1.4);
+      transform-origin: 38% 100%;
+      overflow: visible;
+      pointer-events: none;
+    }
+
+    .eye > * {
+      opacity: 0;
+      transition: opacity var(--uiDurationBase) var(--uiEaseStandard);
+    }
+
+    .open {
+      fill: var(--uiOnNodeSolid);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+
+    .arc, .shut {
+      fill: none;
+      stroke: var(--uiOnNodeSolid);
+      stroke-width: 7;
+      stroke-linecap: round;
+    }
+
+    .gaze, .eye { transform-box: view-box; }
+  }
+
+  // 表情：平静与沉思睁眼（沉思眼睛略收窄、偏向一侧），微笑弯成上弧，睡觉闭成下弧。
+  &[data-mood="calm"] .open, &[data-mood="think"] .open { opacity: 1; }
+  &[data-mood="think"] .open { transform: scaleY(0.82); }
+  &[data-mood="think"] .gaze { transform: translate(5px, -3px); }
+  &[data-mood="smile"] .arc { opacity: 1; }
+  &[data-mood="sleep"] .shut { opacity: 1; }
+
+  &.animate {
+    .face.portrait .open { animation: portraitBlink var(--cycle) var(--uiEaseStandard) infinite; }
+    &[data-mood="calm"] .gaze { animation: glance var(--cycle) ease-in-out infinite; }
+    &[data-mood="think"] .gaze { animation: ponder 3.2s ease-in-out infinite; }
+    &[data-mood="smile"] .eye { animation: bounce 1.6s ease-in-out infinite; }
+    &[data-mood="sleep"] .eye { animation: doze 3.6s ease-in-out infinite; }
   }
 
   &.follow .face i { animation: blink 5.2s var(--uiEaseStandard) infinite; }
@@ -149,6 +216,33 @@ onBeforeUnmount(() => {
   }
 }
 
+@keyframes portraitBlink {
+  0%, 38%, 43%, 78%, 90%, 100% { transform: scaleY(1); }
+  40.5%, 81%, 86.5% { transform: scaleY(0.1); }
+  83.5% { transform: scaleY(1); }
+}
+
+@keyframes glance {
+  0%, 16%, 36%, 56%, 74%, 100% { transform: translate(0, 0); }
+  20%, 32% { transform: translate(-5px, 1px); }
+  60%, 70% { transform: translate(5px, -1px); }
+}
+
+@keyframes ponder {
+  0%, 100% { transform: translate(6px, -4px); }
+  45%, 55% { transform: translate(-3px, -5px); }
+}
+
+@keyframes bounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes doze {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(3px); }
+}
+
 @keyframes blink {
   0%, 92%, 100% { transform: scaleY(1); }
   95% { transform: scaleY(0.1); }
@@ -157,5 +251,6 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .botAvatar .face .eyes { transition: none; }
   .botAvatar.follow .face i { animation: none; }
+  .botAvatar.animate .face.portrait .open, .botAvatar.animate .gaze, .botAvatar.animate .eye { animation: none; }
 }
 </style>
