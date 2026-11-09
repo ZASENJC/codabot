@@ -9,7 +9,7 @@
 | `name` | `"audioNode"` |
 | 包名 | `@coda/node-audio` |
 | `displayName` | `"音频"` |
-| `version` | `"2.0.0"`（取自 `package.json`） |
+| `version` | `"0.0.1"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |

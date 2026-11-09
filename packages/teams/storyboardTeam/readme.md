@@ -9,7 +9,7 @@
 | `name` | `"storyboardTeam"` |
 | 包名 | `@coda/team-storyboard` |
 | `displayName` | `"分镜创作团队"` |
-| `version` | `"2.0.0"`（`team.json` 与 `package.json` 同步） |
+| `version` | `"0.0.1"`（`team.json` 与 `package.json` 同步） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |

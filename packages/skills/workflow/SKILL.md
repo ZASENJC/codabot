@@ -2,7 +2,7 @@
 name: workflow
 description: 在 Coda Bot 当前工作台中把创意、小说或定稿剧本制作成可查看的文本、图片资产和视频片段，支持复用素材、续作与局部修改。用于实际制作或继续已有项目；明确只要对话文字时不操作工作台，讨论或编辑技能本身时不启动制作。
 metadata:
-  version: "2.7.0"
+  version: "0.0.1"
   displayName: 视频制作工作流
   author: Coda Bot
   repository: https://github.com/ZASENJC/codabot

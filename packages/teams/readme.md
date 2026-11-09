@@ -4,4 +4,4 @@
 
 | 子目录 (`name`) | 包名 | 版本 | 许可 | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- |
-| `storyboardTeam` | `@coda/team-storyboard` | `2.0.0` | `MIT` | 分镜创作团队示例，由 `director` 统筹、`writer` 编写、`reviewer` 审阅协同完成文字分镜整理 | [readme.md](./storyboardTeam/readme.md) |
+| `storyboardTeam` | `@coda/team-storyboard` | `0.0.1` | `MIT` | 分镜创作团队示例，由 `director` 统筹、`writer` 编写、`reviewer` 审阅协同完成文字分镜整理 | [readme.md](./storyboardTeam/readme.md) |

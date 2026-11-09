@@ -9,7 +9,7 @@
 | `id` | `"ext-canvasNode"` |
 | 包名 | `@coda/ext-canvas-node` |
 | `displayName` | `"工作台节点"` |
-| `version` | `"1.0.0"`（取自 `package.json`） |
+| `version` | `"0.0.1"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |

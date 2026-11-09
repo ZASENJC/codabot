@@ -4,12 +4,12 @@
 
 | 子目录 (`name`) | 包名 | 版本 | 运行环境 (`environments`) | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- |
-| `audioGenerationNode` | `@coda/node-audio-generation` | `2.0.0` | `["desktop"]` | 语音合成与音乐创作节点，支持文本与参考素材输入、模型参数配置、配乐视觉分析及模板创作 | [readme.md](./audioGenerationNode/readme.md) |
-| `audioNode` | `@coda/node-audio` | `2.0.0` | `["desktop", "web"]` | 音频素材节点，用于试听音频、执行音频编辑/转换/变速变调/频谱查看/转文本并提供音频参考输出 | [readme.md](./audioNode/readme.md) |
-| `director3dNode` | `@coda/node-director3d` | `2.0.0` | `["desktop", "web"]` | 3D 导演台节点，用文字生成三维场景、关节人偶动画与运镜，并通过三维取景导出关键帧图片或视频节点 | [readme.md](./director3dNode/readme.md) |
-| `frameAnalysisNode` | `@coda/node-frame-analysis` | `1.3.0` | `["desktop"]` | 逐帧拉片节点，通过本机 FFmpeg 按镜头切点提取关键帧、分镜视频和原音轨，可选开启 AI 辅助拉片分析 | [readme.md](./frameAnalysisNode/readme.md) |
-| `imageGenerationNode` | `@coda/node-image-generation` | `2.0.0` | `["desktop", "web"]` | 图片生成节点，根据提示词及参考图片/文本调用图像模型生成角色、场景或分镜图 | [readme.md](./imageGenerationNode/readme.md) |
-| `imageNode` | `@coda/node-image` | `2.0.0` | `["desktop", "web"]` | 图片素材节点，在工作台中展示、编辑、宫格切分、局部重绘、打光、多角度或全景截取图片并作为参考输出 | [readme.md](./imageNode/readme.md) |
-| `textNode` | `@coda/node-text` | `2.0.0` | `["desktop", "web"]` | 文本节点，使用 Markdown 编写、保存和调用模型生成剧本、分镜说明或素材分析 | [readme.md](./textNode/readme.md) |
-| `videoGenerationNode` | `@coda/node-video-generation` | `2.0.0` | `["desktop", "web"]` | 视频生成节点，根据提示词和参考素材执行文生视频、单图、首尾帧或混合参考视频生成 | [readme.md](./videoGenerationNode/readme.md) |
-| `videoNode` | `@coda/node-video` | `2.0.0` | `["desktop", "web"]` | 视频素材节点，用于导入、播放视频素材并将视频或截取的画面提供给下游节点 | [readme.md](./videoNode/readme.md) |
+| `audioGenerationNode` | `@coda/node-audio-generation` | `0.0.1` | `["desktop"]` | 语音合成与音乐创作节点，支持文本与参考素材输入、模型参数配置、配乐视觉分析及模板创作 | [readme.md](./audioGenerationNode/readme.md) |
+| `audioNode` | `@coda/node-audio` | `0.0.1` | `["desktop", "web"]` | 音频素材节点，用于试听音频、执行音频编辑/转换/变速变调/频谱查看/转文本并提供音频参考输出 | [readme.md](./audioNode/readme.md) |
+| `director3dNode` | `@coda/node-director3d` | `0.0.1` | `["desktop", "web"]` | 3D 导演台节点，用文字生成三维场景、关节人偶动画与运镜，并通过三维取景导出关键帧图片或视频节点 | [readme.md](./director3dNode/readme.md) |
+| `frameAnalysisNode` | `@coda/node-frame-analysis` | `0.0.1` | `["desktop"]` | 逐帧拉片节点，通过本机 FFmpeg 按镜头切点提取关键帧、分镜视频和原音轨，可选开启 AI 辅助拉片分析 | [readme.md](./frameAnalysisNode/readme.md) |
+| `imageGenerationNode` | `@coda/node-image-generation` | `0.0.1` | `["desktop", "web"]` | 图片生成节点，根据提示词及参考图片/文本调用图像模型生成角色、场景或分镜图 | [readme.md](./imageGenerationNode/readme.md) |
+| `imageNode` | `@coda/node-image` | `0.0.1` | `["desktop", "web"]` | 图片素材节点，在工作台中展示、编辑、宫格切分、局部重绘、打光、多角度或全景截取图片并作为参考输出 | [readme.md](./imageNode/readme.md) |
+| `textNode` | `@coda/node-text` | `0.0.1` | `["desktop", "web"]` | 文本节点，使用 Markdown 编写、保存和调用模型生成剧本、分镜说明或素材分析 | [readme.md](./textNode/readme.md) |
+| `videoGenerationNode` | `@coda/node-video-generation` | `0.0.1` | `["desktop", "web"]` | 视频生成节点，根据提示词和参考素材执行文生视频、单图、首尾帧或混合参考视频生成 | [readme.md](./videoGenerationNode/readme.md) |
+| `videoNode` | `@coda/node-video` | `0.0.1` | `["desktop", "web"]` | 视频素材节点，用于导入、播放视频素材并将视频或截取的画面提供给下游节点 | [readme.md](./videoNode/readme.md) |

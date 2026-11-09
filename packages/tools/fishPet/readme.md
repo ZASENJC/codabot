@@ -9,7 +9,7 @@
 | `name` | `"fishPet"` |
 | 包名 | `@coda/tool-fish-pet` |
 | `displayName` | `"大肥鱼桌宠"` |
-| `version` | `"1.0.0"`（取自 `package.json`） |
+| `version` | `"0.0.1"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"`（仅限插件代码，视觉素材许可详见“仓库与许可”章节） |

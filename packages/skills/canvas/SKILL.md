@@ -2,7 +2,7 @@
 name: canvas
 description: Coda Bot 工作台操作手册。使用工作台工具创建、切换和重命名工作台，添加、移动、重命名、连接和删除节点，自动整理整个工作台、调整视口，以及调用节点注册的函数。用户要求操作当前工作台或搭建节点流程时使用。
 metadata:
-  version: "2.1.0"
+  version: "0.0.1"
   displayName: 工作台操作手册
   author: Coda Bot
   repository: https://github.com/ZASENJC/codabot

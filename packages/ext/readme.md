@@ -4,8 +4,8 @@
 
 | 子目录 | 扩展 ID (`id`) | 包名 | 版本 | 运行环境 (`environments`) | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `canvasNode` | `ext-canvasNode` | `@coda/ext-canvas-node` | `1.0.0` | `["desktop", "web"]` | 在文档标签页中显示原工作台节点的上槽位、内容和下槽位，复用节点运行实例与生成状态 | [readme.md](./canvasNode/readme.md) |
-| `image` | `ext-image` | `@coda/ext-image` | `0.1.0` | `["desktop", "web"]` | 支持 JPG、JPEG、PNG、WebP、GIF、BMP、SVG、AVIF 与 ICO 图片预览及窗口自适应缩放 | [readme.md](./image/readme.md) |
-| `md` | `ext-md` | `@coda/ext-md` | `0.1.0` | `["desktop", "web"]` | 基于 Tiptap 3.31.3 的 Markdown 富文本与原文双模式编辑器，复用宿主共享编辑依赖 | [readme.md](./md/readme.md) |
-| `media` | `ext-media` | `@coda/ext-media` | `0.1.0` | `["desktop", "web"]` | 支持 MP4、MP3、WAV、Opus 音视频预览，以及原始 PCM 采样参数转换与内存播放 | [readme.md](./media/readme.md) |
-| `txt` | `ext-txt` | `@coda/ext-txt` | `0.1.0` | `["desktop", "web"]` | 纯文本文件编辑器，支持查找替换、字号与自动换行设置并复用宿主保存队列 | [readme.md](./txt/readme.md) |
+| `canvasNode` | `ext-canvasNode` | `@coda/ext-canvas-node` | `0.0.1` | `["desktop", "web"]` | 在文档标签页中显示原工作台节点的上槽位、内容和下槽位，复用节点运行实例与生成状态 | [readme.md](./canvasNode/readme.md) |
+| `image` | `ext-image` | `@coda/ext-image` | `0.0.1` | `["desktop", "web"]` | 支持 JPG、JPEG、PNG、WebP、GIF、BMP、SVG、AVIF 与 ICO 图片预览及窗口自适应缩放 | [readme.md](./image/readme.md) |
+| `md` | `ext-md` | `@coda/ext-md` | `0.0.1` | `["desktop", "web"]` | 基于 Tiptap 3.31.3 的 Markdown 富文本与原文双模式编辑器，复用宿主共享编辑依赖 | [readme.md](./md/readme.md) |
+| `media` | `ext-media` | `@coda/ext-media` | `0.0.1` | `["desktop", "web"]` | 支持 MP4、MP3、WAV、Opus 音视频预览，以及原始 PCM 采样参数转换与内存播放 | [readme.md](./media/readme.md) |
+| `txt` | `ext-txt` | `@coda/ext-txt` | `0.0.1` | `["desktop", "web"]` | 纯文本文件编辑器，支持查找替换、字号与自动换行设置并复用宿主保存队列 | [readme.md](./txt/readme.md) |

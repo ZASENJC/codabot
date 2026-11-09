@@ -9,7 +9,7 @@
 | `name` | `"biliEyes"` |
 | 包名 | `@coda/tool-bili-eyes` |
 | `displayName` | `"B 站冲浪"` |
-| `version` | `"1.0.0"`（取自 `package.json`） |
+| `version` | `"0.0.1"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
