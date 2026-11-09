@@ -53,7 +53,7 @@ export type SsoOrderView = {
 };
 
 const ezpayConfigAad = "ssoConfig:payEzpay:merchant";
-const orderExpiryMs = 30 * 60 * 1000;
+const orderExpiryMs = 5 * 60 * 1000;
 const reconcileIntervalMs = 60 * 1000;
 const reconcileMinAgeSeconds = 30;
 const reconcileBatchSize = 25;
@@ -431,7 +431,7 @@ export function createSsoPayments({
       ` as { count: number; earliestExpiresAt: Date | null }[];
       if ((pendingRows[0]?.count ?? 0) >= maxPendingOrdersPerUser) {
         const earliestMs = pendingRows[0]?.earliestExpiresAt ? pendingRows[0].earliestExpiresAt.getTime() : Date.now() + 60_000;
-        const retryAfterSeconds = Math.max(1, Math.min(1800, Math.ceil((earliestMs - Date.now()) / 1000)));
+        const retryAfterSeconds = Math.max(1, Math.min(Math.ceil(orderExpiryMs / 1000), Math.ceil((earliestMs - Date.now()) / 1000)));
         throw Object.assign(new Error("待支付订单过多，请先完成支付或等待订单过期"), {
           status: 429,
           code: "too_many_pending_orders",
@@ -1244,9 +1244,12 @@ export function createSsoPayments({
           );
           if (res.accepted) settled += 1;
           else if (res.outcome.startsWith("disputed")) disputed += 1;
-        } else if (parsedOrder.code === 1 && parsedOrder.status === 0) {
+        } else if (
+          (parsedOrder.code === 1 && parsedOrder.status === 0) ||
+          (parsedOrder.code === -1 && parsedOrder.status === undefined)
+        ) {
           const queriedOutTradeNo = (parsedOrder.out_trade_no ?? "").trim().toLowerCase();
-          if (queriedOutTradeNo !== row.id) {
+          if (queriedOutTradeNo && queriedOutTradeNo !== row.id) {
             if (await recordReconcileFailure(row.id, row.expiresAt, "unpaid_order_id_mismatch", { out_trade_no: row.id })) {
               disputed += 1;
             }

@@ -1,31 +1,32 @@
 <template>
-  <section class="panelCard" aria-labelledby="usageHeading">
-    <header class="panelHeader">
-      <div>
-        <h2 id="usageHeading">调用明细</h2>
-        <p v-if="siteBilled" class="mutedText">由所属站点计费</p>
-      </div>
-      <div class="buttonRow">
-        <a v-if="siteConsoleUrl" class="actionLink" :href="siteConsoleUrl" target="_blank" rel="noopener noreferrer">站点控制台</a>
-        <button type="button" class="ghostButton" :disabled="loading" :aria-busy="loading && !loadingMore" @click="reload">刷新</button>
-      </div>
-    </header>
-
+  <section class="panelCard" aria-label="调用明细">
     <div class="inlineRow usageFilters">
       <label>
         <span>状态</span>
-        <select v-model="stateFilter" :disabled="loading" @change="reload">
+        <select v-model="stateFilter" :disabled="loading" @change="applyFilters">
           <option value="">全部状态</option>
           <option v-for="(label, key) in stateLabels" :key="key" :value="key">{{ label }}</option>
         </select>
       </label>
       <label>
         <span>模型</span>
-        <select v-model="modelFilter" :disabled="loading" @change="reload">
+        <select v-model="modelFilter" :disabled="loading" @change="applyFilters">
           <option value="">全部模型</option>
           <option v-for="id in models" :key="id" :value="id">{{ id }}</option>
         </select>
       </label>
+      <div class="buttonRow usageFilterActions">
+        <a v-if="siteConsoleUrl" class="actionLink" :href="siteConsoleUrl" target="_blank" rel="noopener noreferrer">站点控制台</a>
+        <button type="button" class="ghostButton" :disabled="loading" :aria-busy="loading" @click="reload">刷新</button>
+      </div>
+    </div>
+
+    <div class="paginationBar">
+      <span class="pageStatus">第 {{ Math.floor(pageOffset / pageLimit) + 1 }} 页 · 每页 {{ pageLimit }} 条</span>
+      <div class="buttonRow">
+        <button type="button" class="ghostButton" :disabled="loading || pageOffset === 0" @click="changePage(-1)">上一页</button>
+        <button type="button" class="ghostButton" :disabled="loading || !hasMore" @click="changePage(1)">下一页</button>
+      </div>
     </div>
 
     <div v-if="errorMessage" class="errorBanner" role="alert">
@@ -55,8 +56,12 @@
       </li>
     </ul>
 
-    <div v-if="hasMore" class="buttonRow loadMoreRow">
-      <button type="button" class="ghostButton" :disabled="loading" :aria-busy="loadingMore" @click="loadMore">加载更多</button>
+    <div v-if="items.length > 0" class="paginationBar">
+      <span class="pageStatus">第 {{ Math.floor(pageOffset / pageLimit) + 1 }} 页 · 每页 {{ pageLimit }} 条</span>
+      <div class="buttonRow">
+        <button type="button" class="ghostButton" :disabled="loading || pageOffset === 0" @click="changePage(-1)">上一页</button>
+        <button type="button" class="ghostButton" :disabled="loading || !hasMore" @click="changePage(1)">下一页</button>
+      </div>
     </div>
   </section>
 </template>
@@ -65,6 +70,7 @@
 import { onMounted, ref } from "vue";
 import { ssoApi } from "./api";
 import type { SsoUsageItem, SsoUsageState } from "./api";
+import { useAutoClear } from "./dialogFocus";
 
 const props = defineProps<{ siteBilled: boolean; siteConsoleUrl?: string }>();
 
@@ -84,12 +90,14 @@ const mediaLabels: Record<string, string> = {
   music: "音乐",
 };
 
+const pageLimit = 50;
+const pageOffset = ref(0);
 const items = ref<SsoUsageItem[]>([]);
 const models = ref<string[]>([]);
 const hasMore = ref(false);
 const loading = ref(false);
-const loadingMore = ref(false);
 const errorMessage = ref("");
+useAutoClear(errorMessage, "");
 const stateFilter = ref<SsoUsageState | "">("");
 const modelFilter = ref("");
 let requestSeq = 0;
@@ -120,21 +128,19 @@ function pointsText(item: SsoUsageItem): string {
   return item.state === "failed" || item.state === "cancelled" ? "未扣费" : "0 积分";
 }
 
-// 翻页按偏移量追加；期间有新调用插入时旧记录会后移，按 id 去重避免重复显示。
-async function load(append: boolean) {
+async function load() {
   const seq = ++requestSeq;
   loading.value = true;
-  loadingMore.value = append;
   errorMessage.value = "";
   try {
     const page = await ssoApi.usage({
-      offset: append ? items.value.length : 0,
+      limit: pageLimit,
+      offset: pageOffset.value,
       state: stateFilter.value || undefined,
       modelId: modelFilter.value || undefined,
     });
     if (seq !== requestSeq) return;
-    const known = new Set(append ? items.value.map(item => item.id) : []);
-    items.value = append ? [...items.value, ...page.items.filter(item => !known.has(item.id))] : page.items;
+    items.value = page.items;
     hasMore.value = page.hasMore;
     models.value = page.models;
   } catch (error) {
@@ -142,17 +148,24 @@ async function load(append: boolean) {
   } finally {
     if (seq === requestSeq) {
       loading.value = false;
-      loadingMore.value = false;
     }
   }
 }
 
 function reload() {
-  void load(false);
+  void load();
 }
 
-function loadMore() {
-  void load(true);
+function applyFilters() {
+  pageOffset.value = 0;
+  void load();
+}
+
+function changePage(deltaPages: number) {
+  const nextOffset = Math.max(0, pageOffset.value + deltaPages * pageLimit);
+  if (nextOffset === pageOffset.value) return;
+  pageOffset.value = nextOffset;
+  void load();
 }
 
 onMounted(reload);
@@ -161,6 +174,11 @@ onMounted(reload);
 <style lang="scss" scoped>
 .usageFilters > label {
   max-width: 280px;
+}
+
+.usageFilterActions {
+  margin-left: auto;
+  align-self: flex-end;
 }
 
 .emptyUsageState {
@@ -260,8 +278,18 @@ onMounted(reload);
   color: var(--uiWarningText);
 }
 
-.loadMoreRow {
-  justify-content: center;
+.paginationBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--uiSpace12);
+}
+
+.pageStatus {
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 @media (max-width: 640px) {

@@ -1,13 +1,10 @@
 <template>
-  <section v-show="visible" class="panelCard" aria-labelledby="walletHeading">
+  <section v-show="visible" class="panelCard" aria-label="积分充值">
     <header class="panelHeader">
-      <div>
-        <h2 id="walletHeading">积分钱包与在线充值</h2>
-        <p class="mutedText">当前可用积分：<strong>{{ wallet?.balance ?? "—" }}</strong></p>
-      </div>
+      <p class="mutedText">可用积分：<strong>{{ wallet?.balance ?? "—" }}</strong></p>
       <div class="buttonRow">
         <button type="button" class="ghostButton" :disabled="loading || creatingOrder" :aria-busy="loading" @click="refreshAll">
-          刷新状态
+          刷新
         </button>
       </div>
     </header>
@@ -47,7 +44,7 @@
                 到账 {{ pkg.totalPoints }} 积分
                 <template v-if="pkg.bonusPoints !== '0'">（含赠送 {{ pkg.bonusPoints }}）</template>
               </span>
-              <span class="mutedText">{{ pkg.expiryDays ? `有效期 ${pkg.expiryDays} 天（自到账起算）` : "长期有效" }}</span>
+              <span class="mutedText">{{ pkg.expiryDays ? `有效期 ${pkg.expiryDays} 天` : "长期有效" }}</span>
             </button>
           </div>
         </div>
@@ -63,7 +60,7 @@
                 :aria-checked="selectedPayType === 'alipay'"
                 @click="selectPayType('alipay')"
               >
-                支付宝 (Alipay)
+                支付宝
               </button>
               <button
                 type="button"
@@ -72,7 +69,7 @@
                 :aria-checked="selectedPayType === 'wxpay'"
                 @click="selectPayType('wxpay')"
               >
-                微信支付 (WeChat)
+                微信支付
               </button>
             </div>
           </div>
@@ -100,52 +97,36 @@
       </fieldset>
     </form>
 
-    <div v-if="orders.length || wallet?.ledger.length" class="walletSplit">
-      <div v-if="orders.length" class="subSection">
-        <h3>最近充值订单</h3>
-        <ul class="recordList">
-          <li
-            v-for="item in orders"
-            :key="item.id"
-            class="recordRow interactiveRecordRow"
-            tabindex="0"
-            @click="!loading ? inspectOrder(item.id) : undefined"
-            @keydown.enter.self="!loading ? inspectOrder(item.id) : undefined"
-          >
-            <div>
-              <span class="codeBadge">{{ item.id }}</span>
-              <span class="mutedText"> · {{ item.payType === "alipay" ? "支付宝" : "微信支付" }} · ¥{{ formatYuan(item.amountCents) }} · +{{ item.points }} 积分 · {{ item.expiryDays ? `有效期 ${item.expiryDays} 天` : "长期有效" }}</span>
-            </div>
-            <div class="buttonRow">
-              <span class="codeBadge">{{ formatOrderState(item.state) }}</span>
-              <button type="button" class="ghostButton" :disabled="loading" @click.stop="inspectOrder(item.id)">
-                核对状态
-              </button>
-            </div>
-          </li>
-        </ul>
-      </div>
-
-      <div v-if="wallet?.ledger.length" class="subSection">
-        <h3>积分流水明细</h3>
-        <ul class="recordList">
-          <li v-for="entry in wallet?.ledger ?? []" :key="entry.id" class="recordRow">
-            <div>
-              <strong>{{ entry.note || entry.type }}</strong>
-              <span class="mutedText"> · {{ formatTime(entry.createdAt) }}</span>
-            </div>
-            <div class="codeBadge">
-              {{ Number(entry.delta) >= 0 ? `+${entry.delta}` : entry.delta }}（余额 {{ entry.balanceAfter }}）
-            </div>
-          </li>
-        </ul>
-      </div>
+    <div v-if="orders.length" class="subSection">
+      <h3>最近充值订单</h3>
+      <ul class="recordList">
+        <li
+          v-for="item in orders"
+          :key="item.id"
+          class="recordRow interactiveRecordRow"
+          tabindex="0"
+          @click="!loading ? inspectOrder(item.id) : undefined"
+          @keydown.enter.self="!loading ? inspectOrder(item.id) : undefined"
+        >
+          <div>
+            <span class="codeBadge">{{ item.id }}</span>
+            <span class="mutedText"> · {{ item.payType === "alipay" ? "支付宝" : "微信支付" }} · ¥{{ formatYuan(item.amountCents) }} · +{{ item.points }} 积分 · {{ item.expiryDays ? `有效期 ${item.expiryDays} 天` : "长期有效" }}</span>
+          </div>
+          <div class="buttonRow">
+            <span class="codeBadge">{{ formatOrderState(item.state) }}</span>
+            <button type="button" class="ghostButton" :disabled="loading" @click.stop="inspectOrder(item.id)">
+              核对状态
+            </button>
+          </div>
+        </li>
+      </ul>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { useAutoClear } from "./dialogFocus";
 import { payApi } from "./payApi";
 import type { RechargePackageItem, SsoOrderItem, WalletOverview } from "./payApi";
 
@@ -163,6 +144,8 @@ const wallet = ref<WalletOverview | null>(null);
 const packages = ref<RechargePackageItem[]>([]);
 const orders = ref<SsoOrderItem[]>([]);
 const focusedOrder = ref<SsoOrderItem | null>(null);
+useAutoClear(errorMessage, "");
+useAutoClear(focusedOrder, null);
 const selectedPackageId = ref("");
 const selectedPayType = ref<"alipay" | "wxpay">("alipay");
 const currentAttemptRequestId = ref<string | null>(null);
@@ -218,10 +201,6 @@ function formatOrderState(state: SsoOrderItem["state"]): string {
     case "disputed":
       return "异常待核查";
   }
-}
-
-function formatTime(ts: number): string {
-  return new Date(ts).toLocaleString("zh-CN", { hour12: false });
 }
 
 function selectPackage(id: string) {
@@ -432,39 +411,6 @@ onUnmounted(() => {
   gap: var(--uiSpace12);
   padding-top: var(--uiSpace20);
   border-top: 1px solid var(--uiBorderSubtle);
-}
-
-.walletSplit {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: var(--uiSpace24);
-  padding-top: var(--uiSpace20);
-  border-top: 1px solid var(--uiBorderSubtle);
-}
-
-.walletSplit > .subSection {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.walletSplit > .subSection:only-child {
-  grid-column: 1 / -1;
-}
-
-.walletSplit .recordRow {
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--uiSpace8);
-}
-
-.walletSplit .recordRow .buttonRow {
-  justify-content: flex-start;
-}
-
-@media (max-width: 900px) {
-  .walletSplit {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .recordList {

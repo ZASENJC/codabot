@@ -6,7 +6,7 @@ import { success } from "@/lib/responseFormat";
 import { formatQuotaToPoints } from "@coda/billing";
 
 const querySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).max(100_000).default(0),
   state: z.enum(["running", "succeeded", "failed", "cancelled", "unknown"]).optional(),
   modelId: z.string().trim().min(1).max(256).optional(),

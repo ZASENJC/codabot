@@ -65,6 +65,7 @@ export function createCodaIdentityProvider({
 }): IdentityProvider & {
   sendResetCode(input: { email: string; turnstileToken?: string }): Promise<void>;
   resetPassword(input: { email: string; code: string; password: string }): Promise<void>;
+  changePassword(userId: string, currentSessionId: string, input: { currentPassword: string; newPassword: string }): Promise<void>;
   setupTotp(userId: string): Promise<{ secret: string; otpauthUri: string; setupToken: string }>;
   enableTotp(userId: string, currentSessionId: string, input: { setupToken: string; code: string }): Promise<{ recoveryCodes: string[] }>;
   disableTotp(userId: string, currentSessionId: string, input: { password: string; method: "totp" | "recovery"; code: string }): Promise<void>;
@@ -600,6 +601,62 @@ export function createCodaIdentityProvider({
           await tx`DELETE FROM "loginFlows" WHERE "tenant" = 'coda' AND "userId" = ${userId}::uuid`;
           await lockUserGraph(tx, userId);
           await tx`UPDATE "sessions" SET "revoked" = true WHERE "userId" = ${userId}::uuid AND "id" <> ${currentSessionId}`;
+          await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "userId" = ${userId}::uuid AND "sessionId" <> ${currentSessionId}`;
+          const updatedSessionSealed = database.seal(
+            { profile: profileOf(row), credentials: credentialsOf(row.id, nextVersion) },
+            `session:${currentSessionId}:${row.id}:coda`,
+          );
+          await tx`UPDATE "sessions" SET "sealed" = ${updatedSessionSealed} WHERE "id" = ${currentSessionId} AND "userId" = ${userId}::uuid`;
+          return { ok: true as const };
+        });
+        if (!outcome.ok) {
+          if (outcome.countFailure) totpDisableFailures.add(failKey, 5);
+          throw Object.assign(new Error(outcome.message), { status: outcome.status });
+        }
+        totpDisableFailures.remove(failKey);
+      });
+    },
+
+    async changePassword(userId: string, currentSessionId: string, input: { currentPassword: string; newPassword: string }) {
+      assertPassword(input.newPassword);
+      if (input.currentPassword === input.newPassword) {
+        throw Object.assign(new Error("新密码不能与当前密码相同"), { status: 400 });
+      }
+      const failKey = `pwdChange:${userId.toLowerCase()}`;
+      await withUserTotpLock(userId, async () => {
+        if (totpDisableFailures.count(failKey) >= 5) {
+          throw Object.assign(new Error("验证错误次数过多，请稍后再试"), {
+            status: 429,
+            retryAfterSeconds: totpDisableFailures.retryAfter(failKey),
+          });
+        }
+        const passwordHash = await Bun.password.hash(input.newPassword, { algorithm: "argon2id" });
+        const outcome = await database.sql.begin(async tx => {
+          const rows = await tx`
+            SELECT "id", "username", "displayName", "passwordHash", "status"
+            FROM "users" WHERE "id" = ${userId}::uuid AND "tenant" = 'coda' FOR UPDATE
+          ` as { id: string; username: string; displayName: string; passwordHash: string | null; status: string }[];
+          const row = rows[0];
+          if (!row || row.status !== "active" || !row.passwordHash) {
+            return { ok: false as const, status: 403, message: "账号状态无效", countFailure: false };
+          }
+          const pwdValid = await Bun.password.verify(input.currentPassword, row.passwordHash);
+          if (!pwdValid) {
+            return { ok: false as const, status: 401, message: "当前密码错误", countFailure: true };
+          }
+          const updatedRows = await tx`
+            UPDATE "users"
+            SET "passwordHash" = ${passwordHash},
+                "authVersion" = "authVersion" + 1,
+                "updatedAt" = now()
+            WHERE "id" = ${userId}::uuid
+            RETURNING "authVersion"
+          ` as { authVersion: string }[];
+          const nextVersion = updatedRows[0]!.authVersion;
+          await tx`DELETE FROM "loginFlows" WHERE "tenant" = 'coda' AND "userId" = ${userId}::uuid`;
+          await lockUserGraph(tx, userId);
+          await tx`UPDATE "sessions" SET "revoked" = true WHERE "userId" = ${userId}::uuid AND "id" <> ${currentSessionId}`;
+          await tx`UPDATE "oidcAuthCodes" SET "consumed" = true WHERE "userId" = ${userId}::uuid`;
           await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "userId" = ${userId}::uuid AND "sessionId" <> ${currentSessionId}`;
           const updatedSessionSealed = database.seal(
             { profile: profileOf(row), credentials: credentialsOf(row.id, nextVersion) },

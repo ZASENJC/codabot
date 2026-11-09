@@ -94,6 +94,7 @@ export async function initialize(app: Application, env = process.env) {
       lowerPath.startsWith("/admin/") ||
       lowerPath === "/oidc" ||
       lowerPath.startsWith("/oidc/") ||
+      lowerPath === "/account/password" ||
       lowerPath === "/account/totp" ||
       lowerPath.startsWith("/account/totp/");
 
@@ -126,7 +127,7 @@ export async function initialize(app: Application, env = process.env) {
             // /auth/login 账号级防暴力由 codaProvider 内部（Turnstile + 渐进延迟）处理，不在密码校验前按目标邮箱返回 429 造成他人锁号。
             if (req.method === "POST" && lowerPath !== "/auth/login") checkAccountRateLimit(req, lowerPath);
           }
-          const isTotpPath = lowerPath === "/account/totp" || lowerPath.startsWith("/account/totp/");
+          const isTotpPath = lowerPath === "/account/password" || lowerPath === "/account/totp" || lowerPath.startsWith("/account/totp/");
           if (isTotpPath) limiters.totp.hit(`ip:${ip}:${lowerPath}`, rateQuotas.totpPerPath);
           if (isPublic || key === "POST /auth/logout") {
             next();

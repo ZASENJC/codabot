@@ -2,10 +2,7 @@
   <main class="ssoPage">
     <section class="authCard" aria-labelledby="ssoAuthTitle">
       <header class="panelHeader">
-        <div>
-          <p class="brandMark">Coda Bot</p>
-          <h1 id="ssoAuthTitle">{{ titleText }}</h1>
-        </div>
+        <h1 id="ssoAuthTitle">{{ titleText }}</h1>
         <button
           type="button"
           class="ghostButton"
@@ -30,7 +27,6 @@
       </div>
 
       <form v-if="challenge" @submit.prevent="submitVerify">
-        <p class="mutedText">请完成双重验证以继续登录。</p>
         <label v-if="challenge.methods.length > 1">
           <span>验证方式</span>
           <select v-model="verifyMethod" :disabled="formLocked">
@@ -339,6 +335,7 @@ import { computed, ref, watch } from "vue";
 import type { TenantId } from "@coda/identity/types";
 import { ssoApi } from "./api";
 import type { SsoTenantEntry } from "./api";
+import { useAutoClear } from "./dialogFocus";
 import turnstileBox from "./turnstileBox.vue";
 
 const props = defineProps<{
@@ -374,6 +371,8 @@ const federationErrors: Record<string, string> = {
 };
 const errorMessage = ref(federationErrors[new URLSearchParams(window.location.search).get("federation_error") ?? ""] ?? "");
 const noticeMessage = ref("");
+useAutoClear(errorMessage, "");
+useAutoClear(noticeMessage, "");
 const invalidField = ref<"username" | "email" | "password" | "code" | "verifyCode" | null>(null);
 const fieldError = ref("");
 
@@ -397,9 +396,9 @@ watch(currentTenant, tenant => {
 
 const titleText = computed(() => {
   if (challenge.value) return "双重验证";
-  if (viewMode.value === "register") return `注册 ${currentTenant.value?.label ?? ""}`;
-  if (viewMode.value === "reset") return "重置 Coda Bot 账号密码";
-  return `登录 ${currentTenant.value?.label ?? ""}`;
+  if (viewMode.value === "register") return "注册";
+  if (viewMode.value === "reset") return "重置密码";
+  return "登录";
 });
 
 function onTurnstileToken(token: string) {

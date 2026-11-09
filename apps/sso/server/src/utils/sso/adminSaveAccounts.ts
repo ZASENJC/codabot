@@ -62,6 +62,9 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
     if (target.role === "root") {
       throw Object.assign(new Error("不能修改总管理员账号"), { status: 403 });
     }
+    if (input.password !== undefined && target.tenant !== "coda") {
+      throw Object.assign(new Error("仅 Coda Bot 账号支持重置密码"), { status: 400 });
+    }
     if (target.id.toLowerCase() === actorId && (nextStatus !== "active" || nextRole !== "admin")) {
       throw Object.assign(new Error("不能停用当前登录的管理员自身或降级自身权限"), { status: 400 });
     }
@@ -103,16 +106,33 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
       }
     }
 
-    await tx`
-            UPDATE "users"
-            SET "status" = ${nextStatus},
-                "role" = ${nextRole},
-                "displayName" = ${nextDisplayName},
-                "updatedAt" = now()
-            WHERE "id" = ${target.id}::uuid
-          `;
+    const nextPasswordHash = input.password !== undefined
+      ? await Bun.password.hash(input.password, { algorithm: "argon2id" })
+      : null;
 
-    if (nextStatus !== target.status || nextRole !== target.role) {
+    if (nextPasswordHash !== null) {
+      await tx`
+              UPDATE "users"
+              SET "status" = ${nextStatus},
+                  "role" = ${nextRole},
+                  "displayName" = ${nextDisplayName},
+                  "passwordHash" = ${nextPasswordHash},
+                  "updatedAt" = now()
+              WHERE "id" = ${target.id}::uuid
+            `;
+      await tx`DELETE FROM "loginFlows" WHERE "tenant" = 'coda' AND "userId" = ${target.id}::uuid`;
+    } else {
+      await tx`
+              UPDATE "users"
+              SET "status" = ${nextStatus},
+                  "role" = ${nextRole},
+                  "displayName" = ${nextDisplayName},
+                  "updatedAt" = now()
+              WHERE "id" = ${target.id}::uuid
+            `;
+    }
+
+    if (nextStatus !== target.status || nextRole !== target.role || nextPasswordHash !== null) {
       await revokeUserAccessInTx(tx, target.id);
     }
 
@@ -125,6 +145,7 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
       status: nextStatus,
       role: nextRole,
       displayName: nextDisplayName,
+      ...(nextPasswordHash !== null ? { passwordReset: true } : {}),
     };
     await writeAudit(tx, {
       actorId,

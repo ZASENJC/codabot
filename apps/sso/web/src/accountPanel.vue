@@ -3,7 +3,6 @@
     <section class="panelCard accountHeaderCard" :inert="securityModalOpen || recoveryCodesModal.length > 0">
       <header class="panelHeader accountHeader">
         <div>
-          <p class="brandMark">Coda Bot · 账户中心</p>
           <h1>{{ user.displayName }}</h1>
           <p class="mutedText accountMeta">{{ tenantName }} · @{{ user.username }}<span v-if="user.email"> · {{ user.email }}</span></p>
         </div>
@@ -23,32 +22,25 @@
           {{ item.label }}
         </a>
       </nav>
-
-      <div v-if="errorMessage && !securityModalOpen" class="errorBanner" role="alert">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-          <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-        </svg>
-        <span>{{ errorMessage }}</span>
-      </div>
-
-      <div v-if="noticeMessage" class="successBanner" aria-live="polite">
-        <span>{{ noticeMessage }}</span>
-      </div>
     </section>
 
-    <section v-if="view === 'overview' && entitlement" class="panelCard" aria-labelledby="entitlementHeading" :inert="securityModalOpen || recoveryCodesModal.length > 0">
-      <header class="panelHeader">
-        <div>
-          <h2 id="entitlementHeading">当前权益与额度</h2>
-          <p class="mutedText">套餐：{{ entitlement.plan.name }} · 状态：{{ entitlement.status }}</p>
-        </div>
-        <div class="buttonRow">
-          <button v-if="user.tenant === 'coda'" type="button" class="primaryButton" :disabled="busy || walletBusy" @click="emit('navigate', 'wallet')">积分充值</button>
-          <a v-if="user.tenant !== 'coda'" class="actionLink" :href="entitlement.rechargeUrl" target="_blank" rel="noopener noreferrer">前往站点充值</a>
-          <a v-if="user.tenant !== 'coda'" class="actionLink" :href="entitlement.manageUrl" target="_blank" rel="noopener noreferrer">站点控制台</a>
-        </div>
-      </header>
+    <div v-if="errorMessage" class="errorBanner" role="alert">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+        <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+      </svg>
+      <span>{{ errorMessage }}</span>
+    </div>
+
+    <div v-if="noticeMessage" class="successBanner" aria-live="polite">
+      <span>{{ noticeMessage }}</span>
+    </div>
+
+    <section v-if="view === 'overview' && entitlement" class="panelCard" aria-label="权益与额度" :inert="securityModalOpen || recoveryCodesModal.length > 0">
+      <div v-if="user.tenant !== 'coda'" class="buttonRow">
+        <a class="actionLink" :href="entitlement.rechargeUrl" target="_blank" rel="noopener noreferrer">前往站点充值</a>
+        <a class="actionLink" :href="entitlement.manageUrl" target="_blank" rel="noopener noreferrer">站点控制台</a>
+      </div>
       <div class="entitlementStats">
         <button v-if="user.tenant === 'coda'" type="button" class="entitlementStat interactiveStat" :disabled="busy || walletBusy" @click="emit('navigate', 'wallet')">
           <span class="mutedText">剩余额度</span>
@@ -76,10 +68,27 @@
       :inert="securityModalOpen || recoveryCodesModal.length > 0"
     />
 
+    <section v-if="user.tenant === 'coda' && view === 'security'" class="panelCard" aria-labelledby="passwordHeading" :inert="securityModalOpen || recoveryCodesModal.length > 0">
+      <header class="panelHeader">
+        <div>
+          <h2 id="passwordHeading">登录密码</h2>
+        </div>
+        <button
+          type="button"
+          class="primaryButton"
+          :disabled="busy"
+          @click="openPasswordModal"
+        >
+          修改密码
+        </button>
+      </header>
+    </section>
+
     <section v-if="user.tenant === 'coda' && view === 'security'" class="panelCard" aria-labelledby="totpHeading" :inert="securityModalOpen || recoveryCodesModal.length > 0">
       <header class="panelHeader">
         <div>
-          <h2 id="totpHeading" ref="totpHeadingRef" tabindex="-1">TOTP 双重验证</h2>
+          <h2 id="totpHeading" ref="totpHeadingRef" tabindex="-1">双重验证</h2>
+          <p class="mutedText">{{ user.totpEnabled ? "已启用" : "未启用" }}</p>
         </div>
         <button
           v-if="!user.totpEnabled"
@@ -89,10 +98,10 @@
           :aria-busy="settingUpTotp"
           @click="startTotpSetup"
         >
-          配置双重验证
+          启用
         </button>
         <button
-          v-else-if="user.role !== 'admin'"
+          v-else-if="user.role !== 'admin' && user.role !== 'root'"
           type="button"
           class="dangerButton"
           :disabled="busy"
@@ -101,30 +110,9 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
           </svg>
-          <span>关闭双重验证</span>
+          <span>关闭</span>
         </button>
       </header>
-
-      <button
-        v-if="!user.totpEnabled || user.role !== 'admin'"
-        type="button"
-        class="securityStatusRow interactiveStat"
-        :disabled="busy"
-        @click="!user.totpEnabled ? startTotpSetup() : openTotpDisableModal()"
-      >
-        <div>
-          <span class="mutedText">当前状态</span>
-          <strong>{{ user.totpEnabled ? "已启用" : "未启用" }}</strong>
-        </div>
-        <span class="mutedText">{{ user.totpEnabled ? "点击关闭双重验证" : "点击配置双重验证" }}</span>
-      </button>
-      <div v-else class="securityStatusRow">
-        <div>
-          <span class="mutedText">当前状态</span>
-          <strong>已启用</strong>
-        </div>
-        <span class="mutedText">管理员账号必须保持启用双重验证</span>
-      </div>
     </section>
 
     <div
@@ -138,14 +126,14 @@
     >
       <div ref="securityDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
         <header class="dialogHeader">
-          <span class="dialogBadge" :data-tone="stagedTotp ? 'brand' : 'danger'" aria-hidden="true">
+          <span class="dialogBadge" :data-tone="securityModalMode === 'totpDisable' ? 'danger' : 'brand'" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
               <path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M12 11m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M12 12l0 2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </span>
-          <h3 id="securityDialogTitle">{{ stagedTotp ? "配置双重验证" : "关闭双重验证" }}</h3>
+          <h3 id="securityDialogTitle">{{ securityModalMode === "totpEnable" ? "配置双重验证" : securityModalMode === "password" ? "修改登录密码" : "关闭双重验证" }}</h3>
           <button type="button" class="iconCloseButton" :disabled="busy" aria-label="关闭窗口" @click="closeSecurityModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -153,15 +141,7 @@
           </button>
         </header>
 
-        <div v-if="errorMessage" class="errorBanner" role="alert">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-            <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          <span>{{ errorMessage }}</span>
-        </div>
-
-        <form v-if="stagedTotp" @submit.prevent="confirmTotpEnable">
+        <form v-if="securityModalMode === 'totpEnable' && stagedTotp" @submit.prevent="confirmTotpEnable">
           <p class="dialogMessage">将以下密钥添加到身份验证器，再输入 6 位验证码：</p>
           <div class="codeBadge">{{ stagedTotp.secret }}</div>
           <div class="codeBadge">{{ stagedTotp.otpauthUri }}</div>
@@ -189,6 +169,57 @@
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="busy" @click="closeSecurityModal">取消</button>
             <button type="submit" class="primaryButton" :disabled="busy" :aria-busy="busy">确认启用</button>
+          </div>
+        </form>
+
+        <form v-else-if="securityModalMode === 'password'" @submit.prevent="confirmPasswordChange">
+          <label>
+            <span>当前密码</span>
+            <input
+              v-model="currentPassword"
+              type="password"
+              dir="ltr"
+              autocomplete="current-password"
+              required
+              :disabled="busy"
+              :aria-invalid="invalidField === 'currentPassword'"
+              :aria-describedby="invalidField === 'currentPassword' ? 'fieldErrCurrentPwd' : undefined"
+              placeholder="输入当前登录密码"
+            />
+            <span v-if="invalidField === 'currentPassword' && fieldError" id="fieldErrCurrentPwd" class="fieldError">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              <span>{{ fieldError }}</span>
+            </span>
+          </label>
+          <label>
+            <span>新密码</span>
+            <input
+              v-model="newPassword"
+              type="password"
+              dir="ltr"
+              autocomplete="new-password"
+              required
+              minlength="8"
+              maxlength="128"
+              :disabled="busy"
+              :aria-invalid="invalidField === 'newPassword'"
+              :aria-describedby="invalidField === 'newPassword' ? 'fieldErrNewPwd' : undefined"
+              placeholder="8–128 位新密码"
+            />
+            <span v-if="invalidField === 'newPassword' && fieldError" id="fieldErrNewPwd" class="fieldError">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              <span>{{ fieldError }}</span>
+            </span>
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="busy" @click="closeSecurityModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="busy" :aria-busy="busy">确认修改</button>
           </div>
         </form>
 
@@ -296,7 +327,7 @@ import { ssoApi } from "./api";
 import type { SsoMe, SsoTenantEntry } from "./api";
 import walletPanel from "./walletPanel.vue";
 import usagePanel from "./usagePanel.vue";
-import { focusFirstAction, trapDialogKeydown } from "./dialogFocus";
+import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
 const props = defineProps<{
   user: SsoMe;
@@ -319,15 +350,20 @@ const loggingOut = ref(false);
 const settingUpTotp = ref(false);
 const errorMessage = ref("");
 const noticeMessage = ref("");
-const invalidField = ref<"totpCode" | "disablePassword" | "disableCode" | null>(null);
+useAutoClear(errorMessage, "");
+useAutoClear(noticeMessage, "");
+const invalidField = ref<"totpCode" | "disablePassword" | "disableCode" | "currentPassword" | "newPassword" | null>(null);
 const fieldError = ref("");
 const stagedTotp = ref<{ secret: string; otpauthUri: string; setupToken: string } | null>(null);
 const totpCode = ref("");
 const disablePassword = ref("");
 const disableMethod = ref<"totp" | "recovery">("totp");
 const disableCode = ref("");
+const currentPassword = ref("");
+const newPassword = ref("");
 const recoveryCodesModal = ref<string[]>([]);
 const securityModalOpen = ref(false);
+const securityModalMode = ref<"totpEnable" | "totpDisable" | "password">("totpDisable");
 const recoveryDialogRef = ref<HTMLElement>();
 const securityDialogRef = ref<HTMLElement>();
 const totpHeadingRef = ref<HTMLElement>();
@@ -335,10 +371,10 @@ let lastSecurityTrigger: HTMLElement | null = null;
 
 const tenantName = computed(() => props.tenants.find(item => item.id === props.user.tenant)?.label ?? props.user.tenant);
 const accountNavItems = computed(() => [
-  { view: "overview" as const, label: "账户概览", href: "/" },
-  ...(props.user.tenant === "coda" ? [{ view: "wallet" as const, label: "积分钱包与充值", href: "/sso/wallet" }] : []),
+  { view: "overview" as const, label: "概览", href: "/" },
+  ...(props.user.tenant === "coda" ? [{ view: "wallet" as const, label: "充值", href: "/sso/wallet" }] : []),
   { view: "usage" as const, label: "调用明细", href: "/sso/usage" },
-  ...(props.user.tenant === "coda" ? [{ view: "security" as const, label: "双重验证与安全", href: "/sso/security" }] : []),
+  ...(props.user.tenant === "coda" ? [{ view: "security" as const, label: "安全设置", href: "/sso/security" }] : []),
 ]);
 
 function setWalletBusy(value: boolean) {
@@ -395,6 +431,7 @@ async function startTotpSetup() {
   try {
     stagedTotp.value = await ssoApi.setupTotp();
     totpCode.value = "";
+    securityModalMode.value = "totpEnable";
     securityModalOpen.value = true;
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : "初始化双重验证失败";
@@ -416,6 +453,20 @@ async function openTotpDisableModal() {
   disablePassword.value = "";
   disableMethod.value = "totp";
   disableCode.value = "";
+  securityModalMode.value = "totpDisable";
+  securityModalOpen.value = true;
+  await nextTick();
+  focusFirstAction(securityDialogRef.value);
+}
+
+async function openPasswordModal() {
+  lastSecurityTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  clearErrors();
+  noticeMessage.value = "";
+  stagedTotp.value = null;
+  currentPassword.value = "";
+  newPassword.value = "";
+  securityModalMode.value = "password";
   securityModalOpen.value = true;
   await nextTick();
   focusFirstAction(securityDialogRef.value);
@@ -428,6 +479,8 @@ async function closeSecurityModal() {
   totpCode.value = "";
   disablePassword.value = "";
   disableCode.value = "";
+  currentPassword.value = "";
+  newPassword.value = "";
   clearErrors();
   await nextTick();
   lastSecurityTrigger?.focus();
@@ -482,6 +535,30 @@ async function confirmTotpDisable() {
     const msg = error instanceof Error ? error.message : "关闭双重验证失败";
     errorMessage.value = msg;
     invalidField.value = msg.includes("密码") ? "disablePassword" : "disableCode";
+    fieldError.value = msg;
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function confirmPasswordChange() {
+  busy.value = true;
+  clearErrors();
+  try {
+    await ssoApi.changePassword({
+      currentPassword: currentPassword.value,
+      newPassword: newPassword.value,
+    });
+    securityModalOpen.value = false;
+    currentPassword.value = "";
+    newPassword.value = "";
+    noticeMessage.value = "密码已修改，其他设备上的登录会话已失效。";
+    await nextTick();
+    lastSecurityTrigger?.focus();
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : "修改密码失败";
+    errorMessage.value = msg;
+    invalidField.value = msg.includes("当前密码") ? "currentPassword" : "newPassword";
     fieldError.value = msg;
   } finally {
     busy.value = false;

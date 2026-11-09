@@ -95,8 +95,9 @@ export const userUpdateSchema = z.strictObject({
   status: z.enum(["active", "disabled"]).optional(),
   role: z.enum(["user", "admin"]).optional(),
   displayName: z.string().trim().min(1, "显示名称不能为空").max(64, "显示名称过长").optional(),
+  password: z.string().min(8, "密码长度须为 8–128 位").max(128, "密码长度须为 8–128 位").optional(),
 }).refine(
-  v => v.status !== undefined || v.role !== undefined || v.displayName !== undefined,
+  v => v.status !== undefined || v.role !== undefined || v.displayName !== undefined || v.password !== undefined,
   "至少需要提供一个待修改字段",
 );
 

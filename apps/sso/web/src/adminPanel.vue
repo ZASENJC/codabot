@@ -2,12 +2,11 @@
   <div class="adminShell">
     <header class="adminTopbar" :inert="anyDialogOpen">
       <div class="adminTopbarTitle">
-        <p class="brandMark">Coda Bot · 管理后台</p>
-        <h1>统一身份与网关配置中心</h1>
+        <h1>管理后台</h1>
       </div>
       <div class="buttonRow">
-        <button type="button" class="ghostButton" :disabled="loading || saving" @click="emit('close')">返回账户中心</button>
-        <button type="button" :disabled="loading || saving" :aria-busy="loading" @click="reloadCurrentSection">刷新当前模块</button>
+        <button type="button" class="ghostButton" :disabled="loading || saving" @click="emit('close')">返回</button>
+        <button type="button" :disabled="loading || saving" :aria-busy="loading" @click="reloadCurrentSection">刷新</button>
       </div>
     </header>
 
@@ -39,7 +38,7 @@
       </aside>
 
       <main class="adminContentGrid">
-        <div v-if="errorMessage && !editorModalOpen" class="errorBanner" role="alert">
+        <div v-if="errorMessage" class="errorBanner" role="alert">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
             <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -385,21 +384,13 @@
           </button>
         </header>
 
-        <div v-if="errorMessage" class="errorBanner" role="alert">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-            <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          <span>{{ errorMessage }}</span>
-        </div>
-
         <form v-if="activeSection === 'users' && isRoot" @submit.prevent="submitSave">
           <label>
-            <span>用户 ID（只读）</span>
+            <span>用户 ID</span>
             <input :value="String(formState.userId ?? '')" disabled />
           </label>
           <label>
-            <span>所属站点（只读）</span>
+            <span>所属站点</span>
             <input :value="tenantName(formState.tenant)" disabled />
           </label>
           <label>
@@ -409,20 +400,33 @@
           <label>
             <span>账号状态</span>
             <select v-model="formState.status" :disabled="saving">
-              <option value="active">正常启用（active）</option>
-              <option value="disabled">已停用（disabled）</option>
+              <option value="active">正常</option>
+              <option value="disabled">已停用</option>
             </select>
           </label>
           <label>
             <span>系统角色</span>
             <select v-model="formState.role" :disabled="saving || formState.tenant !== 'coda'">
-              <option value="user">普通用户（user）</option>
-              <option value="admin">系统管理员（admin）</option>
+              <option value="user">普通用户</option>
+              <option value="admin">管理员</option>
             </select>
+          </label>
+          <label v-if="formState.tenant === 'coda'">
+            <span>重置密码</span>
+            <input
+              v-model="formState.password"
+              type="password"
+              dir="ltr"
+              autocomplete="new-password"
+              minlength="8"
+              maxlength="128"
+              placeholder="留空保持不变"
+              :disabled="saving"
+            />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存用户变更</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
         <p v-else-if="activeSection === 'users'" class="mutedText">仅总管理员可修改用户</p>
@@ -453,20 +457,20 @@
 
           <form v-if="pointsEditorMode === 'config'" @submit.prevent="submitPointsConfig">
             <label>
-              <span>每元兑换积分（正整数）</span>
+              <span>每元兑换积分</span>
               <input v-model.trim="formState.pointsPerYuan" required pattern="^[0-9]{1,19}$" :disabled="saving" />
             </label>
             <label>
-              <span>新用户注册赠送积分（非负整数）</span>
+              <span>注册赠送积分</span>
               <input v-model.trim="formState.registerGift" required pattern="^[0-9]{1,16}$" :disabled="saving" />
             </label>
             <label>
-              <span>积分有效天数（1–3650，留空为永久）</span>
+              <span>积分有效天数</span>
               <input v-model.trim="formState.expiryDays" placeholder="留空为永久有效" pattern="^[0-9]{1,4}$" :disabled="saving" />
             </label>
             <div class="buttonRow">
               <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存积分规则</button>
+              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
             </div>
           </form>
 
@@ -476,11 +480,11 @@
               <input v-model.trim="adjustState.userId" required :disabled="saving" @input="refreshAdjustRequestId" />
             </label>
             <label>
-              <span>积分变动值（正数增加，负数扣减，支持最多 6 位小数）</span>
-              <input v-model.trim="adjustState.delta" required pattern="^-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,6})?$" :disabled="saving" @input="refreshAdjustRequestId" />
+              <span>积分变动值</span>
+              <input v-model.trim="adjustState.delta" required pattern="^-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,6})?$" placeholder="正数增加，负数扣减" :disabled="saving" @input="refreshAdjustRequestId" />
             </label>
             <label>
-              <span>调账原因备注</span>
+              <span>调账备注</span>
               <input v-model.trim="adjustState.note" required maxlength="256" :disabled="saving" @input="refreshAdjustRequestId" />
             </label>
             <label>
@@ -489,14 +493,14 @@
             </label>
             <div class="buttonRow">
               <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">执行积分调账</button>
+              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">执行调账</button>
             </div>
           </form>
         </div>
 
         <form v-else-if="activeSection === 'packages'" @submit.prevent="submitSave">
           <label v-if="formState.id">
-            <span>套餐 ID（只读）</span>
+            <span>套餐 ID</span>
             <input :value="String(formState.id)" disabled />
           </label>
           <label>
@@ -504,65 +508,65 @@
             <input v-model.trim="formState.name" required maxlength="64" :disabled="saving" />
           </label>
           <label>
-            <span>价格（分，正整数）</span>
+            <span>价格（分）</span>
             <input v-model.trim="formState.amountCents" required pattern="^[0-9]{1,14}$" :disabled="saving" />
           </label>
           <label>
-            <span>基础积分（正整数）</span>
+            <span>基础积分</span>
             <input v-model.trim="formState.points" required pattern="^[0-9]{1,19}$" :disabled="saving" />
           </label>
           <label>
-            <span>赠送积分（非负整数）</span>
+            <span>赠送积分</span>
             <input v-model.trim="formState.bonusPoints" required pattern="^[0-9]{1,19}$" :disabled="saving" />
           </label>
           <label>
-            <span>排序权重（整数，越小越靠前）</span>
+            <span>排序权重</span>
             <input v-model.number="formState.sortOrder" type="number" min="-100000" max="100000" required :disabled="saving" />
           </label>
-          <switchField v-model="formState.enabled" label="启用该充值套餐" :disabled="saving" />
+          <switchField v-model="formState.enabled" label="启用套餐" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存充值套餐</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
         <form v-else-if="activeSection === 'models'" @submit.prevent="submitSave">
           <label>
-            <span>模型 ID（只读）</span>
+            <span>模型 ID</span>
             <input :value="formState.modelId" readonly />
           </label>
           <label>
-            <span>模型显示名称</span>
+            <span>显示名称</span>
             <input v-model.trim="formState.label" required maxlength="128" :disabled="saving" />
           </label>
           <label>
             <span>媒体类型</span>
             <select v-model="formState.mediaType" :disabled="saving || formState.billingMode === 'tokens'">
-              <option value="text">文本（text）</option>
-              <option value="image">图像（image）</option>
-              <option value="video">视频（video）</option>
-              <option value="audio">语音（audio）</option>
-              <option value="music">音乐（music）</option>
+              <option value="text">文本</option>
+              <option value="image">图像</option>
+              <option value="video">视频</option>
+              <option value="audio">语音</option>
+              <option value="music">音乐</option>
             </select>
           </label>
           <label>
-            <span>默认最大输出 Token 数</span>
+            <span>默认最大输出 Token</span>
             <input v-model.number="formState.defaultMaxTokens" type="number" min="1" max="1048576" required :disabled="saving" />
           </label>
           <label>
-            <span>模型能力规格（specs JSON 对象，不含保留字段）</span>
+            <span>能力规格（JSON）</span>
             <textarea v-model="formState.specsJson" rows="5" :disabled="saving" />
           </label>
-          <switchField v-model="formState.enabled" label="启用该模型" :disabled="saving" />
+          <switchField v-model="formState.enabled" label="启用模型" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存模型能力与状态</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
         <form v-else-if="activeSection === 'channels'" @submit.prevent="submitSave">
           <label v-if="formState.id">
-            <span>渠道 ID（只读）</span>
+            <span>渠道 ID</span>
             <input :value="String(formState.id)" disabled />
           </label>
           <label>
@@ -570,17 +574,15 @@
             <input v-model.trim="formState.name" required maxlength="64" :disabled="saving" />
           </label>
           <label>
-            <span>上游服务地址（HTTPS 或本地回环地址）</span>
+            <span>上游地址</span>
             <input v-model.trim="formState.baseUrl" required maxlength="512" :disabled="saving" />
           </label>
           <label>
             <span>
-              访问令牌（用于自动获取与同步全部分组和模型）
+              访问令牌
               <template v-if="formState.id && !isChannelBaseUrlChanged && formState.accessTokenLast4 && formState.accessTokenLast4 !== 'invalid'">
-                （当前末尾：{{ formState.accessTokenLast4 }}，留空保持不变）
+                （末尾：{{ formState.accessTokenLast4 }}，留空不变）
               </template>
-              <template v-else-if="formState.id && isChannelBaseUrlChanged">（修改上游地址时必须重新提供）</template>
-              <template v-else>（必填，至少 16 位）</template>
             </span>
             <input
               v-model="formState.accessToken"
@@ -591,20 +593,19 @@
             />
           </label>
           <label>
-            <span>媒体下载白名单源地址（每行一个 Origin，可留空）</span>
+            <span>媒体下载白名单（每行一个 Origin）</span>
             <textarea v-model="formState.downloadOriginsText" rows="3" :disabled="saving" />
           </label>
-          <p class="mutedText">添加后自动同步并保存该上游的全部分组与模型目录，每 30 分钟自动刷新。</p>
-          <switchField v-model="formState.enabled" label="启用该上游渠道" :disabled="saving" />
+          <switchField v-model="formState.enabled" label="启用渠道" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存上游渠道</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
         <form v-else-if="activeSection === 'groups'" @submit.prevent="submitSave">
           <label>
-            <span>分组 ID（独立 UUID，只读）</span>
+            <span>分组 ID</span>
             <input :value="String(formState.id ?? '')" disabled />
           </label>
           <label>
@@ -612,11 +613,11 @@
             <input v-model.trim="formState.label" required maxlength="64" :disabled="saving" />
           </label>
           <label>
-            <span>分组计费倍率（0 &lt; 倍率 ≤ 1000，Coda Bot 账号按此倍率计费）</span>
+            <span>计费倍率</span>
             <input v-model.trim="formState.ratio" type="number" step="any" min="0" max="1000" required :disabled="saving" />
           </label>
           <label>
-            <span>来源渠道（选择该分组使用的上游）</span>
+            <span>来源渠道</span>
             <select v-model="formState.sourceChannelId" required :disabled="saving" @change="handleGroupSourceChange">
               <option value="" disabled>选择上游渠道</option>
               <option
@@ -637,7 +638,7 @@
             </select>
           </label>
           <label>
-            <span>上游分组（由所选渠道目录提供，上游倍率仅供参考）</span>
+            <span>上游分组</span>
             <select
               v-model="formState.upstreamGroupId"
               required
@@ -680,7 +681,6 @@
             </svg>
             <span>{{ groupFormConflictWarning }}</span>
           </div>
-          <p class="mutedText">所有 Coda Bot 账号模型调用统一使用本地分组倍率计费；每个模型只能归属唯一分组，重复归属将报错或停用冲突模型。</p>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
             <button
@@ -689,7 +689,7 @@
               :disabled="saving || Boolean(groupFormMappingWarning) || Boolean(groupFormDraftConflictText)"
               :aria-busy="saving"
             >
-              保存分组
+              保存
             </button>
           </div>
         </form>
@@ -705,43 +705,41 @@
           </label>
           <label>
             <span>
-              邮件服务 API Key
-              <template v-if="formState.apiKeyLast4">（当前末尾：{{ formState.apiKeyLast4 }}，留空保持不变）</template>
-              <template v-else>（首次配置必填）</template>
+              API Key
+              <template v-if="formState.apiKeyLast4">（末尾：{{ formState.apiKeyLast4 }}，留空不变）</template>
             </span>
             <input v-model="formState.apiKey" type="password" autocomplete="new-password" :required="!formState.configured" :disabled="saving" />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存邮件配置</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
         <form v-else-if="activeSection === 'turnstile'" @submit.prevent="submitSave">
-          <switchField v-model="formState.enabled" label="启用 Cloudflare Turnstile 人机验证" :disabled="saving" />
+          <switchField v-model="formState.enabled" label="启用人机验证" :disabled="saving" />
           <label>
-            <span>站点公钥（Site Key）</span>
+            <span>Site Key</span>
             <input v-model.trim="formState.siteKey" maxlength="256" :required="Boolean(formState.enabled)" :disabled="saving" />
           </label>
           <label>
             <span>
-              站点密钥（Secret Key）
-              <template v-if="formState.secretConfigured">（已配置，留空保持不变）</template>
-              <template v-else>（启用时必填）</template>
+              Secret Key
+              <template v-if="formState.secretConfigured">（已配置，留空不变）</template>
             </span>
             <input v-model="formState.secretKey" type="password" autocomplete="new-password" :disabled="saving" />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存人机验证配置</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
         <form v-else-if="activeSection === 'registration'" @submit.prevent="submitSave">
-          <switchField v-model="formState.enabled" label="允许新用户公开自助注册 Coda Bot 账号" :disabled="saving" />
+          <switchField v-model="formState.enabled" label="允许公开自助注册" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存注册开关</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -749,60 +747,59 @@
           <label>
             <span>接力链路</span>
             <select v-model="formState.mode" :disabled="saving">
-              <option value="server">服务器原生链路（Web 工作台转发）</option>
+              <option value="server">服务器原生链路</option>
               <option value="worker">Cloudflare Workers 链路</option>
             </select>
           </label>
           <label>
-            <span>Worker 中继地址（HTTPS 根地址，切到 Worker 链路时必填）</span>
+            <span>Worker 地址</span>
             <input v-model.trim="formState.workerOrigin" maxlength="256" placeholder="https://relay.example.com" :required="formState.mode === 'worker'" :disabled="saving" />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存接力链路</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
         <form v-else-if="activeSection === 'payment'" @submit.prevent="submitSave">
-          <switchField v-model="formState.enabled" label="启用 EZpay 在线支付充值" :disabled="saving" />
+          <switchField v-model="formState.enabled" label="启用在线支付" :disabled="saving" />
           <label>
             <span>EZpay 网关地址</span>
             <input v-model.trim="formState.gatewayOrigin" required maxlength="256" :disabled="saving" />
           </label>
           <label>
-            <span>商户号（PID，纯数字）</span>
+            <span>商户号（PID）</span>
             <input v-model.trim="formState.pid" required pattern="^[0-9]{1,32}$" :disabled="saving" />
           </label>
           <label>
             <span>
-              商户密钥（Merchant Key）
-              <template v-if="formState.keyLast4">（当前末尾：{{ formState.keyLast4 }}，未改网关与商户号时可留空）</template>
-              <template v-else>（首次配置必填）</template>
+              商户密钥
+              <template v-if="formState.keyLast4">（末尾：{{ formState.keyLast4 }}，留空不变）</template>
             </span>
             <input v-model="formState.merchantKey" type="password" autocomplete="new-password" :required="!formState.configured" :disabled="saving" />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存支付网关配置</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
         <form v-else-if="activeSection === 'clients'" @submit.prevent="submitSave">
           <label>
-            <span>客户端标识（clientId）</span>
+            <span>客户端 ID</span>
             <select v-model="formState.clientId" :disabled="saving || Boolean(selectedRowKey)" @change="handleClientIdPresetChange">
-              <option value="codaWorkbench">codaWorkbench（工作台机密客户端）</option>
-              <option value="codaDesktop">codaDesktop（桌面端公共客户端）</option>
-              <option value="newApiSiteA">newApiSiteA（{{ tenantLabels.siteA }}）</option>
-              <option value="newApiSiteB">newApiSiteB（{{ tenantLabels.siteB }}）</option>
+              <option value="codaWorkbench">codaWorkbench</option>
+              <option value="codaDesktop">codaDesktop</option>
+              <option value="newApiSiteA">newApiSiteA</option>
+              <option value="newApiSiteB">newApiSiteB</option>
             </select>
           </label>
           <label>
-            <span>客户端显示名称</span>
+            <span>显示名称</span>
             <input v-model.trim="formState.name" required maxlength="64" :disabled="saving" />
           </label>
           <label>
-            <span>授权回调地址（redirectUris，每行一个 URL）</span>
+            <span>授权回调地址（每行一个）</span>
             <textarea
               v-model="formState.redirectUrisText"
               rows="3"
@@ -811,23 +808,19 @@
             />
           </label>
           <label>
-            <span>登出回调地址（postLogoutRedirectUris，每行一个 URL，可留空）</span>
+            <span>登出回调地址（每行一个）</span>
             <textarea v-model="formState.postLogoutRedirectUrisText" rows="3" :disabled="saving" />
           </label>
-          <p v-if="formState.clientId === 'codaWorkbench' || formState.clientId === 'codaDesktop'" class="mutedText">
-            官方客户端固定支持全部三个站点（{{ allTenantOptions.map(t => t.label).join("、") }}）。
-          </p>
-          <p v-else class="mutedText">站点客户端固定仅允许 Coda Bot 账号与基础权限。</p>
-          <switchField v-model="formState.enabled" label="启用该 OIDC 客户端" :disabled="saving" />
+          <switchField v-model="formState.enabled" label="启用客户端" :disabled="saving" />
           <switchField
             v-if="formState.clientId !== 'codaDesktop'"
             v-model="formState.rotateSecret"
-            label="轮换并重新签发客户端密钥（保存后将撤销现有授权码与刷新令牌）"
+            label="轮换客户端密钥"
             :disabled="saving"
           />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存客户端配置</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
       </div>
@@ -852,7 +845,6 @@
             </svg>
           </span>
           <h3 id="usageResolveHeading">人工处置未知用量</h3>
-          <p class="dialogSubtitle">该记录不在自动对账中，请按上游实际计费情况选择处置方式</p>
           <button type="button" class="iconCloseButton" :disabled="saving" aria-label="关闭处置窗口" @click="closeUsageResolveModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -889,7 +881,7 @@
           </fieldset>
 
           <label>
-            <span>处置备注（必填，最多 200 字）</span>
+            <span>处置备注</span>
             <textarea v-model.trim="usageResolveNote" required maxlength="200" rows="3" :disabled="saving" />
           </label>
           <div class="buttonRow">
@@ -996,7 +988,7 @@ import type {
 } from "./adminApi";
 import { navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
 import switchField from "./switchField.vue";
-import { focusFirstAction, trapDialogKeydown } from "./dialogFocus";
+import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
 const props = defineProps<{
   section: SsoAdminSection;
@@ -1077,6 +1069,8 @@ let sectionLoadRevision = 0;
 const saving = ref(false);
 const errorMessage = ref("");
 const noticeMessage = ref("");
+useAutoClear(errorMessage, "");
+useAutoClear(noticeMessage, "");
 
 const pageLimit = ref(50);
 const pageOffset = ref(0);
@@ -1192,6 +1186,7 @@ const usageResolveNote = ref("");
 const usageResolveLabels = { release: "释放预扣（退回积分）", charge: "按预扣扣费" } as const;
 const usageResolveChoices = computed(() => (usageResolveTarget.value?.resolveDecisions ?? []).map(value => ({ value, label: usageResolveLabels[value] })));
 const usageResolveError = ref("");
+useAutoClear(usageResolveError, "");
 const usageResolveDialogRef = ref<HTMLElement>();
 let lastUsageResolveTrigger: HTMLElement | null = null;
 const usageDetail = ref<SsoAdminUsageItem | null>(null);
@@ -1429,11 +1424,7 @@ const editorHeadingText = computed(() => {
   return selectedRowKey.value ? `编辑${currentSectionMeta.value.shortLabel}` : `新建${currentSectionMeta.value.shortLabel}`;
 });
 
-const editorSubtext = computed(() => {
-  if (activeSection.value === "relay") return "已在使用的接力会提示重新进入";
-  if (isSingletonSection.value) return "密钥留空则保持不变";
-  return selectedRowKey.value ?? "";
-});
+const editorSubtext = computed(() => "");
 
 const currentColumns = computed<ColumnDef[]>(() => {
   switch (activeSection.value) {
@@ -2111,6 +2102,7 @@ function applyRowToForm(row: Record<string, unknown>) {
       displayName: String(row.displayName ?? ""),
       status: String(row.status ?? "active"),
       role: String(row.role ?? "user"),
+      password: "",
     });
   } else if (sec === "packages") {
     replaceFormState({
@@ -2378,13 +2370,17 @@ function splitLines(raw: unknown): string[] {
 
 function buildPayloadForSection(section: SsoAdminSection): Record<string, unknown> {
   switch (section) {
-    case "users":
-      return {
+    case "users": {
+      const payload: Record<string, unknown> = {
         userId: String(formState.userId ?? "").trim(),
         displayName: String(formState.displayName ?? "").trim(),
         status: formState.status,
         role: formState.role,
       };
+      const nextPassword = typeof formState.password === "string" ? formState.password : "";
+      if (nextPassword !== "") payload.password = nextPassword;
+      return payload;
+    }
     case "packages": {
       const payload: Record<string, unknown> = {
         name: String(formState.name ?? "").trim(),

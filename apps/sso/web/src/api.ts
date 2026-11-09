@@ -83,8 +83,9 @@ export const ssoApi = {
   listTenants: () => request<SsoTenantEntry[]>("/sites/list"),
   me: () => request<SsoMe>("/auth/me"),
   entitlement: () => request<SiteEntitlement>("/account/entitlement"),
-  usage: (query: { offset: number; state?: SsoUsageState; modelId?: string }) => {
+  usage: (query: { limit?: number; offset: number; state?: SsoUsageState; modelId?: string }) => {
     const params = new URLSearchParams({ offset: String(query.offset) });
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
     if (query.state) params.set("state", query.state);
     if (query.modelId) params.set("modelId", query.modelId);
     return request<SsoUsagePage>(`/account/usage?${params}`);
@@ -119,4 +120,6 @@ export const ssoApi = {
     request<{ recoveryCodes: string[] }>("/account/totp/enable", { method: "POST", body: JSON.stringify(input) }),
   disableTotp: (input: { password: string; method: "totp" | "recovery"; code: string }) =>
     request<{ disabled: boolean }>("/account/totp/disable", { method: "POST", body: JSON.stringify(input) }),
+  changePassword: (input: { currentPassword: string; newPassword: string }) =>
+    request<{ changed: boolean }>("/account/password", { method: "POST", body: JSON.stringify(input) }),
 };

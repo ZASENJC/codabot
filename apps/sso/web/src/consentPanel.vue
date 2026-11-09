@@ -2,10 +2,8 @@
   <main class="ssoPage">
     <section v-if="mode === 'logout'" class="authCard" aria-labelledby="logoutConfirmTitle">
       <header>
-        <p class="brandMark">Coda Bot</p>
         <h1 id="logoutConfirmTitle">确认退出登录</h1>
       </header>
-      <p class="mutedText">退出后将关闭当前浏览器会话及关联授权令牌。</p>
       <div v-if="errorMessage" class="errorBanner" role="alert">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
@@ -26,10 +24,8 @@
 
     <section v-else-if="mode === 'select'" class="authCard" aria-labelledby="selectAccountTitle">
       <header>
-        <p class="brandMark">Coda Bot</p>
         <h1 id="selectAccountTitle">选择登录账号</h1>
       </header>
-      <p class="mutedText">此浏览器已登录以下账号</p>
       <div class="currentAccount">
         <span class="accountAvatar" aria-hidden="true">{{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}</span>
         <div class="accountSummary">
@@ -57,7 +53,6 @@
 
     <section v-else class="authCard" aria-labelledby="consentTitle">
       <header>
-        <p class="brandMark">Coda Bot</p>
         <h1 id="consentTitle">授权应用访问</h1>
       </header>
 
@@ -94,6 +89,7 @@
 import { onMounted, ref } from "vue";
 import { ssoApi } from "./api";
 import type { SsoConsentInfo, SsoMe } from "./api";
+import { useAutoClear } from "./dialogFocus";
 
 const props = defineProps<{
   mode: "consent" | "logout" | "select";
@@ -113,6 +109,7 @@ const emit = defineEmits<{
 const info = ref<SsoConsentInfo | null>(null);
 const busy = ref(false);
 const errorMessage = ref("");
+useAutoClear(errorMessage, "");
 
 function scopeLabel(scope: string): string {
   const map: Record<string, string> = {
