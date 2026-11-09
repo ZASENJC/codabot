@@ -30,6 +30,7 @@ if (isMac) {
   const nativeDirectory = resolve(projectDir, "build/desktop/native");
   mkdirSync(nativeDirectory, { recursive: true });
   await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`;
+  await $`xcrun clang -dynamiclib -fobjc-arc -O2 -target arm64-apple-macos13.0 -framework Cocoa ${resolve(projectDir, "apps/desktop/shell/native/macWindow.m")} -o ${resolve(nativeDirectory, "libmacWindow.dylib")}`;
 }
 if (isMac && mode !== "dev") {
   const extractor = resolve(projectDir, ".cottontail-tmp/macExtractor/extractor");
