@@ -18,7 +18,7 @@
       <div v-else-if="!hostCapabilities.agent" class="stageNotice">
         <h2>Coda 运行在你的设备上</h2>
         <p>线上 Web 需要先连接一台已登录的电脑，开启接力后才能和 Coda 对话。</p>
-        <el-button type="primary" @click="relayVisible = true">连接电脑</el-button>
+        <el-button type="primary" @click="relayVisible = requireLogin()">连接电脑</el-button>
         <relayDialog v-model="relayVisible" />
       </div>
       <div v-else-if="error" class="stageNotice" role="alert">
@@ -62,6 +62,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRe
 import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
 import { IconClock, IconFolderMinus, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
 import { hostCapabilities } from "@/lib/host";
+import { requireLogin } from "@/lib/webSession";
 import { isMacWindow } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";

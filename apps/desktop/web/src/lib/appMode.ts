@@ -1,6 +1,5 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import type { RouteLocationNormalizedLoaded } from "vue-router";
-import { hostCapabilities } from "@/lib/host";
 import { saveSettings, settings } from "@/stores/settings";
 
 // bot 模式（Coda，路由 /coda）：与个人 Agent 对话；harness 模式（Work）：首页、工作台与内置 Agent。两者按路由切换，当前模式由路由决定。
@@ -30,12 +29,12 @@ const chosenMode = computed<AppMode | undefined>(() => {
   const value = settings.value[modeChoiceSetting];
   return value === "bot" || value === "harness" ? value : undefined;
 });
-// 没选过模式时先停在 harness（首页在下层），由首页上的左右分屏让用户选；没有本机 Agent 的线上 Web 直接用 harness。
-export const modeChosen = computed(() => !hostCapabilities.agent || Boolean(chosenMode.value));
+// 没选过模式时先停在 harness（首页在下层），由首页上的左右分屏让用户选；线上 Web 同样分屏，Coda 一侧引导连接电脑。
+export const modeChosen = computed(() => Boolean(chosenMode.value));
 export const appMode = ref<AppMode>(savedMode() ?? "harness");
 // 设置在页面挂载前加载完成；本页还没切过模式时从首次选的模式开始。
 watch(chosenMode, mode => { if (mode && !savedMode()) appMode.value = mode; }, { immediate: true });
-watch(appMode, value => { if (hostCapabilities.agent && Boolean(chosenMode.value)) saveMode(value); });
+watch(appMode, value => { if (chosenMode.value) saveMode(value); });
 
 // 先保存到应用设置，成功后再切换；失败原样抛出，由分屏页提示。
 export async function chooseMode(mode: AppMode) {
