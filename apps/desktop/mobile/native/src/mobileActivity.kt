@@ -96,6 +96,7 @@ class mobileActivity : Activity() {
   private var failed = false
   private var browserStage = "waiting"
   private var systemMissing = ""
+  private var darkSystemBars = false
   private var backCallback: OnBackInvokedCallback? = null
 
   private val browserTimeout = Runnable {
@@ -115,7 +116,18 @@ class mobileActivity : Activity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     uploadDirectory = File(cacheDir, "browserUploads/${UUID.randomUUID()}")
-    if (Build.VERSION.SDK_INT >= 28) {
+    if (Build.VERSION.SDK_INT >= 30) {
+      // 沉浸：页面铺到状态栏与小白条下方，透明系统栏露出页面背景，页面用 env(safe-area-inset-*) 避让。
+      window.setDecorFitsSystemWindows(false)
+      window.statusBarColor = Color.TRANSPARENT
+      window.navigationBarColor = Color.TRANSPARENT
+      window.isStatusBarContrastEnforced = false
+      window.isNavigationBarContrastEnforced = false
+      val attributes = window.attributes
+      attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+      window.attributes = attributes
+    } else if (Build.VERSION.SDK_INT >= 28) {
+      // ACT: Android 8–10 仍由系统留出系统栏，不做沉浸；需要时再按 systemUiVisibility 适配。
       val attributes = window.attributes
       attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
       window.attributes = attributes
@@ -123,9 +135,22 @@ class mobileActivity : Activity() {
     root = FrameLayout(this)
     if (Build.VERSION.SDK_INT >= 30) {
       root.setOnApplyWindowInsetsListener { view, insets ->
-        val safe = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
-        view.setPadding(safe.left, safe.top, safe.right, maxOf(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom))
-        WindowInsets.Builder(insets).setInsets(WindowInsets.Type.ime() or WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(), Insets.NONE).build()
+        val safeTypes = WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars()
+        val safe = insets.getInsets(safeTypes)
+        val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
+        // 只为软键盘让出底部；系统栏与刘海交给页面安全区，原生启动与错误提示单独避让。
+        view.setPadding(0, 0, 0, ime)
+        (statusView.layoutParams as FrameLayout.LayoutParams).setMargins(safe.left, safe.top, safe.right, if (ime > 0) 0 else safe.bottom)
+        statusView.requestLayout()
+        val builder = WindowInsets.Builder(insets).setInsets(WindowInsets.Type.ime(), Insets.NONE)
+        if (ime > 0) {
+          // 键盘弹出时页面底边已在键盘上沿，再报告小白条高度会多出一段空白。
+          val bars = insets.getInsets(WindowInsets.Type.systemBars())
+          val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
+          builder.setInsets(WindowInsets.Type.systemBars(), Insets.of(bars.left, bars.top, bars.right, 0))
+          builder.setInsets(WindowInsets.Type.displayCutout(), Insets.of(cutout.left, cutout.top, cutout.right, 0))
+        }
+        builder.build()
       }
     }
     statusView = TextView(this).apply {
@@ -144,6 +169,7 @@ class mobileActivity : Activity() {
     val progressSize = (32 * resources.displayMetrics.density).toInt()
     root.addView(progressView, FrameLayout.LayoutParams(progressSize, progressSize, Gravity.CENTER))
     setContentView(root)
+    applySystemBars(false)
     if (Build.VERSION.SDK_INT >= 33) {
       val callback = OnBackInvokedCallback { handleBackNavigation() }
       backCallback = callback
@@ -267,6 +293,10 @@ class mobileActivity : Activity() {
     }
     if (mainFrame && uri.scheme == "coda" && uri.host == "save") {
       requestSave(uri)
+      return true
+    }
+    if (mainFrame && uri.scheme == "coda" && uri.host == "systemBars") {
+      applySystemBars(uri.getQueryParameter("dark") == "1")
       return true
     }
     if (isLocalOrigin(uri)) return false
@@ -1043,14 +1073,23 @@ class mobileActivity : Activity() {
     }
   }
 
+  // 系统栏透明后图标颜色跟随页面主题，避免浅色页面上出现白色图标。
+  private fun applySystemBars(dark: Boolean) {
+    darkSystemBars = dark
+    if (Build.VERSION.SDK_INT < 30) return
+    val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+    window.decorView.windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+  }
+
   @Suppress("DEPRECATION")
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (!hasFocus) return
     if (Build.VERSION.SDK_INT >= 30) {
       window.setDecorFitsSystemWindows(false)
-      val controller = window.insetsController ?: return
+      val controller = window.decorView.windowInsetsController ?: return
       controller.show(WindowInsets.Type.systemBars())
+      applySystemBars(darkSystemBars)
     } else {
       @Suppress("DEPRECATION")
       window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE

@@ -523,7 +523,12 @@ onBeforeUnmount(() => {
     background: transparent;
     pointer-events: none;
     > * { pointer-events: auto; }
-    > .botProgress { pointer-events: none; }
+    > .botProgress {
+      height: 44px;
+      margin: 0 var(--uiSpace16) calc(-44px - var(--uiSpace8));
+      padding-left: 56px;
+      pointer-events: none;
+    }
   }
   .botChat .chatBody {
     width: 100%;

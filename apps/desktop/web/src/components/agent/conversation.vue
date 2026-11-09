@@ -130,7 +130,7 @@ const editingId = ref<string>();
 // Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
 const appending = ref(false);
 const asking = computed(() => messages.value.some(message => message.parts?.some(part => part.type === "tool" && part.tool.status === "running" && part.tool.question && !part.tool.question.answered)));
-const appendable = computed(() => scope.kind === "bot" && busy.value && !appending.value && !asking.value && !props.disabled);
+const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !appending.value && !asking.value && !props.disabled);
 let controller: AbortController | undefined;
 let appendController: AbortController | undefined;
 const selectedModel = ref(props.initialSession?.providerId && props.initialSession.modelId
@@ -299,7 +299,19 @@ async function deleteMessage(item: AgentMessage) {
 }
 
 function stopMessage() {
-  controller?.abort();
+  if (controller) {
+    controller.abort();
+    return;
+  }
+  remoteRunning.value = false;
+  compacting.value = false;
+  if (scope.kind === "bot" && props.sessionFile) {
+    void fetch("/api/bot", {
+      method: "POST",
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+      body: JSON.stringify({ sessionFile: props.sessionFile, stop: true }),
+    }).then(() => emit("settled")).catch(() => {});
+  }
 }
 
 async function uploadAttachments(attachments: AgentAttachment[], directory: string, signal: AbortSignal) {

@@ -3,10 +3,11 @@
     ref="popoverRef"
     v-model:visible="visible"
     :trigger="touchInput ? 'click' : 'hover'"
-    placement="top"
+    placement="top-end"
     :width="280"
     :offset="10"
     :showArrow="false"
+    :popperOptions="popperOptions"
     popperClass="agentContextPopover">
     <template #reference>
       <el-button class="contextButton" text circle :disabled="disabled" :aria-label="usage?.tokens == null ? '查看上下文用量，暂无数据' : `查看上下文用量，已使用 ${contextPercent.toFixed(1)}%`" title="查看上下文用量" @pointerdown="touchInput && $event.preventDefault()">
@@ -43,6 +44,12 @@ import { touchInput } from "@/lib/viewport";
 const props = defineProps<{ usage?: AgentContext; stats?: AgentStats; contextWindow: number; disabled: boolean }>();
 const visible = defineModel<boolean>("visible", { default: false });
 const popoverRef = ref<InstanceType<typeof ElPopover>>();
+const popperOptions = {
+  modifiers: [
+    { name: "flip", options: { padding: 12 } },
+    { name: "preventOverflow", options: { padding: 12, tether: false } },
+  ],
+};
 function syncPopper() {
   if (visible.value) void popoverRef.value?.popperRef?.popperInstanceRef?.update();
 }
