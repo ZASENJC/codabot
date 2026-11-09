@@ -34,7 +34,7 @@ export function createTeamAgentCard(manifest: TeamManifest, endpointUrl: string)
     description: team.description,
     version: team.version,
     supportedInterfaces: [{ url: endpoint.href.replace(/\/$/, ""), protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
-    ...(team.github ? { provider: { organization: team.author, url: team.github }, documentationUrl: team.github } : {}),
+    ...(team.repository ? { provider: { organization: team.author, url: team.repository }, documentationUrl: team.repository } : {}),
     capabilities: { streaming: true, pushNotifications: false, extendedAgentCard: false },
     securitySchemes: { bearer: { httpAuthSecurityScheme: { scheme: "bearer" } } },
     securityRequirements: [{ schemes: { bearer: [] } }],

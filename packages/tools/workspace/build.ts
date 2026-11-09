@@ -8,7 +8,7 @@ await createToolConfig({
 修改已有文件前先读取相关内容，避免覆盖用户已有修改。
 存在与任务匹配的可用技能时，先阅读技能目录中的 SKILL.md，再按需读取其引用的本地资料；不要一次加载全部技能，也不要只凭名称猜测技能内容。`,
   author: "Coda Bot",
-  github: "https://github.com/ZASENJC/codabot",
+  repository: "https://github.com/ZASENJC/codabot",
   configRules: [
     { type: "switch", field: "readOnly", title: "只读模式", value: false, info: "开启后只允许读取文件和列出目录。" },
   ],

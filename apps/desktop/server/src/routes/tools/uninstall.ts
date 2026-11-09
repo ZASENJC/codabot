@@ -1,4 +1,4 @@
-import { lstat, unlink } from "@coda/file";
+import { lstat, unlink, writeFile } from "@coda/file";
 import { resolve } from "node:path";
 import { Router } from "express";
 import u from "@/utils";
@@ -15,6 +15,9 @@ export default router.delete("/", validateFields({ name: u.plugins.toolNameSchem
   try {
     if (!(await lstat(path)).isFile()) return res.status(400).json(error("工具文件无效", null, 400));
     await u.plugins.disposeTool(name);
+    await writeFile(resolve(u.plugins.toolsDirectory, `${name}.removed`), "", { flag: "wx" }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "EEXIST") throw err;
+    });
     await unlink(path);
     await unlink(resolve(u.plugins.toolsDirectory, `${name}.disabled`)).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== "ENOENT") throw err;

@@ -6,5 +6,5 @@ import { validateFields } from "@/lib/middleware";
 
 export default Router().get("/", validateFields({ name: z.string().regex(/^[a-z][a-zA-Z0-9]*$/) }, "query"), async (req, res) => {
   res.set("Cache-Control", "no-cache");
-  await sendFile(res, u.plugins.nodePath(req.query.name as string));
+  await sendFile(res, await u.plugins.nodePath(req.query.name as string));
 });

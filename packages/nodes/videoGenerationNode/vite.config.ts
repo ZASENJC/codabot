@@ -4,5 +4,6 @@ export default createNodeConfig({
   name: "videoGenerationNode",
   displayName: "视频生成",
   author: "Coda Bot",
-  github: "https://github.com/ZASENJC/codabot",
+  repository: "https://github.com/ZASENJC/codabot",
+  environments: ["desktop", "web"],
 }, import.meta.url);

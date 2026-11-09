@@ -14,10 +14,10 @@ export default router.get("/", async (req, res) => {
     const { frontmatter } = parseFrontmatter(await readFile(skill.filePath, "utf8"));
     const metadata = frontmatter.metadata && typeof frontmatter.metadata === "object" && !Array.isArray(frontmatter.metadata)
       ? frontmatter.metadata as Record<string, unknown> : {};
-    let github = "";
-    if (typeof metadata.github === "string" && URL.canParse(metadata.github)) {
-      const url = new URL(metadata.github);
-      if (url.origin === "https://github.com" && !url.username && !url.password) github = url.href;
+    let repository = "";
+    if (typeof metadata.repository === "string" && URL.canParse(metadata.repository)) {
+      const url = new URL(metadata.repository);
+      if (url.protocol === "https:" && !url.username && !url.password) repository = url.href;
     }
     return {
       name: skill.name,
@@ -26,7 +26,8 @@ export default router.get("/", async (req, res) => {
       displayName: typeof metadata.displayName === "string" && metadata.displayName.trim() ? metadata.displayName : skill.name,
       description: skill.description,
       author: typeof metadata.author === "string" ? metadata.author : "",
-      github,
+      repository,
+      license: typeof metadata.license === "string" ? metadata.license : "",
       enabled: u.skillFile.isEnabled(skill.name),
     };
   }));

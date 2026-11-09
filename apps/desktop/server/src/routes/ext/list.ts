@@ -15,10 +15,17 @@ export default Router().get("/", async (req, res) => {
       const name = file.name.slice(0, -7);
       const metadata = await u.extPlugins.readExt(name).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
-        return { name, id: name, displayName: name, extensions: [], resourceKind: "file", version: "", readme: "", author: "", github: "", configRules: [],
+        return { name, id: name, displayName: name, description: "", extensions: [], resourceKind: "file" as const, version: "", readme: "", author: "", repository: "", license: "", configRules: [],
           loadError: translateMessage(error instanceof Error ? error.message : "文件扩展无法读取") };
       });
-      return metadata && { loadError: "", ...metadata, canManage, canConfigure: canManage, config: canManage ? u.extPlugins.getExtConfig(metadata) : {},
+      if (!metadata) return null;
+      let config: Record<string, unknown> = {};
+      let configError = "";
+      if (canManage) {
+        try { config = u.extPlugins.getExtConfig(metadata); }
+        catch (error) { configError = translateMessage(error instanceof Error ? error.message : "文件扩展配置无效"); }
+      }
+      return { loadError: "", ...metadata, ...(configError ? { loadError: configError } : {}), canManage, canConfigure: canManage, config,
         builtin: req.app.locals.builtinPlugins.ext.has(name),
         enabled: !files.some(entry => entry.name === `${name}.disabled`), url: `/api/ext/read?name=${name}` };
     }));

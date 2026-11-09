@@ -1,15 +1,56 @@
-# 图片节点
+# 图片节点（`@coda/node-image`）
 
-在工作台中展示图片，可作为角色、场景、道具或分镜参考。
+## 清单与标识
 
-## 输入与输出
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"node"` |
+| `name` | `"imageNode"` |
+| 包名 | `@coda/node-image` |
+| `displayName` | `"图片"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop", "web"]` |
+| 全局导出与构建产物 | `window.codaNodes.imageNode` / `build/nodes/imageNode.umd.js`（开发同步至 `data/nodes/`） |
 
-- 导入本地图片文件，单个文件不能为空且不超过 100 MB。
-- 输出当前图片素材，可连接图片生成、视频生成等支持图片输入的节点。
+## 功能职责
 
-## 使用方法
+在工作台中导入、展示本地图片素材（非空且不超过 `100 MB`），提供画笔涂鸦与局部重绘、宫格切分、三维球面/柱面全景取景、光影重打光、多角度镜头派生，并将当前图片作为 `IMAGE` 输出提供给下游节点。
 
-1. 点击上传按钮，选择图片文件。
-2. 上传完成后，节点按图片比例显示预览。
-3. 将图片输出连接到需要参考图的节点。
-4. 选中节点后，使用顶部工具栏下载、预览或替换图片。
+## 接口与能力
+
+1. **连接端口（`handles`）**：
+   - `in`（`target`，`"IMAGE"`）：可选来源图片连接端口。
+   - `image`（`source`，`"IMAGE"`）：输出当前图片素材 `{ url, mimeType }`。
+2. **注册的节点函数（`nodeTools.register`）**：
+   - `setImage`：接收工作区相对路径 `path` 与 `mimeType`（`/^image\/[a-zA-Z0-9.+-]+$/`），校验文件存在且不超过 `100 MB` 后设为当前节点的 `IMAGE` 输出。
+3. **公开子路径导出（供 `imageGenerationNode` 等复用）**：
+   - `./imageInpaint`、`./imagePanorama`、`./imageLighting`、`./imageMultiAngle`、`./imageEditor`、`./imageGridSplit`、`./imageInpaintPrompt`。
+
+## 配置规则
+
+- `configRules: []`：本节点无独立配置项。
+
+## 运行环境与边界
+
+- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- 全景取景与多角度视图复用宿主共享的 `three`（`window.codaNodeHost.three`）；局部重绘、打光与多角度生成会创建或联动工作台中的 `imageGenerationNode` 节点。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/nodes/imageNode typecheck
+bun run --cwd packages/nodes/imageNode build
+```
+
+执行 `bun run --cwd packages/nodes/imageNode dev` 或设置 `NODE_ENV=dev` 构建会自动同步至 `data/nodes/imageNode.umd.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

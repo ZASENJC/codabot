@@ -1,0 +1,49 @@
+// 工具调用与提问的共享类型。工具脚手架从这里重新导出，contracts 不依赖任何插件实现包。
+export interface CanvasToolCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface QuestionField {
+  field: string;
+  title: string;
+  type: "input" | "textarea" | "radio" | "checkbox" | "select" | "inputNumber" | "switch";
+  required?: boolean;
+  options?: string[];
+  placeholder?: string;
+}
+
+export interface QuestionRequest {
+  title: string;
+  question: string;
+  options?: string[];
+  fields?: QuestionField[];
+  // 跨设备转发授权时展示电脑上实际工具的参数，不能据此扩展授权。
+  toolArgs?: Record<string, unknown>;
+  // 宿主发起的工具授权（如 bot 的自动审查），页面显示为允许/拒绝卡；插件提问不设置。
+  permission?: boolean;
+  // 宿主发起的模型选择（如 Coda 生成媒体前），页面显示为模型选择卡，options 为模型名称，第一项是 Agent 原本选的；插件提问不设置。
+  modelChoice?: boolean;
+}
+
+export interface QuestionAnswer {
+  answer: string;
+  values?: Record<string, string | number | boolean | string[]>;
+  skipped?: boolean;
+}
+
+export type ToolCall = {
+  id: string;
+  name: string;
+  args?: Record<string, unknown>;
+  status: "running" | "success" | "error" | "interrupted";
+  result?: string;
+  question?: QuestionRequest & { callId: string };
+};
+
+// 与 Pi 工具执行结果的结构一致；只列出跨前后端传输的字段。
+export type ToolResult = {
+  content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+  details: unknown;
+  isError?: boolean;
+};

@@ -1,6 +1,7 @@
 {
   "name": "@coda/ext-canvas-node",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },

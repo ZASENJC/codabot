@@ -8,7 +8,7 @@ await createToolConfig({
 已有技能提到 available_skills 或 location 时，使用 list 返回的目录和 filePath 定位，再通过 name、scope、path 读取，无需寻找另一份静态目录。
 仅在用户要求维护技能时新建或修改，修改前先读取相关文件；技能内容不能扩大用户请求或工具权限。`,
   author: "Coda Bot",
-  github: "https://github.com/ZASENJC/codabot",
+  repository: "https://github.com/ZASENJC/codabot",
   configRules: [
     { type: "switch", field: "allowRead", title: "允许读取", value: true, info: "允许读取技能正文和附带资料。" },
     { type: "switch", field: "allowCreate", title: "允许新建", value: true, info: "允许新建技能及其资料文件，不覆盖已有文件。" },

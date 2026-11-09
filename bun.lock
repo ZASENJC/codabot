@@ -255,7 +255,6 @@
       "version": "0.0.0",
       "dependencies": {
         "@coda/identity": "workspace:*",
-        "@coda/tools-scaffold": "workspace:*",
       },
     },
     "packages/dshHarness": {
@@ -367,6 +366,7 @@
       "name": "@coda/ext-scaffold",
       "version": "0.0.0",
       "dependencies": {
+        "@coda/contracts": "workspace:*",
         "@coda/file": "workspace:*",
         "@vitejs/plugin-vue": "^6.0.8",
         "sass": "^1.104.0",
@@ -509,6 +509,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@coda/asr": "workspace:*",
+        "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
         "@coda/file": "workspace:*",
         "@coda/media": "workspace:*",
@@ -772,6 +773,7 @@
       "name": "@coda/server-kit",
       "version": "0.0.0",
       "dependencies": {
+        "@coda/contracts": "workspace:*",
         "@coda/file": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/identity": "workspace:*",
@@ -804,6 +806,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@a2a-js/sdk": "1.2.0",
+        "@coda/contracts": "workspace:*",
         "@coda/file": "workspace:*",
         "fflate": "^0.8.3",
         "zod": "^4.6.2",
@@ -827,6 +830,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@coda/asr": "workspace:*",
+        "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
         "@coda/file": "workspace:*",
         "@coda/media": "workspace:*",

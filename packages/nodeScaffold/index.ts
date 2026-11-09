@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import type { Rule } from "@form-create/element-ui";
+import { createPluginManifest, pluginHeader, pluginLimits, pluginNamePattern, type PluginEnvironment } from "@coda/contracts/pluginManifest";
 import { z } from "zod";
 import postcssConfig from "../../postcss.config.ts";
 
@@ -30,26 +31,21 @@ const tiptapGlobals = {
 export interface NodeConfig {
   name: string;
   displayName: string;
+  description?: string;
   author: string;
-  github: string;
+  repository?: string;
+  environments?: PluginEnvironment[];
   configRules?: Rule[];
 }
 
+// version 与 license 取自插件 package.json，readme 取自 readme.md；构建时按公共清单规则严格校验。
 export function createNodeConfig(config: NodeConfig, configUrl: string) {
   const { name: nodeName } = config;
-  const metadata = {
-    displayName: config.displayName.trim(),
-    author: config.author.trim(),
-    github: config.github.trim(),
-    configRules: z.array(z.record(z.string(), z.json())).max(100).parse(config.configRules ?? []),
-  };
-  if (!metadata.displayName) throw new Error("插件显示名不能为空");
-  if (metadata.github) {
-    const githubUrl = new URL(metadata.github);
-    if (githubUrl.origin !== "https://github.com" || githubUrl.username || githubUrl.password) throw new Error("GitHub 地址必须是 https://github.com 下的地址");
-  }
+  const configRules = z.array(z.record(z.string(), z.json())).max(100).parse(config.configRules ?? []);
   const root = fileURLToPath(new URL(".", configUrl));
-  if (!/^[a-z][a-zA-Z0-9]*$/.test(nodeName)) throw new Error(`节点名必须使用小驼峰：${nodeName}`);
+  if (!nodeName || nodeName.length > pluginLimits.name || !pluginNamePattern.test(nodeName)) {
+    throw new Error(`节点名必须使用小驼峰且不超过 ${pluginLimits.name} 个字符：${nodeName}`);
+  }
   const fileName = `${nodeName}.umd.js`;
   const outDir = fileURLToPath(new URL("../../build/nodes", import.meta.url));
   const dataDir = fileURLToPath(new URL("../../data/nodes", import.meta.url));
@@ -70,17 +66,30 @@ export function createNodeConfig(config: NodeConfig, configUrl: string) {
           if (!chunk || chunk.type !== "chunk") throw new Error(`未生成节点文件：${fileName}`);
           const packagePath = resolve(root, "package.json");
           this.addWatchFile(packagePath);
-          const packageInfo = JSON.parse(await readFile(packagePath, "utf8"));
-          const version = typeof packageInfo.version === "string" ? packageInfo.version.trim() : "";
-          if (!version) throw new Error(`节点 package.json 缺少有效的 version：${nodeName}`);
+          const { version, license } = JSON.parse(await readFile(packagePath, "utf8"));
+          if (typeof version !== "string") throw new Error(`节点 package.json 缺少有效的 version：${nodeName}`);
           const readmePath = resolve(root, "readme.md");
           this.addWatchFile(readmePath);
           const readme = await readFile(readmePath, "utf8").catch((error: NodeJS.ErrnoException) => {
             if (error.code === "ENOENT") return "";
             throw error;
           });
+          const metadata = {
+            ...createPluginManifest({
+              type: "node",
+              displayName: config.displayName,
+              description: config.description,
+              version,
+              author: config.author,
+              repository: config.repository,
+              license: typeof license === "string" ? license : undefined,
+              readme,
+              environments: config.environments,
+            }),
+            configRules,
+          };
           // 压缩后再写入，防止元数据注释被移除。
-          chunk.code = `/*! codaNode:${JSON.stringify({ ...metadata, version, readme }).replaceAll("/", "\\u002f")} */\n${chunk.code}`;
+          chunk.code = `${pluginHeader("node", metadata)}\n${chunk.code}`;
         },
         async writeBundle() {
           if (!syncToData) return;

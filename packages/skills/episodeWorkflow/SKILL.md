@@ -5,7 +5,8 @@ metadata:
   version: "1.1.0"
   displayName: 分集制作流程
   author: Coda Bot
-  github: https://github.com/ZASENJC/codabot
+  repository: https://github.com/ZASENJC/codabot
+  license: MIT
 ---
 
 # 分集制作流程

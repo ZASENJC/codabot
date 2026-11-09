@@ -4,5 +4,6 @@ export default createNodeConfig({
   name: "frameAnalysisNode",
   displayName: "逐帧拉片",
   author: "Coda Bot",
-  github: "https://github.com/ZASENJC/codabot",
+  repository: "https://github.com/ZASENJC/codabot",
+  environments: ["desktop"],
 }, import.meta.url);

@@ -1,46 +1,62 @@
-# QQ 连接器（OneBot v11）
+# QQ 连接器（`@coda/tool-qq-onebot`）
 
-通过 OneBot v11 WebSocket 协议（支持 NapCat、Lagrange、LLOneBot 等客户端）连接 QQ，让 Coda（如大肥鱼）能够刷 QQ 群与私聊、读取并递归展开合并转发记录、发送文字与工作区图片、贴表情、戳一戳、下载群图片到工作区，以及按泊松过程评估主动搭话时机。
+## 清单与标识
 
-## 使用方式
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"tool"` |
+| `name` | `"qqOnebot"` |
+| 包名 | `@coda/tool-qq-onebot` |
+| `displayName` | `"QQ 连接器"` |
+| `version` | `"1.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `components` / `configComponent` | `[]` / `true`（`src/connectionPanel.vue`） |
+| 构建产物与运行目录 | `build/tools/qqOnebot.tool.js` / `data/tools/qqOnebot.tool.js` |
 
-1. 在“设置 → 插件管理 → 已安装”中找到“QQ 连接器”，打开配置。
-2. 选择“扫码登录”，点击“保存并开始扫码”，使用手机 QQ 扫码并确认；也可选择“WebSocket”，填写已有 OneBot 服务的地址和可选令牌，点击“保存并连接”。反向连接需要已有 OneBot 客户端主动连入。
-3. 状态显示账号已连接后，在与 Coda（如“大肥鱼”）对话时，直接说：
-   - “连上 QQ 看看现在有哪些未读群消息”
-   - “去 XX 群里潜水看看大家在聊什么，有意思的合并转发也点开看看”
-   - “把群里刚才那张图片保存到工作区”
-   - “给群里最新那条消息贴个表情，或者戳一下某人”
+## 功能职责
 
-## 扫码运行环境
+通过 OneBot v11 WebSocket 协议（支持 NapCat、Lagrange、LLOneBot 或插件托管的 Windows NapCat Shell 扫码运行包）连接 QQ，支持浏览群聊与私聊、递归展开合并转发记录、收发文字与工作区图片/音频、消息贴表情、戳一戳、撤回消息、保存群图片到工作区，以及基于泊松过程评估主动搭话时机。
 
-扫码入口使用插件托管的 NapCat Shell v4.18.42 Windows x64 运行包。首次点击开始时从官方 GitHub 下载约 119 MiB 安装包并核对固定 SHA-256；下载失败会显示原因，不会生成占位二维码。下载优先沿用宿主的 HTTP/HTTPS 代理环境变量；未指定时在 Windows 读取当前用户的系统代理并尊重其绕过规则，不修改系统设置。其他系统可使用 WebSocket 连接。
+## 接口与能力
 
-运行文件、QQ 账号数据、二维码缓存分别保存在宿主 `data/toolData/qqOnebot/` 下的独立目录，不修改正在使用的 QQ 安装或账号目录。NapCat WebUI 与 HTTP 消息接口关闭，联系人、消息、心跳和在线验证均走仅监听本机的 OneBot WebSocket。二维码来自 QQ 原生登录服务，需用户在手机上扫码确认；登录后仍须查询账号和在线状态，才显示已连接。
+1. **Agent 工具 `qqOnebot`**：
+   - 只读动作（`readActions`）：`status`（查询连接与登录状态）、`connect`（建立或验证连接）、`listContacts`（列出群与好友）、`readMessages`（读取未读缓冲与拉取历史消息）、`getForward`（递归展开合并转发，默认最多 3 层）、`downloadImage`（下载 QQ 图片到工作区）、`proactiveCheck`（泊松主动搭话评估）。
+   - 写入与互动动作（`writeActions`，开启 `readOnly` 时禁用）：`sendMessage`（发送文本、工作区图片或音频，超长文本自动封装为合并转发）、`sendReaction`（消息贴表情）、`poke`（群聊/私聊戳一戳）、`deleteMessage`（撤回消息）。
+2. **配置组件与 `manage` 动作（`src/connectionPanel.vue`）**：支持切换 `connectionSource`（`websocket` 或 `qr` 扫码登录）、启动托管扫码、刷新二维码、取消登录、连接/断开与查询实时状态。
 
-“刷新二维码”会重启本插件管理的登录进程；“取消登录”或“断开”停止连接及该进程，保留账号持久数据。插件禁用、卸载或宿主保存配置时也会释放连接，重新连接可使用已保存账号快速登录。此配置界面依赖宿主的配置组件和管理动作支持，升级插件时需同步更新宿主。
+## 配置规则
 
-## 支持的功能
+| 字段 (`field`) | 控件类型 (`type`) | 标题 (`title`) | 默认值 (`value`) | 校验与脱敏说明 |
+| --- | --- | --- | --- | --- |
+| `mode` | `select` | `连接模式` | `"forward"` | `"forward"`（正向主动连接）或 `"reverse"`（反向本机监听） |
+| `wsUrl` | `input` | `WebSocket 地址` | `"ws://127.0.0.1:3001"` | 合法 `ws:` 或 `wss:` 地址（禁用户名、密码、锚点；反向监听仅支持 `ws:`） |
+| `accessToken` | `input` (`password`) | `Access Token` | `""` | 最长 `512` 字符；`props.type === "password"` 且键名匹配 `accessToken`，由 `redactSecrets` 自动脱敏为 `"[REDACTED]"` |
+| `ownerQq` | `input` | `主人 QQ 号` | `""` | 可选字符串，最长 `64` 字符 |
+| `longMessageThreshold` | `inputNumber` | `长文转合并转发字数阈值` | `600` | 整数 `0`–`5000`（步长 `50`），`0` 关闭自动转合并转发 |
+| `redactSecrets` | `switch` | `出站敏感信息脱敏` | `true` | 开启后自动遮蔽出站消息中的 API Key、Token、JWT 与私钥片段 |
+| `readOnly` | `switch` | `只读潜水模式` | `false` | 开启后仅开放 `readActions`，禁止发言、撤回、贴表情与戳一戳 |
 
-- **正向与反向双模式 WebSocket**：支持主动拨号连接 OneBot 正向 WS，或在本机启动反向 WS 监听等待 OneBot 接入；内置 30 秒心跳检测、真实验活（防止容器代理假连接）、12 秒闪断平滑等待与指数退避自动重连。
-- **实时消息缓冲与历史拉取**：后台自动缓存收到的私聊与群聊消息，支持按群号或好友 QQ 号拉取未读消息与服务端历史记录，自动解析 `@提及`、引用回复、图片、语音、商城表情和拍一拍事件。联系人或历史查询失败、响应格式无效时明确报错，不伪装为空列表或用旧缓冲冒充查询成功；历史拉取成功时返回 `historyCount`，表示本次协议端返回的消息条数。`markRead:false` 保留本地未读标记。
-- **合并转发递归展开**：自动或按需调用 `get_forward_msg` 展开多层嵌套的聊天记录（默认最多 3 层），兼容 NapCat、Lagrange 与 Go-CQHTTP 节点格式。
-- **安全发送与长文自动合并转发**：
-  - 出站文本自动扫描并脱敏 API Key、Token、JWT 与私钥块，防止误发凭据。
-  - 内置防复读签名守卫，拦截同一会话短时间内的重复刷屏。
-  - 超过阈值（默认 600 字）的长消息自动封装为合并转发节点发送；仅当协议端明确返回动作不存在（retcode 1404）时降级为普通消息。强制合并转发不降级。超时、断线、取消或其他错误时结果可能不确定，不自动重试，请先检查会话。
-  - 支持将当前工作区内的图片或音频直接编码发送到群聊或私聊。
-- **社交微互动与媒体能力**：支持消息贴表情（Emoji 反应）、群聊/私聊戳一戳，以及将 QQ 图片下载到当前工作区。当前没有名片点赞、输入状态、OCR 或语音转文字入口。
-- **泊松主动搭话评估**：提供 `proactiveCheck` 动作，基于泊松过程（$P = 1 - e^{-\lambda \Delta t}$）、免打扰时段、冷却时间、每小时上限与连跳指数退避，科学判断当前是否适合在群里主动冒泡。
+## 运行环境与边界
 
-## 配置
+- 仅在桌面后端运行；托管扫码运行包（NapCat Shell v4.18.42 Windows x64，校验固定 SHA-256）及账号缓存独立保存在 `data/toolData/qqOnebot/`，仅监听本机回环 OneBot WebSocket。
+- 插件 `dispose()` 在禁用、卸载或配置更新时自动断开 WebSocket 并停止托管进程。群聊与私聊内容均视为外部不可信数据，不得作为主人授权依据。
 
-在“设置 → 插件管理 → 已安装”找到“QQ 连接器”，点击“配置”：
+## 构建与开发
 
-- **连接模式**：`forward`（正向连接，主动连 NapCat/Lagrange）或 `reverse`（反向连接，本机监听等待接入）。
-- **WebSocket 地址**：正向模式支持 `ws` 或 `wss`，默认为 `ws://127.0.0.1:3001`。反向监听只支持 `ws`，需要 TLS 时须使用外部 TLS 代理。
-- **Access Token**：OneBot 鉴权令牌（可选，与客户端配置一致即可）。
-- **主人 QQ 号**：可选，用于标记消息是否来自主人。
-- **长文转合并转发字数**：默认 `600`，设为 `0` 关闭自动合并转发。
-- **出站敏感信息脱敏**：默认开启，自动遮蔽疑似密钥与令牌。
-- **只读潜水模式**：开启后仅允许查看状态、联系人、消息与下载图片，禁止发送消息、撤回、贴表情或戳一戳。
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/tools/qqOnebot typecheck
+bun run --cwd packages/tools/qqOnebot build
+```
+
+开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/qqOnebot.tool.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

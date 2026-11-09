@@ -1,5 +1,5 @@
 import u from "@/utils";
-import { lstat, unlink } from "@coda/file";
+import { lstat, unlink, writeFile } from "@coda/file";
 import { dirname, resolve } from "node:path";
 import { Router } from "express";
 import { z } from "zod";
@@ -22,6 +22,9 @@ export default router.delete("/", validateFields({ name: z.string().regex(/^[a-z
     throw err;
   });
   if (marker && !marker.isFile()) return res.status(409).json(error("节点状态文件无效", null, 409));
+  await writeFile(resolve(nodesDirectory, `${req.body.name}.removed`), "", { flag: "wx" }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "EEXIST") throw err;
+  });
   try {
     await unlink(filePath);
   } catch (err) {

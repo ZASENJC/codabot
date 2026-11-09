@@ -22,7 +22,7 @@ export async function readExt(name: string) {
 
 export function getExtConfig(extension: { name: string; configRules: z.infer<typeof configRulesSchema> }) {
   const configs = conf.get("extConfigs", {});
-  return declaredConfig(extension.configRules, Object.hasOwn(configs, extension.name) ? configs[extension.name]! : {});
+  return validateExtConfig(extension.configRules, Object.hasOwn(configs, extension.name) ? configs[extension.name]! : {});
 }
 
 export function validateExtConfig(rules: z.infer<typeof configRulesSchema>, config: Record<string, unknown>) {

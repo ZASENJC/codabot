@@ -47,7 +47,7 @@ export async function installTeam(fileName: string, bytes: Uint8Array, force = f
           throw Object.assign(new Error("团队存在本地修改或缺少安装记录，请先导出备份；确定覆盖时使用开发者强制安装"), { status: 409 });
         }
         let version: unknown;
-        try { version = JSON.parse(decodeText(previous.files.get("team.json")!)).version; } catch { /* 版本缺失由共用升级检查提示。 */ }
+        try { version = validateFiles(name, previous.files).version; } catch { /* 损坏或版本缺失由共用升级检查提示。 */ }
         requireNewerVersion(version, manifest.version, `团队“${name}”`);
       }
       temporary = await mkdtemp(resolve(root, ".agentInstall"));

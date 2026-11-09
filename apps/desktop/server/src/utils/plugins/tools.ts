@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as zod from "zod";
-import { toolMetadataSchema, toolNameSchema, type ToolMetadata, type ToolPlugin } from "@coda/tools-scaffold/runtime";
+import { parseToolMetadata, toolNameSchema, type ToolMetadata, type ToolPlugin } from "@coda/tools-scaffold/runtime";
 import conf from "@/utils/conf";
 
 export { toolNameSchema } from "@coda/tools-scaffold/runtime";
@@ -40,14 +40,7 @@ export async function disposeTool(name: string) {
 }
 
 export function parseTool(source: string, name: string) {
-  let metadata: zod.infer<typeof toolMetadataSchema>;
-  try {
-    const header = source.match(/^\/\*! codaTool:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1];
-    metadata = toolMetadataSchema.parse(JSON.parse(header ?? ""));
-    if (metadata.name !== name) throw new Error("name");
-  } catch {
-    throw Object.assign(new Error("工具元数据无效，或文件名与工具名称不一致"), { status: 400 });
-  }
+  const metadata = parseToolMetadata(source, name);
   const client = parseToolClient(source);
   if ((metadata.components.length || metadata.configComponent) && !client) throw Object.assign(new Error("工具声明了组件但缺少客户端界面"), { status: 400 });
   return { metadata, client };
@@ -99,7 +92,7 @@ export async function listTools() {
         return { ...metadata, enabled, config: getToolConfig(metadata), revision, loadError: "" };
       } catch (err) {
         const loadError = translateMessage(err instanceof Error ? err.message : "工具文件无法读取");
-        return { name, version: "", displayName: name, description: loadError, author: "", github: "", components: [], configComponent: false, configRules: [], enabled, config: {}, revision: "", loadError };
+        return { name, version: "", displayName: name, description: loadError, author: "", repository: "", license: "", components: [], configComponent: false, configRules: [], enabled, config: {}, revision: "", loadError };
       }
     }));
 }

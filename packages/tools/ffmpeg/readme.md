@@ -1,36 +1,60 @@
-# FFmpeg 媒体处理
+# FFmpeg 媒体处理（`@coda/tool-ffmpeg`）
 
-为 Agent 提供 `ffmpeg`、`ffprobe` 与 `transcribeAudio`，直接连接 `context.ffmpeg()` 与 `context.asr.transcribe()`，复用插件管理配置的执行程序及本机音频转写引擎。
+## 清单与标识
 
-## 调用方式
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"tool"` |
+| `name` | `"ffmpeg"` |
+| 包名 | `@coda/tool-ffmpeg` |
+| `displayName` | `"FFmpeg 媒体处理"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `components` / `configComponent` | `[]` / `false` |
+| 构建产物与运行目录 | `build/tools/ffmpeg.tool.js` / `data/tools/ffmpeg.tool.js` |
 
-`ffprobe` 接收文件路径和可选的原生参数；参数只允许只读探测选项（`-show_*`、`-select_streams`、`-count_frames`、`-of` 等），`-o`、`-report`、`-i`、`-f` 等会写文件或另指输入的选项直接拒绝，写文件请用 `ffmpeg`：
+## 功能职责
 
-```json
-{ "path": "assets/input.mp4", "options": ["-count_frames"] }
+使用本机 FFmpeg 处理工作区音视频与图片，通过 FFprobe 查询媒体流信息，并提供工作区音频转文字能力（`transcribeAudio`）。
+
+## 接口与能力
+
+`createTools(context)` 注册 3 个工具：
+
+1. **`ffprobe`（查询媒体信息）**：
+   - 参数：`path`（工作区媒体文件路径）、可选 `options`（仅允许 `-show_*`、`-select_streams`、`-count_frames`、`-of` 等白名单只读探测选项，拒绝 `-o`、`-report`、`-i`、`-f` 等写文件或另指输入的选项）。
+2. **`ffmpeg`（处理媒体，`executionMode: "sequential"`）**：
+   - 复用 `@coda/ffmpeg/remote` 的 `executeRemoteFfmpeg`。
+   - 参数：可选 `options`（`source`、`cwd`、`niceness`、`priority`、`stdoutLines`、`timeout`）、`steps`（按顺序调用 `chainMethods` 的 `{ method, args, undefinedArgs? }` 数组）、`operation`（默认 `{ method: "run", args: [] }`，支持 `save`、`screenshots`、`concat` 以及 `availableEncoders`、`availableCodecs`、`availableFormats`、`availableFilters` 能力查询）。
+3. **`transcribeAudio`（音频转文字，`executionMode: "sequential"`）**：
+   - 参数（`asrRequestSchema`）：`path`（工作区相对路径，禁止绝对路径或 `..`，不超过 `100 MB`）、可选 `lang`（默认 `"zh-CN"`）。
+   - 调用 `context.asr.transcribe(path, { lang, signal })`，优先使用本机系统转写或 Whisper 引擎。
+
+## 配置规则
+
+- `configRules: []`：本插件无独立配置项，`validateConfig` 使用 `z.strictObject({})` 校验空配置。FFmpeg 可执行文件与语音转写引擎在宿主设置中统一管理。
+
+## 运行环境与边界
+
+- 仅在桌面后端运行，绑定当前 `context.cwd` 工作区目录。
+- 显式文件入口经过宿主工作区路径与符号链接检查；原始 FFmpeg 滤镜或参数中的间接访问不属于文件系统沙箱，仅供可信代码使用。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/tools/ffmpeg typecheck
+bun run --cwd packages/tools/ffmpeg build
 ```
 
-`ffmpeg` 的 `steps` 按顺序调用 fluent 方法，`operation` 指定最后执行的方法，省略时使用 `run()`。例如输出图片序列：
+开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/ffmpeg.tool.js`。
 
-```json
-{
-  "steps": [
-    { "method": "input", "args": ["assets/input.mp4"] },
-    { "method": "fps", "args": [1] },
-    { "method": "output", "args": ["assets/frame%03d.png"] }
-  ]
-}
-```
+## 仓库与许可
 
-也可使用 `operation: { "method": "save", "args": ["assets/output.mp4"] }`，或者原生的 `screenshots`、`concat` 等操作。查询可用编码器、编解码器、格式、滤镜时，省略 `steps`，将 `operation.method` 设为 `availableEncoders`、`availableCodecs`、`availableFormats` 或 `availableFilters`。
-
-`options` 对应宿主支持的 fluent 构造选项：`source`、`cwd`、`niceness`、`priority`、`stdoutLines`、`timeout`。`steps` 支持宿主已有的全部配置方法和别名；`args` 中的 JSON 值保持原样，`undefinedArgs` 可指定要传入 `undefined` 的位置。
-
-## 原生能力与执行
-
-- 不另设 FFmpeg 参数白名单，不拆分或重写 `inputOptions`、`outputOptions`、滤镜参数。
-- 不限制为单文件输出，图片序列、HLS/DASH 分片、多输入多输出均按原生方式处理。
-- 不重定向到临时文件，不强制设置执行时长。输出目录按原生要求准备，已有文件的覆盖遵循 FFmpeg 原生规则；未要求覆盖时应使用新文件名。
-- 保留宿主已有的显式工作区路径检查、缺少 FFmpeg 时的安装提示、错误传播和转换取消。取消或失败可能留下原生处理产生的部分文件，工具不自动删除素材。
-
-此工具传递 JSON 调用数据，不接收 JavaScript、回调或 Node 流；可执行文件由插件管理配置。宿主只检查显式文件入口，原始参数、滤镜和媒体清单中的间接访问不是文件系统沙箱。FFprobe 和能力查询的原生接口不暴露子进程，取消会停止等待，底层查询自行退出。
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

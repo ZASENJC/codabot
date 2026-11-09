@@ -1,11 +1,52 @@
-# Markdown 文档扩展
+# Markdown 文档扩展（`@coda/ext-md`）
 
-支持 `.md`、`.markdown` 文件，扩展标识为 `ext-md`。
+## 清单与标识
 
-本包私有实现 Tiptap 3.31.3 编辑器，默认富文本，可切换原文。工具栏、查找、图片粘贴与拖入、相对图片和链接均由本包维护。Tiptap、marked、DOMPurify 通过脚手架 external 复用宿主依赖，不重复打包，也不共享编辑器组件。
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"ext"` |
+| `id` | `"ext-md"` |
+| 包名 | `@coda/ext-md` |
+| `displayName` | `"Markdown"` |
+| `version` | `"0.1.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop", "web"]` |
+| `resourceKind` / `text` / `extensions` | `"file"` / `true` / `["md", "markdown"]` |
+| 全局导出与构建产物 | `window.codaExts["ext-md"]` / `build/ext/ext-md.umd.js`（开发同步至 `data/ext/`） |
 
-正文绑定 `context.text`，编辑时同步调用 `context.updateText`。自动保存、版本冲突、错误重试与标签关闭仍由文档宿主管理；本包不保留独立草稿或延迟提交。文件操作、链接打开、剪贴板、搜索定位及视图可见状态均使用宿主传入的能力。
+## 功能职责
 
-构建产物包含扩展元数据、私有编辑器与样式；宿主在执行扩展前按需加载共享依赖。旧文档的下划线、高亮、上下标、段落对齐及复杂表格仍以混合 HTML 保存；仅打开文件或切换模式不会自动改写原文。
+提供基于 Tiptap `3.31.3` 的 Markdown 富文本与原文双模式编辑器，支持格式化工具栏、查找替换、图片粘贴与拖入、工作区相对图片渲染与相对链接打开。
 
-在仓库根目录安装依赖后，可在 `packages/ext/md` 目录运行 `bun run typecheck`；使用生产环境执行 `bun run build`，产物位于仓库根目录的 `build/ext/ext-md.umd.js`。开发构建或 watch 会同步产物到 `data/ext`。
+## 接口与能力
+
+- `resourceKind: "file"`，`text: true`，关联后缀 `["md", "markdown"]`。
+- 绑定 `context.text`，编辑变更实时调用 `context.updateText(text)` 交由宿主保存队列管理；监听 `context.location` 执行行号、列号与关键词定位，通过 `context.openFile` 与 `context.files` 处理相对链接和粘贴图片。
+
+## 配置规则
+
+- `configRules: []`（未声明配置项，无独立扩展设置表单）。
+
+## 运行环境与边界
+
+- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- Tiptap（`@tiptap/core`、`@tiptap/vue-3`、`@tiptap/starter-kit`、`@tiptap/markdown` 等）、`marked` `18.0.13` 与 `dompurify` `3.4.16` 通过脚手架 external 复用宿主 `window.codaTiptapHost`；自动保存、编码保留与外部修改冲突保护由文档宿主统一负责。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/ext/md typecheck
+bun run --cwd packages/ext/md build
+```
+
+执行 `bun run --cwd packages/ext/md dev` 或设置 `NODE_ENV=dev` 构建会自动同步至 `data/ext/ext-md.umd.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

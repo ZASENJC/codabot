@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, loadConfigFromFile } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { z } from "zod";
+import { createPluginManifest, pluginHeader } from "@coda/contracts/pluginManifest";
 import { defineExt, type ExtDefinition } from "./src/runtime.ts";
 
 const tiptapGlobals = {
@@ -56,17 +57,29 @@ export function createExtConfig(config: ExtMetadata, configUrl: string) {
           const loaded = await loadConfigFromFile({ command: "build", mode: "production" }, metadataPath, root);
           if (!loaded) throw new Error(`扩展缺少声明文件：${metadataPath}`);
           for (const dependency of loaded.dependencies) this.addWatchFile(dependency);
-          const { load: _load, ...metadata } = defineExt({ ...loaded.config as unknown as ExtMetadata, load: async () => ({ default: {} }) });
-          if (metadata.id !== config.id) throw new Error("修改扩展 ID 后请重新启动构建命令");
-          const configRules = z.array(z.record(z.string(), z.json())).max(100).parse(metadata.configRules ?? []);
+          const { load: _load, description, author, repository, license: metadataLicense, environments, ...specific } = defineExt({ ...loaded.config as unknown as ExtMetadata, load: async () => ({ default: {} }) });
+          if (specific.id !== config.id) throw new Error("修改扩展 ID 后请重新启动构建命令");
+          const configRules = z.array(z.record(z.string(), z.json())).max(100).parse(specific.configRules ?? []);
           this.addWatchFile(packagePath);
           this.addWatchFile(readmePath);
           const packageInfo = JSON.parse(await readFile(packagePath, "utf8"));
           const version = typeof packageInfo.version === "string" ? packageInfo.version.trim() : "";
           if (!version) throw new Error(`扩展 package.json 缺少有效的 version：${config.id}`);
+          const license = metadataLicense ?? (typeof packageInfo.license === "string" ? packageInfo.license : undefined);
           const readme = await readFile(readmePath, "utf8").catch((error: NodeJS.ErrnoException) => {
             if (error.code === "ENOENT") return "";
             throw error;
+          });
+          const manifest = createPluginManifest({
+            type: "ext",
+            displayName: specific.displayName,
+            description,
+            version,
+            author,
+            repository,
+            license,
+            readme,
+            environments,
           });
           let css = "";
           for (const [name, asset] of Object.entries(bundle)) {
@@ -76,8 +89,17 @@ export function createExtConfig(config: ExtMetadata, configUrl: string) {
           }
           const styleId = JSON.stringify(`codaExt-${config.id}`);
           const injectStyle = css ? `if(typeof document!=="undefined"){let style=document.getElementById(${styleId});if(!style){style=document.createElement("style");style.id=${styleId};document.head.appendChild(style)}style.textContent=${JSON.stringify(css)}}\n` : "";
+          const header = pluginHeader("ext", {
+            ...manifest,
+            id: specific.id,
+            extensions: specific.extensions,
+            resourceKind: specific.resourceKind,
+            ...(specific.text !== undefined ? { text: specific.text } : {}),
+            ...(specific.icon !== undefined ? { icon: specific.icon } : {}),
+            configRules,
+          });
           // 压缩完成后加入元数据和样式，单个 JS 即可供扩展加载器使用。
-          chunk.code = `/*! codaExt:${JSON.stringify({ ...metadata, configRules, version, readme }).replaceAll("/", "\\u002f")} */\n${injectStyle}${chunk.code}`;
+          chunk.code = `${header}\n${injectStyle}${chunk.code}`;
         },
         async writeBundle() {
           if (!syncToData) return;

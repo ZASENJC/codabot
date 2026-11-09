@@ -4,12 +4,27 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import vue from "@vitejs/plugin-vue";
+import type { Rule } from "@form-create/element-ui";
+import { createPluginManifest, pluginHeader } from "@coda/contracts/pluginManifest";
 import postcssConfig from "../../postcss.config.ts";
-import { toolMetadataSchema, type ToolMetadata } from "./src/runtime";
+import { toolSpecificSchema } from "./src/runtime";
 
 export type { ToolMetadata } from "./src/runtime";
 
-export async function createToolConfig(config: Omit<ToolMetadata, "components" | "configComponent" | "readme" | "version"> & { components?: Record<string, string>; configComponent?: string }, configUrl: string) {
+export interface ToolConfig {
+  name: string;
+  displayName: string;
+  description: string;
+  prompt?: string;
+  author: string;
+  repository?: string;
+  configRules?: Rule[];
+  components?: Record<string, string>;
+  configComponent?: string;
+}
+
+// version 与 license 取自插件 package.json，readme 取自 readme.md；构建时按公共清单规则严格校验。
+export async function createToolConfig(config: ToolConfig, configUrl: string) {
   const { components, configComponent, ...toolConfig } = config;
   if (configComponent !== undefined && (typeof configComponent !== "string" || !configComponent.trim())) throw new Error("工具配置组件入口无效");
   if (components && Object.hasOwn(components, "config")) throw new Error("config 是保留的配置组件名称");
@@ -18,27 +33,33 @@ export async function createToolConfig(config: Omit<ToolMetadata, "components" |
     throw new Error("工具组件必须是工具名称到组件入口路径的映射");
   }
   const root = fileURLToPath(new URL(".", configUrl));
-  const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
-  if (typeof version !== "string" || !version.trim() || version.trim().length > 100) {
-    throw new Error("工具 package.json 的 version 必须是长度不超过 100 的非空字符串");
-  }
+  const { version, license } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+  if (typeof version !== "string") throw new Error("工具 package.json 缺少 version");
   const readme = await readFile(resolve(root, "readme.md"), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return "";
     throw error;
   });
-  const metadata = toolMetadataSchema.parse({
-    ...toolConfig,
-    version: version.trim(),
+  if (!config.description.trim()) throw new Error("工具 description 不能为空");
+  const specific = toolSpecificSchema.parse({
+    name: toolConfig.name,
+    prompt: toolConfig.prompt?.trim() ?? "",
+    components: components ? Object.keys(components) : [],
     configComponent: !!configComponent,
-    ...(components ? { components: Object.keys(components) } : {}),
-    displayName: config.displayName.trim(),
-    description: config.description.trim(),
-    prompt: config.prompt?.trim() ?? "",
-    readme,
-    author: config.author.trim(),
-    github: config.github.trim(),
+    configRules: toolConfig.configRules ?? [],
   });
-  const metadataJson = JSON.stringify(metadata).replaceAll("/", "\\u002f");
+  const metadata = {
+    ...createPluginManifest({
+      type: "tool",
+      displayName: config.displayName,
+      description: config.description,
+      version,
+      author: config.author,
+      repository: config.repository,
+      license: typeof license === "string" ? license : undefined,
+      readme,
+    }),
+    ...specific,
+  };
   const fileName = `${metadata.name}.tool.js`;
   const outDir = fileURLToPath(new URL("../../build/tools", import.meta.url));
   const dataDir = fileURLToPath(new URL("../../data/tools", import.meta.url));
@@ -134,7 +155,7 @@ export async function createToolConfig(config: Omit<ToolMetadata, "components" |
   if (!result.success) throw new AggregateError(result.logs, `工具构建失败：${metadata.name}`);
   // Bun 会把 @bun 标记放在 banner 前，构建完成后再写入首行元数据。
   const builtPath = resolve(outDir, fileName);
-  await write(builtPath, `/*! codaTool:${metadataJson} */\n${clientBanner}${await result.outputs[0].text()}`);
+  await write(builtPath, `${pluginHeader("tool", metadata)}\n${clientBanner}${await result.outputs[0].text()}`);
   if (process.env.NODE_ENV === "dev") {
     await mkdir(dataDir, { recursive: true });
     // ACT: Windows 的 bun --watch 占用已加载模块，开发同步直接复制覆盖，不使用 rename。

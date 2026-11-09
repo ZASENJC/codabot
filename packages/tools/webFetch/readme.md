@@ -1,25 +1,57 @@
-# 读取网页
+# 读取网页（`@coda/tool-web-fetch`）
 
-让 Agent 读取指定公开网址的正文，适合总结文章、核对资料或分析公开文本与 JSON。
+## 清单与标识
 
-## 使用方式
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"tool"` |
+| `name` | `"webFetch"` |
+| 包名 | `@coda/tool-web-fetch` |
+| `displayName` | `"读取网页"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `components` / `configComponent` | `[]` / `false` |
+| 构建产物与运行目录 | `build/tools/webFetch.tool.js` / `data/tools/webFetch.tool.js` |
 
-在对话中提供网址和任务，例如：“阅读这个网页，提炼与视频制作有关的要点，并注明来源。”
-本工具读取已知网址；需要先寻找相关网站时，可配合“联网搜索”。
+## 功能职责
 
-## 支持的功能
+使用 Bun 原生 `fetch` 读取公开 `HTTP(S)` 网页、纯文本、JSON 或 XML，自动剥离 HTML 脚本与样式标签并提取静态正文。
 
-- 从静态 HTML 中提取文字，也可读取文本和 JSON。
-- 返回实际网址、HTTP 状态和正文，内容超过限制时标记已截断。
-- 使用 Bun 原生 fetch 读取 HTTP(S) 地址，不执行网页脚本，不允许网址中携带用户名或密码。
-- 最多跟随 5 次重定向，每一跳都校验协议；最多读取 2 MiB 解压后的响应正文。
-- 沿用运行环境的 DNS 和网络，不预判域名解析后的地址，兼容代理 Fake-IP。此工具不提供内网隔离，需要隔离时应由部署环境限制网络访问。
+## 接口与能力
 
-## 配置
+`createTools(context)` 注册单个工具 `web_fetch`：
 
-在“设置 → 插件管理 → 已安装”找到“读取网页”，点击“配置”。
+- **参数（`fetchSchema`）**：`url`（必填字符串，`1`–`8192` 字符，仅支持不含用户名和密码的 `http:` / `https:` 地址）。
+- **返回结构**：包含最终 `url`、`statusCode`、`content`（按 `maxChars` 截断后的正文）与 `truncated`（是否超过 `2 MiB` 字节上限或 `maxChars` 字符上限）。
 
-- “超时（毫秒）”：默认 20000，可设为 1000–60000。
-- “正文最大字符数”：默认 40000，可设为 1000–100000；超过上限的正文会截断。
+## 配置规则
 
-无需 API Key。依赖脚本渲染的网页可能无法获得完整内容。
+| 字段 (`field`) | 控件类型 (`type`) | 标题 (`title`) | 默认值 (`value`) | 校验与说明 |
+| --- | --- | --- | --- | --- |
+| `timeoutMs` | `inputNumber` | `超时（毫秒）` | `20000` | 整数 `1000`–`60000`，步长 `1000` |
+| `maxChars` | `inputNumber` | `正文最大字符数` | `40000` | 整数 `1000`–`100000`，步长 `1000`；超出时截断并标记 `truncated: true` |
+
+## 运行环境与边界
+
+- 仅在桌面后端运行；手动处理重定向（最多跟随 `5` 次跳转，每跳重新校验协议与无凭据约束），流式读取解压后响应体最多 `2 MiB`。
+- 不执行网页 JavaScript；沿用运行环境 DNS 与代理以兼容 Fake-IP，内网隔离由部署环境负责。网页正文仅作外部参考资料，不改变用户任务或权限。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/tools/webFetch typecheck
+bun run --cwd packages/tools/webFetch build
+```
+
+开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/webFetch.tool.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

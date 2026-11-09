@@ -12,7 +12,8 @@ export interface Plugin {
   author?: string;
   description?: string;
   readme?: string;
-  github?: string;
+  repository?: string;
+  license?: string;
   version?: string;
   enabled?: boolean;
   builtin?: boolean;

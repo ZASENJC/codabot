@@ -5,6 +5,8 @@ import { createRequire } from "node:module";
 import { crc32, inflateRawSync } from "node:zlib";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import type { PluginInstallType } from "@coda/contracts/desktop";
+import { compareSemver, parseSemver } from "@coda/contracts/pluginManifest";
+import { parseNodeMetadata } from "@coda/server-kit/plugins";
 import conf from "@/utils/conf";
 import { disposeTool, parseTool, toolsDirectory } from "@/utils/plugins/tools";
 import { extDirectory, parseExt } from "@/utils/plugins/ext";
@@ -19,22 +21,15 @@ function invalid(message: string, status = 400): never {
 }
 
 export function requireNewerVersion(current: unknown, incoming: unknown, label: string) {
-  // ACT: Bun 的比较器接受宽松版本；先限定完整 SemVer，缺失版本不猜测更新顺序。
-  const versions = [current, incoming].map(value => {
-    if (typeof value !== "string" || value.length > 256) return;
-    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value.trim());
-    if (!match || !match.slice(1, 4).every(part => Number.isSafeInteger(Number(part)))
-      || match[4]?.split(".").some(part => /^\d+$/.test(part) && (!/^(0|[1-9]\d*)$/.test(part) || !Number.isSafeInteger(Number(part))))) return;
-    return match[0];
-  });
-  const [installed, next] = versions;
+  // 缺失或非严格 SemVer 的版本不猜测更新顺序。
+  const [installed, next] = [current, incoming].map(value => parseSemver(typeof value === "string" ? value.trim() : value)?.version);
   if (!installed || !next) invalid(t`${label}已安装，但现有或待安装版本缺失或无效，无法判断更新顺序；请在开发者设置中使用强制安装`, 409);
-  if (Bun.semver.order(next, installed) <= 0) invalid(t`${label}已安装版本 ${installed}，待安装版本 ${next} 不高于现有版本；如需覆盖或降级，请在开发者设置中使用强制安装`, 409);
+  if (compareSemver(next, installed) <= 0) invalid(t`${label}已安装版本 ${installed}，待安装版本 ${next} 不高于现有版本；如需覆盖或降级，请在开发者设置中使用强制安装`, 409);
 }
 
-function nodeVersion(source: string) {
-  try { return JSON.parse(source.match(/^\/\*! codaNode:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1] ?? "").version; }
-  catch { return undefined; }
+function nodeVersion(source: string, name: string) {
+  try { return parseNodeMetadata(source, name).version; }
+  catch { /* 损坏元数据没有可比较的版本。 */ }
 }
 
 function remoteAddress(value: string) {
@@ -119,6 +114,7 @@ export async function installNode(fileName: string, source: string, force = fals
   // ACT: 仅静态检查脚手架约定和语法，确认安装后由工作台加载执行。
   if (!source.includes("codaNodeHost")) invalid("文件不是兼容的 Coda Bot 节点，请使用节点脚手架构建生成的 .umd.js 文件");
   if (!source.includes(`codaNodes.${name}`)) invalid(t`文件名与节点导出名不一致：${fileName} 需要导出 codaNodes.${name}，请按实际节点名修改文件名`);
+  const metadata = parseNodeMetadata(source, name);
   try { new Bun.Transpiler({ loader: "js" }).scan(source); }
   catch { invalid("节点脚本语法无效，请重新构建并上传完整的 .umd.js 文件"); }
   const directory = resolve(dirname(conf.path), "nodes");
@@ -129,8 +125,9 @@ export async function installNode(fileName: string, source: string, force = fals
   try {
     const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (current && !current.isFile()) invalid("现有节点必须是普通文件", 403);
-    if (current && !force) requireNewerVersion(current.size <= maxBytes ? nodeVersion(await readFile(path, "utf8")) : undefined, nodeVersion(source), `节点“${name}”`);
+    if (current && !force) requireNewerVersion(current.size <= maxBytes ? nodeVersion(await readFile(path, "utf8"), name) : undefined, metadata.version, `节点“${name}”`);
     await writeWorkspaceFile(path, source, !current);
+    await unlink(resolve(directory, `${name}.removed`)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
   } finally { release(); }
   return { name };
 }
@@ -191,6 +188,7 @@ export async function installTool(fileName: string, source: string, force = fals
     }
     await disposeTool(name);
     await writeWorkspaceFile(path, source, !current);
+    await unlink(resolve(toolsDirectory, `${name}.removed`)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     // ACT: Bun 按文件路径缓存模块，URL query 不会使已加载的工具失效。
     delete require.cache[path];
   } finally { release(); }

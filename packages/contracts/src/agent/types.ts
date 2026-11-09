@@ -1,4 +1,4 @@
-import type { CanvasToolCall, QuestionRequest, ToolCall } from "@coda/tools-scaffold/runtime";
+import type { CanvasToolCall, QuestionRequest, ToolCall } from "./toolCalls";
 import type { ThinkingLevel } from "../modelReasoning";
 
 // answered：页面已提交回答（如授权后工具仍在执行），只在页面本地标记，不来自服务端。

@@ -1,6 +1,7 @@
 {
   "name": "@coda/tool-ask-user",
   "version": "2.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": { "./questionCard": "./src/questionCard.vue" },

@@ -5,7 +5,19 @@ import * as i18n from "@coda/i18n/vue";
 import { saveSettings, settings } from "@/stores/settings";
 import { defineExt, type ExtDefinition, type ExtResource } from "@coda/ext-scaffold/runtime";
 
-export type InstalledExtension = Omit<ExtDefinition, "load"> & { name: string; enabled: boolean; url: string; version: string; revision?: string; loadError?: string; config?: Record<string, unknown> };
+export type InstalledExtension = Omit<ExtDefinition, "load"> & {
+  name: string;
+  readme?: string;
+  builtin?: boolean;
+  canManage?: boolean;
+  canConfigure?: boolean;
+  enabled: boolean;
+  url: string;
+  version: string;
+  revision?: string;
+  loadError?: string;
+  config?: Record<string, unknown>;
+};
 const host = window as typeof window & { codaExts?: Record<string, ExtDefinition> };
 Object.assign(host, { codaExtHost: { vue, elementPlus, i18n } });
 const requests = new Map<string, Promise<ExtDefinition>>();

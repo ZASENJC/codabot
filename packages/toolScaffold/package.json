@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@coda/asr": "workspace:*",
+    "@coda/contracts": "workspace:*",
     "@coda/file": "workspace:*",
     "@coda/ffmpeg": "workspace:*",
     "@coda/providers": "workspace:*",

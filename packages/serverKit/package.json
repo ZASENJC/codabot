@@ -19,6 +19,7 @@
   "scripts": { "typecheck": "tsc" },
   "dependencies": {
     "@earendil-works/pi-ai": "1.5.0",
+    "@coda/contracts": "workspace:*",
     "@coda/file": "workspace:*",
     "@coda/identity": "workspace:*",
     "@coda/i18n": "workspace:*",

@@ -44,15 +44,15 @@ export async function listTeams() {
     for (const entry of entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink())) {
       try {
         const { manifest, readme, enabled } = await readSnapshot(entry.name);
-        const { name, displayName, description, version, author, github } = manifest;
-        local.push({ name, displayName, description, version, author, github, readme, enabled, loadError: "", kind: "local" as const });
+        const { name, displayName, description, version, author, repository, license } = manifest;
+        local.push({ name, displayName, description, version, author, repository, license, readme, enabled, loadError: "", kind: "local" as const });
       } catch (error) {
-        local.push({ name: entry.name, displayName: entry.name, description: "", version: "", author: "", github: "", readme: "", enabled: false,
+        local.push({ name: entry.name, displayName: entry.name, description: "", version: "", author: "", repository: "", license: "", readme: "", enabled: false,
           loadError: translateMessage(error instanceof Error ? error.message : String(error)), kind: "local" as const });
       }
     }
     const remote = Object.values(conf.get("remoteConnections", {})).map(({ name, cardUrl, card, enabled }) => ({
-      name, displayName: card.name, description: card.description, version: card.version, author: "", github: "", readme: "", enabled,
+      name, displayName: card.name, description: card.description, version: card.version, author: "", repository: "", license: "", readme: "", enabled,
       loadError: "", kind: "remote" as const, cardUrl,
     }));
     return [...local, ...remote].sort((left, right) => left.name.localeCompare(right.name));

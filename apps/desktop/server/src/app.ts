@@ -41,12 +41,19 @@ export async function createApp({
   const { default: conf } = await import("@/utils/conf");
   setLocaleFallback(() => normalizeLocale((conf.get("settings", {}).ui as { language?: unknown } | undefined)?.language)
     ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
-  if (dataDirectory && toolsRoot)
-    await initializePlugins(resolve(dataDirectory, "tools"), toolsRoot, /^[a-z][a-zA-Z0-9]*\.tool\.js$/, pluginRevision);
-  if (dataDirectory && nodesRoot) await initializePlugins(resolve(dataDirectory, "nodes"), nodesRoot, /^[a-z][a-zA-Z0-9]*\.umd\.js$/, pluginRevision);
-  if (dataDirectory && extRoot) {
-    const { default: initializeExt } = await import("@/utils/plugins/initializeExt");
-    await initializeExt(resolve(dataDirectory, "ext"), extRoot, pluginRevision);
+  if (dataDirectory && (toolsRoot || nodesRoot || extRoot)) {
+    const [{ default: initializeBundled }, { parseToolMetadata }, { parseExtMetadata, parseNodeMetadata }] = await Promise.all([
+      import("@/utils/plugins/initializeBundled"), import("@coda/tools-scaffold/runtime"), import("@coda/server-kit/plugins"),
+    ]);
+    const revision = pluginRevision;
+    await Promise.all([
+      toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
+        suffix: ".tool.js", version: (source, name) => parseToolMetadata(source, name).version, revision }),
+      nodesRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "nodes"), sourceDirectory: nodesRoot, pattern: /^[a-z][a-zA-Z0-9]*\.umd\.js$/,
+        suffix: ".umd.js", version: (source, name) => parseNodeMetadata(source, name).version, revision }),
+      extRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "ext"), sourceDirectory: extRoot, pattern: /^ext-[a-z][a-zA-Z0-9]*\.umd\.js$/,
+        suffix: ".umd.js", version: (source, name) => parseExtMetadata(source, name).version, revision }),
+    ]);
   }
   // ACT: 技能和团队只补首次安装，保留用户修改。
   if (dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);

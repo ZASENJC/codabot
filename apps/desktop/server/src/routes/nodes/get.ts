@@ -20,16 +20,23 @@ export default router.get("/", async (req, res) => {
       const name = file.name.slice(0, -7);
       const metadata = await u.nodePlugins.readNode(name).catch((err: NodeJS.ErrnoException) => {
         if (err.code === "ENOENT") return null;
-        return { name, displayName: name, version: "", author: "", readme: "", github: "", configRules: [], loadError: translateMessage(err instanceof Error ? err.message : "节点文件无法读取") };
+        return { name, displayName: name, description: "", version: "", author: "", readme: "", repository: "", license: "", environments: [], configRules: [], loadError: translateMessage(err instanceof Error ? err.message : "节点文件无法读取") };
       });
       if (metadata === null) return null;
+      let config: Record<string, unknown> = {};
+      let configError = "";
+      if (canConfigure) {
+        try { config = u.nodePlugins.getNodeConfig(metadata); }
+        catch (err) { configError = translateMessage(err instanceof Error ? err.message : "节点配置无效"); }
+      }
       return {
         loadError: "",
         ...metadata,
+        ...(configError ? { loadError: configError } : {}),
         builtin: req.app.locals.builtinPlugins.node.has(name),
         url: `/api/nodes/files?name=${name}`,
         enabled: !files.some((entry) => entry.name === `${name}.disabled`),
-        config: canConfigure ? u.nodePlugins.getNodeConfig(metadata) : {},
+        config,
         canConfigure,
       };
     }));

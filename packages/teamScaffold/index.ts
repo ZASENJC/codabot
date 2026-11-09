@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "@coda/fi
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zipSync } from "fflate";
+import { pluginApiVersion, pluginManifestVersion } from "@coda/contracts/pluginManifest";
 import { teamLimits, teamNameSchema, teamResourcePathSchema, teamSchema, validateTeamResources } from "./src/runtime";
 
 export type { TeamManifest } from "./src/runtime";
@@ -98,7 +99,16 @@ export async function createTeamConfig(configUrl: string, options: { sync?: "mis
   const packageInfo = await ensurePlainPath(packagePath);
   if (!packageInfo?.isFile() || packageInfo.size > 1024 * 1024) throw new Error("团队 package.json 无效");
   const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
-  const manifest = teamSchema.parse({ ...JSON.parse(new TextDecoder().decode(files["team.json"])), version: packageJson.version });
+  const rawManifest = JSON.parse(new TextDecoder().decode(files["team.json"]));
+  const license = typeof packageJson.license === "string" ? packageJson.license : rawManifest.license;
+  const manifest = teamSchema.parse({
+    schemaVersion: pluginManifestVersion,
+    type: "team",
+    apiVersion: pluginApiVersion,
+    ...rawManifest,
+    version: packageJson.version,
+    ...(typeof license === "string" ? { license } : {}),
+  });
   validateTeamResources(manifest, Object.keys(files));
   bytes -= files["team.json"]!.byteLength;
   files["team.json"] = new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`);

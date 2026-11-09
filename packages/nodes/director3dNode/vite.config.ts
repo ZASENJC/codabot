@@ -4,5 +4,6 @@ export default createNodeConfig({
   name: "director3dNode",
   displayName: "3D导演台",
   author: "Coda Bot",
-  github: "https://github.com/ZASENJC/codabot",
+  repository: "https://github.com/ZASENJC/codabot",
+  environments: ["desktop", "web"],
 }, import.meta.url);

@@ -1,17 +1,53 @@
-# 视频节点
+# 视频节点（`@coda/node-video`）
 
-导入、播放视频素材，并将视频或截取的画面用于后续制作。
+## 清单与标识
 
-## 输入与输出
+| 字段 | 值 |
+| --- | --- |
+| `schemaVersion` / `apiVersion` | `1` / `1` |
+| `type` | `"node"` |
+| `name` | `"videoNode"` |
+| 包名 | `@coda/node-video` |
+| `displayName` | `"视频"` |
+| `version` | `"2.0.0"`（取自 `package.json`） |
+| `author` | `"Coda Bot"` |
+| `repository` | `"https://github.com/ZASENJC/codabot"` |
+| `license` | `"MIT"` |
+| `environments` | `["desktop", "web"]` |
+| 全局导出与构建产物 | `window.codaNodes.videoNode` / `build/nodes/videoNode.umd.js`（开发同步至 `data/nodes/`） |
 
-- 导入本地视频文件，单个文件不能为空且不超过 100 MB。除浏览器可识别的视频外，也接受 MKV、AVI、FLV、TS、WMV、MPG、3GP、OGV 等容器；能否预览取决于系统 WebView，提取与分离以 FFmpeg 能否解码为准。
-- 输出当前视频素材，可连接支持视频输入的节点。
-- 截帧结果作为新的图片节点出现在工作台中。
+## 功能职责
 
-## 使用方法
+在工作台中导入、播放本地视频素材（非空且不超过 `100 MB`），提供当前帧/首帧/尾帧截取为图片节点，以及在桌面宿主下提取音轨、分离音视频、截取片段与一键创建逐帧拉片节点，并将视频作为 `VIDEO` 参考输出给下游节点。同时公开导出 `./videoPlayer` 与 `./videoActions` 供其他节点复用。
 
-1. 点击上传按钮选择视频，使用播放器播放、暂停、拖动进度或调整音量；选中节点后轻按空格也可播放或暂停。
-2. 将视频输出连接到需要参考视频的节点。
-3. 点击“截取视频帧”，选择当前帧、首帧或尾帧；此功能需要启用图片节点。
-4. “提取音轨”“分离音视频”“截取片段”由宿主的本地 FFmpeg（`@coda/ffmpeg` 经 `/api/ffmpeg/execute` 执行）处理，原视频始终保留。提取与分离在两种 WebView 都能直接播放时复制原始流：音频 AAC、MP3、FLAC、16/24 位 PCM 分别保存为 M4A、MP3、FLAC、WAV，8 位 4:2:0 的 H.264 视频保存为 MP4；其他编码（如 HEVC、VP9、AV1、AC3、Opus）转码为 AAC / H.264。截取片段为按帧精确裁剪，始终转码。
-5. 需要换视频时，将鼠标移到节点上，点击“替换视频”。
+## 接口与能力
+
+1. **连接端口（`handles`）**：
+   - `video`（`source`，`"VIDEO"`）：输出当前视频素材 `{ url, mimeType }`。
+2. **注册的节点函数（`nodeTools.register`）**：
+   - `setVideo`：接收工作区相对路径 `path` 与 `mimeType`（`/^video\/[a-zA-Z0-9.+-]+$/`），校验文件存在且大小不超过 `100 MB` 后设为当前节点的 `VIDEO` 输出。
+
+## 配置规则
+
+- `configRules: []`：本节点无独立配置项。
+
+## 运行环境与边界
+
+- `environments` 声明为 `["desktop", "web"]`：视频上传、播放、提供 `VIDEO` 输出以及浏览器 `<video>` + `<canvas>` 截取当前帧/首帧/尾帧在桌面端与线上 Web 均可运行；“提取音轨”“分离音视频”“截取片段”调用宿主本地 FFmpeg（`/api/ffmpeg/execute`），原视频文件始终保留。
+- 截帧与分离产物节点依赖对应的 `imageNode`、`audioNode`、`frameAnalysisNode` 插件启用状态。
+
+## 构建与开发
+
+在仓库根目录执行：
+
+```sh
+bun run --cwd packages/nodes/videoNode typecheck
+bun run --cwd packages/nodes/videoNode build
+```
+
+执行 `bun run --cwd packages/nodes/videoNode dev` 或设置 `NODE_ENV=dev` 构建会自动同步至 `data/nodes/videoNode.umd.js`。
+
+## 仓库与许可
+
+- `repository`：`https://github.com/ZASENJC/codabot`
+- `license`：`MIT`

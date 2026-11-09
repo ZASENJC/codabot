@@ -2,6 +2,7 @@ import { t, validationOptions } from "@/lib/i18n";
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, realpath } from "@coda/file";
 import { dirname, resolve } from "node:path";
+import { PluginManifestError } from "@coda/contracts/pluginManifest";
 import { teamLimits, teamNameSchema, teamSchema, validateTeamResources } from "@coda/teams-scaffold/runtime";
 import conf from "@/utils/conf";
 import { decodeText, skillPath } from "@/utils/plugins/install";
@@ -46,7 +47,10 @@ export function validateFiles(name: string, files: Map<string, Uint8Array>) {
   if (!raw) throw Object.assign(new Error("团队包缺少 team.json"), { status: 400 });
   let manifest;
   try { manifest = teamSchema.parse(JSON.parse(decodeText(raw)), validationOptions()); }
-  catch (error) { throw Object.assign(new Error(t`team.json 无效：${error instanceof Error ? error.message : String(error)}`), { status: 400 }); }
+  catch (error) {
+    if (error instanceof PluginManifestError) throw error;
+    throw Object.assign(new Error(t`team.json 无效：${error instanceof Error ? error.message : String(error)}`), { status: 400 });
+  }
   if (manifest.name !== name) throw Object.assign(new Error("团队名称、目录及安装文件名必须一致"), { status: 400 });
   let total = 0;
   const names = new Map<string, string>();
