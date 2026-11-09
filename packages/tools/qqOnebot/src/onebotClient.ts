@@ -40,6 +40,30 @@ interface ActiveSocket {
   close: () => void;
 }
 
+type OnebotInboundHandler = (event: {
+  item: ParsedMessageItem;
+  sendReply: (text: string) => Promise<void>;
+}) => void | Promise<void>;
+
+function getOnebotInboundHandler(): OnebotInboundHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqOnebotInboundHandler;
+  return typeof fn === "function" ? (fn as OnebotInboundHandler) : undefined;
+}
+
+const emptyOnebotFiles: ToolFiles = {
+  readFile: async () => Buffer.alloc(0),
+  access: async () => {},
+  stat: async () => { throw new Error("不支持"); },
+  readdir: async () => [],
+  detectImageMimeType: async () => null,
+  writeFile: async () => {},
+  mkdir: async () => {},
+  rename: async () => {},
+  remove: async () => {},
+  copyFile: async () => {},
+  importImage: async () => { throw new Error("不支持"); },
+};
+
 const maxBufferedPerChat = 200;
 const maxForwardDepth = 3;
 const maxForwardNodesPerExpand = 30;
@@ -98,6 +122,7 @@ export class OnebotConnectionManager {
   private pending = new Map<string, PendingRequest>();
   private chatBuffers = new Map<string, ChatRingBuffer>();
   private forwardCache = new Map<string, string>();
+  private replyQueues = new Map<string, Promise<void>>();
 
   constructor(config: QqOnebotConfig) {
     this.config = config;
@@ -447,7 +472,42 @@ export class OnebotConnectionManager {
     const parsed = this.parseEventToMessageItem(payload);
     if (!parsed) return;
     const buffer = this.getOrCreateChatBuffer(parsed.chatType, parsed.targetId);
+    const alreadyExists = buffer.items.some(existing => existing.messageId === parsed.messageId);
     this.pushToBuffer(buffer, parsed);
+    if (!alreadyExists && !parsed.isSelf && !this.config.readOnly && (parsed.chatType === "private" || parsed.mentionedBot)) {
+      this.enqueueOnebotAutoReply(parsed);
+    }
+  }
+
+  private enqueueOnebotAutoReply(item: ParsedMessageItem): void {
+    const handler = getOnebotInboundHandler();
+    if (!handler) return;
+    const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
+    const next = prev
+      .then(async () => {
+        const activeHandler = getOnebotInboundHandler();
+        if (!activeHandler || this.config.readOnly) return;
+        await activeHandler({
+          item,
+          sendReply: async (replyText: string) => {
+            const trimmed = replyText.trim();
+            if (!trimmed) return;
+            await this.sendMessage(
+              {
+                chatType: item.chatType,
+                targetId: item.targetId,
+                text: trimmed,
+                replyToMessageId: item.messageId,
+              },
+              emptyOnebotFiles,
+            );
+          },
+        });
+      })
+      .catch(error => {
+        console.error("处理 QQ三方连接器入站消息自动回复失败：", error);
+      });
+    this.replyQueues.set(item.chatKey, next);
   }
 
   private ingestPokeEvent(payload: OnebotRawEvent): void {
@@ -764,7 +824,7 @@ export class OnebotConnectionManager {
     signal?: AbortSignal,
   ) {
     if (this.config.readOnly) {
-      throw new Error("当前 QQ 连接器处于只读潜水模式，禁止发送消息");
+      throw new Error("当前 QQ三方连接器处于只读潜水模式，禁止发送消息");
     }
     const targetId = options.targetId.trim();
     if (!targetId) throw new Error("请提供目标群号或 QQ 号 targetId");

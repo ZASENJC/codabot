@@ -1,5 +1,5 @@
 import type { BrowserWindow, Rectangle } from "electrobun/main";
-import { configureDarwinMainWindow, handleDarwinTitlebarDoubleClick } from "./darwin";
+import { configureDarwinMainWindow, configureDarwinOverlayWindow, handleDarwinTitlebarDoubleClick } from "./darwin";
 import { configureLinuxMainWindow } from "./linux";
 import { configureWin32MainWindow } from "./win32";
 
@@ -49,6 +49,12 @@ export function configureMainWindow(mainWindow: BrowserWindow, resourcesFolder: 
       clamping = false;
     }
   });
+}
+
+export function configureOverlayWindow(overlayWindow: BrowserWindow, resourcesFolder: string) {
+  if (process.platform === "darwin") {
+    configureDarwinOverlayWindow(overlayWindow, resourcesFolder);
+  }
 }
 
 export function handleMainWindowHostMessage(mainWindow: BrowserWindow, resourcesFolder: string, detail: unknown) {

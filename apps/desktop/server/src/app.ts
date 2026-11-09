@@ -48,7 +48,7 @@ export async function createApp({
     const revision = pluginRevision;
     await Promise.all([
       toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
-        suffix: ".tool.js", version: (source, name) => parseToolMetadata(source, name).version, revision }),
+        suffix: ".tool.js", version: (source, name) => parseToolMetadata(source, name).version, revision, disabledOnFirstInstall: ["fishPet"] }),
       nodesRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "nodes"), sourceDirectory: nodesRoot, pattern: /^[a-z][a-zA-Z0-9]*\.umd\.js$/,
         suffix: ".umd.js", version: (source, name) => parseNodeMetadata(source, name).version, revision }),
       extRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "ext"), sourceDirectory: extRoot, pattern: /^ext-[a-z][a-zA-Z0-9]*\.umd\.js$/,

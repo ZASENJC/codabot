@@ -28,7 +28,13 @@ export default Router().delete("/", validateFields(inputSchema.shape), async (re
     await rm(botDir, { recursive: true, force: true });
     // 它自己名下与群聊里的记忆一并删除；主人的记忆保留。
     u.memoryStore.removeMemoryScopes([`agent:${file}`, `room:${file}`]);
-    await u.bot.updateBotRegistry(home, registry => u.bot.forgetBot(registry, file));
+    const hasRemainingFish = await u.bot.updateBotRegistry(home, registry => {
+      u.bot.forgetBot(registry, file);
+      return Object.values(registry.bots).some(meta => meta.preset === "fish");
+    });
+    if (bot.preset === "fish" || !hasRemainingFish) {
+      await u.plugins.setToolEnabled("fishPet", false).catch(() => {});
+    }
   } finally {
     release();
   }

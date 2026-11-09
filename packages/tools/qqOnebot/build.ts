@@ -3,7 +3,8 @@ import { createToolConfig } from "@coda/tools-scaffold";
 await createToolConfig({
   name: "qqOnebot",
   configComponent: "src/connectionPanel.vue",
-  displayName: "QQ 连接器",
+  components: { qqOnebot: "src/onebotCard.vue" },
+  displayName: "QQ三方连接器",
   description: "通过 OneBot v11 WebSocket 连接 QQ（NapCat / Lagrange / LLOneBot），支持刷群与私聊、展开合并转发、收发图文、贴表情、戳一戳与主动搭话评估。",
   prompt: `使用 qqOnebot 工具连接和浏览 QQ 群聊与私聊消息。
 - 首次操作或连接异常时，先用 action="status" 或 action="connect" 检查 OneBot 连接状态与当前登录账号。

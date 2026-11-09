@@ -71,7 +71,7 @@ export function trackAgentEvent(cwd: string, file: string | undefined, event: Ag
   const active = getActiveAgentSession(resolve(cwd, ".agent/sessions", file));
   const tool = active?.tools.get(event.toolCallId);
   if (tool) tool.question = {
-    callId: event.callId, title: event.title, question: event.question, options: event.options, fields: event.fields, permission: event.permission, modelChoice: event.modelChoice,
+    callId: event.callId, title: event.title, question: event.question, options: event.options, multiple: event.multiple, defaultValue: event.defaultValue, fields: event.fields, permission: event.permission, modelChoice: event.modelChoice,
   };
 }
 

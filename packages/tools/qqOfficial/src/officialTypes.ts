@@ -1,0 +1,77 @@
+export type OfficialAuthMode = "qr" | "credentials";
+
+export type OfficialChatType = "group" | "c2c" | "private" | "channel" | "dms";
+
+export type NormalizedOfficialChatType = "group" | "c2c" | "channel" | "dms";
+
+export type QqOfficialConfig = {
+  authMode: OfficialAuthMode;
+  appId: string;
+  appSecret: string;
+  sandbox: boolean;
+  ownerOpenid: string;
+  redactSecrets: boolean;
+  readOnly: boolean;
+};
+
+export interface StoredOfficialCredentials {
+  appId: string;
+  appSecret: string;
+  ownerOpenid?: string;
+  updatedAt: number;
+}
+
+export interface QqOfficialConnectionStatus {
+  authMode: OfficialAuthMode;
+  phase: "idle" | "waitingScan" | "connecting" | "ready" | "expired" | "error";
+  connected: boolean;
+  qrDataUrl?: string;
+  authUrl?: string;
+  message?: string;
+  account?: { id: string; nickname: string };
+  boundCredentials?: {
+    appId: string;
+    hasSecret: boolean;
+    ownerOpenid?: string;
+  };
+}
+
+export interface OfficialAttachmentItem {
+  contentType: string;
+  filename: string;
+  url: string;
+  width?: number;
+  height?: number;
+  size?: number;
+}
+
+export interface OfficialMessageItem {
+  messageId: string;
+  chatKey: string;
+  chatType: NormalizedOfficialChatType;
+  targetId: string;
+  guildId?: string;
+  channelId?: string;
+  senderId: string;
+  senderName: string;
+  isOwner: boolean;
+  isSelf: boolean;
+  mentionedBot: boolean;
+  timestamp: number;
+  timeText: string;
+  text: string;
+  attachments: OfficialAttachmentItem[];
+  eventType: string;
+}
+
+export interface OfficialChatSummary {
+  chatKey: string;
+  chatType: NormalizedOfficialChatType;
+  targetId: string;
+  guildId?: string;
+  unreadCount: number;
+  totalBuffered: number;
+  lastMessageAt: number;
+  lastSenderName: string;
+  lastPreview: string;
+}

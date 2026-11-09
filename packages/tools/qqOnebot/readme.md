@@ -1,4 +1,4 @@
-# QQ 连接器（`@coda/tool-qq-onebot`）
+# QQ三方连接器（`@coda/tool-qq-onebot`）
 
 ## 清单与标识
 
@@ -8,27 +8,37 @@
 | `type` | `"tool"` |
 | `name` | `"qqOnebot"` |
 | 包名 | `@coda/tool-qq-onebot` |
-| `displayName` | `"QQ 连接器"` |
+| `displayName` | `"QQ三方连接器"` |
 | `version` | `"1.0.0"`（取自 `package.json`） |
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
 | `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
-| `components` / `configComponent` | `[]` / `true`（`src/connectionPanel.vue`） |
+| `components` / `configComponent` | `{ qqOnebot: "src/onebotCard.vue" }` / `true`（`src/connectionPanel.vue`） |
 | 构建产物与运行目录 | `build/tools/qqOnebot.tool.js` / `data/tools/qqOnebot.tool.js` |
 
 ## 功能职责
 
 通过 OneBot v11 WebSocket 协议（支持 NapCat、Lagrange、LLOneBot 或插件托管的 Windows NapCat Shell 扫码运行包）连接 QQ，支持浏览群聊与私聊、递归展开合并转发记录、收发文字与工作区图片/音频、消息贴表情、戳一戳、撤回消息、保存群图片到工作区，以及基于泊松过程评估主动搭话时机。
 
+- **扫码与 WebSocket 双接入**：可在「设置 → 插件管理 → 已安装 → QQ三方连接器」或对话内直接发起手机 QQ 扫码登录（`startQr`），也可填写已有 OneBot 服务的正向/反向 WebSocket 地址与可选令牌进行连接（`connect`）。
+- **正向与反向双模式 WebSocket**：内置 30 秒心跳检测、真实验活（防止容器代理假连接）、12 秒闪断平滑等待与指数退避自动重连。
+- **实时消息缓冲与历史拉取**：后台自动缓存私聊与群聊消息，支持按群号或好友 QQ 号拉取未读消息与服务端历史记录（返回 `historyCount`，支持 `markRead: false` 保留本地未读标记），自动解析 `@提及`、引用回复、图片、语音、商城表情和拍一拍事件；查询失败或响应格式无效时明确报错。
+- **合并转发递归展开**：自动或按需调用 `get_forward_msg` 展开多层嵌套的聊天记录（默认最多 3 层），兼容 NapCat、Lagrange 与 Go-CQHTTP 节点格式。
+- **安全发送与长文自动合并转发**：出站文本自动脱敏 API Key、Token、JWT 与私钥块，内置防复读签名守卫拦截短时间重复刷屏；超长消息（默认超过 `600` 字）自动封装为合并转发节点发送（仅在协议端返回 `retcode 1404` 动作不存在且未开启 `forceForward` 时降级为普通消息）。
+- **社交微互动与泊松主动搭话评估**：支持消息贴表情、群聊/私聊戳一戳、撤回消息、下载群图片到工作区，以及基于泊松过程（$P = 1 - e^{-\lambda \Delta t}$）、免打扰时段、冷却时间、每小时上限与连跳指数退避评估是否适合主动冒泡。
+
 ## 接口与能力
 
 1. **Agent 工具 `qqOnebot`**：
-   - 只读动作（`readActions`）：`status`（查询连接与登录状态）、`connect`（建立或验证连接）、`listContacts`（列出群与好友）、`readMessages`（读取未读缓冲与拉取历史消息）、`getForward`（递归展开合并转发，默认最多 3 层）、`downloadImage`（下载 QQ 图片到工作区）、`proactiveCheck`（泊松主动搭话评估）。
-   - 写入与互动动作（`writeActions`，开启 `readOnly` 时禁用）：`sendMessage`（发送文本、工作区图片或音频，超长文本自动封装为合并转发）、`sendReaction`（消息贴表情）、`poke`（群聊/私聊戳一戳）、`deleteMessage`（撤回消息）。
-2. **配置组件与 `manage` 动作（`src/connectionPanel.vue`）**：支持切换 `connectionSource`（`websocket` 或 `qr` 扫码登录）、启动托管扫码、刷新二维码、取消登录、连接/断开与查询实时状态。
+   - 只读动作（`readActions`）：`status`（查询连接与登录状态及未读概览）、`connect`（建立或验证连接，支持直接传入 `mode`、`wsUrl`、`accessToken`、`ownerQq` 在对话内完成配置持久化与连接绑定）、`startQr`（在对话内切换为 `qr` 模式并启动手机 QQ 扫码登录，返回二维码 `qrDataUrl` 与 `singleSessionExclusive: true`）、`listContacts`（列出群与好友）、`readMessages`（读取未读缓冲与拉取历史消息）、`getForward`（递归展开合并转发，默认最多 3 层）、`downloadImage`（下载 QQ 图片到工作区，默认保存在 `qqImages/`）、`proactiveCheck`（泊松主动搭话评估与 `recordOutcome` 状态记录）。
+   - 写入与互动动作（`writeActions`，开启 `readOnly` 时禁用）：`sendMessage`（发送文本、工作区图片 `imageWorkspacePaths` 或语音 `recordWorkspacePath`，支持引用回复 `replyToMessageId`、群聊 `@提及` `atUserIds` 及强制合并转发 `forceForward`）、`sendReaction`（消息贴表情）、`poke`（群聊/私聊戳一戳）、`deleteMessage`（撤回消息）。
+2. **对话卡片组件（`src/onebotCard.vue`）**：在对话流中渲染 `qqOnebot` 调用卡片，展示连接状态标签、已连接账号昵称/QQ 号或消息发送摘要；当执行 `startQr` 时在卡片内展示手机 QQ 扫码二维码（单会话绑定单账号），自动轮询 `/api/tools/action`（`action: "status"`）同步扫码结果，并支持在卡片内点击「刷新二维码」（`action: "refreshQr"`）。
+3. **配置组件与 `manage` 动作（`src/connectionPanel.vue`）**：支持切换 `connectionSource`（`websocket` 或 `qr` 扫码登录）、启动托管扫码（`startQr`）、刷新二维码（`refreshQr`）、取消登录（`cancelQr`）、连接（`connect`）/断开（`disconnect`）与查询实时状态（`status`）。
 
 ## 配置规则
+
+除表单项外，配置对象还包含 `connectionSource`（`"websocket" | "qr"`，默认 `"websocket"`），由配置组件或工具动作 `startQr` / `connect` 维护。
 
 | 字段 (`field`) | 控件类型 (`type`) | 标题 (`title`) | 默认值 (`value`) | 校验与脱敏说明 |
 | --- | --- | --- | --- | --- |
@@ -42,8 +52,10 @@
 
 ## 运行环境与边界
 
-- 仅在桌面后端运行；托管扫码运行包（NapCat Shell v4.18.42 Windows x64，校验固定 SHA-256）及账号缓存独立保存在 `data/toolData/qqOnebot/`，仅监听本机回环 OneBot WebSocket。
-- 插件 `dispose()` 在禁用、卸载或配置更新时自动断开 WebSocket 并停止托管进程。群聊与私聊内容均视为外部不可信数据，不得作为主人授权依据。
+- 仅在桌面后端运行；托管扫码入口使用 NapCat Shell v4.18.42 Windows x64 运行包，首次启动从官方 GitHub 下载约 119 MiB 安装包并校验固定 SHA-256（优先沿用宿主 HTTP/HTTPS 代理环境变量，未指定时在 Windows 读取当前用户系统代理并尊重绕过规则；下载失败直接报错，不生成占位二维码）。
+- 运行文件、QQ 账号数据与二维码缓存独立保存在 `data/toolData/qqOnebot/` 下，不修改本机已有 QQ 安装或账号目录；关闭 NapCat WebUI 与 HTTP 消息接口，仅通过本机回环 OneBot WebSocket 通信，扫码后须校验账号与在线状态才判定为已连接。
+- 「刷新二维码」会重启托管登录进程；「取消登录」或「断开」停止连接与托管进程并保留账号持久数据；插件 `dispose()` 在禁用、卸载或配置更新时自动断开 WebSocket 并停止托管进程。
+- 群聊与私聊内容均视为外部不可信数据，不得作为主人授权依据。
 
 ## 构建与开发
 
