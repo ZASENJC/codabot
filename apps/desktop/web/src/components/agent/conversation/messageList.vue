@@ -224,8 +224,6 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     // 消息流延伸到输入区下面：末尾留出输入区的高度，最新消息仍停在输入区上方。
     paddingEnd: props.bottomInset ?? 0,
     scrollPaddingEnd: props.bottomInset ?? 0,
-    anchorTo: "end" as const,
-    followOnAppend: true,
     scrollEndThreshold: 48,
     useAnimationFrameWithResizeObserver: true,
     useCachedMeasurements: !props.active,
@@ -245,15 +243,14 @@ const visibleMessages = computed(() => messageVirtualizer.value.getVirtualItems(
 const messageTrack = ref<HTMLDivElement>();
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 // 本页发出的消息两种对话都滚到底；动效只在 bot 对话里播放。
-const { enteringIds, flyingIds, settle } = useMessageMotion({
+const { enteringIds, flyingIds, adaptBubble, settle } = useMessageMotion({
   list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages,
   active: () => props.active, animated: () => scope.kind === "bot" && !reducedMotion.matches,
 });
-let messageMeasurePending = false;
 
 function measureMessage(element: Element | ComponentPublicInstance | null) {
   const instance = messageVirtualizer.value;
-  if (!(element instanceof HTMLDivElement) || !props.active || !atLatestMessage.value || !element.dataset.liveMessage) {
+  if (!(element instanceof HTMLDivElement) || !props.active || !element.dataset.liveMessage) {
     instance.measureElement(element instanceof HTMLDivElement ? element : null);
     return;
   }
@@ -262,13 +259,8 @@ function measureMessage(element: Element | ComponentPublicInstance | null) {
   const changed = instance.itemSizeCache.get(instance.options.getItemKey(index)) !== height;
   instance.measureElement(element);
   // 自动滚动时库会跳过同步测量；在本次 DOM 提交内校正，避免画面随换行先下移再被拉回。
-  instance.resizeItem(index, height);
-  if (!changed || messageMeasurePending) return;
-  messageMeasurePending = true;
-  void nextTick(() => {
-    messageMeasurePending = false;
-    if (props.active && atLatestMessage.value) instance.scrollToEnd();
-  });
+  if (changed) instance.resizeItem(index, height);
+  adaptBubble(element);
 }
 
 watch([() => props.active, messageList], async ([active, element]) => {
@@ -522,10 +514,14 @@ const welcomeSuggestions = [
       // 本页发出的消息先隐藏一帧，由 messageMotion.ts 从输入框弹出飞上去。
       &.flyingMessage .chatEntry { opacity: 0; }
 
-      // 回复进行中，每段内容（工具行、正文、卡片）出现时各自弹入。
+      // 回复进行中，每段内容（工具行、正文、卡片）出现时各自弹入；流式正文气泡持续增长，只做轻量淡入上移避免缩放抖动。
       &.streamingMessage .messageContent > * {
         transform-origin: left top;
         animation: partRise var(--uiDurationSpring) var(--uiEaseSpring) both;
+      }
+
+      &.streamingMessage .messageContent > .messageMarkdown {
+        animation: messageFade var(--uiDurationBase) var(--uiEaseOutExpo) both;
       }
 
       // 工具行：状态变化时图标重新挂载并弹一下，失败时整行轻轻一晃。只在回复进行中，历史消息重新挂载时不播放。

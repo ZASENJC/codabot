@@ -3,6 +3,13 @@ import { z } from "zod";
 import { success } from "@/lib/responseFormat";
 import u from "@/utils";
 
+const httpsLanAddressSchema = z.string().max(128).regex(/^https:\/\/(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}$/);
+const lanCertificateSchema = z
+  .string()
+  .min(128)
+  .max(8192)
+  .regex(/^-----BEGIN CERTIFICATE-----[\r\n]+[\s\S]+[\r\n]+-----END CERTIFICATE-----[\r\n]*$/);
+
 const relayDeviceMetaSchema = z.object({
   deviceId: z.uuid(),
   name: z.string().min(1).max(120),
@@ -12,6 +19,7 @@ const relayDeviceMetaSchema = z.object({
   primary: z.boolean().optional(),
   primaryDirectory: z.string().max(4096).optional(),
   lanAddresses: z.array(z.string().max(128)).max(16).optional(),
+  lanCertificate: z.string().max(8192).optional(),
   updatedAt: z.number(),
 });
 
@@ -29,11 +37,20 @@ export default Router().get("/", (req, res) => {
       const parsed = relayDeviceMetaSchema.safeParse(val);
       if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
       const meta = parsed.data;
+      const validCert = meta.lanCertificate && lanCertificateSchema.safeParse(meta.lanCertificate.trim()).success
+        ? meta.lanCertificate.trim()
+        : undefined;
+      const httpsAddresses = validCert
+        ? (meta.lanAddresses ?? []).filter(addr => httpsLanAddressSchema.safeParse(addr).success)
+        : [];
       const existing = byId.get(meta.deviceId);
       if (existing) {
         if (!existing.appVersion && meta.appVersion) existing.appVersion = meta.appVersion;
         if (!existing.primaryDirectory && meta.primaryDirectory) existing.primaryDirectory = meta.primaryDirectory;
-        if (!existing.lanAddresses.length && meta.lanAddresses?.length) existing.lanAddresses = meta.lanAddresses;
+        if (!existing.lanCertificate && validCert) existing.lanCertificate = validCert;
+        if (!existing.lanAddresses.length && existing.lanCertificate && httpsAddresses.length) {
+          existing.lanAddresses = httpsAddresses;
+        }
       } else {
         byId.set(meta.deviceId, {
           id: meta.deviceId,
@@ -44,6 +61,7 @@ export default Router().get("/", (req, res) => {
           primary: !hasOnlinePrimary && meta.primary === true,
           primaryDirectory: meta.primaryDirectory ?? "",
           lanAddresses: [],
+          ...(validCert ? { lanCertificate: validCert } : {}),
           lastSeenAt: meta.updatedAt,
         });
       }

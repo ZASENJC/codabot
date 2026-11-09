@@ -1,0 +1,38 @@
+import { existsSync } from "@coda/file";
+import { dlopen, FFIType } from "bun:ffi";
+import { resolve } from "node:path";
+import type { BrowserWindow } from "electrobun/main";
+
+type MacWindowLib = ReturnType<typeof dlopen<{
+  configureMacWindow: { args: [typeof FFIType.ptr, typeof FFIType.f64, typeof FFIType.f64]; returns: typeof FFIType.void };
+  performMacTitlebarDoubleClick: { args: [typeof FFIType.ptr]; returns: typeof FFIType.void };
+}>>;
+
+let macWindowLib: MacWindowLib | undefined;
+
+function loadMacWindowLib(resourcesFolder: string) {
+  if (macWindowLib) return macWindowLib;
+  const dylibPath = resolve(resourcesFolder, "app/libmacWindow.dylib");
+  if (!existsSync(dylibPath)) return undefined;
+  macWindowLib = dlopen(dylibPath, {
+    configureMacWindow: { args: [FFIType.ptr, FFIType.f64, FFIType.f64], returns: FFIType.void },
+    performMacTitlebarDoubleClick: { args: [FFIType.ptr], returns: FFIType.void },
+  });
+  return macWindowLib;
+}
+
+export function configureDarwinMainWindow(mainWindow: BrowserWindow, resourcesFolder: string, minWidth: number, minHeight: number) {
+  const ptr = mainWindow.ptr;
+  const lib = loadMacWindowLib(resourcesFolder);
+  if (ptr && lib) {
+    lib.symbols.configureMacWindow(ptr, minWidth, minHeight);
+  }
+}
+
+export function handleDarwinTitlebarDoubleClick(mainWindow: BrowserWindow, resourcesFolder: string) {
+  const ptr = mainWindow.ptr;
+  const lib = loadMacWindowLib(resourcesFolder);
+  if (ptr && lib) {
+    lib.symbols.performMacTitlebarDoubleClick(ptr);
+  }
+}

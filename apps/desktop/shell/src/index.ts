@@ -18,6 +18,7 @@ import createMacArchiveVerifier from "./update/macArchive";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
 import createAudioTranscription from "./audioTranscription";
+import { configureMainWindow, handleMainWindowHostMessage, resolveMainWindowFrame } from "./platform";
 
 const execFileAsync = promisify(execFile);
 const pendingProtocols: DesktopProtocolRequest[] = [];
@@ -183,9 +184,8 @@ async function start() {
     console.log(`桌面服务：http://127.0.0.1:${connection.port}`);
 
     const { workArea } = Screen.getPrimaryDisplay();
-    // ACT: 宽高分别限制在屏幕可用区域内，预留标题栏和边距，不固定比例。
-    const width = Math.min(1280, workArea.width - 64);
-    const height = Math.min(960, workArea.height - 64);
+    // ACT: 宽高分别限制在屏幕可用区域内，设置最小窗口尺寸并预留标题栏和边距，不固定比例。
+    const { minWidth, minHeight, frame } = resolveMainWindowFrame(workArea);
     const mainWindow = new BrowserWindow({
       title: "Coda Bot",
       // macOS 隐藏标题栏与标题文字，红黄绿按钮内嵌到页面左上角；页面在 macWindowInset 下预留拖动带并避让按钮。
@@ -212,15 +212,18 @@ async function start() {
           }
           window.addEventListener("click", openLink, true);
           window.addEventListener("auxclick", openLink, true);
+          window.addEventListener("dblclick", event => {
+            if (event.button !== 0 || !(event.target instanceof Element)) return;
+            if (event.target.closest(".electrobun-webkit-app-region-no-drag, button, a, input, textarea, select, [role='button']")) return;
+            if (event.target.closest(".electrobun-webkit-app-region-drag")) {
+              window.__electrobunSendToHost({ type: "titlebarDoubleClick" });
+            }
+          });
         })();
       `,
-      frame: {
-        width,
-        height,
-        x: workArea.x + Math.round((workArea.width - width) / 2),
-        y: workArea.y + Math.round((workArea.height - height) / 2),
-      },
+      frame,
     });
+    configureMainWindow(mainWindow, PATHS.RESOURCES_FOLDER, minWidth, minHeight);
     let isControlHeld = () => false;
     let navigationTimer: ReturnType<typeof setTimeout> | undefined;
     function openLink(detail: unknown) {
@@ -252,6 +255,7 @@ async function start() {
     Electrobun.events.on(`new-window-open-${mainWindow.webview.id}`, (event: { data: { detail: unknown } }) => openLink(event.data.detail));
     Electrobun.events.on(`host-message-${mainWindow.webview.id}`, (event: { data: { detail: unknown } }) => {
       const detail = event.data.detail;
+      if (handleMainWindowHostMessage(mainWindow, PATHS.RESOURCES_FOLDER, detail)) return;
       if (detail && typeof detail === "object" && "type" in detail && detail.type === "openExternal") openLink(detail);
     });
     // 页面重载时监听器随旧页面销毁，安装请求等新页面 ready 后再投递。

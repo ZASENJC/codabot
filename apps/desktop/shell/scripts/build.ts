@@ -26,10 +26,55 @@ if (
   throw new Error("桌面构建需要 Windows x64、macOS arm64 或 Linux x64/arm64 环境。");
 }
 if (mode === "dev") process.env.CODA_DATA_DIR ??= resolve(projectDir, "data");
+// 在 /Applications 下找一个带 macOS 26 SDK 的 Xcode，返回它的 Developer 目录；找不到返回 undefined。
+// audioTranscriber.swift 使用 macOS 26 SDK 的 SpeechTranscriber 等 API：deployment target 保持 13.0
+//（运行时经 @available 降级），但必须用含 macOS 26 SDK 的工具链编译；CI 的 macos-15 镜像默认选中
+// Xcode 16.4（macosx15.5 SDK），找不到这些符号，所以显式挑一个带 MacOSX26 SDK 的 Xcode。
+// 本机常用的是 CommandLineTools（SDK 较新），找不到匹配 Xcode 时回退默认工具链。
+async function findMacos26DeveloperDir(): Promise<string | undefined> {
+  const applications = "/Applications";
+  let entries: string[];
+  try {
+    entries = readdirSync(applications);
+  } catch {
+    return undefined;
+  }
+  const xcodes = entries
+    .filter(name => /^Xcode.*\.app$/i.test(name))
+    .map(name => resolve(applications, name))
+    // 版本高的排前面，优先用新工具链。
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  for (const app of xcodes) {
+    const sdks = resolve(app, "Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs");
+    let hasMacos26 = false;
+    try {
+      hasMacos26 = readdirSync(sdks).some(name => /^MacOSX2[6-9]\.sdk$/i.test(name) || (/^MacOSX\.sdk$/i.test(name) && sdkIsAtLeast26(resolve(sdks, name))));
+    } catch {
+      continue;
+    }
+    if (hasMacos26) return resolve(app, "Contents/Developer");
+  }
+  return undefined;
+}
+
+// MacOSX.sdk 是符号链接，读它的真实版本判断是否 >= 26。
+function sdkIsAtLeast26(sdkLink: string): boolean {
+  try {
+    const target = realpathSync(sdkLink);
+    const match = /MacOSX(\d+)\.sdk$/i.exec(target);
+    return match ? Number(match[1]) >= 26 : false;
+  } catch {
+    return false;
+  }
+}
+
 if (isMac) {
   const nativeDirectory = resolve(projectDir, "build/desktop/native");
   mkdirSync(nativeDirectory, { recursive: true });
-  await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`;
+  const macSdk = await findMacos26DeveloperDir();
+  const compileEnv = macSdk ? { ...process.env, DEVELOPER_DIR: macSdk } : process.env;
+  await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`.env(compileEnv);
+  await $`xcrun clang -dynamiclib -fobjc-arc -O2 -target arm64-apple-macos13.0 -framework Cocoa ${resolve(projectDir, "apps/desktop/shell/native/macWindow.m")} -o ${resolve(nativeDirectory, "libmacWindow.dylib")}`.env(compileEnv);
 }
 if (isMac && mode !== "dev") {
   const extractor = resolve(projectDir, ".cottontail-tmp/macExtractor/extractor");
