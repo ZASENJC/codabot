@@ -438,7 +438,7 @@ function renderOverlayHtml(): string {
 <title>大肥鱼桌宠</title>
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden}
-body{font-family:"Microsoft YaHei UI",sans-serif;display:grid;place-items:end center;user-select:none;color:#283d56}
+body{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",sans-serif;display:grid;place-items:end center;user-select:none;-webkit-user-select:none;color:#283d56}
 .petScene{width:280px;height:376px;position:relative}
 .pet{position:absolute;bottom:6px;left:52px;width:176px;height:256px;padding:0;border:0;background:transparent;cursor:grab;-webkit-app-region:drag}
 .pet:active{cursor:grabbing}.pet:focus-visible{outline:2px dotted #719ec1;outline-offset:2px;border-radius:50%}
@@ -450,8 +450,8 @@ body{font-family:"Microsoft YaHei UI",sans-serif;display:grid;place-items:end ce
 .petMenu button:hover,.petMenu button:focus-visible{background:#e8f1fb;outline:0}[hidden]{display:none!important}
 @keyframes breathe{50%{transform:scaleY(1.008)}}@media(prefers-reduced-motion:reduce){.pet img{animation:none}}
 </style></head>
-<body><div class="petScene"><div id="speech" class="speech" role="status" hidden></div><button id="pet" class="pet" type="button" aria-label="大肥鱼，点击摸头，右键打开互动菜单"><img src="/assets/front.png" alt="大肥鱼鲸鱼娘" draggable="false"></button></div>
-<div id="petMenu" class="petMenu" role="menu" hidden>
+<body><div class="petScene"><div id="speech" class="speech" role="status" hidden></div><button id="pet" class="pet electrobun-webkit-app-region-drag" type="button" aria-label="大肥鱼，点击摸头，右键打开互动菜单"><img src="/assets/front.png" alt="大肥鱼鲸鱼娘" draggable="false"></button></div>
+<div id="petMenu" class="petMenu electrobun-webkit-app-region-no-drag" role="menu" hidden>
 <button role="menuitem" data-action="pat">摸摸头</button><button role="menuitem" data-action="feed">投喂小鱼干</button><button role="menuitem" data-action="sleep">休息 / 叫醒</button><button role="menuitem" data-action="status">看看状态</button><button role="menuitem" data-action="close">收起桌宠</button>
 </div>
 <script>

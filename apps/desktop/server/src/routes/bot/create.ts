@@ -21,19 +21,28 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const { name, preset: presetId, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
   if (members && getRuntimePlatform().mobile) throw Object.assign(new Error("手机首版只支持独立聊天，群聊协作请在电脑端使用"), { status: 403 });
   const home = await u.bot.botHome();
+  const bots = await u.bot.listBots(home);
   if (members) {
-    const bots = await u.bot.listBots(home);
     if (new Set(members).size !== members.length || members.some(file => !bots.some(bot => bot.file === file && !bot.members))) {
       throw Object.assign(new Error("群聊成员必须是不重复的已有 Coda，请刷新后重试"), { status: 400 });
+    }
+  }
+  const preset = !members && presetId ? getBotPreset(presetId) : undefined;
+  if (preset) {
+    const existing = bots.find(bot => bot.preset === preset.id);
+    if (existing) {
+      throw Object.assign(new Error(`「${preset.defaultName}」预设只能创建一个，已存在会话「${existing.name}」`), { status: 409 });
     }
   }
   const { file } = await u.agent.createAgentConversation(home, undefined, modelId ? { modelId, thinkingLevel } : undefined);
   const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
   await u.agent.renameAgentSession(home, path, name);
   await u.bot.ensureBotDirectory(home, file);
-  const preset = !members && presetId ? getBotPreset(presetId) : undefined;
   // 群聊用成员的头像；选了预设时写入预设标识、专属形象、开场推荐与默认绑定的插件表；普通单个 Coda 不强制绑定插件，随机分一个现有 Coda 里用得最少的形象头像。
   await u.bot.updateBotRegistry(home, registry => {
+    if (preset) {
+      u.bot.releaseExclusivePluginsFromOthers(registry, file, preset.plugins.tools);
+    }
     registry.bots[file] = members
       ? { members, timers: [] }
       : preset

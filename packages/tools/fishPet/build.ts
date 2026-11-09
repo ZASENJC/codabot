@@ -37,8 +37,8 @@ await createToolConfig({
       type: "switch",
       field: "autoOverlay",
       title: "自动开启桌宠",
-      value: false,
-      info: "调用大肥鱼工具时自动显示透明角色桌宠。"
+      value: true,
+      info: "桌面端启动或调用大肥鱼工具时自动显示透明角色桌宠。"
     },
     {
       type: "inputNumber",

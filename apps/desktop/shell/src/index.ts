@@ -18,7 +18,7 @@ import createMacArchiveVerifier from "./update/macArchive";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
 import createAudioTranscription from "./audioTranscription";
-import { configureMainWindow, handleMainWindowHostMessage, resolveMainWindowFrame } from "./platform";
+import { configureMainWindow, configureOverlayWindow, handleMainWindowHostMessage, resolveMainWindowFrame } from "./platform";
 
 const execFileAsync = promisify(execFile);
 const pendingProtocols: DesktopProtocolRequest[] = [];
@@ -165,7 +165,7 @@ async function start() {
       pluginRevision: hash,
     });
     // 调度模块会加载配置，须在 createApp() 设置数据目录之后导入。
-    const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
+    const { startBotScheduler, startDesktopCompanion, stopBotScheduler } = await import("@coda/server/bot");
     const { default: createDesktopConnection } = await import("./connection");
     const localNavigationOrigins = new Set<string>();
     const connection = desktopConnection = await createDesktopConnection(app, dataDirectory, resolve(PATHS.VIEWS_FOLDER, "../mcp/stdio.js"), (port, remote) => {
@@ -404,6 +404,7 @@ async function start() {
         },
       });
       win.setAlwaysOnTop(true);
+      configureOverlayWindow(win, PATHS.RESOURCES_FOLDER);
       win.on("close", () => {
         if (overlayWindow?.id === win.id) overlayWindow = undefined;
       });
@@ -422,6 +423,7 @@ async function start() {
       openOverlayWindow,
       closeOverlayWindow,
     };
+    void startDesktopCompanion();
     mainWindow.on("close", () => {
       windowsOverlay?.dispose();
       closeOverlayWindow();
