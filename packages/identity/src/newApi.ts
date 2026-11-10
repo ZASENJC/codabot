@@ -693,9 +693,18 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         };
       }
 
-      // 站点租户（siteA/siteB）实时权益展示：沿用原有站点会话分组选择规则。
+      // 站点租户（siteA/siteB）实时权益展示：沿用原有站点会话分组选择规则；
+      // 模型同时属于多个可计价分组时，主分组沿用原模型 ID，其余分组各列一条 `<模型 ID>@<分组>` 条目，选哪条就走哪个分组。
       const filteredModelIds: string[] = [];
       const result: Record<string, SiteModelMetadata> = {};
+      const realModelIds = new Set(modelIds);
+      const vendorCategory = (vendor: string | undefined) => {
+        if (!vendor) return undefined;
+        const vendorLower = vendor.toLowerCase();
+        return [...categoriesById.values()]
+          .filter(entry => entry.name.toLowerCase().includes(vendorLower))
+          .sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))[0];
+      };
 
       for (const modelId of modelIds) {
         const item = byName.get(modelId);
@@ -745,28 +754,19 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         }
 
         filteredModelIds.push(modelId);
-        const candidateMatched = resolveCategories(candidateGroups);
-        const matchedCategories = candidateMatched.length ? candidateMatched : resolveCategories(enableGroups);
         const vendor = vendorOf(item);
-        let category = matchedCategories[0]?.name;
-        let categoryOrder = matchedCategories[0]?.order;
-        if (!category && vendor) {
-          const vendorLower = vendor.toLowerCase();
-          const vendorMatched = [...categoriesById.values()]
-            .filter(entry => entry.name.toLowerCase().includes(vendorLower))
-            .sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))[0];
-          if (vendorMatched) {
-            category = vendorMatched.name;
-            categoryOrder = vendorMatched.order;
-          }
-        }
+        const fallbackCategory = resolveCategories(candidateGroups)[0] ?? resolveCategories(enableGroups)[0] ?? vendorCategory(vendor);
+        // 分组条目只列有有效倍率的非订阅分组；主条目改归主分组自己的分类，避免与其他分组条目同在一个标题下却走不同分组。
+        const variantGroups = primaryGroup && !subscriptionOnly ? Object.keys(groupRatios).filter(group => group !== primaryGroup) : [];
+        const ownCategory = (group: string) => resolveCategories([group])[0] ?? fallbackCategory;
+        const category = variantGroups.length ? ownCategory(primaryGroup!) : fallbackCategory;
         const rawGroupRatio = !subscriptionOnly && primaryGroup
           ? readGroupRatio(primaryGroup)
           : undefined;
         const groupRatio = typeof rawGroupRatio === "number" && Number.isFinite(rawGroupRatio) && rawGroupRatio > 0 && rawGroupRatio < 999 ? rawGroupRatio : undefined;
         result[modelId] = {
-          ...(category ? { category } : {}),
-          ...(categoryOrder !== undefined ? { categoryOrder } : {}),
+          ...(category ? { category: category.name } : {}),
+          ...(category?.order !== undefined ? { categoryOrder: category.order } : {}),
           ...(primaryGroup ? { group: primaryGroup, groupLabel: readGroupLabel(primaryGroup) } : {}),
           ...(candidateGroups.length ? { groups: [...new Set(candidateGroups)] } : {}),
           ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
@@ -774,6 +774,24 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           ...(vendor ? { vendor } : {}),
           pricing: toPricing(item, groupRatio),
         };
+        for (const group of variantGroups) {
+          // ACT: 条目 ID 只用于区分与展示，网关按实时权益里的 upstreamModelId 与 group 路由，不解析这个字符串；与真实模型重名或超长时不列。
+          const variantId = `${modelId}@${encodeURIComponent(group)}`;
+          if (variantId.length > 256 || realModelIds.has(variantId) || result[variantId]) continue;
+          const variantCategory = ownCategory(group);
+          filteredModelIds.push(variantId);
+          result[variantId] = {
+            ...(variantCategory ? { category: variantCategory.name } : {}),
+            ...(variantCategory?.order !== undefined ? { categoryOrder: variantCategory.order } : {}),
+            group,
+            groupLabel: readGroupLabel(group),
+            groups: [group],
+            groupRatios: { [group]: groupRatios[group]! },
+            ...(vendor ? { vendor } : {}),
+            pricing: toPricing(item, groupRatios[group]),
+            upstreamModelId: modelId,
+          };
+        }
       }
       return {
         modelIds: filteredModelIds,

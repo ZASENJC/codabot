@@ -162,14 +162,23 @@ export function createSessionAccess({
     const declaredMap = entry.models !== null ? new Map(entry.models.map(model => [model.id, model])) : null;
     const rawMetadata = raw.modelMetadata ?? {};
     const modelIds: string[] = [];
-    const seen = new Set<string>();
     const modelMetadata: Record<string, SiteModelMetadata> = {};
+    // 分组条目（带 upstreamModelId）依附真实模型：真实模型不在权益或被站点声明过滤时一并去掉；能力声明照搬真实模型，不按分组名重新推断类型。
+    const variantOf = (id: string) => {
+      const upstreamModelId = rawMetadata[id]?.upstreamModelId;
+      return upstreamModelId !== undefined && upstreamModelId !== id && rawMetadata[upstreamModelId]?.upstreamModelId === undefined ? upstreamModelId : undefined;
+    };
+    const groupedModelIds = new Set(raw.modelIds.flatMap(id => variantOf(id.trim()) ?? []));
+    // 有分组条目的模型，每条都在名称后标出分组，选中后也能看出走的是哪个分组。
+    const groupedLabel = (label: string, meta: SiteModelMetadata | undefined) => {
+      const groupName = meta?.groupLabel?.trim() || meta?.group?.trim();
+      return groupName ? `${label} · ${groupName}`.slice(0, 256) : label;
+    };
+    const specs = new Map<string, { id: string; label: string }>();
     for (const rawId of raw.modelIds) {
       const id = rawId.trim();
-      if (!id || seen.has(id)) continue;
+      if (!id || specs.has(id) || rawMetadata[id]?.upstreamModelId !== undefined) continue;
       if (declaredMap && !declaredMap.has(id)) continue;
-      seen.add(id);
-      modelIds.push(id);
       const existing = rawMetadata[id] ?? rawMetadata[rawId];
       const declared = declaredMap?.get(id);
       const baseSpec = declared ?? resolveUpstreamCompatModel(id, existing);
@@ -179,15 +188,28 @@ export function createSessionAccess({
           ? { ...declaredMusic, sources: { ...declaredMusic.sources, upload: false, work: false } }
           : getDirectMusicCapabilities(id)
         : undefined;
+      const spec = baseSpec.type === "audio" && baseSpec.protocol === "newApiMusicAsync"
+        ? { ...baseSpec, ...(music ? { music } : { music: undefined }) }
+        : baseSpec;
+      specs.set(id, spec);
       modelMetadata[id] = {
         ...existing,
-        modelSpec: baseSpec.type === "audio" && baseSpec.protocol === "newApiMusicAsync"
-          ? {
-              ...baseSpec,
-              ...(music ? { music } : { music: undefined }),
-            }
-          : baseSpec,
+        modelSpec: groupedModelIds.has(id) ? { ...spec, label: groupedLabel(spec.label, existing) } : spec,
       };
+    }
+    // 按原顺序输出，分组条目紧跟在真实模型之后。
+    const listed = new Set<string>();
+    for (const rawId of raw.modelIds) {
+      const id = rawId.trim();
+      if (!id || listed.has(id)) continue;
+      const upstreamModelId = variantOf(id);
+      const spec = specs.get(upstreamModelId ?? id);
+      if (!spec) continue;
+      if (upstreamModelId) {
+        modelMetadata[id] = { ...rawMetadata[id], modelSpec: { ...spec, id, label: groupedLabel(spec.label, rawMetadata[id]) } };
+      }
+      listed.add(id);
+      modelIds.push(id);
     }
     return {
       ...raw,

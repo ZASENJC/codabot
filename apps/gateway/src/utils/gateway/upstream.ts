@@ -135,6 +135,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         });
       }
       const safeFetch = createSafeOutboundFetch([target.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
+      // 分组条目提交给站点时换回真实模型 ID，分组由下方 X-Coda-Group 与按分组取得的令牌决定。
+      const body = target.upstreamModelId !== input.modelId && input.body && typeof input.body === "object" && !Array.isArray(input.body)
+        && (input.body as Record<string, unknown>).model === input.modelId
+        ? { ...(input.body as Record<string, unknown>), model: target.upstreamModelId }
+        : input.body;
       let response: Response;
       try {
         response = await fetchWithBreaker(breakerKey, () => safeFetch(`${target.origin}${input.path}`, {
@@ -143,11 +148,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
             Authorization: `Bearer ${target.apiKey}`,
             Accept: "application/json, text/event-stream",
             ...idempotencyHeaders,
-            ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
-            // 站点按登录令牌中继时不指定分组会走 auto 而被拒；用权益展示与计价所用的主分组，分组名可能含非 ASCII，按 URL 编码传递。
+            ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+            // 站点按登录令牌中继时不指定分组会走 auto 而被拒；用所选条目的分组（真实模型 ID 即主分组），分组名可能含非 ASCII，按 URL 编码传递。
             ...(target.modelMetadata?.group ? { "X-Coda-Group": encodeURIComponent(target.modelMetadata.group) } : {}),
           },
-          ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
           signal: AbortSignal.timeout(input.timeoutMs),
         }));
       } catch (error) {

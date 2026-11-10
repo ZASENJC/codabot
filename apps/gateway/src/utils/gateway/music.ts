@@ -72,7 +72,7 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
       const modelSpec = resolvedSiteTarget.modelMetadata?.modelSpec && typeof resolvedSiteTarget.modelMetadata.modelSpec === "object"
         ? (resolvedSiteTarget.modelMetadata.modelSpec as Record<string, unknown>)
         : undefined;
-      const rawMusicCap = modelSpec?.music ?? (resolvedSiteTarget.modelMetadata as Record<string, unknown> | undefined)?.music ?? getDirectMusicCapabilities(modelId);
+      const rawMusicCap = modelSpec?.music ?? (resolvedSiteTarget.modelMetadata as Record<string, unknown> | undefined)?.music ?? getDirectMusicCapabilities(resolvedSiteTarget.upstreamModelId);
       effectiveAction = validateMusicBodyAgainstCapabilities(body, rawMusicCap);
     }
 

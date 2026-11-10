@@ -62,14 +62,18 @@ async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
     const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal);
     // 账号模型：SSO 后台声明的档位与上下文优先；上游 NewAPI 不提供，没声明时查官方目录（最大输出直接以官方目录为准），再没有由目录默认值与客户端通用档位兜底。
     // 向量模型不能聊天，只在记忆检索的模型选择里出现（listDesktopEmbeddingModels）。
+    // 站点分组条目按真实模型 ID 查官方目录。
     const gatewayModels = (createDesktopCatalog().text(session.profile.issuer, modelIds.filter(id => !isEmbeddingModelId(id)), modelMetadata) as DesktopAiCatalogModel[])
-      .map(model => ({
-        ...model,
-        reasoningLevels: model.reasoningLevels.length ? model.reasoningLevels : officialThinkingLevels(model.modelId) ?? [],
-        contextWindow: declaredContextWindow(modelMetadata?.[model.modelId]?.modelSpec) ?? officialContextWindow(model.modelId) ?? model.contextWindow,
-        // SSO 的 defaultMaxTokens 是计费默认值而非模型上限，官方目录有声明时以官方为准。
-        maxOutputTokens: officialMaxOutputTokens(model.modelId) ?? model.maxOutputTokens,
-      }));
+      .map(model => {
+        const officialId = modelMetadata?.[model.modelId]?.upstreamModelId ?? model.modelId;
+        return {
+          ...model,
+          reasoningLevels: model.reasoningLevels.length ? model.reasoningLevels : officialThinkingLevels(officialId) ?? [],
+          contextWindow: declaredContextWindow(modelMetadata?.[model.modelId]?.modelSpec) ?? officialContextWindow(officialId) ?? model.contextWindow,
+          // SSO 的 defaultMaxTokens 是计费默认值而非模型上限，官方目录有声明时以官方为准。
+          maxOutputTokens: officialMaxOutputTokens(officialId) ?? model.maxOutputTokens,
+        };
+      });
     return { session, models: [...gatewayModels, ...customModels] };
   } catch (error) {
     if (signal?.aborted) throw error;

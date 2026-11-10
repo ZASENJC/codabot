@@ -28,9 +28,12 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
     res.locals.gatewayRequestId = requestId;
     let resolvedSiteTarget: Awaited<ReturnType<typeof resolveSiteTarget>> | undefined;
     if (mediaType === "video") {
-      const adapter = findVideoChannelAdapter(modelId);
+      // 站点分组条目（ID 含 @）先取实时权益，按真实模型查视频渠道适配器；其他模型保持原流程。
+      if (claims.tenant !== "coda" && modelId.includes("@")) resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
+      const upstreamModelId = resolvedSiteTarget?.upstreamModelId ?? modelId;
+      const adapter = findVideoChannelAdapter(upstreamModelId);
       if (adapter) {
-        const request = adapter.assertUpstreamBody({ ...body, model: modelId });
+        const request = adapter.assertUpstreamBody({ ...body, model: upstreamModelId });
         let declared: unknown;
         if (claims.tenant === "coda") {
           const price = await billing.getModelPrice(modelId);
@@ -38,12 +41,12 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
           const { specPricing: _pricing, ...specs } = price.specs;
           declared = { ...resolveUpstreamCompatModel(modelId), ...specs, id: modelId, type: "video", protocol: "newApiVideoAsync" };
         } else {
-          resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
+          resolvedSiteTarget ??= await resolveSiteTarget(claims, modelId);
           declared = resolvedSiteTarget.modelMetadata?.modelSpec;
         }
         const parsed = modelCatalogEntrySchema.safeParse(declared);
         if (!parsed.success || parsed.data.type !== "video" || parsed.data.id !== modelId) throw Object.assign(new Error("视频模型能力声明无效"), { status: 502 });
-        assertCompatVideoRequest({ ...parsed.data, modelId, mode: parsed.data.modes }, request);
+        assertCompatVideoRequest({ ...parsed.data, modelId: upstreamModelId, mode: parsed.data.modes }, request);
       }
     }
 

@@ -137,6 +137,8 @@ export const siteModelMetadataSchema = z.object({
   vendor: z.string().max(128).optional(),
   pricing: sitePricingSchema.optional(),
   modelSpec: z.unknown().optional(),
+  // 站点分组条目对应的真实模型 ID，只用于按官方目录补档位与上下文；路由由网关按实时权益决定。
+  upstreamModelId: z.string().min(1).max(256).optional(),
 });
 
 export const siteEntitlementSchema: z.ZodType<SiteEntitlement> = z.strictObject({
@@ -145,7 +147,7 @@ export const siteEntitlementSchema: z.ZodType<SiteEntitlement> = z.strictObject(
     code: z.string().min(1).max(128),
     name: z.string().min(1).max(256),
   }),
-  modelIds: z.array(z.string().min(1).max(256)).max(2048),
+  modelIds: z.array(z.string().min(1).max(256)).max(8192),
   modelMetadata: z.record(z.string(), siteModelMetadataSchema).optional(),
   quota: z
     .strictObject({

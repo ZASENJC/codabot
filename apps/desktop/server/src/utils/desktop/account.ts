@@ -1999,9 +1999,12 @@ const gatewayModelItemSchema = z.object({
   metadata: siteModelMetadataSchema.optional(),
 });
 
+// 站点模型同时属于多个分组时每个分组各占一条，条数与字节上限按此放宽，避免整份列表被拒。
+const gatewayModelsMaxItems = 8192;
+const gatewayModelsMaxBytes = 8 * 1024 * 1024;
 const gatewayModelsListSchema = z.object({
   object: z.literal("list").optional(),
-  data: z.array(gatewayModelItemSchema).max(2048),
+  data: z.array(gatewayModelItemSchema).max(gatewayModelsMaxItems),
 });
 
 // 网关模型列表短时缓存：Agent 每步调用模型、开场白和意图复核都要查一次目录，同一登录会话 30 秒内复用，省掉重复的网关往返。
@@ -2046,7 +2049,7 @@ export async function listGatewayModels(
       redirect: "error",
       signal: effectiveSignal,
     });
-    text = await readResponseTextLimited(response);
+    text = await readResponseTextLimited(response, gatewayModelsMaxBytes);
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
     throw serviceUnavailable(error);
@@ -2210,7 +2213,7 @@ export async function siteEntitlement(tenant?: TenantId): Promise<{ session: Des
       redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
-    text = await readResponseTextLimited(response);
+    text = await readResponseTextLimited(response, gatewayModelsMaxBytes);
   } catch (error) {
     if (session.tenant !== "coda") {
       return fallbackGatewayEntitlement();
