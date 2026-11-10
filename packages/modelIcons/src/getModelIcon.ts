@@ -66,7 +66,7 @@ export function getModelIcon(model: string) {
   const segments = displayModelId(model.trim()).toLowerCase().replace(/[_.\s]+/g, "-").split("/").reverse();
   for (const name of segments) {
     const match = modelNames.find(({ prefix }) => name.startsWith(prefix)
-      && (!name[prefix.length] || /[-:0-9]/.test(name[prefix.length]!)));
+      && (!name[prefix.length] || /[-:@0-9]/.test(name[prefix.length]!)));
     if (match) return icons.get(match.brand);
   }
 }
