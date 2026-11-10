@@ -1,0 +1,20 @@
+// 匿名使用统计收集 Worker，专用域名 telemetry.codabot.app。部署：在本目录执行 `bun run deploy`（先应用 D1 迁移再发布）。
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "coda-telemetry",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "telemetry.codabot.app", "custom_domain": true }],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "coda-telemetry", "database_id": "f9cfa7c6-0700-48bd-b1fa-4a3f27d80939", "migrations_dir": "migrations" }
+  ],
+  // 正常客户端每分钟约 1 次（另加切后台、关闭页面各一次）；同一会话每分钟 20 次、同一出口 IP 每分钟 600 次封顶。
+  "ratelimits": [
+    { "name": "SESSION_LIMIT", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
+    { "name": "IP_LIMIT", "namespace_id": "4102", "simple": { "limit": 600, "period": 60 } }
+  ],
+  // 每天 UTC 19:00（北京时间凌晨 3 点）清理超过保留期的会话。
+  "triggers": { "crons": ["0 19 * * *"] }
+}

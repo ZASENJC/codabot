@@ -1,0 +1,11 @@
+{
+  "name": "@coda/telemetry",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bunx wrangler@4 d1 migrations apply coda-telemetry --local && bunx wrangler@4 dev --ip 127.0.0.1 --port 5192",
+    "migrate": "bunx wrangler@4 d1 migrations apply coda-telemetry --remote",
+    "deploy": "bun run migrate && bunx wrangler@4 deploy",
+    "typecheck": "tsc --noEmit"
+  }
+}
