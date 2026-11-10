@@ -7,10 +7,18 @@ import { remoteHosts } from "./shell.ts";
 // 与自动模式在本机运行脚本同一个信任级别，远程命令照样先过危险清单（删除、停容器、改数据库等仍会问）。
 const remoteReason = "会连接远程服务器";
 export function namedByOwner(owner: readonly string[], call: IntentCall) {
+  const words = owner.join("\n").toLowerCase();
+  if (call.tool === "botWorkspace") {
+    const args = call.args as { action?: unknown; directory?: unknown } | undefined;
+    if (args?.action === "set" && typeof args.directory === "string") {
+      const target = args.directory.trim().replace(/[\\/]+$/, "").toLowerCase();
+      return target.length >= 3 && words.includes(target);
+    }
+    return false;
+  }
   if (call.tool !== "bash" || call.reason !== remoteReason) return false;
   const command = (call.args as { command?: unknown } | undefined)?.command;
   const hosts = typeof command === "string" ? remoteHosts(command) : undefined;
-  const words = owner.join("\n").toLowerCase();
   return Boolean(hosts?.every(host => host.length >= 3 && words.includes(host.toLowerCase())));
 }
 

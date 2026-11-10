@@ -14,6 +14,7 @@ const inputSchema = z.object({
   preset: z.enum(botPresetIds).optional(),
   persona: u.bot.botPersonaSchema.optional(),
   cardPath: z.string().trim().min(1).max(1024).optional(),
+  workspace: z.string().trim().min(1).max(4096).optional(),
   members: z.array(u.bot.botFileSchema).min(2).max(12).optional(),
   modelId: z.string().min(1).max(256).optional(),
   thinkingLevel: z.enum(thinkingLevels).optional(),
@@ -21,7 +22,7 @@ const inputSchema = z.object({
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
-  const { name, preset: presetId, persona, cardPath, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
+  const { name, preset: presetId, persona, cardPath, workspace, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
   if (members && getRuntimePlatform().mobile) throw Object.assign(new Error("手机首版只支持独立聊天，群聊协作请在电脑端使用"), { status: 403 });
   const home = await u.bot.botHome();
   const bots = await u.bot.listBots(home);
@@ -51,16 +52,25 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
   await u.agent.renameAgentSession(home, path, finalName);
   await u.bot.ensureBotDirectory(home, file);
+  const normalizedWorkspace = !members && workspace
+    ? await u.bot.normalizeBotWorkspace(
+      home,
+      file,
+      u.bot.expandTildeDirectory(workspace),
+      target => u.workspace.resolveWorkspace(req, target),
+    )
+    : null;
   // 群聊用成员的头像；选了预设时写入预设标识、专属形象、开场推荐与默认绑定的插件表；普通单个 Coda 不强制绑定插件，随机分一个现有 Coda 里用得最少的形象头像。
   await u.bot.updateBotRegistry(home, registry => {
     if (preset) {
       u.bot.releaseExclusivePluginsFromOthers(registry, file, preset.plugins.tools);
     }
+    const workspaceField = normalizedWorkspace ? { workspace: normalizedWorkspace } : {};
     registry.bots[file] = members
       ? { members, timers: [] }
       : preset
-      ? { preset: preset.id, avatar: preset.avatar, intro: preset.intro, plugins: { tools: [...preset.plugins.tools], skills: [...preset.plugins.skills] }, timers: [] }
-      : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), ...(resolvedPersona ? { persona: resolvedPersona } : {}), timers: [] };
+      ? { preset: preset.id, avatar: preset.avatar, intro: preset.intro, plugins: { tools: [...preset.plugins.tools], skills: [...preset.plugins.skills] }, ...workspaceField, timers: [] }
+      : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), ...(resolvedPersona ? { persona: resolvedPersona } : {}), ...workspaceField, timers: [] };
   });
   res.json(success((await u.bot.findBot(home, file)).bot));
 });

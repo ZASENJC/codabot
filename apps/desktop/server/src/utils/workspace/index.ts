@@ -1,6 +1,6 @@
 import type { Request } from "express";
-import { realpath, stat } from "@coda/file";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { readFile, realpath, stat } from "@coda/file";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import conf from "@/utils/conf";
 import { getMobileLinkConfig, isCloudRelayRequest, isMobileLinkRequest } from "@/utils/mobileLink";
@@ -9,6 +9,23 @@ import { getKnownProjects } from "@/utils/workspace/projects";
 import { assertAppRequest, getAppOrigin } from "@/utils/mcp/control";
 import { getRuntimePlatform } from "@/lib/platform";
 import { isWithin } from "@coda/server-kit/files";
+
+async function boundBotWorkspaces(botHome: string | null): Promise<string[]> {
+  if (!botHome) return [];
+  const raw = await readFile(join(botHome, "bots.json"), "utf8").catch(() => "");
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as { bots?: Record<string, { workspace?: unknown; members?: unknown }> };
+    if (!parsed?.bots || typeof parsed.bots !== "object") return [];
+    return Object.values(parsed.bots).flatMap(item =>
+      item && typeof item === "object" && !item.members && typeof item.workspace === "string" && isAbsolute(item.workspace)
+        ? [item.workspace]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+}
 
 // Coda 的顶层工作区：宿主可通过 CODA_BOT_HOME 指定目录，否则使用用户主目录下的 .coda。
 // 保存所有 Coda 的会话、登记、shared/ 共享目录及各自的 cd-<uuid> 专属文件夹，与 Work 的工程互不相通；访问规则见 resolveWorkspace。
@@ -57,8 +74,9 @@ export async function resolveWorkspace(req: Request, path: string) {
 
   if (isMobileLinkRequest(req)) {
     const primaryDirectory = isCloudRelayRequest(req) ? getCloudRelayConfig().primaryDirectory : "";
+    const botWorkspaces = isCloudRelayRequest(req) ? await boundBotWorkspaces(botHome) : [];
     const relayRoots = isCloudRelayRequest(req)
-      ? [...getKnownProjects().map(item => item.directory), ...(primaryDirectory ? [primaryDirectory] : [])]
+      ? [...getKnownProjects().map(item => item.directory), ...botWorkspaces, ...(primaryDirectory ? [primaryDirectory] : [])]
       : [];
     for (const root of [...getMobileLinkConfig().directories, ...relayRoots]) {
       const offset = relative(root, directory);

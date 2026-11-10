@@ -1,0 +1,343 @@
+import axios from "axios";
+import { ElMessage } from "element-plus";
+import { botSharedDirectory, isBotStoreId } from "@coda/bot";
+import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
+import { writeClipboardText } from "./clipboard";
+import { hostCapabilities } from "./host";
+import useWorkspaceFiles from "./workspaceFiles";
+
+export type DialogFileContext = {
+  directory?: string;
+  workspace?: string;
+  storeId?: string;
+};
+
+export type ResolvedDialogFile = {
+  directory: string;
+  path: string;
+  absolutePath: string;
+  fallbackDirectory?: string;
+  fallbackPath?: string;
+};
+
+export type ParsedMarkdownLink =
+  | { kind: "external"; href: string }
+  | { kind: "local"; path: string }
+  | { kind: "hash"; href: string }
+  | { kind: "unsafe" };
+
+const windowsDrivePattern = /^[A-Za-z]:[\\/]/;
+const unsafeSchemePattern = /^(?:javascript|vbscript|data|blob):/i;
+const externalSchemePattern = /^(?:https?:|mailto:)/i;
+const anySchemePattern = /^[a-z][a-z\d+.-]*:/i;
+
+function separatorOf(baseDirectory: string): "/" | "\\" {
+  return baseDirectory.includes("\\") || windowsDrivePattern.test(baseDirectory) ? "\\" : "/";
+}
+
+function toForwardSlashes(value: string): string {
+  return value.replaceAll("\\", "/");
+}
+
+function trimTrailingSlashes(value: string): string {
+  const forward = toForwardSlashes(value);
+  if (forward === "/") return "/";
+  if (/^[A-Za-z]:\/+$/.test(forward)) return `${forward.slice(0, 2)}/`;
+  return forward.replace(/\/+$/, "");
+}
+
+function formatNativePath(forwardPath: string, referenceDir: string): string {
+  const sep = separatorOf(referenceDir);
+  return sep === "\\" ? forwardPath.replaceAll("/", "\\") : forwardPath;
+}
+
+export function joinNativePath(baseDirectory: string, relativePath: string): string {
+  const cleanBase = trimTrailingSlashes(baseDirectory);
+  const cleanRel = toForwardSlashes(relativePath).replace(/^\/+/, "");
+  if (!cleanRel) return formatNativePath(cleanBase, baseDirectory);
+  const joined = cleanBase.endsWith("/") ? `${cleanBase}${cleanRel}` : `${cleanBase}/${cleanRel}`;
+  return formatNativePath(joined, baseDirectory);
+}
+
+function normalizeRelativeSegments(rawPath: string): string | undefined {
+  const parts = toForwardSlashes(rawPath).split("/");
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!stack.length) return undefined;
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  return stack.length ? stack.join("/") : undefined;
+}
+
+function relativeInsideBase(baseDirectory: string, targetAbsolute: string): string | undefined {
+  const base = trimTrailingSlashes(baseDirectory);
+  const target = trimTrailingSlashes(targetAbsolute);
+  const caseInsensitive = windowsDrivePattern.test(base) || windowsDrivePattern.test(target);
+  const cmpBase = caseInsensitive ? base.toLowerCase() : base;
+  const cmpTarget = caseInsensitive ? target.toLowerCase() : target;
+  if (cmpTarget === cmpBase) return "";
+  const prefix = cmpBase.endsWith("/") ? cmpBase : `${cmpBase}/`;
+  if (!cmpTarget.startsWith(prefix)) return undefined;
+  return target.slice(prefix.length);
+}
+
+function inferUserHome(codaHome?: string): string | undefined {
+  if (!codaHome) return undefined;
+  const normalized = trimTrailingSlashes(codaHome);
+  const matched = /^(.*)\/\.coda$/i.exec(normalized);
+  return matched?.[1] ? formatNativePath(matched[1], codaHome) : undefined;
+}
+
+function decodeUrlComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function parseMarkdownLink(rawUrl: string): ParsedMarkdownLink {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || unsafeSchemePattern.test(trimmed)) return { kind: "unsafe" };
+  if (trimmed.startsWith("#")) return { kind: "hash", href: trimmed };
+  if (trimmed.startsWith("//")) return { kind: "external", href: `https:${trimmed}` };
+  if (externalSchemePattern.test(trimmed)) return { kind: "external", href: trimmed };
+  if (trimmed.toLowerCase().startsWith("file:")) {
+    try {
+      const parsed = new URL(trimmed);
+      let decoded = decodeUrlComponentSafe(parsed.pathname);
+      if (/^\/[A-Za-z]:\//.test(decoded)) decoded = decoded.slice(1);
+      return decoded ? { kind: "local", path: decoded } : { kind: "unsafe" };
+    } catch {
+      return { kind: "unsafe" };
+    }
+  }
+  if (!windowsDrivePattern.test(trimmed) && anySchemePattern.test(trimmed)) {
+    return { kind: "unsafe" };
+  }
+  const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? "";
+  const decoded = decodeUrlComponentSafe(withoutQuery).trim();
+  return decoded ? { kind: "local", path: decoded } : { kind: "unsafe" };
+}
+
+export function resolveDialogFile(rawPath: string, context: DialogFileContext): ResolvedDialogFile | undefined {
+  let target = rawPath.trim();
+  if (!target) return undefined;
+  if (target.toLowerCase().startsWith("file:")) {
+    const parsed = parseMarkdownLink(target);
+    if (parsed.kind !== "local") return undefined;
+    target = parsed.path;
+  }
+  const userHome = inferUserHome(context.directory);
+  if (userHome && (target === "~" || target.startsWith("~/") || target.startsWith("~\\"))) {
+    target = target.length === 1 ? userHome : joinNativePath(userHome, target.slice(2));
+  }
+
+  const isAbsolute = target.startsWith("/") || windowsDrivePattern.test(target);
+  if (isAbsolute) {
+    const forwardAbs = trimTrailingSlashes(target);
+    if (context.workspace) {
+      const rel = relativeInsideBase(context.workspace, forwardAbs);
+      if (rel) {
+        return {
+          directory: context.workspace,
+          path: rel,
+          absolutePath: formatNativePath(forwardAbs, context.workspace),
+        };
+      }
+    }
+    if (context.directory) {
+      const rel = relativeInsideBase(context.directory, forwardAbs);
+      if (rel) {
+        return {
+          directory: context.directory,
+          path: rel,
+          absolutePath: formatNativePath(forwardAbs, context.directory),
+        };
+      }
+    }
+    const slashIndex = forwardAbs.lastIndexOf("/");
+    if (slashIndex <= 0 && !/^[A-Za-z]:\//.test(forwardAbs)) return undefined;
+    const parentForward = slashIndex === 0 ? "/" : /^[A-Za-z]:$/.test(forwardAbs.slice(0, slashIndex)) ? `${forwardAbs.slice(0, slashIndex)}/` : forwardAbs.slice(0, slashIndex);
+    const fileName = forwardAbs.slice(slashIndex + 1);
+    if (!fileName) return undefined;
+    return {
+      directory: formatNativePath(parentForward, target),
+      path: fileName,
+      absolutePath: formatNativePath(forwardAbs, target),
+    };
+  }
+
+  const normalizedInput = toForwardSlashes(target).replace(/^(?:\.\/)+/, "");
+  const siblingMatch = /^\.\.\/(shared|assets|cd-[0-9a-f-]{36})(?:\/(.*))?$/i.exec(normalizedInput);
+  if (siblingMatch && context.directory) {
+    const sub = normalizeRelativeSegments([siblingMatch[1], siblingMatch[2]].filter(Boolean).join("/"));
+    if (!sub) return undefined;
+    return {
+      directory: context.directory,
+      path: sub,
+      absolutePath: joinNativePath(context.directory, sub),
+    };
+  }
+
+  const clean = normalizeRelativeSegments(normalizedInput);
+  if (!clean) return undefined;
+
+  if (!context.storeId) {
+    const base = context.workspace ?? context.directory;
+    if (!base) return undefined;
+    return {
+      directory: base,
+      path: clean,
+      absolutePath: joinNativePath(base, clean),
+    };
+  }
+
+  const first = clean.split("/")[0] ?? "";
+  const isHomeScoped = first === botSharedDirectory || first === "assets" || first === "skill" || first === ".agent" || isBotStoreId(first);
+  const homeRel = isHomeScoped ? clean : `${context.storeId}/${clean}`;
+
+  if (!context.workspace) {
+    if (!context.directory) return undefined;
+    return {
+      directory: context.directory,
+      path: homeRel,
+      absolutePath: joinNativePath(context.directory, homeRel),
+    };
+  }
+
+  if (first === ".agent" || isBotStoreId(first)) {
+    if (!context.directory) return undefined;
+    return {
+      directory: context.directory,
+      path: homeRel,
+      absolutePath: joinNativePath(context.directory, homeRel),
+    };
+  }
+
+  if (context.directory && /^assets\/(?:generated|chat|chatImages)\//i.test(clean)) {
+    return {
+      directory: context.directory,
+      path: homeRel,
+      absolutePath: joinNativePath(context.directory, homeRel),
+      fallbackDirectory: context.workspace,
+      fallbackPath: clean,
+    };
+  }
+
+  return {
+    directory: context.workspace,
+    path: clean,
+    absolutePath: joinNativePath(context.workspace, clean),
+    ...(context.directory ? { fallbackDirectory: context.directory, fallbackPath: homeRel } : {}),
+  };
+}
+
+export function fileDataset(file?: ResolvedDialogFile): Record<string, string | undefined> {
+  if (!file) return {};
+  return {
+    "data-file-dir": file.directory,
+    "data-file-path": file.path,
+    "data-file-abs": file.absolutePath,
+    "data-file-fallback-dir": file.fallbackDirectory,
+    "data-file-fallback-path": file.fallbackPath,
+  };
+}
+
+export function readFileDataset(element: Element | null): ResolvedDialogFile | undefined {
+  const host = element?.closest<HTMLElement>("[data-file-abs]");
+  if (!host) return undefined;
+  const directory = host.dataset.fileDir;
+  const path = host.dataset.filePath;
+  const absolutePath = host.dataset.fileAbs;
+  if (!directory || !path || !absolutePath) return undefined;
+  return {
+    directory,
+    path,
+    absolutePath,
+    fallbackDirectory: host.dataset.fileFallbackDir || undefined,
+    fallbackPath: host.dataset.fileFallbackPath || undefined,
+  };
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return axios.isAxiosError(error) && error.response?.status === 404;
+}
+
+async function resolveExistingTarget(file: ResolvedDialogFile): Promise<{ directory: string; path: string; absolutePath: string }> {
+  if (!file.fallbackDirectory || !file.fallbackPath) return file;
+  try {
+    await useWorkspaceFiles(file.directory).stat(file.path);
+    return file;
+  } catch (error) {
+    if (!isNotFoundError(error)) return file;
+    try {
+      await useWorkspaceFiles(file.fallbackDirectory).stat(file.fallbackPath);
+      return {
+        directory: file.fallbackDirectory,
+        path: file.fallbackPath,
+        absolutePath: joinNativePath(file.fallbackDirectory, file.fallbackPath),
+      };
+    } catch {
+      return file;
+    }
+  }
+}
+
+export async function copyDialogFilePath(file: ResolvedDialogFile): Promise<void> {
+  const resolved = await resolveExistingTarget(file);
+  await writeClipboardText(resolved.absolutePath);
+  ElMessage.success("已复制绝对路径");
+}
+
+export async function revealDialogFile(file: ResolvedDialogFile): Promise<void> {
+  try {
+    await useWorkspaceFiles(file.directory).reveal(file.path);
+  } catch (error) {
+    if (isNotFoundError(error) && file.fallbackDirectory && file.fallbackPath) {
+      await useWorkspaceFiles(file.fallbackDirectory).reveal(file.fallbackPath);
+      return;
+    }
+    throw error;
+  }
+}
+
+export async function openDialogFile(file: ResolvedDialogFile): Promise<void> {
+  if (hostCapabilities.revealFile) {
+    try {
+      await useWorkspaceFiles(file.directory).openFile(file.path);
+      return;
+    } catch (error) {
+      if (isNotFoundError(error) && file.fallbackDirectory && file.fallbackPath) {
+        await useWorkspaceFiles(file.fallbackDirectory).openFile(file.fallbackPath);
+        return;
+      }
+      throw error;
+    }
+  }
+  const target = await resolveExistingTarget(file);
+  const { mimeType } = mentionAssetType(target.path);
+  const handle = useWorkspaceFiles(target.directory).acquireUrl(target.path, mimeType);
+  try {
+    const blobUrl = await handle.url;
+    const anchor = document.createElement("a");
+    anchor.href = blobUrl;
+    anchor.download = target.path.split(/[\\/]/).pop() || "download";
+    anchor.rel = "noopener noreferrer";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    setTimeout(() => handle.release(), 10_000);
+  }
+}
+
+export function workspaceDisplayName(directory?: string): string {
+  if (!directory) return "";
+  return directory.split(/[\\/]/).filter(Boolean).at(-1) || directory;
+}
