@@ -15,12 +15,14 @@ export async function createAgentResources(
   tools: ToolDefinition[],
   settings = SettingsManager.inMemory({ retry: { enabled: false, provider: { maxRetries: 0 } } }),
   instructions = "",
-  promptTemplate?: string,
+  promptTemplate?: string | (() => string),
   promptTools?: () => ToolDefinition[],
   allowedSkills?: () => ReadonlySet<string> | undefined,
 ) {
   const savedPrompt = conf.get("settings", {}).agentSystemPrompt;
-  const systemPrompt = promptTemplate ?? (typeof savedPrompt === "string" ? savedPrompt : undefined);
+  const currentPrompt = () => typeof promptTemplate === "function"
+    ? promptTemplate()
+    : (promptTemplate ?? (typeof savedPrompt === "string" ? savedPrompt : undefined));
   const agentDir = join(cwd, ".agent");
   const { path: agentsPath } = await resolveWorkspacePath(cwd, "AGENTS.md");
   const agentsContent = await readFile(agentsPath, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -52,7 +54,7 @@ export async function createAgentResources(
     // ACT: 技能正文按需读取；每个会话独立创建 loader，避免 SDK 的会话绑定互相覆盖。
     skillsOverride: () => currentSkills().sdk,
     systemPrompt: "",
-    systemPromptOverride: () => [buildSystemPrompt({ systemPrompt, tools: promptTools?.() ?? tools, skills: currentSkills().filtered, platform: getRuntimePlatform().os }), instructions].filter(Boolean).join("\n\n"),
+    systemPromptOverride: () => [buildSystemPrompt({ systemPrompt: currentPrompt(), tools: promptTools?.() ?? tools, skills: currentSkills().filtered, platform: getRuntimePlatform().os }), instructions].filter(Boolean).join("\n\n"),
     appendSystemPrompt: [
       globalAgents.content.trim() ? `## 全局协作规范（AGENTS.md）\n${globalAgents.content}` : "",
       memory.content.trim() ? `## 全局长期记忆\n以下是跨对话保存的偏好与事实，使用前核对适用项目，以用户本轮要求为准。\n<global_memory>\n${memory.content}\n</global_memory>` : "",

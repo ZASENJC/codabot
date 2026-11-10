@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { join } from "node:path";
 import { readFile, writeAtomic } from "@coda/file";
-import { exclusiveBotToolPlugins } from "@coda/bot";
+import { exclusiveBotToolPlugins, getBotPreset, maxPersonaLength } from "@coda/bot";
 import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
 
 // bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
@@ -41,11 +41,15 @@ export const botPluginsSchema = z.strictObject({
 });
 export type BotPlugins = z.infer<typeof botPluginsSchema>;
 
+export const botPersonaSchema = z.string().trim().min(1).max(maxPersonaLength);
+
 const botMetaSchema = z.strictObject({
   // 默认 Coda 的标记：每台设备只有一个，无法删除。
   isDefault: z.literal(true).optional(),
   // 新建单个 Coda 时选的预设 id（见 @coda/bot 的 botPresetIds）；不在这里限制枚举，未知预设回退为普通 Coda。
   preset: z.string().regex(/^[a-z][A-Za-z0-9]{1,39}$/).optional(),
+  // 该 Coda 专属的角色人设（由角色卡导入或对话中设定）；预设 Coda 与群聊主持不使用此字段。
+  persona: botPersonaSchema.optional(),
   // 新建单个 Coda 时随机分到的形象头像 id（见 @coda/bot 的 botAvatarIds）；不在这里校验取值，页面不认识的 id 回退成色块头像。
   avatar: z.string().regex(/^[a-z][A-Za-z0-9]{1,39}$/).optional(),
   intro: introSchema.optional(),
@@ -167,6 +171,27 @@ export function saveBotPlugins(home: string, file: string, plugins: BotPlugins |
     };
     releaseExclusivePluginsFromOthers(registry, file, saved.tools);
     meta.plugins = saved;
+    return saved;
+  });
+}
+
+// 保存单个 Coda 的专属角色人设（传 null 清除并恢复使用全局默认人设）；人设变化时一并清除旧的开场推荐；群聊主持与内置预设 Coda 不使用此字段。
+export function saveBotPersona(home: string, file: string, persona: string | null) {
+  return updateBotRegistry(home, registry => {
+    const meta = registry.bots[file] ??= { timers: [] };
+    if (meta.members) throw Object.assign(new Error("群聊主持不直接设置角色人设，请为群成员分别设置"), { status: 400 });
+    if (meta.preset && getBotPreset(meta.preset)) {
+      throw Object.assign(new Error("内置预设 Coda 的角色人设是固定的，请新建普通 Coda 设置专属人设"), { status: 400 });
+    }
+    const trimmed = persona?.trim() ?? "";
+    if (!trimmed) {
+      if (meta.persona !== undefined && !meta.isDefault) delete meta.intro;
+      delete meta.persona;
+      return undefined;
+    }
+    const saved = botPersonaSchema.parse(trimmed);
+    if (meta.persona !== saved && !meta.isDefault) delete meta.intro;
+    meta.persona = saved;
     return saved;
   });
 }

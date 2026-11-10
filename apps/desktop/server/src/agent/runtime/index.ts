@@ -39,7 +39,7 @@ import { getRuntimePlatform } from "@/lib/platform";
 // isToolAllowed 与 allowedSkills 用于按身份（如单个 Coda 的插件表）过滤可用工具和技能；onBindReload 在插件绑定变更时刷新会话激活工具与提示词；
 // onCompaction 在上下文压缩成功后拿到摘要（例如顺带整理记忆）。
 export type AgentProfile = {
-  systemPrompt: string; tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; toolGroups?: readonly ToolGroup[];
+  systemPrompt: string | (() => string); tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; toolGroups?: readonly ToolGroup[];
   onCompaction?: (summary: string) => void;
   // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
   buildProgressNote?: (steps: number, elapsedMs: number) => string | undefined;

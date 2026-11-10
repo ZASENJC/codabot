@@ -21,10 +21,13 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const controller = new AbortController();
   const abort = () => controller.abort();
   res.once("close", abort);
+  const personaSnapshot = bot.persona;
   try {
-    const intro = await u.bot.generateBotIntro(home, modelId, bot.name, members, controller.signal, delta => send({ type: "text", delta }));
+    const intro = await u.bot.generateBotIntro(home, modelId, bot.name, members, controller.signal, delta => send({ type: "text", delta }), personaSnapshot);
     await u.bot.updateBotRegistry(home, registry => {
-      registry.bots[file] = { ...registry.bots[file] ?? { timers: [] }, intro };
+      const current = registry.bots[file] ?? { timers: [] };
+      if ((current.persona ?? undefined) !== (personaSnapshot ?? undefined)) return;
+      registry.bots[file] = { ...current, intro };
     });
     send({ type: "intro", ...intro });
     send({ type: "done" });

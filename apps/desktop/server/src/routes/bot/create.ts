@@ -1,7 +1,8 @@
 import { Router } from "express";
+import { basename } from "node:path";
 import { z } from "zod";
 import { thinkingLevels } from "@coda/contracts/modelReasoning";
-import { botPresetIds, getBotPreset, pickBotAvatar } from "@coda/bot";
+import { botPresetIds, getBotPreset, maxPersonaLength, parseCharacterCard, pickBotAvatar } from "@coda/bot";
 import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
@@ -11,6 +12,8 @@ import { getRuntimePlatform } from "@/lib/platform";
 const inputSchema = z.object({
   name: z.string().trim().min(1).max(40),
   preset: z.enum(botPresetIds).optional(),
+  persona: u.bot.botPersonaSchema.optional(),
+  cardPath: z.string().trim().min(1).max(1024).optional(),
   members: z.array(u.bot.botFileSchema).min(2).max(12).optional(),
   modelId: z.string().min(1).max(256).optional(),
   thinkingLevel: z.enum(thinkingLevels).optional(),
@@ -18,7 +21,7 @@ const inputSchema = z.object({
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
-  const { name, preset: presetId, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
+  const { name, preset: presetId, persona, cardPath, members, modelId, thinkingLevel } = inputSchema.parse(req.body);
   if (members && getRuntimePlatform().mobile) throw Object.assign(new Error("手机首版只支持独立聊天，群聊协作请在电脑端使用"), { status: 403 });
   const home = await u.bot.botHome();
   const bots = await u.bot.listBots(home);
@@ -34,9 +37,19 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       throw Object.assign(new Error(`「${preset.defaultName}」预设只能创建一个，已存在会话「${existing.name}」`), { status: 409 });
     }
   }
+  let resolvedPersona = !members && !preset ? persona?.trim() : undefined;
+  let finalName = name;
+  if (!members && !preset && cardPath) {
+    const { path: resolvedCardPath, bytes } = await u.bot.resolveCharacterCardFile(home, undefined, cardPath);
+    const parsedCard = await parseCharacterCard(bytes, basename(resolvedCardPath));
+    resolvedPersona = resolvedPersona
+      ? `${parsedCard.persona}\n\n### 补充要求\n${resolvedPersona}`.slice(0, maxPersonaLength).trim()
+      : parsedCard.persona;
+    if (!finalName && parsedCard.name) finalName = parsedCard.name;
+  }
   const { file } = await u.agent.createAgentConversation(home, undefined, modelId ? { modelId, thinkingLevel } : undefined);
   const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
-  await u.agent.renameAgentSession(home, path, name);
+  await u.agent.renameAgentSession(home, path, finalName);
   await u.bot.ensureBotDirectory(home, file);
   // 群聊用成员的头像；选了预设时写入预设标识、专属形象、开场推荐与默认绑定的插件表；普通单个 Coda 不强制绑定插件，随机分一个现有 Coda 里用得最少的形象头像。
   await u.bot.updateBotRegistry(home, registry => {
@@ -47,7 +60,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       ? { members, timers: [] }
       : preset
       ? { preset: preset.id, avatar: preset.avatar, intro: preset.intro, plugins: { tools: [...preset.plugins.tools], skills: [...preset.plugins.skills] }, timers: [] }
-      : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), timers: [] };
+      : { avatar: pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), ...(resolvedPersona ? { persona: resolvedPersona } : {}), timers: [] };
   });
   res.json(success((await u.bot.findBot(home, file)).bot));
 });

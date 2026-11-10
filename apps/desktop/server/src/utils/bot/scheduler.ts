@@ -78,10 +78,11 @@ function registerQqOfficialInboundBridge() {
         isOwner: boolean;
         text: string;
       };
+      trigger?: "mention" | "proactive";
       sendReply: (text: string) => Promise<void>;
     },
   ) => {
-    const { item, sendReply } = event;
+    const { item, trigger = "mention", sendReply } = event;
     const home = await botHome();
     const bots = await listBots(home);
     const singleBots = bots.filter(bot => !bot.members);
@@ -102,12 +103,15 @@ function registerQqOfficialInboundBridge() {
     }
 
     const chatLabel = item.chatType === "c2c" || item.chatType === "private" ? "QQ私聊" : item.chatType === "group" ? "QQ群聊" : "QQ频道";
+    const replyInstruction = trigger === "proactive"
+      ? "这是白名单群里未 @ 你的发言，本次已命中主动回复概率。请像在群里自然插一句嘴那样简短接话（你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。"
+      : "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。";
     const promptContent = [
-      `【收到来自${chatLabel}（${pluginLabel}）的消息（chatType=${item.chatType}, targetId=${item.targetId}, messageId=${item.messageId}）】`,
+      `【收到来自${chatLabel}（${pluginLabel}）的消息（chatType=${item.chatType}, targetId=${item.targetId}, messageId=${item.messageId}, trigger=${trigger}）】`,
       `发送者：${item.senderName}${item.isOwner ? "（主人）" : ""}`,
       `内容：${item.text}`,
       "",
-      "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。",
+      replyInstruction,
     ].join("\n");
 
     let lastError: unknown;

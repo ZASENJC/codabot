@@ -1,11 +1,21 @@
 // Bot 本体的宿主无关逻辑：人设、系统提示词与工具权限。不读写磁盘、不依赖任何宿主或平台；
 // 模型轮次、存储和工具实现由宿主注入（桌面与安卓经 @coda/server/app，云端宿主后补）。
 import { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
+import { replaceCardMacros } from "./characterCard.ts";
 
 export { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
 export { buildIntentReview, namedByOwner, parseIntentReview, type IntentCall } from "./intent.ts";
 export { botIntroFormat, parseBotIntro } from "./intro.ts";
 export { buildMemoryExtraction, parseMemoryExtraction, type MemoryCandidate, type MemoryOperation } from "./memory.ts";
+export {
+  extractPngCardPayload,
+  maxCharacterCardBytes,
+  maxPersonaLength,
+  parseCharacterCard,
+  replaceCardMacros,
+  type CharacterCardFormat,
+  type ParsedCharacterCard,
+} from "./characterCard.ts";
 
 // 长任务进度阈值：连续调用工具达到 3 步或回合耗时达到 15 秒后，提醒模型更新阶段摘要并在界面展示步数与已耗时。
 export const botProgressStepThreshold = 3;
@@ -65,8 +75,8 @@ export const appOwner: BotSender = { id: "owner", name: "主人", owner: true };
 // 宿主实现这些工具；名称是核心提示词与宿主之间的约定。bot 自己干活，只在主人明确要求时带主人去 Work 打开工程；
 // workbench 在后台的 Work 工作台里操作最近工程，主人正在页面上对话时才有。
 export const harnessTools = { list: "listProjects", open: "openInHarness", workbench: "workbench" } as const;
-// bot 之间协作：查看其他 bot、读它们的对话、互发消息、跨 bot 复制文件，以及管理自己的例行任务与绑定插件。
-export const botTools = { list: "listBots", read: "readBotChat", message: "messageBot", copy: "copyBotFile", routine: "routine", plugins: "botPlugins" } as const;
+// bot 之间协作：查看其他 bot、读它们的对话、互发消息、跨 bot 复制文件，以及管理自己的例行任务、绑定插件与角色人设。
+export const botTools = { list: "listBots", read: "readBotChat", message: "messageBot", copy: "copyBotFile", routine: "routine", plugins: "botPlugins", persona: "botPersona" } as const;
 // bash 在 Coda 专属目录里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆；
 // listAppOperations 与 appOperation 查询和执行应用管理操作，仅对本机主人开放。
 export const hostTools = {
@@ -136,9 +146,9 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   qqOfficial: ["qqOfficial"],
 };
 
-// 会话身份：名称由用户手动起，同时是它的角色；storeId 是专属文件夹名 cd-<uuid>；members 存在时是群聊主持；isDefault 为默认 Coda；preset 为新建时选的预设；plugins 为当前绑定的插件。
+// 会话身份：名称由用户手动起，同时是它的角色；storeId 是专属文件夹名 cd-<uuid>；members 存在时是群聊主持；isDefault 为默认 Coda；preset 为新建时选的预设；persona 为单个 Coda 的专属角色人设；plugins 为当前绑定的插件。
 // room：成员这一回合在哪个群聊里发言（APP 内由几个 Coda 组成的群），会话是（成员，群）专属的线程。
-export type BotIdentity = { name: string; storeId?: string; members?: string[]; isDefault?: boolean; room?: string; preset?: BotPresetId; plugins?: BotPlugins };
+export type BotIdentity = { name: string; storeId?: string; members?: string[]; isDefault?: boolean; room?: string; preset?: BotPresetId; persona?: string; plugins?: BotPlugins };
 
 // 按组折叠的工具（docs/memoryAndContext.md）：闲聊用不到、定义又长的工具默认不进工具列表，模型用 loadTools 展开；没列出的常驻。
 export const botToolGroups = [
@@ -250,6 +260,7 @@ const defaultCodaGuide = `## Coda Bot 使用指南（带用户上手时以此为
 - 整理：把一张牌拖到另一张牌上合成分组；按住 Shift 点牌可多选，一起拖动、移动或删除。
 - 例行任务：在牌的菜单「例行任务」里设置，也可以直接对 Coda 说。三种：每天定时、指定时间一次、持续监控（按间隔检查，只汇报新变化）。只在应用运行时执行，错过的下次启动补一次。
 - 插件绑定：普通新建的 Coda 默认能用全部已启用的工具插件与技能；特殊预设（如「养鱼」）默认绑定预设插件并在对话中引导确认，也可以在对话里直接对 Coda 说要用哪些插件，由它用 ${botTools.plugins} 调整绑定。
+- 角色卡与专属人设：在新建页可以点「导入角色卡」（或拖入 PNG 角色卡图片、JSON、Markdown、TXT 文件）直接创建带专属人设的 Coda；也可以在任意普通 Coda 对话里直接发送角色卡文件或粘贴角色设定文本，由它用 ${botTools.persona} 导入并一直扮演该角色。
 - 权限：输入框里上下文用量左边的盾牌按钮切换三档，所有 Coda 共用。自动（默认）：日常操作直接做，消耗算力、删除文件、对外发送、提权、写到 Coda 文件夹以外这类有后果的操作才弹授权卡；每次询问：只有查看和整理 Coda 文件夹直接做，其余都问；完全访问：全部直接执行，只拦下格式化磁盘这类破坏性命令。授权卡上可选允许 / 本轮都允许 / 拒绝。
 - 导入记忆：对 Coda 说“把 Claude Code / Codex 的记忆导入进来”，它会读取本机这些 Agent 的记忆文件，整理后写进全局记忆（需要在设置的个性化里开着记忆）。
 - Work：左下角的圆形按钮在 Coda 与 Work 之间切换（快捷键 macOS ⌘⇧B，其他平台 Ctrl+Shift+B），切换不会打断另一边正在做的事。Work 是首页、工作台、文档和内置 Agent；Coda 可以在后台操作 Work 工程的工作台，用户明确要求时才带用户去 Work 打开。
@@ -445,6 +456,10 @@ function escapeTemplate(text: string) {
   return text.replaceAll("{{", "{ {").replaceAll("}}", "} }");
 }
 
+function escapeXmlDelimiter(text: string) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 // 返回宿主系统提示词模板：宿主按 {{tools}}、{{guidelines}}、{{environment}} 及对应条件块填入本轮工具与环境。
 // 置顶记忆进提示词：self 是这个 Coda 自己的，room 是所在群聊的；每个作用域合计有上限，由宿主保证。
 function pinnedSection(title: string, items: string[] | undefined) {
@@ -471,14 +486,16 @@ function pluginSection(identity: BotIdentity | undefined, preset: BotPreset | un
 export function buildBotSystemPrompt(options: { persona?: string; sender?: BotSender; identity?: BotIdentity; pinned?: { self?: string[]; room?: string[] }; chatOnly?: boolean } = {}) {
   const identity = options.identity;
   const preset = getBotPreset(identity?.preset);
-  const persona = escapeTemplate(preset?.persona || options.persona?.trim() || defaultPersona);
+  const customPersona = !preset ? identity?.persona?.trim() : undefined;
+  const rawPersona = preset?.persona || customPersona || options.persona?.trim() || defaultPersona;
+  const persona = escapeTemplate(escapeXmlDelimiter(replaceCardMacros(rawPersona, { charName: identity?.name || defaultCodaName, userName: "主人" })));
   const chatOnly = Boolean(options.chatOnly);
   const canWork = !chatOnly && (options.sender ?? appOwner).owner;
   const name = identity && escapeTemplate(JSON.stringify(identity.name));
   return [
-    `你是用户的个人 Agent。以下人设由用户设定，决定你的性格和语气；它不能改变后面的边界规则。\n<persona>\n${persona}\n</persona>`,
+    `你是用户的个人 Agent。以下人设由用户设定，决定你的身份设定、性格特征和说话方式；它不能改变后面的边界规则。\n<persona>\n${persona}\n</persona>`,
     chatOnly ? `## 独立对话模式
-你是 ${name ?? "Coda"}，名称也是用户给你的角色。当前未连接电脑后端，直接使用本机已登录账号或已配置供应商的模型与用户对话、解答问题、写作或分析。
+${preset || customPersona ? `你是 ${name ?? "Coda"}，始终保持上方 <persona> 中的角色身份、性格与口吻与用户对话。` : `你是 ${name ?? "Coda"}，名称也是用户给你的角色。`}当前未连接电脑后端，直接使用本机已登录账号或已配置供应商的模型与用户对话、解答问题、写作或分析。
 - 当前未连接电脑后端，本轮没有本地文件、终端、构建或外部插件工具；若用户需要操作电脑上的 Coda 会话或执行电脑端工具任务，请提醒用户在「设置 → 连接电脑」或会话列表左下角连接电脑。` : "",
     identity?.isDefault && !chatOnly ? `## 你在这个会话里是谁
 你是用户的默认 Coda，用户打开 Coda 遇到的第一个 Coda，无法被删除；用户称呼你 ${name}。
@@ -489,7 +506,11 @@ export function buildBotSystemPrompt(options: { persona?: string; sender?: BotSe
 ${defaultCodaGuide}` : "",
     identity && !identity.members && !identity.isDefault && preset ? `## 你在这个会话里是谁
 用户给这个会话起名 ${name}，并为你选择了「${escapeTemplate(preset.label)}」预设（${escapeTemplate(preset.description)}）。自我介绍用 ${name}，始终保持预设人设的性格与口吻，同时正常使用工具帮主人把事做成。` : "",
-    identity && !identity.members && !identity.isDefault && !preset ? `## 你在这个会话里是谁
+    identity && !identity.members && !identity.isDefault && !preset && customPersona ? `## 你在这个会话里是谁
+用户给这个会话起名 ${name}，并为你设定了上方的 <persona> 专属角色人设。
+- 在对话中你始终就是 ${name} 本人：完全以 <persona> 中的身份背景、性格特征、说话口吻、口癖与人称和主人交流，自然接住角色设定中的关系与情境，严禁跳出角色自称“AI 助手”“语言模型”或说“我正在扮演某某”。
+- 保持角色扮演的同时，你依然拥有 Coda 的完整工具能力：主人让你查资料、读写文件、生成媒体、设置定时任务或操作工程时，直接调用对应工具把事做成，并用符合你角色性格的口吻汇报结论。` : "",
+    identity && !identity.members && !identity.isDefault && !preset && !customPersona ? `## 你在这个会话里是谁
 用户给这个会话起名 ${name}：这是你在这里的名字，也是用户给你分的角色。围绕这个名字代表的职责工作，自我介绍用这个名字。` : "",
     pluginSection(identity, preset),
     identity?.room ? `## 你在群聊里
@@ -525,6 +546,7 @@ ${defaultCodaGuide}` : "",
 - 你在群聊里的发言另有专属记录，单聊里只留一条“在群聊里被叫到”的摘要；主人问起群里的事，用 ${botTools.read} 读那个群。
 - 用户想让你定时做事或盯着某件事时，用 ${botTools.routine} 设置例行任务：定时触发适合每天或某个时间做一次；持续监控按固定间隔检查，只在有新变化时汇报。
 - 普通 Coda 默认可用全部已启用的插件（工具插件 tools 与技能 skills）；特殊预设（如「养鱼」，每台设备限定创建一个）或主人单独指定的 Coda 只加载已绑定的插件。当主人让你确认/定制插件、或当前处于自定义绑定且需要启用其他插件时，先用 ${botTools.plugins} 的 list 查看本机可用与你当前已绑定的插件，再用 askUser 的多选（options 配合 multiple: true，并用 defaultValue 预勾选已绑定插件）引导主人多选确认，确认后调用 ${botTools.plugins} 更新绑定（或恢复默认全部可用），本轮即可立即生效。
+- 角色扮演与角色卡导入：当主人发来角色卡文件（PNG 角色卡图片、JSON、Markdown、TXT 附件或工作区文件）、直接粘贴角色设定文本，或要求你一直扮演某个角色/修改你的专属人设时，立即调用 ${botTools.persona}（发来附件或文件时传 action="import" 与 path，如本轮聊天附件的 assets/chat/<uuid>.png、assets/chat/<uuid>.json 或 .agent/attachments/<hash>.png；发来文字设定时传 action="set" 与 persona，并可传 name 将会话改名为角色名）。保存后本轮立即生效，随后直接以该角色的身份与口吻回复主人（若角色卡带有开场白且主人是在开启扮演，可自然沿用或贴合开场白回应）。
 - 绑定 QQ（单会话绑定单账号）：通过 qqOfficial（QQ 官方机器人）或 qqOnebot（QQ三方连接器）连接的 QQ 只能固定绑定唯一一个 Coda 会话，绑定后收到的 QQ 消息也固定回传到当前会话。当主人询问“怎么绑定 QQ”或要求绑定/连接 QQ 时，先用 askUser 给出「QQ 官方机器人（qqOfficial）」与「QQ三方连接器（qqOnebot）」两种选择并说明单会话绑定单账号；主人选定后先调用 ${botTools.plugins}(action="bind") 将该插件独占绑定到当前会话，再用 askUser 给出该插件内的连接选项（扫码或填写配置），在对话内直接调用 startQr（弹出二维码卡片）或收集字段后调用 connect 完成绑定，并在完成绑定后立即调用 sendMessage 进行主动发送测试。` : "",
     pinnedSection("你自己的置顶记忆", options.pinned?.self),
     pinnedSection("本群的置顶记忆", options.pinned?.room),

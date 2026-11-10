@@ -32,6 +32,7 @@ export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
 export { createWorkbenchBridge, finishWorkbenchCall } from "@/utils/bot/workbench";
+export { applyBotPersona, resolveCharacterCardFile } from "@/utils/bot/collab";
 export * from "@/utils/bot/registry";
 export { removeGroupThreads } from "@/utils/bot/groupThread";
 export { runDirectTalk } from "@/utils/bot/directTalk";
@@ -113,7 +114,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
   if (getRuntimePlatform().mobile) {
     const [{ bot }, persona] = await Promise.all([findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file)]);
     return {
-      systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, isDefault: bot.isDefault }, chatOnly: true }),
+      systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona }, chatOnly: true }),
       tools: [],
     };
   }
@@ -164,6 +165,8 @@ export async function createBotProfile(home: string, file: string, options: BotR
       .flatMap(other => (other.plugins?.tools ?? []).filter(name => exclusiveSet.has(name))),
   );
   let boundPlugins: BotPlugins | undefined = bot.plugins;
+  let currentName = bot.name;
+  let currentPersona: string | undefined = bot.persona;
   let reloadSession: ((expandTools?: readonly string[]) => Promise<void>) | undefined;
   const isToolAllowed = (tool: { name: string }) => {
     const pluginName = pluginByToolName.get(tool.name);
@@ -195,6 +198,11 @@ export async function createBotProfile(home: string, file: string, options: BotR
           : undefined;
         await reloadSession?.(expandTools);
       },
+      onPersonaChange: async next => {
+        currentName = next.name;
+        currentPersona = next.persona;
+        await reloadSession?.();
+      },
     }),
   ];
   const memory = botMemory(bot, bots, options);
@@ -215,7 +223,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     onCompaction: isMemoryEnabled() && !options.relay ? summary => {
       extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
     } : undefined,
-    systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, storeId, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, plugins: bot.plugins }, pinned }),
+    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: currentName, storeId, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned }),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。

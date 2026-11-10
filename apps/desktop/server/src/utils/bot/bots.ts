@@ -7,7 +7,7 @@ import { botFileSchema, readBotRegistry, type BotIntro, type BotPlugins, type Bo
 
 export type BotSummary = {
   file: string; storeId: string; name: string; modified: string; preview: string; running: boolean;
-  intro?: BotIntro; members?: string[]; timers: BotTimer[]; isDefault?: true; avatar?: string; preset?: BotPresetId; plugins?: BotPlugins;
+  intro?: BotIntro; members?: string[]; timers: BotTimer[]; isDefault?: true; avatar?: string; preset?: BotPresetId; persona?: string; plugins?: BotPlugins;
 };
 type SessionSummary = { name: string; preview: string; child: boolean };
 
@@ -68,9 +68,11 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     if (!info || !summary || summary.child) continue;
     const meta = registry.bots[file];
     const preset = getBotPreset(meta?.preset);
+    const active = getActiveAgentSession(path);
+    const activeName = active?.history.getSessionName()?.trim();
     bots.push({
-      file, storeId: botStoreId(file), name: summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(getActiveAgentSession(path)),
-      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: preset?.avatar ?? meta?.avatar, preset: preset?.id, plugins: meta?.members ? undefined : meta?.plugins,
+      file, storeId: botStoreId(file), name: activeName || summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(active),
+      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: preset?.avatar ?? meta?.avatar, preset: preset?.id, persona: meta?.members || preset ? undefined : meta?.persona, plugins: meta?.members ? undefined : meta?.plugins,
     });
   }
   return bots.sort((left, right) => right.modified.localeCompare(left.modified));

@@ -1,12 +1,34 @@
 import { z } from "zod";
 import { basename, dirname, join, relative } from "node:path";
-import { mkdir } from "@coda/file";
+import { mkdir, readFile, stat } from "@coda/file";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
-import { botSharedDirectory, botTools, builtinToolPlugins, coreBotToolPlugins, getBotPreset, summarizeBotProgress } from "@coda/bot";
-import { getAgentSession, loadAgentSkills, type AgentRelay } from "@/agent";
+import {
+  botSharedDirectory,
+  botStoreIdPattern,
+  botTools,
+  builtinToolPlugins,
+  coreBotToolPlugins,
+  getBotPreset,
+  maxCharacterCardBytes,
+  maxPersonaLength,
+  parseCharacterCard,
+  summarizeBotProgress,
+} from "@coda/bot";
+import { getAgentSession, loadAgentSkills, renameAgentSession, type AgentRelay } from "@/agent";
 import { listBots, type BotSummary } from "@/utils/bot/bots";
-import { botFileSchema, botPluginNameSchema, removeBotTimer, saveBotPlugins, saveBotTimer, scheduleSchema, timerSchema, type BotPlugins } from "@/utils/bot/registry";
+import {
+  botFileSchema,
+  botPersonaSchema,
+  botPluginNameSchema,
+  removeBotTimer,
+  saveBotPersona,
+  saveBotPlugins,
+  saveBotTimer,
+  scheduleSchema,
+  timerSchema,
+  type BotPlugins,
+} from "@/utils/bot/registry";
 import { copyWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
 import { listTools } from "@/utils/plugins/tools";
 
@@ -21,6 +43,8 @@ export type BotCollabOptions = {
   runBot(file: string, relay: AgentRelay, signal: AbortSignal | undefined, onEvent: (event: AgentEvent) => void): Promise<{ text: string }>;
   // 更新当前 bot 的插件绑定后刷新本轮会话的工具与技能。
   onPluginsChange?(plugins: BotPlugins | undefined, activeToolPlugins?: readonly string[]): Promise<void>;
+  // 更新当前 bot 的角色人设或名称后刷新本轮会话的系统提示词。
+  onPersonaChange?(next: { name: string; persona: string | undefined }): Promise<void>;
 };
 
 const maxDepth = 3;
@@ -52,6 +76,106 @@ const pluginsSchema = z.strictObject({
   tools: z.array(botPluginNameSchema).max(200).optional().describe("工具插件名列表，取自 list 返回的 available.tools[].name（如 webSearch、webFetch、browser、mediaGeneration、ffmpeg、assetOperator、skillOperator）"),
   skills: z.array(botPluginNameSchema).max(200).optional().describe("技能名列表，取自 list 返回的 available.skills[].name"),
 });
+const personaSchema = z.strictObject({
+  action: z.enum(["get", "set", "import", "reset"]).describe("get 查看当前 Coda 的角色人设；set 直接设置或修改角色人设文本；import 从角色卡文件（支持 PNG 角色卡图片、JSON V1/V2/V3、Markdown、TXT）解析并导入人设；reset 清除当前 Coda 的专属人设，恢复使用全局默认人设"),
+  path: z.string().trim().min(1).max(1024).optional().describe("import 时的角色卡文件路径：支持本轮聊天附件路径（如 assets/chat/<uuid>.png、assets/chat/<uuid>.json）、图片缓存路径（.agent/attachments/<hash>.png）或当前 Coda 专属目录 / shared 下的相对路径"),
+  persona: botPersonaSchema.optional().describe("set 时的完整角色设定文本；import 时若同时提供则作为补充设定追加在角色卡末尾"),
+  name: z.string().trim().min(1).max(40).optional().describe("可选：同时将当前 Coda 改名为指定的角色名称（1–40 字）"),
+  renameToCard: z.boolean().optional().describe("import 时若未显式传 name，是否自动将当前 Coda 改名为角色卡中的角色名称（默认 true，默认 Coda 除外）"),
+});
+
+export async function resolveCharacterCardFile(home: string, storeId: string | undefined, rawPath: string) {
+  const normalized = rawPath.trim().replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/^(?:\.\.\/)+/, "");
+  if (!normalized) throw Object.assign(new Error("请指定有效的角色卡文件路径"), { status: 400 });
+  const firstSegment = normalized.split("/")[0] ?? "";
+  const isHomeRelative =
+    normalized.startsWith("assets/")
+    || normalized.startsWith(`${botSharedDirectory}/`)
+    || normalized.startsWith(".agent/attachments/")
+    || botStoreIdPattern.test(firstSegment);
+
+  let resolvedPath: string | undefined;
+  if (!isHomeRelative && storeId) {
+    const candidate = (await resolveWorkspacePath(join(home, storeId), normalized)).path;
+    const info = await stat(candidate).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return undefined;
+      throw err;
+    });
+    if (info?.isFile()) resolvedPath = candidate;
+  }
+  if (!resolvedPath) {
+    resolvedPath = (await resolveWorkspacePath(home, normalized)).path;
+  }
+  const info = await stat(resolvedPath).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") throw Object.assign(new Error(`找不到角色卡文件：${rawPath}`), { status: 404 });
+    throw err;
+  });
+  if (!info.isFile()) throw Object.assign(new Error("角色卡路径必须是普通文件"), { status: 400 });
+  if (info.size > maxCharacterCardBytes) throw Object.assign(new Error("角色卡文件不能超过 20MB"), { status: 413 });
+  const bytes = await readFile(resolvedPath);
+  return { path: resolvedPath, bytes: new Uint8Array(bytes) };
+}
+
+export async function applyBotPersona(
+  home: string,
+  bot: BotSummary,
+  input: {
+    action: "set" | "import" | "reset";
+    path?: string;
+    persona?: string;
+    name?: string;
+    renameToCard?: boolean;
+  },
+) {
+  if (bot.members) throw Object.assign(new Error("群聊主持不直接设置角色人设，请为群成员分别设置"), { status: 400 });
+  if (bot.preset && getBotPreset(bot.preset)) {
+    throw Object.assign(new Error("内置预设 Coda 的角色人设是固定的，请新建普通 Coda 设置专属人设"), { status: 400 });
+  }
+  const commitPersonaAndName = async (nextPersona: string | null, targetName: string | undefined) => {
+    const validatedPersona = nextPersona?.trim() ? botPersonaSchema.parse(nextPersona.trim()) : null;
+    const trimmedName = targetName?.trim().slice(0, 40);
+    let nextName = bot.name;
+    let renamed = false;
+    const { path: sessionPath } = await resolveWorkspacePath(home, `.agent/sessions/${bot.file}`);
+    if (trimmedName && trimmedName !== bot.name) {
+      const res = await renameAgentSession(home, sessionPath, trimmedName);
+      nextName = res.name;
+      renamed = true;
+    }
+    try {
+      const saved = await saveBotPersona(home, bot.file, validatedPersona);
+      return { nextName, saved };
+    } catch (error) {
+      if (renamed) await renameAgentSession(home, sessionPath, bot.name).catch(() => {});
+      throw error;
+    }
+  };
+  if (input.action === "reset") {
+    const { nextName } = await commitPersonaAndName(null, input.name);
+    return { action: "reset" as const, name: nextName, persona: null };
+  }
+  if (input.action === "set") {
+    if (!input.persona?.trim()) throw Object.assign(new Error("设置角色人设需要提供 persona 内容"), { status: 400 });
+    const { nextName, saved } = await commitPersonaAndName(input.persona, input.name);
+    return { action: "set" as const, name: nextName, persona: saved ?? null };
+  }
+  if (!input.path?.trim()) throw Object.assign(new Error("导入角色卡需要提供 path 文件路径"), { status: 400 });
+  const { path: cardPath, bytes } = await resolveCharacterCardFile(home, bot.storeId, input.path);
+  const parsed = await parseCharacterCard(bytes, basename(cardPath));
+  const combined = input.persona?.trim()
+    ? `${parsed.persona}\n\n### 补充要求\n${input.persona.trim()}`.slice(0, maxPersonaLength).trim()
+    : parsed.persona;
+  const targetName = input.name?.trim() || (input.renameToCard !== false && !bot.isDefault ? parsed.name : undefined);
+  const { nextName, saved } = await commitPersonaAndName(combined, targetName);
+  return {
+    action: "import" as const,
+    format: parsed.format,
+    name: nextName,
+    cardName: parsed.name ?? null,
+    persona: saved ?? null,
+    greeting: parsed.greeting ?? null,
+  };
+}
 
 function result<T extends object>(details: T) {
   return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
@@ -95,11 +219,12 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
       async execute() {
         const all = await listBots(options.home);
         const bots = all.filter(bot => bot.file !== self.file);
-        // 默认 Coda 还能看到群聊成员、例行任务和插件绑定，对其他 Coda 的安排有全貌。
+        // 默认 Coda 还能看到群聊成员、例行任务、插件绑定与专属人设状态，对其他 Coda 的安排有全貌。
         const overview = (bot: BotSummary) => self.isDefault ? {
           members: bot.members && all.filter(item => bot.members!.includes(item.file)).map(item => item.name),
           routines: bot.timers.map(timer => ({ title: timer.title, schedule: timer.schedule, enabled: timer.enabled, lastRunAt: timer.lastRunAt })),
           plugins: bot.plugins ?? "all",
+          persona: bot.preset ?? (bot.persona ? "custom" : "default"),
         } : {};
         return result({ bots: bots.map(bot => ({
           name: bot.name, file: bot.file, storeId: bot.storeId, group: Boolean(bot.members), preview: bot.preview, modified: bot.modified, running: bot.running, ...overview(bot),
@@ -342,6 +467,37 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           bound: saved,
           note: "注意：qqOnebot 与 qqOfficial 为单会话独占插件，绑定到当前会话后会自动从其他 Coda 会话解绑，收到的 QQ 消息也将固定回传到当前会话。",
         });
+      },
+    }, {
+      name: botTools.persona,
+      label: "角色人设",
+      description: "查看、设置或从角色卡文件（PNG 角色卡图片、JSON V1/V2/V3、Markdown、TXT）导入你自己的专属角色人设，并可将你的名称改为角色名。保存后本轮立即生效，之后每次对话都会一直扮演该角色。",
+      promptSnippet: "导入角色卡或设置当前 Coda 的专属角色人设。",
+      parameters: parameters(personaSchema),
+      executionMode: "sequential" as const,
+      async execute(_id: string, params: unknown) {
+        const args = personaSchema.parse(params);
+        const bot = await findBot(options, self.file);
+        if (args.action === "get") {
+          const preset = getBotPreset(bot.preset);
+          return result({
+            name: bot.name,
+            mode: preset ? "preset" : bot.persona ? "custom" : "global",
+            preset: preset?.id ?? null,
+            persona: preset ? preset.persona : (bot.persona ?? null),
+          });
+        }
+        const outcome = await applyBotPersona(options.home, bot, {
+          action: args.action,
+          path: args.path,
+          persona: args.persona,
+          name: args.name,
+          renameToCard: args.renameToCard,
+        });
+        self.name = outcome.name;
+        self.persona = outcome.persona ?? undefined;
+        await options.onPersonaChange?.({ name: outcome.name, persona: outcome.persona ?? undefined });
+        return result(outcome);
       },
     }]),
   ];

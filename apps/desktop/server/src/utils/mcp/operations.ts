@@ -160,6 +160,21 @@ export const appOperations: {
   {
     name: "renameAgentSession", description: "修改内置 Agent 对话名称；directory 由当前工作区或 target.directory 注入。", method: "PATCH", path: "/api/agent/rename", readOnly: false, parameters: z.strictObject({ directory, sessionFile, name: z.string().trim().min(1).max(80) }),
   },
+  {
+    name: "saveBotPersona",
+    description: "设置、从角色卡文件（PNG/JSON/MD/TXT）导入或重置指定 Coda 会话的专属角色人设，可选同步修改会话名称。",
+    method: "POST",
+    path: "/api/bot/persona/save",
+    readOnly: false,
+    parameters: z.strictObject({
+      file: sessionFile,
+      action: z.enum(["set", "import", "reset"]).optional(),
+      path: z.string().trim().min(1).max(1024).optional(),
+      persona: z.string().trim().min(1).max(20000).nullable().optional(),
+      name: z.string().trim().min(1).max(40).optional(),
+      renameToCard: z.boolean().optional(),
+    }),
+  },
 ];
 
 export function isReadOnlyAppOperation(name: string): boolean {

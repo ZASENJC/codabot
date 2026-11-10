@@ -19,6 +19,8 @@ export type BotSummary = {
   isDefault?: boolean;
   // 新建单个 Coda 时选的预设 id（见 @coda/bot 的 botPresetIds）。
   preset?: BotPresetId;
+  // 单个 Coda 的专属角色人设（由角色卡导入或对话内设定）。
+  persona?: string;
   // 新建单个 Coda 时随机分到的形象头像 id；老的 Coda 没有，仍是色块头像。
   avatar?: string;
 };
