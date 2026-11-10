@@ -11,8 +11,8 @@ const exists = (path: string) => stat(path).then(() => true, (error: NodeJS.Errn
   throw error;
 });
 
-// 默认 Coda：每台设备唯一，首次使用时创建，无法删除（remove 接口拒绝）；固定开场白不存登记，由列表按 @coda/bot 的最新内容返回。
-// 登记里带 isDefault 标记；会话文件被外部删掉时按固定名称与开场白重建，原登记与分组位置一并清除。
+// 默认 Coda：每台设备唯一，首次使用时创建，无法删除（remove 接口拒绝）；默认绑定 @coda/bot 的角色原始设计（defaultCodaPersona）与固定开场推荐（defaultCodaIntro），不重复存进登记，已有设备无需迁移即自动生效。
+// 登记里带 isDefault 标记；会话文件被外部删掉时按固定名称与默认设定重建，原登记与分组位置一并清除。
 // 常规路径只读登记并查一次会话文件，不写盘；列表每 4 秒轮询一次，不能每次都改写 bots.json。
 export async function ensureDefaultBot(home: string) {
   const known = defaultFile(await readBotRegistry(home));

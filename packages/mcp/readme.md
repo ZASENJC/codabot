@@ -116,7 +116,7 @@ URI 结构为 `coda://skills/<技能名称编码>/<技能内文件路径分段�
 
 | 能力 | 调用方式 |
 | --- | --- |
-| 应用管理 | `listAppOperations` 使用 `{ "args": {} }` 查询当前 34 项管理操作（含 `readOnly` 标记），或 `{ "args": { "name": "操作名" } }` 查询单项描述和 schema；随后 `appOperation` 使用 `{ "args": { "name": "操作名", "parameters": {} } }` 执行。覆盖节点、工具、技能、团队、素材库和 Agent 历史；与 Coda 及内置 Agent 共用同一实现。 |
+| 应用管理 | `listAppOperations` 使用 `{ "args": {} }` 查询当前 36 项管理操作（含 `readOnly` 标记），或 `{ "args": { "name": "操作名" } }` 查询单项描述和 schema；随后 `appOperation` 使用 `{ "args": { "name": "操作名", "parameters": {} } }` 执行。覆盖节点、工具、技能、团队、素材库和 Agent/Coda 会话管理；与 Coda 及内置 Agent 共用同一实现。 |
 | 会话管理 | 通过 `appOperation` 调用对应操作，工作目录由 `target.directory` 或指定页面的工作区注入，不在 `parameters` 中另填目录。 |
 | 调用团队 | `runTeam` 支持调用已安装的本地多成员团队或远端 A2A 团队，提供 `{ "team": "团队名", "task": "任务描述" }` 或 `tasks` 数组；与 Coda 及内置 Agent 共用同一实现。 |
 | 委托内置 Agent | 按用户请求调用 `runAgent`，`args` 提供 `modelId`、`prompt`，可选 `sessionFile` 继续已有对话；等待本轮完成后返回回复及对话文件。调用会使用当前站点模型。 |

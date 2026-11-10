@@ -197,7 +197,7 @@ async function start() {
         (() => {
           function openExternal(url) {
             const target = new URL(url, document.baseURI);
-            if (!["http:", "https:"].includes(target.protocol)) return false;
+            if (!["http:", "https:", "mailto:"].includes(target.protocol)) return false;
             if (window === window.top && target.origin === window.location.origin) return false;
             window.__electrobunSendToHost({ type: "openExternal", url: target.href });
             return true;
@@ -231,7 +231,7 @@ async function start() {
       const url = typeof detail === "string" ? detail : detail && typeof detail === "object" && "url" in detail ? detail.url : undefined;
       if (typeof url !== "string" || !URL.canParse(url)) return;
       const target = new URL(url);
-      if (target.protocol !== "http:" && target.protocol !== "https:") return;
+      if (target.protocol !== "http:" && target.protocol !== "https:" && target.protocol !== "mailto:") return;
       if (target.hostname === "challenges.cloudflare.com") return;
       if (localNavigationOrigins.has(target.origin)) return;
       const current = new URL(mainWindow.webview.url!);
@@ -300,6 +300,7 @@ async function start() {
       openUrl,
       activateWindow,
       showItemInFolder: Utils.showItemInFolder,
+      openPath: Utils.openPath,
       readClipboardText: Utils.clipboardReadText,
       readClipboardImage: Utils.clipboardReadImage,
       writeClipboardImage: Utils.clipboardWriteImage,

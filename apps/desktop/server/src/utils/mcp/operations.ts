@@ -175,6 +175,17 @@ export const appOperations: {
       renameToCard: z.boolean().optional(),
     }),
   },
+  {
+    name: "saveBotWorkspace",
+    description: "设定绑定或解除指定单个 Coda 会话的默认文件夹工作区（directory 为 null 或空字符串时解除绑定，恢复默认 ~/.coda/cd-<uuid>）。",
+    method: "POST",
+    path: "/api/bot/workspace/save",
+    readOnly: false,
+    parameters: z.strictObject({
+      file: sessionFile,
+      directory: z.string().trim().max(4096).nullable().optional(),
+    }),
+  },
 ];
 
 export function isReadOnlyAppOperation(name: string): boolean {

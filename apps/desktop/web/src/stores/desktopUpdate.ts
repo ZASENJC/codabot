@@ -17,24 +17,35 @@ export const hasDesktopUpdate = computed(() => desktopUpdateSnapshot.value?.chan
   && !!(desktopUpdateSnapshot.value?.updateAvailable || desktopUpdateSnapshot.value?.updateReady));
 
 watch(desktopUpdateKey, () => {
+  lastUpdateCheckAt = 0;
+  lastCheckSucceeded = false;
   if (desktopUpdateSnapshot.value) desktopUpdateSnapshot.value = {
     ...desktopUpdateSnapshot.value, latestVersion: "", latestHash: "", error: "", updateAvailable: false, updateReady: false, updateProgress: undefined,
   };
   desktopUpdateError.value = "";
 }, { flush: "sync" });
 
+const updateCheckIntervalMs = 30 * 60 * 1000;
+const updateCheckTickMs = 5 * 60 * 1000;
+const updateRetryCooldownMs = 60 * 1000;
+
 let pendingUpdate: Promise<updateSnapshot> | undefined;
 let updateController: AbortController | undefined;
+let silentCheck = false;
+let lastUpdateCheckAt = 0;
+let lastCheckSucceeded = false;
 
 function getUpdateError(error: unknown) {
   return axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : String(error);
 }
 
-function publishUpdate(snapshot: updateSnapshot, source: string) {
+function publishUpdate(snapshot: updateSnapshot, source: string, silent = false) {
   desktopUpdateSnapshot.value = desktopUpdateKey.value === source ? snapshot : {
     ...snapshot, latestVersion: "", latestHash: "", error: snapshot.installFailure?.message || "", updateAvailable: false, updateReady: false, updateProgress: undefined,
   };
-  desktopUpdateError.value = desktopUpdateSnapshot.value.error;
+  if (!silent || !desktopUpdateSnapshot.value.error || desktopUpdateSnapshot.value.installFailure) {
+    desktopUpdateError.value = desktopUpdateSnapshot.value.error;
+  }
   return snapshot;
 }
 
@@ -47,12 +58,12 @@ function waitForUpdateRead(signal: AbortSignal) {
   });
 }
 
-async function readUpdate(source: string, signal: AbortSignal, attempts = 3, timeout = 10000): Promise<updateSnapshot> {
+async function readUpdate(source: string, signal: AbortSignal, attempts = 3, timeout = 10000, silent = false): Promise<updateSnapshot> {
   for (let attempt = 1; ; attempt++) {
     try {
       const { data } = await axios.get<{ data: updateSnapshot }>("/api/desktop/update", { signal, timeout });
       signal.throwIfAborted();
-      return publishUpdate(data.data, source);
+      return publishUpdate(data.data, source, silent);
     } catch (error) {
       if (signal.aborted || attempt >= attempts) throw error;
       await waitForUpdateRead(signal);
@@ -88,8 +99,8 @@ export function stopDesktopUpdateObservation() {
   updateController?.abort();
 }
 
-export function checkDesktopUpdate(readFirst = false) {
-  return runDesktopUpdate("check", readFirst);
+export function checkDesktopUpdate(readFirst = false, silent = false) {
+  return runDesktopUpdate("check", readFirst, silent);
 }
 
 export async function downloadAndApplyDesktopUpdate() {
@@ -97,19 +108,66 @@ export async function downloadAndApplyDesktopUpdate() {
   if (desktopUpdateSnapshot.value?.updateReady) await runDesktopUpdate("apply");
 }
 
-export function runDesktopUpdate(nextAction: NonNullable<typeof desktopUpdateAction.value>, readFirst = false) {
+// ACT: 关窗只隐藏窗口不销毁页面；运行期间每 30 分钟及唤醒聚焦、联网恢复时静默复查，已下载待重启包时不再重查以免断网冲掉就绪状态。
+export function startDesktopUpdateAutoCheck() {
+  const runSilentCheck = (readFirst = false) => {
+    if (isRemoteConnection || pendingUpdate) return;
+    if (navigator.onLine === false) {
+      if (readFirst && !desktopUpdateSnapshot.value) void runDesktopUpdate("read", false, true).catch(() => {});
+      return;
+    }
+    const snapshot = desktopUpdateSnapshot.value;
+    if (snapshot && (snapshot.channel === "dev" || snapshot.updating || snapshot.updateReady || snapshot.installFailure)) return;
+    void checkDesktopUpdate(readFirst, true).catch(() => {});
+  };
+  const checkIfDue = () => {
+    const interval = lastCheckSucceeded ? updateCheckIntervalMs : updateRetryCooldownMs;
+    if (Date.now() - lastUpdateCheckAt < interval) return;
+    runSilentCheck();
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "visible") checkIfDue();
+  };
+  const onOnline = () => {
+    if (!lastCheckSucceeded || Date.now() - lastUpdateCheckAt >= updateCheckIntervalMs) runSilentCheck();
+  };
+  runSilentCheck(true);
+  const timer = window.setInterval(checkIfDue, updateCheckTickMs);
+  window.addEventListener("focus", checkIfDue);
+  window.addEventListener("online", onOnline);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", checkIfDue);
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
+}
+
+export function runDesktopUpdate(nextAction: NonNullable<typeof desktopUpdateAction.value>, readFirst = false, silent = false) {
   if (isRemoteConnection) return Promise.reject(new Error("连接其他设备时无法更新本机客户端，请断开并独立运行后重试。"));
-  if (pendingUpdate) return pendingUpdate;
+  if (pendingUpdate) {
+    if (!silent) {
+      silentCheck = false;
+      desktopUpdateAction.value ??= nextAction;
+      desktopUpdateError.value = "";
+    }
+    return pendingUpdate;
+  }
   // 上轮观察超时后只能重新读取，不能因客户端没有收到结果而再次提交安装。
   if (desktopUpdateSnapshot.value?.updating) nextAction = "read";
+  silentCheck = silent && nextAction === "check";
+  const requestSilent = silentCheck;
   const source = desktopUpdateKey.value;
   const controller = new AbortController();
   updateController = controller;
-  desktopUpdateAction.value = nextAction;
-  desktopUpdateError.value = "";
+  if (!silentCheck) {
+    desktopUpdateAction.value = nextAction;
+    desktopUpdateError.value = "";
+  }
   pendingUpdate = (async () => {
     if (nextAction === "read" || readFirst) {
-      const snapshot = await readUpdate(source, controller.signal);
+      const snapshot = await readUpdate(source, controller.signal, 3, 10000, silentCheck);
       if (nextAction === "read" || desktopUpdateKey.value !== source || snapshot.channel === "dev" || snapshot.updating
         || snapshot.updateAvailable || snapshot.updateReady || snapshot.installFailure)
         return observeUpdate(snapshot, source, controller.signal);
@@ -119,8 +177,9 @@ export function runDesktopUpdate(nextAction: NonNullable<typeof desktopUpdateAct
       desktopUpdateSnapshot.value = { ...desktopUpdateSnapshot.value, updating: true, updateProgress: undefined };
     const progressController = nextAction === "download" ? new AbortController() : undefined;
     const progressTask = progressController && observeDownloadProgress(source, AbortSignal.any([controller.signal, progressController.signal]));
+    const url = requestSilent ? "/api/desktop/update/check?silent=1" : `/api/desktop/update/${nextAction}`;
     try {
-      const { data } = await axios.post<{ data: updateSnapshot }>(`/api/desktop/update/${nextAction}`, null, {
+      const { data } = await axios.post<{ data: updateSnapshot }>(url, null, {
         headers: { "x-coda-desktop": "1" }, signal: controller.signal,
         timeout: nextAction === "check" ? 45000 : nextAction === "apply" ? 180000 : 0,
       }).finally(async () => {
@@ -128,11 +187,19 @@ export function runDesktopUpdate(nextAction: NonNullable<typeof desktopUpdateAct
         await progressTask;
       });
       controller.signal.throwIfAborted();
-      snapshot = publishUpdate(data.data, source);
+      snapshot = publishUpdate(data.data, source, silentCheck);
+      if (nextAction === "check" && desktopUpdateKey.value === source) {
+        lastUpdateCheckAt = Date.now();
+        lastCheckSucceeded = snapshot.channel === "dev" || !!snapshot.latestVersion;
+      }
     } catch (error) {
+      if (nextAction === "check" && desktopUpdateKey.value === source && !controller.signal.aborted) {
+        lastUpdateCheckAt = Date.now();
+        lastCheckSucceeded = false;
+      }
       if (controller.signal.aborted) throw error;
       // POST 断连也可能已经交接，只读回查；请求随 App 存活，不随关于页卸载而取消。
-      try { snapshot = await readUpdate(source, controller.signal); }
+      try { snapshot = await readUpdate(source, controller.signal, 3, 10000, silentCheck); }
       catch (readError) {
         if (!desktopUpdateSnapshot.value?.updating || controller.signal.aborted) throw readError;
         return observeUpdate(desktopUpdateSnapshot.value, source, controller.signal);
@@ -141,14 +208,16 @@ export function runDesktopUpdate(nextAction: NonNullable<typeof desktopUpdateAct
     }
     return observeUpdate(snapshot, source, controller.signal);
   })().catch(error => {
-    // 切源后丢弃旧源的检查错误，已经交接或核验失败的安装结果仍需显示。
-    if (!controller.signal.aborted && (nextAction !== "check" || desktopUpdateKey.value === source
-      || desktopUpdateSnapshot.value?.updating || desktopUpdateSnapshot.value?.installFailure))
+    // 切源后丢弃旧源的检查错误，已经交接或核验失败的安装结果仍需显示；后台静默检查失败不提示错误。
+    if (!controller.signal.aborted && (!silentCheck || desktopUpdateSnapshot.value?.installFailure)
+      && (nextAction !== "check" || desktopUpdateKey.value === source
+        || desktopUpdateSnapshot.value?.updating || desktopUpdateSnapshot.value?.installFailure))
       desktopUpdateError.value = desktopUpdateSnapshot.value?.installFailure?.message || getUpdateError(error);
     throw error;
   }).finally(() => {
     pendingUpdate = undefined;
     updateController = undefined;
+    silentCheck = false;
     desktopUpdateAction.value = null;
   });
   return pendingUpdate;

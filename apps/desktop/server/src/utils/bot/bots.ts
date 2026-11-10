@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { readFile, readdir, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
-import { botStoreId, defaultCodaIntro, getBotPreset, type BotPresetId } from "@coda/bot";
+import { botStoreId, defaultCodaIntro, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
 import { getActiveAgentSession, getToolResultText } from "@/agent";
 import { botFileSchema, readBotRegistry, type BotIntro, type BotPlugins, type BotTimer } from "@/utils/bot/registry";
 
 export type BotSummary = {
   file: string; storeId: string; name: string; modified: string; preview: string; running: boolean;
-  intro?: BotIntro; members?: string[]; timers: BotTimer[]; isDefault?: true; avatar?: string; preset?: BotPresetId; persona?: string; plugins?: BotPlugins;
+  intro?: BotIntro; members?: string[]; timers: BotTimer[]; isDefault?: true; avatar?: string; preset?: BotPresetId; persona?: string; plugins?: BotPlugins; workspace?: string;
 };
 type SessionSummary = { name: string; preview: string; child: boolean };
 
@@ -72,7 +72,7 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     const activeName = active?.history.getSessionName()?.trim();
     bots.push({
       file, storeId: botStoreId(file), name: activeName || summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(active),
-      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: preset?.avatar ?? meta?.avatar, preset: preset?.id, persona: meta?.members || preset ? undefined : meta?.persona, plugins: meta?.members ? undefined : meta?.plugins,
+      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: preset?.avatar ?? meta?.avatar, preset: preset?.id, persona: meta?.members || preset ? undefined : (meta?.persona ?? (meta?.isDefault ? defaultCodaPersona : undefined)), plugins: meta?.members ? undefined : meta?.plugins, workspace: meta?.members ? undefined : meta?.workspace,
     });
   }
   return bots.sort((left, right) => right.modified.localeCompare(left.modified));

@@ -1,178 +1,107 @@
-/* 首屏：沿用产品首次启动的模式分屏（components/bot/modeChooser.vue）。字符潮汐是两半共用的背景；两半透明铺满，用 clip-path 切出各自可见的部分。 */
+/* 首屏：左边一句话和下载按钮，背后铺产品同款的字符潮汐；右边 Coda 的线稿形象（brand/logo/mark/logoMark.svg）由潮汐用字符画出。
+   字符画上以后容器带 glyphTideFigure 类，原图只留着占位、给读屏和采样；没有 WebGL2 时原图照常显示。 */
 .hero {
-  --heroMark: clamp(88px, 9.4vw, 136px);
   position: relative;
-  height: 100svh;
-  min-height: 600px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+  gap: var(--uiSpace32);
+  min-height: 100svh;
+  padding: calc(64px + var(--uiSpace48)) max(var(--uiSiteGutter), (100% - var(--uiSiteWidth)) / 2) 0;
   overflow: hidden;
   background: var(--uiBgCanvas);
-  /* 字符潮汐从根元素读颜色和字体（glyphTide.js）；内容自己声明颜色和字体，不继承这两项。 */
+  /* 字符潮汐从容器读颜色、字体与辉光色（glyphTide.js）；内容各自声明颜色和字体。 */
   --tide-glow: var(--uiInfoIcon);
+  --tide-figure: var(--uiTextPrimary);
   color: var(--uiTextDisabled);
   font-family: var(--uiFontMono);
-  user-select: none;
-  -webkit-user-select: none;
 
-  .half {
-    font-family: var(--uiFontSans);
-    position: absolute;
-    inset: 0;
-    display: block;
+  > :not(canvas) { position: relative; z-index: 1; }
+
+  .heroCopy {
+    align-self: center;
+    padding-block-end: var(--uiSpace48);
     color: var(--uiTextPrimary);
-    transition: clip-path var(--uiDurationSpring) var(--uiEaseOutExpo);
-
-    &:focus-visible {
-      outline: none;
-
-      .heroLabel { background: var(--uiBrandTintStrong); }
-    }
-  }
-
-  .codaHalf { clip-path: inset(0 50% 0 0); }
-  .workHalf { clip-path: inset(0 0 0 50%); }
-
-  .halfContent {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--uiSpace16);
-    width: 50%;
-    transition: transform var(--uiDurationSpring) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseStandard);
-  }
-
-  .codaHalf .halfContent {
-    left: 0;
-    isolation: isolate;
-
-    /* 白发头像在浅底上偏淡：同产品 modeChooser.vue 的 .halo，在头像后垫一层品牌淡色光晕 */
-    &::before {
-      content: "";
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      z-index: -1;
-      width: 520px;
-      height: 520px;
-      margin: -300px 0 0 -260px;
-      border-radius: 50%;
-      background: radial-gradient(circle, var(--uiBrandTintStrong) 0%, transparent 62%);
-      opacity: 0.7;
-      pointer-events: none;
-    }
-  }
-  .workHalf .halfContent { right: 0; }
-
-  .heroMark {
-    --faceSize: var(--heroMark);
-    width: var(--heroMark);
-    height: var(--heroMark);
-    margin-block-end: var(--uiSpace8);
-  }
-
-  .heroWord {
-    font-size: var(--uiFontHero);
-    font-weight: 600;
-    line-height: 1.08;
-    letter-spacing: -0.03em;
-    white-space: nowrap;
-  }
-
-  .heroLabel {
-    display: inline-flex;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace4) var(--uiSpace12);
-    border-radius: var(--uiRadiusFull);
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontTitle);
-    line-height: var(--uiLineTitle);
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-
-    strong {
-      color: var(--uiTextPrimary);
-      font-weight: 600;
-    }
-  }
-
-  .heroNote {
-    position: absolute;
-    bottom: calc(var(--uiSpace20) + env(safe-area-inset-bottom));
-    left: 50%;
-    max-width: calc(100% - 2 * var(--uiSpace16));
-    padding: var(--uiSpace8) var(--uiSpace16);
-    border-radius: var(--uiRadiusLg);
-    background: var(--uiMaterialGlass);
-    box-shadow: var(--uiShadowFloat);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    backdrop-filter: blur(20px) saturate(180%);
-    color: var(--uiTextSecondary);
     font-family: var(--uiFontSans);
+  }
+
+  h1 {
+    /* 第二行带句号约 6.5 个字宽且不换行，窄屏按视口宽度缩小，保证 320 宽也放得下 */
+    font-size: min(var(--uiFontHero), 13vw);
+    font-weight: 600;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+
+    span { display: block; white-space: nowrap; }
+    span + span { color: var(--uiTextSecondary); }
+  }
+
+  .heroLead {
+    max-width: 30em;
+    margin-block-start: var(--uiSpace24);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontHeading);
+    line-height: var(--uiLineHeading);
+  }
+
+  .heroActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace12);
+    margin-block-start: var(--uiSpace32);
+  }
+
+  .heroCta {
+    gap: var(--uiSpace8);
+    height: 48px;
+    padding: 0 var(--uiSpace24);
+    font-size: var(--uiFontTitle);
+
+    .icon { width: 18px; height: 18px; }
+  }
+
+  .heroMeta {
+    min-height: var(--uiLineBodySm);
+    margin-block-start: var(--uiSpace16);
+    color: var(--uiTextTertiary);
     font-size: var(--uiFontBodySm);
     line-height: var(--uiLineBodySm);
-    text-align: center;
-    transform: translateX(-50%);
-    width: max-content;
-    pointer-events: none;
+    font-variant-numeric: tabular-nums;
   }
 
-  /* 指向哪一半，哪一半展开到 62%，内容跟到可见区域中央；只在有悬停能力的设备上生效。 */
-  @media (hover: hover) and (min-width: 761px) {
-    &:has(.codaHalf:hover) {
-      .codaHalf { clip-path: inset(0 38% 0 0); }
-      .workHalf { clip-path: inset(0 0 0 62%); }
-      .codaHalf .halfContent { transform: translateX(6vw) scale(1.04); }
-      .workHalf .halfContent { opacity: 0.45; transform: translateX(6vw) scale(0.94); }
-    }
-
-    &:has(.workHalf:hover) {
-      .codaHalf { clip-path: inset(0 62% 0 0); }
-      .workHalf { clip-path: inset(0 0 0 38%); }
-      .codaHalf .halfContent { opacity: 0.45; transform: translateX(-6vw) scale(0.94); }
-      .workHalf .halfContent { transform: translateX(-6vw) scale(1.04); }
-    }
+  /* 形象贴着首屏底边站立，像从画面外探进来。字符按它的位置采样，所以这张图不加位移动画；
+     平时跟潮汐一起变换，鼠标停在附近时那一片换回固定字符（main.ts 的 figureHover）。 */
+  .heroFigure {
+    justify-self: center;
+    width: min(100%, 620px, 72svh);
+    height: auto;
+    user-select: none;
+    -webkit-user-drag: none;
   }
 
-  /* 窄屏：上下各一半。 */
-  @media (max-width: 760px) {
-    --heroMark: clamp(56px, 11svh, 96px);
+  &.glyphTideFigure .heroFigure { opacity: 0; }
 
-    .codaHalf { clip-path: inset(0 0 50% 0); }
-    .workHalf { clip-path: inset(50% 0 0 0); }
-
-    .halfContent {
-      right: 0;
-      left: 0;
-      width: auto;
-      height: 50%;
-      gap: var(--uiSpace8);
-    }
-
-    .codaHalf .halfContent {
-      top: 0;
-      bottom: auto;
-      padding-block-start: var(--uiSpace48);
-    }
-
-    .workHalf .halfContent {
-      top: auto;
-      bottom: 0;
-      padding-block-end: var(--uiSpace64);
-    }
-
-    .heroNote { width: calc(100% - 2 * var(--uiSpace16)); }
+  @media (prefers-reduced-motion: no-preference) {
+    .heroCopy > * { animation: revealRise var(--uiDurationSpring) var(--uiEaseOutExpo) both; }
+    .heroCopy > :nth-child(2) { animation-delay: 60ms; }
+    .heroCopy > :nth-child(3) { animation-delay: 120ms; }
+    .heroCopy > :nth-child(4) { animation-delay: 180ms; }
   }
-}
 
-/* 模式跳转的圆形揭开（§9.4）：旧画面不动，新画面由脚本用 clip-path 展开。 */
-::view-transition-old(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
+  /* 窄屏与触屏设备（手机、平板横屏）不展示字符画形象（尺寸为 0 时潮汐也不画），文字在首屏居中，潮汐铺满背景。 */
+  @media (max-width: 900px), (hover: none) and (pointer: coarse) {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    align-items: center;
+    gap: 0;
+    padding-block: calc(64px + var(--uiSpace24)) var(--uiSpace48);
 
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
+    .heroCopy { padding-block-end: 0; }
+    .heroLead { font-size: var(--uiFontTitle); line-height: var(--uiLineTitle); }
+    .heroFigure { display: none; }
+  }
+
+  @media (max-width: 480px) {
+    .heroCta { flex: 1 1 100%; }
+  }
 }

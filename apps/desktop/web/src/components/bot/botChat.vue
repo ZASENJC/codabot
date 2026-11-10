@@ -1,6 +1,6 @@
 <template>
   <section class="botChat" :aria-label="`与 ${bot.name} 对话`">
-    <div class="chatBody" @click="openMember" @contextmenu="openMemberMenu">
+    <div class="chatBody" @click="openMember" @contextmenu="onChatContextMenu">
       <conversation
         v-if="session"
         ref="view"
@@ -8,7 +8,7 @@
         :initialSession="session"
         :sessionFile="bot.file"
         :disabled="false"
-        :placeholder="`给 ${bot.name} 发消息`"
+        :placeholder="inputPlaceholder"
         :intro="intro"
         @settled="onSettled"
         @retryIntro="generateIntro" />
@@ -40,21 +40,32 @@
         </el-dropdown-menu>
       </template>
     </el-dropdown>
+    <el-dropdown ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" :showArrow="false" @command="runFileCommand">
+      <template #dropdown>
+        <el-dropdown-menu v-if="menuFile" aria-label="文件操作">
+          <el-dropdown-item command="copyPath" :icon="IconCopy">复制绝对路径</el-dropdown-item>
+          <el-dropdown-item v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from "vue";
 import { ElMessage, type ElDropdown } from "element-plus";
-import { IconAt, IconFish, IconInfoCircle } from "@tabler/icons-vue";
+import { IconAt, IconCopy, IconFish, IconFolderOpen, IconInfoCircle } from "@tabler/icons-vue";
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
 import { modelChoices } from "@/stores/settings";
+import { hostCapabilities } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
+import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
-import { useAgentScope } from "@/components/agent/scope";
+import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
+import { libraryOf } from "./botLibrary";
 import { botLastModel, botRequest, errorMessage, findBot, loadBots, type BotIntro, type BotSummary } from "./botState";
 
 // 对话区只有消息与输入框；重命名在卡牌上就地进行。
@@ -63,8 +74,24 @@ const emit = defineEmits<{ open: [file: string]; detail: [file: string] }>();
 const memberMenu = ref<InstanceType<typeof ElDropdown>>();
 const memberAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuMember = shallowRef<BotSummary>();
-const scope = useAgentScope();
+const fileMenu = ref<InstanceType<typeof ElDropdown>>();
+const fileAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
+const menuFile = shallowRef<ResolvedDialogFile>();
+const parentScope = useAgentScope();
+provide(agentScopeKey, {
+  kind: "bot",
+  directory: () => parentScope.directory(),
+  workspace: () => bot.workspace,
+  storeId: () => bot.storeId,
+});
+const scope = parentScope;
 const session = ref<AgentConversation>();
+const inputPlaceholder = computed(() =>
+  bot.workspace ? `给 ${bot.name} 发消息 · ${workspaceDisplayName(bot.workspace)}` : `给 ${bot.name} 发消息`,
+);
+const knownFiles = computed(() =>
+  session.value ? libraryOf(session.value.messages, scope.directory(), bot.storeId, bot.workspace) : [],
+);
 const error = ref("");
 const view = ref<InstanceType<typeof conversation>>();
 const introState = ref<AgentIntro>({});
@@ -164,7 +191,8 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
 });
 
 // 还没聊过时改了名或更换了角色人设（卡牌上、API 或其他客户端），开场推荐跟着最新设定重新准备；默认 Coda 与预设 Coda 的开场推荐是固定的，不重新生成。
-watch(() => [bot.name, bot.persona] as const, () => {
+// 必须用多源数组逐项比较：getter 返回新数组时，每次 loadBots() 换掉 bot 对象都会触发，生成完又重新生成，开场会一直循环。
+watch([() => bot.name, () => bot.persona], () => {
   if (!bot.isDefault && !bot.preset && session.value && !session.value.messages.length && !bot.preview) {
     introController?.abort();
     introState.value = {};
@@ -184,17 +212,57 @@ function openMember(event: MouseEvent) {
   if (member) emit("open", member.file);
 }
 
-async function openMemberMenu(event: MouseEvent) {
+function clickedFile(event: MouseEvent): ResolvedDialogFile | undefined {
+  if (!(event.target instanceof Element)) return undefined;
+  const fromDataset = readFileDataset(event.target);
+  if (fromDataset) return fromDataset;
+  const inlineCode = event.target.closest("code");
+  if (!inlineCode || inlineCode.closest("pre")) return undefined;
+  const codeText = inlineCode.textContent?.trim() ?? "";
+  if (!codeText || codeText.length > 512 || /\s/.test(codeText)) return undefined;
+  const matchedKnown = knownFiles.value.find(item =>
+    item.resolved && (
+      item.resolved.absolutePath === codeText
+      || item.displayPath === codeText
+      || item.path === codeText
+      || item.name === codeText
+    ),
+  );
+  if (matchedKnown?.resolved) return matchedKnown.resolved;
+  if (codeText.startsWith("/") || codeText.startsWith("~/") || /^[A-Za-z]:[\\/]/.test(codeText)) {
+    return resolveDialogFile(codeText, {
+      directory: scope.directory(),
+      workspace: bot.workspace,
+      storeId: bot.storeId,
+    });
+  }
+  return undefined;
+}
+
+async function onChatContextMenu(event: MouseEvent) {
   const member = clickedMember(event);
-  if (!member) return;
+  if (member) {
+    event.preventDefault();
+    fileMenu.value?.handleClose();
+    memberMenu.value?.handleClose();
+    menuMember.value = member;
+    // 键盘触发（坐标为 0）时对齐头像。
+    const anchor = event.clientX || event.clientY ? new DOMRect(event.clientX, event.clientY, 0, 0) : (event.target as Element).getBoundingClientRect();
+    memberAnchor.value = { getBoundingClientRect: () => anchor };
+    await nextTick();
+    memberMenu.value?.handleOpen();
+    return;
+  }
+  const fileTarget = clickedFile(event);
+  if (!fileTarget) return;
   event.preventDefault();
   memberMenu.value?.handleClose();
-  menuMember.value = member;
-  // 键盘触发（坐标为 0）时对齐头像。
+  fileMenu.value?.handleClose();
+  menuFile.value = fileTarget;
   const anchor = event.clientX || event.clientY ? new DOMRect(event.clientX, event.clientY, 0, 0) : (event.target as Element).getBoundingClientRect();
-  memberAnchor.value = { getBoundingClientRect: () => anchor };
+  fileAnchor.value = { getBoundingClientRect: () => anchor };
   await nextTick();
-  memberMenu.value?.handleOpen();
+  fileMenu.value?.handleOpen();
 }
 
 function runMemberCommand(command: string) {
@@ -202,6 +270,17 @@ function runMemberCommand(command: string) {
   if (!member) return;
   if (command === "mention") view.value?.talkTo({ file: member.file, name: member.name });
   else if (command === "detail") emit("detail", member.file);
+}
+
+async function runFileCommand(command: string) {
+  const target = menuFile.value;
+  if (!target) return;
+  try {
+    if (command === "copyPath") await copyDialogFilePath(target);
+    else if (command === "revealFile") await revealDialogFile(target);
+  } catch (err) {
+    ElMessage.error(errorMessage(err, "文件操作失败"));
+  }
 }
 
 const overlayRunning = ref(false);

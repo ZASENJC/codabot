@@ -7,12 +7,19 @@
     </button>
     <div class="memberBody">
       <span class="memberName">{{ target!.name }}</span>
-      <messageMarkdown v-if="reply" :content="reply" :directory="directory" />
+      <messageMarkdown v-if="reply" :content="reply" :directory="directory" :workspace="targetBot?.workspace" :storeId="targetBot?.storeId" />
       <p v-else class="memberStatus" :role="tool.status === 'running' ? 'status' : 'alert'">{{ state }}{{ toolElapsed ? `（${toolElapsed}）` : "" }}</p>
     </div>
   </div>
   <div v-else class="botToolLine" :data-status="tool.status">
-    <button type="button" class="lineToggle" :aria-expanded="detail ? expanded : undefined" :disabled="!detail" @click="expanded = !expanded">
+    <button
+      type="button"
+      class="lineToggle"
+      v-bind="fileDataset(toolFile)"
+      :title="toolFile?.absolutePath"
+      :aria-expanded="detail ? expanded : undefined"
+      :disabled="!detail && !(tool.status === 'success' && toolFile)"
+      @click="onLineClick">
       <!-- 状态变化时图标重新挂载，回复进行中由样式弹一下。 -->
       <component :is="icon" :key="tool.status" class="lineIcon" :size="14" aria-hidden="true" />
       <span class="lineLabel">{{ label }}</span>
@@ -27,17 +34,22 @@
 </template>
 
 <script setup lang="ts">
+import axios from "axios";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { IconAlertCircle, IconBook, IconClock, IconCopy, IconMessageForward, IconTool, IconUsers } from "@tabler/icons-vue";
+import { ElMessage } from "element-plus";
+import { IconAlertCircle, IconBook, IconClock, IconCopy, IconFolder, IconMessageForward, IconTool, IconUsers } from "@tabler/icons-vue";
 import { botTools, hostTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
+import { useAgentScope } from "@/components/agent/scope";
 import messageMarkdown from "@/components/messageMarkdown.vue";
+import { fileDataset, openDialogFile, resolveDialogFile } from "@/lib/codaFiles";
 import botAvatar from "./botAvatar.vue";
 import { bots, findBot } from "./botState";
 import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
 
 const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
+const scope = useAgentScope();
 const expanded = ref(false);
 const toolElapsedSeconds = ref(0);
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
@@ -64,8 +76,8 @@ onBeforeUnmount(stopElapsedTimer);
 // 单个工具持续运行满 5 秒后显示已耗时，结束后收起，不留历史数字。
 const toolElapsed = computed(() => tool.status === "running" && toolElapsedSeconds.value >= 5 ? formatElapsed(toolElapsedSeconds.value) : "");
 
-type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; progress?: unknown; action?: unknown; title?: unknown; targetPath?: unknown };
-const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; command?: unknown; query?: unknown; url?: unknown });
+type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; progress?: unknown; action?: unknown; title?: unknown; targetPath?: unknown; workspace?: unknown; activeDirectory?: unknown };
+const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; target?: unknown; output?: unknown; outputPath?: unknown; directory?: unknown; command?: unknown; query?: unknown; url?: unknown });
 // 运行中与完成后的结果都是 JSON；失败时结果是错误文字。
 const details = computed(() => {
   try {
@@ -77,11 +89,17 @@ const text = (value: unknown) => typeof value === "string" && value ? value : un
 const reply = computed(() => text(details.value.reply));
 const failed = computed(() => tool.status === "error" || tool.status === "interrupted");
 const errorText = computed(() => tool.status === "interrupted" ? "已中断" : text(tool.result) ?? "未完成");
+const targetBot = computed(() => {
+  if (tool.name !== botTools.message && tool.name !== botTools.read && tool.name !== botTools.copy) return undefined;
+  const ref = text(details.value.file) ?? text(args.value.bot) ?? text(details.value.storeId) ?? text(args.value.fromBot);
+  if (!ref) return undefined;
+  return findBot(ref) ?? bots.value.find(item => item.storeId.toLowerCase() === ref.toLowerCase());
+});
 const target = computed(() => {
   if (tool.name !== botTools.message && tool.name !== botTools.read && tool.name !== botTools.copy) return undefined;
   const ref = text(details.value.file) ?? text(args.value.bot) ?? text(details.value.storeId) ?? text(args.value.fromBot);
   if (!ref) return undefined;
-  const matched = findBot(ref) ?? bots.value.find(item => item.storeId.toLowerCase() === ref.toLowerCase());
+  const matched = targetBot.value;
   return { file: matched?.file ?? ref, name: text(details.value.bot) ?? text(details.value.fromBot) ?? text(details.value.name) ?? matched?.name ?? "Coda" };
 });
 const memberReply = computed(() => tool.name === botTools.message && details.value.group === true && target.value);
@@ -96,19 +114,52 @@ const progress = computed(() => subStatus.value || "正在回复…");
 const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
-  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock }[tool.name] ?? IconTool);
+  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.workspace]: IconFolder }[tool.name] ?? IconTool);
 const label = computed(() => {
   const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";
   if (tool.name === botTools.message) return { running: "正在等回复", failed: "没能发消息给", done: "已发消息给" }[state];
   if (tool.name === botTools.routine && state === "done") return { save: "已更新 例行任务", remove: "已删除 例行任务" }[action.value ?? ""] ?? "查看了例行任务";
   return toolLabel(tool.name, state, action.value);
 });
+const generatedPathMatch = computed(() => {
+  if (typeof tool.result !== "string") return undefined;
+  if (tool.name === "generateImage" || tool.name === "generateVideo" || tool.name === "generateAudio") {
+    return /^工作区文件：(.+)$/m.exec(tool.result)?.[1]?.trim();
+  }
+  if (tool.name === "downloadImage") {
+    return /^图片已保存到工作区：(.+)$/m.exec(tool.result)?.[1]?.trim();
+  }
+  return undefined;
+});
+const rawToolFilePath = computed(() => {
+  if (generatedPathMatch.value) return generatedPathMatch.value;
+  if (tool.name === "write" || tool.name === "edit" || tool.name === "read") return text(args.value.path);
+  if (tool.name === botTools.copy) return text(details.value.targetPath) ?? text(args.value.targetPath);
+  if (tool.name === "workspaceFiles") {
+    const act = action.value;
+    if (act === "writeBinary" || act === "mkdir") return text(args.value.path);
+    if (act === "rename") return text(args.value.target) ?? text(args.value.path);
+    return undefined;
+  }
+  if (tool.name === "ffmpeg") return text(args.value.output) ?? text(args.value.outputPath);
+  return undefined;
+});
+const toolFile = computed(() => {
+  if (tool.status !== "success" || !rawToolFilePath.value) return undefined;
+  return resolveDialogFile(rawToolFilePath.value, {
+    directory: directory ?? scope.directory(),
+    workspace: scope.workspace?.(),
+    storeId: scope.storeId?.(),
+  });
+});
 const liveBashLine = computed(() => tool.status === "running" && tool.name === hostTools.bash ? latestToolOutputLine(tool.result, 60) : "");
 // 行尾补上这次操作的对象，和协作行里的对话对象一样一眼看出做了什么；长耗时命令执行中附带最新一行输出。
 const suffix = computed(() => {
   if (tool.name === botTools.message) return tool.status === "running" && subStatus.value ? subStatus.value : undefined;
   if (tool.name === botTools.routine) return tool.status !== "running" && action.value === "save" ? text(details.value.title) ?? text(args.value.title) : undefined;
+  if (tool.name === botTools.workspace) return text(details.value.workspace) ?? text(args.value.directory) ?? text(details.value.activeDirectory);
   if (tool.name === botTools.copy) return text(details.value.targetPath) ?? text(args.value.targetPath) ?? text(args.value.sourcePath);
+  if (generatedPathMatch.value) return generatedPathMatch.value;
   if (tool.name === hostTools.bash && liveBashLine.value) return [text(args.value.command), liveBashLine.value].filter(Boolean).join(" · ");
   const { path, command, query, url } = args.value;
   return text(path) ?? text(command) ?? text(query) ?? text(url);
@@ -122,6 +173,23 @@ const detail = computed(() => {
   const message = text(args.value.message);
   return [message && `**发出**\n\n${message}`, reply.value && `**回复**\n\n${reply.value}`].filter(Boolean).join("\n\n") || undefined;
 });
+
+async function onLineClick() {
+  if (detail.value) {
+    expanded.value = !expanded.value;
+    return;
+  }
+  if (tool.status === "success" && toolFile.value) {
+    try {
+      await openDialogFile(toolFile.value);
+    } catch (error) {
+      const message = axios.isAxiosError<{ message?: string }>(error)
+        ? error.response?.data?.message || "无法打开此文件"
+        : error instanceof Error && error.message ? error.message : "无法打开此文件";
+      ElMessage.error(message);
+    }
+  }
+}
 </script>
 
 <style scoped lang="scss">
