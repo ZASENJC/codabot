@@ -410,6 +410,7 @@ export class OfficialBotConnectionManager {
   private connectionKey = "";
   private ws: WebSocket | null = null;
   private connectingWs: WebSocket | null = null;
+  private connectingPromise: Promise<void> | null = null;
   private generation = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -528,13 +529,17 @@ export class OfficialBotConnectionManager {
 
   ensureStarted(): void {
     if (!this.hasCredentials()) return;
-    if (!this.ws && !this.connectingWs && !this.reconnectTimer) {
-      void this.connectGateway();
+    if (!this.ws && !this.connectingWs && !this.connectingPromise && !this.reconnectTimer) {
+      const task = this.connectGateway().finally(() => {
+        if (this.connectingPromise === task) this.connectingPromise = null;
+      });
+      this.connectingPromise = task;
     }
   }
 
   stopConnection(): void {
     this.generation += 1;
+    this.connectingPromise = null;
     this.reconnectAttempt = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -571,7 +576,7 @@ export class OfficialBotConnectionManager {
     if (!immediate) this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      void this.connectGateway();
+      this.ensureStarted();
     }, delayMs);
   }
 

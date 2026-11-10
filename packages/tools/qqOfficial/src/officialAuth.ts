@@ -1,5 +1,6 @@
 import { createDecipheriv, randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { mkdir, readFile, writeAtomic } from "@coda/file";
 import type { StoredOfficialCredentials } from "./officialTypes";
 
@@ -246,6 +247,7 @@ export class OfficialQrAuthSession {
   private authUrl = "";
   private qrDataUrl = "";
   private createdAt = 0;
+  private inFlightPoll: Promise<QrPollOutcome> | null = null;
 
   async start(signal?: AbortSignal): Promise<{ qrDataUrl: string; authUrl: string }> {
     const key = randomBytes(32).toString("base64");
@@ -267,6 +269,7 @@ export class OfficialQrAuthSession {
     this.authUrl = `${bindHost}/qqbot/openclaw/connect.html?task_id=${encodeURIComponent(this.taskId)}&source=coda&_wv=2`;
     this.qrDataUrl = renderQrSvgDataUrl(this.authUrl);
     this.createdAt = Date.now();
+    this.inFlightPoll = null;
     return { qrDataUrl: this.qrDataUrl, authUrl: this.authUrl };
   }
 
@@ -276,6 +279,7 @@ export class OfficialQrAuthSession {
     this.authUrl = "";
     this.qrDataUrl = "";
     this.createdAt = 0;
+    this.inFlightPoll = null;
   }
 
   hasActiveTask(): boolean {
@@ -283,6 +287,15 @@ export class OfficialQrAuthSession {
   }
 
   async poll(signal?: AbortSignal): Promise<QrPollOutcome> {
+    if (this.inFlightPoll) return this.inFlightPoll;
+    const task = this.pollOnce(signal).finally(() => {
+      if (this.inFlightPoll === task) this.inFlightPoll = null;
+    });
+    this.inFlightPoll = task;
+    return task;
+  }
+
+  private async pollOnce(signal?: AbortSignal): Promise<QrPollOutcome> {
     if (!this.taskId || !this.key) return { phase: "idle" };
     if (Date.now() - this.createdAt > 5 * 60_000) {
       this.stop();
@@ -335,10 +348,15 @@ export class OfficialQrAuthSession {
   }
 }
 
-export async function loadStoredCredentials(dataDirectory?: string): Promise<StoredOfficialCredentials | null> {
-  if (!dataDirectory) return null;
+function fallbackCredentialsDirectory(): string {
+  const botHome = resolve(process.env.CODA_BOT_HOME ?? resolve(homedir(), ".coda"));
+  return join(botHome, ".agent", "qqOfficial");
+}
+
+async function readCredentialsFrom(directory?: string): Promise<StoredOfficialCredentials | null> {
+  if (!directory) return null;
   try {
-    const raw = await readFile(join(dataDirectory, credentialsFileName), "utf8");
+    const raw = await readFile(join(directory, credentialsFileName), "utf8");
     const parsed = JSON.parse(raw) as Partial<StoredOfficialCredentials>;
     if (typeof parsed.appId === "string" && parsed.appId.trim() && typeof parsed.appSecret === "string" && parsed.appSecret.trim()) {
       return {
@@ -354,19 +372,55 @@ export async function loadStoredCredentials(dataDirectory?: string): Promise<Sto
   }
 }
 
+async function writeCredentialsTo(directory: string | undefined, record: StoredOfficialCredentials): Promise<void> {
+  if (!directory) return;
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeAtomic(join(directory, credentialsFileName), JSON.stringify(record, null, 2), { mode: 0o600 });
+  } catch {}
+}
+
+export async function loadStoredCredentials(dataDirectory?: string): Promise<StoredOfficialCredentials | null> {
+  const fallbackDir = fallbackCredentialsDirectory();
+  const [primary, fallback] = await Promise.all([
+    readCredentialsFrom(dataDirectory),
+    readCredentialsFrom(fallbackDir),
+  ]);
+  if (primary && fallback) {
+    if (fallback.updatedAt > primary.updatedAt) {
+      await writeCredentialsTo(dataDirectory, fallback);
+      return fallback;
+    }
+    if (primary.updatedAt > fallback.updatedAt) {
+      await writeCredentialsTo(fallbackDir, primary);
+    }
+    return primary;
+  }
+  if (primary) {
+    await writeCredentialsTo(fallbackDir, primary);
+    return primary;
+  }
+  if (fallback) {
+    await writeCredentialsTo(dataDirectory, fallback);
+    return fallback;
+  }
+  return null;
+}
+
 export async function saveStoredCredentials(
   dataDirectory: string | undefined,
   credentials: { appId: string; appSecret: string; ownerOpenid?: string },
 ): Promise<void> {
-  if (!dataDirectory) return;
-  await mkdir(dataDirectory, { recursive: true });
   const record: StoredOfficialCredentials = {
     appId: credentials.appId.trim(),
     appSecret: credentials.appSecret.trim(),
     ...(credentials.ownerOpenid?.trim() ? { ownerOpenid: credentials.ownerOpenid.trim() } : {}),
     updatedAt: Date.now(),
   };
-  await writeAtomic(join(dataDirectory, credentialsFileName), JSON.stringify(record, null, 2), { mode: 0o600 });
+  await Promise.all([
+    writeCredentialsTo(dataDirectory, record),
+    writeCredentialsTo(fallbackCredentialsDirectory(), record),
+  ]);
 }
 
 export async function fetchOfficialAccessToken(

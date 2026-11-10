@@ -26,6 +26,7 @@ import type { QqOfficialConnectionStatus } from "./officialTypes";
 
 const props = defineProps<{ tool: ToolCall }>();
 const liveStatus = ref<QqOfficialConnectionStatus>();
+const statusChecked = ref(false);
 const refreshing = ref(false);
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
 let unmounted = false;
@@ -244,17 +245,26 @@ const isConnected = computed(() =>
   liveStatus.value?.connected === true || parsed.value?.connected === true,
 );
 
+const hasBoundCredentials = computed(() =>
+  Boolean(liveStatus.value?.boundCredentials?.appId && liveStatus.value?.boundCredentials?.hasSecret),
+);
+
 const qrDataUrl = computed(() => {
-  if (liveStatus.value?.qrDataUrl?.startsWith("data:image/")) {
-    return liveStatus.value.qrDataUrl;
+  if (liveStatus.value) {
+    if (liveStatus.value.phase !== "waitingScan" && liveStatus.value.phase !== "expired") {
+      return "";
+    }
+    if (liveStatus.value.qrDataUrl?.startsWith("data:image/")) {
+      return liveStatus.value.qrDataUrl;
+    }
+    if (typeof liveStatus.value.authUrl === "string" && liveStatus.value.authUrl) {
+      return renderClientQrSvg(liveStatus.value.authUrl);
+    }
   }
+  if (!statusChecked.value) return "";
   const url = parsed.value?.qrDataUrl;
   if (typeof url === "string" && url.startsWith("data:image/")) return url;
-  const authUrl = typeof liveStatus.value?.authUrl === "string"
-    ? liveStatus.value.authUrl
-    : typeof parsed.value?.authUrl === "string"
-      ? parsed.value.authUrl
-      : "";
+  const authUrl = typeof parsed.value?.authUrl === "string" ? parsed.value.authUrl : "";
   return authUrl ? renderClientQrSvg(authUrl) : "";
 });
 
@@ -262,6 +272,9 @@ const statusLabel = computed(() => {
   if (props.tool.status === "running") return "执行中…";
   if (props.tool.status === "error") return "操作失败";
   if (liveStatus.value?.phase === "ready" || isConnected.value) return "已绑定并连接";
+  if (liveStatus.value?.phase === "connecting" || (hasBoundCredentials.value && liveStatus.value?.phase !== "waitingScan")) {
+    return "已绑定 · 连接中";
+  }
   if (liveStatus.value?.phase === "expired") return "二维码已过期";
   if (qrDataUrl.value) return "等待手机 QQ 扫码";
   if (parsed.value?.ok === true) return "已就绪";
@@ -271,20 +284,31 @@ const statusLabel = computed(() => {
 const tagType = computed(() => {
   if (props.tool.status === "error" || liveStatus.value?.phase === "expired") return "danger";
   if (isConnected.value || parsed.value?.ok === true) return "success";
+  if (hasBoundCredentials.value) return "primary";
   if (qrDataUrl.value) return "warning";
   return "info";
 });
 
 const summaryText = computed(() => {
   if (props.tool.status === "error") return props.tool.result || "调用失败";
-  if (liveStatus.value?.connected && liveStatus.value.account) {
-    return `已绑定并连接官方机器人：${liveStatus.value.account.nickname}（ID: ${liveStatus.value.account.id}）`;
+  if (liveStatus.value?.connected) {
+    const nickname = liveStatus.value.account?.nickname || "QQ官方机器人";
+    const idLabel = liveStatus.value.account?.id
+      ? `ID: ${liveStatus.value.account.id}`
+      : liveStatus.value.boundCredentials?.appId
+        ? `AppID: ${liveStatus.value.boundCredentials.appId}`
+        : "";
+    return `已绑定并连接官方机器人：${nickname}${idLabel ? `（${idLabel}）` : ""}`;
+  }
+  if (hasBoundCredentials.value && liveStatus.value?.phase !== "waitingScan" && liveStatus.value?.phase !== "expired") {
+    return `已绑定官方机器人（AppID: ${liveStatus.value?.boundCredentials?.appId}），正在连接网关…`;
   }
   if (liveStatus.value?.phase === "expired") {
     return liveStatus.value.message || "二维码已过期，请点击下方「刷新二维码」重新扫描";
   }
   const r = parsed.value;
   if (!r) return "";
+  if (isQrFlow.value && !qrDataUrl.value && !statusChecked.value) return "正在同步 QQ 官方机器人连接状态…";
   if (typeof r.message === "string" && r.message) return r.message;
   if (typeof r.selfNickname === "string" && r.connected === true) {
     return `已连接官方机器人：${r.selfNickname}${r.selfId ? `（ID: ${String(r.selfId)}）` : ""}`;
@@ -313,8 +337,12 @@ async function pollStatus() {
     if (response.data?.code === 200 && response.data.data) {
       liveStatus.value = response.data.data as QqOfficialConnectionStatus;
     }
-  } catch {}
-  if (!unmounted && isQrFlow.value && !isConnected.value && liveStatus.value?.phase !== "expired") {
+  } catch {} finally {
+    statusChecked.value = true;
+  }
+  const phase = liveStatus.value?.phase;
+  const shouldContinuePolling = !isConnected.value && (phase === "waitingScan" || phase === "connecting");
+  if (!unmounted && isQrFlow.value && shouldContinuePolling) {
     pollTimer = setTimeout(() => void pollStatus(), 2000);
   }
 }
@@ -331,6 +359,7 @@ async function refreshQr() {
     );
     if (response.data?.code === 200 && response.data.data) {
       liveStatus.value = response.data.data as QqOfficialConnectionStatus;
+      statusChecked.value = true;
       pollTimer = setTimeout(() => void pollStatus(), 2000);
     }
   } catch {} finally {
@@ -340,7 +369,7 @@ async function refreshQr() {
 
 onMounted(() => {
   if (isQrFlow.value) {
-    pollTimer = setTimeout(() => void pollStatus(), 1500);
+    void pollStatus();
   }
 });
 

@@ -284,29 +284,38 @@ function registerQqOfficialInboundBridge() {
     dispatchPluginInbound("qqOnebot", "QQ三方连接器", event);
 }
 
-export async function startQqOfficialAutoConnect() {
-  try {
-    const tools = await listTools();
-    const qqMeta = tools.find(item => item.name === "qqOfficial");
-    if (!qqMeta?.enabled || qqMeta.loadError) return;
-    const [{ plugin }, dataDirectory] = await Promise.all([
-      loadTool("qqOfficial"),
-      toolDataDirectory("qqOfficial"),
-    ]);
-    if (!plugin.manage) return;
-    const saveConfig = async (next: Record<string, unknown>) => {
-      const validated = validateToolConfig(plugin, next);
-      u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), qqOfficial: validated });
-      return validated;
-    };
-    await plugin.manage("autoStart", {}, {
-      config: qqMeta.config as Record<string, unknown>,
-      dataDirectory,
-      saveConfig,
-    });
-  } catch (error) {
-    console.error("自动连接 QQ 官方机器人失败：", error);
-  }
+let qqOfficialAutoConnectTask: Promise<void> | undefined;
+
+export function startQqOfficialAutoConnect() {
+  if (qqOfficialAutoConnectTask) return qqOfficialAutoConnectTask;
+  const task = (async () => {
+    try {
+      const tools = await listTools();
+      const qqMeta = tools.find(item => item.name === "qqOfficial");
+      if (!qqMeta?.enabled || qqMeta.loadError) return;
+      const [{ plugin }, dataDirectory] = await Promise.all([
+        loadTool("qqOfficial"),
+        toolDataDirectory("qqOfficial"),
+      ]);
+      if (!plugin.manage) return;
+      const saveConfig = async (next: Record<string, unknown>) => {
+        const validated = validateToolConfig(plugin, next);
+        u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), qqOfficial: validated });
+        return validated;
+      };
+      await plugin.manage("autoStart", {}, {
+        config: qqMeta.config as Record<string, unknown>,
+        dataDirectory,
+        saveConfig,
+      });
+    } catch (error) {
+      console.error("自动连接 QQ 官方机器人失败：", error);
+    }
+  })().finally(() => {
+    if (qqOfficialAutoConnectTask === task) qqOfficialAutoConnectTask = undefined;
+  });
+  qqOfficialAutoConnectTask = task;
+  return task;
 }
 
 export async function startDesktopCompanion() {
