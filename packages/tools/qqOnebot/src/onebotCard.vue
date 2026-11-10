@@ -90,6 +90,10 @@ const summaryText = computed(() => {
   if (typeof r.sentAs === "string" && typeof r.chatKey === "string") {
     return `已向 ${r.chatKey} 发送消息${r.messageId ? `（msgId: ${String(r.messageId)}）` : ""}`;
   }
+  if (r.action === "setReplyPolicy") {
+    const groups = Array.isArray(r.proactiveGroupWhitelist) && r.proactiveGroupWhitelist.length ? r.proactiveGroupWhitelist.join("、") : "无";
+    return `已更新回复策略：自动回复 ${String(r.autoReplyProbability ?? 100)}%，主动回复 ${String(r.proactiveReplyProbability ?? 0)}%，白名单群：${groups}`;
+  }
   return "";
 });
 

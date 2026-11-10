@@ -42,6 +42,19 @@
       <el-form-item label="长文转合并转发字数阈值（0 为关闭）">
         <el-input-number :modelValue="draft.longMessageThreshold" :min="0" :max="5000" :step="50" @update:modelValue="setField('longMessageThreshold', $event)" />
       </el-form-item>
+      <el-form-item label="自动回复概率（%，私聊或被 @ 时触发）">
+        <el-input-number :modelValue="draft.autoReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('autoReplyProbability', $event)" />
+      </el-form-item>
+      <el-form-item label="主动回复概率（%，白名单群未 @ 时触发）">
+        <el-input-number :modelValue="draft.proactiveReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('proactiveReplyProbability', $event)" />
+      </el-form-item>
+      <el-form-item label="主动回复群聊白名单（仅白名单群对未 @ 消息主动接话）">
+        <el-input-tag
+          :modelValue="draft.proactiveGroupWhitelist"
+          clearable
+          placeholder="输入群号后按回车添加"
+          @update:modelValue="setWhitelist($event)" />
+      </el-form-item>
       <el-form-item label="出站敏感信息脱敏">
         <el-switch :modelValue="draft.redactSecrets" @update:modelValue="setField('redactSecrets', $event)" />
       </el-form-item>
@@ -54,19 +67,33 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ElButton, ElForm, ElFormItem, ElInput, ElInputNumber, ElRadioButton, ElRadioGroup, ElSwitch } from "element-plus";
+import { ElButton, ElForm, ElFormItem, ElInput, ElInputNumber, ElInputTag, ElRadioButton, ElRadioGroup, ElSwitch } from "element-plus";
 import "element-plus/es/components/base/style/css";
 import "element-plus/es/components/button/style/css";
 import "element-plus/es/components/form/style/css";
 import "element-plus/es/components/input/style/css";
 import "element-plus/es/components/input-number/style/css";
+import "element-plus/es/components/input-tag/style/css";
+import "element-plus/es/components/tag/style/css";
 import "element-plus/es/components/radio/style/css";
 import "element-plus/es/components/switch/style/css";
 import type { QqConnectionStatus, QqOnebotConfig } from "./onebotTypes";
 
 const props = defineProps<{ modelValue: Record<string, unknown>; disabled: boolean; callAction: (action: string, input?: Record<string, unknown>) => Promise<unknown> }>();
 const emit = defineEmits<{ "update:modelValue": [value: Record<string, unknown>] }>();
-const defaults: QqOnebotConfig = { connectionSource: "websocket", mode: "forward", wsUrl: "ws://127.0.0.1:3001", accessToken: "", ownerQq: "", longMessageThreshold: 600, redactSecrets: true, readOnly: false };
+const defaults: QqOnebotConfig = {
+  connectionSource: "websocket",
+  mode: "forward",
+  wsUrl: "ws://127.0.0.1:3001",
+  accessToken: "",
+  ownerQq: "",
+  longMessageThreshold: 600,
+  autoReplyProbability: 100,
+  proactiveReplyProbability: 0,
+  proactiveGroupWhitelist: [],
+  redactSecrets: true,
+  readOnly: false,
+};
 const draft = computed(() => ({ ...defaults, ...props.modelValue }) as QqOnebotConfig);
 const status = ref<QqConnectionStatus>();
 const busy = ref(false);
@@ -77,6 +104,16 @@ const labels: Record<QqConnectionStatus["phase"], string> = { idle: "未连接",
 const statusText = computed(() => status.value ? `${labels[status.value.phase]}${status.value.account ? `：${status.value.account.nickname}（${status.value.account.id}）` : ""}${status.value.message ? `：${status.value.message}` : ""}` : "未连接");
 function stopPolling() { generation++; if (timer) clearTimeout(timer); timer = undefined; }
 function setField(field: keyof QqOnebotConfig, value: unknown) { emit("update:modelValue", { ...draft.value, [field]: value }); }
+function setProbability(field: "autoReplyProbability" | "proactiveReplyProbability", value: unknown) {
+  const num = typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : 0;
+  setField(field, num);
+}
+function setWhitelist(values: unknown) {
+  const list = Array.isArray(values)
+    ? [...new Set(values.flatMap(item => String(item).split(/[\s,，;；]+/)).map(item => item.trim()).filter(Boolean))]
+    : [];
+  setField("proactiveGroupWhitelist", list);
+}
 function schedulePolling() {
   if (draft.value.connectionSource !== "qr" || !status.value || !["preparing", "starting", "waitingScan", "waitingConfirm", "connecting"].includes(status.value.phase)) return;
   const id = generation;

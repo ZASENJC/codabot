@@ -388,8 +388,9 @@ function reviewStrict(name: string, args: ToolArgs, options?: ReviewToolOptions)
   }
   if (name === "qqOnebot" || name === "qqOfficial") {
     const readOnlySet = name === "qqOnebot" ? qqOnebotReadOnlyActions : qqOfficialReadOnlyActions;
-    return readOnlySet.has(String(action))
-      ? { allow: false, reason: "会连接或读取外部 QQ 消息" }
+    if (readOnlySet.has(String(action))) return { allow: false, reason: "会连接或读取外部 QQ 消息" };
+    return action === "setReplyPolicy"
+      ? { allow: false, reason: "会修改 QQ 自动/主动回复概率或群聊白名单配置" }
       : { allow: false, reason: "会通过 QQ 对外发送消息或互动" };
   }
   return { allow: false, reason: "可能影响工作区以外的内容" };
@@ -401,7 +402,10 @@ function reviewAuto(name: string, args: ToolArgs, options?: ReviewToolOptions): 
   if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
   if (name === "qqOnebot" || name === "qqOfficial") {
     const readOnlySet = name === "qqOnebot" ? qqOnebotReadOnlyActions : qqOfficialReadOnlyActions;
-    return readOnlySet.has(String(action)) ? { allow: true } : { allow: false, reason: "会通过 QQ 对外发送消息或互动" };
+    if (readOnlySet.has(String(action))) return { allow: true };
+    return action === "setReplyPolicy"
+      ? { allow: false, reason: "会修改 QQ 自动/主动回复概率或群聊白名单配置" }
+      : { allow: false, reason: "会通过 QQ 对外发送消息或互动" };
   }
   if (name === "workspaceFiles") return action === "remove" ? { allow: false, reason: "会删除工作区中的文件或文件夹" } : { allow: true };
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };

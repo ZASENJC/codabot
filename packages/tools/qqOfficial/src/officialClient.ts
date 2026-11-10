@@ -4,13 +4,24 @@ import { extname, posix } from "node:path";
 import type { ToolFiles } from "@coda/tools-scaffold/runtime";
 import { fetchOfficialAccessToken } from "./officialAuth";
 import type {
+  AutoReplyTrigger,
   NormalizedOfficialChatType,
   OfficialAttachmentItem,
   OfficialChatSummary,
   OfficialChatType,
   OfficialMessageItem,
   QqOfficialConfig,
+  QqReplyPolicy,
 } from "./officialTypes";
+
+// 单聊、频道私信或被 @ 时按自动回复概率抽样；未 @ 的群或子频道消息只有会话 ID 在白名单内才按主动回复概率抽样。
+export function decideAutoReply(policy: QqReplyPolicy, message: { targetId: string; mentionedBot: boolean }): AutoReplyTrigger | undefined {
+  if (message.mentionedBot) {
+    return Math.random() * 100 < policy.autoReplyProbability ? "mention" : undefined;
+  }
+  if (!policy.proactiveGroupWhitelist.includes(message.targetId)) return undefined;
+  return Math.random() * 100 < policy.proactiveReplyProbability ? "proactive" : undefined;
+}
 
 const secretPatterns: RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/g,
@@ -312,6 +323,7 @@ interface GatewayPayload {
 
 export interface QqOfficialInboundEvent {
   item: OfficialMessageItem;
+  trigger: AutoReplyTrigger;
   sendReply: (text: string) => Promise<void>;
 }
 
@@ -387,6 +399,11 @@ export class OfficialBotConnectionManager {
       this.stopConnection();
       if (this.hasCredentials()) this.ensureStarted();
     }
+  }
+
+  // 只替换回复策略，不动凭据与连接。
+  updateReplyPolicy(policy: QqReplyPolicy): void {
+    this.config = { ...this.config, ...policy };
   }
 
   private apiBase(): string {
@@ -800,12 +817,12 @@ export class OfficialBotConnectionManager {
       }
     }
 
-    if (!item.isSelf && !this.config.readOnly) {
-      this.enqueueAutoReply(item);
-    }
+    if (item.isSelf || this.config.readOnly) return;
+    const trigger = decideAutoReply(this.config, item);
+    if (trigger) this.enqueueAutoReply(item, trigger);
   }
 
-  private enqueueAutoReply(item: OfficialMessageItem): void {
+  private enqueueAutoReply(item: OfficialMessageItem, trigger: AutoReplyTrigger): void {
     const handler = getGlobalInboundHandler();
     if (!handler) return;
     const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
@@ -816,6 +833,7 @@ export class OfficialBotConnectionManager {
         const startedAt = Date.now();
         await activeHandler({
           item,
+          trigger,
           sendReply: async (replyText: string) => {
             const trimmed = replyText.trim();
             if (!trimmed) return;
@@ -936,6 +954,11 @@ export class OfficialBotConnectionManager {
       selfNickname: this.selfNickname,
       ownerOpenid: this.config.ownerOpenid.trim() || null,
       readOnly: this.config.readOnly,
+      replyPolicy: {
+        autoReplyProbability: this.config.autoReplyProbability,
+        proactiveReplyProbability: this.config.proactiveReplyProbability,
+        proactiveGroupWhitelist: this.config.proactiveGroupWhitelist,
+      },
       lastError: this.lastError || null,
       totalUnread,
       activeChats: summaries.slice(0, 20),

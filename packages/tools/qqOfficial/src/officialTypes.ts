@@ -12,7 +12,16 @@ export type QqOfficialConfig = {
   ownerOpenid: string;
   redactSecrets: boolean;
   readOnly: boolean;
+} & QqReplyPolicy;
+
+// 入站自动回复策略：概率为 0–100 的整数百分比；白名单为允许主动回复的 group_openid 或 channel_id。
+export type QqReplyPolicy = {
+  autoReplyProbability: number;
+  proactiveReplyProbability: number;
+  proactiveGroupWhitelist: string[];
 };
+
+export type AutoReplyTrigger = "mention" | "proactive";
 
 export interface StoredOfficialCredentials {
   appId: string;
