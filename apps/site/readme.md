@@ -17,8 +17,8 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 | `src/worker.ts` | 下载接口：`GET /api/latest` 返回各平台最新安装包，`GET /download/<平台>` 302 到 `dl.codabot.app` 上的最新安装包 |
 | `src/styles/` | `tokens.css` 是设计 token 的副本，其余按页面分区 |
 | `src/scripts/` | `downloads.ts` 填入版本并把访客的设备排在第一位，`chat.ts` Coda 对话演示，`canvas.ts` Work 画布，`main.ts` 字符潮汐与复制按钮 |
-| `src/vendor/glyphTide.js` | 字符潮汐，复制自 `apps/desktop/web/src/pages/hello/` |
-| `src/logoMark.svg`、`favicon.svg`、`appleTouchIcon.png` | 品牌标志，复制自 `brand/logo/`（首屏的大幅线稿就是 `logoMark.svg`）。品牌换图时一并替换 |
+| `src/vendor/glyphTide.js` | 字符潮汐，复制自 `apps/desktop/web/src/pages/hello/`。官网版多一个 `figure` 选项：把首屏线稿采样成字符画并入潮汐（标注 `Coda Bot：` 的几处），同步产品版时保留这些改动 |
+| `src/logoMark.svg`、`favicon.svg`、`appleTouchIcon.png` | 品牌标志，复制自 `brand/logo/`（首屏的字符画就是从 `logoMark.svg` 采样的，要求白色剖影 + 黑色线条）。品牌换图时一并替换 |
 | `src/images/avatars/` | Coda 形象头像，复制自 `apps/desktop/web/src/assets/codaAvatar.svg` 与 `assets/avatars/`；眼睛位置写在 `index.html` 里，取自 `components/bot/avatarFaces.ts`。产品换头像时一并同步 |
 | `src/images/qqGroupQr.svg` | QQ 交流群二维码，内容是加群链接 `https://qm.qq.com/q/mMk1tXZAcw`（从产品里的 `qqCommunity.png` 解码后重新生成，不带旧品牌）。群号 1131025199 |
 | `src/images/sample*.webp` | 画布示例图，AI 生成的示意，不是产品产物 |
