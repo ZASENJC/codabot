@@ -1,6 +1,7 @@
 <template>
-  <div class="turnstileWrap">
-    <div ref="container" class="verificationBox"></div>
+  <div class="turnstileWrap" :aria-busy="isLoading">
+    <p v-if="isLoading" class="mutedText" role="status">正在加载人机验证…</p>
+    <div v-show="!loadError" ref="container" class="verificationBox"></div>
     <div v-if="loadError" class="turnstileError" role="alert">
       <span>{{ loadError }}</span>
       <button type="button" class="retryBtn" @click="mountWidget">重试</button>
@@ -10,85 +11,99 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
+import { ensureTurnstileScript, type Turnstile } from "./turnstile";
 
-type Turnstile = {
-  render: (node: HTMLElement, options: Record<string, unknown>) => string;
-  remove: (id: string) => void;
-};
-
-let scriptPromise: Promise<Turnstile> | null = null;
-
-function ensureTurnstileScript(): Promise<Turnstile> {
-  const win = window as Window & { turnstile?: Turnstile };
-  if (win.turnstile) return Promise.resolve(win.turnstile);
-  if (scriptPromise) return scriptPromise;
-  scriptPromise = new Promise<Turnstile>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[data-coda-turnstile="1"]');
-    if (existing) existing.remove();
-    const script = document.createElement("script");
-    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-    script.async = true;
-    script.dataset.codaTurnstile = "1";
-    script.onload = () => {
-      if (win.turnstile) resolve(win.turnstile);
-      else {
-        scriptPromise = null;
-        reject(new Error("人机验证组件初始化失败"));
-      }
-    };
-    script.onerror = () => {
-      scriptPromise = null;
-      script.remove();
-      reject(new Error("人机验证加载失败，请检查网络后重试"));
-    };
-    document.head.append(script);
-  });
-  return scriptPromise;
-}
+const verificationTimeoutMs = 20_000;
 
 const props = defineProps<{ siteKey: string; action: "login" | "register" | "resetPassword" }>();
 const emit = defineEmits<{ token: [value: string]; failure: [message: string] }>();
 const container = ref<HTMLElement>();
 const loadError = ref("");
+const isLoading = ref(true);
 let widget: string | undefined;
 let api: Turnstile | undefined;
 let disposed = false;
+let mountAttempt = 0;
+let verificationTimer: number | undefined;
+
+function clearVerificationTimer() {
+  window.clearTimeout(verificationTimer);
+  verificationTimer = undefined;
+}
+
+function widgetCallbacks(attempt: number) {
+  let hasToken = false;
+  const isCurrent = () => !disposed && attempt === mountAttempt && !loadError.value;
+  const stopWaiting = () => {
+    clearVerificationTimer();
+    isLoading.value = false;
+  };
+  const fail = (message: string) => {
+    if (!isCurrent()) return;
+    stopWaiting();
+    loadError.value = message;
+    emit("token", "");
+    emit("failure", message);
+  };
+  const waitForVerification = () => {
+    if (!isCurrent()) return;
+    clearVerificationTimer();
+    isLoading.value = true;
+    hasToken = false;
+    emit("token", "");
+    verificationTimer = window.setTimeout(() => fail("人机验证响应超时，请检查网络后重试"), verificationTimeoutMs);
+  };
+  return {
+    fail,
+    waitForVerification,
+    options: {
+      callback: (token: string) => {
+        if (!isCurrent()) return;
+        stopWaiting();
+        hasToken = true;
+        emit("token", token);
+      },
+      "expired-callback": waitForVerification,
+      // 进入交互后由 Turnstile 管理作答时限，不让加载计时中断用户操作。
+      "before-interactive-callback": () => { if (isCurrent()) stopWaiting(); },
+      "after-interactive-callback": () => { if (!hasToken) waitForVerification(); },
+      "error-callback": (code: string) => fail(`人机验证失败（${code}），请重试`),
+      "timeout-callback": () => fail("人机验证已超时，请重试"),
+      "unsupported-callback": () => fail("当前浏览器不支持人机验证，请使用最新版 Chrome、Edge、Firefox 或 Safari"),
+    },
+  };
+}
 
 async function mountWidget() {
-  if (disposed) return;
+  if (disposed || (isLoading.value && mountAttempt > 0)) return;
+  const attempt = ++mountAttempt;
+  clearVerificationTimer();
   loadError.value = "";
+  isLoading.value = true;
   emit("token", "");
   if (widget && api) {
     try { api.remove(widget); } catch { /* 忽略已移除实例 */ }
     widget = undefined;
   }
+  const callbacks = widgetCallbacks(attempt);
   try {
     api = await ensureTurnstileScript();
-    if (disposed || !container.value) return;
-    container.value.innerHTML = "";
+    if (disposed || attempt !== mountAttempt || !container.value) return;
+    container.value.replaceChildren();
     const isDark = document.documentElement.classList.contains("dark") ||
       document.documentElement.dataset.theme === "dark" ||
       (!document.documentElement.dataset.theme && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+    callbacks.waitForVerification();
     widget = api.render(container.value, {
       sitekey: props.siteKey,
       action: props.action,
       theme: isDark ? "dark" : "light",
-      callback: (token: string) => {
-        loadError.value = "";
-        emit("token", token);
-      },
-      "expired-callback": () => emit("token", ""),
-      "error-callback": () => {
-        emit("token", "");
-        loadError.value = "人机验证未通过，请点击重试";
-        emit("failure", "人机验证未完成，请重试");
-      },
+      retry: "never",
+      "refresh-timeout": "manual",
+      ...callbacks.options,
     });
   } catch (error) {
-    if (disposed) return;
-    const message = error instanceof Error ? error.message : "人机验证不可用";
-    loadError.value = message;
-    emit("failure", message);
+    callbacks.fail(error instanceof Error ? error.message : "人机验证不可用");
   }
 }
 
@@ -98,6 +113,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  clearVerificationTimer();
   emit("token", "");
   if (widget && api) {
     try { api.remove(widget); } catch { /* 忽略清理异常 */ }
