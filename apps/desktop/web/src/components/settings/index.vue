@@ -253,6 +253,7 @@ watch(visible, value => {
   if (!value) return;
   stageHeight = 0;
   preloadParts();
+  if (initialPanel) void reveal(initialPanel);
 }, { immediate: true });
 
 // 指向分类里的某一项时，打开该分类、展开并滚到那一项。

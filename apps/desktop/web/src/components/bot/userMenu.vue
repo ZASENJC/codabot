@@ -1,4 +1,7 @@
 <template>
+  <button v-if="hasDesktopUpdate" type="button" class="updateButton floatButton" aria-label="有新版本可用" title="有新版本可用" @click="openSettings('about')">
+    <icon-download :size="20" aria-hidden="true" />
+  </button>
   <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="refresh" @hide="flyout = []">
     <template #reference>
       <button type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel" aria-haspopup="true" :aria-expanded="open">
@@ -88,7 +91,7 @@
     </nav>
   </el-popover>
   <!-- Coda 上按需挂载；Work 首页常驻，登录提示等全局事件要能打开它。 -->
-  <settings v-if="settingsMounted || !coda" v-model="settingsVisible" :coda="coda" :panel="settingsPanel" @closed="settingsMounted = false" />
+  <settings v-if="settingsMounted || !coda" v-model="settingsVisible" :coda="coda" :panel="settingsPanel" @closed="settingsMounted = false; settingsPanel = undefined" />
   <el-dialog v-if="hasAccountEntry" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter appendToBody>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-user /></span>
@@ -107,7 +110,7 @@ import { appMode } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { ElMessage } from "element-plus";
 import {
-  IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconDevices, IconExternalLink, IconFileText, IconGauge,
+  IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconDevices, IconDownload, IconExternalLink, IconFileText, IconGauge,
   IconInfoCircle, IconLogin, IconLogout, IconSettings, IconUser,
 } from "@tabler/icons-vue";
 import type { SiteEntitlement } from "@coda/identity/types";
@@ -265,6 +268,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+.updateButton {
+  position: fixed;
+  left: max(var(--uiSpace16), env(safe-area-inset-left));
+  bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + (44px + var(--uiSpace8)) * 2);
+  z-index: 2;
+  color: var(--uiBrand);
+}
+
 .userButton {
   position: fixed;
   // 叠在模式开关（44px）正上方；作为 Popover 定位锚点保持固定尺寸，避免关闭重算时浮窗位移与模糊重绘卡顿。
@@ -454,7 +465,7 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .userButton { transition: none; }
+  .updateButton, .userButton { transition: none; }
   .userMenu .flyout, .userMenu .menuRow .quotaWindow .quotaText { animation: none; }
 }
 </style>
