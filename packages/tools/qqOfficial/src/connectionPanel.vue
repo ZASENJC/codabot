@@ -46,6 +46,19 @@
       <el-form-item label="主人 OpenID（扫码授权后自动填入，或手动填写）">
         <el-input :modelValue="draft.ownerOpenid" placeholder="可选，用于识别主人身份" @update:modelValue="setField('ownerOpenid', $event)" />
       </el-form-item>
+      <el-form-item label="自动回复概率（%，单聊、私信或被 @ 时触发）">
+        <el-input-number :modelValue="draft.autoReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('autoReplyProbability', $event)" />
+      </el-form-item>
+      <el-form-item label="主动回复概率（%，白名单群/子频道未 @ 时触发）">
+        <el-input-number :modelValue="draft.proactiveReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('proactiveReplyProbability', $event)" />
+      </el-form-item>
+      <el-form-item label="主动回复群聊白名单（仅白名单群/子频道对未 @ 消息主动接话）">
+        <el-input-tag
+          :modelValue="draft.proactiveGroupWhitelist"
+          clearable
+          placeholder="输入 group_openid 或 channel_id 后按回车添加"
+          @update:modelValue="setWhitelist($event)" />
+      </el-form-item>
       <el-form-item label="出站敏感信息脱敏">
         <el-switch :modelValue="draft.redactSecrets" @update:modelValue="setField('redactSecrets', $event)" />
       </el-form-item>
@@ -58,11 +71,14 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ElButton, ElForm, ElFormItem, ElInput, ElRadioButton, ElRadioGroup, ElSwitch } from "element-plus";
+import { ElButton, ElForm, ElFormItem, ElInput, ElInputNumber, ElInputTag, ElRadioButton, ElRadioGroup, ElSwitch } from "element-plus";
 import "element-plus/es/components/base/style/css";
 import "element-plus/es/components/button/style/css";
 import "element-plus/es/components/form/style/css";
 import "element-plus/es/components/input/style/css";
+import "element-plus/es/components/input-number/style/css";
+import "element-plus/es/components/input-tag/style/css";
+import "element-plus/es/components/tag/style/css";
 import "element-plus/es/components/radio/style/css";
 import "element-plus/es/components/switch/style/css";
 import type { QqOfficialConfig, QqOfficialConnectionStatus } from "./officialTypes";
@@ -80,6 +96,9 @@ const defaults: QqOfficialConfig = {
   appSecret: "",
   sandbox: false,
   ownerOpenid: "",
+  autoReplyProbability: 100,
+  proactiveReplyProbability: 0,
+  proactiveGroupWhitelist: [],
   redactSecrets: true,
   readOnly: false,
 };
@@ -116,6 +135,18 @@ function stopPolling() {
 
 function setField(field: keyof QqOfficialConfig, value: unknown) {
   emit("update:modelValue", { ...draft.value, [field]: value });
+}
+
+function setProbability(field: "autoReplyProbability" | "proactiveReplyProbability", value: unknown) {
+  const num = typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : 0;
+  setField(field, num);
+}
+
+function setWhitelist(values: unknown) {
+  const list = Array.isArray(values)
+    ? [...new Set(values.flatMap(item => String(item).split(/[\s,，;；]+/)).map(item => item.trim()).filter(Boolean))]
+    : [];
+  setField("proactiveGroupWhitelist", list);
 }
 
 function syncBoundFields(next: QqOfficialConnectionStatus | undefined) {

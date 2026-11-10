@@ -4,11 +4,14 @@ import type {
   ChatBufferSummary,
   OnebotRawEvent,
   OnebotSegment,
+  AutoReplyTrigger,
   ParsedMessageItem,
   QqOnebotConfig,
+  QqReplyPolicy,
 } from "./onebotTypes";
 import {
   checkDuplicateOutbound,
+  decideAutoReply,
   normalizeForwardNodes,
   recordOutboundSignature,
   redactSensitiveText,
@@ -42,6 +45,7 @@ interface ActiveSocket {
 
 type OnebotInboundHandler = (event: {
   item: ParsedMessageItem;
+  trigger: AutoReplyTrigger;
   sendReply: (text: string) => Promise<void>;
 }) => void | Promise<void>;
 
@@ -141,6 +145,11 @@ export class OnebotConnectionManager {
       this.stopConnection();
       this.ensureStarted();
     }
+  }
+
+  // 只替换回复策略，不动连接参数（扫码模式下连接地址来自托管运行包，不能用插件配置覆盖）。
+  updateReplyPolicy(policy: QqReplyPolicy): void {
+    this.config = { ...this.config, ...policy };
   }
 
   ensureStarted(): void {
@@ -474,12 +483,12 @@ export class OnebotConnectionManager {
     const buffer = this.getOrCreateChatBuffer(parsed.chatType, parsed.targetId);
     const alreadyExists = buffer.items.some(existing => existing.messageId === parsed.messageId);
     this.pushToBuffer(buffer, parsed);
-    if (!alreadyExists && !parsed.isSelf && !this.config.readOnly && (parsed.chatType === "private" || parsed.mentionedBot)) {
-      this.enqueueOnebotAutoReply(parsed);
-    }
+    if (alreadyExists || parsed.isSelf || this.config.readOnly) return;
+    const trigger = decideAutoReply(this.config, parsed);
+    if (trigger) this.enqueueOnebotAutoReply(parsed, trigger);
   }
 
-  private enqueueOnebotAutoReply(item: ParsedMessageItem): void {
+  private enqueueOnebotAutoReply(item: ParsedMessageItem, trigger: AutoReplyTrigger): void {
     const handler = getOnebotInboundHandler();
     if (!handler) return;
     const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
@@ -489,6 +498,7 @@ export class OnebotConnectionManager {
         if (!activeHandler || this.config.readOnly) return;
         await activeHandler({
           item,
+          trigger,
           sendReply: async (replyText: string) => {
             const trimmed = replyText.trim();
             if (!trimmed) return;
@@ -497,7 +507,8 @@ export class OnebotConnectionManager {
                 chatType: item.chatType,
                 targetId: item.targetId,
                 text: trimmed,
-                replyToMessageId: item.messageId,
+                // 主动插话不引用原消息，像群友自然接话。
+                ...(trigger === "mention" ? { replyToMessageId: item.messageId } : {}),
               },
               emptyOnebotFiles,
             );
@@ -639,6 +650,11 @@ export class OnebotConnectionManager {
       selfNickname: this.selfNickname,
       ownerQq: this.config.ownerQq || null,
       readOnly: this.config.readOnly,
+      replyPolicy: {
+        autoReplyProbability: this.config.autoReplyProbability,
+        proactiveReplyProbability: this.config.proactiveReplyProbability,
+        proactiveGroupWhitelist: this.config.proactiveGroupWhitelist,
+      },
       lastError: this.lastError ? diagnoseOutage(this.lastError, this.config) : null,
       onlineStatus,
       totalUnread,

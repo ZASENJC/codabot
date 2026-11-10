@@ -26,12 +26,13 @@
 - **实时消息缓冲与历史拉取**：后台自动缓存私聊与群聊消息，支持按群号或好友 QQ 号拉取未读消息与服务端历史记录（返回 `historyCount`，支持 `markRead: false` 保留本地未读标记），自动解析 `@提及`、引用回复、图片、语音、商城表情和拍一拍事件；查询失败或响应格式无效时明确报错。
 - **合并转发递归展开**：自动或按需调用 `get_forward_msg` 展开多层嵌套的聊天记录（默认最多 3 层），兼容 NapCat、Lagrange 与 Go-CQHTTP 节点格式。
 - **安全发送与长文自动合并转发**：出站文本自动脱敏 API Key、Token、JWT 与私钥块，内置防复读签名守卫拦截短时间重复刷屏；超长消息（默认超过 `600` 字）自动封装为合并转发节点发送（仅在协议端返回 `retcode 1404` 动作不存在且未开启 `forceForward` 时降级为普通消息）。
-- **社交微互动与泊松主动搭话评估**：支持消息贴表情、群聊/私聊戳一戳、撤回消息、下载群图片到工作区，以及基于泊松过程（$P = 1 - e^{-\lambda \Delta t}$）、免打扰时段、冷却时间、每小时上限与连跳指数退避评估是否适合主动冒泡。
+- **社交微互动与回复策略调节**：支持消息贴表情、群聊/私聊戳一戳、撤回消息、下载群图片到工作区；支持调节收到私聊或群内 `@` 时的自动回复概率（`autoReplyProbability`，0–100%）、未 `@` 群消息的主动回复概率（`proactiveReplyProbability`，0–100%）与主动回复群聊白名单（`proactiveGroupWhitelist`，仅白名单群对未 `@` 消息触发主动接话），以及基于泊松过程（$P = 1 - e^{-\lambda \Delta t}$）、免打扰时段、冷却时间、每小时上限与连跳指数退避评估是否适合周期巡检冒泡。
 
 ## 接口与能力
 
 1. **Agent 工具 `qqOnebot`**：
-   - 只读动作（`readActions`）：`status`（查询连接与登录状态及未读概览）、`connect`（建立或验证连接，支持直接传入 `mode`、`wsUrl`、`accessToken`、`ownerQq` 在对话内完成配置持久化与连接绑定）、`startQr`（在对话内切换为 `qr` 模式并启动手机 QQ 扫码登录，返回二维码 `qrDataUrl` 与 `singleSessionExclusive: true`）、`listContacts`（列出群与好友）、`readMessages`（读取未读缓冲与拉取历史消息）、`getForward`（递归展开合并转发，默认最多 3 层）、`downloadImage`（下载 QQ 图片到工作区，默认保存在 `qqImages/`）、`proactiveCheck`（泊松主动搭话评估与 `recordOutcome` 状态记录）。
+   - 只读动作（`readActions`）：`status`（查询连接与登录状态、未读概览及当前回复策略）、`connect`（建立或验证连接，支持直接传入 `mode`、`wsUrl`、`accessToken`、`ownerQq` 在对话内完成配置持久化与连接绑定）、`startQr`（在对话内切换为 `qr` 模式并启动手机 QQ 扫码登录，返回二维码 `qrDataUrl` 与 `singleSessionExclusive: true`）、`listContacts`（列出群与好友）、`readMessages`（读取未读缓冲与拉取历史消息）、`getForward`（递归展开合并转发，默认最多 3 层）、`downloadImage`（下载 QQ 图片到工作区，默认保存在 `qqImages/`）、`proactiveCheck`（泊松主动搭话评估与 `recordOutcome` 状态记录）。
+   - 配置动作（`configActions`）：`setReplyPolicy`（在对话内调整 `autoReplyProbability`、`proactiveReplyProbability` 与 `proactiveGroupWhitelist` 并立即生效；审查时需主人确认）。
    - 写入与互动动作（`writeActions`，开启 `readOnly` 时禁用）：`sendMessage`（发送文本、工作区图片 `imageWorkspacePaths` 或语音 `recordWorkspacePath`，支持引用回复 `replyToMessageId`、群聊 `@提及` `atUserIds` 及强制合并转发 `forceForward`）、`sendReaction`（消息贴表情）、`poke`（群聊/私聊戳一戳）、`deleteMessage`（撤回消息）。
 2. **对话卡片组件（`src/onebotCard.vue`）**：在对话流中渲染 `qqOnebot` 调用卡片，展示连接状态标签、已连接账号昵称/QQ 号或消息发送摘要；当执行 `startQr` 时在卡片内展示手机 QQ 扫码二维码（单会话绑定单账号），自动轮询 `/api/tools/action`（`action: "status"`）同步扫码结果，并支持在卡片内点击「刷新二维码」（`action: "refreshQr"`）。
 3. **配置组件与 `manage` 动作（`src/connectionPanel.vue`）**：支持切换 `connectionSource`（`websocket` 或 `qr` 扫码登录）、启动托管扫码（`startQr`）、刷新二维码（`refreshQr`）、取消登录（`cancelQr`）、连接（`connect`）/断开（`disconnect`）与查询实时状态（`status`）。
@@ -47,6 +48,9 @@
 | `accessToken` | `input` (`password`) | `Access Token` | `""` | 最长 `512` 字符；`props.type === "password"` 且键名匹配 `accessToken`，由 `redactSecrets` 自动脱敏为 `"[REDACTED]"` |
 | `ownerQq` | `input` | `主人 QQ 号` | `""` | 可选字符串，最长 `64` 字符 |
 | `longMessageThreshold` | `inputNumber` | `长文转合并转发字数阈值` | `600` | 整数 `0`–`5000`（步长 `50`），`0` 关闭自动转合并转发 |
+| `autoReplyProbability` | `inputNumber` | `自动回复概率（%）` | `100` | 整数 `0`–`100`（步长 `5`），收到私聊或群内 `@` 机器人消息时触发自动回复的概率 |
+| `proactiveReplyProbability` | `inputNumber` | `主动回复概率（%）` | `0` | 整数 `0`–`100`（步长 `5`），白名单群内收到未 `@` 普通消息时主动接话的概率 |
+| `proactiveGroupWhitelist` | `select` / `el-input-tag` | `主动回复群聊白名单` | `[]` | 数字群号数组（去重，最多 `200` 个），仅白名单内的群号才会对未 `@` 消息按主动回复概率触发主动接话 |
 | `redactSecrets` | `switch` | `出站敏感信息脱敏` | `true` | 开启后自动遮蔽出站消息中的 API Key、Token、JWT 与私钥片段 |
 | `readOnly` | `switch` | `只读潜水模式` | `false` | 开启后仅开放 `readActions`，禁止发言、撤回、贴表情与戳一戳 |
 

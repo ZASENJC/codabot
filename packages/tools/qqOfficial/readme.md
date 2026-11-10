@@ -19,12 +19,13 @@
 
 ## 功能职责
 
-通过 QQ 开放平台官方机器人 API v2 与官方 WebSocket 网关（支持手机 QQ 扫码登录授权绑定或填写 `AppID` + `AppSecret`）连接 QQ，收发和管理 QQ 群聊（`group`）、单聊（`c2c` / `private`）、频道子频道（`channel`）及频道私信（`dms`）消息，支持上传工作区图片、自动关联被动回复 `msg_id`、下载附件图片到工作区，以及基于非齐次泊松过程评估主动搭话时机。
+通过 QQ 开放平台官方机器人 API v2 与官方 WebSocket 网关（支持手机 QQ 扫码登录授权绑定或填写 `AppID` + `AppSecret`）连接 QQ，收发和管理 QQ 群聊（`group`）、单聊（`c2c` / `private`）、频道子频道（`channel`）及频道私信（`dms`）消息，支持上传工作区图片、自动关联被动回复 `msg_id`、下载附件图片到工作区、调节自动/主动回复概率与主动回复群聊白名单，以及基于非齐次泊松过程评估主动搭话时机。
 
 ## 接口与能力
 
 1. **Agent 工具 `qqOfficial`（`executionMode: "sequential"`）**：
-   - 只读与绑定动作（`readActions`）：`status`（查询网关连接状态、机器人账号信息、未读消息数与活跃会话摘要）、`startQr`（在对话内发起手机 QQ 扫码绑定并渲染 `src/officialCard.vue` 二维码卡片，扫码完成后自动保存凭据、建立连接并向 `ownerOpenid` 发送测试消息）、`connect`（建立或重连官方机器人网关，支持可选传入 `appId`、`appSecret`、`ownerOpenid`、`sandbox` 在对话内直接完成填写绑定）、`listContacts`（查询已加入频道及活跃群聊/单聊/子频道会话）、`readMessages`（读取未读消息汇总或指定 `chatType` + `targetId` 会话的近期消息，支持 `limit`、`unreadOnly`、`markRead`）、`downloadImage`（将附件图片 `imageUrl` 下载保存到当前工作区 `savePath`，默认 `qqOfficialImages/`）、`proactiveCheck`（使用非齐次泊松过程与免打扰/冷却规则评估主动搭话时机）。
+   - 只读与绑定动作（`readActions`）：`status`（查询网关连接状态、机器人账号信息、未读消息数、活跃会话摘要与当前回复策略）、`startQr`（在对话内发起手机 QQ 扫码绑定并渲染 `src/officialCard.vue` 二维码卡片，扫码完成后自动保存凭据、建立连接并向 `ownerOpenid` 发送测试消息）、`connect`（建立或重连官方机器人网关，支持可选传入 `appId`、`appSecret`、`ownerOpenid`、`sandbox` 在对话内直接完成填写绑定）、`listContacts`（查询已加入频道及活跃群聊/单聊/子频道会话）、`readMessages`（读取未读消息汇总或指定 `chatType` + `targetId` 会话的近期消息，支持 `limit`、`unreadOnly`、`markRead`）、`downloadImage`（将附件图片 `imageUrl` 下载保存到当前工作区 `savePath`，默认 `qqOfficialImages/`）、`proactiveCheck`（使用非齐次泊松过程与免打扰/冷却规则评估主动搭话时机）。
+   - 配置动作（`configActions`）：`setReplyPolicy`（在对话内调整 `autoReplyProbability`、`proactiveReplyProbability` 与 `proactiveGroupWhitelist` 并立即生效；审查时需主人确认）。
    - 写入与发送动作（`writeActions`，开启 `readOnly` 时禁用）：`sendMessage`（向指定 `chatType` 与 `targetId` 发送纯文本或官方 Markdown 消息 `markdown: true`，支持上传工作区图片 `imageWorkspacePaths` 最多 9 张，并自动关联被动回复 `replyToMessageId`，过期自动降级为主动消息重试）。
 2. **配置组件与 `manage` 动作（`src/connectionPanel.vue`）**：支持切换 `authMode`（`qr` 扫码授权或 `credentials` 填写凭据），提供 `startQr`、`refreshQr`、`cancelQr`、`connect`、`disconnect`、`autoStart` 与 `status` 管理动作。
 
@@ -37,6 +38,9 @@
 | `appSecret` | `input` (`password`) | `AppSecret（机器人密钥）` | `""` | 字符串，去首尾空白最长 `256` 字符；`props.type === "password"` 且键名含 `Secret`，由 `redactSecrets` 自动脱敏为 `"[REDACTED]"` |
 | `sandbox` | `switch` | `沙箱测试环境` | `false` | 开启后连接 `https://sandbox.api.sgroup.qq.com`，关闭时连接正式环境 `https://api.sgroup.qq.com` |
 | `ownerOpenid` | `input` | `主人 OpenID` | `""` | 可选字符串，去首尾空白最长 `128` 字符，用于识别主人身份及扫码绑定后发送测试消息 |
+| `autoReplyProbability` | `inputNumber` | `自动回复概率（%）` | `100` | 整数 `0`–`100`（步长 `5`），收到单聊、频道私信或被 `@` 的群/子频道消息时触发自动回复的概率 |
+| `proactiveReplyProbability` | `inputNumber` | `主动回复概率（%）` | `0` | 整数 `0`–`100`（步长 `5`），白名单群聊或子频道内收到未 `@` 普通消息时主动接话的概率 |
+| `proactiveGroupWhitelist` | `select` / `el-input-tag` | `主动回复群聊白名单` | `[]` | `group_openid` 或 `channel_id` 字符串数组（去重，最多 `200` 个），仅白名单内的会话才会对未 `@` 消息按主动回复概率触发主动接话 |
 | `redactSecrets` | `switch` | `出站敏感信息脱敏` | `true` | 开启后自动遮蔽出站消息中的 API Key、Token、JWT 与私钥片段 |
 | `readOnly` | `switch` | `只读潜水模式` | `false` | 开启后仅开放 `readActions`，禁止对外发送消息 |
 

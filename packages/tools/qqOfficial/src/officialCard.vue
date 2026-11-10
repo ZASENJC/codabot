@@ -295,6 +295,10 @@ const summaryText = computed(() => {
   if (typeof r.savedPath === "string") {
     return `已保存图片至工作区：${r.savedPath}`;
   }
+  if (r.action === "setReplyPolicy") {
+    const groups = Array.isArray(r.proactiveGroupWhitelist) && r.proactiveGroupWhitelist.length ? r.proactiveGroupWhitelist.join("、") : "无";
+    return `已更新回复策略：自动回复 ${String(r.autoReplyProbability ?? 100)}%，主动回复 ${String(r.proactiveReplyProbability ?? 0)}%，白名单群：${groups}`;
+  }
   return "";
 });
 
