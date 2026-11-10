@@ -91,11 +91,8 @@ export function initChat(): void {
     if (!(await wait(toolMs, signal))) return false;
     setProgress("");
     const message = element("div", "message member");
-    const avatar = element("img", "");
-    avatar.src = stage!.querySelector<HTMLImageElement>(`[data-member="${step.name}"]`)?.src ?? "";
-    avatar.alt = "";
-    avatar.width = 28;
-    avatar.height = 28;
+    // 头像直接复制卡牌上同名成员的形象（带眨眼的眼睛层）。
+    const avatar = stage!.querySelector(`[data-member="${step.name}"]`)?.cloneNode(true) as HTMLElement | undefined ?? element("span", "codaFace");
     const body = element("div", "memberBody");
     const text = element("div", "memberText");
     body.append(element("span", "memberName", step.name), text);
