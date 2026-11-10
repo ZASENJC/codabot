@@ -70,7 +70,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
         runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, { resolveDirectory, modelId, thinkingLevel, localClient, depth: 1, intent: prompt, signal }, onEvent),
       }, send);
     } else {
-      const profile = await u.bot.createBotProfile(cwd, options.sessionFile, {
+      const profile = options.append ? undefined : await u.bot.createBotProfile(cwd, options.sessionFile, {
         resolveDirectory, modelId, thinkingLevel: options.thinkingLevel, question: questions.context,
         workbench: workbench.bridge, intent: options.prompt, localClient,
       });

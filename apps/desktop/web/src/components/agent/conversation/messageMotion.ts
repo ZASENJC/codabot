@@ -156,9 +156,11 @@ export function useMessageMotion(options: {
     ], { duration, easing });
   }
 
-  watch(() => options.messages.value.length, (count, previous) => {
-    if (count <= previous) return;
-    const added = options.messages.value.slice(previous);
+  let knownIds = new Set(options.messages.value.map(item => item.id));
+  watch(() => options.messages.value.map(item => item.id), ids => {
+    const added = options.messages.value.filter(item => !knownIds.has(item.id));
+    knownIds = new Set(ids);
+    if (!added.length) return;
     const sent = added.find(item => item.role === "user" && !item.entryId && !item.relay);
     // 直接滚到底，随后各行测量出真实高度时由上面的贴底逻辑逐帧校正，不用虚拟列表按估算高度的多帧对齐。
     const list = options.list.value;

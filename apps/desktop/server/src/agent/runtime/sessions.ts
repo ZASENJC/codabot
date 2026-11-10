@@ -26,6 +26,8 @@ export const agentAttachmentsSchema = z
 export type ActiveAgentSession = {
   history: SessionManager; session?: AgentSession; send: (event: AgentEvent) => void;
   entryOffset: number; tools: Map<string, AgentToolCall>;
+  appendable?: boolean; ending?: boolean;
+  steer?(prompt: string): Promise<void>;
   abort(): Promise<void>;
 };
 type SessionMessage = {

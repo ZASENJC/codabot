@@ -128,11 +128,12 @@ const voiceActive = ref(false);
 const locked = computed(() => props.disabled || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
 // Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
-const appending = ref(false);
+const appendingCount = ref(0);
 const asking = computed(() => messages.value.some(message => message.parts?.some(part => part.type === "tool" && part.tool.status === "running" && part.tool.question && !part.tool.question.answered)));
-const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !appending.value && !asking.value && !props.disabled);
+const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled);
 let controller: AbortController | undefined;
-let appendController: AbortController | undefined;
+const appendControllers = new Set<AbortController>();
+let appendQueue = Promise.resolve();
 const selectedModel = ref(props.initialSession?.providerId && props.initialSession.modelId
   ? JSON.stringify([props.initialSession.providerId, props.initialSession.modelId]) : "");
 const reasoningEffort = ref(props.initialSession?.thinkingLevel ?? "");
@@ -217,7 +218,7 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
 
 // 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，对齐服务端最新内容，复用已有消息与分段 ID 避免整行重建闪屏。
 function refresh(session: AgentConversation) {
-  if (busy.value || editingId.value !== undefined || deletingId.value !== undefined) return false;
+  if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined) return false;
   const used = new Set<AgentMessage>();
   const next = session.messages.map(item => {
     const matched = messages.value.find(old => !used.has(old) && old.role === item.role && Boolean(old.report) === Boolean(item.report) && (
@@ -258,7 +259,7 @@ async function sendPrompt(prompt: string) {
 }
 
 function submitMessage() {
-  if (busy.value) return appendMessage();
+  if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage();
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
 }
 
@@ -299,6 +300,8 @@ async function deleteMessage(item: AgentMessage) {
 }
 
 function stopMessage() {
+  for (const item of appendControllers) item.abort();
+  appendControllers.clear();
   if (controller) {
     controller.abort();
     return;
@@ -561,37 +564,46 @@ async function appendMessage() {
   if (draft.attachments.length || draft.mentionedIds.length) return ElMessage.warning("回复进行中只能追加文字，附件请等当前回复结束后发送");
   const model = selectedModelChoice.value;
   if (!model) return ElMessage.warning("请先选择模型");
-  appending.value = true;
   const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, at: new Date().toISOString() });
   messages.value.push(userMessage);
   const requestController = new AbortController();
-  appendController = requestController;
-  let failure: unknown;
-  try {
-    await instance.clearDraft();
-    const response = await fetch("/api/bot", {
-      method: "POST",
-      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
-      body: JSON.stringify({ prompt, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true }),
-      signal: requestController.signal,
-    });
-    // 追加只排进当前回复；回复已结束或正等答卡时服务端拒绝，不另起一轮，文字退回输入框。
-    let accepted = false;
-    for await (const event of readAgentEvents(response, requestController.signal)) if (event.type === "accepted") accepted = true;
-    if (!accepted) throw new Error("服务端未确认追加，请重试");
-  } catch (error) {
-    failure = error;
-  } finally {
-    appending.value = false;
-    if (appendController === requestController) appendController = undefined;
-  }
-  if (!failure || requestController.signal.aborted) return;
-  messages.value = messages.value.filter(message => message !== userMessage);
-  ElMessage.error(failure instanceof Error ? failure.message : "追加失败，请重试");
-  if (input.value === instance && !instance.getDraft().prompt.trim()) await instance.fillPrompt(prompt);
+  appendControllers.add(requestController);
+  appendingCount.value++;
+  await instance.clearDraft();
+  const task = appendQueue.then(async () => {
+    let failure: unknown;
+    try {
+      const response = await fetch("/api/bot", {
+        method: "POST",
+        headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+        body: JSON.stringify({ prompt, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true }),
+        signal: requestController.signal,
+      });
+      // 追加只排进当前回复；回复已结束或正等答卡时服务端拒绝，不另起一轮，文字退回输入框。
+      let accepted = false;
+      for await (const event of readAgentEvents(response, requestController.signal)) if (event.type === "accepted") accepted = true;
+      if (!accepted) throw new Error("服务端未确认追加，请重试");
+    } catch (error) {
+      failure = error;
+    } finally {
+      appendControllers.delete(requestController);
+      appendingCount.value--;
+    }
+    if (!failure || requestController.signal.aborted) return;
+    messages.value = messages.value.filter(message => message !== userMessage);
+    ElMessage.error(failure instanceof Error ? failure.message : "追加失败，请重试");
+    if (input.value === instance && !instance.getDraft().prompt.trim()) await instance.fillPrompt(prompt);
+  });
+  appendQueue = task.catch(() => {});
+  return task;
 }
 
-onBeforeUnmount(() => { pauseAllMedia(); controller?.abort(); appendController?.abort(); });
+onBeforeUnmount(() => {
+  pauseAllMedia();
+  controller?.abort();
+  for (const item of appendControllers) item.abort();
+  appendControllers.clear();
+});
 </script>
 
 <style lang="scss">
