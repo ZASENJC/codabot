@@ -170,12 +170,7 @@ export function createSessionAccess({
       const upstreamModelId = rawMetadata[id]?.upstreamModelId;
       return upstreamModelId !== undefined && upstreamModelId !== id && rawMetadata[upstreamModelId]?.upstreamModelId === undefined ? upstreamModelId : undefined;
     };
-    const groupedModelIds = new Set(raw.modelIds.flatMap(id => variantOf(id.trim()) ?? []));
-    // 有分组条目的模型，每条都在名称后标出分组 ID，选中后也能看出走的是哪个分组。
-    const groupedLabel = (label: string, meta: SiteModelMetadata | undefined) => {
-      const groupId = meta?.group?.trim();
-      return groupId ? `${label} · ${groupId}`.slice(0, 256) : label;
-    };
+    // 分组条目名称与真实模型相同，不加分组后缀；列表靠分组标题与倍率区分各条目。
     const specs = new Map<string, { id: string; label: string }>();
     for (const rawId of raw.modelIds) {
       const id = rawId.trim();
@@ -196,7 +191,7 @@ export function createSessionAccess({
       specs.set(id, spec);
       modelMetadata[id] = {
         ...existing,
-        modelSpec: groupedModelIds.has(id) ? { ...spec, label: groupedLabel(spec.label, existing) } : spec,
+        modelSpec: spec,
       };
     }
     // 按原顺序输出，分组条目紧跟在真实模型之后。
@@ -208,7 +203,7 @@ export function createSessionAccess({
       const spec = specs.get(upstreamModelId ?? id);
       if (!spec) continue;
       if (upstreamModelId) {
-        modelMetadata[id] = { ...rawMetadata[id], modelSpec: { ...spec, id, label: groupedLabel(spec.label, rawMetadata[id]) } };
+        modelMetadata[id] = { ...rawMetadata[id], modelSpec: { ...spec, id } };
       }
       listed.add(id);
       modelIds.push(id);
