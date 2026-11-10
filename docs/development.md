@@ -85,7 +85,7 @@ bun run dev:plugins
 bun run dev
 ```
 
-打开 `http://localhost:5173`。独立 Server 默认监听 `3000`，Web 开发服务会代理 API 请求。`dev` 不会自动构建或同步插件，因此首次启动需要上面的 `dev:plugins` 步骤。这组命令用于按需进行源码开发，不是本机测试版本的默认落地方式。
+打开 `http://localhost:5173`。独立 Server 默认只监听本机 `127.0.0.1:3000`（需要让其他机器直接访问时显式设置 `CODA_SERVER_HOST`），Web 开发服务会代理 API 请求。`dev` 不会自动构建或同步插件，因此首次启动需要上面的 `dev:plugins` 步骤。这组命令用于按需进行源码开发，不是本机测试版本的默认落地方式。
 
 工作台顶部项目选择器通过 `Teleport defer` 挂入同一轮渲染创建的容器；必须等父页面挂载后再解析目标，否则首次进入项目会中断组件更新，导致节点菜单和上传入口停留在初始状态。
 
@@ -277,7 +277,7 @@ bun run --cwd apps/lite/server start
 
 提供交互式安装向导 `apps/desktop/shell/scripts/installLinux.sh`（或 `bun run install:linux`），安装时可选择三种模式：
 
-1. **容器版 · 仅后端服务（远程连接版，`--headless`）**：基于 `apps/desktop/shell/scripts/linuxContainer.dockerfile`（`WITH_DESKTOP=0`）构建并运行，自动开启设备互联（默认 `43123` 端口）与云端接力，并在终端直接输出连接地址与 12 位配对码；随时可执行 `bash apps/desktop/shell/scripts/installLinux.sh pair` 重新生成配对码。
+1. **容器版 · 仅后端服务（远程连接版，`--headless`）**：基于 `apps/desktop/shell/scripts/linuxContainer.dockerfile`（`WITH_DESKTOP=0`）构建并运行，自动开启设备互联（默认 `43123` 端口）与云端接力，并在终端直接输出连接地址与 12 位配对码；随时可执行 `bash apps/desktop/shell/scripts/installLinux.sh pair` 重新生成配对码。容器入口把 `CODA_SERVER_HOST` 设为 `0.0.0.0`，`3000` 端口的 Web 界面经端口映射对局域网开放且不需要登录，只在可信网络中使用。
 2. **容器版 · 完整桌面支持（`--desktop`）**：在容器内额外集成 `Xvfb`、`openbox`、`x11vnc`、`noVNC`（默认 `6080` 端口）与 Chromium 桌面窗口（`WITH_DESKTOP=1`），兼具远程桌面操作、内置浏览器工具和设备互联/云端接力能力。
 3. **原生 Linux 桌面安装版（`--native`）**：在 Linux x64/arm64 桌面系统（需 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`dpkg-dev`、`zstd`）上执行 `bun run build:desktop` 与 `bun run package:desktop`，在 `build/desktop/artifacts/linuxX64/`（或 `linuxArm64/`）产出 `coda-<版本>-linux-<架构>.deb` 安装包与 `.tar.zst` 更新包。
 
