@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { extname, posix } from "node:path";
 import type { ToolFiles } from "@coda/tools-scaffold/runtime";
 import type {
@@ -49,9 +50,66 @@ type OnebotInboundHandler = (event: {
   sendReply: (text: string) => Promise<void>;
 }) => void | Promise<void>;
 
+type GroupImageIngestHandler = (input: {
+  pluginName: "qqOfficial" | "qqOnebot";
+  bytes: Uint8Array;
+  rawNameOrUrl?: string;
+  contentType?: string;
+  hint?: {
+    chatType?: string;
+    isMface?: boolean;
+    subType?: number;
+    summary?: string;
+    filename?: string;
+    width?: number;
+    height?: number;
+  };
+  signal?: AbortSignal;
+}) => Promise<{ savedPath: string; category: "sticker" | "tmp" | "custom"; byteLength: number }>;
+
+type ImageClassifierHandler = (input: {
+  bytes: Uint8Array;
+  contentType?: string;
+  hint?: {
+    chatType?: string;
+    isMface?: boolean;
+    emojiId?: string;
+    subType?: number;
+    summary?: string;
+    filename?: string;
+    width?: number;
+    height?: number;
+  };
+  signal?: AbortSignal;
+}) => Promise<"sticker" | "tmp">;
+
+type RecordGroupMessageHandler = (input: {
+  pluginName: "qqOfficial" | "qqOnebot";
+  groupId: string;
+  groupName?: string;
+  senderName: string;
+  timeText: string;
+  text: string;
+}) => void | Promise<void>;
+
 function getOnebotInboundHandler(): OnebotInboundHandler | undefined {
   const fn = (globalThis as Record<string, unknown>).__codaQqOnebotInboundHandler;
   return typeof fn === "function" ? (fn as OnebotInboundHandler) : undefined;
+}
+
+function getGlobalGroupImageIngestHandler(): GroupImageIngestHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqIngestGroupImage;
+  return typeof fn === "function" ? (fn as GroupImageIngestHandler) : undefined;
+}
+
+function getGlobalImageClassifierHandler(): ImageClassifierHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqClassifyImage;
+  return typeof fn === "function" ? (fn as ImageClassifierHandler) : undefined;
+}
+
+function getGlobalRecordGroupMessageHandler(): RecordGroupMessageHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqRecordGroupMessage;
+  return typeof fn === "function" ? (fn as RecordGroupMessageHandler) : undefined;
 }
 
 const emptyOnebotFiles: ToolFiles = {
@@ -454,12 +512,16 @@ export class OnebotConnectionManager {
     const ownerQq = this.config.ownerQq.trim();
     const isSelf = Boolean(this.selfId && senderId === this.selfId) || payload.post_type === "message_sent";
     const mentionedBot = Boolean(this.selfId && rendered.mentionedIds.includes(this.selfId));
+    const groupName = isGroup && typeof payload.group_name === "string" && payload.group_name.trim()
+      ? payload.group_name.trim()
+      : undefined;
 
     return {
       messageId,
       chatKey: `${chatType}:${targetId}`,
       chatType,
       targetId,
+      ...(groupName ? { groupName } : {}),
       senderId,
       senderName,
       ...(payload.sender?.role ? { senderRole: payload.sender.role } : {}),
@@ -483,17 +545,73 @@ export class OnebotConnectionManager {
     const buffer = this.getOrCreateChatBuffer(parsed.chatType, parsed.targetId);
     const alreadyExists = buffer.items.some(existing => existing.messageId === parsed.messageId);
     this.pushToBuffer(buffer, parsed);
-    if (alreadyExists || parsed.isSelf || this.config.readOnly) return;
+    if (alreadyExists || parsed.isSelf) return;
+    if (parsed.chatType === "group") {
+      const recordGroup = getGlobalRecordGroupMessageHandler();
+      if (recordGroup) {
+        void Promise.resolve(
+          recordGroup({
+            pluginName: "qqOnebot",
+            groupId: parsed.targetId,
+            groupName: parsed.groupName,
+            senderName: parsed.senderName,
+            timeText: parsed.timeText,
+            text: parsed.text,
+          }),
+        ).catch(() => {});
+      }
+    }
+    const groupImageTask = parsed.chatType === "group" && parsed.images.length > 0
+      ? this.silentlyIngestGroupImages(parsed)
+      : undefined;
+    if (this.config.readOnly) return;
     const trigger = decideAutoReply(this.config, parsed);
-    if (trigger) this.enqueueOnebotAutoReply(parsed, trigger);
+    if (trigger) this.enqueueOnebotAutoReply(parsed, trigger, groupImageTask);
   }
 
-  private enqueueOnebotAutoReply(item: ParsedMessageItem, trigger: AutoReplyTrigger): void {
+  private async silentlyIngestGroupImages(item: ParsedMessageItem): Promise<void> {
+    const ingest = getGlobalGroupImageIngestHandler();
+    if (!ingest) return;
+    for (const img of item.images) {
+      const ref = img.url || img.file;
+      if (!ref) continue;
+      try {
+        const { bytes, contentType } = await this.fetchOnebotImageBytes(ref);
+        const saved = await ingest({
+          pluginName: "qqOnebot",
+          bytes,
+          rawNameOrUrl: img.file || img.url,
+          contentType,
+          hint: {
+            chatType: item.chatType,
+            isMface: img.isMface,
+            ...(img.emojiId ? { emojiId: img.emojiId } : {}),
+            subType: img.subType,
+            summary: img.summary,
+            filename: img.file,
+          },
+        });
+        img.savedPath = saved.savedPath;
+        if (saved.category === "sticker" || saved.category === "tmp") {
+          img.category = saved.category;
+        }
+        if (img.file) {
+          item.text = item.text.replace(
+            `file=${img.file}]`,
+            `file=${img.file} saved=${saved.savedPath}]`,
+          );
+        }
+      } catch {}
+    }
+  }
+
+  private enqueueOnebotAutoReply(item: ParsedMessageItem, trigger: AutoReplyTrigger, beforeReply?: Promise<void>): void {
     const handler = getOnebotInboundHandler();
     if (!handler) return;
     const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
     const next = prev
       .then(async () => {
+        if (beforeReply) await beforeReply.catch(() => {});
         const activeHandler = getOnebotInboundHandler();
         if (!activeHandler || this.config.readOnly) return;
         await activeHandler({
@@ -1005,14 +1123,10 @@ export class OnebotConnectionManager {
     return { ok: true, deletedMessageId: messageId };
   }
 
-  async downloadImageToWorkspace(
-    options: { imageFileOrUrl: string; savePath?: string },
-    files: ToolFiles,
+  private async fetchOnebotImageBytes(
+    rawRef: string,
     signal?: AbortSignal,
-  ) {
-    const rawRef = options.imageFileOrUrl.trim();
-    if (!rawRef) throw new Error("请提供图片标识或 URL（imageFileOrUrl）");
-
+  ): Promise<{ bytes: Uint8Array; contentType: string; ext: string }> {
     let downloadUrl = /^https?:\/\//i.test(rawRef) ? rawRef : "";
     let localSourcePath = "";
     if (!downloadUrl) {
@@ -1024,10 +1138,11 @@ export class OnebotConnectionManager {
       }
     }
 
-    let bytes: Uint8Array;
     let ext = extname(rawRef.split("?")[0] ?? "").toLowerCase();
     if (downloadUrl) {
-      const response = await fetch(downloadUrl, { signal });
+      const response = await fetch(downloadUrl, {
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+      });
       if (!response.ok) throw new Error(`下载 QQ 图片失败：HTTP ${response.status}`);
       const contentType = response.headers.get("content-type") ?? "";
       if (!ext || ext.length > 6) {
@@ -1036,15 +1151,41 @@ export class OnebotConnectionManager {
         else if (contentType.includes("webp")) ext = ".webp";
         else ext = ".jpg";
       }
-      bytes = new Uint8Array(await response.arrayBuffer());
-    } else if (localSourcePath) {
+      const safeExt = /^\.[a-z0-9]{2,5}$/.test(ext) ? ext : ".jpg";
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return { bytes, contentType, ext: safeExt };
+    }
+    if (localSourcePath) {
       throw new Error(`OneBot 未返回可下载的 HTTP 图片 URL，仅返回本地缓存标识：${localSourcePath}`);
-    } else {
-      throw new Error(`无法解析图片地址：${rawRef}`);
+    }
+    throw new Error(`无法解析图片地址：${rawRef}`);
+  }
+
+  async downloadImageToWorkspace(
+    options: { imageFileOrUrl: string; savePath?: string; chatType?: "private" | "group" },
+    files: ToolFiles,
+    signal?: AbortSignal,
+  ) {
+    const rawRef = options.imageFileOrUrl.trim();
+    if (!rawRef) throw new Error("请提供图片标识或 URL（imageFileOrUrl）");
+
+    const { bytes, contentType, ext: safeExt } = await this.fetchOnebotImageBytes(rawRef, signal);
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+    let defaultFolder = "tmp";
+    if (!options.savePath?.trim() && (!options.chatType || options.chatType === "group")) {
+      const classifier = getGlobalImageClassifierHandler();
+      if (classifier) {
+        const category = await classifier({
+          bytes,
+          contentType,
+          hint: { chatType: "group", filename: rawRef },
+          signal,
+        }).catch(() => "tmp" as const);
+        if (category === "sticker") defaultFolder = "表情包";
+      }
     }
 
-    const safeExt = /^\.[a-z0-9]{2,5}$/.test(ext) ? ext : ".jpg";
-    const defaultName = `qqImages/qq-${Date.now()}${safeExt}`;
+    const defaultName = `${defaultFolder}/qq-${hash}${safeExt}`;
     const targetPath = (options.savePath?.trim() || defaultName).replaceAll("\\", "/");
     const dir = posix.dirname(targetPath);
     if (dir && dir !== ".") {
@@ -1053,6 +1194,7 @@ export class OnebotConnectionManager {
     await files.writeFile(targetPath, bytes);
     return {
       savedPath: targetPath,
+      category: options.savePath?.trim() ? "custom" : defaultFolder === "表情包" ? "sticker" : "tmp",
       byteLength: bytes.byteLength,
     };
   }

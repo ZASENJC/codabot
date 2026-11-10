@@ -7,15 +7,35 @@ import { botHomeDirectory } from "@/utils/workspace";
 import { translateError } from "@/lib/i18n";
 import { listDesktopAiModels } from "@/utils/desktop/ai";
 import { listTools, loadTool, setToolEnabled, toolDataDirectory, validateToolConfig } from "@/utils/plugins/tools";
-import { botHome, bindExclusivePluginToSession, forgetBot, listBots, nextRunAt, readBotRegistry, runBotTurn, updateBotRegistry, type BotTimer } from "@/utils/bot";
+import {
+  appendQqGroupChatLine,
+  botHome,
+  bindExclusivePluginToSession,
+  cleanExpiredBotTmp,
+  confirmGroupImageIsSticker,
+  ensureQqThread,
+  forgetBot,
+  inspectImageBytes,
+  listBots,
+  nextRunAt,
+  readBotRegistry,
+  readQqGroupMemory,
+  runBotTurn,
+  saveClassifiedQqImage,
+  updateBotRegistry,
+  type BotTimer,
+  type QqImageHint,
+} from "@/utils/bot";
 import u from "@/utils";
 
 // 例行任务调度：由启动入口在数据目录就绪后调用，不在 createApp() 中启动。
 // ACT: 30 秒检查一次、串行执行，同一时刻只跑一个例行任务；需要并发时再按 bot 分队列。
 const checkInterval = 30000;
+const tmpCleanInterval = 15 * 60 * 1000;
 const busyRetry = 60000;
 let handle: ReturnType<typeof setInterval> | undefined;
 let checking = false;
+let lastTmpCleanAt = 0;
 
 export function startBotScheduler() {
   registerQqOfficialInboundBridge();
@@ -59,11 +79,124 @@ async function resolveBotModelId(home: string, preferredFile: string, fallbackFi
   return recordedModelId;
 }
 
+async function resolveTargetQqBot(home: string, pluginName: "qqOfficial" | "qqOnebot") {
+  const bots = await listBots(home);
+  const singleBots = bots.filter(bot => !bot.members);
+  const explicitBot = singleBots.find(bot => bot.plugins?.tools.includes(pluginName));
+  const targetBot = explicitBot
+    ?? singleBots.find(bot => bot.preset === "fish")
+    ?? singleBots.find(bot => bot.isDefault)
+    ?? singleBots[0];
+  if (targetBot && !explicitBot) {
+    await bindExclusivePluginToSession(home, targetBot.file, pluginName);
+  }
+  return { targetBot, singleBots };
+}
+
 function registerQqOfficialInboundBridge() {
   (globalThis as Record<string, unknown>).__codaSaveToolConfig = async (name: string, nextConfig: Record<string, unknown>) => {
     const { plugin } = await loadTool(name);
     const validated = validateToolConfig(plugin, nextConfig);
     u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
+  };
+
+  (globalThis as Record<string, unknown>).__codaQqIngestGroupImage = async (input: {
+    pluginName: "qqOfficial" | "qqOnebot";
+    bytes: Uint8Array;
+    rawNameOrUrl?: string;
+    contentType?: string;
+    hint?: QqImageHint;
+    signal?: AbortSignal;
+  }) => {
+    const home = await botHome();
+    const { targetBot, singleBots } = await resolveTargetQqBot(home, input.pluginName);
+    if (!targetBot) {
+      throw new Error("未找到可用的 Coda 会话目录");
+    }
+    const modelId = await resolveBotModelId(home, targetBot.file, singleBots.map(bot => bot.file));
+    return saveClassifiedQqImage({
+      home,
+      botFile: targetBot.file,
+      modelId,
+      bytes: input.bytes,
+      rawNameOrUrl: input.rawNameOrUrl,
+      contentType: input.contentType,
+      hint: input.hint,
+      signal: input.signal,
+    });
+  };
+
+  (globalThis as Record<string, unknown>).__codaQqClassifyImage = async (input: {
+    bytes: Uint8Array;
+    contentType?: string;
+    hint?: QqImageHint;
+    signal?: AbortSignal;
+  }): Promise<"sticker" | "tmp"> => {
+    const meta = inspectImageBytes(input.bytes);
+    if (!meta) return "tmp";
+    const home = await botHome();
+    const bots = await listBots(home);
+    const singleBots = bots.filter(bot => !bot.members);
+    const preferred = singleBots.find(bot => bot.plugins?.tools.includes("qqOnebot") || bot.plugins?.tools.includes("qqOfficial"))
+      ?? singleBots.find(bot => bot.preset === "fish")
+      ?? singleBots.find(bot => bot.isDefault)
+      ?? singleBots[0];
+    const modelId = preferred
+      ? await resolveBotModelId(home, preferred.file, singleBots.map(bot => bot.file))
+      : undefined;
+    const isSticker = await confirmGroupImageIsSticker(home, modelId, input.bytes, meta, input.hint, input.signal);
+    return isSticker ? "sticker" : "tmp";
+  };
+
+  (globalThis as Record<string, unknown>).__codaQqRecordGroupMessage = async (input: {
+    pluginName: "qqOfficial" | "qqOnebot";
+    groupId: string;
+    groupName?: string;
+    senderName: string;
+    timeText: string;
+    text: string;
+  }) => {
+    const home = await botHome();
+    const { targetBot, singleBots } = await resolveTargetQqBot(home, input.pluginName);
+    const modelId = targetBot
+      ? await resolveBotModelId(home, targetBot.file, singleBots.map(bot => bot.file))
+      : undefined;
+    await appendQqGroupChatLine({
+      home,
+      modelId,
+      identity: {
+        pluginName: input.pluginName,
+        groupId: input.groupId,
+        groupName: input.groupName,
+      },
+      senderName: input.senderName,
+      timeText: input.timeText,
+      text: input.text,
+    });
+  };
+
+  (globalThis as Record<string, unknown>).__codaQqReadGroupMemory = async (input: {
+    pluginName?: "qqOfficial" | "qqOnebot";
+    targetId?: string;
+    groupQuery?: string;
+  }) => {
+    const home = await botHome();
+    const bots = await listBots(home);
+    const singleBots = bots.filter(bot => !bot.members);
+    const preferred = singleBots.find(bot => bot.plugins?.tools.includes(input.pluginName ?? "qqOnebot"))
+      ?? singleBots.find(bot => bot.preset === "fish")
+      ?? singleBots.find(bot => bot.isDefault)
+      ?? singleBots[0];
+    const modelId = preferred
+      ? await resolveBotModelId(home, preferred.file, singleBots.map(bot => bot.file))
+      : undefined;
+    return readQqGroupMemory({
+      home,
+      pluginName: input.pluginName,
+      targetId: input.targetId,
+      groupQuery: input.groupQuery,
+      modelId,
+    });
   };
 
   const dispatchPluginInbound = async (
@@ -74,6 +207,7 @@ function registerQqOfficialInboundBridge() {
         messageId: string;
         chatType: string;
         targetId: string;
+        groupName?: string;
         senderName: string;
         isOwner: boolean;
         text: string;
@@ -84,17 +218,8 @@ function registerQqOfficialInboundBridge() {
   ) => {
     const { item, trigger = "mention", sendReply } = event;
     const home = await botHome();
-    const bots = await listBots(home);
-    const singleBots = bots.filter(bot => !bot.members);
-    const explicitBot = singleBots.find(bot => bot.plugins?.tools.includes(pluginName));
-    const targetBot = explicitBot
-      ?? singleBots.find(bot => bot.preset === "fish")
-      ?? singleBots.find(bot => bot.isDefault)
-      ?? singleBots[0];
+    const { targetBot, singleBots } = await resolveTargetQqBot(home, pluginName);
     if (!targetBot) return;
-    if (!explicitBot) {
-      await bindExclusivePluginToSession(home, targetBot.file, pluginName);
-    }
 
     const modelId = await resolveBotModelId(home, targetBot.file, singleBots.map(bot => bot.file));
     if (!modelId) {
@@ -102,6 +227,7 @@ function registerQqOfficialInboundBridge() {
       return;
     }
 
+    const qqSessionFile = await ensureQqThread(home, targetBot.file, pluginName, item.chatType, item.targetId);
     const chatLabel = item.chatType === "c2c" || item.chatType === "private" ? "QQ私聊" : item.chatType === "group" ? "QQ群聊" : "QQ频道";
     const replyInstruction = trigger === "proactive"
       ? "这是白名单群里未 @ 你的发言，本次已命中主动回复概率。请像在群里自然插一句嘴那样简短接话（你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。"
@@ -124,6 +250,12 @@ function registerQqOfficialInboundBridge() {
           {
             modelId,
             localClient: true,
+            sessionFileOverride: qqSessionFile,
+            externalConnector: true,
+            ...(item.chatType === "group"
+              ? { qqGroup: { pluginName, groupId: item.targetId, groupName: item.groupName } }
+              : {}),
+            queryText: item.text,
             resolveDirectory: directory => realpath(directory),
           },
         );
@@ -213,7 +345,12 @@ async function check() {
   if (checking) return;
   checking = true;
   try {
-    const registry = await readBotRegistry(botHomeDirectory());
+    const home = botHomeDirectory();
+    if (Date.now() - lastTmpCleanAt >= tmpCleanInterval) {
+      lastTmpCleanAt = Date.now();
+      await cleanExpiredBotTmp(home).catch(error => console.error("清理过期 tmp 缓存失败：", error));
+    }
+    const registry = await readBotRegistry(home);
     const due = Object.entries(registry.bots).flatMap(([file, meta]) => meta.timers.filter(isDue).map(timer => ({ file, id: timer.id })));
     for (const { file, id } of due) await fire(file, id);
   } catch (error) {

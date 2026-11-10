@@ -177,7 +177,22 @@ export function renderOnebotContent(content: unknown): RenderedMessageContent {
       const file = String(data.file ?? data.filename ?? data.url ?? "").trim();
       const url = String(data.url ?? (file.startsWith("http") ? file : "")).trim();
       const summary = String(data.summary ?? "").trim();
-      if (file || url) images.push({ file: file || url, url, ...(summary ? { summary } : {}) });
+      const emojiId = String(data.emoji_id ?? data.emoji_package_id ?? "").trim();
+      const rawSubType = data.sub_type ?? data.subType;
+      const parsedSubType = rawSubType !== undefined && rawSubType !== "" && Number.isFinite(Number(rawSubType))
+        ? Number(rawSubType)
+        : undefined;
+      const isMface = type === "mface" || Boolean(emojiId);
+      if (file || url) {
+        images.push({
+          file: file || url,
+          url,
+          ...(summary ? { summary } : {}),
+          ...(isMface ? { isMface: true } : {}),
+          ...(emojiId ? { emojiId } : {}),
+          ...(parsedSubType !== undefined ? { subType: parsedSubType } : {}),
+        });
+      }
       parts.push(`[图片${summary ? `:${summary}` : ""}${file ? ` file=${file}` : ""}]`);
     } else if (type === "record") {
       const file = String(data.file ?? data.url ?? "").trim();

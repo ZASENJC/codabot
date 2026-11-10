@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { mkdir, readdir, rm, stat } from "@coda/file";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -5,7 +6,9 @@ import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files"
 
 // 群聊不串台（docs/memoryAndContext.md）：成员在群里的回合跑在“（成员，群）”专属的线程会话里，
 // 不带它和主人的单聊；线程放在 sessions/groups/<群>/ 下，listBots 只读顶层会话，卡牌栏里看不到。
+// 通过 QQ 连接的后台会话同理放在 sessions/qq/<bot>/ 下，不写入也不显示在 Coda 主会话内。
 const threadDirectory = "groups";
+const qqThreadDirectory = "qq";
 const reportRetryMs = 2000;
 const reportLimits = { request: 300, reply: 600 };
 
@@ -15,6 +18,41 @@ function sessionsDirectory(home: string) {
 
 function groupDirectory(home: string, group: string) {
   return join(sessionsDirectory(home), threadDirectory, group.replace(/\.jsonl$/, ""));
+}
+
+function qqBotDirectory(home: string, botFile: string) {
+  return join(sessionsDirectory(home), qqThreadDirectory, botFile.replace(/\.jsonl$/, ""));
+}
+
+// 返回 QQ 外部连接后台会话相对 sessions 目录的路径：隔离在 sessions/qq/<bot>/ 下，不进 Coda 会话也不显示。
+export async function ensureQqThread(
+  home: string,
+  botFile: string,
+  pluginName: "qqOfficial" | "qqOnebot",
+  chatType: string,
+  targetId: string,
+) {
+  const hash = createHash("sha256").update(`${pluginName}:${chatType}:${targetId}`).digest("hex").slice(0, 16);
+  const fileName = `${pluginName}-${hash}.jsonl`;
+  const path = join(qqBotDirectory(home, botFile), fileName);
+  const exists = await stat(path).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
+  if (!exists) {
+    await mkdir(dirname(path), { recursive: true });
+    const history = SessionManager.open(path, dirname(path), home);
+    history.appendCustomEntry("codaQqThread", { bot: botFile, pluginName, chatType, targetId });
+    history.appendSessionInfo(`QQ(${pluginName}:${chatType}:${targetId.slice(0, 24)})`);
+    await writeWorkspaceFile(
+      path,
+      [history.getHeader(), ...history.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n",
+      true,
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
+  return `${qqThreadDirectory}/${botFile.replace(/\.jsonl$/, "")}/${fileName}`;
 }
 
 // 返回线程会话相对 sessions 目录的路径，没有时先建好会话头（与 createAgentConversation 一样先落盘，run 才能打开）。
@@ -66,13 +104,14 @@ export function reportGroupTurn(home: string, member: string, report: GroupRepor
   attempt();
 }
 
-// 删除群聊时删掉它的所有线程；删除单个 Coda 时删掉它在各个群里的线程。正在运行的线程持有文件锁，删除返回 409。
+// 删除群聊时删掉它的所有线程；删除单个 Coda 时删掉它在各个群里的线程以及隐藏的 QQ 线程。正在运行的线程持有文件锁，删除返回 409。
 export async function removeGroupThreads(home: string, file: string) {
   const root = join(sessionsDirectory(home), threadDirectory);
   const groups = await readdir(root).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return [] as string[]; throw error; });
   const targets = [
     ...groups.filter(group => `${group}.jsonl` === file).map(group => join(root, group)),
     ...groups.map(group => join(root, group, file)),
+    qqBotDirectory(home, file),
   ];
   const release = lockWorkspaceFiles(targets);
   try {

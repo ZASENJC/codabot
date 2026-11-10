@@ -52,6 +52,8 @@ export interface OfficialAttachmentItem {
   width?: number;
   height?: number;
   size?: number;
+  savedPath?: string;
+  category?: "sticker" | "tmp";
 }
 
 export interface OfficialMessageItem {
