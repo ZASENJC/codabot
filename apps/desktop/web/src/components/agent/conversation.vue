@@ -433,7 +433,7 @@ async function sendMessage(source?: AgentMessage) {
   const handledCanvasCalls = new Set<string>();
   const pendingQuestions = new Map<string, string>();
   const activeChildFiles = new Set<string>();
-  const finishStats = anonymousData.startAgent();
+  const finishStats = anonymousData.startAgent(scope.kind === "bot" ? "coda" : "work");
   try {
     if (!source) await instance.clearDraft();
     requestController.signal.throwIfAborted();
