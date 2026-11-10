@@ -33,7 +33,13 @@ export function createIdentityService({ provider, store, sessionTtlSeconds = 604
       if (result.challenge.expiresAt <= Date.now()) throw Object.assign(new Error("登录验证已过期"), { status: 401 });
       // 挑战绑定发起站点：之后必须由同一站点的身份服务验证，不能误投到另一个站点。
       await store.saveChallenge({ id, issuer: provider.issuer, challenge: result.challenge, attempts: 0 });
-      return { kind: "challenge" as const, token, expiresAt: result.challenge.expiresAt, methods: result.challenge.methods };
+      return {
+        kind: "challenge" as const,
+        token,
+        expiresAt: result.challenge.expiresAt,
+        methods: result.challenge.methods,
+        ...(result.challenge.passkey ? { passkey: result.challenge.passkey } : {}),
+      };
     }
     const profile = await provider.profile(result.credentials);
     sameIdentity(result.profile, profile);

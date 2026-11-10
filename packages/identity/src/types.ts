@@ -29,10 +29,19 @@ export interface IdentityRegistrationInput extends IdentityLoginInput {
   verificationCode?: string;
 }
 
+export interface IdentityPasskeyRequestOptions {
+  challenge: string;
+  rpId: string;
+  credentialIds: string[];
+  transports?: string[];
+  userVerification?: "required" | "preferred" | "discouraged";
+}
+
 export interface IdentityChallenge {
   token: string;
   expiresAt: number;
   methods: { id: string; label: string }[];
+  passkey?: IdentityPasskeyRequestOptions;
 }
 
 export type IdentityLoginResult = { kind: "authenticated"; credentials: IdentityCredentials; profile: IdentityProfile }
