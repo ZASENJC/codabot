@@ -171,10 +171,10 @@ export function createSessionAccess({
       return upstreamModelId !== undefined && upstreamModelId !== id && rawMetadata[upstreamModelId]?.upstreamModelId === undefined ? upstreamModelId : undefined;
     };
     const groupedModelIds = new Set(raw.modelIds.flatMap(id => variantOf(id.trim()) ?? []));
-    // 有分组条目的模型，每条都在名称后标出分组，选中后也能看出走的是哪个分组。
+    // 有分组条目的模型，每条都在名称后标出分组 ID，选中后也能看出走的是哪个分组。
     const groupedLabel = (label: string, meta: SiteModelMetadata | undefined) => {
-      const groupName = meta?.groupLabel?.trim() || meta?.group?.trim();
-      return groupName ? `${label} · ${groupName}`.slice(0, 256) : label;
+      const groupId = meta?.group?.trim();
+      return groupId ? `${label} · ${groupId}`.slice(0, 256) : label;
     };
     const specs = new Map<string, { id: string; label: string }>();
     for (const rawId of raw.modelIds) {

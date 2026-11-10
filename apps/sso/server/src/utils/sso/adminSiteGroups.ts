@@ -14,7 +14,6 @@ const siteGroupSaveSchema = z.strictObject({
 type SiteGroupRow = {
   tenant: TenantId;
   groupId: string;
-  label: string;
   hidden: boolean;
   firstSeenAt: Date;
   lastSeenAt: Date;
@@ -26,7 +25,6 @@ function toItem(row: SiteGroupRow) {
     id: `${row.tenant}:${row.groupId}`,
     tenant: row.tenant,
     groupId: row.groupId,
-    label: row.label,
     hidden: row.hidden,
     firstSeenAt: row.firstSeenAt.toISOString(),
     lastSeenAt: row.lastSeenAt.toISOString(),
@@ -37,10 +35,10 @@ function toItem(row: SiteGroupRow) {
 // 站点分组显示：目录由用户读取权益时自动收集，管理员只切换显示与隐藏，对该租户全体用户生效。
 export async function readSiteGroups(sql: SsoDatabase["sql"]) {
   const rows = await sql`
-    SELECT "tenant", "groupId", "label", "hidden", "firstSeenAt", "lastSeenAt", "updatedAt"
+    SELECT "tenant", "groupId", "hidden", "firstSeenAt", "lastSeenAt", "updatedAt"
     FROM "siteGroups"
     WHERE "tenant" IN (SELECT jsonb_array_elements_text(${siteGroupVisibilityTenants}::jsonb))
-    ORDER BY "tenant" ASC, "label" ASC, "groupId" ASC
+    ORDER BY "tenant" ASC, "groupId" ASC
     LIMIT 1000
   ` as SiteGroupRow[];
   return { tenants: siteGroupVisibilityTenants, items: rows.map(toItem) };
@@ -55,7 +53,7 @@ export async function saveSiteGroup(tx: SsoDatabase["sql"], { actorId, rawInput,
   const rows = await tx`
     UPDATE "siteGroups" SET "hidden" = ${input.hidden}, "updatedAt" = now()
     WHERE "tenant" = ${input.tenant} AND "groupId" = ${input.groupId}
-    RETURNING "tenant", "groupId", "label", "hidden", "firstSeenAt", "lastSeenAt", "updatedAt"
+    RETURNING "tenant", "groupId", "hidden", "firstSeenAt", "lastSeenAt", "updatedAt"
   ` as SiteGroupRow[];
   await writeAudit(tx, {
     actorId,

@@ -119,14 +119,14 @@ const pricingEnvelopeSchema = z.object({
     assignments: z.record(z.string(), z.string()).nullish(),
   }).nullish(),
   group_ratio: z.record(z.string(), z.number()).nullish(),
-  usable_group: z.record(z.string(), z.string()).nullish(),
+  // usable_group 的值与 user/self/groups 的 desc 是分组介绍而非名称，只用键名收集分组 ID，不读取介绍内容。
+  usable_group: z.record(z.string(), z.unknown()).nullish(),
   subscription_groups: z.array(z.string().min(1).max(256)).nullish(),
   coda_usable_groups: z.array(z.string().min(1).max(256)).nullish(),
   vendors: z.array(z.object({ id: z.number().int(), name: z.string().min(1).max(256) })).nullish(),
 });
 const userGroupEntrySchema = z.object({
   ratio: z.union([z.number(), z.string()]).nullish(),
-  desc: z.string().max(512).nullish(),
   subscription_only: z.boolean().nullish(),
   is_checkin_currency: z.boolean().nullish(),
 });
@@ -405,8 +405,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         if (isSubscription(group) || isAutoGroup(group)) return undefined;
         return readNumericRatio(userGroups[group]?.ratio) ?? readNumericRatio(groupRatioMap[group]);
       };
-      const readGroupLabel = (group: string): string =>
-        userGroups[group]?.desc?.trim() || pricingData.usable_group?.[group]?.trim() || group;
       const knownNonAutoGroups = [...new Set([
         ...Object.keys(userGroups),
         ...Object.keys(pricingData.usable_group ?? {}),
@@ -462,7 +460,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             result[modelId] = {
               category: uncategorizedCategoryName,
               group: "base",
-              groupLabel: "base",
               groups: [],
               pricing: {
                 unsupportedReason: "上游未提供该模型的价格倍率",
@@ -506,7 +503,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             category: category ?? uncategorizedCategoryName,
             ...(categoryOrder !== undefined ? { categoryOrder } : {}),
             group: primaryGroup,
-            groupLabel: primaryGroup === "base" && !allGroupIds.has("base") ? "base" : readGroupLabel(primaryGroup),
             groups: enableGroups,
             ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
             ...(vendor ? { vendor } : {}),
@@ -521,7 +517,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           const ratio = readGroupRatio(id);
           return {
             id,
-            label: readGroupLabel(id),
+            label: id,
             ...(typeof ratio === "number" && Number.isFinite(ratio) ? { ratio } : {}),
             ...(categoryId ? { categoryId } : {}),
             ...(category ? { category: category.name, ...(category.order !== undefined ? { categoryOrder: category.order } : {}) } : {}),
@@ -529,7 +525,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             ...(autoRouting ? { autoRouting: true } : {}),
             modelIds: [...(groupModels.get(id) ?? [])],
           };
-        }).sort((left, right) => left.label.localeCompare(right.label, "zh-CN") || left.id.localeCompare(right.id));
+        }).sort((left, right) => left.id.localeCompare(right.id));
         const categories = [...categoriesById.entries()].map(([id, item]) => ({
           id,
           name: item.name,
@@ -631,7 +627,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             modelCount: new Set(optionIds.flatMap(group => [...groupModels.get(group)!])).size,
             options: optionIds.map(id => ({
               id,
-              label: readGroupLabel(id),
+              label: id,
               ratio: readGroupRatio(id)!,
               modelCount: groupModels.get(id)!.size,
               conflicts: [...conflicts.get(id)!].sort(),
@@ -661,7 +657,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             category: category?.name ?? uncategorizedCategoryName,
             ...(category?.order !== undefined ? { categoryOrder: category.order } : {}),
             group,
-            groupLabel: readGroupLabel(group),
             groups: [group],
             groupRatios: { [group]: ratio },
             ...(vendor ? { vendor } : {}),
@@ -673,14 +668,14 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           const category = categoryId ? categoriesById.get(categoryId) : undefined;
           return {
             id,
-            label: readGroupLabel(id),
+            label: id,
             ratio: readGroupRatio(id)!,
             ...(categoryId ? { categoryId } : {}),
             ...(category ? { category: category.name, ...(category.order !== undefined ? { categoryOrder: category.order } : {}) } : {}),
             subscriptionOnly: false,
             modelIds: [...(groupModels.get(id) ?? [])],
           };
-        }).sort((left, right) => left.label.localeCompare(right.label, "zh-CN"));
+        }).sort((left, right) => left.id.localeCompare(right.id));
         const categories = [...categoriesById.entries()].map(([id, item]) => ({
           id,
           name: item.name,
@@ -767,7 +762,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         result[modelId] = {
           ...(category ? { category: category.name } : {}),
           ...(category?.order !== undefined ? { categoryOrder: category.order } : {}),
-          ...(primaryGroup ? { group: primaryGroup, groupLabel: readGroupLabel(primaryGroup) } : {}),
+          ...(primaryGroup ? { group: primaryGroup } : {}),
           ...(candidateGroups.length ? { groups: [...new Set(candidateGroups)] } : {}),
           ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
@@ -784,7 +779,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             ...(variantCategory ? { category: variantCategory.name } : {}),
             ...(variantCategory?.order !== undefined ? { categoryOrder: variantCategory.order } : {}),
             group,
-            groupLabel: readGroupLabel(group),
             groups: [group],
             groupRatios: { [group]: groupRatios[group]! },
             ...(vendor ? { vendor } : {}),
