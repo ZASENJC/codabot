@@ -3,7 +3,7 @@
     <div class="workspaceTools" :class="{ workActive: workMode === 'work' }">
       <header ref="workspaceHeader" class="workspaceHeader">
         <div class="headerStart">
-          <workspaceMenu @openSettings="settingsVisible = true" />
+          <workspaceMenu />
           <div v-show="workMode === 'builtin'" class="canvasProjectSelector" />
         </div>
         <el-segmented :modelValue="topMode" class="panelSwitcher" :options="topOptions" size="small" aria-label="切换工作台、文件与 Work" :disabled="switchingMode" @change="switchTop">
@@ -131,7 +131,9 @@
       @exit="workMode = 'builtin'"
       @changeHarness="changeWorkHarness" />
     <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" :active="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
-    <settings v-model="settingsVisible" />
+    <!-- 与首页一致的用户/设置入口：自身定位在模式开关正上方；设置由本页自己的 settings 实例承载。 -->
+    <userMenu externalSettings @openSettings="openSettingsPanel" />
+    <settings v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
     <el-dialog v-model="contactVisible" :title="contactInfo.title" width="300px" alignCenter appendToBody>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="brand">
@@ -164,6 +166,7 @@ import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSear
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useCanvasTasks } from "@coda/nodes-scaffold/nodeAi";
 import qrCode from "@/components/qrCode.vue";
+import userMenu from "@/components/bot/userMenu.vue";
 import settings from "@/components/settings/index.vue";
 import { appMode } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
@@ -331,8 +334,13 @@ const headerObserver = new ResizeObserver(([entry]) => { if (entry) headerHeight
 onMounted(() => { if (workspaceHeader.value) headerObserver.observe(workspaceHeader.value); });
 onScopeDispose(() => headerObserver.disconnect());
 const settingsVisible = ref(false);
+const settingsPanel = ref<string>();
+function openSettingsPanel(panel?: string) {
+  settingsPanel.value = panel;
+  settingsVisible.value = true;
+}
 // 工作台在 Coda 时隐藏保留，这时由 Coda 打开设置。
-useMenuCommand("settings", () => { if (appMode.value !== "bot") settingsVisible.value = true; });
+useMenuCommand("settings", () => { if (appMode.value !== "bot") openSettingsPanel(); });
 const helpVisible = ref(false);
 const contactVisible = ref(false);
 const contactType = ref<"community" | "business">("community");
@@ -757,6 +765,14 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 
           .toolTrigger { display: inline-flex; }
         }
+      }
+    }
+
+    @container workspaceTools (max-width: 460px) {
+      .bottomTools {
+        left: auto;
+        right: 12px;
+        transform: none;
       }
     }
 
