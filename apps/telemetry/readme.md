@@ -3,7 +3,7 @@
 `https://telemetry.codabot.app` 是专用于收集匿名使用统计的 Cloudflare Worker，数据存在 D1 数据库 `coda-telemetry`。上报端是 `apps/desktop/web/src/lib/anonymousData.ts`（桌面、Android、设备互联与线上 Web 共用），用户在「设置 → 隐私」里关闭后不再上报。
 
 ```sh
-bun run dev        # 应用本地 D1 迁移后在 http://127.0.0.1:5192 运行（本地数据在 .wrangler/，不提交）
+bun run dev        # 应用本地 D1 迁移后在 http://127.0.0.1:5192 运行（本地数据在 .wrangler/，本地密钥写在 .dev.vars，都不提交）
 bun run migrate    # 只把 migrations/ 应用到线上 D1
 bun run deploy     # 先应用线上迁移，再部署 Worker 与 telemetry.codabot.app
 bun run typecheck  # 需要先在仓库根目录 bun install
@@ -11,7 +11,9 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 ## 接口
 
-只有一个接口：`POST /report`。请求体是 JSON 文本，以 `text/plain` 发送（CORS 简单请求，没有预检，页面关闭时的 keepalive 请求也能送出），上限 16 KB。
+### `POST /report`（客户端上报）
+
+请求体是 JSON 文本，以 `text/plain` 发送（CORS 简单请求，没有预检，页面关闭时的 keepalive 请求也能送出），上限 16 KB。
 
 | 状态码 | 含义 |
 | --- | --- |
@@ -23,7 +25,15 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 字段结构以 `src/worker.ts` 的 `parseReport()` 为准，客户端在 `anonymousData.ts` 的 `report()` 里构造。事件名、节点类型和客户端类型两边各有一份登记表，新增时两边同时改：上报端登记了而收集端没有的事件或节点类型会让整次上报被拒绝（上报端没登记的节点类型本来就归为 `other`）。运行环境字段（系统、浏览器、语言）不合规时记为 `other`，不拒绝。
 
-## 去重与存储
+### `GET /stats?days=7|30|90`（管理后台汇总）
+
+只给 SSO 管理后台「使用统计」页用：浏览器访问 SSO，SSO 服务端带 `Authorization: Bearer <STATS_SECRET>` 来取，见 `docs/cloudSso.md`。实现在 `src/stats.ts`，只返回聚合数字（实时在线、每日序列、留存、分布、功能、画布、Agent），不含会话或匿名 ID；结果按 `days` 在本机房缓存 30 秒。
+
+- 密钥：`bunx wrangler@4 secret put STATS_SECRET` 写入，至少 32 位，与 SSO 的 `CODA_TELEMETRY_STATS_SECRET` 相同；换密钥时两边一起换。未配置返回 503，密钥不对返回 401，`days` 不合法返回 400。
+- 口径：按北京时间切日，会话计入最后一次上报那天；“当前在线”是最近 2 分钟有上报的匿名 ID 数；匿名 ID 首个活跃日为新用户日，次日或第 7 天再出现计为留存（只统计已完整过去的日子）；画布与节点类型取每个匿名 ID 最近一次带画布的上报。
+- 首日判断要看全部历史，留存查询会扫全表；数据量到百万行级别时改为每天定时预汇总。
+
+
 
 客户端在一个会话内每次都发**累计值**并递增 `sequence`。`sessions` 表每个 `sessionId` 一行，只有 `sequence` 更大且 `anonymousId` 一致的上报才会覆盖，所以按会话直接求和就是准确总数，不需要取差值。
 

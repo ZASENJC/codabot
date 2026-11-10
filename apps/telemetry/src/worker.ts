@@ -1,16 +1,11 @@
 // 匿名使用统计的收集 Worker（telemetry.codabot.app）。只接收 apps/desktop/web/src/lib/anonymousData.ts 上报的数据：
 //   POST /report  → 校验后按会话写入 D1，成功（含重复或过期的上报）一律 204
+//   GET  /stats   → 只给 SSO 管理后台用的汇总数据，凭共享密钥访问（见 stats.ts）
 // 客户端在同一会话内每次都发累计值并递增 sequence，这里每个 sessionId 只保留 sequence 最大的一份，
 // 汇总时直接对会话求和，不会因为重复或乱序上报而重复计数。不记录 IP、User-Agent 原文或任何请求头。
 
-// ACT: 只声明用到的 D1 与限流接口，避免为一个文件引入 600 KB 的生成类型；用到更多接口时改用 `wrangler types`。
-interface D1PreparedStatement {
-  bind(...values: unknown[]): D1PreparedStatement;
-  run(): Promise<{ meta: { changes: number } }>;
-}
-interface D1Database { prepare(query: string): D1PreparedStatement }
-interface RateLimit { limit(options: { key: string }): Promise<{ success: boolean }> }
-interface Env { DB: D1Database; SESSION_LIMIT: RateLimit; IP_LIMIT: RateLimit }
+import type { Env, ExecutionContext } from "./bindings";
+import { handleStats } from "./stats";
 
 const maxBodyBytes = 16 * 1024;
 const retentionDays = 365;
@@ -195,8 +190,9 @@ async function handleReport(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
+    if (pathname === "/stats") return handleStats(request, env, ctx);
     if (pathname !== "/report") return respond(404);
     if (request.method === "OPTIONS") {
       return respond(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" });
