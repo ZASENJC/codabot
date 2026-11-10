@@ -125,7 +125,12 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
   }
 
   function ensureReply(userId?: string) {
-    if (reply && userId && reply.replyTo && reply.replyTo !== userId) finish();
+    if (reply && userId && reply.replyTo && reply.replyTo !== userId) {
+      const empty = !reply.parts?.length && !reply.content && !reply.error && !reply.cancelled;
+      const previous = reply;
+      finish();
+      if (empty) messages.value = messages.value.filter(item => item !== previous);
+    }
     if (!reply) {
       const user = messages.value.findLast(message => message.role === "user");
       const last = messages.value.findLast(message => message.role === "assistant" && message.streaming);

@@ -126,8 +126,9 @@ export async function run(
   const active = sessionPath ? getActiveAgentSession(sessionPath) : undefined;
   // 转达（其他 bot、群聊、例行任务）不是主人发的，不能打断正在进行的回复或等待主人回答的提问，忙时一律拒绝。
   if (active && relay) throw Object.assign(new Error("对方正在忙，请稍后再试"), { status: 409, code: "EBUSY" });
-  if (append && (!profile || relay)) throw Object.assign(new Error("只有主人能在回复中追加消息"), { status: 403 });
-  if (append && !active) throw Object.assign(new Error("当前回复已结束，请重新发送"), { status: 409, code: "ENDED" });
+  if (append && relay) throw Object.assign(new Error("只有主人能在回复中追加消息"), { status: 403 });
+  if (append && (!active || active.ending)) throw Object.assign(new Error("当前回复已结束，请重新发送"), { status: 409, code: "ENDED" });
+  if (append && !active!.appendable) throw Object.assign(new Error("只有主人能在回复中追加消息"), { status: 403 });
   if (append && hasPendingAgentQuestion(active!)) throw Object.assign(new Error("请先回答提问或授权，再追加消息"), { status: 409 });
   if (active && hasPendingAgentQuestion(active)) {
     // ACT: 新消息结束旧提问，必须等旧执行释放文件锁后再继续，避免并发写入同一会话。
@@ -135,15 +136,14 @@ export async function run(
     signal?.throwIfAborted();
   } else if (active) {
     // 子会话与带身份的会话（bot）可在回复进行中追加文字，SDK 在当前步骤结束后送达模型；工作区主会话仍须等回复完成。
-    if (!profile && !getParentSessionFile(active.history)) throw Object.assign(new Error("对话正在运行，请等待回复完成"), { status: 409 });
+    if (!active.appendable) throw Object.assign(new Error("对话正在运行，请等待回复完成"), { status: 409 });
     if (resendFrom) throw Object.assign(new Error("回复进行中不能重发历史消息"), { status: 409 });
-    if (!active.session?.isStreaming) throw Object.assign(new Error("正在准备或结束回复，请稍后发送"), { status: 409 });
+    if (active.ending || !active.steer) throw Object.assign(new Error("正在准备或结束回复，请稍后发送"), { status: 409 });
     if (attachments.length || mentions.length) throw Object.assign(new Error("回复进行中只能追加文字，附件或提及请等当前回复结束后发送"), { status: 400 });
-    await active.session.prompt(prompt.trim(), { streamingBehavior: "steer", expandPromptTemplates: false });
+    await active.steer(prompt.trim());
     send({ type: "accepted" });
     return;
   }
-  const { provider, runtime, effectiveThinkingLevel } = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens });
   // ACT: SDK 新会话先分配文件名、首条回复才落盘；只锁所属文件，允许不同对话同时运行。
   const newHistory = sessionPath ? undefined : SessionManager.create(cwd, sessionsDir);
   const release = lockWorkspaceFiles([sessionPath ?? newHistory!.getSessionFile()!]);
@@ -176,12 +176,23 @@ export async function run(
       }
       publish(event);
     };
+    const pendingSteers: string[] = [];
+    let steeredOwnerCount = 0;
     const active: ActiveAgentSession = {
       history, send, tools: liveTools,
       entryOffset: history.getEntries().length,
+      appendable: Boolean((profile && !relay) || parentFile),
+      steer: async text => {
+        if (!text) return;
+        profile?.onOwnerMessage?.(text);
+        steeredOwnerCount++;
+        if (active.session) await active.session.steer(text);
+        else pendingSteers.push(text);
+      },
       abort: () => { controller.abort(); onCancel?.(); return finished.promise; },
     };
     unregister = registerAgentSession(history.getSessionFile()!, active);
+    const { provider, runtime, effectiveThinkingLevel } = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens });
     const mobile = getRuntimePlatform().mobile;
     const tools = mobile ? []
       : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question, true, [], undefined, { modelId, thinkingLevel, localClient });
@@ -272,7 +283,9 @@ export async function run(
     profile?.onBindReload?.(applyToolGroups);
     if (toolGroups.length || profile?.isToolAllowed) session.setActiveToolsByName(activeTools().map(tool => tool.name));
     configureAgentRequests(session);
+    session.agent.steeringMode = "all";
     active.session = session;
+    for (const item of pendingSteers.splice(0)) await session.steer(item);
     // 压缩分层见 docs/memoryAndContext.md：发给模型前裁剪较早的工具输出；上下文超过阈值时本轮开始前先压缩。
     const policy = compactionPolicy(session.model?.contextWindow ?? 0);
     resources.settingsManager.applyOverrides({ compaction: { keepRecentTokens: policy.keepRecentTokens } });
@@ -376,28 +389,34 @@ export async function run(
     const resumeLeafId = history.getLeafId();
     let userMessageId = history.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id;
     function sendUserMessage() {
-      const entry = history.getBranch().findLast((item) => item.type === "message" && item.message.role === "user");
-      if (!entry || entry.id === userMessageId) return;
-      userMessageId = entry.id;
-      const firstMessage = !messageAccepted;
-      messageAccepted = true;
-      if (firstMessage && relay) history.appendCustomEntry("codaRelay", { messageId: entry.id, ...relay });
-      if (firstMessage && (attachments.length || mentions.length || prompt.trimStart().startsWith("/skill:"))) {
-        history.appendCustomEntry("codaUserMessage", { messageId: entry.id, content: prompt.trim(), attachments, mentions });
-        if (!history.getSessionName() && history.getBranch().filter((item) => item.type === "message" && item.message.role === "user").length === 1) {
-          history.appendSessionInfo((prompt.trim().replace(/\{\{mention:([^{}]+)\}\}/g, (text, id: string) => {
-            const mention = mentions.find(item => item.id === id);
-            return mention ? `@${mention.label}` : text;
-          }) || attachments[0]?.name || mentions[0]?.label || "新对话").slice(0, 60));
+      const branch = history.getBranch();
+      const lastIndex = userMessageId ? branch.findIndex(item => item.id === userMessageId) : -1;
+      const entries = branch.slice(lastIndex + 1).filter(item => item.type === "message" && item.message.role === "user");
+      for (const entry of entries) {
+        userMessageId = entry.id;
+        const firstMessage = !messageAccepted;
+        messageAccepted = true;
+        if (firstMessage && relay) history.appendCustomEntry("codaRelay", { messageId: entry.id, ...relay });
+        if (firstMessage && (attachments.length || mentions.length || prompt.trimStart().startsWith("/skill:"))) {
+          history.appendCustomEntry("codaUserMessage", { messageId: entry.id, content: prompt.trim(), attachments, mentions });
+          if (!history.getSessionName() && branch.filter((item) => item.type === "message" && item.message.role === "user").length === 1) {
+            history.appendSessionInfo((prompt.trim().replace(/\{\{mention:([^{}]+)\}\}/g, (text, id: string) => {
+              const mention = mentions.find(item => item.id === id);
+              return mention ? `@${mention.label}` : text;
+            }) || attachments[0]?.name || mentions[0]?.label || "新对话").slice(0, 60));
+          }
+        }
+        const saved = history.getBranch().findLast(item => item.type === "custom" && item.customType === "codaUserMessage" && (item.data as { messageId?: string })?.messageId === entry.id);
+        const original = saved?.type === "custom" ? saved.data as { content: string; attachments: z.infer<typeof agentAttachmentsSchema>; mentions?: AgentMention[] } : undefined;
+        const content = entry.type === "message" && entry.message.role === "user" ? entry.message.content : "";
+        const text = original?.content ?? (typeof content === "string" ? content : getToolResultText(content));
+        send({ type: "userMessage", id: entry.id, content: text, attachments: original?.attachments, mentions: original?.mentions });
+        // 本轮首条之后的用户消息都是主人在回复中追加的（转达忙时一律拒绝，不会追加）；steer 接收时已提前记入原话的不重复添加。
+        if (!firstMessage) {
+          if (steeredOwnerCount > 0) steeredOwnerCount--;
+          else profile?.onOwnerMessage?.(text);
         }
       }
-      const saved = history.getBranch().findLast(item => item.type === "custom" && item.customType === "codaUserMessage" && (item.data as { messageId?: string })?.messageId === entry.id);
-      const original = saved?.type === "custom" ? saved.data as { content: string; attachments: z.infer<typeof agentAttachmentsSchema>; mentions?: AgentMention[] } : undefined;
-      const content = entry.type === "message" && entry.message.role === "user" ? entry.message.content : "";
-      const text = original?.content ?? (typeof content === "string" ? content : getToolResultText(content));
-      send({ type: "userMessage", id: entry.id, content: text, attachments: original?.attachments, mentions: original?.mentions });
-      // 本轮首条之后的用户消息都是主人在回复中追加的（转达忙时一律拒绝，不会追加）。
-      if (!firstMessage) profile?.onOwnerMessage?.(text);
     }
     let firstTokenAt: number | undefined;
     let modelError: string | undefined;
@@ -544,13 +563,13 @@ export async function run(
       failure = error;
       throw error;
     } finally {
+      active.ending = true;
       signal?.removeEventListener("abort", abort);
       try {
         // ACT: 用户停止时 SDK 队列可能尚未投递；保留已确认接收的文字，重开子会话也不会丢失。
         const pending = session.clearQueue();
-        for (const content of [...pending.steering, ...pending.followUp]) {
+        for (const content of [...pendingSteers.splice(0), ...pending.steering, ...pending.followUp]) {
           history.appendMessage({ role: "user", content, timestamp: Date.now() });
-          sendUserMessage();
         }
         sendUserMessage();
         if (resendEntry && !messageAccepted && resumeLeafId) {

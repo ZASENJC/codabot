@@ -36,7 +36,9 @@ watch(() => running, active => {
     return;
   }
   const current = Date.now();
-  const lastUser = messages.findLast(item => item.role === "user");
+  const activeReply = messages.findLast(item => item.role === "assistant" && item.streaming);
+  const lastUser = (activeReply?.replyTo ? messages.find(item => item.entryId === activeReply.replyTo) : undefined)
+    ?? messages.findLast(item => item.role === "user");
   const parsed = lastUser?.at ? Date.parse(lastUser.at) : NaN;
   startedAt.value = !Number.isNaN(parsed) && parsed <= current && current - parsed < 12 * 3600_000 ? parsed : current;
   now.value = current;
@@ -45,10 +47,8 @@ watch(() => running, active => {
 
 onBeforeUnmount(stopTimer);
 
-const reply = computed(() => {
-  const last = messages.at(-1);
-  return last?.role === "assistant" ? last : undefined;
-});
+const reply = computed(() => messages.findLast(item => item.role === "assistant" && item.streaming)
+  ?? (messages.at(-1)?.role === "assistant" ? messages.at(-1) : undefined));
 const toolCount = computed(() => reply.value?.parts?.filter(item => item.type === "tool").length ?? 0);
 const elapsedSeconds = computed(() => running && startedAt.value ? Math.max(0, Math.floor((now.value - startedAt.value) / 1000)) : 0);
 const isLongTask = computed(() => toolCount.value >= botProgressStepThreshold || elapsedSeconds.value >= botProgressTimeThresholdMs / 1000);
