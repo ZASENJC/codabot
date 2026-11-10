@@ -6,6 +6,8 @@ export CODA_CONTAINER="1"
 export CODA_REMOTE_SERVE="${CODA_REMOTE_SERVE:-1}"
 export CODA_DATA_DIR="${CODA_DATA_DIR:-/app/data}"
 export CODA_SERVER_PORT="${CODA_SERVER_PORT:-3000}"
+# 容器经端口映射对外提供 Web 界面，须监听全部网卡；服务本身默认只监听本机。
+export CODA_SERVER_HOST="${CODA_SERVER_HOST:-0.0.0.0}"
 export CODA_MOBILE_LINK_PORT="${CODA_MOBILE_LINK_PORT:-43123}"
 
 mkdir -p "$CODA_DATA_DIR/workspaces" "$HOME/.coda"

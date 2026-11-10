@@ -58,7 +58,8 @@ gateway.use((req, res, next) => {
   }
   connection.proxy!(req, res, next);
 });
-gateway.listen(realPort, process.env.CODA_SERVER_HOST || "0.0.0.0", async (error?: Error) => {
+// 默认只监听本机；容器等需要对外提供页面的部署显式设置 CODA_SERVER_HOST。
+gateway.listen(realPort, process.env.CODA_SERVER_HOST || "127.0.0.1", async (error?: Error) => {
   if (error) throw error;
   // ACT: 附加服务加载失败只记录日志，不能变成监听后的未处理 rejection，HTTP 路由继续可用。
   const [mcp, mobile, bot] = await Promise.allSettled([import("./utils/mcp/runtime"), import("./utils/mobileLink"), import("./utils/bot/scheduler")]);

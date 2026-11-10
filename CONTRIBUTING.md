@@ -55,7 +55,7 @@ bun run dev:plugins
 bun run dev
 ```
 
-打开 `http://localhost:5173`，若该端口被占用，以 Vite 终端输出为准。业务 Server 监听 `3000`；Vite 将 `/api`、`/a2a`、`/mcp` 代理到 `127.0.0.1:3000`。启动失败时先检查端口占用，不要重复启动同一服务。
+打开 `http://localhost:5173`，若该端口被占用，以 Vite 终端输出为准。业务 Server 只监听本机 `127.0.0.1:3000`（`CODA_SERVER_HOST` 可改）；Vite 将 `/api`、`/a2a`、`/mcp` 代理到 `127.0.0.1:3000`。启动失败时先检查端口占用，不要重复启动同一服务。
 
 `dev` 只启动 Web 和 Server，**不会自动执行 `dev:plugins`，也不会启动桌面窗口**。日常开发按需选择：
 
