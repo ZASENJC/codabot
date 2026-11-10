@@ -17,6 +17,8 @@ export const ssoAdminSections = [
   "ledger",
   "audit",
   "payNotifications",
+  // 只在前端作为页面存在：数据经独立接口 /admin/telemetry 读取，不走 /admin/read 与 /admin/save。
+  "telemetry",
 ] as const;
 
 export type SsoAdminSection = (typeof ssoAdminSections)[number];
@@ -375,7 +377,36 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body.data as T;
 }
 
+export type SsoAdminTelemetryDays = 7 | 30 | 90;
+export type SsoAdminTelemetryAgent = {
+  started: number; success: number; failed: number; cancelled: number;
+  durationMs: { success: number; failed: number; cancelled: number };
+};
+export type SsoAdminTelemetryBucket = { key: string; users: number; sessions: number };
+export type SsoAdminTelemetryStats = {
+  configured: true;
+  generatedAt: number;
+  timeZone: string;
+  days: SsoAdminTelemetryDays;
+  today: string;
+  live: { users: number; sessions: number; windowSeconds: number };
+  series: {
+    date: string; users: number; sessions: number; activeSeconds: number; newUsers: number;
+    retainedNextDay: number | null;
+    agentStarted: { coda: number; work: number };
+    agentSuccess: { coda: number; work: number };
+  }[];
+  retention: { nextDay: { cohort: number; retained: number }; day7: { cohort: number; retained: number } };
+  distributions: Record<"client" | "appVersion" | "platform" | "language", SsoAdminTelemetryBucket[]>;
+  features: { users: number; codaUsers: number; workUsers: number; events: { key: string; total: number; users: number }[] };
+  canvas: { canvases: number; avgNodes: number; avgEdges: number; nodeTypes: { key: string; nodes: number; canvases: number }[] };
+  agent: { coda: SsoAdminTelemetryAgent; work: SsoAdminTelemetryAgent };
+};
+
 export const ssoAdminApi = {
+  telemetry: (days: SsoAdminTelemetryDays, signal?: AbortSignal): Promise<{ configured: false } | SsoAdminTelemetryStats> => {
+    return request(`/admin/telemetry?days=${days}`, { signal });
+  },
   read: <T = Record<string, unknown>>(section: SsoAdminSection, query: SsoAdminReadQuery = {}): Promise<T> => {
     const params = new URLSearchParams();
     params.set("section", section);

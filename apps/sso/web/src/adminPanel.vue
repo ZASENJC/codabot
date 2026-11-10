@@ -183,7 +183,9 @@
           <p v-else class="mutedText">正在加载数据…</p>
         </section>
 
-        <section class="panelCard adminMainPane" aria-labelledby="sectionMainHeading">
+        <telemetryPanel v-if="activeSection === 'telemetry'" ref="telemetryPanelRef" />
+
+        <section v-else class="panelCard adminMainPane" aria-labelledby="sectionMainHeading">
           <header class="panelHeader">
             <div>
               <h2 id="sectionMainHeading" tabindex="-1">{{ currentSectionMeta.label }}</h2>
@@ -962,6 +964,7 @@ import type {
 import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
 import switchField from "./switchField.vue";
 import usageDetailModal from "./usageDetailModal.vue";
+import telemetryPanel from "./telemetryPanel.vue";
 import usageTableCell from "./usageTableCell.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
@@ -1005,6 +1008,7 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   ledger: { id: "ledger", label: "钱包积分账本", shortLabel: "账本" },
   audit: { id: "audit", label: "管理操作审计", shortLabel: "审计" },
   payNotifications: { id: "payNotifications", label: "支付回调日志", shortLabel: "回调" },
+  telemetry: { id: "telemetry", label: "使用统计", shortLabel: "统计" },
 };
 
 // 合并了单项配置的页面在导航中使用页面名，页内各卡片仍用分区名。
@@ -1018,6 +1022,10 @@ function navItem(id: SsoAdminSection) {
 }
 
 const navGroups: { title: string; items: { id: SsoAdminSection; label: string }[] }[] = [
+  {
+    title: "运营数据",
+    items: [navItem("telemetry")],
+  },
   {
     title: "基础设置",
     items: [navItem("users"), navItem("packages"), navItem("clients")],
@@ -1044,6 +1052,7 @@ const activeSection = ref<SsoAdminSection>(props.section);
 const mobileNav = window.matchMedia("(max-width: 760px)");
 const navOpen = ref(!mobileNav.matches);
 const contentRef = ref<HTMLElement>();
+const telemetryPanelRef = ref<InstanceType<typeof telemetryPanel>>();
 const loading = ref(false);
 let sectionLoadRevision = 0;
 const saving = ref(false);
@@ -2554,8 +2563,13 @@ function normalizeLocalGroupsList(rawList: unknown): SsoAdminLocalGroupOption[] 
 
 async function loadSection(preserveSelection = false) {
   const revision = ++sectionLoadRevision;
-  loading.value = true;
   const sec = activeSection.value;
+  // 使用统计页自己加载与轮询，不走通用的 /admin/read。
+  if (sec === "telemetry") {
+    loading.value = false;
+    return;
+  }
+  loading.value = true;
   try {
     const [data, extraChannels, extraGroups, auxEntries] = await Promise.all([
       ssoAdminApi.read<Record<string, any>>(sec, {
@@ -2650,6 +2664,7 @@ function switchSection(event: MouseEvent, section: SsoAdminSection) {
 
 async function reloadCurrentSection() {
   clearBanners();
+  if (activeSection.value === "telemetry") return telemetryPanelRef.value?.refresh();
   await loadSection(true);
 }
 

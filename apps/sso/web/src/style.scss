@@ -40,6 +40,10 @@
   --uiInfoTint: #EBF5FF;
   --uiInfoText: #0465AF;
   --uiInfoIcon: #0683DF;
+  // 数据图表序列色（dataviz 参考调色板前三位，已按本页背景校验）。只给图表用，不作界面色。
+  --vizSeries1: #2a78d6;
+  --vizSeries2: #eb6834;
+  --vizSeries3: #1baf7a;
   --uiMaterialGlass: rgba(255, 255, 255, 0.84);
   --uiScrim: rgba(15, 15, 18, 0.36);
   --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%2352525B' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -150,6 +154,9 @@
   --uiInfoTint: #152D42;
   --uiInfoText: #8CC3FC;
   --uiInfoIcon: #60AAF3;
+  --vizSeries1: #3987e5;
+  --vizSeries2: #d95926;
+  --vizSeries3: #199e70;
   --uiMaterialGlass: rgba(30, 30, 33, 0.82);
   --uiScrim: rgba(0, 0, 0, 0.56);
   --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23B4B4BC' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -197,6 +204,9 @@
     --uiInfoTint: #152D42;
     --uiInfoText: #8CC3FC;
     --uiInfoIcon: #60AAF3;
+    --vizSeries1: #3987e5;
+    --vizSeries2: #d95926;
+    --vizSeries3: #199e70;
     --uiMaterialGlass: rgba(30, 30, 33, 0.82);
     --uiScrim: rgba(0, 0, 0, 0.56);
     --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23B4B4BC' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");

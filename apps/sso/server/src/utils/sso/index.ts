@@ -16,6 +16,7 @@ import { createSsoBilling } from "@coda/sso-data/billing";
 import { createSsoMusicPartner } from "@/utils/sso/musicPartner";
 import { createSsoPayments } from "@/utils/sso/pay";
 import { createSsoAdmin } from "@/utils/sso/admin";
+import { createAdminTelemetry } from "@/utils/sso/adminTelemetry";
 import { normalizeClientIp } from "@coda/server-kit/net";
 import { createWindowCounter } from "@coda/server-kit/rateLimit";
 
@@ -70,6 +71,7 @@ export async function initialize(app: Application, env = process.env) {
     const musicPartner = createSsoMusicPartner({ database, identity, sites, env });
     const payments = createSsoPayments({ database, ssoOrigin: sites.ssoOrigin });
     const admin = createSsoAdmin({ database, sites, payments, billing });
+    const adminTelemetry = createAdminTelemetry({ database, env });
 
     const publicSsoPaths = new Set([
       "GET /status",
@@ -250,6 +252,7 @@ export async function initialize(app: Application, env = process.env) {
       musicPartner,
       payments,
       admin,
+      adminTelemetry,
       ssoMiddleware,
       oidcMiddleware,
       limitOidcClient,
