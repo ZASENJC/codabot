@@ -14,11 +14,6 @@
           <icon-sun v-if="darkTheme" :size="18" aria-hidden="true" />
           <icon-moon v-else :size="18" aria-hidden="true" />
         </el-button>
-        <el-button class="toolButton" text :aria-label="hasDesktopUpdate ? '设置，有新版本可用' : '设置'" title="设置" @click="emit('openSettings')">
-          <el-badge isDot :hidden="!hasDesktopUpdate">
-            <icon-settings :size="18" aria-hidden="true" />
-          </el-badge>
-        </el-button>
       </div>
     </el-card>
   </div>
@@ -27,11 +22,9 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useRouter } from "vue-router";
-import { IconLogout, IconMoon, IconSettings, IconSun } from "@tabler/icons-vue";
-import { hasDesktopUpdate } from "@/stores/desktopUpdate";
+import { IconLogout, IconMoon, IconSun } from "@tabler/icons-vue";
 import { changeTheme, darkTheme } from "@/stores/settings";
 
-const emit = defineEmits<{ openSettings: [] }>();
 const router = useRouter();
 const leaving = ref(false);
 
