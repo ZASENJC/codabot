@@ -20,6 +20,7 @@ export interface GlyphTideOptions {
   figure?: string | HTMLImageElement | null;
   figureRamp?: string;
   figurePeak?: number;
+  figureHover?: number;
   budget?: number;
   maxDpr?: number;
   fps?: number;

@@ -53,11 +53,13 @@
     ripple: 1,
     trail: 1,
     calm: null,       // selector or element
-    // Coda Bot：用字符画出一张图（<img> 或选择器）。图的深色线条按浓淡从 figureRamp 取字，不透明的剖影内不画潮汐；
-    // 画上以后容器加上 glyphTideFigure 类，页面据此隐藏原图。没有 WebGL2 或图读不出像素时原图照常显示。
+    // Coda Bot：用字符画出一张图（<img> 或选择器）。图的深色线条跟潮汐用同一套字符一起变换，浓淡靠亮度表达；
+    // 鼠标所在的 figureHover 半径内换回按浓淡从 figureRamp 取的固定字符。不透明的剖影内不画潮汐。
+    // 画上以后容器加上 glyphTideFigure 类，页面据此隐藏原图；图不显示（尺寸为 0）、没有 WebGL2 或读不出像素时不画。
     figure: null,
     figureRamp: '.:-=+*#%@',
     figurePeak: 0.92,
+    figureHover: 120, // px
     budget: 180,      // s of motion after last input, 0 = forever
     maxDpr: 1.5,
     fps: 0            // 0 = uncapped requestAnimationFrame
@@ -201,7 +203,8 @@
     'uniform ivec2 uCellPx, uGrid;',
     'uniform int uAtlasCols, uFigureOn, uRampStart, uRampLen;',
     'uniform vec3 uInk, uGlow, uFigureInk;',
-    'uniform float uRest, uPeak, uReveal, uClock, uFlick, uFriction, uFigurePeak;',
+    'uniform float uRest, uPeak, uReveal, uClock, uFlick, uFriction, uFigurePeak, uHoverRadius, uFigureFixed;',
+    'uniform vec3 uHover;',
     'out vec4 o;',
     'uint mixu(uint x) {',
     '  x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;',
@@ -222,10 +225,13 @@
     '  float rouse = texture(uField, (vec2(cell) + 0.5) / grid).b;',
     '  steps += floor(' + ROUSE_STEPS + '.0 * rouse + unit(mixu(h ^ 0x5bd1e995u)));',
     '  int idx = int(texelFetch(uSeq, ivec2(int(mod(steps, ' + SEQ_LEN + '.0)), 0), 0).r * 255.0 + 0.5);',
-    // Coda Bot：形象遮罩 r 是线条浓度、g 是剖影。线条处按浓度从字符阶梯取字，涟漪经过时短暂打乱成潮汐里的字。
+    // Coda Bot：形象遮罩 r 是线条浓度、g 是剖影。线条平时用潮汐的字；鼠标附近按浓度换成字符阶梯里的固定字，
+    // 边缘逐格抖动过渡；涟漪经过时仍然打乱成潮汐的字。
     '  vec2 fig = uFigureOn == 1 ? texelFetch(uFigure, cell, 0).rg : vec2(0.0);',
     '  bool line = fig.r > 0.0;',
-    '  if (line && rouse < 0.3) idx = uRampStart + min(uRampLen - 1, int(fig.r * float(uRampLen)));',
+    '  float near = uHover.z * (1.0 - smoothstep(uHoverRadius * 0.55, uHoverRadius, length((vec2(cell) + 0.5) * cellPx - uHover.xy)));',
+    '  bool fixedGlyph = line && rouse < 0.3 && unit(mixu(h ^ 0x27d4eb2fu)) < max(uFigureFixed, near);',
+    '  if (fixedGlyph) idx = uRampStart + min(uRampLen - 1, int(fig.r * float(uRampLen)));',
     '  ivec2 slot = ivec2(idx % uAtlasCols, idx / uAtlasCols) * uCellPx;',
     '  slotBox = ivec4(slot, slot + uCellPx - 1);',
     '  ivec2 at = slot + ivec2(p - vec2(cell) * cellPx);',
@@ -238,9 +244,10 @@
     '  float facing = steep > 0.02 ? max(0.0, dot(rise / steep, uWindDir)) : 0.35;',
     '  float caught = mix(1.0, 0.45 + 1.1 * facing, uFriction);',
     '  float bright = f.r * 2.0 - 1.0;',
-    // Coda Bot：形象的字不受云层遮挡，始终清楚；风过时略微发亮，涟漪经过时同样泛出辉光。
+    // Coda Bot：形象的字不受云层遮挡；跟潮汐变换时浓淡靠亮度表达，风过时跟着发亮，涟漪经过时泛出辉光。
     '  if (line) {',
-    '    float fa = max(uFigurePeak * (0.85 + 0.15 * clamp(bright, 0.0, 1.0)), f.g * uPeak) * cover * uReveal;',
+    '    float shade = fixedGlyph ? 1.0 : mix(0.3, 1.0, fig.r) * (0.75 + 0.25 * clamp(bright, 0.0, 1.0));',
+    '    float fa = max(uFigurePeak * shade, f.g * uPeak) * cover * uReveal;',
     '    o = vec4(mix(uFigureInk, uGlow, f.g) * fa, fa);',
     '    return;',
     '  }',
@@ -357,6 +364,7 @@
     var field, draw, vao, atlasTex, seqTex, fieldTex, fbo, figureTex;
     var grid = null, atlasKey = '', ink = [0, 0, 0], glow = [0.18, 0.48, 1], figureInk = [0, 0, 0];
     var rampStart = 0, rampLen = 0, figureOn = false;
+    var hover = [0, 0], hoverTarget = 0, hoverLevel = 0, hoverClock = 0;
     var raf = 0, lastFrame = 0, destroyed = false;
     var clock = 0, energy = 1, awakeUntil = opts.budget;
     var rippleData = new Float32Array(MAX_RIPPLES * 4);
@@ -373,7 +381,7 @@
 
     function initGL() {
       field = link(gl, FIELD, ['uSeed', 'uSampleCss', 'uOriginCss', 'uClock', 'uNow', 'uWindSpeed', 'uGust', 'uWindDir', 'uCalm', 'uRippleCount', 'uTrailCount', 'uRipples', 'uTrail']);
-      draw = link(gl, DRAW, ['uAtlas', 'uSeq', 'uField', 'uFigure', 'uSeed', 'uViewPx', 'uOriginPx', 'uWindDir', 'uCellPx', 'uGrid', 'uAtlasCols', 'uFigureOn', 'uRampStart', 'uRampLen', 'uInk', 'uGlow', 'uFigureInk', 'uRest', 'uPeak', 'uReveal', 'uClock', 'uFlick', 'uFriction', 'uFigurePeak']);
+      draw = link(gl, DRAW, ['uAtlas', 'uSeq', 'uField', 'uFigure', 'uSeed', 'uViewPx', 'uOriginPx', 'uWindDir', 'uCellPx', 'uGrid', 'uAtlasCols', 'uFigureOn', 'uRampStart', 'uRampLen', 'uInk', 'uGlow', 'uFigureInk', 'uRest', 'uPeak', 'uReveal', 'uClock', 'uFlick', 'uFriction', 'uFigurePeak', 'uHover', 'uHoverRadius', 'uFigureFixed']);
       vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -440,6 +448,9 @@
       var data = null;
       if (ready) {
         var a = el.getBoundingClientRect(), b = container.getBoundingClientRect();
+        if (!a.width || !a.height) ready = false;
+      }
+      if (ready) {
         var ss = 4, cols = grid.cols, rows = grid.rows;
         var c = document.createElement('canvas');
         c.width = cols * ss;
@@ -536,6 +547,11 @@
       gl.uniform1i(u.uRampLen, rampLen);
       gl.uniform3fv(u.uFigureInk, figureInk);
       gl.uniform1f(u.uFigurePeak, opts.figurePeak);
+      hoverLevel += (hoverTarget - hoverLevel) * (1 - Math.exp(-Math.min(0.05, Math.max(0, t - hoverClock)) / 0.18));
+      hoverClock = t;
+      gl.uniform3f(u.uHover, hover[0] * dpr - grid.ox, hover[1] * dpr - grid.oy, hoverLevel);
+      gl.uniform1f(u.uHoverRadius, opts.figureHover * dpr);
+      gl.uniform1f(u.uFigureFixed, reduceMotion.matches ? 1 : 0);
       gl.uniform1ui(u.uSeed, seed);
       gl.uniform2f(u.uViewPx, canvas.width, canvas.height);
       gl.uniform2f(u.uOriginPx, grid.ox, grid.oy);
@@ -557,7 +573,8 @@
 
     function busy(t) {
       return ripples.some(function (r) { return t - r[2] < RIPPLE_LIFE; }) ||
-        trail.some(function (p) { return t - p[2] < 1.2; });
+        trail.some(function (p) { return t - p[2] < 1.2; }) ||
+        Math.abs(hoverTarget - hoverLevel) > 0.01;
     }
 
     function still() {
@@ -620,6 +637,10 @@
 
     function onMove(e) {
       wake();
+      if (e.pointerType !== 'touch') {
+        hover = local(e);
+        hoverTarget = 1;
+      }
       if (!opts.trail || reduceMotion.matches) return;
       var p = local(e), t = now();
       if (lastTrail) {
@@ -633,7 +654,12 @@
       lastTrail = [p[0], p[1], t];
     }
 
-    function onLeave() { lastTrail = null; }
+    // 离开时固定字符淡回潮汐；潮汐已经静止时只补画到淡出结束，不重新起风。
+    function onLeave() {
+      lastTrail = null;
+      hoverTarget = 0;
+      if (!raf && grid && !reduceMotion.matches) start();
+    }
     function onVisible() { if (!document.hidden) wake(); }
 
     var resizeObs = new ResizeObserver(function () {
