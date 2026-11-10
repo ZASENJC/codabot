@@ -69,7 +69,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* 形象贴着首屏底边站立，像从画面外探进来。字符按它的位置采样，所以这张图不加位移动画。 */
+  /* 形象贴着首屏底边站立，像从画面外探进来。字符按它的位置采样，所以这张图不加位移动画；
+     平时跟潮汐一起变换，鼠标停在附近时那一片换回固定字符（main.ts 的 figureHover）。 */
   .heroFigure {
     justify-self: center;
     width: min(100%, 620px, 72svh);
@@ -87,15 +88,17 @@
     .heroCopy > :nth-child(4) { animation-delay: 180ms; }
   }
 
-  @media (max-width: 900px) {
+  /* 窄屏与触屏设备（手机、平板横屏）不展示字符画形象（尺寸为 0 时潮汐也不画），文字在首屏居中，潮汐铺满背景。 */
+  @media (max-width: 900px), (hover: none) and (pointer: coarse) {
     grid-template-columns: minmax(0, 1fr);
-    align-items: start;
+    align-content: center;
+    align-items: center;
     gap: 0;
-    padding-block-start: calc(64px + var(--uiSpace24));
+    padding-block: calc(64px + var(--uiSpace24)) var(--uiSpace48);
 
-    .heroCopy { padding-block-end: var(--uiSpace24); }
+    .heroCopy { padding-block-end: 0; }
     .heroLead { font-size: var(--uiFontTitle); line-height: var(--uiLineTitle); }
-    .heroFigure { width: min(84%, 420px); }
+    .heroFigure { display: none; }
   }
 
   @media (max-width: 480px) {
