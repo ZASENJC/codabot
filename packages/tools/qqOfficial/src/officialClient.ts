@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { extname, posix } from "node:path";
@@ -329,9 +330,65 @@ export interface QqOfficialInboundEvent {
 
 type InboundHandler = (event: QqOfficialInboundEvent) => void | Promise<void>;
 
+type GroupImageIngestHandler = (input: {
+  pluginName: "qqOfficial" | "qqOnebot";
+  bytes: Uint8Array;
+  rawNameOrUrl?: string;
+  contentType?: string;
+  hint?: {
+    chatType?: string;
+    isMface?: boolean;
+    subType?: number;
+    summary?: string;
+    filename?: string;
+    width?: number;
+    height?: number;
+  };
+  signal?: AbortSignal;
+}) => Promise<{ savedPath: string; category: "sticker" | "tmp" | "custom"; byteLength: number }>;
+
+type ImageClassifierHandler = (input: {
+  bytes: Uint8Array;
+  contentType?: string;
+  hint?: {
+    chatType?: string;
+    isMface?: boolean;
+    subType?: number;
+    summary?: string;
+    filename?: string;
+    width?: number;
+    height?: number;
+  };
+  signal?: AbortSignal;
+}) => Promise<"sticker" | "tmp">;
+
+type RecordGroupMessageHandler = (input: {
+  pluginName: "qqOfficial" | "qqOnebot";
+  groupId: string;
+  groupName?: string;
+  senderName: string;
+  timeText: string;
+  text: string;
+}) => void | Promise<void>;
+
 function getGlobalInboundHandler(): InboundHandler | undefined {
   const fn = (globalThis as Record<string, unknown>).__codaQqOfficialInboundHandler;
   return typeof fn === "function" ? (fn as InboundHandler) : undefined;
+}
+
+function getGlobalGroupImageIngestHandler(): GroupImageIngestHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqIngestGroupImage;
+  return typeof fn === "function" ? (fn as GroupImageIngestHandler) : undefined;
+}
+
+function getGlobalImageClassifierHandler(): ImageClassifierHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqClassifyImage;
+  return typeof fn === "function" ? (fn as ImageClassifierHandler) : undefined;
+}
+
+function getGlobalRecordGroupMessageHandler(): RecordGroupMessageHandler | undefined {
+  const fn = (globalThis as Record<string, unknown>).__codaQqRecordGroupMessage;
+  return typeof fn === "function" ? (fn as RecordGroupMessageHandler) : undefined;
 }
 
 const emptyFiles: ToolFiles = {
@@ -817,17 +874,97 @@ export class OfficialBotConnectionManager {
       }
     }
 
-    if (item.isSelf || this.config.readOnly) return;
+    if (item.isSelf) return;
+    if (chatType === "group") {
+      const recordGroup = getGlobalRecordGroupMessageHandler();
+      if (recordGroup) {
+        void Promise.resolve(
+          recordGroup({
+            pluginName: "qqOfficial",
+            groupId: item.targetId,
+            senderName: item.senderName,
+            timeText: item.timeText,
+            text: item.text,
+          }),
+        ).catch(() => {});
+      }
+    }
+    const groupImageTask = chatType === "group" && attachments.some(att => att.contentType.startsWith("image/") || /\.(?:png|jpe?g|gif|webp)$/i.test(att.filename))
+      ? this.silentlyIngestGroupImages(item)
+      : undefined;
+    if (this.config.readOnly) return;
     const trigger = decideAutoReply(this.config, item);
-    if (trigger) this.enqueueAutoReply(item, trigger);
+    if (trigger) this.enqueueAutoReply(item, trigger, groupImageTask);
   }
 
-  private enqueueAutoReply(item: OfficialMessageItem, trigger: AutoReplyTrigger): void {
+  private async fetchAttachmentBytes(rawUrl: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string; ext: string }> {
+    const safeUrl = await assertSafeAttachmentUrl(rawUrl.trim(), signal);
+    const response = await fetch(safeUrl, {
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      throw new Error(`下载 QQ 官方机器人图片附件失败（HTTP ${response.status}）`);
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    let ext = extname(safeUrl.split("?")[0] ?? "").toLowerCase();
+    if (!ext || ext.length > 6) {
+      if (contentType.includes("png")) ext = ".png";
+      else if (contentType.includes("gif")) ext = ".gif";
+      else if (contentType.includes("webp")) ext = ".webp";
+      else ext = ".jpg";
+    }
+    const safeExt = /^\.[a-z0-9]{2,5}$/.test(ext) ? ext : ".jpg";
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return { bytes, contentType, ext: safeExt };
+  }
+
+  private async silentlyIngestGroupImages(item: OfficialMessageItem): Promise<void> {
+    const ingest = getGlobalGroupImageIngestHandler();
+    if (!ingest) return;
+    let updated = false;
+    for (const att of item.attachments) {
+      const isImg = att.contentType.startsWith("image/") || /\.(?:png|jpe?g|gif|webp)$/i.test(att.filename);
+      if (!isImg || !att.url) continue;
+      try {
+        const { bytes, contentType } = await this.fetchAttachmentBytes(att.url);
+        const saved = await ingest({
+          pluginName: "qqOfficial",
+          bytes,
+          rawNameOrUrl: att.filename || att.url,
+          contentType: contentType || att.contentType,
+          hint: {
+            chatType: item.chatType,
+            filename: att.filename,
+            width: att.width,
+            height: att.height,
+          },
+        });
+        att.savedPath = saved.savedPath;
+        if (saved.category === "sticker" || saved.category === "tmp") {
+          att.category = saved.category;
+        }
+        updated = true;
+      } catch {}
+    }
+    if (updated) {
+      const rawContent = item.text.replace(/\s*\[(?:图片|附件):[^\]]*\]/g, "").trim();
+      const notes = item.attachments.map(att => {
+        const prefix = att.contentType.startsWith("image/") ? "图片" : "附件";
+        const savedNote = att.savedPath ? ` saved=${att.savedPath}` : "";
+        return `[${prefix}:${att.filename} url=${att.url}${savedNote}]`;
+      });
+      item.text = [rawContent === "[空消息]" ? "" : rawContent, ...notes].filter(Boolean).join(" ") || "[空消息]";
+    }
+  }
+
+  private enqueueAutoReply(item: OfficialMessageItem, trigger: AutoReplyTrigger, beforeReply?: Promise<void>): void {
     const handler = getGlobalInboundHandler();
     if (!handler) return;
     const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
     const next = prev
       .then(async () => {
+        if (beforeReply) await beforeReply.catch(() => {});
         const activeHandler = getGlobalInboundHandler();
         if (!activeHandler || this.config.readOnly) return;
         const startedAt = Date.now();
@@ -1203,29 +1340,26 @@ export class OfficialBotConnectionManager {
   }
 
   async downloadImageToWorkspace(
-    options: { imageUrl: string; savePath?: string },
+    options: { imageUrl: string; savePath?: string; chatType?: OfficialChatType },
     files: ToolFiles,
     signal?: AbortSignal,
   ) {
-    const safeUrl = await assertSafeAttachmentUrl(options.imageUrl.trim(), signal);
-    const response = await fetch(safeUrl, {
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
-    });
-    if (!response.ok) {
-      throw new Error(`下载 QQ 官方机器人图片附件失败（HTTP ${response.status}）`);
+    const { bytes, contentType, ext: safeExt } = await this.fetchAttachmentBytes(options.imageUrl, signal);
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+    let defaultFolder = "tmp";
+    if (!options.savePath?.trim() && (!options.chatType || normalizeChatType(options.chatType) === "group")) {
+      const classifier = getGlobalImageClassifierHandler();
+      if (classifier) {
+        const category = await classifier({
+          bytes,
+          contentType,
+          hint: { chatType: "group" },
+          signal,
+        }).catch(() => "tmp" as const);
+        if (category === "sticker") defaultFolder = "表情包";
+      }
     }
-    const contentType = response.headers.get("content-type") ?? "";
-    let ext = extname(safeUrl.split("?")[0] ?? "").toLowerCase();
-    if (!ext || ext.length > 6) {
-      if (contentType.includes("png")) ext = ".png";
-      else if (contentType.includes("gif")) ext = ".gif";
-      else if (contentType.includes("webp")) ext = ".webp";
-      else ext = ".jpg";
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const safeExt = /^\.[a-z0-9]{2,5}$/.test(ext) ? ext : ".jpg";
-    const defaultName = `qqOfficialImages/qq-${Date.now()}${safeExt}`;
+    const defaultName = `${defaultFolder}/qq-${hash}${safeExt}`;
     const targetPath = (options.savePath?.trim() || defaultName).replaceAll("\\", "/");
     const dir = posix.dirname(targetPath);
     if (dir && dir !== ".") {
@@ -1234,6 +1368,7 @@ export class OfficialBotConnectionManager {
     await files.writeFile(targetPath, bytes);
     return {
       savedPath: targetPath,
+      category: options.savePath?.trim() ? "custom" : defaultFolder === "表情包" ? "sticker" : "tmp",
       byteLength: bytes.byteLength,
     };
   }

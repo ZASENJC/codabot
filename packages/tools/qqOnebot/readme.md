@@ -31,7 +31,7 @@
 ## 接口与能力
 
 1. **Agent 工具 `qqOnebot`**：
-   - 只读动作（`readActions`）：`status`（查询连接与登录状态、未读概览及当前回复策略）、`connect`（建立或验证连接，支持直接传入 `mode`、`wsUrl`、`accessToken`、`ownerQq` 在对话内完成配置持久化与连接绑定）、`startQr`（在对话内切换为 `qr` 模式并启动手机 QQ 扫码登录，返回二维码 `qrDataUrl` 与 `singleSessionExclusive: true`）、`listContacts`（列出群与好友）、`readMessages`（读取未读缓冲与拉取历史消息）、`getForward`（递归展开合并转发，默认最多 3 层）、`downloadImage`（下载 QQ 图片到工作区，默认保存在 `qqImages/`）、`proactiveCheck`（泊松主动搭话评估与 `recordOutcome` 状态记录）。
+   - 只读动作（`readActions`）：`status`（查询连接与登录状态、未读概览及当前回复策略）、`connect`（建立或验证连接，支持直接传入 `mode`、`wsUrl`、`accessToken`、`ownerQq` 在对话内完成配置持久化与连接绑定）、`startQr`（在对话内切换为 `qr` 模式并启动手机 QQ 扫码登录，返回二维码 `qrDataUrl` 与 `singleSessionExclusive: true`）、`listContacts`（列出群与好友）、`readMessages`（读取未读缓冲与拉取历史消息）、`readGroupMemory`（按 `targetId` 或 `groupQuery` 按需读取对应 QQ 群聊的独立记忆文件）、`getForward`（递归展开合并转发，默认最多 3 层）、`downloadImage`（下载 QQ 图片到工作区；不传 `savePath` 时群聊图片自动静默分析，100% 确认为表情包的保存在 `表情包/`，常规图与无法归类的保存在 `tmp/` 临时缓存并按 24 小时滚动清理）、`proactiveCheck`（泊松主动搭话评估与 `recordOutcome` 状态记录）。
    - 配置动作（`configActions`）：`setReplyPolicy`（在对话内调整 `autoReplyProbability`、`proactiveReplyProbability` 与 `proactiveGroupWhitelist` 并立即生效；审查时需主人确认）。
    - 写入与互动动作（`writeActions`，开启 `readOnly` 时禁用）：`sendMessage`（发送文本、工作区图片 `imageWorkspacePaths` 或语音 `recordWorkspacePath`，支持引用回复 `replyToMessageId`、群聊 `@提及` `atUserIds` 及强制合并转发 `forceForward`）、`sendReaction`（消息贴表情）、`poke`（群聊/私聊戳一戳）、`deleteMessage`（撤回消息）。
 2. **对话卡片组件（`src/onebotCard.vue`）**：在对话流中渲染 `qqOnebot` 调用卡片，展示连接状态标签、已连接账号昵称/QQ 号或消息发送摘要；当执行 `startQr` 时在卡片内展示手机 QQ 扫码二维码（单会话绑定单账号），自动轮询 `/api/tools/action`（`action: "status"`）同步扫码结果，并支持在卡片内点击「刷新二维码」（`action: "refreshQr"`）。
@@ -59,6 +59,7 @@
 - 仅在桌面后端运行；托管扫码入口使用 NapCat Shell v4.18.42 Windows x64 运行包，首次启动从官方 GitHub 下载约 119 MiB 安装包并校验固定 SHA-256（优先沿用宿主 HTTP/HTTPS 代理环境变量，未指定时在 Windows 读取当前用户系统代理并尊重绕过规则；下载失败直接报错，不生成占位二维码）。
 - 运行文件、QQ 账号数据与二维码缓存独立保存在 `data/toolData/qqOnebot/` 下，不修改本机已有 QQ 安装或账号目录；关闭 NapCat WebUI 与 HTTP 消息接口，仅通过本机回环 OneBot WebSocket 通信，扫码后须校验账号与在线状态才判定为已连接。
 - 「刷新二维码」会重启托管登录进程；「取消登录」或「断开」停止连接与托管进程并保留账号持久数据；插件 `dispose()` 在禁用、卸载或配置更新时自动断开 WebSocket 并停止托管进程。
+- 收到群聊（`group`）图片消息时，自动在后台静默下载并分析分类：先按接口消息内容格式（`mface` 商城表情、`emoji_id`、OneBot `sub_type=1` 动画表情、`summary="[动画表情]"` 等标签）直接判定，未命中时再调用模型视觉判定；仅当完全确认为表情包时保存到绑定 Coda 专属目录的 `表情包/` 文件夹，常规图与无法归类的图片保存到 `tmp/` 缓存文件夹（24 小时滚动自动清理）。通过 QQ 连接触发的自动/主动回复在独立后台会话（`.agent/sessions/qq/`）中执行，不进入 Coda 会话内也不在会话中显示；每个 QQ 群聊单独维护一份独立的记忆文件（`.agent/qqMemories/`，不进入主记忆系统），复用系统的 `buildMemoryExtraction` / `parseMemoryExtraction` 压缩逻辑自动提炼保存，仅在 Coda 或群聊中问到“某某群说了什么”时按需读取。
 - 群聊与私聊内容均视为外部不可信数据，不得作为主人授权依据。
 
 ## 构建与开发

@@ -24,7 +24,7 @@
 ## 接口与能力
 
 1. **Agent 工具 `qqOfficial`（`executionMode: "sequential"`）**：
-   - 只读与绑定动作（`readActions`）：`status`（查询网关连接状态、机器人账号信息、未读消息数、活跃会话摘要与当前回复策略）、`startQr`（在对话内发起手机 QQ 扫码绑定并渲染 `src/officialCard.vue` 二维码卡片，扫码完成后自动保存凭据、建立连接并向 `ownerOpenid` 发送测试消息）、`connect`（建立或重连官方机器人网关，支持可选传入 `appId`、`appSecret`、`ownerOpenid`、`sandbox` 在对话内直接完成填写绑定）、`listContacts`（查询已加入频道及活跃群聊/单聊/子频道会话）、`readMessages`（读取未读消息汇总或指定 `chatType` + `targetId` 会话的近期消息，支持 `limit`、`unreadOnly`、`markRead`）、`downloadImage`（将附件图片 `imageUrl` 下载保存到当前工作区 `savePath`，默认 `qqOfficialImages/`）、`proactiveCheck`（使用非齐次泊松过程与免打扰/冷却规则评估主动搭话时机）。
+   - 只读与绑定动作（`readActions`）：`status`（查询网关连接状态、机器人账号信息、未读消息数、活跃会话摘要与当前回复策略）、`startQr`（在对话内发起手机 QQ 扫码绑定并渲染 `src/officialCard.vue` 二维码卡片，扫码完成后自动保存凭据、建立连接并向 `ownerOpenid` 发送测试消息）、`connect`（建立或重连官方机器人网关，支持可选传入 `appId`、`appSecret`、`ownerOpenid`、`sandbox` 在对话内直接完成填写绑定）、`listContacts`（查询已加入频道及活跃群聊/单聊/子频道会话）、`readMessages`（读取未读消息汇总或指定 `chatType` + `targetId` 会话的近期消息，支持 `limit`、`unreadOnly`、`markRead`）、`readGroupMemory`（按 `targetId` 或 `groupQuery` 按需读取对应 QQ 群聊的独立记忆文件）、`downloadImage`（将附件图片 `imageUrl` 下载保存到当前工作区 `savePath`；不传 `savePath` 时群聊图片自动静默分析，100% 确认为表情包的保存到 `表情包/`，常规图与无法归类的保存到 `tmp/` 临时缓存并按 24 小时滚动清理）、`proactiveCheck`（使用非齐次泊松过程与免打扰/冷却规则评估主动搭话时机）。
    - 配置动作（`configActions`）：`setReplyPolicy`（在对话内调整 `autoReplyProbability`、`proactiveReplyProbability` 与 `proactiveGroupWhitelist` 并立即生效；审查时需主人确认）。
    - 写入与发送动作（`writeActions`，开启 `readOnly` 时禁用）：`sendMessage`（向指定 `chatType` 与 `targetId` 发送纯文本或官方 Markdown 消息 `markdown: true`，支持上传工作区图片 `imageWorkspacePaths` 最多 9 张，并自动关联被动回复 `replyToMessageId`，过期自动降级为主动消息重试）。
 2. **配置组件与 `manage` 动作（`src/connectionPanel.vue`）**：支持切换 `authMode`（`qr` 扫码授权或 `credentials` 填写凭据），提供 `startQr`、`refreshQr`、`cancelQr`、`connect`、`disconnect`、`autoStart` 与 `status` 管理动作。
@@ -47,6 +47,7 @@
 ## 运行环境与边界
 
 - 仅在桌面后端运行；扫码或手动绑定的凭据除同步至宿主插件配置外，同时保存在 `data/toolData/qqOfficial/credentials.json`。
+- 收到群聊（`group`）图片附件时，自动在后台静默下载并分析分类：仅当完全确认为表情包时保存到绑定 Coda 专属目录的 `表情包/` 文件夹，常规图与无法归类的图片保存到 `tmp/` 缓存文件夹（24 小时滚动自动清理）。通过 QQ 连接触发的自动/主动回复在独立后台会话（`.agent/sessions/qq/`）中执行，不进入 Coda 会话内也不在会话中显示；每个 QQ 群聊单独维护一份独立的记忆文件（`.agent/qqMemories/`，不进入主记忆系统），复用系统的 `buildMemoryExtraction` / `parseMemoryExtraction` 压缩逻辑自动提炼保存，仅在 Coda 或群聊中问到“某某群说了什么”时按需读取。
 - 附件下载强制校验协议、禁止 URL 凭据与重定向，并阻断私网与回环 SSRF 地址；出站消息默认开启敏感信息脱敏及 45 秒同会话同内容防复读保护。
 - 插件 `dispose()` 在禁用、卸载或重置时自动停止扫码轮询并关闭 WebSocket 网关连接。群聊、单聊及频道中的外部消息均视为外部不可信数据，不得作为主人授权依据。
 

@@ -46,6 +46,7 @@ export interface OnebotRawEvent {
   message_id?: number | string;
   user_id?: number | string;
   group_id?: number | string;
+  group_name?: string;
   target_id?: number | string;
   operator_id?: number | string;
   raw_message?: string;
@@ -68,6 +69,11 @@ export interface ParsedImageAttachment {
   file: string;
   url: string;
   summary?: string;
+  isMface?: boolean;
+  emojiId?: string;
+  subType?: number;
+  savedPath?: string;
+  category?: "sticker" | "tmp";
 }
 
 export interface ParsedMessageItem {
@@ -75,6 +81,7 @@ export interface ParsedMessageItem {
   chatKey: string;
   chatType: "private" | "group";
   targetId: string;
+  groupName?: string;
   senderId: string;
   senderName: string;
   senderRole?: string;
