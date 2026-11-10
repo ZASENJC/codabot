@@ -88,31 +88,42 @@
       <header class="panelHeader">
         <div>
           <h2 id="totpHeading" ref="totpHeadingRef" tabindex="-1">双重验证</h2>
-          <p class="mutedText">{{ user.totpEnabled ? "已启用" : "未启用" }}</p>
+          <p class="mutedText">
+            {{ user.totpEnabled ? "已启用 · 登录时可任选一种已启用的方式验证" : "未启用 · 通行密钥与身份验证器可同时启用" }}
+          </p>
         </div>
-        <button
-          v-if="!user.totpEnabled"
-          type="button"
-          class="primaryButton"
-          :disabled="busy"
-          :aria-busy="settingUpTotp"
-          @click="startTotpSetup"
-        >
-          启用
-        </button>
-        <button
-          v-else-if="user.role !== 'admin' && user.role !== 'root'"
-          type="button"
-          class="dangerButton"
-          :disabled="busy"
-          @click="openTotpDisableModal"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          <span>关闭</span>
-        </button>
       </header>
+      <ul class="twoFactorList">
+        <li v-for="item in twoFactorItems" :key="item.id" class="securityStatusRow">
+          <div>
+            <strong>{{ item.label }}</strong>
+            <span class="mutedText">{{ item.enabled ? "已启用" : item.hint }}</span>
+          </div>
+          <div class="buttonRow">
+            <template v-if="item.enabled">
+              <button
+                type="button"
+                :disabled="busy || (item.id === 'passkey' && !passkeySupported)"
+                :aria-busy="settingUpTotp && item.id === 'totp'"
+                @click="openEnableModal(item.id)"
+              >
+                重新配置
+              </button>
+              <button v-if="canRemove" type="button" class="dangerButton" :disabled="busy" @click="openRemoveModal(item.id)">删除</button>
+            </template>
+            <button
+              v-else
+              type="button"
+              class="primaryButton"
+              :disabled="busy || (item.id === 'passkey' && !passkeySupported)"
+              :aria-busy="settingUpTotp && item.id === 'totp'"
+              @click="openEnableModal(item.id)"
+            >
+              启用
+            </button>
+          </div>
+        </li>
+      </ul>
     </section>
 
     <div
@@ -126,14 +137,14 @@
     >
       <div ref="securityDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
         <header class="dialogHeader">
-          <span class="dialogBadge" :data-tone="securityModalMode === 'totpDisable' ? 'danger' : 'brand'" aria-hidden="true">
+          <span class="dialogBadge" :data-tone="securityModalMode === 'remove' ? 'danger' : 'brand'" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
               <path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M12 11m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M12 12l0 2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </span>
-          <h3 id="securityDialogTitle">{{ securityModalMode === "totpEnable" ? "配置双重验证" : securityModalMode === "password" ? "修改登录密码" : "关闭双重验证" }}</h3>
+          <h3 id="securityDialogTitle">{{ securityDialogTitle }}</h3>
           <button type="button" class="iconCloseButton" :disabled="busy" aria-label="关闭窗口" @click="closeSecurityModal">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -141,38 +152,101 @@
           </button>
         </header>
 
-        <form v-if="securityModalMode === 'totpEnable' && stagedTotp" @submit.prevent="confirmTotpEnable">
-          <p class="dialogMessage">将以下密钥添加到身份验证器，再输入 6 位验证码：</p>
-          <div class="codeBadge">{{ stagedTotp.secret }}</div>
-          <div class="codeBadge">{{ stagedTotp.otpauthUri }}</div>
-          <label>
-            <span>6 位验证码</span>
-            <input
-              v-model="totpCode"
-              dir="ltr"
-              autocomplete="one-time-code"
-              required
-              pattern="\d{6}"
-              :disabled="busy"
-              :aria-invalid="invalidField === 'totpCode'"
-              :aria-describedby="invalidField === 'totpCode' ? 'fieldErrTotpEnable' : undefined"
-              placeholder="输入身份验证器显示的 6 位数字"
-            />
-            <span v-if="invalidField === 'totpCode' && fieldError" id="fieldErrTotpEnable" class="fieldError">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-              <span>{{ fieldError }}</span>
-            </span>
-          </label>
+        <form v-if="securityModalMode !== 'password'" @submit.prevent="confirmSecurityAction">
+          <template v-if="securityModalMode === 'totpEnable' && stagedTotp">
+            <p class="dialogMessage">将以下密钥添加到身份验证器，再输入 6 位验证码：</p>
+            <div class="codeBadge">{{ stagedTotp.secret }}</div>
+            <div class="codeBadge">{{ stagedTotp.otpauthUri }}</div>
+            <label>
+              <span>新身份验证器显示的 6 位验证码</span>
+              <input
+                v-model="totpCode"
+                dir="ltr"
+                autocomplete="one-time-code"
+                required
+                pattern="\d{6}"
+                :disabled="busy"
+                :aria-invalid="invalidField === 'totpCode'"
+                :aria-describedby="invalidField === 'totpCode' ? 'fieldErrTotpEnable' : undefined"
+              />
+              <span v-if="invalidField === 'totpCode' && fieldError" id="fieldErrTotpEnable" class="fieldError">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                  <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                <span>{{ fieldError }}</span>
+              </span>
+            </label>
+          </template>
+          <p v-else-if="securityModalMode === 'passkeyEnable'" class="dialogMessage">
+            使用当前设备或密码管理器的通行密钥（Touch ID、Face ID、Windows Hello 或安全密钥）作为双重验证。{{ user.totpEnabled ? "" : "首次启用将生成 10 个一次性恢复码。" }}
+          </p>
+          <p v-else class="dialogMessage">{{ removeHint }}</p>
+
+          <fieldset v-if="user.totpEnabled" class="stepUpFields">
+            <legend>验证当前身份</legend>
+            <label>
+              <span>当前密码</span>
+              <input
+                v-model="stepUpPassword"
+                type="password"
+                dir="ltr"
+                autocomplete="current-password"
+                required
+                :disabled="busy"
+                :aria-invalid="invalidField === 'stepUpPassword'"
+                :aria-describedby="invalidField === 'stepUpPassword' ? 'fieldErrStepUpPwd' : undefined"
+              />
+              <span v-if="invalidField === 'stepUpPassword' && fieldError" id="fieldErrStepUpPwd" class="fieldError">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                  <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                <span>{{ fieldError }}</span>
+              </span>
+            </label>
+            <label>
+              <span>验证方式</span>
+              <select v-model="stepUpMethod" :disabled="busy" @change="clearErrors">
+                <option v-for="item in stepUpOptions" :key="item.id" :value="item.id" :disabled="item.disabled">{{ item.label }}</option>
+              </select>
+            </label>
+            <p v-if="stepUpMethod === 'passkey'" class="dialogMessage">提交时将调起已绑定的通行密钥完成核验。</p>
+            <label v-else>
+              <span>{{ stepUpMethod === "recovery" ? "一次性恢复码" : "当前身份验证器验证码" }}</span>
+              <input
+                v-model="stepUpCode"
+                dir="ltr"
+                autocomplete="one-time-code"
+                required
+                :disabled="busy"
+                :aria-invalid="invalidField === 'stepUpCode'"
+                :aria-describedby="invalidField === 'stepUpCode' ? 'fieldErrStepUpCode' : undefined"
+              />
+              <span v-if="invalidField === 'stepUpCode' && fieldError" id="fieldErrStepUpCode" class="fieldError">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                  <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                <span>{{ fieldError }}</span>
+              </span>
+            </label>
+          </fieldset>
+
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="busy" @click="closeSecurityModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="busy" :aria-busy="busy">确认启用</button>
+            <button
+              type="submit"
+              :class="securityModalMode === 'remove' ? 'dangerButton' : 'primaryButton'"
+              :disabled="busy || (securityModalMode === 'passkeyEnable' && !passkeySupported)"
+              :aria-busy="busy"
+            >
+              {{ securitySubmitLabel }}
+            </button>
           </div>
         </form>
 
-        <form v-else-if="securityModalMode === 'password'" @submit.prevent="confirmPasswordChange">
+        <form v-else @submit.prevent="confirmPasswordChange">
           <label>
             <span>当前密码</span>
             <input
@@ -223,63 +297,6 @@
           </div>
         </form>
 
-        <form v-else @submit.prevent="confirmTotpDisable">
-          <label>
-            <span>当前密码</span>
-            <input
-              v-model="disablePassword"
-              type="password"
-              dir="ltr"
-              autocomplete="current-password"
-              required
-              :disabled="busy"
-              :aria-invalid="invalidField === 'disablePassword'"
-              :aria-describedby="invalidField === 'disablePassword' ? 'fieldErrTotpPwd' : undefined"
-            />
-            <span v-if="invalidField === 'disablePassword' && fieldError" id="fieldErrTotpPwd" class="fieldError">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-              <span>{{ fieldError }}</span>
-            </span>
-          </label>
-          <label>
-            <span>验证方式</span>
-            <select v-model="disableMethod" :disabled="busy">
-              <option value="totp">身份验证器验证码</option>
-              <option value="recovery">一次性恢复码</option>
-            </select>
-          </label>
-          <label>
-            <span>验证码 / 恢复码</span>
-            <input
-              v-model="disableCode"
-              dir="ltr"
-              autocomplete="one-time-code"
-              required
-              :disabled="busy"
-              :aria-invalid="invalidField === 'disableCode'"
-              :aria-describedby="invalidField === 'disableCode' ? 'fieldErrTotpDisableCode' : undefined"
-            />
-            <span v-if="invalidField === 'disableCode' && fieldError" id="fieldErrTotpDisableCode" class="fieldError">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-              <span>{{ fieldError }}</span>
-            </span>
-          </label>
-          <div class="buttonRow">
-            <button type="button" class="ghostButton" :disabled="busy" @click="closeSecurityModal">取消</button>
-            <button type="submit" class="dangerButton" :disabled="busy" :aria-busy="busy">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-              <span>关闭双重验证</span>
-            </button>
-          </div>
-        </form>
       </div>
     </div>
 
@@ -324,10 +341,11 @@ import type { SiteEntitlement } from "@coda/identity/types";
 import { setNavigationBlocked } from "./router";
 import type { AccountView } from "./router";
 import { ssoApi } from "./api";
-import type { SsoMe, SsoTenantEntry } from "./api";
+import type { SsoMe, SsoStepUp, SsoTenantEntry } from "./api";
 import walletPanel from "./walletPanel.vue";
 import usagePanel from "./usagePanel.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
+import { createPasskeyCredential, getPasskeyAssertion, isPasskeySupported } from "./passkeyClient";
 
 const props = defineProps<{
   user: SsoMe;
@@ -352,18 +370,20 @@ const errorMessage = ref("");
 const noticeMessage = ref("");
 useAutoClear(errorMessage, "");
 useAutoClear(noticeMessage, "");
-const invalidField = ref<"totpCode" | "disablePassword" | "disableCode" | "currentPassword" | "newPassword" | null>(null);
+const invalidField = ref<"totpCode" | "stepUpPassword" | "stepUpCode" | "currentPassword" | "newPassword" | null>(null);
 const fieldError = ref("");
+const passkeySupported = isPasskeySupported();
 const stagedTotp = ref<{ secret: string; otpauthUri: string; setupToken: string } | null>(null);
 const totpCode = ref("");
-const disablePassword = ref("");
-const disableMethod = ref<"totp" | "recovery">("totp");
-const disableCode = ref("");
+const stepUpPassword = ref("");
+const stepUpMethod = ref<StepUpMethod>("recovery");
+const stepUpCode = ref("");
 const currentPassword = ref("");
 const newPassword = ref("");
 const recoveryCodesModal = ref<string[]>([]);
 const securityModalOpen = ref(false);
-const securityModalMode = ref<"totpEnable" | "totpDisable" | "password">("totpDisable");
+const securityModalMode = ref<"totpEnable" | "passkeyEnable" | "remove" | "password">("password");
+const securityTarget = ref<TwoFactorKind>("passkey");
 const recoveryDialogRef = ref<HTMLElement>();
 const securityDialogRef = ref<HTMLElement>();
 const totpHeadingRef = ref<HTMLElement>();
@@ -422,41 +442,157 @@ async function handleLogout() {
   }
 }
 
-async function startTotpSetup() {
-  lastSecurityTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  busy.value = true;
-  settingUpTotp.value = true;
-  clearErrors();
-  noticeMessage.value = "";
-  try {
-    stagedTotp.value = await ssoApi.setupTotp();
-    totpCode.value = "";
-    securityModalMode.value = "totpEnable";
-    securityModalOpen.value = true;
-  } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "初始化双重验证失败";
-  } finally {
-    settingUpTotp.value = false;
-    busy.value = false;
-  }
-  if (securityModalOpen.value) {
-    await nextTick();
-    focusFirstAction(securityDialogRef.value);
-  }
+type TwoFactorKind = "totp" | "passkey";
+type StepUpMethod = "totp" | "passkey" | "recovery";
+
+const twoFactorLabels: Record<TwoFactorKind, string> = { passkey: "通行密钥（Passkey）", totp: "身份验证器（TOTP）" };
+
+const twoFactorItems = computed(() => [
+  { id: "passkey" as const, label: twoFactorLabels.passkey, enabled: props.user.twoFactor.passkey, hint: passkeySupported ? "未启用" : "当前浏览器不支持通行密钥" },
+  { id: "totp" as const, label: twoFactorLabels.totp, enabled: props.user.twoFactor.totp, hint: "未启用" },
+]);
+
+// 管理员至少保留一种方式；只剩最后一种时不显示删除，可重新配置。
+const canRemove = computed(() =>
+  (props.user.role !== "admin" && props.user.role !== "root") ||
+  (props.user.twoFactor.totp && props.user.twoFactor.passkey),
+);
+
+const stepUpOptions = computed(() => [
+  ...(props.user.twoFactor.passkey ? [{ id: "passkey" as const, label: "通行密钥", disabled: !passkeySupported }] : []),
+  ...(props.user.twoFactor.totp ? [{ id: "totp" as const, label: "身份验证器验证码", disabled: false }] : []),
+  { id: "recovery" as const, label: "一次性恢复码", disabled: false },
+]);
+
+const removeHint = computed(() => {
+  const label = twoFactorLabels[securityTarget.value];
+  const other = securityTarget.value === "totp" ? props.user.twoFactor.passkey : props.user.twoFactor.totp;
+  return other ? `删除后登录时不能再用${label}验证，另一种方式与恢复码仍可使用。` : `删除${label}后将关闭双重验证，已有恢复码同时作废。`;
+});
+
+const securityDialogTitle = computed(() => {
+  const label = twoFactorLabels[securityTarget.value];
+  if (securityModalMode.value === "password") return "修改登录密码";
+  if (securityModalMode.value === "remove") return `删除${label}`;
+  return `${twoFactorItems.value.find(item => item.id === securityTarget.value)?.enabled ? "重新配置" : "启用"}${label}`;
+});
+
+const securitySubmitLabel = computed(() => {
+  if (securityModalMode.value === "remove") return "确认删除";
+  if (securityModalMode.value === "passkeyEnable") return "验证并保存通行密钥";
+  return "确认保存";
+});
+
+function resetStepUp() {
+  stepUpPassword.value = "";
+  stepUpCode.value = "";
+  const first = stepUpOptions.value.find(item => !item.disabled && item.id !== securityTarget.value) ?? stepUpOptions.value.find(item => !item.disabled);
+  stepUpMethod.value = first?.id ?? "recovery";
 }
 
-async function openTotpDisableModal() {
+async function openSecurityModal(mode: "totpEnable" | "passkeyEnable" | "remove", target: TwoFactorKind) {
+  securityTarget.value = target;
+  securityModalMode.value = mode;
+  resetStepUp();
+  securityModalOpen.value = true;
+  await nextTick();
+  focusFirstAction(securityDialogRef.value);
+}
+
+async function openEnableModal(target: TwoFactorKind) {
   lastSecurityTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   clearErrors();
   noticeMessage.value = "";
   stagedTotp.value = null;
-  disablePassword.value = "";
-  disableMethod.value = "totp";
-  disableCode.value = "";
-  securityModalMode.value = "totpDisable";
-  securityModalOpen.value = true;
-  await nextTick();
-  focusFirstAction(securityDialogRef.value);
+  if (target === "passkey") {
+    await openSecurityModal("passkeyEnable", target);
+    return;
+  }
+  busy.value = true;
+  settingUpTotp.value = true;
+  try {
+    stagedTotp.value = await ssoApi.setupTotp();
+    totpCode.value = "";
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "初始化身份验证器失败";
+  } finally {
+    settingUpTotp.value = false;
+    busy.value = false;
+  }
+  if (stagedTotp.value) await openSecurityModal("totpEnable", target);
+}
+
+async function openRemoveModal(target: TwoFactorKind) {
+  lastSecurityTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  clearErrors();
+  noticeMessage.value = "";
+  stagedTotp.value = null;
+  await openSecurityModal("remove", target);
+}
+
+async function collectStepUp(): Promise<SsoStepUp | undefined> {
+  if (!props.user.totpEnabled) return undefined;
+  if (stepUpMethod.value !== "passkey") {
+    return { password: stepUpPassword.value, method: stepUpMethod.value, code: stepUpCode.value.trim() };
+  }
+  const challenge = await ssoApi.challengePasskeyStepUp();
+  return {
+    password: stepUpPassword.value,
+    method: "passkey",
+    code: await getPasskeyAssertion(challenge.publicKey),
+    challengeToken: challenge.challengeToken,
+  };
+}
+
+async function confirmSecurityAction() {
+  const mode = securityModalMode.value;
+  const target = securityTarget.value;
+  busy.value = true;
+  setNavigationBlocked(true);
+  if (mode !== "remove") emit("recoveryPending");
+  clearErrors();
+  try {
+    const stepUp = await collectStepUp();
+    let recoveryCodes: string[] = [];
+    if (mode === "remove") {
+      await ssoApi.removeTwoFactor(target, stepUp!);
+    } else if (mode === "totpEnable") {
+      if (!stagedTotp.value) throw new Error("身份验证器初始化已失效，请关闭后重新启用");
+      ({ recoveryCodes } = await ssoApi.enableTotp({ setupToken: stagedTotp.value.setupToken, code: totpCode.value.trim(), ...(stepUp ? { stepUp } : {}) }));
+    } else {
+      const setup = await ssoApi.setupPasskey();
+      const credential = await createPasskeyCredential(setup.publicKey);
+      ({ recoveryCodes } = await ssoApi.enablePasskey({ setupToken: setup.setupToken, credential, ...(stepUp ? { stepUp } : {}) }));
+    }
+    securityModalOpen.value = false;
+    stagedTotp.value = null;
+    totpCode.value = "";
+    resetStepUp();
+    if (recoveryCodes.length) {
+      recoveryCodesModal.value = recoveryCodes;
+      await nextTick();
+      focusFirstAction(recoveryDialogRef.value);
+      return;
+    }
+    setNavigationBlocked(false);
+    noticeMessage.value = mode === "remove" ? `已删除${twoFactorLabels[target]}。` : `已保存${twoFactorLabels[target]}。`;
+    emit("refreshUser");
+    await nextTick();
+    totpHeadingRef.value?.focus();
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : "操作失败";
+    errorMessage.value = msg;
+    fieldError.value = msg;
+    invalidField.value = msg.includes("密码")
+      ? "stepUpPassword"
+      : msg.includes("当前身份验证器") || msg.includes("恢复码")
+        ? "stepUpCode"
+        : mode === "totpEnable" && msg.includes("验证码") ? "totpCode" : null;
+    setNavigationBlocked(false);
+    emit("refreshUser");
+  } finally {
+    busy.value = false;
+  }
 }
 
 async function openPasswordModal() {
@@ -477,68 +613,12 @@ async function closeSecurityModal() {
   securityModalOpen.value = false;
   stagedTotp.value = null;
   totpCode.value = "";
-  disablePassword.value = "";
-  disableCode.value = "";
+  resetStepUp();
   currentPassword.value = "";
   newPassword.value = "";
   clearErrors();
   await nextTick();
   lastSecurityTrigger?.focus();
-}
-
-async function confirmTotpEnable() {
-  if (!stagedTotp.value) return;
-  busy.value = true;
-  setNavigationBlocked(true);
-  emit("recoveryPending");
-  clearErrors();
-  try {
-    const res = await ssoApi.enableTotp({
-      setupToken: stagedTotp.value.setupToken,
-      code: totpCode.value.trim(),
-    });
-    securityModalOpen.value = false;
-    stagedTotp.value = null;
-    totpCode.value = "";
-    recoveryCodesModal.value = res.recoveryCodes;
-    await nextTick();
-    focusFirstAction(recoveryDialogRef.value);
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "启用双重验证失败";
-    errorMessage.value = msg;
-    invalidField.value = "totpCode";
-    fieldError.value = msg;
-    setNavigationBlocked(false);
-    emit("refreshUser");
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function confirmTotpDisable() {
-  busy.value = true;
-  clearErrors();
-  try {
-    await ssoApi.disableTotp({
-      password: disablePassword.value,
-      method: disableMethod.value,
-      code: disableCode.value.trim(),
-    });
-    securityModalOpen.value = false;
-    disablePassword.value = "";
-    disableCode.value = "";
-    noticeMessage.value = "已关闭双重验证。";
-    emit("refreshUser");
-    await nextTick();
-    lastSecurityTrigger?.focus();
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "关闭双重验证失败";
-    errorMessage.value = msg;
-    invalidField.value = msg.includes("密码") ? "disablePassword" : "disableCode";
-    fieldError.value = msg;
-  } finally {
-    busy.value = false;
-  }
 }
 
 async function confirmPasswordChange() {
@@ -652,6 +732,28 @@ onUnmounted(() => setNavigationBlocked(false));
   color: var(--uiTextPrimary);
   font-size: var(--uiFontTitle);
   line-height: var(--uiLineTitle);
+  font-weight: 600;
+}
+
+.twoFactorList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.stepUpFields {
+  padding-top: var(--uiSpace16);
+  border-top: 1px solid var(--uiBorderSubtle);
+}
+
+.stepUpFields legend {
+  padding: 0;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
   font-weight: 600;
 }
 

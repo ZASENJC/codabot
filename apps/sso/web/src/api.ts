@@ -1,4 +1,9 @@
 import type { SiteEntitlement, TenantId } from "@coda/identity/types";
+import type {
+  PasskeyCredentialPayload,
+  PasskeyServerCreationOptions,
+  PasskeyServerRequestOptions,
+} from "./passkeyClient";
 
 export type SsoTenantEntry = {
   id: TenantId;
@@ -22,11 +27,14 @@ export type SsoMe = {
   emailVerified: boolean;
   role: "user" | "admin" | "root";
   totpEnabled: boolean;
+  twoFactor: { totp: boolean; passkey: boolean };
 };
+
+export type SsoStepUp = { password: string; method: "totp" | "passkey" | "recovery"; code: string; challengeToken?: string };
 
 export type SsoLoginReply =
   | { kind: "authenticated"; tenant: TenantId; expiresAt: number; user: { id: string; username: string; displayName: string } }
-  | { kind: "challenge"; tenant: TenantId; expiresAt: number; methods: { id: string; label: string }[] };
+  | { kind: "challenge"; tenant: TenantId; expiresAt: number; methods: { id: string; label: string }[]; passkey?: PasskeyServerRequestOptions };
 
 export type SsoConsentInfo = {
   clientId: string;
@@ -116,10 +124,15 @@ export const ssoApi = {
   oidcConsent: (decision: "approve" | "deny", authorizeQuery: Record<string, string>) =>
     request<{ redirectTo: string }>("/oidc/consent", { method: "POST", body: JSON.stringify({ decision, authorizeQuery }) }),
   setupTotp: () => request<{ secret: string; otpauthUri: string; setupToken: string }>("/account/totp/setup", { method: "POST", body: JSON.stringify({}) }),
-  enableTotp: (input: { setupToken: string; code: string }) =>
+  enableTotp: (input: { setupToken: string; code: string; stepUp?: SsoStepUp }) =>
     request<{ recoveryCodes: string[] }>("/account/totp/enable", { method: "POST", body: JSON.stringify(input) }),
-  disableTotp: (input: { password: string; method: "totp" | "recovery"; code: string }) =>
-    request<{ disabled: boolean }>("/account/totp/disable", { method: "POST", body: JSON.stringify(input) }),
+  setupPasskey: () => request<{ setupToken: string; publicKey: PasskeyServerCreationOptions }>("/account/passkey/setup", { method: "POST", body: JSON.stringify({}) }),
+  enablePasskey: (input: { setupToken: string; credential: PasskeyCredentialPayload; stepUp?: SsoStepUp }) =>
+    request<{ recoveryCodes: string[] }>("/account/passkey/enable", { method: "POST", body: JSON.stringify(input) }),
+  challengePasskeyStepUp: () =>
+    request<{ challengeToken: string; publicKey: PasskeyServerRequestOptions }>("/account/passkey/stepUp", { method: "POST", body: JSON.stringify({}) }),
+  removeTwoFactor: (target: "totp" | "passkey", input: SsoStepUp) =>
+    request<{ removed: boolean }>(`/account/${target}/disable`, { method: "POST", body: JSON.stringify(input) }),
   changePassword: (input: { currentPassword: string; newPassword: string }) =>
     request<{ changed: boolean }>("/account/password", { method: "POST", body: JSON.stringify(input) }),
 };

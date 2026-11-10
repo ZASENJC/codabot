@@ -29,12 +29,15 @@
       <form v-if="challenge" @submit.prevent="submitVerify">
         <label v-if="challenge.methods.length > 1">
           <span>验证方式</span>
-          <select v-model="verifyMethod" :disabled="formLocked">
+          <select v-model="verifyMethod" :disabled="formLocked" @change="clearMessages">
             <option v-for="m in challenge.methods" :key="m.id" :value="m.id">{{ m.label }}</option>
           </select>
         </label>
-        <label>
-          <span>验证码</span>
+        <p v-if="verifyMethod === 'passkey'" class="mutedText">
+          使用当前设备或密码管理器中已绑定的通行密钥完成身份验证。
+        </p>
+        <label v-else>
+          <span>{{ verifyMethod === "recovery" ? "恢复码" : "验证码" }}</span>
           <input
             v-model="verifyCode"
             dir="ltr"
@@ -43,7 +46,7 @@
             :disabled="formLocked"
             :aria-invalid="invalidField === 'verifyCode'"
             :aria-describedby="invalidField === 'verifyCode' ? 'fieldErrVerify' : undefined"
-            placeholder="输入验证码或恢复码"
+            :placeholder="verifyMethod === 'recovery' ? '输入一次性恢复码' : '输入身份验证器显示的 6 位数字'"
           />
           <span v-if="invalidField === 'verifyCode' && fieldError" id="fieldErrVerify" class="fieldError">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -55,7 +58,9 @@
         </label>
         <div class="buttonRow">
           <button type="button" :disabled="formLocked" @click="cancelChallenge">返回</button>
-          <button type="submit" class="primaryButton" :disabled="formLocked" :aria-busy="busy">验证并登录</button>
+          <button type="submit" class="primaryButton" :disabled="formLocked" :aria-busy="busy">
+            {{ verifyMethod === "passkey" ? "使用通行密钥验证" : "验证并登录" }}
+          </button>
         </div>
       </form>
 
@@ -339,6 +344,7 @@ import type { TenantId } from "@coda/identity/types";
 import { ssoApi } from "./api";
 import type { SsoTenantEntry } from "./api";
 import { useAutoClear } from "./dialogFocus";
+import { getPasskeyAssertion, isPasskeySupported, type PasskeyServerRequestOptions } from "./passkeyClient";
 import turnstileBox from "./turnstileBox.vue";
 
 const props = defineProps<{
@@ -360,7 +366,7 @@ const password = ref("");
 const verificationCode = ref("");
 const turnstileToken = ref("");
 const turnstileKey = ref(0);
-const challenge = ref<{ methods: { id: string; label: string }[] } | null>(null);
+const challenge = ref<{ methods: { id: string; label: string }[]; passkey?: PasskeyServerRequestOptions } | null>(null);
 const verifyMethod = ref("");
 const verifyCode = ref("");
 const busy = ref(false);
@@ -537,8 +543,9 @@ async function submitLogin() {
       ...(token ? { turnstileToken: token } : {}),
     });
     if (reply.kind === "challenge") {
-      challenge.value = { methods: reply.methods };
-      verifyMethod.value = reply.methods[0]?.id ?? "totp";
+      challenge.value = { methods: reply.methods, passkey: reply.passkey };
+      // 通行密钥排在最前；浏览器不支持时默认改用身份验证器或恢复码。
+      verifyMethod.value = reply.methods.find(m => m.id !== "passkey" || isPasskeySupported())?.id ?? "recovery";
       verifyCode.value = "";
       return;
     }
@@ -571,17 +578,24 @@ async function submitVerify() {
   clearMessages();
   busy.value = true;
   try {
+    let code = verifyCode.value.trim();
+    if (verifyMethod.value === "passkey") {
+      if (!challenge.value?.passkey) {
+        throw new Error("未获取到通行密钥挑战参数，请返回重新登录");
+      }
+      code = await getPasskeyAssertion(challenge.value.passkey);
+    }
     const reply = await ssoApi.verify({
       tenant_hint: selectedTenant.value,
       method: verifyMethod.value,
-      code: verifyCode.value.trim(),
+      code,
     });
     if (reply.kind === "authenticated") {
       challenge.value = null;
       emit("authenticated");
     }
   } catch (error) {
-    assignError(error, "verifyCode");
+    assignError(error, verifyMethod.value === "passkey" ? undefined : "verifyCode");
   } finally {
     busy.value = false;
   }

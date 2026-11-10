@@ -113,6 +113,7 @@ async function assertLeastPrivilege(sql: Awaited<ReturnType<typeof createSsoData
            has_column_privilege('"signingKeys"', 'sealedPrivateJwk', 'SELECT')
              OR has_column_privilege('"users"', 'passwordHash', 'SELECT')
              OR has_column_privilege('"users"', 'sealedTotpSecret', 'SELECT')
+             OR has_column_privilege('"users"', 'sealedPasskey', 'SELECT')
              OR has_column_privilege('"users"', 'recoveryCodeHashes', 'SELECT')
              OR has_column_privilege('"oidcClients"', 'secretHash', 'SELECT')
              OR has_column_privilege('"channels"', 'sealedAccessToken', 'SELECT')

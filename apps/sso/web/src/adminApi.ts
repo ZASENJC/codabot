@@ -44,6 +44,7 @@ export type SsoAdminUserItem = {
   username: string;
   displayName: string;
   totpEnabled: boolean;
+  twoFactor?: { totp: boolean; passkey: boolean };
   role: "user" | "admin" | "root";
   status: "active" | "disabled";
   balance: string;

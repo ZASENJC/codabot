@@ -11,5 +11,5 @@ export const identityRegistrationSchema = identityLoginSchema.extend({
 });
 export const identityVerificationSchema = z.strictObject({
   method: z.string().min(1).max(64),
-  code: z.string().trim().min(1).max(1024),
+  code: z.string().trim().min(1).max(8192),
 });

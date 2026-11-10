@@ -5,6 +5,7 @@ import type {
   IdentityCredentials,
   IdentityLoginInput,
   IdentityLoginResult,
+  IdentityPasskeyRequestOptions,
   IdentityProfile,
   IdentityProvider,
   IdentityRegistrationInput,
@@ -17,6 +18,19 @@ import type { SsoTurnstile } from "@/utils/sso/turnstile";
 import { createWindowCounter } from "@coda/server-kit/rateLimit";
 import { normalizeClientIp } from "@coda/server-kit/net";
 import { buildOtpAuthUri, generateRecoveryCodes, generateTotpSecret, legacyRecoveryCodeHash, normalizeRecoveryCode, verifyTotpCode } from "@/utils/sso/totp";
+import {
+  buildPasskeyCreationOptions,
+  buildPasskeyRequestOptions,
+  rpIdFromOrigin,
+  verifyPasskeyAssertion,
+  verifyPasskeyRegistration,
+  type PasskeyCreationOptions,
+  type PasskeyRegistrationInput,
+  type StoredPasskeyCredential,
+} from "@/utils/sso/passkey";
+import type { StepUpInput } from "@/utils/sso/twoFactorInput";
+
+type TwoFactorKind = "totp" | "passkey";
 
 const dummyPasswordHash = await Bun.password.hash("coda-dummy-password-for-timing", { algorithm: "argon2id" });
 const requestClientIp = new AsyncLocalStorage<string>();
@@ -67,9 +81,14 @@ export function createCodaIdentityProvider({
   resetPassword(input: { email: string; code: string; password: string }): Promise<void>;
   changePassword(userId: string, currentSessionId: string, input: { currentPassword: string; newPassword: string }): Promise<void>;
   setupTotp(userId: string): Promise<{ secret: string; otpauthUri: string; setupToken: string }>;
-  enableTotp(userId: string, currentSessionId: string, input: { setupToken: string; code: string }): Promise<{ recoveryCodes: string[] }>;
-  disableTotp(userId: string, currentSessionId: string, input: { password: string; method: "totp" | "recovery"; code: string }): Promise<void>;
+  enableTotp(userId: string, currentSessionId: string, input: { setupToken: string; code: string; stepUp?: StepUpInput }): Promise<{ recoveryCodes: string[] }>;
+  setupPasskey(userId: string): Promise<{ setupToken: string; publicKey: PasskeyCreationOptions }>;
+  enablePasskey(userId: string, currentSessionId: string, input: { setupToken: string; credential: PasskeyRegistrationInput; stepUp?: StepUpInput }): Promise<{ recoveryCodes: string[] }>;
+  challengePasskeyStepUp(userId: string): Promise<{ challengeToken: string; publicKey: IdentityPasskeyRequestOptions }>;
+  removeTwoFactor(userId: string, currentSessionId: string, target: TwoFactorKind, stepUp: StepUpInput): Promise<void>;
 } {
+  const ssoOrigin = new URL(issuer).origin;
+  const rpId = rpIdFromOrigin(ssoOrigin);
   const lockedBootstrapEmail = bootstrapAdminEmail?.trim() ? normalizeEmail(bootstrapAdminEmail) : undefined;
   const loginFailures = createWindowCounter({ windowMs: 15 * 60_000, maxEntries: 20_000 });
   const totpLoginFailures = createWindowCounter({ windowMs: 15 * 60_000, maxEntries: 20_000 });
@@ -216,6 +235,139 @@ export function createCodaIdentityProvider({
     });
   }
 
+  type TwoFactorChange = {
+    stagedAuthVersion?: string;
+    stepUp?: StepUpInput;
+    totp?: { sealed: string; step: string } | null;
+    passkey?: { sealed: string; signCount: string } | null;
+  };
+
+  // 新增、替换或删除一种验证方式：已启用双重验证时先以密码加任一已启用方式（或恢复码）核验，
+  // 再在同一事务内写入目标方式、轮换 authVersion 并撤销其他会话；首次启用时生成恢复码，全部删除时清空恢复码。
+  async function changeTwoFactor(userId: string, currentSessionId: string, change: TwoFactorChange): Promise<{ recoveryCodes: string[] }> {
+    const failKey = `twoFactorChange:${userId.toLowerCase()}`;
+    const fresh = generateRecoveryCodes(10, recoveryCodeHash);
+    const result = await withUserTotpLock(userId, async () => {
+      if (totpDisableFailures.count(failKey) >= 5) {
+        throw Object.assign(new Error("验证错误次数过多，请稍后再试"), {
+          status: 429,
+          retryAfterSeconds: totpDisableFailures.retryAfter(failKey),
+        });
+      }
+      const outcome = await database.sql.begin(async tx => {
+        const rows = await tx`
+          SELECT "id", "username", "displayName", "passwordHash", "role", "status",
+                 "sealedTotpSecret", "lastTotpStep", "sealedPasskey", "passkeySignCount",
+                 "recoveryCodeHashes", "authVersion"
+          FROM "users" WHERE "id" = ${userId}::uuid AND "tenant" = 'coda' FOR UPDATE
+        ` as {
+          id: string; username: string; displayName: string; passwordHash: string | null; role: string; status: string;
+          sealedTotpSecret: string | null; lastTotpStep: string | null;
+          sealedPasskey: string | null; passkeySignCount: string | null;
+          recoveryCodeHashes: string[]; authVersion: string;
+        }[];
+        const row = rows[0];
+        if (!row || row.status !== "active" || !row.passwordHash) {
+          return { ok: false as const, status: 403, message: "账号状态无效", countFailure: false };
+        }
+        if (change.stagedAuthVersion !== undefined && change.stagedAuthVersion !== String(row.authVersion)) {
+          return { ok: false as const, status: 409, message: "账号认证状态已变化，请重新发起设置", countFailure: false };
+        }
+        const wasEnabled = Boolean(row.sealedTotpSecret || row.sealedPasskey);
+        let lastTotpStep = row.lastTotpStep;
+        let passkeySignCount = row.passkeySignCount;
+        let recoveryHashes = row.recoveryCodeHashes ?? [];
+        if (wasEnabled) {
+          const stepUp = change.stepUp;
+          if (!stepUp) return { ok: false as const, status: 401, message: "请先验证当前密码与已启用的验证方式", countFailure: false };
+          if (!(await Bun.password.verify(stepUp.password, row.passwordHash))) {
+            return { ok: false as const, status: 401, message: "当前密码错误", countFailure: true };
+          }
+          if (stepUp.method === "totp") {
+            if (!row.sealedTotpSecret) return { ok: false as const, status: 400, message: "当前未启用身份验证器", countFailure: false };
+            const totpRes = verifyTotpCode({
+              secretBase32: database.unseal<string>(row.sealedTotpSecret, `totp:${row.id}`),
+              code: stepUp.code.trim(),
+              lastStep: row.lastTotpStep === null ? null : BigInt(row.lastTotpStep),
+            });
+            if (!totpRes.matched) return { ok: false as const, status: 401, message: "当前身份验证器验证码错误", countFailure: true };
+            lastTotpStep = totpRes.step.toString();
+          } else if (stepUp.method === "passkey") {
+            if (!row.sealedPasskey) return { ok: false as const, status: 400, message: "当前未启用通行密钥", countFailure: false };
+            let staged: { userId: string; authVersion: string; challenge: string; issuedAtMs: number };
+            try {
+              staged = database.unseal(stepUp.challengeToken ?? "", `passkeyStepUp:${row.id}`);
+            } catch {
+              return { ok: false as const, status: 400, message: "通行密钥挑战已失效，请重试", countFailure: false };
+            }
+            if (staged.userId !== row.id || staged.authVersion !== String(row.authVersion) || Date.now() - staged.issuedAtMs > 5 * 60 * 1000) {
+              return { ok: false as const, status: 400, message: "通行密钥挑战已过期，请重试", countFailure: false };
+            }
+            const passkeyRes = verifyPasskeyAssertion({
+              expectedChallenge: staged.challenge,
+              expectedOrigin: ssoOrigin,
+              rpId,
+              stored: database.unseal<StoredPasskeyCredential>(row.sealedPasskey, `passkey:${row.id}`),
+              storedSignCount: row.passkeySignCount,
+              rawAssertionJson: stepUp.code,
+            });
+            if (!passkeyRes.matched) return { ok: false as const, status: 401, message: passkeyRes.message, countFailure: true };
+            passkeySignCount = passkeyRes.signCount.toString();
+          } else {
+            const remaining = recoveryHashes.filter(item => !matchesRecoveryHash(item, stepUp.code));
+            if (remaining.length === recoveryHashes.length) return { ok: false as const, status: 401, message: "恢复码无效", countFailure: true };
+            recoveryHashes = remaining;
+          }
+        }
+        if (change.totp === null && !row.sealedTotpSecret) return { ok: false as const, status: 400, message: "当前未启用身份验证器", countFailure: false };
+        if (change.passkey === null && !row.sealedPasskey) return { ok: false as const, status: 400, message: "当前未启用通行密钥", countFailure: false };
+        const nextTotp = change.totp === undefined ? row.sealedTotpSecret : change.totp?.sealed ?? null;
+        const nextPasskey = change.passkey === undefined ? row.sealedPasskey : change.passkey?.sealed ?? null;
+        if (change.totp !== undefined) lastTotpStep = change.totp?.step ?? null;
+        if (change.passkey !== undefined) passkeySignCount = change.passkey?.signCount ?? null;
+        const nowEnabled = Boolean(nextTotp || nextPasskey);
+        if (!nowEnabled && (row.role === "admin" || row.role === "root")) {
+          return { ok: false as const, status: 403, message: "管理员账号必须保留至少一种双重验证", countFailure: false };
+        }
+        const issueCodes = !wasEnabled && nowEnabled;
+        if (issueCodes) recoveryHashes = fresh.hashes;
+        if (!nowEnabled) recoveryHashes = [];
+        const updatedRows = await tx`
+          UPDATE "users"
+          SET "totpEnabled" = ${nowEnabled},
+              "sealedTotpSecret" = ${nextTotp},
+              "lastTotpStep" = ${nextTotp ? lastTotpStep : null}::bigint,
+              "sealedPasskey" = ${nextPasskey},
+              "passkeySignCount" = ${nextPasskey ? passkeySignCount : null}::bigint,
+              "recoveryCodeHashes" = ${recoveryHashes}::jsonb,
+              "authVersion" = "authVersion" + 1,
+              "updatedAt" = now()
+          WHERE "id" = ${userId}::uuid
+          RETURNING "authVersion"
+        ` as { authVersion: string }[];
+        const nextVersion = updatedRows[0]!.authVersion;
+        await tx`DELETE FROM "loginFlows" WHERE "tenant" = 'coda' AND "userId" = ${userId}::uuid`;
+        await lockUserGraph(tx, userId);
+        await tx`UPDATE "sessions" SET "revoked" = true WHERE "userId" = ${userId}::uuid AND "id" <> ${currentSessionId}`;
+        await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "userId" = ${userId}::uuid AND "sessionId" <> ${currentSessionId}`;
+        const updatedSessionSealed = database.seal(
+          { profile: profileOf(row), credentials: credentialsOf(row.id, nextVersion) },
+          `session:${currentSessionId}:${row.id}:coda`,
+        );
+        await tx`UPDATE "sessions" SET "sealed" = ${updatedSessionSealed} WHERE "id" = ${currentSessionId} AND "userId" = ${userId}::uuid`;
+        return { ok: true as const, recoveryCodes: issueCodes ? fresh.codes : [] };
+      });
+      if (!outcome.ok) {
+        if (outcome.countFailure) totpDisableFailures.add(failKey, 5);
+        throw Object.assign(new Error(outcome.message), { status: outcome.status });
+      }
+      totpDisableFailures.remove(failKey);
+      return { recoveryCodes: outcome.recoveryCodes };
+    });
+    await maybeGrantBootstrapAdmin(userId);
+    return result;
+  }
+
   return {
     id: "coda",
     issuer,
@@ -304,13 +456,14 @@ export function createCodaIdentityProvider({
         await new Promise(resolve => setTimeout(resolve, Math.min(2000, maxPrior * 200)));
       }
       const rows = await database.sql`
-        SELECT "id", "username", "displayName", "passwordHash", "status", "totpEnabled", "emailVerified", "authVersion"
+        SELECT "id", "username", "displayName", "passwordHash", "status", "totpEnabled", "sealedTotpSecret", "sealedPasskey", "emailVerified", "authVersion"
         FROM "users"
         WHERE "tenant" = 'coda' AND "email" = ${email}
         LIMIT 1
       ` as {
         id: string; username: string; displayName: string; passwordHash: string | null;
-        status: string; totpEnabled: boolean; emailVerified: boolean; authVersion: string;
+        status: string; totpEnabled: boolean; sealedTotpSecret: string | null;
+        sealedPasskey: string | null; emailVerified: boolean; authVersion: string;
       }[];
       const row = rows[0];
       const valid = await Bun.password.verify(input.password, row?.passwordHash ?? dummyPasswordHash);
@@ -325,10 +478,18 @@ export function createCodaIdentityProvider({
       if (row.status !== "active") throw Object.assign(new Error("账号已被停用"), { status: 403 });
       loginFailures.remove(acctKey);
       if (row.totpEnabled) {
+        // 两种方式都启用时登录页任选其一；通行密钥在前，便于支持的浏览器直接调起。
+        const methods: IdentityChallenge["methods"] = [];
+        if (row.sealedPasskey) methods.push({ id: "passkey", label: "通行密钥" });
+        if (row.sealedTotpSecret) methods.push({ id: "totp", label: "身份验证器" });
+        methods.push({ id: "recovery", label: "恢复码" });
         const challenge: IdentityChallenge = {
           token: `${row.id}:${row.authVersion}`,
           expiresAt: Date.now() + 5 * 60 * 1000,
-          methods: [{ id: "totp", label: "身份验证器" }, { id: "recovery", label: "恢复码" }],
+          methods,
+          ...(row.sealedPasskey
+            ? { passkey: buildPasskeyRequestOptions({ ssoOrigin, credential: database.unseal<StoredPasskeyCredential>(row.sealedPasskey, `passkey:${row.id}`) }) }
+            : {}),
         };
         return { kind: "challenge", challenge };
       }
@@ -351,19 +512,26 @@ export function createCodaIdentityProvider({
         }
         const txResult = await database.sql.begin(async tx => {
           const rows = await tx`
-            SELECT "id", "username", "displayName", "status", "totpEnabled", "sealedTotpSecret", "lastTotpStep", "recoveryCodeHashes", "authVersion"
+            SELECT "id", "username", "displayName", "status", "totpEnabled",
+                   "sealedTotpSecret", "lastTotpStep", "sealedPasskey", "passkeySignCount",
+                   "recoveryCodeHashes", "authVersion"
             FROM "users"
             WHERE "id" = ${userId}::uuid AND "tenant" = 'coda'
             FOR UPDATE
           ` as {
             id: string; username: string; displayName: string; status: string; totpEnabled: boolean;
-            sealedTotpSecret: string | null; lastTotpStep: string | null; recoveryCodeHashes: string[]; authVersion: string;
+            sealedTotpSecret: string | null; lastTotpStep: string | null;
+            sealedPasskey: string | null; passkeySignCount: string | null;
+            recoveryCodeHashes: string[]; authVersion: string;
           }[];
           const row = rows[0];
-          if (!row || row.status !== "active" || !row.totpEnabled || !row.sealedTotpSecret || String(row.authVersion) !== expectedVersion) {
+          if (!row || row.status !== "active" || !row.totpEnabled || String(row.authVersion) !== expectedVersion) {
             throw Object.assign(new Error("登录验证已失效，请重新登录"), { status: 401 });
           }
           if (input.method === "totp") {
+            if (!row.sealedTotpSecret) {
+              throw Object.assign(new Error("不支持此验证方式"), { status: 400 });
+            }
             const secret = database.unseal<string>(row.sealedTotpSecret, `totp:${row.id}`);
             const totpRes = verifyTotpCode({
               secretBase32: secret,
@@ -372,6 +540,21 @@ export function createCodaIdentityProvider({
             });
             if (!totpRes.matched) return { ok: false as const, message: "验证码错误" };
             await tx`UPDATE "users" SET "lastTotpStep" = ${totpRes.step.toString()}, "updatedAt" = now() WHERE "id" = ${row.id}::uuid`;
+          } else if (input.method === "passkey") {
+            if (!row.sealedPasskey || !challenge.passkey?.challenge) {
+              throw Object.assign(new Error("不支持此验证方式"), { status: 400 });
+            }
+            const stored = database.unseal<StoredPasskeyCredential>(row.sealedPasskey, `passkey:${row.id}`);
+            const passkeyRes = verifyPasskeyAssertion({
+              expectedChallenge: challenge.passkey.challenge,
+              expectedOrigin: ssoOrigin,
+              rpId,
+              stored,
+              storedSignCount: row.passkeySignCount,
+              rawAssertionJson: input.code,
+            });
+            if (!passkeyRes.matched) return { ok: false as const, message: passkeyRes.message };
+            await tx`UPDATE "users" SET "passkeySignCount" = ${passkeyRes.signCount.toString()}::bigint, "updatedAt" = now() WHERE "id" = ${row.id}::uuid`;
           } else if (input.method === "recovery") {
             const remaining = (row.recoveryCodeHashes ?? []).filter(item => !matchesRecoveryHash(item, input.code));
             if (remaining.length === (row.recoveryCodeHashes ?? []).length) return { ok: false as const, message: "恢复码无效" };
@@ -467,12 +650,11 @@ export function createCodaIdentityProvider({
 
     async setupTotp(userId: string) {
       const rows = await database.sql`
-        SELECT "id", "email", "username", "status", "totpEnabled", "authVersion"
+        SELECT "id", "email", "username", "status", "authVersion"
         FROM "users" WHERE "id" = ${userId}::uuid AND "tenant" = 'coda'
-      ` as { id: string; email: string | null; username: string; status: string; totpEnabled: boolean; authVersion: string }[];
+      ` as { id: string; email: string | null; username: string; status: string; authVersion: string }[];
       const row = rows[0];
       if (!row || row.status !== "active") throw Object.assign(new Error("仅 Coda Bot 账号支持设置 TOTP"), { status: 403 });
-      if (row.totpEnabled) throw Object.assign(new Error("已启用双重验证"), { status: 409 });
       const secret = generateTotpSecret();
       const otpauthUri = buildOtpAuthUri({
         issuer: "Coda Bot",
@@ -486,7 +668,7 @@ export function createCodaIdentityProvider({
       return { secret, otpauthUri, setupToken };
     },
 
-    async enableTotp(userId: string, currentSessionId: string, input: { setupToken: string; code: string }) {
+    async enableTotp(userId: string, currentSessionId: string, input: { setupToken: string; code: string; stepUp?: StepUpInput }) {
       let staged: { userId: string; authVersion: string; secret: string; issuedAtMs: number };
       try {
         staged = database.unseal(input.setupToken, `totpSetup:${userId}`);
@@ -498,118 +680,83 @@ export function createCodaIdentityProvider({
       }
       const verified = verifyTotpCode({ secretBase32: staged.secret, code: input.code.trim() });
       if (!verified.matched) throw Object.assign(new Error("验证码错误"), { status: 400 });
-      const { codes, hashes } = generateRecoveryCodes(10, recoveryCodeHash);
-      const sealedSecret = database.seal(staged.secret, `totp:${userId}`);
-      await database.sql.begin(async tx => {
-        const rows = await tx`
-          SELECT "id", "username", "displayName", "totpEnabled", "status", "authVersion"
-          FROM "users" WHERE "id" = ${userId}::uuid AND "tenant" = 'coda' FOR UPDATE
-        ` as { id: string; username: string; displayName: string; totpEnabled: boolean; status: string; authVersion: string }[];
-        const row = rows[0];
-        if (!row || row.status !== "active") throw Object.assign(new Error("账号状态无效"), { status: 403 });
-        if (row.totpEnabled) throw Object.assign(new Error("双重验证已启用"), { status: 409 });
-        if (String(row.authVersion) !== staged.authVersion) {
-          throw Object.assign(new Error("账号认证状态已变化，请重新生成双重验证密钥"), { status: 409 });
-        }
-        const updatedRows = await tx`
-          UPDATE "users"
-          SET "totpEnabled" = true,
-              "sealedTotpSecret" = ${sealedSecret},
-              "lastTotpStep" = ${verified.step.toString()},
-              "recoveryCodeHashes" = ${hashes}::jsonb,
-              "authVersion" = "authVersion" + 1,
-              "updatedAt" = now()
-          WHERE "id" = ${userId}::uuid
-          RETURNING "authVersion"
-        ` as { authVersion: string }[];
-        const nextVersion = updatedRows[0]!.authVersion;
-        await tx`DELETE FROM "loginFlows" WHERE "tenant" = 'coda' AND "userId" = ${userId}::uuid`;
-        await lockUserGraph(tx, userId);
-        await tx`UPDATE "sessions" SET "revoked" = true WHERE "userId" = ${userId}::uuid AND "id" <> ${currentSessionId}`;
-        await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "userId" = ${userId}::uuid AND "sessionId" <> ${currentSessionId}`;
-        const updatedSessionSealed = database.seal(
-          { profile: profileOf(row), credentials: credentialsOf(row.id, nextVersion) },
-          `session:${currentSessionId}:${row.id}:coda`,
-        );
-        await tx`UPDATE "sessions" SET "sealed" = ${updatedSessionSealed} WHERE "id" = ${currentSessionId} AND "userId" = ${userId}::uuid`;
+      return changeTwoFactor(userId, currentSessionId, {
+        stagedAuthVersion: staged.authVersion,
+        stepUp: input.stepUp,
+        totp: { sealed: database.seal(staged.secret, `totp:${userId}`), step: verified.step.toString() },
       });
-      await maybeGrantBootstrapAdmin(userId);
-      return { recoveryCodes: codes };
     },
 
-    async disableTotp(userId: string, currentSessionId: string, input: { password: string; method: "totp" | "recovery"; code: string }) {
-      const failKey = `totpDisable:${userId.toLowerCase()}`;
-      await withUserTotpLock(userId, async () => {
-        if (totpDisableFailures.count(failKey) >= 5) {
-          throw Object.assign(new Error("验证错误次数过多，请稍后再试"), {
-            status: 429,
-            retryAfterSeconds: totpDisableFailures.retryAfter(failKey),
-          });
-        }
-        const outcome = await database.sql.begin(async tx => {
-          const rows = await tx`
-            SELECT "id", "username", "displayName", "passwordHash", "role", "status", "totpEnabled", "sealedTotpSecret", "lastTotpStep", "recoveryCodeHashes"
-            FROM "users" WHERE "id" = ${userId}::uuid AND "tenant" = 'coda' FOR UPDATE
-          ` as {
-            id: string; username: string; displayName: string; passwordHash: string | null; role: string; status: string;
-            totpEnabled: boolean; sealedTotpSecret: string | null; lastTotpStep: string | null; recoveryCodeHashes: string[];
-          }[];
-          const row = rows[0];
-          if (!row || row.status !== "active" || !row.totpEnabled || !row.sealedTotpSecret || !row.passwordHash) {
-            return { ok: false as const, status: 400, message: "当前未启用双重验证", countFailure: false };
-          }
-          if (row.role === "admin" || row.role === "root") {
-            return { ok: false as const, status: 403, message: "管理员账号必须保持启用 TOTP 双重验证", countFailure: false };
-          }
-          const pwdValid = await Bun.password.verify(input.password, row.passwordHash);
-          if (!pwdValid) {
-            return { ok: false as const, status: 401, message: "当前密码错误", countFailure: true };
-          }
-          if (input.method === "totp") {
-            const secret = database.unseal<string>(row.sealedTotpSecret, `totp:${row.id}`);
-            const totpRes = verifyTotpCode({
-              secretBase32: secret,
-              code: input.code.trim(),
-              lastStep: row.lastTotpStep === null ? null : BigInt(row.lastTotpStep),
-            });
-            if (!totpRes.matched) {
-              return { ok: false as const, status: 401, message: "验证码错误", countFailure: true };
-            }
-          } else {
-            const matched = (row.recoveryCodeHashes ?? []).some(item => matchesRecoveryHash(item, input.code));
-            if (!matched) {
-              return { ok: false as const, status: 401, message: "恢复码无效", countFailure: true };
-            }
-          }
-          const updatedRows = await tx`
-            UPDATE "users"
-            SET "totpEnabled" = false,
-                "sealedTotpSecret" = NULL,
-                "lastTotpStep" = NULL,
-                "recoveryCodeHashes" = '[]'::jsonb,
-                "authVersion" = "authVersion" + 1,
-                "updatedAt" = now()
-            WHERE "id" = ${userId}::uuid
-            RETURNING "authVersion"
-          ` as { authVersion: string }[];
-          const nextVersion = updatedRows[0]!.authVersion;
-          await tx`DELETE FROM "loginFlows" WHERE "tenant" = 'coda' AND "userId" = ${userId}::uuid`;
-          await lockUserGraph(tx, userId);
-          await tx`UPDATE "sessions" SET "revoked" = true WHERE "userId" = ${userId}::uuid AND "id" <> ${currentSessionId}`;
-          await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "userId" = ${userId}::uuid AND "sessionId" <> ${currentSessionId}`;
-          const updatedSessionSealed = database.seal(
-            { profile: profileOf(row), credentials: credentialsOf(row.id, nextVersion) },
-            `session:${currentSessionId}:${row.id}:coda`,
-          );
-          await tx`UPDATE "sessions" SET "sealed" = ${updatedSessionSealed} WHERE "id" = ${currentSessionId} AND "userId" = ${userId}::uuid`;
-          return { ok: true as const };
-        });
-        if (!outcome.ok) {
-          if (outcome.countFailure) totpDisableFailures.add(failKey, 5);
-          throw Object.assign(new Error(outcome.message), { status: outcome.status });
-        }
-        totpDisableFailures.remove(failKey);
+    async setupPasskey(userId: string) {
+      const rows = await database.sql`
+        SELECT "id", "email", "username", "displayName", "status", "authVersion"
+        FROM "users" WHERE "id" = ${userId}::uuid AND "tenant" = 'coda'
+      ` as { id: string; email: string | null; username: string; displayName: string; status: string; authVersion: string }[];
+      const row = rows[0];
+      if (!row || row.status !== "active") throw Object.assign(new Error("仅 Coda Bot 账号支持设置通行密钥"), { status: 403 });
+      const publicKey = buildPasskeyCreationOptions({
+        ssoOrigin,
+        userId: row.id,
+        accountName: row.email || row.username,
+        displayName: row.displayName || row.username,
       });
+      const setupToken = database.seal(
+        { userId: row.id, authVersion: String(row.authVersion), challenge: publicKey.challenge, issuedAtMs: Date.now() },
+        `passkeySetup:${row.id}`,
+      );
+      return { setupToken, publicKey };
+    },
+
+    async enablePasskey(userId: string, currentSessionId: string, input: { setupToken: string; credential: PasskeyRegistrationInput; stepUp?: StepUpInput }) {
+      let staged: { userId: string; authVersion: string; challenge: string; issuedAtMs: number };
+      try {
+        staged = database.unseal(input.setupToken, `passkeySetup:${userId}`);
+      } catch {
+        throw Object.assign(new Error("通行密钥初始化凭据已失效，请重新发起"), { status: 400 });
+      }
+      if (staged.userId !== userId || Date.now() - staged.issuedAtMs > 10 * 60 * 1000) {
+        throw Object.assign(new Error("通行密钥初始化已过期，请重新发起"), { status: 400 });
+      }
+      const verified = verifyPasskeyRegistration({
+        expectedChallenge: staged.challenge,
+        expectedOrigin: ssoOrigin,
+        rpId,
+        credential: input.credential,
+      });
+      const storedPasskey: StoredPasskeyCredential = {
+        credentialId: verified.credentialId,
+        alg: verified.alg,
+        publicKeySpki: verified.publicKeySpki,
+        ...(verified.transports?.length ? { transports: verified.transports } : {}),
+        createdAt: verified.createdAt,
+      };
+      return changeTwoFactor(userId, currentSessionId, {
+        stagedAuthVersion: staged.authVersion,
+        stepUp: input.stepUp,
+        passkey: { sealed: database.seal(storedPasskey, `passkey:${userId}`), signCount: verified.signCount.toString() },
+      });
+    },
+
+    async challengePasskeyStepUp(userId: string) {
+      const rows = await database.sql`
+        SELECT "id", "status", "sealedPasskey", "authVersion"
+        FROM "users" WHERE "id" = ${userId}::uuid AND "tenant" = 'coda'
+      ` as { id: string; status: string; sealedPasskey: string | null; authVersion: string }[];
+      const row = rows[0];
+      if (!row || row.status !== "active" || !row.sealedPasskey) {
+        throw Object.assign(new Error("当前账号未启用通行密钥"), { status: 400 });
+      }
+      const stored = database.unseal<StoredPasskeyCredential>(row.sealedPasskey, `passkey:${row.id}`);
+      const publicKey = buildPasskeyRequestOptions({ ssoOrigin, credential: stored });
+      const challengeToken = database.seal(
+        { userId: row.id, authVersion: String(row.authVersion), challenge: publicKey.challenge, issuedAtMs: Date.now() },
+        `passkeyStepUp:${row.id}`,
+      );
+      return { challengeToken, publicKey };
+    },
+
+    async removeTwoFactor(userId: string, currentSessionId: string, target: TwoFactorKind, stepUp: StepUpInput) {
+      await changeTwoFactor(userId, currentSessionId, { stepUp, [target]: null });
     },
 
     async changePassword(userId: string, currentSessionId: string, input: { currentPassword: string; newPassword: string }) {

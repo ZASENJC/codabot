@@ -72,7 +72,7 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
       throw Object.assign(new Error("仅 Coda Bot 账号可设为系统管理员"), { status: 400 });
     }
     if ((nextRole === "admin" || nextRole === "root") && target.role === "user" && (!target.emailVerified || !target.totpEnabled)) {
-      throw Object.assign(new Error("设为管理员前，该账号必须已完成邮箱验证并启用 TOTP"), { status: 400 });
+      throw Object.assign(new Error("设为管理员前，该账号必须已完成邮箱验证并启用双重验证"), { status: 400 });
     }
 
     // 上面已 return target.role === "root"；此处 target.role 收窄为 'user' | 'admin'。
@@ -102,7 +102,7 @@ export function createAdminSaveAccounts(ctx: AdminContext) {
               FOR UPDATE
             ` as { id: string }[];
       if (adminRows.length === 0) {
-        throw Object.assign(new Error("系统必须至少保留一名活跃且已启用 TOTP 的管理员"), { status: 400 });
+        throw Object.assign(new Error("系统必须至少保留一名活跃且已启用双重验证的管理员"), { status: 400 });
       }
     }
 

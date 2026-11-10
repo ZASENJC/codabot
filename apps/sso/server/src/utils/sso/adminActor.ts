@@ -49,7 +49,7 @@ export async function verifyAdminActor(
     !actor.emailVerified ||
     !actor.totpEnabled
   ) {
-    throw Object.assign(new Error("需要已启用 TOTP 且验证邮箱的活跃 Coda Bot 管理员权限"), { status: 403 });
+    throw Object.assign(new Error("需要已启用双重验证且验证邮箱的活跃 Coda Bot 管理员权限"), { status: 403 });
   }
 
   const sessionRows = (lockForUpdate

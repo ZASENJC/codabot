@@ -176,7 +176,7 @@
                     class="segmentItem"
                     :class="{ active: verifyMethod === method.id }"
                     :aria-checked="verifyMethod === method.id"
-                    :disabled="busy"
+                    :disabled="busy || method.id === 'passkey'"
                     @click="verifyMethod = method.id"
                   >
                     <span>{{ method.label }}</span>
@@ -767,7 +767,10 @@ function submitLogin() {
     if (current !== generation) return;
     if (reply.kind === "challenge") {
       challenge.value = { methods: reply.methods };
-      verifyMethod.value = reply.methods[0]?.id ?? "totp";
+      const firstId = reply.methods[0]?.id ?? "totp";
+      verifyMethod.value = firstId === "passkey"
+        ? (reply.methods.find(m => m.id !== "passkey")?.id ?? "recovery")
+        : firstId;
       verifyCode.value = "";
       return;
     }

@@ -40,7 +40,7 @@ export function createAdminRead(ctx: AdminContext) {
         const rows = (query.tenant
           ? await sql`
               SELECT u."id", u."tenant", u."subject", u."email", u."emailVerified",
-                     u."username", u."displayName", u."totpEnabled", u."role", u."status",
+                     u."username", u."displayName", u."totpEnabled", u."sealedTotpSecret" IS NOT NULL AS "hasTotp", u."sealedPasskey" IS NOT NULL AS "hasPasskey", u."role", u."status",
                      COALESCE(w."balance", 0)::text AS "balance", u."createdAt", u."updatedAt"
               FROM "users" u
               LEFT JOIN "wallets" w ON w."userId" = u."id"
@@ -50,7 +50,7 @@ export function createAdminRead(ctx: AdminContext) {
             `
           : await sql`
               SELECT u."id", u."tenant", u."subject", u."email", u."emailVerified",
-                     u."username", u."displayName", u."totpEnabled", u."role", u."status",
+                     u."username", u."displayName", u."totpEnabled", u."sealedTotpSecret" IS NOT NULL AS "hasTotp", u."sealedPasskey" IS NOT NULL AS "hasPasskey", u."role", u."status",
                      COALESCE(w."balance", 0)::text AS "balance", u."createdAt", u."updatedAt"
               FROM "users" u
               LEFT JOIN "wallets" w ON w."userId" = u."id"
@@ -65,6 +65,8 @@ export function createAdminRead(ctx: AdminContext) {
           username: string;
           displayName: string;
           totpEnabled: boolean;
+          hasTotp: boolean;
+          hasPasskey: boolean;
           role: "user" | "admin";
           status: "active" | "disabled";
           balance: string;
@@ -81,6 +83,7 @@ export function createAdminRead(ctx: AdminContext) {
             username: r.username,
             displayName: r.displayName,
             totpEnabled: r.totpEnabled,
+            twoFactor: { totp: r.hasTotp, passkey: r.hasPasskey },
             role: r.role,
             status: r.status,
             balance: formatQuotaToPoints(r.balance),

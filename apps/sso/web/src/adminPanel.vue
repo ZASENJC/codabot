@@ -1464,7 +1464,7 @@ const currentColumns = computed<ColumnDef[]>(() => {
         { key: "role", label: "角色", mono: true },
         { key: "status", label: "状态", mono: true },
         { key: "balance", label: "积分余额", mono: true },
-        { key: "totpEnabled", label: "TOTP" },
+        { key: "totpEnabled", label: "双重验证" },
       ];
     case "packages":
       return [
@@ -1999,6 +1999,11 @@ function formatCell(row: Record<string, unknown>, key: string): string {
   if (val === null || val === undefined || val === "") return "-";
   if (typeof val === "boolean") {
     if (key === "enabled") return val ? "已启用" : "已停用";
+    if (key === "totpEnabled") {
+      if (!val) return "否";
+      const twoFactor = row.twoFactor as { totp?: boolean; passkey?: boolean } | undefined;
+      return [twoFactor?.passkey && "通行密钥", twoFactor?.totp && "身份验证器"].filter(Boolean).join("、") || "是";
+    }
     return val ? "是" : "否";
   }
   if (Array.isArray(val)) {
