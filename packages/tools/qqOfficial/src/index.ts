@@ -54,6 +54,7 @@ const qrSession = new OfficialQrAuthSession();
 let currentManager: OfficialBotConnectionManager | undefined;
 let currentKey = "";
 let bgQrPollTimer: ReturnType<typeof setTimeout> | undefined;
+let inFlightQrCompletion: Promise<QqOfficialConfig> | undefined;
 
 function stopBackgroundQrPoll() {
   if (bgQrPollTimer) {
@@ -69,7 +70,69 @@ async function persistPluginConfig(nextConfig: QqOfficialConfig) {
   }
 }
 
-function startBackgroundQrPoll(baseConfig: QqOfficialConfig, dataDirectory?: string) {
+async function finalizeQrCompletion(
+  outcome: { appId: string; appSecret: string; ownerOpenid?: string },
+  baseConfig: QqOfficialConfig,
+  dataDirectory: string | undefined,
+  saveConfigFn?: (next: QqOfficialConfig) => Promise<unknown>,
+): Promise<QqOfficialConfig> {
+  if (inFlightQrCompletion) return inFlightQrCompletion;
+  const task = (async () => {
+    stopBackgroundQrPoll();
+    const updatedConfig: QqOfficialConfig = {
+      ...baseConfig,
+      authMode: "qr",
+      appId: outcome.appId,
+      appSecret: outcome.appSecret,
+      ownerOpenid: baseConfig.ownerOpenid || outcome.ownerOpenid || "",
+    };
+    await saveStoredCredentials(dataDirectory, {
+      appId: updatedConfig.appId,
+      appSecret: updatedConfig.appSecret,
+      ownerOpenid: updatedConfig.ownerOpenid,
+    });
+    if (saveConfigFn) {
+      await saveConfigFn(updatedConfig);
+    } else {
+      await persistPluginConfig(updatedConfig);
+    }
+    const manager = managerFor(updatedConfig);
+    await manager.waitForConnection(15_000).catch(() => {});
+    if (updatedConfig.ownerOpenid) {
+      await manager.sendMessage(
+        {
+          chatType: "c2c",
+          targetId: updatedConfig.ownerOpenid,
+          text: "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
+        },
+        {
+          readFile: async () => Buffer.alloc(0),
+          access: async () => {},
+          stat: async () => { throw new Error("不支持"); },
+          readdir: async () => [],
+          detectImageMimeType: async () => null,
+          writeFile: async () => {},
+          mkdir: async () => {},
+          rename: async () => {},
+          remove: async () => {},
+          copyFile: async () => {},
+          importImage: async () => { throw new Error("不支持"); },
+        },
+      ).catch(() => {});
+    }
+    return updatedConfig;
+  })().finally(() => {
+    if (inFlightQrCompletion === task) inFlightQrCompletion = undefined;
+  });
+  inFlightQrCompletion = task;
+  return task;
+}
+
+function startBackgroundQrPoll(
+  baseConfig: QqOfficialConfig,
+  dataDirectory?: string,
+  onCompleted?: (nextConfig: QqOfficialConfig) => void,
+) {
   stopBackgroundQrPoll();
   const step = async () => {
     if (!qrSession.hasActiveTask()) return;
@@ -80,43 +143,8 @@ function startBackgroundQrPoll(baseConfig: QqOfficialConfig, dataDirectory?: str
         return;
       }
       if (outcome.phase === "completed") {
-        const updatedConfig: QqOfficialConfig = {
-          ...baseConfig,
-          authMode: "qr",
-          appId: outcome.appId,
-          appSecret: outcome.appSecret,
-          ownerOpenid: baseConfig.ownerOpenid || outcome.ownerOpenid || "",
-        };
-        await saveStoredCredentials(dataDirectory, {
-          appId: updatedConfig.appId,
-          appSecret: updatedConfig.appSecret,
-          ownerOpenid: updatedConfig.ownerOpenid,
-        });
-        await persistPluginConfig(updatedConfig);
-        const manager = managerFor(updatedConfig);
-        await manager.waitForConnection(15_000).catch(() => {});
-        if (updatedConfig.ownerOpenid) {
-          await manager.sendMessage(
-            {
-              chatType: "c2c",
-              targetId: updatedConfig.ownerOpenid,
-              text: "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
-            },
-            {
-              readFile: async () => Buffer.alloc(0),
-              access: async () => {},
-              stat: async () => { throw new Error("不支持"); },
-              readdir: async () => [],
-              detectImageMimeType: async () => null,
-              writeFile: async () => {},
-              mkdir: async () => {},
-              rename: async () => {},
-              remove: async () => {},
-              copyFile: async () => {},
-              importImage: async () => { throw new Error("不支持"); },
-            },
-          ).catch(() => {});
-        }
+        const updatedConfig = await finalizeQrCompletion(outcome, baseConfig, dataDirectory);
+        onCompleted?.(updatedConfig);
       }
     } catch {
       if (qrSession.hasActiveTask()) {
@@ -297,23 +325,13 @@ const plugin: ToolPlugin = {
         } satisfies QqOfficialConnectionStatus;
       }
       if (outcome.phase === "completed") {
-        const updatedConfig: QqOfficialConfig = {
-          ...saved,
-          authMode: "qr",
-          appId: outcome.appId,
-          appSecret: outcome.appSecret,
-          ownerOpenid: saved.ownerOpenid || outcome.ownerOpenid || "",
-        };
-        await saveStoredCredentials(context.dataDirectory, {
-          appId: updatedConfig.appId,
-          appSecret: updatedConfig.appSecret,
-          ownerOpenid: updatedConfig.ownerOpenid,
-        });
-        await context.saveConfig(updatedConfig);
+        const updatedConfig = await finalizeQrCompletion(
+          outcome,
+          saved,
+          context.dataDirectory,
+          next => context.saveConfig(next),
+        );
         const manager = managerFor(updatedConfig);
-        try {
-          await manager.waitForConnection(12_000, context.signal);
-        } catch {}
         const status = await manager.getStatus(context.signal, false);
         return {
           authMode: "qr",
@@ -422,8 +440,11 @@ const plugin: ToolPlugin = {
 
         if (input.action === "startQr") {
           const effective = await resolveEffectiveConfig(config, dataDirectory);
+          config = effective;
           const { qrDataUrl, authUrl } = await qrSession.start(signal);
-          startBackgroundQrPoll(effective, dataDirectory);
+          startBackgroundQrPoll(effective, dataDirectory, nextConfig => {
+            config = nextConfig;
+          });
           const qrResult = {
             action: "startQr",
             phase: "waitingScan",
@@ -452,11 +473,12 @@ const plugin: ToolPlugin = {
         }
 
         if (input.action === "setReplyPolicy") {
+          const current = await resolveEffectiveConfig(config, dataDirectory);
           config = configSchema.parse({
-            ...config,
-            autoReplyProbability: input.autoReplyProbability ?? config.autoReplyProbability,
-            proactiveReplyProbability: input.proactiveReplyProbability ?? config.proactiveReplyProbability,
-            proactiveGroupWhitelist: input.proactiveGroupWhitelist ?? config.proactiveGroupWhitelist,
+            ...current,
+            autoReplyProbability: input.autoReplyProbability ?? current.autoReplyProbability,
+            proactiveReplyProbability: input.proactiveReplyProbability ?? current.proactiveReplyProbability,
+            proactiveGroupWhitelist: input.proactiveGroupWhitelist ?? current.proactiveGroupWhitelist,
           });
           await persistPluginConfig(config);
           currentManager?.updateReplyPolicy(config);
@@ -482,6 +504,7 @@ const plugin: ToolPlugin = {
           if (!nextConfig.appId || !nextConfig.appSecret) {
             throw new Error("填写方式绑定需要同时提供有效的 appId 与 appSecret");
           }
+          config = nextConfig;
           await saveStoredCredentials(dataDirectory, {
             appId: nextConfig.appId,
             appSecret: nextConfig.appSecret,
