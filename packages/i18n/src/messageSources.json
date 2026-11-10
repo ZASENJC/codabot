@@ -60,8 +60,6 @@
     "apps/desktop/web/src/components/settings/panels/pluginMarket/mcpServers.vue",
     "apps/desktop/web/src/components/settings/panels/personalization.vue",
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/home/explore.vue",
-    "apps/desktop/web/src/pages/home/exploreDetail.vue",
     "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue",
     "apps/desktop/server/src/remoteConnection.ts"
   ],
@@ -957,8 +955,7 @@
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue"
   ],
   "全部": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue",
-    "apps/desktop/web/src/pages/home/explore.vue"
+    "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue"
   ],
   "测试阶段，暂未开放": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue"
@@ -3081,8 +3078,7 @@
     "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "适应工作台": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/home/explore/exploreProcess.vue"
+    "apps/desktop/web/src/lib/canvasShortcuts.ts"
   ],
   "滚轮缩放": [
     "apps/desktop/web/src/lib/canvasShortcuts.ts"
@@ -3409,10 +3405,6 @@
   "上传附件": [
     "apps/desktop/web/src/lib/i18n.ts"
   ],
-  "分享": [
-    "apps/desktop/web/src/lib/i18n.ts",
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
   "导出接口返回了无效的文件地址": [
     "apps/desktop/web/src/lib/saveFile.ts"
   ],
@@ -3504,75 +3496,6 @@
   ],
   "MCP 调用已取消": [
     "apps/desktop/web/src/lib/mcpControl.ts"
-  ],
-  "主站响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "探索项目 ID 无效": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "作品统计响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "探索项目响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "每页数量必须为 1 至 50 的整数": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "探索分页响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "探索分类响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "探索项目 ID 重复": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "作品详情响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程工作台格式不正确": [
-    "apps/desktop/web/src/pages/home/explore/api.ts"
-  ],
-  "制作过程节点格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程分组不能定义端口": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程节点端口格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程分组存在循环": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程分组不存在": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程连线格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程分组不能连接端口": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程连线端口不存在或方向不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "制作过程连线端口不存在": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "项目下载地址无效": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "赞助商响应格式不正确": [
-    "apps/desktop/web/src/lib/tf.ts"
-  ],
-  "页码必须为正整数": [
-    "apps/desktop/web/src/lib/tf.ts"
   ],
   "项目清单不是有效的 JSON，已停止打开该目录": [
     "apps/desktop/web/src/lib/projectManifest.ts"
@@ -3677,10 +3600,6 @@
   ],
   "选择本地目录并接手": [
     "apps/desktop/web/src/pages/home/index.vue"
-  ],
-  "探索": [
-    "apps/desktop/web/src/pages/home/index.vue",
-    "apps/desktop/web/src/pages/home/explore.vue"
   ],
   "描述你想创作的内容，让灵感从这里开始…": [
     "apps/desktop/web/src/pages/home/index.vue"
@@ -3805,115 +3724,8 @@
   "操作失败，请重试": [
     "apps/desktop/web/src/pages/home/workspacePicker.vue"
   ],
-  "搜索项目": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "搜索云端项目": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "发布作品": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "项目分类": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "云端项目": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "查看作品：{0}，作者 {1}": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "{0} 次点赞": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "{0} 次收藏": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "未开放": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "正在加载作品…": [
-    "apps/desktop/web/src/pages/home/explore.vue",
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "云端分页游标重复，请重试": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "云端没有返回新的作品，请重试": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "加载作品失败，请重试": [
-    "apps/desktop/web/src/pages/home/explore.vue"
-  ],
-  "作品详情": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "返回探索": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "关闭作品详情": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "视频加载失败，请重试": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "该作品暂未提供可播放的视频": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "查看制作过程": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "克隆项目": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "加载作品详情失败": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "分享链接已复制": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "复制分享链接失败": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "加载制作过程失败": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "项目已克隆并添加到项目列表": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "克隆项目失败": [
-    "apps/desktop/web/src/pages/home/exploreDetail.vue"
-  ],
-  "制作过程": [
-    "apps/desktop/web/src/pages/home/exploreProcess.vue"
-  ],
-  "返回作品详情": [
-    "apps/desktop/web/src/pages/home/exploreProcess.vue"
-  ],
-  "只读": [
-    "apps/desktop/web/src/pages/home/exploreProcess.vue"
-  ],
-  "关闭制作过程": [
-    "apps/desktop/web/src/pages/home/exploreProcess.vue"
-  ],
-  "正文": [
-    "apps/desktop/web/src/pages/home/exploreProcess.vue"
-  ],
-  "提示词": [
-    "apps/desktop/web/src/pages/home/exploreProcess.vue"
-  ],
-  "选择制作工作台": [
-    "apps/desktop/web/src/pages/home/explore/exploreProcess.vue"
-  ],
-  "工作台缩放": [
-    "apps/desktop/web/src/pages/home/explore/exploreProcess.vue"
-  ],
-  "缩小工作台": [
-    "apps/desktop/web/src/pages/home/explore/exploreProcess.vue"
-  ],
-  "放大工作台": [
-    "apps/desktop/web/src/pages/home/explore/exploreProcess.vue"
-  ],
+  "正文": [],
+  "提示词": [],
   "切换面板": [
     "apps/desktop/web/src/pages/workspace/index.vue"
   ],
