@@ -44,7 +44,26 @@
     transition: transform var(--uiDurationSpring) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseStandard);
   }
 
-  .codaHalf .halfContent { left: 0; }
+  .codaHalf .halfContent {
+    left: 0;
+    isolation: isolate;
+
+    /* 白发头像在浅底上偏淡：同产品 modeChooser.vue 的 .halo，在头像后垫一层品牌淡色光晕 */
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      z-index: -1;
+      width: 520px;
+      height: 520px;
+      margin: -300px 0 0 -260px;
+      border-radius: 50%;
+      background: radial-gradient(circle, var(--uiBrandTintStrong) 0%, transparent 62%);
+      opacity: 0.7;
+      pointer-events: none;
+    }
+  }
   .workHalf .halfContent { right: 0; }
 
   .heroMark {

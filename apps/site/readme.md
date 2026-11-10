@@ -15,9 +15,9 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 | --- | --- |
 | `src/index.html`、`src/404.html` | 页面。所有文案都在这里和 `src/scripts/scenarios.ts` |
 | `src/styles/` | `tokens.css` 是设计 token 的副本，其余按页面分区 |
-| `src/scripts/` | `chat.ts` Coda 对话演示，`canvas.ts` Work 画布，`main.ts` 字符潮汐、视线跟随、进入动效与模式跳转 |
+| `src/scripts/` | `chat.ts` Coda 对话演示，`canvas.ts` Work 画布，`main.ts` 字符潮汐、进入动效与模式跳转 |
 | `src/vendor/glyphTide.js` | 字符潮汐，复制自 `apps/desktop/web/src/pages/hello/` |
-| `src/images/` | 头像与画布示例图。示例图是 AI 生成的示意，不是产品产物 |
+| `src/images/` | 头像与画布示例图。默认 Coda 头像 `avatars/codaAvatar.svg` 复制自 `apps/desktop/web/src/assets/codaAvatar.svg`，眼睛位置取 `components/bot/avatarFaces.ts`，产品换头像时一并同步。示例图是 AI 生成的示意，不是产品产物 |
 | `public/` | 原样复制到站点根目录：`_headers`、`robots.txt`、`sitemap.xml`、`ogImage.png`、`thirdPartyNotices.txt` |
 
 `www.codabot.app` 与根域名提供相同内容，页面声明根域名为 canonical。

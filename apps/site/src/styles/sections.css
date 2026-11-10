@@ -345,7 +345,7 @@
   padding: var(--uiSiteGutter);
   text-align: center;
 
-  .neutralFace { --faceSize: 116px; }
+  .codaFace { --faceSize: 116px; }
 
   h1 {
     font-size: var(--uiFontSection);
