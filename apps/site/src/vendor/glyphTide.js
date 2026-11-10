@@ -53,6 +53,11 @@
     ripple: 1,
     trail: 1,
     calm: null,       // selector or element
+    // Coda Bot：用字符画出一张图（<img> 或选择器）。图的深色线条按浓淡从 figureRamp 取字，不透明的剖影内不画潮汐；
+    // 画上以后容器加上 glyphTideFigure 类，页面据此隐藏原图。没有 WebGL2 或图读不出像素时原图照常显示。
+    figure: null,
+    figureRamp: '.:-=+*#%@',
+    figurePeak: 0.92,
     budget: 180,      // s of motion after last input, 0 = forever
     maxDpr: 1.5,
     fps: 0            // 0 = uncapped requestAnimationFrame
@@ -190,13 +195,13 @@
     '#version 300 es',
     'precision highp float;',
     'precision highp int;',
-    'uniform sampler2D uAtlas, uSeq, uField;',
+    'uniform sampler2D uAtlas, uSeq, uField, uFigure;',
     'uniform uint uSeed;',
     'uniform vec2 uViewPx, uOriginPx, uWindDir;',
     'uniform ivec2 uCellPx, uGrid;',
-    'uniform int uAtlasCols;',
-    'uniform vec3 uInk, uGlow;',
-    'uniform float uRest, uPeak, uReveal, uClock, uFlick, uFriction;',
+    'uniform int uAtlasCols, uFigureOn, uRampStart, uRampLen;',
+    'uniform vec3 uInk, uGlow, uFigureInk;',
+    'uniform float uRest, uPeak, uReveal, uClock, uFlick, uFriction, uFigurePeak;',
     'out vec4 o;',
     'uint mixu(uint x) {',
     '  x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;',
@@ -217,6 +222,10 @@
     '  float rouse = texture(uField, (vec2(cell) + 0.5) / grid).b;',
     '  steps += floor(' + ROUSE_STEPS + '.0 * rouse + unit(mixu(h ^ 0x5bd1e995u)));',
     '  int idx = int(texelFetch(uSeq, ivec2(int(mod(steps, ' + SEQ_LEN + '.0)), 0), 0).r * 255.0 + 0.5);',
+    // Coda Bot：形象遮罩 r 是线条浓度、g 是剖影。线条处按浓度从字符阶梯取字，涟漪经过时短暂打乱成潮汐里的字。
+    '  vec2 fig = uFigureOn == 1 ? texelFetch(uFigure, cell, 0).rg : vec2(0.0);',
+    '  bool line = fig.r > 0.0;',
+    '  if (line && rouse < 0.3) idx = uRampStart + min(uRampLen - 1, int(fig.r * float(uRampLen)));',
     '  ivec2 slot = ivec2(idx % uAtlasCols, idx / uAtlasCols) * uCellPx;',
     '  slotBox = ivec4(slot, slot + uCellPx - 1);',
     '  ivec2 at = slot + ivec2(p - vec2(cell) * cellPx);',
@@ -229,10 +238,16 @@
     '  float facing = steep > 0.02 ? max(0.0, dot(rise / steep, uWindDir)) : 0.35;',
     '  float caught = mix(1.0, 0.45 + 1.1 * facing, uFriction);',
     '  float bright = f.r * 2.0 - 1.0;',
+    // Coda Bot：形象的字不受云层遮挡，始终清楚；风过时略微发亮，涟漪经过时同样泛出辉光。
+    '  if (line) {',
+    '    float fa = max(uFigurePeak * (0.85 + 0.15 * clamp(bright, 0.0, 1.0)), f.g * uPeak) * cover * uReveal;',
+    '    o = vec4(mix(uFigureInk, uGlow, f.g) * fa, fa);',
+    '    return;',
+    '  }',
     '  float a = bright >= 0.0 ? mix(uRest, uPeak, min(1.0, bright * caught)) : uRest * (1.0 + bright);',
     '  a = max(a, f.g * uPeak);',
-    // Coda Bot：云层遮罩放在辉光之后，云核心内的涟漪与拖尾辉光也被遮住。
-    '  a *= cover * uReveal * (1.0 - f.a);',
+    // Coda Bot：云层遮罩放在辉光之后，云核心内的涟漪与拖尾辉光也被遮住；形象剖影内不画潮汐。
+    '  a *= cover * uReveal * (1.0 - f.a) * (1.0 - fig.g);',
     '  o = vec4(mix(uInk, uGlow, f.g) * a, a);',
     '}'
   ].join('\n');
@@ -339,8 +354,9 @@
     var chars = Array.from(opts.charset);
     var t0 = performance.now();
     var ripples = [], trail = [], lastTrail = null;
-    var field, draw, vao, atlasTex, seqTex, fieldTex, fbo;
-    var grid = null, atlasKey = '', ink = [0, 0, 0], glow = [0.18, 0.48, 1];
+    var field, draw, vao, atlasTex, seqTex, fieldTex, fbo, figureTex;
+    var grid = null, atlasKey = '', ink = [0, 0, 0], glow = [0.18, 0.48, 1], figureInk = [0, 0, 0];
+    var rampStart = 0, rampLen = 0, figureOn = false;
     var raf = 0, lastFrame = 0, destroyed = false;
     var clock = 0, energy = 1, awakeUntil = opts.budget;
     var rippleData = new Float32Array(MAX_RIPPLES * 4);
@@ -352,14 +368,17 @@
       var cs = getComputedStyle(container);
       ink = parseColor(opts.ink || cs.color, '#000');
       glow = parseColor(opts.glow || cs.getPropertyValue('--tide-glow').trim(), '#2f7bff');
+      figureInk = parseColor(cs.getPropertyValue('--tide-figure').trim(), cs.color || '#000');
     }
 
     function initGL() {
       field = link(gl, FIELD, ['uSeed', 'uSampleCss', 'uOriginCss', 'uClock', 'uNow', 'uWindSpeed', 'uGust', 'uWindDir', 'uCalm', 'uRippleCount', 'uTrailCount', 'uRipples', 'uTrail']);
-      draw = link(gl, DRAW, ['uAtlas', 'uSeq', 'uField', 'uSeed', 'uViewPx', 'uOriginPx', 'uWindDir', 'uCellPx', 'uGrid', 'uAtlasCols', 'uInk', 'uGlow', 'uRest', 'uPeak', 'uReveal', 'uClock', 'uFlick', 'uFriction']);
+      draw = link(gl, DRAW, ['uAtlas', 'uSeq', 'uField', 'uFigure', 'uSeed', 'uViewPx', 'uOriginPx', 'uWindDir', 'uCellPx', 'uGrid', 'uAtlasCols', 'uFigureOn', 'uRampStart', 'uRampLen', 'uInk', 'uGlow', 'uFigureInk', 'uRest', 'uPeak', 'uReveal', 'uClock', 'uFlick', 'uFriction', 'uFigurePeak']);
       vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      figureTex = texture(gl, gl.RG8, gl.RG, 1, 1, new Uint8Array(2));
+      figureOn = false;
       grid = null;
       atlasKey = '';
     }
@@ -373,10 +392,11 @@
       var family = opts.font || getComputedStyle(container).fontFamily || 'monospace';
 
       var size = opts.size * dpr;
-      var key = [cw, ch, size, family, opts.weight, opts.charset].join('|');
+      var key = [cw, ch, size, family, opts.weight, opts.charset, opts.figureRamp].join('|');
       if (key !== atlasKey) {
-        var nextChars = Array.from(opts.charset).slice(0, 256);
-        var atlas = buildAtlas(nextChars, cw, ch, size, family, opts.weight);
+        var ramp = opts.figure ? Array.from(opts.figureRamp || '').slice(0, 64) : [];
+        var nextChars = Array.from(opts.charset).slice(0, 256 - ramp.length);
+        var atlas = buildAtlas(nextChars.concat(ramp), cw, ch, size, family, opts.weight);
         if (atlasTex) gl.deleteTexture(atlasTex);
         atlasTex = texture(gl, gl.R8, gl.RED, atlas.width, atlas.height, atlas.data);
         if (!seqTex || nextChars.length !== chars.length) {
@@ -384,6 +404,8 @@
           seqTex = texture(gl, gl.R8, gl.RED, SEQ_LEN, 1, buildSequence(nextChars.length));
         }
         chars = nextChars;
+        rampStart = nextChars.length;
+        rampLen = ramp.length;
         atlasKey = key;
         grid = null;
       }
@@ -391,7 +413,10 @@
       canvas.width = w;
       canvas.height = h;
       var cols = Math.ceil(w / cw), rows = Math.ceil(h / ch);
-      if (grid && grid.cols === cols && grid.rows === rows && grid.cw === cw) return;
+      if (grid && grid.cols === cols && grid.rows === rows && grid.cw === cw) {
+        buildFigure();
+        return;
+      }
 
       grid = { cols: cols, rows: rows, cw: cw, ch: ch, dpr: dpr, ox: Math.floor((w - cols * cw) / 2), oy: Math.floor((h - rows * ch) / 2) };
       if (fieldTex) gl.deleteTexture(fieldTex);
@@ -401,6 +426,58 @@
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fieldTex, 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      buildFigure();
+    }
+
+    function figureElement() {
+      return typeof opts.figure === 'string' ? container.querySelector(opts.figure) : opts.figure;
+    }
+
+    // 把图按格子重采样（每格 4×4 采样取平均）：r = 深色线条的覆盖率（提高对比后去掉最淡的），g = 剖影（不透明度）。
+    function buildFigure() {
+      var el = figureElement();
+      var ready = grid && rampLen && el && el.complete && el.naturalWidth;
+      var data = null;
+      if (ready) {
+        var a = el.getBoundingClientRect(), b = container.getBoundingClientRect();
+        var ss = 4, cols = grid.cols, rows = grid.rows;
+        var c = document.createElement('canvas');
+        c.width = cols * ss;
+        c.height = rows * ss;
+        var x = c.getContext('2d', { willReadFrequently: true });
+        x.imageSmoothingQuality = 'high';
+        x.drawImage(el,
+          ((a.left - b.left) * grid.dpr - grid.ox) / grid.cw * ss, ((a.top - b.top) * grid.dpr - grid.oy) / grid.ch * ss,
+          a.width * grid.dpr / grid.cw * ss, a.height * grid.dpr / grid.ch * ss);
+        try {
+          var px = x.getImageData(0, 0, c.width, c.height).data;
+          data = new Uint8Array(cols * rows * 2);
+          for (var cy = 0; cy < rows; cy++) {
+            for (var cx = 0; cx < cols; cx++) {
+              var lineSum = 0, shapeSum = 0;
+              for (var sy = 0; sy < ss; sy++) {
+                for (var sx = 0; sx < ss; sx++) {
+                  var i = ((cy * ss + sy) * c.width + cx * ss + sx) * 4;
+                  var alpha = px[i + 3] / 255;
+                  var lum = (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+                  shapeSum += alpha;
+                  lineSum += alpha * (1 - lum);
+                }
+              }
+              var lineCover = Math.min(1, Math.max(0, (lineSum / (ss * ss) - 0.06) / 0.5));
+              var o = (cy * cols + cx) * 2;
+              data[o] = lineCover < 0.08 ? 0 : Math.round(lineCover * 255);
+              data[o + 1] = Math.round(shapeSum / (ss * ss) * 255);
+            }
+          }
+        } catch (e) {
+          data = null;
+        }
+      }
+      gl.deleteTexture(figureTex);
+      figureTex = data ? texture(gl, gl.RG8, gl.RG, grid.cols, grid.rows, data) : texture(gl, gl.RG8, gl.RG, 1, 1, new Uint8Array(2));
+      figureOn = !!data;
+      container.classList.toggle('glyphTideFigure', figureOn);
     }
 
     function calmRect() {
@@ -449,9 +526,16 @@
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, atlasTex);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, seqTex);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, fieldTex);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, figureTex);
       gl.uniform1i(u.uAtlas, 0);
       gl.uniform1i(u.uSeq, 1);
       gl.uniform1i(u.uField, 2);
+      gl.uniform1i(u.uFigure, 3);
+      gl.uniform1i(u.uFigureOn, figureOn ? 1 : 0);
+      gl.uniform1i(u.uRampStart, rampStart);
+      gl.uniform1i(u.uRampLen, rampLen);
+      gl.uniform3fv(u.uFigureInk, figureInk);
+      gl.uniform1f(u.uFigurePeak, opts.figurePeak);
       gl.uniform1ui(u.uSeed, seed);
       gl.uniform2f(u.uViewPx, canvas.width, canvas.height);
       gl.uniform2f(u.uOriginPx, grid.ox, grid.oy);
@@ -563,6 +647,14 @@
 
     function onLost(e) { e.preventDefault(); cancelAnimationFrame(raf); raf = 0; }
     function onRestored() { initGL(); layout(); start(); }
+    // 图还没加载完或尺寸变化时重新采样，并补画一帧。
+    function onFigure() {
+      if (!grid || gl.isContextLost()) return;
+      buildFigure();
+      if (reduceMotion.matches) still();
+      else if (!raf) render(now(), 1);
+    }
+    var figureEl = figureElement();
 
     container.addEventListener('pointerdown', onDown);
     container.addEventListener('pointermove', onMove);
@@ -570,6 +662,7 @@
     document.addEventListener('visibilitychange', onVisible);
     canvas.addEventListener('webglcontextlost', onLost);
     canvas.addEventListener('webglcontextrestored', onRestored);
+    if (figureEl) figureEl.addEventListener('load', onFigure);
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
     darkMq.addEventListener('change', readColors);
     reduceMotion.addEventListener('change', start);
@@ -580,6 +673,7 @@
       initGL();
       layout();
       resizeObs.observe(container);
+      if (figureEl) resizeObs.observe(figureEl);
       start();
     }
 
@@ -611,6 +705,8 @@
         container.removeEventListener('pointermove', onMove);
         container.removeEventListener('pointerleave', onLeave);
         document.removeEventListener('visibilitychange', onVisible);
+        if (figureEl) figureEl.removeEventListener('load', onFigure);
+        container.classList.remove('glyphTideFigure');
         var lose = gl.getExtension('WEBGL_lose_context');
         if (lose) lose.loseContext();
         canvas.remove();

@@ -416,7 +416,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--uiSpace16);
-  width: 300px;
+  width: min(300px, 100%);
   margin: 0;
   padding: var(--uiSpace32) var(--uiSpace24) var(--uiSpace24);
   border-radius: var(--uiRadiusLg);
@@ -435,7 +435,7 @@
     outline: none;
   }
 
-  img { width: 220px; height: 220px; }
+  img { width: min(220px, 100%); height: auto; aspect-ratio: 1; }
 
   figcaption {
     font-size: var(--uiFontBodySm);
