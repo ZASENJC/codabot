@@ -162,16 +162,8 @@
               <h2 :id="`${aux}AuxHeading`" tabindex="-1">{{ sectionMetaMap[aux].label }}</h2>
             </div>
             <div class="buttonRow">
-              <button
-                v-if="aux === 'points'"
-                type="button"
-                :disabled="loading || saving || !auxData[aux]"
-                @click="openSingletonEditor(aux, 'adjust')"
-              >
-                人工调账
-              </button>
               <button type="button" :disabled="loading || saving || !auxData[aux]" @click="openSingletonEditor(aux)">
-                {{ aux === "points" ? "编辑积分规则" : "编辑配置" }}
+                编辑配置
               </button>
             </div>
           </header>
@@ -417,108 +409,92 @@
           </label>
           <label>
             <span>显示名称</span>
-            <input v-model.trim="formState.displayName" required maxlength="64" :disabled="saving" />
+            <input v-model.trim="formState.displayName" required maxlength="64" :disabled="saving || formState.originalRole === 'root'" />
           </label>
           <label>
             <span>账号状态</span>
-            <select v-model="formState.status" :disabled="saving">
+            <select v-model="formState.status" :disabled="saving || formState.originalRole === 'root'">
               <option value="active">正常</option>
               <option value="disabled">已停用</option>
             </select>
           </label>
           <label>
             <span>系统角色</span>
-            <select v-model="formState.role" :disabled="saving || formState.tenant !== 'coda'">
+            <select v-model="formState.role" :disabled="saving || formState.tenant !== 'coda' || formState.originalRole === 'root'">
               <option value="user">普通用户</option>
               <option value="admin">管理员</option>
+              <option v-if="formState.originalRole === 'root'" value="root">总管理员</option>
             </select>
           </label>
-          <label v-if="formState.tenant === 'coda'">
-            <span>重置密码</span>
-            <input
-              v-model="formState.password"
-              type="password"
-              dir="ltr"
-              autocomplete="new-password"
-              minlength="8"
-              maxlength="128"
-              placeholder="留空保持不变"
-              :disabled="saving"
-            />
+          <template v-if="formState.tenant === 'coda'">
+            <label v-if="formState.originalRole !== 'root'">
+              <span>重置密码</span>
+              <input
+                v-model="formState.password"
+                type="password"
+                dir="ltr"
+                autocomplete="new-password"
+                minlength="8"
+                maxlength="128"
+                placeholder="留空保持不变"
+                :disabled="saving"
+              />
+            </label>
+            <label>
+              <span>积分调账（当前余额：{{ formState.balance ?? "0" }}）</span>
+              <input
+                v-model.trim="formState.adjustDelta"
+                :required="Boolean(formState.adjustNote)"
+                pattern="^-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,6})?$"
+                placeholder="留空不调账，正数增加，负数扣减"
+                :disabled="saving"
+                @input="refreshAdjustRequestId"
+              />
+            </label>
+            <label>
+              <span>调账备注</span>
+              <input
+                v-model.trim="formState.adjustNote"
+                :required="Boolean(formState.adjustDelta)"
+                maxlength="256"
+                placeholder="填写积分变动时必填"
+                :disabled="saving"
+                @input="refreshAdjustRequestId"
+              />
+            </label>
+          </template>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button
+              type="submit"
+              class="primaryButton"
+              :disabled="saving || (formState.originalRole === 'root' && !formState.adjustDelta)"
+              :aria-busy="saving"
+            >
+              保存
+            </button>
+          </div>
+        </form>
+        <p v-else-if="editorSection === 'users'" class="mutedText">仅总管理员可修改用户</p>
+
+        <form v-else-if="editorSection === 'points'" @submit.prevent="submitSave">
+          <label>
+            <span>每元兑换积分</span>
+            <input v-model.trim="formState.pointsPerYuan" required pattern="^[0-9]{1,19}$" :disabled="saving" />
+          </label>
+          <label>
+            <span>注册赠送积分</span>
+            <input v-model.trim="formState.registerGift" required pattern="^[0-9]{1,16}$" :disabled="saving" />
+          </label>
+          <label>
+            <span>积分有效天数</span>
+            <input v-model.trim="formState.expiryDays" placeholder="留空为永久有效" pattern="^[0-9]{1,4}$" :disabled="saving" />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
             <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
-        <p v-else-if="editorSection === 'users'" class="mutedText">仅总管理员可修改用户</p>
-
-        <div v-else-if="editorSection === 'points'" class="dualFormsStack">
-          <div class="segmentedBar" role="tablist" aria-label="积分操作类型">
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="pointsEditorMode === 'config'"
-              :class="{ activeSegment: pointsEditorMode === 'config' }"
-              :disabled="saving"
-              @click="pointsEditorMode = 'config'"
-            >
-              积分规则配置
-            </button>
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="pointsEditorMode === 'adjust'"
-              :class="{ activeSegment: pointsEditorMode === 'adjust' }"
-              :disabled="saving"
-              @click="pointsEditorMode = 'adjust'"
-            >
-              Coda Bot 账户人工调账
-            </button>
-          </div>
-
-          <form v-if="pointsEditorMode === 'config'" @submit.prevent="submitPointsConfig">
-            <label>
-              <span>每元兑换积分</span>
-              <input v-model.trim="formState.pointsPerYuan" required pattern="^[0-9]{1,19}$" :disabled="saving" />
-            </label>
-            <label>
-              <span>注册赠送积分</span>
-              <input v-model.trim="formState.registerGift" required pattern="^[0-9]{1,16}$" :disabled="saving" />
-            </label>
-            <label>
-              <span>积分有效天数</span>
-              <input v-model.trim="formState.expiryDays" placeholder="留空为永久有效" pattern="^[0-9]{1,4}$" :disabled="saving" />
-            </label>
-            <div class="buttonRow">
-              <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
-            </div>
-          </form>
-
-          <form v-else @submit.prevent="submitPointsAdjust">
-            <label>
-              <span>目标用户 UUID</span>
-              <input v-model.trim="adjustState.userId" required :disabled="saving" @input="refreshAdjustRequestId" />
-            </label>
-            <label>
-              <span>积分变动值</span>
-              <input v-model.trim="adjustState.delta" required pattern="^-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,6})?$" placeholder="正数增加，负数扣减" :disabled="saving" @input="refreshAdjustRequestId" />
-            </label>
-            <label>
-              <span>调账备注</span>
-              <input v-model.trim="adjustState.note" required maxlength="256" :disabled="saving" @input="refreshAdjustRequestId" />
-            </label>
-            <label>
-              <span>幂等请求 ID</span>
-              <input :value="adjustState.requestId" disabled />
-            </label>
-            <div class="buttonRow">
-              <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">执行调账</button>
-            </div>
-          </form>
-        </div>
 
         <form v-else-if="editorSection === 'packages'" @submit.prevent="submitSave">
           <label v-if="formState.id">
@@ -1035,7 +1011,7 @@ type ColumnDef = {
 
 const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   users: { id: "users", label: "用户与权限", shortLabel: "用户" },
-  points: { id: "points", label: "积分规则与调账", shortLabel: "积分" },
+  points: { id: "points", label: "积分规则", shortLabel: "积分" },
   packages: { id: "packages", label: "充值套餐", shortLabel: "套餐" },
   models: { id: "models", label: "模型定价管理", shortLabel: "模型" },
   channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
@@ -1183,17 +1159,10 @@ const editorSection = ref<SsoAdminSection>(props.section);
 const selectedRowKey = ref<string | null>(null);
 
 const formState = reactive<Record<string, any>>({});
-const adjustState = reactive({
-  userId: "",
-  delta: "",
-  note: "",
-  requestId: generateUuid(),
-});
 
 const issuedSecretModal = ref<{ clientId: string; secret: string } | null>(null);
 const secretDialogRef = ref<HTMLElement>();
 const editorModalOpen = ref(false);
-const pointsEditorMode = ref<"config" | "adjust">("config");
 const editorDialogRef = ref<HTMLElement>();
 const syncingChannelId = ref("");
 const pricingSyncState = ref<SsoAdminPricingSyncSummary | null>(null);
@@ -1446,8 +1415,7 @@ watch(hasUnsavedPricingSourceChanges, () => {
 
 const editorHeadingText = computed(() => {
   const meta = sectionMetaMap[editorSection.value];
-  if (editorSection.value === "users") return "编辑用户权限";
-  if (editorSection.value === "points") return pointsEditorMode.value === "adjust" ? "Coda Bot 账户人工调账" : "编辑积分规则";
+  if (editorSection.value === "users") return "编辑用户";
   if (isSingletonEditor.value) return `配置${meta.label}`;
   return selectedRowKey.value ? `编辑${meta.shortLabel}` : `新建${meta.shortLabel}`;
 });
@@ -1630,7 +1598,7 @@ function generateUuid(): string {
 }
 
 function refreshAdjustRequestId() {
-  adjustState.requestId = generateUuid();
+  formState.adjustRequestId = generateUuid();
 }
 
 function clearBanners() {
@@ -2141,7 +2109,12 @@ function applyRowToForm(row: Record<string, unknown>) {
       displayName: String(row.displayName ?? ""),
       status: String(row.status ?? "active"),
       role: String(row.role ?? "user"),
+      originalRole: String(row.role ?? "user"),
+      balance: String(row.balance ?? "0"),
       password: "",
+      adjustDelta: "",
+      adjustNote: "",
+      adjustRequestId: generateUuid(),
     });
   } else if (sec === "packages") {
     replaceFormState({
@@ -2400,13 +2373,12 @@ function startCreateNew() {
   void openEditorModal();
 }
 
-function openSingletonEditor(section: SsoAdminSection, mode: "config" | "adjust" = "config") {
+function openSingletonEditor(section: SsoAdminSection) {
   const data = auxData.value[section];
   if (!data) return;
   clearBanners();
   editorSection.value = section;
   populateSingletonForm(section, data);
-  pointsEditorMode.value = mode;
   void openEditorModal();
 }
 
@@ -2440,13 +2412,41 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
     case "users": {
       const payload: Record<string, unknown> = {
         userId: String(formState.userId ?? "").trim(),
-        displayName: String(formState.displayName ?? "").trim(),
-        status: formState.status,
-        role: formState.role,
       };
-      const nextPassword = typeof formState.password === "string" ? formState.password : "";
-      if (nextPassword !== "") payload.password = nextPassword;
+      if (formState.originalRole !== "root") {
+        payload.displayName = String(formState.displayName ?? "").trim();
+        payload.status = formState.status;
+        payload.role = formState.role;
+        const nextPassword = typeof formState.password === "string" ? formState.password : "";
+        if (nextPassword !== "") payload.password = nextPassword;
+      }
+      const adjustDelta = String(formState.adjustDelta ?? "").trim();
+      const adjustNote = String(formState.adjustNote ?? "").trim();
+      if (adjustDelta !== "" || adjustNote !== "") {
+        if (!adjustDelta) throw new Error("请填写积分变动值");
+        if (!adjustNote) throw new Error("请填写调账备注");
+        payload.delta = adjustDelta;
+        payload.note = adjustNote;
+        payload.requestId = String(formState.adjustRequestId || generateUuid());
+      }
       return payload;
+    }
+    case "points": {
+      const rawExpiry = String(formState.expiryDays ?? "").trim();
+      let expiryDays: number | null = null;
+      if (rawExpiry !== "") {
+        const parsed = Number(rawExpiry);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+          throw new Error("积分有效天数必须是 1 到 3650 之间的正整数，或留空表示永久有效");
+        }
+        expiryDays = parsed;
+      }
+      return {
+        action: "config",
+        pointsPerYuan: String(formState.pointsPerYuan ?? "").trim(),
+        registerGift: String(formState.registerGift ?? "").trim(),
+        expiryDays,
+      };
     }
     case "packages": {
       const payload: Record<string, unknown> = {
@@ -2843,7 +2843,13 @@ async function submitSave() {
     }
     await loadSection(true);
     editorModalOpen.value = false;
-    noticeMessage.value = "保存成功。";
+    if (sec === "users" && typeof res?.balanceAfter === "string") {
+      noticeMessage.value = `已保存，当前积分余额：${res.balanceAfter}${res.idempotent ? "（幂等重放）" : ""}`;
+    } else if (sec === "points") {
+      noticeMessage.value = "积分规则配置已保存。";
+    } else {
+      noticeMessage.value = "保存成功。";
+    }
     if (issuedSecret) {
       lastFocusedElement = lastEditorTrigger;
       issuedSecretModal.value = issuedSecret;
@@ -2858,68 +2864,6 @@ async function submitSave() {
   } finally {
     saving.value = false;
     if (!issuedSecretModal.value) setNavigationBlocked(false);
-  }
-}
-
-async function submitPointsConfig() {
-  if (saving.value) return;
-  clearBanners();
-  saving.value = true;
-  setNavigationBlocked(true);
-  try {
-    const rawExpiry = String(formState.expiryDays ?? "").trim();
-    let expiryDays: number | null = null;
-    if (rawExpiry !== "") {
-      const parsed = Number(rawExpiry);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
-        throw new Error("积分有效天数必须是 1 到 3650 之间的正整数，或留空表示永久有效");
-      }
-      expiryDays = parsed;
-    }
-    await ssoAdminApi.save("points", {
-      action: "config",
-      pointsPerYuan: String(formState.pointsPerYuan ?? "").trim(),
-      registerGift: String(formState.registerGift ?? "").trim(),
-      expiryDays,
-    });
-    await loadSection(false);
-    editorModalOpen.value = false;
-    noticeMessage.value = "积分规则配置已保存。";
-    await nextTick();
-    lastEditorTrigger?.focus();
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : "保存积分规则失败";
-  } finally {
-    saving.value = false;
-    setNavigationBlocked(false);
-  }
-}
-
-async function submitPointsAdjust() {
-  if (saving.value) return;
-  clearBanners();
-  saving.value = true;
-  setNavigationBlocked(true);
-  try {
-    const res = await ssoAdminApi.save<{ balanceAfter: string; delta: string; idempotent: boolean }>("points", {
-      action: "adjust",
-      userId: adjustState.userId.trim(),
-      delta: adjustState.delta.trim(),
-      note: adjustState.note.trim(),
-      requestId: adjustState.requestId,
-    });
-    adjustState.delta = "";
-    adjustState.note = "";
-    adjustState.requestId = generateUuid();
-    editorModalOpen.value = false;
-    noticeMessage.value = `调账已完成，当前积分余额：${res.balanceAfter}${res.idempotent ? "（幂等重放）" : ""}`;
-    await nextTick();
-    lastEditorTrigger?.focus();
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : "执行积分调账失败";
-  } finally {
-    saving.value = false;
-    setNavigationBlocked(false);
   }
 }
 
@@ -2943,7 +2887,6 @@ watch(() => props.section, section => {
   editorModalOpen.value = false;
   usageResolveModalOpen.value = false;
   usageDetail.value = null;
-  pointsEditorMode.value = "config";
   clearBanners();
   activeSection.value = section;
   if (mobileNav.matches) navOpen.value = false;
@@ -3548,12 +3491,6 @@ watch(pageLabel, label => {
 
 .usageDetailList .monoValue {
   font-family: var(--uiFontMono);
-}
-
-.dualFormsStack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace16);
 }
 
 @media (max-width: 1280px) {

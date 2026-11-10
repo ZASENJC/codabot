@@ -67,7 +67,7 @@ export function createAdminRead(ctx: AdminContext) {
           totpEnabled: boolean;
           hasTotp: boolean;
           hasPasskey: boolean;
-          role: "user" | "admin";
+          role: "user" | "admin" | "root";
           status: "active" | "disabled";
           balance: string;
           createdAt: Date;

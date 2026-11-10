@@ -97,10 +97,25 @@ export const userUpdateSchema = z.strictObject({
   role: z.enum(["user", "admin"]).optional(),
   displayName: z.string().trim().min(1, "显示名称不能为空").max(64, "显示名称过长").optional(),
   password: z.string().min(8, "密码长度须为 8–128 位").max(128, "密码长度须为 8–128 位").optional(),
-}).refine(
-  v => v.status !== undefined || v.role !== undefined || v.displayName !== undefined || v.password !== undefined,
-  "至少需要提供一个待修改字段",
-);
+  delta: signedPointsDeltaSchema.optional(),
+  note: z.string().trim().min(1, "请填写调账原因").max(256, "调账原因过长").optional(),
+  requestId: uuidSchema.optional(),
+})
+  .refine(
+    v =>
+      (v.delta === undefined && v.note === undefined && v.requestId === undefined) ||
+      (v.delta !== undefined && v.note !== undefined && v.requestId !== undefined),
+    "积分调账须同时提供变动值、调账备注与幂等请求 ID",
+  )
+  .refine(
+    v =>
+      v.status !== undefined ||
+      v.role !== undefined ||
+      v.displayName !== undefined ||
+      v.password !== undefined ||
+      v.delta !== undefined,
+    "至少需要提供一个待修改字段",
+  );
 
 export const pointsSaveSchema = z.discriminatedUnion("action", [
   z.strictObject({
