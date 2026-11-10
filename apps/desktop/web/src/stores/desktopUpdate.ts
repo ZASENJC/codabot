@@ -92,6 +92,11 @@ export function checkDesktopUpdate(readFirst = false) {
   return runDesktopUpdate("check", readFirst);
 }
 
+export async function downloadAndApplyDesktopUpdate() {
+  if (!desktopUpdateSnapshot.value?.updateReady) await runDesktopUpdate("download");
+  if (desktopUpdateSnapshot.value?.updateReady) await runDesktopUpdate("apply");
+}
+
 export function runDesktopUpdate(nextAction: NonNullable<typeof desktopUpdateAction.value>, readFirst = false) {
   if (isRemoteConnection) return Promise.reject(new Error("连接其他设备时无法更新本机客户端，请断开并独立运行后重试。"));
   if (pendingUpdate) return pendingUpdate;

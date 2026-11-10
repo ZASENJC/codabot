@@ -3,10 +3,11 @@
     ref="button"
     type="button"
     class="modeSwitch floatButton"
+    :class="{ avatarFill: appMode === 'harness' }"
     :aria-label="label"
     :title="`${label}（${shortcutLabel}）`"
     @click="toggle">
-    <botAvatar v-if="appMode === 'harness'" neutral :size="20" />
+    <botAvatar v-if="appMode === 'harness'" neutral :size="44" />
     <workMark v-else :size="20" />
   </button>
 </template>
@@ -55,5 +56,12 @@ useMenuCommand("newCoda", () => {
   left: max(var(--uiSpace16), env(safe-area-inset-left));
   bottom: max(var(--uiSpace16), env(safe-area-inset-bottom));
   z-index: 1001;
+
+  // 切到 Coda 时头像自身就是按钮：去掉玻璃底与内边距，让 Q 版形象铺满整个圆形。
+  &.avatarFill {
+    padding: 0;
+    overflow: hidden;
+    background: var(--uiFillDefault);
+  }
 }
 </style>
