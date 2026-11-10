@@ -13,6 +13,7 @@ export const ssoAdminSections = [
   "models",
   "channels",
   "groups",
+  "siteGroups",
   "mail",
   "turnstile",
   "registration",

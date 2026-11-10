@@ -311,6 +311,15 @@
                       @click.stop
                       @update:modelValue="toggleModelEnabled(row, $event)"
                     />
+                    <switchField
+                      v-else-if="col.key === 'siteGroupVisible'"
+                      class="tableSwitch"
+                      :label="`向用户显示 ${row.label}`"
+                      :modelValue="row.hidden !== true"
+                      :disabled="loading || saving"
+                      @click.stop
+                      @update:modelValue="toggleSiteGroupVisible(row, $event)"
+                    />
                     <div v-else-if="col.key === 'channelCatalogSummary'" class="stackedCell" :title="formatChannelCatalogTooltip(row)">
                       <span>{{ formatChannelCatalogCounts(row) }}</span>
                       <span class="mutedText">{{ formatChannelCatalogTime(row) }}</span>
@@ -331,7 +340,7 @@
                       </div>
                       <span v-if="billingGroupStatus(row).detail" class="mutedText catalogErrorText">{{ billingGroupStatus(row).detail }}</span>
                     </div>
-                    <span v-else :class="col.mono ? 'codeBadge' : undefined" :title="col.key === 'label' ? String(row.modelId) : undefined">
+                    <span v-else :class="col.mono ? 'codeBadge' : undefined" :title="col.key === 'label' && row.modelId ? String(row.modelId) : undefined">
                       {{ formatCell(row, col.key) }}
                     </span>
                   </td>
@@ -1018,6 +1027,7 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   models: { id: "models", label: "模型定价管理", shortLabel: "模型" },
   channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
   groups: { id: "groups", label: "分组定价管理", shortLabel: "分组" },
+  siteGroups: { id: "siteGroups", label: `${tenantLabels.siteB} 分组显示`, shortLabel: "分组显示" },
   mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
   turnstile: { id: "turnstile", label: "人机验证", shortLabel: "Turnstile" },
   registration: { id: "registration", label: "公开注册开关", shortLabel: "注册" },
@@ -1042,7 +1052,7 @@ const navGroups: { title: string; items: SectionMeta[] }[] = [
   },
   {
     title: "模型与渠道",
-    items: [sectionMetaMap.models, sectionMetaMap.channels, sectionMetaMap.groups],
+    items: [sectionMetaMap.models, sectionMetaMap.channels, sectionMetaMap.groups, sectionMetaMap.siteGroups],
   },
   {
     title: "认证与接入",
@@ -1475,6 +1485,13 @@ const currentColumns = computed<ColumnDef[]>(() => {
         { key: "assignmentSummary", label: "上游渠道与分组" },
         { key: "modelCount", label: "覆盖模型数", mono: true },
         { key: "groupStatus", label: "状态与冲突" },
+      ];
+    case "siteGroups":
+      return [
+        { key: "label", label: "分组名称" },
+        { key: "groupId", label: "分组 ID", mono: true },
+        { key: "siteGroupVisible", label: "向用户显示" },
+        { key: "lastSeenAt", label: "最近出现" },
       ];
     case "clients":
       return [
@@ -1971,7 +1988,7 @@ function formatCell(row: Record<string, unknown>, key: string): string {
     if (key === "models") return `${val.length} 个模型`;
     return val.join(", ") || "-";
   }
-  if (key === "createdAt" || key === "updatedAt") {
+  if (key === "createdAt" || key === "updatedAt" || key === "lastSeenAt") {
     const str = String(val);
     return str.replace("T", " ").slice(0, 19);
   }
@@ -2194,6 +2211,24 @@ async function toggleModelEnabled(row: Record<string, unknown>, enabled: boolean
     noticeMessage.value = `已${enabled ? "启用" : "停用"}「${row.label}」。`;
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : "更新启用状态失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+// 站点分组显示：对该站点全体用户生效，保存后下一次读取模型时即按新设置列出与路由。
+async function toggleSiteGroupVisible(row: Record<string, unknown>, visible: boolean) {
+  if (saving.value) return;
+  clearBanners();
+  saving.value = true;
+  setNavigationBlocked(true);
+  try {
+    await ssoAdminApi.save("siteGroups", { tenant: row.tenant, groupId: row.groupId, hidden: !visible });
+    await loadSection(true);
+    noticeMessage.value = `已${visible ? "向用户显示" : "对用户隐藏"}「${row.label}」。`;
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "更新分组显示失败";
   } finally {
     saving.value = false;
     setNavigationBlocked(false);

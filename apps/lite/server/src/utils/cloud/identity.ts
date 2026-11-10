@@ -19,6 +19,8 @@ const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 const nonceFormatRegex = /^[A-Za-z0-9_-]{43}$/;
 const tenantSchema = z.enum(["coda", "siteA", "siteB"]);
 const maxSsoResponseBytes = 2 * 1024 * 1024;
+// 站点模型在多个分组时每组各占一条，权益响应按桌面端同样放宽到 8 MiB。
+const maxSsoEntitlementBytes = 8 * 1024 * 1024;
 
 export type CallbackErrorCode = "invalid_callback" | "expired" | "access_denied" | "upstream_error";
 
@@ -596,7 +598,7 @@ export function createCloudIdentity(
     }).catch(() => {
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
     });
-    const text = await readResponseTextLimited(response, maxSsoResponseBytes);
+    const text = await readResponseTextLimited(response, maxSsoEntitlementBytes);
     let parsed: z.infer<typeof entitlementEnvelopeSchema>;
     try {
       parsed = entitlementEnvelopeSchema.parse(JSON.parse(text));

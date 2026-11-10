@@ -9,6 +9,7 @@
 | `@coda/sso-data/database` | [src/database.ts](./src/database.ts) | PostgreSQL 连接、迁移和密钥初始化、数据密封与会话存储 |
 | `@coda/sso-data/sites` | [src/sites.ts](./src/sites.ts) | 租户与站点配置、身份提供方及站点模型声明 |
 | `@coda/sso-data/identity` | [src/identity.ts](./src/identity.ts) | 会话核验、租户解析与模型权益 |
+| `@coda/sso-data/siteGroups` | [src/siteGroups.ts](./src/siteGroups.ts) | 站点分组目录收集与管理员隐藏分组的权益过滤（目前只开放 siteB） |
 | `@coda/sso-data/accessToken` | [src/accessToken.ts](./src/accessToken.ts) | OIDC 客户端策略及访问令牌核验 |
 | `@coda/sso-data/billing` | [src/billing.ts](./src/billing.ts) | 积分预扣、结算、账本与用量记录 |
 

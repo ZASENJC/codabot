@@ -16,6 +16,7 @@ import {
 } from "@/utils/sso/adminCatalog";
 import { verifyAdminActor } from "@/utils/sso/adminActor";
 import { readRelayRoute } from "@/utils/sso/relayRoute";
+import { readSiteGroups } from "@/utils/sso/adminSiteGroups";
 
 // 管理后台各模块的只读查询。
 export function createAdminRead(ctx: AdminContext) {
@@ -418,6 +419,9 @@ export function createAdminRead(ctx: AdminContext) {
           pricingSync,
         };
       }
+
+      case "siteGroups":
+        return readSiteGroups(sql);
 
       case "mail": {
         const rows = await sql`

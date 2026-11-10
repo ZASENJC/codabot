@@ -7,6 +7,7 @@
     "./database": "./src/database.ts",
     "./sites": "./src/sites.ts",
     "./identity": "./src/identity.ts",
+    "./siteGroups": "./src/siteGroups.ts",
     "./accessToken": "./src/accessToken.ts",
     "./billing": "./src/billing.ts"
   },

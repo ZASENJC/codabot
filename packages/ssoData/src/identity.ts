@@ -14,6 +14,7 @@ import type {
 import { formatQuotaToPoints, scaleExactDecimalRate } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
+import { createSiteGroups, hideSiteGroups } from "./siteGroups";
 
 // 工作台展示价：与 AITREEZ 一致的 积分/百万 Token（= 美元价 × 积分换算比例），未乘分组倍率；实际扣费同样以计费表达式为准。
 function scaleRates<T extends Record<string, number | undefined>>(rates: T, scale: number): T {
@@ -69,6 +70,7 @@ export function createSessionAccess({
   codaIssuer: string;
 }) {
   const store = database.createIdentityStore(sites.siteMap);
+  const siteGroups = createSiteGroups(database);
   const siteServices = new Map(sites.sites.map(site => [
     site.origin,
     createIdentityService({ provider: site.identityProvider, store, sessionTtlSeconds: 7 * 24 * 3600 }),
@@ -406,7 +408,14 @@ export function createSessionAccess({
     const entry = sites.sites.find(item => item.id === tenant);
     if (!entry) throw Object.assign(new Error("登录站点未配置，请重新登录"), { status: 401 });
     if (!entry.identityProvider.entitlement) throw Object.assign(new Error("此站点暂不提供权益信息"), { status: 501 });
-    return shapeSiteEntitlement(entry, await entry.identityProvider.entitlement(session.credentials));
+    const [raw, hidden] = await Promise.all([entry.identityProvider.entitlement(session.credentials), siteGroups.hiddenGroups(tenant)]);
+    return siteEntitlementView(entry, raw, hidden);
+  }
+
+  // 站点权益对外视图：先记下用户可用的分组供后台选择，再整形，最后去掉管理员隐藏的分组。
+  function siteEntitlementView(entry: SsoSites["sites"][number], raw: SiteEntitlement, hidden: ReadonlySet<string>) {
+    siteGroups.record(entry.id, raw);
+    return hideSiteGroups(shapeSiteEntitlement(entry, raw), hidden);
   }
 
   async function authorizeSiteAccess(claims: OidcAccessTokenClaims): Promise<{ session: IdentitySession & { tenant: TenantId }; entitlement: SiteEntitlement }> {
@@ -421,8 +430,9 @@ export function createSessionAccess({
       throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
     }
     let live: { profile: IdentityProfile; entitlement: SiteEntitlement };
+    let hidden: Set<string>;
     try {
-      live = await entry.identityProvider.entitlementWithProfile(stored.credentials);
+      [live, hidden] = await Promise.all([entry.identityProvider.entitlementWithProfile(stored.credentials), siteGroups.hiddenGroups(claims.tenant)]);
     } catch (error) {
       if ((error as { status?: number })?.status === 401) await store.deleteSession(claims.sid);
       throw error;
@@ -431,7 +441,7 @@ export function createSessionAccess({
       await store.deleteSession(claims.sid);
       throw Object.assign(new Error("登录身份不一致，请重新登录"), { status: 401 });
     }
-    return { session: { ...stored, profile: live.profile, tenant: claims.tenant }, entitlement: shapeSiteEntitlement(entry, live.entitlement) };
+    return { session: { ...stored, profile: live.profile, tenant: claims.tenant }, entitlement: siteEntitlementView(entry, live.entitlement, hidden) };
   }
 
   async function resolveSiteApiKey(
