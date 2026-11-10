@@ -17,27 +17,6 @@ function initTide(): void {
   });
 }
 
-// 头像视线跟随指针（§11.6）：离得越远越接近看向边缘，400px 外到达极限。
-function initGaze(): void {
-  if (reducedMotion()) return;
-  let frame = 0;
-  window.addEventListener("pointermove", event => {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => {
-      for (const face of document.querySelectorAll<HTMLElement>(".neutralFace.follow")) {
-        const rect = face.getBoundingClientRect();
-        if (rect.bottom < 0 || rect.top > innerHeight) continue;
-        const deltaX = event.clientX - (rect.left + rect.width / 2);
-        const deltaY = event.clientY - (rect.top + rect.height / 2);
-        const reach = Math.min(1, Math.hypot(deltaX, deltaY) / 400);
-        const angle = Math.atan2(deltaY, deltaX);
-        face.style.setProperty("--gazeX", (Math.cos(angle) * reach).toFixed(3));
-        face.style.setProperty("--gazeY", (Math.sin(angle) * reach).toFixed(3));
-      }
-    });
-  }, { passive: true });
-}
-
 // 进入视口时错峰淡入（§9.3）。只隐藏还在视口以下的元素，避免已看到的内容闪一下；脚本没跑时内容照常可见。
 function initReveal(): void {
   if (reducedMotion()) return;
@@ -81,7 +60,6 @@ function initModeJump(): void {
 }
 
 initTide();
-initGaze();
 initReveal();
 initModeJump();
 initChat();
