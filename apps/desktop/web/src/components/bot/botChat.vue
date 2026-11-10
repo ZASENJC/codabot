@@ -191,7 +191,8 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
 });
 
 // 还没聊过时改了名或更换了角色人设（卡牌上、API 或其他客户端），开场推荐跟着最新设定重新准备；默认 Coda 与预设 Coda 的开场推荐是固定的，不重新生成。
-watch(() => [bot.name, bot.persona] as const, () => {
+// 必须用多源数组逐项比较：getter 返回新数组时，每次 loadBots() 换掉 bot 对象都会触发，生成完又重新生成，开场会一直循环。
+watch([() => bot.name, () => bot.persona], () => {
   if (!bot.isDefault && !bot.preset && session.value && !session.value.messages.length && !bot.preview) {
     introController?.abort();
     introState.value = {};
