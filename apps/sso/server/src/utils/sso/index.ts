@@ -54,7 +54,7 @@ export async function initialize(app: Application, env = process.env) {
     };
 
     const mailer = createSsoMailer(database);
-    const turnstile = createSsoTurnstile(database);
+    const turnstile = createSsoTurnstile(database, sites.ssoOrigin);
     const codaProvider = createCodaIdentityProvider({
       database,
       issuer: `${sites.ssoOrigin}/oidc`,

@@ -133,6 +133,7 @@
           v-if="currentOptions?.turnstileSiteKey"
           :key="`${selectedTenant}:reset:${turnstileKey}`"
           :siteKey="currentOptions.turnstileSiteKey"
+          action="resetPassword"
           @token="onTurnstileToken"
           @failure="errorMessage = $event"
         />
@@ -236,6 +237,7 @@
           v-if="currentOptions?.turnstileSiteKey"
           :key="`${selectedTenant}:register:${turnstileKey}`"
           :siteKey="currentOptions.turnstileSiteKey"
+          action="register"
           @token="onTurnstileToken"
           @failure="errorMessage = $event"
         />
@@ -302,6 +304,7 @@
           v-if="currentOptions?.turnstileSiteKey"
           :key="`${selectedTenant}:login:${turnstileKey}`"
           :siteKey="currentOptions.turnstileSiteKey"
+          action="login"
           @token="onTurnstileToken"
           @failure="errorMessage = $event"
         />

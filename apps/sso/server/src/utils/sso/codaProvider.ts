@@ -232,7 +232,7 @@ export function createCodaIdentityProvider({
     async sendRegistrationCode(input: { email: string; turnstileToken?: string }) {
       if (!(await registrationEnabled())) throw Object.assign(new Error("当前暂未开放注册"), { status: 403 });
       const ip = currentClientIp();
-      await turnstile.verify(input.turnstileToken, ip, { requireConfigured: true });
+      await turnstile.verify(input.turnstileToken, ip, "register");
       const email = normalizeEmail(input.email);
       const existing = await database.sql`
         SELECT 1 FROM "users" WHERE "tenant" = 'coda' AND "email" = ${email} LIMIT 1
@@ -258,7 +258,7 @@ export function createCodaIdentityProvider({
     async register(input: IdentityRegistrationInput) {
       if (!(await registrationEnabled())) throw Object.assign(new Error("当前暂未开放注册"), { status: 403 });
       const ip = currentClientIp();
-      await turnstile.verify(input.turnstileToken, ip, { requireConfigured: true });
+      await turnstile.verify(input.turnstileToken, ip, "register");
       if (!input.email || !input.verificationCode) throw Object.assign(new Error("请填写邮箱与验证码"), { status: 400 });
       assertPassword(input.password);
       const email = normalizeEmail(input.email);
@@ -294,19 +294,14 @@ export function createCodaIdentityProvider({
     async login(input: IdentityLoginInput): Promise<IdentityLoginResult> {
       const email = normalizeEmail(input.username);
       const ip = currentClientIp();
+      await turnstile.verify(input.turnstileToken, ip, "login");
       const acctKey = `coda:acct:${email}`;
       const ipKey = `coda:ip:${normalizeClientIp(ip)}`;
       const priorAcctFailures = loginFailures.count(acctKey);
       const priorIpFailures = loginFailures.count(ipKey);
       const maxPrior = Math.max(priorAcctFailures, priorIpFailures);
       if (priorAcctFailures >= 3 || priorIpFailures >= 5) {
-        if (await turnstile.isConfiguredAndActive()) {
-          await turnstile.verify(input.turnstileToken, ip);
-          await new Promise(resolve => setTimeout(resolve, Math.min(2000, maxPrior * 200)));
-        } else {
-          // ACT: 未启用 Turnstile 时只做渐进延迟（最长 5 秒），不返回 429，避免他人用错误密码锁定账号；每 IP 公开路径 15 次/分钟上限约束连接占用。
-          await new Promise(resolve => setTimeout(resolve, Math.min(5000, maxPrior * 500)));
-        }
+        await new Promise(resolve => setTimeout(resolve, Math.min(2000, maxPrior * 200)));
       }
       const rows = await database.sql`
         SELECT "id", "username", "displayName", "passwordHash", "status", "totpEnabled", "emailVerified", "authVersion"
@@ -422,7 +417,7 @@ export function createCodaIdentityProvider({
 
     async sendResetCode(input: { email: string; turnstileToken?: string }) {
       const ip = currentClientIp();
-      await turnstile.verify(input.turnstileToken, ip, { requireConfigured: true });
+      await turnstile.verify(input.turnstileToken, ip, "resetPassword");
       const email = normalizeEmail(input.email);
       const rows = await database.sql`
         SELECT 1 FROM "users" WHERE "tenant" = 'coda' AND "email" = ${email} AND "status" = 'active' LIMIT 1

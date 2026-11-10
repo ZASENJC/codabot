@@ -25,9 +25,27 @@ export async function createApp({
   app.use(languageRequest);
   app.use((_req, res, next) => {
     res.set({
-      "Content-Security-Policy": "frame-ancestors 'none'",
+      "Content-Security-Policy": [
+        "default-src 'none'",
+        "script-src 'self' https://challenges.cloudflare.com",
+        "script-src-attr 'none'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data:",
+        "font-src 'self'",
+        "connect-src 'self' https://challenges.cloudflare.com",
+        "frame-src https://challenges.cloudflare.com",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+      ].join("; "),
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+      "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+      ...(new URL(runtime.sites.ssoOrigin).protocol === "https:"
+        ? { "Strict-Transport-Security": "max-age=31536000" }
+        : {}),
     });
     next();
   });

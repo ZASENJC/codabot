@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import type { SsoDatabase } from "@/utils/sso/database";
 import { createSafeOutboundFetch } from "@/utils/sso/database";
@@ -9,13 +10,27 @@ export type TurnstileConfig = {
 };
 
 const turnstileOrigin = "https://challenges.cloudflare.com";
+const configSchema = z.object({
+  enabled: z.boolean(),
+  siteKey: z.string(),
+  sealedSecretKey: z.string().optional(),
+});
+const verificationSchema = z.object({
+  success: z.boolean(),
+  hostname: z.string().optional(),
+  action: z.string().optional(),
+});
 
-export function createSsoTurnstile(database: SsoDatabase, customFetch?: typeof fetch) {
+export function createSsoTurnstile(database: SsoDatabase, ssoOrigin: string, customFetch?: typeof fetch) {
   const safeFetch = customFetch ?? createSafeOutboundFetch([turnstileOrigin]);
+  const expectedHostname = new URL(ssoOrigin).hostname;
 
   async function readConfig(): Promise<TurnstileConfig | null> {
-    const rows = await database.sql`SELECT "value" FROM "ssoConfig" WHERE "key" = 'turnstile'` as { value: TurnstileConfig }[];
-    return rows[0]?.value ?? null;
+    const rows = await database.sql`SELECT "value" FROM "ssoConfig" WHERE "key" = 'turnstile'` as { value: unknown }[];
+    if (!rows.length) return null;
+    const parsed = configSchema.safeParse(rows[0]?.value);
+    if (!parsed.success) throw Object.assign(new Error("人机验证配置无效"), { status: 503 });
+    return parsed.data;
   }
 
   async function saveConfig({ enabled, siteKey, secretKey }: { enabled: boolean; siteKey: string; secretKey?: string }) {
@@ -42,7 +57,7 @@ export function createSsoTurnstile(database: SsoDatabase, customFetch?: typeof f
   }
 
   function isActive(config: TurnstileConfig | null): config is TurnstileConfig & { sealedSecretKey: string } {
-    return Boolean(config?.enabled && config.siteKey && config.sealedSecretKey);
+    return Boolean(config?.enabled && config.siteKey.trim() && config.sealedSecretKey?.trim());
   }
 
   async function isConfiguredAndActive(): Promise<boolean> {
@@ -51,18 +66,16 @@ export function createSsoTurnstile(database: SsoDatabase, customFetch?: typeof f
 
   async function publicOptions(): Promise<{ turnstileSiteKey?: string }> {
     const config = await readConfig();
-    return config?.enabled && config.siteKey ? { turnstileSiteKey: config.siteKey } : {};
+    return isActive(config) ? { turnstileSiteKey: config.siteKey } : {};
   }
 
-  async function verify(token: string | undefined, remoteIp?: string, options: { requireConfigured?: boolean } = {}): Promise<void> {
+  async function verify(token: string | undefined, remoteIp: string | undefined, action: "login" | "register" | "resetPassword"): Promise<void> {
     const config = await readConfig();
     if (!isActive(config)) {
-      if (options.requireConfigured) {
-        throw Object.assign(new Error("人机验证未启用，当前操作暂不可用"), { status: 403, code: "turnstile_required" });
-      }
-      return;
+      throw Object.assign(new Error("人机验证未启用，当前操作暂不可用"), { status: 403, code: "turnstile_required" });
     }
-    if (!token) throw Object.assign(new Error("请完成人机验证"), { status: 400 });
+    if (!token?.trim()) throw Object.assign(new Error("请完成人机验证"), { status: 400 });
+    if (token.length > 2048) throw Object.assign(new Error("人机验证令牌无效"), { status: 400 });
     const secret = database.unseal<string>(config.sealedSecretKey, "ssoConfig:turnstile:secret");
     const body = new URLSearchParams({ secret, response: token });
     if (remoteIp) body.set("remoteip", remoteIp);
@@ -77,14 +90,19 @@ export function createSsoTurnstile(database: SsoDatabase, customFetch?: typeof f
         signal: AbortSignal.timeout(15000),
       });
       text = await readResponseTextLimited(response);
-    } catch (error) {
-      if ((error as { status?: number })?.status === 502) throw error;
-      throw Object.assign(new Error("人机验证服务暂时不可用"), { status: 503 });
+    } catch (cause) {
+      if ((cause as { status?: number })?.status === 502) throw cause;
+      throw Object.assign(new Error("人机验证服务暂时不可用", { cause }), { status: 503 });
     }
-    let result: { success?: boolean } | null = null;
-    try { result = JSON.parse(text) as { success?: boolean }; }
+    if (!response.ok) {
+      throw Object.assign(new Error(`人机验证服务响应异常 (${response.status})`), { status: 502 });
+    }
+    let rawResult: unknown;
+    try { rawResult = JSON.parse(text); }
     catch { throw Object.assign(new Error("人机验证响应格式无效"), { status: 502 }); }
-    if (!response.ok || result?.success !== true) {
+    const result = verificationSchema.safeParse(rawResult);
+    if (!result.success) throw Object.assign(new Error("人机验证响应格式无效"), { status: 502 });
+    if (!result.data.success || result.data.hostname !== expectedHostname || result.data.action !== action) {
       throw Object.assign(new Error("人机验证失败，请重试"), { status: 400 });
     }
   }

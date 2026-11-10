@@ -46,7 +46,7 @@ function ensureTurnstileScript(): Promise<Turnstile> {
   return scriptPromise;
 }
 
-const props = defineProps<{ siteKey: string }>();
+const props = defineProps<{ siteKey: string; action: "login" | "register" | "resetPassword" }>();
 const emit = defineEmits<{ token: [value: string]; failure: [message: string] }>();
 const container = ref<HTMLElement>();
 const loadError = ref("");
@@ -71,6 +71,7 @@ async function mountWidget() {
       (!document.documentElement.dataset.theme && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
     widget = api.render(container.value, {
       sitekey: props.siteKey,
+      action: props.action,
       theme: isDark ? "dark" : "light",
       callback: (token: string) => {
         loadError.value = "";
