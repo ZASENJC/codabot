@@ -269,7 +269,7 @@
           </form>
 
           <div class="tableWrap">
-            <table class="adminTable">
+            <table :class="['adminTable', { usageAdminTable: activeSection === 'usage' }]">
               <thead>
                 <tr>
                   <th v-for="col in currentColumns" :key="col.key" scope="col">{{ col.label }}</th>
@@ -287,16 +287,22 @@
                   v-for="row in visibleRows"
                   :key="rowKey(row)"
                   :class="{
-                    editableRow: isEditableListSection || isResolvableUsage(row),
+                    editableRow: isEditableListSection || activeSection === 'usage',
                     selectedRow: selectedRowKey !== null && selectedRowKey === rowKey(row),
                   }"
-                  :tabindex="isResolvableUsage(row) ? 0 : undefined"
-                  :title="isResolvableUsage(row) ? '结果未知且不在自动对账中，可人工处置' : undefined"
+                  :tabindex="activeSection === 'usage' ? 0 : undefined"
+                  :title="isResolvableUsage(row) ? '结果未知且不在自动对账中，可查看详情或人工处置' : (activeSection === 'usage' ? '点击查看日志详情' : undefined)"
                   @click="handleRowClick(row)"
                   @keydown.enter.self="handleRowClick(row)"
                 >
                   <td v-for="col in currentColumns" :key="col.key">
-                    <div v-if="col.key === 'modelPricing'" class="stackedCell" :title="formatCell(row, 'upstreamPricingSummary')">
+                    <usageTableCell
+                      v-if="activeSection === 'usage'"
+                      :row="asUsageRow(row)"
+                      :columnKey="col.key"
+                      @resolve="openUsageResolveModal(row)"
+                    />
+                    <div v-else-if="col.key === 'modelPricing'" class="stackedCell" :title="formatCell(row, 'upstreamPricingSummary')">
                       <span>{{ formatCell(row, "rateSummary") }}</span>
                       <span class="mutedText">{{ formatGroupRatio(row) }}</span>
                     </div>
@@ -319,7 +325,7 @@
                     <switchField
                       v-else-if="col.key === 'siteGroupVisible'"
                       class="tableSwitch"
-                      :label="`向用户显示 ${row.label}`"
+                      :label="`向用户显示 ${row.groupId}`"
                       :modelValue="row.hidden !== true"
                       :disabled="loading || saving"
                       @click.stop
@@ -351,8 +357,7 @@
                   </td>
                   <td v-if="hasActionColumn">
                     <div class="tableActionButtons">
-                      <button v-if="activeSection === 'usage'" type="button" class="ghostButton" @click.stop="openUsageDetail(row)">详情</button>
-                      <button v-else type="button" :disabled="saving" @click.stop="selectRowForEdit(row)">编辑</button>
+                      <button type="button" :disabled="saving" @click.stop="selectRowForEdit(row)">编辑</button>
                       <button
                         v-if="activeSection === 'channels'"
                         type="button"
@@ -896,41 +901,11 @@
       </div>
     </div>
 
-    <div
-      v-if="usageDetail"
-      class="dialogScrim"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="usageDetailHeading"
-      @click.self="closeUsageDetail"
-      @keydown="handleUsageDetailKeydown"
-    >
-      <div ref="usageDetailDialogRef" class="dialogSurface editorDialogSurface usageDetailDialog" tabindex="-1">
-        <header class="dialogHeader">
-          <span class="dialogBadge" data-tone="info" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M9 3m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M9 12h6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M9 16h6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </span>
-          <h3 id="usageDetailHeading">调用详情</h3>
-          <p class="dialogSubtitle">{{ usageDetail.modelId }}</p>
-          <button type="button" class="iconCloseButton" aria-label="关闭调用详情" @click="closeUsageDetail">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-          </button>
-        </header>
-        <dl class="usageDetailList">
-          <div v-for="entry in usageDetailEntries" :key="entry.label" :class="{ wideEntry: entry.wide }">
-            <dt>{{ entry.label }}</dt>
-            <dd :class="{ monoValue: entry.mono }">{{ entry.value }}</dd>
-          </div>
-        </dl>
-      </div>
-    </div>
+    <usageDetailModal
+      :item="usageDetail"
+      @close="closeUsageDetail"
+      @resolve="openResolveFromDetail"
+    />
 
     <div
       v-if="issuedSecretModal"
@@ -986,6 +961,8 @@ import type {
 } from "./adminApi";
 import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
 import switchField from "./switchField.vue";
+import usageDetailModal from "./usageDetailModal.vue";
+import usageTableCell from "./usageTableCell.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
 const props = defineProps<{
@@ -1187,7 +1164,6 @@ useAutoClear(usageResolveError, "");
 const usageResolveDialogRef = ref<HTMLElement>();
 let lastUsageResolveTrigger: HTMLElement | null = null;
 const usageDetail = ref<SsoAdminUsageItem | null>(null);
-const usageDetailDialogRef = ref<HTMLElement>();
 let lastUsageDetailTrigger: HTMLElement | null = null;
 let lastFocusedElement: HTMLElement | null = null;
 let lastEditorTrigger: HTMLElement | null = null;
@@ -1219,7 +1195,7 @@ const isEditableListSection = computed(() =>
   (activeSection.value !== "users" || isRoot.value),
 );
 
-const hasActionColumn = computed(() => isEditableListSection.value || activeSection.value === "usage");
+const hasActionColumn = computed(() => isEditableListSection.value);
 
 const supportsCreateNew = computed(() =>
   ["packages", "channels", "groups", "clients"].includes(activeSection.value),
@@ -1474,7 +1450,6 @@ const currentColumns = computed<ColumnDef[]>(() => {
       ];
     case "siteGroups":
       return [
-        { key: "label", label: "分组名称" },
         { key: "groupId", label: "分组 ID", mono: true },
         { key: "siteGroupVisible", label: "向用户显示" },
         { key: "lastSeenAt", label: "最近出现" },
@@ -1500,14 +1475,16 @@ const currentColumns = computed<ColumnDef[]>(() => {
       ];
     case "usage":
       return [
-        { key: "modelId", label: "模型", mono: true },
-        { key: "tenant", label: "站点", mono: true },
-        { key: "tokensSummary", label: "输入/输出 Token", mono: true },
-        { key: "cacheRate", label: "缓存率", mono: true },
-        { key: "pointsCharged", label: "扣费积分", mono: true },
-        { key: "platformSubsidyPoints", label: "补贴积分", mono: true },
-        { key: "state", label: "状态", mono: true },
-        { key: "createdAt", label: "时间" },
+        { key: "usageTime", label: "时间" },
+        { key: "usageChannel", label: "渠道" },
+        { key: "usageUser", label: "用户" },
+        { key: "usageGroup", label: "分组" },
+        { key: "usageModel", label: "模型" },
+        { key: "usageStream", label: "流" },
+        { key: "usageTokens", label: "Tokens" },
+        { key: "usageCost", label: "费用" },
+        { key: "usageLatency", label: "耗时" },
+        { key: "usageSummary", label: "详情" },
       ];
     case "ledger":
       return [
@@ -2221,7 +2198,7 @@ async function toggleSiteGroupVisible(row: Record<string, unknown>, visible: boo
   try {
     await ssoAdminApi.save("siteGroups", { tenant: row.tenant, groupId: row.groupId, hidden: !visible });
     await loadSection(true);
-    noticeMessage.value = `已${visible ? "向用户显示" : "对用户隐藏"}「${row.label}」。`;
+    noticeMessage.value = `已${visible ? "向用户显示" : "对用户隐藏"}「${row.groupId}」。`;
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : "更新分组显示失败";
   } finally {
@@ -2230,36 +2207,13 @@ async function toggleSiteGroupVisible(row: Record<string, unknown>, visible: boo
   }
 }
 
-const usageDetailEntries = computed<{ label: string; value: string; mono?: boolean; wide?: boolean }[]>(() => {
-  const row = usageDetail.value as unknown as Record<string, unknown> | null;
-  if (!row) return [];
-  const text = (value: unknown) => (value === null || value === undefined || value === "" ? "-" : String(value));
-  return [
-    { label: "状态", value: text(row.state), mono: true },
-    { label: "站点", value: tenantName(row.tenant), mono: true },
-    { label: "媒体类型", value: mediaTypeLabels[String(row.mediaType)] ?? text(row.mediaType) },
-    { label: "输入 Token", value: text(row.inputTokens), mono: true },
-    { label: "输出 Token", value: text(row.outputTokens), mono: true },
-    { label: "缓存读取 Token", value: text(row.cachedTokens), mono: true },
-    { label: "缓存写入 Token", value: text(row.cacheCreationTokens), mono: true },
-    { label: "缓存率", value: formatCacheRate(row), mono: true },
-    { label: "扣费积分", value: text(row.pointsCharged), mono: true },
-    { label: "补贴积分", value: text(row.platformSubsidyPoints), mono: true },
-    { label: "创建时间", value: formatCell(row, "createdAt") },
-    { label: "更新时间", value: formatCell(row, "updatedAt") },
-    ...(row.reconcileReason ? [{ label: "未知原因", value: text(row.reconcileReason), mono: true, wide: true }] : []),
-    { label: "用户 ID", value: text(row.userId), mono: true, wide: true },
-    { label: "请求 ID", value: text(row.requestId), mono: true, wide: true },
-    { label: "记录 ID", value: text(row.id), mono: true, wide: true },
-    { label: "渠道 ID", value: text(row.channelId), mono: true, wide: true },
-  ];
-});
+function asUsageRow(row: Record<string, unknown>): SsoAdminUsageItem {
+  return row as unknown as SsoAdminUsageItem;
+}
 
-async function openUsageDetail(row: Record<string, unknown>) {
+function openUsageDetail(row: Record<string, unknown>) {
   lastUsageDetailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  usageDetail.value = row as unknown as SsoAdminUsageItem;
-  await nextTick();
-  focusFirstAction(usageDetailDialogRef.value);
+  usageDetail.value = asUsageRow(row);
 }
 
 async function closeUsageDetail() {
@@ -2268,8 +2222,9 @@ async function closeUsageDetail() {
   lastUsageDetailTrigger?.focus();
 }
 
-function handleUsageDetailKeydown(event: KeyboardEvent) {
-  trapDialogKeydown(event, usageDetailDialogRef.value, () => void closeUsageDetail());
+function openResolveFromDetail(item: SsoAdminUsageItem) {
+  usageDetail.value = null;
+  void openUsageResolveModal(item as unknown as Record<string, unknown>);
 }
 
 // 切换页面后焦点落到页面最上方的标题，单项配置卡片与定价卡片都在主表之前。
@@ -2299,7 +2254,7 @@ function isResolvableUsage(row: Record<string, unknown>) {
 function handleRowClick(row: Record<string, unknown>) {
   if (saving.value) return;
   if (isEditableListSection.value) selectRowForEdit(row);
-  else if (isResolvableUsage(row)) void openUsageResolveModal(row);
+  else if (activeSection.value === "usage") openUsageDetail(row);
 }
 
 async function openUsageResolveModal(row: Record<string, unknown>) {
@@ -2962,7 +2917,7 @@ watch(pageLabel, label => {
   margin: 0 auto;
   padding: var(--uiSpace24) var(--uiSpace32) var(--uiSpace48);
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: 176px minmax(0, 1fr);
   gap: var(--uiSpace32);
   align-items: start;
 }
@@ -3454,43 +3409,19 @@ watch(pageLabel, label => {
   display: none;
 }
 
-.usageDetailList {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--uiSpace12);
-  margin: 0;
+.adminTable.usageAdminTable th,
+.adminTable.usageAdminTable td {
+  padding: var(--uiSpace8) var(--uiSpace6);
 }
 
-.usageDetailList > div {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace2);
-  padding-bottom: var(--uiSpace8);
-  border-bottom: 1px solid var(--uiBorderSubtle);
+.adminTable.usageAdminTable th:first-child,
+.adminTable.usageAdminTable td:first-child {
+  padding-left: var(--uiSpace12);
 }
 
-.usageDetailList > div:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-.usageDetailList dt {
-  color: var(--uiTextSecondary);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-}
-
-.usageDetailList dd {
-  margin: 0;
-  color: var(--uiTextPrimary);
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
-  overflow-wrap: anywhere;
-}
-
-.usageDetailList .monoValue {
-  font-family: var(--uiFontMono);
+.adminTable.usageAdminTable th:last-child,
+.adminTable.usageAdminTable td:last-child {
+  padding-right: var(--uiSpace12);
 }
 
 @media (max-width: 1280px) {
@@ -3500,7 +3431,7 @@ watch(pageLabel, label => {
 
   .adminBody {
     padding-inline: var(--uiSpace24);
-    grid-template-columns: 208px minmax(0, 1fr);
+    grid-template-columns: 168px minmax(0, 1fr);
     gap: var(--uiSpace24);
   }
 }

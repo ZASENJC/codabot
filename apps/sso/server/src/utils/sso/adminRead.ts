@@ -1,11 +1,10 @@
 import type { OidcTokenAudience, TenantId } from "@coda/identity/oidc";
 import type { SiteModelCatalog } from "@coda/identity/types";
-import type { UsageRecord } from "@coda/billing";
 import { formatQuotaToPoints } from "@coda/billing";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import type { MailConfig } from "@/utils/sso/mail";
 import type { TurnstileConfig } from "@/utils/sso/turnstile";
-import { capabilitySpecs, describeBillingExpr, paginationQuerySchema, sectionSchema, usageStateFilterSchema } from "@/utils/sso/adminSchemas";
+import { capabilitySpecs, describeBillingExpr, paginationQuerySchema, sectionSchema } from "@/utils/sso/adminSchemas";
 import type { AdminContext } from "@/utils/sso/adminContext";
 import {
   formatChannelCatalogView,
@@ -17,6 +16,7 @@ import {
 import { verifyAdminActor } from "@/utils/sso/adminActor";
 import { readRelayRoute } from "@/utils/sso/relayRoute";
 import { readSiteGroups } from "@/utils/sso/adminSiteGroups";
+import { readAdminUsage } from "@/utils/sso/adminUsageView";
 
 // 管理后台各模块的只读查询。
 export function createAdminRead(ctx: AdminContext) {
@@ -613,69 +613,8 @@ export function createAdminRead(ctx: AdminContext) {
         };
       }
 
-      case "usage": {
-        const usageState = usageStateFilterSchema.parse(rawQuery.state === "" ? undefined : rawQuery.state);
-        const rows = await sql`
-          SELECT "id", "userId", "tenant", "requestId", "modelId", "mediaType", "channelId",
-                 "inputTokens", "outputTokens", "cachedTokens", "cacheCreationTokens",
-                 "pointsCharged"::text AS "pointsCharged",
-                 "platformSubsidyPoints"::text AS "platformSubsidyPoints",
-                 "state", "reconcileReason", "createdAt", "updatedAt", "sealedTask", "nextCheckAt"
-          FROM "usage"
-          WHERE (${query.userId ?? null}::uuid IS NULL OR "userId" = ${query.userId ?? null}::uuid)
-            AND (${usageState ?? null}::text IS NULL OR "state" = ${usageState ?? null})
-          ORDER BY "createdAt" DESC, "id" DESC
-          LIMIT ${query.limit} OFFSET ${query.offset}
-        ` as {
-          id: string;
-          userId: string;
-          tenant: TenantId;
-          requestId: string;
-          modelId: string;
-          mediaType: string;
-          channelId: string | null;
-          inputTokens: number;
-          outputTokens: number;
-          cachedTokens: number;
-          cacheCreationTokens: number;
-          pointsCharged: string;
-          platformSubsidyPoints: string;
-          state: string;
-          reconcileReason?: string | null;
-          createdAt: Date;
-          updatedAt: Date;
-          sealedTask: string | null;
-          nextCheckAt: Date | null;
-        }[];
-        return {
-          items: rows.map(r => {
-            const resolveDecisions = billing.unknownUsageDecisions(r as UsageRecord);
-            return {
-              id: r.id,
-              userId: r.userId,
-              tenant: r.tenant,
-              requestId: r.requestId,
-              modelId: r.modelId,
-              mediaType: r.mediaType,
-              channelId: r.channelId,
-              inputTokens: Number(r.inputTokens),
-              outputTokens: Number(r.outputTokens),
-              cachedTokens: Number(r.cachedTokens),
-              cacheCreationTokens: Number(r.cacheCreationTokens),
-              pointsCharged: formatQuotaToPoints(r.pointsCharged),
-              platformSubsidyPoints: formatQuotaToPoints(r.platformSubsidyPoints),
-              state: r.state,
-              reconcileReason: r.reconcileReason ?? null,
-              resolvable: resolveDecisions.length > 0,
-              resolveDecisions,
-              createdAt: r.createdAt.toISOString(),
-              updatedAt: r.updatedAt.toISOString(),
-            };
-          }),
-          limit: query.limit,
-          offset: query.offset,
-        };
-      }
+      case "usage":
+        return readAdminUsage(sql, billing, query, rawQuery.state);
 
       case "ledger": {
         const rows = (query.userId

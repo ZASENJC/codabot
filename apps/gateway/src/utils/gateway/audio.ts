@@ -29,6 +29,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
       allowedBillingModes: ["perCall"],
       ...(durationSeconds !== undefined ? { durationSeconds } : {}),
       count: 1,
+      telemetry: { stream: false, requestPath: "/v1/audio/speech" },
     });
     if (hold.duplicate) {
       respondDuplicateUsage(res, hold.usage);
@@ -62,14 +63,16 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
         : settleSyncUnknown(claims, requestId, null, "sync_dispatch_unknown"));
       throw error;
     }
-    const { response, channelId, downloadOrigins } = dispatched;
+    const { response, channelId, downloadOrigins, startedAt, telemetry: dispatchTelemetry } = dispatched;
+    const elapsedMs = () => Math.max(1, Math.round(performance.now() - startedAt));
     if (!response.ok) {
       const rejection = await readUpstreamRejection(response);
       const rejected = rejection.noCharge === true && response.status !== 409 && rejection.code !== "idempotency_key_reused";
       console.warn("同步请求被上游拒绝", { requestId, channelId, modelId, tenant: claims.tenant, ...rejection });
+      const failTelemetry = { ...dispatchTelemetry, durationMs: elapsedMs() };
       await (rejected
-        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId })
-        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx"));
+        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId, telemetry: failTelemetry })
+        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx", failTelemetry));
       throw upstreamResponseError(response.status, "上游拒绝了语音生成请求", response.headers.get("retry-after"));
     }
     try {
@@ -116,6 +119,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
           ...(actualDuration !== undefined ? { durationSeconds: actualDuration } : {}),
           count: 1,
           channelId,
+          telemetry: { ...dispatchTelemetry, durationMs: elapsedMs() },
           receipt: {
             object: "audio.speech",
             status: "succeeded",
@@ -146,6 +150,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
         ...(durationSeconds !== undefined ? { durationSeconds } : {}),
         count: 1,
         channelId,
+        telemetry: { ...dispatchTelemetry, durationMs: elapsedMs() },
         receipt: {
           object: "audio.speech",
           status: "succeeded",
@@ -156,7 +161,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
       res.set("Content-Type", rawContentType || "audio/mpeg");
       res.send(bytes);
     } catch (error) {
-      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid");
+      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid", { ...dispatchTelemetry, durationMs: elapsedMs() });
       if ((error as { status?: number })?.status) throw error;
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502 });
     }
@@ -228,6 +233,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
       allowedBillingModes: ["perCall"],
       ...(durationSeconds !== undefined ? { durationSeconds } : {}),
       count: 1,
+      telemetry: { stream: false, requestPath: "/v1/tts/create" },
     });
     if (hold.duplicate) {
       respondSeedAudioDuplicate(hold.usage);
@@ -269,7 +275,8 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
       throw error;
     }
 
-    const { response, channelId, upstreamOrigin, downloadOrigins, siteTarget, channelApiKey } = dispatched;
+    const { response, channelId, upstreamOrigin, downloadOrigins, siteTarget, channelApiKey, startedAt, telemetry: dispatchTelemetry } = dispatched;
+    const seedElapsedMs = () => Math.max(1, Math.round(performance.now() - startedAt));
     if (!response.ok) {
       const rejection = await readUpstreamRejection(response);
       const rejected = rejection.noCharge === true && response.status !== 409 && rejection.code !== "idempotency_key_reused";
@@ -278,6 +285,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
         requestId,
         state: rejected ? "failed" : "unknown",
         channelId,
+        telemetry: { ...dispatchTelemetry, durationMs: seedElapsedMs() },
         ...(rejected ? {} : { reconcileReason: "submit_upstream_5xx", nextCheckAt: null }),
       });
       throw upstreamResponseError(response.status, "上游拒绝了语音生成请求", response.headers.get("retry-after"));
@@ -298,6 +306,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
           ...(durationSeconds !== undefined ? { durationSeconds } : {}),
           count: 1,
           channelId,
+          telemetry: { ...dispatchTelemetry, durationMs: seedElapsedMs() },
           receipt: {
             object: "audio.speech",
             status: "succeeded",
@@ -338,6 +347,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
           ...(actualDuration !== undefined ? { durationSeconds: actualDuration } : {}),
           count: 1,
           channelId,
+          telemetry: { ...dispatchTelemetry, durationMs: seedElapsedMs() },
           receipt: {
             object: "audio.speech",
             status: "succeeded",
@@ -380,6 +390,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
         sealedTask,
         nextCheckAt: new Date(Date.now() + 30_000),
         reconcileReason: null,
+        telemetry: dispatchTelemetry,
       });
       const rawStatus = typeof parsed.status === "string" && parsed.status.trim()
         ? parsed.status.trim()

@@ -83,6 +83,7 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
         ? { specification: { resolution: normalizedResolution } }
         : {}),
       ...(mediaType === "video" ? { requested: requestedMediaOf(body, normalizedResolution) } : {}),
+      telemetry: { stream: false, requestPath: upstreamSubmitPath },
     });
     if (hold.duplicate) {
       const view = billing.viewUsage(hold.usage);
@@ -226,6 +227,7 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
       sealedTask,
       nextCheckAt: new Date(Date.now() + 30_000),
       reconcileReason: null,
+      telemetry: dispatched.telemetry,
     });
     if (!bound) {
       console.error("上游已受理但用量已结束，未绑定任务", { usageId: hold.usageId, requestId, channelId, modelId, upstreamTaskId });

@@ -54,6 +54,7 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
       // 向量没有输出：只预留 1 个输出 token（0 会回退到模型的默认输出上限）。
       maxTokens: 1,
       count: 1,
+      telemetry: { stream: false, requestPath: "/v1/embeddings" },
     });
     if (hold.duplicate) {
       respondDuplicateUsage(res, hold.usage);
@@ -82,14 +83,16 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
       throw error;
     }
 
-    const { response, channelId } = dispatched;
+    const { response, channelId, startedAt, telemetry: dispatchTelemetry } = dispatched;
+    const elapsedMs = () => Math.max(1, Math.round(performance.now() - startedAt));
     if (!response.ok) {
       const rejection = await readUpstreamRejection(response);
       const rejected = rejection.noCharge === true && response.status !== 409 && rejection.code !== "idempotency_key_reused";
       console.warn("向量请求被上游拒绝", { requestId, channelId, modelId, tenant: claims.tenant, ...rejection });
+      const failTelemetry = { ...dispatchTelemetry, durationMs: elapsedMs() };
       await (rejected
-        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId })
-        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx"));
+        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId, telemetry: failTelemetry })
+        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx", failTelemetry));
       throw upstreamResponseError(response.status, "上游拒绝了本次向量请求", response.headers.get("retry-after"));
     }
 
@@ -105,6 +108,7 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
         state: "succeeded",
         ...(usage ? { inputTokens: usage.prompt_tokens, outputTokens: 0 } : {}),
         channelId,
+        telemetry: { ...dispatchTelemetry, durationMs: elapsedMs() },
         receipt: { object: "embedding.summary", model: modelId, count: inputs.length, dimensions: result.dimensions, ...(usage ? { usage } : {}) },
       });
       res.json({
@@ -114,7 +118,7 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
         ...(usage ? { usage } : {}),
       });
     } catch (error) {
-      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid");
+      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid", { ...dispatchTelemetry, durationMs: elapsedMs() });
       if ((error as { status?: number })?.status) throw error;
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502 });
     }

@@ -148,6 +148,29 @@ export type RequestedMedia = { resolution?: string; inputMedia: ("image" | "vide
 
 export type UnknownUsageDecision = "release" | "charge";
 
+export type UsageTelemetryPricing = {
+  quotaType: 0 | 1;
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  callPrice?: number;
+  billingExpr?: string;
+};
+
+export type UsageTelemetry = {
+  stream?: boolean;
+  requestPath?: string;
+  reasoningEffort?: string;
+  firstTokenMs?: number;
+  durationMs?: number;
+  upstreamOrigin?: string;
+  groupId?: string;
+  billingGroupLabel?: string;
+  groupRatio?: number;
+  pricing?: UsageTelemetryPricing;
+};
+
 export type UsageRecord = {
   id: string;
   userId: string;
@@ -168,6 +191,7 @@ export type UsageRecord = {
   sealedReceipt: string | null;
   nextCheckAt: Date | null;
   reconcileReason: string | null;
+  telemetry?: UsageTelemetry | null;
   createdAt: Date;
   updatedAt: Date;
   reconcileVersion?: string;
@@ -418,5 +442,6 @@ export type SettleRequestInput = {
   reconcileVersion?: string;
   forceChargeHeld?: boolean;
   requireDecision?: "release" | "charge";
+  telemetry?: UsageTelemetry;
   onLockedBefore?: (snapshot: { state: string; reconcileReason: string | null; heldPoints: string }) => void;
 };

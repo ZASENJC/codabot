@@ -1,7 +1,7 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { createSafeOutboundFetch, isPrivateOrReservedIp } from "@coda/identity/oidc";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
-import type { PriceRoutingSnapshot, PriceSnapshot } from "@coda/billing";
+import type { PriceRoutingSnapshot, PriceSnapshot, UsageTelemetry } from "@coda/billing";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import { assertHttpsOrLoopbackOrigin } from "@coda/server-kit/net";
 import type { SealedGatewayTask } from "./schemas";
@@ -76,8 +76,44 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
 
   type SyncUnknownReason = "sync_dispatch_unknown" | "sync_upstream_5xx" | "sync_stream_incomplete" | "sync_response_invalid";
 
-  async function settleSyncUnknown(claims: OidcAccessTokenClaims, requestId: string, channelId: string | null, reason: SyncUnknownReason) {
-    await billing.settleRequest({ userId: claims.sub, requestId, state: "unknown", channelId, reconcileReason: reason, nextCheckAt: null });
+  async function settleSyncUnknown(
+    claims: OidcAccessTokenClaims,
+    requestId: string,
+    channelId: string | null,
+    reason: SyncUnknownReason,
+    telemetry?: UsageTelemetry,
+  ) {
+    await billing.settleRequest({ userId: claims.sub, requestId, state: "unknown", channelId, reconcileReason: reason, nextCheckAt: null, ...(telemetry ? { telemetry } : {}) });
+  }
+
+  function buildDispatchTelemetry(
+    path: string,
+    rawBody: unknown,
+    upstreamOrigin: string,
+    siteTarget?: Awaited<ReturnType<typeof resolveSiteTarget>>,
+  ): UsageTelemetry {
+    const bodyObj = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? (rawBody as Record<string, unknown>) : undefined;
+    const rawEffort = typeof bodyObj?.reasoning_effort === "string" ? bodyObj.reasoning_effort.trim().slice(0, 32) : "";
+    const sitePricing = siteTarget?.modelMetadata?.pricing;
+    return {
+      requestPath: path,
+      stream: bodyObj?.stream === true,
+      ...(rawEffort ? { reasoningEffort: rawEffort } : {}),
+      upstreamOrigin,
+      ...(siteTarget?.modelMetadata?.group ? { groupId: siteTarget.modelMetadata.group } : {}),
+      ...(typeof sitePricing?.groupRatio === "number" && Number.isFinite(sitePricing.groupRatio) ? { groupRatio: sitePricing.groupRatio } : {}),
+      ...(sitePricing ? {
+        pricing: {
+          quotaType: sitePricing.quotaType,
+          ...(sitePricing.tokenPrices?.input !== undefined ? { input: sitePricing.tokenPrices.input } : {}),
+          ...(sitePricing.tokenPrices?.output !== undefined ? { output: sitePricing.tokenPrices.output } : {}),
+          ...(sitePricing.tokenPrices?.cacheRead !== undefined ? { cacheRead: sitePricing.tokenPrices.cacheRead } : {}),
+          ...(sitePricing.tokenPrices?.cacheWrite !== undefined ? { cacheWrite: sitePricing.tokenPrices.cacheWrite } : {}),
+          ...(sitePricing.callPrice !== undefined ? { callPrice: sitePricing.callPrice } : {}),
+          ...(sitePricing.effectiveExpr || sitePricing.billingExpr ? { billingExpr: sitePricing.effectiveExpr ?? sitePricing.billingExpr } : {}),
+        },
+      } : {}),
+    };
   }
 
   async function dispatchUpstream(input: {
@@ -101,6 +137,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     downloadOrigins: string[];
     channelApiKey?: string;
     siteTarget?: Awaited<ReturnType<typeof resolveSiteTarget>>;
+    startedAt: number;
+    telemetry: UsageTelemetry;
   }> {
     // 上游按渠道账号而非 SSO 用户划分幂等键：只用每次预扣唯一的 usageId，不透传客户端可控的 requestId，避免不同用户相同 requestId 时重放到别人的任务。
     const idempotencyHeaders: Record<string, string> = input.requestId
@@ -140,6 +178,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         && (input.body as Record<string, unknown>).model === input.modelId
         ? { ...(input.body as Record<string, unknown>), model: target.upstreamModelId }
         : input.body;
+      const startedAt = performance.now();
+      const telemetry = buildDispatchTelemetry(input.path, body, target.origin, target);
       let response: Response;
       try {
         response = await fetchWithBreaker(breakerKey, () => safeFetch(`${target.origin}${input.path}`, {
@@ -166,6 +206,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         upstreamOrigin: target.origin,
         downloadOrigins: target.downloadOrigins,
         siteTarget: target,
+        startedAt,
+        telemetry,
       };
     }
 
@@ -351,6 +393,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     }
 
     const safeFetch = createSafeOutboundFetch([originUrl.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
+    const startedAt = performance.now();
+    const telemetry = buildDispatchTelemetry(input.path, input.body, originUrl.origin);
     let response: Response;
     try {
       response = await fetchWithBreaker(breakerKey, () => safeFetch(`${originUrl.origin}${input.path}`, {
@@ -378,6 +422,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       upstreamOrigin: originUrl.origin,
       downloadOrigins: channelOrigins,
       channelApiKey: apiKey,
+      startedAt,
+      telemetry,
     };
   }
 

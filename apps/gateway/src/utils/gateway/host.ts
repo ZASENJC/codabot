@@ -1,7 +1,7 @@
 import type { SQL } from "bun";
 import type { OidcAccessTokenClaims, OidcTokenAudience } from "@coda/identity/oidc";
 import type { IdentitySession, SiteEntitlement, SiteId, TenantId } from "@coda/identity/types";
-import type { ModelPriceRecord, PriceSnapshot, PublicUsageView, RequestedMedia, SettleRequestInput, UsageRecord } from "@coda/billing";
+import type { ModelPriceRecord, PriceSnapshot, PublicUsageView, RequestedMedia, SettleRequestInput, UsageRecord, UsageTelemetry } from "@coda/billing";
 
 // 网关只通过这份接口使用 SSO 的数据库、身份、令牌与积分账本；网关进程启动时用 @coda/sso-data 按结构组装，类型检查保证两边一致。
 
@@ -42,6 +42,7 @@ export type HoldRequestInput = {
   count?: number;
   specification?: { size?: string; quality?: string; resolution?: string };
   requested?: RequestedMedia;
+  telemetry?: UsageTelemetry;
 };
 
 export type HoldRequestResult =
@@ -79,6 +80,7 @@ export interface GatewayBilling {
     sealedTask: string;
     nextCheckAt?: Date | null;
     reconcileReason?: string | null;
+    telemetry?: UsageTelemetry;
   }): Promise<boolean>;
   setReconciliation(input: { userId: string; usageId: string; reason: string | null; nextCheckAt: Date | null; reconcileVersion?: string }): Promise<void>;
   renewTaskCredential(input: {

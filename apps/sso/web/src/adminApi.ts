@@ -261,6 +261,30 @@ export type SsoAdminOrderItem = {
   updatedAt: string;
 };
 
+export type SsoAdminUsagePricingTier = {
+  name: string;
+  matched: boolean;
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+};
+
+export type SsoAdminUsagePricing = {
+  mode: "dynamic" | "tokens" | "perCall" | "perSecond" | "site";
+  matchedTier: string | null;
+  inputPer1m: number | null;
+  outputPer1m: number | null;
+  cacheReadPer1m: number | null;
+  cacheWritePer1m: number | null;
+  callPrice: number | null;
+  requestedCount: number | null;
+  heldPoints: string | null;
+  holdState: "held" | "settled" | "released" | null;
+  timeBased: boolean;
+  tiers: SsoAdminUsagePricingTier[];
+};
+
 export type SsoAdminUsageItem = {
   id: string;
   userId: string;
@@ -269,12 +293,29 @@ export type SsoAdminUsageItem = {
   modelId: string;
   mediaType: string;
   channelId: string | null;
+  channelName: string | null;
+  upstreamOrigin: string | null;
+  user: {
+    username: string | null;
+    displayName: string | null;
+    email: string | null;
+    subject: string | null;
+  };
+  groupLabel: string | null;
+  upstreamGroup: string | null;
+  groupRatio: number | null;
+  stream: boolean | null;
+  requestPath: string;
+  reasoningEffort: string | null;
+  firstTokenMs: number | null;
+  durationMs: number | null;
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
   cacheCreationTokens: number;
   pointsCharged: string;
   platformSubsidyPoints: string;
+  pricing: SsoAdminUsagePricing;
   state: string;
   reconcileReason: string | null;
   resolvable: boolean;
