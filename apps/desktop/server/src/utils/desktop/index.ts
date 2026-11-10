@@ -186,13 +186,13 @@ export async function getDesktopUpdate(req: Request): Promise<updateSnapshot> {
   };
 }
 
-export async function checkDesktopUpdate(req: Request): Promise<void> {
+export async function checkDesktopUpdate(req: Request, silent = false): Promise<void> {
   const { updater } = getDesktopRuntime(req);
   const state = getDesktopState(req);
   if (state.checkingUpdate || state.downloadingUpdate || state.applyingUpdate)
     throw Object.assign(new Error("更新操作正在执行，请稍后再试。"), { status: 409 });
   state.checkingUpdate = true;
-  state.updateError = "";
+  if (!silent) state.updateError = "";
   const source = getUpdateSource();
   state.checkedSource = undefined;
   state.release = undefined;
@@ -205,14 +205,15 @@ export async function checkDesktopUpdate(req: Request): Promise<void> {
       try {
         state.release = await checkSource(updater, state, url);
         state.checkedSource = source.key;
+        state.updateError = "";
         return;
       } catch (error) {
         errors.push(source.urls.length > 1 ? sourceError(url, error) : error instanceof Error ? error.message : String(error));
       }
     }
-    state.updateError = errors.join("；");
+    if (!silent) state.updateError = errors.join("；");
   } catch (error) {
-    state.updateError = error instanceof Error ? error.message : String(error);
+    if (!silent) state.updateError = error instanceof Error ? error.message : String(error);
   } finally {
     state.checkingUpdate = false;
   }

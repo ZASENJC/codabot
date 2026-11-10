@@ -128,7 +128,7 @@ export const sitePricingSchema = z.object({
   currency: z.string().max(32).optional(),
 });
 
-// SSO 会为站点模型追加桌面端不使用的字段（如 groupLabel、groupRatios），按 zod 默认丢弃，避免整份模型列表被判为无效。
+// SSO 会为站点模型追加桌面端不使用的字段（如 groupRatios），按 zod 默认丢弃，避免整份模型列表被判为无效。
 export const siteModelMetadataSchema = z.object({
   category: z.string().max(128).optional(),
   categoryOrder: z.number().optional(),

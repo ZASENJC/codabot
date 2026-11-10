@@ -40,7 +40,7 @@ export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
 export { createWorkbenchBridge, finishWorkbenchCall } from "@/utils/bot/workbench";
-export { applyBotPersona, resolveCharacterCardFile } from "@/utils/bot/collab";
+export { applyBotPersona, expandTildeDirectory, resolveCharacterCardFile } from "@/utils/bot/collab";
 export * from "@/utils/bot/registry";
 export { ensureQqThread, removeGroupThreads } from "@/utils/bot/groupThread";
 export { cleanExpiredBotTmp, confirmGroupImageIsSticker, inspectImageBytes, isStickerByProtocolFormat, saveClassifiedQqImage, tmpRetentionMs, type QqImageHint } from "@/utils/bot/qqMedia";
@@ -138,8 +138,20 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const [{ bot, bots }, persona, { storeId, directory: botDirectory }] = await Promise.all([
     findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file),
   ]);
+  let configuredWorkspace: string | undefined = bot.workspace;
+  let currentWorkspace: string | undefined;
+  let workspaceMissing = false;
+  if (configuredWorkspace) {
+    const resolved = await options.resolveDirectory(configuredWorkspace).catch(() => undefined);
+    if (resolved) {
+      currentWorkspace = resolved;
+      configuredWorkspace = resolved;
+    } else {
+      workspaceMissing = true;
+    }
+  }
   const wrapTools = (items: import("@earendil-works/pi-coding-agent").ToolDefinition[]) =>
-    reviewTools(toolsForSender(items, appOwner), options.question, intent).map((tool): import("@earendil-works/pi-coding-agent").ToolDefinition => {
+    reviewTools(toolsForSender(items, appOwner), options.question, intent, () => currentWorkspace).map((tool): import("@earendil-works/pi-coding-agent").ToolDefinition => {
       if (tool.name !== "qqOfficial" && tool.name !== "qqOnebot") return tool;
       return {
         ...tool,
@@ -161,6 +173,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     modelId: options.modelId,
     thinkingLevel: options.thinkingLevel,
     localClient: options.localClient,
+    botWorkspace: () => currentWorkspace,
     callDocument: workbench ? (directory, name, args, signal) => callWorkbench(workbench, directory, name, args, signal) : undefined,
     wrapTeamTools: items => wrapTools(items.filter(isToolAllowed)),
   });
@@ -197,12 +210,12 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const allowedSkills = () => boundPlugins ? new Set(boundPlugins.skills) : undefined;
   const tools = [
     ...plugins,
-    createShellTool(botDirectory),
+    createShellTool(() => currentWorkspace ?? botDirectory),
     createOtherMemoryTool(),
     ...createHarnessTools(options),
     ...(workbench ? [createWorkbenchTool(workbench)] : []),
     ...createCollabTools({
-      home, self: bot, modelId: options.modelId, localClient: options.localClient, depth,
+      home, self: bot, modelId: options.modelId, localClient: options.localClient, resolveDirectory: options.resolveDirectory, depth,
       runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, { ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal }, onEvent),
       onPluginsChange: async (next, activeToolPlugins) => {
         boundPlugins = next;
@@ -217,6 +230,12 @@ export async function createBotProfile(home: string, file: string, options: BotR
       onPersonaChange: async next => {
         currentName = next.name;
         currentPersona = next.persona;
+        await reloadSession?.();
+      },
+      onWorkspaceChange: async next => {
+        currentWorkspace = next;
+        configuredWorkspace = next;
+        workspaceMissing = false;
         await reloadSession?.();
       },
     }),
@@ -254,7 +273,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
             }
           : undefined
       : undefined,
-    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: currentName, storeId, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
+    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。

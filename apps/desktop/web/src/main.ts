@@ -19,7 +19,7 @@ import "@/lib/mobile";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
 import { registerAnonymousData } from "@/lib/anonymousData";
 import { loadSettings, refreshAiModels, settingsStorage } from "@/stores/settings";
-import { checkDesktopUpdate } from "@/stores/desktopUpdate";
+import { startDesktopUpdateAutoCheck } from "@/stores/desktopUpdate";
 import { registerLanguage } from "@/lib/i18n";
 import { locale, translate } from "@coda/i18n/vue";
 import { isWeb } from "@/lib/host";
@@ -90,8 +90,8 @@ async function bootWeb() {
     await new Promise<void>((resolve) => window.addEventListener("load", () => resolve(), { once: true }));
   }
   await notifyDesktopReady();
-  // ACT: 桌面启动后只静默检查一次；失败留待用户手动重试，不阻塞启动或自动下载。
-  if (!isRemoteConnection) void checkDesktopUpdate(true).catch(() => {});
+  // ACT: 桌面启动后静默检查并开启运行期定时与聚焦复查；失败留待后续自动或手动重试，不阻塞启动或自动下载。
+  if (!isRemoteConnection) app.onUnmount(startDesktopUpdateAutoCheck());
 }).catch(async (error) => {
   console.error("页面初始化失败：", error);
   if (isMounted) app.unmount();

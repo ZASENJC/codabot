@@ -65,7 +65,12 @@ async function chooseModel(
 // 自动模式下规则要问的，先按主人本轮原话复核，主人已经明确要求的直接执行；其余在对话里弹出授权卡，主人允许后才执行。
 // 转达与例行任务没有提问通道，需要授权又没通过复核的操作直接拒绝，由 bot 在回复里请主人确认。
 // 每次回复创建一次工具集：“本轮都允许”只记在这里，按工具与审查原因区分，回复结束即失效。
-export function reviewTools(tools: ToolDefinition[], question?: QuestionContext, intent?: OwnerIntent): ToolDefinition[] {
+export function reviewTools(
+  tools: ToolDefinition[],
+  question?: QuestionContext,
+  intent?: OwnerIntent,
+  getWorkspace?: () => string | undefined,
+): ToolDefinition[] {
   const allowedThisTurn = new Set<string>();
   // 本轮主人在模型选择卡上为每种生成选定的模型：同一模型的同类生成不再弹卡。
   const chosenModels = new Map<string, string>();
@@ -99,7 +104,10 @@ export function reviewTools(tools: ToolDefinition[], question?: QuestionContext,
         }
       }
       const mode = botPermissionMode();
-      const review = reviewToolCall(tool.name, params, mode, { isReadOnlyAppOperation: u.mcpOperations.isReadOnlyAppOperation });
+      const review = reviewToolCall(tool.name, params, mode, {
+        isReadOnlyAppOperation: u.mcpOperations.isReadOnlyAppOperation,
+        workspace: getWorkspace?.(),
+      });
       if (!review.allow && review.blocked) throw new Error(`「${tool.label || tool.name}」${review.reason}。不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。`);
       const key = review.allow ? "" : `${tool.name}\n${review.reason}`;
       if (!review.allow && !allowedThisTurn.has(key)) {

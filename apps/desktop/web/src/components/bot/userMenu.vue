@@ -88,7 +88,7 @@
               <icon-chevron-right class="rowArrow" :size="16" aria-hidden="true" />
             </button>
             <div v-if="flyout.includes('community')" class="flyout qrFlyout">
-              <img class="communityQr" :src="qqCommunityQr" width="1284" height="2289" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
+              <img class="communityQr" :src="qqCommunityQr" width="597" height="685" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
             </div>
           </div>
           <a class="menuRow" :href="docsUrl" target="_blank" rel="noopener noreferrer" @click="open = false">

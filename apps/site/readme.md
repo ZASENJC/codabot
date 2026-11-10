@@ -1,9 +1,9 @@
 # Coda Bot 官网
 
-`https://codabot.app` 的静态官网。没有运行时依赖，用 Bun 打包，部署为只含静态资源的 Cloudflare Worker。视觉依据是 [设计规范](../../docs/designSystem.md) §11.9。
+`https://codabot.app` 的官网。页面是静态资源（Bun 打包，没有运行时依赖），部署为 Cloudflare Worker：Worker 只处理下载相关的两个路径，其余请求直接由 Assets 返回。视觉依据是 [设计规范](../../docs/designSystem.md) §11.9。
 
 ```sh
-bun run dev        # 构建后用 wrangler 在 http://127.0.0.1:5191 预览，响应头与线上一致
+bun run dev        # 构建后用 wrangler 在 http://127.0.0.1:5191 预览，响应头与线上一致；R2 直接读线上桶（需要 wrangler 登录）
 bun run build      # 输出到 dist/
 bun run deploy     # 构建并部署到 codabot.app
 bun run typecheck  # 需要先在仓库根目录 bun install
@@ -14,17 +14,33 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 | 位置 | 内容 |
 | --- | --- |
 | `src/index.html`、`src/404.html` | 页面。所有文案都在这里和 `src/scripts/scenarios.ts` |
+| `src/worker.ts` | 下载接口：`GET /api/latest` 返回各平台最新安装包，`GET /download/<平台>` 302 到 `dl.codabot.app` 上的最新安装包 |
 | `src/styles/` | `tokens.css` 是设计 token 的副本，其余按页面分区 |
-| `src/scripts/` | `chat.ts` Coda 对话演示，`canvas.ts` Work 画布，`main.ts` 字符潮汐、进入动效与模式跳转 |
-| `src/vendor/glyphTide.js` | 字符潮汐，复制自 `apps/desktop/web/src/pages/hello/` |
-| `src/images/` | 头像与画布示例图。默认 Coda 头像 `avatars/codaAvatar.svg` 复制自 `apps/desktop/web/src/assets/codaAvatar.svg`，眼睛位置取 `components/bot/avatarFaces.ts`，产品换头像时一并同步。示例图是 AI 生成的示意，不是产品产物 |
-| `public/` | 原样复制到站点根目录：`_headers`、`robots.txt`、`sitemap.xml`、`ogImage.png`、`thirdPartyNotices.txt` |
+| `src/scripts/` | `downloads.ts` 填入版本并把访客的设备排在第一位，`chat.ts` Coda 对话演示，`canvas.ts` Work 画布，`main.ts` 字符潮汐与复制按钮 |
+| `src/vendor/glyphTide.js` | 字符潮汐，复制自 `apps/desktop/web/src/pages/hello/`。官网版多 `figure`、`figureRamp`、`figurePeak`、`figureHover` 选项：把首屏线稿采样成字符画并入潮汐，平时随潮汐变换，鼠标附近换回固定字符；图不显示（窄屏与触屏）时不画（标注 `Coda Bot：` 的几处），同步产品版时保留这些改动 |
+| `src/logoMark.svg`、`favicon.svg`、`appleTouchIcon.png` | 品牌标志，复制自 `brand/logo/`（首屏的字符画就是从 `logoMark.svg` 采样的，要求白色剖影 + 黑色线条）。品牌换图时一并替换 |
+| `src/images/avatars/` | Coda 形象头像，复制自 `apps/desktop/web/src/assets/codaAvatar.svg` 与 `assets/avatars/`；眼睛位置写在 `index.html` 里，取自 `components/bot/avatarFaces.ts`。产品换头像时一并同步 |
+| `src/images/qqGroupQr.svg` | QQ 交流群二维码，内容是加群链接 `https://qm.qq.com/q/mMk1tXZAcw`（从产品里的 `qqCommunity.png` 解码后重新生成，不带旧品牌）。群号 1131025199 |
+| `src/images/sample*.webp` | 画布示例图，AI 生成的示意，不是产品产物 |
+| `public/` | 原样复制到站点根目录：`_headers`、`robots.txt`、`sitemap.xml`、`ogImage.png`（复制自 `brand/logo/web/`）、`thirdPartyNotices.txt` |
 
 `www.codabot.app` 与根域名提供相同内容，页面声明根域名为 canonical。
 
+## 下载链路
+
+页面不写死版本号。Worker 绑定桌面更新主源 R2 桶 `coda-updates`（只读），每次请求现读：
+
+- **Mac、Windows、Linux**：读 `desktop/stable-<平台>-update.json` 的版本，再按 `apps/desktop/shell/scripts/releaseShared.ts` 的安装包命名拼出文件名。
+- **Android**：没有更新清单，列出 `desktop/coda-*-android-arm64.apk` 取最高版本（排序与发布脚本一致：dev < alpha < beta < rc < 正式版）。
+- 安装包必须真的在桶里才给出；某平台没有时接口不含该平台，页面显示“暂未发布”并藏起按钮。
+- 页面拿不到 `/api/latest` 时，按钮仍指向 `/download/<平台>`，由 Worker 当场重定向。
+
+`publishRelease.ts` 发布后官网自动指向新版本（`/api/latest` 缓存 60 秒），不需要重新部署官网。改变安装包命名或新增平台时，同步 `src/worker.ts` 的平台表。
+
 ## 改内容时
 
-- 产品能力以 `docs/botMode.md` 与 `README.md` 为准，只写已实现的。平台状态不得写得比 README 更乐观（开发规范：不把未验证的平台写成已通过）。
-- 安装包公开后，把 `src/index.html` 下载区里对应行的“即将开放”换成下载按钮，并同步改写该行的验收说明。
+- 页面面向不懂技术的用户：用“积木”“工作区”这类日常说法，不写 MCP、底层协议和内部模块名。
+- 产品能力以 `docs/botMode.md` 与 `README.md` 为准，只写已实现的。平台状态不得写得比 README 更乐观，系统版本要求只写验证过的。
+- 下载区“第一次打开”的说明对应内测版现状：macOS 包为 ad-hoc 签名、未公证，Windows 安装包没有数字签名。做了 Developer ID 签名公证或 Windows 签名后，删掉对应说明和常见问题里的那一条。
 - 工具行与授权卡的文案对齐 `botToolLabels.ts` 和 `utils/bot/review.ts`，产品改了这边跟着改。
 - 改 token 时按规范 §15.4 同步 `src/styles/tokens.css`。

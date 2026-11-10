@@ -1,7 +1,9 @@
-// Coda Bot 官网：只含静态资源的 Worker。部署：在本目录执行 `bun run deploy`。
+// Coda Bot 官网：静态资源 + 一个读 R2 的小 Worker（src/worker.ts）。部署：在本目录执行 `bun run deploy`。
+// 只有 /api/* 与 /download/* 进 Worker，其余请求直接由 Assets 返回，不消耗 Worker 调用。
 {
   "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
   "name": "coda-site",
+  "main": "src/worker.ts",
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
   "preview_urls": false,
@@ -11,7 +13,11 @@
   ],
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "404-page"
-  }
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/api/*", "/download/*"]
+  },
+  // 桌面更新主源，与 publishRelease.ts 上传的是同一个桶；Worker 只读。remote 只影响 `wrangler dev`：本地预览直接读线上桶。
+  "r2_buckets": [{ "binding": "UPDATES", "bucket_name": "coda-updates", "remote": true }]
 }

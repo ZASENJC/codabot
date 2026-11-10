@@ -128,7 +128,6 @@ export type SiteModelMetadata = {
   category?: string;
   categoryOrder?: number;
   group?: string;
-  groupLabel?: string;
   groups?: string[];
   groupRatios?: Record<string, number>;
   subscriptionOnly?: boolean;

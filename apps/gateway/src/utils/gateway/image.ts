@@ -50,6 +50,7 @@ export function createImage(ctx: GatewayContext, { authenticateRequest, validate
         ...(body.size !== undefined ? { size: body.size } : {}),
         ...(body.quality !== undefined ? { quality: body.quality } : {}),
       },
+      telemetry: { stream: false, requestPath: "/v1/images/generations" },
     });
     if (hold.duplicate) {
       respondDuplicateUsage(res, hold.usage);
@@ -82,14 +83,16 @@ export function createImage(ctx: GatewayContext, { authenticateRequest, validate
       throw error;
     }
 
-    const { response, channelId, downloadOrigins } = dispatched;
+    const { response, channelId, downloadOrigins, startedAt, telemetry: dispatchTelemetry } = dispatched;
+    const elapsedMs = () => Math.max(1, Math.round(performance.now() - startedAt));
     if (!response.ok) {
       const rejection = await readUpstreamRejection(response);
       const rejected = rejection.noCharge === true && response.status !== 409 && rejection.code !== "idempotency_key_reused";
       console.warn("同步请求被上游拒绝", { requestId, channelId, modelId, tenant: claims.tenant, ...rejection });
+      const failTelemetry = { ...dispatchTelemetry, durationMs: elapsedMs() };
       await (rejected
-        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId })
-        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx"));
+        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId, telemetry: failTelemetry })
+        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx", failTelemetry));
       throw upstreamResponseError(response.status, "上游拒绝了图片生成请求", response.headers.get("retry-after"));
     }
 
@@ -156,11 +159,12 @@ export function createImage(ctx: GatewayContext, { authenticateRequest, validate
         state: "succeeded",
         count: deliveredItems.length,
         channelId,
+        telemetry: { ...dispatchTelemetry, durationMs: elapsedMs() },
         receipt: imageReceipt,
       });
       res.json({ created, data: sanitizedItems });
     } catch (error) {
-      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid");
+      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid", { ...dispatchTelemetry, durationMs: elapsedMs() });
       if ((error as { status?: number })?.status) throw error;
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502, code: error instanceof SyntaxError ? "invalid_image_json" : "image_response_failed" });
     }

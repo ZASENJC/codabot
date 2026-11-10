@@ -3,7 +3,7 @@ import type { TenantId } from "@coda/identity/oidc";
 import {
   calculatePointsFromSnapshot, formatQuotaToPoints, isValidCallCount, isValidDurationSeconds, isValidTokenCount, safeTokenCount,
   scaleExactDecimalRate, type ExactPricingSnapshot, type ModelPriceRecord, type PriceRoutingSnapshot, type PriceSnapshot,
-  type PublicUsageView, type RequestedMedia, type SettleRequestInput, type UnknownUsageDecision, type UsageRecord,
+  type PublicUsageView, type RequestedMedia, type SettleRequestInput, type UnknownUsageDecision, type UsageRecord, type UsageTelemetry,
 } from "@coda/billing";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import type { SsoDatabase } from "./database";
@@ -40,6 +40,12 @@ export function createSsoBilling(database: SsoDatabase) {
   function unsealReceipt(usage: UsageRecord): unknown {
     if (!usage.sealedReceipt) return null;
     return unseal(usage.sealedReceipt, `usageReceipt:${usage.id}:${usage.userId}`);
+  }
+
+  function cleanTelemetry(telemetry: UsageTelemetry | undefined): UsageTelemetry | null {
+    if (!telemetry) return null;
+    const entries = Object.entries(telemetry).filter(([, value]) => value !== undefined);
+    return entries.length > 0 ? (Object.fromEntries(entries) as UsageTelemetry) : null;
   }
 
   function viewUsage(usage: UsageRecord): PublicUsageView {
@@ -488,6 +494,7 @@ export function createSsoBilling(database: SsoDatabase) {
       resolution?: string;
     };
     requested?: RequestedMedia;
+    telemetry?: UsageTelemetry;
   }): Promise<
     | { duplicate: true; usage: UsageRecord }
     | { duplicate: false; usageId: string; heldPoints: bigint; effectiveMaxTokens: number; priceSnapshot: PriceSnapshot | null }
@@ -495,6 +502,7 @@ export function createSsoBilling(database: SsoDatabase) {
     if (!input.requestHash || typeof input.requestHash !== "string") {
       throw Object.assign(new Error("缺少有效的请求摘要"), { status: 400, code: "invalid_request" });
     }
+    const baseTelemetry = cleanTelemetry(input.telemetry);
 
     if (input.tenant !== "coda") {
       return sql.begin(async tx => {
@@ -508,8 +516,8 @@ export function createSsoBilling(database: SsoDatabase) {
         }
         const usageId = randomUUID();
         await tx`
-          INSERT INTO "usage" ("id", "userId", "tenant", "requestId", "requestHash", "modelId", "mediaType", "state")
-          VALUES (${usageId}::uuid, ${input.userId}::uuid, ${input.tenant}, ${input.requestId}, ${input.requestHash}, ${input.modelId}, ${input.mediaType}, 'running')
+          INSERT INTO "usage" ("id", "userId", "tenant", "requestId", "requestHash", "modelId", "mediaType", "state", "telemetry")
+          VALUES (${usageId}::uuid, ${input.userId}::uuid, ${input.tenant}, ${input.requestId}, ${input.requestHash}, ${input.modelId}, ${input.mediaType}, 'running', ${baseTelemetry}::jsonb)
         `;
         return {
           duplicate: false as const,
@@ -654,9 +662,19 @@ export function createSsoBilling(database: SsoDatabase) {
           )
         `;
       }
+      const initialTelemetry = cleanTelemetry({
+        ...input.telemetry,
+        ...(route?.billingGroupLabel ? { billingGroupLabel: route.billingGroupLabel } : {}),
+        ...(resolved.routing.upstreamGroupId ? { groupId: resolved.routing.upstreamGroupId } : {}),
+        groupRatio: exactPricing.groupRatio,
+        ...(resolved.routing.baseUrl ? { upstreamOrigin: resolved.routing.baseUrl } : {}),
+      });
       await tx`
-        INSERT INTO "usage" ("id", "userId", "tenant", "requestId", "requestHash", "modelId", "mediaType", "state")
-        VALUES (${usageId}::uuid, ${input.userId}::uuid, 'coda', ${input.requestId}, ${input.requestHash}, ${input.modelId}, ${input.mediaType}, 'running')
+        INSERT INTO "usage" ("id", "userId", "tenant", "requestId", "requestHash", "modelId", "mediaType", "channelId", "state", "telemetry")
+        VALUES (
+          ${usageId}::uuid, ${input.userId}::uuid, 'coda', ${input.requestId}, ${input.requestHash},
+          ${input.modelId}, ${input.mediaType}, ${resolved.routing.sourceChannelId}::uuid, 'running', ${initialTelemetry}::jsonb
+        )
       `;
       return { kind: "held" as const, usageId, heldPoints, effectiveMaxTokens, priceSnapshot: snapshot };
     });
@@ -744,6 +762,7 @@ export function createSsoBilling(database: SsoDatabase) {
     }
 
     const sealedReceipt = sealReceipt(usage.id, input.userId, input.receipt);
+    const unknownTelemetry = cleanTelemetry(input.telemetry);
 
     const markUnknown = async (reasonOverride?: string) => {
       const effectiveReason = input.reconcileReason !== undefined
@@ -760,6 +779,10 @@ export function createSsoBilling(database: SsoDatabase) {
             "sealedReceipt" = COALESCE(${sealedReceipt}, "sealedReceipt"),
             "reconcileReason" = ${effectiveReason},
             "nextCheckAt" = ${effectiveNextCheck},
+            "telemetry" = CASE
+              WHEN ${unknownTelemetry}::jsonb IS NULL THEN "telemetry"
+              ELSE COALESCE("telemetry", '{}'::jsonb) || ${unknownTelemetry}::jsonb
+            END,
             "updatedAt" = now()
         WHERE "id" = ${usage.id}::uuid
         RETURNING *
@@ -861,6 +884,13 @@ export function createSsoBilling(database: SsoDatabase) {
     const safeInTokens = input.inputTokens !== undefined ? input.inputTokens : usage.inputTokens;
     const safeOutTokens = input.outputTokens !== undefined ? input.outputTokens : usage.outputTokens;
     const terminalReason = input.reconcileReason !== undefined ? input.reconcileReason : null;
+    const fallbackDurationMs = input.telemetry?.durationMs === undefined && usage.telemetry?.durationMs === undefined
+      ? Math.max(1, Date.now() - new Date(usage.createdAt).getTime())
+      : undefined;
+    const finalTelemetry = cleanTelemetry({
+      ...input.telemetry,
+      ...(fallbackDurationMs !== undefined ? { durationMs: fallbackDurationMs } : {}),
+    });
     const updated = await tx`
       UPDATE "usage"
       SET "state" = ${input.state},
@@ -875,6 +905,10 @@ export function createSsoBilling(database: SsoDatabase) {
           "sealedReceipt" = COALESCE(${sealedReceipt}, "sealedReceipt"),
           "nextCheckAt" = NULL,
           "reconcileReason" = ${terminalReason},
+          "telemetry" = CASE
+            WHEN ${finalTelemetry}::jsonb IS NULL THEN "telemetry"
+            ELSE COALESCE("telemetry", '{}'::jsonb) || ${finalTelemetry}::jsonb
+          END,
           "updatedAt" = now()
       WHERE "id" = ${usage.id}::uuid
       RETURNING *
@@ -1001,9 +1035,11 @@ export function createSsoBilling(database: SsoDatabase) {
     sealedTask: string;
     nextCheckAt?: Date | null;
     reconcileReason?: string | null;
+    telemetry?: UsageTelemetry;
   }) {
     const nextCheckAt = input.nextCheckAt !== undefined ? input.nextCheckAt : new Date(Date.now() + 30_000);
     const reconcileReason = input.reconcileReason !== undefined ? input.reconcileReason : null;
+    const patchTelemetry = cleanTelemetry(input.telemetry);
     // 只绑定未结束的用量：已被人工释放或已结算的用量不能被迟到的提交响应改回待对账。
     const rows = await sql`
       UPDATE "usage"
@@ -1011,6 +1047,10 @@ export function createSsoBilling(database: SsoDatabase) {
           "sealedTask" = ${input.sealedTask},
           "nextCheckAt" = ${nextCheckAt},
           "reconcileReason" = ${reconcileReason},
+          "telemetry" = CASE
+            WHEN ${patchTelemetry}::jsonb IS NULL THEN "telemetry"
+            ELSE COALESCE("telemetry", '{}'::jsonb) || ${patchTelemetry}::jsonb
+          END,
           "updatedAt" = now()
       WHERE "id" = ${input.usageId}::uuid
         AND "userId" = ${input.userId}::uuid

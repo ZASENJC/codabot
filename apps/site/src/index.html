@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Coda Bot：面向个人的 AI 创作助手</title>
-  <meta name="description" content="和 Coda 对话，让它直接动手；或者进入 Work，在画布上用节点和 Agent 完成文本、图片、视频、音频与音乐创作。工程和记忆留在你自己的设备上。" />
+  <title>Coda Bot：和它说，或者自己来</title>
+  <meta name="description" content="Coda Bot 是装在你自己设备上的 AI 创作助手。聊天就能让它查资料、写文档、整理文件；想亲手做图、做视频、做音乐，就打开 Work 画布。支持 Mac、Windows、Linux 与 Android。" />
   <link rel="canonical" href="https://codabot.app/" />
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F7F8" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0D0D0F" />
@@ -12,16 +12,17 @@
   <meta property="og:site_name" content="Coda Bot" />
   <meta property="og:url" content="https://codabot.app/" />
   <meta property="og:title" content="Coda Bot：和它说，或者自己来。" />
-  <meta property="og:description" content="面向个人的 AI 创作助手。工程和记忆留在你自己的设备上。" />
+  <meta property="og:description" content="装在你自己设备上的 AI 创作助手。文件和记忆留在你这边。" />
   <meta property="og:image" content="https://codabot.app/ogImage.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./appleTouchIcon.png" />
   <link rel="stylesheet" href="./styles/main.css" />
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Coda Bot","url":"https://codabot.app/","applicationCategory":"ProductivityApplication","operatingSystem":"macOS, Windows, Android, Web","description":"面向个人的 AI 创作助手：与 Coda 对话，或在 Work 工作台用画布和 Agent 完成文本、图片、视频、音频与音乐创作。"}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Coda Bot","url":"https://codabot.app/","applicationCategory":"ProductivityApplication","operatingSystem":"macOS, Windows, Linux, Android, Web","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"description":"装在你自己设备上的 AI 创作助手：和 Coda 聊天让它动手，或在 Work 画布上完成文本、图片、视频、音频与音乐创作。"}</script>
   <script type="module" src="./scripts/main.ts"></script>
 </head>
 <body>
+  <svg class="srOnly" aria-hidden="true">
   <svg class="srOnly" aria-hidden="true">
     <symbol id="workMark" viewBox="0 0 24 24"><rect class="workTile" x="1" y="1" width="22" height="22" rx="6.5"/><polyline class="workLink" points="6.5,6.75 12,12 6.5,17.25"/><line class="workLink" x1="12.5" y1="17.25" x2="17.5" y2="17.25"/><circle class="workNode" cx="6.5" cy="6.75" r="1.75"/><circle class="workNode" cx="12" cy="12" r="1.75"/><circle class="workNode" cx="6.5" cy="17.25" r="1.75"/><circle class="workNode" cx="17.5" cy="17.25" r="1.75"/></symbol>
     <symbol id="iconSearch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
@@ -38,9 +39,6 @@
     <symbol id="iconPlus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l0 14"/><path d="M5 12l14 0"/></symbol>
     <symbol id="iconMinus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l14 0"/></symbol>
     <symbol id="iconSparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6"/></symbol>
-    <symbol id="iconDesktop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10"/><path d="M7 20h10"/><path d="M9 16v4"/><path d="M15 16v4"/></symbol>
-    <symbol id="iconMobile" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-14"/><path d="M11 4h2"/><path d="M12 17v.01"/></symbol>
-    <symbol id="iconDevices" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-10"/><path d="M18 8v-3a1 1 0 0 0 -1 -1h-13a1 1 0 0 0 -1 1v12a1 1 0 0 0 1 1h9"/><path d="M16 9h2"/></symbol>
     <symbol id="iconCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5l10 -10"/></symbol>
     <symbol id="iconX" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
     <symbol id="iconQuestionMark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8a3.5 3 0 0 1 3.5 -3h1a3.5 3 0 0 1 3.5 3a3 3 0 0 1 -2 3a3 4 0 0 0 -2 4"/><path d="M12 19l0 .01"/></symbol>
@@ -52,6 +50,10 @@
     <symbol id="iconMovie" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12"/><path d="M8 4l0 16"/><path d="M16 4l0 16"/><path d="M4 8l4 0"/><path d="M4 16l4 0"/><path d="M4 12l16 0"/><path d="M16 8l4 0"/><path d="M16 16l4 0"/></symbol>
     <symbol id="iconMusic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/><path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/><path d="M9 17v-13h10v13"/><path d="M9 8h10"/></symbol>
   </svg>
+    <symbol id="iconDownload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"/><path d="M7 11l5 5l5 -5"/><path d="M12 4l0 12"/></symbol>
+    <symbol id="iconCopy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/></symbol>
+    <symbol id="iconExternal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6"/><path d="M11 13l9 -9"/><path d="M15 4h5v5"/></symbol>
+  </svg>
 
   <a class="skipLink" href="#coda">跳到主要内容</a>
 
@@ -62,10 +64,10 @@
     </a>
     <div class="navEnd">
       <nav class="capsule navLinks" aria-label="页面导航">
-        <a href="#coda">Coda</a>
-        <a href="#work">Work</a>
-        <a href="#control">权限</a>
-        <a href="#relay">接力</a>
+        <a href="#coda">功能</a>
+        <a href="#trust">安全</a>
+        <a href="#faq">常见问题</a>
+        <a href="#community">交流群</a>
       </nav>
       <a class="button primary large navDownload" href="#download">下载</a>
     </div>
@@ -73,50 +75,36 @@
 
   <main id="top">
     <section class="hero" aria-labelledby="heroTitle">
-      
-      <h1 id="heroTitle" class="srOnly">Coda Bot：和它说，或者自己来。</h1>
-      <a class="half codaHalf" href="#coda" aria-label="Coda，全天候私人助理。和它说。">
-        <span class="halfContent">
-          <span class="codaFace heroMark" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>
-          <span class="heroWord" aria-hidden="true">和它说<em>。</em></span>
-          <span class="heroLabel"><strong>Coda</strong> 全天候私人助理</span>
-        </span>
-      </a>
-      <a class="half workHalf" href="#work" aria-label="Work，沉浸式个人工作台。自己来。">
-        <span class="halfContent">
-          <svg class="workMark heroMark" viewBox="0 0 24 24" aria-hidden="true"><use href="#workMark" /></svg>
-          <span class="heroWord" aria-hidden="true">自己来<em>。</em></span>
-          <span class="heroLabel"><strong>Work</strong> 沉浸式个人工作台</span>
-        </span>
-      </a>
-      <p class="heroNote">面向个人的 AI 创作助手，工程和记忆留在你自己的设备上</p>
+      <div class="heroCopy">
+        <h1 id="heroTitle"><span>和它说，</span><span>或者自己来<em>。</em></span></h1>
+        <p class="heroLead">Coda Bot 是装在你自己设备上的 AI 创作助手。聊天就能让它查资料、写文档、整理文件；想亲手做图、做视频、做音乐，就打开画布。</p>
+        <div class="heroActions">
+          <a class="button primary heroCta" href="#download" data-hero-download><svg class="icon" aria-hidden="true"><use href="#iconDownload" /></svg><span data-hero-label>下载 Coda Bot</span></a>
+          <a class="button secondary heroCta" href="https://web.codabot.app/"><svg class="icon" aria-hidden="true"><use href="#iconBrowser" /></svg>Web 轻量版</a>
+          <a class="button ghost heroCta" href="#coda">看看它能做什么</a>
+        </div>
+        <p class="heroMeta" data-hero-meta>内测版，支持 Mac、Windows、Linux 与 Android。</p>
+      </div>
+      <img class="heroFigure" src="./logoMark.svg" width="1169" height="1161" alt="Coda Bot 的形象：扎双马尾的少女，黑白线稿" fetchpriority="high" />
     </section>
 
     <section id="coda" class="modeSection" aria-labelledby="codaTitle">
-      <header class="sectionHead" data-reveal>
-        <div class="sectionHeadText">
-          <p class="eyebrow"><span class="codaFace" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>Coda</p>
-          <h2 id="codaTitle">和它说<em>。</em></h2>
-          <p class="lead">Coda 是你的助手，住在自己的工作区 <code>~/.coda</code> 里。问题直接回答，事情直接动手，不用先搭工程。</p>
-        </div>
-        <div class="modeJump">
-          <a class="button secondary large" href="#work" data-mode-jump>
-            <svg class="workMark jumpMark" viewBox="0 0 24 24" aria-hidden="true"><use href="#workMark" /></svg>切到 Work
-          </a>
-          <span>切过去不会打断这边的回复</span>
-        </div>
+      <header class="sectionHead">
+        <p class="modeName"><span class="codaFace" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>Coda</p>
+        <h2 id="codaTitle">聊着天，事情就办了<em>。</em></h2>
+        <p class="lead">Coda 是你的 AI 助手。说一句想做什么，它自己去查、去写、去整理。你可以建好几个 Coda，各管一摊，还能拉它们一起开会。</p>
       </header>
 
       <div class="codaStage" data-coda-stage>
-        <ul class="featureList" data-reveal>
-          <li><button type="button" class="featureItem" data-scenario="0"><strong>带着记忆来</strong><span>把 Claude Code、Codex、Gemini CLI 等 Agent 的记忆导入进来。只留你稳定的偏好和确认过的事实，所有 Coda 共用。</span></button></li>
-          <li><button type="button" class="featureItem" data-scenario="1"><strong>名字就是分工</strong><span>新建一个 Coda，起名“数据调研”，它就按这个角色做事。每个 Coda 有自己的对话，排成一手牌，点一下就切过去。</span></button></li>
-          <li><button type="button" class="featureItem" data-scenario="2"><strong>定时去看</strong><span>每天定时、指定时间一次，或每隔一段时间检查一次。持续监控只汇报新变化。任务在应用运行时执行，错过的下次启动补一次。</span></button></li>
-          <li><button type="button" class="featureItem" data-scenario="3"><strong>拉个群</strong><span>选 2 到 12 位 Coda 建群。主持判断该谁回应、按顺序交接；成员在群里只带群里的上下文，不串台。</span></button></li>
-          <li><button type="button" class="featureItem" data-scenario="4"><strong>有后果的事先问你</strong><span>默认的自动模式下，删文件、推送代码、连服务器这类操作，你这轮没明确要求就弹授权卡，由你决定。</span></button></li>
+        <ul class="featureList">
+          <li><button type="button" class="featureItem" data-scenario="0"><strong>查资料、做表格</strong><span>说清楚要什么，它自己搜网页、读来源，整理成文件放进工作区，每条都带出处。</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="1"><strong>记住你的习惯</strong><span>偏好说一次就够了。记忆所有 Coda 共用，换一个 Coda 也照样记得。</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="2"><strong>定时帮你盯着</strong><span>每天、每隔几小时去看一眼，只在有变化时告诉你。应用开着时执行，错过的下次启动补上。</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="3"><strong>拉几个 Coda 开会</strong><span>选 2 到 12 位 Coda 建群，主持安排谁先说、按顺序交接，各自只看群里的上下文。</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="4"><strong>有后果的事先问你</strong><span>删文件、连服务器这类操作，它会停下来弹出授权卡，等你点头。</span></button></li>
         </ul>
 
-        <div class="chatColumn" data-reveal>
+        <div class="chatColumn">
           <div class="chatViewport" role="log" aria-label="Coda 对话演示" aria-live="off">
             <div class="chatTrack" data-chat-track></div>
           </div>
@@ -132,29 +120,21 @@
           </div>
 
           <div class="cardBar" role="group" aria-label="切换 Coda" data-card-bar>
-            <button type="button" class="botCard" data-scenario="0" aria-label="Coda，带着记忆来"><span class="surface"></span><span class="portrait"><img src="./images/avatars/codaAvatar.webp" width="40" height="40" alt="" /></span><span class="cardName">Coda</span></button>
-            <button type="button" class="botCard" data-scenario="1" aria-label="数据调研，名字就是分工"><span class="surface"></span><span class="portrait"><img src="./images/avatars/skyBlueWavyHair.webp" width="40" height="40" alt="" /></span><span class="cardName">数据调研</span></button>
-            <button type="button" class="botCard" data-scenario="2" aria-label="竞品观察，定时去看"><span class="surface"></span><span class="portrait"><img src="./images/avatars/lavenderPonytail.webp" width="40" height="40" alt="" /></span><span class="cardName">竞品观察</span></button>
-            <button type="button" class="botCard" data-scenario="3" aria-label="发布小组（群聊），拉个群"><span class="surface"></span><span class="portraitGroup"><img src="./images/avatars/mintDoubleBuns.webp" width="24" height="24" alt="" data-member="文案" /><img src="./images/avatars/peachHimeCut.webp" width="24" height="24" alt="" data-member="排期" /><img src="./images/avatars/pinkShortHair.webp" width="24" height="24" alt="" data-member="校对" /></span><span class="cardName">发布小组</span></button>
-            <button type="button" class="botCard" data-scenario="4" aria-label="运维，有后果的事先问你"><span class="surface"></span><span class="portrait"><img src="./images/avatars/silverBlueCurlyHair.webp" width="40" height="40" alt="" /></span><span class="cardName">运维</span></button>
+            <button type="button" class="botCard" data-scenario="0" aria-label="Coda：查资料、做表格"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">Coda</span></button>
+            <button type="button" class="botCard" data-scenario="1" aria-label="写作：记住你的习惯"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/skyBlueWavyHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(89.1 225.1) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(158.9 234.9) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">写作</span></button>
+            <button type="button" class="botCard" data-scenario="2" aria-label="竞品观察：定时帮你盯着"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/lavenderPonytail.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(86.7 227.3) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(153.3 236.7) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">竞品观察</span></button>
+            <button type="button" class="botCard" data-scenario="3" aria-label="发布小组（群聊）：拉几个 Coda 开会"><span class="surface"></span><span class="faceGroup"><span class="codaFace" data-member="文案" aria-hidden="true"><img src="./images/avatars/mintDoubleBuns.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(88.2 237.2) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(156.8 246.8) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="排期" aria-hidden="true"><img src="./images/avatars/peachHimeCut.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(83.5 225.6) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(145.5 234.4) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="校对" aria-hidden="true"><img src="./images/avatars/pinkShortHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 235.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 244.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span></span><span class="cardName">发布小组</span></button>
+            <button type="button" class="botCard" data-scenario="4" aria-label="管家：有后果的事先问你"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/silverBlueCurlyHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(87.6 233.2) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(155.4 242.8) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">管家</span></button>
           </div>
         </div>
       </div>
     </section>
 
     <section id="work" class="modeSection workSection" aria-labelledby="workTitle">
-      <header class="sectionHead" data-reveal>
-        <div class="sectionHeadText">
-          <p class="eyebrow"><svg class="workMark" viewBox="0 0 24 24" aria-hidden="true"><use href="#workMark" /></svg>Work</p>
-          <h2 id="workTitle">自己来<em>。</em></h2>
-          <p class="lead">把文本、图片、视频、音频和音乐串在一张画布上。每个节点有永不复用的编号和自己的颜色，和内置 Agent 说 #4，它就知道是哪一个。</p>
-        </div>
-        <div class="modeJump">
-          <a class="button secondary large" href="#coda" data-mode-jump>
-            <span class="codaFace jumpMark" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>切回 Coda
-          </a>
-          <span>切回去不会打断这边的 Agent</span>
-        </div>
+      <header class="sectionHead">
+        <p class="modeName"><svg class="workMark" viewBox="0 0 24 24" aria-hidden="true"><use href="#workMark" /></svg>Work</p>
+        <h2 id="workTitle">想亲手做，就打开画布<em>。</em></h2>
+        <p class="lead">把文字、图片、视频、配音和音乐当成一块块积木连起来，点一下就按顺序生成。旁边的助手能替你加积木、改设置、剪辑合成。和 Coda 随时切换，两边互不打断。</p>
       </header>
 
       <div class="canvasStage" data-canvas-stage>
@@ -215,184 +195,215 @@
         <div class="canvasZoom" aria-hidden="true"><svg class="icon"><use href="#iconMinus" /></svg><span>100%</span><svg class="icon"><use href="#iconPlus" /></svg></div>
       </div>
 
-      <div class="workNotes" data-reveal>
+      <div class="workNotes">
         <div>
-          <h3>节点</h3>
-          <p>文本、图片与视频生成、语音与音乐创作。素材节点能九宫格切分、局部重绘、转文字、变速变调；还有逐帧拉片和 3D 导演台。</p>
-        </div>
-        <div>
-          <h3>内置 Agent</h3>
-          <p>替你加节点、连线、整理画布。还能联网搜索、读网页、操作浏览器、处理本地文件，用 FFmpeg 做本地媒体处理。</p>
+          <h3>图片、视频、声音都能做</h3>
+          <p>写脚本、生成图片和视频、配音、作曲。素材还能切成九宫格、局部重绘、转成文字、变速变调。</p>
         </div>
         <div>
-          <h3>扩展</h3>
-          <p>从本地文件安装节点、工具、技能和文件扩展。可以添加本地或远程 MCP 服务，外部 Coding 工具也能经 MCP 操作 Coda Bot。</p>
+          <h3>动嘴就能改</h3>
+          <p>每块积木都有固定编号，和助手说“把 #4 改成黄昏”，它就知道是哪一块。它还能联网搜索、整理本地文件、合成音视频。</p>
+        </div>
+        <div>
+          <h3>积木可以再加</h3>
+          <p>从本地文件安装新的积木、工具和技能，也能接入你在用的其他 AI 工具。</p>
         </div>
       </div>
     </section>
 
-    <section id="control" class="bandSection" aria-labelledby="controlTitle">
+    <section id="trust" class="bandSection" aria-labelledby="trustTitle">
       <div class="siteWidth">
-        <header class="sectionHead" data-reveal>
-          <div class="sectionHeadText">
-            <p class="eyebrow">权限</p>
-            <h2 id="controlTitle">它能做多少，你定<em>。</em></h2>
-            <p class="lead">Coda 的每次工具调用都先过审查。权限模式在输入框里随时切换，所有 Coda 共用。</p>
-          </div>
+        <header class="sectionHead">
+          <h2 id="trustTitle">交给它，也放心<em>。</em></h2>
+          <p class="lead">Coda 每次动手前都先过一遍审查。在默认的自动模式下，它是这样把握分寸的：</p>
         </header>
 
-        <div class="control" data-reveal>
-          <fieldset class="segmented">
-            <legend class="srOnly">选择权限模式</legend>
-            <label><input type="radio" name="controlMode" value="auto" checked /><span>自动</span></label>
-            <label><input type="radio" name="controlMode" value="ask" /><span>每次询问</span></label>
-            <label><input type="radio" name="controlMode" value="full" /><span>完全访问</span></label>
-          </fieldset>
-
-          <table class="controlTable">
-            <thead>
-              <tr>
-                <th scope="col">操作</th>
-                <th scope="col" class="auto">自动<small>默认</small></th>
-                <th scope="col" class="ask">每次询问</th>
-                <th scope="col" class="full">完全访问</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">读写工作区文件、联网搜索</th>
-                <td class="auto"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-                <td class="ask"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-                <td class="full"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-              </tr>
-              <tr>
-                <th scope="row">在工作区运行脚本<small class="cmd"><code>python report.py</code></small></th>
-                <td class="auto"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-                <td class="ask"><span class="status confirm"><svg class="icon"><use href="#iconQuestionMark" /></svg>先问你</span></td>
-                <td class="full"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-              </tr>
-              <tr>
-                <th scope="row">操作浏览器<small>独立的临时资料，不带你的登录</small></th>
-                <td class="auto"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-                <td class="ask"><span class="status confirm"><svg class="icon"><use href="#iconQuestionMark" /></svg>先问你</span></td>
-                <td class="full"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-              </tr>
-              <tr>
-                <th scope="row">生成图片、视频、音频、音乐<small>消耗算力，每次先由你选模型</small></th>
-                <td class="auto"><span class="status choose"><svg class="icon"><use href="#iconSparkles" /></svg>你选模型</span></td>
-                <td class="ask"><span class="status choose"><svg class="icon"><use href="#iconSparkles" /></svg>你选模型</span></td>
-                <td class="full"><span class="status choose"><svg class="icon"><use href="#iconSparkles" /></svg>你选模型</span></td>
-              </tr>
-              <tr>
-                <th scope="row">删除文件、丢弃或推送 Git 改动<small class="cmd"><code>rm</code><code>git push</code></small></th>
-                <td class="auto"><span class="status confirm"><svg class="icon"><use href="#iconQuestionMark" /></svg>先问你</span></td>
-                <td class="ask"><span class="status confirm"><svg class="icon"><use href="#iconQuestionMark" /></svg>先问你</span></td>
-                <td class="full"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-              </tr>
-              <tr>
-                <th scope="row">连接远程服务器、对外发送数据<small class="cmd"><code>ssh</code></small></th>
-                <td class="auto"><span class="status confirm"><svg class="icon"><use href="#iconQuestionMark" /></svg>先问你</span></td>
-                <td class="ask"><span class="status confirm"><svg class="icon"><use href="#iconQuestionMark" /></svg>先问你</span></td>
-                <td class="full"><span class="status direct"><svg class="icon"><use href="#iconCheck" /></svg>直接执行</span></td>
-              </tr>
-              <tr>
-                <th scope="row">格式化磁盘、删除主目录<small class="cmd"><code>rm -rf ~</code></small></th>
-                <td class="auto"><span class="status never"><svg class="icon"><use href="#iconX" /></svg>永不执行</span></td>
-                <td class="ask"><span class="status never"><svg class="icon"><use href="#iconX" /></svg>永不执行</span></td>
-                <td class="full"><span class="status never"><svg class="icon"><use href="#iconX" /></svg>永不执行</span></td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="footnote">自动模式下，你这一轮原话已经明确要求的操作，经复核可以直接执行；拿不准就退回授权卡。转达和例行任务时你不在场，需要授权的操作直接拒绝。</p>
+        <div class="trustColumns">
+          <section class="trustColumn direct" aria-labelledby="trustDirect">
+            <h3 id="trustDirect"><svg class="icon" aria-hidden="true"><use href="#iconCheck" /></svg>直接做</h3>
+            <ul>
+              <li>读写它自己工作区里的文件</li>
+              <li>联网搜索、读网页</li>
+              <li>在工作区里运行脚本</li>
+              <li>用独立的浏览器查资料，不带你的登录</li>
+            </ul>
+          </section>
+          <section class="trustColumn confirm" aria-labelledby="trustConfirm">
+            <h3 id="trustConfirm"><svg class="icon" aria-hidden="true"><use href="#iconQuestionMark" /></svg>先问你</h3>
+            <ul>
+              <li>删除文件</li>
+              <li>推送代码、连接远程服务器</li>
+              <li>向外发送数据</li>
+              <li>生成图片、视频、音乐前，先让你选模型（会消耗积分）</li>
+            </ul>
+          </section>
+          <section class="trustColumn never" aria-labelledby="trustNever">
+            <h3 id="trustNever"><svg class="icon" aria-hidden="true"><use href="#iconX" /></svg>永远不做</h3>
+            <ul>
+              <li>格式化磁盘</li>
+              <li>删除你的整个用户目录</li>
+            </ul>
+            <p class="trustNote">不管切到哪种权限模式，这两件都不做。</p>
+          </section>
         </div>
+        <p class="footnote">想少被打扰，可以切到「完全访问」；想更谨慎，就选「每次询问」，在输入框里随时切换。定时任务运行时你不在场，需要授权的操作会直接拒绝。</p>
       </div>
     </section>
 
-    <section id="relay" class="plainSection" aria-labelledby="relayTitle">
+    <section id="download" class="plainSection" aria-labelledby="downloadTitle">
       <div class="siteWidth">
-        <header class="sectionHead" data-reveal>
-          <div class="sectionHeadText">
-            <p class="eyebrow">接力</p>
-            <h2 id="relayTitle">换台设备，接着做<em>。</em></h2>
-            <p class="lead">工程文件夹始终留在电脑上。手机浏览器和另一台电脑连过来，都是在操作这台电脑上的工程。</p>
-          </div>
+        <header class="sectionHead">
+          <h2 id="downloadTitle">装上，就能开始<em>。</em></h2>
+          <p class="lead">现在是内测版，更新很勤。下面的按钮总是指向最新一次发布。</p>
         </header>
 
-        <fieldset class="relayDevices" data-reveal>
-          <legend class="srOnly">选择正在编辑这个工程的设备</legend>
-          <label class="deviceCard">
-            <input type="radio" name="relayDevice" checked />
-            <svg class="icon"><use href="#iconDesktop" /></svg>
-            <strong>这台电脑</strong>
-            <span class="deviceRole">工程文件夹在这里</span>
-            <span class="deviceState"><span class="editing">正在编辑</span><span class="idle">点一下接管</span></span>
-          </label>
-          <label class="deviceCard">
-            <input type="radio" name="relayDevice" />
-            <svg class="icon"><use href="#iconMobile" /></svg>
-            <strong>手机浏览器</strong>
-            <span class="deviceRole">线上 Web 接力</span>
-            <span class="deviceState"><span class="editing">正在编辑</span><span class="idle">点一下接管</span></span>
-          </label>
-          <label class="deviceCard">
-            <input type="radio" name="relayDevice" />
-            <svg class="icon"><use href="#iconDevices" /></svg>
-            <strong>另一台电脑</strong>
-            <span class="deviceRole">局域网设备互联</span>
-            <span class="deviceState"><span class="editing">正在编辑</span><span class="idle">点一下接管</span></span>
-          </label>
-        </fieldset>
+        <ol class="startSteps">
+          <li><strong>下载安装</strong><span>选你的设备。第一次打开如果被系统拦下，按该设备的说明放行。</span></li>
+          <li><strong>登录</strong><span>注册 Coda 账号，或用合作站点的账号登录。</span></li>
+          <li><strong>开始</strong><span>和 Coda 说出想做的事，或者打开 Work 画布。</span></li>
+        </ol>
 
-        <div class="workNotes" data-reveal>
-          <div>
-            <h3>线上 Web 接力</h3>
-            <p>在线上 Web（含手机浏览器）选择这台电脑，页面和接口都转给它执行。默认关闭，按电脑单独开启。</p>
-          </div>
-          <div>
-            <h3>设备互联</h3>
-            <p>局域网内在设置里开启，用二维码或 12 位配对码连接另一台设备。</p>
-          </div>
-          <div>
-            <h3>一处编辑</h3>
-            <p>同一工程同一时刻只在一个客户端编辑。换端时由你确认接管，被接管的一端回到首页。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="own" class="plainSection ownSection" aria-labelledby="ownTitle">
-      <div class="siteWidth">
-        <header class="sectionHead" data-reveal>
-          <div class="sectionHeadText">
-            <p class="eyebrow">你的东西</p>
-            <h2 id="ownTitle">东西都在你这边<em>。</em></h2>
-          </div>
-        </header>
-        <dl class="ownList">
-          <div data-reveal><dt>工程留在本机</dt><dd>工程文件夹不上传，云端不保存工程副本。线上 Web 生成时，素材和结果经对象存储中转，约 24 小时后清理。</dd></div>
-          <div data-reveal><dt>记忆只存这台设备</dt><dd>Coda 的对话、记忆和它做的文件都存在本机。每台设备是独立的家，两端不同步。</dd></div>
-          <div data-reveal><dt>模型来源你定</dt><dd>在线模型统一经模型网关调用，按积分计费，请求内容会发给相应的模型服务。桌面端也能在离线模式下用自己配置的供应商，配置只存在本机。</dd></div>
-          <div data-reveal><dt>账号互不打通</dt><dd>Coda 账号用积分，可在线充值；也能用合作站点账号登录。不同账号体系的积分和数据互相独立，不合并、不迁移。</dd></div>
-          <div data-reveal><dt>只做个人创作</dt><dd>不做团队协作，也不是作品发布平台。</dd></div>
-        </dl>
-      </div>
-    </section>
-
-    <section id="download" class="bandSection" aria-labelledby="downloadTitle">
-      <div class="siteWidth">
-        <header class="sectionHead" data-reveal>
-          <div class="sectionHeadText">
-            <p class="eyebrow">下载</p>
-            <h2 id="downloadTitle">装到你的设备上<em>。</em></h2>
-            <p class="lead">安装包即将开放。目前主要在 macOS（Apple Silicon）上开发和验证，其他平台和正式签名安装包还在验收。</p>
-          </div>
-        </header>
-        <ul class="platformList" data-reveal>
-          <li><svg class="icon"><use href="#iconApple" /></svg><div><strong>Mac（M 系列）</strong><span>主要开发和验证平台</span></div><em>即将开放</em></li>
-          <li><svg class="icon"><use href="#iconWindows" /></svg><div><strong>Windows</strong><span>64 位安装包，尚未完成验收</span></div><em>即将开放</em></li>
-          <li><svg class="icon"><use href="#iconAndroid" /></svg><div><strong>Android</strong><span>ARM64，Android 8 及以上，尚未完成验收</span></div><em>即将开放</em></li>
-          <li><svg class="icon"><use href="#iconBrowser" /></svg><div><strong>线上 Web</strong><span>桌面版 Chrome 或 Edge，选本地文件夹作为工程，尚未完成验收</span></div><em>即将开放</em></li>
+        <ul class="platformList" data-platform-list>
+          <li class="platformRow" data-platform="macArm64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconApple" /></svg>
+              <div class="platformText"><h3>Mac</h3><p>Apple 芯片（M1 及以后），不支持 Intel 芯片</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/macArm64" data-download>下载</a>
+            </div>
+            <details class="firstOpen">
+              <summary>第一次打开提示“已损坏”或“无法验证开发者”？</summary>
+              <div class="firstOpenBody">
+                <ol>
+                  <li>打开下载好的 .dmg，把 Coda Bot 拖进「应用程序」。</li>
+                  <li>打开「终端」，粘贴下面这一行并回车，再重新打开 Coda Bot。</li>
+                </ol>
+                <div class="command"><code>xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"</code><button type="button" class="button ghost copyButton" data-copy="xattr -dr com.apple.quarantine &quot;/Applications/Coda Bot.app&quot;"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">复制</span></button></div>
+                <p class="note">内测版还没有做苹果公证，所以第一次会被拦下。这行命令只解除 Coda Bot 这一个应用的下载标记。</p>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="windowsX64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconWindows" /></svg>
+              <div class="platformText"><h3>Windows</h3><p>64 位安装包</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/windowsX64" data-download>下载</a>
+            </div>
+            <details class="firstOpen">
+              <summary>提示“Windows 已保护你的电脑”？</summary>
+              <div class="firstOpenBody">
+                <ol>
+                  <li>运行下载好的安装程序。</li>
+                  <li>出现蓝色提示时，点「更多信息」，再点「仍要运行」。</li>
+                </ol>
+                <p class="note">内测版安装包还没有数字签名，所以 Windows 会提醒一次。</p>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="linuxX64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconTerminal" /></svg>
+              <div class="platformText"><h3>Linux</h3><p>Ubuntu、Debian 等使用 deb 安装包的 64 位系统</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/linuxX64" data-download>下载</a>
+            </div>
+            <details class="firstOpen">
+              <summary>怎么安装？</summary>
+              <div class="firstOpenBody">
+                <p>在下载目录打开终端，运行：</p>
+                <div class="command"><code>sudo apt install ./coda-*-linux-x64.deb</code><button type="button" class="button ghost copyButton" data-copy="sudo apt install ./coda-*-linux-x64.deb"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">复制</span></button></div>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="androidArm64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconAndroid" /></svg>
+              <div class="platformText"><h3>Android</h3><p>Android 8 及以上的 64 位手机，目前只有 Coda 聊天</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/androidArm64" data-download>下载</a>
+            </div>
+            <details class="firstOpen">
+              <summary>怎么安装？</summary>
+              <div class="firstOpenBody">
+                <ol>
+                  <li>下载后点开安装包。</li>
+                  <li>手机提示时，允许浏览器“安装未知应用”。</li>
+                </ol>
+                <p class="note">手机上可以直接用账号里的模型聊天，也能连接你的电脑，接着用电脑上的 Coda。</p>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="web">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconBrowser" /></svg>
+              <div class="platformText"><h3>线上 Web</h3><p>电脑上的 Chrome 或 Edge，不用安装</p></div>
+              <span class="platformMeta"></span>
+              <a class="button secondary large" href="https://web.codabot.app/" target="_blank" rel="noopener">打开<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
+            </div>
+            <details class="firstOpen">
+              <summary>怎么用？</summary>
+              <div class="firstOpenBody">
+                <p>登录后选一个本地文件夹作为工程，文件始终留在你的电脑里。在电脑版里开启接力后，也能用手机浏览器接着操作电脑上的工程。</p>
+              </div>
+            </details>
+          </li>
         </ul>
+        <p class="footnote">Mac 版是主要的开发平台；其他平台每次发布都会先做启动检查，还没有完成完整验收。用起来有问题，欢迎到交流群反馈。</p>
+      </div>
+    </section>
+
+    <section id="faq" class="plainSection" aria-labelledby="faqTitle">
+      <div class="siteWidth faqLayout">
+        <header class="sectionHead">
+          <h2 id="faqTitle">你可能想问<em>。</em></h2>
+        </header>
+        <div class="faqList">
+          <details>
+            <summary>不会写代码也能用吗？</summary>
+            <p>能。直接用中文说想做什么，比如“把这周的会议记录整理成表格”。需要动手的部分它自己处理，碰到要你决定的事会先问你。</p>
+          </details>
+          <details>
+            <summary>要花钱吗？</summary>
+            <p>软件免费下载。使用在线模型按积分计费：注册 Coda 账号后可以在线充值；用合作站点的账号登录时，按站点的额度使用。电脑版还能接入你自己的模型服务，不经过我们计费。</p>
+          </details>
+          <details>
+            <summary>我的文件会被上传吗？</summary>
+            <p>不会。工程文件夹、Coda 的对话和记忆都存在你自己的设备上，云端不保存副本。和在线模型对话时，请求内容会发给对应的模型服务。用线上 Web 生成时，素材经云端中转，约 24 小时后自动清理。</p>
+          </details>
+          <details>
+            <summary>Coda 和 Work 有什么区别？</summary>
+            <p>Coda 是聊天助手，说一句它就去做；Work 是画布工作台，适合你亲手把图片、视频、音乐一步步做出来。两边随时切换，一边在忙时切走也不会打断它。</p>
+          </details>
+          <details>
+            <summary>手机上能用吗？</summary>
+            <p>Android 可以安装 App，直接用账号里的模型聊天，或连接你的电脑继续使用。iPhone 暂时没有 App，可以在手机浏览器打开线上 Web，接力操作电脑上的工程。</p>
+          </details>
+          <details>
+            <summary>为什么第一次打开会被系统拦下？</summary>
+            <p>内测版安装包还没有做正式签名和苹果公证，系统认不出发布者，就会先拦一下。只从本站下载，再按下载区对应设备的说明放行就好。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="community" class="plainSection communitySection" aria-labelledby="communityTitle">
+      <div class="siteWidth community">
+        <div class="communityText">
+          <h2 id="communityTitle">有问题，来群里聊<em>。</em></h2>
+          <p class="lead">用法、反馈、想要的新功能，都可以在 QQ 交流群里说。</p>
+          <div class="groupNumber">
+            <span class="groupLabel">QQ 群号</span>
+            <strong>1131025199</strong>
+            <button type="button" class="button secondary copyButton" data-copy="1131025199"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">复制群号</span></button>
+          </div>
+          <a class="groupLink" href="https://qm.qq.com/q/mMk1tXZAcw" target="_blank" rel="noopener">在 QQ 中打开加群页<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
+        </div>
+        <figure class="qrCard">
+          <span class="codaFace" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>
+          <img src="./images/qqGroupQr.svg" width="240" height="240" alt="QQ 交流群二维码，群号 1131025199" />
+          <figcaption>用 QQ 扫一扫，加入交流群</figcaption>
+        </figure>
       </div>
     </section>
   </main>
@@ -401,7 +412,11 @@
     <div class="siteWidth">
       <span class="footerBrand"><img src="./logoMark.svg" width="20" height="20" alt="" />Coda Bot</span>
       <span>© 2026 Coda Bot</span>
-      <a href="/thirdPartyNotices.txt">第三方声明</a>
+      <nav class="footerLinks" aria-label="页脚">
+        <a href="https://web.codabot.app/">线上 Web</a>
+        <a href="#community">交流群</a>
+        <a href="/thirdPartyNotices.txt">第三方声明</a>
+      </nav>
     </div>
   </footer>
 </body>

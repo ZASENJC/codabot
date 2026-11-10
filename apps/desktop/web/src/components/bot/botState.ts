@@ -21,6 +21,8 @@ export type BotSummary = {
   preset?: BotPresetId;
   // 单个 Coda 的专属角色人设（由角色卡导入或对话内设定）。
   persona?: string;
+  // 单个 Coda 绑定的默认文件夹工作区绝对路径。
+  workspace?: string;
   // 新建单个 Coda 时随机分到的形象头像 id；老的 Coda 没有，仍是色块头像。
   avatar?: string;
 };
@@ -161,6 +163,12 @@ export const renamingCard = ref<string>();
 export async function renameBot(directory: string | undefined, file: string, name: string) {
   await botRequest("patch", "/api/agent/rename", { directory, sessionFile: file, name });
   await loadBots();
+}
+
+export async function updateBotWorkspace(file: string, directory: string | null) {
+  const updated = await botRequest<BotSummary>("post", "/api/bot/workspace/save", { file, directory });
+  await loadBots();
+  return updated;
 }
 
 // 还有待执行的例行任务（已执行过的单次任务不算）。

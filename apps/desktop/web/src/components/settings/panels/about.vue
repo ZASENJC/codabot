@@ -48,13 +48,16 @@
     <div class="settingRow">
       <div class="settingRowText">
         <div class="settingRowTitle">QQ交流群</div>
+        <div class="settingRowDesc">
+          群号：<a class="qqCommunityLink" href="https://qm.qq.com/q/HK5GbsHDaK" target="_blank" rel="noopener noreferrer">1131025199</a>
+        </div>
       </div>
       <div class="settingRowControl">
         <el-popover trigger="click" placement="top" title="QQ 扫码加入交流群" :width="264">
           <template #reference>
             <el-button :icon="IconQrcode">展示二维码</el-button>
           </template>
-          <img class="qqCommunityQr" :src="qqCommunityQr" width="1284" height="2289" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
+          <img class="qqCommunityQr" :src="qqCommunityQr" width="597" height="685" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
         </el-popover>
       </div>
     </div>
@@ -291,6 +294,26 @@ async function runUpdate(nextAction: "read" | "check" | "download" | "apply") {
     width: 132px;
   }
 
+  .settingRowText {
+    .qqCommunityLink {
+      padding-inline: var(--uiSpace2);
+      border-radius: var(--uiRadiusSm);
+      color: var(--uiBrandText);
+      font-variant-numeric: tabular-nums;
+      text-decoration: none;
+
+      &:hover {
+        text-decoration: underline;
+      }
+
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiBrandTintStrong);
+        text-decoration: underline;
+      }
+    }
+  }
+
   .settingRowControl {
     a {
       text-decoration: none;
@@ -325,11 +348,9 @@ async function runUpdate(nextAction: "read" | "check" | "download" | "apply") {
 
 .qqCommunityQr {
   display: block;
-  width: auto;
-  max-width: 100%;
-  margin: 0 auto;
-  aspect-ratio: 1284 / 2289;
-  object-fit: contain;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 597 / 685;
   border-radius: var(--uiRadiusSm);
 }
 

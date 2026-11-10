@@ -62,6 +62,7 @@
 | [apps/gateway](../apps/gateway/readme.md) | 独立进程的 `/v1` 模型与计费网关 |
 | [apps/lite/server](../apps/lite/server/readme.md) | 线上 Web 工作台后端，OIDC 机密客户端（BFF） |
 | [apps/lite/relayWorker](../apps/lite/relayWorker/readme.md) | Cloudflare Workers 跨端接力中继 |
+| [apps/telemetry](../apps/telemetry/readme.md) | Cloudflare Workers 匿名使用统计收集（`telemetry.codabot.app` + D1） |
 | [apps/sso/server](../apps/sso/server/readme.md) | 三租户统一身份与计费服务端 |
 | [apps/sso/web](../apps/sso/web/readme.md) | 统一身份与账户中心前端 |
 

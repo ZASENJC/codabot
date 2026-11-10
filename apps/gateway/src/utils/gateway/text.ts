@@ -33,6 +33,10 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
       }
     }
     const estimatedInput = estimatePromptTokens(body as Record<string, unknown>, contextBudget, contextDeclared);
+    const isStream = body.stream === true;
+    const rawEffort = typeof (body as Record<string, unknown>).reasoning_effort === "string"
+      ? String((body as Record<string, unknown>).reasoning_effort).trim().slice(0, 32)
+      : "";
 
     const hold = await billing.holdForRequest({
       userId: claims.sub,
@@ -45,13 +49,17 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
       estimatedInputTokens: estimatedInput,
       maxTokens: requestedMaxTokens,
       count: 1,
+      telemetry: {
+        stream: isStream,
+        requestPath: "/v1/chat/completions",
+        ...(rawEffort ? { reasoningEffort: rawEffort } : {}),
+      },
     });
     if (hold.duplicate) {
       respondDuplicateUsage(res, hold.usage);
       return;
     }
 
-    const isStream = body.stream === true;
     const upstreamBody: Record<string, unknown> = Object.fromEntries(
       Object.entries(body).filter(([key, value]) => chatForwardKeys.has(key) && value !== undefined),
     );
@@ -85,14 +93,16 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
       throw error;
     }
 
-    const { response, channelId } = dispatched;
+    const { response, channelId, startedAt, telemetry: dispatchTelemetry } = dispatched;
+    const elapsedMs = () => Math.max(1, Math.round(performance.now() - startedAt));
     if (!response.ok) {
       const rejection = await readUpstreamRejection(response);
       const rejected = rejection.noCharge === true && response.status !== 409 && rejection.code !== "idempotency_key_reused";
       console.warn("同步请求被上游拒绝", { requestId, channelId, modelId, tenant: claims.tenant, ...rejection });
+      const failTelemetry = { ...dispatchTelemetry, durationMs: elapsedMs() };
       await (rejected
-        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId })
-        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx"));
+        ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId, telemetry: failTelemetry })
+        : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx", failTelemetry));
       throw upstreamResponseError(response.status, "上游拒绝了本次模型请求", response.headers.get("retry-after"));
     }
 
@@ -100,7 +110,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
       const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
       if (!contentType.includes("text/event-stream") || !response.body) {
         await response.body?.cancel().catch(() => {});
-        await settleSyncUnknown(claims, requestId, channelId, "sync_stream_incomplete");
+        await settleSyncUnknown(claims, requestId, channelId, "sync_stream_incomplete", { ...dispatchTelemetry, durationMs: elapsedMs() });
         throw Object.assign(new Error("上游未返回有效的事件流响应"), { status: 502 });
       }
 
@@ -121,6 +131,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
       let promptTokens: number | undefined;
       let cacheUsage: ReturnType<typeof readCacheUsage> = {};
       let completionTokens: number | undefined;
+      let firstTokenMs: number | undefined;
       let clientClosed = false;
 
       const onClientClose = () => { clientClosed = true; };
@@ -194,6 +205,9 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
         if (!chunk || typeof chunk !== "object" || chunk.error) {
           throw Object.assign(new Error("上游流式响应返回错误"), { status: 502 });
         }
+        if (Array.isArray(chunk.choices) && chunk.choices.length > 0 && firstTokenMs === undefined) {
+          firstTokenMs = elapsedMs();
+        }
         if (Array.isArray(chunk.choices)) {
           for (const choice of chunk.choices) {
             if (choice?.finish_reason !== undefined && choice.finish_reason !== null) {
@@ -251,6 +265,11 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
           state: "succeeded",
           ...(sawValidUsage ? { inputTokens: promptTokens, outputTokens: completionTokens, ...cacheUsage } : {}),
           channelId,
+          telemetry: {
+            ...dispatchTelemetry,
+            ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
+            durationMs: elapsedMs(),
+          },
           receipt: {
             object: "chat.completion.stream.summary",
             model: modelId,
@@ -265,7 +284,11 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
         return;
       } catch (err) {
         await reader.cancel().catch(() => {});
-        await settleSyncUnknown(claims, requestId, channelId, "sync_stream_incomplete");
+        await settleSyncUnknown(claims, requestId, channelId, "sync_stream_incomplete", {
+          ...dispatchTelemetry,
+          ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
+          durationMs: elapsedMs(),
+        });
         if (!res.headersSent) throw err;
         if (!clientClosed && !res.writableEnded && !res.destroyed) res.end();
         return;
@@ -307,11 +330,12 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
           ? { inputTokens: parsed.usage!.prompt_tokens as number, outputTokens: parsed.usage!.completion_tokens as number, ...readCacheUsage(parsed.usage) }
           : {}),
         channelId,
+        telemetry: { ...dispatchTelemetry, durationMs: elapsedMs() },
         receipt: safeReceipt,
       });
       res.json(safeReceipt);
     } catch (error) {
-      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid");
+      await settleSyncUnknown(claims, requestId, channelId, "sync_response_invalid", { ...dispatchTelemetry, durationMs: elapsedMs() });
       if ((error as { status?: number })?.status) throw error;
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502 });
     }

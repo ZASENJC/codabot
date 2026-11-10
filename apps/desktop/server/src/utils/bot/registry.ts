@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { readFile, writeAtomic } from "@coda/file";
-import { exclusiveBotToolPlugins, getBotPreset, maxPersonaLength } from "@coda/bot";
+import { isWithin } from "@coda/server-kit/files";
+import { botStoreId, exclusiveBotToolPlugins, getBotPreset, isBotStoreId, maxPersonaLength } from "@coda/bot";
 import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
 
 // bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
@@ -57,6 +58,8 @@ const botMetaSchema = z.strictObject({
   timers: z.array(timerSchema).max(20).default([]),
   // 该 Coda 绑定的工具插件与技能；群聊主持不绑定插件。
   plugins: botPluginsSchema.optional(),
+  // 该 Coda 绑定的默认文件夹工作区绝对路径；未绑定时默认使用 ~/.coda/cd-<uuid>。
+  workspace: z.string().trim().min(1).max(4096).optional(),
 });
 export type BotMeta = z.infer<typeof botMetaSchema>;
 
@@ -193,6 +196,47 @@ export function saveBotPersona(home: string, file: string, persona: string | nul
     if (meta.persona !== saved && !meta.isDefault) delete meta.intro;
     meta.persona = saved;
     return saved;
+  });
+}
+
+// 校验并规范化单个 Coda 要绑定的文件夹工作区（传 null 或空字符串表示解绑，恢复默认 ~/.coda/cd-<uuid>）。
+export async function normalizeBotWorkspace(
+  home: string,
+  file: string,
+  directory: string | null | undefined,
+  resolveDirectory: (path: string) => Promise<string>,
+): Promise<string | null> {
+  const trimmed = directory?.trim() ?? "";
+  if (!trimmed) return null;
+  const resolved = await resolveDirectory(trimmed);
+  if (dirname(resolved) === resolved) {
+    throw Object.assign(new Error("不能将文件系统根目录直接绑定为工作区，请选择具体文件夹"), { status: 400 });
+  }
+  if (resolved === home) {
+    throw Object.assign(new Error("不能绑定 ~/.coda 顶层目录，请选择具体工作文件夹"), { status: 400 });
+  }
+  if (isWithin(home, resolved)) {
+    const storeId = botStoreId(file);
+    if (resolved === join(home, storeId)) return null;
+    const top = relative(home, resolved).split(/[\\/]/)[0] ?? "";
+    if (top === ".agent" || (isBotStoreId(top) && top.toLowerCase() !== storeId.toLowerCase())) {
+      throw Object.assign(new Error("不能绑定 Coda 内部目录或其他 Coda 的专属文件夹"), { status: 400 });
+    }
+  }
+  return resolved;
+}
+
+// 保存单个 Coda 绑定的文件夹工作区（传 null 解绑并恢复使用 ~/.coda/cd-<uuid>）；群聊主持不直接绑定工作区。
+export function saveBotWorkspace(home: string, file: string, workspace: string | null) {
+  return updateBotRegistry(home, registry => {
+    const meta = registry.bots[file] ??= { timers: [] };
+    if (meta.members) throw Object.assign(new Error("群聊主持不直接绑定工作区，请为群成员分别设置"), { status: 400 });
+    if (!workspace) {
+      delete meta.workspace;
+      return undefined;
+    }
+    meta.workspace = workspace;
+    return workspace;
   });
 }
 

@@ -1,5 +1,5 @@
 <template>
-  <div class="thumbnailItem" :class="{ fileAttachment: !isMedia }">
+  <div class="thumbnailItem" :class="{ fileAttachment: !isMedia }" v-bind="fileDataset(attachmentFile)">
     <template v-if="isText">
       <button class="textAttachmentButton" type="button" :title="attachment.name" :aria-label="`预览 ${attachment.name}`" @click="textPreviewVisible = true">
         <icon-file-text :size="18" />
@@ -53,12 +53,22 @@ import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import type { ImageInstance } from "element-plus";
 import { IconFileText, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
+import { fileDataset, joinNativePath, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { AgentAttachment } from "./types";
 import { readTextAttachment } from "./textAttachments";
 
 const props = defineProps<{ attachment: AgentAttachment; directory?: string; removable?: boolean; restorable?: boolean; disabled?: boolean }>();
 const emit = defineEmits<{ remove: []; restore: [] }>();
+const attachmentFile = computed<ResolvedDialogFile | undefined>(() =>
+  !props.attachment.file && props.directory && props.attachment.path
+    ? {
+        directory: props.directory,
+        path: props.attachment.path,
+        absolutePath: joinNativePath(props.directory, props.attachment.path),
+      }
+    : undefined,
+);
 const isText = computed(() => props.attachment.mimeType === "text/plain");
 const isMedia = computed(() => /^(image|video)\//.test(props.attachment.mimeType));
 const textPreviewVisible = ref(false);

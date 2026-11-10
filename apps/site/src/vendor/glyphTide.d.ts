@@ -17,6 +17,10 @@ export interface GlyphTideOptions {
   ripple?: number;
   trail?: number;
   calm?: string | Element | null;
+  figure?: string | HTMLImageElement | null;
+  figureRamp?: string;
+  figurePeak?: number;
+  figureHover?: number;
   budget?: number;
   maxDpr?: number;
   fps?: number;

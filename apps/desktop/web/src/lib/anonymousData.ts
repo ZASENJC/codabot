@@ -1,23 +1,28 @@
-import axios from "axios";
 import { watch } from "vue";
 import router from "@/router";
 import { privacySettings, settings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { isDesktop } from "./platform";
+import { isWeb } from "./host";
+import { isCloudRelay, isDesktop, isMobile } from "./platform";
 
 type UsageEvent = "workspace.canvas" | "workspace.document";
+type AgentScope = "coda" | "work";
 type AgentOutcome = "success" | "failed" | "cancelled";
 type CanvasSnapshot = { nodes: readonly { type?: string }[]; edgeCount: number };
+// 收集端 apps/telemetry/src/worker.ts 只接受登记过的事件与节点类型；新增时两边同时改。
+const reportUrl = "https://telemetry.codabot.app/report";
 const nodeTypes = ["textNode", "imageNode", "videoNode", "audioNode", "imageGenerationNode", "videoGenerationNode", "audioGenerationNode", "director3dNode", "canvasGroup"];
+const pageEvents: Record<string, string> = { "/coda": "page.coda", "/home": "page.home", "/workspace": "page.workspace" };
+const client = isDesktop ? "desktop" : isMobile ? "mobile" : isWeb ? "web" : isCloudRelay ? "relay" : "browser";
 let readCanvas: (() => CanvasSnapshot | undefined) | undefined;
-let collector: { track: (event: UsageEvent) => void; startAgent: () => (outcome: AgentOutcome) => void } | undefined;
+let collector: { track: (event: UsageEvent) => void; startAgent: (scope: AgentScope) => (outcome: AgentOutcome) => void } | undefined;
 
 const anonymousData = {
   track(event: UsageEvent) {
     collector?.track(event);
   },
-  startAgent() {
-    return collector?.startAgent() ?? (() => {});
+  startAgent(scope: AgentScope) {
+    return collector?.startAgent(scope) ?? (() => {});
   },
   observeCanvas(read: () => CanvasSnapshot | undefined) {
     readCanvas = read;
@@ -44,7 +49,8 @@ export function registerAnonymousData() {
   let activeElapsed = 0;
   let activitySamples = 0;
   const events: Record<string, number> = {};
-  const agent = { started: 0, success: 0, failed: 0, cancelled: 0, durationMs: { success: 0, failed: 0, cancelled: 0 } };
+  const agentStats = () => ({ started: 0, success: 0, failed: 0, cancelled: 0, durationMs: { success: 0, failed: 0, cancelled: 0 } });
+  const agent = { coda: agentStats(), work: agentStats() };
   let interval: ReturnType<typeof setInterval> | undefined;
   let controller: AbortController | undefined;
 
@@ -73,21 +79,22 @@ export function registerAnonymousData() {
       if (!collecting) return;
       events[event] = (events[event] ?? 0) + 1;
     },
-    startAgent() {
+    startAgent(scope: AgentScope) {
       const enabled = collecting;
       const startedAt = performance.now();
       const startedGeneration = generation;
+      const stats = agent[scope];
       let finished = false;
       if (enabled) {
-        agent.started++;
+        stats.started++;
         markActivity();
       }
       return (outcome: AgentOutcome) => {
         if (finished) return;
         finished = true;
         if (!enabled || !collecting || generation !== startedGeneration) return;
-        agent[outcome]++;
-        agent.durationMs[outcome] += Math.round(performance.now() - startedAt);
+        stats[outcome]++;
+        stats.durationMs[outcome] += Math.round(performance.now() - startedAt);
       };
     },
   };
@@ -95,9 +102,7 @@ export function registerAnonymousData() {
 
   function recordPage() {
     if (!collecting) return;
-    const event = ({ "/home": "page.home", "/workspace": "page.workspace" } as Record<string, string>)[
-      router.currentRoute.value.path
-    ];
+    const event = pageEvents[router.currentRoute.value.path];
     if (event) events[event] = (events[event] ?? 0) + 1;
   }
 
@@ -116,9 +121,9 @@ export function registerAnonymousData() {
     const ua = navigator.userAgent;
     const browser =
       ua.match(/Edg(?:A|iOS)?\/\d+/)?.[0] ?? ua.match(/(?:Firefox|FxiOS|Chrome|CriOS)\/\d+/)?.[0] ?? ua.match(/Version\/\d+/)?.[0] ?? "other";
-    // ACT: 同一会话发送累计值，接收端按 sessionId + sequence 去重/取差值，不能把每次上报直接相加。
+    // 同一会话发送累计值，收集端每个 sessionId 只保留 sequence 最大的一份，不能把每次上报直接相加。
     const data = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       anonymousId,
       sessionId,
       sessionStartedAt,
@@ -128,7 +133,7 @@ export function registerAnonymousData() {
       visibleDurationSeconds: Math.floor(visibleElapsed / 1000),
       activeDurationSeconds: Math.floor(activeElapsed / 1000),
       activitySamples,
-      app: { version: import.meta.env.appVersion, desktop: isDesktop },
+      app: { version: import.meta.env.appVersion, client },
       environment: { platform: navigator.platform, browser, language: navigator.language },
       usage: {
         projectCount: workspace.projectList.length,
@@ -138,16 +143,20 @@ export function registerAnonymousData() {
       events,
       agent,
     };
-    void axios
-      .post("https://api.codabot.app/web/telemetry/report", data, {
-        adapter: "fetch",
-        fetchOptions: { keepalive: true, referrerPolicy: "no-referrer" },
-        withCredentials: false,
-        withXSRFToken: false,
-        timeout: 10_000,
-        signal: controller.signal,
-      })
-      .catch(() => {});
+    // 用原生 fetch 发字符串请求体（自动为 text/plain），不带任何自定义头，属于 CORS 简单请求、不发预检，
+    // 页面关闭时的 keepalive 请求也能送出。不用 axios：它的 fetch 适配器会让请求变成非简单请求而先发预检。
+    const request = controller;
+    const timer = setTimeout(() => request.abort(), 10_000);
+    void fetch(reportUrl, {
+      method: "POST",
+      body: JSON.stringify(data),
+      keepalive: true,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: request.signal,
+    })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
   }
 
   function stop() {

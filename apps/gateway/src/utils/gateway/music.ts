@@ -85,6 +85,7 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
       mediaType: "music",
       allowedBillingModes: ["perCall"],
       count: 1,
+      telemetry: { stream: false, requestPath: "/music/v1/tasks" },
     });
     if (hold.duplicate) {
       respondMusicDuplicate(hold.usage);
@@ -201,6 +202,7 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
       sealedTask,
       nextCheckAt: new Date(Date.now() + 30_000),
       reconcileReason: null,
+      telemetry: dispatched.telemetry,
     });
 
     res.json({

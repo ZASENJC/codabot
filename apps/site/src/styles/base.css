@@ -84,7 +84,7 @@ em {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .capsule, .heroNote {
+  .capsule {
     background: var(--uiBgElevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -168,7 +168,7 @@ em {
     font-weight: 600;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-    img { border-radius: var(--uiRadiusFull); }
+    img { border-radius: var(--uiRadiusFull); background: #FFFFFF; }
     &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
   }
 
@@ -187,12 +187,12 @@ em {
     &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   }
 
-  @media (max-width: 640px) {
+  @media (max-width: 720px) {
     .navLinks { display: none; }
   }
 }
 
-/* 默认 Coda 头像：与产品 botAvatar.vue 的 neutral 形象一致（assets/codaAvatar.svg + avatarFaces.ts 的眼睛位置），只画头发和脸，眼睛另画才能眨眼张望 */
+/* Coda 形象头像：与产品 botAvatar.vue 一致（assets/avatars/*.svg 只画头发和脸，眼睛按 avatarFaces.ts 的位置另画，才能眨眼张望） */
 .codaFace {
   --faceSize: 28px;
   position: relative;
@@ -258,34 +258,24 @@ em {
   stroke-linejoin: round;
 }
 
-.jumpMark {
-  --faceSize: 18px;
-  width: 18px;
-  height: 18px;
-}
-
-/* 分区标题 */
+/* 分区标题：左对齐，标题下一句导语；只有 Coda 与 Work 两个模式分区在标题上方写模式名（产品里的模式标记 + 名称），其他分区不加眉标 */
 .sectionHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--uiSpace32);
 
-  .sectionHeadText { max-width: 760px; }
-
-  .eyebrow {
+  .modeName {
     display: flex;
     align-items: center;
     gap: var(--uiSpace8);
     color: var(--uiTextSecondary);
-    font-size: var(--uiFontTitleSm);
+    font-size: var(--uiFontTitle);
     font-weight: 600;
-    line-height: 28px;
+    line-height: var(--uiLineTitle);
+
+    .codaFace { --faceSize: 28px; }
   }
 
   h2 {
     margin-block: var(--uiSpace12) var(--uiSpace20);
+    text-wrap: balance;
     font-size: var(--uiFontSection);
     font-weight: 600;
     line-height: 1.12;
@@ -293,6 +283,7 @@ em {
   }
 
   .lead {
+    max-width: 36em;
     color: var(--uiTextSecondary);
     font-size: var(--uiFontHeading);
     line-height: var(--uiLineHeading);
@@ -304,26 +295,7 @@ em {
   }
 }
 
-.modeJump {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--uiSpace8);
-  color: var(--uiTextTertiary);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-
-  .button { color: var(--uiTextPrimary); }
-}
-
-/* 进入动效：错峰淡入上移，不用弹簧（§9.3、§11.8）；只隐藏首屏以外的元素，脚本失败时内容照常可见 */
-[data-reveal="pending"] { opacity: 0; }
-
-[data-reveal="shown"] {
-  animation: revealRise var(--uiDurationSpring) var(--uiEaseOutExpo) backwards;
-  animation-delay: var(--revealDelay, 0ms);
-}
-
+/* 首屏文字依次浮现（hero.css）；不用弹簧（§9.3） */
 @keyframes revealRise {
   from { opacity: 0; transform: translateY(12px); }
 }

@@ -61,6 +61,18 @@
               <icon-file-import :size="18" aria-hidden="true" />
               <span>{{ importedCard ? `角色卡 · ${importedCard.label}` : "导入角色卡" }}</span>
             </button>
+            <button
+              v-if="hostCapabilities.agentTools && !isGroup"
+              type="button"
+              class="chip cardChip"
+              :class="{ on: Boolean(selectedWorkspace) }"
+              :aria-pressed="Boolean(selectedWorkspace)"
+              :title="selectedWorkspace || '绑定默认文件夹工作区'"
+              :disabled="saving"
+              @click="onWorkspaceChipClick">
+              <icon-folder :size="18" aria-hidden="true" />
+              <span>{{ selectedWorkspace ? `工作区 · ${workspaceDisplayName(selectedWorkspace)}` : "绑定工作区" }}</span>
+            </button>
             <input
               ref="cardInput"
               type="file"
@@ -68,6 +80,7 @@
               hidden
               @change="onCardFileChange" />
           </div>
+          <workspacePicker v-if="hostCapabilities.agentTools" ref="workspacePickerRef" hideTrigger />
         </div>
         <div v-if="canGroup" ref="picker" class="memberPicker" :class="{ dropReady, dropOver }" role="group" aria-labelledby="memberPickerLabel">
           <span id="memberPickerLabel" class="pickerLabel">{{ pickedMembers.length === 1 ? "再选一位就是群聊" : "选择或拖动卡片到此处，创建群聊" }}</span>
@@ -95,19 +108,24 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconArrowUp, IconFileImport, IconLoader2 } from "@tabler/icons-vue";
+import { IconArrowUp, IconFileImport, IconFolder, IconLoader2 } from "@tabler/icons-vue";
 import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode } from "@/lib/appMode";
+import { workspaceDisplayName } from "@/lib/codaFiles";
+import { hostCapabilities } from "@/lib/host";
 import modelPopover from "@/components/modelPopover.vue";
+import workspacePicker from "@/pages/home/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
 import { draggingFiles, dropKey } from "./cardDrag";
 import { botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, rememberBotModel, type BotSummary } from "./botState";
 
-// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡，或选两位以上已有的 bot 创建群聊。Esc 取消。
+// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡、绑定默认文件夹工作区，或选两位以上已有的 bot 创建群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
 const name = ref("");
 const selectedPreset = ref<BotPresetId>();
 const importedCard = ref<{ label: string; name?: string; persona: string }>();
+const selectedWorkspace = ref("");
+const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
 const cardInput = ref<HTMLInputElement>();
 const fileDragOver = ref(false);
 const selectedModel = ref("");
@@ -141,6 +159,7 @@ watch(pickedMembers, list => {
     importedCard.value = undefined;
     if (previousName && name.value.trim() === previousName) name.value = "";
   }
+  if (selectedWorkspace.value) selectedWorkspace.value = "";
 });
 
 // 选中状态与卡牌栏共享，离开新建页即清空。
@@ -237,6 +256,17 @@ function onCardChipClick() {
   cardInput.value?.click();
 }
 
+async function onWorkspaceChipClick() {
+  if (selectedWorkspace.value) {
+    selectedWorkspace.value = "";
+    nameInput.value?.focus();
+    return;
+  }
+  const chosen = await workspacePickerRef.value?.chooseDirectory();
+  if (chosen) selectedWorkspace.value = chosen;
+  nameInput.value?.focus();
+}
+
 async function onCardFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -270,6 +300,7 @@ function cancel() {
   name.value = "";
   selectedPreset.value = undefined;
   importedCard.value = undefined;
+  selectedWorkspace.value = "";
   pickedMembers.value = [];
   emit("cancel");
 }
@@ -282,6 +313,7 @@ async function submit() {
       name: name.value.trim(),
       preset: activePreset.value?.id,
       ...(!isGroup.value && !activePreset.value && importedCard.value ? { persona: importedCard.value.persona } : {}),
+      ...(!isGroup.value && selectedWorkspace.value ? { workspace: selectedWorkspace.value } : {}),
       modelId: selectedModel.value || undefined,
       thinkingLevel: reasoningEffort.value || undefined,
       ...(isGroup.value ? { members: pickedMembers.value } : {}),

@@ -1,10 +1,8 @@
 .modeSection {
   padding-block-start: var(--uiSpaceSection);
 
-  > .sectionHead {
-    width: min(100% - 2 * var(--uiSiteGutter), var(--uiSiteWidth));
-    margin-inline: auto;
-  }
+  /* 模式分区的画布要铺满整宽，标题单独对齐到内容栏左边 */
+  > .sectionHead { margin-inline: max(var(--uiSiteGutter), (100% - var(--uiSiteWidth)) / 2) auto; }
 }
 
 .codaStage {
@@ -125,13 +123,7 @@
     gap: var(--uiSpace8);
     transform-origin: 0 100%;
 
-    img {
-      flex-shrink: 0;
-      width: 28px;
-      height: 28px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillDefault);
-    }
+    > .codaFace { --faceSize: 28px; }
 
     .memberBody {
       display: flex;
@@ -372,34 +364,20 @@
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
   }
 
-  .portrait {
+  > .codaFace {
+    --faceSize: var(--cardAvatar);
     position: relative;
-    width: var(--cardAvatar);
-    height: var(--cardAvatar);
-    overflow: hidden;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-
-    img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      transform: scale(1.4);
-      transform-origin: 38% 100%;
-    }
   }
 
-  .portraitGroup {
+  /* 群聊：前三位成员叠放（botAvatar.vue 的 group） */
+  .faceGroup {
     position: relative;
     width: var(--cardAvatar);
     height: var(--cardAvatar);
 
-    img {
+    .codaFace {
+      --faceSize: 62%;
       position: absolute;
-      width: 62%;
-      height: 62%;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBgElevated);
       box-shadow: 0 0 0 2px var(--uiBgElevated);
 
       &:nth-child(1) { top: 0; left: 0; }

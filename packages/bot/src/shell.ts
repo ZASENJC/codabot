@@ -62,8 +62,35 @@ const unsafeGlob = /^[-*?[]/;
 // 位于专属目录 cd-<uuid> 时，允许只读命令访问同级 ../shared、../assets 与其他 Coda 的 ../cd-<uuid> 目录。
 const sharedSiblingPath = /^\.\.\/(?:shared|assets|cd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(?!\.\.(?:\/|$))[^~*?[]*)?$/i;
 
-function outside(arg: Word) {
-  if (sharedSiblingPath.test(arg.text)) return false;
+function normalizeWorkspacePrefix(workspace?: string): string | undefined {
+  const cleaned = workspace?.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  return cleaned || undefined;
+}
+
+function isInsideBoundWorkspace(rawPath: string, workspace?: string): boolean {
+  const prefix = normalizeWorkspacePrefix(workspace);
+  if (!prefix) return false;
+  const value = rawPath.replace(/^(?:--\w[\w-]*=|-\w)/, "").replaceAll("\\", "/");
+  if (!value || value.includes("~") || /(?:^|\/)\.\.(?:\/|$)/.test(value)) return false;
+  const caseInsensitive = /^[a-z]:\//i.test(prefix);
+  const normalizedValue = caseInsensitive ? value.toLowerCase() : value;
+  const normalizedPrefix = caseInsensitive ? prefix.toLowerCase() : prefix;
+  return normalizedValue === normalizedPrefix || normalizedValue.startsWith(`${normalizedPrefix}/`);
+}
+
+function maskBoundWorkspacePaths(text: string, workspace?: string): string {
+  const prefix = normalizeWorkspacePrefix(workspace);
+  if (!prefix) return text;
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const flags = /^[a-z]:\//i.test(prefix) ? "gi" : "g";
+  const pattern = new RegExp(String.raw`(^|[\s=])(${escaped}(?:\/[^\s|;&<>()'"` + "`" + String.raw`]*)?)(?=[\s|;&<>)]|$)`, flags);
+  return text.replace(pattern, (full, lead: string, candidate: string) =>
+    /(?:^|\/)\.\.(?:\/|$)|[~`$%]/.test(candidate) ? full : `${lead}workspaceTarget`,
+  );
+}
+
+function outside(arg: Word, workspace?: string) {
+  if (sharedSiblingPath.test(arg.text) || isInsideBoundWorkspace(arg.text, workspace)) return false;
   return (arg.text !== "/dev/null" && outsidePath.test(arg.text)) || (arg.glob && unsafeGlob.test(arg.text)) || arg.text.startsWith("--files0-from");
 }
 
@@ -83,6 +110,11 @@ const hardline: [RegExp, string][] = [
 
 // 工作区以外的位置：绝对路径、盘符路径、~、..（共享目录除外），以及指向主目录或系统目录的环境变量。
 const outsideTarget = String.raw`(?:\/(?!dev\/null)|[a-z]:\/|~|\.\.(?!\/shared(?:\/|\s|$))|\$\{?(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|PROGRAMFILES|PROGRAMDATA|SYSTEMROOT|WINDIR)\b|\$env:|%\w+%)`;
+
+const outsideWriteRule: [RegExp, string] = [
+  new RegExp(String.raw`(>{1,2}|\btee\s+(-a\s+)?)\s*${outsideTarget}|\b(mv|cp|ln|touch|mkdir|install|copy|move|xcopy|robocopy|mklink)\b[^|;&]*\s${outsideTarget}`, "i"),
+  "会写入当前工作区或共享目录以外的位置",
+];
 
 // 自动模式下仍要授权的危险命令：参照 Hermes 的危险命令清单与 Grok Bot 的建议，只拦删除覆盖、提权、改系统、对外发送与安装软件。
 // ACT: 正则判断的是意图，不是沙箱；去掉引号和反斜杠后再匹配，挡住 r''m、\rm 这类简单变形。需要更准时再加模型审查（Hermes 的 smart 模式）。
@@ -108,7 +140,7 @@ const dangerous: [RegExp, string][] = [
   [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据"],
   [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)|\bmsiexec\b/, "会在系统里安装或卸载软件"],
   [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥"],
-  [new RegExp(String.raw`(>{1,2}|\btee\s+(-a\s+)?)\s*${outsideTarget}|\b(mv|cp|ln|touch|mkdir|install|copy|move|xcopy|robocopy|mklink)\b[^|;&]*\s${outsideTarget}`, "i"), "会写入当前 Coda 目录或共享目录以外的位置"],
+  outsideWriteRule,
   [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil|diskpart)\b/, "会操作磁盘"],
   [/\bdocker(-compose|\s+compose)?\s+(rm|rmi|kill|stop|restart|down|prune|system\s+prune|volume\s+rm|network\s+rm)\b/, "会停止或删除容器"],
   [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库"],
@@ -153,20 +185,25 @@ export function blockedShellCommand(command: string): string | undefined {
 }
 
 // 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。
-export function reviewShellDanger(command: string): ShellReview {
+export function reviewShellDanger(command: string, workspace?: string): ShellReview {
   const texts = readings(command);
-  const reasons = [...new Set(dangerous.filter(([pattern]) => texts.some(text => pattern.test(text))).map(([, reason]) => reason))];
+  const maskedTexts = workspace ? texts.map(text => maskBoundWorkspacePaths(text, workspace)) : texts;
+  const reasons = [...new Set(dangerous.filter(rule => {
+    const [pattern] = rule;
+    const candidates = rule === outsideWriteRule ? maskedTexts : texts;
+    return candidates.some(text => pattern.test(text));
+  }).map(([, reason]) => reason))];
   return reasons.length ? { allow: false, reason: reasons.slice(0, 2).join("，") } : { allow: true };
 }
 
 // 每次询问模式：只有确认只读且只涉及 Coda 工作区的命令直接执行。
-export function reviewShellCommand(command: string): ShellReview {
+export function reviewShellCommand(command: string, workspace?: string): ShellReview {
   const segments = splitCommand(command);
   if (!segments) return { allow: false, reason: "命令里有变量、命令替换、注释、反斜杠、重定向或子 shell，无法确认只读" };
   const unsafe = [...new Set(segments.filter(([name, ...args]) => name!.glob || !readOnlyCommands.get(name!.text)?.(args)).map(([name]) => name!.text))];
   if (unsafe.length) return { allow: false, reason: `会运行 ${unsafe.slice(0, 3).join("、")}${unsafe.length > 3 ? " 等命令" : ""}，可能改动文件或系统` };
-  if (segments.some(([, ...args]) => args.some(outside))) {
-    return { allow: false, reason: "可能读取 Coda 工作区以外的文件，或通配展开成命令选项" };
+  if (segments.some(([, ...args]) => args.some(arg => outside(arg, workspace)))) {
+    return { allow: false, reason: "可能读取当前工作区以外的文件，或通配展开成命令选项" };
   }
   return { allow: true };
 }
