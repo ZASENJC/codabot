@@ -55,8 +55,8 @@ function splitCommand(command: string): Word[][] | undefined {
   return segments.filter(segment => segment.length);
 }
 
-// 绝对路径（含 --file=/x、-f/x）、任何位置的 ~ 与 .. 都可能走出工作区；以 . 开头的通配（如 .*）会匹配到 ..。
-const outsidePath = /(?:^|=|^-\w+)\/|~|\.\.|^\.[^/]*[*?[]/;
+// 绝对路径（含 --file=/x、-f/x）、盘符路径（C:/x、--file=C:/x）、任何位置的 ~ 与 .. 都可能走出工作区；以 . 开头的通配（如 .*）会匹配到 ..。
+const outsidePath = /(?:^|=|^-\w+)\/|(?:^|=)[A-Za-z]:|^-\w*[A-Za-z]:\/|~|\.\.|^\.[^/]*[*?[]/;
 // 通配展开出的文件名可能以 - 开头被当成选项（工作区里的文件 bot 自己就能建），只放行以普通字符开头的通配，例如 ./*.md、src/*.ts。
 const unsafeGlob = /^[-*?[]/;
 // 位于专属目录 cd-<uuid> 时，允许只读命令访问同级 ../shared、../assets 与其他 Coda 的 ../cd-<uuid> 目录。
@@ -70,28 +70,46 @@ function outside(arg: Word) {
 // 硬性禁止：参照 Hermes 的 hardline 清单，任何权限模式（含完全访问）都不执行，也不弹授权卡。
 const hardline: [RegExp, string][] = [
   [/\brm\s+(-\S+\s+)*(\/|\/\*|~\/?|\$HOME\/?)(\s|$)/, "会删除根目录或主目录"],
+  // 盘符根目录（C:/、Git Bash 的 /c/、WSL 的 /mnt/c/）与主目录变量。
+  [/\brm\s+(-\S+\s+)*([a-z]:\/?\*?|\/(mnt\/|cygdrive\/)?[a-z]\/?\*?|\$\{?(HOME|USERPROFILE)\}?\/?)(\s|$)/i, "会删除根目录或主目录"],
+  // rd、del 只在命令位置算，避开提交说明等文字里的 del a: 这类片段；硬性禁止不能授权，误判代价高。
+  [/((^\s*|[;&|(]\s*|\/[ck]\s+|-c(ommand)?\s+)(rd|rmdir|del|erase)|\bremove-item)\s+((-\S+|\/[a-z])\s+)*([a-z]:\/?(\*(\.\*)?)?|~\/?|\$HOME\/?|\$env:USERPROFILE\/?|%USERPROFILE%\/?)(\s|$)/im, "会删除根目录或主目录"],
   [/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, "是 fork 炸弹"],
-  [/\bmkfs(\.\w+)?\b|\bdiskutil\s+(erase|partition|zero|secureErase)/i, "会格式化磁盘"],
-  [/\bdd\b[^\n]*\bof=\/dev\/|>\s*\/dev\/(disk|sd|nvme|hd)/, "会直接写入磁盘设备"],
+  [/\bmkfs(\.\w+)?\b|\bdiskutil\s+(erase|partition|zero|secureErase)|(^\s*|[;&|(]\s*|\/[ck]\s+|-c(ommand)?\s+)format(\.com)?\s+(\/\S+\s+)*[a-z]:(\s|$)|\b(format-volume|clear-disk|initialize-disk)\b/im, "会格式化磁盘"],
+  [/\bdd\b[^\n]*\bof=\/dev\/|>\s*\/dev\/(disk|sd|nvme|hd)|(\bof=|>\s*)\S*physicaldrive\d/i, "会直接写入磁盘设备"],
   [/\bchmod\s+(-\S+\s+)*[0-7]*777\s+\/(\s|$)|\bchown\s+-R\s+\S+\s+\/(\s|$)/, "会改动根目录权限"],
+  [/\b(takeown|icacls|cacls)\b[^\n|;&]*\s[a-z]:\/?(\s|$)/i, "会改动根目录权限"],
 ];
+
+// 工作区以外的位置：绝对路径、盘符路径、~、..（共享目录除外），以及指向主目录或系统目录的环境变量。
+const outsideTarget = String.raw`(?:\/(?!dev\/null)|[a-z]:\/|~|\.\.(?!\/shared(?:\/|\s|$))|\$\{?(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|PROGRAMFILES|PROGRAMDATA|SYSTEMROOT|WINDIR)\b|\$env:|%\w+%)`;
 
 // 自动模式下仍要授权的危险命令：参照 Hermes 的危险命令清单与 Grok Bot 的建议，只拦删除覆盖、提权、改系统、对外发送与安装软件。
 // ACT: 正则判断的是意图，不是沙箱；去掉引号和反斜杠后再匹配，挡住 r''m、\rm 这类简单变形。需要更准时再加模型审查（Hermes 的 smart 模式）。
+// 内联代码要问，但先写成脚本文件再运行仍按“在工作区里运行脚本”直接执行；要严格把关用「每次询问」。
 const dangerous: [RegExp, string][] = [
   [/\b(rm|rmdir|unlink|shred|srm|trash)\b|\bfind\b[^|;&]*\s-delete\b|\bgit\s+clean\b/, "会删除文件"],
+  // rd、del 只在命令位置算删除，避开 ls -rd 这类选项。
+  [/(^\s*|[;&|(]\s*|\/[ck]\s+)(rd|del|erase)\b|\b(remove-item|clear-content|clear-recyclebin)\b/im, "会删除文件"],
   [/\bgit\s+(reset\s+--hard|checkout\s+--|restore|stash\s+(drop|clear)|branch\s+-D|push|rebase|filter-branch)\b/, "会丢弃或推送 Git 改动"],
   [/\b(sudo|su|doas|pkexec)\b/, "会提权运行"],
+  [/\b(runas|gsudo)\b|-verb\s+runas\b/i, "会提权运行"],
   [/\b(chmod|chown|chgrp|chflags|xattr)\b/, "会修改文件权限"],
+  [/\b(icacls|cacls|takeown|attrib|set-acl)\b/i, "会修改文件权限"],
   [/\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|crontab|defaults\s+write|osascript|networksetup|scutil)\b/, "会改动系统或其他进程"],
+  [/\b(taskkill|tskill|schtasks|bcdedit|wmic|netsh|setx|regedit|stop-process|stop-service|restart-computer|stop-computer|set-executionpolicy)\b|\breg(\.exe)?\s+(add|delete|import|restore|load|unload|copy)\b|\bsc(\.exe)?\s+(stop|start|delete|config|create)\b|\bnet1?\s+(stop|start|user|localgroup|share|use)\b/i, "会改动系统或其他进程"],
   [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\|\s*(python3?|node|bun|perl|ruby)\b|\beval\b|\bbase64\s+(-d|--decode)/, "会运行下载或解码出来的代码"],
+  // 内联代码不是 shell 写法，上面的清单看不懂：python -c、node -e、perl -e、heredoc 喂给解释器，以及不带 -File 的 PowerShell。
+  [/\bpython[\d.]*(\.exe)?\s+(-[WX]\s+\S+\s+|-\S+\s+)*-\w*c\b|(^|[\s;|&(])py(\.exe)?\s+(-\S+\s+)*-\w*c\b|\b(node|nodejs|bun|deno)(\.exe)?\s+(-r\s+\S+\s+|-\S+\s+)*(-[ep]{1,2}\b|--eval\b|--print\b|eval\s)/i, "会运行命令里内联的代码"],
+  [/\b(perl|ruby)\s+(-\S+\s+)*-\w*e\b|\bphp\s+(-\S+\s+)*-r\b|\b(lua[\d.]*|rscript)\s+(-\S+\s+)*-e\b|\b(python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)\b[^|;&\n]*<</i, "会运行命令里内联的代码"],
+  [/\b(powershell|pwsh)(\.exe)?(?![\w-])(?![^|;&\n]*\s-file\b)/i, "会运行命令里内联的代码"],
   // ssh-work 等带连字符的普通目录不是 ssh 命令。保留远程工具和 OpenSSH 辅助程序的审查。
   [/\b(?:ssh(?:-add|-agent|-copy-id|-keygen|-keyscan|-keysign|-pkcs11-helper|-sk-helper)?|scp|sftp|rsync(?:-ssl)?)(?![\w-])/i, "会连接远程服务器"],
   [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据"],
-  [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)/, "会在系统里安装或卸载软件"],
+  [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)|\bmsiexec\b/, "会在系统里安装或卸载软件"],
   [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥"],
-  [/(>{1,2}|\btee\s+(-a\s+)?)\s*(\/(?!dev\/null)|~|\.\.(?!\/shared(?:\/|\s|$)))|\b(mv|cp|ln|touch|mkdir|install)\b[^|;&]*\s(\/(?!dev\/null)|~|\.\.(?!\/shared(?:\/|\s|$)))\S*/, "会写入当前 Coda 目录或共享目录以外的位置"],
-  [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil)\b/, "会操作磁盘"],
+  [new RegExp(String.raw`(>{1,2}|\btee\s+(-a\s+)?)\s*${outsideTarget}|\b(mv|cp|ln|touch|mkdir|install|copy|move|xcopy|robocopy|mklink)\b[^|;&]*\s${outsideTarget}`, "i"), "会写入当前 Coda 目录或共享目录以外的位置"],
+  [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil|diskpart)\b/, "会操作磁盘"],
   [/\bdocker(-compose|\s+compose)?\s+(rm|rmi|kill|stop|restart|down|prune|system\s+prune|volume\s+rm|network\s+rm)\b/, "会停止或删除容器"],
   [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库"],
 ];
@@ -124,17 +142,20 @@ export function remoteHosts(command: string): string[] | undefined {
 }
 
 const normalized = (command: string) => command.replace(/["'\\]/g, "");
+// 反斜杠既是转义也是 Windows 路径分隔符：两种读法都匹配，C:\Users\me 才不会被读成 C:Usersme。
+// 第二种读法只把后面紧跟路径字符的反斜杠换成 /，\; 与空格前的转义照旧去掉。
+const readings = (command: string) => [normalized(command), command.replace(/["']/g, "").replace(/\\+(?=[\w.*~$%{-])/g, "/").replace(/(?<=[a-z]:)\\+/gi, "/").replace(/\\/g, "")];
 
 // 所有模式都先过这一关：命中硬性禁止时返回 blocked，宿主直接拒绝，不提供授权。
 export function blockedShellCommand(command: string): string | undefined {
-  const text = normalized(command);
-  return hardline.find(([pattern]) => pattern.test(text))?.[1];
+  const texts = readings(command);
+  return hardline.find(([pattern]) => texts.some(text => pattern.test(text)))?.[1];
 }
 
 // 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。
 export function reviewShellDanger(command: string): ShellReview {
-  const text = normalized(command);
-  const reasons = [...new Set(dangerous.filter(([pattern]) => pattern.test(text)).map(([, reason]) => reason))];
+  const texts = readings(command);
+  const reasons = [...new Set(dangerous.filter(([pattern]) => texts.some(text => pattern.test(text))).map(([, reason]) => reason))];
   return reasons.length ? { allow: false, reason: reasons.slice(0, 2).join("，") } : { allow: true };
 }
 
