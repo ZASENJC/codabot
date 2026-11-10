@@ -14,7 +14,7 @@
       <aside class="adminSidebar">
         <section class="adminNavCard">
           <details class="adminNavDisclosure" :open="navOpen" @toggle="handleNavToggle">
-            <summary>模块导航<span class="mutedText">{{ currentSectionMeta.label }}</span></summary>
+            <summary>模块导航<span class="mutedText">{{ pageLabel }}</span></summary>
             <nav class="adminNavGrid" aria-label="管理后台模块导航">
               <div v-for="group in navGroups" :key="group.title" class="adminNavGroup">
                 <span class="adminNavGroupLabel">{{ group.title }}</span>
@@ -37,7 +37,7 @@
         </section>
       </aside>
 
-      <main class="adminContentGrid">
+      <main ref="contentRef" class="adminContentGrid">
         <div v-if="errorMessage" class="errorBanner" role="alert">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
@@ -56,7 +56,7 @@
           aria-labelledby="pricingSyncHeading"
         >
           <header class="pricingSyncHeader">
-            <h2 id="pricingSyncHeading">全局定价来源</h2>
+            <h2 id="pricingSyncHeading" tabindex="-1">全局定价来源</h2>
             <span :class="['statusBadge', pricingSyncStatusTone]">{{ pricingSyncStatusLabel }}</span>
           </header>
 
@@ -151,10 +151,50 @@
           </div>
         </section>
 
+        <section
+          v-for="aux in auxSections"
+          :key="aux"
+          class="panelCard auxConfigCard"
+          :aria-labelledby="`${aux}AuxHeading`"
+        >
+          <header class="panelHeader">
+            <div>
+              <h2 :id="`${aux}AuxHeading`" tabindex="-1">{{ sectionMetaMap[aux].label }}</h2>
+            </div>
+            <div class="buttonRow">
+              <button
+                v-if="aux === 'points'"
+                type="button"
+                :disabled="loading || saving || !auxData[aux]"
+                @click="openSingletonEditor(aux, 'adjust')"
+              >
+                人工调账
+              </button>
+              <button type="button" :disabled="loading || saving || !auxData[aux]" @click="openSingletonEditor(aux)">
+                {{ aux === "points" ? "编辑积分规则" : "编辑配置" }}
+              </button>
+            </div>
+          </header>
+          <div v-if="auxData[aux]" class="summaryDlGrid">
+            <button
+              v-for="entry in summaryEntriesFor(aux, auxData[aux])"
+              :key="entry.label"
+              type="button"
+              class="summaryCardItem interactiveSummaryCard"
+              :disabled="loading || saving"
+              @click="openSingletonEditor(aux)"
+            >
+              <span class="mutedText">{{ entry.label }}</span>
+              <strong class="codeBadge">{{ entry.value }}</strong>
+            </button>
+          </div>
+          <p v-else class="mutedText">正在加载数据…</p>
+        </section>
+
         <section class="panelCard adminMainPane" aria-labelledby="sectionMainHeading">
           <header class="panelHeader">
             <div>
-              <h2 id="sectionMainHeading" ref="pageHeadingRef" tabindex="-1">{{ currentSectionMeta.label }}</h2>
+              <h2 id="sectionMainHeading" tabindex="-1">{{ currentSectionMeta.label }}</h2>
             </div>
             <div class="buttonRow">
               <template v-if="activeSection === 'models'">
@@ -186,19 +226,6 @@
                 @click="startCreateNew"
               >
                 新建{{ currentSectionMeta.shortLabel }}
-              </button>
-              <template v-else-if="activeSection === 'points'">
-                <button type="button" :disabled="loading || saving" @click="openSingletonEditor('adjust')">人工调账</button>
-                <button type="button" class="primaryButton" :disabled="loading || saving" @click="openSingletonEditor('config')">编辑积分规则</button>
-              </template>
-              <button
-                v-else-if="isSingletonSection"
-                type="button"
-                class="primaryButton"
-                :disabled="loading || saving"
-                @click="openSingletonEditor('config')"
-              >
-                编辑配置
               </button>
             </div>
           </header>
@@ -249,21 +276,7 @@
             </div>
           </form>
 
-          <div v-if="isSingletonSection" class="summaryDlGrid">
-            <button
-              v-for="entry in singletonSummaryEntries"
-              :key="entry.label"
-              type="button"
-              class="summaryCardItem interactiveSummaryCard"
-              :disabled="loading || saving"
-              @click="openSingletonEditor('config')"
-            >
-              <span class="mutedText">{{ entry.label }}</span>
-              <strong class="codeBadge">{{ entry.value }}</strong>
-            </button>
-          </div>
-
-          <div v-else class="tableWrap">
+          <div class="tableWrap">
             <table class="adminTable">
               <thead>
                 <tr>
@@ -378,7 +391,7 @@
     >
       <div ref="editorDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
         <header class="dialogHeader">
-          <span class="dialogBadge" :data-tone="selectedRowKey || isSingletonSection ? undefined : 'brand'" aria-hidden="true">
+          <span class="dialogBadge" :data-tone="selectedRowKey || isSingletonEditor ? undefined : 'brand'" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
               <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
@@ -393,7 +406,7 @@
           </button>
         </header>
 
-        <form v-if="activeSection === 'users' && isRoot" @submit.prevent="submitSave">
+        <form v-if="editorSection === 'users' && isRoot" @submit.prevent="submitSave">
           <label>
             <span>用户 ID</span>
             <input :value="String(formState.userId ?? '')" disabled />
@@ -438,9 +451,9 @@
             <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
-        <p v-else-if="activeSection === 'users'" class="mutedText">仅总管理员可修改用户</p>
+        <p v-else-if="editorSection === 'users'" class="mutedText">仅总管理员可修改用户</p>
 
-        <div v-else-if="activeSection === 'points'" class="dualFormsStack">
+        <div v-else-if="editorSection === 'points'" class="dualFormsStack">
           <div class="segmentedBar" role="tablist" aria-label="积分操作类型">
             <button
               type="button"
@@ -507,7 +520,7 @@
           </form>
         </div>
 
-        <form v-else-if="activeSection === 'packages'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'packages'" @submit.prevent="submitSave">
           <label v-if="formState.id">
             <span>套餐 ID</span>
             <input :value="String(formState.id)" disabled />
@@ -539,7 +552,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'models'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'models'" @submit.prevent="submitSave">
           <label>
             <span>模型 ID</span>
             <input :value="formState.modelId" readonly />
@@ -573,7 +586,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'channels'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'channels'" @submit.prevent="submitSave">
           <label v-if="formState.id">
             <span>渠道 ID</span>
             <input :value="String(formState.id)" disabled />
@@ -612,7 +625,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'groups'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'groups'" @submit.prevent="submitSave">
           <label>
             <span>分组 ID</span>
             <input :value="String(formState.id ?? '')" disabled />
@@ -703,7 +716,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'mail'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'mail'" @submit.prevent="submitSave">
           <label>
             <span>Resend 接口地址</span>
             <input v-model.trim="formState.apiBaseUrl" required maxlength="256" :disabled="saving" />
@@ -725,7 +738,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'turnstile'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'turnstile'" @submit.prevent="submitSave">
           <switchField v-model="formState.enabled" label="启用人机验证" :disabled="saving" />
           <label>
             <span>Site Key</span>
@@ -744,7 +757,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'registration'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'registration'" @submit.prevent="submitSave">
           <switchField v-model="formState.enabled" label="允许公开自助注册" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
@@ -752,7 +765,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'relay'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'relay'" @submit.prevent="submitSave">
           <label>
             <span>接力链路</span>
             <select v-model="formState.mode" :disabled="saving">
@@ -770,7 +783,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'payment'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'payment'" @submit.prevent="submitSave">
           <switchField v-model="formState.enabled" label="启用在线支付" :disabled="saving" />
           <label>
             <span>EZpay 网关地址</span>
@@ -793,7 +806,7 @@
           </div>
         </form>
 
-        <form v-else-if="activeSection === 'clients'" @submit.prevent="submitSave">
+        <form v-else-if="editorSection === 'clients'" @submit.prevent="submitSave">
           <label>
             <span>客户端 ID</span>
             <select v-model="formState.clientId" :disabled="saving || Boolean(selectedRowKey)" @change="handleClientIdPresetChange">
@@ -995,7 +1008,7 @@ import type {
   SsoAdminTenantId,
   SsoAdminUsageItem,
 } from "./adminApi";
-import { navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
+import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
 import switchField from "./switchField.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
@@ -1041,28 +1054,32 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   payNotifications: { id: "payNotifications", label: "支付回调日志", shortLabel: "回调" },
 };
 
-const navGroups: { title: string; items: SectionMeta[] }[] = [
+// 合并了单项配置的页面在导航中使用页面名，页内各卡片仍用分区名。
+const pageLabels: Partial<Record<SsoAdminSection, string>> = {
+  packages: "计费与充值",
+  clients: "认证与接入",
+};
+
+function navItem(id: SsoAdminSection) {
+  return { id, label: pageLabels[id] ?? sectionMetaMap[id].label };
+}
+
+const navGroups: { title: string; items: { id: SsoAdminSection; label: string }[] }[] = [
   {
-    title: "账户与权限",
-    items: [sectionMetaMap.users, sectionMetaMap.registration],
-  },
-  {
-    title: "计费与充值",
-    items: [sectionMetaMap.points, sectionMetaMap.packages, sectionMetaMap.payment],
+    title: "基础设置",
+    items: [navItem("users"), navItem("packages"), navItem("clients")],
   },
   {
     title: "模型与渠道",
-    items: [sectionMetaMap.models, sectionMetaMap.channels, sectionMetaMap.groups, sectionMetaMap.siteGroups],
-  },
-  {
-    title: "认证与接入",
-    items: [sectionMetaMap.mail, sectionMetaMap.turnstile, sectionMetaMap.clients, sectionMetaMap.relay],
+    items: [navItem("models"), navItem("channels"), navItem("groups"), navItem("siteGroups")],
   },
   {
     title: "审计与流水",
-    items: [sectionMetaMap.orders, sectionMetaMap.usage, sectionMetaMap.ledger, sectionMetaMap.audit, sectionMetaMap.payNotifications],
+    items: [navItem("orders"), navItem("usage"), navItem("ledger"), navItem("audit"), navItem("payNotifications")],
   },
 ];
+
+const singletonSections: SsoAdminSection[] = ["points", "mail", "turnstile", "registration", "relay", "payment"];
 
 const allTenantOptions: { id: SsoAdminTenantId; label: string }[] = [
   { id: "coda", label: tenantLabels.coda },
@@ -1073,7 +1090,7 @@ const allTenantOptions: { id: SsoAdminTenantId; label: string }[] = [
 const activeSection = ref<SsoAdminSection>(props.section);
 const mobileNav = window.matchMedia("(max-width: 760px)");
 const navOpen = ref(!mobileNav.matches);
-const pageHeadingRef = ref<HTMLElement>();
+const contentRef = ref<HTMLElement>();
 const loading = ref(false);
 let sectionLoadRevision = 0;
 const saving = ref(false);
@@ -1161,7 +1178,8 @@ watch([modelGroupOptions, unassignedModelCount], ([options, unassigned]) => {
   }
 });
 
-const singletonData = ref<Record<string, unknown>>({});
+const auxData = ref<Partial<Record<SsoAdminSection, Record<string, unknown>>>>({});
+const editorSection = ref<SsoAdminSection>(props.section);
 const selectedRowKey = ref<string | null>(null);
 
 const formState = reactive<Record<string, any>>({});
@@ -1213,13 +1231,12 @@ const anyDialogOpen = computed(() =>
 );
 
 const currentSectionMeta = computed(() => sectionMetaMap[activeSection.value]);
+const pageLabel = computed(() => navItem(activeSection.value).label);
+const auxSections = computed(() => adminMergedSections[activeSection.value] ?? []);
+const isSingletonEditor = computed(() => singletonSections.includes(editorSection.value));
 
 const isReadOnlySection = computed(() =>
   ["orders", "usage", "ledger", "audit", "payNotifications"].includes(activeSection.value),
-);
-
-const isSingletonSection = computed(() =>
-  ["points", "mail", "turnstile", "registration", "relay", "payment"].includes(activeSection.value),
 );
 
 const isPaginatedSection = computed(() =>
@@ -1428,10 +1445,11 @@ watch(hasUnsavedPricingSourceChanges, () => {
 }, { flush: "sync" });
 
 const editorHeadingText = computed(() => {
-  if (activeSection.value === "users") return "编辑用户权限";
-  if (activeSection.value === "points") return pointsEditorMode.value === "adjust" ? "Coda Bot 账户人工调账" : "编辑积分规则";
-  if (isSingletonSection.value) return `配置${currentSectionMeta.value.label}`;
-  return selectedRowKey.value ? `编辑${currentSectionMeta.value.shortLabel}` : `新建${currentSectionMeta.value.shortLabel}`;
+  const meta = sectionMetaMap[editorSection.value];
+  if (editorSection.value === "users") return "编辑用户权限";
+  if (editorSection.value === "points") return pointsEditorMode.value === "adjust" ? "Coda Bot 账户人工调账" : "编辑积分规则";
+  if (isSingletonEditor.value) return `配置${meta.label}`;
+  return selectedRowKey.value ? `编辑${meta.shortLabel}` : `新建${meta.shortLabel}`;
 });
 
 const editorSubtext = computed(() => "");
@@ -1555,9 +1573,8 @@ const currentColumns = computed<ColumnDef[]>(() => {
   }
 });
 
-const singletonSummaryEntries = computed<{ label: string; value: string }[]>(() => {
-  const d = singletonData.value;
-  switch (activeSection.value) {
+function summaryEntriesFor(section: SsoAdminSection, d: Record<string, unknown>): { label: string; value: string }[] {
+  switch (section) {
     case "points":
       return [
         { label: "每元兑换积分", value: String(d.pointsPerYuan ?? "1") },
@@ -1598,7 +1615,7 @@ const singletonSummaryEntries = computed<{ label: string; value: string }[]>(() 
     default:
       return [];
   }
-});
+}
 
 function generateUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -2277,6 +2294,11 @@ function handleUsageDetailKeydown(event: KeyboardEvent) {
   trapDialogKeydown(event, usageDetailDialogRef.value, () => void closeUsageDetail());
 }
 
+// 切换页面后焦点落到页面最上方的标题，单项配置卡片与定价卡片都在主表之前。
+function focusPageHeading() {
+  contentRef.value?.querySelector<HTMLElement>("h2[tabindex='-1']")?.focus();
+}
+
 async function openEditorModal() {
   lastEditorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   editorModalOpen.value = true;
@@ -2341,7 +2363,7 @@ async function submitUsageResolve() {
     await loadSection(true);
     await nextTick();
     if (lastUsageResolveTrigger?.isConnected) lastUsageResolveTrigger.focus();
-    else pageHeadingRef.value?.focus();
+    else focusPageHeading();
   } catch (err) {
     usageResolveError.value = err instanceof Error ? err.message : "处置失败";
   } finally {
@@ -2360,6 +2382,7 @@ function handleUsageResolveKeydown(event: KeyboardEvent) {
 
 function selectRowForEdit(row: Record<string, unknown>) {
   clearBanners();
+  editorSection.value = activeSection.value;
   applyRowToForm(row);
   void openEditorModal();
 }
@@ -2367,13 +2390,17 @@ function selectRowForEdit(row: Record<string, unknown>) {
 function startCreateNew() {
   if (!supportsCreateNew.value || loading.value || saving.value) return;
   clearBanners();
+  editorSection.value = activeSection.value;
   initDefaultFormForSection(activeSection.value);
   void openEditorModal();
 }
 
-function openSingletonEditor(mode: "config" | "adjust" = "config") {
+function openSingletonEditor(section: SsoAdminSection, mode: "config" | "adjust" = "config") {
+  const data = auxData.value[section];
+  if (!data) return;
   clearBanners();
-  populateSingletonForm(activeSection.value, singletonData.value);
+  editorSection.value = section;
+  populateSingletonForm(section, data);
   pointsEditorMode.value = mode;
   void openEditorModal();
 }
@@ -2569,9 +2596,8 @@ async function loadSection(preserveSelection = false) {
   const revision = ++sectionLoadRevision;
   loading.value = true;
   const sec = activeSection.value;
-  const singleton = isSingletonSection.value;
   try {
-    const [data, extraChannels, extraGroups] = await Promise.all([
+    const [data, extraChannels, extraGroups, auxEntries] = await Promise.all([
       ssoAdminApi.read<Record<string, any>>(sec, {
         limit: isPaginatedSection.value ? pageLimit.value : undefined,
         offset: isPaginatedSection.value ? pageOffset.value : undefined,
@@ -2586,8 +2612,10 @@ async function loadSection(preserveSelection = false) {
       sec === "models"
         ? ssoAdminApi.read<{ items?: Record<string, unknown>[] }>("groups").catch(() => null)
         : Promise.resolve(null),
+      Promise.all((adminMergedSections[sec] ?? []).map(async aux => [aux, await ssoAdminApi.read<Record<string, unknown>>(aux)] as const)),
     ]);
     if (revision !== sectionLoadRevision || sec !== activeSection.value) return;
+    auxData.value = Object.fromEntries(auxEntries);
     if (data.pricingSync && typeof data.pricingSync === "object") {
       const ps = data.pricingSync as SsoAdminPricingSyncSummary;
       const keepDraft = pricingSourceDraftInitialized.value && hasUnsavedPricingSourceChanges.value;
@@ -2618,27 +2646,19 @@ async function loadSection(preserveSelection = false) {
       }
       localBillingGroups.value = [...mergedMap.values()];
     }
-    if (singleton) {
-      singletonData.value = data;
-      tableRows.value = [];
-      populateSingletonForm(sec, data);
-    } else {
-      const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
-      tableRows.value = items;
-      singletonData.value = {};
-      if (preserveSelection && selectedRowKey.value) {
-        const matched = tableRows.value.find(r => rowKey(r) === selectedRowKey.value);
-        if (matched && !editorModalOpen.value) {
-          applyRowToForm(matched);
-          return;
-        }
-        if (matched && editorModalOpen.value) {
-          return;
-        }
+    tableRows.value = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
+    if (preserveSelection && selectedRowKey.value) {
+      const matched = tableRows.value.find(r => rowKey(r) === selectedRowKey.value);
+      if (matched && !editorModalOpen.value) {
+        applyRowToForm(matched);
+        return;
       }
-      if (!editorModalOpen.value) {
-        initDefaultFormForSection(sec);
+      if (matched && editorModalOpen.value) {
+        return;
       }
+    }
+    if (!editorModalOpen.value) {
+      initDefaultFormForSection(sec);
     }
   } catch (err) {
     if (revision === sectionLoadRevision && sec === activeSection.value) {
@@ -2805,14 +2825,14 @@ async function submitSave() {
   clearBanners();
   saving.value = true;
   setNavigationBlocked(true);
-  const sec = activeSection.value;
+  const sec = editorSection.value;
   try {
     const payload = buildPayloadForSection(sec);
     const res = await ssoAdminApi.save<Record<string, any>>(sec, payload);
     const issuedSecret = sec === "clients" && typeof res?.clientSecret === "string" && res.clientSecret
       ? { clientId: String(res.clientId ?? payload.clientId ?? ""), secret: res.clientSecret }
       : null;
-    if (res && typeof res === "object") {
+    if (!isSingletonEditor.value && res && typeof res === "object") {
       const savedKey = rowKey(res);
       if (savedKey) selectedRowKey.value = savedKey;
     }
@@ -2930,16 +2950,16 @@ watch(() => props.section, section => {
   modelGroupFilter.value = "";
   modelSearchQuery.value = "";
   tableRows.value = [];
-  singletonData.value = {};
+  auxData.value = {};
   initDefaultFormForSection(section);
   void loadSection(false);
   window.scrollTo({ top: 0 });
-  void nextTick(() => pageHeadingRef.value?.focus());
+  void nextTick(focusPageHeading);
 }, { flush: "sync" });
 
 onMounted(() => {
   mobileNav.addEventListener("change", handleViewportChange);
-  document.title = `${currentSectionMeta.value.label} · Coda Bot 管理后台`;
+  document.title = `${pageLabel.value} · Coda Bot 管理后台`;
   initDefaultFormForSection(activeSection.value);
   loadSection(false);
 });
@@ -2950,8 +2970,8 @@ onUnmounted(() => {
   mobileNav.removeEventListener("change", handleViewportChange);
 });
 
-watch(currentSectionMeta, meta => {
-  document.title = `${meta.label} · Coda Bot 管理后台`;
+watch(pageLabel, label => {
+  document.title = `${label} · Coda Bot 管理后台`;
 });
 </script>
 
@@ -3029,7 +3049,7 @@ watch(currentSectionMeta, meta => {
 
 .adminNavGroupLabel {
   padding: 0 var(--uiSpace12);
-  color: var(--uiTextTertiary);
+  color: color-mix(in oklab, var(--uiBrandText) 70%, var(--uiTextTertiary));
   font-size: var(--uiFontLabel);
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -3327,7 +3347,8 @@ watch(currentSectionMeta, meta => {
   line-height: var(--uiLineTitleSm);
 }
 
-.pricingSyncCard {
+.pricingSyncCard,
+.auxConfigCard {
   gap: var(--uiSpace16);
 }
 

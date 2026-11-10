@@ -9,6 +9,16 @@ export type PageRoute =
 
 const adminSections = new Set<SsoAdminSection>(ssoAdminSections);
 
+// 单项配置并入所属页面展示，旧地址打开所在页面。
+export const adminMergedSections: Partial<Record<SsoAdminSection, SsoAdminSection[]>> = {
+  users: ["registration"],
+  packages: ["points", "payment"],
+  clients: ["mail", "turnstile", "relay"],
+};
+const adminSectionHost = new Map<SsoAdminSection, SsoAdminSection>(
+  Object.entries(adminMergedSections).flatMap(([host, items]) => items.map(item => [item, host as SsoAdminSection] as const)),
+);
+
 const currentPath = ref(window.location.pathname);
 let currentLocation = `${window.location.pathname}${window.location.search}${window.location.hash}`;
 let navigationBlocked = false;
@@ -22,9 +32,9 @@ function readRoute(pathname = window.location.pathname): PageRoute {
   if (pathname === "/sso/admin" || pathname === "/sso/admin/") return { name: "admin", section: "users" };
   const admin = pathname.match(/^\/sso\/admin\/([^/]+)\/?$/)?.[1];
   if (admin) {
-    return adminSections.has(admin as SsoAdminSection)
-      ? { name: "admin", section: admin as SsoAdminSection }
-      : { name: "admin", section: "users" };
+    if (!adminSections.has(admin as SsoAdminSection)) return { name: "admin", section: "users" };
+    const section = admin as SsoAdminSection;
+    return { name: "admin", section: adminSectionHost.get(section) ?? section };
   }
   if (pathname === "/sso/wallet" || pathname === "/sso/wallet/") return { name: "account", view: "wallet" };
   if (pathname === "/sso/usage" || pathname === "/sso/usage/") return { name: "account", view: "usage" };
