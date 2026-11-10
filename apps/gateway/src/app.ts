@@ -53,14 +53,21 @@ export async function createApp(env = process.env) {
     app.locals.codaGateway = gateway;
 
     const gatewayHost = new URL(sites.gatewayOrigin).host.toLowerCase();
-    app.use("/v1", (req, res, next) => {
+    // 专用网关的所有入口共用安全链，不能依赖 Express 对 /v1 挂载路径的匹配。
+    // Caddy 按解码后路径路由、Express 保留转义路径时，编码斜杠也必须先鉴权。
+    app.use((req, res, next) => {
       res.set({
-        "Content-Security-Policy": "frame-ancestors 'none'",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         "X-Frame-Options": "DENY",
         "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
         "Cache-Control": "no-store",
         Pragma: "no-cache",
       });
+      if (sites.gatewayOrigin.startsWith("https:")) {
+        res.set("Strict-Transport-Security", "max-age=31536000");
+      }
       try {
         if (req.get("host")?.toLowerCase() !== gatewayHost) {
           throw Object.assign(new Error("访问地址不匹配"), { status: 403 });
@@ -86,6 +93,9 @@ export async function createApp(env = process.env) {
     if (process.env.NODE_ENV === "dev") await buildRoute();
     const { default: routes } = await import("./router");
     routes(app);
+    app.use((_req, _res, next) => {
+      next(Object.assign(new Error("接口不存在"), { status: 404, code: "not_found" }));
+    });
 
     app.use((cause: unknown, req: Request, res: Response, next: NextFunction) => {
       if (res.headersSent) return next(cause);

@@ -30,9 +30,11 @@ SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web �
 
 ## 3. 部署与 Origin
 
-- 开发阶段 SSO 与工作台**同 Origin**，由反向代理按路径分流；所有 Origin 由配置驱动，运行时业务代码不硬编码域名（`siteA` 仅在未设置 `CODA_SITE_A_ORIGIN` 时由配置层取默认值 `https://aitreez.com`，并同样经过完整 HTTPS 根地址校验）。
+- SSO、网关与工作台支持同 Origin 按路径分流，Linux 构建机 当前使用独立主机；所有 Origin 由配置驱动，运行时业务代码不硬编码域名（`siteA` 仅在未设置 `CODA_SITE_A_ORIGIN` 时由配置层取默认值 `https://aitreez.com`，并同样经过完整 HTTPS 根地址校验）。
 - Host 与 Origin 校验直接比对启动时解析的 `new URL(CODA_SSO_ORIGIN).host` 与 `CODA_SSO_ORIGIN`；绝不信任未经验证的 `X-Forwarded-Host` 或 `X-Forwarded-Proto` 来构造 issuer、回调地址或通过来源校验。
-- 所有应用响应默认带 CSP、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin` 与禁用摄像头、麦克风、定位、支付和 USB 的 Permissions Policy。CSP 默认拒绝资源，仅允许本站脚本、字体、图片与连接，额外放行 `challenges.cloudflare.com` 的脚本、iframe 与连接；允许 `data:` 图片和现有组件必需的内联样式，不允许内联脚本、动态求值、对象嵌入、基址改写或跨站表单提交。音乐回调页保留更严格的 `default-src 'none'`。
+- Linux 构建机 实际使用独立的 auth / gateway / web 主机，入口配置见 [`apps/sso/server/caddyfile`](../apps/sso/server/caddyfile)。gateway 的全部路径转发到同一个 Bun + Express 进程，并统一执行 Host/Origin、IP 限流与 Bearer 认证；编码或非规范路径不会通过重写获得业务路由，认证后的未匹配路径返回 JSON 404。网关 HTTPS 应用响应统一带 HSTS、默认拒绝资源的 CSP、Referrer Policy、Permissions Policy 与 `no-store`。
+- Caddy 仅从官方 Cloudflare CIDR 内的连接读取 `CF-Connecting-IP`，以 `{client_ip}` 覆盖传给应用的 `X-Forwarded-For`；直接连接的伪造转发头不可信。应用仍只信任明确配置的宿主机代理地址（当前 Compose 为 `172.18.0.1/32`），不把所有 Cloudflare 地址加入 Express 信任链。Caddy 开启源站连接的 SNI/Host 一致性并对未知 Host 返回 421；这不能校验已经由 Cloudflare 终结和规范化的浏览器到边缘连接。
+- SSO 应用响应默认带 CSP、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin` 与禁用摄像头、麦克风、定位、支付和 USB 的 Permissions Policy。CSP 默认拒绝资源，仅允许本站脚本、字体、图片与连接，额外放行 `challenges.cloudflare.com` 的脚本、iframe 与连接；允许 `data:` 图片和现有组件必需的内联样式，不允许内联脚本、动态求值、对象嵌入、基址改写或跨站表单提交。音乐回调页保留更严格的 `default-src 'none'`。
 - 配置的 SSO Origin 为 HTTPS 时发送 `Strict-Transport-Security: max-age=31536000`，不依赖代理提供的 Proto；本机 HTTP 不发送。该策略覆盖当前认证域名，不自动声明 `includeSubDomains` 或 `preload`，其启用需另行确认子域 HTTPS 覆盖及预加载承诺。
 - 路径前缀固定归属：
 
