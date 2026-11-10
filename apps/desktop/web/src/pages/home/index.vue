@@ -29,13 +29,6 @@
     </template>
     <userMenu ref="accountMenu" />
     <homeRail :items="railItems" @select="selectRailItem" />
-    <el-dialog v-if="exploreEnabled" v-model="exploreVisible" class="homeSectionDialog" :title="translate('探索')" width="600px" alignCenter appendToBody>
-      <template #header="{ titleId, titleClass }">
-        <span class="dialogBadge" data-tone="brand"><icon-compass aria-hidden="true" /></span>
-        <span :id="titleId" :class="titleClass">{{ translate("探索") }}</span>
-      </template>
-      <div ref="exploreScroll" class="exploreScroll"><explore :scrollElement="exploreScroll" /></div>
-    </el-dialog>
     <assetLibraryDialog v-model="assetsVisible" />
     <harnessPicker v-model="harnessPickerVisible" @select="openHarness" />
     <workspacePicker ref="relocationPicker" hideTrigger />
@@ -52,15 +45,14 @@
 </template>
 
 <script setup lang="ts">
-import { translate } from "@coda/i18n/vue";
 import axios from "axios";
 import { storeToRefs } from "pinia";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Component } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Component } from "vue";
 import type { ElDropdown } from "element-plus";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
-  IconBox, IconCarouselHorizontal, IconCompass, IconEdit, IconFolderOpen,
+  IconBox, IconCarouselHorizontal, IconEdit, IconFolderOpen,
   IconLayoutBoard, IconLibraryPhoto, IconTerminal2, IconTrash,
 } from "@tabler/icons-vue";
 import { useWorkspaceStore, type Project } from "@/stores/workspace";
@@ -74,7 +66,6 @@ import { blankCanvas } from "@/lib/projectManifest";
 import { settingsStorage } from "@/stores/settings";
 import userMenu from "@/components/bot/userMenu.vue";
 import assetLibraryDialog from "./assetLibraryDialog.vue";
-import { exploreEnabled } from "./explore/api";
 import workspacePicker from "./workspacePicker.vue";
 import homeHero from "./homeHero.vue";
 import homeRail, { type RailItem } from "./homeRail.vue";
@@ -100,17 +91,12 @@ const hasLocalHarness = computed(() =>
   hostCapabilities.agent || (canUseModules && enabledModules.value.some(item => isCodaWorkModule(item.id))),
 );
 let moduleRequestId = 0;
-// 探索与素材库、模块都从右下角的竖排按钮打开；用户、互联与设置合并在左下角的用户按钮里。
-const exploreVisible = ref(false);
-const exploreScroll = ref<HTMLElement>();
+// 素材库与模块都从右下角的竖排按钮打开；用户、互联与设置合并在左下角的用户按钮里。
 const railItems = computed<RailItem[]>(() => [
   ...(hostCapabilities.assetLibrary ? [{ id: "assets", label: "素材库", icon: IconLibraryPhoto, dialog: true, active: assetsVisible.value }] : []),
   ...(hasLocalHarness.value ? [{ id: "harness", label: "本地 harness", icon: IconTerminal2, dialog: true, active: harnessPickerVisible.value }] : []),
   ...(canUseModules ? enabledModules.value.filter(item => !isCodaWorkModule(item.id)).map(item => ({ id: `module:${item.id}`, label: item.label, icon: IconBox })) : []),
-  // 探索的模板克隆在服务端目录中进行，浏览器本地文件夹暂不支持。
-  ...(exploreEnabled && !isWeb ? [{ id: "explore", label: translate("探索"), icon: IconCompass, dialog: true, active: exploreVisible.value }] : []),
 ]);
-const explore = defineAsyncComponent(() => import("./explore/index.vue"));
 const router = useRouter();
 const pageLifetime = new AbortController();
 const creating = ref(false);
@@ -196,10 +182,9 @@ function selectRailItem(id: string, origin: HTMLElement) {
     return;
   }
   if (id.startsWith("module:")) return void expandIntoPage(origin, () => openModule(id.slice(7)));
-  const dialogs: Record<string, typeof assetsVisible> = { explore: exploreVisible, assets: assetsVisible };
-  if (!dialogs[id]) return;
+  if (id !== "assets") return;
   drawDialogFrom(origin);
-  dialogs[id].value = true;
+  assetsVisible.value = true;
 }
 
 onMounted(() => {
@@ -396,31 +381,5 @@ async function createProject(name?: string) {
 .homeView-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit); }
 .homeView-enter-from, .homeView-leave-to { opacity: 0; }
 
-// 探索对话框挂载到 body，样式放在顶层；内容区保留滚动元素供虚拟列表测量。
-.exploreScroll {
-  max-height: min(64dvh, calc(85dvh - 160px));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-
-  :deep(.explore) {
-    margin-top: 0;
-    padding-top: 0;
-    border-top: 0;
-
-    .exploreToolbar {
-      gap: 12px;
-
-      h2 { display: none; }
-      .toolbarActions {
-        width: 100%;
-        margin-left: 0;
-
-        .searchInput { flex: 1; width: 0; }
-      }
-    }
-
-    .categoryFilters { margin: 12px 0 16px; }
-  }
-}
 :global(.el-dropdown-menu__item.dangerAction) { color: var(--uiDangerText); }
 </style>
