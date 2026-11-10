@@ -21,14 +21,15 @@
 
 ## 获取与平台
 
-安装包发布在 [Releases](../../releases) 页面：
+从官网 [codabot.app](https://codabot.app/#download) 下载（始终指向更新源里的最新版本），或在 [Releases](../../releases) 页面获取：
 
 - **Windows**：64 位安装包。
-- **Mac**：M 系列芯片和 Intel 芯片各一个安装包。
+- **Mac**：仅 M 系列芯片（Apple Silicon）。
+- **Linux**：64 位 deb 安装包。
 - **Android**：ARM64，Android 8 及以上，详见 [Android 说明](./apps/desktop/mobile/readme.md)。
 - **线上 Web**：使用桌面版 Chrome 或 Edge，登录后选择本地文件夹作为工程。
 
-目前主要在 macOS（Apple Silicon）上开发和验证；Windows、Intel Mac 与正式签名安装包尚未完成验收，真实付费生成和未列出的平台同样不视为已通过。
+目前主要在 macOS（Apple Silicon）上开发和验证；Windows、Linux、Android 与正式签名安装包尚未完成验收，真实付费生成和未列出的平台同样不视为已通过。
 
 ## 开发
 
