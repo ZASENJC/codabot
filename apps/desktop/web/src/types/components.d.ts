@@ -35,7 +35,6 @@ declare module 'vue' {
     Developer: typeof import('./../components/settings/panels/developer/index.vue')['default']
     DeviceLink: typeof import('./../components/settings/panels/deviceLink.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
-    ElAvatar: typeof import('element-plus/es')['ElAvatar']
     ElBadge: typeof import('element-plus/es')['ElBadge']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElCard: typeof import('element-plus/es')['ElCard']
