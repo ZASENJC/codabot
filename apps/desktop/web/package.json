@@ -6,7 +6,7 @@
     "./browserCapabilities": "./src/lib/browserCapabilities.ts"
   },
   "scripts": {
-    "dev": "vite --host",
+    "dev": "vite",
     "build": "vite build",
     "dev:web": "vite --mode web",
     "build:web": "vite build --mode web",

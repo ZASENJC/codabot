@@ -30,7 +30,7 @@
 
 在 `apps/desktop/web` 下执行（或使用 `bun run --cwd apps/desktop/web <script>`）：
 
-- `bun run dev`：启动 Vite 开发服务器（默认代理本地 `127.0.0.1:3000` 的 `/api`、`/mcp`、`/a2a`）
+- `bun run dev`：启动 Vite 开发服务器，只监听本机（默认代理本地 `127.0.0.1:3000` 的 `/api`、`/mcp`、`/a2a`）；需要让其他设备打开开发页面时手动加 `--host`，此时接口也会经代理对局域网开放
 - `bun run build`：构建桌面与移动端前端产物到 `build/web`
 - `bun run dev:web`：以 `--mode web` 启动线上 Web 工作台开发服务器
 - `bun run build:web`：以 `--mode web` 构建线上 Web 工作台产物到 `build/webWorkbench`
