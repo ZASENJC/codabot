@@ -10,7 +10,7 @@
         :disabled="false"
         :placeholder="`给 ${bot.name} 发消息`"
         :intro="intro"
-        @settled="sync"
+        @settled="onSettled"
         @retryIntro="generateIntro" />
       <div v-else-if="error" class="chatNotice" role="alert">
         <p>{{ error }}</p>
@@ -141,11 +141,17 @@ async function sync() {
     const latest = await readSession();
     session.value = latest;
     if (view.value?.refresh(latest)) seenModified = modified;
+    if (latest.name && latest.name !== bot.name) void loadBots();
   } catch {
     // ACT: 后台读取失败不打扰用户，下一轮继续；打开失败才提示。
   } finally {
     refreshing = false;
   }
+}
+
+async function onSettled() {
+  await sync();
+  void loadBots().catch(() => {});
 }
 
 // 其他 bot 转达、群聊交接和例行任务在后台写入会话：列表轮询发现变化或正在后台回复时读取最新内容；本页一轮对话结束后也读取一次。
@@ -157,9 +163,13 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
   if (modified !== seenModified || running) void sync();
 });
 
-// 还没聊过时改了名（卡牌上或其他客户端），开场推荐跟着新名称重新准备；默认 Coda 与预设 Coda 的开场推荐是固定的，不重新生成。
-watch(() => bot.name, () => {
-  if (!bot.isDefault && !bot.preset && session.value && !session.value.messages.length && !bot.preview) void generateIntro();
+// 还没聊过时改了名或更换了角色人设（卡牌上、API 或其他客户端），开场推荐跟着最新设定重新准备；默认 Coda 与预设 Coda 的开场推荐是固定的，不重新生成。
+watch(() => [bot.name, bot.persona] as const, () => {
+  if (!bot.isDefault && !bot.preset && session.value && !session.value.messages.length && !bot.preview) {
+    introController?.abort();
+    introState.value = {};
+    void generateIntro();
+  }
 });
 
 // 群聊里成员消息的头像：左键进入和它的单聊，右键弹出菜单：@它让下一条消息只交给它，或查看它的详情。其他位置的右键保持系统菜单。

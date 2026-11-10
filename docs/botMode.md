@@ -15,7 +15,7 @@ Android 首版只做 Coda 聊天界面：会话列表、聊天、详情与设置
 
 | 位置 | 职责 |
 | --- | --- |
-| `packages/bot`（`@coda/bot`） | 宿主无关的核心：默认人设、bot 系统提示词模板（会话身份、群聊主持、协作规则）、默认 Coda 的名称、固定开场推荐与产品指引、形象头像 id 与随机分配 `pickBotAvatar()`、工具名约定、发送者身份与工具权限规则、权限模式（`permissionModes`）、自动审查规则 `reviewToolCall()`（bash 命令的硬性禁止、危险判定与只读判定在 `shell.ts`）与授权选项、转达消息正文。不读写磁盘、不依赖任何 `apps/*` |
+| `packages/bot`（`@coda/bot`） | 宿主无关的核心：默认人设、角色卡纯函数解析与宏替换（`characterCard.ts`：PNG `tEXt`/`zTXt`/`iTXt` 的 `ccv3`/`chara` 块、Tavern V1/V2/V3 JSON 与 Markdown/纯文本角色卡）、bot 系统提示词模板（会话身份、专属角色人设、群聊主持、协作规则）、默认 Coda 的名称、固定开场推荐与产品指引、形象头像 id 与随机分配 `pickBotAvatar()`、工具名约定、发送者身份与工具权限规则、权限模式（`permissionModes`）、自动审查规则 `reviewToolCall()`（bash 命令的硬性禁止、危险判定与只读判定在 `shell.ts`）与授权选项、转达消息正文。不读写磁盘、不依赖任何 `apps/*` |
 | `apps/desktop/server/src/utils/bot` | 桌面与安卓服务端的宿主胶水：Coda 工作区、bot 登记 `bots.json`（`registry.ts`）、默认 Coda 的创建与自愈（`defaultBot.ts`）、bot 列表摘要（`bots.ts`）、启动推荐（`intro.ts`）、在 Work 中打开工程（`harness.ts`）、自动审查与授权（`review.ts`）、主人原话复核的模型调用（`intent.ts`）、终端命令（`shell.ts`）、读取其他 Agent 的记忆（`otherMemory.ts`）、bot 间协作与例行任务工具（`collab.ts`）、例行任务调度（`scheduler.ts`） |
 | `apps/desktop/server/src/routes/bot` | 对话流、工作区、bot 列表、新建、启动推荐、删除与例行任务接口，见下文「接口」 |
 | `apps/desktop/web/src/components/bot` | 首次选模式的分屏页、线上 Web 的 Coda Cloud（`liteCoda.vue`）、模式切换与过渡动画（`modeMotion.ts`）、bot 页面（对话区与底部卡牌栏）、正中头像新建 bot 与群聊、分组拖拽（`cardDrag.ts`）、例行任务、协作状态行、授权卡（`permissionCard.vue`）、生成前的模型选择卡（`modelChoiceCard.vue`）、输入框里的权限模式按钮（`permissionMode.vue`）、打开 Work 的卡片 |
@@ -46,10 +46,12 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - **默认 Coda**：每台设备唯一，用户首次进入 Coda 时自动创建（`GET /api/bot/list` 经 `ensureDefaultBot()` 保证存在；会话文件被外部删掉时按同样的名称重建，旧登记与分组位置一并清除），登记里带 `isDefault: true`。名称默认 `Coda`，可以改名。它是用户第一个遇到的 Coda：负责对话、指引，带用户上手 Coda Bot，提示词里附有产品使用指南（卡牌栏、新建与群聊、分组、例行任务、授权、Work 切换、用户按钮），指南没写到的功能让它直说不确定。无法删除：`DELETE /api/bot/remove` 返回 403，卡牌菜单与批量菜单都不显示删除。开场白与 5 条推荐是固定的（`defaultCodaIntro`，含“把 Claude Code / Codex 的记忆导入进来”），不经模型生成，没登录或没有可用模型时也能看到；不存进登记，`/api/bot/list` 每次按代码里的最新内容返回，更新后已有设备也能看到新推荐；`POST /api/bot/intro` 对它返回 400，改名也不会重新生成。
 - **默认 Coda 能读到其他所有 Coda**：全局记忆本就由所有 Coda 共用，它的提示词要求遇到“别的 Coda 做了什么”“把几件事串起来”时先 `listBots` 再 `readBotChat`；读取额度比其他 Coda 大（`readBotChat` 最多 200 条、每条 4000 字、单次合计 3 万字，其他 Coda 为 50 条、2000 字、合计 1.2 万字，超出时翻页），`listBots` 还带上群聊成员名称和各 Coda 的例行任务（标题、时间安排、是否启用、上次执行）。
 - **头像**：默认 Coda 用固定的形象图（`apps/desktop/web/src/assets/codaAvatar.svg`，白色双马尾）。新建单个 Coda 时在服务端从 `botAvatarIds` 的 10 个形象里随机分配一个并登记为 `avatar`：从现有 Coda 里用得最少的头像中挑，没用过的优先，一轮用完才重复；形象图放在 `assets/avatars/<id>.svg`，SVG 只画头发和脸，眼睛由 `botAvatar` 按 `avatarFaces.ts` 记录的位置另画，才能换表情：平静（默认）、微笑（刚回完 2 分钟内）、沉思（回复中），由 `botMood()` 按会话的 `running` 与 `modified` 决定；睡觉表情已支持，暂不自动触发。卡牌栏的头像只在对话运行中、指针停在牌上或这张牌正打开时眨眼和张望，其余时候静止只显示表情；首页、新建页等其他位置照常播放，系统减少动态效果时一律静止。卡牌栏的卡面按头像铺一层淡色（形象头像取发色，色块头像取色块色，群聊取第一位成员，`botTint()`）。群聊没有自己的头像，叠放成员的头像；新建这个功能之前就有的 Coda 没有 `avatar`，仍是色块头像；页面不认识的 `avatar` 也回退成色块。默认 Coda 的白色双马尾不在随机池里，避免新建的 Coda 和它撞脸。模式选择页、Coda 首页、新建页（未选预设时）、移动端空状态与模式切换按钮里的默认形象也用这张 Q 版 Coda 头像。用预设新建的 Coda 用预设的固定头像：「养鱼 / 大肥鱼」为蓝发女仆 `fishMaid`（同样不在随机池里）；列表按预设返回该头像，之前用这个预设建的 Coda 也随之换上。
-- 工作区的 `bots.json` 按会话文件名登记：默认标记 `isDefault`、内置预设 `preset`（如 `fish`「养鱼 / 大肥鱼」，带独立人设、专属形象与固定开场推荐）、可选的插件绑定 `plugins`（`{ tools, skills }`，按单个 Coda 独立记录：普通新建的 Coda 不绑定、省略 `plugins`，默认可用全部已启用插件，前端不设插件绑定界面；预设 Coda 如 `fish`「养鱼 / 大肥鱼」创建时默认绑定其预设插件，并在对话中经 `botPlugins` 与 `askUser` 多选卡片引导主人多选确认或调整）、形象头像 `avatar`、启动推荐 `intro`、群聊成员 `members`、例行任务 `timers`；另有分组 `folders`（最多 100 个，每个有名称与成员，成员是 bot 或群聊，每个只属于一个分组，分组空了即删除）与底部卡牌栏排列顺序 `dockOrder`（顶层单卡与分组的顺序，未登记的新项排在末尾）。名称以会话本身为准，不在登记中重复保存。文件严格校验，结构无效时报错，不静默修正；进程内串行读改写，以 `writeAtomic` 完整覆盖（`0o600`）。
-- **启动推荐**：还没聊过、也没有推荐时，页面用会话上次选的模型（新会话沿用主人上次选的，都没有时取第一个可用模型）调用 `/api/bot/intro`，按名称生成开场白和 4 条推荐并保存。模型按行输出（第一行招呼，之后每行一条以“- ”开头的推荐，格式与解析在 `@coda/bot` 的 `botIntroFormat`、`parseBotIntro()`），接口以 NDJSON 流返回文本增量（`text`），校验保存后再发 `intro` 与 `done`；页面边收边解析，招呼和推荐写到哪显示到哪，生成完之前推荐不可点。完成后显示为选择卡（A–D 直接发送，E「其他」聚焦输入框）。还没聊过时改名会重新生成。生成失败显示重试，不阻塞对话。
+- 工作区的 `bots.json` 按会话文件名登记：默认标记 `isDefault`、内置预设 `preset`（如 `fish`「养鱼 / 大肥鱼」，带独立人设、专属形象与固定开场推荐）、单个 Coda 专属角色人设 `persona`（最多 2 万字，由新建页导入角色卡或对话中 `botPersona` 设置，预设 Coda 与群聊主持不使用）、可选的插件绑定 `plugins`（`{ tools, skills }`，按单个 Coda 独立记录：普通新建的 Coda 不绑定、省略 `plugins`，默认可用全部已启用插件，前端不设插件绑定界面；预设 Coda 如 `fish`「养鱼 / 大肥鱼」创建时默认绑定其预设插件，并在对话中经 `botPlugins` 与 `askUser` 多选卡片引导主人多选确认或调整）、形象头像 `avatar`、启动推荐 `intro`、群聊成员 `members`、例行任务 `timers`；另有分组 `folders`（最多 100 个，每个有名称与成员，成员是 bot 或群聊，每个只属于一个分组，分组空了即删除）与底部卡牌栏排列顺序 `dockOrder`（顶层单卡与分组的顺序，未登记的新项排在末尾）。名称以会话本身为准，不在登记中重复保存。文件严格校验，结构无效时报错，不静默修正；进程内串行读改写，以 `writeAtomic` 完整覆盖（`0o600`）。
+- **启动推荐**：还没聊过、也没有推荐时，页面用会话上次选的模型（新会话沿用主人上次选的，都没有时取第一个可用模型）调用 `/api/bot/intro`，按名称（及已配置的单个 Coda 专属 `persona`）生成开场白和 4 条推荐并保存。模型按行输出（第一行招呼，之后每行一条以“- ”开头的推荐，格式与解析在 `@coda/bot` 的 `botIntroFormat`、`parseBotIntro()`），接口以 NDJSON 流返回文本增量（`text`），校验保存后再发 `intro` 与 `done`；页面边收边解析，招呼和推荐写到哪显示到哪，生成完之前推荐不可点。完成后显示为选择卡（A–D 直接发送，E「其他」聚焦输入框）。还没聊过时改名会重新生成。生成失败显示重试，不阻塞对话。
 - 页面以 `/api/bot/state` 返回的目录复用 `/api/agent/*` 的会话读取、改名、删除消息与答题接口；发送消息只走 `/api/bot`，必须指定 bot 的会话文件，不接受页面指定会话目录。bot 列表与删除走 `/api/bot/list`、`/api/bot/remove`，删除会同时清除登记的推荐、例行任务与分组位置，正在回复时返回 409；删除时持有与运行时相同的会话文件锁，期间新的回复拿不到锁（409）。
-- Bot 人设保存在数据目录的 `persona.md`，在「设置 → 个性化」编辑，留空时使用核心内置人设；所有 bot 共用人设，各自的名称决定分工。
+- **Bot 人设与角色卡导入**：全局默认人设保存在数据目录的 `persona.md`，在「设置 → 个性化」编辑，留空时使用核心内置人设；未单独设置专属人设的普通 Coda 共用全局人设，各自的名称决定分工。单个 Coda 支持独立的专属角色人设（优先级：内置预设 `preset.persona` > 单 Coda 专属 `bot.persona` > 全局 `persona.md` > 内置 `defaultPersona`）：
+  - **新建时导入**：新建页（`botCreate.vue`）预设行提供「导入角色卡」按钮并支持直接拖入 `.png`（含 `ccv3` / `chara` 元数据的 Tavern 角色卡图片）、`.json`（Tavern V1 / V2 / V3 及常见导出）、`.md`、`.txt` 文件，前端经 `@coda/bot` 的 `parseCharacterCard()` 纯函数即时解析出角色名称与设定，创建时随 `POST /api/bot/create` 写入 `bots.json` 的 `persona`，随后自动生成贴合角色口吻的开场白与互动推荐。
+  - **对话中发送角色卡或设定**：用户新建普通 Coda 后，直接把角色卡文件（PNG 原图、JSON、Markdown、TXT）作为聊天附件发出，或直接发送文字设定，Coda 调用 `botPersona`（`action: "import" | "set" | "get" | "reset"`）读取附件（支持 `assets/chat/*`、`.agent/attachments/*`、专属目录与 `shared/`）解析保存至 `bots.json`，可同步将会话改名为角色名（运行中会话直接更新活跃 `SessionManager` 不触发文件锁冲突），并立即刷新本轮系统提示词热生效，从当轮起一直以该角色身份与主人对话，同时保留全部工具能力与安全边界。角色卡中的 `{{char}}` / `<BOT>` 与 `{{user}}` / `<USER>` 宏在 `escapeTemplate` 前动态替换为当前 Coda 名称与“主人”，世界书（`character_book`）提取常驻（`constant: true`）条目并入人设。
 
 ## 共享记忆与 bot 间协作
 
@@ -98,6 +100,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `copyBotFile` | 把另一个 Coda 专属文件夹（`cd-<uuid>`）里的文件或子文件夹复制到当前 Coda 的专属文件夹或顶层 `shared/` 共享目录中（不覆盖已有文件） |
 | `routine` | 查看、新增、修改或删除自己的例行任务 |
 | `botPlugins` | 查看、绑定、增删或重置自己绑定的工具插件（`tools`）与技能（`skills`）；未绑定时默认可用全部已启用插件，绑定后只使用核心基础工具与表内插件 |
+| `botPersona` | 查看（`get`）、直接设置（`set`）、从角色卡文件导入（`import`，支持 PNG 角色卡图片、JSON V1/V2/V3、Markdown、TXT）或重置（`reset`）自己的专属角色人设，可同步将会话改名为角色名，本轮立即热生效 |
 | `memory` | 全局记忆（开启时） |
 | `bash` | 在当前 Coda 的专属文件夹（`~/.coda/cd-<uuid>`）运行 bash 命令（pi 运行时的 bash 工具，Windows 需 Git Bash），不暴露 `PI_*` 会话环境变量。省略 `timeout` 时，连续 120 秒无输出会停止。显式指定时按整条命令的耗时执行。两种方式的总时限均为 600 秒。 |
 | `otherAgentMemory` | 列出（`list`）并分段读取（`read`）本机其他 Agent 的记忆与全局规则 Markdown，见下文「导入其他 Agent 的记忆」 |
@@ -155,8 +158,9 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `GET /api/bot/state` | Coda 工作区 |
 | `POST /api/bot/workbenchResult` | 页面回传本轮 `workbenchCall` 的结果（`callId`，`result` 或 `error`） |
 | `GET /api/bot/list` | 返回 `{ bots, folders, dockOrder }`：bot 与群聊（名称、最近消息、是否正在回复、启动推荐、群聊成员、例行任务、`isDefault`、`avatar`）、分组（只含仍存在的成员）与卡牌栏排列顺序；默认 Coda 不存在时先创建 |
-| `POST /api/bot/create` | 新建 bot（`name`）或群聊（`name` + `members`），可带新建页选定的 `modelId` 与 `thinkingLevel`；新建单个 bot 时随机分配形象头像 |
-| `POST /api/bot/intro` | 按名称生成并保存启动推荐，NDJSON 流（`text` 增量、`intro` 结果、`done` / `error`）；默认 Coda 返回 400 |
+| `POST /api/bot/create` | 新建 bot（`name`，可选带 `preset`、`persona` 或 `cardPath`）或群聊（`name` + `members`），可带新建页选定的 `modelId` 与 `thinkingLevel`；新建单个 bot 时随机分配形象头像 |
+| `POST /api/bot/persona/save` | 设置、从角色卡文件导入或重置指定单个 Coda 的专属角色人设（可选同步改名），同时登记为对外 MCP 应用管理操作 `saveBotPersona` |
+| `POST /api/bot/intro` | 按名称（及专属 `persona`）生成并保存启动推荐，NDJSON 流（`text` 增量、`intro` 结果、`done` / `error`）；默认 Coda 返回 400 |
 | `DELETE /api/bot/remove` | 删除 bot 或群聊及其登记；默认 Coda 返回 403 |
 | `POST /api/bot/timer/save` | 新增或修改例行任务（带 `id` 为修改），返回该 bot 的全部例行任务 |
 | `DELETE /api/bot/timer/remove` | 删除例行任务 |
@@ -202,6 +206,6 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 ## 后续阶段
 
-- 陪伴与主动性：推送通道与系统通知（例行任务结果目前只写进会话）、服务端推送替代页面轮询、每日分享、角色卡导入。
+- 陪伴与主动性：推送通道与系统通知（例行任务结果目前只写进会话）、服务端推送替代页面轮询、每日分享。
 - 连接器插件：继续完善真实平台兼容性与账号接入验证，平台长连接、配置界面和专属提示词留在所属工具插件内；群聊档位判定与群友印象在核心实现。
 - 云端宿主：bot 常驻云端，经接力中继操作在线设备上的 harness。

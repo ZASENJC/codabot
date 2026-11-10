@@ -244,6 +244,11 @@ export async function createAgentConversation(cwd: string, child?: Omit<AgentSub
 }
 
 export async function renameAgentSession(cwd: string, path: string, name: string) {
+  const active = getActiveAgentSession(path);
+  if (active) {
+    active.history.appendSessionInfo(name);
+    return { name: active.history.getSessionName()! };
+  }
   const release = lockWorkspaceFiles([path]);
   try {
     const entries = parseSessionEntries(await readFile(path, "utf8"));

@@ -11,6 +11,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.copy]: ["复制", "文件"],
   [botTools.routine]: ["设置", "例行任务"],
   [botTools.plugins]: ["配置", "绑定插件"],
+  [botTools.persona]: ["设置", "角色人设"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
   [hostTools.listAppOperations]: ["查看", "应用操作"],
@@ -65,6 +66,12 @@ export function toolLabel(name: string, state: "running" | "done" | "failed", ac
     if (action === "reset") return { running: "正在恢复全部插件", done: "已恢复全部插件", failed: "没能恢复全部插件" }[state];
     if (action === "unbind") return { running: "正在解绑插件", done: "已解绑插件", failed: "没能解绑插件" }[state];
     return { running: "正在配置绑定插件", done: "已更新绑定插件", failed: "没能配置绑定插件" }[state];
+  }
+  if (name === botTools.persona) {
+    if (action === "get") return { running: "正在查看角色人设", done: "查看了角色人设", failed: "没能查看角色人设" }[state];
+    if (action === "import") return { running: "正在导入角色卡", done: "已导入角色卡", failed: "没能导入角色卡" }[state];
+    if (action === "reset") return { running: "正在恢复默认人设", done: "已恢复默认人设", failed: "没能恢复默认人设" }[state];
+    return { running: "正在设置角色人设", done: "已更新角色人设", failed: "没能设置角色人设" }[state];
   }
   const [verb, object] = toolActions[name] ?? (name.startsWith("mcp_") ? ["调用", "外部 MCP 工具"] : ["调用", ` ${name}`]);
   return { running: `正在${verb}${object}`, done: `${verb}了${object}`, failed: `没能${verb}${object}` }[state];

@@ -1,5 +1,11 @@
 <template>
-  <section class="botCreate" aria-label="新建 Coda" :data-member-drop="canGroup ? '' : undefined">
+  <section
+    class="botCreate"
+    aria-label="新建 Coda"
+    :data-member-drop="canGroup ? '' : undefined"
+    @dragover.prevent="onFileDragOver"
+    @dragleave="onFileDragLeave"
+    @drop.prevent="onFileDrop">
     <div class="hero">
       <span class="halo" aria-hidden="true" />
       <span class="heroFrame" data-rise>
@@ -23,15 +29,15 @@
             maxlength="40"
             enterkeyhint="done"
             aria-label="名称，名称就是它的角色"
-            :placeholder="isGroup ? '群聊名称，比如：选题会' : activePreset ? `预设名称，比如：${activePreset.defaultName}` : '它的角色，比如：数据调研'"
+            :placeholder="isGroup ? '群聊名称，比如：选题会' : activePreset ? `预设名称，比如：${activePreset.defaultName}` : importedCard ? `角色名称，比如：${importedCard.name || importedCard.label}` : '它的角色，比如：数据调研'"
             :disabled="saving" />
           <button type="submit" class="submit" :class="{ ready: canSubmit }" :disabled="!canSubmit" :aria-busy="saving" aria-label="创建">
             <icon-loader-2 v-if="saving" class="spin" :size="18" aria-hidden="true" />
             <icon-arrow-up v-else :size="18" stroke="2.2" aria-hidden="true" />
           </button>
         </div>
-        <div v-if="botPresets.length" class="presetPicker" role="group" aria-labelledby="presetPickerLabel">
-          <span id="presetPickerLabel" class="pickerLabel">{{ activePreset ? activePreset.description : "预设角色" }}</span>
+        <div class="presetPicker" :class="{ dropOver: fileDragOver }" role="group" aria-labelledby="presetPickerLabel">
+          <span id="presetPickerLabel" class="pickerLabel">{{ activePreset ? activePreset.description : importedCard ? `已导入角色卡「${importedCard.label}」，创建后将一直扮演该角色` : "预设角色或导入角色卡" }}</span>
           <div class="chips">
             <button
               v-for="preset in botPresets"
@@ -45,6 +51,22 @@
               <botAvatar :avatar="preset.avatar" :size="24" />
               <span>{{ preset.label }} · {{ preset.defaultName }}{{ existingPresetIds.has(preset.id) ? "（已创建）" : "" }}</span>
             </button>
+            <button
+              type="button"
+              class="chip cardChip"
+              :class="{ on: Boolean(importedCard) }"
+              :aria-pressed="Boolean(importedCard)"
+              :disabled="saving"
+              @click="onCardChipClick">
+              <icon-file-import :size="18" aria-hidden="true" />
+              <span>{{ importedCard ? `角色卡 · ${importedCard.label}` : "导入角色卡" }}</span>
+            </button>
+            <input
+              ref="cardInput"
+              type="file"
+              accept=".png,.json,.md,.txt,image/png,application/json,text/markdown,text/plain"
+              hidden
+              @change="onCardFileChange" />
           </div>
         </div>
         <div v-if="canGroup" ref="picker" class="memberPicker" :class="{ dropReady, dropOver }" role="group" aria-labelledby="memberPickerLabel">
@@ -73,18 +95,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconArrowUp, IconLoader2 } from "@tabler/icons-vue";
-import { botPresets, getBotPreset, type BotPreset, type BotPresetId } from "@coda/bot";
+import { IconArrowUp, IconFileImport, IconLoader2 } from "@tabler/icons-vue";
+import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode } from "@/lib/appMode";
 import modelPopover from "@/components/modelPopover.vue";
 import botAvatar from "./botAvatar.vue";
 import { draggingFiles, dropKey } from "./cardDrag";
 import { botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, rememberBotModel, type BotSummary } from "./botState";
 
-// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼），或选两位以上已有的 bot 创建群聊。Esc 取消。
+// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡，或选两位以上已有的 bot 创建群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
 const name = ref("");
 const selectedPreset = ref<BotPresetId>();
+const importedCard = ref<{ label: string; name?: string; persona: string }>();
+const cardInput = ref<HTMLInputElement>();
+const fileDragOver = ref(false);
 const selectedModel = ref("");
 const reasoningEffort = ref("");
 const saving = ref(false);
@@ -103,12 +128,19 @@ const canSubmit = computed(() => name.value.trim().length > 0 && pickedMembers.v
 const dropReady = computed(() => draggingFiles.value.some(canPickMember));
 const dropOver = computed(() => dropKey.value === "members");
 
-// 选中群聊成员（含从底部卡牌栏拖入）时自动取消单个 Coda 的预设选择。
+// 选中群聊成员（含从底部卡牌栏拖入）时自动取消单个 Coda 的预设选择与已导入的角色卡。
 watch(pickedMembers, list => {
-  if (!list.length || !selectedPreset.value) return;
-  const previous = getBotPreset(selectedPreset.value);
-  selectedPreset.value = undefined;
-  if (previous && name.value.trim() === previous.defaultName) name.value = "";
+  if (!list.length) return;
+  if (selectedPreset.value) {
+    const previous = getBotPreset(selectedPreset.value);
+    selectedPreset.value = undefined;
+    if (previous && name.value.trim() === previous.defaultName) name.value = "";
+  }
+  if (importedCard.value) {
+    const previousName = importedCard.value.name;
+    importedCard.value = undefined;
+    if (previousName && name.value.trim() === previousName) name.value = "";
+  }
 });
 
 // 选中状态与卡牌栏共享，离开新建页即清空。
@@ -151,6 +183,8 @@ watch(() => appMode.value === "bot", async active => {
 function pickPreset(preset: BotPreset) {
   if (existingPresetIds.value.has(preset.id)) return;
   const previous = getBotPreset(selectedPreset.value);
+  const previousCardName = importedCard.value?.name;
+  importedCard.value = undefined;
   if (selectedPreset.value === preset.id) {
     selectedPreset.value = undefined;
     if (name.value.trim() === preset.defaultName) name.value = "";
@@ -159,10 +193,72 @@ function pickPreset(preset: BotPreset) {
   }
   pickedMembers.value = [];
   selectedPreset.value = preset.id;
-  if (!name.value.trim() || (previous && name.value.trim() === previous.defaultName)) {
+  if (!name.value.trim() || (previous && name.value.trim() === previous.defaultName) || (previousCardName && name.value.trim() === previousCardName)) {
     name.value = preset.defaultName;
   }
   nameInput.value?.focus();
+}
+
+async function importCardFile(file: File) {
+  const previousPreset = getBotPreset(selectedPreset.value);
+  const previousCardName = importedCard.value?.name;
+  try {
+    if (file.size > maxCharacterCardBytes) {
+      throw new Error("角色卡文件不能超过 20MB");
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const parsed = await parseCharacterCard(bytes, file.name);
+    const baseLabel = file.name.replace(/\.[^.]+$/, "").trim().slice(0, 24) || "角色卡";
+    const cardName = parsed.name || baseLabel.slice(0, 40);
+    pickedMembers.value = [];
+    selectedPreset.value = undefined;
+    importedCard.value = { label: parsed.name || baseLabel, name: cardName, persona: parsed.persona };
+    if (
+      !name.value.trim()
+      || (previousPreset && name.value.trim() === previousPreset.defaultName)
+      || (previousCardName && name.value.trim() === previousCardName)
+    ) {
+      name.value = cardName;
+    }
+    nameInput.value?.focus();
+  } catch (error) {
+    ElMessage.error(errorMessage(error, "解析角色卡失败"));
+  }
+}
+
+function onCardChipClick() {
+  if (importedCard.value) {
+    const previousCardName = importedCard.value.name;
+    importedCard.value = undefined;
+    if (previousCardName && name.value.trim() === previousCardName) name.value = "";
+    nameInput.value?.focus();
+    return;
+  }
+  cardInput.value?.click();
+}
+
+async function onCardFileChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file) await importCardFile(file);
+}
+
+function onFileDragOver(event: DragEvent) {
+  if (draggingFiles.value.length || !event.dataTransfer?.types.includes("Files")) return;
+  fileDragOver.value = true;
+}
+
+function onFileDragLeave(event: DragEvent) {
+  if (event.currentTarget instanceof HTMLElement && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+  fileDragOver.value = false;
+}
+
+async function onFileDrop(event: DragEvent) {
+  fileDragOver.value = false;
+  if (draggingFiles.value.length) return;
+  const file = event.dataTransfer?.files?.[0];
+  if (file) await importCardFile(file);
 }
 
 function toggle(file: string) {
@@ -173,6 +269,7 @@ function cancel() {
   if (saving.value) return;
   name.value = "";
   selectedPreset.value = undefined;
+  importedCard.value = undefined;
   pickedMembers.value = [];
   emit("cancel");
 }
@@ -184,6 +281,7 @@ async function submit() {
     const bot = await botRequest<BotSummary>("post", "/api/bot/create", {
       name: name.value.trim(),
       preset: activePreset.value?.id,
+      ...(!isGroup.value && !activePreset.value && importedCard.value ? { persona: importedCard.value.persona } : {}),
       modelId: selectedModel.value || undefined,
       thinkingLevel: reasoningEffort.value || undefined,
       ...(isGroup.value ? { members: pickedMembers.value } : {}),
@@ -379,6 +477,7 @@ async function submit() {
 
       // 放不下的排在省略号之后；隐藏后不可聚焦，但仍可从底部卡牌栏拖进来。
       &.spill { order: 2; visibility: hidden; }
+      &.cardChip { padding: 0 var(--uiSpace12); }
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       &:hover { background: var(--uiFillDefault); }
       &.on { background: var(--uiBrandTintStrong); color: var(--uiBrandText); transform: translateY(-2px); }
