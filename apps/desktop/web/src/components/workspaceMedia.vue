@@ -1,5 +1,5 @@
 <template>
-  <span class="workspaceMedia">
+  <span class="workspaceMedia" v-bind="fileDataset(resolvedTarget)">
     <span v-if="error" class="mediaStatus mediaError" role="alert">{{ error }}</span>
     <span v-else-if="!url && size" class="mediaPlaceholder" :style="boxStyle(size)" role="status" aria-busy="true" aria-label="正在读取" />
     <span v-else-if="!url" class="mediaStatus" role="status" aria-busy="true">正在读取…</span>
@@ -56,45 +56,131 @@ function boxStyle(size?: MediaSize) {
 </script>
 
 <script setup lang="ts">
+import axios from "axios";
 import { computed, ref, watch } from "vue";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
+import { useAgentScope } from "@/components/agent/scope";
+import { fileDataset, joinNativePath, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 
 // 工作区里的图片、视频、音频：按扩展名选播放方式，文件经 useWorkspaceFiles 读取，path 为工作区相对路径。
-const props = defineProps<{ path: string; directory: string }>();
+const props = defineProps<{
+  path: string;
+  directory: string;
+  fallbackDirectory?: string;
+  fallbackPath?: string;
+  absolutePath?: string;
+}>();
+const scope = useAgentScope();
 const failedText = "无法预览此文件";
 const url = ref("");
 const error = ref("");
 const size = ref<MediaSize>();
 // 第一次打开时淡入；滚回来重新挂载、已按原尺寸占位的不再播放。
 const reveal = ref(false);
+const activeFile = ref<ResolvedDialogFile>();
+const resolvedTarget = computed<ResolvedDialogFile | undefined>(() => {
+  if (activeFile.value) return activeFile.value;
+  if (props.absolutePath) {
+    return {
+      directory: props.directory,
+      path: props.path,
+      absolutePath: props.absolutePath,
+      fallbackDirectory: props.fallbackDirectory,
+      fallbackPath: props.fallbackPath,
+    };
+  }
+  return resolveDialogFile(props.path, {
+    directory: props.directory,
+    workspace: scope.workspace?.(),
+    storeId: scope.storeId?.(),
+  }) ?? {
+    directory: props.directory,
+    path: props.path,
+    absolutePath: joinNativePath(props.directory, props.path),
+  };
+});
 const mimeType = computed(() => mentionAssetType(props.path).mimeType);
 const kind = computed(() => mimeType.value.startsWith("image/") ? "image" : mimeType.value.startsWith("video/") ? "video" : "audio");
-const name = computed(() => props.path.split("/").pop() || props.path);
+const name = computed(() => props.path.split(/[\\/]/).pop() || props.path);
 
-watch([() => props.directory, () => props.path] as const, async ([directory, path], _previous, onCleanup) => {
-  const key = JSON.stringify([directory, path]);
-  const media = kind.value;
-  url.value = "";
-  error.value = "";
-  size.value = mediaSizes.get(key);
-  reveal.value = !size.value;
-  let cancelled = false;
-  let release = () => {};
-  onCleanup(() => { cancelled = true; release(); });
-  try {
-    const preview = useWorkspaceFiles(directory).acquireUrl(path, mimeType.value);
-    release = preview.release;
-    const resolved = await preview.url;
-    const measured = media === "audio" ? undefined : await measureMedia(resolved, media);
-    if (cancelled) return;
-    if (measured) rememberSize(key, measured);
-    size.value = measured;
-    url.value = resolved;
-  } catch {
-    if (!cancelled) error.value = failedText;
-  }
-}, { immediate: true });
+watch(
+  () => [props.directory, props.path, props.fallbackDirectory, props.fallbackPath, scope.workspace?.(), scope.storeId?.()] as const,
+  async ([directory, rawPath, propFallbackDir, propFallbackPath, scopeWorkspace, scopeStoreId], _previous, onCleanup) => {
+    const inferred = props.absolutePath
+      ? {
+          directory,
+          path: rawPath,
+          absolutePath: props.absolutePath,
+          fallbackDirectory: propFallbackDir,
+          fallbackPath: propFallbackPath,
+        }
+      : (resolveDialogFile(rawPath, { directory, workspace: scopeWorkspace, storeId: scopeStoreId }) ?? {
+          directory,
+          path: rawPath,
+          absolutePath: joinNativePath(directory, rawPath),
+        });
+    const key = JSON.stringify([inferred.directory, inferred.path]);
+    const media = kind.value;
+    url.value = "";
+    error.value = "";
+    activeFile.value = inferred;
+    size.value = mediaSizes.get(key);
+    reveal.value = !size.value;
+    let cancelled = false;
+    let release = () => {};
+    onCleanup(() => { cancelled = true; release(); });
+    const tryAcquire = async (targetDir: string, targetPath: string) => {
+      const preview = useWorkspaceFiles(targetDir).acquireUrl(targetPath, mimeType.value);
+      let handedOff = false;
+      try {
+        const resolved = await preview.url;
+        if (cancelled) {
+          preview.release();
+          return undefined;
+        }
+        release = preview.release;
+        handedOff = true;
+        return resolved;
+      } finally {
+        if (!handedOff) preview.release();
+      }
+    };
+    try {
+      let resolved: string | undefined;
+      try {
+        resolved = await tryAcquire(inferred.directory, inferred.path);
+      } catch (primaryErr) {
+        if (
+          axios.isAxiosError(primaryErr)
+          && primaryErr.response?.status === 404
+          && inferred.fallbackDirectory
+          && inferred.fallbackPath
+        ) {
+          resolved = await tryAcquire(inferred.fallbackDirectory, inferred.fallbackPath);
+          if (!cancelled) {
+            activeFile.value = {
+              directory: inferred.fallbackDirectory,
+              path: inferred.fallbackPath,
+              absolutePath: joinNativePath(inferred.fallbackDirectory, inferred.fallbackPath),
+            };
+          }
+        } else {
+          throw primaryErr;
+        }
+      }
+      if (!resolved || cancelled) return;
+      const measured = media === "audio" ? undefined : await measureMedia(resolved, media);
+      if (cancelled) return;
+      if (measured) rememberSize(key, measured);
+      size.value = measured;
+      url.value = resolved;
+    } catch {
+      if (!cancelled) error.value = failedText;
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <style scoped lang="scss">

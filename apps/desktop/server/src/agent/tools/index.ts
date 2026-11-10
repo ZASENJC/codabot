@@ -7,7 +7,7 @@ import { musicRequest } from "@/utils/desktop/music";
 import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { createBrowserContext } from "@/utils/browser";
 import { importImage } from "@/utils/workspace/chatImages";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { access, constants, copyFile, lstat, mkdir, readFile, readdir, rm, rmdir, stat, withFileAccess } from "@coda/file";
 import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -85,7 +85,8 @@ export async function executeWorkspaceFiles(
     if (!info.isFile() || info.size > 20 * 1024 * 1024) throw new Error("文件必须是不超过20MB的普通文件");
     return { path: args.path, base64: (await readFile(sourcePath, { signal })).toString("base64") };
   }
-  await assertWorkspaceFileNotOpen(cwd, relative(cwd, sourcePath));
+  const checkRoot = isWithin(context.cwd, sourcePath) ? context.cwd : cwd;
+  await assertWorkspaceFileNotOpen(checkRoot, relative(checkRoot, sourcePath));
   if (args.action === "writeBinary") {
     if (args.base64 === undefined) throw new Error("写入二进制文件需要 base64");
     const bytes = Buffer.from(args.base64, "base64");
@@ -104,12 +105,15 @@ export async function executeWorkspaceFiles(
 
 // protectedPaths：宿主的内部文件或目录（如 bot 的会话与登记），工具只能读取不能修改。
 // botStoreId：Coda 模式下当前 bot 的专属子目录名（cd-<uuid>），平时默认读写自己的子目录，允许读写 shared/ 与只读其他 Coda 的 cd-<uuid>/。
+// botWorkspace：当主人给该 Coda 设定绑定了某个文件夹工作区时，文件读写默认在该工作区内执行。
 export function createAgentToolContext(
   cwd: string, config: Record<string, unknown> = {}, canvas?: CanvasContext, question?: QuestionContext, workspaceAvailable = true, protectedPaths: string[] = [],
-  botStoreId?: string,
+  botStoreId?: string, botWorkspace?: string | (() => string | undefined),
 ): ToolContext {
   const skillsDirectory = join(dirname(u.conf.path), "skills");
-  const botRoot = botStoreId ? join(cwd, botStoreId) : cwd;
+  const defaultBotRoot = botStoreId ? join(cwd, botStoreId) : cwd;
+  const currentBoundWorkspace = () => typeof botWorkspace === "function" ? botWorkspace() : botWorkspace;
+  const currentBotRoot = () => currentBoundWorkspace() ?? defaultBotRoot;
   const requireWorkspace = () => { if (!workspaceAvailable) throw new Error("此对话未提供工作目录，无法使用文件或媒体操作"); };
   // 大小写不敏感的文件系统上换个大小写也是同一个文件，统一按小写比较。
   const assertWritable = (target: string) => {
@@ -117,10 +121,22 @@ export function createAgentToolContext(
       throw Object.assign(new Error("这是内部文件，不能修改"), { status: 403 });
     }
   };
-  const resolveInputPath = (path: string) => {
+  const assertHomeWritable = (target: string) => {
+    assertWritable(target);
+    if (botStoreId) {
+      const top = relative(cwd, target).split(/[\\/]/)[0] ?? "";
+      if (isBotStoreId(top) && top.toLowerCase() !== botStoreId.toLowerCase()) {
+        throw Object.assign(new Error("不能直接修改其他 Coda 的专属文件夹，请写入你自己的文件夹、shared/ 共享目录，或用 copyBotFile 复制过来"), { status: 403 });
+      }
+      if (top.toLowerCase() !== botStoreId.toLowerCase() && top !== botSharedDirectory && top !== "assets" && top !== "skill") {
+        throw Object.assign(new Error(`请将文件保存在你自己的工作区或共享目录（${botSharedDirectory}/）中`), { status: 403 });
+      }
+    }
+  };
+  const resolveHomeInputPath = (path: string) => {
     if (!botStoreId) return resolve(cwd, path);
-    const candidate = resolve(botRoot, path);
-    const rel = isWithin(botRoot, candidate) ? relative(botRoot, candidate) : "";
+    const candidate = resolve(defaultBotRoot, path);
+    const rel = isWithin(defaultBotRoot, candidate) ? relative(defaultBotRoot, candidate) : "";
     const first = rel.split(/[\\/]/)[0] ?? "";
     if (first === botSharedDirectory || first === "assets" || first === "skill" || isBotStoreId(first)) {
       return resolve(cwd, rel);
@@ -129,21 +145,54 @@ export function createAgentToolContext(
   };
   const resolvePath = async (path: string, readOnly = false) => {
     requireWorkspace();
-    const absolute = resolveInputPath(path);
-    const root = readOnly && isWithin(skillsDirectory, absolute) ? skillsDirectory : cwd;
-    const target = (await resolveWorkspacePath(root, relative(root, absolute), true)).path;
-    if (!readOnly) {
-      assertWritable(target);
-      if (botStoreId) {
-        const top = relative(cwd, target).split(/[\\/]/)[0] ?? "";
-        if (isBotStoreId(top) && top.toLowerCase() !== botStoreId.toLowerCase()) {
-          throw Object.assign(new Error("不能直接修改其他 Coda 的专属文件夹，请写入你自己的文件夹、shared/ 共享目录，或用 copyBotFile 复制过来"), { status: 403 });
-        }
-        if (top.toLowerCase() !== botStoreId.toLowerCase() && top !== botSharedDirectory && top !== "assets" && top !== "skill") {
-          throw Object.assign(new Error(`请将文件保存在你自己的专属目录（${botStoreId}/）或共享目录（${botSharedDirectory}/）中`), { status: 403 });
+    const boundRoot = currentBoundWorkspace();
+    if (!boundRoot) {
+      const absolute = resolveHomeInputPath(path);
+      const root = readOnly && isWithin(skillsDirectory, absolute) ? skillsDirectory : cwd;
+      const target = (await resolveWorkspacePath(root, relative(root, absolute), true)).path;
+      if (!readOnly) assertHomeWritable(target);
+      return target;
+    }
+    if (isAbsolute(path)) {
+      const resolved = resolve(path);
+      if (readOnly && isWithin(skillsDirectory, resolved)) {
+        return (await resolveWorkspacePath(skillsDirectory, relative(skillsDirectory, resolved), true)).path;
+      }
+      if (isWithin(boundRoot, resolved)) {
+        const target = (await resolveWorkspacePath(boundRoot, relative(boundRoot, resolved), true)).path;
+        if (!readOnly) assertWritable(target);
+        return target;
+      }
+      if (isWithin(cwd, resolved)) {
+        const target = (await resolveWorkspacePath(cwd, relative(cwd, resolved), true)).path;
+        if (!readOnly) assertHomeWritable(target);
+        return target;
+      }
+      return (await resolveWorkspacePath(boundRoot, relative(boundRoot, resolved), true)).path;
+    }
+    const normalized = path.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+    const first = normalized.split("/")[0] ?? "";
+    if (/^\.\.\/(?:shared|assets|cd-[0-9a-f-]{36})(?:\/|$)/i.test(normalized)) {
+      const clean = normalized.slice(3);
+      const target = (await resolveWorkspacePath(cwd, clean, true)).path;
+      if (!readOnly) assertHomeWritable(target);
+      return target;
+    }
+    const target = (await resolveWorkspacePath(boundRoot, path, true)).path;
+    if (readOnly && (first === "assets" || first === ".agent" || first === botSharedDirectory || isBotStoreId(first))) {
+      const existsInBound = await stat(target).then(() => true, (err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return false;
+        throw err;
+      });
+      if (!existsInBound) {
+        const fallback = await resolveWorkspacePath(cwd, normalized, true).then(item => item.path, () => undefined);
+        if (fallback) {
+          const existsInHome = await stat(fallback).then(() => true, () => false);
+          if (existsInHome) return fallback;
         }
       }
     }
+    if (!readOnly) assertWritable(target);
     return target;
   };
   const withWritePaths = async (paths: string[], operation: (targets: string[]) => Promise<void>) => {
@@ -177,14 +226,16 @@ export function createAgentToolContext(
       finally { release(); }
     },
     rename: (path, target) => withWritePaths([path, target], async ([source, destination]) => {
-      protectWorkspaceRoot(botRoot, source);
-      protectWorkspaceRoot(botRoot, destination);
+      const activeRoot = currentBotRoot();
+      protectWorkspaceRoot(activeRoot, source);
+      protectWorkspaceRoot(activeRoot, destination);
       protectWorkspaceRoot(cwd, source);
       protectWorkspaceRoot(cwd, destination);
       await renameWorkspaceFile(source, resolve(dirname(destination), basename(destination)));
     }),
     remove: (path, recursive = false) => withWritePaths([path], async ([target]) => {
-      protectWorkspaceRoot(botRoot, target);
+      const activeRoot = currentBotRoot();
+      protectWorkspaceRoot(activeRoot, target);
       protectWorkspaceRoot(cwd, target);
       if ((await lstat(target)).isDirectory() && !recursive) await rmdir(target);
       else await rm(target, { recursive });
@@ -203,8 +254,30 @@ export function createAgentToolContext(
     recover: (directory, taskId, signal) => recoverDesktopMusic(directory, taskId, signal),
   };
   const musicClient = createMusicClient(musicTransport);
+  const dynamicRootTool = <TOptions, TTool extends { execute: (...args: never[]) => unknown }>(
+    initialDirectory: string,
+    factory: (directory: string, options?: TOptions) => TTool,
+    options?: TOptions,
+  ): TTool => {
+    const cache = new Map<string, TTool>();
+    const getTool = (directory: string) => {
+      let cached = cache.get(directory);
+      if (!cached) {
+        cached = factory(directory, options);
+        cache.set(directory, cached);
+      }
+      return cached;
+    };
+    const base = getTool(initialDirectory);
+    if (typeof botWorkspace !== "function") return base;
+    return {
+      ...base,
+      execute: ((...args: Parameters<TTool["execute"]>) => getTool(currentBotRoot()).execute(...args)) as TTool["execute"],
+    };
+  };
   return {
-    cwd: botRoot, config, files, resolvePath, writeFile: files.writeFile, canvas, question,
+    get cwd() { return currentBotRoot(); },
+    config, files, resolvePath, writeFile: files.writeFile, canvas, question,
     skills: workspaceAvailable ? createSkillContext(cwd) : undefined, assets: workspaceAvailable ? createAssetContext(cwd, assertWritable) : undefined,
     browser: createBrowserContext(cwd),
     asr: {
@@ -227,7 +300,7 @@ export function createAgentToolContext(
         throw new Error(status.reason || "本机音频转写未就绪");
       },
     },
-    ffmpeg: signal => { requireWorkspace(); return createWorkspaceFfmpeg(botRoot, signal); },
+    ffmpeg: signal => { requireWorkspace(); return createWorkspaceFfmpeg(currentBotRoot(), signal); },
     media: workspaceAvailable ? {
       listModels: async () => {
         const project = await readDesktopManifestAllowOffline(cwd);
@@ -251,18 +324,24 @@ export function createAgentToolContext(
       },
     } : undefined,
     sdk: {
-      defineTool, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
+      defineTool,
+      createWriteToolDefinition: (directory, options) => dynamicRootTool(directory, createWriteToolDefinition, options),
+      createEditToolDefinition: (directory, options) => dynamicRootTool(directory, createEditToolDefinition, options),
+      createLsToolDefinition: (directory, options) => dynamicRootTool(directory, createLsToolDefinition, options),
       createReadToolDefinition: (directory, options) => {
-        const operations = options?.operations ?? {
-          readFile: (path: string) => files.readFile(path, true),
-          access: (path: string) => files.access(path, true),
-          detectImageMimeType: (path: string) => files.detectImageMimeType(path, true),
+        const buildRead = (targetDir: string) => {
+          const operations = options?.operations ?? {
+            readFile: (path: string) => files.readFile(path, true),
+            access: (path: string) => files.access(path, true),
+            detectImageMimeType: (path: string) => files.detectImageMimeType(path, true),
+          };
+          const tool = createReadToolDefinition(targetDir, { ...options, operations: {
+            ...operations,
+            readFile: async path => readDocument(path, await operations.readFile(path)),
+          } });
+          return { ...tool, description: `${tool.description}\nHTML、Markdown、JSON、XML、配置和代码文件读取原文；Office、OpenDocument、RTF、EPUB、CSV、PDF 在本地解析为 Markdown。offset/limit 对应读取后的行。扫描 PDF 需要先做 OCR。` };
         };
-        const tool = createReadToolDefinition(directory, { ...options, operations: {
-          ...operations,
-          readFile: async path => readDocument(path, await operations.readFile(path)),
-        } });
-        return { ...tool, description: `${tool.description}\nHTML、Markdown、JSON、XML、配置和代码文件读取原文；Office、OpenDocument、RTF、EPUB、CSV、PDF 在本地解析为 Markdown。offset/limit 对应读取后的行。扫描 PDF 需要先做 OCR。` };
+        return dynamicRootTool(directory, buildRead);
       },
       detectSupportedImageMimeTypeFromFile: path => files.detectImageMimeType(path, true),
     },
@@ -276,6 +355,7 @@ export type AgentToolsOptions = {
   thinkingLevel?: ThinkingLevel;
   localClient?: boolean;
   connectionId?: string;
+  botWorkspace?: string | (() => string | undefined);
   callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
   wrapTeamTools?: (tools: ToolDefinition[]) => ToolDefinition[];
 };
@@ -291,7 +371,7 @@ export async function createAgentTools(
     names.add(tool.name);
     tools.push(tool);
   };
-  const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths, botStoreId);
+  const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths, botStoreId, agentOptions.botWorkspace);
   for (const item of await listTools()) {
     if (!item.enabled) continue;
     if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);

@@ -1,13 +1,52 @@
 <template>
-  <button v-if="hasDesktopUpdate" type="button" class="updateButton floatButton" aria-label="有新版本可用" title="有新版本可用" @click="openSettings('about')">
-    <icon-download :size="20" aria-hidden="true" />
-  </button>
-  <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="refresh" @hide="flyout = []">
+  <el-popover
+    v-if="hasDesktopUpdate"
+    v-model:visible="updateOpen"
+    trigger="click"
+    placement="right"
+    :offset="8"
+    :teleported="false"
+    :showArrow="false"
+    popperClass="updateActionPopper"
+    @show="open = false">
+    <template #reference>
+      <button
+        type="button"
+        class="updateButton floatButton"
+        :aria-label="updateButtonTitle"
+        :title="updateButtonTitle"
+        aria-haspopup="true"
+        :aria-expanded="updateOpen"
+        :aria-busy="updatingDesktop">
+        <icon-cloud-download :size="20" aria-hidden="true" />
+      </button>
+    </template>
+    <el-button
+      v-if="canDirectUpdate"
+      type="primary"
+      class="updateConfirmButton"
+      :loading="updatingDesktop"
+      :aria-busy="updatingDesktop"
+      @click="startDesktopUpdate">
+      {{ updateActionLabel }}
+    </el-button>
+    <el-button
+      v-else
+      tag="a"
+      type="primary"
+      class="updateConfirmButton"
+      :href="updateDownloadUrl"
+      target="_blank"
+      rel="noopener noreferrer"
+      @click="updateOpen = false">
+      下载并更新
+    </el-button>
+  </el-popover>
+  <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="onMenuShow" @hide="flyout = []">
     <template #reference>
       <button type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel" aria-haspopup="true" :aria-expanded="open">
         <span v-if="initial" aria-hidden="true">{{ initial }}</span>
         <icon-user v-else :size="20" aria-hidden="true" />
-        <span v-if="hasDesktopUpdate" class="updateDot" aria-hidden="true" />
       </button>
     </template>
     <nav class="userMenu" aria-label="用户菜单" @keydown.esc.stop="open = false">
@@ -49,7 +88,7 @@
               <icon-chevron-right class="rowArrow" :size="16" aria-hidden="true" />
             </button>
             <div v-if="flyout.includes('community')" class="flyout qrFlyout">
-              <img class="communityQr" :src="qqCommunityQr" width="1284" height="2289" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
+              <img class="communityQr" :src="qqCommunityQr" width="597" height="685" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
             </div>
           </div>
           <a class="menuRow" :href="docsUrl" target="_blank" rel="noopener noreferrer" @click="open = false">
@@ -66,7 +105,6 @@
       <button type="button" class="menuRow" @click="openSettings()">
         <icon-settings :size="18" aria-hidden="true" />
         <span class="rowLabel">设置</span>
-        <span v-if="hasDesktopUpdate" class="rowDot" aria-label="有新版本可用" />
       </button>
       <template v-if="hasAccountEntry || isCloudRelay">
         <hr />
@@ -90,8 +128,8 @@
       </template>
     </nav>
   </el-popover>
-  <!-- Coda 上按需挂载；Work 首页常驻，登录提示等全局事件要能打开它。 -->
-  <settings v-if="settingsMounted || !coda" v-model="settingsVisible" :coda="coda" :panel="settingsPanel" @closed="settingsMounted = false; settingsPanel = undefined" />
+  <!-- Coda 上按需挂载；Work 首页常驻，登录提示等全局事件要能打开它。挂到工作台时由宿主提供 settings 实例。 -->
+  <settings v-if="!externalSettings && (settingsMounted || !coda)" v-model="settingsVisible" :coda="coda" :panel="settingsPanel" @closed="settingsMounted = false; settingsPanel = undefined" />
   <el-dialog v-if="hasAccountEntry" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter appendToBody>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-user /></span>
@@ -110,7 +148,7 @@ import { appMode } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { ElMessage } from "element-plus";
 import {
-  IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconDevices, IconDownload, IconExternalLink, IconFileText, IconGauge,
+  IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconCloudDownload, IconDevices, IconExternalLink, IconFileText, IconGauge,
   IconInfoCircle, IconLogin, IconLogout, IconSettings, IconUser,
 } from "@tabler/icons-vue";
 import type { SiteEntitlement } from "@coda/identity/types";
@@ -124,19 +162,28 @@ import { requireLogin } from "@/lib/webSession";
 import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
 import { isCloudRelay } from "@/lib/platform";
 import { touchInput } from "@/lib/viewport";
-import { hasDesktopUpdate } from "@/stores/desktopUpdate";
+import {
+  desktopUpdateAction,
+  desktopUpdateError,
+  desktopUpdateSnapshot,
+  downloadAndApplyDesktopUpdate,
+  hasDesktopUpdate,
+} from "@/stores/desktopUpdate";
 import { errorMessage } from "./botState";
 
 // Coda 与 Work 首页左下角、模式开关上方的用户按钮：首字显示当前账号，弹层从上到下是积分、互联、支持、设置、账号（接力中为断开接力）。
 // ACT: 账号资料没有头像字段，只显示名称首字；接口提供头像后在按钮里换成图片。
 // coda：挂在 Coda 页上。Coda 页隐藏保留，两边的菜单不能同时响应全局命令。
-const { coda = false } = defineProps<{ coda?: boolean }>();
+// externalSettings：工作台等宿主已经挂了 settings 实例时打开，本组件点击“设置”改为发 openSettings 事件，不渲染第二份设置。
+const { coda = false, externalSettings = false } = defineProps<{ coda?: boolean; externalSettings?: boolean }>();
+const emit = defineEmits<{ openSettings: [panel?: string] }>();
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const relayDialog = defineAsyncComponent(() => import("@/pages/home/relayDialog.vue"));
 // ACT: 还没有独立的文档站，先指向仓库里的文档目录；有了公开地址后换掉。
 const docsUrl = "https://github.com/ZASENJC/codabot/tree/main/docs";
 
 const open = ref(false);
+const updateOpen = ref(false);
 const accountVisible = ref(false);
 const account = ref<DesktopAccount>({ enabled: false, signedIn: false });
 const entitlement = ref<SiteEntitlement>();
@@ -146,6 +193,24 @@ const settingsMounted = ref(false);
 const settingsVisible = ref(false);
 const settingsPanel = ref<string>();
 const connectVisible = ref(false);
+const canDirectUpdate = computed(() => desktopUpdateSnapshot.value?.canUpdate !== false);
+const updateDownloadUrl = computed(() => desktopUpdateSnapshot.value?.installFailure?.downloadUrl || "https://codabot.app/#download");
+const updatingDesktop = computed(() =>
+  desktopUpdateAction.value === "download" || desktopUpdateAction.value === "apply" || !!desktopUpdateSnapshot.value?.updating
+);
+const updateButtonTitle = computed(() =>
+  desktopUpdateSnapshot.value?.latestVersion ? `有新版本可用（v${desktopUpdateSnapshot.value.latestVersion}）` : "有新版本可用"
+);
+const updateActionLabel = computed(() => {
+  if (desktopUpdateAction.value === "apply") return "正在重启更新…";
+  if (updatingDesktop.value) {
+    const progress = desktopUpdateSnapshot.value?.updateProgress;
+    if (progress?.phase === "preparing") return "正在准备更新…";
+    if (progress?.total) return `下载中 ${Math.min(100, Math.floor((progress.received / progress.total) * 100))}%`;
+    return "正在下载…";
+  }
+  return "下载并更新";
+});
 
 // 按钮与积分行都显示账号 ID 名称（username）；plan.name 在 NewAPI 站点是用户分组，不作为名称。
 const userName = computed(() => account.value.user?.username || account.value.user?.displayName || "");
@@ -201,8 +266,26 @@ async function refresh() {
   }
 }
 
+function onMenuShow() {
+  updateOpen.value = false;
+  void refresh();
+}
+
+async function startDesktopUpdate() {
+  if (updatingDesktop.value) return;
+  try {
+    await downloadAndApplyDesktopUpdate();
+  } catch (error) {
+    ElMessage.error(desktopUpdateError.value || errorMessage(error, "下载更新失败，请稍后重试"));
+  }
+}
+
 function openSettings(panel?: string) {
   open.value = false;
+  if (externalSettings) {
+    emit("openSettings", panel);
+    return;
+  }
   settingsPanel.value = panel;
   settingsMounted.value = true;
   settingsVisible.value = true;
@@ -291,16 +374,16 @@ onBeforeUnmount(() => {
   &:active:not(:disabled) {
     transform: none;
   }
+}
 
-  .updateDot {
-    position: absolute;
-    top: 2px;
-    inset-inline-end: 2px;
-    width: 9px;
-    height: 9px;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiDangerIcon);
-  }
+.updateConfirmButton {
+  height: 40px;
+  padding: 0 var(--uiSpace16);
+  border-radius: var(--uiRadiusFull);
+  box-shadow: var(--uiShadowFloat);
+  font-size: var(--uiFontBody);
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
 }
 
 .userMenu {
@@ -431,6 +514,14 @@ onBeforeUnmount(() => {
 }
 
 :global(.userMenuPopper.el-popover.el-popper) { padding: var(--uiSpace6); }
+:global(.updateActionPopper.el-popover.el-popper) {
+  width: auto !important;
+  min-width: 0 !important;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
 
 @media (max-width: 640px), (hover: none) and (pointer: coarse) {
   :global(.userMenuPopper.el-popover.el-popper) {

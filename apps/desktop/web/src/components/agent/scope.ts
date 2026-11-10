@@ -5,6 +5,8 @@ import { useWorkspaceStore } from "@/stores/workspace";
 export type AgentScope = {
   kind: "project" | "bot";
   directory(): string | undefined;
+  workspace?(): string | undefined;
+  storeId?(): string | undefined;
 };
 
 export const agentScopeKey: InjectionKey<AgentScope> = Symbol("agentScope");

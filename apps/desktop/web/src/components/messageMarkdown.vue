@@ -3,7 +3,7 @@
     <markdown
       v-for="(chunk, index) in chunks"
       :key="index"
-      v-memo="[chunk, streaming && index === chunks.length - 1, codeOptions, directory, markdownLocale]"
+      v-memo="[chunk, streaming && index === chunks.length - 1, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale]"
       class="markdownChunk"
       :content="chunk"
       :mode="streaming && index === chunks.length - 1 ? 'streaming' : 'static'"
@@ -22,8 +22,10 @@
 </template>
 
 <script setup lang="ts">
+import axios from "axios";
 import { computed, h } from "vue";
-import { Markdown, COMPONENT_RENDERERS, parseMarkdownIntoBlocks } from "vue-stream-markdown";
+import { ElMessage } from "element-plus";
+import { Markdown, NodeList, parseMarkdownIntoBlocks } from "vue-stream-markdown";
 import { MarkdownAstParser, postnormalize, type DefinitionNode, type ParsedNode, type SyntaxTree } from "@markmend/ast";
 import type { CodeOptions, ControlsConfig, ImageNodeRendererProps, LinkNodeRendererProps, ShikiOptions } from "vue-stream-markdown";
 import { translate } from "@coda/i18n/vue";
@@ -32,12 +34,33 @@ import "vue-stream-markdown/theme.css";
 import markdownOverlays from "./markdownOverlays";
 import markdownImage from "./markdownImage.vue";
 import workspaceMedia from "./workspaceMedia.vue";
+import { useAgentScope } from "@/components/agent/scope";
+import { fileDataset, openDialogFile, parseMarkdownLink, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import { markdownLocale } from "@/lib/i18n";
 import { isMediaFile } from "@/lib/workspaceFiles";
 
-const { content, streaming = false, codeOptions, directory } = defineProps<{ content: string; streaming?: boolean; codeOptions?: CodeOptions; directory?: string }>();
-const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, { image, directory: directory! });
-const nodeRenderers = computed(() => directory ? { image: renderImage, link: renderLink } : {});
+const { content, streaming = false, codeOptions, directory, workspace, storeId } = defineProps<{
+  content: string;
+  streaming?: boolean;
+  codeOptions?: CodeOptions;
+  directory?: string;
+  workspace?: string;
+  storeId?: string;
+}>();
+const scope = useAgentScope();
+const effectiveDirectory = computed(() => directory ?? scope.directory());
+const effectiveWorkspace = computed(() => workspace ?? scope.workspace?.());
+const effectiveStoreId = computed(() => storeId ?? scope.storeId?.());
+const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, {
+  image,
+  directory: effectiveDirectory.value!,
+  workspace: effectiveWorkspace.value,
+  storeId: effectiveStoreId.value,
+});
+const nodeRenderers = computed(() => ({
+  link: renderLink,
+  ...(effectiveDirectory.value ? { image: renderImage } : {}),
+}));
 const shikiOptions: ShikiOptions = { theme: ["github-light", "github-dark"] };
 const cdnOptions = { shiki: false } as const;
 const markdownControls: ControlsConfig = {
@@ -57,30 +80,114 @@ const isDefinition = (block: string) => /^ {0,3}\[(?!\^)[^\]\n]+\]:/.test(block)
 const definitions = computed(() => blocks.value.length > 1 ? blocks.value.filter(isDefinition).join("\n\n") : "");
 const splitMarkdownBlocks = (value: string) => definitions.value ? [value] : parseMarkdownIntoBlocks(value);
 
-// 工作区相对路径的媒体链接（如生成的视频）。加固无法解析相对地址，交给库渲染只会显示“已拦截”。
-function workspaceMediaPath(link: LinkNodeRendererProps) {
-  const { url } = link.node;
-  if (/^(?:[a-z][a-z\d+.-]*:|[\\/]|#)/i.test(url) || link.markdownParser.hasLoadingNode([link.node])) return undefined;
+function renderLinkChildren(link: LinkNodeRendererProps) {
+  return h(NodeList, {
+    markdownParser: link.markdownParser,
+    nodeRenderers: link.nodeRenderers,
+    blocks: link.blocks,
+    blockIndex: link.blockIndex,
+    deep: link.deep + 1,
+    nodeKey: link.nodeKey,
+    parentNode: link.node,
+    nodes: link.node.children,
+    hideCaret: link.hideCaret,
+  });
+}
+
+async function handleOpenLocalFile(target: ResolvedDialogFile) {
   try {
-    const path = decodeURIComponent(url.split(/[?#]/, 1)[0]!);
-    return isMediaFile(path) ? path : undefined;
-  } catch { return undefined; }
+    await openDialogFile(target);
+  } catch (error) {
+    const message = axios.isAxiosError<{ message?: string }>(error)
+      ? error.response?.data?.message || "无法打开此文件"
+      : error instanceof Error && error.message ? error.message : "无法打开此文件";
+    ElMessage.error(message);
+  }
 }
 
 function renderLink(link: LinkNodeRendererProps) {
-  const renderedLink = h(COMPONENT_RENDERERS.link, link);
-  const mediaPath = workspaceMediaPath(link);
-  if (mediaPath) return h(workspaceMedia, { path: mediaPath, directory: directory! });
-  let url: URL;
-  try { url = new URL(link.node.url.startsWith("//") ? `https:${link.node.url}` : link.node.url); }
-  catch { return renderedLink; }
-  // ACT: 只预览带图片后缀的纯文字链接；普通网页和已含缩略图的链接保持原样。
-  if (!/^https?:$/.test(url.protocol) || !/\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(url.pathname)
-    || !link.node.children.every(node => node.type === "text")) return renderedLink;
-  return h("span", { class: "imageLink" }, [renderedLink, h("br"), renderImage({
-    ...link, nodeKey: `${link.nodeKey}:image`,
-    node: { type: "image", url: url.href, alt: "网络图片", loading: link.markdownParser.hasLoadingNode([link.node]) },
-  })]);
+  const isLoading = Boolean(link.node.loading) || (streaming && link.markdownParser.hasLoadingNode([link.node]));
+  const children = renderLinkChildren(link);
+  if (isLoading || !link.node.url) {
+    return h("span", { class: "markdownLinkLoading" }, [children]);
+  }
+
+  const parsed = parseMarkdownLink(link.node.url);
+  if (parsed.kind === "local") {
+    const resolved = resolveDialogFile(parsed.path, {
+      directory: effectiveDirectory.value,
+      workspace: effectiveWorkspace.value,
+      storeId: effectiveStoreId.value,
+    });
+    if (resolved && isMediaFile(parsed.path)) {
+      return h(workspaceMedia, {
+        path: resolved.path,
+        directory: resolved.directory,
+        fallbackDirectory: resolved.fallbackDirectory,
+        fallbackPath: resolved.fallbackPath,
+        absolutePath: resolved.absolutePath,
+      });
+    }
+    if (resolved) {
+      return h(
+        "a",
+        {
+          role: "button",
+          tabindex: 0,
+          class: "markdownFileLink",
+          title: resolved.absolutePath,
+          ...fileDataset(resolved),
+          onClick: (event: MouseEvent) => {
+            event.preventDefault();
+            void handleOpenLocalFile(resolved);
+          },
+          onKeydown: (event: KeyboardEvent) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              void handleOpenLocalFile(resolved);
+            }
+          },
+        },
+        [children],
+      );
+    }
+    return h("span", { class: "markdownLinkPlain" }, [children]);
+  }
+
+  if (parsed.kind === "hash") {
+    return h("a", { href: parsed.href, class: "markdownExternalLink" }, [children]);
+  }
+
+  if (parsed.kind === "external") {
+    const anchor = h(
+      "a",
+      {
+        href: parsed.href,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        class: "markdownExternalLink",
+      },
+      [children],
+    );
+    let url: URL;
+    try { url = new URL(parsed.href); }
+    catch { return anchor; }
+    // ACT: 只预览带图片后缀的纯文字链接；普通网页和已含缩略图的链接保持原样。
+    if (
+      !effectiveDirectory.value
+      || !/^https?:$/.test(url.protocol)
+      || !/\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(url.pathname)
+      || !link.node.children.every(node => node.type === "text")
+    ) {
+      return anchor;
+    }
+    return h("span", { class: "imageLink" }, [anchor, h("br"), renderImage({
+      ...link, nodeKey: `${link.nodeKey}:image`,
+      node: { type: "image", url: url.href, alt: "网络图片", loading: isLoading },
+    })]);
+  }
+
+  return h("span", { class: "markdownLinkPlain" }, [children]);
 }
 
 function resolveImageReferences(tree: SyntaxTree) {
@@ -149,6 +256,23 @@ const chunks = computed(() => {
     & + .markdownChunk {
       margin-top: 12px;
     }
+  }
+
+  :deep(.markdownExternalLink),
+  :deep(.markdownFileLink) {
+    color: var(--uiBrandText, var(--el-color-primary));
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+
+    &:hover { opacity: 0.85; }
+    &:focus-visible { outline: 2px solid var(--uiBrand, var(--el-color-primary)); outline-offset: 2px; border-radius: 2px; }
+  }
+
+  :deep(.markdownLinkLoading) {
+    color: var(--el-text-color-secondary);
+    overflow-wrap: anywhere;
   }
 }
 </style>

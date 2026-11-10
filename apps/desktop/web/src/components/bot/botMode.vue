@@ -52,6 +52,7 @@
       <botCard kind="bot" :bot="cloudCard" active />
     </nav>
     <botDock v-if="hostCapabilities.agent" :active="showCreate ? undefined : current" :creating="creating" @select="select" @create="creating = true" @menu="openMenu" />
+    <workspacePicker v-if="hostCapabilities.agentTools" ref="workspacePickerRef" hideTrigger />
     <userMenu coda />
     <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand">
       <template #dropdown>
@@ -59,6 +60,8 @@
           <el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item>
           <el-dropdown-item command="detail" :icon="IconInfoCircle">详情</el-dropdown-item>
           <el-dropdown-item command="timers" :icon="IconClock">例行任务{{ menuBot.timers.length ? `（${menuBot.timers.length}）` : "" }}</el-dropdown-item>
+          <el-dropdown-item v-if="!menuBot.members && hostCapabilities.agentTools" command="bindWorkspace" :icon="IconFolder">{{ menuBot.workspace ? `更换工作区（${workspaceDisplayName(menuBot.workspace)}）` : "绑定工作区" }}</el-dropdown-item>
+          <el-dropdown-item v-if="!menuBot.members && menuBot.workspace && hostCapabilities.agentTools" command="clearWorkspace" :icon="IconFolderOff">解绑工作区</el-dropdown-item>
           <el-dropdown-item v-for="(folder, index) in otherFolders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare" :divided="index === 0">移到「{{ folder.name }}」</el-dropdown-item>
           <el-dropdown-item command="newFolder" :icon="IconFolderPlus" :divided="!otherFolders.length">新建分组</el-dropdown-item>
           <el-dropdown-item v-if="menuFolder" command="leaveFolder" :icon="IconFolderMinus">移出「{{ menuFolder.name }}」</el-dropdown-item>
@@ -82,13 +85,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
-import { IconClock, IconFolderMinus, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
+import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
+import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { isMacWindow } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/pages/home/relayDialog.vue";
+import workspacePicker from "@/pages/home/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
 import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
@@ -100,11 +105,12 @@ import botTimers from "./botTimers.vue";
 import userMenu from "./userMenu.vue";
 import {
   botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
-  removeFolder, renamingCard, selectedCards, type BotSummary,
+  removeFolder, renamingCard, selectedCards, updateBotWorkspace, type BotSummary,
 } from "./botState";
 
 // bot 模式：上方是直接嵌在背景上的对话（或正中一个头像用来新建），下方是所有 bot、群聊与分组排成的一手牌；点一张牌直接切到它。
 const directory = ref<string>();
+const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
 const error = ref("");
 const loading = ref(false);
 const relayVisible = ref(false);
@@ -267,7 +273,16 @@ async function runCommand(command: string) {
     if (command === "rename") renamingCard.value = `bot:${file}`;
     else if (command === "detail") showDetail(file);
     else if (command === "timers") timerBot.value = file;
-    else if (command === "remove") await removeBot(file);
+    else if (command === "bindWorkspace") {
+      const chosen = await workspacePickerRef.value?.chooseDirectory();
+      if (chosen) {
+        await updateBotWorkspace(file, chosen);
+        ElMessage.success(`已绑定工作区：${workspaceDisplayName(chosen)}`);
+      }
+    } else if (command === "clearWorkspace") {
+      await updateBotWorkspace(file, null);
+      ElMessage.success("已恢复默认专属工作区");
+    } else if (command === "remove") await removeBot(file);
     else if (command.startsWith("move:")) await moveToFolder([file], command.slice("move:".length));
     else if (command === "leaveFolder") await moveToFolder([file], null);
     else if (command === "newFolder") {

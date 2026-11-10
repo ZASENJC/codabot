@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { basename, dirname, join, relative } from "node:path";
-import { mkdir, readFile, stat } from "@coda/file";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { mkdir, readFile, realpath, stat } from "@coda/file";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import {
@@ -9,6 +10,7 @@ import {
   botTools,
   builtinToolPlugins,
   coreBotToolPlugins,
+  defaultCodaPersona,
   getBotPreset,
   maxCharacterCardBytes,
   maxPersonaLength,
@@ -21,15 +23,18 @@ import {
   botFileSchema,
   botPersonaSchema,
   botPluginNameSchema,
+  normalizeBotWorkspace,
+  readBotRegistry,
   removeBotTimer,
   saveBotPersona,
   saveBotPlugins,
   saveBotTimer,
+  saveBotWorkspace,
   scheduleSchema,
   timerSchema,
   type BotPlugins,
 } from "@/utils/bot/registry";
-import { copyWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
+import { copyWorkspaceFile, isWithin, lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
 import { listTools } from "@/utils/plugins/tools";
 
 export type BotCollabOptions = {
@@ -37,6 +42,7 @@ export type BotCollabOptions = {
   self: BotSummary;
   modelId: string;
   localClient: boolean;
+  resolveDirectory(directory: string): Promise<string>;
   // 当前协作链的深度：主人直接对话为 0，每转达一次加 1。
   depth: number;
   // 让另一个 bot 回复一条转达消息，等它本轮完成后返回回复正文。
@@ -45,6 +51,8 @@ export type BotCollabOptions = {
   onPluginsChange?(plugins: BotPlugins | undefined, activeToolPlugins?: readonly string[]): Promise<void>;
   // 更新当前 bot 的角色人设或名称后刷新本轮会话的系统提示词。
   onPersonaChange?(next: { name: string; persona: string | undefined }): Promise<void>;
+  // 更新当前 bot 绑定的文件夹工作区后刷新本轮会话的工作目录与系统提示词。
+  onWorkspaceChange?(workspace: string | undefined): Promise<void>;
 };
 
 const maxDepth = 3;
@@ -77,15 +85,34 @@ const pluginsSchema = z.strictObject({
   skills: z.array(botPluginNameSchema).max(200).optional().describe("技能名列表，取自 list 返回的 available.skills[].name"),
 });
 const personaSchema = z.strictObject({
-  action: z.enum(["get", "set", "import", "reset"]).describe("get 查看当前 Coda 的角色人设；set 直接设置或修改角色人设文本；import 从角色卡文件（支持 PNG 角色卡图片、JSON V1/V2/V3、Markdown、TXT）解析并导入人设；reset 清除当前 Coda 的专属人设，恢复使用全局默认人设"),
+  action: z.enum(["get", "set", "import", "reset"]).describe("get 查看当前 Coda 的角色人设；set 直接设置或修改角色人设文本；import 从角色卡文件（支持 PNG 角色卡图片、JSON V1/V2/V3、Markdown、TXT）解析并导入人设；reset 清除自定义覆盖（默认 Coda 恢复其内置角色原始设计，其他普通 Coda 恢复使用全局默认人设）"),
   path: z.string().trim().min(1).max(1024).optional().describe("import 时的角色卡文件路径：支持本轮聊天附件路径（如 assets/chat/<uuid>.png、assets/chat/<uuid>.json）、图片缓存路径（.agent/attachments/<hash>.png）或当前 Coda 专属目录 / shared 下的相对路径"),
   persona: botPersonaSchema.optional().describe("set 时的完整角色设定文本；import 时若同时提供则作为补充设定追加在角色卡末尾"),
   name: z.string().trim().min(1).max(40).optional().describe("可选：同时将当前 Coda 改名为指定的角色名称（1–40 字）"),
   renameToCard: z.boolean().optional().describe("import 时若未显式传 name，是否自动将当前 Coda 改名为角色卡中的角色名称（默认 true，默认 Coda 除外）"),
 });
+const workspaceSchema = z.strictObject({
+  action: z.enum(["get", "set", "reset"]).describe("get 查看当前 Coda 的默认工作区文件夹；set 设定绑定某个文件夹作为默认工作区；reset 解除绑定，恢复默认专属目录 ~/.coda/cd-<uuid>"),
+  directory: z.string().trim().min(1).max(4096).optional().describe("set 时必填：要绑定的本地文件夹绝对路径（支持 ~/ 展开用户主目录）"),
+});
 
-export async function resolveCharacterCardFile(home: string, storeId: string | undefined, rawPath: string) {
-  const normalized = rawPath.trim().replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/^(?:\.\.\/)+/, "");
+export function expandTildeDirectory(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return resolve(homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+export async function resolveCharacterCardFile(home: string, storeId: string | undefined, rawPath: string, workspace?: string) {
+  const trimmed = expandTildeDirectory(rawPath);
+  if (workspace && isAbsolute(trimmed) && isWithin(workspace, resolve(trimmed))) {
+    const candidate = (await resolveWorkspacePath(workspace, relative(workspace, resolve(trimmed)))).path;
+    const info = await stat(candidate);
+    if (!info.isFile()) throw Object.assign(new Error("角色卡路径必须是普通文件"), { status: 400 });
+    if (info.size > maxCharacterCardBytes) throw Object.assign(new Error("角色卡文件不能超过 20MB"), { status: 413 });
+    return { path: candidate, bytes: new Uint8Array(await readFile(candidate)) };
+  }
+  const normalized = trimmed.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/^(?:\.\.\/)+/, "");
   if (!normalized) throw Object.assign(new Error("请指定有效的角色卡文件路径"), { status: 400 });
   const firstSegment = normalized.split("/")[0] ?? "";
   const isHomeRelative =
@@ -95,7 +122,12 @@ export async function resolveCharacterCardFile(home: string, storeId: string | u
     || botStoreIdPattern.test(firstSegment);
 
   let resolvedPath: string | undefined;
-  if (!isHomeRelative && storeId) {
+  if (!isHomeRelative && workspace) {
+    const candidate = await resolveWorkspacePath(workspace, normalized).then(item => item.path, () => undefined);
+    const info = candidate ? await stat(candidate).catch(() => undefined) : undefined;
+    if (candidate && info?.isFile()) resolvedPath = candidate;
+  }
+  if (!resolvedPath && !isHomeRelative && storeId) {
     const candidate = (await resolveWorkspacePath(join(home, storeId), normalized)).path;
     const info = await stat(candidate).catch((err: NodeJS.ErrnoException) => {
       if (err.code === "ENOENT") return undefined;
@@ -152,7 +184,7 @@ export async function applyBotPersona(
   };
   if (input.action === "reset") {
     const { nextName } = await commitPersonaAndName(null, input.name);
-    return { action: "reset" as const, name: nextName, persona: null };
+    return { action: "reset" as const, name: nextName, persona: bot.isDefault ? defaultCodaPersona : null };
   }
   if (input.action === "set") {
     if (!input.persona?.trim()) throw Object.assign(new Error("设置角色人设需要提供 persona 内容"), { status: 400 });
@@ -160,7 +192,7 @@ export async function applyBotPersona(
     return { action: "set" as const, name: nextName, persona: saved ?? null };
   }
   if (!input.path?.trim()) throw Object.assign(new Error("导入角色卡需要提供 path 文件路径"), { status: 400 });
-  const { path: cardPath, bytes } = await resolveCharacterCardFile(home, bot.storeId, input.path);
+  const { path: cardPath, bytes } = await resolveCharacterCardFile(home, bot.storeId, input.path, bot.workspace);
   const parsed = await parseCharacterCard(bytes, basename(cardPath));
   const combined = input.persona?.trim()
     ? `${parsed.persona}\n\n### 补充要求\n${input.persona.trim()}`.slice(0, maxPersonaLength).trim()
@@ -225,9 +257,10 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           routines: bot.timers.map(timer => ({ title: timer.title, schedule: timer.schedule, enabled: timer.enabled, lastRunAt: timer.lastRunAt })),
           plugins: bot.plugins ?? "all",
           persona: bot.preset ?? (bot.persona ? "custom" : "default"),
+          workspace: bot.workspace ?? null,
         } : {};
         return result({ bots: bots.map(bot => ({
-          name: bot.name, file: bot.file, storeId: bot.storeId, group: Boolean(bot.members), preview: bot.preview, modified: bot.modified, running: bot.running, ...overview(bot),
+          name: bot.name, file: bot.file, storeId: bot.storeId, ...(bot.workspace ? { workspace: bot.workspace } : {}), group: Boolean(bot.members), preview: bot.preview, modified: bot.modified, running: bot.running, ...overview(bot),
         })) });
       },
     },
@@ -326,12 +359,29 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         const sourceBot = all.find(item => item.file === args.fromBot || item.storeId.toLowerCase() === args.fromBot.toLowerCase());
         if (!sourceBot) throw new Error("找不到源 Coda，请先用 listBots 确认 file 或 storeId");
         if (sourceBot.file === self.file) throw new Error("不能从自己的文件夹复制，请直接操作当前文件夹");
-        const sourceRoot = join(options.home, sourceBot.storeId);
-        const { path: source } = await resolveWorkspacePath(sourceRoot, args.sourcePath);
+        const sourceDefaultRoot = join(options.home, sourceBot.storeId);
+        let sourceRoot = sourceDefaultRoot;
+        let source: string | undefined;
+        if (sourceBot.workspace) {
+          const authorizedBound = await options.resolveDirectory(sourceBot.workspace).catch(() => undefined);
+          if (authorizedBound) {
+            const candidate = await resolveWorkspacePath(authorizedBound, args.sourcePath).then(item => item.path, () => undefined);
+            if (candidate && await stat(candidate).then(() => true, () => false)) {
+              sourceRoot = authorizedBound;
+              source = candidate;
+            }
+          }
+        }
+        if (!source) {
+          source = (await resolveWorkspacePath(sourceDefaultRoot, args.sourcePath)).path;
+        }
         protectWorkspaceRoot(sourceRoot, source);
         const rawTarget = (args.targetPath ?? basename(source)).replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
         const toShared = rawTarget.startsWith(`${botSharedDirectory}/`) || rawTarget.startsWith(`../${botSharedDirectory}/`);
-        const targetRoot = join(options.home, toShared ? botSharedDirectory : self.storeId);
+        const validSelfWorkspace = !toShared && self.workspace
+          ? await options.resolveDirectory(self.workspace).catch(() => undefined)
+          : undefined;
+        const targetRoot = toShared ? join(options.home, botSharedDirectory) : (validSelfWorkspace ?? join(options.home, self.storeId));
         const cleanTarget = toShared
           ? rawTarget.replace(/^(?:\.\.\/)?shared\/+/, "")
           : rawTarget.toLowerCase().startsWith(`${self.storeId.toLowerCase()}/`) ? rawTarget.slice(self.storeId.length + 1) : rawTarget;
@@ -349,7 +399,9 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           fromBot: sourceBot.name,
           storeId: sourceBot.storeId,
           sourcePath: relative(sourceRoot, source).replaceAll("\\", "/"),
-          targetPath: relative(options.home, destination).replaceAll("\\", "/"),
+          targetPath: isWithin(options.home, destination)
+            ? relative(options.home, destination).replaceAll("\\", "/")
+            : destination,
         });
       },
     },
@@ -477,14 +529,18 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
       executionMode: "sequential" as const,
       async execute(_id: string, params: unknown) {
         const args = personaSchema.parse(params);
-        const bot = await findBot(options, self.file);
+        const [bot, registry] = await Promise.all([
+          findBot(options, self.file),
+          readBotRegistry(options.home),
+        ]);
         if (args.action === "get") {
           const preset = getBotPreset(bot.preset);
+          const customOverride = registry.bots[bot.file]?.persona;
           return result({
             name: bot.name,
-            mode: preset ? "preset" : bot.persona ? "custom" : "global",
+            mode: preset ? "preset" : customOverride ? "custom" : bot.isDefault ? "defaultCard" : "global",
             preset: preset?.id ?? null,
-            persona: preset ? preset.persona : (bot.persona ?? null),
+            persona: preset ? preset.persona : (customOverride ?? (bot.isDefault ? defaultCodaPersona : null)),
           });
         }
         const outcome = await applyBotPersona(options.home, bot, {
@@ -494,10 +550,65 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           name: args.name,
           renameToCard: args.renameToCard,
         });
+        const effectivePersona = outcome.persona ?? (bot.isDefault ? defaultCodaPersona : undefined);
         self.name = outcome.name;
-        self.persona = outcome.persona ?? undefined;
-        await options.onPersonaChange?.({ name: outcome.name, persona: outcome.persona ?? undefined });
+        self.persona = effectivePersona;
+        await options.onPersonaChange?.({ name: outcome.name, persona: effectivePersona });
         return result(outcome);
+      },
+    }, {
+      name: botTools.workspace,
+      label: "绑定工作区",
+      description: "查看、设定绑定或解除绑定你自己的默认文件夹工作区。绑定后，当前 Coda 会话后续默认都在该文件夹工作区内读写文件和运行命令（传 reset 恢复默认的 ~/.coda/cd-<uuid> 专属文件夹）。",
+      promptSnippet: "查看、设定绑定或解除当前 Coda 会话绑定的默认文件夹工作区。",
+      parameters: parameters(workspaceSchema),
+      executionMode: "sequential" as const,
+      async execute(_id: string, params: unknown) {
+        const args = workspaceSchema.parse(params);
+        const bot = await findBot(options, self.file);
+        const defaultDirectory = join(options.home, bot.storeId);
+        if (args.action === "get") {
+          const bound = bot.workspace;
+          const exists = bound ? await realpath(bound).then(async resolved => (await stat(resolved)).isDirectory(), () => false) : true;
+          return result({
+            mode: bound ? "bound" : "default",
+            workspace: bound ?? null,
+            activeDirectory: bound && exists ? bound : defaultDirectory,
+            defaultDirectory,
+            ...(bound && !exists ? { missing: true } : {}),
+          });
+        }
+        if (args.action === "reset") {
+          await saveBotWorkspace(options.home, self.file, null);
+          self.workspace = undefined;
+          await options.onWorkspaceChange?.(undefined);
+          return result({
+            action: "reset",
+            mode: "default",
+            workspace: null,
+            activeDirectory: defaultDirectory,
+            defaultDirectory,
+          });
+        }
+        if (!args.directory?.trim()) {
+          throw Object.assign(new Error("绑定工作区需要提供文件夹路径 directory"), { status: 400 });
+        }
+        const normalized = await normalizeBotWorkspace(
+          options.home,
+          self.file,
+          expandTildeDirectory(args.directory),
+          options.resolveDirectory,
+        );
+        const saved = await saveBotWorkspace(options.home, self.file, normalized);
+        self.workspace = saved;
+        await options.onWorkspaceChange?.(saved);
+        return result({
+          action: "set",
+          mode: saved ? "bound" : "default",
+          workspace: saved ?? null,
+          activeDirectory: saved ?? defaultDirectory,
+          defaultDirectory,
+        });
       },
     }]),
   ];

@@ -178,6 +178,13 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     await client.post("/reveal", { directory: getDirectory(), path });
   }
 
+  async function openFile(path: string) {
+    if (isWeb) throw new Error("浏览器无法直接调用系统应用打开文件，请在本地文件夹中查看。");
+    if (isRemoteConnection) throw new Error("远程项目文件无法在本机直接打开，请下载或导出后查看。");
+    if (isMobile) throw new Error("移动端暂不支持直接用外部应用打开项目文件。");
+    await client.post("/open", { directory: getDirectory(), path });
+  }
+
   async function remove(path: string, recursive = false) {
     const directory = getDirectory();
     await client.delete("/remove", { data: { directory, path, recursive } });
@@ -189,5 +196,5 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, stat, read, importImage, cloneProject, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeAudioResult, writeJson, rename, copy, reveal, remove, mkdir };
+  return { list, stat, read, importImage, cloneProject, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeAudioResult, writeJson, rename, copy, reveal, openFile, remove, mkdir };
 }
