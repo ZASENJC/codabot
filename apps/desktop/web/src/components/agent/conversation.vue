@@ -1,6 +1,7 @@
 <template>
   <div ref="root" class="agentConversation">
     <messageList
+      ref="list"
       :messages="messages"
       :directory="directory"
       :active="active"
@@ -51,7 +52,8 @@
         :directName="directTarget?.name"
         @submit="submitMessage"
         @stop="stopMessage"
-        @clearDirect="directTarget = undefined" />
+        @clearDirect="directTarget = undefined"
+        @openKeyboard="!editingId && list?.scrollToBottom()" />
     </div>
   </div>
 </template>
@@ -100,6 +102,7 @@ const busy = ref(false);
 const compacting = ref(false);
 const deletingId = ref<string>();
 const restoringAttachment = ref(false);
+const list = ref<InstanceType<typeof messageList>>();
 const input = ref<InstanceType<typeof messageInput>>();
 const root = ref<HTMLDivElement>();
 function pauseAllMedia() {

@@ -36,7 +36,7 @@
       </el-button>
       <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="disabled || voiceActive" :fallback="botLastModel" @picked="rememberBotModel" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
-        <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown"></div>
+        <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
         <div v-if="voiceActive" class="voiceOverlay" role="status" aria-live="polite">
           <div class="voiceFeedback">
             <span class="voiceWave" aria-hidden="true"><span v-for="(level, index) in voiceBars" :key="index" :style="{ height: `${3 + level * 21}px` }" /></span>
@@ -92,13 +92,13 @@ import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
 import { botLastModel, rememberBotModel } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
-import { narrowScreen, touchInput } from "@/lib/viewport";
+import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
 import { isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 
 const props = defineProps<{ active: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string }>();
-const emit = defineEmits<{ submit: []; stop: []; clearDirect: [] }>();
+const emit = defineEmits<{ submit: []; stop: []; clearDirect: []; openKeyboard: [] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
 const contextLimit = defineModel<number | undefined>("contextLimit");
@@ -178,6 +178,20 @@ watch([locked, () => props.active], ([locked, active]) => {
 watch(() => props.active, active => {
   if (!active) { contextMenuVisible.value = false; mobileActionsVisible.value = false; }
 }, { flush: "sync" });
+
+function handleEditorFocus(event: FocusEvent) {
+  if (!props.active || (!isMobile && !touchInput.value)) return;
+  if (event.relatedTarget instanceof Node && senderElement.value?.contains(event.relatedTarget)) return;
+  emit("openKeyboard");
+}
+
+function handleEditorClick() {
+  if (props.active && (isMobile || touchInput.value) && !keyboardOpen.value) emit("openKeyboard");
+}
+
+watch(keyboardOpen, open => {
+  if (open && props.active && senderElement.value?.contains(document.activeElement)) emit("openKeyboard");
+});
 
 function getDraftContent() {
   return sender?.getModel().map((line, lineIndex) => line.map((tag, tagIndex) => {
