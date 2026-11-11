@@ -2,12 +2,13 @@ import { z } from "zod";
 import type { QuestionAnswer, QuestionContext, QuestionRequest } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 
-type PendingQuestion = { cwd: string; request: QuestionRequest; cancel(): void; finish(result: QuestionAnswer | Error): void };
+type PendingQuestion = { cwd: string; restricted: boolean; request: QuestionRequest; cancel(): void; finish(result: QuestionAnswer | Error): void };
 
 // ACT: 提问随当前流存活，不设用户答题超时；断开或停止时取消，多进程时需共享通道。
 const pendingQuestions = new Map<string, PendingQuestion>();
 
-export function createQuestionContext(cwd: string, send: (event: Extract<AgentEvent, { type: "question" }>) => void, onCancel?: () => void) {
+// restricted 标记提问所属回合的来源（设备互联、Web 接力）；回答必须来自同一类请求，受限设备不能替本机正在运行的回合授权。
+export function createQuestionContext(cwd: string, send: (event: Extract<AgentEvent, { type: "question" }>) => void, onCancel?: () => void, restricted = false) {
   const activeQuestions = new Set<string>();
   let disposed = false;
   const context: QuestionContext = {
@@ -24,7 +25,7 @@ export function createQuestionContext(cwd: string, send: (event: Extract<AgentEv
           else resolve(result);
         };
         const abort = () => finish(new Error("提问已取消"));
-        pendingQuestions.set(callId, { cwd, request, finish, cancel() { onCancel?.(); abort(); } });
+        pendingQuestions.set(callId, { cwd, restricted, request, finish, cancel() { onCancel?.(); abort(); } });
         activeQuestions.add(callId);
         signal?.addEventListener("abort", abort, { once: true });
         try { send({ ...request, type: "question", toolCallId, callId }); }
@@ -46,9 +47,10 @@ export function isQuestionPending(callId: string) {
   return pendingQuestions.has(callId);
 }
 
-export function answerQuestion(cwd: string, callId: string, response: { answer?: string; values?: unknown; cancelled?: boolean; skipped?: boolean }) {
+export function answerQuestion(cwd: string, callId: string, response: { answer?: string; values?: unknown; cancelled?: boolean; skipped?: boolean }, restricted = false) {
   const pending = pendingQuestions.get(callId);
-  if (!pending || pending.cwd !== cwd) throw Object.assign(new Error("提问不存在或已结束"), { status: 404 });
+  // 按 cwd + 来源一起核对：受限设备不能回答本机回合的授权卡，本机页面也不能误答设备回合。
+  if (!pending || pending.cwd !== cwd || pending.restricted !== restricted) throw Object.assign(new Error("提问不存在或已结束"), { status: 404 });
   if (response.cancelled) {
     pending.cancel();
     return;

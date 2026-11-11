@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { lstat, mkdir, open, readFile, realpath, unlink, writeAtomic } from "@coda/file";
 import { maxMediaSize } from "@coda/media/assets";
 import { createMediaGenerator } from "@coda/media/generation";
-import { createSafeOutboundFetch } from "@coda/identity/oidc";
+import { fetchPublicFile } from "@/utils/workspace/download";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaOutput, MediaReference, MediaStorage, MediaType, MusicGenerationRequest, MusicTaskPayload } from "@coda/media/types";
 import { musicInputSchema, resolveMusicVariant } from "@coda/music";
 import type { AudioRequest, ImageRequest, VideoRequest } from "@coda/providers";
@@ -304,6 +304,15 @@ function upstreamRequest<T extends MediaGenerationRequest | MusicGenerationReque
   return "kind" in request ? { ...request, input: { ...request.input, modelId } } : { ...request, modelId };
 }
 
+// 模型 API 可使用本机自定义 baseURL；返回的 URL 产物一律走公网 HTTPS、固定已校验 IP 且禁止重定向的下载通道。
+async function fetchDesktopMediaAsset(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  const timeout = AbortSignal.timeout(120000);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+  return fetchPublicFile(rawUrl, { signal });
+}
+
 // 先按所选模型确定路由：自定义模型只查本机配置，不需要账号会话也不请求网关；网关模型才要求当前登录账号；接力连接严禁使用自定义供应商模型。
 async function selectDesktopMediaModel(project: DesktopProject, modelId: string, mediaType: MediaType, signal?: AbortSignal) {
   if (parseCustomModelKey(modelId)) {
@@ -407,7 +416,15 @@ function startLocalTaskExecution(
       const musicTask = task.kind === "music" || (task.mediaType === "audio" && vendor !== "seedAudio" && runModel.protocol === "newApiMusicAsync");
       const isAsyncTask = () => !useCustomProvider && (musicTask || task.mediaType === "video" || (task.mediaType === "audio" && vendor === "seedAudio" && !!task.upstreamTaskId));
       const fetchAsset: typeof fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
-        if (!isAsyncTask()) return fetch(input, init);
+        if (!isAsyncTask()) {
+          if (!useCustomProvider) await currentSession();
+          const response = await fetchDesktopMediaAsset(input, init);
+          if (!useCustomProvider) {
+            try { await currentSession(); }
+            catch (cause) { await response.body?.cancel().catch(() => {}); throw cause; }
+          }
+          return response;
+        }
         const current = await currentSession();
         const policy = await desktopAccount.gatewayDownloadPolicy(current, task.requestId, controller.signal);
         const expectedType = musicTask ? "music" : task.mediaType;
@@ -415,11 +432,12 @@ function startLocalTaskExecution(
           throw Object.assign(new Error("生成素材下载策略与任务不匹配"), { status: 502 });
         }
         await currentSession();
-        const safeFetch = createSafeOutboundFetch(policy.origins, maxMediaSize, {
-          forbiddenStatus: 403, forbiddenMessage: "生成素材下载来源未获允许，请联系管理员", timeoutMs: 120000, allowFakeIp: true,
-        });
         try {
-          const response = await safeFetch(input, init);
+          const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+          if (!policy.origins.includes(url.origin)) {
+            throw Object.assign(new Error("生成素材下载来源未获允许，请联系管理员"), { status: 403 });
+          }
+          const response = await fetchDesktopMediaAsset(input, init);
           try { await currentSession(); }
           catch (cause) { await response.body?.cancel().catch(() => {}); throw cause; }
           return response;

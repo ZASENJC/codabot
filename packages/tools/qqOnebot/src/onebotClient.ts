@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { extname, posix } from "node:path";
 import type { ToolFiles } from "@coda/tools-scaffold/runtime";
 import type {
@@ -136,9 +136,18 @@ function formatTimestamp(epochSeconds: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+// 反向监听没设 Access Token 时，任何能连上这个端口的程序都能冒充 QQ 消息（包括冒充主人），所以不启动监听。
+export const reverseTokenRequired = "反向监听必须设置 Access Token（与 OneBot 客户端里填的一致），否则任何能连上这个端口的程序都能冒充 QQ 消息";
+
+// 先各自取摘要再比较，耗时与 Token 内容无关。
+function sameToken(given: string, expected: string): boolean {
+  return timingSafeEqual(createHash("sha256").update(given).digest(), createHash("sha256").update(expected).digest());
+}
+
 export function diagnoseOutage(error: unknown, config: QqOnebotConfig): string {
   void config;
   const message = error instanceof Error ? error.message : String(error ?? "未知错误");
+  if (message === reverseTokenRequired) return message;
   if (/ECONNREFUSED|Failed to connect|Connection refused/i.test(message)) {
     return "无法连接到 OneBot 服务端，请检查连接设置和客户端状态。";
   }
@@ -369,21 +378,23 @@ export class OnebotConnectionManager {
       if (parsed.hostname) hostname = parsed.hostname;
     } catch {}
 
+    const expectedToken = this.config.accessToken.trim();
+    if (!expectedToken) {
+      this.lastError = reverseTokenRequired;
+      return;
+    }
     const generation = this.generation;
     let currentReverseSocket: object | null = null;
     try {
-      const expectedToken = this.config.accessToken.trim();
       this.reverseServer = Bun.serve<undefined>({
         port,
         hostname,
         fetch: (req, server) => {
-          if (expectedToken) {
-            const authHeader = req.headers.get("authorization") ?? "";
-            const urlToken = new URL(req.url).searchParams.get("access_token") ?? "";
-            const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
-            if (bearerToken !== expectedToken && urlToken !== expectedToken) {
-              return new Response("Unauthorized", { status: 401 });
-            }
+          const authHeader = req.headers.get("authorization") ?? "";
+          const urlToken = new URL(req.url).searchParams.get("access_token") ?? "";
+          const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
+          if (!sameToken(bearerToken, expectedToken) && !sameToken(urlToken, expectedToken)) {
+            return new Response("Unauthorized", { status: 401 });
           }
           if (server.upgrade(req, { data: undefined })) return undefined;
           return new Response("OneBot v11 Reverse WebSocket Server", { status: 200 });
@@ -674,6 +685,7 @@ export class OnebotConnectionManager {
 
   async waitForConnection(maxWaitMs = 12_000, signal?: AbortSignal): Promise<void> {
     this.ensureStarted();
+    if (this.config.mode === "reverse" && !this.config.accessToken.trim()) throw new Error(reverseTokenRequired);
     const deadline = Date.now() + maxWaitMs;
     while (!this.activeSocket && Date.now() < deadline) {
       signal?.throwIfAborted();

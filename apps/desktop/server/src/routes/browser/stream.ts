@@ -12,6 +12,7 @@ export default Router().get("/", validateFields(inputSchema.shape, "query"), asy
   u.workspace.assertWorkspaceRequest(req);
   if (!req.app.locals.desktop && getRuntimePlatform().mobile) throw Object.assign(new Error("浏览器画面仅在桌面客户端中可用"), { status: 404 });
   const input = inputSchema.parse(req.query);
+  if (input.toolSessionId && u.mobileLink.isMobileLinkRequest(req)) throw Object.assign(new Error("共享连接不能访问本机管理接口"), { status: 403 });
   if (!input.toolSessionId) u.singleAgent.assertWorkspaceBrowserAccess(input.sessionId);
   const cwd = input.toolSessionId
     ? u.singleAgent.getBrowserScope(input.toolSessionId, input.sessionId)

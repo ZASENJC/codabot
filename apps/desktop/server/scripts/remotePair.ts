@@ -15,10 +15,12 @@ type MobileStatus = {
   port: number;
   addresses: string[];
   publicUrl: string;
+  fingerprint?: string;
+  shortFingerprint?: string;
   directories: string[];
 };
 
-async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
   const response = await fetch(`${baseOrigin}${path}`, {
     method,
     headers,
@@ -43,7 +45,7 @@ const nextPublicUrl = isHttpsArg ? new URL(argSource).origin : status.publicUrl;
 const nextDirectories = [...new Set([...status.directories, workspacePath])];
 
 if (!status.enabled || nextPublicUrl !== status.publicUrl || nextDirectories.length !== status.directories.length) {
-  status = await request<MobileStatus>("POST", "/api/mobileLink/config", {
+  status = await request<MobileStatus>("PUT", "/api/mobileLink/config", {
     enabled: true,
     port: status.port || Number(process.env.CODA_MOBILE_LINK_PORT || 43123),
     publicUrl: nextPublicUrl,
@@ -56,11 +58,19 @@ if (!source) {
   throw new Error("未检测到可用的局域网或公网共享地址，请通过 CODA_HOST_ADDRESS 或 CODA_MOBILE_LINK_PUBLIC_URL 指定地址后重试。");
 }
 
-const pairing = await request<{ url: string; manualCode: string; qrCode: string }>("POST", "/api/mobileLink/pairing", { url: source });
+const pairing = await request<{
+  url: string;
+  manualCode: string;
+  qrCode: string;
+  fingerprint?: string;
+  shortFingerprint?: string;
+}>("POST", "/api/mobileLink/pairing", { url: source });
 console.log("========================================");
 console.log("Coda Bot 远程连接配对信息");
 console.log(`连接地址: ${pairing.url}`);
 console.log(`12 位配对码: ${pairing.manualCode}`);
+if (pairing.shortFingerprint) console.log(`证书核对码: ${pairing.shortFingerprint}`);
+if (pairing.fingerprint) console.log(`证书 SHA-256 指纹: ${pairing.fingerprint}`);
 console.log(`二维码载荷: ${pairing.qrCode}`);
 console.log("========================================");
-console.log("在 Coda Bot 客户端打开「设置 → 设备互联 → 连接到其他设备」，填入上述连接地址与 12 位配对码即可连接。");
+console.log("在 Coda Bot 客户端打开「设置 → 设备互联 → 连接到其他设备」，填入上述连接地址与 12 位配对码并核对证书指纹即可连接。");

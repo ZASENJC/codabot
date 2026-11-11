@@ -5,9 +5,9 @@
 // 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh Windows 构建机 与 Linux 构建机。
 // 发布所需环境变量见 publishRelease.ts。
 import { $ } from "bun";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeAtomicSync } from "@coda/file";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { assertRemoteNotNewer, git, parseTargets, parseVersion, projectDir, targets, type TargetName } from "./releaseShared";
 
@@ -26,6 +26,29 @@ const origins = {
   CODA_DESKTOP_UPDATE_PUBLIC_KEYS: process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? "",
 };
 if (!origins.CODA_DESKTOP_UPDATE_PUBLIC_KEYS) throw new Error("缺少 CODA_DESKTOP_UPDATE_PUBLIC_KEYS：没有它构建出的客户端无法验证更新。");
+const androidKeystore = process.env.CODA_ANDROID_KEYSTORE?.trim();
+const androidSigningEnv = androidKeystore ? { CODA_ANDROID_KEYSTORE: resolve(projectDir, androidKeystore) } : {};
+if (selected.includes("androidArm64")) {
+  const keystorePath = androidSigningEnv.CODA_ANDROID_KEYSTORE ?? "";
+  const keystoreBase64 = process.env.CODA_ANDROID_KEYSTORE_BASE64?.trim() ?? "";
+  const missing = [
+    !keystorePath && !keystoreBase64 ? "CODA_ANDROID_KEYSTORE 或 CODA_ANDROID_KEYSTORE_BASE64" : "",
+    !process.env.CODA_ANDROID_KEYSTORE_PASSWORD ? "CODA_ANDROID_KEYSTORE_PASSWORD" : "",
+    !process.env.CODA_ANDROID_KEY_ALIAS?.trim() ? "CODA_ANDROID_KEY_ALIAS" : "",
+    !process.env.CODA_ANDROID_KEY_PASSWORD ? "CODA_ANDROID_KEY_PASSWORD" : "",
+  ].filter(Boolean);
+  if (missing.length) {
+    throw new Error(`缺少 Android 发布签名配置（${missing.join("、")}）：release 构建必须使用私有发布密钥，禁止回退到仓库默认签名。`);
+  }
+  if (keystorePath) {
+    const resolvedKeystore = resolve(keystorePath);
+    if (!existsSync(resolvedKeystore)) throw new Error(`找不到 CODA_ANDROID_KEYSTORE 指定的签名文件：${resolvedKeystore}`);
+    const defaultKeystore = join(projectDir, "apps/desktop/mobile/native/defaultSigning.keystore");
+    if (existsSync(defaultKeystore) && realpathSync(resolvedKeystore) === realpathSync(defaultKeystore)) {
+      throw new Error("Android 发布构建禁止使用仓库内的默认签名密钥 defaultSigning.keystore。");
+    }
+  }
+}
 
 const releasesRoot = join(projectDir, "build/desktop/releases");
 const winRepo = "<Windows 仓库目录>";
@@ -76,7 +99,7 @@ async function buildMac() {
 
 async function buildAndroid() {
   const env = {
-    ...process.env, ...origins, appVersion: version, androidRelease: "1",
+    ...process.env, ...origins, ...androidSigningEnv, appVersion: version, androidRelease: "1",
     ANDROID_HOME: process.env.ANDROID_HOME || "/opt/homebrew/share/android-commandlinetools",
     JAVA_HOME: process.env.JAVA_HOME_17 || "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
   };

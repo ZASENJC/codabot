@@ -18,7 +18,7 @@
     "@coda/server-kit": "workspace:*",
     "@coda/sso-data": "workspace:*",
     "express": "^5.2.1",
-    "zod": "^4.6.2"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/express": "^5.0.6"

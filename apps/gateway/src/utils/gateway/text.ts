@@ -1,6 +1,7 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import { isValidTokenCount } from "@coda/billing";
+import { requestConcurrencySignal } from "@coda/server-kit/rateLimit";
 import { chatCompletionBodySchema, chatForwardKeys, maxSafeInt32, readCacheUsage } from "./schemas";
 import { computeRequestHash, estimatePromptTokens, normalizeRequestId, parseBodyOrThrow, readUpstreamRejection, sanitizeChatCompletionReceipt, upstreamResponseError } from "./helpers";
 import type { GatewayContext } from "./context";
@@ -132,9 +133,17 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
       let cacheUsage: ReturnType<typeof readCacheUsage> = {};
       let completionTokens: number | undefined;
       let firstTokenMs: number | undefined;
-      let clientClosed = false;
+      const abortSignal = requestConcurrencySignal(res);
+      let clientClosed = abortSignal?.aborted === true;
 
-      const onClientClose = () => { clientClosed = true; };
+      // 客户端断开后立即取消上游读取；槽位仍由处理生命周期持有，结算在下方完成后再释放。
+      const onClientClose = () => {
+        if (clientClosed) return;
+        clientClosed = true;
+        void reader.cancel().catch(() => {});
+      };
+      if (clientClosed) void reader.cancel().catch(() => {});
+      abortSignal?.addEventListener("abort", onClientClose, { once: true });
       res.on("close", onClientClose);
       res.on("error", onClientClose);
 
@@ -236,8 +245,9 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
 
       try {
         while (true) {
+          if (clientClosed) break;
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || clientClosed) break;
           totalBytes += value.byteLength;
           if (totalBytes > maxBytes) {
             await reader.cancel().catch(() => {});
@@ -293,6 +303,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
         if (!clientClosed && !res.writableEnded && !res.destroyed) res.end();
         return;
       } finally {
+        abortSignal?.removeEventListener("abort", onClientClose);
         res.off("close", onClientClose);
         res.off("error", onClientClose);
       }

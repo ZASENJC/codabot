@@ -46,6 +46,7 @@ export function getAppOrigin(req: Request) {
 }
 
 export function authorizeMcp(req: Request) {
+  if (isMobileLinkRequest(req)) return false;
   const { enabled, token } = getMcpSettings();
   if (!enabled || token.length < 32 || !allowedHost(req)) return false;
   const actual = Buffer.from(req.get("authorization") ?? "");

@@ -8,13 +8,13 @@ import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
 import { getRuntimePlatform } from "@/lib/platform";
 
-const blockedExtensions = new Set([
-  ".exe", ".bat", ".cmd", ".com", ".msi", ".scr", ".pif",
-  ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1", ".psm1",
-  ".reg", ".hta", ".cpl", ".msc", ".jar",
-  ".app", ".command", ".tool", ".workflow", ".action", ".pkg", ".dmg",
-  ".sh", ".bash", ".zsh", ".csh", ".ksh", ".run", ".bin", ".appimage", ".desktop",
-  ".py", ".pyw", ".rb", ".pl",
+// 只把已知文档和媒体交给系统关联程序；快捷方式、脚本、无后缀及未知类型只能在文件夹中显示。
+const documentExtensions = new Set([
+  ".txt", ".md", ".markdown", ".json", ".csv", ".tsv", ".log", ".pdf",
+  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".tif", ".tiff", ".ico",
+  ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus",
+  ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".srt", ".vtt",
+  ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
 ]);
 
 const router = Router();
@@ -26,10 +26,10 @@ export default router.post("/", validateFields({ directory: z.string().min(1).ma
     throw Object.assign(new Error("仅支持桌面客户端或本机开发页面直接打开文件"), { status: 403 });
   }
   const { path } = await u.workspaceFile.resolveWorkspaceFile(req, req.body.directory, req.body.path);
-  await stat(path);
+  const info = await stat(path);
   const ext = extname(path).toLowerCase();
-  if (ext && blockedExtensions.has(ext)) {
-    throw Object.assign(new Error("为保障安全，可执行程序或脚本文件不支持直接运行，请右键选择在文件夹中打开"), { status: 403 });
+  if (!info.isFile() || !documentExtensions.has(ext) || (process.platform !== "win32" && (info.mode & 0o111) !== 0)) {
+    throw Object.assign(new Error("此文件类型不支持直接打开，请右键选择在文件夹中打开"), { status: 403 });
   }
   if (desktop) {
     if (!desktop.openPath(path)) {

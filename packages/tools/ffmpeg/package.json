@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@coda/ffmpeg": "workspace:*",
-    "zod": "^4.6.2"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@coda/tools-scaffold": "workspace:*"

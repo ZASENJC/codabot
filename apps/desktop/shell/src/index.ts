@@ -18,7 +18,7 @@ import createMacArchiveVerifier from "./update/macArchive";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
 import createAudioTranscription from "./audioTranscription";
-import { configureMainWindow, configureOverlayWindow, handleMainWindowHostMessage, resolveMainWindowFrame } from "./platform";
+import { configureMainWindow, configureOverlayWindow, createLinuxUpdater, handleMainWindowHostMessage, resolveMainWindowFrame } from "./platform";
 
 const execFileAsync = promisify(execFile);
 const pendingProtocols: DesktopProtocolRequest[] = [];
@@ -150,7 +150,8 @@ async function start() {
     process.env.CODA_SIFENG_ENABLED ??= "1";
     const { createApp } = await import("@coda/server/app");
     const { closeBrowsers } = await import("@coda/server/browser");
-    const { hash, version } = await file(resolve(PATHS.RESOURCES_FOLDER, "version.json")).json();
+    const versionInfo = await file(resolve(PATHS.RESOURCES_FOLDER, "version.json")).json();
+    const { hash, version } = versionInfo;
     if (typeof hash !== "string" || !hash) throw new Error(t`应用构建标识缺失，无法同步内置插件`);
     const app = await createApp({
       webRoot: resolve(PATHS.VIEWS_FOLDER, "mainview"),
@@ -357,8 +358,9 @@ async function start() {
         else await (Updater as DesktopRuntime["updater"]).confirmStartup?.();
       },
       openDevTools() { mainWindow.webview.openDevTools(); },
-      // ACT: Windows 使用两阶段退出；macOS 使用 Electrobun 内置更新器并校验待安装包。
+      // ACT: Windows 使用两阶段退出；macOS 与受管目录内的 Linux 使用内置更新器并校验待安装包，Linux 系统级安装改为手动下载安装包。
       updater: process.platform === "win32" ? createWindowsUpdater(PATHS.RESOURCES_FOLDER, Utils as unknown as Parameters<typeof createWindowsUpdater>[1])
+        : process.platform === "linux" ? createLinuxUpdater(Updater, versionInfo)
         : { ...Updater, verifyPrepared: createMacArchiveVerifier(Updater) },
     } satisfies DesktopRuntime;
     if (process.platform === "win32") {

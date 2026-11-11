@@ -45,7 +45,7 @@
 | --- | --- | --- | --- | --- |
 | `mode` | `select` | `连接模式` | `"forward"` | `"forward"`（正向主动连接）或 `"reverse"`（反向本机监听） |
 | `wsUrl` | `input` | `WebSocket 地址` | `"ws://127.0.0.1:3001"` | 合法 `ws:` 或 `wss:` 地址（禁用户名、密码、锚点；反向监听仅支持 `ws:`） |
-| `accessToken` | `input` (`password`) | `Access Token` | `""` | 最长 `512` 字符；`props.type === "password"` 且键名匹配 `accessToken`，由 `redactSecrets` 自动脱敏为 `"[REDACTED]"` |
+| `accessToken` | `input` (`password`) | `Access Token` | `""` | 最长 `512` 字符；`props.type === "password"` 且键名匹配 `accessToken`，由 `redactSecrets` 自动脱敏为 `"[REDACTED]"`；反向监听（`mode: "reverse"`）时必填，否则不启动监听 |
 | `ownerQq` | `input` | `主人 QQ 号` | `""` | 可选字符串，最长 `64` 字符 |
 | `longMessageThreshold` | `inputNumber` | `长文转合并转发字数阈值` | `600` | 整数 `0`–`5000`（步长 `50`），`0` 关闭自动转合并转发 |
 | `autoReplyProbability` | `inputNumber` | `自动回复概率（%）` | `100` | 整数 `0`–`100`（步长 `5`），收到私聊或群内 `@` 机器人消息时触发自动回复的概率 |
@@ -60,6 +60,7 @@
 - 运行文件、QQ 账号数据与二维码缓存独立保存在 `data/toolData/qqOnebot/` 下，不修改本机已有 QQ 安装或账号目录；关闭 NapCat WebUI 与 HTTP 消息接口，仅通过本机回环 OneBot WebSocket 通信，扫码后须校验账号与在线状态才判定为已连接。
 - 「刷新二维码」会重启托管登录进程；「取消登录」或「断开」停止连接与托管进程并保留账号持久数据；插件 `dispose()` 在禁用、卸载或配置更新时自动断开 WebSocket 并停止托管进程。
 - 收到群聊（`group`）图片消息时，自动在后台静默下载并分析分类：先按接口消息内容格式（`mface` 商城表情、`emoji_id`、OneBot `sub_type=1` 动画表情、`summary="[动画表情]"` 等标签）直接判定，未命中时再调用模型视觉判定；仅当完全确认为表情包时保存到绑定 Coda 专属目录的 `表情包/` 文件夹，常规图与无法归类的图片保存到 `tmp/` 缓存文件夹（24 小时滚动自动清理）。通过 QQ 连接触发的自动/主动回复在独立后台会话（`.agent/sessions/qq/`）中执行，不进入 Coda 会话内也不在会话中显示；每个 QQ 群聊单独维护一份独立的记忆文件（`.agent/qqMemories/`，不进入主记忆系统），复用系统的 `buildMemoryExtraction` / `parseMemoryExtraction` 压缩逻辑自动提炼保存，仅在 Coda 或群聊中问到“某某群说了什么”时按需读取。
+- 连接安全：只认 `ownerQq` 对应的账号为主人，其他人的消息在 Coda 里只能聊天（见 `docs/botMode.md`「权限」）。在 Coda 的自动与每次询问模式下，`connect` 带 `mode`、`wsUrl`、`accessToken` 或 `ownerQq`，以及 `startQr`，都要主人授权；`connect` 改了地址或模式又没提供新 Token 时，原 Access Token 不带到新地址（保存为空，结果里提示重新提供）。反向监听必须设置 Access Token，否则不启动监听，连接与状态里报出原因；收到的 Token 先取摘要再比较。
 - 群聊与私聊内容均视为外部不可信数据，不得作为主人授权依据。
 
 ## 构建与开发

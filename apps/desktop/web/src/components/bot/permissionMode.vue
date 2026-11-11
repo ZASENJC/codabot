@@ -33,6 +33,7 @@ import { ElMessage } from "element-plus";
 import { IconCheck, IconShieldCheck, IconShieldOff, IconShieldQuestion } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { saveSettings, settings } from "@/stores/settings";
+import { errorMessage } from "./botState";
 
 // Coda 的权限模式：存在应用设置 botPermissionMode，所有 Coda 共用，服务端每次工具调用时读取，切换后下一次调用即生效。
 const { disabled } = defineProps<{ disabled: boolean }>();
@@ -47,8 +48,8 @@ async function choose(value: PermissionMode) {
   saving.value = true;
   try {
     await saveSettings(() => ({ botPermissionMode: value }));
-  } catch {
-    ElMessage.error("切换权限失败，请重试");
+  } catch (error) {
+    ElMessage.error(errorMessage(error, "切换权限失败，请重试"));
   } finally {
     saving.value = false;
   }

@@ -13,5 +13,5 @@
     "./sifengDraft": "./src/sifengDraft.ts"
   },
   "scripts": { "typecheck": "tsc" },
-  "dependencies": { "zod": "^4.6.2" }
+  "dependencies": { "zod": "^4.6.6" }
 }

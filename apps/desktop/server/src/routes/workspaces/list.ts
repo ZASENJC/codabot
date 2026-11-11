@@ -16,7 +16,7 @@ export default router.get("/", validateFields({ path: z.string().max(4096).optio
   const target = resolve(root, (req.query.path as string | undefined) ?? "");
   if (!u.workspaceFile.isWithin(root, target)) return res.status(403).json(error("只能选择服务器工作区内的目录", null, 403));
   try {
-    const directory = await realpath(target);
+    const directory = await u.workspace.resolveWorkspace(req, await realpath(target));
     if (!u.workspaceFile.isWithin(root, directory)) return res.status(403).json(error("只能选择服务器工作区内的目录", null, 403));
     const entries = await readdir(directory, { withFileTypes: true });
     const path = relative(root, directory).split(sep).join("/");

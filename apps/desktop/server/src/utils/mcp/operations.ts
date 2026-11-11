@@ -309,10 +309,14 @@ export function listAppOperationsResult(name?: string) {
 
 export async function executeAppOperation(
   name: string, parameters: Record<string, unknown>, signal: AbortSignal, resolveAgentDirectory: () => string | Promise<string>,
-  localClient = true,
+  localClient = true, restricted = false,
 ) {
   const operation = appOperations.find(item => item.name === name);
   if (!operation) throw new Error("应用操作不存在，请查询 listAppOperations");
+  // 受限设备不能访问未共享的全局素材库；其余写入仍按 localClient 规则拒绝。
+  if (restricted && operation.path.startsWith("/api/assets/")) {
+    throw Object.assign(new Error("共享连接不能访问全局素材库"), { status: 403 });
+  }
   if (!localClient && !operation.readOnly && !operation.path.startsWith("/api/agent/")) {
     throw Object.assign(new Error("请在桌面端或服务器本机执行此应用管理操作"), { status: 403 });
   }
@@ -330,7 +334,7 @@ export async function executeAppOperation(
   return { result: redactSecrets(result), ...(refreshErrors.length ? { refreshErrors } : {}) };
 }
 
-export function createAppOperationTools(resolveAgentDirectory: () => string | Promise<string>, localClient = true): ToolDefinition[] {
+export function createAppOperationTools(resolveAgentDirectory: () => string | Promise<string>, localClient = true, restricted = false): ToolDefinition[] {
   return [
     {
       name: "listAppOperations",
@@ -353,7 +357,7 @@ export function createAppOperationTools(resolveAgentDirectory: () => string | Pr
       async execute(toolCallId, params, signal) {
         void toolCallId;
         const { name, parameters } = appOperationSchema.parse(params);
-        const result = await executeAppOperation(name, parameters as Record<string, unknown>, signal ?? new AbortController().signal, resolveAgentDirectory, localClient);
+        const result = await executeAppOperation(name, parameters as Record<string, unknown>, signal ?? new AbortController().signal, resolveAgentDirectory, localClient, restricted);
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
       },
     },

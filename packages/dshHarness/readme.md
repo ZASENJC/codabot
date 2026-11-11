@@ -22,6 +22,7 @@
   - 不读取或导入用户原有 `DSH_HOME` 的供应商配置、`.credentials.yaml` 或 `.env`（调用 `importCredentials` 直接返回 403）。
   - 不将 SSO Access Token 或离线自定义供应商明文 API Key 写入 DSH 配置文件；DSH 仅持有 `127.0.0.1` 临时端口与单实例随机 `CODA_DSH_BRIDGE_KEY` / `mcpKey`。
   - 不允许使用未纳入当前 `coda` 目录的模型；账号或租户切换后立即使在途请求失效（返回 409）并要求刷新模块。
+  - `sendPrompt` 强制校验已有 `sessionId` 与所选项目（`workspaceId` / `cwd`）的归属关系，跨项目混用会话直接拒绝（返回 409）。
   - 媒体生成工具固定写入按租户与用户隔离的 `data/deepseekHarness/media/<siteId>/<userId>` 素材工作区，不直接修改用户代码工作区。
 
 ## 常用命令

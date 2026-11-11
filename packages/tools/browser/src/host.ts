@@ -1,4 +1,5 @@
 import { access, constants, existsSync, stat } from "@coda/file";
+import { classifyNetworkHost, resolvePublicNetworkUrl } from "@coda/server-kit/net";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { ChildProcess } from "node:child_process";
@@ -14,6 +15,7 @@ type Subscriber = { listener: (event: BrowserStreamEvent) => void; frame?: Frame
 type BrowserSession = {
   cwd: string;
   ownerKey: string;
+  allowPrivateNetwork: boolean;
   browser: Browser;
   context: BrowserContext;
   state: BrowserSessionState;
@@ -30,6 +32,8 @@ type BrowserSession = {
   closed: boolean;
   closing?: Promise<void>;
 };
+
+const privateNetworkMessage = "已拦截浏览器访问本机、内网或保留网络地址；如需访问局域网服务，请在「网页浏览器」插件设置中开启「允许访问局域网与本机地址」（allowPrivateNetwork）";
 
 function isWebUrl(value: string) {
   if (value === "about:blank") return true;
@@ -110,7 +114,63 @@ export function createBrowserRuntime() {
   const processes = new Set<ChildProcess>();
   const sessions = new Map<string, BrowserSession>();
   const owners = new Map<string, Promise<BrowserSession>>();
+  const domainCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+  const pendingLookups = new Map<string, Promise<boolean>>();
   let shuttingDown = false;
+
+  // ACT: 同一页面并发子请求共享进行中的 DNS 查询并缓存 10 秒，超时固定 3 秒后按拒绝处理，避免请求拦截器挂起卡死页面加载。
+  function checkPublicDomain(hostname: string): Promise<boolean> {
+    const now = Date.now();
+    const cached = domainCache.get(hostname);
+    if (cached && cached.expiresAt > now) return Promise.resolve(cached.allowed);
+    if (cached) domainCache.delete(hostname);
+    const existing = pendingLookups.get(hostname);
+    if (existing) return existing;
+    const task = (async () => {
+      try {
+        // 只缓存短期预检结果；浏览器实际连接仍有重新解析与独立网络目标的覆盖限制。
+        await resolvePublicNetworkUrl(`https://${hostname}/`, { signal: AbortSignal.timeout(3000), forbiddenMessage: privateNetworkMessage });
+        const allowed = true;
+        if (domainCache.size >= 256) {
+          const oldest = domainCache.keys().next().value;
+          if (oldest !== undefined) domainCache.delete(oldest);
+        }
+        domainCache.set(hostname, { allowed, expiresAt: Date.now() + 10_000 });
+        return allowed;
+      } catch {
+        return false;
+      } finally {
+        pendingLookups.delete(hostname);
+      }
+    })();
+    pendingLookups.set(hostname, task);
+    return task;
+  }
+
+  async function assertPublicBrowserUrl(value: string, signal?: AbortSignal) {
+    if (value === "about:blank") return;
+    let url: URL;
+    try { url = new URL(value); } catch { throw new Error("仅支持不含账号密码的 HTTP/HTTPS 网页地址"); }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+      throw new Error("仅支持不含账号密码的 HTTP/HTTPS 网页地址");
+    }
+    const hostInfo = classifyNetworkHost(url.hostname);
+    if (!hostInfo.hostname || hostInfo.kind !== "public") throw new Error(privateNetworkMessage);
+    if (hostInfo.isIpLiteral) return;
+    signal?.throwIfAborted();
+    if (!await checkPublicDomain(hostInfo.hostname)) throw new Error(privateNetworkMessage);
+  }
+
+  async function gotoAllowed(session: BrowserSession, page: Page, url: string) {
+    try {
+      await page.goto(url, { waitUntil: "domcontentloaded" });
+    } catch (error) {
+      if (!session.allowPrivateNetwork && error instanceof Error && error.message.includes("ERR_BLOCKED_BY_CLIENT")) {
+        throw new Error(privateNetworkMessage, { cause: error });
+      }
+      throw error;
+    }
+  }
 
   process.once("exit", () => {
     for (const child of processes) if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
@@ -179,8 +239,11 @@ export function createBrowserRuntime() {
     try {
       const [title, history] = await Promise.all([tab.page.title().catch(() => ""), client.send("Page.getNavigationHistory")]);
       if (session.closed || session.state.tabId !== tab.id || tab.navigationVersion !== navigationVersion) return session.state;
-      const url = tab.page.url() === "chrome-error://chromewebdata/" ? history.entries[history.currentIndex]?.url : tab.page.url();
-      if (!url || !isWebUrl(url)) throw new Error("浏览器仅允许 HTTP/HTTPS 网页和空白页");
+      const rawUrl = tab.page.url() === "chrome-error://chromewebdata/" ? history.entries[history.currentIndex]?.url : tab.page.url();
+      if (!rawUrl || !isWebUrl(rawUrl)) throw new Error("浏览器仅允许 HTTP/HTTPS 网页和空白页");
+      const url = tab.page.url() === "chrome-error://chromewebdata/" && !session.allowPrivateNetwork && rawUrl !== "about:blank" && classifyNetworkHost(new URL(rawUrl).hostname).kind !== "public"
+        ? "about:blank"
+        : rawUrl;
       session.state = { ...session.state, url, title: title.slice(0, 1000), canGoBack: history.currentIndex > 0, canGoForward: history.currentIndex < history.entries.length - 1 };
       emit(session, { type: "state", session: session.state });
       return session.state;
@@ -281,23 +344,68 @@ export function createBrowserRuntime() {
     const pending = (async () => {
       if (session.closed) throw new Error("浏览器会话已关闭");
       if (!isBrowserPageUrl(page.url())) { await page.close(); throw new Error("浏览器仅允许 HTTP/HTTPS 网页和空白页"); }
+      // 弹窗可能在请求拦截启用前就已带 URL 创建，先同步拦截字面私网、保留地址与内网主机名。
+      if (!session.allowPrivateNetwork && page.url() !== "about:blank" && page.url() !== "chrome-error://chromewebdata/") {
+        if (classifyNetworkHost(new URL(page.url()).hostname).kind !== "public") {
+          await page.close();
+          throw new Error(privateNetworkMessage);
+        }
+      }
       const tab: Tab = { id: crypto.randomUUID(), page, navigationVersion: 0, inputVersion: 0, inputKeys: new Set(), inputButtons: new Set() };
       session.tabs.set(tab.id, tab);
       page.setDefaultTimeout(15000);
       page.setDefaultNavigationTimeout(20000);
-      await page.setUserAgent(userAgents.get(session.browser)!);
-      await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
+      // ACT: 尽早拦截页面请求并绕过其 ServiceWorker；独立 Worker、WebSocket、弹窗首段仍不保证覆盖。
+      await page.setBypassServiceWorker(true);
       await page.setRequestInterception(true);
       page.on("request", request => {
         if (request.isInterceptResolutionHandled()) return;
-        if (request.isNavigationRequest() && request.frame() === page.mainFrame() && !isWebUrl(request.url())) {
+        const url = request.url();
+        const isMainNavigation = request.isNavigationRequest() && request.frame() === page.mainFrame();
+        if (isMainNavigation && !isWebUrl(url)) {
           void request.abort("blockedbyclient").catch(() => {});
           emit(session, { type: "error", message: "已阻止浏览器打开非 HTTP/HTTPS 地址" });
           void page.close().catch(() => {});
           return;
         }
-        void request.continue().catch(() => {});
+        if (url === "about:blank" || (!isMainNavigation && (url.startsWith("data:") || url.startsWith("blob:")))) {
+          void request.continue().catch(() => {});
+          return;
+        }
+        let parsed: URL;
+        try { parsed = new URL(url); }
+        catch {
+          void request.abort("blockedbyclient").catch(() => {});
+          return;
+        }
+        if (!["http:", "https:", "ws:", "wss:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+          void request.abort("blockedbyclient").catch(() => {});
+          return;
+        }
+        const hostInfo = classifyNetworkHost(parsed.hostname);
+        if (!hostInfo.hostname || hostInfo.kind === "fakeIp" || (!session.allowPrivateNetwork && hostInfo.kind !== "public")) {
+          void request.abort("blockedbyclient").catch(() => {});
+          if (isMainNavigation) emit(session, { type: "error", message: privateNetworkMessage });
+          return;
+        }
+        if (session.allowPrivateNetwork || hostInfo.isIpLiteral) {
+          void request.continue().catch(() => {});
+          return;
+        }
+        void checkPublicDomain(hostInfo.hostname).then(allowed => {
+          if (request.isInterceptResolutionHandled()) return;
+          if (!allowed && !session.allowPrivateNetwork) {
+            void request.abort("blockedbyclient").catch(() => {});
+            if (isMainNavigation) emit(session, { type: "error", message: privateNetworkMessage });
+            return;
+          }
+          void request.continue().catch(() => {});
+        }).catch(() => {
+          if (!request.isInterceptResolutionHandled()) void request.abort("blockedbyclient").catch(() => {});
+        });
       });
+      await page.setUserAgent(userAgents.get(session.browser)!);
+      await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
       page.on("framenavigated", frame => {
         if (session.state.tabId === tab.id) clearRefs(session);
         if (frame !== page.mainFrame()) return;
@@ -362,7 +470,7 @@ export function createBrowserRuntime() {
     return pending;
   }
 
-  async function createSession(cwd: string, ownerKey: string, executablePath: string, signal: AbortSignal) {
+  async function createSession(cwd: string, ownerKey: string, executablePath: string, allowPrivateNetwork: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     const executable = await findExecutable(executablePath);
     signal.throwIfAborted();
@@ -376,7 +484,7 @@ export function createBrowserRuntime() {
       throw new Error("浏览器运行时正在关闭");
     }
     const session: BrowserSession = {
-      cwd, ownerKey, browser, context,
+      cwd, ownerKey, allowPrivateNetwork, browser, context,
       state: { browserSessionId: crypto.randomUUID(), tabId: "", url: "about:blank", title: "", canGoBack: false, canGoForward: false, status: "running" },
       tabs: new Map(), pages: new Map(), refs: new Map(), snapshot: [], snapshotVersion: 0,
       queue: Promise.resolve(), subscribers: new Set(), streamQueue: Promise.resolve(), closed: false,
@@ -451,7 +559,8 @@ export function createBrowserRuntime() {
     }
     signal.throwIfAborted();
     if (action.action === "navigate" || ((action.action === "open" || action.action === "newTab") && action.url)) {
-      await tab.page.goto(action.url!, { waitUntil: "domcontentloaded" });
+      if (!session.allowPrivateNetwork) await assertPublicBrowserUrl(action.url!, signal);
+      await gotoAllowed(session, tab.page, action.url!);
     } else if (action.action === "snapshot") {
       data = await snapshot(session, tab.page, action.offset, signal);
     } else if (action.action === "read") {
@@ -467,7 +576,11 @@ export function createBrowserRuntime() {
       const handle = session.refs.get(action.ref);
       if (!handle || !await handle.evaluate(element => element.isConnected)) throw new Error("元素引用已失效，请重新读取 snapshot 后操作");
       const href = await handle.evaluate(element => element.closest("a[href]")?.getAttribute("href"));
-      if (href && !isWebUrl(new URL(href, tab.page.url()).href)) throw new Error("不能打开非 HTTP/HTTPS 链接");
+      if (href) {
+        const targetUrl = new URL(href, tab.page.url()).href;
+        if (!isWebUrl(targetUrl)) throw new Error("不能打开非 HTTP/HTTPS 链接");
+        if (!session.allowPrivateNetwork) await assertPublicBrowserUrl(targetUrl, signal);
+      }
       signal.throwIfAborted();
       if (action.action === "click") await handle.asLocator().click({ signal });
       else if (action.action === "hover") await handle.asLocator().hover({ signal });
@@ -539,13 +652,14 @@ export function createBrowserRuntime() {
             let pending = owners.get(ownerKey);
             if (!pending) {
               if (action.action !== "open") throw new Error("请先调用 open 打开浏览器");
-              pending = createSession(directory, ownerKey, settings.executablePath, requestSignal);
+              pending = createSession(directory, ownerKey, settings.executablePath, settings.allowPrivateNetwork, requestSignal);
               owners.set(ownerKey, pending);
               void pending.catch(() => { if (owners.get(ownerKey) === pending) owners.delete(ownerKey); });
             }
             pendingSession = pending;
             session = await pending;
           }
+          session.allowPrivateNetwork = settings.allowPrivateNetwork;
           if (requestSignal.aborted) { await closeSession(session); requestSignal.throwIfAborted(); }
           const current = session;
           const result = current.queue.then(() => perform(current, action, requestSignal, onUpdate));
@@ -639,7 +753,10 @@ export function createBrowserRuntime() {
               await releaseInput(current);
               checkTab();
               current.inputVersion++;
-              if (input.type === "navigate") await current.page.goto(input.url, { waitUntil: "domcontentloaded" });
+              if (input.type === "navigate") {
+                if (!session.allowPrivateNetwork) await assertPublicBrowserUrl(input.url, timeout);
+                await gotoAllowed(session, current.page, input.url);
+              }
               else if (input.type === "back") await current.page.goBack({ waitUntil: "domcontentloaded" });
               else if (input.type === "forward") await current.page.goForward({ waitUntil: "domcontentloaded" });
               else await current.page.reload({ waitUntil: "domcontentloaded" });

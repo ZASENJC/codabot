@@ -7,11 +7,13 @@ import { success } from "@/lib/responseFormat";
 const router = Router();
 
 const schema = z.strictObject({
-  code: z.union([z.string().regex(/^\d{12}$/), z.string().min(32).max(128)]),
+  code: z.string().min(1).max(128).optional(),
+  clientNonce: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/).optional(),
+  clientProof: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/).optional(),
   name: z.string().trim().min(1).max(100),
 });
 
-export default router.post("/", validateFields(schema.shape), (req, res) => {
-  const { code, name } = schema.parse(req.body);
-  res.set("Cache-Control", "no-store").json(success(u.mobileLink.pairMobileDevice(req, code, name)));
+export default router.post("/", validateFields(schema.shape), async (req, res) => {
+  const input = schema.parse(req.body);
+  res.set("Cache-Control", "no-store").json(success(await u.mobileLink.pairMobileDevice(req, input)));
 });

@@ -1,7 +1,9 @@
 import type { BrowserWindow, Rectangle } from "electrobun/main";
 import { configureDarwinMainWindow, configureDarwinOverlayWindow, handleDarwinTitlebarDoubleClick } from "./darwin";
-import { configureLinuxMainWindow } from "./linux";
+import { canLinuxUpdateInPlace, configureLinuxMainWindow, createLinuxUpdater, linuxInstallerUrl, resolveLinuxAppDataDir } from "./linux";
 import { configureWin32MainWindow } from "./win32";
+
+export { canLinuxUpdateInPlace, createLinuxUpdater, linuxInstallerUrl, resolveLinuxAppDataDir };
 
 export const mainWindowMinWidth = 680;
 export const mainWindowMinHeight = 500;
