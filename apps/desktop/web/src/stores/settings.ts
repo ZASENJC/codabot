@@ -4,13 +4,15 @@ import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { invalidateNodeModels, type NodeModelPricing } from "@coda/nodes-scaffold/nodeAi";
 import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isShortcutAllowed, normalizeShortcut, type CanvasShortcuts } from "@/lib/canvasShortcuts";
+import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { normalizeNodeMenu, type StoredNodeMenuItem } from "@coda/contracts/nodeMenu";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import { readAccount, selectedSite } from "@/lib/cloudClient";
+import { accountCacheRevision, currentAccountScopeKey, peekDesktopAccount, selectedSite } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
+import { mobileConnection } from "@/lib/mobile";
 import { sessionUser } from "@/lib/webSession";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { isMobile } from "@/lib/platform";
+import { isCloudRelay, isMobile } from "@/lib/platform";
 import "element-plus/es/components/message/style/css";
 
 export const settings = ref<Record<string, unknown>>({});
@@ -141,7 +143,7 @@ export const privacySettings = computed(() => {
 export type ModelPricing = NodeModelPricing;
 
 export type ResolvedAiModel = {
-  providerLabel: string; modelId: string; label: string; protocol?: "openai-completions" | "anthropic-messages";
+  providerLabel: string; customProviderId?: string; modelId: string; label: string; protocol?: "openai-completions" | "anthropic-messages";
   streaming?: boolean; toolCalls?: boolean;
   contextWindow?: number; maxOutputTokens?: number; reasoningLevels: ThinkingLevel[];
   category?: string; categoryOrder?: number; group?: string; groups?: string[]; vendor?: string;
@@ -177,6 +179,30 @@ function applyAiModels(models: ResolvedAiModel[]) {
 
 let aiModelGeneration = 0;
 let aiModelsInflight: Promise<void> | undefined;
+let aiModelCatalogScope = "";
+
+function isCustomCatalogModel(model: ResolvedAiModel): boolean {
+  return Boolean(model.customProviderId || parseCustomModelKey(model.modelId));
+}
+
+function canRetainCustomModels(): boolean {
+  if (isWeb || isCloudRelay) return false;
+  const conn = mobileConnection.value;
+  if (conn.mode === "remote") {
+    return conn.kind !== "relay" && conn.allowCustomModels !== false;
+  }
+  return true;
+}
+
+function clearGatewayModelsFromCache() {
+  aiModelGeneration += 1;
+  aiModelCatalogScope = "";
+  const customOnly = canRetainCustomModels() ? availableModels.value.filter(isCustomCatalogModel) : [];
+  if (customOnly.length !== availableModels.value.length) {
+    availableModels.value = customOnly;
+  }
+}
+
 export function effectiveCloudSite() {
   const workspace = useWorkspaceStore();
   // 桌面来源工程不绑定账号，跟随当前登录租户；线上来源工程固定为清单绑定的租户。
@@ -195,14 +221,50 @@ export async function refreshAiModels() {
   const requestSiteId = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId
     ? boundSiteId
     : undefined;
+  const knownAccount = peekDesktopAccount();
+  const identityPart = knownAccount
+    ? knownAccount.signedIn
+      ? `${knownAccount.tenant ?? ""}:${knownAccount.user?.id ?? ""}`
+      : "signedOut"
+    : `rev:${accountCacheRevision()}`;
+  const scope = `${currentAccountScopeKey()}|${identityPart}|${requestSiteId ?? selectedSite()}`;
+  if (aiModelCatalogScope && aiModelCatalogScope !== scope) {
+    aiModelCatalogScope = "";
+    const retained = canRetainCustomModels() ? availableModels.value.filter(isCustomCatalogModel) : [];
+    if (retained.length !== availableModels.value.length) {
+      availableModels.value = retained;
+    }
+  }
   const task = (async () => {
-    const { data } = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
-      params: requestSiteId ? { siteId: requestSiteId } : undefined,
-      headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
-    });
-    if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
-    if (generation !== aiModelGeneration) return;
-    applyAiModels(data.data);
+    try {
+      const response = await axios.get<{ code: number; data: ResolvedAiModel[] }>("/api/ai/models", {
+        params: requestSiteId ? { siteId: requestSiteId } : undefined,
+        headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
+      });
+      const { data } = response;
+      if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
+      if (generation !== aiModelGeneration) return;
+      if (response.headers["x-coda-gateway-models"] === "unavailable") {
+        const preservedGateway = aiModelCatalogScope === scope
+          ? availableModels.value.filter(model => !isCustomCatalogModel(model))
+          : [];
+        const incomingCustom = canRetainCustomModels() ? data.data.filter(isCustomCatalogModel) : [];
+        applyAiModels([...preservedGateway, ...incomingCustom]);
+        return;
+      }
+      aiModelCatalogScope = scope;
+      applyAiModels(data.data);
+    } catch (error) {
+      if (generation === aiModelGeneration && axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (status === 401 || status === 403) {
+          aiModelCatalogScope = "";
+          const retained = canRetainCustomModels() ? availableModels.value.filter(isCustomCatalogModel) : [];
+          applyAiModels(retained);
+        }
+      }
+      throw error;
+    }
   })();
   aiModelsInflight = task;
   try {
@@ -216,8 +278,25 @@ export function ensureAiModelsLoaded() {
   void refreshAiModels().catch(() => {});
 }
 if (typeof window !== "undefined") {
-  window.addEventListener("coda:cloud-site-changed", () => { void refreshAiModels().catch(() => {}); });
-  window.addEventListener("coda:account-authenticated", () => { void refreshAiModels().catch(() => {}); });
+  window.addEventListener("coda:cloud-site-changed", () => {
+    clearGatewayModelsFromCache();
+    void refreshAiModels().catch(() => {});
+  });
+  window.addEventListener("coda:account-authenticated", () => {
+    clearGatewayModelsFromCache();
+    void refreshAiModels().catch(() => {});
+  });
+  window.addEventListener("coda:account-scope-changed", () => {
+    clearGatewayModelsFromCache();
+    void refreshAiModels().catch(() => {});
+  });
+  window.addEventListener("coda:account-replaced", () => {
+    clearGatewayModelsFromCache();
+    void refreshAiModels().catch(() => {});
+  });
+  window.addEventListener("coda:account-invalidated", () => {
+    clearGatewayModelsFromCache();
+  });
 }
 
 // 线上 Web 未登录时设置（模式选择、主题等）只存在本浏览器，登录后改用账号下的设置。

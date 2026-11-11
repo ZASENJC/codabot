@@ -350,7 +350,7 @@ import {
 } from "@tabler/icons-vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
-import { selectSite, selectedSite } from "@/lib/cloudClient";
+import { accountCacheRevision, currentAccountScopeKey, markDesktopAccountInvalidated, peekDesktopAccount, selectSite, selectedSite, syncDesktopAccountSnapshot } from "@/lib/cloudClient";
 import { isMobile } from "@/lib/platform";
 
 // offlineEntry：登录对话框里显示离线入口；设置中心的账号分类下方就是供应商，不再重复。
@@ -401,6 +401,25 @@ let disposed = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let retryPoll = false;
 let generation = 0;
+let dispatchingOwnAuthEvent = false;
+
+function emitAccountAuthenticated() {
+  dispatchingOwnAuthEvent = true;
+  try {
+    window.dispatchEvent(new Event("coda:account-authenticated"));
+  } finally {
+    dispatchingOwnAuthEvent = false;
+  }
+}
+
+function syncOwnSnapshot(account: Parameters<typeof syncDesktopAccountSnapshot>[0], revision?: number, scope?: string) {
+  dispatchingOwnAuthEvent = true;
+  try {
+    syncDesktopAccountSnapshot(account, revision, scope);
+  } finally {
+    dispatchingOwnAuthEvent = false;
+  }
+}
 
 const displaySites = computed<SiteEntry[]>(() => (sites.value.length ? sites.value : defaultSites));
 const mobileSites = computed<SiteEntry[]>(() => displaySites.value);
@@ -452,8 +471,9 @@ async function perform(run: (generation: number) => Promise<void>) {
     await run(current);
   } catch (cause) {
     if (current !== generation) return;
-    if ((cause as { status?: number })?.status === 401 && !isMobile) {
+    if ((cause as { status?: number })?.status === 401) {
       clearSite();
+      markDesktopAccountInvalidated();
       selectSite(siteId.value);
     }
     if (!disposed) {
@@ -504,28 +524,69 @@ async function loadEntitlement(current: number, targetSiteId: TenantId) {
 }
 
 async function readStatus(current: number) {
+  const startRevision = accountCacheRevision();
+  const startScope = currentAccountScopeKey();
   const result = await request<{
     enabled: boolean;
     origin: string;
     sites?: SiteEntry[];
     signedIn?: boolean;
+    user?: IdentityUser;
     pending: Authorization | null;
   }>(`status?${new URLSearchParams({ siteId: siteId.value })}`);
-  if (current !== generation) return;
+  if (current !== generation || startScope !== currentAccountScopeKey()) return;
   enabled.value = result.enabled;
   accountOrigin.value = result.origin || "";
-  pending.value = result.pending;
   loaded.value = true;
   if (result.sites?.length) sites.value = result.sites;
-  user.value = undefined;
-  entitlement.value = null;
-  const currentUser = result.signedIn ? await client.me(siteId.value) : undefined;
-  if (current !== generation) return;
+  if (startRevision !== accountCacheRevision()) {
+    const latest = peekDesktopAccount();
+    if (latest?.signedIn && latest.user) {
+      pending.value = null;
+      const tenant = syncAuthenticatedTenant({ ...latest.user, tenant: latest.tenant });
+      user.value = { ...latest.user, tenant };
+      await loadEntitlement(current, tenant);
+    } else {
+      pending.value = result.pending;
+      user.value = undefined;
+      entitlement.value = null;
+      normalizeMobileSiteSelection();
+      selectSite(siteId.value);
+    }
+    return;
+  }
+  pending.value = result.pending;
+  const currentUser = result.signedIn ? (result.user ?? await client.me(siteId.value)) : undefined;
+  if (current !== generation || startScope !== currentAccountScopeKey()) return;
+  if (startRevision !== accountCacheRevision()) {
+    const latest = peekDesktopAccount();
+    if (latest?.signedIn && latest.user) {
+      pending.value = null;
+      const tenant = syncAuthenticatedTenant({ ...latest.user, tenant: latest.tenant });
+      user.value = { ...latest.user, tenant };
+      await loadEntitlement(current, tenant);
+    } else {
+      user.value = undefined;
+      entitlement.value = null;
+    }
+    return;
+  }
   user.value = currentUser;
   if (currentUser) {
     const tenant = syncAuthenticatedTenant(currentUser);
+    syncOwnSnapshot(
+      { enabled: result.enabled, signedIn: true, tenant, user: { ...currentUser, tenant } },
+      accountCacheRevision(),
+      startScope,
+    );
     await loadEntitlement(current, tenant);
   } else {
+    entitlement.value = null;
+    syncOwnSnapshot(
+      { enabled: result.enabled, signedIn: false, tenant: siteId.value },
+      accountCacheRevision(),
+      startScope,
+    );
     normalizeMobileSiteSelection();
     selectSite(siteId.value);
   }
@@ -595,7 +656,7 @@ function switchAccount(targetSiteId: TenantId) {
     clearSite();
     siteId.value = isMobile && !mobileSites.value.some(item => item.id === targetSiteId) ? "coda" : targetSiteId;
     selectSite(siteId.value);
-    window.dispatchEvent(new Event("coda:account-authenticated"));
+    emitAccountAuthenticated();
     const authorization = await request<Authorization>("start", true, { siteId: siteId.value });
     if (current !== generation) return;
     pending.value = authorization;
@@ -616,7 +677,8 @@ function poll() {
       const tenant = syncAuthenticatedTenant(result.user);
       await loadEntitlement(current, tenant);
       if (current !== generation) return;
-      window.dispatchEvent(new Event("coda:account-authenticated"));
+      emitAccountAuthenticated();
+      syncOwnSnapshot({ enabled: true, signedIn: true, tenant, user: { ...result.user, tenant } });
       emit("authenticated", result.user);
     } else if (result.state !== "pending") {
       pending.value = null;
@@ -651,21 +713,47 @@ function onWindowFocus() {
 }
 
 function onAccountAuthenticated() {
-  if (disposed) return;
+  if (disposed || dispatchingOwnAuthEvent) return;
   const next = selectedSite();
-  if (next !== siteId.value) {
-    resetSite();
-    siteId.value = next;
-  }
-  if (!user.value) {
-    if (busy.value) retryPoll = true;
-    else {
-      void perform(async current => {
-        await readStatus(current);
-        if (current === generation && user.value) notice.value = "客户端已登录";
-      });
-    }
-  }
+  const hadUser = Boolean(user.value);
+  generation += 1;
+  clearTimeout(timer);
+  retryPoll = false;
+  busy.value = false;
+  siteId.value = next;
+  void perform(async current => {
+    await readStatus(current);
+    if (current === generation && !hadUser && user.value) notice.value = "客户端已登录";
+  });
+}
+
+function onAccountInvalidated() {
+  if (disposed || dispatchingOwnAuthEvent) return;
+  generation += 1;
+  clearTimeout(timer);
+  retryPoll = false;
+  busy.value = false;
+  loaded.value = true;
+  clearSite();
+}
+
+function onAccountReplaced() {
+  if (disposed || dispatchingOwnAuthEvent) return;
+  const latest = peekDesktopAccount();
+  if (!latest?.signedIn || !latest.user) return;
+  generation += 1;
+  clearTimeout(timer);
+  retryPoll = false;
+  busy.value = false;
+  loaded.value = true;
+  pending.value = null;
+  entitlement.value = null;
+  enabled.value = latest.enabled;
+  const tenant = isValidSiteId(latest.tenant) ? latest.tenant : siteId.value;
+  siteId.value = tenant;
+  user.value = { ...latest.user, tenant };
+  const current = generation;
+  void loadEntitlement(current, tenant);
 }
 
 function logout() {
@@ -674,7 +762,7 @@ function logout() {
     if (current !== generation) return;
     clearSite();
     selectSite(siteId.value);
-    window.dispatchEvent(new Event("coda:account-authenticated"));
+    emitAccountAuthenticated();
     if (!result.upstreamSignedOut) error.value = "本机已退出，云端暂未确认撤销设备授权";
   });
 }
@@ -683,6 +771,9 @@ onMounted(() => {
   siteId.value = selectedSite();
   window.addEventListener("coda:account-login", onAccountLogin);
   window.addEventListener("coda:account-authenticated", onAccountAuthenticated);
+  window.addEventListener("coda:account-scope-changed", onAccountAuthenticated);
+  window.addEventListener("coda:account-replaced", onAccountReplaced);
+  window.addEventListener("coda:account-invalidated", onAccountInvalidated);
   window.addEventListener("focus", onWindowFocus);
   document.addEventListener("visibilitychange", onWindowFocus);
   void load();
@@ -693,6 +784,9 @@ onBeforeUnmount(() => {
   clearTimeout(timer);
   window.removeEventListener("coda:account-login", onAccountLogin);
   window.removeEventListener("coda:account-authenticated", onAccountAuthenticated);
+  window.removeEventListener("coda:account-scope-changed", onAccountAuthenticated);
+  window.removeEventListener("coda:account-replaced", onAccountReplaced);
+  window.removeEventListener("coda:account-invalidated", onAccountInvalidated);
   window.removeEventListener("focus", onWindowFocus);
   document.removeEventListener("visibilitychange", onWindowFocus);
   user.value = undefined;

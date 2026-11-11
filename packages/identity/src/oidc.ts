@@ -1,11 +1,11 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { checkServerIdentity } from "node:tls";
+import { checkServerIdentity, connect as connectTls } from "node:tls";
 import { z } from "zod";
 import type { TenantId } from "./types";
 
@@ -391,11 +391,110 @@ export function createSafeOutboundFetch(
   allowedOrigins: readonly string[],
   maxBytes = maxControlPlaneBytes,
   // allowFakeIp 只给桌面本机出站使用：仅放行域名解析得到的 Fake-IP，IP 字面量仍拦截，且仍强制 HTTPS 与证书主机名校验；服务端不得开启。
-  options: { forbiddenStatus?: number; forbiddenMessage?: string; timeoutMs?: number; allowFakeIp?: boolean } = {},
+  options: { forbiddenStatus?: number; forbiddenMessage?: string; timeoutMs?: number; connectTimeoutMs?: number; allowFakeIp?: boolean } = {},
 ): typeof fetch {
   const allowed = new Set(allowedOrigins);
   const rejectStatus = options.forbiddenStatus ?? 503;
   const rejectMsg = options.forbiddenMessage ?? "出站请求目标不在允许的 Origin 白名单内";
+  const preferredFamilyByHost = new Map<string, 4 | 6>();
+  const maxConnectCandidates = 4;
+  const perCandidateConnectMs = Math.max(1000, options.connectTimeoutMs ?? 4000);
+  const lastCandidateConnectMs = Math.max(perCandidateConnectMs, 6000);
+  const maxConnectPhaseMs = Math.max(lastCandidateConnectMs, perCandidateConnectMs * 3);
+  const responseBudgetMs = Math.max(1000, options.timeoutMs ?? 20000);
+
+  function orderCandidates(hostKey: string, records: readonly { address: string; family: number }[]) {
+    const v4: { address: string; family: 4 | 6 }[] = [];
+    const v6: { address: string; family: 4 | 6 }[] = [];
+    const seen = new Set<string>();
+    for (const record of records) {
+      const family: 4 | 6 = record.family === 6 ? 6 : 4;
+      const key = `${family}:${record.address}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (family === 6) v6.push({ address: record.address, family: 6 });
+      else v4.push({ address: record.address, family: 4 });
+    }
+    const preferV6 = preferredFamilyByHost.get(hostKey) === 6 || (!preferredFamilyByHost.has(hostKey) && records[0]?.family === 6);
+    const first = preferV6 ? v6 : v4;
+    const second = preferV6 ? v4 : v6;
+    const ordered: { address: string; family: 4 | 6 }[] = [];
+    const maxLen = Math.max(first.length, second.length);
+    for (let i = 0; i < maxLen && ordered.length < maxConnectCandidates; i++) {
+      if (first[i]) ordered.push(first[i]!);
+      if (ordered.length < maxConnectCandidates && second[i]) ordered.push(second[i]!);
+    }
+    return ordered;
+  }
+
+  function connectVerifiedSocket({
+    address,
+    family,
+    port,
+    isHttps,
+    unwrappedHost,
+    signal,
+    connectBudgetMs,
+  }: {
+    address: string;
+    family: 4 | 6;
+    port: number;
+    isHttps: boolean;
+    unwrappedHost: string;
+    signal: AbortSignal;
+    connectBudgetMs?: number;
+  }): Promise<Socket> {
+    return new Promise<Socket>((resolveSocket, rejectSocket) => {
+      if (signal.aborted) {
+        rejectSocket(markNotDispatched(new Error("出站请求已中止")));
+        return;
+      }
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const socket: Socket = isHttps
+        ? connectTls({
+            host: address,
+            port,
+            servername: isIP(unwrappedHost) ? undefined : unwrappedHost,
+            rejectUnauthorized: true,
+            checkServerIdentity: (_servername, cert) => checkServerIdentity(unwrappedHost, cert),
+            ALPNProtocols: ["http/1.1"],
+          })
+        : connectTcp({ host: address, port, family });
+      const readyEvent = isHttps ? "secureConnect" : "connect";
+      const cleanup = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        socket.removeListener(readyEvent, onReady);
+        socket.removeListener("error", onError);
+      };
+      const failConnect = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        socket.destroy();
+        rejectSocket(markNotDispatched(err));
+      };
+      const onAbort = () => failConnect(new Error("出站请求超时或已中止"));
+      const onError = (err: Error) => failConnect(err);
+      const onReady = () => {
+        if (settled) {
+          socket.destroy();
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolveSocket(socket);
+      };
+      socket.once(readyEvent, onReady);
+      socket.once("error", onError);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (connectBudgetMs !== undefined && connectBudgetMs > 0) {
+        timer = setTimeout(() => failConnect(new Error("出站连接建立超时")), connectBudgetMs);
+      }
+    });
+  }
+
   const wrapped = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const url = new URL(rawUrl);
@@ -407,20 +506,21 @@ export function createSafeOutboundFetch(
     }
 
     const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const defaultTimeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 15000);
-    const signal = callerSignal ? AbortSignal.any([callerSignal, defaultTimeoutSignal]) : defaultTimeoutSignal;
-    if (signal.aborted) {
+    if (callerSignal?.aborted) {
       throw markNotDispatched(new Error("出站请求已中止"));
     }
+    const connectPhaseStartedAt = Date.now();
+    const connectPhaseTimeout = AbortSignal.timeout(maxConnectPhaseMs);
+    const connectSignal = callerSignal ? AbortSignal.any([callerSignal, connectPhaseTimeout]) : connectPhaseTimeout;
 
     const unwrappedHost = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
     const isDevLoopback = process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1", "::1"].includes(unwrappedHost);
-    let pinnedIp = unwrappedHost;
-    let pinnedFamily: 4 | 6 = isIP(unwrappedHost) === 6 ? 6 : 4;
+    let candidates: { address: string; family: 4 | 6 }[] = [
+      { address: unwrappedHost, family: isIP(unwrappedHost) === 6 ? 6 : 4 },
+    ];
     if (isDevLoopback) {
       if (unwrappedHost === "localhost") {
-        pinnedIp = "127.0.0.1";
-        pinnedFamily = 4;
+        candidates = [{ address: "127.0.0.1", family: 4 }];
       }
     } else {
       if (url.protocol !== "https:") {
@@ -436,17 +536,16 @@ export function createSafeOutboundFetch(
           lookup(unwrappedHost, { all: true }),
           new Promise<never>((_, reject) => {
             onLookupAbort = () => reject(new Error("出站请求超时或已中止"));
-            signal.addEventListener("abort", onLookupAbort, { once: true });
-            if (signal.aborted) onLookupAbort();
+            connectSignal.addEventListener("abort", onLookupAbort, { once: true });
+            if (connectSignal.aborted) onLookupAbort();
           }),
-        ]).finally(() => signal.removeEventListener("abort", onLookupAbort)).catch((error: unknown) => {
+        ]).finally(() => connectSignal.removeEventListener("abort", onLookupAbort)).catch((error: unknown) => {
           throw markNotDispatched(error instanceof Error ? error : new Error("出站请求 DNS 解析失败"));
         });
         if (!records.length || records.some(record => isPrivateOrReservedIp(record.address) && !(options.allowFakeIp && isFakeIpAddress(record.address)))) {
           throw Object.assign(new Error(rejectMsg), { status: rejectStatus, upstreamNotAccepted: true });
         }
-        pinnedIp = records[0]!.address;
-        pinnedFamily = records[0]!.family === 6 ? 6 : 4;
+        candidates = orderCandidates(unwrappedHost.toLowerCase(), records);
       }
     }
 
@@ -478,40 +577,92 @@ export function createSafeOutboundFetch(
     const port = url.port ? Number(url.port) : isHttps ? 443 : 80;
     const reqFn = isHttps ? httpsRequest : httpRequest;
 
+    // 先在零业务字节阶段建立受控连接，支持双栈/多 Anycast 候选回退且不消费 bodyStream；一旦握手成功即不再重放。
+    let connectedSocket: Socket | undefined;
+    let lastConnectError: unknown;
+    for (let index = 0; index < candidates.length; index++) {
+      if (connectSignal.aborted) {
+        throw markNotDispatched(new Error("出站请求超时或已中止"));
+      }
+      const candidate = candidates[index]!;
+      const hasMoreCandidates = index < candidates.length - 1;
+      const remainingConnectMs = Math.max(500, maxConnectPhaseMs - (Date.now() - connectPhaseStartedAt));
+      const connectBudgetMs = hasMoreCandidates
+        ? Math.min(perCandidateConnectMs, remainingConnectMs)
+        : Math.min(lastCandidateConnectMs, remainingConnectMs);
+      try {
+        connectedSocket = await connectVerifiedSocket({
+          address: candidate.address,
+          family: candidate.family,
+          port,
+          isHttps,
+          unwrappedHost,
+          signal: connectSignal,
+          connectBudgetMs,
+        });
+        if (!isIP(unwrappedHost)) {
+          preferredFamilyByHost.set(unwrappedHost.toLowerCase(), candidate.family);
+        }
+        break;
+      } catch (connectErr) {
+        lastConnectError = connectErr;
+        if (!hasMoreCandidates || callerSignal?.aborted || connectSignal.aborted) {
+          throw markNotDispatched(connectErr instanceof Error ? connectErr : new Error("出站连接建立失败"));
+        }
+      }
+    }
+    if (!connectedSocket) {
+      throw markNotDispatched(lastConnectError instanceof Error ? lastConnectError : new Error("出站连接建立失败"));
+    }
+
+    // 连接握手完成后独立启动响应阶段预算，避免慢握手挤占发送与响应等待窗口。
+    const responseTimeoutSignal = AbortSignal.timeout(responseBudgetMs);
+    const signal = callerSignal ? AbortSignal.any([callerSignal, responseTimeoutSignal]) : responseTimeoutSignal;
+
     return new Promise<Response>((resolvePromise, rejectPromise) => {
+      const activeSocket = connectedSocket!;
+      let socketHandedOff = false;
+      const swallowIdleSocketError = () => {};
+      activeSocket.on("error", swallowIdleSocketError);
       if (signal.aborted) {
+        activeSocket.destroy();
         rejectPromise(markNotDispatched(new Error("出站请求已中止")));
         return;
       }
       let settled = false;
       let responseRes: import("node:http").IncomingMessage | undefined;
+      let req: import("node:http").ClientRequest | undefined;
+      const singleUseAgent = isHttps
+        ? new HttpsAgent({ keepAlive: false, maxSockets: 1 })
+        : new HttpAgent({ keepAlive: false, maxSockets: 1 });
+      singleUseAgent.createConnection = () => {
+        socketHandedOff = true;
+        activeSocket.removeListener("error", swallowIdleSocketError);
+        return activeSocket;
+      };
       const cleanupAbort = () => {
         signal.removeEventListener("abort", onAbort);
       };
-      const isSocketConnecting = () =>
-        !req.socket ||
-        req.socket.connecting ||
-        Boolean((req.socket as { secureConnecting?: boolean }).secureConnecting);
       const onAbort = () => {
-        const abortErr = isSocketConnecting()
-          ? markNotDispatched(new Error("出站请求超时或已中止"))
-          : new Error("出站请求超时或已中止");
+        const abortErr = new Error("出站请求超时或已中止");
         responseRes?.destroy(abortErr);
-        req.destroy(abortErr);
+        req?.destroy(abortErr);
+        if (!socketHandedOff && !activeSocket.destroyed) activeSocket.destroy();
         if (!settled) {
           settled = true;
           cleanupAbort();
-          rejectPromise(abortErr);
+          rejectPromise(socketHandedOff ? abortErr : markNotDispatched(abortErr));
         }
       };
-      const req = reqFn(
+      try {
+        req = reqFn(
         {
-          host: pinnedIp,
+          host: unwrappedHost,
           port,
-          family: pinnedFamily,
           method,
           path: `${url.pathname}${url.search}`,
           headers: headerObj,
+          agent: singleUseAgent,
           ...(isHttps
             ? {
                 servername: isIP(unwrappedHost) ? undefined : unwrappedHost,
@@ -527,7 +678,7 @@ export function createSafeOutboundFetch(
             const location = typeof res.headers.location === "string" ? res.headers.location : undefined;
             cleanupAbort();
             res.destroy();
-            req.destroy();
+            req?.destroy();
             settled = true;
             rejectPromise(Object.assign(new Error("禁止跟随上游重定向"), {
               status: 502,
@@ -540,7 +691,7 @@ export function createSafeOutboundFetch(
           if (Number.isFinite(declared) && declared > maxBytes) {
             cleanupAbort();
             res.destroy();
-            req.destroy();
+            req?.destroy();
             settled = true;
             rejectPromise(Object.assign(new Error("上游响应体超出大小上限"), { status: 502, code: "upstream_response_too_large" }));
             return;
@@ -586,7 +737,7 @@ export function createSafeOutboundFetch(
                     const limitErr = Object.assign(new Error("上游响应体超出大小上限"), { status: 502, code: "upstream_response_too_large" });
                     cleanupAbort();
                     res.destroy(limitErr);
-                    req.destroy(limitErr);
+                    req?.destroy(limitErr);
                     controller.error(limitErr);
                     return;
                   }
@@ -594,14 +745,14 @@ export function createSafeOutboundFetch(
                 } catch (err) {
                   cleanupAbort();
                   res.destroy();
-                  req.destroy();
+                  req?.destroy();
                   controller.error(err);
                 }
               },
               async cancel() {
                 cleanupAbort();
                 res.destroy();
-                req.destroy();
+                req?.destroy();
                 await iterator.return?.().catch(() => {});
               },
             },
@@ -612,14 +763,21 @@ export function createSafeOutboundFetch(
           resolvePromise(new Response(body, { status, statusText: res.statusMessage ?? "", headers: resHeaders }));
         },
       );
+      } catch (syncErr) {
+        cleanupAbort();
+        if (!activeSocket.destroyed) activeSocket.destroy();
+        rejectPromise(socketHandedOff ? syncErr : markNotDispatched(syncErr instanceof Error ? syncErr : new Error("创建出站请求失败")));
+        return;
+      }
       req.on("error", err => {
         if (!settled) {
           settled = true;
           cleanupAbort();
-          const notDispatched =
+          if (!socketHandedOff && !activeSocket.destroyed) activeSocket.destroy();
+          const notDispatched = !socketHandedOff && (
             notDispatchedErrorCodes.has(String((err as { code?: unknown }).code)) ||
-            (err as { upstreamNotAccepted?: boolean }).upstreamNotAccepted === true ||
-            isSocketConnecting();
+            (err as { upstreamNotAccepted?: boolean }).upstreamNotAccepted === true
+          );
           rejectPromise(notDispatched ? markNotDispatched(err) : err);
         } else {
           responseRes?.destroy(err);
@@ -724,7 +882,7 @@ export function createOidcClient({
         },
         body: body.toString(),
         redirect: "error",
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(45000),
       });
       text = await readResponseTextLimited(response);
     } catch (error) {
@@ -844,7 +1002,7 @@ export function createOidcClient({
         method: "GET",
         headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
         redirect: "error",
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(45000),
       });
       text = await readResponseTextLimited(response);
     } catch (error) {
@@ -880,7 +1038,7 @@ export function createOidcClient({
         method: "GET",
         headers: { Accept: "application/json" },
         redirect: "error",
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(45000),
       });
       text = await readResponseTextLimited(response);
     } catch (error) {

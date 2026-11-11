@@ -111,6 +111,7 @@
 </template>
 
 <script setup lang="ts">
+import axios from "axios";
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -118,7 +119,7 @@ import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDevi
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
 import { ensureAiModelsLoaded, refreshAiModels, settings } from "@/stores/settings";
-import { readAccount, type DesktopAccount } from "@/lib/cloudClient";
+import { accountCacheRevision, currentAccountScopeKey, isStaleAccountError, peekDesktopAccount, readAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { changeDeviceConnection, fetchAccountDevices, mobileConnection, syncPrimaryWorkspace, type AccountDevicesResponse, type AccountRelayDevice } from "@/lib/mobile";
 import { registerMobileBack } from "@/lib/viewport";
 import botAvatar from "@/components/bot/botAvatar.vue";
@@ -233,18 +234,40 @@ function timeLabel(value: string) {
   return date.toDateString() === new Date().toDateString()
     ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : `${date.getMonth() + 1}/${date.getDate()}`;
 }
+let accountLoadGeneration = 0;
 async function loadAccountState() {
+  const currentGeneration = ++accountLoadGeneration;
+  const startScope = currentAccountScopeKey();
+  const snapshot = peekDesktopAccount();
+  if (!snapshot) {
+    account.value = { enabled: true, signedIn: false };
+  }
   try {
+    const revBefore = accountCacheRevision();
     const [currentAccount, devicesResult] = await Promise.all([
-      readAccount().catch((): DesktopAccount => ({ enabled: true, signedIn: false })),
+      readAccount().then(
+        result => ({ ok: true as const, value: result, revAfterRead: accountCacheRevision() }),
+        error => ({ ok: false as const, error }),
+      ),
       fetchAccountDevices().catch((): AccountDevicesResponse => ({ signedIn: false, tenant: null, devices: [] })),
     ]);
-    account.value = currentAccount.signedIn
-      ? currentAccount
-      : devicesResult.signedIn && devicesResult.user
-        ? { enabled: true, signedIn: true, tenant: devicesResult.tenant ?? undefined, user: devicesResult.user }
-        : currentAccount;
-    accountDevices.value = devicesResult.devices;
+    if (currentGeneration !== accountLoadGeneration || currentAccountScopeKey() !== startScope) return;
+    if (currentAccount.ok) {
+      // 等待设备列表期间若发生了外部账号失效/切换，丢弃旧结果。
+      if (accountCacheRevision() !== currentAccount.revAfterRead && accountCacheRevision() !== revBefore) return;
+      account.value = currentAccount.value;
+      accountDevices.value = currentAccount.value.signedIn ? devicesResult.devices : [];
+    } else if (isStaleAccountError(currentAccount.error)) {
+      return;
+    } else if (axios.isAxiosError(currentAccount.error) && currentAccount.error.response?.status === 401) {
+      if (accountCacheRevision() !== revBefore && peekDesktopAccount()?.signedIn) return;
+      account.value = { enabled: true, signedIn: false };
+      accountDevices.value = [];
+    } else {
+      const latestSnapshot = peekDesktopAccount();
+      if (latestSnapshot) account.value = latestSnapshot;
+      if (account.value.signedIn) accountDevices.value = devicesResult.devices;
+    }
     if (mobileConnection.value.mode === "local" && onlineAccountDevices.value.length > 0) {
       void syncPrimaryWorkspace(false);
     }
@@ -350,12 +373,29 @@ function handleVisibilityOrOnline() {
   }
 }
 async function handleAccountAuthenticated() {
+  accountLoadGeneration += 1;
   const synced = await syncPrimaryWorkspace().catch(() => false);
   if (synced) {
     location.reload();
     return;
   }
   await loadAccountState();
+}
+function handleAccountScopeChanged() {
+  accountLoadGeneration += 1;
+  void loadAccountState();
+}
+function handleAccountInvalidated() {
+  accountLoadGeneration += 1;
+  account.value = { enabled: true, signedIn: false };
+  accountDevices.value = [];
+}
+function handleAccountReplaced() {
+  const latest = peekDesktopAccount();
+  if (!latest) return;
+  accountLoadGeneration += 1;
+  account.value = latest;
+  accountDevices.value = [];
 }
 let unregisterBack: (() => void) | undefined;
 onMounted(() => {
@@ -367,6 +407,9 @@ onMounted(() => {
   window.addEventListener("online", handleVisibilityOrOnline);
   window.addEventListener("coda:account-authenticated", handleAccountAuthenticated);
   window.addEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
+  window.addEventListener("coda:account-scope-changed", handleAccountScopeChanged);
+  window.addEventListener("coda:account-replaced", handleAccountReplaced);
+  window.addEventListener("coda:account-invalidated", handleAccountInvalidated);
 });
 onBeforeUnmount(() => {
   unregisterBack?.();
@@ -376,6 +419,9 @@ onBeforeUnmount(() => {
   window.removeEventListener("online", handleVisibilityOrOnline);
   window.removeEventListener("coda:account-authenticated", handleAccountAuthenticated);
   window.removeEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
+  window.removeEventListener("coda:account-scope-changed", handleAccountScopeChanged);
+  window.removeEventListener("coda:account-replaced", handleAccountReplaced);
+  window.removeEventListener("coda:account-invalidated", handleAccountInvalidated);
 });
 </script>
 

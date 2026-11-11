@@ -10,27 +10,48 @@ let publicKeys: KeyObject[] | undefined;
 function getPublicKeys() {
   if (publicKeys) return publicKeys;
   const keys = (process.env.codaUpdatePublicKeys ?? "").split(",").map(key => key.trim()).filter(Boolean);
-  if (!keys.length) throw new Error("此客户端未配置更新签名公钥，无法验证更新，请下载完整安装包更新。");
+  if (!keys.length) throw Object.assign(new Error("此客户端未配置更新签名公钥，无法验证更新，请下载完整安装包更新。"), { status: 400 });
   try {
     publicKeys = keys.map(x => createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }));
   } catch {
-    throw new Error("此客户端的更新签名公钥无效，请下载完整安装包更新。");
+    throw Object.assign(new Error("此客户端的更新签名公钥无效，请下载完整安装包更新。"), { status: 400 });
   }
   return publicKeys;
 }
 
 async function readSignature(url: URL): Promise<desktopReleaseSignature> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
-  if (!response.ok) throw new Error(`读取更新签名失败：HTTP ${response.status}`);
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+  } catch (cause) {
+    throw Object.assign(new Error("读取更新签名失败，请检查网络后重试"), { status: 503, cause });
+  }
+  if (!response.ok) {
+    throw Object.assign(new Error(`读取更新签名失败：HTTP ${response.status}`), {
+      status: response.status >= 500 ? 503 : 502,
+    });
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
-  if (response.body) for await (const chunk of response.body) {
-    size += chunk.byteLength;
-    if (size > 16384) throw new Error("更新签名文件过大");
-    chunks.push(chunk);
+  try {
+    if (response.body) for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > 16384) throw Object.assign(new Error("更新签名文件过大"), { status: 502 });
+      chunks.push(chunk);
+    }
+  } catch (cause) {
+    if (typeof (cause as { status?: unknown })?.status === "number") throw cause;
+    throw Object.assign(new Error("读取更新签名连接中断"), { status: 503, cause });
   }
-  const document = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, size)));
-  if (document?.schemaVersion !== 1 || typeof document.payload !== "string" || typeof document.signature !== "string") throw new Error("更新签名格式无效");
+  let document: desktopReleaseSignature;
+  try {
+    document = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, size))) as desktopReleaseSignature;
+  } catch (cause) {
+    throw Object.assign(new Error("更新签名格式无效"), { status: 502, cause });
+  }
+  if (document?.schemaVersion !== 1 || typeof document.payload !== "string" || typeof document.signature !== "string") {
+    throw Object.assign(new Error("更新签名格式无效"), { status: 502 });
+  }
   return document;
 }
 
@@ -42,11 +63,18 @@ export async function fetchVerifiedRelease(baseUrl: string, local: { identifier:
   url.searchParams.set("transaction", crypto.randomUUID());
   const { payload, signature } = await readSignature(url);
   const signatureBytes = Buffer.from(signature, "base64");
-  if (!keys.some(key => verify(null, Buffer.from(payload), key, signatureBytes))) throw new Error("更新签名校验失败，已拒绝该更新源");
-  const release: desktopReleasePayload = JSON.parse(payload);
+  if (!keys.some(key => verify(null, Buffer.from(payload), key, signatureBytes))) {
+    throw Object.assign(new Error("更新签名校验失败，已拒绝该更新源"), { status: 409 });
+  }
+  let release: desktopReleasePayload;
+  try {
+    release = JSON.parse(payload) as desktopReleasePayload;
+  } catch (cause) {
+    throw Object.assign(new Error("更新签名格式无效"), { status: 502, cause });
+  }
   if (release.identifier !== local.identifier || release.channel !== local.channel || release.platform !== platform || release.arch !== process.arch
     || release.version !== target.version || release.hash !== target.hash || typeof release.tarSha256 !== "string" || !/^[a-f0-9]{64}$/.test(release.tarSha256)) {
-    throw new Error("更新签名与更新清单不一致，已拒绝该更新源");
+    throw Object.assign(new Error("更新签名与更新清单不一致，已拒绝该更新源"), { status: 409 });
   }
   return { baseUrl, version: release.version, hash: release.hash, tarSha256: release.tarSha256 };
 }
