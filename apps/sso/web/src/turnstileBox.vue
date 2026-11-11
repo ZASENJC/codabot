@@ -1,7 +1,7 @@
 <template>
   <div class="turnstileWrap" :aria-busy="isLoading">
-    <p v-if="isLoading" class="mutedText" role="status">正在加载人机验证…</p>
-    <div v-show="!loadError" ref="container" class="verificationBox"></div>
+    <p v-if="isLoading && !loadError" class="mutedText" role="status">正在加载人机验证…</p>
+    <div v-show="!loadError || isRendered" ref="container" class="verificationBox"></div>
     <div v-if="loadError" class="turnstileError" role="alert">
       <span>{{ loadError }}</span>
       <button type="button" class="retryBtn" @click="mountWidget">重试</button>
@@ -13,29 +13,31 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ensureTurnstileScript, type Turnstile } from "./turnstile";
 
-const verificationTimeoutMs = 20_000;
+const slowHintMs = 20_000;
 
 const props = defineProps<{ siteKey: string; action: "login" | "register" | "resetPassword" }>();
 const emit = defineEmits<{ token: [value: string]; failure: [message: string] }>();
 const container = ref<HTMLElement>();
 const loadError = ref("");
 const isLoading = ref(true);
+const isRendered = ref(false);
 let widget: string | undefined;
 let api: Turnstile | undefined;
 let disposed = false;
 let mountAttempt = 0;
-let verificationTimer: number | undefined;
+let slowTimer: number | undefined;
 
-function clearVerificationTimer() {
-  window.clearTimeout(verificationTimer);
-  verificationTimer = undefined;
+function clearSlowTimer() {
+  window.clearTimeout(slowTimer);
+  slowTimer = undefined;
 }
 
+// 出错或较慢时只提示并给出重试，不移除组件：Turnstile 会自行重试，晚到的令牌照常生效，慢网络下不会被反复打断。
 function widgetCallbacks(attempt: number) {
   let hasToken = false;
-  const isCurrent = () => !disposed && attempt === mountAttempt && !loadError.value;
+  const isCurrent = () => !disposed && attempt === mountAttempt;
   const stopWaiting = () => {
-    clearVerificationTimer();
+    clearSlowTimer();
     isLoading.value = false;
   };
   const fail = (message: string) => {
@@ -47,11 +49,11 @@ function widgetCallbacks(attempt: number) {
   };
   const waitForVerification = () => {
     if (!isCurrent()) return;
-    clearVerificationTimer();
+    clearSlowTimer();
     isLoading.value = true;
     hasToken = false;
     emit("token", "");
-    verificationTimer = window.setTimeout(() => fail("人机验证响应超时，请检查网络后重试"), verificationTimeoutMs);
+    slowTimer = window.setTimeout(() => fail("人机验证响应较慢，可继续等待或点击重试"), slowHintMs);
   };
   return {
     fail,
@@ -61,30 +63,32 @@ function widgetCallbacks(attempt: number) {
         if (!isCurrent()) return;
         stopWaiting();
         hasToken = true;
+        loadError.value = "";
         emit("token", token);
       },
       "expired-callback": waitForVerification,
-      // 进入交互后由 Turnstile 管理作答时限，不让加载计时中断用户操作。
+      "timeout-callback": waitForVerification,
+      // 进入交互后由 Turnstile 管理作答时限，不让等待计时打扰用户操作。
       "before-interactive-callback": () => { if (isCurrent()) stopWaiting(); },
       "after-interactive-callback": () => { if (!hasToken) waitForVerification(); },
-      "error-callback": (code: string) => fail(`人机验证失败（${code}），请重试`),
-      "timeout-callback": () => fail("人机验证已超时，请重试"),
+      "error-callback": (code: string) => fail(`人机验证失败（${code}），请稍候或点击重试`),
       "unsupported-callback": () => fail("当前浏览器不支持人机验证，请使用最新版 Chrome、Edge、Firefox 或 Safari"),
     },
   };
 }
 
 async function mountWidget() {
-  if (disposed || (isLoading.value && mountAttempt > 0)) return;
+  if (disposed) return;
   const attempt = ++mountAttempt;
-  clearVerificationTimer();
+  clearSlowTimer();
   loadError.value = "";
   isLoading.value = true;
   emit("token", "");
   if (widget && api) {
     try { api.remove(widget); } catch { /* 忽略已移除实例 */ }
-    widget = undefined;
   }
+  widget = undefined;
+  isRendered.value = false;
   const callbacks = widgetCallbacks(attempt);
   try {
     api = await ensureTurnstileScript();
@@ -98,10 +102,9 @@ async function mountWidget() {
       sitekey: props.siteKey,
       action: props.action,
       theme: isDark ? "dark" : "light",
-      retry: "never",
-      "refresh-timeout": "manual",
       ...callbacks.options,
     });
+    isRendered.value = true;
   } catch (error) {
     callbacks.fail(error instanceof Error ? error.message : "人机验证不可用");
   }
@@ -113,7 +116,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
-  clearVerificationTimer();
+  clearSlowTimer();
   emit("token", "");
   if (widget && api) {
     try { api.remove(widget); } catch { /* 忽略清理异常 */ }

@@ -421,8 +421,14 @@ function onTurnstileToken(token: string) {
   }
 }
 
-function consumeTurnstileToken(): string {
+// 令牌未就绪时返回 null：不提交，也不重建验证组件，避免打断正在进行的验证。
+function consumeTurnstileToken(): string | null {
+  if (!currentOptions.value?.turnstileSiteKey) return "";
   const token = turnstileToken.value;
+  if (!token) {
+    errorMessage.value = "请先完成上方人机验证";
+    return null;
+  }
   turnstileToken.value = "";
   turnstileKey.value += 1;
   return token;
@@ -494,10 +500,11 @@ function cancelChallenge() {
 async function handleSendRegisterCode() {
   if (formLocked.value) return;
   clearMessages();
+  const token = consumeTurnstileToken();
+  if (token === null) return;
   sendingCode.value = true;
   const targetTenant = selectedTenant.value;
   const targetEmail = email.value.trim();
-  const token = consumeTurnstileToken();
   try {
     await ssoApi.sendRegisterCode({
       tenant_hint: targetTenant,
@@ -515,9 +522,10 @@ async function handleSendRegisterCode() {
 async function handleSendResetCode() {
   if (formLocked.value) return;
   clearMessages();
+  const token = consumeTurnstileToken();
+  if (token === null) return;
   sendingCode.value = true;
   const targetEmail = email.value.trim();
-  const token = consumeTurnstileToken();
   try {
     await ssoApi.sendResetCode({
       email: targetEmail,
@@ -534,11 +542,12 @@ async function handleSendResetCode() {
 async function submitLogin() {
   if (formLocked.value) return;
   clearMessages();
+  const token = consumeTurnstileToken();
+  if (token === null) return;
   busy.value = true;
   const targetTenant = selectedTenant.value;
   const targetUser = username.value.trim();
   const targetPwd = password.value;
-  const token = consumeTurnstileToken();
   try {
     const reply = await ssoApi.login({
       tenant_hint: targetTenant,
@@ -608,13 +617,14 @@ async function submitVerify() {
 async function submitRegister() {
   if (formLocked.value) return;
   clearMessages();
+  const token = consumeTurnstileToken();
+  if (token === null) return;
   busy.value = true;
   const targetTenant = selectedTenant.value;
   const targetUser = username.value.trim();
   const targetEmail = email.value.trim();
   const targetCode = verificationCode.value.trim();
   const targetPwd = password.value;
-  const token = consumeTurnstileToken();
   try {
     await ssoApi.register({
       tenant_hint: targetTenant,

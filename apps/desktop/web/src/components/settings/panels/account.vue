@@ -94,7 +94,7 @@
 
           <template v-else>
             <section class="mobileCard mobileAuthCard" aria-labelledby="mobileAuthTitle">
-              <div v-if="!challenge && mobileSites.length > 1" class="channelSegment" role="tablist" aria-label="选择登录渠道">
+              <div v-if="mobileSites.length > 1" class="channelSegment" role="tablist" aria-label="选择登录渠道">
                 <button
                   v-for="site in mobileSites"
                   :key="site.id"
@@ -114,22 +114,12 @@
               <div class="mobileAuthHeader">
                 <img v-if="siteLogos[siteId]" class="mobileAuthLogo" :src="siteLogos[siteId]" alt="" />
                 <div class="mobileAuthTitleWrap">
-                  <h2 id="mobileAuthTitle" class="mobileAuthTitle">
-                    {{ challenge ? "双重验证" : `登录 ${siteName(siteId)}` }}
-                  </h2>
-                  <p class="mobileAuthSub">
-                    {{
-                      challenge
-                        ? "请输入双重验证码或恢复码继续登录"
-                        : currentSite && !supportsPasswordLogin(currentSite)
-                          ? "跳转浏览器完成站点统一身份授权，完成后自动同步接力与模型权限"
-                          : "输入账号与密码直接登录当前设备"
-                    }}
-                  </p>
+                  <h2 id="mobileAuthTitle" class="mobileAuthTitle">{{ `登录 ${siteName(siteId)}` }}</h2>
+                  <p class="mobileAuthSub">在浏览器打开账号中心完成登录与人机验证，完成后回到本应用自动同步</p>
                 </div>
               </div>
 
-              <div v-if="currentSite && !supportsPasswordLogin(currentSite)" class="mobileForm">
+              <div class="mobileForm">
                 <div v-if="pending" class="mobileActionStack">
                   <button
                     type="button"
@@ -165,126 +155,6 @@
                   </button>
                 </div>
               </div>
-
-              <form v-else-if="challenge" class="mobileForm" @submit.prevent="submitVerify">
-                <div v-if="challenge.methods.length > 1" class="channelSegment" role="radiogroup" aria-label="验证方式">
-                  <button
-                    v-for="method in challenge.methods"
-                    :key="method.id"
-                    type="button"
-                    role="radio"
-                    class="segmentItem"
-                    :class="{ active: verifyMethod === method.id }"
-                    :aria-checked="verifyMethod === method.id"
-                    :disabled="busy || method.id === 'passkey'"
-                    @click="verifyMethod = method.id"
-                  >
-                    <span>{{ method.label }}</span>
-                  </button>
-                </div>
-
-                <label class="mobileField">
-                  <span class="mobileFieldLabel">验证码</span>
-                  <input
-                    v-model="verifyCode"
-                    type="text"
-                    class="mobileInput"
-                    autocomplete="one-time-code"
-                    placeholder="输入 6 位验证码或恢复码"
-                    :disabled="busy"
-                    required
-                  />
-                </label>
-
-                <div class="mobileActionStack">
-                  <button
-                    type="submit"
-                    class="mobilePrimaryBtn"
-                    :disabled="busy || !verifyCode.trim()"
-                    :aria-busy="busy"
-                  >
-                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
-                    <span>{{ busy ? "正在验证…" : "验证并登录" }}</span>
-                  </button>
-                  <button type="button" class="mobileSecondaryBtn" :disabled="busy" @click="cancelChallenge">
-                    <span>返回密码登录</span>
-                  </button>
-                </div>
-              </form>
-
-              <form v-else class="mobileForm" @submit.prevent="submitLogin">
-                <label class="mobileField">
-                  <span class="mobileFieldLabel">{{ siteId === "coda" ? "邮箱" : "用户名或邮箱" }}</span>
-                  <input
-                    v-model="username"
-                    :type="siteId === 'coda' ? 'email' : 'text'"
-                    class="mobileInput"
-                    dir="ltr"
-                    autocomplete="username"
-                    :placeholder="siteId === 'coda' ? 'name@example.com' : '请输入用户名或注册邮箱'"
-                    :disabled="busy || !currentSite?.available"
-                    required
-                  />
-                </label>
-
-                <label class="mobileField">
-                  <span class="mobileFieldLabel">密码</span>
-                  <div class="mobilePasswordWrap">
-                    <input
-                      v-model="password"
-                      :type="showPassword ? 'text' : 'password'"
-                      class="mobileInput withTrailingIcon"
-                      dir="ltr"
-                      autocomplete="current-password"
-                      placeholder="请输入登录密码"
-                      :disabled="busy || !currentSite?.available"
-                      required
-                    />
-                    <button
-                      type="button"
-                      class="passwordToggleBtn"
-                      :aria-label="showPassword ? '隐藏密码' : '显示密码'"
-                      :disabled="busy || !currentSite?.available"
-                      @click="showPassword = !showPassword"
-                    >
-                      <icon-eye-off v-if="showPassword" :size="18" aria-hidden="true" />
-                      <icon-eye v-else :size="18" aria-hidden="true" />
-                    </button>
-                  </div>
-                </label>
-
-                <div v-if="currentTurnstileSiteKey" class="mobileTurnstileField">
-                  <span class="mobileFieldLabel">安全人机验证</span>
-                  <turnstileBox
-                    :key="`${siteId}:${turnstileKey}`"
-                    :siteKey="currentTurnstileSiteKey"
-                    @token="onTurnstileToken"
-                    @failure="onTurnstileFailure"
-                  />
-                </div>
-
-                <div class="mobileActionStack">
-                  <button
-                    type="submit"
-                    class="mobilePrimaryBtn"
-                    :disabled="busy || !currentSite?.available || !username.trim() || !password || (Boolean(currentTurnstileSiteKey) && !turnstileToken)"
-                    :aria-busy="busy"
-                  >
-                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
-                    <span>
-                      {{
-                        !currentSite?.available
-                          ? "当前渠道不可用"
-                          : busy
-                            ? "正在登录…"
-                            : currentTurnstileSiteKey && !turnstileToken
-                              ? "请先完成上方人机验证"
-                              : "登录"
-                      }}
-                    </span>
-                  </button>
-                </div>
-              </form>
             </section>
 
             <section v-if="offlineEntry" class="mobileCard mobileListCard" aria-label="离线模式">
@@ -462,8 +332,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   IconChevronRight,
   IconExternalLink,
-  IconEye,
-  IconEyeOff,
   IconLoader2,
   IconLogout,
   IconRefresh,
@@ -473,7 +341,6 @@ import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
 import { selectSite, selectedSite } from "@/lib/cloudClient";
 import { isMobile } from "@/lib/platform";
-import turnstileBox from "./turnstileBox.vue";
 
 // offlineEntry：登录对话框里显示离线入口；设置中心的账号分类下方就是供应商，不再重复。
 const { offlineEntry = false } = defineProps<{ offlineEntry?: boolean }>();
@@ -514,14 +381,6 @@ const enabled = ref(false);
 const user = ref<IdentityUser>();
 const entitlement = ref<SiteEntitlement | null>(null);
 const pending = ref<Authorization | null>(null);
-const username = ref("");
-const password = ref("");
-const showPassword = ref(false);
-const turnstileToken = ref("");
-const turnstileKey = ref(0);
-const challenge = ref<{ methods: { id: string; label: string }[] } | null>(null);
-const verifyMethod = ref("");
-const verifyCode = ref("");
 const busy = ref(false);
 const loaded = ref(false);
 const error = ref("");
@@ -531,15 +390,10 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let retryPoll = false;
 let generation = 0;
 
-function supportsPasswordLogin(site: SiteEntry) {
-  return !site.options?.federatedLogin && site.options?.passwordLogin !== false;
-}
-
 const displaySites = computed<SiteEntry[]>(() => (sites.value.length ? sites.value : defaultSites));
 const mobileSites = computed<SiteEntry[]>(() => displaySites.value);
 const actualTenant = computed<TenantId>(() => user.value?.tenant ?? siteId.value);
 const currentSite = computed(() => displaySites.value.find(item => item.id === siteId.value) ?? displaySites.value[0]);
-const currentTurnstileSiteKey = computed(() => currentSite.value?.options?.turnstileSiteKey?.trim() || "");
 const codaSite = computed(() => displaySites.value.find(item => item.id === "coda"));
 const partnerSites = computed(() => displaySites.value.filter(item => item.id !== "coda"));
 const switcherSites = computed(() => (isMobile ? mobileSites.value : displaySites.value).filter(item => item.id !== actualTenant.value));
@@ -550,25 +404,6 @@ function isValidSiteId(value: unknown): value is TenantId {
 
 function siteName(id: TenantId) {
   return tenantLabels[id] ?? id;
-}
-
-function consumeTurnstileToken(): string {
-  const token = turnstileToken.value;
-  turnstileToken.value = "";
-  turnstileKey.value += 1;
-  return token;
-}
-
-function onTurnstileToken(token: string) {
-  turnstileToken.value = token;
-  if (token && error.value.includes("人机验证")) {
-    error.value = "";
-  }
-}
-
-function onTurnstileFailure(message: string) {
-  turnstileToken.value = "";
-  error.value = message;
 }
 
 async function request<T>(path: string, post = false, body: unknown = {}): Promise<T> {
@@ -626,8 +461,6 @@ function clearSite() {
   user.value = undefined;
   entitlement.value = null;
   pending.value = null;
-  challenge.value = null;
-  verifyCode.value = "";
 }
 
 function normalizeMobileSiteSelection() {
@@ -692,8 +525,6 @@ function resetSite() {
   clearTimeout(timer);
   retryPoll = false;
   clearSite();
-  turnstileToken.value = "";
-  turnstileKey.value += 1;
   error.value = "";
   notice.value = "";
   busy.value = false;
@@ -721,76 +552,8 @@ async function quickLogin(site: SiteEntry) {
 function selectMobileSite(value: TenantId) {
   if (busy.value || value === siteId.value) return;
   resetSite();
-  password.value = "";
-  showPassword.value = false;
   siteId.value = value;
   selectSite(value);
-}
-
-function cancelChallenge() {
-  if (busy.value) return;
-  challenge.value = null;
-  verifyCode.value = "";
-  error.value = "";
-}
-
-async function completeDirectAuth(current: number, authenticatedUser: IdentityUser) {
-  user.value = authenticatedUser;
-  pending.value = null;
-  challenge.value = null;
-  password.value = "";
-  showPassword.value = false;
-  verifyCode.value = "";
-  notice.value = "客户端已登录";
-  const tenant = syncAuthenticatedTenant(authenticatedUser);
-  await loadEntitlement(current, tenant);
-  if (current !== generation) return;
-  window.dispatchEvent(new Event("coda:account-authenticated"));
-  emit("authenticated", authenticatedUser);
-}
-
-function submitLogin() {
-  const targetUser = username.value.trim();
-  const targetPassword = password.value;
-  if (!targetUser || !targetPassword) return;
-  if (currentTurnstileSiteKey.value && !turnstileToken.value) {
-    error.value = "请先完成人机验证";
-    return;
-  }
-  const token = currentTurnstileSiteKey.value ? consumeTurnstileToken() : "";
-  return perform(async current => {
-    const reply = await client.login(siteId.value, {
-      username: targetUser,
-      password: targetPassword,
-      ...(token ? { turnstileToken: token } : {}),
-    });
-    if (current !== generation) return;
-    if (reply.kind === "challenge") {
-      challenge.value = { methods: reply.methods };
-      const firstId = reply.methods[0]?.id ?? "totp";
-      verifyMethod.value = firstId === "passkey"
-        ? (reply.methods.find(m => m.id !== "passkey")?.id ?? "recovery")
-        : firstId;
-      verifyCode.value = "";
-      return;
-    }
-    await completeDirectAuth(current, reply.user);
-  });
-}
-
-function submitVerify() {
-  const code = verifyCode.value.trim();
-  if (!challenge.value || !code) return;
-  return perform(async current => {
-    const reply = await client.verify(siteId.value, {
-      method: verifyMethod.value || challenge.value?.methods[0]?.id || "totp",
-      code,
-    });
-    if (current !== generation) return;
-    if (reply.kind === "authenticated") {
-      await completeDirectAuth(current, reply.user);
-    }
-  });
 }
 
 function start(targetSiteId: TenantId = siteId.value) {
@@ -807,25 +570,19 @@ function openAuthorization(url: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-// 本机必须先退出当前账号才能发起新登录；桌面端授权页带 select_account，移动端切回目标渠道的账密表单。
+// 本机必须先退出当前账号才能发起新登录；授权页带 select_account，桌面与手机都在浏览器的账号中心完成登录与人机验证。
 function switchAccount(targetSiteId: TenantId) {
   return perform(async current => {
     const result = await client.logout(actualTenant.value);
     if (current !== generation) return;
     clearSite();
-    password.value = "";
-    showPassword.value = false;
-    turnstileToken.value = "";
-    turnstileKey.value += 1;
     siteId.value = isMobile && !mobileSites.value.some(item => item.id === targetSiteId) ? "coda" : targetSiteId;
     selectSite(siteId.value);
     window.dispatchEvent(new Event("coda:account-authenticated"));
-    if (!isMobile) {
-      const authorization = await request<Authorization>("start", true, { siteId: targetSiteId });
-      if (current !== generation) return;
-      pending.value = authorization;
-      openAuthorization(authorization.verificationUri);
-    }
+    const authorization = await request<Authorization>("start", true, { siteId: siteId.value });
+    if (current !== generation) return;
+    pending.value = authorization;
+    openAuthorization(authorization.verificationUri);
     if (!result.upstreamSignedOut) error.value = "本机已退出，云端暂未确认撤销设备授权";
   });
 }
@@ -899,10 +656,6 @@ function logout() {
     const result = await client.logout(actualTenant.value);
     if (current !== generation) return;
     clearSite();
-    password.value = "";
-    showPassword.value = false;
-    turnstileToken.value = "";
-    turnstileKey.value += 1;
     selectSite(siteId.value);
     window.dispatchEvent(new Event("coda:account-authenticated"));
     if (!result.upstreamSignedOut) error.value = "本机已退出，云端暂未确认撤销设备授权";
@@ -1105,95 +858,6 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace16);
     width: 100%;
     min-width: 0;
-  }
-
-  .mobileField,
-  .mobileTurnstileField {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace8);
-    min-width: 0;
-
-    .mobileFieldLabel {
-      padding-inline: var(--uiSpace4);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontBodySm);
-      font-weight: 500;
-      line-height: var(--uiLineBodySm);
-    }
-  }
-
-  .mobilePasswordWrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-width: 0;
-
-    .passwordToggleBtn {
-      position: absolute;
-      inset-inline-end: var(--uiSpace6);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 36px;
-      height: 36px;
-      padding: 0;
-      border: 0;
-      border-radius: var(--uiRadiusFull);
-      background: transparent;
-      color: var(--uiTextTertiary);
-      cursor: pointer;
-
-      &:focus-visible {
-        outline: none;
-        background: var(--uiBrandTintStrong);
-        color: var(--uiTextPrimary);
-      }
-
-      &:disabled {
-        opacity: 0.4;
-        cursor: not-allowed;
-      }
-    }
-  }
-
-  .mobileInput {
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    min-height: 46px;
-    padding: var(--uiSpace10, 10px) var(--uiSpace16);
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-    color: var(--uiTextPrimary);
-    caret-color: var(--uiBrand);
-    font: inherit;
-    font-size: max(16px, var(--uiFontBody));
-    line-height: var(--uiLineBody);
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
-      box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-
-    &.withTrailingIcon {
-      padding-inline-end: 46px;
-    }
-
-    &::placeholder {
-      color: var(--uiTextTertiary);
-    }
-
-    &:focus,
-    &:focus-visible {
-      outline: none;
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
   }
 
   .mobileActionStack {
