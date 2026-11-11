@@ -767,7 +767,8 @@
         </form>
 
         <form v-else-if="editorSection === 'payment'" @submit.prevent="submitSave">
-          <switchField v-model="formState.enabled" label="启用在线支付" :disabled="saving" />
+          <p class="dialogMessage">易支付协议网关。同时启用官方接口时，支付宝与微信支付优先走官方接口。</p>
+          <switchField v-model="formState.enabled" label="启用 EZpay 收款" :disabled="saving" />
           <label>
             <span>EZpay 网关地址</span>
             <input v-model.trim="formState.gatewayOrigin" required maxlength="256" :disabled="saving" />
@@ -782,6 +783,107 @@
               <template v-if="formState.keyLast4">（末尾：{{ formState.keyLast4 }}，留空不变）</template>
             </span>
             <input v-model="formState.merchantKey" type="password" autocomplete="new-password" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+          </div>
+        </form>
+
+        <form v-else-if="editorSection === 'rechargeOptions'" @submit.prevent="submitSave">
+          <p class="dialogMessage">按元计价，到账积分 = 金额 × 积分规则中的每元兑换积分。与套餐同价的快捷金额不重复显示。</p>
+          <label>
+            <span>快捷金额（元，空格或逗号分隔，最多 12 个）</span>
+            <input v-model="formState.presetYuanText" inputmode="numeric" placeholder="例如 10 30 50 100" :disabled="saving" />
+          </label>
+          <switchField v-model="formState.customEnabled" label="允许自定义金额" :disabled="saving" />
+          <div class="inlineRow">
+            <label>
+              <span>自定义下限（元）</span>
+              <input v-model.trim="formState.customMinYuan" inputmode="numeric" required pattern="^[0-9]{1,8}$" :disabled="saving" />
+            </label>
+            <label>
+              <span>自定义上限（元）</span>
+              <input v-model.trim="formState.customMaxYuan" inputmode="numeric" required pattern="^[0-9]{1,8}$" :disabled="saving" />
+            </label>
+          </div>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+          </div>
+        </form>
+
+        <form v-else-if="editorSection === 'payAlipay'" @submit.prevent="submitSave">
+          <p class="dialogMessage">支付宝开放平台「电脑网站支付」，RSA2 公钥模式。异步通知地址：<span class="codeBadge">{{ formState.notifyUrl }}</span></p>
+          <switchField v-model="formState.enabled" label="启用支付宝官方接口" :disabled="saving" />
+          <switchField v-model="formState.sandbox" label="使用沙箱环境" :disabled="saving" />
+          <label>
+            <span>APPID</span>
+            <input v-model.trim="formState.appId" required inputmode="numeric" pattern="^[0-9]{16}$" autocomplete="off" :disabled="saving" />
+          </label>
+          <label>
+            <span>应用私钥{{ formState.configured ? "（留空不变）" : "" }}</span>
+            <textarea v-model="formState.privateKey" rows="3" autocomplete="off" spellcheck="false" placeholder="PKCS#8 或 PKCS#1，PEM 或去掉头尾的 Base64" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <label>
+            <span>支付宝公钥{{ formState.configured ? "（留空不变）" : "" }}</span>
+            <textarea v-model="formState.alipayPublicKey" rows="3" autocomplete="off" spellcheck="false" placeholder="开放平台「支付宝公钥」，不是应用公钥" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+          </div>
+        </form>
+
+        <form v-else-if="editorSection === 'payWechat'" @submit.prevent="submitSave">
+          <p class="dialogMessage">微信支付 APIv3「Native 支付」，用户扫码付款；支持微信支付公钥或平台证书验签。回调地址：<span class="codeBadge">{{ formState.notifyUrl }}</span></p>
+          <switchField v-model="formState.enabled" label="启用微信支付官方接口" :disabled="saving" />
+          <div class="inlineRow">
+            <label>
+              <span>商户号</span>
+              <input v-model.trim="formState.mchId" required inputmode="numeric" pattern="^[0-9]{8,12}$" autocomplete="off" :disabled="saving" />
+            </label>
+            <label>
+              <span>AppID</span>
+              <input v-model.trim="formState.appId" required pattern="^wx[0-9a-f]{16}$" autocomplete="off" :disabled="saving" />
+            </label>
+          </div>
+          <label>
+            <span>商户 API 证书序列号</span>
+            <input v-model.trim="formState.serialNo" required pattern="^[0-9A-Fa-f]{8,64}$" autocomplete="off" :disabled="saving" />
+          </label>
+          <label>
+            <span>商户 API 私钥（apiclient_key.pem）{{ formState.configured ? "，留空不变" : "" }}</span>
+            <textarea v-model="formState.privateKey" rows="3" autocomplete="off" spellcheck="false" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <label>
+            <span>APIv3 密钥{{ formState.apiV3KeyLast4 ? `（末尾 ${formState.apiV3KeyLast4}，留空不变）` : "" }}</span>
+            <input v-model="formState.apiV3Key" type="password" maxlength="32" autocomplete="new-password" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <label>
+            <span>微信支付公钥 ID 或平台证书序列号</span>
+            <input v-model.trim="formState.publicKeyId" required placeholder="PUB_KEY_ID_…" autocomplete="off" :disabled="saving" />
+          </label>
+          <label>
+            <span>微信支付公钥或平台证书{{ formState.configured ? "（留空不变）" : "" }}</span>
+            <textarea v-model="formState.publicKey" rows="3" autocomplete="off" spellcheck="false" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
+            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+          </div>
+        </form>
+
+        <form v-else-if="editorSection === 'payStripe'" @submit.prevent="submitSave">
+          <p class="dialogMessage">Stripe Checkout 托管收银台，按人民币收款。在 Stripe 后台为以下地址添加 Webhook，事件选 checkout.session.completed 与 checkout.session.async_payment_succeeded：<span class="codeBadge">{{ formState.notifyUrl }}</span></p>
+          <switchField v-model="formState.enabled" label="启用 Stripe 收款" :disabled="saving" />
+          <label>
+            <span>Secret Key{{ formState.secretKeyLast4 ? `（末尾 ${formState.secretKeyLast4}，留空不变）` : "" }}</span>
+            <input v-model="formState.secretKey" type="password" autocomplete="new-password" placeholder="sk_live_… 或 rk_live_…" :required="!formState.configured" :disabled="saving" />
+          </label>
+          <label>
+            <span>Webhook 签名密钥{{ formState.webhookSecretLast4 ? `（末尾 ${formState.webhookSecretLast4}，留空不变）` : "" }}</span>
+            <input v-model="formState.webhookSecret" type="password" autocomplete="new-password" placeholder="whsec_…" :required="!formState.configured" :disabled="saving" />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
@@ -1001,7 +1103,11 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   turnstile: { id: "turnstile", label: "人机验证", shortLabel: "Turnstile" },
   registration: { id: "registration", label: "公开注册开关", shortLabel: "注册" },
   relay: { id: "relay", label: "跨端接力链路", shortLabel: "接力" },
-  payment: { id: "payment", label: "支付网关", shortLabel: "支付" },
+  payment: { id: "payment", label: "EZpay 易支付", shortLabel: "EZpay" },
+  rechargeOptions: { id: "rechargeOptions", label: "充值金额选项", shortLabel: "充值选项" },
+  payAlipay: { id: "payAlipay", label: "支付宝官方接口", shortLabel: "支付宝" },
+  payWechat: { id: "payWechat", label: "微信支付官方接口", shortLabel: "微信支付" },
+  payStripe: { id: "payStripe", label: "Stripe 官方接口", shortLabel: "Stripe" },
   clients: { id: "clients", label: "OIDC 客户端", shortLabel: "客户端" },
   orders: { id: "orders", label: "充值订单流水", shortLabel: "订单" },
   usage: { id: "usage", label: "模型调用计量", shortLabel: "用量" },
@@ -1040,7 +1146,7 @@ const navGroups: { title: string; items: { id: SsoAdminSection; label: string }[
   },
 ];
 
-const singletonSections: SsoAdminSection[] = ["points", "mail", "turnstile", "registration", "relay", "payment"];
+const singletonSections: SsoAdminSection[] = ["points", "mail", "turnstile", "registration", "relay", "payment", "rechargeOptions", "payAlipay", "payWechat", "payStripe"];
 
 const allTenantOptions: { id: SsoAdminTenantId; label: string }[] = [
   { id: "coda", label: tenantLabels.coda },
@@ -1478,6 +1584,7 @@ const currentColumns = computed<ColumnDef[]>(() => {
         { key: "userId", label: "用户 ID", mono: true },
         { key: "amountCents", label: "金额(分)", mono: true },
         { key: "points", label: "积分", mono: true },
+        { key: "provider", label: "收款渠道" },
         { key: "state", label: "状态", mono: true },
         { key: "channelTradeNo", label: "渠道单号", mono: true },
         { key: "createdAt", label: "创建时间" },
@@ -1560,15 +1667,47 @@ function summaryEntriesFor(section: SsoAdminSection, d: Record<string, unknown>)
       ];
     case "payment":
       return [
-        { label: "配置状态", value: d.configured ? "已配置" : "未配置" },
-        { label: "支付开关", value: d.enabled ? "已启用" : "已停用" },
+        { label: "收款状态", value: providerStateText(d) },
         { label: "网关地址", value: String(d.gatewayOrigin || "-") },
         { label: "商户号 PID", value: String(d.pid || "-") },
         { label: "商户密钥尾号", value: d.keyLast4 ? `****${d.keyLast4}` : "未设置" },
       ];
+    case "rechargeOptions": {
+      const presets = Array.isArray(d.presetYuan) ? (d.presetYuan as number[]) : [];
+      return [
+        { label: "快捷金额", value: presets.length ? presets.map(v => `¥${v}`).join("、") : "未设置" },
+        { label: "自定义金额", value: d.customEnabled ? `¥${d.customMinYuan}–${d.customMaxYuan}` : "未开放" },
+      ];
+    }
+    case "payAlipay":
+      return [
+        { label: "收款状态", value: providerStateText(d) },
+        { label: "APPID", value: String(d.appId || "-") },
+        { label: "环境", value: d.configured ? (d.sandbox ? "沙箱" : "正式") : "-" },
+        { label: "异步通知地址", value: String(d.notifyUrl || "-") },
+      ];
+    case "payWechat":
+      return [
+        { label: "收款状态", value: providerStateText(d) },
+        { label: "商户号", value: String(d.mchId || "-") },
+        { label: "AppID", value: String(d.appId || "-") },
+        { label: "回调地址", value: String(d.notifyUrl || "-") },
+      ];
+    case "payStripe":
+      return [
+        { label: "收款状态", value: providerStateText(d) },
+        { label: "模式", value: d.configured ? (d.mode === "live" ? "正式（live）" : "测试（test）") : "-" },
+        { label: "Secret Key 尾号", value: d.secretKeyLast4 ? `****${d.secretKeyLast4}` : "未设置" },
+        { label: "Webhook 地址", value: String(d.notifyUrl || "-") },
+      ];
     default:
       return [];
   }
+}
+
+function providerStateText(d: Record<string, unknown>): string {
+  if (!d.configured) return "未配置";
+  return d.enabled ? "已启用" : "已停用";
 }
 
 function generateUuid(): string {
@@ -1621,6 +1760,8 @@ function formatUpstreamRates(rates: SsoAdminTokenPriceRates): string {
 
 const mediaTypeLabels: Record<string, string> = { text: "文本", image: "图像", video: "视频", audio: "语音", music: "音乐" };
 const billingModeLabels: Record<string, string> = { tokens: "按 Token", perCall: "按次", perSecond: "按秒" };
+const providerSectionIds: Record<string, SsoAdminSection> = { ezpay: "payment", alipay: "payAlipay", wechatPay: "payWechat", stripe: "payStripe" };
+const payTypeLabels: Record<string, string> = { alipay: "支付宝", wxpay: "微信支付", stripe: "银行卡" };
 
 function formatGroupRatio(row: Record<string, unknown>): string {
   const groupId = rowGroupKey(row);
@@ -1895,6 +2036,10 @@ function formatCacheRate(row: Record<string, unknown>): string {
 function formatCell(row: Record<string, unknown>, key: string): string {
   if (activeSection.value === "models" && key === "mediaType") return mediaTypeLabels[String(row.mediaType)] ?? String(row.mediaType);
   if (activeSection.value === "models" && key === "billingMode") return billingModeLabels[String(row.billingMode)] ?? String(row.billingMode);
+  if (activeSection.value === "orders" && key === "provider") {
+    const channel = sectionMetaMap[providerSectionIds[String(row.provider)] ?? "payment"]?.shortLabel ?? String(row.provider);
+    return `${channel} · ${payTypeLabels[String(row.payType)] ?? String(row.payType)}`;
+  }
   if (key === "tenant") return tenantName(row.tenant);
   if (key === "cacheRate") return formatCacheRate(row);
   if (key === "rateSummary") {
@@ -2080,6 +2225,48 @@ function populateSingletonForm(section: SsoAdminSection, data: Record<string, un
       pid: String(data.pid ?? ""),
       keyLast4: String(data.keyLast4 ?? ""),
       merchantKey: "",
+      notifyUrl: String(data.notifyUrl ?? ""),
+    });
+  } else if (section === "rechargeOptions") {
+    replaceFormState({
+      customEnabled: Boolean(data.customEnabled),
+      customMinYuan: String(data.customMinYuan ?? "1"),
+      customMaxYuan: String(data.customMaxYuan ?? "10000"),
+      presetYuanText: Array.isArray(data.presetYuan) ? (data.presetYuan as number[]).join(" ") : "",
+    });
+  } else if (section === "payAlipay") {
+    replaceFormState({
+      configured: Boolean(data.configured),
+      enabled: Boolean(data.enabled),
+      sandbox: Boolean(data.sandbox),
+      appId: String(data.appId ?? ""),
+      privateKey: "",
+      alipayPublicKey: "",
+      notifyUrl: String(data.notifyUrl ?? ""),
+    });
+  } else if (section === "payWechat") {
+    replaceFormState({
+      configured: Boolean(data.configured),
+      enabled: Boolean(data.enabled),
+      mchId: String(data.mchId ?? ""),
+      appId: String(data.appId ?? ""),
+      serialNo: String(data.serialNo ?? ""),
+      publicKeyId: String(data.publicKeyId ?? ""),
+      apiV3KeyLast4: String(data.apiV3KeyLast4 ?? ""),
+      privateKey: "",
+      apiV3Key: "",
+      publicKey: "",
+      notifyUrl: String(data.notifyUrl ?? ""),
+    });
+  } else if (section === "payStripe") {
+    replaceFormState({
+      configured: Boolean(data.configured),
+      enabled: Boolean(data.enabled),
+      secretKeyLast4: String(data.secretKeyLast4 ?? ""),
+      webhookSecretLast4: String(data.webhookSecretLast4 ?? ""),
+      secretKey: "",
+      webhookSecret: "",
+      notifyUrl: String(data.notifyUrl ?? ""),
     });
   }
 }
@@ -2523,6 +2710,42 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
       if (rawKey) payload.merchantKey = rawKey;
       return payload;
     }
+    case "rechargeOptions": {
+      const presetYuan = String(formState.presetYuanText ?? "")
+        .split(/[\s,，、]+/)
+        .filter(Boolean)
+        .map(item => {
+          if (!/^[0-9]{1,8}$/.test(item)) throw new Error(`快捷金额「${item}」需为整数元`);
+          return Number(item);
+        });
+      const toYuan = (raw: unknown, label: string) => {
+        const text = String(raw ?? "").trim();
+        if (!/^[0-9]{1,8}$/.test(text) || Number(text) < 1) throw new Error(`${label}需为不小于 1 的整数元`);
+        return Number(text);
+      };
+      return {
+        customEnabled: Boolean(formState.customEnabled),
+        customMinYuan: toYuan(formState.customMinYuan, "自定义金额下限"),
+        customMaxYuan: toYuan(formState.customMaxYuan, "自定义金额上限"),
+        presetYuan,
+      };
+    }
+    case "payAlipay":
+      return withSecrets({
+        enabled: Boolean(formState.enabled),
+        sandbox: Boolean(formState.sandbox),
+        appId: String(formState.appId ?? "").trim(),
+      }, ["privateKey", "alipayPublicKey"]);
+    case "payWechat":
+      return withSecrets({
+        enabled: Boolean(formState.enabled),
+        mchId: String(formState.mchId ?? "").trim(),
+        appId: String(formState.appId ?? "").trim(),
+        serialNo: String(formState.serialNo ?? "").trim(),
+        publicKeyId: String(formState.publicKeyId ?? "").trim(),
+      }, ["privateKey", "apiV3Key", "publicKey"]);
+    case "payStripe":
+      return withSecrets({ enabled: Boolean(formState.enabled) }, ["secretKey", "webhookSecret"]);
     case "clients": {
       const clientId = formState.clientId as SsoAdminClientId;
       const payload: Record<string, unknown> = {
@@ -2542,6 +2765,16 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
     default:
       return {};
   }
+}
+
+// 密钥字段留空表示沿用已保存的值，只提交填写过的字段。
+function withSecrets(base: Record<string, unknown>, keys: string[]): Record<string, unknown> {
+  const payload = { ...base };
+  for (const key of keys) {
+    const value = String(formState[key] ?? "").trim();
+    if (value) payload[key] = value;
+  }
+  return payload;
 }
 
 function normalizeLocalGroupsList(rawList: unknown): SsoAdminLocalGroupOption[] {
@@ -2817,6 +3050,8 @@ async function submitSave() {
       noticeMessage.value = `已保存，当前积分余额：${res.balanceAfter}${res.idempotent ? "（幂等重放）" : ""}`;
     } else if (sec === "points") {
       noticeMessage.value = "积分规则配置已保存。";
+    } else if (sec === "payAlipay" || sec === "payWechat" || sec === "payStripe" || sec === "payment") {
+      noticeMessage.value = `${sectionMetaMap[sec].label}配置已保存，密钥已加密存储。`;
     } else {
       noticeMessage.value = "保存成功。";
     }

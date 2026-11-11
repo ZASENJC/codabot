@@ -3,7 +3,7 @@ import type { OidcTokenAudience, TenantId } from "@coda/identity/oidc";
 import type { SsoDatabase } from "@/utils/sso/database";
 import { assertHttpsOrLoopbackOrigin } from "@/utils/sso/database";
 import type { MailConfig } from "@/utils/sso/mail";
-import type { EzpayMerchantSnapshot } from "@/utils/sso/pay";
+import type { EzpaySnapshot as EzpayMerchantSnapshot } from "@/utils/sso/payConfig";
 import type { TurnstileConfig } from "@/utils/sso/turnstile";
 import { normalizeWorkerOrigin } from "@/utils/sso/relayRoute";
 import { clientSaveSchema, ezpayConfigAad, mailConfigAad, mailSaveSchema, paymentSaveSchema, registrationSaveSchema, relaySaveSchema, sameOrderedStrings, sameStringSet, sha256Hex, turnstileConfigAad, turnstileSaveSchema, validateHttpsRedirectUri } from "@/utils/sso/adminSchemas";

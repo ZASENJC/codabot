@@ -12,7 +12,7 @@ const adminSections = new Set<SsoAdminSection>(ssoAdminSections);
 // 单项配置并入所属页面展示，旧地址打开所在页面。
 export const adminMergedSections: Partial<Record<SsoAdminSection, SsoAdminSection[]>> = {
   users: ["registration"],
-  packages: ["points", "payment"],
+  packages: ["points", "rechargeOptions", "payment", "payAlipay", "payWechat", "payStripe"],
   clients: ["mail", "turnstile", "relay"],
 };
 const adminSectionHost = new Map<SsoAdminSection, SsoAdminSection>(

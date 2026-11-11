@@ -11,6 +11,10 @@ export const ssoAdminSections = [
   "registration",
   "relay",
   "payment",
+  "rechargeOptions",
+  "payAlipay",
+  "payWechat",
+  "payStripe",
   "clients",
   "orders",
   "usage",
@@ -227,6 +231,14 @@ export type SsoAdminPaymentConfig = {
   gatewayOrigin: string;
   pid: string;
   keyLast4: string;
+  notifyUrl: string;
+};
+
+export type SsoAdminRechargeOptions = {
+  customEnabled: boolean;
+  customMinYuan: number;
+  customMaxYuan: number;
+  presetYuan: number[];
 };
 
 export type SsoAdminClientItem = {
@@ -253,6 +265,7 @@ export type SsoAdminOrderItem = {
   amountCents: string;
   points: string;
   payType: string;
+  provider: string;
   state: string;
   channelTradeNo: string | null;
   gatewayOrigin: string | null;

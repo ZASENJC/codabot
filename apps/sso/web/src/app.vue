@@ -1,6 +1,9 @@
 <template>
   <main v-if="loading" class="ssoPage">
-    <p class="mutedText" role="status" aria-busy="true">正在加载身份服务…</p>
+    <p class="loadingMark" role="status" aria-busy="true">
+      <img :src="logoMarkUrl" width="40" height="40" alt="" />
+      <span class="mutedText">正在加载账户中心…</span>
+    </p>
   </main>
 
   <consentPanel
@@ -32,18 +35,11 @@
     @close="openAccount('overview')"
   />
 
-  <main v-else-if="pageRoute.name === 'admin'" class="ssoPage">
-    <section class="authCard" aria-labelledby="adminDeniedTitle">
-      <header>
-        <p class="brandMark">Coda Bot</p>
-        <h1 id="adminDeniedTitle">管理后台</h1>
-      </header>
-      <p class="mutedText">需要已启用双重验证的管理员账号</p>
-      <div class="buttonRow">
-        <button type="button" @click="openAccount('overview')">返回账户中心</button>
-      </div>
-    </section>
-  </main>
+  <authStage v-else-if="pageRoute.name === 'admin'" title="管理后台" lead="需要已启用双重验证的管理员账号。" titleId="adminDeniedTitle">
+    <div class="buttonRow">
+      <button type="button" class="primaryButton" @click="openAccount('overview')">返回账户中心</button>
+    </div>
+  </authStage>
 
   <accountPanel
     v-else
@@ -70,6 +66,8 @@ import authPanel from "./authPanel.vue";
 import consentPanel from "./consentPanel.vue";
 import accountPanel from "./accountPanel.vue";
 import adminPanel from "./adminPanel.vue";
+import authStage from "./authStage.vue";
+import logoMarkUrl from "./logoMark.svg";
 
 const loading = ref(true);
 const refreshingTenants = ref(false);
@@ -237,3 +235,27 @@ onMounted(async () => {
   loading.value = false;
 });
 </script>
+
+<style lang="scss" scoped>
+.loadingMark {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--uiSpace12);
+
+  img {
+    border-radius: var(--uiRadiusFull);
+    background: #FFFFFF;
+    box-shadow: var(--uiShadowNode);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .loadingMark img { animation: loadingPulse 1.4s var(--uiEaseStandard) infinite alternate; }
+}
+
+@keyframes loadingPulse {
+  from { opacity: 0.55; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+</style>

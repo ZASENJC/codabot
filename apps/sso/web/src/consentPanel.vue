@@ -1,9 +1,5 @@
 <template>
-  <main class="ssoPage">
-    <section v-if="mode === 'logout'" class="authCard" aria-labelledby="logoutConfirmTitle">
-      <header>
-        <h1 id="logoutConfirmTitle">确认退出登录</h1>
-      </header>
+  <authStage v-if="mode === 'logout'" title="确认退出登录" lead="退出后，使用这个账号的应用都需要重新登录。" titleId="logoutConfirmTitle">
       <div v-if="errorMessage" class="errorBanner" role="alert">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
@@ -20,12 +16,9 @@
           <span>确认退出</span>
         </button>
       </div>
-    </section>
+  </authStage>
 
-    <section v-else-if="mode === 'select'" class="authCard" aria-labelledby="selectAccountTitle">
-      <header>
-        <h1 id="selectAccountTitle">选择登录账号</h1>
-      </header>
+  <authStage v-else-if="mode === 'select'" title="选择登录账号" lead="继续使用当前账号，或换一个账号登录。" titleId="selectAccountTitle">
       <div class="currentAccount">
         <span class="accountAvatar" aria-hidden="true">{{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}</span>
         <div class="accountSummary">
@@ -49,12 +42,9 @@
         </button>
         <button type="button" class="primaryButton" :disabled="busy" @click="$emit('continueAccount')">继续使用此账号</button>
       </div>
-    </section>
+  </authStage>
 
-    <section v-else class="authCard" aria-labelledby="consentTitle">
-      <header>
-        <h1 id="consentTitle">授权应用访问</h1>
-      </header>
+  <authStage v-else title="授权应用访问" :lead="info ? `${info.clientName} 想使用你的 Coda Bot 账号。` : undefined" titleId="consentTitle">
 
       <div v-if="errorMessage" class="errorBanner" role="alert">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -81,8 +71,8 @@
           <button type="button" class="primaryButton" :disabled="busy" :aria-busy="busy" @click="decide('approve')">同意并继续</button>
         </div>
       </template>
-    </section>
-  </main>
+      <p v-else-if="busy" class="mutedText" role="status" aria-busy="true">正在读取授权信息…</p>
+  </authStage>
 </template>
 
 <script setup lang="ts">
@@ -90,6 +80,7 @@ import { onMounted, ref } from "vue";
 import { ssoApi } from "./api";
 import type { SsoConsentInfo, SsoMe } from "./api";
 import { useAutoClear } from "./dialogFocus";
+import authStage from "./authStage.vue";
 
 const props = defineProps<{
   mode: "consent" | "logout" | "select";
@@ -233,6 +224,16 @@ async function confirmLogout() {
       line-height: var(--uiLineLabel);
       overflow-wrap: anywhere;
     }
+  }
+}
+
+.buttonRow {
+  flex-direction: column-reverse;
+  align-items: stretch;
+
+  > button {
+    width: 100%;
+    min-height: 44px;
   }
 }
 

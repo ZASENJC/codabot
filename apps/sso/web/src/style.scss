@@ -513,23 +513,11 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   padding: var(--uiSpace32) var(--uiSpace16);
 }
 
-.authCard {
-  width: 100%;
-  max-width: 460px;
-  padding: var(--uiSpace32);
-  border-radius: var(--uiRadiusLg);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace24);
-}
-
 .accountShell {
   width: 100%;
   max-width: 960px;
   margin: 0 auto;
-  padding: var(--uiSpace32) var(--uiSpace24) var(--uiSpace48);
+  padding: var(--uiSpace8) var(--uiSpace24) var(--uiSpace64);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace20);
@@ -537,7 +525,7 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 
 .panelCard {
   background: var(--uiBgSurface);
-  border-radius: var(--uiRadiusMd);
+  border-radius: var(--uiRadiusLg);
   padding: var(--uiSpace24);
   box-shadow: var(--uiShadowNode);
   display: flex;
@@ -570,7 +558,7 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 }
 
 .accountNav a {
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -614,20 +602,6 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   box-shadow: var(--uiShadowNode);
   color: var(--uiTextPrimary);
   font-weight: 600;
-}
-
-.brandMark {
-  color: var(--uiBrandText);
-  font-size: var(--uiFontLabel);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: var(--uiLineLabel);
-}
-
-.authCard > header:not(.panelHeader) {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace4);
 }
 
 .segmentedBar {
@@ -943,13 +917,12 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   .ssoPage {
     padding: var(--uiSpace16) var(--uiSpace12);
   }
-  .authCard {
-    padding: var(--uiSpace24) var(--uiSpace20);
-    gap: var(--uiSpace20);
-  }
   .accountShell {
-    padding: var(--uiSpace16) var(--uiSpace12) var(--uiSpace32);
+    padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace32);
     gap: var(--uiSpace16);
+  }
+  .accountNav a {
+    flex: 1 0 auto;
   }
   .panelCard {
     padding: var(--uiSpace20);

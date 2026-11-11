@@ -1,21 +1,31 @@
 <template>
+  <div class="accountPage">
+  <header class="accountTopbar" :inert="securityModalOpen || recoveryCodesModal.length > 0">
+    <a class="topCapsule topBrand" href="https://codabot.app/" aria-label="Coda Bot 官网">
+      <img :src="logoMarkUrl" width="24" height="24" alt="" />
+      <span>Coda Bot</span>
+    </a>
+    <div class="topActions">
+      <button v-if="user.tenant === 'coda' && (user.role === 'admin' || user.role === 'root') && user.totpEnabled" type="button" class="topCapsuleButton" :disabled="busy || walletBusy" @click="emit('openAdmin')">管理后台</button>
+      <button type="button" class="topCapsuleButton" :disabled="busy || walletBusy" :aria-busy="loggingOut" @click="handleLogout">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M9 12h12l-3 -3M18 15l3 -3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>退出</span>
+      </button>
+    </div>
+  </header>
+
   <main class="accountShell">
-    <section class="panelCard accountHeaderCard" :inert="securityModalOpen || recoveryCodesModal.length > 0">
-      <header class="panelHeader accountHeader">
+    <section class="accountHeaderCard" :inert="securityModalOpen || recoveryCodesModal.length > 0">
+      <div class="accountHello">
+        <span class="accountAvatar" aria-hidden="true">{{ (user.displayName || user.username || "C").slice(0, 1).toUpperCase() }}</span>
         <div>
-          <h1>{{ user.displayName }}</h1>
+          <h1>{{ user.displayName }}<em>。</em></h1>
           <p class="mutedText accountMeta">{{ tenantName }} · @{{ user.username }}<span v-if="user.email"> · {{ user.email }}</span></p>
         </div>
-        <div class="buttonRow">
-          <button v-if="user.tenant === 'coda' && (user.role === 'admin' || user.role === 'root') && user.totpEnabled" type="button" :disabled="busy || walletBusy" @click="emit('openAdmin')">管理后台</button>
-          <button type="button" class="dangerButton" :disabled="busy || walletBusy" :aria-busy="loggingOut" @click="handleLogout">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M6 2.5H3.5V13.5H6M10.5 5L13.5 8L10.5 11M6.5 8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <span>退出登录</span>
-          </button>
-        </div>
-      </header>
+      </div>
 
       <nav class="accountNav" aria-label="账户中心导航">
         <a v-for="item in accountNavItems" :key="item.view" :href="item.href" :class="{ activeAccountLink: view === item.view }" :aria-current="view === item.view ? 'page' : undefined" :aria-disabled="busy || walletBusy ? 'true' : undefined" @click="navigateTo($event, item.view)">
@@ -333,6 +343,7 @@
       </div>
     </div>
   </main>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -346,6 +357,7 @@ import walletPanel from "./walletPanel.vue";
 import usagePanel from "./usagePanel.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 import { createPasskeyCredential, getPasskeyAssertion, isPasskeySupported } from "./passkeyClient";
+import logoMarkUrl from "./logoMark.svg";
 
 const props = defineProps<{
   user: SsoMe;
@@ -665,16 +677,129 @@ onUnmounted(() => setNavigationBlocked(false));
 </script>
 
 <style lang="scss" scoped>
-.accountHeaderCard {
-  gap: var(--uiSpace20);
+.accountPage {
+  min-height: 100dvh;
 }
 
-.accountHeader {
+/* 顶部与官网一致：左侧品牌胶囊，右侧独立胶囊按钮（designSystem.md §11.2）。 */
+.accountTopbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--uiZSticky);
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12);
+  pointer-events: none;
+
+  > * { pointer-events: auto; }
+}
+
+.topCapsule,
+.topCapsuleButton {
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiMaterialGlass);
+  box-shadow: var(--uiShadowFloat);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+}
+
+.topBrand {
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace4) var(--uiSpace16) var(--uiSpace4) var(--uiSpace4);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBodySm);
+  font-weight: 600;
+
+  img {
+    border-radius: var(--uiRadiusFull);
+    background: #FFFFFF;
+  }
+
+  &:hover { text-decoration: none; }
+  &:focus-visible { border-radius: var(--uiRadiusFull); background: var(--uiBrandTintStrong); }
+}
+
+.topActions {
+  display: flex;
+  gap: var(--uiSpace8);
+}
+
+.topCapsuleButton {
+  min-height: 40px;
+  padding: 0 var(--uiSpace16);
+  color: var(--uiTextPrimary);
+
+  &:hover:not(:disabled) { background: var(--uiBgElevated); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .topCapsule,
+  .topCapsuleButton {
+    background: var(--uiBgElevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.accountHeaderCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace24);
+  padding: var(--uiSpace24) var(--uiSpace4) var(--uiSpace8);
+}
+
+.accountHello {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace16);
+  min-width: 0;
+
+  > div {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    min-width: 0;
+  }
+
+  h1 {
+    font-size: clamp(28px, 4.4vw, 44px);
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+  }
+
+  /* 句号是标题里唯一的品牌色（designSystem.md §2.3 大字展示）。 */
+  em {
+    color: var(--uiBrand);
+    font-style: normal;
+  }
+}
+
+.accountAvatar {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 56px;
+  height: 56px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrandTint);
+  color: var(--uiBrandText);
+  font-size: var(--uiFontHeading);
+  font-weight: 600;
 }
 
 .accountMeta {
   overflow-wrap: anywhere;
+}
+
+.accountNav {
+  align-self: flex-start;
+  max-width: 100%;
 }
 
 .entitlementStats {
@@ -773,12 +898,14 @@ onUnmounted(() => setNavigationBlocked(false));
 }
 
 @media (max-width: 760px) {
-  .accountHeader {
-    align-items: flex-start;
+  .accountNav {
+    align-self: stretch;
   }
 
-  .accountHeader .buttonRow {
-    justify-content: flex-start;
+  .accountAvatar {
+    width: 44px;
+    height: 44px;
+    font-size: var(--uiFontTitle);
   }
 }
 

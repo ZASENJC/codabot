@@ -12,12 +12,14 @@
 | `src/app.vue` | 顶层容器：根据 URL 查询参数（`mode`、`tenant_hint`）与路径切换登录、OIDC 授权/退出确认、账户中心与管理后台 |
 | `src/router.ts` | 基于 History API 的前端路由解析与导航控制（支持 `/` 总览及 `/sso/wallet`、`/sso/usage`、`/sso/security`、`/sso/admin/*`） |
 | `src/api.ts` | `/api/sso/*` 身份、租户列表、账户、TOTP、用量、跨端接力开关与 OIDC 同意接口封装 |
-| `src/payApi.ts` | `/api/sso/pay/*` 充值套餐与 EZpay 订单接口封装 |
+| `src/payApi.ts` | `/api/sso/pay/*` 充值选项、套餐与订单接口封装 |
 | `src/adminApi.ts` | `/api/sso/admin/*` 管理后台读写接口与类型定义 |
+| `src/authStage.vue` | 登录、授权、退出与无权限页共用的官网风格外框（胶囊导航、字符潮汐背景、居中卡片） |
+| `src/glyphTide.js` | 字符潮汐背景（MIT，复制自 `apps/site/src/vendor/`，修改时两处同步） |
 | `src/authPanel.vue` | 三租户登录、注册、邮箱验证码、双重验证与密码重置面板 |
 | `src/consentPanel.vue` | OIDC 客户端授权同意、账号切换确认与退出确认面板 |
 | `src/accountPanel.vue` | 账户中心总览、安全设置（TOTP、恢复码、跨端接力开关）与租户权益展示面板 |
-| `src/walletPanel.vue` | `coda` 租户积分余额、账本明细与在线充值面板 |
+| `src/walletPanel.vue` | `coda` 租户积分余额与在线充值：套餐、快捷金额、自定义金额，支付宝/微信支付/银行卡，微信付款码弹层 |
 | `src/usagePanel.vue` | 模型调用记录与积分消耗明细面板 |
 | `src/adminPanel.vue` | 管理员后台面板（用户、渠道、模型定价、客户端、订单与系统设置） |
 | `src/turnstileBox.vue` | Cloudflare Turnstile 人机验证组件 |
@@ -28,7 +30,7 @@
 ## 与其他应用和包的边界
 
 - **调用对象**：通过同源 `/api/sso/*` 与 `/oidc/*` 调用 `apps/sso/server`（开发模式下由 Vite 代理到 `127.0.0.1:${CODA_SSO_PORT || 3010}`）；构建产物 `build/cloudSsoWeb` 由 `apps/sso/server` 在根路径 `/` 与 `/sso/*` 下托管。
-- **依赖的 `@coda/*` 包**：`@coda/identity`（仅导入 `@coda/identity/types` 的类型与租户显示名常量）。
+- **依赖的 `@coda/*` 包**：`@coda/identity`（仅导入 `@coda/identity/types` 的类型与租户显示名常量）；`@coda/node-shared`（仅导入 `@coda/node-shared/qrCode` 渲染微信付款码，纯 Vue 组件，不引入其他依赖）。
 - **边界与不做事项**：与后端及其他应用源码互不导入，只经 HTTP 交互；**仅提供纯前端界面，不承担任何鉴权或计费信任决策**；不保存令牌，仅通过同源 HttpOnly Cookie（`__Host-codaSso` / `codaSso`）维持会话；只向服务端传 `tenant_hint` 预选登录页，不提交站点地址、issuer、用户 ID 或角色。
 
 ## 开发与构建命令

@@ -1,18 +1,5 @@
 <template>
-  <main class="ssoPage">
-    <section class="authCard" aria-labelledby="ssoAuthTitle">
-      <header class="panelHeader">
-        <h1 id="ssoAuthTitle">{{ titleText }}</h1>
-        <button
-          type="button"
-          class="ghostButton"
-          :disabled="formLocked || refreshingTenants"
-          :aria-busy="refreshingTenants"
-          @click="$emit('refreshTenants')"
-        >
-          刷新
-        </button>
-      </header>
+  <authStage :title="titleText" :lead="leadText" titleId="ssoAuthTitle">
 
       <div v-if="errorMessage" class="errorBanner" role="alert">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -252,7 +239,7 @@
         </div>
       </form>
 
-      <div v-else-if="currentOptions?.federatedLogin" class="buttonRow">
+      <div v-else-if="currentOptions?.federatedLogin" class="buttonRow federatedRow">
         <button
           type="button"
           class="primaryButton"
@@ -333,9 +320,18 @@
             {{ item.available ? item.label : `${item.label}（暂时不可用）` }}
           </button>
         </div>
+        <button
+          v-if="otherTenants.some(item => !item.available)"
+          type="button"
+          class="ghostButton retryTenants"
+          :disabled="formLocked || refreshingTenants"
+          :aria-busy="refreshingTenants"
+          @click="$emit('refreshTenants')"
+        >
+          重新检测站点
+        </button>
       </section>
-    </section>
-  </main>
+  </authStage>
 </template>
 
 <script setup lang="ts">
@@ -346,6 +342,7 @@ import type { SsoTenantEntry } from "./api";
 import { useAutoClear } from "./dialogFocus";
 import { getPasskeyAssertion, isPasskeySupported, type PasskeyServerRequestOptions } from "./passkeyClient";
 import turnstileBox from "./turnstileBox.vue";
+import authStage from "./authStage.vue";
 
 const props = defineProps<{
   tenants: SsoTenantEntry[];
@@ -405,9 +402,16 @@ watch(currentTenant, tenant => {
 
 const titleText = computed(() => {
   if (challenge.value) return "双重验证";
-  if (viewMode.value === "register") return "注册";
+  if (viewMode.value === "register") return "创建账号";
   if (viewMode.value === "reset") return "重置密码";
-  return "登录";
+  return selectedTenant.value === "coda" ? "登录 Coda Bot" : `登录${currentTenant.value?.label ?? ""}`;
+});
+
+const leadText = computed(() => {
+  if (challenge.value) return "再确认一次是你本人。";
+  if (viewMode.value === "register") return "一个账号通用于桌面版、手机与线上 Web。";
+  if (viewMode.value === "reset") return "验证邮箱后设置新密码。";
+  return selectedTenant.value === "coda" ? "一个账号，桌面版、手机与线上 Web 通用。" : "使用该站点的账号登录。";
 });
 
 function onTurnstileToken(token: string) {
@@ -679,7 +683,43 @@ async function submitReset() {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
     gap: var(--uiSpace8);
+
+    @media (max-width: 480px) {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
+}
+
+.retryTenants {
+  justify-self: center;
+}
+
+/* 表单主按钮铺满卡片宽度，次要操作在其下方居中。 */
+form > .buttonRow {
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: var(--uiSpace8);
+
+  > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  > .primaryButton {
+    font-size: var(--uiFontBody);
+  }
+
+  > button:not(.primaryButton) {
+    background: transparent;
+    color: var(--uiTextSecondary);
+
+    &:hover:not(:disabled) { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+  }
+}
+
+.federatedRow > button {
+  width: 100%;
+  min-height: 44px;
 }
 
 .sendCodeRow {

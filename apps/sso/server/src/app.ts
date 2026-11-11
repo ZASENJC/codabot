@@ -5,7 +5,7 @@ import { parseTrustedProxies } from "@coda/server-kit/net";
 import buildRoute from "@/core";
 import { errorFromCause, formatSafeErrorSummary } from "@/lib/responseFormat";
 import { languageRequest } from "@/lib/i18n";
-import { initialize } from "@/utils/sso";
+import { initialize, isPayNotifyPath } from "@/utils/sso";
 import { OidcError } from "@/utils/sso/oidc";
 
 export async function createApp({
@@ -57,9 +57,12 @@ export async function createApp({
     }
     express.urlencoded({ extended: false, limit: "32kb", parameterLimit: 30 })(req, res, next);
   });
+  app.use("/api/sso/pay/alipay/notify", express.urlencoded({ extended: false, limit: "64kb", parameterLimit: 60 }));
+  // 微信支付与 Stripe 须按原始字节验签，不能先解析成对象。
+  app.use(["/api/sso/pay/wechat/notify", "/api/sso/pay/stripe/webhook"], express.raw({ type: "application/json", limit: "256kb" }));
   app.use("/api/sso", (req, res, next) => {
     const lowerSubPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
-    if (lowerSubPath === "/pay/ezpay/notify") {
+    if (isPayNotifyPath(lowerSubPath)) {
       next();
       return;
     }
@@ -113,7 +116,7 @@ export async function createApp({
       });
       return;
     }
-    if (lowerReqPath === "/api/sso/pay/ezpay/notify") {
+    if (lowerReqPath.startsWith("/api/sso/") && isPayNotifyPath(lowerReqPath.slice("/api/sso".length))) {
       const rawStatus = typeof (cause as { status?: unknown })?.status === "number" ? (cause as { status: number }).status : 500;
       const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
       const rawType = typeof (cause as { type?: unknown })?.type === "string" ? (cause as { type: string }).type : "";
