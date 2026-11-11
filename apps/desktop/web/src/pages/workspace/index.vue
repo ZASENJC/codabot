@@ -683,8 +683,8 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiMaterialGlass);
-      backdrop-filter: blur(16px) saturate(140%);
       -webkit-backdrop-filter: blur(16px) saturate(140%);
+      backdrop-filter: blur(16px) saturate(140%);
       box-shadow: var(--uiShadowFloat);
       font-size: 13px;
 
@@ -722,8 +722,8 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
         border: 0;
         border-radius: var(--uiRadiusFull);
         background: var(--uiMaterialGlass);
-        backdrop-filter: blur(16px) saturate(140%);
         -webkit-backdrop-filter: blur(16px) saturate(140%);
+        backdrop-filter: blur(16px) saturate(140%);
         box-shadow: var(--uiShadowFloat);
         transition: none;
 

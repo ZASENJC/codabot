@@ -14,7 +14,7 @@ const mediaLabels: Record<string, string> = { image: "图片", video: "视频", 
 const activeInterval = 5_000;
 const idleInterval = 30_000;
 
-function notify(record: TaskRecord, open: () => void) {
+function notify(record: TaskRecord, open: (requestId: string) => void) {
   const label = record.kind === "music" ? "音乐" : mediaLabels[record.mediaType] ?? "媒体";
   const title = record.state === "succeeded" ? `${label}已生成` : record.state === "failed" ? `${label}生成失败`
     : record.state === "cancelled" ? `${label}任务已取消` : `${label}任务结果待确认`;
@@ -26,11 +26,11 @@ function notify(record: TaskRecord, open: () => void) {
     type: record.state === "succeeded" ? "success" : record.state === "failed" ? "error" : "warning",
     customClass: "studioNotification",
     duration: 6000,
-    onClick: () => { notification.close(); open(); },
+    onClick: () => { notification.close(); open(record.requestId); },
   });
 }
 
-export function useStudioMonitor(options: { directory: Ref<string | undefined>; studioOpen: () => boolean; openStudio: () => void }) {
+export function useStudioMonitor(options: { directory: Ref<string | undefined>; studioOpen: () => boolean; openStudio: (requestId: string) => void }) {
   const running = ref(0);
   let pending = new Map<string, TaskState>();
   // 首次查询作为基线不提示；之后新出现且已结束的任务（例如提交后马上切走、回来时已完成）也提示一次。

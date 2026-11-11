@@ -65,6 +65,7 @@ import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFil
 import conversation from "@/components/agent/conversation.vue";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
+import { haptic } from "@/lib/haptics";
 import { libraryOf } from "./botLibrary";
 import { botLastModel, botRequest, errorMessage, findBot, loadBots, type BotIntro, type BotSummary } from "./botState";
 
@@ -254,6 +255,7 @@ async function onChatContextMenu(event: MouseEvent) {
     fileMenu.value?.handleClose();
     memberMenu.value?.handleClose();
     menuMember.value = member;
+    haptic("long");
     // 键盘触发（坐标为 0）时对齐头像。
     const anchor = event.clientX || event.clientY ? new DOMRect(event.clientX, event.clientY, 0, 0) : (event.target as Element).getBoundingClientRect();
     memberAnchor.value = { getBoundingClientRect: () => anchor };
@@ -267,6 +269,7 @@ async function onChatContextMenu(event: MouseEvent) {
   memberMenu.value?.handleClose();
   fileMenu.value?.handleClose();
   menuFile.value = fileTarget;
+  haptic("long");
   const anchor = event.clientX || event.clientY ? new DOMRect(event.clientX, event.clientY, 0, 0) : (event.target as Element).getBoundingClientRect();
   fileAnchor.value = { getBoundingClientRect: () => anchor };
   await nextTick();

@@ -790,16 +790,16 @@ defineExpose({
   border: 0;
   border-radius: var(--uiRadiusLg);
   background: var(--uiMaterialGlass);
-  backdrop-filter: blur(16px) saturate(140%);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
   box-shadow: var(--uiShadowFloat);
 
   &.docked {
     border: 0;
     border-radius: 0;
     background: var(--uiBgElevated);
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     box-shadow: var(--uiShadowFloat);
   }
 

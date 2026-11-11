@@ -8,34 +8,31 @@
       </div>
     </div>
 
-    <div v-if="isMobile || (isDesktop && !isRemoteConnection)" class="settingRow">
+    <div v-if="isDesktop && !isRemoteConnection" class="settingRow">
       <div class="settingRowText">
         <div class="settingRowTitle">版本更新</div>
-        <div v-if="!isMobile && snapshot?.hash" class="settingRowDesc">
+        <div v-if="snapshot?.hash" class="settingRowDesc">
           构建标识：<code dir="ltr">{{ snapshot.hash }}</code>
         </div>
       </div>
       <div class="settingRowControl">
-        <el-button v-if="isMobile" type="primary" :loading="mobileUpdateChecking" :aria-busy="mobileUpdateChecking" @click="openMobileUpdate(true)">检查更新</el-button>
-        <template v-else>
-          <el-select :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || sourceSaving" @change="saveUpdateSource">
-            <template #prefix>
-              <icon-brand-github v-if="updateSource === 'github'" :size="14" aria-hidden="true" />
-              <icon-world v-else :size="14" aria-hidden="true" />
-            </template>
-            <el-option label="自动选择" value="auto" />
-            <el-option label="官方源" value="official" />
-            <el-option label="GitHub" value="github" />
-            <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
-          </el-select>
-          <el-badge isDot :hidden="!hasDesktopUpdate">
-            <el-button type="primary" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
-              {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
-            </el-button>
-          </el-badge>
-        </template>
+        <el-select :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || sourceSaving" @change="saveUpdateSource">
+          <template #prefix>
+            <icon-brand-github v-if="updateSource === 'github'" :size="14" aria-hidden="true" />
+            <icon-world v-else :size="14" aria-hidden="true" />
+          </template>
+          <el-option label="自动选择" value="auto" />
+          <el-option label="官方源" value="official" />
+          <el-option label="GitHub" value="github" />
+          <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
+        </el-select>
+        <el-badge isDot :hidden="!hasDesktopUpdate">
+          <el-button type="primary" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
+            {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
+          </el-button>
+        </el-badge>
       </div>
-      <div v-if="!isMobile && snapshot?.installFailure" class="installFailureNotice" role="alert">
+      <div v-if="snapshot?.installFailure" class="installFailureNotice" role="alert">
         <strong>上次更新未成功</strong>
         <p>{{ snapshot.installFailure.message }}</p>
         <p>请从 GitHub 最新发布页下载完整安装包重新安装。</p>
@@ -141,7 +138,7 @@ import { translate, t } from "@coda/i18n/vue";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
-import { isMobile, isDesktop, isRemoteConnection } from "@/lib/platform";
+import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import qqCommunityQr from "@/assets/qqCommunity.png";
 import {
@@ -155,7 +152,6 @@ import {
   IconQrcode,
 } from "@tabler/icons-vue";
 import { saveSettings } from "@/stores/settings";
-import { mobileUpdateChecking, openMobileUpdate } from "@/lib/mobileUpdate";
 import {
   desktopUpdateSource as updateSource,
   desktopUpdateCustomUrl as customUpdateUrl,

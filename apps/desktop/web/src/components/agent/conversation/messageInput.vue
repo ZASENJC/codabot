@@ -619,7 +619,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
               min-height: 3px;
               border-radius: 3px;
               background: currentColor;
-              transition: height 60ms linear;
+              transition: height 60ms var(--uiEaseStandard);
             }
           }
         }

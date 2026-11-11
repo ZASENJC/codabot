@@ -1,7 +1,8 @@
 <template>
   <section class="mobileSettings" aria-label="设置">
     <header class="mobileHeader">
-      <button class="mobileIconButton" type="button" :aria-label="panel ? '返回设置' : '返回'" @click="emit('back')"><icon-chevron-left :size="26" /></button>
+      <button v-if="panel" class="mobileIconButton" type="button" aria-label="返回设置" @click="emit('back')"><icon-chevron-left :size="26" /></button>
+      <button v-else class="mobileIconButton" type="button" aria-label="收起设置" @click="emit('close')"><icon-chevron-down :size="26" /></button>
       <h1>{{ titles[panel ?? ""] ?? "设置" }}</h1>
       <span class="headerSpacer" />
     </header>
@@ -64,7 +65,7 @@
         <p v-if="failure" class="mobileError" role="alert">{{ failure }}</p>
       </div>
       <transition name="mobilePageSlide">
-        <div v-if="panel" class="settingsScroll settingsSubPage">
+        <div v-if="panel" class="settingsScroll settingsSubPage" :class="{ isFlush: panel === 'about' }">
           <accountPanel v-if="panel === 'account'" offlineEntry @authenticated="loadAccount" @openProviders="emit('openPanel', 'providers')" />
           <providersPanel v-else-if="panel === 'providers'" />
           <personalizationPanel v-else-if="panel === 'personalization'" visible />
@@ -76,7 +77,7 @@
           <div v-else-if="panel === 'appearance'" class="mobileGroup" role="radiogroup" aria-label="外观">
             <button v-for="theme in themes" :key="theme.value" class="mobileRow" type="button" role="radio" :aria-checked="uiSettings.theme === theme.value" @click="updateUiSettings({ theme: theme.value })"><span class="rowText">{{ theme.label }}</span><icon-check v-if="uiSettings.theme === theme.value" :size="20" /></button>
           </div>
-          <aboutPanel v-else-if="panel === 'about'" />
+          <mobileAbout v-else-if="panel === 'about'" />
         </div>
       </transition>
     </div>
@@ -85,7 +86,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconCheck, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconInfoCircle, IconMessageReport, IconMoodSmile, IconPalette, IconRefresh, IconServer, IconShieldCheck } from "@tabler/icons-vue";
+import { IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconInfoCircle, IconMessageReport, IconMoodSmile, IconPalette, IconRefresh, IconServer, IconShieldCheck } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
@@ -96,11 +97,11 @@ import { mobileUpdate, mobileUpdateChecking, openMobileUpdate } from "@/lib/mobi
 import { saveSettings, settings, uiSettings, updateUiSettings } from "@/stores/settings";
 
 defineProps<{ panel?: string }>();
-const emit = defineEmits<{ back: []; openPanel: [panel: string]; connect: [] }>();
+const emit = defineEmits<{ back: []; close: []; openPanel: [panel: string]; connect: [] }>();
 const accountPanel = defineAsyncComponent(() => import("@/components/settings/panels/account.vue"));
 const providersPanel = defineAsyncComponent(() => import("@/components/settings/panels/providers.vue"));
 const personalizationPanel = defineAsyncComponent(() => import("@/components/settings/panels/personalization.vue"));
-const aboutPanel = defineAsyncComponent(() => import("@/components/settings/panels/about.vue"));
+const mobileAbout = defineAsyncComponent(() => import("./mobileAbout.vue"));
 const titles: Record<string, string> = { account: "账号", providers: "模型供应商", personalization: "个性化", appearance: "外观", permissions: "权限", about: "关于 Coda" };
 const themes = [{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "system", label: "跟随系统" }];
 const appVersion = String(import.meta.env.appVersion ?? "");
@@ -200,17 +201,19 @@ onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-a
     z-index: 1;
     box-shadow: var(--uiShadowDialog);
 
-    &.mobilePageSlide-enter-active {
-      transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+    // 「关于」自己铺满背景字符画，不要外层留白。
+    &.isFlush { padding: 0; }
+
+    &.mobilePageSlide-enter-active,
+    &.mobilePageSlide-leave-active {
+      transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
     }
 
-    &.mobilePageSlide-leave-active {
-      pointer-events: none;
-      transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
-    }
+    &.mobilePageSlide-leave-active { pointer-events: none; }
 
     &.mobilePageSlide-enter-from,
     &.mobilePageSlide-leave-to {
+      opacity: 0;
       transform: translate3d(100%, 0, 0);
     }
   }
