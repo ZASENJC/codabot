@@ -5,6 +5,26 @@ import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files"
 
 type BundledState = Record<string, { hash: string; revision?: string }>;
 
+async function readBundledState(statePath: string): Promise<BundledState> {
+  return JSON.parse(await readFile(statePath, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "{}";
+    throw error;
+  })) as BundledState;
+}
+
+export async function recordBundledPlugin(targetDirectory: string, name: string, source: string, revision?: string) {
+  await mkdir(targetDirectory, { recursive: true });
+  const statePath = resolve(targetDirectory, "bundled.json");
+  const release = lockWorkspaceFiles([statePath]);
+  try {
+    const state = await readBundledState(statePath);
+    state[name] = { hash: Bun.hash(source).toString(16), ...(revision !== undefined ? { revision } : {}) };
+    await writeAtomic(statePath, JSON.stringify(state), { mode: 0o600 });
+  } finally {
+    release();
+  }
+}
+
 // 内置单文件插件同步：只更新仍与上次内置包一致的文件；没有登记时只在版本更高时更新。用户安装、修改或删除的插件保留。
 // 不符合现行清单规范、已无法加载的同名文件先原样备份为 `<文件名>.<哈希>.invalid`，再替换为内置包，不读取旧格式。
 export default async function initializeBundled(options: {
@@ -15,8 +35,18 @@ export default async function initializeBundled(options: {
   version(source: string, name: string): string;
   revision?: string;
   disabledOnFirstInstall?: string[];
+  skipDefaultInstall?: string[];
 }) {
-  const { targetDirectory, sourceDirectory, pattern, suffix, version, revision, disabledOnFirstInstall = [] } = options;
+  const {
+    targetDirectory,
+    sourceDirectory,
+    pattern,
+    suffix,
+    version,
+    revision,
+    disabledOnFirstInstall = [],
+    skipDefaultInstall = [],
+  } = options;
   const files = await readdir(sourceDirectory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -24,11 +54,8 @@ export default async function initializeBundled(options: {
   await mkdir(targetDirectory, { recursive: true });
   if ((await lstat(targetDirectory)).isSymbolicLink()) throw new Error("插件目录不能是符号链接");
   const statePath = resolve(targetDirectory, "bundled.json");
-  const state = JSON.parse(await readFile(statePath, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return "{}";
-    throw error;
-  })) as BundledState;
-  let changed = false;
+  const state = await readBundledState(statePath);
+  const updatedEntries: BundledState = {};
   for (const file of files.filter(file => file.isFile() && pattern.test(file.name))) {
     const name = file.name.slice(0, -suffix.length);
     const path = resolve(targetDirectory, file.name);
@@ -38,15 +65,18 @@ export default async function initializeBundled(options: {
         if (error.code !== "ENOENT") throw error;
       });
       if (removed) continue;
+      const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      if (!current && skipDefaultInstall.includes(name)) continue;
+      if (current && !current.isFile()) continue;
       const source = await readFile(resolve(sourceDirectory, file.name), "utf8");
       const hash = Bun.hash(source).toString(16);
-      const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
-      if (current && !current.isFile()) continue;
       if (current) {
         const previous = await readFile(path, "utf8");
         const previousHash = Bun.hash(previous).toString(16);
         if (previousHash === hash) {
-          if (state[name]?.hash !== hash) [state[name], changed] = [{ hash, revision }, true];
+          if (state[name]?.hash !== hash || state[name]?.revision !== revision) {
+            updatedEntries[name] = { hash, ...(revision !== undefined ? { revision } : {}) };
+          }
           continue;
         }
         if (state[name]?.hash !== previousHash) {
@@ -67,8 +97,16 @@ export default async function initializeBundled(options: {
           if (error.code !== "EEXIST") throw error;
         });
       }
-      [state[name], changed] = [{ hash, revision }, true];
+      updatedEntries[name] = { hash, ...(revision !== undefined ? { revision } : {}) };
     } finally { release(); }
   }
-  if (changed) await writeAtomic(statePath, JSON.stringify(state), { mode: 0o600 });
+  if (Object.keys(updatedEntries).length > 0) {
+    const releaseState = lockWorkspaceFiles([statePath]);
+    try {
+      const latest = await readBundledState(statePath);
+      await writeAtomic(statePath, JSON.stringify({ ...latest, ...updatedEntries }), { mode: 0o600 });
+    } finally {
+      releaseState();
+    }
+  }
 }

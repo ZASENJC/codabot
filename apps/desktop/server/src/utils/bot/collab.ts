@@ -8,7 +8,6 @@ import {
   botSharedDirectory,
   botStoreIdPattern,
   botTools,
-  builtinToolPlugins,
   coreBotToolPlugins,
   defaultCodaPersona,
   getBotPreset,
@@ -473,13 +472,11 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           return result({ action: "reset", mode: "all", bound: null });
         }
         const validTools = new Set([
-          ...Object.keys(builtinToolPlugins).filter(name => !coreSet.has(name)),
           ...bindableTools.map(item => item.name),
-          ...(current?.tools ?? []),
+          ...allTools.filter(item => item.name === "fishPet" && !item.loadError).map(item => item.name),
         ]);
         const validSkills = new Set([
           ...bindableSkills.map(item => item.name),
-          ...(current?.skills ?? []),
         ]);
         const reqTools = (args.tools ?? []).filter(name => !coreSet.has(name));
         const reqSkills = args.skills ?? [];
@@ -488,7 +485,7 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           const unknownSkills = reqSkills.filter(name => !validSkills.has(name));
           if (unknownTools.length || unknownSkills.length) {
             throw new Error([
-              unknownTools.length ? `未知或未启用的工具插件：${unknownTools.join("、")}` : "",
+              unknownTools.length ? `未知、未安装或未启用的工具插件：${unknownTools.join("、")}（如需使用内置可选插件，请先在「设置 → 插件」中安装并启用）` : "",
               unknownSkills.length ? `未知或未启用的技能：${unknownSkills.join("、")}` : "",
               "请先用 botPlugins 的 list 查看可用名称",
             ].filter(Boolean).join("；"));

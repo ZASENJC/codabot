@@ -42,7 +42,7 @@
     <div
       class="pluginList"
       role="list"
-      :aria-label="`${translate('已安装')}列表`"
+      aria-label="插件列表"
       :aria-busy="loading">
       <div
         v-for="plugin in visiblePlugins"
@@ -70,7 +70,19 @@
           </div>
         </div>
         <div class="settingRowControl" @click.stop @keydown.stop>
+          <el-button
+            v-if="!isInstalled(plugin)"
+            size="small"
+            type="primary"
+            plain
+            :loading="pendingPlugins.has(plugin.key)"
+            :disabled="!canEditPlugin(plugin) || loading || pendingPlugins.has(plugin.key)"
+            :aria-label="`安装 ${plugin.displayName}`"
+            @click="installBuiltinPlugin(plugin)">
+            安装
+          </el-button>
           <el-switch
+            v-else
             :modelValue="plugin.enabled !== false"
             :loading="pendingPlugins.has(plugin.key)"
             :disabled="!canEditPlugin(plugin) || loading || pendingPlugins.has(plugin.key)"
@@ -80,7 +92,7 @@
       </div>
     </div>
     <p v-if="loading" class="listStatus" role="status">正在加载插件…</p>
-    <p v-else-if="!visiblePlugins.length && !visibleLoadErrors.length" class="listStatus">暂无符合条件的已安装插件</p>
+    <p v-else-if="!visiblePlugins.length && !visibleLoadErrors.length" class="listStatus">暂无符合条件的插件</p>
 
     <extensionAssociationsDialog v-model="associationsVisible" />
     <agentEditorDialog v-if="selectedAgent" :key="selectedAgent.key" :agent="selectedAgent" :canManage="canManageAgents" @saved="refreshInstalled" @closed="selectedAgent = undefined" />
@@ -147,7 +159,7 @@
       <template #footer>
         <div class="detailSecondaryActions">
           <el-button
-            v-if="selectedPlugin.type === 'node' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'tool' || selectedPlugin.type === 'ext' || (selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local')"
+            v-if="isInstalled(selectedPlugin) && (selectedPlugin.type === 'node' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'tool' || selectedPlugin.type === 'ext' || (selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local'))"
             text
             :icon="IconShare"
             :loading="exportingPlugins.has(selectedPlugin.key)"
@@ -164,7 +176,7 @@
             复制 Card
           </el-button>
           <el-popconfirm
-            v-if="!(selectedPlugin.builtin && (selectedPlugin.type === 'node' || selectedPlugin.type === 'tool'))"
+            v-if="isInstalled(selectedPlugin) && canUninstallPlugin(selectedPlugin)"
             :title="`确定卸载“${selectedPlugin.displayName}”${selectedPlugin.type === 'skill' ? '及其附属文件' : ''}吗？`"
             width="280"
             confirmButtonText="卸载"
@@ -186,7 +198,15 @@
           </el-popconfirm>
         </div>
         <el-button
-          v-if="hasConfig(selectedPlugin)"
+          v-if="!isInstalled(selectedPlugin)"
+          type="primary"
+          :loading="pendingPlugins.has(selectedPlugin.key)"
+          :disabled="!canEditPlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key)"
+          @click="installBuiltinPlugin(selectedPlugin)">
+          安装插件
+        </el-button>
+        <el-button
+          v-else-if="hasConfig(selectedPlugin)"
           type="primary"
           :loading="configForm?.saving"
           :disabled="!canConfigurePlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key) || configForm?.busy || !configForm?.ready"
@@ -263,7 +283,7 @@ const pluginTypes = {
   tool: { label: "工具", path: "tools", icon: IconTool, tagType: "warning" },
   agent: { label: "Agent", path: agentMarketEnabled ? "agents" : null, icon: IconSparkles2, tagType: "danger" },
 } as const;
-// ACT: 在线插件市场已关闭，只管理本机已安装插件；恢复市场需重新接入 tf 列表与安装接口。
+// ACT: 在线插件市场已关闭，列表展示本机已安装插件与内置可选插件；恢复市场需重新接入 tf 列表与安装接口。
 const selectedType = ref<PluginType | "all">("all");
 const installedPlugins = ref<Plugin[]>([]);
 const loading = ref(false);
@@ -342,12 +362,22 @@ function formatPluginMeta(plugin: Plugin) {
   return [
     pluginTypes[plugin.type].label,
     plugin.builtin ? "内置" : undefined,
+    !isInstalled(plugin) ? "未安装" : undefined,
     plugin.version ? `v${plugin.version}` : "版本未知",
   ].filter(Boolean).join(" · ");
 }
 
+function isInstalled(plugin: Plugin) {
+  return plugin.installed !== false;
+}
+
+function canUninstallPlugin(plugin: Plugin) {
+  return !(plugin.builtin && !plugin.optional && (plugin.type === "node" || plugin.type === "tool"));
+}
+
 function hasConfig(plugin: Plugin) {
-  return (plugin.type === "tool" || plugin.type === "node" || plugin.type === "ext") &&
+  return isInstalled(plugin) &&
+    (plugin.type === "tool" || plugin.type === "node" || plugin.type === "ext") &&
     !!(plugin.configRules?.length || (plugin.type === "tool" && plugin.configComponent));
 }
 
@@ -361,11 +391,12 @@ function openPlugin(plugin: Plugin) {
 }
 
 function canConfigurePlugin(plugin: Plugin) {
+  if (!isInstalled(plugin)) return false;
   return plugin.type === "node" || plugin.type === "ext" ? plugin.canConfigure === true : plugin.type === "tool" && canManageTools.value;
 }
 
 function hasMissingConfig(plugin: Plugin) {
-  if (!canConfigurePlugin(plugin)) return false;
+  if (!isInstalled(plugin) || !canConfigurePlugin(plugin)) return false;
   return (plugin.configRules ?? []).some((rule) => {
     const required = rule.required === true || (Array.isArray(rule.validate) && rule.validate.some((validation) =>
       validation && typeof validation === "object" && "required" in validation && validation.required === true));
@@ -481,6 +512,7 @@ async function installFile(event: Event) {
 
 async function exportPlugin(plugin: Plugin) {
   if (
+    !isInstalled(plugin) ||
     (plugin.type === "agent" && (plugin.kind !== "local" || !canManageAgents.value)) ||
     exportingPlugins.value.has(plugin.key) ||
     pendingPlugins.value.has(plugin.key) ||
@@ -514,13 +546,29 @@ async function exportPlugin(plugin: Plugin) {
   }
 }
 
+async function installBuiltinPlugin(plugin: Plugin) {
+  if (isInstalled(plugin) || plugin.type !== "tool" || !canEditPlugin(plugin) || loading.value || pendingPlugins.value.has(plugin.key)) return;
+  pendingPlugins.value.add(plugin.key);
+  try {
+    const { data } = await axios.post("/api/tools/install", { name: plugin.name }, { headers: requestHeaders });
+    if (data.code !== 200) throw new Error(data.message || "安装插件失败");
+    ElMessage.success(`${plugin.displayName}已安装`);
+    window.dispatchEvent(new CustomEvent("coda:plugin-installed", { detail: { type: plugin.type, name: plugin.name } }));
+  } catch (error) {
+    ElMessage.error(errorMessage(error, "安装插件失败，请重试"));
+  } finally {
+    pendingPlugins.value.delete(plugin.key);
+  }
+}
+
 async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", enabled?: boolean) {
   if (
+    !isInstalled(plugin) ||
     !canEditPlugin(plugin) ||
     loading.value ||
     pendingPlugins.value.has(plugin.key) ||
     exportingPlugins.value.has(plugin.key) ||
-    (action === "uninstall" && plugin.builtin && (plugin.type === "node" || plugin.type === "tool"))
+    (action === "uninstall" && !canUninstallPlugin(plugin))
   )
     return;
   pendingPlugins.value.add(plugin.key);
@@ -540,6 +588,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
         detailsVisible.value = false;
         selectedPlugin.value = undefined;
       }
+      if (plugin.optional) refreshInstalled();
       ElMessage.success("插件已卸载");
     } else plugin.enabled = enabled;
     if (plugin.type === "node")

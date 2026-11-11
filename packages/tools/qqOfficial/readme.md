@@ -19,7 +19,7 @@
 
 ## 功能职责
 
-通过 QQ 开放平台官方机器人 API v2 与官方 WebSocket 网关（支持手机 QQ 扫码登录授权绑定或填写 `AppID` + `AppSecret`）连接 QQ，收发和管理 QQ 群聊（`group`）、单聊（`c2c` / `private`）、频道子频道（`channel`）及频道私信（`dms`）消息，支持上传工作区图片、自动关联被动回复 `msg_id`、下载附件图片到工作区、调节自动/主动回复概率与主动回复群聊白名单，以及基于非齐次泊松过程评估主动搭话时机。
+通过 QQ 开放平台官方机器人 API v2 与官方 WebSocket 网关（支持手机 QQ 扫码登录授权绑定或填写 `AppID` + `AppSecret`）连接 QQ，收发和管理 QQ 群聊（`group`）、单聊（`c2c` / `private`）、频道子频道（`channel`）及频道私信（`dms`）消息，支持上传工作区图片、自动关联被动回复 `msg_id`、下载附件图片到工作区、调节被@回复/主动回复概率与主动回复群聊白名单，以及基于非齐次泊松过程评估主动搭话时机。
 
 ## 接口与能力
 
@@ -39,7 +39,7 @@
 | `sandbox` | `switch` | `沙箱测试环境` | `false` | 开启后连接 `https://sandbox.api.sgroup.qq.com`，关闭时连接正式环境 `https://api.sgroup.qq.com` |
 | `ownerOpenid` | `input` | `主人 OpenID` | `""` | 可选字符串，去首尾空白最长 `128` 字符，用于识别主人身份及扫码绑定后发送测试消息 |
 | `modelId` | `input` / `el-select` | `在 QQ 内使用的模型` | `""` | 可选字符串，去首尾空白最长 `256` 字符；留空跟随所绑定 Coda 会话模型，指定时用于 QQ 对话与群记忆提炼 |
-| `autoReplyProbability` | `inputNumber` | `自动回复概率（%）` | `100` | 整数 `0`–`100`（步长 `5`），收到单聊、频道私信或被 `@` 的群/子频道消息时触发自动回复的概率 |
+| `autoReplyProbability` | `inputNumber` | `被@回复概率（%）` | `100` | 整数 `0`–`100`（步长 `5`），收到群/子频道被 `@` 消息时触发被@回复的概率（单聊与频道私信沿用此概率；设为 `0` 仅关闭此类回复，不影响白名单主动回复） |
 | `proactiveReplyProbability` | `inputNumber` | `主动回复概率（%）` | `0` | 整数 `0`–`100`（步长 `5`），白名单群聊或子频道内收到未 `@` 普通消息时主动接话的概率 |
 | `proactiveGroupWhitelist` | `select` / `el-input-tag` | `主动回复群聊白名单` | `[]` | `group_openid` 或 `channel_id` 字符串数组（去重，最多 `200` 个），仅白名单内的会话才会对未 `@` 消息按主动回复概率触发主动接话 |
 | `redactSecrets` | `switch` | `出站敏感信息脱敏` | `true` | 开启后自动遮蔽出站消息中的 API Key、Token、JWT 与私钥片段 |
@@ -48,7 +48,7 @@
 ## 运行环境与边界
 
 - 仅在桌面后端运行；扫码或手动绑定的凭据除同步至宿主插件配置外，同时保存在 `data/toolData/qqOfficial/credentials.json` 与 `~/.coda/.agent/qqOfficial/credentials.json`（跨安装位置或重装时自动互相同步兜底）。
-- 收到群聊（`group`）图片附件时，自动在后台静默下载并分析分类：仅当完全确认为表情包时保存到绑定 Coda 专属目录的 `表情包/` 文件夹，常规图与无法归类的图片保存到 `tmp/` 缓存文件夹（24 小时滚动自动清理）。通过 QQ 连接触发的自动/主动回复在独立后台会话（`.agent/sessions/qq/`）中执行，聊天正文不进入 Coda 主会话上下文，触发对话时在绑定的 Coda 主会话内追加一条工具调用同款提示条；插件可单独设置 `modelId` 指定在 QQ 内使用的文本模型（留空跟随绑定的 Coda 会话模型）；每个 QQ 群聊单独维护一份独立的记忆文件（`.agent/qqMemories/`，不进入主记忆系统），复用系统的 `buildMemoryExtraction` / `parseMemoryExtraction` 压缩逻辑自动提炼保存，仅在 Coda 或群聊中问到“某某群说了什么”时按需读取。
+- 收到群聊（`group`）图片附件时，自动在后台静默下载并分析分类：仅当完全确认为表情包时保存到绑定 Coda 专属目录的 `表情包/` 文件夹，常规图与无法归类的图片保存到 `tmp/` 缓存文件夹（24 小时滚动自动清理）。通过 QQ 连接触发的被@回复与主动回复在独立后台会话（`.agent/sessions/qq/`）中执行，聊天正文不进入 Coda 主会话上下文，触发对话时在绑定的 Coda 主会话内追加一条工具调用同款提示条；插件可单独设置 `modelId` 指定在 QQ 内使用的文本模型（留空跟随绑定的 Coda 会话模型）；每个 QQ 群聊单独维护一份独立的记忆文件（`.agent/qqMemories/`，不进入主记忆系统），复用系统的 `buildMemoryExtraction` / `parseMemoryExtraction` 压缩逻辑自动提炼保存，仅在 Coda 或群聊中问到“某某群说了什么”时按需读取。
 - 附件下载强制校验协议、禁止 URL 凭据与重定向，并阻断私网与回环 SSRF 地址；出站消息默认开启敏感信息脱敏及 45 秒同会话同内容防复读保护。
 - 连接安全：只认 `ownerOpenid` 对应的账号为主人（与入站消息的发送者 openid 比对），其他人的消息在 Coda 里只能聊天（见 `docs/botMode.md`「权限」）。在 Coda 的自动与每次询问模式下，`connect` 带 `appId`、`appSecret`、`ownerOpenid` 或 `sandbox`，以及 `startQr` 重新扫码绑定，都要主人授权。清空 `ownerOpenid` 即撤销主人：配置里已有 `appId` 时不再从备份凭据补回旧主人，保存设置后的自动连接会同步改掉备份凭据里的主人；配置为空（如重装后）才整体从备份恢复。
 - 插件 `dispose()` 在禁用、卸载或重置时自动停止扫码轮询并关闭 WebSocket 网关连接。群聊、单聊及频道中的外部消息均视为外部不可信数据，不得作为主人授权依据。

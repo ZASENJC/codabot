@@ -338,7 +338,7 @@ function registerQqOfficialInboundBridge() {
       }
     }
     if (lastError) {
-      console.error(`${pluginLabel}自动回复生成失败：`, lastError);
+      console.error(`${pluginLabel}回复生成失败：`, lastError);
     }
   };
 

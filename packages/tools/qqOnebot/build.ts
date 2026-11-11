@@ -2,6 +2,7 @@ import { createToolConfig } from "@coda/tools-scaffold";
 
 await createToolConfig({
   name: "qqOnebot",
+  defaultInstalled: false,
   configComponent: "src/connectionPanel.vue",
   components: { qqOnebot: "src/onebotCard.vue" },
   displayName: "QQ三方连接器",
@@ -67,10 +68,10 @@ await createToolConfig({
     {
       type: "inputNumber",
       field: "autoReplyProbability",
-      title: "自动回复概率（%）",
+      title: "被@回复概率（%）",
       value: 100,
       props: { min: 0, max: 100, step: 5 },
-      info: "收到私聊或群聊 @ 机器人消息时触发自动回复的百分比概率（0–100，设为 0 则不自动回复）。",
+      info: "收到群聊被 @ 消息时触发被@回复的百分比概率（私聊沿用此概率；0–100，设为 0 仅关闭被@与私聊回复，不影响白名单主动回复）。",
     },
     {
       type: "inputNumber",

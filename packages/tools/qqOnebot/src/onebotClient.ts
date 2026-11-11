@@ -634,18 +634,19 @@ export class OnebotConnectionManager {
   private enqueueOnebotAutoReply(item: ParsedMessageItem, trigger: AutoReplyTrigger, beforeReply?: Promise<void>): void {
     const handler = getOnebotInboundHandler();
     if (!handler) return;
+    const queuedGeneration = this.generation;
     const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
     const next = prev
       .then(async () => {
         if (beforeReply) await beforeReply.catch(() => {});
         const activeHandler = getOnebotInboundHandler();
-        if (!activeHandler || this.config.readOnly) return;
+        if (!activeHandler || this.generation !== queuedGeneration || this.config.readOnly) return;
         await activeHandler({
           item,
           trigger,
           sendReply: async (replyText: string) => {
             const trimmed = replyText.trim();
-            if (!trimmed) return;
+            if (!trimmed || this.generation !== queuedGeneration || this.config.readOnly) return;
             await this.sendMessage(
               {
                 chatType: item.chatType,
@@ -660,7 +661,7 @@ export class OnebotConnectionManager {
         });
       })
       .catch(error => {
-        console.error("处理 QQ三方连接器入站消息自动回复失败：", error);
+        console.error("处理 QQ三方连接器入站消息回复失败：", error);
       });
     this.replyQueues.set(item.chatKey, next);
   }
@@ -699,6 +700,7 @@ export class OnebotConnectionManager {
   }
 
   async waitForConnection(maxWaitMs = 12_000, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     this.ensureStarted();
     if (this.config.mode === "reverse" && !this.config.accessToken.trim()) throw new Error(reverseTokenRequired);
     const deadline = Date.now() + maxWaitMs;
@@ -706,6 +708,7 @@ export class OnebotConnectionManager {
       signal?.throwIfAborted();
       await new Promise(resolve => setTimeout(resolve, 350));
     }
+    signal?.throwIfAborted();
     if (!this.activeSocket) {
       throw new Error(diagnoseOutage(new Error(this.lastError || "ECONNREFUSED"), this.config));
     }

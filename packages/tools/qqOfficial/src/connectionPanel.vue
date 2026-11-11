@@ -72,7 +72,7 @@
         </el-select>
         <p v-if="modelsHint" class="modelHint">{{ modelsHint }}</p>
       </el-form-item>
-      <el-form-item label="自动回复概率（%，单聊、私信或被 @ 时触发）">
+      <el-form-item label="被@回复概率（%，群/子频道被 @ 时触发，单聊与私信沿用）">
         <el-input-number :modelValue="draft.autoReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('autoReplyProbability', $event)" />
       </el-form-item>
       <el-form-item label="主动回复概率（%，白名单群/子频道未 @ 时触发）">

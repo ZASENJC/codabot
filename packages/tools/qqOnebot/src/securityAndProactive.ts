@@ -1,6 +1,6 @@
 import type { AutoReplyTrigger, NormalizedForwardNode, OnebotSegment, ParsedImageAttachment, QqReplyPolicy } from "./onebotTypes";
 
-// 私聊或被 @ 时按自动回复概率抽样；未 @ 的群消息只有群号在白名单内才按主动回复概率抽样。
+// 群聊被 @ 时（私聊沿用）按被@回复概率抽样；未 @ 的群消息只有群号在白名单内才按主动回复概率抽样。
 export function decideAutoReply(policy: QqReplyPolicy, message: { chatType: "private" | "group"; targetId: string; mentionedBot: boolean }): AutoReplyTrigger | undefined {
   if (message.chatType === "private" || message.mentionedBot) {
     return Math.random() * 100 < policy.autoReplyProbability ? "mention" : undefined;

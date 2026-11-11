@@ -248,19 +248,32 @@ export class OfficialQrAuthSession {
   private qrDataUrl = "";
   private createdAt = 0;
   private inFlightPoll: Promise<QrPollOutcome> | null = null;
+  private sessionSeq = 0;
+  private sessionController = new AbortController();
 
   async start(signal?: AbortSignal): Promise<{ qrDataUrl: string; authUrl: string }> {
+    signal?.throwIfAborted();
+    this.stop();
+    const seq = this.sessionSeq;
+    const sessionSignal = this.sessionController.signal;
+    const activeSignal = signal
+      ? AbortSignal.any([signal, sessionSignal, AbortSignal.timeout(10_000)])
+      : AbortSignal.any([sessionSignal, AbortSignal.timeout(10_000)]);
     const key = randomBytes(32).toString("base64");
     const response = await fetch(`${bindHost}/lite/create_bind_task`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ key }),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+      signal: activeSignal,
     });
     if (!response.ok) {
       throw new Error(`创建 QQ 官方机器人扫码授权任务失败（HTTP ${response.status}），可改用填写 AppID + AppSecret 连接`);
     }
     const body = (await response.json()) as { retcode?: number; msg?: string; data?: { task_id?: string } };
+    activeSignal.throwIfAborted();
+    if (seq !== this.sessionSeq) {
+      throw new Error("扫码授权任务已取消或已刷新");
+    }
     if (body.retcode !== 0 || !body.data?.task_id) {
       throw new Error(`创建扫码授权任务失败：${body.msg || "未返回 task_id"}，可改用填写 AppID + AppSecret 连接`);
     }
@@ -274,6 +287,9 @@ export class OfficialQrAuthSession {
   }
 
   stop(): void {
+    this.sessionSeq += 1;
+    this.sessionController.abort(new Error("扫码授权任务已停止"));
+    this.sessionController = new AbortController();
     this.taskId = "";
     this.key = "";
     this.authUrl = "";
@@ -287,20 +303,39 @@ export class OfficialQrAuthSession {
   }
 
   async poll(signal?: AbortSignal): Promise<QrPollOutcome> {
-    if (this.inFlightPoll) return this.inFlightPoll;
-    const task = this.pollOnce(signal).finally(() => {
-      if (this.inFlightPoll === task) this.inFlightPoll = null;
-    });
-    this.inFlightPoll = task;
-    return task;
+    signal?.throwIfAborted();
+    if (!this.inFlightPoll) {
+      const sessionSignal = this.sessionController.signal;
+      const task = this.pollOnce(sessionSignal).finally(() => {
+        if (this.inFlightPoll === task) this.inFlightPoll = null;
+      });
+      this.inFlightPoll = task;
+    }
+    const currentTask = this.inFlightPoll;
+    if (!signal) return currentTask;
+    const outcome = await Promise.race([
+      currentTask,
+      new Promise<never>((_, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason instanceof Error ? signal.reason : new Error("操作已取消"));
+          return;
+        }
+        signal.addEventListener("abort", () => {
+          reject(signal.reason instanceof Error ? signal.reason : new Error("操作已取消"));
+        }, { once: true });
+      }),
+    ]);
+    signal.throwIfAborted();
+    return outcome;
   }
 
-  private async pollOnce(signal?: AbortSignal): Promise<QrPollOutcome> {
-    if (!this.taskId || !this.key) return { phase: "idle" };
+  private async pollOnce(sessionSignal: AbortSignal): Promise<QrPollOutcome> {
+    if (!this.taskId || !this.key || sessionSignal.aborted) return { phase: "idle" };
     if (Date.now() - this.createdAt > 5 * 60_000) {
       this.stop();
       return { phase: "expired", message: "二维码已过期，请点击刷新二维码" };
     }
+    const seq = this.sessionSeq;
     const currentTaskId = this.taskId;
     const currentKey = this.key;
     const currentQr = this.qrDataUrl;
@@ -310,8 +345,12 @@ export class OfficialQrAuthSession {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ task_id: currentTaskId }),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+      signal: AbortSignal.any([sessionSignal, AbortSignal.timeout(10_000)]),
     });
+    sessionSignal.throwIfAborted();
+    if (seq !== this.sessionSeq || currentTaskId !== this.taskId) {
+      return { phase: "idle" };
+    }
     if (!response.ok) {
       return { phase: "waitingScan", qrDataUrl: currentQr, authUrl: currentUrl };
     }
@@ -325,6 +364,10 @@ export class OfficialQrAuthSession {
         user_openid?: string;
       };
     };
+    sessionSignal.throwIfAborted();
+    if (seq !== this.sessionSeq || currentTaskId !== this.taskId) {
+      return { phase: "idle" };
+    }
     if (body.retcode !== 0) {
       return { phase: "waitingScan", qrDataUrl: currentQr, authUrl: currentUrl };
     }

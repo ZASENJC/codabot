@@ -157,13 +157,13 @@ await createToolConfig({
 /*! codaTool:{"schemaVersion":1,"type":"tool","apiVersion":1,"displayName":"示例工具","description":"在桌面后端执行示例操作并返回结构化结果。","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例工具\n...","name":"exampleTool","prompt":"使用 exampleTool 执行示例任务。","components":["exampleTool"],"configComponent":true,"configRules":[{"type":"input","field":"apiKey","title":"API Key","value":"","sensitive":true,"props":{"type":"password","showPassword":true}}]} */
 ```
 
-在工具包目录执行 `bun run build`，只输出 `build/tools/<name>.tool.js`。开发时在根目录执行 `bun run dev:plugins`，或以 `NODE_ENV=dev` 构建工具，才复制同步到 `data/tools/`。Pi 工具构造函数由宿主的 `context.sdk` 注入；`zod` 由 Server 共享，其余运行依赖随插件打包。单包构建保留其他工具的已有产物。
+在工具包目录执行 `bun run build`，只输出 `build/tools/<name>.tool.js`。开发时在根目录执行 `bun run dev:plugins`，或以 `NODE_ENV=dev` 构建工具，才复制同步到 `data/tools/`（若 `createToolConfig` 设置 `defaultInstalled: false`，仅在 `data/tools/<name>.tool.js` 已安装时同步更新，不会自动安装）。Pi 工具构造函数由宿主的 `context.sdk` 注入；`zod` 由 Server 共享，其余运行依赖随插件打包。单包构建保留其他工具的已有产物。
 
 `import { z } from "zod"` 无需修改：构建时将 `zod` 转为外部模块 `coda:tool-zod`，Server 在加载工具前通过 Bun 虚拟模块提供完整的 Zod 4 导出。仅共享精确的 `zod` 导入，子路径仍随工具打包。共享 Zod 只影响运行时依赖，不影响清单校验：任何工具都必须带现行格式的首行清单才能加载。
 
 新增工具后还需完成宿主登记，清单见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 第 12 节。
 
-在仓库根目录运行 `bun run build:tools` 会清空 `build/tools` 后构建全部工具，不改动 `data/tools`；`dev:desktop` 会先执行 `dev:plugins` 同步开发产物。在“设置 → 插件管理”中安装 `.tool.js`、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。桌面启动时通过 `initializeBundled` 和 `data/tools/bundled.json` 哈希同步内置工具；用户卸载工具时会写入 `<name>.removed` 标记，后续启动和更新不会自动恢复已卸载的工具。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
+在仓库根目录运行 `bun run build:tools` 会清空 `build/tools` 后构建全部工具，不改动 `data/tools`；`dev:desktop` 会先执行 `dev:plugins` 同步开发产物。在“设置 → 插件”中安装内置可选工具或本地 `.tool.js`、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。桌面启动时通过 `initializeBundled` 和 `data/tools/bundled.json` 哈希同步内置工具（登记在 `optionalBundledTools` 中的可选工具在未安装时跳过默认写入，仅在插件列表中按需安装）；用户卸载工具时会写入 `<name>.removed` 标记，后续启动和更新不会自动恢复已卸载的工具。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
 
 文件首行 `/*! codaTool:<JSON> */` 包含由 `pluginHeader("tool", metadata)` 生成的 `ToolMetadata`（含 `schemaVersion: 1`、`type: "tool"`、`apiVersion: 1`、公共清单字段与工具专属字段），随单个 `.tool.js` 文件安装和分享。服务端通过 `parseToolMetadata(source, name)` 只解析首行注释而不执行插件脚本；不提供无头部或旧版格式兼容层，缺失或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 均抛出 `PluginManifestError`（HTTP `400`），在已安装列表中通过 `loadError` 显示原因。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
 
@@ -229,7 +229,7 @@ ffmpeg.ffprobe("assets/first.mp4", (error, data) => {
 - `fishPet`：大肥鱼桌宠，提供伴侣状态联动、Token 投喂升级、互动、台词气泡、对话卡片与本地透明角色桌宠窗口（由 `initializeBundled` 的 `disabledOnFirstInstall` 在首次安装且无记录时默认写入 `fishPet.disabled`）。
 - `mediaGeneration`：媒体生成，查询已配置媒体模型并生成图片、视频、音频或操作音乐任务保存到当前工作区。
 - `qqOfficial`：QQ 官方机器人，连接 QQ 开放平台官方机器人（支持手机 QQ 扫码登录授权或填写 `AppID` + `AppSecret`），通过官方 WebSocket 网关与 API v2 收发群聊、单聊与频道消息。
-- `qqOnebot`：QQ 连接器，通过 OneBot v11 正向/反向 WebSocket 或托管扫码连接 QQ，支持收发群聊与私聊、展开合并转发、贴表情、戳一戳、保存图片及泊松主动搭话评估。
+- `qqOnebot`：QQ三方连接器（默认不自动安装，仅在插件列表中按需安装），通过 OneBot v11 正向/反向 WebSocket 或托管扫码连接 QQ，支持收发群聊与私聊、展开合并转发、贴表情、戳一戳、保存图片及泊松主动搭话评估。
 - `skillOperator`：通过 `action: list/read/create/update` 聚合技能目录与读写，支持按 `name`、`scope`、技能相对 `path` 操作正文及资料。默认同名工作区技能优先；新建默认工作区，`SKILL.md` 校验名称和描述，新建不覆盖、修改只针对已有文件。启用后由此工具按需查询目录，保留 `/skill:名称` 调用。
 - `webFetch`：读取网页，使用 Bun 原生 fetch 读取公开网页、文本与 JSON（最多 5 次重定向、2 MiB 响应正文）。
 - `webSearch`：联网搜索，默认使用免密钥的 DuckDuckGo，可配置切换 DeepSeek 或 Tavily。

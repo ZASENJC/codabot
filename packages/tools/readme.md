@@ -12,7 +12,7 @@
 | `ffmpeg` | `@coda/tool-ffmpeg` | `0.0.1` | `MIT` | FFmpeg 媒体处理工具，使用本机 FFmpeg 处理工作区音视频与图片，通过 FFprobe 查询媒体信息，并支持 `transcribeAudio` 音频转文字 | [readme.md](./ffmpeg/readme.md) |
 | `fishPet` | `@coda/tool-fish-pet` | `0.0.1` | 代码 `MIT`（角色视觉素材为社区二创非商用，不适用 `MIT`） | 大肥鱼桌宠工具，支持工作状态联动、Token 投喂升级、摸头戳脸互动、傲娇台词气泡、对话内动态桌宠卡片与本地悬浮伴侣窗口 | [readme.md](./fishPet/readme.md) |
 | `mediaGeneration` | `@coda/tool-media-generation` | `0.0.1` | `MIT` | 媒体生成工具，查询已配置的媒体模型，生成图片、视频、音频或音乐并保存到工作区 | [readme.md](./mediaGeneration/readme.md) |
-| `qqOnebot` | `@coda/tool-qq-onebot` | `0.0.1` | `MIT` | QQ三方连接器（OneBot v11）工具，支持正向/反向 WebSocket 与托管扫码连接 QQ、刷群与私聊、展开合并转发、收发图文、贴表情、戳一戳与主动搭话评估 | [readme.md](./qqOnebot/readme.md) |
+| `qqOnebot` | `@coda/tool-qq-onebot` | `0.0.1` | `MIT` | QQ三方连接器（OneBot v11）工具（默认不自动安装，仅在插件列表中按需安装），支持正向/反向 WebSocket 与托管扫码连接 QQ、刷群与私聊、展开合并转发、收发图文、贴表情、戳一戳与被@回复/主动搭话评估 | [readme.md](./qqOnebot/readme.md) |
 | `qqOfficial` | `@coda/tool-qq-official` | `0.0.1` | `MIT` | QQ 官方机器人工具，支持手机 QQ 扫码登录授权或填写 AppID + AppSecret，通过官方 WebSocket 网关与 API v2 收发 QQ 群聊、单聊与频道消息 | [readme.md](./qqOfficial/readme.md) |
 | `skillOperator` | `@coda/tool-skill-operator` | `0.0.1` | `MIT` | Skill 操作器工具，统一列出、读取、新建和修改工作区及全局技能 | [readme.md](./skillOperator/readme.md) |
 | `webFetch` | `@coda/tool-web-fetch` | `0.0.1` | `MIT` | 读取网页工具，读取公开网页、文本和 JSON，自动提取静态正文 | [readme.md](./webFetch/readme.md) |

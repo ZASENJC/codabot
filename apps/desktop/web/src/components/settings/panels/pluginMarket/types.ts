@@ -15,8 +15,10 @@ export interface Plugin {
   repository?: string;
   license?: string;
   version?: string;
+  installed?: boolean;
   enabled?: boolean;
   builtin?: boolean;
+  optional?: boolean;
   canConfigure?: boolean;
   canManage?: boolean;
   configRules?: Raw<Rule[]>;

@@ -15,7 +15,7 @@ import type {
   QqReplyPolicy,
 } from "./officialTypes";
 
-// 单聊、频道私信或被 @ 时按自动回复概率抽样；未 @ 的群或子频道消息只有会话 ID 在白名单内才按主动回复概率抽样。
+// 群/子频道被 @ 时（单聊与频道私信沿用）按被@回复概率抽样；未 @ 的群或子频道消息只有会话 ID 在白名单内才按主动回复概率抽样。
 export function decideAutoReply(policy: QqReplyPolicy, message: { targetId: string; mentionedBot: boolean }): AutoReplyTrigger | undefined {
   if (message.mentionedBot) {
     return Math.random() * 100 < policy.autoReplyProbability ? "mention" : undefined;
@@ -503,7 +503,9 @@ export class OfficialBotConnectionManager {
     signal?: AbortSignal,
     retried = false,
   ): Promise<T> {
+    signal?.throwIfAborted();
     const token = await this.getAccessToken(false, signal);
+    signal?.throwIfAborted();
     const url = `${this.apiBase()}${path}`;
     const response = await fetch(url, {
       method,
@@ -1009,7 +1011,7 @@ export class OfficialBotConnectionManager {
         });
       })
       .catch(error => {
-        console.error("处理 QQ 官方机器人入站消息自动回复失败：", error);
+        console.error("处理 QQ 官方机器人入站消息回复失败：", error);
       });
     this.replyQueues.set(item.chatKey, next);
   }
@@ -1036,12 +1038,17 @@ export class OfficialBotConnectionManager {
   }
 
   async waitForConnection(timeoutMs = 15_000, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (!this.hasCredentials()) {
       throw new Error("尚未配置 QQ 官方机器人凭据，请在插件设置中扫码授权或填写 AppID 与 AppSecret");
     }
     if (this.live && this.ws?.readyState === WebSocket.OPEN) return;
     this.ensureStarted();
     await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason instanceof Error ? signal.reason : new Error("操作已取消"));
+        return;
+      }
       const timer = setTimeout(() => {
         this.readyWaiters.delete(waiter);
         reject(new Error(this.lastError || "等待 QQ 官方机器人网关连接超时"));

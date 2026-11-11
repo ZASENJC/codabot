@@ -66,10 +66,10 @@ await createToolConfig({
     {
       type: "inputNumber",
       field: "autoReplyProbability",
-      title: "自动回复概率（%）",
+      title: "被@回复概率（%）",
       value: 100,
       props: { min: 0, max: 100, step: 5 },
-      info: "收到单聊、频道私信或被 @ 的群/子频道消息时触发自动回复的百分比概率（0–100，设为 0 则不自动回复）。",
+      info: "收到群聊/子频道被 @ 消息时触发被@回复的百分比概率（单聊与频道私信沿用此概率；0–100，设为 0 仅关闭被@与单聊私信回复，不影响白名单主动回复）。",
     },
     {
       type: "inputNumber",
