@@ -17,6 +17,7 @@ import { verifyAdminActor } from "@/utils/sso/adminActor";
 import { readRelayRoute } from "@/utils/sso/relayRoute";
 import { readSiteGroups } from "@/utils/sso/adminSiteGroups";
 import { readAdminUsage } from "@/utils/sso/adminUsageView";
+import { providerViewOf, readRechargeOptions, readStoredProviderConfig } from "@/utils/sso/payConfig";
 
 // 管理后台各模块的只读查询。
 export function createAdminRead(ctx: AdminContext) {
@@ -474,24 +475,20 @@ export function createAdminRead(ctx: AdminContext) {
         return { ...(await readRelayRoute(sql)), workerOrigin: rows[0]?.value?.workerOrigin ?? "" };
       }
 
-      case "payment": {
-        const cfg = await payments.readConfig();
-        return cfg
-          ? {
-              configured: true,
-              enabled: cfg.enabled,
-              gatewayOrigin: cfg.gatewayOrigin,
-              pid: cfg.pid,
-              keyLast4: cfg.keyLast4,
-            }
-          : {
-              configured: false,
-              enabled: false,
-              gatewayOrigin: "",
-              pid: "",
-              keyLast4: "",
-            };
-      }
+      case "payment":
+        return { ...providerViewOf("ezpay", await readStoredProviderConfig(sql, "ezpay")), notifyUrl: payments.notifyUrls.ezpay };
+
+      case "payAlipay":
+        return { ...providerViewOf("alipay", await readStoredProviderConfig(sql, "alipay")), notifyUrl: payments.notifyUrls.alipay };
+
+      case "payWechat":
+        return { ...providerViewOf("wechatPay", await readStoredProviderConfig(sql, "wechatPay")), notifyUrl: payments.notifyUrls.wechatPay };
+
+      case "payStripe":
+        return { ...providerViewOf("stripe", await readStoredProviderConfig(sql, "stripe")), notifyUrl: payments.notifyUrls.stripe };
+
+      case "rechargeOptions":
+        return readRechargeOptions(sql);
 
       case "clients": {
         const rows = await sql`
@@ -541,7 +538,7 @@ export function createAdminRead(ctx: AdminContext) {
         const rows = (query.userId && query.state
           ? await sql`
               SELECT "id", "userId", "packageId", "amountCents"::text AS "amountCents",
-                     "points"::text AS "points", "payType", "state", "channelTradeNo",
+                     "points"::text AS "points", "payType", "provider", "state", "channelTradeNo",
                      "gatewayOrigin", "pid", "expiresAt", "paidAt", "createdAt", "updatedAt"
               FROM "orders"
               WHERE "userId" = ${query.userId}::uuid AND "state" = ${query.state}
@@ -551,7 +548,7 @@ export function createAdminRead(ctx: AdminContext) {
           : query.userId
             ? await sql`
                 SELECT "id", "userId", "packageId", "amountCents"::text AS "amountCents",
-                       "points"::text AS "points", "payType", "state", "channelTradeNo",
+                       "points"::text AS "points", "payType", "provider", "state", "channelTradeNo",
                        "gatewayOrigin", "pid", "expiresAt", "paidAt", "createdAt", "updatedAt"
                 FROM "orders"
                 WHERE "userId" = ${query.userId}::uuid
@@ -561,7 +558,7 @@ export function createAdminRead(ctx: AdminContext) {
             : query.state
               ? await sql`
                   SELECT "id", "userId", "packageId", "amountCents"::text AS "amountCents",
-                         "points"::text AS "points", "payType", "state", "channelTradeNo",
+                         "points"::text AS "points", "payType", "provider", "state", "channelTradeNo",
                          "gatewayOrigin", "pid", "expiresAt", "paidAt", "createdAt", "updatedAt"
                   FROM "orders"
                   WHERE "state" = ${query.state}
@@ -570,7 +567,7 @@ export function createAdminRead(ctx: AdminContext) {
                 `
               : await sql`
                   SELECT "id", "userId", "packageId", "amountCents"::text AS "amountCents",
-                         "points"::text AS "points", "payType", "state", "channelTradeNo",
+                         "points"::text AS "points", "payType", "provider", "state", "channelTradeNo",
                          "gatewayOrigin", "pid", "expiresAt", "paidAt", "createdAt", "updatedAt"
                   FROM "orders"
                   ORDER BY "createdAt" DESC, "id" DESC
@@ -582,6 +579,7 @@ export function createAdminRead(ctx: AdminContext) {
           amountCents: string;
           points: string;
           payType: string;
+          provider: string;
           state: string;
           channelTradeNo: string | null;
           gatewayOrigin: string | null;
@@ -599,6 +597,7 @@ export function createAdminRead(ctx: AdminContext) {
             amountCents: String(r.amountCents),
             points: String(r.points),
             payType: r.payType,
+            provider: r.provider,
             state: r.state,
             channelTradeNo: r.channelTradeNo,
             gatewayOrigin: r.gatewayOrigin,

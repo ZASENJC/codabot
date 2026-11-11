@@ -13,6 +13,7 @@ import { createAdminRead } from "@/utils/sso/adminRead";
 import { createAdminSaveAccounts } from "@/utils/sso/adminSaveAccounts";
 import { createAdminSaveChannels } from "@/utils/sso/adminSaveChannels";
 import { createAdminSaveSettings } from "@/utils/sso/adminSaveSettings";
+import { createAdminSavePayments } from "@/utils/sso/adminSavePayments";
 import { lockAdminWrite } from "@/utils/sso/adminSyncShared";
 import { saveSiteGroup } from "@/utils/sso/adminSiteGroups";
 
@@ -50,6 +51,7 @@ export function createSsoAdmin({
     saveChannels,
   } = createAdminSaveChannels(ctx, pricingSync);
   const { saveMail, saveTurnstile, saveRegistration, saveRelay, savePayment, saveClients } = createAdminSaveSettings(ctx);
+  const { saveRechargeOptions, saveAlipay, saveWechatPay, saveStripe } = createAdminSavePayments(database);
 
   async function save(
     session: SsoAuthenticatedSession,
@@ -121,6 +123,10 @@ export function createSsoAdmin({
         case "registration": return saveRegistration(tx, input);
         case "relay": return saveRelay(tx, input);
         case "payment": return savePayment(tx, input);
+        case "rechargeOptions": return saveRechargeOptions(tx, input);
+        case "payAlipay": return saveAlipay(tx, input);
+        case "payWechat": return saveWechatPay(tx, input);
+        case "payStripe": return saveStripe(tx, input);
         case "clients": return saveClients(tx, { ...input, preParsedClient });
       }
     });

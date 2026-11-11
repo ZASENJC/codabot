@@ -1,19 +1,6 @@
 import { Router } from "express";
 import u from "@/utils";
 
-function extractFlatParams(source: unknown): Record<string, string> | null {
-  if (!source || typeof source !== "object" || Array.isArray(source)) return null;
-  const entries = Object.entries(source as Record<string, unknown>);
-  if (entries.length === 0 || entries.length > 30) return null;
-  const out: Record<string, string> = {};
-  for (const [key, value] of entries) {
-    if (typeof key !== "string" || key.length === 0 || key.length > 64) return null;
-    if (typeof value !== "string" || value.length > 1024) return null;
-    out[key] = value;
-  }
-  return out;
-}
-
 function extractCandidateOrderId(source: unknown): unknown {
   if (!source || typeof source !== "object" || Array.isArray(source)) return undefined;
   return (source as Record<string, unknown>).out_trade_no;
@@ -38,7 +25,7 @@ export default Router().get("/", async (req, res) => {
     res.status(400).type("text/plain").send("fail");
     return;
   }
-  const params = extractFlatParams(req.query);
+  const params = u.sso.flatParams(req.query);
   if (!params) {
     await runtime.payments.auditRejectedNotification({
       ip,

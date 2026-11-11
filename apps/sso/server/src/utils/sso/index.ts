@@ -89,6 +89,9 @@ export async function initialize(app: Application, env = process.env) {
       "GET /music/public",
       "GET /pay/ezpay/notify",
       "POST /pay/ezpay/notify",
+      "POST /pay/alipay/notify",
+      "POST /pay/wechat/notify",
+      "POST /pay/stripe/webhook",
     ]);
 
     const isCookieOnlyPath = (lowerPath: string) =>
@@ -118,7 +121,7 @@ export async function initialize(app: Application, env = process.env) {
           const ip = normalizeClientIp(req.ip);
           const lowerPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
           const key = `${req.method} ${lowerPath}`;
-          if (lowerPath === "/pay/ezpay/notify") {
+          if (isPayNotifyPath(lowerPath)) {
             limiters.payNotify.hit(ip, rateQuotas.payNotifyPerIp);
             next();
             return;
@@ -274,6 +277,32 @@ export async function initialize(app: Application, env = process.env) {
 }
 
 export type SsoRuntime = Awaited<ReturnType<typeof initialize>>;
+
+// 支付渠道的异步通知与 Webhook 地址：不校验页面来源，按 IP 单独限流，由各自的签名验签。
+export const payNotifyPaths = ["/pay/ezpay/notify", "/pay/alipay/notify", "/pay/wechat/notify", "/pay/stripe/webhook"] as const;
+
+export function isPayNotifyPath(lowerPath: string): boolean {
+  return (payNotifyPaths as readonly string[]).includes(lowerPath);
+}
+
+// 表单通知只接受扁平的字符串参数，避免嵌套对象或超长字段进入验签。
+export function flatParams(source: unknown): Record<string, string> | null {
+  if (!source || typeof source !== "object" || Array.isArray(source)) return null;
+  const entries = Object.entries(source as Record<string, unknown>);
+  if (entries.length === 0 || entries.length > 60) return null;
+  const out: Record<string, string> = {};
+  for (const [key, value] of entries) {
+    if (key.length === 0 || key.length > 64) return null;
+    if (typeof value !== "string" || value.length > 4096) return null;
+    out[key] = value;
+  }
+  return out;
+}
+
+// 微信支付与 Stripe 按原始报文验签，app.ts 对这两个地址以 Buffer 读取请求体。
+export function rawBodyText(req: Request): string | null {
+  return Buffer.isBuffer(req.body) && req.body.length > 0 ? req.body.toString("utf8") : null;
+}
 
 export function runtime(req: Request): SsoRuntime {
   const value = req.app.locals.ssoRuntime as SsoRuntime | undefined;

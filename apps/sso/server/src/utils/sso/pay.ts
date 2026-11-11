@@ -1,31 +1,28 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { readResponseTextLimited } from "@coda/identity/oidc";
 import { quotaPerPoint } from "@coda/billing";
 import type { SsoDatabase } from "@/utils/sso/database";
-import { assertHttpsOrLoopbackOrigin, createSafeOutboundFetch } from "@/utils/sso/database";
+import { assertHttpsOrLoopbackOrigin } from "@/utils/sso/database";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
+import {
+  isProviderEnabled,
+  providerLabels,
+  readPointsRules,
+  readRechargeOptions,
+  readStoredProviderConfig,
+  resolveActiveProvider,
+  unsealProviderSnapshot,
+  type ProviderSnapshots,
+} from "@/utils/sso/payConfig";
+import { buildEzpayCheckout, ezpayReport, ezpaySummary, queryEzpayOrder, verifyEzpayMd5Sign } from "@/utils/sso/payEzpay";
+import { alipayNotifySummary, buildAlipayCheckout, queryAlipayOrder, verifyAlipayNotify } from "@/utils/sso/payAlipay";
+import { createWechatNativeOrder, queryWechatOrder, readWechatNotify } from "@/utils/sso/payWechat";
+import { createStripeCheckout, queryStripeSession, readStripeEvent, stripeSessionLifetimeMs } from "@/utils/sso/payStripe";
+import { maxSupportedAmountCents, type CheckoutResult, type PayProvider, type PayType, type QueryResult, type TradeReport } from "@/utils/sso/payShared";
 
-export type EzpayMerchantSnapshot = {
-  gatewayOrigin: string;
-  pid: string;
-  merchantKey: string;
-};
-
-type StoredEzpayConfig = {
-  enabled: boolean;
-  gatewayOrigin: string;
-  pid: string;
-  keyLast4: string;
-  sealedMerchant: string;
-};
-
-export type PublicEzpayConfig = {
-  enabled: boolean;
-  gatewayOrigin: string;
-  pid: string;
-  keyLast4: string;
-};
+export { computeEzpayMd5Sign, verifyEzpayMd5Sign } from "@/utils/sso/payEzpay";
+export { formatAmountCentsToYuan, parseYuanToAmountCents } from "@/utils/sso/payShared";
+export type { EzpaySnapshot as EzpayMerchantSnapshot } from "@/utils/sso/payConfig";
 
 export type RechargePackageView = {
   id: string;
@@ -38,13 +35,26 @@ export type RechargePackageView = {
   expiryDays: number | null;
 };
 
+export type PayMethodView = { payType: PayType; provider: PayProvider; checkout: "redirect" | "qrCode" };
+
+export type RechargeOptionsView = {
+  methods: PayMethodView[];
+  pointsPerYuan: string;
+  expiryDays: number | null;
+  presetYuan: number[];
+  customEnabled: boolean;
+  customMinYuan: number;
+  customMaxYuan: number;
+};
+
 export type SsoOrderView = {
   id: string;
   packageId: string | null;
   amountCents: string;
   points: string;
   expiryDays: number | null;
-  payType: "alipay" | "wxpay";
+  payType: PayType;
+  provider: PayProvider;
   state: "pending" | "paid" | "expired" | "disputed";
   channelTradeNo: string | null;
   expiresAt: string;
@@ -52,82 +62,51 @@ export type SsoOrderView = {
   createdAt: string;
 };
 
-const ezpayConfigAad = "ssoConfig:payEzpay:merchant";
+export type SsoCheckout = { order: SsoOrderView; checkoutUrl: string; checkoutKind: "redirect" | "qrCode" };
+
 const orderExpiryMs = 5 * 60 * 1000;
+// 官方渠道在渠道侧按订单过期时间关单；本地再多等一段时间才把未付订单标为过期，避免边缘付款的通知晚到。
+const officialExpiryGraceMs = 2 * 60 * 1000;
+// 渠道下单的创建期限：远长于出站请求的 15 秒超时。超过期限仍没有收银台地址的订单视为创建中断，可以安全作废并释放请求键。
+const creationDeadlineMs = 60 * 1000;
 const reconcileIntervalMs = 60 * 1000;
 const reconcileMinAgeSeconds = 30;
 const reconcileBatchSize = 25;
 const maxPendingOrdersPerUser = 5;
-const maxSupportedAmountCents = 99999999999999n;
 const maxPostgresBigInt = 9223372036854775807n;
 
-const pidSchema = z.string().trim().regex(/^[0-9]{1,32}$/, "商户号 pid 格式无效");
-const merchantKeySchema = z.string().min(8, "商户密钥长度不能少于 8 位").max(256, "商户密钥长度过长").refine(v => v === v.trim(), "商户密钥首尾不能包含空白字符");
-const payTypeSchema = z.enum(["alipay", "wxpay"]);
+const payTypeSchema = z.enum(["alipay", "wxpay", "stripe"]);
 const orderIdSchema = z.string().regex(/^[0-9a-f]{32}$/, "订单号格式无效");
 const requestIdSchema = z.string().trim().uuid("requestId 必须是合法的 UUID").transform(v => v.toLowerCase());
 const packageIdSchema = z.string().trim().uuid("套餐 ID 必须是合法的 UUID").transform(v => v.toLowerCase());
-const tradeNoSchema = z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/);
+const tradeNoSchema = z.string().trim().min(1).max(128).regex(/^[\w.:-]+$/);
 
-const ezpayOrderQuerySchema = z.object({
-  code: z.union([z.number(), z.string()]).transform(v => Number(v)),
-  msg: z.string().optional(),
-  trade_no: z.string().min(1).max(128).optional(),
-  out_trade_no: z.string().min(1).max(64).optional(),
-  type: z.string().min(1).max(32).optional(),
-  pid: z.union([z.string(), z.number()]).transform(v => String(v)).optional(),
-  money: z.string().max(32).optional(),
-  status: z.union([z.number(), z.string()]).transform(v => Number(v)).optional(),
-});
+const orderColumns = `"id", "packageId", "amountCents"::text AS "amountCents", "points"::text AS "points",
+  "expiryDays", "payType", "provider", "state", "channelTradeNo", "expiresAt", "paidAt", "createdAt"`;
 
-export function formatAmountCentsToYuan(amountCents: bigint): string {
-  if (amountCents <= 0n || amountCents > maxSupportedAmountCents) {
-    throw Object.assign(new Error("订单金额超出支持范围"), { status: 400 });
-  }
-  const whole = amountCents / 100n;
-  const frac = amountCents % 100n;
-  return `${whole.toString()}.${frac.toString().padStart(2, "0")}`;
+type OrderRow = {
+  id: string;
+  packageId: string | null;
+  amountCents: string;
+  points: string;
+  expiryDays: number | null;
+  payType: string;
+  provider: string;
+  state: string;
+  channelTradeNo: string | null;
+  expiresAt: Date;
+  paidAt: Date | null;
+  createdAt: Date;
+};
+
+export type CreateOrderInput = { payType: PayType; requestId: string; packageId?: string; amountYuan?: number };
+
+function checkoutKindOf(provider: PayProvider): "redirect" | "qrCode" {
+  return provider === "wechatPay" ? "qrCode" : "redirect";
 }
 
-export function parseYuanToAmountCents(raw: string): bigint | null {
-  const trimmed = raw.trim();
-  const match = /^([0-9]{1,12})(?:\.([0-9]{1,2}))?$/.exec(trimmed);
-  if (!match) return null;
-  const whole = BigInt(match[1]);
-  const fracText = (match[2] ?? "").padEnd(2, "0");
-  const frac = BigInt(fracText);
-  const cents = whole * 100n + frac;
-  return cents > 0n && cents <= maxSupportedAmountCents ? cents : null;
-}
-
-export function computeEzpayMd5Sign(params: Record<string, string>, merchantKey: string): string {
-  const pairs = Object.keys(params)
-    .filter(key => key !== "sign" && key !== "sign_type" && params[key] !== undefined && params[key] !== "")
-    .sort()
-    .map(key => `${key}=${params[key]}`);
-  const preSign = `${pairs.join("&")}${merchantKey}`;
-  return createHash("md5").update(preSign, "utf8").digest("hex");
-}
-
-export function verifyEzpayMd5Sign(params: Record<string, string>, merchantKey: string): boolean {
-  const provided = (params.sign ?? "").trim().toLowerCase();
-  if (!/^[0-9a-f]{32}$/.test(provided)) return false;
-  const expected = computeEzpayMd5Sign(params, merchantKey).toLowerCase();
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-function sanitizeNotificationSummary(params: Record<string, string>): Record<string, string> {
-  const allowedKeys = ["pid", "trade_no", "out_trade_no", "type", "name", "money", "trade_status", "sign_type"];
-  const summary: Record<string, string> = {};
-  for (const key of allowedKeys) {
-    const val = params[key];
-    if (typeof val === "string" && val.length <= 256) {
-      summary[key] = val;
-    }
-  }
-  return summary;
+function graceMsOf(provider: string): number {
+  return provider === "ezpay" ? 0 : officialExpiryGraceMs;
 }
 
 export function createSsoPayments({
@@ -140,7 +119,12 @@ export function createSsoPayments({
   customFetch?: typeof fetch;
 }) {
   const originUrl = assertHttpsOrLoopbackOrigin(ssoOrigin, "CODA_SSO_ORIGIN");
-  const notifyUrl = `${originUrl.origin}/api/sso/pay/ezpay/notify`;
+  const notifyUrls: Record<PayProvider, string> = {
+    ezpay: `${originUrl.origin}/api/sso/pay/ezpay/notify`,
+    alipay: `${originUrl.origin}/api/sso/pay/alipay/notify`,
+    wechatPay: `${originUrl.origin}/api/sso/pay/wechat/notify`,
+    stripe: `${originUrl.origin}/api/sso/pay/stripe/webhook`,
+  };
   let activeReconcilePromise: Promise<unknown> | null = null;
   let stopped = false;
 
@@ -148,194 +132,71 @@ export function createSsoPayments({
     return `orderMerchant:${orderId}:${userId}`;
   }
 
-  async function readStoredConfig(
-    sqlOrTx: SsoDatabase["sql"] = database.sql,
-    lockForUpdate = false,
-  ): Promise<StoredEzpayConfig | null> {
-    const rows = (lockForUpdate
-      ? await sqlOrTx`
-          SELECT "value" FROM "ssoConfig" WHERE "key" = 'payEzpay' FOR UPDATE
-        `
-      : await sqlOrTx`
-          SELECT "value" FROM "ssoConfig" WHERE "key" = 'payEzpay'
-        `) as { value: StoredEzpayConfig }[];
-    return rows[0]?.value ?? null;
+  // 支付宝、微信支付优先走已启用的官方接口，否则回落到已启用的 EZpay；Stripe 只有官方接口。
+  async function resolveProviderFor(sql: SsoDatabase["sql"], payType: PayType): Promise<PayProvider | null> {
+    if (payType === "stripe") return (await isProviderEnabled(sql, "stripe")) ? "stripe" : null;
+    const official: PayProvider = payType === "alipay" ? "alipay" : "wechatPay";
+    if (await isProviderEnabled(sql, official)) return official;
+    return (await isProviderEnabled(sql, "ezpay")) ? "ezpay" : null;
   }
 
-  async function readConfig(): Promise<PublicEzpayConfig | null> {
-    const stored = await readStoredConfig();
-    if (!stored) return null;
+  async function listPayMethods(sql: SsoDatabase["sql"] = database.sql): Promise<PayMethodView[]> {
+    const methods: PayMethodView[] = [];
+    for (const payType of ["alipay", "wxpay", "stripe"] as const) {
+      const provider = await resolveProviderFor(sql, payType);
+      if (provider) methods.push({ payType, provider, checkout: checkoutKindOf(provider) });
+    }
+    return methods;
+  }
+
+  async function readOptions(): Promise<RechargeOptionsView> {
+    const [methods, rules, options] = await Promise.all([listPayMethods(), readPointsRules(database.sql), readRechargeOptions(database.sql)]);
     return {
-      enabled: Boolean(stored.enabled),
-      gatewayOrigin: stored.gatewayOrigin,
-      pid: stored.pid,
-      keyLast4: stored.keyLast4,
+      methods,
+      pointsPerYuan: rules.pointsPerYuan.toString(),
+      expiryDays: rules.expiryDays,
+      presetYuan: options.presetYuan,
+      customEnabled: options.customEnabled,
+      customMinYuan: options.customMinYuan,
+      customMaxYuan: options.customMaxYuan,
     };
-  }
-
-  async function resolveActiveMerchant(
-    sqlOrTx: SsoDatabase["sql"] = database.sql,
-  ): Promise<{ enabled: boolean; snapshot: EzpayMerchantSnapshot }> {
-    const stored = await readStoredConfig(sqlOrTx);
-    if (!stored || !stored.enabled) {
-      throw Object.assign(new Error("在线充值暂未开放，请联系管理员"), { status: 503 });
-    }
-    const snapshot = database.unseal<EzpayMerchantSnapshot>(stored.sealedMerchant, ezpayConfigAad);
-    const validatedOrigin = assertHttpsOrLoopbackOrigin(snapshot.gatewayOrigin, "EZpay 网关地址").origin;
-    const validatedPid = pidSchema.parse(snapshot.pid);
-    const validatedKey = merchantKeySchema.parse(snapshot.merchantKey);
-    return {
-      enabled: stored.enabled,
-      snapshot: {
-        gatewayOrigin: validatedOrigin,
-        pid: validatedPid,
-        merchantKey: validatedKey,
-      },
-    };
-  }
-
-  async function saveConfig({
-    gatewayOrigin,
-    pid,
-    merchantKey,
-    enabled = true,
-  }: {
-    gatewayOrigin: string;
-    pid: string;
-    merchantKey?: string;
-    enabled?: boolean;
-  }): Promise<PublicEzpayConfig> {
-    const validatedOrigin = assertHttpsOrLoopbackOrigin(gatewayOrigin.trim(), "EZpay 网关地址").origin;
-    const validatedPid = pidSchema.parse(pid);
-
-    return database.sql.begin(async tx => {
-      await tx`SELECT pg_advisory_xact_lock(hashtext('ssoConfig:payEzpay'))`;
-      const existing = await readStoredConfig(tx, true);
-
-      let resolvedKey: string;
-      if (merchantKey !== undefined && merchantKey !== "") {
-        resolvedKey = merchantKeySchema.parse(merchantKey);
-      } else if (existing?.sealedMerchant) {
-        const prev = database.unseal<EzpayMerchantSnapshot>(existing.sealedMerchant, ezpayConfigAad);
-        const prevOrigin = assertHttpsOrLoopbackOrigin(prev.gatewayOrigin, "EZpay 网关地址").origin;
-        const prevPid = pidSchema.parse(prev.pid);
-        if (prevOrigin !== validatedOrigin || prevPid !== validatedPid) {
-          throw Object.assign(new Error("修改网关地址或商户号 pid 时必须重新提供商户密钥"), { status: 400 });
-        }
-        resolvedKey = merchantKeySchema.parse(prev.merchantKey);
-      } else {
-        throw Object.assign(new Error("首次配置 EZpay 商户必须提供商户密钥"), { status: 400 });
-      }
-
-      const snapshot: EzpayMerchantSnapshot = {
-        gatewayOrigin: validatedOrigin,
-        pid: validatedPid,
-        merchantKey: resolvedKey,
-      };
-      const value: StoredEzpayConfig = {
-        enabled: Boolean(enabled),
-        gatewayOrigin: validatedOrigin,
-        pid: validatedPid,
-        keyLast4: resolvedKey.slice(-4),
-        sealedMerchant: database.seal(snapshot, ezpayConfigAad),
-      };
-
-      await tx`
-        INSERT INTO "ssoConfig" ("key", "value", "updatedAt")
-        VALUES ('payEzpay', ${value}::jsonb, now())
-        ON CONFLICT ("key") DO UPDATE SET
-          "value" = EXCLUDED."value",
-          "updatedAt" = now()
-      `;
-
-      return {
-        enabled: value.enabled,
-        gatewayOrigin: value.gatewayOrigin,
-        pid: value.pid,
-        keyLast4: value.keyLast4,
-      };
-    });
-  }
-
-  async function readCurrentExpiryDays(
-    sqlOrTx: SsoDatabase["sql"] = database.sql,
-  ): Promise<number | null> {
-    const rows = await sqlOrTx`
-      SELECT "value" FROM "ssoConfig" WHERE "key" = 'points'
-    ` as { value: { expiryDays?: unknown } }[];
-    const raw = rows[0]?.value?.expiryDays;
-    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 3650) {
-      return raw;
-    }
-    if (typeof raw === "string" && /^[0-9]+$/.test(raw)) {
-      const parsed = Number(raw);
-      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 3650) {
-        return parsed;
-      }
-    }
-    return null;
   }
 
   async function listPackages(): Promise<RechargePackageView[]> {
-    const [rows, expiryDays] = await Promise.all([
+    const [rows, rules] = await Promise.all([
       database.sql`
         SELECT "id", "name", "amountCents"::text AS "amountCents", "points"::text AS "points",
                "bonusPoints"::text AS "bonusPoints", "sortOrder"
         FROM "rechargePackages"
         WHERE "enabled" = true
         ORDER BY "sortOrder" ASC, "amountCents" ASC, "id" ASC
-      ` as Promise<{
-        id: string;
-        name: string;
-        amountCents: string;
-        points: string;
-        bonusPoints: string;
-        sortOrder: number;
-      }[]>,
-      readCurrentExpiryDays(database.sql),
+      ` as Promise<{ id: string; name: string; amountCents: string; points: string; bonusPoints: string; sortOrder: number }[]>,
+      readPointsRules(database.sql),
     ]);
-    return rows.map(row => {
-      const basePoints = BigInt(row.points);
-      const bonusPoints = BigInt(row.bonusPoints);
-      return {
-        id: row.id,
-        name: row.name,
-        amountCents: row.amountCents,
-        points: row.points,
-        bonusPoints: row.bonusPoints,
-        totalPoints: (basePoints + bonusPoints).toString(),
-        sortOrder: Number(row.sortOrder),
-        expiryDays,
-      };
-    });
+    return rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      amountCents: row.amountCents,
+      points: row.points,
+      bonusPoints: row.bonusPoints,
+      totalPoints: (BigInt(row.points) + BigInt(row.bonusPoints)).toString(),
+      sortOrder: Number(row.sortOrder),
+      expiryDays: rules.expiryDays,
+    }));
   }
 
-  function mapOrderView(row: {
-    id: string;
-    packageId: string | null;
-    amountCents: string;
-    points: string;
-    expiryDays?: number | null;
-    payType: string;
-    state: string;
-    channelTradeNo: string | null;
-    expiresAt: Date;
-    paidAt: Date | null;
-    createdAt: Date;
-  }): SsoOrderView {
+  function mapOrderView(row: OrderRow): SsoOrderView {
     return {
       id: row.id,
       packageId: row.packageId,
       amountCents: String(row.amountCents),
       points: String(row.points),
       expiryDays:
-        typeof row.expiryDays === "number" &&
-        Number.isInteger(row.expiryDays) &&
-        row.expiryDays >= 1 &&
-        row.expiryDays <= 3650
+        typeof row.expiryDays === "number" && Number.isInteger(row.expiryDays) && row.expiryDays >= 1 && row.expiryDays <= 3650
           ? row.expiryDays
           : null,
-      payType: row.payType as "alipay" | "wxpay",
+      payType: row.payType as PayType,
+      provider: row.provider as PayProvider,
       state: row.state as SsoOrderView["state"],
       channelTradeNo: row.channelTradeNo,
       expiresAt: row.expiresAt.toISOString(),
@@ -344,46 +205,76 @@ export function createSsoPayments({
     };
   }
 
-  function buildCheckoutUrl(
-    snapshot: EzpayMerchantSnapshot,
-    order: { id: string; payType: "alipay" | "wxpay"; name: string; amountCents: bigint },
-  ): string {
-    const returnUrl = `${originUrl.origin}/sso/wallet?order=${order.id}`;
-    const unsignedParams: Record<string, string> = {
-      pid: snapshot.pid,
-      type: order.payType,
-      out_trade_no: order.id,
-      notify_url: notifyUrl,
-      return_url: returnUrl,
-      name: order.name,
-      money: formatAmountCentsToYuan(order.amountCents),
-    };
-    const sign = computeEzpayMd5Sign(unsignedParams, snapshot.merchantKey);
-    const submitUrl = new URL("/submit.php", snapshot.gatewayOrigin);
-    for (const key of Object.keys(unsignedParams).sort()) {
-      submitUrl.searchParams.set(key, unsignedParams[key]);
+  // 套餐按配置取价；快捷金额与自定义金额都按元计价，到账积分 = 金额 × 每元兑换积分。
+  async function resolveOrderGoods(tx: SsoDatabase["sql"], input: CreateOrderInput) {
+    if (input.packageId) {
+      const packageId = packageIdSchema.parse(input.packageId);
+      const rows = await tx`
+        SELECT "name", "amountCents"::text AS "amountCents", "points"::text AS "points",
+               "bonusPoints"::text AS "bonusPoints", "enabled"
+        FROM "rechargePackages"
+        WHERE "id" = ${packageId}::uuid
+      ` as { name: string; amountCents: string; points: string; bonusPoints: string; enabled: boolean }[];
+      const pkg = rows[0];
+      if (!pkg || !pkg.enabled) throw Object.assign(new Error("充值套餐不存在或已下架"), { status: 404 });
+      const basePoints = BigInt(pkg.points);
+      const bonusPoints = BigInt(pkg.bonusPoints);
+      return { packageId, name: pkg.name, amountCents: BigInt(pkg.amountCents), totalPoints: basePoints + bonusPoints, valid: basePoints > 0n && bonusPoints >= 0n };
     }
-    submitUrl.searchParams.set("sign", sign);
-    submitUrl.searchParams.set("sign_type", "MD5");
-    return submitUrl.toString();
+    const amountYuan = input.amountYuan;
+    if (typeof amountYuan !== "number" || !Number.isSafeInteger(amountYuan) || amountYuan < 1) {
+      throw Object.assign(new Error("请选择套餐或输入充值金额"), { status: 400 });
+    }
+    const [options, rules] = await Promise.all([readRechargeOptions(tx), readPointsRules(tx)]);
+    const isPreset = options.presetYuan.includes(amountYuan);
+    if (!isPreset) {
+      if (!options.customEnabled) throw Object.assign(new Error("暂不支持自定义充值金额"), { status: 400 });
+      if (amountYuan < options.customMinYuan || amountYuan > options.customMaxYuan) {
+        throw Object.assign(new Error(`充值金额需在 ${options.customMinYuan}–${options.customMaxYuan} 元之间`), { status: 400 });
+      }
+    }
+    const amount = BigInt(amountYuan);
+    return { packageId: null, name: `${amountYuan} 元`, amountCents: amount * 100n, totalPoints: amount * rules.pointsPerYuan, valid: true };
   }
 
-  async function createOrder(
-    session: SsoAuthenticatedSession,
-    input: { packageId: string; payType: "alipay" | "wxpay"; requestId: string },
-  ): Promise<{ order: SsoOrderView; checkoutUrl: string }> {
+  async function startCheckout(
+    provider: PayProvider,
+    snapshot: ProviderSnapshots[PayProvider],
+    input: { orderId: string; payType: PayType; subject: string; amountCents: bigint; channelExpiresAt: Date },
+  ): Promise<CheckoutResult> {
+    const checkout = {
+      ...input,
+      notifyUrl: notifyUrls[provider],
+      returnUrl: `${originUrl.origin}/sso/wallet?order=${input.orderId}`,
+    };
+    switch (provider) {
+      case "ezpay": return { url: buildEzpayCheckout(snapshot as ProviderSnapshots["ezpay"], checkout), providerRef: null };
+      case "alipay": return buildAlipayCheckout(snapshot as ProviderSnapshots["alipay"], checkout);
+      case "wechatPay": return createWechatNativeOrder(snapshot as ProviderSnapshots["wechatPay"], checkout, customFetch);
+      case "stripe": return createStripeCheckout(snapshot as ProviderSnapshots["stripe"], checkout, customFetch);
+    }
+  }
+
+  // 收款方标识：EZpay pid、支付宝 app_id、微信支付 mchid；Stripe 在下单后改为 Checkout Session ID。
+  function merchantIdOf(provider: PayProvider, snapshot: ProviderSnapshots[PayProvider]): string {
+    switch (provider) {
+      case "ezpay": return (snapshot as ProviderSnapshots["ezpay"]).pid;
+      case "alipay": return (snapshot as ProviderSnapshots["alipay"]).appId;
+      case "wechatPay": return (snapshot as ProviderSnapshots["wechatPay"]).mchId;
+      case "stripe": return "";
+    }
+  }
+
+  async function createOrder(session: SsoAuthenticatedSession, input: CreateOrderInput): Promise<SsoCheckout> {
     if (session.tenant !== "coda") {
       throw Object.assign(new Error("仅 Coda Bot 账号支持积分充值"), { status: 403 });
     }
-    const packageId = packageIdSchema.parse(input.packageId);
     const payType = payTypeSchema.parse(input.payType);
     const requestId = requestIdSchema.parse(input.requestId);
-    return database.sql.begin(async tx => {
+    // 官方渠道下单需要外部请求：先在短事务内锁定并登记订单，事务外下单，再回写收银台地址。
+    const prepared = await database.sql.begin(async tx => {
       const userRows = await tx`
-        SELECT "id", "tenant", "status"
-        FROM "users"
-        WHERE "id" = ${session.userId}::uuid
-        FOR UPDATE
+        SELECT "id", "tenant", "status" FROM "users" WHERE "id" = ${session.userId}::uuid FOR UPDATE
       ` as { id: string; tenant: string; status: string }[];
       if (!userRows[0] || userRows[0].tenant !== "coda" || userRows[0].status !== "active") {
         throw Object.assign(new Error("账号状态异常，无法发起充值"), { status: 403 });
@@ -391,37 +282,31 @@ export function createSsoPayments({
       const live = await tx`SELECT "id" FROM "sessions" WHERE "id" = ${session.id} AND "userId" = ${session.userId}::uuid AND "tenant" = 'coda' AND "revoked" = false FOR UPDATE`;
       if (!live.length || session.expiresAt <= Date.now()) throw Object.assign(new Error("登录会话已失效"), { status: 401 });
 
-      const existingRows = await tx`
-        SELECT "id", "packageId", "amountCents"::text AS "amountCents", "points"::text AS "points",
-               "expiryDays", "payType", "state", "channelTradeNo", "expiresAt", "paidAt", "createdAt", "checkoutUrl"
-        FROM "orders"
-        WHERE "userId" = ${session.userId}::uuid AND "requestId" = ${requestId}
-        FOR UPDATE
-      ` as {
-        id: string;
-        packageId: string | null;
-        amountCents: string;
-        points: string;
-        expiryDays: number | null;
-        payType: string;
-        state: string;
-        channelTradeNo: string | null;
-        expiresAt: Date;
-        paidAt: Date | null;
-        createdAt: Date;
-        checkoutUrl: string | null;
-      }[];
-
-      if (existingRows[0]) {
-        const existing = existingRows[0];
-        const existingPackageId = existing.packageId ? existing.packageId.toLowerCase() : null;
-        if (existingPackageId !== packageId || existing.payType !== payType || !existing.checkoutUrl) {
+      const existingRows = await tx.unsafe(
+        `SELECT ${orderColumns}, "checkoutUrl" FROM "orders" WHERE "userId" = $1::uuid AND "requestId" = $2 FOR UPDATE`,
+        [session.userId, requestId],
+      ) as (OrderRow & { checkoutUrl: string | null })[];
+      const existing = existingRows[0];
+      if (existing) {
+        const requestedPackage = input.packageId ? packageIdSchema.parse(input.packageId) : null;
+        const sameGoods = requestedPackage
+          ? existing.packageId?.toLowerCase() === requestedPackage
+          : existing.packageId === null && BigInt(existing.amountCents) === BigInt(input.amountYuan ?? 0) * 100n;
+        if (!sameGoods || existing.payType !== payType) {
           throw Object.assign(new Error("幂等请求参数冲突"), { status: 409 });
         }
-        return {
-          order: mapOrderView(existing),
-          checkoutUrl: existing.checkoutUrl,
-        };
+        if (existing.checkoutUrl) return { kind: "existing" as const, existing, checkoutUrl: existing.checkoutUrl };
+        // 进程退出或回写失败会留下没有收银台地址的订单：创建期限内让请求稍后重试，超过期限即作废并释放请求键，本次重新建单。
+        const createdAtMs = existing.createdAt.getTime();
+        if (existing.state === "pending" && createdAtMs + creationDeadlineMs > Date.now()) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((createdAtMs + creationDeadlineMs - Date.now()) / 1000));
+          throw Object.assign(new Error("订单正在创建，请稍后重试"), { status: 409, retryAfterSeconds });
+        }
+        await tx`
+          UPDATE "orders"
+          SET "state" = CASE WHEN "state" = 'pending' THEN 'expired' ELSE "state" END, "requestId" = NULL, "updatedAt" = now()
+          WHERE "id" = ${existing.id} AND "checkoutUrl" IS NULL
+        `;
       }
 
       const pendingRows = await tx`
@@ -431,122 +316,90 @@ export function createSsoPayments({
       ` as { count: number; earliestExpiresAt: Date | null }[];
       if ((pendingRows[0]?.count ?? 0) >= maxPendingOrdersPerUser) {
         const earliestMs = pendingRows[0]?.earliestExpiresAt ? pendingRows[0].earliestExpiresAt.getTime() : Date.now() + 60_000;
-        const retryAfterSeconds = Math.max(1, Math.min(Math.ceil(orderExpiryMs / 1000), Math.ceil((earliestMs - Date.now()) / 1000)));
-        throw Object.assign(new Error("待支付订单过多，请先完成支付或等待订单过期"), {
-          status: 429,
-          code: "too_many_pending_orders",
-          retryAfterSeconds,
-        });
+        const retryAfterSeconds = Math.max(1, Math.min(Math.ceil(stripeSessionLifetimeMs / 1000), Math.ceil((earliestMs - Date.now()) / 1000)));
+        throw Object.assign(new Error("待支付订单过多，请先完成支付或等待订单过期"), { status: 429, code: "too_many_pending_orders", retryAfterSeconds });
       }
 
-      const { snapshot } = await resolveActiveMerchant(tx);
-      const pkgRows = await tx`
-        SELECT "id", "name", "amountCents"::text AS "amountCents", "points"::text AS "points",
-               "bonusPoints"::text AS "bonusPoints", "enabled"
-        FROM "rechargePackages"
-        WHERE "id" = ${packageId}::uuid
-      ` as {
-        id: string;
-        name: string;
-        amountCents: string;
-        points: string;
-        bonusPoints: string;
-        enabled: boolean;
-      }[];
-      const pkg = pkgRows[0];
-      if (!pkg || !pkg.enabled) {
-        throw Object.assign(new Error("充值套餐不存在或已下架"), { status: 404 });
+      const goods = await resolveOrderGoods(tx, input);
+      const provider = await resolveProviderFor(tx, payType);
+      if (!provider) throw Object.assign(new Error("该支付方式暂未开放，请选择其他方式"), { status: 503 });
+      const snapshot = await resolveActiveProvider(database, tx, provider);
+      const totalPoints = goods.totalPoints;
+      if (!goods.valid || goods.amountCents <= 0n || goods.amountCents > maxSupportedAmountCents || totalPoints <= 0n || totalPoints * quotaPerPoint > maxPostgresBigInt) {
+        throw Object.assign(new Error("充值金额或积分配置无效"), { status: 400 });
       }
-
-      const amountCents = BigInt(pkg.amountCents);
-      const basePoints = BigInt(pkg.points);
-      const bonusPoints = BigInt(pkg.bonusPoints);
-      const totalPoints = basePoints + bonusPoints;
-      if (
-        amountCents <= 0n ||
-        amountCents > maxSupportedAmountCents ||
-        basePoints <= 0n ||
-        bonusPoints < 0n ||
-        totalPoints <= 0n ||
-        totalPoints > maxPostgresBigInt
-      ) {
-        throw Object.assign(new Error("充值套餐配置无效"), { status: 400 });
-      }
-
-      const expiryDays = await readCurrentExpiryDays(tx);
-      const canonicalUserId = userRows[0].id.toLowerCase();
+      const { expiryDays } = await readPointsRules(tx);
       const orderId = randomUUID().replace(/-/g, "").toLowerCase();
-      const expiresAt = new Date(Date.now() + orderExpiryMs);
-      const sealedMerchant = database.seal(snapshot, orderMerchantAad(orderId, canonicalUserId));
-      const checkoutUrl = buildCheckoutUrl(snapshot, {
-        id: orderId,
-        payType,
-        name: `Coda Bot 积分充值 - ${pkg.name}`.slice(0, 64),
-        amountCents,
-      });
-
-      const inserted = await tx`
+      const expiresAt = new Date(Date.now() + (provider === "stripe" ? stripeSessionLifetimeMs : orderExpiryMs));
+      const sealedMerchant = database.seal(snapshot, orderMerchantAad(orderId, userRows[0].id.toLowerCase()));
+      const merchantId = merchantIdOf(provider, snapshot);
+      const gatewayOrigin = provider === "ezpay" ? (snapshot as ProviderSnapshots["ezpay"]).gatewayOrigin : null;
+      await tx`
         INSERT INTO "orders" (
           "id", "userId", "packageId", "requestId", "amountCents", "points", "expiryDays",
-          "payType", "state", "gatewayOrigin", "pid", "sealedMerchant", "checkoutUrl", "expiresAt"
+          "payType", "provider", "state", "gatewayOrigin", "pid", "sealedMerchant", "expiresAt"
         ) VALUES (
-          ${orderId}, ${session.userId}::uuid, ${packageId}::uuid, ${requestId},
-          ${amountCents.toString()}::bigint, ${totalPoints.toString()}::bigint, ${expiryDays},
-          ${payType}, 'pending', ${snapshot.gatewayOrigin}, ${snapshot.pid},
-          ${sealedMerchant}, ${checkoutUrl}, ${expiresAt}
+          ${orderId}, ${session.userId}::uuid, ${goods.packageId}::uuid, ${requestId},
+          ${goods.amountCents.toString()}::bigint, ${totalPoints.toString()}::bigint, ${expiryDays},
+          ${payType}, ${provider}, 'pending', ${gatewayOrigin}, ${merchantId || null}, ${sealedMerchant}, ${expiresAt}
         )
-        RETURNING "id", "packageId", "amountCents"::text AS "amountCents", "points"::text AS "points",
-                  "expiryDays", "payType", "state", "channelTradeNo", "expiresAt", "paidAt", "createdAt"
-      ` as {
-        id: string;
-        packageId: string | null;
-        amountCents: string;
-        points: string;
-        expiryDays: number | null;
-        payType: string;
-        state: string;
-        channelTradeNo: string | null;
-        expiresAt: Date;
-        paidAt: Date | null;
-        createdAt: Date;
-      }[];
-
+      `;
       return {
-        order: mapOrderView(inserted[0]),
-        checkoutUrl,
+        kind: "created" as const,
+        orderId,
+        provider,
+        snapshot,
+        expiresAt,
+        subject: `Coda Bot 积分充值 - ${goods.name}`.slice(0, 64),
+        amountCents: goods.amountCents,
       };
     });
+
+    if (prepared.kind === "existing") {
+      return {
+        order: mapOrderView(prepared.existing),
+        checkoutUrl: prepared.checkoutUrl,
+        checkoutKind: checkoutKindOf(prepared.existing.provider as PayProvider),
+      };
+    }
+
+    let checkout: CheckoutResult;
+    try {
+      checkout = await startCheckout(prepared.provider, prepared.snapshot, {
+        orderId: prepared.orderId,
+        payType,
+        subject: prepared.subject,
+        amountCents: prepared.amountCents,
+        channelExpiresAt: prepared.expiresAt,
+      });
+    } catch (error) {
+      // 渠道没有受理时订单作废并解除幂等键，同一 requestId 重试会新建订单；Stripe 会话以订单号为幂等键，不会多建。
+      await database.sql`
+        UPDATE "orders" SET "state" = 'expired', "requestId" = NULL, "updatedAt" = now()
+        WHERE "id" = ${prepared.orderId} AND "state" = 'pending' AND "checkoutUrl" IS NULL
+      `;
+      throw error;
+    }
+    const rows = await database.sql.unsafe(
+      `UPDATE "orders"
+       SET "checkoutUrl" = $1, "pid" = COALESCE($2, "pid"), "updatedAt" = now()
+       WHERE "id" = $3 AND "state" = 'pending' AND "checkoutUrl" IS NULL
+       RETURNING ${orderColumns}`,
+      [checkout.url, checkout.providerRef, prepared.orderId],
+    ) as OrderRow[];
+    // 超过创建期限的订单可能已被作废：不返回收银台地址，避免用户为已失效的订单付款。
+    if (!rows[0]) throw Object.assign(new Error("订单创建超时，请重新发起充值"), { status: 409 });
+    return { order: mapOrderView(rows[0]), checkoutUrl: checkout.url, checkoutKind: checkoutKindOf(prepared.provider) };
   }
 
   async function getOrderForUser(session: SsoAuthenticatedSession, orderId: string): Promise<SsoOrderView> {
-    if (session.tenant !== "coda") {
-      throw Object.assign(new Error("订单不存在"), { status: 404 });
-    }
     const parsedId = orderIdSchema.safeParse(orderId.trim().toLowerCase());
-    if (!parsedId.success) {
-      throw Object.assign(new Error("订单不存在"), { status: 404 });
-    }
-    const rows = await database.sql`
-      SELECT "id", "packageId", "amountCents"::text AS "amountCents", "points"::text AS "points",
-             "expiryDays", "payType", "state", "channelTradeNo", "expiresAt", "paidAt", "createdAt"
-      FROM "orders"
-      WHERE "id" = ${parsedId.data} AND "userId" = ${session.userId}::uuid
-    ` as {
-      id: string;
-      packageId: string | null;
-      amountCents: string;
-      points: string;
-      expiryDays: number | null;
-      payType: string;
-      state: string;
-      channelTradeNo: string | null;
-      expiresAt: Date;
-      paidAt: Date | null;
-      createdAt: Date;
-    }[];
-    if (!rows[0]) {
-      throw Object.assign(new Error("订单不存在"), { status: 404 });
-    }
+    if (session.tenant !== "coda" || !parsedId.success) throw Object.assign(new Error("订单不存在"), { status: 404 });
+    const rows = await database.sql.unsafe(
+      `SELECT ${orderColumns} FROM "orders" WHERE "id" = $1 AND "userId" = $2::uuid`,
+      [parsedId.data, session.userId],
+    ) as OrderRow[];
+    if (!rows[0]) throw Object.assign(new Error("订单不存在"), { status: 404 });
     return mapOrderView(rows[0]);
   }
 
@@ -555,26 +408,11 @@ export function createSsoPayments({
       throw Object.assign(new Error("仅 Coda Bot 账号支持查看充值订单"), { status: 403 });
     }
     const safeLimit = Math.min(Math.max(Math.trunc(limit) || 20, 1), 100);
-    const rows = await database.sql`
-      SELECT "id", "packageId", "amountCents"::text AS "amountCents", "points"::text AS "points",
-             "expiryDays", "payType", "state", "channelTradeNo", "expiresAt", "paidAt", "createdAt"
-      FROM "orders"
-      WHERE "userId" = ${session.userId}::uuid
-      ORDER BY "createdAt" DESC, "id" DESC
-      LIMIT ${safeLimit}
-    ` as {
-      id: string;
-      packageId: string | null;
-      amountCents: string;
-      points: string;
-      expiryDays: number | null;
-      payType: string;
-      state: string;
-      channelTradeNo: string | null;
-      expiresAt: Date;
-      paidAt: Date | null;
-      createdAt: Date;
-    }[];
+    const rows = await database.sql.unsafe(
+      `SELECT ${orderColumns} FROM "orders" WHERE "userId" = $1::uuid AND "checkoutUrl" IS NOT NULL
+       ORDER BY "createdAt" DESC, "id" DESC LIMIT $2`,
+      [session.userId, safeLimit],
+    ) as OrderRow[];
     return rows.map(mapOrderView);
   }
 
@@ -628,22 +466,6 @@ export function createSsoPayments({
     });
   }
 
-  function resolveOrderMerchantSnapshot(orderRow: {
-    id: string;
-    userId: string;
-    sealedMerchant: string | null;
-  }): EzpayMerchantSnapshot | null {
-    if (!orderRow.sealedMerchant) return null;
-    try {
-      return database.unseal<EzpayMerchantSnapshot>(
-        orderRow.sealedMerchant,
-        orderMerchantAad(orderRow.id, orderRow.userId.toLowerCase()),
-      );
-    } catch {
-      return null;
-    }
-  }
-
   async function settleOrderInTransaction(
     tx: SsoDatabase["sql"],
     params: {
@@ -687,7 +509,7 @@ export function createSsoPayments({
 
     const orderRows = await tx`
       SELECT "id", "userId", "amountCents"::text AS "amountCents", "points"::text AS "points",
-             "payType", "state", "channelTradeNo", "pid", "expiresAt"
+             "payType", "provider", "state", "channelTradeNo", "pid", "expiresAt"
       FROM "orders"
       WHERE "id" = ${params.orderId}
       FOR UPDATE
@@ -697,6 +519,7 @@ export function createSsoPayments({
       amountCents: string;
       points: string;
       payType: string;
+      provider: PayProvider;
       state: "pending" | "paid" | "expired" | "disputed";
       channelTradeNo: string | null;
       pid: string | null;
@@ -802,7 +625,8 @@ export function createSsoPayments({
 
     const validChannelTradeNo = params.channelTradeNo!;
 
-    if (order.expiresAt.getTime() <= Date.now()) {
+    // 官方渠道按渠道侧关单时间拒收过期付款，成功通知即代表在有效期内付款；EZpay 没有渠道侧关单，过期后到账按异常处理。
+    if (order.provider === "ezpay" && order.expiresAt.getTime() <= Date.now()) {
       await tx`
         UPDATE "orders"
         SET "state" = 'disputed', "updatedAt" = now()
@@ -819,7 +643,7 @@ export function createSsoPayments({
       return { accepted: false, outcome: "disputed_paid_after_expiry" };
     }
 
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${`ezpay_trade:${validChannelTradeNo}`}))`;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${`payTrade:${validChannelTradeNo}`}))`;
     const dupRows = await tx`
       SELECT "id" FROM "orders"
       WHERE "channelTradeNo" = ${validChannelTradeNo} AND "id" <> ${order.id}
@@ -929,7 +753,7 @@ export function createSsoPayments({
         ${balanceAfter.toString()}::bigint,
         'order',
         ${order.id},
-        ${`EZpay 充值入账 (${order.payType})`}
+        ${`${providerLabels[order.provider] ?? order.provider} 充值入账 (${order.payType})`}
       )
     `;
     await recordNotificationAudit(tx, {
@@ -943,98 +767,138 @@ export function createSsoPayments({
     return { accepted: true, outcome: params.source === "reconcile" ? "reconciled_paid" : "paid" };
   }
 
-  async function notify(rawParams: Record<string, string>, ip: string): Promise<{ body: "success" | "fail"; outcome: string }> {
-    const summary = sanitizeNotificationSummary(rawParams);
-    const outTradeNoRaw = (rawParams.out_trade_no ?? "").trim().toLowerCase();
-    const tradeNoRaw = (rawParams.trade_no ?? "").trim();
-    const parsedOrderId = orderIdSchema.safeParse(outTradeNoRaw);
-    const parsedTradeNo = tradeNoSchema.safeParse(tradeNoRaw);
 
-    if (!parsedOrderId.success) {
-      await recordNotificationAudit(database.sql, {
-        orderId: outTradeNoRaw || "unknown",
-        channelTradeNo: parsedTradeNo.success ? parsedTradeNo.data : null,
-        verified: false,
-        outcome: "invalid_order_id",
-        summary,
-        ip,
-      });
+  function resolveOrderSnapshot<P extends PayProvider>(provider: P, orderRow: { id: string; userId: string; sealedMerchant: string | null }): ProviderSnapshots[P] | null {
+    if (!orderRow.sealedMerchant) return null;
+    try {
+      return database.unseal<ProviderSnapshots[P]>(orderRow.sealedMerchant, orderMerchantAad(orderRow.id, orderRow.userId.toLowerCase()));
+    } catch {
+      return null;
+    }
+  }
+
+  async function readOrderMeta(orderId: string) {
+    const rows = await database.sql`
+      SELECT "id", "userId", "provider", "sealedMerchant" FROM "orders" WHERE "id" = ${orderId}
+    ` as { id: string; userId: string; provider: PayProvider; sealedMerchant: string | null }[];
+    return rows[0] ?? null;
+  }
+
+  async function settleReport(report: TradeReport, source: "notify" | "reconcile", ip: string) {
+    const parsedTradeNo = tradeNoSchema.safeParse(report.tradeNo ?? "");
+    return database.sql.begin(async tx => settleOrderInTransaction(tx, {
+      orderId: report.orderId,
+      channelTradeNo: parsedTradeNo.success ? parsedTradeNo.data : null,
+      notifiedAmountCents: report.amountCents,
+      notifiedPid: report.merchantId,
+      notifiedPayType: report.payType,
+      tradeSuccess: report.success,
+      source,
+      summary: report.summary,
+      ip,
+    }));
+  }
+
+  async function rejectNotification(orderId: string, tradeNo: string | null, outcome: string, summary: Record<string, unknown>, ip: string, verified = false) {
+    await recordNotificationAudit(database.sql, { orderId: orderId || "unknown", channelTradeNo: tradeNo, verified, outcome, summary, ip });
+  }
+
+  // EZpay 与支付宝的通知参数里带商户订单号：先按订单取下单时的凭据快照，再验签。
+  async function notifyBySnapshot(
+    provider: "ezpay" | "alipay",
+    rawParams: Record<string, string>,
+    ip: string,
+  ): Promise<{ body: "success" | "fail"; outcome: string }> {
+    const summary = provider === "ezpay" ? ezpaySummary(rawParams) : alipayNotifySummary(rawParams);
+    const rawOrderId = (rawParams.out_trade_no ?? "").trim().toLowerCase();
+    const rawTradeNo = tradeNoSchema.safeParse((rawParams.trade_no ?? "").trim());
+    const tradeNo = rawTradeNo.success ? rawTradeNo.data : null;
+    if (!orderIdSchema.safeParse(rawOrderId).success) {
+      await rejectNotification(rawOrderId, tradeNo, "invalid_order_id", summary, ip);
       return { body: "fail", outcome: "invalid_order_id" };
     }
-
-    const orderId = parsedOrderId.data;
-    const preRows = await database.sql`
-      SELECT "id", "userId", "pid", "sealedMerchant"
-      FROM "orders"
-      WHERE "id" = ${orderId}
-    ` as {
-      id: string;
-      userId: string;
-      pid: string | null;
-      sealedMerchant: string | null;
-    }[];
-    const orderMeta = preRows[0];
-    if (!orderMeta) {
-      await recordNotificationAudit(database.sql, {
-        orderId,
-        channelTradeNo: parsedTradeNo.success ? parsedTradeNo.data : null,
-        verified: false,
-        outcome: "order_not_found",
-        summary,
-        ip,
-      });
+    const meta = await readOrderMeta(rawOrderId);
+    if (!meta || meta.provider !== provider) {
+      await rejectNotification(rawOrderId, tradeNo, "order_not_found", summary, ip);
       return { body: "fail", outcome: "order_not_found" };
     }
-
-    const merchant = resolveOrderMerchantSnapshot(orderMeta);
-    if (!merchant || !verifyEzpayMd5Sign(rawParams, merchant.merchantKey)) {
-      await recordNotificationAudit(database.sql, {
-        orderId,
-        channelTradeNo: parsedTradeNo.success ? parsedTradeNo.data : null,
-        verified: false,
-        outcome: "invalid_signature",
-        summary,
-        ip,
-      });
+    let report: TradeReport | null = null;
+    if (provider === "ezpay") {
+      const snapshot = resolveOrderSnapshot("ezpay", meta);
+      report = snapshot && verifyEzpayMd5Sign(rawParams, snapshot.merchantKey) ? ezpayReport(rawParams) : null;
+    } else {
+      const snapshot = resolveOrderSnapshot("alipay", meta);
+      report = snapshot ? verifyAlipayNotify(rawParams, snapshot) : null;
+    }
+    if (!report) {
+      await rejectNotification(rawOrderId, tradeNo, "invalid_signature", summary, ip);
       return { body: "fail", outcome: "invalid_signature" };
     }
+    const result = await settleReport(report, "notify", ip);
+    // EZpay 沿用原行为：未入账回 fail；支付宝验签通过后结果均已记录，回 success 让支付宝停止重发。
+    const acknowledged = provider === "alipay" || result.accepted;
+    return { body: acknowledged ? "success" : "fail", outcome: result.outcome };
+  }
 
-    const notifiedPid = (rawParams.pid ?? "").trim();
-    const notifiedType = (rawParams.type ?? "").trim();
-    const notifiedStatus = (rawParams.trade_status ?? "").trim();
-    const notifiedMoneyCents = parseYuanToAmountCents(rawParams.money ?? "");
+  function notify(rawParams: Record<string, string>, ip: string) {
+    return notifyBySnapshot("ezpay", rawParams, ip);
+  }
 
-    if (notifiedPid !== merchant.pid) {
-      const result = await database.sql.begin(async tx =>
-        settleOrderInTransaction(tx, {
-          orderId,
-          channelTradeNo: parsedTradeNo.success ? parsedTradeNo.data : null,
-          notifiedAmountCents: notifiedMoneyCents,
-          notifiedPid: notifiedPid || "missing_pid",
-          notifiedPayType: notifiedType,
-          tradeSuccess: notifiedStatus === "TRADE_SUCCESS",
-          source: "notify",
-          summary,
-          ip,
-        }),
-      );
-      return { body: result.accepted ? "success" : "fail", outcome: result.outcome };
+  function notifyAlipay(rawParams: Record<string, string>, ip: string) {
+    return notifyBySnapshot("alipay", rawParams, ip);
+  }
+
+  // 微信支付回调资源加密，只能用当前配置的商户证书验签与解密；结算时再核对订单记录的商户号。
+  // ACT: 管理员更换微信支付密钥后，换钥前未付的订单回调会验签失败，由定时对账用订单快照补单。
+  async function notifyWechat(headers: Headers, rawBody: string, ip: string): Promise<{ accepted: boolean; outcome: string }> {
+    const stored = await readStoredProviderConfig(database.sql, "wechatPay");
+    const snapshot = stored?.sealedMerchant ? unsealProviderSnapshot(database, "wechatPay", stored) : null;
+    const event = snapshot ? readWechatNotify(headers, rawBody, snapshot) : null;
+    if (!event) {
+      await rejectNotification("unknown", null, "invalid_signature", { provider: "wechatPay" }, ip);
+      return { accepted: false, outcome: "invalid_signature" };
     }
+    if (!event.report) return { accepted: true, outcome: "ignored_event" };
+    return verifiedReport("wechatPay", event.report, ip);
+  }
 
-    const result = await database.sql.begin(async tx =>
-      settleOrderInTransaction(tx, {
-        orderId,
-        channelTradeNo: parsedTradeNo.success ? parsedTradeNo.data : null,
-        notifiedAmountCents: notifiedMoneyCents,
-        notifiedPid,
-        notifiedPayType: notifiedType,
-        tradeSuccess: notifiedStatus === "TRADE_SUCCESS",
-        source: "notify",
-        summary,
-        ip,
-      }),
-    );
-    return { body: result.accepted ? "success" : "fail", outcome: result.outcome };
+  // Stripe 事件明文里带订单号：按订单取下单时的 Webhook 密钥验签，取不到时用当前配置。
+  async function notifyStripe(signatureHeader: string, rawBody: string, ip: string): Promise<{ accepted: boolean; outcome: string }> {
+    let candidateOrderId = "";
+    try {
+      const parsed = JSON.parse(rawBody) as { data?: { object?: { client_reference_id?: unknown } } };
+      const ref = parsed.data?.object?.client_reference_id;
+      candidateOrderId = typeof ref === "string" ? ref.trim().toLowerCase() : "";
+    } catch {
+      await rejectNotification("unknown", null, "invalid_body", { provider: "stripe" }, ip);
+      return { accepted: false, outcome: "invalid_body" };
+    }
+    const meta = orderIdSchema.safeParse(candidateOrderId).success ? await readOrderMeta(candidateOrderId) : null;
+    const fromOrder = meta?.provider === "stripe" ? resolveOrderSnapshot("stripe", meta) : null;
+    const stored = fromOrder ? null : await readStoredProviderConfig(database.sql, "stripe");
+    const snapshot = fromOrder ?? (stored?.sealedMerchant ? unsealProviderSnapshot(database, "stripe", stored) : null);
+    const event = snapshot ? readStripeEvent(signatureHeader, rawBody, snapshot) : null;
+    if (!event) {
+      await rejectNotification(candidateOrderId, null, "invalid_signature", { provider: "stripe" }, ip);
+      return { accepted: false, outcome: "invalid_signature" };
+    }
+    if (!event.report) return { accepted: true, outcome: "ignored_event" };
+    return verifiedReport("stripe", event.report, ip);
+  }
+
+  async function verifiedReport(provider: PayProvider, report: TradeReport, ip: string): Promise<{ accepted: boolean; outcome: string }> {
+    // 验签已通过：无论结果如何都已写审计并确认收到，避免渠道反复重发已判定的通知。
+    if (!orderIdSchema.safeParse(report.orderId).success) {
+      await rejectNotification(report.orderId, null, "invalid_order_id", report.summary, ip, true);
+      return { accepted: true, outcome: "invalid_order_id" };
+    }
+    const meta = await readOrderMeta(report.orderId);
+    if (!meta || meta.provider !== provider) {
+      await rejectNotification(report.orderId, null, "order_not_found", report.summary, ip, true);
+      return { accepted: true, outcome: "order_not_found" };
+    }
+    const result = await settleReport(report, "notify", ip);
+    return { accepted: true, outcome: result.outcome };
   }
 
   async function recordReconcileFailure(
@@ -1042,6 +906,7 @@ export function createSsoPayments({
     expiresAt: Date,
     category: string,
     detail: Record<string, string>,
+    graceMs = 0,
   ): Promise<boolean> {
     return database.sql.begin(async tx => {
       const ownerRows = await tx`
@@ -1054,7 +919,8 @@ export function createSsoPayments({
       ` as { state: string; expiresAt: Date }[];
       if (locked[0]?.state !== "pending") return false;
 
-      const isPastExpiry = locked[0].expiresAt.getTime() <= Date.now() || expiresAt.getTime() <= Date.now();
+      const deadline = Math.min(locked[0].expiresAt.getTime(), expiresAt.getTime()) + graceMs;
+      const isPastExpiry = deadline <= Date.now();
       const outcome = isPastExpiry ? `disputed_reconcile_${category}` : `reconcile_retry_${category}`;
       const nextRetryAt = isPastExpiry ? null : new Date(Date.now() + reconcileIntervalMs).toISOString();
       if (isPastExpiry) {
@@ -1081,41 +947,58 @@ export function createSsoPayments({
     });
   }
 
-  async function reconcilePendingOrders(): Promise<{
-    checked: number;
-    settled: number;
-    expired: number;
-    disputed: number;
-  }> {
+
+  async function queryOrder(provider: PayProvider, snapshot: ProviderSnapshots[PayProvider], order: { id: string; pid: string | null }): Promise<QueryResult> {
+    switch (provider) {
+      case "ezpay": return queryEzpayOrder(snapshot as ProviderSnapshots["ezpay"], order.id, customFetch);
+      case "alipay": return queryAlipayOrder(snapshot as ProviderSnapshots["alipay"], order.id, customFetch);
+      case "wechatPay": return queryWechatOrder(snapshot as ProviderSnapshots["wechatPay"], order.id, customFetch);
+      case "stripe":
+        if (!order.pid) return { kind: "unpaid", reportedOrderId: "" };
+        return queryStripeSession(snapshot as ProviderSnapshots["stripe"], order.pid, customFetch);
+    }
+  }
+
+  async function markDisputedOrderIdMismatch(orderId: string, report: TradeReport) {
+    let disputed = false;
+    await database.sql.begin(async tx => {
+      const ownerRows = await tx`SELECT "userId" FROM "orders" WHERE "id" = ${orderId}` as { userId: string }[];
+      if (!ownerRows[0]) return;
+      await tx`SELECT "id" FROM "users" WHERE "id" = ${ownerRows[0].userId}::uuid FOR UPDATE`;
+      const updated = await tx`
+        UPDATE "orders" SET "state" = 'disputed', "updatedAt" = now()
+        WHERE "id" = ${orderId} AND "state" = 'pending'
+        RETURNING "id"
+      ` as { id: string }[];
+      if (!updated[0]) return;
+      const tradeNo = tradeNoSchema.safeParse(report.tradeNo ?? "");
+      await recordNotificationAudit(tx, {
+        orderId,
+        channelTradeNo: tradeNo.success ? tradeNo.data : null,
+        verified: true,
+        outcome: "disputed_order_id_mismatch",
+        summary: { ...report.summary, source: "reconcile" },
+        ip: "reconcile",
+      });
+      disputed = true;
+    });
+    return disputed;
+  }
+
+  async function reconcilePendingOrders(): Promise<{ checked: number; settled: number; expired: number; disputed: number }> {
     if (activeReconcilePromise) {
-      return activeReconcilePromise as Promise<{
-        checked: number;
-        settled: number;
-        expired: number;
-        disputed: number;
-      }>;
+      return activeReconcilePromise as Promise<{ checked: number; settled: number; expired: number; disputed: number }>;
     }
 
     const run = async () => {
       const pendingRows = await database.sql`
-        SELECT "id", "userId", "amountCents"::text AS "amountCents", "payType",
-               "gatewayOrigin", "pid", "sealedMerchant", "expiresAt", "createdAt"
+        SELECT "id", "userId", "provider", "pid", "sealedMerchant", "expiresAt", "checkoutUrl", "createdAt"
         FROM "orders"
         WHERE "state" = 'pending'
           AND "createdAt" <= now() - (${reconcileMinAgeSeconds} * interval '1 second')
         ORDER BY "updatedAt" ASC, "id" ASC
         LIMIT ${reconcileBatchSize}
-      ` as {
-        id: string;
-        userId: string;
-        amountCents: string;
-        payType: string;
-        gatewayOrigin: string | null;
-        pid: string | null;
-        sealedMerchant: string | null;
-        expiresAt: Date;
-        createdAt: Date;
-      }[];
+      ` as { id: string; userId: string; provider: PayProvider; pid: string | null; sealedMerchant: string | null; expiresAt: Date; checkoutUrl: string | null; createdAt: Date }[];
 
       let checked = 0;
       let settled = 0;
@@ -1125,155 +1008,61 @@ export function createSsoPayments({
       for (const row of pendingRows) {
         if (stopped) break;
         checked += 1;
+        const graceMs = graceMsOf(row.provider);
         await database.sql`UPDATE "orders" SET "updatedAt" = now() WHERE "id" = ${row.id} AND "state" = 'pending'`;
-        const merchant = resolveOrderMerchantSnapshot(row);
-
-        if (!merchant) {
-          if (await recordReconcileFailure(row.id, row.expiresAt, "missing_merchant_snapshot", { out_trade_no: row.id })) {
-            disputed += 1;
-          }
-          continue;
-        }
-
-        let originUrlForOrder: URL;
-        try {
-          originUrlForOrder = assertHttpsOrLoopbackOrigin(merchant.gatewayOrigin, "EZpay 网关地址");
-        } catch {
-          if (await recordReconcileFailure(row.id, row.expiresAt, "invalid_gateway_origin", { out_trade_no: row.id })) {
-            disputed += 1;
-          }
-          continue;
-        }
-
-        const safeFetch = customFetch ?? createSafeOutboundFetch([originUrlForOrder.origin]);
-        const queryUrl = new URL("/api.php", originUrlForOrder.origin);
-        queryUrl.searchParams.set("act", "order");
-        queryUrl.searchParams.set("pid", merchant.pid);
-        queryUrl.searchParams.set("key", merchant.merchantKey);
-        queryUrl.searchParams.set("out_trade_no", row.id);
-
-        let parsedOrder: z.infer<typeof ezpayOrderQuerySchema> | null = null;
-        try {
-          const response = await safeFetch(queryUrl.toString(), {
-            method: "GET",
-            headers: { Accept: "application/json" },
-            redirect: "error",
-            signal: AbortSignal.timeout(15000),
-          });
-          if (!response.ok) {
-            await response.body?.cancel();
-            if (
-              await recordReconcileFailure(row.id, row.expiresAt, "http_status_error", {
-                out_trade_no: row.id,
-                http_status: String(response.status),
-              })
-            ) {
-              disputed += 1;
-            }
-            continue;
-          }
-          const text = await readResponseTextLimited(response);
-          const validated = ezpayOrderQuerySchema.safeParse(JSON.parse(text));
-          if (!validated.success) {
-            if (await recordReconcileFailure(row.id, row.expiresAt, "invalid_response_schema", { out_trade_no: row.id })) {
-              disputed += 1;
-            }
-            continue;
-          }
-          parsedOrder = validated.data;
-        } catch {
-          if (await recordReconcileFailure(row.id, row.expiresAt, "transport_or_parse_error", { out_trade_no: row.id })) {
-            disputed += 1;
-          }
-          continue;
-        }
-
-        if (parsedOrder.code === 1 && parsedOrder.status === 1) {
-          const queriedOutTradeNo = (parsedOrder.out_trade_no ?? "").trim().toLowerCase();
-          const queriedCents = parseYuanToAmountCents(parsedOrder.money ?? "");
-          const queriedTradeNo = tradeNoSchema.safeParse((parsedOrder.trade_no ?? "").trim());
-          const queriedPid = (parsedOrder.pid ?? "").trim();
-          const queriedType = (parsedOrder.type ?? "").trim();
-          const safeSummary = sanitizeNotificationSummary({
-            pid: queriedPid,
-            trade_no: (parsedOrder.trade_no ?? "").trim(),
-            out_trade_no: queriedOutTradeNo,
-            type: queriedType,
-            money: (parsedOrder.money ?? "").trim(),
-            trade_status: String(parsedOrder.status),
-          });
-
-          if (queriedOutTradeNo !== row.id) {
-            await database.sql.begin(async tx => {
-              const ownerRows = await tx`SELECT "userId" FROM "orders" WHERE "id" = ${row.id}` as { userId: string }[];
-              if (!ownerRows[0]) return;
-              await tx`SELECT "id" FROM "users" WHERE "id" = ${ownerRows[0].userId}::uuid FOR UPDATE`;
-              const locked = await tx`SELECT "state" FROM "orders" WHERE "id" = ${row.id} FOR UPDATE` as { state: string }[];
-              if (locked[0]?.state === "pending") {
-                await tx`
-                  UPDATE "orders"
-                  SET "state" = 'disputed', "updatedAt" = now()
-                  WHERE "id" = ${row.id} AND "state" = 'pending'
-                `;
-                await recordNotificationAudit(tx, {
-                  orderId: row.id,
-                  channelTradeNo: queriedTradeNo.success ? queriedTradeNo.data : null,
-                  verified: true,
-                  outcome: "disputed_order_id_mismatch",
-                  summary: { ...safeSummary, source: "reconcile" },
-                  ip: "reconcile",
-                });
-                disputed += 1;
-              }
-            });
-            continue;
-          }
-
-          const res = await database.sql.begin(async tx =>
-            settleOrderInTransaction(tx, {
-              orderId: row.id,
-              channelTradeNo: queriedTradeNo.success ? queriedTradeNo.data : null,
-              notifiedAmountCents: queriedCents,
-              notifiedPid: queriedPid || "missing_pid",
-              notifiedPayType: queriedType || "missing_type",
-              tradeSuccess: true,
-              source: "reconcile",
-              summary: safeSummary,
-              ip: "reconcile",
-            }),
-          );
-          if (res.accepted) settled += 1;
-          else if (res.outcome.startsWith("disputed")) disputed += 1;
-        } else if (
-          (parsedOrder.code === 1 && parsedOrder.status === 0) ||
-          (parsedOrder.code === -1 && parsedOrder.status === undefined)
-        ) {
-          const queriedOutTradeNo = (parsedOrder.out_trade_no ?? "").trim().toLowerCase();
-          if (queriedOutTradeNo && queriedOutTradeNo !== row.id) {
-            if (await recordReconcileFailure(row.id, row.expiresAt, "unpaid_order_id_mismatch", { out_trade_no: row.id })) {
-              disputed += 1;
-            }
-            continue;
-          }
-          if (row.expiresAt.getTime() <= Date.now()) {
+        // 创建中断的订单没有收银台地址，用户拿不到付款入口：超过创建期限即作废并释放请求键，不占待支付名额。
+        if (!row.checkoutUrl) {
+          if (row.createdAt.getTime() + creationDeadlineMs <= Date.now()) {
             const updated = await database.sql`
-              UPDATE "orders"
-              SET "state" = 'expired', "updatedAt" = now()
-              WHERE "id" = ${row.id} AND "state" = 'pending' AND "expiresAt" <= now()
+              UPDATE "orders" SET "state" = 'expired', "requestId" = NULL, "updatedAt" = now()
+              WHERE "id" = ${row.id} AND "state" = 'pending' AND "checkoutUrl" IS NULL
+                AND "createdAt" <= now() - (${creationDeadlineMs / 1000} * interval '1 second')
               RETURNING "id"
             ` as { id: string }[];
             if (updated[0]) expired += 1;
           }
-        } else {
-          if (
-            await recordReconcileFailure(row.id, row.expiresAt, "gateway_query_rejected", {
-              out_trade_no: row.id,
-              code: String(parsedOrder.code),
-              status: parsedOrder.status !== undefined ? String(parsedOrder.status) : "missing",
-            })
-          ) {
-            disputed += 1;
+          continue;
+        }
+        const snapshot = resolveOrderSnapshot(row.provider, row);
+        if (!snapshot) {
+          if (await recordReconcileFailure(row.id, row.expiresAt, "missing_merchant_snapshot", { out_trade_no: row.id }, graceMs)) disputed += 1;
+          continue;
+        }
+
+        let result: QueryResult;
+        try {
+          result = await queryOrder(row.provider, snapshot, row);
+        } catch (error) {
+          const category = typeof (error as { category?: unknown })?.category === "string" ? (error as { category: string }).category : "transport_or_parse_error";
+          const detail = (error as { detail?: Record<string, string> })?.detail ?? {};
+          if (await recordReconcileFailure(row.id, row.expiresAt, category, { out_trade_no: row.id, ...detail }, graceMs)) disputed += 1;
+          continue;
+        }
+
+        if (result.kind === "paid") {
+          if (result.report.orderId !== row.id) {
+            if (await markDisputedOrderIdMismatch(row.id, result.report)) disputed += 1;
+            continue;
           }
+          const res = await settleReport(result.report, "reconcile", "reconcile");
+          if (res.accepted) settled += 1;
+          else if (res.outcome.startsWith("disputed")) disputed += 1;
+        } else if (result.kind === "unpaid") {
+          if (result.reportedOrderId && result.reportedOrderId !== row.id) {
+            if (await recordReconcileFailure(row.id, row.expiresAt, "unpaid_order_id_mismatch", { out_trade_no: row.id }, graceMs)) disputed += 1;
+            continue;
+          }
+          if (row.expiresAt.getTime() + graceMs <= Date.now()) {
+            const updated = await database.sql`
+              UPDATE "orders"
+              SET "state" = 'expired', "updatedAt" = now()
+              WHERE "id" = ${row.id} AND "state" = 'pending' AND "expiresAt" <= now() - (${graceMs / 1000} * interval '1 second')
+              RETURNING "id"
+            ` as { id: string }[];
+            if (updated[0]) expired += 1;
+          }
+        } else if (await recordReconcileFailure(row.id, row.expiresAt, "gateway_query_rejected", { out_trade_no: row.id, ...result.detail }, graceMs)) {
+          disputed += 1;
         }
       }
 
@@ -1281,9 +1070,7 @@ export function createSsoPayments({
     };
 
     const promise = run().finally(() => {
-      if (activeReconcilePromise === promise) {
-        activeReconcilePromise = null;
-      }
+      if (activeReconcilePromise === promise) activeReconcilePromise = null;
     });
     activeReconcilePromise = promise;
     return promise;
@@ -1291,19 +1078,21 @@ export function createSsoPayments({
 
   async function stopReconcileLoop() {
     stopped = true;
-    if (activeReconcilePromise) {
-      await activeReconcilePromise.catch(() => {});
-    }
+    if (activeReconcilePromise) await activeReconcilePromise.catch(() => {});
   }
 
   return {
-    readConfig,
-    saveConfig,
+    notifyUrls,
+    listPayMethods,
+    readOptions,
     listPackages,
     createOrder,
     getOrderForUser,
     listOrdersForUser,
     notify,
+    notifyAlipay,
+    notifyWechat,
+    notifyStripe,
     auditRejectedNotification,
     reconcilePendingOrders,
     stopReconcileLoop,

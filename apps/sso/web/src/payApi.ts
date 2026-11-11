@@ -25,13 +25,29 @@ export type RechargePackageItem = {
   expiryDays: number | null;
 };
 
+export type PayType = "alipay" | "wxpay" | "stripe";
+export type PayProvider = "ezpay" | "alipay" | "wechatPay" | "stripe";
+
+export type PayMethodItem = { payType: PayType; provider: PayProvider; checkout: "redirect" | "qrCode" };
+
+export type RechargeOptions = {
+  methods: PayMethodItem[];
+  pointsPerYuan: string;
+  expiryDays: number | null;
+  presetYuan: number[];
+  customEnabled: boolean;
+  customMinYuan: number;
+  customMaxYuan: number;
+};
+
 export type SsoOrderItem = {
   id: string;
   packageId: string | null;
   amountCents: string;
   points: string;
   expiryDays: number | null;
-  payType: "alipay" | "wxpay";
+  payType: PayType;
+  provider: PayProvider;
   state: "pending" | "paid" | "expired" | "disputed";
   channelTradeNo: string | null;
   expiresAt: string;
@@ -59,8 +75,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const payApi = {
   wallet: () => request<WalletOverview>("/account/wallet"),
   listPackages: () => request<RechargePackageItem[]>("/pay/packages"),
-  createOrder: (input: { packageId: string; payType: "alipay" | "wxpay"; requestId: string }) =>
-    request<{ order: SsoOrderItem; checkoutUrl: string }>("/pay/create", {
+  options: () => request<RechargeOptions>("/pay/options"),
+  createOrder: (input: { packageId?: string; amountYuan?: number; payType: PayType; requestId: string }) =>
+    request<{ order: SsoOrderItem; checkoutUrl: string; checkoutKind: "redirect" | "qrCode" }>("/pay/create", {
       method: "POST",
       body: JSON.stringify(input),
     }),
