@@ -1,6 +1,6 @@
 <template>
   <div class="messageViewport" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
-    <div ref="messageList" class="messageList" role="region" aria-label="对话消息" tabindex="0">
+    <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
           <template v-if="intro?.greeting">
@@ -37,7 +37,7 @@
           </div>
         </section>
       </div>
-      <div class="messageSpace" :style="{ height: `${messageVirtualizer.getTotalSize()}px` }">
+      <div class="messageSpace" :style="{ height: `${messageVirtualizer.getTotalSize()}px`, visibility: messageListInitialized ? undefined : 'hidden' }">
         <!-- 行放在轨道里：顶起与飞入的位移动画作用在轨道上，外层裁剪，位移不会撑大滚动高度。 -->
         <div ref="messageTrack" class="messageTrack">
           <div
@@ -209,7 +209,7 @@ function relayLabel(relay: NonNullable<AgentMessage["relay"]>) {
 }
 const messageList = ref<HTMLDivElement>();
 const atLatestMessage = ref(true);
-let messageListInitialized = false;
+const messageListInitialized = ref(false);
 let messageScrollOffset = 0;
 let syncBottomScroll: ((rectHeight?: number) => boolean) | undefined;
 const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
@@ -236,7 +236,7 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏；视口被软键盘压缩时同步贴底。
     observeElementRect: (instance, onChange) => observeElementRect(instance, rect => {
       if (!rect.height) return;
-      if (!messageListInitialized && atLatestMessage.value) {
+      if (!messageListInitialized.value && atLatestMessage.value) {
         instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
         instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
       } else if (props.active && atLatestMessage.value) {
@@ -246,7 +246,7 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     }),
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...retained])].sort((left, right) => left - right),
     onChange(instance) {
-      if (!messageListInitialized) {
+      if (!messageListInitialized.value) {
         const height = instance.scrollRect?.height;
         if (atLatestMessage.value && height) {
           instance.scrollOffset = Math.max(instance.getTotalSize() - height, 0);
@@ -288,7 +288,9 @@ function measureMessage(element: Element | ComponentPublicInstance | null) {
   adaptBubble(element);
 }
 
-watch([() => props.active, messageList], async ([active, element]) => {
+watch([() => props.active, messageList], async ([active, element], _previous, onCleanup) => {
+  let cancelled = false;
+  onCleanup(() => { cancelled = true; });
   if (motionFrame) {
     cancelAnimationFrame(motionFrame);
     motionFrame = 0;
@@ -298,7 +300,8 @@ watch([() => props.active, messageList], async ([active, element]) => {
     return;
   }
   const syncScroll = () => {
-    if (!messageListInitialized || atLatestMessage.value) {
+    if (!messageListInitialized.value || atLatestMessage.value) {
+      if (!messageListInitialized.value) atLatestMessage.value = true;
       syncBottom();
       messageScrollOffset = element.scrollTop;
       return;
@@ -307,14 +310,37 @@ watch([() => props.active, messageList], async ([active, element]) => {
   };
   syncScroll();
   await nextTick();
-  if (!props.active || messageList.value !== element) return;
-  syncScroll();
-  messageVirtualizer.value.shouldAdjustScrollPositionOnItemSizeChange = undefined;
-  messageListInitialized = true;
-  motionFrame = requestAnimationFrame(() => {
+  if (cancelled || !props.active || messageList.value !== element) return;
+  const position = async () => {
     motionFrame = 0;
-    if (props.active && messageList.value === element) motionReady = true;
-  });
+    if (cancelled || !props.active || messageList.value !== element) return;
+    const instance = messageVirtualizer.value;
+    if (!messageListInitialized.value) {
+      for (const row of element.querySelectorAll<HTMLDivElement>(".messageRow")) {
+        instance.resizeItem(instance.indexFromElement(row), row.offsetHeight);
+      }
+    }
+    syncScroll();
+    await nextTick();
+    if (cancelled || !props.active || messageList.value !== element) return;
+    if (!messageListInitialized.value) {
+      const items = instance.getVirtualItems();
+      const measured = items.every(item => {
+        const row = element.querySelector<HTMLDivElement>(`.messageRow[data-index="${item.index}"]`);
+        const height = instance.itemSizeCache.get(item.key);
+        return row && height !== undefined && Math.abs(row.offsetHeight - height) < 1;
+      });
+      const atLastRow = !displayedMessages.value.length || items.at(-1)?.index === displayedMessages.value.length - 1;
+      if (!element.clientHeight || !atLastRow || !measured || !instance.isAtEnd(1)) {
+        motionFrame = requestAnimationFrame(() => { void position(); });
+        return;
+      }
+      messageListInitialized.value = true;
+      instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+    }
+    motionReady = true;
+  };
+  motionFrame = requestAnimationFrame(() => { void position(); });
 }, { immediate: true, flush: "post" });
 const welcomeSuggestions = [
   { label: "搭建创作工作台", description: "把创意串成清晰的节点流程", icon: IconVector, prompt: "帮我搭建一个创作工作台，先和我确认需要的节点与流程。" },
