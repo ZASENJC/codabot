@@ -50,6 +50,7 @@
 - **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录，Linux 系统级只读安装回退到 `<XDG_DATA_HOME 或 ~/.local/share>/coda-bot/data`），更新安装或 `.deb` 覆盖安装均不覆盖用户数据（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
 - **构建 Origin 配置**：构建桌面应用时须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`（以及网关与工作台 Origin），不得把 `/sso/` 页面路径当作 Origin 或回退到旧域名（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
 - **本地清理与安装边界**：本地重装与构建清理只限本项目桌面 APP 与构建产物，必须保留数据库、工程、素材、凭据与配置（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
+- **Linux 容器重装**：`scripts/installLinux.sh` 把 `CODA_BIND_ADDRESS=localhost` 规范化为 `127.0.0.1`，IPv6 发布地址带方括号。先用 `docker create` 校验端口、地址和挂载并创建尚未启动的替代容器，成功后才移除旧容器、命名并启动新容器；参数被拒时旧服务保留。端口实际占用或启动失败仍由 Docker 报错，本流程不是无停机替换。
 - **文件操作规范**：自有脚本与运行时代码统一使用 `@coda/file`（及 `@coda/file/bun`）读写磁盘（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。
 
 ## 相关文档

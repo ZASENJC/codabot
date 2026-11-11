@@ -20,6 +20,7 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 
 class mobileService : Service() {
   internal interface listener {
@@ -32,6 +33,8 @@ class mobileService : Service() {
     private const val channelId = "background"
     private const val notificationId = 1
     private const val activityPrefix = "CODA_MOBILE_ACTIVITY="
+    private const val preparePrefix = "CODA_MOBILE_PREPARE="
+    private const val idlePrefix = "CODA_MOBILE_IDLE="
     private const val urlPrefix = "CODA_MOBILE_URL="
     private val sourceLineRegex = Regex("^\\s*\\d+\\s*\\|.*")
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -40,6 +43,8 @@ class mobileService : Service() {
     private var serviceInstance: mobileService? = null
     private var currentListener: listener? = null
     private var activityAttached = false
+    private var activityResumed = false
+    private var lifecycleRevision = 0L
     private var runId = 0L
     private var starting = false
     private var restarting = false
@@ -70,6 +75,8 @@ class mobileService : Service() {
       val count: Int
       synchronized(processLock) {
         activityAttached = true
+        lifecycleRevision++
+        sendLifecycleLocked()
         currentListener = listener
         origin = localOrigin
         error = lastError
@@ -86,28 +93,72 @@ class mobileService : Service() {
       }
     }
 
+    internal fun resumeActivity(context: Context) {
+      synchronized(processLock) { activityResumed = true }
+      // 必须在 Activity 已回到前台时启动普通 Service；不从后台补启动，规避 Android 12 限制。
+      context.startService(Intent(context, mobileService::class.java))
+    }
+
+    internal fun pauseActivity() {
+      synchronized(processLock) { activityResumed = false }
+    }
+
     internal fun detachActivity(listener: listener, finishingForReal: Boolean) {
-      var shouldStopService = false
       synchronized(processLock) {
-        if (currentListener === listener) {
-          currentListener = null
-        }
+        if (currentListener !== listener) return
+        currentListener = null
         if (finishingForReal) {
           activityAttached = false
-          if (bunProcess == null && !starting && !restarting) {
-            lastError = null
-          }
-          if (activityCount == 0 && !restarting) {
-            stopBunLocked()
-            lastError = null
-            shouldStopService = true
-          }
+          activityResumed = false
+          lifecycleRevision++
+          sendLifecycleLocked()
         }
       }
-      if (shouldStopService) {
-        serviceInstance?.stopForegroundNow()
-        serviceInstance?.stopSelf()
+      stopServiceWithoutProcess()
+    }
+
+    private fun sendControlLocked(control: JSONObject) {
+      val process = bunProcess ?: return
+      try {
+        process.outputStream.write((control.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+        process.outputStream.flush()
+      } catch (error: IOException) {
+        // 失联不能视作空闲；保留 Bun，由退出检测或下一次前台恢复处理。
+        Log.e("CODAMobile", "无法发送 Bun 生命周期消息，保留正在运行的进程", error)
       }
+    }
+
+    private fun sendLifecycleLocked() {
+      sendControlLocked(JSONObject().put("type", "lifecycle").put("revision", lifecycleRevision).put("attached", activityAttached))
+    }
+
+    private fun prepareActivity(myRunId: Long, id: Long) {
+      synchronized(processLock) {
+        if (myRunId != runId) return
+        val service = serviceInstance
+        // 已在前台的任务可以继续；没有前台资格时明确拒绝新任务，不能先调用模型再尝试保活。
+        val ready = activityAttached && service != null &&
+          (service.isForeground || (activityResumed && service.startForegroundNow()))
+        sendControlLocked(JSONObject().put("type", "prepared").put("id", id).put("ready", ready))
+        if (ready) currentListener?.onActivityCountChanged(activityCount)
+      }
+    }
+
+    private fun confirmIdle(myRunId: Long, revision: Long) {
+      synchronized(processLock) {
+        if (myRunId != runId || revision != lifecycleRevision || activityAttached || restarting) return
+        stopBunLocked()
+        lastError = null
+      }
+      serviceInstance?.stopForegroundNow()
+      serviceInstance?.stopSelf()
+    }
+
+    private fun stopServiceWithoutProcess() {
+      val empty = synchronized(processLock) { !activityAttached && bunProcess == null && !starting && !restarting }
+      if (!empty) return
+      serviceInstance?.stopForegroundNow()
+      serviceInstance?.stopSelf()
     }
 
     internal fun restartBun(
@@ -206,6 +257,7 @@ class mobileService : Service() {
         builder.directory(appDirectory).redirectErrorStream(true)
         val env = builder.environment()
         env["CODA_MOBILE_DATA_DIR"] = File(appContext.filesDir, "data").absolutePath
+        env["CODA_MOBILE_NATIVE"] = "1"
         env["CODA_MOBILE_DEVICE_NAME"] = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
         env["TMPDIR"] = appContext.cacheDir.absolutePath
         env["HOME"] = appContext.filesDir.absolutePath
@@ -217,6 +269,7 @@ class mobileService : Service() {
           if (myRunId != runId) return
           process = builder.start()
           bunProcess = process
+          sendLifecycleLocked()
           starting = false
           mainHandler.removeCallbacks(startupTimeout)
           mainHandler.postDelayed(startupTimeout, 60000)
@@ -227,6 +280,18 @@ class mobileService : Service() {
             BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
               while (true) {
                 val line = reader.readLine() ?: break
+                if (line.startsWith(preparePrefix) || line.startsWith(idlePrefix)) {
+                  val preparing = line.startsWith(preparePrefix)
+                  val prefix = if (preparing) preparePrefix else idlePrefix
+                  val rawId = line.substring(prefix.length).trim()
+                  val id = if (rawId.isNotEmpty() && rawId.all { it in '0'..'9' }) rawId.toLongOrNull() else null
+                  if (id != null && id > 0) {
+                    mainHandler.post {
+                      if (preparing) prepareActivity(myRunId, id) else confirmIdle(myRunId, id)
+                    }
+                  }
+                  continue
+                }
                 if (line.startsWith(activityPrefix)) {
                   val rawCount = line.substring(activityPrefix.length).trim()
                   val count = if (rawCount.isNotEmpty() && rawCount.all { it in '0'..'9' }) rawCount.toIntOrNull() else null
@@ -299,28 +364,14 @@ class mobileService : Service() {
     }
 
     private fun updateActivityCount(myRunId: Long, count: Int) {
-      var shouldStopService = false
-      var listener: listener? = null
-      synchronized(processLock) {
+      val listener = synchronized(processLock) {
         if (myRunId != runId) return
         activityCount = count
-        listener = currentListener
-        if (count == 0 && !activityAttached && !restarting) {
-          stopBunLocked()
-          lastError = null
-          shouldStopService = true
-        }
+        currentListener
       }
-      if (count > 0) {
-        serviceInstance?.startForegroundNow()
-        listener?.onActivityCountChanged(count)
-      } else {
-        serviceInstance?.stopForegroundNow()
-        listener?.onActivityCountChanged(0)
-        if (shouldStopService) {
-          serviceInstance?.stopSelf()
-        }
-      }
+      // 计数只更新通知；是否可退出只接受关闭任务入口后的带版本空闲确认。
+      if (count == 0) serviceInstance?.stopForegroundNow()
+      if (count == 0 || serviceInstance?.isForeground == true) listener?.onActivityCountChanged(count)
     }
 
     private fun failRun(myRunId: Long, message: String, error: Exception?) {
@@ -373,6 +424,8 @@ class mobileService : Service() {
     }
   }
 
+  private var isForeground = false
+
   override fun onCreate() {
     super.onCreate()
     serviceInstance = this
@@ -389,34 +442,24 @@ class mobileService : Service() {
 
   override fun onTaskRemoved(rootIntent: Intent?) {
     super.onTaskRemoved(rootIntent)
-    var shouldStopService = false
     synchronized(processLock) {
+      // 快速重开后旧任务的移除回调可能才送达，不关闭已经恢复前台的 Activity。
+      if (activityResumed) return
       activityAttached = false
+      activityResumed = false
       currentListener = null
-      if (bunProcess == null && !starting && !restarting) {
-        lastError = null
-      }
-      if (activityCount == 0 && !restarting) {
-        stopBunLocked()
-        lastError = null
-        shouldStopService = true
-      }
+      lifecycleRevision++
+      sendLifecycleLocked()
     }
-    if (shouldStopService) {
-      stopForegroundNow()
-      stopSelf()
-    }
+    stopServiceWithoutProcess()
   }
 
   override fun onDestroy() {
     if (serviceInstance === this) {
       serviceInstance = null
     }
-    synchronized(processLock) {
-      if (!activityAttached && !restarting) {
-        stopBunLocked()
-      }
-    }
+    isForeground = false
+    // 系统停止普通 Service 不代表 Bun 空闲；返回 Activity 后在 onResume 重建服务。
     super.onDestroy()
   }
 
@@ -432,7 +475,7 @@ class mobileService : Service() {
         shouldStop = true
       }
     }
-    if (count > 0) {
+    if (count > 0 && activityResumed) {
       startForegroundNow()
     } else if (shouldStop) {
       stopForegroundNow()
@@ -440,7 +483,8 @@ class mobileService : Service() {
     }
   }
 
-  private fun startForegroundNow() {
+  private fun startForegroundNow(): Boolean {
+    if (isForeground) return true
     try {
       val manager = getSystemService(NotificationManager::class.java)
       manager?.createNotificationChannel(
@@ -465,15 +509,19 @@ class mobileService : Service() {
       } else {
         startForeground(notificationId, notification)
       }
-    } catch (error: IllegalStateException) {
-      // ForegroundServiceStartNotAllowedException（API 31+）继承自 IllegalStateException。
-      Log.w("CODAMobile", "无法启动前台服务通知", error)
+      isForeground = true
+      return true
+    } catch (error: RuntimeException) {
+      // 包含 API 31+ 的 ForegroundServiceStartNotAllowedException 与权限拒绝，握手必须明确失败。
+      Log.e("CODAMobile", "无法启动前台服务通知，拒绝新任务", error)
+      return false
     }
   }
 
   private fun stopForegroundNow() {
     try {
       stopForeground(STOP_FOREGROUND_REMOVE)
+      isForeground = false
     } catch (error: RuntimeException) {
       Log.w("CODAMobile", "停止前台服务通知失败", error)
     }

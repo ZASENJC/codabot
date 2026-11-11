@@ -120,7 +120,7 @@ export function holdConcurrencySlot<T>(
   return Promise.resolve().then(() => typeof task === "function" ? task() : task);
 }
 
-// 客户端断开时中止；流式处理器用它及时取消上游读取。
+// 客户端断开时中止；处理器据此停止下行写入，仍须完成必要的上游读取与结算。
 export function requestConcurrencySignal(res: object): AbortSignal | undefined {
   return requestSlots.get(res)?.signal;
 }

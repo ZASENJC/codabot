@@ -163,8 +163,17 @@ class mobileActivity : Activity() {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
     }
     initializeSystemWebView()
-    startService(Intent(this, mobileService::class.java))
     mobileService.attachActivity(this, bunListener)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    mobileService.resumeActivity(this)
+  }
+
+  override fun onPause() {
+    mobileService.pauseActivity()
+    super.onPause()
   }
 
   private fun initializeSystemWebView() {

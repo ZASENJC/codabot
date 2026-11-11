@@ -98,9 +98,13 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
     });
   };
   proto.run = function() {
-    // 在 fluent 的能力探测、进度探测等准备步骤之前拒绝不安全参数。
-    this._getArguments();
-    native.run.call(this);
+    // recipes 会在异步探测回调里调用 run；校验失败也必须经 error 事件结束，不能从回调直接抛出。
+    try { this._getArguments(); }
+    catch (error) {
+      queueMicrotask(() => this.emit("error", error));
+      return this;
+    }
+    return native.run.call(this);
   };
   proto._spawnFfmpeg = function(args, options, ...callbacks) {
     if (typeof options === "function") {

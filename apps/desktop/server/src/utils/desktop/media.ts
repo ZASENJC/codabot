@@ -644,11 +644,28 @@ export async function submitDesktopMedia(directory: string, requestId: string, m
     }
     return { taskId: requestId };
   }
-  const { model, customProviderId: modelCustomProviderId, session } = await selectDesktopMediaModel(project, request.modelId, mediaType, signal);
-  validateNewApiMediaRequest(catalogModel(model), mediaType, providerRequest(mediaType, upstreamRequest(request, model.modelId)));
-  signal?.throwIfAborted();
   const musicPath = await musicRecordPath(directory, requestId, false).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return; throw error; });
   if (musicPath && await readMusicRecord(musicPath, requestId)) throw Object.assign(new Error("请求标识已有音乐任务，请查询原任务"), { status: 409 });
+  let selected: Awaited<ReturnType<typeof selectDesktopMediaModel>>;
+  try {
+    selected = await selectDesktopMediaModel(project, request.modelId, mediaType, signal);
+    validateNewApiMediaRequest(catalogModel(selected.model), mediaType, providerRequest(mediaType, upstreamRequest(request, selected.model.modelId)));
+    signal?.throwIfAborted();
+  } catch (cause) {
+    // 尚未调用生成；先持久化失败终态，提交应答丢失后仍可按原 ID 查询，不把普通 404 当未创建证据。
+    const failure = errorFromCause(cause);
+    const now = Date.now();
+    const rejected: LocalDesktopTask = {
+      id: randomUUID(), requestId, projectId: project.projectId, siteId: project.siteId,
+      directory, mediaType, modelId: request.modelId, prompt: request.prompt, request,
+      state: "failed", result: error(failure.message, null, failure.code), createdAt: now, updatedAt: now,
+    };
+    tasks.set(requestId, rejected);
+    try { await saveWorkspaceTasks(directory); }
+    catch (saveError) { if (tasks.get(requestId) === rejected) tasks.delete(requestId); throw saveError; }
+    throw Object.assign(new Error(failure.message), { status: failure.code, data: { requestId, taskNotCreated: true as const } });
+  }
+  const { model, customProviderId: modelCustomProviderId, session } = selected;
   if (pendingMusicSubmissions.has(taskKey(directory, requestId))) throw Object.assign(new Error("请求标识正在用于音乐任务"), { status: 409 });
   if (tasks.has(requestId)) {
     const concurrent = tasks.get(requestId)!;

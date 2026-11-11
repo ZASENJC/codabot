@@ -6,12 +6,16 @@
       <span class="headerSpacer" />
     </header>
     <div ref="timeline" class="studioScroll" :aria-busy="loading">
-      <p v-if="error" class="mobileError" role="alert">{{ error }}<el-button text @click="load">重试</el-button></p>
+      <p v-if="error || storageError" class="mobileError" role="alert">{{ error || storageError }}<el-button text :disabled="loading || sending || !!querying" @click="load">重新查询</el-button></p>
       <transition-group tag="ol" name="studioArrive" class="studioTimeline" aria-live="polite">
         <li v-for="item in items" :key="item.requestId" class="studioEntry" :data-state="item.state">
           <p class="studioPrompt">{{ item.prompt }}</p>
           <div class="studioResult">
             <p v-if="!item.assets.length" class="studioStatus" :role="item.state === 'failed' || item.state === 'unknown' ? 'alert' : 'status'">{{ item.message || stateText[item.state] }}</p>
+            <div v-if="item.state === 'unknown'" class="studioActions" role="group" aria-label="处理原任务">
+              <el-button :loading="querying === item.requestId" :disabled="loading || sending || !!querying" :aria-busy="querying === item.requestId" @click="queryTask(item)">查询原任务</el-button>
+              <el-button v-if="item.music" :disabled="loading || sending || !!querying" @click="queryTask(item, true)">恢复原任务</el-button>
+            </div>
             <figure v-for="asset in item.assets" :key="asset.path" class="studioAsset">
               <workspaceMedia :path="asset.path" :directory="directory" />
               <el-button text size="small" :loading="saving === asset.path" @click="save(asset)">保存到手机</el-button>
@@ -21,6 +25,7 @@
       </transition-group>
     </div>
     <form class="studioComposer" @submit.prevent="send">
+      <p v-if="!loading && !sending && unresolved" class="studioNotice" role="status">原任务待确认，相同内容请先查询或恢复；其他内容可继续生成。</p>
       <div class="composerRow">
         <div class="modeRow" role="group" aria-label="生成类型">
           <button v-for="option in modeOptions" :key="option.value" type="button" class="modeChip" :class="{ on: mode === option.value }" :aria-pressed="mode === option.value" :disabled="sending" @click="mode = option.value">
@@ -33,7 +38,7 @@
       </div>
       <div class="inputBar">
         <textarea ref="input" v-model="prompt" class="promptInput" rows="1" maxlength="32000" :placeholder="placeholders[mode]" aria-label="描述" :disabled="sending" @input="fitInput" />
-        <el-button class="sendButton" type="primary" circle nativeType="submit" :loading="sending" :disabled="!prompt.trim() || !modelId" aria-label="开始生成" title="开始生成">
+        <el-button class="sendButton" type="primary" circle nativeType="submit" :loading="sending" :disabled="!ready || loading || !!querying || !!storageError || !prompt.trim() || !modelId" :aria-busy="sending" aria-label="开始生成" title="开始生成">
           <icon-arrow-up v-if="!sending" :size="18" />
         </el-button>
       </div>
@@ -46,9 +51,13 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import { IconArrowUp, IconChevronLeft, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
+import { musicInputSchema } from "@coda/music";
+import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import type { TextSnapshot } from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
+import { mobileConnection, refreshMobileConnection } from "@/lib/mobile";
 
 // 手机「创作」：在 Coda 工作区（~/.coda，directory 为其绝对路径）提交图片、视频、音乐异步任务，结果写入 assets/generated/。
 // 任务在实际执行的设备上运行：手机本机由前台服务保活，连接电脑时在电脑上运行；提交后离开本页或切到后台都不影响生成。
@@ -56,20 +65,27 @@ const { directory } = defineProps<{ directory: string }>();
 const emit = defineEmits<{ back: [] }>();
 
 type Mode = "image" | "video" | "music";
-type State = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "unknown";
+type State = "submitting" | "queued" | "running" | "succeeded" | "failed" | "cancelled" | "unknown";
 type GeneratedMedia = { path: string; mimeType: string; mediaType: "image" | "video" | "audio" };
 type TaskResult = { code: number; data: unknown; message: string };
 type MediaModel = { modelId: string; label: string; type: "image" | "video" | "audio"; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean } };
 type TaskRecord = { requestId: string; state: State; kind?: "music"; mediaType: string; prompt?: string; result?: TaskResult; createdAt: number };
 type Item = { requestId: string; music: boolean; prompt: string; state: State; createdAt: number; message?: string; assets: GeneratedMedia[] };
+type MusicInput = { op: "generate"; modelId: string; mode: "simple"; prompt: string }
+  | { op: "generate"; modelId: string; mode: "custom"; title: string; style: string; instrumental: true };
+type Submission = { requestId: string; state: "submitting" | "queued" | "running" | "unknown"; mode: Mode; modelId: string; prompt: string; input?: MusicInput; createdAt: number };
+type Context = { revision: number; directory: string; backend: string; projectId: string };
+type Journal = { records: Submission[]; snapshot?: TextSnapshot };
+type TaskStatus = { taskId: string; state?: State | "recovering"; result?: TaskResult };
 
-const stateText: Record<State, string> = { queued: "排队中…", running: "生成中…", succeeded: "已完成", failed: "生成失败", cancelled: "已取消", unknown: "结果待确认，请勿重复提交" };
+const stateText: Record<State, string> = { submitting: "提交中…", queued: "排队中…", running: "生成中…", succeeded: "已完成", failed: "生成失败", cancelled: "已取消", unknown: "结果待确认，请勿重复提交" };
 const modeOptions: { label: string; value: Mode; icon: typeof IconPhoto }[] = [
   { label: "图片", value: "image", icon: IconPhoto }, { label: "视频", value: "video", icon: IconMovie }, { label: "音乐", value: "music", icon: IconMusic },
 ];
 const placeholders: Record<Mode, string> = { image: "描述要生成的图片", video: "描述要生成的视频", music: "描述想要的音乐风格与内容" };
 const headers = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
-const files = useWorkspaceFiles(() => directory);
+const journalPath = "shared/mobileStudioRequests.json";
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const items = ref<Item[]>([]);
 const models = ref<MediaModel[]>([]);
@@ -80,8 +96,122 @@ const loading = ref(false);
 const sending = ref(false);
 const saving = ref("");
 const error = ref("");
+const storageError = ref("");
+const ready = ref(false);
+const querying = ref("");
 const timeline = ref<HTMLElement>();
 const input = ref<HTMLTextAreaElement>();
+const unresolved = computed(() => items.value.some(item => item.state === "unknown" || item.state === "submitting"));
+// 接力的传输地址会在 LAN/Relay 间变化，身份只用设备 ID；直连还绑定配对证书核对码。
+const backend = computed(() => {
+  const connection = mobileConnection.value;
+  if (connection.mode === "local") return "local";
+  if (connection.kind === "relay") return connection.deviceId ? JSON.stringify(["relay", connection.deviceId]) : "";
+  return connection.url ? JSON.stringify(["direct", connection.url, connection.pairedConnection?.shortFingerprint ?? ""]) : "";
+});
+let revision = 0;
+let context: Context | undefined;
+let stopped = false;
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+const current = (scope: Context) => !stopped && scope.revision === revision && scope.directory === directory && scope.backend === backend.value;
+const terminal = (state: State): state is "succeeded" | "failed" | "cancelled" => state === "succeeded" || state === "failed" || state === "cancelled";
+
+async function botState() {
+  const { data } = await axios.get<{ code: number; data: { directory?: unknown; projectId?: unknown } }>("/api/bot/state", { headers, timeout: 15000 });
+  if (data.code !== 200 || typeof data.data?.directory !== "string" || typeof data.data.projectId !== "string" || !uuid.test(data.data.projectId)) {
+    throw new Error("无法确认 Coda 工作区身份，请重新查询");
+  }
+  return { directory: data.data.directory, projectId: data.data.projectId };
+}
+async function verifyWorkspace(scope: Context) {
+  if (!current(scope)) return false;
+  const state = await botState();
+  if (!current(scope)) return false;
+  if (state.directory === scope.directory && state.projectId === scope.projectId) return true;
+  context = undefined;
+  revision++;
+  clearTimeout(pollTimer);
+  loading.value = false;
+  sending.value = false;
+  querying.value = "";
+  saving.value = "";
+  ready.value = false;
+  items.value = [];
+  models.value = [];
+  error.value = "工作区身份已变化，请重新查询后操作";
+  throw new Error(error.value);
+}
+
+function object(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+function hasKeys(value: Record<string, unknown>, keys: string[]) {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+function invalidJournal(): never {
+  throw new Error("原任务日志格式或工作区身份无效，已保留原文件，勿重复提交");
+}
+function parseSubmission(value: unknown): Submission {
+  const record = object(value);
+  if (!record) return invalidJournal();
+  const { requestId, state, mode, modelId, prompt, createdAt } = record;
+  if (typeof requestId !== "string" || !uuid.test(requestId)
+    || !(state === "submitting" || state === "queued" || state === "running" || state === "unknown")
+    || !(mode === "image" || mode === "video" || mode === "music")
+    || typeof modelId !== "string" || !modelId || modelId.length > 256
+    || typeof prompt !== "string" || !prompt.trim() || prompt.length > 32000
+    || typeof createdAt !== "number" || !Number.isSafeInteger(createdAt) || createdAt < 0
+    || !hasKeys(record, ["requestId", "state", "mode", "modelId", "prompt", "createdAt", ...(mode === "music" ? ["input"] : [])])) return invalidJournal();
+  let input: MusicInput | undefined;
+  if (mode === "music") {
+    const stored = object(record.input);
+    if (!stored || !(stored.mode === "simple" || stored.mode === "custom")) return invalidJournal();
+    input = stored.mode === "simple"
+      ? { op: "generate", modelId, mode: "simple", prompt }
+      : { op: "generate", modelId, mode: "custom", title: prompt.slice(0, 40), style: prompt.slice(0, 1000), instrumental: true };
+    if (!hasKeys(stored, Object.keys(input)) || Object.entries(input).some(([key, value]) => stored[key] !== value)) return invalidJournal();
+  }
+  return { requestId, state, mode, modelId, prompt, createdAt, ...(input ? { input } : {}) };
+}
+// 日志留在实际执行的 Coda 后端，不受 Android 随机端口影响；只保存未终结任务，从不重发保存的输入。
+async function submissions(scope: Context): Promise<Journal> {
+  let snapshot: TextSnapshot;
+  try { snapshot = await useWorkspaceFiles(scope.directory).readTextSnapshot(journalPath); }
+  catch (cause) {
+    if (axios.isAxiosError(cause) && cause.response?.status === 404) return { records: [] };
+    throw cause;
+  }
+  const value = object(JSON.parse(snapshot.text));
+  if (!value || !hasKeys(value, ["version", "projectId", "requests"]) || value.version !== 1 || value.projectId !== scope.projectId || !Array.isArray(value.requests)) return invalidJournal();
+  const records = value.requests.map(parseSubmission);
+  if (new Set(records.map(item => item.requestId)).size !== records.length) return invalidJournal();
+  return { records, snapshot };
+}
+async function persist(scope: Context, update: (records: Submission[]) => Submission[]) {
+  const { records, snapshot } = await submissions(scope);
+  if (!current(scope)) return false;
+  const next = update(records);
+  if (JSON.stringify(next) === JSON.stringify(records)) return true;
+  const text = `${JSON.stringify({ version: 1, projectId: scope.projectId, requests: next })}\n`;
+  const files = useWorkspaceFiles(scope.directory);
+  // 只新建用 exclusive；已有文件按读取时的修订号原子覆盖。冲突不重试、不覆盖他端新增请求。
+  if (snapshot) await files.writeTextSnapshot(journalPath, text, snapshot);
+  else await files.write(journalPath, text, true);
+  return current(scope);
+}
+async function persistStates(scope: Context, updates: Pick<Item, "requestId" | "state">[]) {
+  if (!updates.length || !current(scope)) return;
+  const states = new Map(updates.map(item => [item.requestId, item.state]));
+  try {
+    await persist(scope, records => records.flatMap(item => {
+      const state = states.get(item.requestId);
+      if (!state) return [item];
+      return terminal(state) ? [] : [{ ...item, state }];
+    }));
+  } catch {
+    if (current(scope)) storageError.value = "原任务日志保存失败或已被其他页面修改，请重新查询，勿重复提交";
+  }
+}
 
 // 音乐看 music 能力，图片与视频按媒体类型（不列音乐模型）。
 const modelChoices = computed(() => models.value.filter(model => mode.value === "music"
@@ -116,103 +246,236 @@ function fitInput() {
   element.style.height = "auto";
   element.style.height = `${Math.min(element.scrollHeight, 144)}px`;
 }
-async function scrollToEnd() {
+async function scrollToEnd(scope: Context) {
   await nextTick();
-  timeline.value?.scrollTo({ top: timeline.value.scrollHeight, behavior: "smooth" });
+  if (current(scope)) timeline.value?.scrollTo({ top: timeline.value.scrollHeight, behavior: "smooth" });
 }
 
 async function load() {
+  if (stopped || loading.value || sending.value || querying.value) return;
+  const run = revision;
+  const workspace = directory;
   loading.value = true;
+  ready.value = false;
   error.value = "";
+  clearTimeout(pollTimer);
   try {
+    await refreshMobileConnection();
+    if (stopped || run !== revision) return;
+    if (!backend.value) throw new Error("无法确认执行设备，请重新连接后查询");
+    const state = await botState();
+    if (stopped || run !== revision) return;
+    if (state.directory !== workspace) throw new Error("Coda 工作区已变化，请返回会话列表后重新打开创作");
+    const scope: Context = { revision: run, directory: workspace, backend: backend.value, projectId: state.projectId };
+    context = scope;
+    let saved: Submission[] = [];
+    let storageOk = false;
+    try {
+      saved = (await submissions(scope)).records;
+      if (!current(scope)) return;
+      storageOk = true;
+      storageError.value = "";
+    } catch {
+      if (!current(scope)) return;
+      storageError.value = "无法读取原任务日志，已停止生成提交";
+    }
+    items.value = saved.map((item): Item => ({ requestId: item.requestId, music: item.mode === "music",
+      prompt: item.prompt, state: "unknown", createdAt: item.createdAt, assets: [] }));
     const [list, catalog] = await Promise.all([
-      axios.get<{ data: TaskRecord[] }>("/api/ai/media/tasks/list", { params: { directory, limit: 50 }, headers }),
-      axios.get<{ data: MediaModel[] }>("/api/ai/media/models", { headers }),
+      axios.get<{ data: TaskRecord[] }>("/api/ai/media/tasks/list", { params: { directory: workspace, limit: 50 }, headers, timeout: 15000 }),
+      axios.get<{ data: MediaModel[] }>("/api/ai/media/models", { headers, timeout: 15000 }),
     ]);
-    items.value = list.data.data.map(fromRecord).sort((left, right) => left.createdAt - right.createdAt);
+    if (!current(scope)) return;
+    for (const record of list.data.data) upsert(fromRecord(record));
+    if (storageOk) await persistStates(scope, items.value);
+    if (!current(scope)) return;
     models.value = catalog.data.data;
-    schedulePoll();
-    void scrollToEnd();
+    ready.value = true;
+    // unknown 只自动查一次；视频由状态接口恢复既有任务，音乐只查状态，恢复须用户显式操作。
+    await queryStatuses(scope, items.value.filter(item => item.state === "unknown"));
+    if (current(scope)) void scrollToEnd(scope);
   } catch (cause) {
-    error.value = failure(cause, "无法读取创作记录");
+    if (!stopped && run === revision) error.value = failure(cause, "无法读取创作记录");
   } finally {
-    loading.value = false;
+    if (!stopped && run === revision) { loading.value = false; schedulePoll(); }
   }
 }
 
-// 进行中的任务每 3 秒查询一次，全部结束或离开本页后停止；页面在后台时跳过，回来后继续。只查询原任务，不重新提交。
-let pollTimer: ReturnType<typeof setTimeout> | undefined;
-let stopped = false;
-const pending = (item: Item) => item.state === "queued" || item.state === "running";
+// 进行中（含音乐提交中）每 3 秒轮询；unknown 只自动查一次，后续等待用户操作。
+const pending = (item: Item) => item.state === "submitting" || item.state === "queued" || item.state === "running";
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (!stopped && items.value.some(pending)) pollTimer = setTimeout(poll, 3000);
 }
-async function poll() {
-  if (!document.hidden) {
-    for (const music of [false, true]) {
-      const taskIds = items.value.filter(item => pending(item) && item.music === music).map(item => item.requestId);
-      if (!taskIds.length) continue;
-      try {
-        const { data } = await axios.post<{ data: { taskId: string; state?: State; result?: TaskResult }[] }>("/api/ai/media/tasks/status",
-          { directory, taskIds, ...(music ? { kind: "music" } : {}) }, { headers });
-        for (const status of data.data) {
-          const item = items.value.find(entry => entry.requestId === status.taskId);
-          if (item && status.state) upsert({ ...item, state: status.state, assets: resultAssets(status.result), message: resultMessage(status.result) });
-        }
-      } catch { /* 临时失败下一轮再查 */ }
+async function queryStatuses(scope: Context, entries: Item[]) {
+  if (!entries.length || !await verifyWorkspace(scope)) return;
+  for (const music of [false, true]) {
+    if (!current(scope)) return;
+    const taskIds = entries.filter(item => item.music === music).map(item => item.requestId);
+    if (!taskIds.length) continue;
+    const { data } = await axios.post<{ data: TaskStatus[] }>("/api/ai/media/tasks/status",
+      { directory: scope.directory, taskIds, ...(music ? { kind: "music" } : {}) }, { headers, timeout: 15000 });
+    if (!current(scope)) return;
+    const updates: Pick<Item, "requestId" | "state">[] = [];
+    for (const status of data.data) {
+      const item = items.value.find(entry => entry.requestId === status.taskId);
+      if (!item || !taskIds.includes(status.taskId)) continue;
+      const state = status.state === "recovering" ? "running" : status.state && Object.hasOwn(stateText, status.state) ? status.state : "unknown";
+      upsert({ ...item, state, assets: resultAssets(status.result), message: status.result?.code === 404
+        ? "尚未查到原任务，结果待确认，请勿重复提交" : resultMessage(status.result) });
+      updates.push({ requestId: item.requestId, state });
     }
+    await persistStates(scope, updates);
   }
-  schedulePoll();
 }
-onBeforeUnmount(() => { stopped = true; clearTimeout(pollTimer); });
+async function poll() {
+  const scope = context;
+  if (!scope || !current(scope)) return;
+  if (!document.hidden && !loading.value && !sending.value && !querying.value) {
+    querying.value = "poll";
+    try { await queryStatuses(scope, items.value.filter(pending)); }
+    catch { /* 仅查询既有任务，临时失败留待下轮或用户手动查询。 */ }
+    finally { if (current(scope)) querying.value = ""; }
+  }
+  if (current(scope)) schedulePoll();
+}
+// 音乐恢复入口只处理 unknown；服务端仍会核对原任务归属与上游标识，不重发输入。
+async function queryTask(item: Item, recover = false) {
+  const scope = context;
+  if (!scope || !current(scope) || !items.value.some(entry => entry.requestId === item.requestId)
+    || loading.value || sending.value || querying.value) return;
+  if (recover && item.state !== "unknown") return;
+  querying.value = item.requestId;
+  clearTimeout(pollTimer);
+  try {
+    if (recover && item.music) {
+      if (!await verifyWorkspace(scope)) return;
+      await axios.post("/api/ai/media/tasks/recover", { directory: scope.directory, taskId: item.requestId }, { headers, timeout: 15000 });
+      if (!current(scope)) return;
+      upsert({ ...item, state: "running", message: undefined });
+      await persistStates(scope, [{ requestId: item.requestId, state: "running" }]);
+    }
+    await queryStatuses(scope, [item]);
+  } catch (cause) {
+    if (current(scope)) ElMessage.error(failure(cause, "原任务暂时无法查询，请勿重复提交"));
+  } finally {
+    if (current(scope)) { querying.value = ""; schedulePoll(); }
+  }
+}
+onBeforeUnmount(() => { stopped = true; revision++; clearTimeout(pollTimer); });
 
 // 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐（与 Coda Cloud 一致）。
-function musicInput(model: MediaModel, text: string) {
+function musicInput(model: MediaModel, text: string): MusicInput {
   return model.music?.simpleMode === false || model.music?.customOnly
     ? { op: "generate", modelId: model.modelId, mode: "custom", title: text.slice(0, 40), style: text.slice(0, 1000), instrumental: true }
     : { op: "generate", modelId: model.modelId, mode: "simple", prompt: text };
 }
 
 async function send() {
+  const scope = context;
   const text = prompt.value.trim();
   const model = modelChoices.value.find(item => item.modelId === modelId.value);
-  if (!text || !model || sending.value) return;
+  if (!scope || !current(scope) || !ready.value || loading.value || querying.value || storageError.value || !text || !model || sending.value) return;
   sending.value = true;
-  const requestId = crypto.randomUUID();
-  const music = mode.value === "music";
+  clearTimeout(pollTimer);
+  let submitted: Item | undefined;
   try {
-    const body = music
-      ? { directory, mediaType: "audio", taskId: requestId, requestId, kind: "music", input: musicInput(model, text) }
-      : { directory, mediaType: mode.value, taskId: requestId, modelId: model.modelId, prompt: text };
-    await axios.post("/api/ai/media/generate", body, { headers });
-    upsert({ requestId, music, prompt: text, state: "running", createdAt: Date.now(), assets: [] });
+    await refreshMobileConnection();
+    if (!current(scope) || !await verifyWorkspace(scope)) return;
+    const requestId = crypto.randomUUID();
+    const music = mode.value === "music";
+    const snapshot: Submission = { requestId, state: "submitting", mode: mode.value, modelId: model.modelId,
+      prompt: text, ...(music ? { input: musicInput(model, text) } : {}), createdAt: Date.now() };
+    const validated = music ? musicInputSchema.safeParse(snapshot.input)
+      : (snapshot.mode === "image" ? imageGenerationSchema : videoGenerationSchema).safeParse({ modelId: snapshot.modelId, prompt: snapshot.prompt });
+    if (!validated.success) throw new Error(validated.error.issues[0]?.message || "请检查创作输入");
+    let blocked = false;
+    try {
+      const saved = await persist(scope, records => {
+        if (records.some(item => (item.state === "unknown" || item.state === "submitting")
+          && item.mode === snapshot.mode && item.modelId === snapshot.modelId
+          && (music ? JSON.stringify(item.input) === JSON.stringify(snapshot.input) : item.prompt.trim() === snapshot.prompt.trim()))) {
+          blocked = true;
+          throw new Error("相同内容已有待确认的原任务");
+        }
+        return [...records, snapshot];
+      });
+      if (!saved || !current(scope)) return;
+    } catch {
+      if (!current(scope)) return;
+      if (blocked) ElMessage.warning("相同内容已有待确认的原任务，请先查询或恢复原任务");
+      else storageError.value = "原请求日志读取或保存失败（可能已被其他页面修改），未提交生成任务";
+      return;
+    }
+    submitted = { requestId, music, prompt: text, state: "submitting", createdAt: snapshot.createdAt, assets: [] };
+    upsert(submitted);
     prompt.value = "";
-    await nextTick();
-    fitInput();
-    schedulePoll();
-    void scrollToEnd();
+    void nextTick(() => { if (current(scope)) fitInput(); });
+    const body = music
+      ? { directory: scope.directory, mediaType: "audio", taskId: requestId, requestId, kind: "music", input: snapshot.input }
+      : { directory: scope.directory, mediaType: snapshot.mode, taskId: requestId, modelId: snapshot.modelId, prompt: snapshot.prompt };
+    const { data } = await axios.post<{ code: number; data: { taskId?: string } }>("/api/ai/media/generate", body, { headers, timeout: 35000 });
+    if (!current(scope)) return;
+    if (data.code !== 200 || data.data?.taskId !== requestId) throw new Error("提交应答无法确认，请查询原任务");
+    upsert({ ...submitted, state: "running" });
+    await persistStates(scope, [{ requestId, state: "running" }]);
+    if (current(scope)) void scrollToEnd(scope);
   } catch (cause) {
-    ElMessage.error(failure(cause, "提交失败，请稍后重试"));
+    if (!current(scope)) return;
+    if (submitted) {
+      const evidence = axios.isAxiosError<{ data?: { requestId?: string; taskNotCreated?: boolean } }>(cause) ? cause.response?.data?.data : undefined;
+      const notCreated = evidence?.taskNotCreated === true && evidence.requestId === submitted.requestId;
+      const item: Item = { ...submitted, state: notCreated ? "failed" : "unknown",
+        message: notCreated ? failure(cause, "任务未创建") : "提交应答未确认，请查询原任务，勿重复提交" };
+      upsert(item);
+      await persistStates(scope, [item]);
+      if (!current(scope)) return;
+      if (notCreated) prompt.value = text;
+      // 404 只表示本次没查到，不能证明未创建；这里只查询，绝不重发 generate。
+      else await queryStatuses(scope, [item]).catch(() => {});
+    } else {
+      ElMessage.error(failure(cause, "提交准备失败，未发送生成请求"));
+    }
   } finally {
-    sending.value = false;
+    if (current(scope)) { sending.value = false; schedulePoll(); }
   }
 }
 
 async function save(asset: GeneratedMedia) {
-  if (saving.value) return;
+  const scope = context;
+  if (!scope || !current(scope) || saving.value) return;
   saving.value = asset.path;
+  const files = useWorkspaceFiles(scope.directory);
   try {
     const name = asset.path.split("/").pop() || "generated";
-    if (await saveFile(async () => new Blob([await files.read(asset.path)], { type: asset.mimeType }), name)) ElMessage.success("已保存");
+    const saved = await saveFile(async () => {
+      if (!current(scope)) throw new Error("执行设备或工作区已变化，请重新保存");
+      return new Blob([await files.read(asset.path)], { type: asset.mimeType });
+    }, name);
+    if (current(scope) && saved) ElMessage.success("已保存");
   } catch (cause) {
-    ElMessage.error(failure(cause, "保存失败"));
+    if (current(scope)) ElMessage.error(failure(cause, "保存失败"));
   } finally {
-    saving.value = "";
+    if (current(scope)) saving.value = "";
   }
 }
 
-void load();
+watch(() => [directory, backend.value], () => {
+  revision++;
+  clearTimeout(pollTimer);
+  context = undefined;
+  ready.value = false;
+  loading.value = false;
+  sending.value = false;
+  querying.value = "";
+  saving.value = "";
+  error.value = "";
+  storageError.value = "";
+  items.value = [];
+  models.value = [];
+  prompt.value = "";
+  void load();
+}, { immediate: true, flush: "sync" });
 </script>
 
 <style scoped lang="scss">
@@ -273,6 +536,14 @@ void load();
 
     &[data-state="failed"] .studioStatus, &[data-state="unknown"] .studioStatus { color: var(--uiDangerText); }
 
+    .studioActions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--uiSpace8);
+
+      :deep(.el-button) { min-height: 44px; margin: 0; }
+    }
+
     .studioAsset {
       display: grid;
       justify-items: start;
@@ -299,6 +570,12 @@ void load();
     flex-shrink: 0;
     gap: var(--uiSpace8);
     padding: var(--uiSpace8) var(--uiSpace16) max(var(--uiSpace12), env(safe-area-inset-bottom));
+
+    .studioNotice {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBody);
+    }
 
     .composerRow {
       display: flex;
