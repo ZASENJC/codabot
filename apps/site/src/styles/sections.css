@@ -152,6 +152,7 @@
   }
 
   &.unavailable [data-download] { display: none; }
+  [data-linux-format][hidden] { display: none; }
 }
 
 .platformMain {

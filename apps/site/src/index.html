@@ -304,15 +304,21 @@
           <li class="platformRow" data-platform="linuxX64">
             <div class="platformMain">
               <svg class="icon platformIcon" aria-hidden="true"><use href="#iconTerminal" /></svg>
-              <div class="platformText"><h3>Linux</h3><p>Ubuntu、Debian 等使用 deb 安装包的 64 位系统</p></div>
+              <div class="platformText"><h3>Linux</h3><p>x64 系统，提供 DEB、RPM 与 Flatpak 安装包</p></div>
               <span class="platformMeta" data-meta></span>
-              <a class="button secondary large" href="/download/linuxX64" data-download>下载</a>
+              <a class="button secondary large" href="/download/linuxX64" data-download>下载 DEB</a>
             </div>
             <details class="firstOpen">
-              <summary>怎么安装？</summary>
+              <summary>安装方式与其他格式</summary>
               <div class="firstOpenBody">
-                <p>在下载目录打开终端，运行：</p>
+                <p>Ubuntu、Debian：在下载目录打开终端，运行：</p>
                 <div class="command"><code>sudo apt install ./coda-*-linux-x64.deb</code><button type="button" class="button ghost copyButton" data-copy="sudo apt install ./coda-*-linux-x64.deb"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">复制</span></button></div>
+                <p>Fedora 等支持 RPM 的系统：</p>
+                <a class="button secondary" href="/download/linuxX64?format=rpm" data-linux-format="rpm" hidden>下载 RPM</a>
+                <div class="command"><code>sudo dnf install ./coda-*-linux-x64.rpm</code><button type="button" class="button ghost copyButton" data-copy="sudo dnf install ./coda-*-linux-x64.rpm"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">复制</span></button></div>
+                <p>已安装 Flatpak 的系统（首次安装需联网下载 GNOME 运行时）：</p>
+                <a class="button secondary" href="/download/linuxX64?format=flatpak" data-linux-format="flatpak" hidden>下载 Flatpak</a>
+                <div class="command"><code>flatpak install --user --reinstall ./coda-*-linux-x64.flatpak</code><button type="button" class="button ghost copyButton" data-copy="flatpak install --user --reinstall ./coda-*-linux-x64.flatpak"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">复制</span></button></div>
               </div>
             </details>
           </li>

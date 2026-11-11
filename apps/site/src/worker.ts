@@ -16,7 +16,9 @@ interface R2Bucket {
 interface Env { UPDATES: R2Bucket; ASSETS: { fetch(request: Request): Promise<Response> } }
 
 type PlatformId = "macArm64" | "windowsX64" | "linuxX64" | "androidArm64";
-type Installer = { version: string; size: number; uploaded: string; file: string; url: string };
+type LinuxPackageFormat = "deb" | "rpm" | "flatpak";
+type Installer = { version: string; size: number; uploaded: string; file: string; url: string; formats?: Partial<Record<LinuxPackageFormat, Installer>> };
+const linuxPackageFormats: LinuxPackageFormat[] = ["deb", "rpm", "flatpak"];
 
 const prefix = "desktop/";
 const publicBase = "https://dl.codabot.app/desktop/";
@@ -72,11 +74,11 @@ async function latestAndroid(bucket: R2Bucket): Promise<string | undefined> {
 }
 
 // 清单里的版本对应的安装包必须真的在桶里：清单先于安装包消失或文件名规则变化时，宁可不给按钮也不给坏链接。
-async function installer(bucket: R2Bucket, id: PlatformId): Promise<Installer | undefined> {
+async function installer(bucket: R2Bucket, id: PlatformId, format: LinuxPackageFormat = "deb"): Promise<Installer | undefined> {
   const platform = platforms[id];
   const version = platform.manifest ? await manifestVersion(bucket, platform.manifest) : await latestAndroid(bucket);
   if (!version) return undefined;
-  const file = platform.installer(version);
+  const file = id === "linuxX64" ? `coda-${version}-linux-x64.${format}` : platform.installer(version);
   const object = await bucket.head(prefix + file);
   if (!object) return undefined;
   return { version, size: object.size, uploaded: object.uploaded.toISOString(), file, url: publicBase + file };
@@ -85,6 +87,16 @@ async function installer(bucket: R2Bucket, id: PlatformId): Promise<Installer | 
 async function latest(bucket: R2Bucket): Promise<Partial<Record<PlatformId, Installer>>> {
   const ids = Object.keys(platforms) as PlatformId[];
   const found = await Promise.all(ids.map(id => installer(bucket, id)));
+  const linux = found[ids.indexOf("linuxX64")];
+  if (linux) {
+    const formats = await Promise.all(linuxPackageFormats.map(async format => {
+      if (format === "deb") return [format, { ...linux }] as const;
+      const file = `coda-${linux.version}-linux-x64.${format}`;
+      const object = await bucket.head(prefix + file);
+      return object ? [format, { version: linux.version, size: object.size, uploaded: object.uploaded.toISOString(), file, url: publicBase + file }] as const : undefined;
+    }));
+    linux.formats = Object.fromEntries(formats.filter(format => format !== undefined));
+  }
   return Object.fromEntries(ids.flatMap((id, i) => (found[i] ? [[id, found[i]]] : [])));
 }
 
@@ -97,14 +109,18 @@ function json(status: number, body: unknown, maxAge = 0): Response {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     if (pathname !== "/api/latest" && !pathname.startsWith("/download/")) return env.ASSETS.fetch(request);
     if (request.method !== "GET" && request.method !== "HEAD") return json(405, { message: "只支持 GET" });
     try {
       if (pathname === "/api/latest") return json(200, { platforms: await latest(env.UPDATES) }, 60);
       const id = pathname.slice("/download/".length) as PlatformId;
       if (!(id in platforms)) return json(404, { message: "没有这个平台的安装包" });
-      const found = await installer(env.UPDATES, id);
+      const format = searchParams.get("format");
+      if (format !== null && (id !== "linuxX64" || !linuxPackageFormats.includes(format as LinuxPackageFormat))) {
+        return json(400, { message: "不支持的安装包格式" });
+      }
+      const found = await installer(env.UPDATES, id, (format ?? "deb") as LinuxPackageFormat);
       if (!found) return json(404, { message: "这个平台暂时没有可下载的安装包" });
       return new Response(null, { status: 302, headers: { Location: found.url, "Cache-Control": "no-store" } });
     } catch (error) {

@@ -1,7 +1,8 @@
 // 下载区：版本、大小与按钮地址都来自同源的 /api/latest（src/worker.ts 现读 R2），页面不写死版本号。
 // 接口失败时按钮仍指向 /download/<平台>，由 Worker 当场重定向到最新安装包；只有接口明确说某平台没有安装包时才藏起按钮。
 type PlatformId = "macArm64" | "windowsX64" | "linuxX64" | "androidArm64";
-type Installer = { version: string; size: number; uploaded: string; url: string };
+type LinuxPackageFormat = "deb" | "rpm" | "flatpak";
+type Installer = { version: string; size: number; uploaded: string; url: string; formats?: Partial<Record<LinuxPackageFormat, Installer>> };
 type Latest = { platforms: Partial<Record<PlatformId, Installer>> };
 
 const platformNames: Record<PlatformId, string> = { macArm64: "Mac", windowsX64: "Windows", linuxX64: "Linux", androidArm64: "Android" };
@@ -62,6 +63,14 @@ function fillRows(latest: Latest): void {
     download.href = installer.url;
     download.setAttribute("aria-label", `下载 ${platformNames[id]} 版 ${installer.version}`);
     meta.textContent = describe(installer);
+    for (const link of row.querySelectorAll<HTMLAnchorElement>("[data-linux-format]")) {
+      const format = link.dataset.linuxFormat as LinuxPackageFormat;
+      const variant = installer.formats?.[format];
+      link.hidden = !variant;
+      if (!variant) continue;
+      link.href = variant.url;
+      link.setAttribute("aria-label", `下载 Linux ${format.toUpperCase()} 版 ${variant.version}`);
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 # Coda Bot Desktop Shell (`@coda/desktop`)
 
-`@coda/desktop` 是基于 Electrobun 的桌面端原生外壳，负责在单进程内装配并启动 `@coda/server`、管理主窗口 WebView、处理 `coda://` 自定义协议、提供剪贴板与原生另存为对话框，以及执行 macOS / Windows 桌面打包与自动更新。
+`@coda/desktop` 是基于 Electrobun 的桌面端原生外壳，负责在单进程内装配并启动 `@coda/server`、管理主窗口 WebView、处理 `coda://` 自定义协议、提供剪贴板与原生另存为对话框，以及执行 macOS / Windows / Linux 桌面打包与更新。
 
 ## 目录结构
 
@@ -8,7 +8,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/platform/` | 桌面平台适配层（`darwin.ts`、`win32.ts`、`linux.ts`）：负责窗口最小尺寸钳制与标题栏行为；`linux.ts` 同时在启动时通过 SDK `resolveInstalledChannelRootForPlatform` 判断当前安装是否位于受管更新目录，`.deb`（`/opt/codaBot`）等系统级安装自动切换为手动更新模式并提供官网安装包下载地址（`https://codabot.app/download/linuxX64`） |
+| `src/platform/` | 桌面平台适配层（`darwin.ts`、`win32.ts`、`linux.ts`）：负责窗口最小尺寸钳制与标题栏行为；`linux.ts` 判断是否位于 SDK 受管更新目录，DEB/RPM/Flatpak 安装使用手动更新，按启动器记录的格式提供官网安装包下载地址；Linux 桌面协议注册也在此收口，Flatpak 使用安装器导出的入口 |
 | `src/update/` | 桌面自动更新实现：`macArchive.ts` 负责 macOS 与受管 Linux 更新归档校验，`windowsUpdater.ts` 负责 Windows 两阶段更新与启动确认 |
 | `src/index.ts` | Electrobun 主进程入口，初始化数据目录、macOS 应用菜单、内嵌后端服务、主窗口 `BrowserWindow` 并挂载 `app.locals.desktop` |
 | `src/appMenu.ts` | macOS 原生菜单与快捷键：应用、文件、编辑、显示、窗口；编辑和窗口类用系统角色，设置（⌘,）、新建 Coda（⌘N）、重新载入（⌘R）由宿主转给页面（`coda:menu-command`） |
@@ -20,7 +20,7 @@
 
 其他一级目录：
 
-- `scripts/`：桌面构建与发布脚本（`build.ts`、`prepareMacExtractor.ts`、`macDmg.ts`、`localizeMac.ts`、`macXcrun.ts`、`packageWindows.ts`、`release.ts`、`signUpdate.ts`、`version.ts`）
+- `scripts/`：桌面构建与发布脚本（`build.ts`、`prepareMacExtractor.ts`、`macDmg.ts`、`localizeMac.ts`、`macXcrun.ts`、`packageWindows.ts`、`packageLinux.ts`、`release.ts`、`signUpdate.ts`、`version.ts`）；Linux 同时生成 DEB、RPM、Flatpak，发布脚本逐个核对并将三种格式加入 Release、R2 与 `SHA256SUMS`
 - `native/`：Windows 原生启动、协议、文件保存及更新辅助程序；`shellJob.cs` 将一次 Agent 终端调用的 Git Bash 及后代进程放入同一个 Windows Job，以便超时或取消时统一终止。
 - `installer/`：Windows NSIS 安装器脚本与启动/WebView2 检查（`installer.nsi`、`webview2.nsh`、`initializeInstall.ts`、`checkRunning.cs`、`checkWebView2.cs`）
 - `assets/`：桌面应用图标资源

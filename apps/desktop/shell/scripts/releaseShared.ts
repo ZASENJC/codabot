@@ -10,11 +10,15 @@ export const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*
 export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"] as const;
 export type TargetName = typeof targetNames[number];
 
-export const targets: Record<TargetName, { label: string; installer: (version: string) => string; isInstaller: (name: string) => boolean; manifest?: string }> = {
-  windowsX64: { label: "Windows x64", installer: v => `coda-${v}-Setup.exe`, isInstaller: n => n.endsWith("-Setup.exe"), manifest: "stable-win-x64-update.json" },
-  macArm64: { label: "macOS ARM64", installer: () => "macos-arm64-CodaBot.dmg", isInstaller: n => n.endsWith(".dmg"), manifest: "stable-macos-arm64-update.json" },
-  linuxX64: { label: "Linux x64", installer: v => `coda-${v}-linux-x64.deb`, isInstaller: n => n.endsWith(".deb"), manifest: "stable-linux-x64-update.json" },
-  androidArm64: { label: "Android ARM64", installer: v => `coda-${v}-android-arm64.apk`, isInstaller: n => n.endsWith(".apk") },
+export const linuxPackageFormats = ["deb", "rpm", "flatpak"] as const;
+export const linuxInstallers = (version: string, architecture = "x64") =>
+  linuxPackageFormats.map(format => `coda-${version}-linux-${architecture}.${format}`);
+
+export const targets: Record<TargetName, { label: string; installers: (version: string) => string[]; isInstaller: (name: string) => boolean; manifest?: string }> = {
+  windowsX64: { label: "Windows x64", installers: version => [`coda-${version}-Setup.exe`], isInstaller: name => name.endsWith("-Setup.exe"), manifest: "stable-win-x64-update.json" },
+  macArm64: { label: "macOS ARM64", installers: () => ["macos-arm64-CodaBot.dmg"], isInstaller: name => name.endsWith(".dmg"), manifest: "stable-macos-arm64-update.json" },
+  linuxX64: { label: "Linux x64", installers: linuxInstallers, isInstaller: name => name.endsWith(".deb"), manifest: "stable-linux-x64-update.json" },
+  androidArm64: { label: "Android ARM64", installers: version => [`coda-${version}-android-arm64.apk`], isInstaller: name => name.endsWith(".apk") },
 };
 
 export function parseVersion(raw: string | undefined) {

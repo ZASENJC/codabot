@@ -1,11 +1,16 @@
 import { dlopen, FFIType } from "bun:ffi";
+import { existsSync, mkdirSync, writeAtomicSync } from "@coda/file";
+import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute, posix } from "node:path";
+import { promisify } from "node:util";
 import type { DesktopRuntime } from "@coda/contracts/desktop";
 import type { BrowserWindow, Updater } from "electrobun/main";
 import { resolveInstalledChannelRootForPlatform, type LocalUpdateInfo } from "../../../../../.hutch/devkit/api/sdks/main/core/Updater";
 import createMacArchiveVerifier from "../update/macArchive";
 
+const execFileAsync = promisify(execFile);
+const isFlatpak = process.env.FLATPAK_ID === "app.codabot.Coda";
 const defaultLinuxUpdateInfo: LocalUpdateInfo = {
   identifier: "local.coda.desktop",
   channel: "stable",
@@ -17,8 +22,32 @@ const defaultLinuxUpdateInfo: LocalUpdateInfo = {
 
 // 官网当前只提供 Linux x64 安装包；其他架构转到发行页自行选择匹配包，不能误下 x64。
 export const linuxInstallerUrl = process.arch === "x64"
-  ? "https://codabot.app/download/linuxX64"
+  ? `https://codabot.app/download/linuxX64${isFlatpak || process.env.CODA_LINUX_PACKAGE_FORMAT === "flatpak"
+    ? "?format=flatpak"
+    : process.env.CODA_LINUX_PACKAGE_FORMAT === "rpm" ? "?format=rpm" : ""}`
   : "https://github.com/ZASENJC/codabot/releases";
+
+export async function restoreLinuxInstallRegistration(launcherPath: string, iconPath: string) {
+  if (isFlatpak) return;
+  const applicationsDir = posix.join(resolveLinuxAppDataDir(), "applications");
+  const desktopEntryPath = posix.join(applicationsDir, "coda-bot.desktop");
+  if (!existsSync(launcherPath) || existsSync("/usr/share/applications/coda-bot.desktop") || existsSync(desktopEntryPath)) return;
+  mkdirSync(applicationsDir, { recursive: true });
+  writeAtomicSync(desktopEntryPath, [
+    "[Desktop Entry]",
+    "Name=Coda Bot",
+    "Comment=Coda Bot AI 创作助手",
+    `Exec="${launcherPath}" %u`,
+    `Icon=${iconPath}`,
+    "Terminal=false",
+    "Type=Application",
+    "Categories=Utility;Development;",
+    "MimeType=x-scheme-handler/coda;",
+    "StartupWMClass=coda",
+    "",
+  ].join("\n"), { mode: 0o644 });
+  await execFileAsync("xdg-mime", ["default", "coda-bot.desktop", "x-scheme-handler/coda"]).catch(() => {});
+}
 
 export function resolveLinuxAppDataDir(xdgDataHome = process.env.XDG_DATA_HOME, homeDirectory = homedir()) {
   if (xdgDataHome && isAbsolute(xdgDataHome)) {
