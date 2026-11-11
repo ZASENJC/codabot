@@ -1101,6 +1101,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { tenantLabels } from "@coda/identity/types";
 import { ssoAdminApi } from "./adminApi";
 import type {
+  SsoAdminApiSection,
   SsoAdminCatalogGroup,
   SsoAdminChannelCatalogSummary,
   SsoAdminChannelItem,
@@ -1149,6 +1150,7 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   models: { id: "models", label: "模型定价管理", shortLabel: "模型" },
   channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
   groups: { id: "groups", label: "分组定价管理", shortLabel: "分组" },
+  siteAGroups: { id: "siteAGroups", label: `${tenantLabels.siteA} 分组显示`, shortLabel: "分组显示" },
   siteGroups: { id: "siteGroups", label: `${tenantLabels.siteB} 分组显示`, shortLabel: "分组显示" },
   deepseekPromo: { id: "deepseekPromo", label: "DeepSeek 活动", shortLabel: "DeepSeek 活动" },
   mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
@@ -1190,7 +1192,7 @@ const navGroups: { title: string; items: { id: SsoAdminSection; label: string }[
   },
   {
     title: "模型与渠道",
-    items: [navItem("models"), navItem("channels"), navItem("groups"), navItem("siteGroups"), navItem("deepseekPromo")],
+    items: [navItem("models"), navItem("channels"), navItem("groups"), navItem("siteAGroups"), navItem("siteGroups"), navItem("deepseekPromo")],
   },
   {
     title: "审计与流水",
@@ -1199,6 +1201,15 @@ const navGroups: { title: string; items: { id: SsoAdminSection; label: string }[
 ];
 
 const singletonSections: SsoAdminSection[] = ["points", "mail", "turnstile", "registration", "relay", "payment", "rechargeOptions", "payAlipay", "payWechat", "payStripe"];
+
+const siteGroupSectionTenant: Partial<Record<SsoAdminSection, "siteA" | "siteB">> = {
+  siteAGroups: "siteA",
+  siteGroups: "siteB",
+};
+
+function isApiSection(section: SsoAdminSection): section is SsoAdminApiSection {
+  return section !== "siteAGroups" && section !== "telemetry";
+}
 
 const allTenantOptions: { id: SsoAdminTenantId; label: string }[] = [
   { id: "coda", label: tenantLabels.coda },
@@ -1618,6 +1629,7 @@ const currentColumns = computed<ColumnDef[]>(() => {
         { key: "modelCount", label: "覆盖模型数", mono: true },
         { key: "groupStatus", label: "状态与冲突" },
       ];
+    case "siteAGroups":
     case "siteGroups":
       return [
         { key: "groupId", label: "分组 ID", mono: true },
@@ -2469,12 +2481,13 @@ async function toggleModelEnabled(row: Record<string, unknown>, enabled: boolean
 
 // 站点分组显示：对该站点全体用户生效，保存后下一次读取模型时即按新设置列出与路由。
 async function toggleSiteGroupVisible(row: Record<string, unknown>, visible: boolean) {
-  if (saving.value) return;
+  const expectedTenant = siteGroupSectionTenant[activeSection.value];
+  if (saving.value || !expectedTenant || row.tenant !== expectedTenant) return;
   clearBanners();
   saving.value = true;
   setNavigationBlocked(true);
   try {
-    await ssoAdminApi.save("siteGroups", { tenant: row.tenant, groupId: row.groupId, hidden: !visible });
+    await ssoAdminApi.save("siteGroups", { tenant: expectedTenant, groupId: row.groupId, hidden: !visible });
     await loadSection(true);
     noticeMessage.value = `已${visible ? "向用户显示" : "对用户隐藏"}「${row.groupId}」。`;
   } catch (err) {
@@ -2915,13 +2928,23 @@ async function loadSection(preserveSelection = false) {
     loading.value = false;
     return;
   }
+  const siteTenant = siteGroupSectionTenant[sec];
+  let readSection: SsoAdminApiSection;
+  if (siteTenant) {
+    readSection = "siteGroups";
+  } else if (isApiSection(sec)) {
+    readSection = sec;
+  } else {
+    loading.value = false;
+    return;
+  }
   loading.value = true;
   try {
     const [data, extraChannels, extraGroups, auxEntries] = await Promise.all([
-      ssoAdminApi.read<Record<string, any>>(sec, {
+      ssoAdminApi.read<Record<string, any>>(readSection, {
         limit: isPaginatedSection.value ? pageLimit.value : undefined,
         offset: isPaginatedSection.value ? pageOffset.value : undefined,
-        tenant: sec === "users" && filterTenant.value ? filterTenant.value : undefined,
+        tenant: siteTenant ?? (sec === "users" && filterTenant.value ? filterTenant.value : undefined),
         userId: (sec === "orders" || sec === "usage" || sec === "ledger") && filterUserId.value ? filterUserId.value : undefined,
         state: (sec === "orders" || sec === "usage") && filterState.value ? filterState.value : undefined,
         orderId: sec === "payNotifications" && filterOrderId.value ? filterOrderId.value : undefined,
@@ -3143,11 +3166,11 @@ async function refreshChannelCatalog(row: Record<string, unknown>) {
 }
 
 async function submitSave() {
-  if (saving.value) return;
+  const sec = editorSection.value;
+  if (saving.value || !isApiSection(sec)) return;
   clearBanners();
   saving.value = true;
   setNavigationBlocked(true);
-  const sec = editorSection.value;
   try {
     const payload = buildPayloadForSection(sec);
     const res = await ssoAdminApi.save<Record<string, any>>(sec, payload);

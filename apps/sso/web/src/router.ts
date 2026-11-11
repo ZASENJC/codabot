@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { ssoAdminSections } from "./adminApi";
-import type { SsoAdminSection } from "./adminApi";
+import type { SsoAdminApiSection, SsoAdminSection } from "./adminApi";
 
 export type AccountView = "overview" | "wallet" | "usage" | "security";
 export type PageRoute =
@@ -10,7 +10,7 @@ export type PageRoute =
 const adminSections = new Set<SsoAdminSection>(ssoAdminSections);
 
 // 单项配置并入所属页面展示，旧地址打开所在页面。
-export const adminMergedSections: Partial<Record<SsoAdminSection, SsoAdminSection[]>> = {
+export const adminMergedSections: Partial<Record<SsoAdminSection, SsoAdminApiSection[]>> = {
   users: ["registration"],
   packages: ["points", "rechargeOptions", "payment", "payAlipay", "payWechat", "payStripe"],
   clients: ["mail", "turnstile", "relay"],

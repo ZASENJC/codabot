@@ -1,8 +1,8 @@
 import type { SiteEntitlement, SiteModelMetadata, TenantId } from "@coda/identity/types";
 import type { SsoDatabase } from "./database";
 
-// 管理员可设置分组显示的站点租户。ACT: 目前只开放 siteB（XPeach）；要开放 siteA 时加进这里，并在后台加租户切换。
-export const siteGroupVisibilityTenants: readonly TenantId[] = ["siteB"];
+// 管理员可设置分组显示的站点租户。
+export const siteGroupVisibilityTenants: readonly TenantId[] = ["siteA", "siteB"];
 
 // 同一进程内同一分组的目录写入间隔：最多每小时刷新一次最近出现时间。
 const recordIntervalMs = 60 * 60 * 1000;

@@ -1,4 +1,4 @@
-export const ssoAdminSections = [
+export const ssoAdminApiSections = [
   "users",
   "points",
   "packages",
@@ -22,10 +22,16 @@ export const ssoAdminSections = [
   "ledger",
   "audit",
   "payNotifications",
-  // 只在前端作为页面存在：数据经独立接口 /admin/telemetry 读取，不走 /admin/read 与 /admin/save。
+] as const;
+
+export const ssoAdminSections = [
+  ...ssoAdminApiSections,
+  // 只在前端作为独立页面存在：siteAGroups 复用 section="siteGroups" 并按 tenant="siteA" 读写，telemetry 经独立接口 /admin/telemetry 读取。
+  "siteAGroups",
   "telemetry",
 ] as const;
 
+export type SsoAdminApiSection = (typeof ssoAdminApiSections)[number];
 export type SsoAdminSection = (typeof ssoAdminSections)[number];
 
 export type SsoAdminTenantId = "coda" | "siteA" | "siteB";
@@ -487,7 +493,7 @@ export const ssoAdminApi = {
   telemetry: (days: SsoAdminTelemetryDays, signal?: AbortSignal): Promise<{ configured: false } | SsoAdminTelemetryStats> => {
     return request(`/admin/telemetry?days=${days}`, { signal });
   },
-  read: <T = Record<string, unknown>>(section: SsoAdminSection, query: SsoAdminReadQuery = {}): Promise<T> => {
+  read: <T = Record<string, unknown>>(section: SsoAdminApiSection, query: SsoAdminReadQuery = {}): Promise<T> => {
     const params = new URLSearchParams();
     params.set("section", section);
     if (query.limit !== undefined) params.set("limit", String(query.limit));
@@ -498,7 +504,7 @@ export const ssoAdminApi = {
     if (query.tenant) params.set("tenant", query.tenant);
     return request<T>(`/admin/read?${params.toString()}`);
   },
-  save: <T = Record<string, unknown>>(section: SsoAdminSection, input: unknown): Promise<T> => {
+  save: <T = Record<string, unknown>>(section: SsoAdminApiSection, input: unknown): Promise<T> => {
     return request<T>("/admin/save", {
       method: "POST",
       body: JSON.stringify({ section, input }),

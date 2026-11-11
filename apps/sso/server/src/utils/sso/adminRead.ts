@@ -425,7 +425,7 @@ export function createAdminRead(ctx: AdminContext) {
       }
 
       case "siteGroups":
-        return readSiteGroups(sql);
+        return readSiteGroups(sql, query.tenant);
 
       case "deepseekPromo": {
         const configRows = await sql`
