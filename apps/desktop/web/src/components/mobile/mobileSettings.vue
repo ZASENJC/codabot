@@ -1,12 +1,12 @@
 <template>
   <section class="mobileSettings" aria-label="设置">
     <header class="mobileHeader">
-      <button class="mobileIconButton" type="button" :aria-label="panel ? '返回设置' : '关闭设置'" @click="emit('back')"><icon-chevron-left v-if="panel" :size="24" /><icon-x v-else :size="24" /></button>
+      <button class="mobileIconButton" type="button" :aria-label="panel ? '返回设置' : '返回'" @click="emit('back')"><icon-chevron-left :size="26" /></button>
       <h1>{{ titles[panel ?? ""] ?? "设置" }}</h1>
       <span class="headerSpacer" />
     </header>
     <div class="settingsBody">
-      <div class="settingsScroll" :inert="!!panel">
+      <div class="settingsScroll" :class="{ isCovered: !!panel }" :inert="!!panel">
         <div v-if="hostCapabilities.desktopAccount" class="mobileGroup">
           <button type="button" class="mobileRow accountRow" @click="emit('openPanel', 'account')">
             <span class="accountAvatar">{{ initial }}</span>
@@ -50,7 +50,7 @@
         <p v-if="failure" class="mobileError" role="alert">{{ failure }}</p>
       </div>
       <transition name="mobilePageSlide">
-        <div v-if="panel" :key="panel" class="settingsScroll settingsSubPage">
+        <div v-if="panel" class="settingsScroll settingsSubPage">
           <accountPanel v-if="panel === 'account'" offlineEntry @authenticated="loadAccount" @openProviders="emit('openPanel', 'providers')" />
           <providersPanel v-else-if="panel === 'providers'" />
           <personalizationPanel v-else-if="panel === 'personalization'" visible />
@@ -71,7 +71,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconCheck, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconX } from "@tabler/icons-vue";
+import { IconCheck, IconChevronLeft, IconChevronRight, IconDeviceDesktop } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
@@ -170,11 +170,30 @@ onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-a
     padding: var(--uiSpace24) var(--uiSpace16) max(var(--uiSpace24), env(safe-area-inset-bottom));
     overscroll-behavior: contain;
     background: var(--uiBgCanvas);
+    transform: translate3d(0, 0, 0);
+    backface-visibility: hidden;
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+
+    &.isCovered { transform: translate3d(-24%, 0, 0); }
     h2 { margin: var(--uiSpace24) var(--uiSpace16) var(--uiSpace8); color: var(--uiTextTertiary); font-size: var(--uiFontBodySm); font-weight: 500; }
   }
   .settingsSubPage {
     z-index: 1;
     box-shadow: var(--uiShadowDialog);
+
+    &.mobilePageSlide-enter-active {
+      transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+    }
+
+    &.mobilePageSlide-leave-active {
+      pointer-events: none;
+      transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+    }
+
+    &.mobilePageSlide-enter-from,
+    &.mobilePageSlide-leave-to {
+      transform: translate3d(100%, 0, 0);
+    }
   }
   .accountRow { min-height: 88px; }
   .accountAvatar { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBrandFill); color: var(--uiTextOnBrand); font-size: var(--uiFontHeading); }

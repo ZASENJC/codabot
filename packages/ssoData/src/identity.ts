@@ -203,7 +203,10 @@ export function createSessionAccess({
       const spec = specs.get(upstreamModelId ?? id);
       if (!spec) continue;
       if (upstreamModelId) {
-        modelMetadata[id] = { ...rawMetadata[id], modelSpec: { ...spec, id } };
+        const variantSpec = "music" in spec && spec.music && typeof spec.music === "object"
+          ? { ...spec, id, music: { ...(spec.music as MusicModelCapabilities), modelId: id } }
+          : { ...spec, id };
+        modelMetadata[id] = { ...rawMetadata[id], modelSpec: variantSpec };
       }
       listed.add(id);
       modelIds.push(id);

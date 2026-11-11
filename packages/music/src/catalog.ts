@@ -41,27 +41,29 @@ function addProfile(id: string, op: MusicOperation, plugin: "kie" | "ttapi" | "s
     ...(op === "sounds" ? { soundKeys: plugin === "ttapi" ? ttapiSoundKeys.filter(key => soundKeys.includes(key)) : soundKeys, grabLyrics: plugin !== "ttapi" } : {}),
   };
 }
-for (const [family, version] of [["v6", "V6"], ["v6mini", "V6_MINI"], ["v6wild", "V6_WILD"]] as const) {
-  for (const [ops, suffixes] of [[commonOps, ["", "-1", "-3"]], [ttapiOps, ["-2"]]] as const) {
-    for (const op of ops) for (const suffix of suffixes) {
-      const id = `music-${family}-${op.replaceAll("_", "-")}${suffix}`;
-      addProfile(id, op, suffix === "-2" ? "ttapi" : suffix === "-3" ? "sunoapi" : "kie");
-      if (op === "generate") musicProfiles[id] = { ...musicProfiles[id]!, durationMax: 360 };
-      musicBoundVersions[id] = version;
+for (const prefix of ["music", "suno"] as const) {
+  for (const [family, version] of [["v6", "V6"], ["v6mini", "V6_MINI"], ["v6-mini", "V6_MINI"], ["v6wild", "V6_WILD"], ["v6-wild", "V6_WILD"]] as const) {
+    for (const [ops, suffixes] of [[commonOps, ["", "-1", "-01", "-3", "-03"]], [ttapiOps, ["-2", "-02"]]] as const) {
+      for (const op of ops) for (const suffix of suffixes) {
+        const id = `${prefix}-${family}-${op.replaceAll("_", "-")}${suffix}`;
+        addProfile(id, op, suffix === "-2" || suffix === "-02" ? "ttapi" : suffix === "-3" || suffix === "-03" ? "sunoapi" : "kie");
+        if (op === "generate") musicProfiles[id] = { ...musicProfiles[id]!, durationMax: 360 };
+        musicBoundVersions[id] = version;
+      }
     }
   }
+  for (const op of independentOps) for (const suffix of ["-1", "-01", "-3", "-03"]) addProfile(`${prefix}-${op.replaceAll("_", "-")}${suffix}`, op, suffix === "-1" || suffix === "-01" ? "kie" : "sunoapi");
+  for (const op of ["lyrics", "boost_style", "speech"] as MusicOperation[]) for (const suffix of ["-2", "-02"]) addProfile(`${prefix}-${op.replaceAll("_", "-")}${suffix}`, op, "ttapi");
+  for (const op of [...ttapiOps, "lyrics", "boost_style", "speech"] as MusicOperation[]) addProfile(`${prefix}-${op.replaceAll("_", "-")}`, op, "ttapi");
 }
-for (const op of independentOps) for (const suffix of ["-1", "-3"]) addProfile(`music-${op.replaceAll("_", "-")}${suffix}`, op, suffix === "-1" ? "kie" : "sunoapi");
-for (const op of ["lyrics", "boost_style", "speech"] as MusicOperation[]) addProfile(`music-${op.replaceAll("_", "-")}-2`, op, "ttapi");
-for (const op of [...ttapiOps, "lyrics", "boost_style", "speech"] as MusicOperation[]) addProfile(`music-${op.replaceAll("_", "-")}`, op, "ttapi");
 for (const id of ["music-lyria3pro-generate", "music-lyria35-generate", "music-qw-generate", "music-qw-cover"]) {
   musicProfiles[id] = { ...musicProfiles[id]!, modelBound: true };
   musicProfiles[`${id}-2`] = musicProfiles[id]!;
 }
 
-// AITREEZ 的 SunoAPI 目录保留 -aitreez 后缀；仅为已登记的 -3 模型复用能力，实际请求仍使用完整模型 ID。
+// AITREEZ 目录保留 -aitreez 后缀（含 -3 / -03 等渠道编号）；为已登记的带渠道后缀模型复用能力，实际请求仍使用完整模型 ID。
 for (const [id, profile] of Object.entries(musicProfiles)) {
-  if (!id.endsWith("-3")) continue;
+  if (!/-(?:0?[123])$/.test(id)) continue;
   const alias = `${id}-aitreez`;
   musicProfiles[alias] = { ...profile };
   const version = musicBoundVersions[id];

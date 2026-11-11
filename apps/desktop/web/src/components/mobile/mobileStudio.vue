@@ -1,5 +1,5 @@
 <template>
-  <section class="mobileStudio" aria-label="创作">
+  <section ref="studioRoot" class="mobileStudio" aria-label="创作">
     <header class="mobileHeader">
       <button class="mobileIconButton" type="button" aria-label="返回会话列表" @click="emit('back')"><icon-chevron-left :size="26" /></button>
       <h1>创作</h1>
@@ -32,7 +32,7 @@
             <component :is="option.icon" :size="16" aria-hidden="true" />{{ option.label }}
           </button>
         </div>
-        <el-select v-model="modelId" class="modelSelect" placeholder="选择模型" aria-label="模型" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型">
+        <el-select ref="modelSelect" v-model="modelId" class="modelSelect" popperClass="mobileStudioModelPopper" placeholder="选择模型" aria-label="模型" placement="top-end" :fallbackPlacements="['top-end', 'bottom-end']" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型" @visibleChange="onSelectVisibleChange">
           <el-option v-for="model in modelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
         </el-select>
       </div>
@@ -49,7 +49,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import axios from "axios";
-import { ElMessage } from "element-plus";
+import { ElMessage, type ElSelect } from "element-plus";
 import { IconArrowUp, IconChevronLeft, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
 import { musicInputSchema } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
@@ -99,6 +99,8 @@ const error = ref("");
 const storageError = ref("");
 const ready = ref(false);
 const querying = ref("");
+const studioRoot = ref<HTMLElement>();
+const modelSelect = ref<InstanceType<typeof ElSelect>>();
 const timeline = ref<HTMLElement>();
 const input = ref<HTMLTextAreaElement>();
 const unresolved = computed(() => items.value.some(item => item.state === "unknown" || item.state === "submitting"));
@@ -113,6 +115,42 @@ let revision = 0;
 let context: Context | undefined;
 let stopped = false;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let popperFrame = 0;
+let stopPopperTrack: (() => void) | undefined;
+
+function syncSelectPopper() {
+  if (popperFrame) return;
+  popperFrame = requestAnimationFrame(() => {
+    popperFrame = 0;
+    modelSelect.value?.tooltipRef?.updatePopper?.();
+  });
+}
+
+function onSelectVisibleChange(visible: boolean) {
+  stopPopperTrack?.();
+  stopPopperTrack = undefined;
+  if (!visible) return;
+  const observer = studioRoot.value ? new ResizeObserver(syncSelectPopper) : undefined;
+  if (studioRoot.value) observer?.observe(studioRoot.value);
+  window.addEventListener("coda:viewport-resize", syncSelectPopper);
+  window.addEventListener("resize", syncSelectPopper);
+  document.addEventListener("scroll", syncSelectPopper, true);
+  window.visualViewport?.addEventListener("resize", syncSelectPopper);
+  window.visualViewport?.addEventListener("scroll", syncSelectPopper);
+  syncSelectPopper();
+  stopPopperTrack = () => {
+    if (popperFrame) {
+      cancelAnimationFrame(popperFrame);
+      popperFrame = 0;
+    }
+    observer?.disconnect();
+    window.removeEventListener("coda:viewport-resize", syncSelectPopper);
+    window.removeEventListener("resize", syncSelectPopper);
+    document.removeEventListener("scroll", syncSelectPopper, true);
+    window.visualViewport?.removeEventListener("resize", syncSelectPopper);
+    window.visualViewport?.removeEventListener("scroll", syncSelectPopper);
+  };
+}
 const current = (scope: Context) => !stopped && scope.revision === revision && scope.directory === directory && scope.backend === backend.value;
 const terminal = (state: State): state is "succeeded" | "failed" | "cancelled" => state === "succeeded" || state === "failed" || state === "cancelled";
 
@@ -260,40 +298,43 @@ async function load() {
   error.value = "";
   clearTimeout(pollTimer);
   try {
-    await refreshMobileConnection();
+    const [, state] = await Promise.all([refreshMobileConnection(), botState()]);
     if (stopped || run !== revision) return;
     if (!backend.value) throw new Error("无法确认执行设备，请重新连接后查询");
-    const state = await botState();
-    if (stopped || run !== revision) return;
     if (state.directory !== workspace) throw new Error("Coda 工作区已变化，请返回会话列表后重新打开创作");
     const scope: Context = { revision: run, directory: workspace, backend: backend.value, projectId: state.projectId };
     context = scope;
+    const catalogPromise = axios.get<{ data: MediaModel[] }>("/api/ai/media/models", { headers, timeout: 15000 }).then(
+      response => ({ ok: true as const, data: response.data.data }),
+      cause => ({ ok: false as const, cause }),
+    );
     let saved: Submission[] = [];
     let storageOk = false;
-    try {
-      saved = (await submissions(scope)).records;
-      if (!current(scope)) return;
+    const [journalResult, list] = await Promise.all([
+      submissions(scope).then(value => ({ ok: true as const, value })).catch(() => ({ ok: false as const })),
+      axios.get<{ data: TaskRecord[] }>("/api/ai/media/tasks/list", { params: { directory: workspace, limit: 50 }, headers, timeout: 15000 }),
+    ]);
+    if (!current(scope)) return;
+    if (journalResult.ok) {
+      saved = journalResult.value.records;
       storageOk = true;
       storageError.value = "";
-    } catch {
-      if (!current(scope)) return;
+    } else {
       storageError.value = "无法读取原任务日志，已停止生成提交";
     }
     items.value = saved.map((item): Item => ({ requestId: item.requestId, music: item.mode === "music",
       prompt: item.prompt, state: "unknown", createdAt: item.createdAt, assets: [] }));
-    const [list, catalog] = await Promise.all([
-      axios.get<{ data: TaskRecord[] }>("/api/ai/media/tasks/list", { params: { directory: workspace, limit: 50 }, headers, timeout: 15000 }),
-      axios.get<{ data: MediaModel[] }>("/api/ai/media/models", { headers, timeout: 15000 }),
-    ]);
-    if (!current(scope)) return;
     for (const record of list.data.data) upsert(fromRecord(record));
+    if (current(scope)) void scrollToEnd(scope);
     if (storageOk) await persistStates(scope, items.value);
     if (!current(scope)) return;
-    models.value = catalog.data.data;
+    const catalog = await catalogPromise;
+    if (!current(scope)) return;
+    if (!catalog.ok) throw catalog.cause;
+    models.value = catalog.data;
     ready.value = true;
     // unknown 只自动查一次；视频由状态接口恢复既有任务，音乐只查状态，恢复须用户显式操作。
     await queryStatuses(scope, items.value.filter(item => item.state === "unknown"));
-    if (current(scope)) void scrollToEnd(scope);
   } catch (cause) {
     if (!stopped && run === revision) error.value = failure(cause, "无法读取创作记录");
   } finally {
@@ -362,7 +403,7 @@ async function queryTask(item: Item, recover = false) {
     if (current(scope)) { querying.value = ""; schedulePoll(); }
   }
 }
-onBeforeUnmount(() => { stopped = true; revision++; clearTimeout(pollTimer); });
+onBeforeUnmount(() => { stopped = true; revision++; clearTimeout(pollTimer); stopPopperTrack?.(); });
 
 // 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐（与 Coda Cloud 一致）。
 function musicInput(model: MediaModel, text: string): MusicInput {

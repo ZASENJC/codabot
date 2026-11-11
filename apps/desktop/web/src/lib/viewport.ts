@@ -42,11 +42,16 @@ function updateViewport() {
   const root = document.documentElement;
   const unscaled = !viewport || Math.abs(viewport.scale - 1) < 0.01;
   const height = unscaled && viewport ? viewport.height : window.innerHeight;
+  const width = unscaled && viewport ? viewport.width : window.innerWidth;
   const heightValue = `${Math.round(height)}px`;
   const topValue = `${unscaled && viewport ? Math.round(viewport.offsetTop) : 0}px`;
+  const widthValue = `${Math.round(width)}px`;
   const heightChanged = root.style.getPropertyValue("--appHeight") !== heightValue;
+  const topChanged = root.style.getPropertyValue("--appTop") !== topValue;
+  const widthChanged = root.style.getPropertyValue("--appWidth") !== widthValue;
   if (heightChanged) root.style.setProperty("--appHeight", heightValue);
-  if (root.style.getPropertyValue("--appTop") !== topValue) root.style.setProperty("--appTop", topValue);
+  if (topChanged) root.style.setProperty("--appTop", topValue);
+  if (widthChanged) root.style.setProperty("--appWidth", widthValue);
   const editing = isTextInput(document.activeElement);
   const mobileInput = touch.value || isMobile;
   if (editing) lastEditAt = performance.now();
@@ -63,7 +68,7 @@ function updateViewport() {
   const nextKeyboard = Boolean(mobileInput && editing && unscaled && layoutHeight - height > 120);
   if (keyboard.value !== nextKeyboard) keyboard.value = nextKeyboard;
   root.classList.toggle("keyboardOpen", nextKeyboard);
-  if (heightChanged) window.dispatchEvent(new Event("coda:viewport-resize"));
+  if (heightChanged || topChanged || widthChanged) window.dispatchEvent(new Event("coda:viewport-resize"));
 }
 function scheduleViewport() {
   if (!frame) frame = requestAnimationFrame(updateViewport);
@@ -90,6 +95,11 @@ function isVisible(element: Element | null | undefined): element is HTMLElement 
 }
 
 export function handleMobileBack(): boolean {
+  const imageDialog = document.querySelector<HTMLDialogElement>("dialog.chatImagePreview[open]");
+  if (imageDialog) {
+    imageDialog.querySelector<HTMLButtonElement>(".chatImageClose")?.click();
+    return true;
+  }
   const modelSheet = document.querySelector<HTMLElement>(".mobileModelSplitOverlay");
   if (isVisible(modelSheet)) {
     modelSheet.click();

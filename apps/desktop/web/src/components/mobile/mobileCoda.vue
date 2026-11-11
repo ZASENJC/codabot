@@ -2,13 +2,13 @@
   <main class="mobileCoda">
     <section class="conversationList mobilePage" :class="{ isCovered: screen !== 'list' }" :inert="screen !== 'list'" aria-label="Coda 会话">
       <header class="mobileHeader listHeader">
-        <button class="mobileIconButton profileButton" :class="{ isSignedIn: account.signedIn }" type="button" :aria-label="account.signedIn ? `设置（已登录 ${accountName}）` : '设置'" @click="navigate('settings', undefined)">
+        <button class="mobileIconButton profileButton" :class="{ isSignedIn: account.signedIn }" type="button" :aria-label="account.signedIn ? `设置（已登录 ${accountName}）` : '设置'" @click="navigate('settings')">
           <span v-if="account.signedIn" class="profileInitial">{{ accountInitial }}</span>
           <icon-user v-else :size="23" />
         </button>
         <span class="headerSpacer" />
         <div class="headerActions">
-          <button class="mobileIconButton" type="button" aria-label="创作图片、视频与音乐" :disabled="!directory" @click="navigate('studio', undefined)"><icon-sparkles :size="24" /></button>
+          <button class="mobileIconButton" type="button" aria-label="创作图片、视频与音乐" :disabled="!directory" @click="navigate('studio')"><icon-sparkles :size="24" /></button>
           <button class="mobileIconButton" type="button" aria-label="新建 Coda" @click="openCreate"><icon-plus :size="26" /></button>
         </div>
       </header>
@@ -49,8 +49,8 @@
     </section>
 
     <!-- 与桌面复用同一个聊天实例；返回列表、查看详情和设置不取消正在接收的回复。 -->
-    <transition name="mobilePageSlide">
-      <section v-show="chatVisible" class="mobileChatPage mobilePage" :class="{ isCovered: screen !== 'chat' }" :inert="screen !== 'chat'" aria-label="聊天">
+    <transition name="mobilePageSlide" @afterLeave="chatLeaving = false" @leaveCancelled="chatLeaving = false">
+      <section v-show="chatVisible" class="mobileChatPage mobilePage" :class="{ isCovered: chatCovered }" :inert="screen !== 'chat' && !chatLeaving" aria-label="聊天">
         <header class="mobileHeader chatHeader">
           <button class="mobileIconButton" type="button" aria-label="返回会话列表" @click="goBack"><icon-chevron-left :size="26" /></button>
           <button v-if="currentBot" class="chatIdentity" type="button" @click="navigate('detail', currentBot.file)"><botAvatar :file="currentBot.file" :members="currentBot.members" :mood="botMood(currentBot)" :size="28" /><strong>{{ currentBot.name }}</strong></button>
@@ -58,13 +58,13 @@
           <button class="mobileIconButton" type="button" aria-label="会话详情" :disabled="!currentBot" @click="navigate('detail', currentBot?.file)"><icon-dots :size="25" /></button>
         </header>
         <div class="chatStage">
-          <botChat v-for="bot in openedBots" :key="bot.file" v-show="bot.file === current" :bot="bot" :active="screen === 'chat' && bot.file === current" @open="openChat" @detail="file => navigate('detail', file)" />
+          <botChat v-for="bot in openedBots" :key="bot.file" v-show="bot.file === current" :bot="bot" :active="(screen === 'chat' || chatLeaving) && bot.file === current" @open="openChat" @detail="file => navigate('detail', file)" />
         </div>
       </section>
     </transition>
 
     <transition name="mobilePageSlide">
-      <section v-if="screen === 'detail' && currentBot" key="detail" class="mobileDetail mobilePage overlayPage" :aria-label="`${currentBot.name} 的详情`">
+      <section v-if="detailVisible && currentBot" class="mobileDetail mobilePage overlayPage" :class="{ isCovered: screen !== 'detail' }" :inert="screen !== 'detail'" :aria-label="`${currentBot.name} 的详情`">
         <header class="mobileHeader"><button type="button" class="mobileIconButton" aria-label="返回聊天" @click="goBack"><icon-chevron-left :size="26" /></button><span class="headerSpacer" /><el-dropdown trigger="click" :showArrow="false" @command="runCommand">
           <button class="mobileIconButton" type="button" aria-label="会话操作"><icon-dots :size="25" /></button>
           <template #dropdown><el-dropdown-menu><el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item><el-dropdown-item command="folder" :icon="IconFolder">移到分组</el-dropdown-item><el-dropdown-item v-if="!currentBot.isDefault" command="remove" :icon="IconTrash" class="dangerItem">删除</el-dropdown-item></el-dropdown-menu></template>
@@ -78,7 +78,10 @@
           </div>
         </div>
       </section>
-      <mobileSettings v-else-if="screen === 'settings'" key="settings" class="mobilePage overlayPage" :panel="settingsPanel" @back="goBack" @openPanel="openSettingsPanel" @connect="connectVisible = true" />
+    </transition>
+
+    <transition name="mobilePageSlide">
+      <mobileSettings v-if="screen === 'settings'" key="settings" class="mobilePage overlayPage" :panel="settingsPanel" @back="goBack" @openPanel="openSettingsPanel" @connect="connectVisible = true" />
       <mobileStudio v-else-if="screen === 'studio' && directory" key="studio" class="mobilePage overlayPage" :directory="directory" @back="goBack" />
       <section v-else-if="screen === 'create'" key="create" class="mobileCreate mobilePage overlayPage" aria-label="新建 Coda">
         <header class="mobileHeader"><button class="mobileIconButton" type="button" aria-label="取消新建" :disabled="creating" @click="goBack"><icon-chevron-left :size="26" /></button><h1>新建 Coda</h1><span class="headerSpacer" /></header>
@@ -140,6 +143,10 @@ provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
 const current = ref<string>();
 const currentBot = computed(() => bots.value.find(bot => bot.file === current.value));
 const chatVisible = computed(() => screen.value === "chat" || Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.chat))));
+const chatCovered = computed(() => chatVisible.value && screen.value !== "chat");
+const detailVisible = computed(() => Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.from === "detail"))));
+const chatLeaving = ref(false);
+watch(chatVisible, (visible, wasVisible) => { chatLeaving.value = wasVisible && !visible; }, { flush: "sync" });
 const opened = ref<string[]>([]);
 const openedBots = computed(() => directory.value ? bots.value.filter(bot => opened.value.includes(bot.file)) : []);
 const loading = ref(false);
@@ -185,11 +192,15 @@ watch(() => route.query.chat, file => {
   if (!opened.value.includes(file)) opened.value.push(file);
 }, { immediate: true });
 watch(bots, list => { opened.value = opened.value.filter(file => list.some(bot => bot.file === file)); });
-function navigate(view: Screen, file: string | undefined = current.value) {
+function navigate(view: Screen, file?: string) {
   return router.replace({ path: "/coda", query: { ...(view === "list" ? {} : { view }), ...(file && view !== "list" ? { chat: file } : {}) } });
 }
 function goBack(): boolean {
   if (screen.value === "settings" && settingsPanel.value) {
+    if (route.query.from === "detail" && current.value) {
+      void navigate("detail", current.value);
+      return true;
+    }
     void router.replace({ path: "/coda", query: { view: "settings", ...(route.query.chat ? { chat: route.query.chat } : {}), ...(route.query.from === "detail" ? { from: "detail" } : {}) } });
     return true;
   }
@@ -202,7 +213,7 @@ function goBack(): boolean {
     return true;
   }
   if (screen.value !== "list") {
-    void navigate("list", undefined);
+    void navigate("list");
     return true;
   }
   return false;
@@ -210,9 +221,10 @@ function goBack(): boolean {
 function openChat(file: string) { void navigate("chat", file); }
 function openSettingsPanel(panel: string) {
   const fromDetail = screen.value === "detail" || route.query.from === "detail";
-  void router.replace({ path: "/coda", query: { view: "settings", panel, ...(route.query.chat ? { chat: route.query.chat } : {}), ...(fromDetail ? { from: "detail" } : {}) } });
+  const chat = screen.value === "list" ? undefined : route.query.chat;
+  void router.replace({ path: "/coda", query: { view: "settings", panel, ...(chat ? { chat } : {}), ...(fromDetail ? { from: "detail" } : {}) } });
 }
-function openCreate() { newName.value = ""; newModel.value = ""; newThinking.value = ""; void navigate("create", undefined); }
+function openCreate() { newName.value = ""; newModel.value = ""; newThinking.value = ""; void navigate("create"); }
 function removed() { current.value = undefined; void router.replace("/coda"); }
 function toggleGroup(id: string) { const next = new Set(collapsed.value); if (next.has(id)) next.delete(id); else next.add(id); collapsed.value = next; }
 function timeLabel(value: string) {
@@ -387,13 +399,15 @@ onBeforeUnmount(() => {
     width: 100%;
     height: 100%;
     min-height: 0;
+    transform: translate3d(0, 0, 0);
+    backface-visibility: hidden;
   }
 
-  // 原生页面栈的层次：新页面从右侧盖上来时，下层页面同步向左退约四分之一；返回时跟随上层的退出时长与曲线回位。只动 transform。
-  .conversationList, .mobileChatPage {
-    transition: transform var(--uiDurationFast) var(--uiEaseExit);
+  // 原生页面栈的层次：新页面从右侧盖上来时，下层页面同步向左退约四分之一；退出统一向右滑出，下层按同一时长与曲线回位。只动 transform。
+  .conversationList, .mobileChatPage, .mobileDetail {
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
-    &.isCovered { transform: translate3d(-24%, 0, 0); transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
+    &.isCovered { transform: translate3d(-24%, 0, 0); }
   }
 
   // 界面控件长按不选中文字、不弹系统菜单，像原生控件；消息正文与输入框仍可选择和编辑。
@@ -425,17 +439,17 @@ onBeforeUnmount(() => {
     box-shadow: var(--uiShadowDialog);
   }
 
-  .mobilePageSlide-enter-active {
+  .mobilePage.mobilePageSlide-enter-active {
     transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
   }
 
-  .mobilePageSlide-leave-active {
+  .mobilePage.mobilePageSlide-leave-active {
     pointer-events: none;
-    transition: transform var(--uiDurationFast) var(--uiEaseExit);
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
   }
 
-  .mobilePageSlide-enter-from,
-  .mobilePageSlide-leave-to {
+  .mobilePage.mobilePageSlide-enter-from,
+  .mobilePage.mobilePageSlide-leave-to {
     transform: translate3d(100%, 0, 0);
   }
 
