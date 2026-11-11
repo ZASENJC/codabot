@@ -1,6 +1,6 @@
 import { upstreamUnavailable } from "./helpers";
 
-// ACT: 进程内上游熔断，按上游凭据（coda 为计费分组 + 渠道，站点租户为站点 + 用户）计数；多实例部署时改为共享状态。
+// ACT: 进程内上游熔断，只用于 coda 租户，按计费分组 + 渠道计数（上游 5xx 会让预扣停在 unknown 等待人工处置，熔断限制故障期间锁住的预扣笔数）；多实例部署时改为共享状态。站点租户由站点自身调度与重试，不经熔断。
 // 上游 429 按 Retry-After（最长 60 秒）冷却；连续 3 次 5xx 或连接失败后冷却 5 秒，之后每次失败翻倍，最长 60 秒；任一成功即清零。
 const failureThreshold = 3;
 const baseCooldownMs = 5_000;

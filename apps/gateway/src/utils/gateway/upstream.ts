@@ -153,8 +153,6 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
 
     if (input.claims.tenant !== "coda") {
       const target = input.resolvedSiteTarget ?? await resolveSiteTarget(input.claims, input.modelId);
-      const breakerKey = `site:${target.origin}:${target.subject}`;
-      breaker.assertClosed(breakerKey);
       if (input.usageId && input.mediaType) {
         const preTask: SealedGatewayTask = {
           channelId: null,
@@ -188,7 +186,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       const telemetry = buildDispatchTelemetry(input.path, body, target.origin, target);
       let response: Response;
       try {
-        response = await fetchWithBreaker(breakerKey, () => safeFetch(`${target.origin}${input.path}`, {
+        // 站点自带渠道调度、重试与自动禁用，返回的 5xx 已是站点重试后的结果；网关不再按站点 + 用户熔断，以免一个分组故障连带拦下其他分组。
+        response = await safeFetch(`${target.origin}${input.path}`, {
           method: input.method,
           headers: {
             Authorization: `Bearer ${target.apiKey}`,
@@ -204,7 +203,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
           signal: AbortSignal.timeout(input.timeoutMs),
-        }));
+        });
       } catch (error) {
         if ((error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true) throw upstreamUnavailable();
         if ((error as { status?: number })?.status === 502) throw error;
