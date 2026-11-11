@@ -111,7 +111,7 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 
 何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP 与本次测试容器，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`（账户中心页面 `/sso/`），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均部署在开发机 Linux 构建机。本地不安装 Web 或 S3，也不把 Docker APP 作为最终安装版本。
 
-落地过程中需要联调时可临时构建并运行 Docker APP，测试完成即停用并删除本次容器。执行前核实资源归属并保护持久数据。桌面构建时显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（接力中继与素材上传等 `/api/cloud` 接口，未设置时与 SSO 同源）；账户中心总览在 SSO 根路径，`/sso/` 是子页面路径，API 使用 `/api/sso/`，OIDC issuer 为 `<SSO Origin>/oidc`，不能将页面路径写入 Origin。
+落地过程中需要联调时可临时构建并运行 Docker APP，测试完成即停用并删除本次容器。执行前核实资源归属并保护持久数据。本地构建与安装客户端须与线上发布版本保持一致以支持后续应用内直接升级：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（接力中继与素材上传等 `/api/cloud` 接口，未设置时与 SSO 同源），并保留默认主更新源 `https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（已在 `electrobun.config.ts` 中默认内置，仅在显式置空或改走自定义更新源时关闭；Android 本地安装加载 `~/.<发布环境文件>` 使用 `androidRelease=1` 私有发布签名）。账户中心总览在 SSO 根路径，`/sso/` 是子页面路径，API 使用 `/api/sso/`，OIDC issuer 为 `<SSO Origin>/oidc`，不能将页面路径写入 Origin。
 
 ### 跨平台开发与 Windows 验证
 
@@ -465,7 +465,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 | --- | --- |
 | `CODA_DESKTOP_UPDATE_URL` | 主更新源目录，打包默认 `https://dl.codabot.app/desktop`；显式空字符串关闭内置更新源。仍需配置可信签名公钥后才能验证并安装更新，不降低签名校验。也是发布时读取上一版、生成补丁的基线。 |
 | `CODA_DESKTOP_UPDATE_GITHUB_URL` | GitHub 备源，例如 `https://github.com/<公开发布仓库>/releases/latest/download`；其发布页也是“更新失败”提示里的下载页。 |
-| `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` | 可信公钥（Ed25519 原始公钥的 Base64URL），多把用英文逗号分隔，用于轮换。 |
+| `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` | 可信公钥（Ed25519 原始公钥的 Base64URL），多把用英文逗号分隔，用于轮换；使用默认主更新源 `https://dl.codabot.app/desktop` 时打包默认写入官方发布公钥，显式空字符串或切换自定义更新源时不带入默认公钥。 |
 
 客户端在“设置 → 关于”选择更新源，默认“自动选择”：依次尝试主源和 GitHub 备源，取第一个清单可读、签名有效且不降级的源；首次归档 SHA-256 校验不一致时，清理待安装归档与 prepared 记录（macOS 与受管 Linux 同时删除本地补丁基线，Windows 标记跳过当前目标补丁链），随后在同源锁定原确认目标自动重下一次完整包，仍失败再切换到下一个签名完全一致的源重新下载整个更新，不混用各源文件；状态冲突返回 HTTP 409，上游异常返回 502/503。也可固定选择官方源或 GitHub。开发者选项可保存一个自定义更新文件目录地址，保存后出现在下拉框中，同样必须通过签名校验。
 

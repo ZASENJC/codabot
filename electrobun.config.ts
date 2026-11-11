@@ -1,8 +1,11 @@
 import type { ElectrobunConfig } from "./.hutch/devkit/api/config/ElectrobunConfig";
 import packageJson from "./package.json";
 
-// 更新源属于打包配置；显式空字符串仍可构建不启用在线更新的隔离包。
-const updateUrl = process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop";
+const defaultUpdateUrl = "https://dl.codabot.app/desktop";
+const defaultUpdatePublicKeys = "arXgO6L44BWVEjNyzYgFUDIVGi62oW14F6tIN7Xt_VQ";
+// 更新源与官方验签公钥默认对齐线上发布版，确保本地构建安装后可直接应用内升级；显式空字符串或自定义源不自动带入官方公钥。
+const updateUrl = process.env.CODA_DESKTOP_UPDATE_URL ?? defaultUpdateUrl;
+export const updatePublicKeys = process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? (updateUrl === defaultUpdateUrl ? defaultUpdatePublicKeys : "");
 
 export default {
   app: {
@@ -23,7 +26,7 @@ export default {
         "process.env.codaWorkbenchOrigin": JSON.stringify(process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? ""),
         "process.env.codaUpdateUrl": JSON.stringify(updateUrl),
         "process.env.codaUpdateGithubUrl": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_GITHUB_URL ?? ""),
-        "process.env.codaUpdatePublicKeys": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? ""),
+        "process.env.codaUpdatePublicKeys": JSON.stringify(updatePublicKeys),
       },
     },
     copy: {

@@ -1,3 +1,5 @@
 $env:CODA_DESKTOP_ACCOUNT_ORIGIN = 'https://auth.codabot.app'
 $env:CODA_DESKTOP_GATEWAY_ORIGIN = 'https://gateway.codabot.app'
 $env:CODA_DESKTOP_WORKBENCH_ORIGIN = 'https://web.codabot.app'
+$env:CODA_DESKTOP_UPDATE_URL = 'https://dl.codabot.app/desktop'
+$env:CODA_DESKTOP_UPDATE_PUBLIC_KEYS = 'arXgO6L44BWVEjNyzYgFUDIVGi62oW14F6tIN7Xt_VQ'
