@@ -132,7 +132,7 @@ function missing(cause: unknown): null {
 async function fileAt(root: DirectoryHandle, parts: string[]) {
   const entry = await entryAt(root, parts);
   if (!entry) throw fail("找不到这个文件或文件夹，可能已被移动、删除，或者位置选错了。", 404, "ENOENT");
-  if (entry.kind !== "file") throw fail("只能读取文件", 400);
+  if (entry.kind !== "file") throw fail("只能读取文件", 400, "ENOTFILE");
   return (entry as FileSystemFileHandle).getFile();
 }
 

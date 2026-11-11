@@ -61,7 +61,7 @@ import { computed, ref, watch } from "vue";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import { useAgentScope } from "@/components/agent/scope";
 import chatImage from "@/components/bot/chatImage.vue";
-import { fileDataset, joinNativePath, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { fileDataset, joinNativePath, resolveDialogFile, shouldTryFallbackFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 
 // 工作区里的图片、视频、音频：按扩展名选播放方式，文件经 useWorkspaceFiles 读取，path 为工作区相对路径。
@@ -160,13 +160,12 @@ watch(
       try {
         resolved = await tryAcquire(inferred.directory, inferred.path);
       } catch (primaryErr) {
-        if (
-          axios.isAxiosError(primaryErr)
-          && primaryErr.response?.status === 404
-          && inferred.fallbackDirectory
-          && inferred.fallbackPath
-        ) {
-          resolved = await tryAcquire(inferred.fallbackDirectory, inferred.fallbackPath);
+        if (shouldTryFallbackFile(primaryErr) && inferred.fallbackDirectory && inferred.fallbackPath) {
+          try {
+            resolved = await tryAcquire(inferred.fallbackDirectory, inferred.fallbackPath);
+          } catch (fallbackErr) {
+            throw axios.isAxiosError(fallbackErr) && fallbackErr.response?.status === 404 ? primaryErr : fallbackErr;
+          }
           if (!cancelled) {
             activeFile.value = {
               directory: inferred.fallbackDirectory,

@@ -3,7 +3,7 @@
     <markdown
       v-for="(chunk, index) in chunks"
       :key="index"
-      v-memo="[chunk, streaming && index === chunks.length - 1, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale]"
+      v-memo="[chunk, streaming, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale]"
       class="markdownChunk"
       :content="chunk"
       :mode="streaming && index === chunks.length - 1 ? 'streaming' : 'static'"
@@ -40,13 +40,14 @@ import { fileDataset, openDialogFile, parseMarkdownLink, resolveDialogFile, type
 import { markdownLocale } from "@/lib/i18n";
 import { isMediaFile } from "@/lib/workspaceFiles";
 
-const { content, streaming = false, codeOptions, directory, workspace, storeId } = defineProps<{
+const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage } = defineProps<{
   content: string;
   streaming?: boolean;
   codeOptions?: CodeOptions;
   directory?: string;
   workspace?: string;
   storeId?: string;
+  generatedImage?: string;
 }>();
 const scope = useAgentScope();
 const markdownComponents = scope.kind === "bot" ? { ...markdownOverlays, Image: chatImage } : markdownOverlays;
@@ -58,6 +59,8 @@ const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, {
   directory: effectiveDirectory.value!,
   workspace: effectiveWorkspace.value,
   storeId: effectiveStoreId.value,
+  streaming,
+  generatedImage,
 });
 const nodeRenderers = computed(() => ({
   link: renderLink,
@@ -77,9 +80,40 @@ const markdownControls: ControlsConfig = {
 };
 const blocks = computed(() => parseMarkdownIntoBlocks(content));
 const definitionParser = new MarkdownAstParser({ mode: "static" });
+function collectDefinitions(nodes: ParsedNode[], target: Map<string, DefinitionNode>) {
+  for (const node of nodes) {
+    if (node.type === "definition" && !target.has(node.identifier)) target.set(node.identifier, node);
+    if ("children" in node) collectDefinitions(node.children, target);
+  }
+}
 const isDefinition = (block: string) => /^ {0,3}\[(?!\^)[^\]\n]+\]:/.test(block)
   && definitionParser.markdownToAst(block).children.every(node => node.type === "definition");
-const definitions = computed(() => blocks.value.length > 1 ? blocks.value.filter(isDefinition).join("\n\n") : "");
+const definitionState = computed(() => {
+  const map = new Map<string, DefinitionNode>();
+  if (!content.includes("]:")) return { map, header: "", signature: "" };
+  collectDefinitions(definitionParser.markdownToAst(content).children, map);
+  if (!map.size) return { map, header: "", signature: "" };
+  if (streaming && !/\n\s*$/.test(content)) {
+    const tailBlock = blocks.value.at(-1) ?? "";
+    if (tailBlock.includes("]:")) {
+      const tailDefinitions = new Map<string, DefinitionNode>();
+      collectDefinitions(definitionParser.markdownToAst(tailBlock).children, tailDefinitions);
+      const lastIdentifier = [...tailDefinitions.keys()].at(-1);
+      // 流式末尾尚未换行的定义可能只输出到目录前缀，暂不发布到定义表，待换行或流式结束后一次性解析。
+      if (lastIdentifier) map.delete(lastIdentifier);
+    }
+  }
+  if (!map.size) return { map, header: "", signature: "" };
+  const lines: string[] = [];
+  const sigParts: string[] = [];
+  for (const [id, def] of map) {
+    const safeUrl = def.url.replace(/[<>\\\r\n]/g, "");
+    lines.push(`[${id}]: <${safeUrl}>`);
+    sigParts.push(`${id}=${def.url}`);
+  }
+  return { map, header: lines.join("\n\n"), signature: sigParts.join("|") };
+});
+const definitions = computed(() => definitionState.value.header);
 const splitMarkdownBlocks = (value: string) => definitions.value ? [value] : parseMarkdownIntoBlocks(value);
 
 function renderLinkChildren(link: LinkNodeRendererProps) {
@@ -193,30 +227,32 @@ function renderLink(link: LinkNodeRendererProps) {
 }
 
 function resolveImageReferences(tree: SyntaxTree) {
-  const imageDefinitions = new Map<string, DefinitionNode>();
-  function collect(nodes: ParsedNode[]) {
-    for (const node of nodes) {
-      if (node.type === "definition" && !imageDefinitions.has(node.identifier)) imageDefinitions.set(node.identifier, node);
-      if ("children" in node) collect(node.children);
-    }
-  }
+  const imageDefinitions = new Map<string, DefinitionNode>(definitionState.value.map);
+  if (!streaming) collectDefinitions(tree.children, imageDefinitions);
   function resolve(nodes: ParsedNode[]) {
     for (const [index, node] of nodes.entries()) {
       if (node.type === "imageReference") {
         const definition = imageDefinitions.get(node.identifier);
-        if (definition) nodes[index] = { type: "image", alt: node.alt, title: definition.title, url: definition.url, loading: node.loading || definition.loading };
+        if (definition) {
+          nodes[index] = {
+            type: "image",
+            alt: node.alt,
+            title: definition.title,
+            url: definition.url,
+            loading: Boolean(node.loading || definition.loading),
+          };
+        }
       }
       if ("children" in node) resolve(node.children);
     }
   }
-  collect(tree.children);
   tree = postnormalize(tree);
   resolve(tree.children);
   return tree;
 }
 
 const chunks = computed(() => {
-  if (blocks.value.length < 2) return blocks.value;
+  if (blocks.value.length < 2 && !definitions.value) return blocks.value;
   const groups: string[] = [];
   let current = "";
   // ACT: 不拆语法块，稳定组不重渲染；单个语法块仍完整交给库处理。

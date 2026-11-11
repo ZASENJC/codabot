@@ -2,6 +2,7 @@ import axios from "axios";
 import { ElMessage } from "element-plus";
 import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
+import { translate } from "@coda/i18n/vue";
 import { writeClipboardText } from "./clipboard";
 import { hostCapabilities } from "./host";
 import useWorkspaceFiles from "./workspaceFiles";
@@ -27,12 +28,25 @@ export type ParsedMarkdownLink =
   | { kind: "unsafe" };
 
 const windowsDrivePattern = /^[A-Za-z]:[\\/]/;
+const uncNativePattern = /^\\\\([^\\/?*<>:"|]+)\\([^\\/?*<>:"|]+)(?:[\\/](.*))?$/;
+const uncForwardPattern = /^\/\/([^\\/?*<>:"|]+)\/([^\\/?*<>:"|]+)(?:\/(.*))?$/;
 const unsafeSchemePattern = /^(?:javascript|vbscript|data|blob):/i;
 const externalSchemePattern = /^(?:https?:|mailto:)/i;
 const anySchemePattern = /^[a-z][a-z\d+.-]*:/i;
+const canonicalHomeRoots: Record<string, string> = {
+  [botSharedDirectory.toLowerCase()]: botSharedDirectory,
+  assets: "assets",
+  skill: "skill",
+  ".agent": ".agent",
+};
+const canonicalAssetFolders: Record<string, string> = {
+  generated: "generated",
+  chat: "chat",
+  chatimages: "chatImages",
+};
 
 function separatorOf(baseDirectory: string): "/" | "\\" {
-  return baseDirectory.includes("\\") || windowsDrivePattern.test(baseDirectory) ? "\\" : "/";
+  return baseDirectory.includes("\\") || windowsDrivePattern.test(baseDirectory) || uncForwardPattern.test(baseDirectory) ? "\\" : "/";
 }
 
 function toForwardSlashes(value: string): string {
@@ -43,6 +57,8 @@ function trimTrailingSlashes(value: string): string {
   const forward = toForwardSlashes(value);
   if (forward === "/") return "/";
   if (/^[A-Za-z]:\/+$/.test(forward)) return `${forward.slice(0, 2)}/`;
+  const unc = uncForwardPattern.exec(forward);
+  if (unc && !unc[3]?.replace(/\/+$/, "")) return `//${unc[1]}/${unc[2]}`;
   return forward.replace(/\/+$/, "");
 }
 
@@ -74,16 +90,84 @@ function normalizeRelativeSegments(rawPath: string): string | undefined {
   return stack.length ? stack.join("/") : undefined;
 }
 
+function foldSegments(rawSegments: string): string[] | undefined {
+  const stack: string[] = [];
+  for (const part of toForwardSlashes(rawSegments).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!stack.length) return undefined;
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  return stack;
+}
+
+function normalizeAbsoluteForward(rawTarget: string): string | undefined {
+  const unc = uncNativePattern.exec(rawTarget) ?? uncForwardPattern.exec(rawTarget);
+  if (unc?.[1] && unc[2]) {
+    const stack = foldSegments(unc[3] ?? "");
+    if (!stack) return undefined;
+    return stack.length ? `//${unc[1]}/${unc[2]}/${stack.join("/")}` : `//${unc[1]}/${unc[2]}`;
+  }
+  const forward = toForwardSlashes(rawTarget);
+  if (/^[A-Za-z]:(?:\/|$)/.test(forward)) {
+    const stack = foldSegments(forward.slice(2));
+    if (!stack) return undefined;
+    return stack.length ? `${forward.slice(0, 2)}/${stack.join("/")}` : `${forward.slice(0, 2)}/`;
+  }
+  if (forward.startsWith("/")) {
+    const stack = foldSegments(forward);
+    if (!stack) return undefined;
+    return stack.length ? `/${stack.join("/")}` : "/";
+  }
+  return undefined;
+}
+
+function canonicalizeHomePath(cleanPath: string): string {
+  const parts = cleanPath.split("/");
+  const first = parts[0] ?? "";
+  const mappedRoot = canonicalHomeRoots[first.toLowerCase()];
+  if (mappedRoot) {
+    parts[0] = mappedRoot;
+    if (mappedRoot === "assets" && parts[1]) {
+      const mappedSub = canonicalAssetFolders[parts[1].toLowerCase()];
+      if (mappedSub) parts[1] = mappedSub;
+    }
+  } else if (isBotStoreId(first)) {
+    parts[0] = first.toLowerCase();
+  }
+  return parts.join("/");
+}
+
+function stripWindowsPathWrappers(value: string): string {
+  const uncExtended = /^\\\\\?\\UNC\\(.+)$/i.exec(value);
+  if (uncExtended?.[1]) return `\\\\${uncExtended[1]}`;
+  const driveExtended = /^\\\\[?.]\\([A-Za-z]:[\\/].*)$/.exec(value);
+  if (driveExtended?.[1]) return driveExtended[1];
+  const slashDrive = /^\/+([A-Za-z]:[\\/].*)$/.exec(value);
+  if (slashDrive?.[1]) return slashDrive[1];
+  return value;
+}
+
 function relativeInsideBase(baseDirectory: string, targetAbsolute: string): string | undefined {
   const base = trimTrailingSlashes(baseDirectory);
   const target = trimTrailingSlashes(targetAbsolute);
-  const caseInsensitive = windowsDrivePattern.test(base) || windowsDrivePattern.test(target);
+  const caseInsensitive = windowsDrivePattern.test(base) || windowsDrivePattern.test(target)
+    || uncForwardPattern.test(base) || uncForwardPattern.test(target);
   const cmpBase = caseInsensitive ? base.toLowerCase() : base;
   const cmpTarget = caseInsensitive ? target.toLowerCase() : target;
   if (cmpTarget === cmpBase) return "";
   const prefix = cmpBase.endsWith("/") ? cmpBase : `${cmpBase}/`;
   if (!cmpTarget.startsWith(prefix)) return undefined;
   return target.slice(prefix.length);
+}
+
+export function isAncestorDirectory(directoryPath: string, filePath: string): boolean {
+  const base = normalizeAbsoluteForward(stripWindowsPathWrappers(directoryPath)) ?? trimTrailingSlashes(directoryPath);
+  const target = normalizeAbsoluteForward(stripWindowsPathWrappers(filePath)) ?? trimTrailingSlashes(filePath);
+  return Boolean(relativeInsideBase(base, target));
 }
 
 function inferUserHome(codaHome?: string): string | undefined {
@@ -102,16 +186,34 @@ function decodeUrlComponentSafe(value: string): string {
 }
 
 export function parseMarkdownLink(rawUrl: string): ParsedMarkdownLink {
-  const trimmed = rawUrl.trim();
+  let trimmed = rawUrl.trim();
   if (!trimmed || unsafeSchemePattern.test(trimmed)) return { kind: "unsafe" };
   if (trimmed.startsWith("#")) return { kind: "hash", href: trimmed };
+  trimmed = stripWindowsPathWrappers(trimmed);
+  if (uncNativePattern.test(trimmed)) {
+    return { kind: "local", path: trimmed };
+  }
   if (trimmed.startsWith("//")) return { kind: "external", href: `https:${trimmed}` };
   if (externalSchemePattern.test(trimmed)) return { kind: "external", href: trimmed };
   if (trimmed.toLowerCase().startsWith("file:")) {
+    const afterScheme = trimmed.slice(5);
+    if (afterScheme && !afterScheme.startsWith("/") && !afterScheme.startsWith("\\") && !windowsDrivePattern.test(afterScheme)) {
+      const relative = decodeUrlComponentSafe(afterScheme.split(/[?#]/, 1)[0] ?? "").trim();
+      return relative ? { kind: "local", path: relative } : { kind: "unsafe" };
+    }
     try {
       const parsed = new URL(trimmed);
       let decoded = decodeUrlComponentSafe(parsed.pathname);
-      if (/^\/[A-Za-z]:\//.test(decoded)) decoded = decoded.slice(1);
+      if (parsed.host && parsed.host.toLowerCase() !== "localhost") {
+        if (/^[A-Za-z]:$/.test(parsed.host)) {
+          decoded = `${parsed.host}${decoded.startsWith("/") ? "" : "/"}${decoded}`;
+        } else {
+          const sharePath = decoded.replace(/^\/+/, "").replaceAll("/", "\\");
+          return sharePath ? { kind: "local", path: `\\\\${parsed.host}\\${sharePath}` } : { kind: "unsafe" };
+        }
+      } else if (/^\/+[A-Za-z]:(?:\/|$)/.test(decoded)) {
+        decoded = decoded.replace(/^\/+/, "");
+      }
       return decoded ? { kind: "local", path: decoded } : { kind: "unsafe" };
     } catch {
       return { kind: "unsafe" };
@@ -121,7 +223,7 @@ export function parseMarkdownLink(rawUrl: string): ParsedMarkdownLink {
     return { kind: "unsafe" };
   }
   const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? "";
-  const decoded = decodeUrlComponentSafe(withoutQuery).trim();
+  const decoded = stripWindowsPathWrappers(decodeUrlComponentSafe(withoutQuery).trim());
   return decoded ? { kind: "local", path: decoded } : { kind: "unsafe" };
 }
 
@@ -133,16 +235,29 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext): 
     if (parsed.kind !== "local") return undefined;
     target = parsed.path;
   }
-  const userHome = inferUserHome(context.directory);
-  if (userHome && (target === "~" || target.startsWith("~/") || target.startsWith("~\\"))) {
-    target = target.length === 1 ? userHome : joinNativePath(userHome, target.slice(2));
+  target = stripWindowsPathWrappers(target);
+  // Windows 桌面版将 CODA_BOT_HOME 设在安装盘 data\coda，统一把 ~/.coda/... 映射到当前 Coda 顶层目录。
+  const codaTildeMatch = /^~[\\/]\.coda(?:[\\/](.*))?$/i.exec(target);
+  if (codaTildeMatch) {
+    if (!context.directory) return undefined;
+    const sub = codaTildeMatch[1] ? normalizeRelativeSegments(codaTildeMatch[1]) : undefined;
+    if (!sub) return undefined;
+    target = joinNativePath(context.directory, canonicalizeHomePath(sub));
+  } else if (target === "~" || target.startsWith("~/") || target.startsWith("~\\")) {
+    const userHome = inferUserHome(context.directory);
+    if (!userHome || target.length === 1) return undefined;
+    const sub = normalizeRelativeSegments(target.slice(2));
+    if (!sub) return undefined;
+    target = joinNativePath(userHome, sub);
   }
 
-  const isAbsolute = target.startsWith("/") || windowsDrivePattern.test(target);
+  const isAbsolute = target.startsWith("/") || windowsDrivePattern.test(target) || uncNativePattern.test(target);
   if (isAbsolute) {
-    const forwardAbs = trimTrailingSlashes(target);
+    const forwardAbs = normalizeAbsoluteForward(target);
+    if (!forwardAbs) return undefined;
     if (context.workspace) {
       const rel = relativeInsideBase(context.workspace, forwardAbs);
+      if (rel === "") return undefined;
       if (rel) {
         return {
           directory: context.workspace,
@@ -153,13 +268,28 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext): 
     }
     if (context.directory) {
       const rel = relativeInsideBase(context.directory, forwardAbs);
+      if (rel === "") return undefined;
       if (rel) {
+        const canonicalRel = context.storeId ? canonicalizeHomePath(rel) : rel;
         return {
           directory: context.directory,
-          path: rel,
-          absolutePath: formatNativePath(forwardAbs, context.directory),
+          path: canonicalRel,
+          absolutePath: joinNativePath(context.directory, canonicalRel),
         };
       }
+    }
+    const uncMatch = uncForwardPattern.exec(forwardAbs);
+    if (uncMatch) {
+      if (!uncMatch[3]) return undefined;
+      const slashPos = forwardAbs.lastIndexOf("/");
+      const parentForward = forwardAbs.slice(0, slashPos);
+      const fileName = forwardAbs.slice(slashPos + 1);
+      if (!fileName) return undefined;
+      return {
+        directory: parentForward.replaceAll("/", "\\"),
+        path: fileName,
+        absolutePath: forwardAbs.replaceAll("/", "\\"),
+      };
     }
     const slashIndex = forwardAbs.lastIndexOf("/");
     if (slashIndex <= 0 && !/^[A-Za-z]:\//.test(forwardAbs)) return undefined;
@@ -178,10 +308,11 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext): 
   if (siblingMatch && context.directory) {
     const sub = normalizeRelativeSegments([siblingMatch[1], siblingMatch[2]].filter(Boolean).join("/"));
     if (!sub) return undefined;
+    const canonicalSub = context.storeId ? canonicalizeHomePath(sub) : sub;
     return {
       directory: context.directory,
-      path: sub,
-      absolutePath: joinNativePath(context.directory, sub),
+      path: canonicalSub,
+      absolutePath: joinNativePath(context.directory, canonicalSub),
     };
   }
 
@@ -198,9 +329,10 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext): 
     };
   }
 
-  const first = clean.split("/")[0] ?? "";
+  const canonicalClean = canonicalizeHomePath(clean);
+  const first = canonicalClean.split("/")[0] ?? "";
   const isHomeScoped = first === botSharedDirectory || first === "assets" || first === "skill" || first === ".agent" || isBotStoreId(first);
-  const homeRel = isHomeScoped ? clean : `${context.storeId}/${clean}`;
+  const homeRel = isHomeScoped ? canonicalClean : `${context.storeId}/${clean}`;
 
   if (!context.workspace) {
     if (!context.directory) return undefined;
@@ -220,7 +352,7 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext): 
     };
   }
 
-  if (context.directory && /^assets\/(?:generated|chat|chatImages)\//i.test(clean)) {
+  if (context.directory && /^assets\/(?:generated|chat|chatImages)(?:\/|$)/i.test(canonicalClean)) {
     return {
       directory: context.directory,
       path: homeRel,
@@ -265,8 +397,16 @@ export function readFileDataset(element: Element | null): ResolvedDialogFile | u
   };
 }
 
-function isNotFoundError(error: unknown): boolean {
-  return axios.isAxiosError(error) && error.response?.status === 404;
+export function isDirectoryReadError(error: unknown): boolean {
+  if (!axios.isAxiosError<{ code?: unknown; data?: { code?: unknown } | null; message?: unknown }>(error) || error.response?.status !== 400) return false;
+  const body = error.response.data;
+  if (body?.data?.code === "ENOTFILE" || body?.code === "ENOTFILE") return true;
+  const localized = translate("只能读取文件");
+  return body?.message === "只能读取文件" || body?.message === localized || error.message === "只能读取文件" || error.message === localized;
+}
+
+export function shouldTryFallbackFile(error: unknown): boolean {
+  return (axios.isAxiosError(error) && error.response?.status === 404) || isDirectoryReadError(error);
 }
 
 async function resolveExistingTarget(file: ResolvedDialogFile): Promise<{ directory: string; path: string; absolutePath: string }> {
@@ -275,7 +415,7 @@ async function resolveExistingTarget(file: ResolvedDialogFile): Promise<{ direct
     await useWorkspaceFiles(file.directory).stat(file.path);
     return file;
   } catch (error) {
-    if (!isNotFoundError(error)) return file;
+    if (!shouldTryFallbackFile(error)) return file;
     try {
       await useWorkspaceFiles(file.fallbackDirectory).stat(file.fallbackPath);
       return {
@@ -299,9 +439,13 @@ export async function revealDialogFile(file: ResolvedDialogFile): Promise<void> 
   try {
     await useWorkspaceFiles(file.directory).reveal(file.path);
   } catch (error) {
-    if (isNotFoundError(error) && file.fallbackDirectory && file.fallbackPath) {
-      await useWorkspaceFiles(file.fallbackDirectory).reveal(file.fallbackPath);
-      return;
+    if (shouldTryFallbackFile(error) && file.fallbackDirectory && file.fallbackPath) {
+      try {
+        await useWorkspaceFiles(file.fallbackDirectory).reveal(file.fallbackPath);
+        return;
+      } catch {
+        throw error;
+      }
     }
     throw error;
   }
@@ -313,9 +457,13 @@ export async function openDialogFile(file: ResolvedDialogFile): Promise<void> {
       await useWorkspaceFiles(file.directory).openFile(file.path);
       return;
     } catch (error) {
-      if (isNotFoundError(error) && file.fallbackDirectory && file.fallbackPath) {
-        await useWorkspaceFiles(file.fallbackDirectory).openFile(file.fallbackPath);
-        return;
+      if (shouldTryFallbackFile(error) && file.fallbackDirectory && file.fallbackPath) {
+        try {
+          await useWorkspaceFiles(file.fallbackDirectory).openFile(file.fallbackPath);
+          return;
+        } catch {
+          throw error;
+        }
       }
       throw error;
     }
