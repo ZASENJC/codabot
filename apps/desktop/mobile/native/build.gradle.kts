@@ -10,6 +10,17 @@ plugins {
 
 layout.buildDirectory.set(file("../../../../build/mobile/native"))
 
+fun signingProperty(name: String): String? =
+  providers.environmentVariable(name).orNull?.takeIf { it.isNotEmpty() }
+    ?: providers.gradleProperty(name).orNull?.takeIf { it.isNotEmpty() }
+
+val isReleaseTaskRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+val defaultKeystoreFile = file("defaultSigning.keystore")
+val releaseKeystorePath = signingProperty("CODA_ANDROID_KEYSTORE")?.trim()
+val releaseKeystorePassword = signingProperty("CODA_ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProperty("CODA_ANDROID_KEY_ALIAS")?.trim()
+val releaseKeyPassword = signingProperty("CODA_ANDROID_KEY_PASSWORD")
+
 android {
   namespace = "com.coda.mobile"
   compileSdk {
@@ -28,16 +39,35 @@ android {
 
   signingConfigs {
     create("defaultSigning") {
-      storeFile = file("defaultSigning.keystore")
+      storeFile = defaultKeystoreFile
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
+    }
+    if (!releaseKeystorePath.isNullOrEmpty() && !releaseKeystorePassword.isNullOrEmpty() && !releaseKeyAlias.isNullOrEmpty() && !releaseKeyPassword.isNullOrEmpty()) {
+      val resolvedStoreFile = file(releaseKeystorePath)
+      if (!resolvedStoreFile.isFile) {
+        throw GradleException("找不到 Android 发布签名文件：$resolvedStoreFile")
+      }
+      if (resolvedStoreFile.canonicalFile == defaultKeystoreFile.canonicalFile) {
+        throw GradleException("Android 发布构建禁止使用仓库内的默认签名密钥 defaultSigning.keystore。")
+      }
+      create("releaseSigning") {
+        storeFile = resolvedStoreFile
+        storePassword = releaseKeystorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    } else if (isReleaseTaskRequested) {
+      throw GradleException(
+        "Android 发布构建缺少私有签名配置；请设置 CODA_ANDROID_KEYSTORE（或 CODA_ANDROID_KEYSTORE_BASE64）、CODA_ANDROID_KEYSTORE_PASSWORD、CODA_ANDROID_KEY_ALIAS 与 CODA_ANDROID_KEY_PASSWORD，禁止回退到默认签名。"
+      )
     }
   }
   buildTypes {
     debug { signingConfig = signingConfigs.getByName("defaultSigning") }
     release {
-      signingConfig = signingConfigs.getByName("defaultSigning")
+      signingConfig = signingConfigs.findByName("releaseSigning")
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))

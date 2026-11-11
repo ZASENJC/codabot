@@ -191,7 +191,7 @@ import { workspaceAudioTranscription } from "@/lib/audioTranscription";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { effectiveCloudSite, generalSettings } from "@/stores/settings";
 import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } from "@/lib/canvasShortcuts";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { type TextSnapshot } from "@/lib/workspaceFiles";
 import { prepareCloudProject } from "@/lib/cloudClient";
 import anonymousData from "@/lib/anonymousData";
 import { createClipboardMediaFile, dropCanvasFiles, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
@@ -417,7 +417,8 @@ function documentHandles(node: Node<DocumentNodeData>) {
 async function readDocumentCanvas(directory: string, canvasPath: string, nodeId: string) {
   checkDocumentDirectory(directory);
   const files = useWorkspaceFiles(directory);
-  const canvas = await files.readJson<{ codaCanvas?: boolean; nodes?: Node<DocumentNodeData>[] }>(canvasPath);
+  const snapshot = await files.readTextSnapshot(canvasPath);
+  const canvas = JSON.parse(snapshot.text) as { codaCanvas?: boolean; nodes?: Node<DocumentNodeData>[] };
   checkDocumentDirectory(directory);
   if (canvas?.codaCanvas !== true || !Array.isArray(canvas.nodes)) throw new Error("文件不是有效工作台");
   const node = canvas.nodes.find((item) => item && item.id === nodeId);
@@ -435,7 +436,7 @@ async function readDocumentCanvas(directory: string, canvasPath: string, nodeId:
       textPath.split(/[\\/]/).includes(".."))
   )
     throw new Error("文本文件路径必须位于工作区内");
-  return { files, canvas, node, liveNode, textPath };
+  return { files, canvas, snapshot, node, liveNode, textPath };
 }
 
 async function readDocumentNode(directory: string, canvasPath: string, nodeId: string) {
@@ -462,11 +463,12 @@ async function readDocumentNode(directory: string, canvasPath: string, nodeId: s
 async function saveDocumentNode(directory: string, canvasPath: string, nodeId: string, handleId: string, text: string, expectedText?: string) {
   checkDocumentDirectory(directory);
   await flushCanvasSave(async () => {
-    const { files, canvas, node, liveNode, textPath } = await readDocumentCanvas(directory, canvasPath, nodeId);
+    const { files, canvas, snapshot, node, liveNode, textPath } = await readDocumentCanvas(directory, canvasPath, nodeId);
     if (!documentHandles(liveNode ?? node).some((handle) => handle.id === handleId)) throw new Error("文本输出已删除，请重新打开节点");
     if (expectedText !== undefined) {
       const output = (liveNode ?? node).data?.outputs?.[handleId];
       const currentText = output?.dataType === "STRING" && typeof output.value === "string" ? output.value : textPath === undefined ? "" : await files.readText(textPath);
+      checkDocumentDirectory(directory);
       if (currentText !== expectedText) throw new Error("文档内容已变化，请重新读取后编辑");
     }
     if (liveNode?.type === "remote-textNode") {
@@ -488,7 +490,8 @@ async function saveDocumentNode(directory: string, canvasPath: string, nodeId: s
       const output = data.outputs?.[handleId];
       if (output?.dataType === "STRING") output.value = text;
       else (data.outputs ??= {})[handleId] = { dataType: "STRING", value: text };
-      await files.writeJson(canvasPath, canvas);
+      const nextRevision = await files.writeTextSnapshot(canvasPath, `${JSON.stringify(canvas, null, 2)}\n`, snapshot);
+      canvasSnapshots.set(directory, canvasPath, { revision: nextRevision, encoding: snapshot.encoding });
     }
     checkDocumentDirectory(directory);
   });
@@ -570,6 +573,33 @@ async function changeHistory(direction: "undo" | "redo") {
 
 const nextNodeSerial = ref(1);
 provide("nextNodeSerial", nextNodeSerial);
+type CanvasSnapshotEntry = Pick<TextSnapshot, "revision" | "encoding">;
+const canvasSnapshotMap = new Map<string, CanvasSnapshotEntry>();
+function canvasSnapshotKey(directory: string, fileName: string) {
+  return `${directory}\0${fileName}`;
+}
+function deleteDirectorySnapshots(directory: string) {
+  const prefix = `${directory}\0`;
+  for (const key of canvasSnapshotMap.keys()) {
+    if (key.startsWith(prefix)) canvasSnapshotMap.delete(key);
+  }
+}
+const canvasSnapshots = {
+  get: (directory: string, fileName: string) => canvasSnapshotMap.get(canvasSnapshotKey(directory, fileName)),
+  set: (directory: string, fileName: string, snapshot: CanvasSnapshotEntry) => {
+    canvasSnapshotMap.set(canvasSnapshotKey(directory, fileName), snapshot);
+  },
+  move: (directory: string, previous: string, target: string) => {
+    if (!directory || previous === target) return;
+    const prevKey = canvasSnapshotKey(directory, previous);
+    const snapshot = canvasSnapshotMap.get(prevKey);
+    if (!snapshot) return;
+    canvasSnapshotMap.delete(prevKey);
+    canvasSnapshotMap.set(canvasSnapshotKey(directory, target), snapshot);
+  },
+};
+provide("canvasSnapshots", canvasSnapshots);
+let activeCanvasBinding = { directory: "", fileName: "" };
 let saving = Promise.resolve();
 let flushing = Promise.resolve();
 let saveError: unknown;
@@ -578,27 +608,38 @@ let saveCancelled = false;
 let changedWhilePaused = false;
 let saveRevision = 0;
 const saveCanvas = debounce((directory: string, fileName: string) => {
+  if (!directory || !fileName || activeCanvasBinding.directory !== directory || activeCanvasBinding.fileName !== fileName) return;
   const flow = toObject();
   const revision = saveRevision;
   const serialWatermark = nextNodeSerial.value;
-  // ACT: 同页保存按顺序完成，防止慢请求覆盖后续修改；不处理多个客户端的并发编辑。
+  // ACT: 同页保存按顺序完成，防止慢请求覆盖后续修改；带文件版本校验防止跨端或跨浏览器静默覆盖。
   saving = saving.then(async () => {
     if (saveCancelled) return;
     try {
-      await useWorkspaceFiles(directory).writeJson(fileName, {
+      const files = useWorkspaceFiles(directory);
+      const payload = {
         codaCanvas: true,
         nextNodeSerial: serialWatermark,
         data: { nextNodeSerial: serialWatermark },
         nodes: flow.nodes,
         edges: flow.edges,
         viewport: flow.viewport,
-      });
-      saveError = undefined;
-      canvasSaveError.value = "";
-      if (revision === saveRevision) canvasDirty.value = false;
+      };
+      const snapshot = canvasSnapshots.get(directory, fileName);
+      if (!snapshot) throw new Error("工作台文件版本未知，请重新打开工作台");
+      const nextRevision = await files.writeTextSnapshot(fileName, `${JSON.stringify(payload, null, 2)}\n`, snapshot);
+      canvasSnapshots.set(directory, fileName, { revision: nextRevision, encoding: snapshot.encoding });
+      if (project.value?.directory === directory) {
+        saveError = undefined;
+        canvasSaveError.value = "";
+        if (revision === saveRevision) canvasDirty.value = false;
+      }
     } catch (err) {
-      saveError = err;
-      canvasSaveError.value = axios.isAxiosError<{ message?: string }>(err) ? err.response?.data.message || err.message : err instanceof Error ? err.message : "工作台保存失败";
+      if (saveCancelled) return;
+      if (project.value?.directory === directory) {
+        saveError = err;
+        canvasSaveError.value = axios.isAxiosError<{ message?: string }>(err) ? err.response?.data.message || err.message : err instanceof Error ? err.message : "工作台保存失败";
+      }
       ElMessage.error(
         axios.isAxiosError<{ message?: string }>(err)
           ? err.response?.data.message || "工作台保存失败"
@@ -622,15 +663,15 @@ onBeforeUnmount(() => {
 });
 
 function scheduleCanvasSave() {
-  if (saveCancelled) return;
+  if (saveCancelled || !activeCanvasBinding.directory || !activeCanvasBinding.fileName) return;
+  if (project.value?.directory !== activeCanvasBinding.directory || canvasId.value !== activeCanvasBinding.fileName) return;
   canvasDirty.value = true;
   saveRevision++;
   if (savePaused) {
     changedWhilePaused = true;
     return;
   }
-  const directory = project.value?.directory;
-  if (directory && canvasId.value) saveCanvas(directory, canvasId.value);
+  saveCanvas(activeCanvasBinding.directory, activeCanvasBinding.fileName);
 }
 
 function scheduleCanvasChange() {
@@ -713,8 +754,24 @@ watch(
   [() => project.value?.directory, canvasId],
   ([directory, fileName], [previousDirectory, previousFileName]) => {
     if (directory !== previousDirectory) {
+      if (!savePaused) saveCanvas.flush();
+      saveCanvas.cancel();
+      activeCanvasBinding = { directory: directory ?? "", fileName: "" };
+      changedWhilePaused = false;
+      saveError = undefined;
+      canvasSaveError.value = "";
+      canvasDirty.value = false;
+      if (canvasId.value) canvasId.value = "";
       workspaceController.abort(new Error("工作区已切换，本轮工作台操作已停止"));
       workspaceController = new AbortController();
+      if (previousDirectory) {
+        void saving.finally(() => {
+          if (project.value?.directory !== previousDirectory) deleteDirectorySnapshots(previousDirectory);
+        });
+      }
+    } else {
+      if (fileName !== previousFileName && !savePaused) saveCanvas.flush();
+      activeCanvasBinding = { directory: directory ?? "", fileName: fileName ?? "" };
     }
     edgeDisconnect.value = undefined;
     dragCopy = undefined;
@@ -725,7 +782,6 @@ watch(
       canvasController.abort(new Error("工作台已重新加载，本次工作台调用已停止"));
       canvasController = new AbortController();
     }
-    if (!savePaused) saveCanvas.flush();
   },
   { flush: "sync" }
 );
@@ -751,23 +807,26 @@ function flushCanvasSave(action?: () => Promise<void>): Promise<void> {
 
 async function saveCanvasState(action?: () => Promise<void>) {
   if (saveCancelled) throw new Error("工作台保存已取消");
+  const directory = project.value?.directory;
+  const currentMatches = () => !!directory && project.value?.directory === directory && activeCanvasBinding.directory === directory && !!activeCanvasBinding.fileName && canvasId.value === activeCanvasBinding.fileName;
   await Promise.all(flow.getNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save")));
   await nextTick();
   if (saveCancelled) throw new Error("工作台保存已取消");
-  if (saveError && project.value?.directory && canvasId.value) saveCanvas(project.value.directory, canvasId.value);
+  if (saveError && currentMatches()) saveCanvas(activeCanvasBinding.directory, activeCanvasBinding.fileName);
   if (action) savePaused = true;
   try {
     let revision: number;
     do {
       if (saveCancelled) throw new Error("工作台保存已取消");
       revision = saveRevision;
-      if (changedWhilePaused && project.value?.directory && canvasId.value) {
-        saveCanvas(project.value.directory, canvasId.value);
+      if (changedWhilePaused) {
+        if (currentMatches()) saveCanvas(activeCanvasBinding.directory, activeCanvasBinding.fileName);
         changedWhilePaused = false;
       }
       saveCanvas.flush();
       await saving;
       if (saveError) throw saveError;
+      if (directory && project.value?.directory !== directory) break;
       // 工作台写入期间节点可能完成生成，等新增落盘后重新保存变化。
       await Promise.all(flow.getNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save")));
       await nextTick();
@@ -777,7 +836,7 @@ async function saveCanvasState(action?: () => Promise<void>) {
   } finally {
     if (action && !saveCancelled) {
       savePaused = false;
-      if (changedWhilePaused && project.value?.directory && canvasId.value) saveCanvas(project.value.directory, canvasId.value);
+      if (changedWhilePaused && currentMatches()) saveCanvas(activeCanvasBinding.directory, activeCanvasBinding.fileName);
       changedWhilePaused = false;
     }
   }

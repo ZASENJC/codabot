@@ -562,25 +562,31 @@ async function loadVisionModels() {
   }
 }
 
-async function analyzeVisualForMusic(signal?: AbortSignal) {
-  if (analyzingVision.value) throw new Error("视觉分析正在进行");
-  const visual = refList.value.find(item => item.dataType === "VIDEO" && item.value) ?? refList.value.find(item => item.dataType === "IMAGE" && item.value);
-  const model = selectedMusicModel.value;
-  if (!visual?.value || !model?.music || !model.music.operations.includes("generate")) throw new Error("请选择支持生成的音乐模型并连接视觉素材");
-  if (!visionModels.value.length) await loadVisionModels();
-  const modelId = readNodeModelId(data.value.visionModel);
-  if (!visionModels.value.some(item => item.modelId === modelId)) throw new Error("请选择视觉理解模型");
-  const key = currentVisionKey.value;
-  const workspace = files.getWorkspaceFiles();
-  const sourceDirectory = currentWorkspaceDirectory();
-  const { directory } = await workspace.list();
-  const tempDir = `assets/${id}/vlmFrames${crypto.randomUUID().replaceAll("-", "")}`;
+async function analyzeVisualForMusic(signal?: AbortSignal, fromStartMusic = false) {
+  if (analyzingVision.value || (!fromStartMusic && (busy.value || !!data.value.musicTaskId)) || disposed) {
+    throw new Error("视觉分析正在进行");
+  }
   analyzingVision.value = true;
+  let workspace: ReturnType<typeof files.getWorkspaceFiles> | undefined;
+  let tempDir = "";
   try {
+    signal?.throwIfAborted();
+    const visual = refList.value.find(item => item.dataType === "VIDEO" && item.value) ?? refList.value.find(item => item.dataType === "IMAGE" && item.value);
+    const model = selectedMusicModel.value;
+    if (!visual?.value || !model?.music || !model.music.operations.includes("generate")) throw new Error("请选择支持生成的音乐模型并连接视觉素材");
+    if (!visionModels.value.length) await loadVisionModels();
+    signal?.throwIfAborted();
+    const modelId = readNodeModelId(data.value.visionModel);
+    if (!visionModels.value.some(item => item.modelId === modelId)) throw new Error("请选择视觉理解模型");
+    const key = currentVisionKey.value;
+    workspace = files.getWorkspaceFiles();
+    const sourceDirectory = currentWorkspaceDirectory();
+    const { directory } = await workspace.list();
     signal?.throwIfAborted();
     const references: Extract<NodeOutput, { dataType: "IMAGE" | "VIDEO" }>[] = [];
     if (visual.dataType === "IMAGE") references.push({ dataType: "IMAGE", value: visual.value as NodeMediaValue });
     else if (visual.dataType === "VIDEO") {
+      tempDir = `assets/${id}/vlmFrames${crypto.randomUUID().replaceAll("-", "")}`;
       const video = document.createElement("video");
       try {
         if (!connectedVideoUrl.value) throw new Error("视频不可预览");
@@ -674,8 +680,11 @@ async function analyzeVisualForMusic(signal?: AbortSignal) {
     data.value.lastVisionSummary = `${analysis.title} · ${analysis.style}`;
     return analysis;
   } finally {
-    await workspace.remove(tempDir, true).catch(() => {});
-    analyzingVision.value = false;
+    try {
+      if (workspace && tempDir) await workspace.remove(tempDir, true).catch(() => {});
+    } finally {
+      analyzingVision.value = false;
+    }
   }
 }
 
@@ -781,7 +790,7 @@ async function startMusic() {
     const identityRevision = await captureMusicIdentity();
     if (effectiveVideoDuration.value && draft.duration === undefined) draft.duration = clampMusicDuration(effectiveVideoDuration.value, model.music);
     const missing = draft.mode === "custom" ? !draft.style?.trim() || !draft.title?.trim() : !draft.prompt?.trim();
-    if (hasVisualReference.value && draft.op === "generate" && (currentVisionKey.value !== data.value.lastVisionKey || missing)) await analyzeVisualForMusic();
+    if (hasVisualReference.value && draft.op === "generate" && (currentVisionKey.value !== data.value.lastVisionKey || missing)) await analyzeVisualForMusic(undefined, true);
     if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化，请重新操作");
     const submitted = sourceAudio ? { ...draft, sources: [await uploadConnectedAudio(sourceAudio, identityRevision), ...(draft.op === "mashup" ? draft.sources ?? [] : [])] } : draft;
     const input = buildMusicInput(submitted, model.music);

@@ -277,8 +277,8 @@ bun run --cwd apps/lite/server start
 
 提供交互式安装向导 `apps/desktop/shell/scripts/installLinux.sh`（或 `bun run install:linux`），安装时可选择三种模式：
 
-1. **容器版 · 仅后端服务（远程连接版，`--headless`）**：基于 `apps/desktop/shell/scripts/linuxContainer.dockerfile`（`WITH_DESKTOP=0`）构建并运行，自动开启设备互联（默认 `43123` 端口）与云端接力，并在终端直接输出连接地址与 12 位配对码；随时可执行 `bash apps/desktop/shell/scripts/installLinux.sh pair` 重新生成配对码。容器入口把 `CODA_SERVER_HOST` 设为 `0.0.0.0`，`3000` 端口的 Web 界面经端口映射对局域网开放且不需要登录，只在可信网络中使用。
-2. **容器版 · 完整桌面支持（`--desktop`）**：在容器内额外集成 `Xvfb`、`openbox`、`x11vnc`、`noVNC`（默认 `6080` 端口）与 Chromium 桌面窗口（`WITH_DESKTOP=1`），兼具远程桌面操作、内置浏览器工具和设备互联/云端接力能力。
+1. **容器版 · 仅后端服务（远程连接版，`--headless`）**：基于 `apps/desktop/shell/scripts/linuxContainer.dockerfile`（`WITH_DESKTOP=0`）构建并运行，自动开启设备互联（默认 `43123` 端口，对局域网开放，终端打印地址为 `https://<IP>:43123`，凭设备令牌配对）与云端接力，并在终端直接输出连接地址与 12 位配对码；随时可执行 `bash apps/desktop/shell/scripts/installLinux.sh pair` 重新生成配对码。`3000` 端口的 Web 界面不含登录认证，默认仅绑定宿主机 `127.0.0.1`（`-p 127.0.0.1:3000:3000`）；确需在受控可信局域网或带鉴权的反向代理后访问时，显式设置 `CODA_BIND_ADDRESS`（如 `0.0.0.0` 或指定内网网卡 IP），脚本会打印醒目安全警告。
+2. **容器版 · 完整桌面支持（`--desktop`）**：在容器内额外集成 `Xvfb`、`openbox`、`x11vnc`、`noVNC`（默认 `6080` 端口）与 Chromium 桌面窗口（`WITH_DESKTOP=1`），兼具远程桌面操作、内置浏览器工具和设备互联/云端接力能力。`6080` 端口同样默认只绑定宿主机 `127.0.0.1`（随 `CODA_BIND_ADDRESS` 控制）。容器桌面强制启用 VNC 密码，任何情况下不再使用 `x11vnc -nopw`：未设置 `CODA_VNC_PASSWORD` 时自动生成 16 位随机密码，安装时只打印一次，并以 `0600` 权限保存在数据目录 `$CODA_LINUX_DATA_ROOT/data/vncPassword`（默认 `~/.coda-container/data/vncPassword`），可通过 `bash apps/desktop/shell/scripts/installLinux.sh status` 查看密码文件路径。当前限制：容器内进程仍以 `root` 运行，并挂载宿主机的 `~/.coda`。
 3. **原生 Linux 桌面安装版（`--native`）**：在 Linux x64/arm64 桌面系统（需 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`dpkg-dev`、`zstd`）上执行 `bun run build:desktop` 与 `bun run package:desktop`，在 `build/desktop/artifacts/linuxX64/`（或 `linuxArm64/`）产出 `coda-<版本>-linux-<架构>.deb` 安装包与 `.tar.zst` 更新包。
 
 **Windows x64**
@@ -380,16 +380,20 @@ bun run typecheck
 CODA_DESKTOP_UPDATE_PUBLIC_KEYS=<公钥> \
 CODA_UPDATE_SIGNING_KEY_FILE=~/codaUpdateSigning.pem \
 CODA_UPDATE_S3_ACCESS_KEY_ID=<R2 Key> CODA_UPDATE_S3_SECRET_ACCESS_KEY=<R2 Secret> \
+CODA_ANDROID_KEYSTORE=~/codaAndroidRelease.jks \
+CODA_ANDROID_KEYSTORE_PASSWORD=<Keystore 密码> \
+CODA_ANDROID_KEY_ALIAS=coda \
+CODA_ANDROID_KEY_PASSWORD=<密钥密码> \
 DEEPSEEK_API_KEY=<可选> \
 bun apps/desktop/shell/scripts/selfBuild.ts <版本> [macArm64,androidArm64,windowsX64,linuxX64]
 ```
 
-脚本先确认标签指向 HEAD、线上清单没有更高版本，再用 `git bundle` 把这个提交同步到两台远端，三处并行构建（本机的 macOS 与 Android 依次进行）：
+脚本先确认标签指向 HEAD、所选平台所需的签名配置齐全（含 `androidArm64` 时在构建开始前即校验 `CODA_ANDROID_KEYSTORE` 或 `CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，缺失或指向仓库默认密钥时直接报错）、线上清单没有更高版本，再用 `git bundle` 把这个提交同步到两台远端，三处并行构建（本机的 macOS 与 Android 依次进行）：
 
 | 平台 | 机器 | 做法 |
 | --- | --- | --- |
 | macOS ARM64 | 本机 | `bun run release:desktop <版本> --auto`（首次缺 macOS 安装器时自动准备），再启动检查 |
-| Android ARM64 | 本机 | `ANDROID_HOME` 默认 `/opt/homebrew/share/android-commandlinetools`，JDK 默认 Homebrew `openjdk@17`（可用 `JAVA_HOME_17` 覆盖）；`setup` 后以 `androidRelease=1` 构建 APK |
+| Android ARM64 | 本机 | `ANDROID_HOME` 默认 `/opt/homebrew/share/android-commandlinetools`，JDK 默认 Homebrew `openjdk@17`（可用 `JAVA_HOME_17` 覆盖）；`setup` 后以 `androidRelease=1` 使用私有发布密钥构建并校验 APK |
 | Windows x64 | `Windows 构建机`（`<Windows 仓库目录>`） | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、检出该提交、`bun install --frozen-lockfile`、`electrobun prepare`、`release:desktop`、启动检查 |
 | Linux x64 | `Linux 构建机`（`<服务器路径>`） | 一次性容器 `oven/bun:1.3.14` 运行 [`linuxRelease.sh`](../apps/desktop/shell/scripts/linuxRelease.sh)（缓存卷 `coda-linux-nm`、`coda-linux-cargo`、`coda-linux-rustup` 保留），再在另一个干净容器运行 `linuxSmoke.sh` |
 
@@ -521,6 +525,31 @@ ARM 的 CI 构建强制同时签名与公证，本机构建默认不启用；Int
 
 若凭据准备步骤提示“未找到唯一有效的 Developer ID Application 身份”，查看该步骤后续输出的证书类别、有效期和系统诊断。`Apple Development`、`Apple Distribution`、`Developer ID Installer` 均不能替代当前所需的 `Developer ID Application`。若类别正确，仍需检查是否含匹配私钥、是否过期，以及证书信任链；成功导入 P12 不等于存在有效的代码签名身份。诊断不会打印私钥、密码或证书姓名。
 
+**Android 发布签名：首次配置**
+
+Android 的 `release` 构建（`androidRelease=1`、**Release Coda Bot** 工作流及 `selfBuild.ts`）强制使用私有发布密钥，禁止回退到仓库内的调试密钥 `apps/desktop/mobile/native/defaultSigning.keystore`。首次配置时使用 JDK `keytool` 生成私有发布密钥：
+
+```sh
+keytool -genkeypair -v \
+  -keystore ~/codaAndroidRelease.jks \
+  -storetype PKCS12 \
+  -keyalg RSA -keysize 4096 -validity 10000 \
+  -alias coda \
+  -dname "CN=CodaBot Release, O=CodaBot, C=CN"
+chmod 600 ~/codaAndroidRelease.jks
+```
+
+生成后必须将 `~/codaAndroidRelease.jks` 与口令离线安全备份，严禁提交到仓库或写入日志（丢失后已安装用户将无法直接覆盖升级）。在 GitHub 仓库的 **Settings → Secrets and variables → Actions → New repository secret** 添加：
+
+| Secret | 内容 |
+| --- | --- |
+| `CODA_ANDROID_KEYSTORE_BASE64` | 私有发布 Keystore 文件的 Base64 编码（macOS 可执行 `base64 -i ~/codaAndroidRelease.jks \| pbcopy` 复制到剪贴板）。 |
+| `CODA_ANDROID_KEYSTORE_PASSWORD` | Keystore 密码。 |
+| `CODA_ANDROID_KEY_ALIAS` | 密钥别名（如 `coda`）。 |
+| `CODA_ANDROID_KEY_PASSWORD` | 密钥密码（PKCS12 格式与 `CODA_ANDROID_KEYSTORE_PASSWORD` 相同）。 |
+
+本机自构建（`selfBuild.ts`）或手动执行 `androidRelease=1 bun run --cwd apps/desktop/mobile build` 时，在凭据环境中导出同名环境变量（Keystore 可直接设文件路径 `CODA_ANDROID_KEYSTORE=~/codaAndroidRelease.jks` 或设 `CODA_ANDROID_KEYSTORE_BASE64`）。构建结束时通过 `apksigner verify --verbose --print-certs` 打印发布证书 SHA-256 指纹，若检测到仍为仓库默认调试密钥则立即报错失败。此前装过仓库默认密钥签名旧测试包的设备，首次升级到私有发布密钥签名的版本时须先卸载旧包再安装新包。
+
 **本机打包与独立更新服务**
 
 独立更新服务与业务 Server 分开运行，默认地址为 `http://127.0.0.1:8091`。其配置、部署与发布规则见 [更新服务说明](../apps/desktop/updateServer/readme.md)。
@@ -543,7 +572,7 @@ bun run publish:update build/desktop/releases/2.0.1
 
 Mac 发布目录增加 `macArm64/`，例如 `build/desktop/releases/macArm64/2.0.1`。所有 release 模式都会生成安装包；`--auto` 自动判断基线，不带选项要求已有上一版，`--initial` 跳过基线检查且不生成 patch。同一平台、架构和版本不能重复生成快照。普通 `build:desktop`、`package:desktop` 不访问更新服务器。
 
-应用版本在关于页、更新说明和更新状态中标注为“内测开发版”；版本号和更新渠道仍用于构建识别及更新检查。桌面端启动就绪后静默检查一次更新，并在运行期间每 30 分钟及唤醒聚焦、网络恢复时按节流静默复查（已下载就绪待重启时不重查）；用户也可在“设置 → 关于”手动检查更新、下载并重启应用。关于页的交流群为 QQ 交流群，行内附带群号 `1131025199` 的加群超链接，“展示二维码”弹层使用 `apps/desktop/web/src/assets/qqCommunity.png` 原图按比例完整显示；关于页不再加载或展示赞助商。Windows 更新交换程序目录，保留 `data/` 和 `WebView2/`；卸载时也默认保留这些数据，选择“同时删除用户数据”才会一并清理。
+应用版本在关于页、更新说明和更新状态中标注为“内测开发版”；版本号和更新渠道仍用于构建识别及更新检查。桌面端启动就绪后静默检查一次更新，并在运行期间每 30 分钟及唤醒聚焦、网络恢复时按节流静默复查（已下载就绪待重启或手动更新模式已发现新版本时不重查）；用户也可在“设置 → 关于”手动检查更新、下载并重启应用。关于页的交流群为 QQ 交流群，行内附带群号 `1131025199` 的加群超链接，“展示二维码”弹层使用 `apps/desktop/web/src/assets/qqCommunity.png` 原图按比例完整显示；关于页不再加载或展示赞助商。Windows 更新交换程序目录，保留 `data/` 和 `WebView2/`；卸载时也默认保留这些数据，选择“同时删除用户数据”才会一并清理。Linux 下仅位于 Electrobun 受管目录（`<XDG_DATA_HOME 或 ~/.local/share>/local.coda.desktop/<channel>/`）的安装支持应用内原地更新；通过 `.deb` 安装到 `/opt/codaBot` 等系统级只读目录时，外壳启动时由 `src/platform/linux.ts` 自动识别并切换为手动更新模式：客户端照常检查新版本并校验签名，不再尝试应用内下载与替换，左下角更新胶囊与“设置 → 关于”统一显示“下载新版安装包”，点击后在系统浏览器打开官网最新 x64 安装包地址（`https://codabot.app/download/linuxX64`）；其他架构转到 GitHub 发行页选择对应架构的安装包，当前官网没有 ARM64 直链。x64 下载后执行 `sudo apt install ./coda-<版本>-linux-x64.deb`（或 `sudo dpkg -i`）覆盖安装即可，用户数据保留在 `~/.local/share/coda-bot/data`。
 
 内置节点与工具按构建 hash 同步：升级或降级后首次启动会替换同名内置插件；Windows 同版本重装也会触发同步。普通重启不重复覆盖。技能按首次初始化规则处理，保留已有文件；第三方插件和用户素材不随内置节点、工具的同步被覆盖。旧专用 `providers` 目录只按不可逆迁移清理，不再初始化。
 

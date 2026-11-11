@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { readFile, realpath, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import type { BotSender } from "@coda/bot";
 import { getActiveAgentSession } from "@/agent";
 import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
@@ -262,6 +263,7 @@ function registerQqOfficialInboundBridge() {
         chatType: string;
         targetId: string;
         groupName?: string;
+        senderId?: string;
         senderName: string;
         isOwner: boolean;
         text: string;
@@ -271,6 +273,8 @@ function registerQqOfficialInboundBridge() {
     },
   ) => {
     const { item, trigger = "mention", sendReply } = event;
+    // 是不是主人只看插件按绑定的主人账号算出的 isOwner；昵称或消息里自称主人都不算。不是主人时这一轮只能聊天。
+    const sender: BotSender = { id: `${pluginName}:${item.senderId ?? ""}`, name: item.senderName.slice(0, 64) || "QQ 用户", owner: item.isOwner === true };
     const home = await botHome();
     const { targetBot, singleBots } = await resolveTargetQqBot(home, pluginName);
     if (!targetBot) return;
@@ -281,7 +285,7 @@ function registerQqOfficialInboundBridge() {
       return;
     }
 
-    const qqSessionFile = await ensureQqThread(home, targetBot.file, pluginName, item.chatType, item.targetId);
+    const qqSessionFile = await ensureQqThread(home, targetBot.file, pluginName, item.chatType, item.targetId, !sender.owner);
     const chatLabel = item.chatType === "c2c" || item.chatType === "private" ? "QQ私聊" : item.chatType === "group" ? "QQ群聊" : "QQ频道";
     const groupTitle = item.chatType === "group" ? item.groupName?.replace(/\s+/g, " ").trim().slice(0, 32) : undefined;
     const rawSender = item.senderName.slice(0, 64) || "QQ 用户";
@@ -293,7 +297,7 @@ function registerQqOfficialInboundBridge() {
       : "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。";
     const promptContent = [
       `【收到来自${chatLabel}（${pluginLabel}）的消息（chatType=${item.chatType}, targetId=${item.targetId}, messageId=${item.messageId}, trigger=${trigger}）】`,
-      `发送者：${item.senderName}${item.isOwner ? "（主人）" : ""}`,
+      `发送者：${JSON.stringify(sender.name)}${sender.owner ? "（主人）" : "（不是主人）"}`,
       `内容：${item.text}`,
       "",
       replyInstruction,
@@ -305,10 +309,12 @@ function registerQqOfficialInboundBridge() {
         const reply = await runBotTurn(
           home,
           targetBot.file,
-          { kind: "bot", name: `${chatLabel} · ${item.senderName}`, content: promptContent },
+          { kind: "bot", name: `${chatLabel} · ${sender.name}`, content: promptContent },
           {
             modelId,
-            localClient: true,
+            sender,
+            // QQ 消息不是本机页面发起的：主人的消息也不算本机请求，修改型应用管理操作会被拒绝，这里保存的例行任务同样记为非本机。
+            localClient: false,
             sessionFileOverride: qqSessionFile,
             externalConnector: true,
             ...(item.chatType === "group"
@@ -470,6 +476,8 @@ async function fire(file: string, id: string) {
   try {
     await runBotTurn(home, file, { kind: "timer", name: timer.title, content: timer.prompt, monitor: timer.schedule.kind === "interval" }, {
       modelId: timer.modelId, localClient: timer.localClient,
+      // 旧任务缺少 restricted 记录时按来源判定：非本机创建的任务按受限设备处理，不能借例行任务升级为完整工具。
+      restricted: timer.restricted ?? !timer.localClient,
       // ACT: 后台没有请求上下文，只按真实路径解析；打开 Work 的目标仍须在最近项目中（见 harness）。
       resolveDirectory: directory => realpath(directory),
     });

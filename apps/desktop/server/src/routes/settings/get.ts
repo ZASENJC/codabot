@@ -1,6 +1,7 @@
 import u from "@/utils";
 import { Router } from "express";
 import { success } from "@/lib/responseFormat";
+import { deviceSettings } from "@/lib/restrictedSettings";
 
 const router = Router();
 
@@ -9,5 +10,5 @@ export default router.get("/", (req, res) => {
   res.set("Cache-Control", "no-store");
   const settings = u.conf.get("settings", {});
   if (u.cleanNodeMenuSettings(settings)) u.conf.set("settings", settings);
-  res.json(success(settings));
+  res.json(success(u.mobileLink.isMobileLinkRequest(req) ? deviceSettings(settings) : settings));
 });

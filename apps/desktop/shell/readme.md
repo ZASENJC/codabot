@@ -8,7 +8,8 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/update/` | 桌面自动更新实现：`macArchive.ts` 负责 macOS 更新归档校验，`windowsUpdater.ts` 负责 Windows 两阶段更新与启动确认 |
+| `src/platform/` | 桌面平台适配层（`darwin.ts`、`win32.ts`、`linux.ts`）：负责窗口最小尺寸钳制与标题栏行为；`linux.ts` 同时在启动时通过 SDK `resolveInstalledChannelRootForPlatform` 判断当前安装是否位于受管更新目录，`.deb`（`/opt/codaBot`）等系统级安装自动切换为手动更新模式并提供官网安装包下载地址（`https://codabot.app/download/linuxX64`） |
+| `src/update/` | 桌面自动更新实现：`macArchive.ts` 负责 macOS 与受管 Linux 更新归档校验，`windowsUpdater.ts` 负责 Windows 两阶段更新与启动确认 |
 | `src/index.ts` | Electrobun 主进程入口，初始化数据目录、macOS 应用菜单、内嵌后端服务、主窗口 `BrowserWindow` 并挂载 `app.locals.desktop` |
 | `src/appMenu.ts` | macOS 原生菜单与快捷键：应用、文件、编辑、显示、窗口；编辑和窗口类用系统角色，设置（⌘,）、新建 Coda（⌘N）、重新载入（⌘R）由宿主转给页面（`coda:menu-command`） |
 | `src/appTray.ts` | 状态栏图标与菜单（打开、退出），图标是透明底 LOGO，由 `brand/logo/source/buildLogos.py` 生成 |
@@ -46,7 +47,7 @@
 - **单进程复用后端**：桌面端通过 `@coda/server/app` 在同一进程内复用后端服务，不额外启动 cluster（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
 - **Windows 桌宠隔离**：`src/overlayHost.ts` 通过异步标准输入/输出管道管理 `native/overlayHost.cs`，独立 STA 进程使用 System.Drawing 与 UpdateLayeredWindow 绘制透明角色，不使用 WebView2，也不在主进程创建第二个 Electrobun 窗口。桌宠置顶、无边框，按角色像素命中，实体可拖动，透明区域放行；默认只显示角色，交互出现六秒短气泡，右键提供少量操作。精灵和业务状态经 fishPet 的本地 HTTP/SSE 加载，第一次绘制成功才确认打开；请求与退出均异步且有超时。父进程退出或管道断开时宿主退出；主窗口隐藏到后台不关闭桌宠。缓存位图与 GDI 对象在关闭时释放，不写入新的 WebView profile，已有 `data/overlayWebview` 保留。`scripts/webviewSdk.ts` 继续为安装器准备微软启动检测组件；`overlay/` 宿主随应用和更新归档打包。macOS 仍使用原有窗口路径展示角色页面，未在 Windows 验证中覆盖。
 - **关窗后台运行**：关闭窗口只隐藏（否决 `will-close`），页面、进行中的回复、例行任务和接力都继续；状态栏菜单、Dock 与 Windows 再次启动都回到窗口。退出走状态栏菜单、⌘Q 或系统关机，`before-quit` 后不再否决关窗。Windows 启动器发现已有实例时调用 `POST /api/desktop/activate` 显示窗口，更新事务除外。
-- **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录），更新安装不覆盖用户数据（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
+- **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录，Linux 系统级只读安装回退到 `<XDG_DATA_HOME 或 ~/.local/share>/coda-bot/data`），更新安装或 `.deb` 覆盖安装均不覆盖用户数据（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
 - **构建 Origin 配置**：构建桌面应用时须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`（以及网关与工作台 Origin），不得把 `/sso/` 页面路径当作 Origin 或回退到旧域名（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
 - **本地清理与安装边界**：本地重装与构建清理只限本项目桌面 APP 与构建产物，必须保留数据库、工程、素材、凭据与配置（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
 - **文件操作规范**：自有脚本与运行时代码统一使用 `@coda/file`（及 `@coda/file/bun`）读写磁盘（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。

@@ -11,7 +11,6 @@ const httpsLanOriginPattern = /^https:\/\/(?:(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.
 const certValidityMs = 365 * 24 * 3600_000;
 const certRotateWindowMs = 7 * 24 * 3600_000;
 const clockSkewAllowanceMs = 10 * 60_000;
-
 export type DeviceLanTlsCredentials = {
   deviceId: string;
   serverName: string;
@@ -20,7 +19,7 @@ export type DeviceLanTlsCredentials = {
   validTo: number;
 };
 
-type StoredLanTlsRecord = {
+export type StoredLanTlsRecord = {
   version: 1;
   deviceId: string;
   cert: string;
@@ -76,7 +75,7 @@ function isP256Curve(namedCurve: string | undefined): boolean {
   return namedCurve === "prime256v1" || namedCurve === "P-256";
 }
 
-function parseCertificateForDevice(
+export function parseCertificateForDevice(
   rawCertPem: unknown,
   expectedDeviceId?: string,
   allowExpired = false,
@@ -140,7 +139,7 @@ export function isLanCertificateExpiringSoon(
   return parsed.validTo - Date.now() <= withinMs;
 }
 
-function validateLanKeyAndCert(
+export function validateLanKeyAndCert(
   deviceId: string,
   rawCertPem: unknown,
   rawKeyPem: unknown,
@@ -168,7 +167,7 @@ function validateLanKeyAndCert(
   };
 }
 
-async function generateDeviceLanTls(deviceId: string): Promise<DeviceLanTlsCredentials> {
+export async function generateDeviceLanTls(deviceId: string, validityMs = certValidityMs): Promise<DeviceLanTlsCredentials> {
   const normalizedDeviceId = deviceId.trim().toLowerCase();
   const serverName = getLanServerName(normalizedDeviceId);
   const now = Date.now();
@@ -182,7 +181,7 @@ async function generateDeviceLanTls(deviceId: string): Promise<DeviceLanTlsCrede
       curve: "P-256",
       algorithm: "sha256",
       notBeforeDate: new Date(now - 5 * 60_000),
-      notAfterDate: new Date(now + certValidityMs),
+      notAfterDate: new Date(now + validityMs),
       extensions: [
         { name: "basicConstraints", cA: false, critical: true },
         { name: "keyUsage", digitalSignature: true, keyAgreement: true, critical: true },
@@ -202,8 +201,7 @@ async function generateDeviceLanTls(deviceId: string): Promise<DeviceLanTlsCrede
 }
 
 let tlsQueue: Promise<unknown> = Promise.resolve();
-let cachedCredentials: DeviceLanTlsCredentials | undefined;
-
+let cachedCredentials: (DeviceLanTlsCredentials & { filePath: string }) | undefined;
 function lanTlsFilePath(): string {
   return resolve(dirname(conf.path), "lanTls.json");
 }
@@ -212,16 +210,17 @@ export function ensureDeviceLanTls(deviceId: string, forceRotate = false): Promi
   const normalizedDeviceId = deviceId.trim().toLowerCase();
   const serverName = getLanServerName(normalizedDeviceId);
   const task = async (): Promise<DeviceLanTlsCredentials> => {
+    const filePath = lanTlsFilePath();
     if (
       !forceRotate &&
       cachedCredentials &&
+      cachedCredentials.filePath === filePath &&
       cachedCredentials.deviceId === normalizedDeviceId &&
       !isLanCertificateExpiringSoon(cachedCredentials.cert, normalizedDeviceId)
     ) {
       return cachedCredentials;
     }
 
-    const filePath = lanTlsFilePath();
     const dirPath = dirname(filePath);
     await mkdir(dirPath, { recursive: true, mode: 0o700 });
     const dirStat = await lstat(dirPath);
@@ -270,6 +269,7 @@ export function ensureDeviceLanTls(deviceId: string, forceRotate = false): Promi
         !isLanCertificateExpiringSoon(validatedExisting.cert, normalizedDeviceId)
       ) {
         cachedCredentials = {
+          filePath,
           deviceId: normalizedDeviceId,
           serverName,
           cert: validatedExisting.cert,
@@ -289,7 +289,7 @@ export function ensureDeviceLanTls(deviceId: string, forceRotate = false): Promi
       createdAt: Date.now(),
     };
     await writeAtomic(filePath, JSON.stringify(toSave), { mode: 0o600, exclusive: existingInfo === null });
-    cachedCredentials = fresh;
+    cachedCredentials = { ...fresh, filePath };
     return fresh;
   };
 

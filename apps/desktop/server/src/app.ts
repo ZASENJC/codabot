@@ -84,8 +84,10 @@ export async function createApp({
     await buildRoute();
     app.use(logger("dev"));
   }
-  app.use(cors());
   app.use(languageRequest);
+  const { default: restrictedDevice, restrictedDeviceWorkspace } = await import("@/lib/restrictedDevice");
+  app.use(restrictedDevice);
+  app.use(cors());
   const { assertAssetRequest } = await import("@/utils/workspace");
   app.use("/api/assets", (req, _res, next) => {
     assertAssetRequest(req);
@@ -99,6 +101,7 @@ export async function createApp({
   app.use("/api/assets/save", express.raw({ type: "application/octet-stream", limit: "100mb" }));
   app.use(express.json({ limit: "100mb" }));
   app.use(express.urlencoded({ extended: true, limit: "100mb" }));
+  app.use(restrictedDeviceWorkspace);
   app.use("/api/desktop", desktopRequest);
 
   const router = await import("@/router");

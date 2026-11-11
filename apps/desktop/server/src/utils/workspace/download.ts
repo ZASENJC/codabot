@@ -1,27 +1,14 @@
 import { lookup } from "node:dns/promises";
 import { request, type ClientRequest, type IncomingMessage } from "node:http";
 import { request as requestSecure } from "node:https";
-import { BlockList, isIP } from "node:net";
+import { isIP } from "node:net";
+import { Readable } from "node:stream";
+import { checkServerIdentity } from "node:tls";
+import { classifyIpAddress, classifyNetworkHost, isFakeIpAddress } from "@coda/server-kit/net";
 import { t } from "@/lib/i18n";
-
-const privateAddresses = new BlockList();
-for (const [address, prefix] of [
-  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
-  ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15],
-  ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
-] as const) privateAddresses.addSubnet(address, prefix, "ipv4");
-for (const [address, prefix] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]] as const) privateAddresses.addSubnet(address, prefix, "ipv6");
-const publicIpv6 = new BlockList();
-publicIpv6.addSubnet("2000::", 3, "ipv6");
 
 function invalid(message: string, status = 400): never {
   throw Object.assign(new Error(message), { status });
-}
-
-function isPublicAddress(address: string) {
-  const family = isIP(address);
-  return family === 4 ? !privateAddresses.check(address, "ipv4")
-    : family === 6 && publicIpv6.check(address, "ipv6") && !privateAddresses.check(address, "ipv6");
 }
 
 export function remoteAddress(value: string, httpsOnly = false) {
@@ -30,8 +17,10 @@ export function remoteAddress(value: string, httpsOnly = false) {
   if (!(httpsOnly ? ["https:"] : ["http:", "https:"]).includes(url.protocol) || url.username || url.password) {
     invalid(httpsOnly ? "项目下载仅支持不含账号密码的 HTTPS 地址" : "仅支持不含账号密码的 HTTP/HTTPS 地址");
   }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host) && !isPublicAddress(host)) invalid("不能下载本机、内网或特殊网络地址的文件", 403);
+  const hostInfo = classifyNetworkHost(url.hostname);
+  if (!hostInfo.hostname) invalid("下载地址无效，请使用完整的 HTTP/HTTPS 地址");
+  url.hostname = hostInfo.hostname;
+  if (hostInfo.kind !== "public") invalid("不能下载本机、内网或特殊网络地址的文件", 403);
   url.hash = "";
   return url;
 }
@@ -48,7 +37,10 @@ function requestFile(url: URL, signal: AbortSignal, accept: string) {
       const hostname = url.hostname.replace(/^\[|\]$/g, "");
       let addresses = isIP(hostname) ? [{ address: hostname, family: isIP(hostname) }] : await lookup(hostname, { all: true, verbatim: true });
       signal.throwIfAborted();
-      if (addresses.length && addresses.every(item => /^198\.(18|19)\./.test(item.address))) {
+      if (addresses.some(item => !["public", "fakeIp"].includes(classifyIpAddress(item.address)))) {
+        invalid("不能下载解析到本机、内网或特殊网络地址的文件", 403);
+      }
+      if (addresses.length && addresses.some(item => isFakeIpAddress(item.address))) {
         // ACT: 仅兼容 TUN 的 fake-IP 答案；固定 DoH 查回真实公网地址，不允许将特殊网段直接作为下载目标。
         const dnsUrl = new URL("https://dns.alidns.com/resolve");
         dnsUrl.searchParams.set("name", hostname);
@@ -59,13 +51,15 @@ function requestFile(url: URL, signal: AbortSignal, accept: string) {
         addresses = answer.Status === 0 && Array.isArray(answer.Answer) ? answer.Answer.filter(item => item.type === 1 && typeof item.data === "string").map(item => ({ address: item.data as string, family: 4 })) : [];
         signal.throwIfAborted();
       }
-      if (!addresses.length || addresses.some(item => !isPublicAddress(item.address))) invalid("不能下载解析到本机、内网或特殊网络地址的文件", 403);
+      if (!addresses.length || addresses.some(item => classifyIpAddress(item.address) !== "public")) invalid("不能下载解析到本机、内网或特殊网络地址的文件", 403);
       const address = addresses[0];
       const connection = new URL(url);
       connection.hostname = address.family === 6 ? `[${address.address}]` : address.address;
       // ACT: 固定已校验 IP，保留原 Host 和 TLS 证书域名；Bun 的 request signal 不保证及时结束，改为显式销毁并 reject。
       outgoing = (url.protocol === "https:" ? requestSecure : request)(connection, {
-        method: "GET", agent: false, servername: hostname, headers: { Host: url.host, Accept: accept },
+        method: "GET", agent: false, servername: hostname,
+        rejectUnauthorized: true, checkServerIdentity: (_servername, certificate) => checkServerIdentity(hostname, certificate),
+        headers: { Host: url.host, Accept: accept },
       }, response => {
         incoming = response;
         response.once("close", cleanup);
@@ -77,6 +71,32 @@ function requestFile(url: URL, signal: AbortSignal, accept: string) {
       else outgoing.end();
     })().catch(error => { cleanup(); reject(error); });
   });
+}
+
+// URL 产物复用相同的 DNS/IP 固定原语；不采用任何重定向目标，也不允许本机供应商结果豁免。
+export async function fetchPublicFile(value: string, { signal }: { signal: AbortSignal }): Promise<Response> {
+  signal.throwIfAborted();
+  const response = await requestFile(remoteAddress(value, true), signal, "*/*");
+  const status = response.statusCode ?? 502;
+  if (status >= 300 && status < 400) {
+    response.destroy();
+    throw Object.assign(new Error("禁止跟随生成素材下载重定向"), { status: 502, code: "upstream_redirect_rejected" });
+  }
+  if (status < 200 || status >= 300) {
+    response.destroy();
+    invalid(`下载生成结果失败（HTTP ${status}）`, 502);
+  }
+  if (signal.aborted) { response.destroy(); signal.throwIfAborted(); }
+  const headers = new Headers();
+  for (let index = 0; index < response.rawHeaders.length; index += 2) {
+    headers.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
+  }
+  if (status === 204 || status === 205) {
+    response.destroy();
+    return new Response(null, { status, headers });
+  }
+  const body = Readable.toWeb(response) as ReadableStream<Uint8Array>;
+  return new Response(body, { status, headers });
 }
 
 export async function downloadPublicFile(value: string, options: { signal: AbortSignal; maxBytes: number; label: string; httpsOnly?: boolean; accept?: string }) {

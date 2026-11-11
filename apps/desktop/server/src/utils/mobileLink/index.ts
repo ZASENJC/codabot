@@ -1,7 +1,6 @@
 import express from "express";
 import type { Application, Request, Response, NextFunction } from "express";
-import { createServer } from "node:http";
-import type { Server } from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { Socket } from "node:net";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
@@ -10,8 +9,18 @@ import { mkdir, realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import { errorFromCause } from "@/lib/responseFormat";
 import { isCloudRelayActive, startCloudRelay, stopCloudRelay } from "./cloudRelay";
+import {
+  certificatePairingBinding,
+  deriveManualPairingProofs,
+  ensureMobileLinkTls,
+  hostnamePairingBinding,
+  verifyPairingProof,
+  type DirectLinkTlsCredentials,
+} from "./directTls";
 
 export { isCloudRelayActive };
+
+const pairingTtlMs = 5 * 60_000;
 
 export type MobileLinkConfig = {
   enabled: boolean;
@@ -20,10 +29,23 @@ export type MobileLinkConfig = {
   directories: string[];
   devices: { id: string; name: string; tokenHash: string }[];
 };
-type Listener = { server: Server; sockets: Map<Socket, Set<string>> };
+type Listener = { server: HttpsServer; sockets: Map<Socket, Set<string>>; tls: DirectLinkTlsCredentials };
+type PairingState = {
+  codeHash: string;
+  manualCode: string;
+  bindings: string[];
+  createdAt: number;
+  manualAttempts: number;
+  manualWindowStartedAt: number;
+};
 type Runtime = {
-  supported: boolean; changing: boolean; lastSeen: Map<string, { at: number; appVersion?: string }>; listener?: Listener;
-  pairing?: { codeHash: string; manualCodeHash: string; manualAttempts: number; manualWindowStartedAt: number };
+  supported: boolean;
+  changing: boolean;
+  pairingBusy: boolean;
+  lastSeen: Map<string, { at: number; appVersion?: string }>;
+  tls?: DirectLinkTlsCredentials;
+  listener?: Listener;
+  pairing?: PairingState;
 };
 const runtimes = new WeakMap<Application, Runtime>();
 const deviceKey = Symbol("mobileLinkDevice");
@@ -31,7 +53,7 @@ const pairingKey = Symbol("mobileLinkPairing");
 const relayKey = Symbol("cloudRelay");
 
 export function initializeMobileLinkRuntime(app: Application) {
-  if (!runtimes.has(app)) runtimes.set(app, { supported: false, changing: false, lastSeen: new Map() });
+  if (!runtimes.has(app)) runtimes.set(app, { supported: false, changing: false, pairingBusy: false, lastSeen: new Map() });
 }
 
 function getRuntime(app: Application) {
@@ -78,21 +100,36 @@ export function getMobileLinkStatus(app: Application) {
   const config = getMobileLinkConfig();
   const enabled = Boolean(runtime.listener?.server.listening);
   const now = Date.now();
+  if (runtime.pairing && now - runtime.pairing.createdAt > pairingTtlMs && !runtime.pairingBusy) {
+    runtime.pairing = undefined;
+  }
+  const tls = runtime.listener?.tls ?? runtime.tls;
   const hostAddresses = (process.env.CODA_HOST_ADDRESS ?? "")
     .split(",")
     .map(item => item.trim())
     .filter(item => ipv4LiteralPattern.test(item) && !item.startsWith("127."))
-    .map(address => `http://${address}:${config.port}`);
+    .map(address => `https://${address}:${config.port}`);
   const addresses = Object.values(networkInterfaces()).flatMap(entries => entries ?? [])
     .filter(entry => entry.family === "IPv4" && !entry.internal && privateIpv4Pattern.test(entry.address))
     .sort((left, right) => Number(right.address.startsWith("192.168.")) - Number(left.address.startsWith("192.168.")))
-    .map(entry => `http://${entry.address}:${config.port}`);
-  return { initialized: conf.has("mobileLink"), enabled, hubEnabled: config.enabled || enabled, pairingAvailable: enabled && Boolean(runtime.pairing), port: config.port,
-    addresses: [...new Set([...hostAddresses, ...addresses])], publicUrl: config.publicUrl, directories: config.directories, appVersion: app.locals.appVersion,
+    .map(entry => `https://${entry.address}:${config.port}`);
+  return {
+    initialized: conf.has("mobileLink"),
+    enabled,
+    hubEnabled: config.enabled || enabled,
+    pairingAvailable: enabled && Boolean(runtime.pairing),
+    port: config.port,
+    addresses: [...new Set([...hostAddresses, ...addresses])],
+    publicUrl: config.publicUrl,
+    fingerprint: tls?.fingerprint256 ?? "",
+    shortFingerprint: tls?.shortFingerprint ?? "",
+    directories: config.directories,
+    appVersion: app.locals.appVersion,
     devices: config.devices.map(({ id, name }) => {
       const seen = runtime.lastSeen.get(id);
       return { id, name, online: enabled && seen !== undefined && now - seen.at < 15000, lastSeen: seen?.at, appVersion: seen?.appVersion };
-    }) };
+    }),
+  };
 }
 
 function digest(value: string) {
@@ -112,15 +149,22 @@ function closeListener(listener?: Listener) {
 }
 
 async function listen(app: Application, port: number) {
+  const tls = await ensureMobileLinkTls();
+  const runtime = getRuntime(app);
+  runtime.tls = tls;
   const gateway = express();
-  const listener: Listener = { server: createServer(gateway), sockets: new Map() };
-  listener.server.on("connection", socket => {
-    listener.sockets.set(socket, new Set());
-    socket.once("close", () => listener.sockets.delete(socket));
+  const listener: Listener = {
+    server: createHttpsServer({ key: tls.key, cert: tls.cert, minVersion: "TLSv1.2" }, gateway),
+    sockets: new Map(),
+    tls,
+  };
+  listener.server.on("secureConnection", tlsSocket => {
+    listener.sockets.set(tlsSocket, new Set());
+    tlsSocket.once("close", () => listener.sockets.delete(tlsSocket));
   });
   gateway.use("/api/mobileLink/pair", express.json({ limit: "16kb" }));
   gateway.use((req, res, next) => {
-    const path = posix.normalize(decodeURIComponent(new URL(req.url, "http://localhost").pathname).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
+    const path = posix.normalize(decodeURIComponent(new URL(req.url, "https://localhost").pathname).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
     if (req.method === "POST" && path === "/api/mobilelink/pair") {
       Object.defineProperty(res.locals, pairingKey, { value: true });
       return app(req, res, next);
@@ -150,11 +194,11 @@ async function listen(app: Application, port: number) {
     const body = errorFromCause(cause);
     res.status(body.code).set("Cache-Control", "no-store").json(body);
   });
-  await new Promise<void>((resolve, reject) => {
-    listener.server.once("error", reject);
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    listener.server.once("error", rejectPromise);
     listener.server.listen(port, "0.0.0.0", () => {
-      listener.server.off("error", reject);
-      resolve();
+      listener.server.off("error", rejectPromise);
+      resolvePromise();
     });
   });
   return listener;
@@ -163,6 +207,10 @@ async function listen(app: Application, port: number) {
 export async function startMobileLinkRuntime(app: Application) {
   const runtime = getRuntime(app);
   runtime.supported = true;
+  runtime.tls = await ensureMobileLinkTls().catch(cause => {
+    console.error("设备互联 TLS 凭据初始化失败：", cause);
+    return undefined;
+  });
   startCloudRelay(app, markCloudRelayRequest);
   let config = getMobileLinkConfig();
   if (process.env.CODA_REMOTE_SERVE === "1") {
@@ -194,6 +242,9 @@ export async function startMobileLinkRuntime(app: Application) {
       const pairing = createMobilePairing(app, source);
       console.log(`[远程连接就绪]: ${pairing.url}`);
       console.log(`[12 位配对码]: ${pairing.manualCode}`);
+      if (pairing.shortFingerprint) {
+        console.log(`[证书核对码]: ${pairing.shortFingerprint} (${pairing.fingerprint})`);
+      }
     }
   }
 }
@@ -262,46 +313,139 @@ export async function configureMobileLink(app: Application, value: Omit<MobileLi
 export function createMobilePairing(app: Application, source: string) {
   const runtime = getRuntime(app);
   const status = getMobileLinkStatus(app);
-  if (!status.enabled) throw Object.assign(new Error("请先开启设备互联"), { status: 409 });
+  if (!status.enabled || !runtime.listener) throw Object.assign(new Error("请先开启设备互联"), { status: 409 });
+  const tls = runtime.listener.tls;
   const url = new URL(source);
   if (url.username || url.password || url.pathname !== "/" || url.search || url.hash || ![...status.addresses, status.publicUrl].includes(url.origin)) {
     throw Object.assign(new Error("请选择当前共享地址生成配对码"), { status: 400 });
   }
   const code = randomBytes(32).toString("base64url");
   const manualCode = randomInt(1_000_000_000_000).toString().padStart(12, "0");
-  runtime.pairing = { codeHash: digest(code), manualCodeHash: digest(manualCode), manualAttempts: 0, manualWindowStartedAt: Date.now() };
-  return { qrCode: JSON.stringify({ type: "codaMobile", version: 1, appVersion: app.locals.appVersion, url: url.origin, name: hostname(), code }), manualCode, url: url.origin };
+  const now = Date.now();
+  const bindings = new Set<string>();
+  const certificateBinding = certificatePairingBinding(tls.fingerprint256);
+  if (certificateBinding) bindings.add(certificateBinding);
+  for (const origin of [url.origin, status.publicUrl]) {
+    if (!origin || !URL.canParse(origin)) continue;
+    const hostBinding = hostnamePairingBinding(new URL(origin).hostname);
+    if (hostBinding) bindings.add(hostBinding);
+  }
+  runtime.pairing = {
+    codeHash: digest(code),
+    manualCode,
+    bindings: [...bindings],
+    createdAt: now,
+    manualAttempts: 0,
+    manualWindowStartedAt: now,
+  };
+  return {
+    qrCode: JSON.stringify({
+      type: "codaMobile",
+      version: 2,
+      appVersion: app.locals.appVersion,
+      url: url.origin,
+      name: hostname(),
+      code,
+      fingerprint: tls.fingerprint256,
+    }),
+    manualCode,
+    url: url.origin,
+    fingerprint: tls.fingerprint256,
+    shortFingerprint: tls.shortFingerprint,
+  };
 }
 
-export function pairMobileDevice(req: Request, code: string, name: string) {
+export async function pairMobileDevice(
+  req: Request,
+  input: { code?: string; clientNonce?: string; clientProof?: string; name: string },
+) {
   if (!req.res || !Reflect.get(req.res.locals, pairingKey)) {
     throw Object.assign(new Error("请连接设备互联共享端口进行配对"), { status: 403 });
   }
   const runtime = getRuntime(req.app);
+  const tls = runtime.listener?.tls ?? runtime.tls;
+  if (!tls) {
+    throw Object.assign(new Error("设备互联 TLS 证书尚未就绪"), { status: 503 });
+  }
+  const now = Date.now();
+  if (runtime.pairing && now - runtime.pairing.createdAt > pairingTtlMs && !runtime.pairingBusy) {
+    runtime.pairing = undefined;
+  }
   const pairing = runtime.pairing;
-  const manual = /^\d{12}$/.test(code);
-  if (pairing && manual) {
-    const now = Date.now();
-    if (now - pairing.manualWindowStartedAt >= 60000) {
-      pairing.manualAttempts = 0;
-      pairing.manualWindowStartedAt = now;
-    }
-    if (pairing.manualAttempts >= 10) {
-      req.res.set("Retry-After", String(Math.ceil((pairing.manualWindowStartedAt + 60000 - now) / 1000)));
-      throw Object.assign(new Error("配对码尝试过于频繁，请稍后重试或扫描二维码"), { status: 429 });
-    }
-    pairing.manualAttempts++;
+  if (runtime.pairingBusy) {
+    throw Object.assign(new Error("配对请求正在处理，请稍后重试"), { status: 429 });
   }
-  if (!pairing || !matchesHash(code, manual ? pairing.manualCodeHash : pairing.codeHash)) {
-    throw Object.assign(new Error("配对码无效或已使用，请重新获取"), { status: 401 });
+
+  const isManual = input.clientNonce !== undefined || input.clientProof !== undefined;
+  if (typeof input.code === "string" && /^\d{12}$/.test(input.code)) {
+    throw Object.assign(new Error("12 位配对码不支持明文传输，请把两端更新到同一版本"), { status: 400 });
   }
-  // ACT: 配对码仅属于当前进程；同步消费和写入，重复及并发请求只能成功一次。
-  runtime.pairing = undefined;
+
+  let serverProof: string | undefined;
+  if (isManual) {
+    if (
+      input.code !== undefined ||
+      typeof input.clientNonce !== "string" ||
+      typeof input.clientProof !== "string"
+    ) {
+      throw Object.assign(new Error("配对验证参数无效"), { status: 400 });
+    }
+    if (pairing) {
+      if (now - pairing.manualWindowStartedAt >= 60000) {
+        pairing.manualAttempts = 0;
+        pairing.manualWindowStartedAt = now;
+      }
+      if (pairing.manualAttempts >= 10) {
+        req.res.set("Retry-After", String(Math.ceil((pairing.manualWindowStartedAt + 60000 - now) / 1000)));
+        throw Object.assign(new Error("配对码尝试过于频繁，请稍后重试或扫描二维码"), { status: 429 });
+      }
+      pairing.manualAttempts++;
+    }
+    runtime.pairingBusy = true;
+    try {
+      const fallbackBinding = certificatePairingBinding(tls.fingerprint256);
+      if (!pairing || !pairing.bindings.length || !fallbackBinding) {
+        // 无配对状态时也执行一次等价开销的推导，避免按响应时间区分是否存在待配对码。
+        await deriveManualPairingProofs("000000000000", fallbackBinding ?? "host:invalid.local", input.clientNonce);
+        throw Object.assign(new Error("配对码无效或已使用，请重新获取"), { status: 401 });
+      }
+      for (const binding of pairing.bindings) {
+        const proofs = await deriveManualPairingProofs(pairing.manualCode, binding, input.clientNonce);
+        if (!verifyPairingProof(input.clientProof, proofs.clientProof)) continue;
+        if (runtime.pairing !== pairing) break;
+        serverProof = proofs.serverProof;
+        // ACT: 配对码仅属于当前进程；验证通过后立即同步消费，重复及并发请求只能成功一次。
+        runtime.pairing = undefined;
+        break;
+      }
+      if (!serverProof) {
+        throw Object.assign(new Error("配对码无效、已过期或服务器证书不匹配，请重新获取"), { status: 401 });
+      }
+    } finally {
+      runtime.pairingBusy = false;
+    }
+  } else {
+    if (typeof input.code !== "string" || input.code.length < 32 || input.code.length > 128) {
+      throw Object.assign(new Error("配对码格式无效，请扫描新版二维码"), { status: 400 });
+    }
+    if (!pairing || !matchesHash(input.code, pairing.codeHash)) {
+      throw Object.assign(new Error("配对码无效或已使用，请重新获取"), { status: 401 });
+    }
+    runtime.pairing = undefined;
+  }
+
   const deviceToken = randomBytes(32).toString("base64url");
   const config = getMobileLinkConfig();
-  config.devices.push({ id: crypto.randomUUID(), name: name.trim(), tokenHash: digest(deviceToken) });
+  config.devices.push({ id: crypto.randomUUID(), name: input.name.trim(), tokenHash: digest(deviceToken) });
   conf.set("mobileLink", config);
-  return { deviceToken, name: hostname(), appVersion: req.app.locals.appVersion };
+  return {
+    deviceToken,
+    name: hostname(),
+    appVersion: req.app.locals.appVersion,
+    fingerprint: tls.fingerprint256,
+    shortFingerprint: tls.shortFingerprint,
+    ...(serverProof ? { serverProof } : {}),
+  };
 }
 
 export function revokeMobileDevice(app: Application, id: string) {

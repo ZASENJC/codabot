@@ -18,8 +18,8 @@
     "@coda/ffmpeg": "workspace:*",
     "@coda/providers": "workspace:*",
     "@vitejs/plugin-vue": "^6.0.8",
-    "vite": "^8.2.2",
-    "zod": "^4.6.2",
+    "vite": "^8.2.4",
+    "zod": "^4.6.6",
     "@coda/media": "workspace:*"
   },
   "peerDependencies": {

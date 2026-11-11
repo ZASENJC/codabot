@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { extname, join, posix } from "node:path";
-import { lstat, mkdir, readdir, rm, stat, writeAtomic } from "@coda/file";
+import { extname, join, posix, resolve } from "node:path";
+import { lstat, mkdir, readdir, realpath, rmdir, stat, unlink, writeAtomic } from "@coda/file";
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { botStickerDirectory, botStoreId, botTmpDirectory, isBotStoreId } from "@coda/bot";
 import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
@@ -320,68 +320,72 @@ export async function saveClassifiedQqImage(options: {
   };
 }
 
-async function pruneDirectoryOlderThan(dirPath: string, cutoffMs: number, removeSelfIfEmpty = false): Promise<boolean> {
-  const entries = await readdir(dirPath, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
+async function isCleanupDirectory(path: string): Promise<boolean> {
+  try {
+    const info = await lstat(path);
+    // 调用方传入由真实父目录拼出的路径；tmp 本身或途中任何父目录变成链接都停止清理。
+    return info.isDirectory() && !info.isSymbolicLink() && await realpath(path) === resolve(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
-  });
-  if (!entries) return true;
+  }
+}
 
+async function pruneDirectoryOlderThan(dirPath: string, cutoffMs: number, removeSelfIfEmpty = false): Promise<boolean> {
+  if (!await isCleanupDirectory(dirPath)) return false;
+  const entries = await readdir(dirPath, { withFileTypes: true });
   let remaining = 0;
   for (const entry of entries) {
+    if (!await isCleanupDirectory(dirPath)) return false;
     const fullPath = join(dirPath, entry.name);
     try {
       const info = await lstat(fullPath);
-      if (info.isSymbolicLink()) {
-        if (info.mtimeMs <= cutoffMs) await rm(fullPath, { force: true });
-        else remaining += 1;
-        continue;
-      }
-      if (info.isDirectory()) {
-        const empty = await pruneDirectoryOlderThan(fullPath, cutoffMs, true);
-        if (!empty) remaining += 1;
-        continue;
-      }
-      if (info.mtimeMs <= cutoffMs) {
-        await rm(fullPath, { force: true });
-      } else {
-        remaining += 1;
-      }
-    } catch {}
+      if (info.isDirectory() && !info.isSymbolicLink()) {
+        if (!await pruneDirectoryOlderThan(fullPath, cutoffMs, true)) remaining++;
+      } else if ((info.isFile() || info.isSymbolicLink()) && info.mtimeMs <= cutoffMs) {
+        // unlink 只移除这一项，即使它已变为链接也不会遍历目标；不对清理路径递归 rm。
+        if (!await isCleanupDirectory(dirPath)) return false;
+        await unlink(fullPath);
+      } else remaining++;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
-
-  if (removeSelfIfEmpty && remaining === 0) {
-    try {
-      const info = await lstat(dirPath);
-      if (info.mtimeMs <= cutoffMs) {
-        await rm(dirPath, { recursive: true, force: true });
-        return true;
-      }
-    } catch {}
+  if (removeSelfIfEmpty && remaining === 0 && await isCleanupDirectory(dirPath) && (await lstat(dirPath)).mtimeMs <= cutoffMs) {
+    try { await rmdir(dirPath); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOTEMPTY") return false;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
   return remaining === 0;
 }
 
 // 24 小时滚动清理：扫描 ~/.coda/tmp、各 Coda 的 cd-<uuid>/tmp 及 qqOnebot 临时目录。
 export async function cleanExpiredBotTmp(home: string, now = Date.now()): Promise<void> {
+  const root = await realpath(home).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!root) return;
   const cutoffMs = now - tmpRetentionMs;
-  const targets: string[] = [
-    join(home, botTmpDirectory),
-  ];
+  const targets: string[] = [join(root, botTmpDirectory)];
 
-  const topEntries = await readdir(home, { withFileTypes: true }).catch(() => []);
+  const topEntries = await readdir(root, { withFileTypes: true });
   for (const entry of topEntries) {
     if (entry.isDirectory() && isBotStoreId(entry.name)) {
-      targets.push(join(home, entry.name, botTmpDirectory));
+      targets.push(join(root, entry.name, botTmpDirectory));
     }
   }
 
   try {
-    const onebotDataDir = await toolDataDirectory("qqOnebot");
+    const onebotDataDir = await realpath(await toolDataDirectory("qqOnebot"));
     targets.push(join(onebotDataDir, "temporary"));
-  } catch {}
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("读取 QQ 临时目录失败", error);
+  }
 
   for (const dir of targets) {
-    await pruneDirectoryOlderThan(dir, cutoffMs, false).catch(() => {});
+    await pruneDirectoryOlderThan(dir, cutoffMs, false).catch(error => console.warn("清理 QQ 临时目录失败", error));
   }
 }

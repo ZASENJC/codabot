@@ -271,7 +271,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 `POST /chat/send` 接收 `{ projectId, requestId, modelId, prompt }`，返回已持久化记录；`GET /chat/status` 按 projectId、requestId 查询。原请求、回复与 `sessionId` 使用服务端密钥加密，按用户和项目隔离。相同用户、requestId 和 requestHash 返回原记录，内容冲突返回 409；后台先验证提交者、工程归属和模型权益，再发送一次纯文本、非流式请求。跨过模型调用边界后的网络异常或进程中断保持 unknown，不自动重发，当前不会自动查询或找回未知文本结果。
 
-`POST /ai/generate` 使用独立 `aiRequests` 记录承载 OpenAI Completions SSE，支持声明的文本 delta、工具调用和 usage；`aiContextSchema` 最多支持 128 个工具，工具名匹配 `^[a-zA-Z0-9_-]{1,64}$`。重复 requestId 一律返回 409/`duplicate_request`，不重放流、不重新计费，新请求必须由用户明确发起。付费 POST 不自动重试。上游在产生任何文本、推理或工具调用增量前返回真实 HTTP 4xx（429 除外）时，`aiRequests` 记为 `failed`，保存脱敏拒绝原因并通过 SSE `error` 事件返回客户端；网络异常、超时、429、5xx 或已产生流式增量后的中断仍记为 `unknown`。内部短期令牌在 `succeeded`、`failed`、`unknown` 和中止时均执行撤销。
+`POST /ai/generate` 使用独立 `aiRequests` 记录承载 OpenAI Completions SSE，支持声明的文本 delta、工具调用和 usage；`aiContextSchema` 最多支持 128 个工具，工具名匹配 `^[a-zA-Z0-9_-]{1,64}$`。重复 requestId 一律返回 409/`duplicate_request`，不重放流、不重新计费，新请求必须由用户明确发起。付费 POST 不自动重试。上游在产生任何文本、推理或工具调用增量前返回真实 HTTP 4xx（429 除外）时，`aiRequests` 记为 `failed`，保存脱敏拒绝原因并通过 SSE `error` 事件返回客户端；网络异常、超时、429、5xx 或已产生流式增量后的中断仍记为 `unknown`。内部短期令牌在 `succeeded`、`failed`、`unknown` 和中止时均执行撤销。图片与视频参考素材在读取前先核验文本生成开关、工程能力与模型权益；参考素材按引用次数合计不超过 20 MiB（重复引用同样计入，超过返回 413），同一素材只读取一次并复用同一份 Base64，读取并发最多 3，客户端断开时取消读取。
 
 桌面 `/api/ai/models` 与 `/api/ai/generate` 保留本机页面协议，内部只经设备 Bearer 的受限 `cloudFetch` 调 SaaS；`fetchDesktopAi` 在 4xx 时拼接服务端返回的最多前 3 条校验明细，并在流式 `error` 事件中透传具体拒绝原因。本地文件参考和 Agent 工具仍在桌面处理，不把绝对路径或本地工具执行能力发送到云端。
 

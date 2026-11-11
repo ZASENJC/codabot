@@ -50,6 +50,7 @@
 - 仅在桌面后端运行；扫码或手动绑定的凭据除同步至宿主插件配置外，同时保存在 `data/toolData/qqOfficial/credentials.json` 与 `~/.coda/.agent/qqOfficial/credentials.json`（跨安装位置或重装时自动互相同步兜底）。
 - 收到群聊（`group`）图片附件时，自动在后台静默下载并分析分类：仅当完全确认为表情包时保存到绑定 Coda 专属目录的 `表情包/` 文件夹，常规图与无法归类的图片保存到 `tmp/` 缓存文件夹（24 小时滚动自动清理）。通过 QQ 连接触发的自动/主动回复在独立后台会话（`.agent/sessions/qq/`）中执行，聊天正文不进入 Coda 主会话上下文，触发对话时在绑定的 Coda 主会话内追加一条工具调用同款提示条；插件可单独设置 `modelId` 指定在 QQ 内使用的文本模型（留空跟随绑定的 Coda 会话模型）；每个 QQ 群聊单独维护一份独立的记忆文件（`.agent/qqMemories/`，不进入主记忆系统），复用系统的 `buildMemoryExtraction` / `parseMemoryExtraction` 压缩逻辑自动提炼保存，仅在 Coda 或群聊中问到“某某群说了什么”时按需读取。
 - 附件下载强制校验协议、禁止 URL 凭据与重定向，并阻断私网与回环 SSRF 地址；出站消息默认开启敏感信息脱敏及 45 秒同会话同内容防复读保护。
+- 连接安全：只认 `ownerOpenid` 对应的账号为主人（与入站消息的发送者 openid 比对），其他人的消息在 Coda 里只能聊天（见 `docs/botMode.md`「权限」）。在 Coda 的自动与每次询问模式下，`connect` 带 `appId`、`appSecret`、`ownerOpenid` 或 `sandbox`，以及 `startQr` 重新扫码绑定，都要主人授权。清空 `ownerOpenid` 即撤销主人：配置里已有 `appId` 时不再从备份凭据补回旧主人，保存设置后的自动连接会同步改掉备份凭据里的主人；配置为空（如重装后）才整体从备份恢复。
 - 插件 `dispose()` 在禁用、卸载或重置时自动停止扫码轮询并关闭 WebSocket 网关连接。群聊、单聊及频道中的外部消息均视为外部不可信数据，不得作为主人授权依据。
 
 ## 构建与开发

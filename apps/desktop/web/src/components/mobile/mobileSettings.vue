@@ -100,6 +100,9 @@ const connectionDescription = computed(() => {
   const connection = mobileConnection.value;
   if (connection.mode !== "remote") {
     if (connection.pairedConnection) {
+      if (connection.pairedConnection.requiresRepair) {
+        return `已保存配对「${connection.pairedConnection.name}」需要重新配对 · 旧版未加密连接已停用`;
+      }
       return `已保存配对「${connection.pairedConnection.name}」· 默认优先走配对（允许自定义模型 + 账号模型）`;
     }
     const primary = onlineDevices.value.find(item => item.primary);
@@ -111,7 +114,7 @@ const connectionDescription = computed(() => {
   const statusText = connection.online
     ? connection.kind === "relay"
       ? connection.transport === "lan" ? "同账号内网接力直连（仅限站点模型）" : "同账号云端接力中继（仅限站点模型）"
-      : `${connection.url?.startsWith("https://") ? "公网配对直连" : "内网配对直连"}（允许自定义 + 账号模型）`
+      : `${connection.pairedConnection?.isPublic ? "公网配对直连" : "内网配对直连"}（允许自定义 + 账号模型）`
     : "离线";
   return `${connection.name || "电脑"} · ${statusText}`;
 });

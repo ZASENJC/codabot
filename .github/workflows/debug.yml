@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       androidRelease:
-        description: Android 发布模式（R8 与资源裁剪，关闭调试，使用默认签名）
+        description: Android 发布模式（R8 与资源裁剪，关闭调试，使用私有发布签名）
         type: boolean
         default: false
   workflow_call:
@@ -56,6 +56,18 @@ on:
         required: false
       MACOS_NOTARIZATION_KEY_BASE64:
         description: 对应 API 密钥的 P8 私钥文件 Base64
+        required: false
+      CODA_ANDROID_KEYSTORE_BASE64:
+        description: Android 发布签名 Keystore 文件的 Base64 编码
+        required: false
+      CODA_ANDROID_KEYSTORE_PASSWORD:
+        description: Android 发布签名 Keystore 密码
+        required: false
+      CODA_ANDROID_KEY_ALIAS:
+        description: Android 发布签名密钥别名
+        required: false
+      CODA_ANDROID_KEY_PASSWORD:
+        description: Android 发布签名密钥密码
         required: false
     outputs:
       version:
@@ -156,10 +168,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # ACT: 签名只使用触发工作流的代码，避免额外 ref 引入未审查的 PR 代码。
-          ref: ${{ matrix.target == 'macArm64' && github.sha || needs.prepare.outputs.commit }}
+          ref: ${{ (matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease)) && github.sha || needs.prepare.outputs.commit }}
           persist-credentials: false
       - name: 校验签名来源
-        if: matrix.target == 'macArm64'
+        if: matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease)
         env:
           buildCommit: ${{ needs.prepare.outputs.commit }}
         run: |
@@ -241,6 +253,10 @@ jobs:
         shell: pwsh
         env:
           androidRelease: ${{ inputs.androidRelease && '1' || '0' }}
+          CODA_ANDROID_KEYSTORE_BASE64: ${{ inputs.androidRelease && secrets.CODA_ANDROID_KEYSTORE_BASE64 || '' }}
+          CODA_ANDROID_KEYSTORE_PASSWORD: ${{ inputs.androidRelease && secrets.CODA_ANDROID_KEYSTORE_PASSWORD || '' }}
+          CODA_ANDROID_KEY_ALIAS: ${{ inputs.androidRelease && secrets.CODA_ANDROID_KEY_ALIAS || '' }}
+          CODA_ANDROID_KEY_PASSWORD: ${{ inputs.androidRelease && secrets.CODA_ANDROID_KEY_PASSWORD || '' }}
         run: bun run --cwd apps/desktop/mobile build
       - name: 准备 ARM 签名与公证凭据
         if: matrix.target == 'macArm64' && env.macCodesign == '1'

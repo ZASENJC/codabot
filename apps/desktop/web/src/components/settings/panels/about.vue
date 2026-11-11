@@ -122,6 +122,16 @@
           @click="runUpdate(snapshot.updateReady ? 'apply' : 'download')">
           {{ snapshot.updateReady ? "重启并更新" : "下载更新" }}
         </el-button>
+        <el-button
+          v-else-if="snapshot?.updateAvailable"
+          tag="a"
+          type="primary"
+          :href="downloadPageUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          @click="resultVisible = false">
+          下载新版安装包
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -158,7 +168,7 @@ import {
   runDesktopUpdate,
 } from "@/stores/desktopUpdate";
 
-const downloadPageUrl = computed(() => snapshot.value?.installFailure?.downloadUrl || "https://codabot.app/#download");
+const downloadPageUrl = computed(() => snapshot.value?.installFailure?.downloadUrl || snapshot.value?.downloadUrl || "https://codabot.app/#download");
 const clientBuild = ref<{ version: string; channel: string }>();
 const currentVersion = computed(() => isDesktop && isRemoteConnection
   ? clientBuild.value?.version || "" : snapshot.value?.version || import.meta.env.appVersion);

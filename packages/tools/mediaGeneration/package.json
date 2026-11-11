@@ -12,7 +12,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "zod": "^4.6.2",
+    "zod": "^4.6.6",
     "@coda/media": "workspace:*",
     "@coda/music": "workspace:*"
   },

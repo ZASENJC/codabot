@@ -1,6 +1,13 @@
 import type { IdentityLoginInput, IdentityProvider, IdentityRegistrationInput, SiteId, TenantId } from "./types";
 
-export type IdentityUser = { id: string; username: string; displayName: string; email?: string; tenant?: TenantId };
+export type IdentityUser = {
+  id: string;
+  username: string;
+  displayName: string;
+  email?: string;
+  tenant?: TenantId;
+  issuer?: string;
+};
 export type IdentityClientLogin = { kind: "authenticated"; user: IdentityUser; expiresAt: number }
   | { kind: "challenge"; methods: { id: string; label: string }[]; expiresAt: number };
 

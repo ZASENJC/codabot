@@ -255,9 +255,13 @@ async function openProject(project: Project) {
       opened = await workspaceStore.openProject(directory, project.directory);
     }
     // 同一项目同一时间只在一个客户端编辑：其他端正在使用时由用户决定是否接管。
-    if (!await acquireLease(opened.project.directory)) return;
+    if (!await acquireLease(opened.project.directory)) {
+      workspaceStore.setEditing(false);
+      return;
+    }
     await enterWorkspace();
   } catch (err) {
+    workspaceStore.setEditing(false);
     ElMessage.error(axios.isAxiosError<{ message?: string }>(err)
       ? err.response?.data.message || "无法打开项目，请重试"
       : err instanceof Error ? err.message : "无法打开项目，请重试");
@@ -299,9 +303,13 @@ async function createProject(name?: string) {
     if (opened.created && empty) await files.writeJson(opened.manifest.canvas, blankCanvas(), true);
     workspaceStore.project = opened.project;
     workspaceStore.manifest = opened.manifest;
-    if (!await acquireLease(opened.project.directory)) return;
+    if (!await acquireLease(opened.project.directory)) {
+      workspaceStore.setEditing(false);
+      return;
+    }
     await enterWorkspace();
   } catch (err) {
+    workspaceStore.setEditing(false);
     ElMessage.error(axios.isAxiosError<{ message?: string }>(err)
       ? err.response?.data.message || "无法打开或创建项目，请重试"
       : err instanceof Error ? err.message : "无法打开或创建项目，请重试");

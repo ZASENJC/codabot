@@ -14,7 +14,7 @@
       <dt>可用模型</dt>
       <dd>{{ modelsText }}</dd>
     </dl>
-    <div v-if="entitlement?.manageUrl || entitlement?.rechargeUrl" class="entitlementLinks">
+    <div v-if="entitlement?.manageUrl || entitlement?.rechargeUrl || ssoRebateHref" class="entitlementLinks">
       <el-button
         v-if="entitlement?.manageUrl"
         tag="a"
@@ -31,6 +31,15 @@
         target="_blank"
         rel="noopener noreferrer">
         <span>充值</span>
+        <icon-external-link :size="14" aria-hidden="true" />
+      </el-button>
+      <el-button
+        v-if="ssoRebateHref"
+        tag="a"
+        :href="ssoRebateHref"
+        target="_blank"
+        rel="noopener noreferrer">
+        <span>关联 Coda 账号领返利</span>
         <icon-external-link :size="14" aria-hidden="true" />
       </el-button>
     </div>
@@ -57,6 +66,14 @@ import { isRecovering, isRemoteTransitioning, logout, message, onSessionNotice, 
 
 const user = sessionUser();
 const tenant = user?.tenant ?? "coda";
+const ssoRebateHref = computed(() => {
+  if (tenant === "coda" || !user?.issuer) return "";
+  try {
+    return `${new URL(user.issuer).origin}/sso/`;
+  } catch {
+    return "";
+  }
+});
 const entitlement = ref<SiteEntitlement | null>(null);
 const loadingEntitlement = ref(false);
 const signingOut = ref(false);

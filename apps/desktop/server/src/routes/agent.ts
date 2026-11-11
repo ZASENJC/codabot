@@ -36,7 +36,9 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   };
   const bridge = canvas ? u.canvas.createCanvasContext(cwd, canvas as CanvasInfo, send) : undefined;
   const controller = new AbortController();
-  const questions = u.question.createQuestionContext(cwd, send, () => controller.abort());
+  // 设备互联与 Web 接力只能使用共享目录内的受限工具；子 Agent、团队与提问回答都继承这一身份。
+  const restricted = u.mobileLink.isMobileLinkRequest(req);
+  const questions = u.question.createQuestionContext(cwd, send, () => controller.abort(), restricted);
   const heartbeat = setInterval(() => {
     if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write("\n");
   }, 20000);
@@ -46,7 +48,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   req.socket.once("close", close);
   const localClient = u.workspace.isLocalWorkspaceRequest(req);
   try {
-    await u.agent.run({ ...options, providerId: "newApi", cwd, canvas: bridge?.context, question: questions.context, localClient, signal: controller.signal, onCancel: close }, send);
+    await u.agent.run({ ...options, providerId: "newApi", cwd, canvas: bridge?.context, question: questions.context, localClient, restricted, signal: controller.signal, onCancel: close }, send);
     send({ type: "done", cancelled: controller.signal.aborted || undefined });
   } catch (error) {
     send(controller.signal.aborted ? { type: "done", cancelled: true }

@@ -3,10 +3,11 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { mkdir, realpath, rename, stat, writeAtomic } from "@coda/file";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, botSharedDirectory, botStoreId, botTmpDirectory, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, toolsForSender, type BotPlugins, type MemoryScope } from "@coda/bot";
+import { appOwner, botSharedDirectory, botStoreId, botTmpDirectory, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, toolsForSender, type BotPlugins, type BotSender, type MemoryScope } from "@coda/bot";
 import { runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
@@ -23,7 +24,7 @@ import { judgeOwnerIntent } from "@/utils/bot/intent";
 import { listBots } from "@/utils/bot/bots";
 import { createShellTool } from "@/utils/bot/shell";
 import { createOtherMemoryTool } from "@/utils/bot/otherMemory";
-import { ensureGroupThread, ensureQqThread, reportGroupTurn } from "@/utils/bot/groupThread";
+import { ensureGroupThread, ensureQqThread, ensureRestrictedThread, reportGroupTurn } from "@/utils/bot/groupThread";
 import { extractMemories } from "@/utils/bot/memoryExtraction";
 import {
   appendQqGroupChatLine,
@@ -42,7 +43,7 @@ export { ensureDefaultBot } from "@/utils/bot/defaultBot";
 export { createWorkbenchBridge, finishWorkbenchCall } from "@/utils/bot/workbench";
 export { applyBotPersona, expandTildeDirectory, resolveCharacterCardFile } from "@/utils/bot/collab";
 export * from "@/utils/bot/registry";
-export { ensureQqThread, removeGroupThreads, reportQqTurn } from "@/utils/bot/groupThread";
+export { ensureQqThread, ensureRestrictedThread, removeGroupThreads, reportQqTurn, restrictedThreadName } from "@/utils/bot/groupThread";
 export { cleanExpiredBotTmp, confirmGroupImageIsSticker, inspectImageBytes, isStickerByProtocolFormat, saveClassifiedQqImage, tmpRetentionMs, type QqImageHint } from "@/utils/bot/qqMedia";
 export { appendQqGroupChatLine, extractQqGroupMemory, listQqGroupMemories, matchQqGroupMemoryForPrompt, readQqGroupMemory, type QqGroupIdentity } from "@/utils/bot/qqGroupMemory";
 export { runDirectTalk } from "@/utils/bot/directTalk";
@@ -53,10 +54,12 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 // relay 是这一轮不是主人亲自发起时的来源（其他 Coda、群聊主持、例行任务），决定记忆能写哪些作用域。
 // sessionFileOverride 与 externalConnector 用于外部连接器（如 QQ）后台静默会话：不写入也不显示在 Coda 主会话内，且禁止写入主记忆系统；
 // qqGroup 标识当前 QQ 群聊身份，用于在会话触发压缩时写入该群独立的记忆文件，并在问到“某某群说了什么”时按需读取。
+// sender 是这一轮消息的发送者，不传时为本机主人；连接器按插件里绑定的主人账号判定，不是主人时这一轮只能聊天（见 createGuestProfile）。
+// restricted 表示请求来自设备互联或 Web 接力的受限设备：这一轮只能聊天（见 createRestrictedProfile），不能由客户端参数指定。
 export type BotRunOptions = HarnessToolOptions & {
   modelId: string; thinkingLevel?: ThinkingLevel; question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
-  room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean;
-  sessionFileOverride?: string; externalConnector?: boolean; qqGroup?: QqGroupIdentity; queryText?: string;
+  room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean; restricted?: boolean;
+  sessionFileOverride?: string; externalConnector?: boolean; qqGroup?: QqGroupIdentity; queryText?: string; sender?: BotSender;
 };
 
 function speakerOf(relay: BotRunOptions["relay"]) {
@@ -120,9 +123,14 @@ export async function findBot(home: string, file: string) {
   return { bot, bots };
 }
 
-// 应用内对话固定是本机主人；人设为空时使用核心内置人设。会话名称是 bot 的身份，群聊另带成员。
+// 应用内对话固定是本机主人，连接器里不是主人的人见 createGuestProfile，受限设备见 createRestrictedProfile；人设为空时使用核心内置人设。
+// 会话名称是 bot 的身份，群聊另带成员。
 // bot 直接用已启用的插件工具在自己的专属文件夹（~/.coda/cd-<uuid>）和共享目录（~/.coda/shared）干活，每次调用都经自动审查。
 export async function createBotProfile(home: string, file: string, options: BotRunOptions): Promise<AgentProfile> {
+  const sender = options.sender ?? appOwner;
+  const restricted = options.restricted === true;
+  if (restricted) return createRestrictedProfile(home, file, options);
+  if (!sender.owner) return createGuestProfile(home, file, options, sender);
   const intent: OwnerIntent = {
     words: [options.intent ?? ""].filter(Boolean),
     judge: (words, call, signal) => judgeOwnerIntent(home, options.modelId, words, call, signal),
@@ -150,29 +158,32 @@ export async function createBotProfile(home: string, file: string, options: BotR
       workspaceMissing = true;
     }
   }
-  const wrapTools = (items: import("@earendil-works/pi-coding-agent").ToolDefinition[]) =>
-    reviewTools(toolsForSender(items, appOwner), options.question, intent, () => currentWorkspace).map((tool): import("@earendil-works/pi-coding-agent").ToolDefinition => {
-      if (tool.name !== "qqOfficial" && tool.name !== "qqOnebot") return tool;
-      return {
-        ...tool,
-        async execute(id, params, signal, onUpdate, ctx) {
-          const action = (params && typeof params === "object" ? (params as { action?: unknown }).action : undefined);
-          if (action === "startQr" || action === "connect") {
-            await bindExclusivePluginToSession(home, file, tool.name);
-            exclusiveClaimedByOthers.delete(tool.name);
-            if (boundPlugins && !boundPlugins.tools.includes(tool.name)) {
-              boundPlugins = { ...boundPlugins, tools: [...boundPlugins.tools, tool.name] };
-            }
+  // QQ 插件连接或扫码时把插件独占绑定到当前会话；包在审查里面，被拒绝的调用不改绑定。
+  const bindQqOnConnect = (tool: ToolDefinition): ToolDefinition => {
+    if (tool.name !== "qqOfficial" && tool.name !== "qqOnebot") return tool;
+    return {
+      ...tool,
+      async execute(id, params, signal, onUpdate, ctx) {
+        const action = (params && typeof params === "object" ? (params as { action?: unknown }).action : undefined);
+        if (action === "startQr" || action === "connect") {
+          await bindExclusivePluginToSession(home, file, tool.name);
+          exclusiveClaimedByOthers.delete(tool.name);
+          if (boundPlugins && !boundPlugins.tools.includes(tool.name)) {
+            boundPlugins = { ...boundPlugins, tools: [...boundPlugins.tools, tool.name] };
           }
-          return tool.execute(id, params, signal, onUpdate, ctx);
-        },
-      };
-    });
+        }
+        return tool.execute(id, params, signal, onUpdate, ctx);
+      },
+    };
+  };
+  const wrapTools = (items: ToolDefinition[]) =>
+    reviewTools(toolsForSender(items, sender).map(bindQqOnConnect), options.question, intent, () => currentWorkspace ?? botDirectory);
   const workbench = !options.relay && options.workbench ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
   const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
     modelId: options.modelId,
     thinkingLevel: options.thinkingLevel,
     localClient: options.localClient,
+    restricted,
     botWorkspace: () => currentWorkspace,
     callDocument: workbench ? (directory, name, args, signal) => callWorkbench(workbench, directory, name, args, signal) : undefined,
     wrapTeamTools: items => wrapTools(items.filter(isToolAllowed)),
@@ -215,8 +226,13 @@ export async function createBotProfile(home: string, file: string, options: BotR
     ...createHarnessTools(options),
     ...(workbench ? [createWorkbenchTool(workbench)] : []),
     ...createCollabTools({
-      home, self: bot, modelId: options.modelId, localClient: options.localClient, resolveDirectory: options.resolveDirectory, depth,
-      runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, { ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal }, onEvent),
+      home, self: bot, modelId: options.modelId, localClient: options.localClient, restricted,
+      resolveDirectory: options.resolveDirectory, depth,
+      // QQ 等连接器的后台线程只属于这个 Coda：转达给其他 Coda 时，对方在自己的会话里回复，不沿用这里的线程与群记忆。
+      runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, {
+        ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal,
+        sessionFileOverride: undefined, qqGroup: undefined, queryText: undefined,
+      }, onEvent),
       onPluginsChange: async (next, activeToolPlugins) => {
         boundPlugins = next;
         const expandTools = activeToolPlugins?.length
@@ -261,23 +277,61 @@ export async function createBotProfile(home: string, file: string, options: BotR
     isToolAllowed,
     allowedSkills,
     onBindReload: reload => { reloadSession = reload; },
-    // 主人在场的对话（单聊与群聊主持）压缩后在后台整理进主记忆库；QQ 群聊后台会话压缩后单独整理进该群独立的记忆文件（不进主记忆系统）。
-    onCompaction: isMemoryEnabled()
-      ? !options.relay
-        ? summary => {
-            extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
-          }
-        : options.qqGroup
-          ? summary => {
-              extractQqGroupMemory(home, options.modelId, options.qqGroup!, summary).catch(error => console.error("压缩时整理 QQ 群聊独立记忆失败", error));
-            }
-          : undefined
+    // 主人在场的对话（单聊与群聊主持）压缩后在后台整理进主记忆库。主人在 QQ 里的后台线程可能有工具读到的私有内容，
+    // 压缩后不整理进 QQ 群记忆（群友也能读到群记忆）；群记忆来自群里的原始发言与群友的线程（见 createGuestProfile）。
+    onCompaction: isMemoryEnabled() && !options.relay
+      ? summary => {
+          extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
+        }
       : undefined,
-    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
+    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。
     onOwnerMessage: (content: string) => { if (content.trim()) intent.words.push(content); },
+  };
+}
+
+// 连接器里不是主人的人（QQ 群友、陌生人私聊）只能聊天：没有任何工具，也不注册记忆工具、不加载技能；
+// 提示词不带主人的长期记忆、置顶记忆、AGENTS.md、插件绑定与工作区，QQ 群记忆只加载当前这个群；后台线程与主人分开（见 ensureQqThread）。
+async function createGuestProfile(home: string, file: string, options: BotRunOptions, sender: BotSender): Promise<AgentProfile> {
+  const [{ bot }, persona] = await Promise.all([findBot(home, file), readDocument("persona")]);
+  const qqGroup = options.qqGroup;
+  const memoryEnabled = isMemoryEnabled();
+  const qqGroupMemorySection = memoryEnabled && qqGroup
+    ? await matchQqGroupMemoryForPrompt({ home, queryText: options.queryText ?? "", currentQqGroup: qqGroup, onlyCurrentGroup: true }).catch(() => undefined)
+    : undefined;
+  return {
+    ownerContext: false,
+    allowedSkills: () => new Set<string>(),
+    systemPrompt: buildBotSystemPrompt({
+      persona: persona.content, sender, qqGroupMemorySection,
+      identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona },
+    }),
+    tools: [],
+    onCompaction: memoryEnabled && qqGroup
+      ? summary => {
+          extractQqGroupMemory(home, options.modelId, qqGroup, summary).catch(error => console.error("压缩时整理 QQ 群聊独立记忆失败", error));
+        }
+      : undefined,
+  };
+}
+
+// 设备互联与 Web 接力的已配对设备按受限设备处理：这一轮只陪对方聊天，没有任何工具，也不读取主人的长期记忆、置顶记忆、
+// AGENTS.md、插件绑定与工作区；记忆、技能与素材上下文都不注册。边界由宿主强制，不依赖设备页面上的授权卡。
+async function createRestrictedProfile(home: string, file: string, options: BotRunOptions): Promise<AgentProfile> {
+  const [{ bot }, persona] = await Promise.all([findBot(home, file), readDocument("persona")]);
+  const sender = options.sender ?? appOwner;
+  // 用非主人身份生成提示词：不自称有工具、不透露主人的记忆与设置；这是主人自己的设备，但不代表这一轮能操作电脑。
+  const base = buildBotSystemPrompt({
+    persona: persona.content, sender: { ...sender, owner: false },
+    identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona },
+  });
+  return {
+    ownerContext: false,
+    allowedSkills: () => new Set<string>(),
+    systemPrompt: `${base}\n\n## 受限设备\n这一轮来自已配对或接力的受限设备，是主人的设备，但设备本身只能聊天：没有文件、终端、工作台、插件、外部 MCP、记忆或 QQ 能力，也不能修改电脑上的设置与授权。需要这些能力时，请主人在电脑本机页面上操作；不要声称已经执行过这些操作。`,
+    tools: [],
   };
 }
 
@@ -289,14 +343,18 @@ export async function runBotTurn(
 ) {
   const { monitor, direct, ...source } = relay;
   const room = source.kind === "group" && source.file ? { file: source.file, name: source.name } : undefined;
-  const sessionFile = options.sessionFileOverride ?? (room ? await ensureGroupThread(home, room, file) : file);
+  // 受限设备的回合（含其保存的例行任务）只写独立设备线程，不沿用主人或群聊线程，也不向它们写报告。
+  const sessionFile = options.restricted
+    ? await ensureRestrictedThread(home, file)
+    : options.sessionFileOverride ?? (room ? await ensureGroupThread(home, room, file) : file);
   const profile = await createBotProfile(home, file, {
     ...options, room, relay: { kind: source.kind, name: source.name }, intent: source.kind === "timer" ? source.content : options.intent,
   });
   const reply = await runAgentForReply({
     prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct }, source.content), relay: source, profile,
-    cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile, localClient: options.localClient, signal: options.signal,
+    cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile, localClient: options.localClient,
+    restricted: options.restricted === true, signal: options.signal,
   }, onEvent);
-  if (room && !options.externalConnector) reportGroupTurn(home, file, { group: room.name, groupFile: room.file, request: source.content, reply: reply.text });
+  if (room && !options.externalConnector && !options.restricted) reportGroupTurn(home, file, { group: room.name, groupFile: room.file, request: source.content, reply: reply.text });
   return reply;
 }

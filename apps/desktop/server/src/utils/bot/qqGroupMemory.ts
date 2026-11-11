@@ -315,10 +315,12 @@ export async function readQqGroupMemory(options: {
 const groupQuestionPattern = /(?:群|group)[\s\S]{0,20}(?:说了什么|聊了什么|说了啥|聊了啥|讲了什么|讲了啥|讨论了什么|发生了什么|有什么消息|有什么动向|情况|总结)|(?:说了什么|聊了什么|说了啥|聊了啥|讨论了什么)[\s\S]{0,15}(?:群|group)/i;
 
 // 判断本轮问题是否在询问“某某群说了什么”，若是则按需匹配并格式化对应 QQ 群的独立记忆，平时绝不注入。
+// onlyCurrentGroup：只给当前这个群的记忆（不是主人的人在问时），点名其他群或在私聊里问都不给。
 export async function matchQqGroupMemoryForPrompt(options: {
   home: string;
   queryText: string;
   currentQqGroup?: QqGroupIdentity;
+  onlyCurrentGroup?: boolean;
 }): Promise<string | undefined> {
   const text = options.queryText.trim();
   if (!text) return undefined;
@@ -337,7 +339,7 @@ export async function matchQqGroupMemoryForPrompt(options: {
   const isAskingGroup = groupQuestionPattern.test(text) || explicitlyNamed.length > 0;
   if (!isAskingGroup) return undefined;
 
-  let targets = explicitlyNamed;
+  let targets = options.onlyCurrentGroup ? [] : explicitlyNamed;
   if (!targets.length && options.currentQqGroup) {
     targets = all.filter(
       item =>
@@ -345,7 +347,7 @@ export async function matchQqGroupMemoryForPrompt(options: {
         item.groupId === options.currentQqGroup!.groupId,
     );
   }
-  if (!targets.length) {
+  if (!targets.length && !options.onlyCurrentGroup) {
     targets = all.slice(0, 3);
   }
 

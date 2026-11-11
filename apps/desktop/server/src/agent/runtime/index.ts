@@ -35,11 +35,12 @@ import { getRuntimePlatform } from "@/lib/platform";
 
 // 换用另一套身份与工具运行同一会话运行时（如 bot）；不传时为工作区内置 Agent。
 // 带身份的会话允许主人在回复进行中追加消息；追加的消息送达模型时经 onOwnerMessage 交给本轮（如记入权限复核的主人原话）。
-// memory 是这一轮能读写的记忆作用域，不传时按 Work 处理（只有主人的记忆）；toolGroups 是默认折叠、用 loadTools 展开的工具组；
+// memory 是这一轮能读写的记忆作用域，不传时按 Work 处理（只有主人的记忆）；ownerContext 为 false 表示这一轮不是主人发起的（如 QQ 里的其他人）：
+// 不注册记忆工具，提示词也不带主人的长期记忆与 AGENTS.md。toolGroups 是默认折叠、用 loadTools 展开的工具组；
 // isToolAllowed 与 allowedSkills 用于按身份（如单个 Coda 的插件表）过滤可用工具和技能；onBindReload 在插件绑定变更时刷新会话激活工具与提示词；
 // onCompaction 在上下文压缩成功后拿到摘要（例如顺带整理记忆）。
 export type AgentProfile = {
-  systemPrompt: string | (() => string); tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; toolGroups?: readonly ToolGroup[];
+  systemPrompt: string | (() => string); tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; ownerContext?: false; toolGroups?: readonly ToolGroup[];
   onCompaction?: (summary: string) => void;
   // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
   buildProgressNote?: (steps: number, elapsedMs: number) => string | undefined;
@@ -71,6 +72,9 @@ type AgentOptions = {
   canvas?: CanvasContext;
   question?: QuestionContext;
   localClient: boolean;
+  // 设备互联与 Web 接力的回合：只使用共享目录内的受限工具，不加载主人记忆与全局提示词，
+  // 不能接入本机正在运行的另一类回合。由服务端按请求来源判定。
+  restricted?: boolean;
   signal?: AbortSignal;
   onCancel?: () => void;
 };
@@ -94,6 +98,7 @@ export async function run(
     canvas,
     question,
     localClient,
+    restricted = false,
     signal,
     onCancel,
   }: AgentOptions,
@@ -126,7 +131,12 @@ export async function run(
   const active = sessionPath ? getActiveAgentSession(sessionPath) : undefined;
   // 转达（其他 bot、群聊、例行任务）不是主人发的，不能打断正在进行的回复或等待主人回答的提问，忙时一律拒绝。
   if (active && relay) throw Object.assign(new Error("对方正在忙，请稍后再试"), { status: 409, code: "EBUSY" });
+  // 受限设备与本机页面是两类信任来源：不能追加、停止或接手对方正在运行的回合，避免设备消息进入本机高权限执行。
+  if (active && (active.restricted === true) !== restricted) {
+    throw Object.assign(new Error(restricted ? "共享连接不能接入本机正在进行的对话，请等本轮结束" : "对话正在由其他设备运行，请等本轮结束"), { status: 409 });
+  }
   if (append && relay) throw Object.assign(new Error("只有主人能在回复中追加消息"), { status: 403 });
+  if (append && restricted) throw Object.assign(new Error("只有本机主人能在回复中追加消息"), { status: 403 });
   if (append && (!active || active.ending)) throw Object.assign(new Error("当前回复已结束，请重新发送"), { status: 409, code: "ENDED" });
   if (append && !active!.appendable) throw Object.assign(new Error("只有主人能在回复中追加消息"), { status: 403 });
   if (append && hasPendingAgentQuestion(active!)) throw Object.assign(new Error("请先回答提问或授权，再追加消息"), { status: 409 });
@@ -179,7 +189,7 @@ export async function run(
     const pendingSteers: string[] = [];
     let steeredOwnerCount = 0;
     const active: ActiveAgentSession = {
-      history, send, tools: liveTools,
+      history, send, tools: liveTools, restricted,
       entryOffset: history.getEntries().length,
       appendable: Boolean((profile && !relay) || parentFile),
       steer: async text => {
@@ -194,9 +204,11 @@ export async function run(
     unregister = registerAgentSession(history.getSessionFile()!, active);
     const { provider, runtime, effectiveThinkingLevel } = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens });
     const mobile = getRuntimePlatform().mobile;
+    // 受限设备不是主人上下文：不注册记忆工具，提示词不带主人的长期记忆、全局 AGENTS.md 与保存的系统提示词。
+    const ownerContext = profile?.ownerContext !== false && !restricted;
     const tools = mobile ? []
-      : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question, true, [], undefined, { modelId, thinkingLevel, localClient });
-    if (!mobile && isMemoryEnabled()) {
+      : profile ? [...profile.tools] : await createAgentTools(cwd, canvas, question, true, [], undefined, { modelId, thinkingLevel, localClient, restricted });
+    if (!mobile && isMemoryEnabled() && ownerContext) {
       const memoryTool = createMemoryTool(profile?.memory);
       if (tools.some(tool => tool.name === memoryTool.name)) throw new Error("工具名称 memory 已被内置全局记忆工具占用");
       tools.push(memoryTool);
@@ -209,7 +221,7 @@ export async function run(
     if (!mobile && !profile) tools.push(await createSubAgentTool({
       cwd, tools, canvas, modelRuntime: runtime, model: runtime.getModel(providerId, modelId), thinkingLevel: effectiveThinkingLevel,
       runTask: (name, task, taskSignal, onProgress) => runDelegatedAgent({
-        cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, localClient, signal: taskSignal, send, onProgress,
+        cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, localClient, restricted, signal: taskSignal, send, onProgress,
       }),
     }));
     // 折叠的工具不进工具列表与提示词，展开后本会话一直保留；SDK 在同一轮的下一次模型调用前刷新工具与提示词。
@@ -240,7 +252,7 @@ export async function run(
     }
     const resources = await createAgentResources(cwd, tools, undefined, child
       ? `## 子 Agent 职责\n你正在执行委派任务：${JSON.stringify({ name: child.name, task: child.task })}。遵守当前工作区规则与授权，用户可以进入此子会话补充要求。重要进展与最终结论使用 report 上报父 Agent。`
-      : "", profile?.systemPrompt, activeTools, profile?.allowedSkills);
+      : "", profile?.systemPrompt, activeTools, profile?.allowedSkills, ownerContext);
     const resendEntry = resendFrom ? history.getBranch().find((item) => item.id === resendFrom) : undefined;
     if (resendFrom && (resendEntry?.type !== "message" || resendEntry.message.role !== "user")) {
       throw Object.assign(new Error("重发消息不在当前对话中，请重新打开对话"), { status: 400 });

@@ -45,7 +45,7 @@
 - **工具与分层**：业务逻辑放入 `src/utils/<模块>/` 并经 `src/utils.ts` 导出，调用方统一 `import u from "@/utils"`，不搭建 controller/service 分层（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
 - **入参校验与响应格式**：外部输入使用 `validateFields` + Zod 校验，响应统一经 `success` / `error` 包装为 `{ code, data, message }`（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
 - **配置与数据目录**：`conf` 只在 `src/utils/conf/index.ts` 初始化并经 `u.conf` 访问，必须在动态加载路由前确定 `CODA_DATA_DIR`，不依赖 `process.cwd()`（见 [AGENTS.md §Server（`apps/desktop/server`）](../../../AGENTS.md)）。
-- **文件读写**：磁盘读写统一使用 `@coda/file`（及 `@coda/file/bun`），不直接调用 `node:fs`、`Bun.file` 或 `Bun.write`（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。
+- **文件读写**：磁盘读写统一使用 `@coda/file`（及 `@coda/file/bun`），不直接调用 `node:fs`、`Bun.file` 或 `Bun.write`（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。`/api/workspaces/files/open` 只向系统打开白名单中的普通文档/媒体文件，POSIX 上还拒绝带可执行位的文件；快捷方式、目录包、无后缀及未知类型只能在文件夹中显示。QQ 临时缓存清理前及遍历时检查目录的 `lstat` 与真实路径，跳过符号链接目录，只用 `unlink` 删除单项、`rmdir` 移除空目录。
 - **Bot 审查与工作区边界**：`src/utils/bot` 作为 `@coda/bot` 的宿主胶水，工具调用须经 `reviewToolCall()` 与 `toolsForSender()` 审查，宿主不得放宽权限；工作区占用由 `src/utils/workspace/lease.ts` 维护（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)、[AGENTS.md §工程清单与工程位置](../../../AGENTS.md)）。
 
 ## 相关文档

@@ -8,6 +8,9 @@ export type PairedConnectionSummary = {
   name: string;
   url: string;
   isPublic: boolean;
+  shortFingerprint?: string;
+  requiresRepair?: boolean;
+  repairMessage?: string;
 };
 
 export type MobileConnection = {
