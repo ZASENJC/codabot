@@ -5,6 +5,8 @@
   --uiBgSurface: #FFFFFF;
   --uiBgNode: #FFFFFF;
   --uiBgElevated: #FFFFFF;
+  /* 固定白底，深浅色主题都不变，深色块不覆盖。 */
+  --uiBgFixedWhite: #FFFFFF;
   --uiFillSubtle: rgba(24, 24, 27, 0.035);
   --uiFillDefault: rgba(24, 24, 27, 0.06);
   --uiFillStrong: rgba(24, 24, 27, 0.09);

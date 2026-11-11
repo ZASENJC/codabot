@@ -724,6 +724,8 @@ form > .buttonRow {
     color: var(--uiTextSecondary);
 
     &:hover:not(:disabled) { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+    // 本规则优先级高于全局 button:focus-visible，须在此补回键盘焦点底板。
+    &:focus-visible:not(:disabled) { background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   }
 }
 

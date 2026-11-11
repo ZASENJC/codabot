@@ -971,7 +971,7 @@ onUnmounted(() => {
   margin: 0;
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusLg);
-  background: #FFFFFF;
+  background: var(--uiBgFixedWhite);
   display: flex;
   flex-direction: column;
   align-items: center;

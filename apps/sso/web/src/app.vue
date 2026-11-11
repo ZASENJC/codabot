@@ -245,7 +245,7 @@ onMounted(async () => {
 
   img {
     border-radius: var(--uiRadiusFull);
-    background: #FFFFFF;
+    background: var(--uiBgFixedWhite);
     box-shadow: var(--uiShadowNode);
   }
 }

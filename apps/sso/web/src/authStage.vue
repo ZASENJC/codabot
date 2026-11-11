@@ -112,7 +112,7 @@ onUnmounted(() => {
 
   img {
     border-radius: var(--uiRadiusFull);
-    background: #FFFFFF;
+    background: var(--uiBgFixedWhite);
   }
 
   &:hover { text-decoration: none; }
