@@ -577,6 +577,8 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         touch-action: none;
         user-select: none;
       }
+
+      .senderEditor { opacity: 0; }
     }
 
     .senderInput {
