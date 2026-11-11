@@ -464,6 +464,20 @@ export class OfficialBotConnectionManager {
     this.config = { ...this.config, ...policy };
   }
 
+  // 只替换运行期非连接配置，不动凭据与已建立的网关连接。
+  updateRuntimeConfig(nextConfig: QqOfficialConfig): void {
+    this.config = {
+      ...this.config,
+      ownerOpenid: nextConfig.ownerOpenid,
+      modelId: nextConfig.modelId,
+      redactSecrets: nextConfig.redactSecrets,
+      readOnly: nextConfig.readOnly,
+      autoReplyProbability: nextConfig.autoReplyProbability,
+      proactiveReplyProbability: nextConfig.proactiveReplyProbability,
+      proactiveGroupWhitelist: nextConfig.proactiveGroupWhitelist,
+    };
+  }
+
   private apiBase(): string {
     return this.config.sandbox ? "https://sandbox.api.sgroup.qq.com" : "https://api.sgroup.qq.com";
   }
@@ -1095,6 +1109,7 @@ export class OfficialBotConnectionManager {
       selfId: this.selfId || null,
       selfNickname: this.selfNickname,
       ownerOpenid: this.config.ownerOpenid.trim() || null,
+      modelId: this.config.modelId.trim() || null,
       readOnly: this.config.readOnly,
       replyPolicy: {
         autoReplyProbability: this.config.autoReplyProbability,

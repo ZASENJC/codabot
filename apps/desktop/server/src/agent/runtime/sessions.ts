@@ -44,6 +44,7 @@ const relaySchema = z.object({
   messageId: z.string(), kind: z.enum(["bot", "group", "timer"]), name: z.string(), file: z.string().optional(), content: z.string(),
 });
 const directTalkSchema = z.object({ messageId: z.string(), file: z.string(), name: z.string() });
+const noticeSchema = z.object({ label: z.string().trim().min(1).max(120), suffix: z.string().trim().max(120).optional() });
 // ACT: 复用正在运行的 SDK 会话，文件锁仍由 run 持有；多进程部署时需共享会话所有权。
 const activeSessions = new Map<string, ActiveAgentSession>();
 const sessionKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
@@ -322,6 +323,21 @@ export async function getAgentSession(cwd: string, path: string) {
   let replyTo: string | undefined;
   const entriesMessages = branch.flatMap<SessionMessage>((entry) => {
     if (entry.type === "custom" && entry.customType === "codaDeletedUser") replyTo = entry.id;
+    if (entry.type === "custom" && entry.customType === "codaNotice") {
+      const parsed = noticeSchema.safeParse(entry.data);
+      if (!parsed.success) return [];
+      const tool: AgentToolCall = {
+        id: entry.id,
+        name: "codaNotice",
+        args: { label: parsed.data.label, ...(parsed.data.suffix ? { suffix: parsed.data.suffix } : {}) },
+        status: "success",
+      };
+      return [{
+        id: entry.id, entryId: entry.id, replyTo: undefined, role: "assistant" as const,
+        content: "", parts: [{ id: `${entry.id}:0`, type: "tool" as const, tool }], error: undefined,
+        attachments: undefined, report: undefined, at: entry.timestamp,
+      }];
+    }
     if (entry.type === "custom_message" && entry.customType === "subAgentReport") {
       const details = entry.details as { id?: string; file: string; name: string; content?: string };
       const content = details.content ?? (typeof entry.content === "string" ? entry.content : getToolResultText(entry.content));

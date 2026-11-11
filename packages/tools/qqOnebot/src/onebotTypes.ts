@@ -17,6 +17,7 @@ export type QqOnebotConfig = {
   wsUrl: string;
   accessToken: string;
   ownerQq: string;
+  modelId: string;
   longMessageThreshold: number;
   redactSecrets: boolean;
   readOnly: boolean;

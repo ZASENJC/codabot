@@ -10,6 +10,7 @@ export type QqOfficialConfig = {
   appSecret: string;
   sandbox: boolean;
   ownerOpenid: string;
+  modelId: string;
   redactSecrets: boolean;
   readOnly: boolean;
 } & QqReplyPolicy;

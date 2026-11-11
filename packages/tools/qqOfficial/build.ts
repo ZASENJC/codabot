@@ -56,6 +56,14 @@ await createToolConfig({
       props: { placeholder: "可选，扫码授权后自动填入或手动填写主人 user_openid" },
     },
     {
+      type: "input",
+      field: "modelId",
+      title: "在 QQ 内使用的模型",
+      value: "",
+      props: { placeholder: "留空则跟随当前绑定的 Coda 会话模型" },
+      info: "单独指定在 QQ 内回复与提炼群记忆时使用的文本模型 ID；留空时跟随所绑定 Coda 会话的模型。",
+    },
+    {
       type: "inputNumber",
       field: "autoReplyProbability",
       title: "自动回复概率（%）",

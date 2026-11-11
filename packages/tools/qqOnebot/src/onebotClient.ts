@@ -210,6 +210,21 @@ export class OnebotConnectionManager {
     this.config = { ...this.config, ...policy };
   }
 
+  // 只替换运行期非连接配置，不动扫码或 WebSocket 连接参数。
+  updateRuntimeConfig(nextConfig: QqOnebotConfig): void {
+    this.config = {
+      ...this.config,
+      ownerQq: nextConfig.ownerQq,
+      modelId: nextConfig.modelId,
+      longMessageThreshold: nextConfig.longMessageThreshold,
+      redactSecrets: nextConfig.redactSecrets,
+      readOnly: nextConfig.readOnly,
+      autoReplyProbability: nextConfig.autoReplyProbability,
+      proactiveReplyProbability: nextConfig.proactiveReplyProbability,
+      proactiveGroupWhitelist: nextConfig.proactiveGroupWhitelist,
+    };
+  }
+
   ensureStarted(): void {
     if (this.config.mode === "reverse") {
       if (!this.reverseServer) this.startReverseServer();
@@ -767,6 +782,7 @@ export class OnebotConnectionManager {
       selfId: this.selfId || null,
       selfNickname: this.selfNickname,
       ownerQq: this.config.ownerQq || null,
+      modelId: this.config.modelId.trim() || null,
       readOnly: this.config.readOnly,
       replyPolicy: {
         autoReplyProbability: this.config.autoReplyProbability,

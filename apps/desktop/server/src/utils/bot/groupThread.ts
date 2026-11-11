@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { mkdir, readdir, rm, stat } from "@coda/file";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { getActiveAgentSession } from "@/agent/runtime/sessions";
 import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files";
 
 // 群聊不串台（docs/memoryAndContext.md）：成员在群里的回合跑在“（成员，群）”专属的线程会话里，
 // 不带它和主人的单聊；线程放在 sessions/groups/<群>/ 下，listBots 只读顶层会话，卡牌栏里看不到。
-// 通过 QQ 连接的后台会话同理放在 sessions/qq/<bot>/ 下，不写入也不显示在 Coda 主会话内。
+// 通过 QQ 连接的后台会话放在 sessions/qq/<bot>/ 下，聊天正文不进入 Coda 主会话上下文，触发对话时仅在主会话记一条提示条。
 const threadDirectory = "groups";
 const qqThreadDirectory = "qq";
 const reportRetryMs = 2000;
@@ -24,7 +25,7 @@ function qqBotDirectory(home: string, botFile: string) {
   return join(sessionsDirectory(home), qqThreadDirectory, botFile.replace(/\.jsonl$/, ""));
 }
 
-// 返回 QQ 外部连接后台会话相对 sessions 目录的路径：隔离在 sessions/qq/<bot>/ 下，不进 Coda 会话也不显示。
+// 返回 QQ 外部连接后台会话相对 sessions 目录的路径：隔离在 sessions/qq/<bot>/ 下，聊天正文不进 Coda 主会话上下文。
 export async function ensureQqThread(
   home: string,
   botFile: string,
@@ -99,6 +100,40 @@ export function reportGroupTurn(home: string, member: string, report: GroupRepor
       if (code === "EBUSY") { setTimeout(attempt, reportRetryMs); return; }
       if (code === "ENOENT") return;
       console.error("写入群聊报告失败", error);
+    }
+  };
+  attempt();
+}
+
+type QqTurnNotice = { label: string; suffix?: string };
+
+function appendQqNotice(home: string, botFile: string, notice: QqTurnNotice) {
+  const label = clip(notice.label, 60);
+  if (!label) return true;
+  const suffix = notice.suffix ? clip(notice.suffix, 80) : "";
+  const path = join(sessionsDirectory(home), botFile);
+  if (getActiveAgentSession(path)) return false;
+  const release = lockWorkspaceFiles([path]);
+  try {
+    SessionManager.open(path, dirname(path), home).appendCustomEntry("codaNotice", {
+      label,
+      ...(suffix ? { suffix } : {}),
+    });
+    return true;
+  } finally { release(); }
+}
+
+// 绑定的 QQ 触发对话时，在对应 Coda 主会话追加一条仅界面展示的提示条（普通 custom 条目，不进模型上下文）。
+// 主会话正在回复时排队等空闲再写入，避免插在同轮多步消息中间拆散工具调用合并。
+export function reportQqTurn(home: string, botFile: string, notice: QqTurnNotice) {
+  const attempt = () => {
+    try {
+      if (!appendQqNotice(home, botFile, notice)) setTimeout(attempt, reportRetryMs);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EBUSY") { setTimeout(attempt, reportRetryMs); return; }
+      if (code === "ENOENT") return;
+      console.error("写入 QQ 触发提示失败", error);
     }
   };
   attempt();
