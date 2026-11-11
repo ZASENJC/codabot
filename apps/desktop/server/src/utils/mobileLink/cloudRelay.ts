@@ -102,12 +102,21 @@ const socketBufferBytes = 8 * 1024 * 1024;
 const pingMs = 25_000;
 const readyTimeoutMs = 15_000;
 const pongTimeoutMs = 65_000;
-const authMs = 2 * 60_000;
-const authRetryMs = 15_000;
+// Worker 票据有效期 5 分钟，维持 2 分钟续签与 15 秒重试；控制连接窗口 10 分钟，按 4 分钟续期并对瞬时故障指数退避。
+const workerTicketMs = 2 * 60_000;
+const workerTicketRetryMs = 15_000;
+const controlAuthMs = 4 * 60_000;
+const controlAuthRetryBaseMs = 20_000;
+const controlAuthRetryMaxMs = 80_000;
 const accountCheckMs = 30_000;
 const ticketWaitMs = 10_000;
 const workerWaitMs = 8_000;
 let state: State | undefined;
+let authBlockedSnapshotKey = "";
+
+function snapshotKey(snapshot: desktopAccount.DesktopAccountSnapshot): string {
+  return `${snapshot.issuer}\n${snapshot.userId}\n${snapshot.tenant}\n${snapshot.sid}\n${snapshot.epoch}`;
+}
 
 export type RelayConnectedClient = {
   id: string;
@@ -644,9 +653,11 @@ async function connectWorker(current: State) {
   const link = createLink(new WebSocket(url, { headers: { Authorization: `Bearer ${ticket}` } } as unknown as string[]));
   current.worker = link;
   let retryAuthTimer: ReturnType<typeof setTimeout> | undefined;
+  let renewingTicket = false;
   const renewWorkerTicket = () => {
     clearTimeout(retryAuthTimer);
-    if (link.closed || current.worker !== link) return;
+    if (renewingTicket || link.closed || current.worker !== link) return;
+    renewingTicket = true;
     void requestTicket(current)
       .then(fresh => {
         if (!link.closed && current.worker === link) {
@@ -657,7 +668,10 @@ async function connectWorker(current: State) {
       .catch(cause => {
         if (link.closed || current.worker !== link) return;
         current.workerError = cause instanceof Error ? cause.message : "接力票据续期失败";
-        retryAuthTimer = setTimeout(renewWorkerTicket, authRetryMs);
+        retryAuthTimer = setTimeout(renewWorkerTicket, workerTicketRetryMs);
+      })
+      .finally(() => {
+        renewingTicket = false;
       });
   };
   const timers = [
@@ -669,7 +683,7 @@ async function connectWorker(current: State) {
       }
       ping(link);
     }, pingMs),
-    setInterval(renewWorkerTicket, authMs),
+    setInterval(renewWorkerTicket, workerTicketMs),
   ];
   const handleClose = (code: number) => {
     if (link.closed) return;
@@ -701,26 +715,59 @@ async function connectWorker(current: State) {
 }
 
 // 一次控制连接：注册后保持心跳，定期用最新令牌核验；账号变化、心跳超时或断开时立即返回，由外层重连。
-async function connect(current: State, tenant: TenantId, userId: string) {
-  const { token } = await desktopAccount.workbenchAccessToken(tenant);
+async function connect(current: State, tenant: TenantId, userId: string): Promise<{
+  code: number;
+  token: string;
+  snapshot: desktopAccount.DesktopAccountSnapshot;
+}> {
+  const { token, snapshot } = await desktopAccount.workbenchAccessToken(tenant);
+  if (!isCurrent(current) || snapshot.userId !== userId || snapshot.tenant !== tenant) {
+    return { code: 1000, token, snapshot };
+  }
+  await desktopAccount.assertAccountSnapshot(snapshot);
+  if (!isCurrent(current)) return { code: 1000, token, snapshot };
   const url = new URL("/api/cloud/relay/agent", desktopAccount.workbenchOrigin());
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const link = createLink(new WebSocket(url));
   current.control = link;
-  return new Promise<number>(resolve => {
+  let activeToken = token;
+  return new Promise(resolve => {
     let retryAuthTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshingAuth = false;
+    let retryFailures = 0;
     const refreshControlAuth = () => {
       clearTimeout(retryAuthTimer);
-      if (link.closed || current.control !== link) return;
+      if (refreshingAuth || link.closed || current.control !== link) return;
+      refreshingAuth = true;
       void desktopAccount.workbenchAccessToken(tenant)
         .then(fresh => {
+          if (!desktopAccount.sameAccountSnapshot(snapshot, fresh.snapshot)) {
+            closeLink(link, 1000);
+            return;
+          }
+          retryFailures = 0;
+          activeToken = fresh.token;
           if (!link.closed && current.control === link) {
             sendJson(link, { t: "auth", token: fresh.token });
           }
         })
-        .catch(() => {
+        .catch(err => {
           if (link.closed || current.control !== link) return;
-          retryAuthTimer = setTimeout(refreshControlAuth, authRetryMs);
+          const status = (err as { status?: number })?.status;
+          if (status === 401 || status === 403 || status === 409) {
+            if (status === 401 || status === 403) {
+              authBlockedSnapshotKey = snapshotKey(snapshot);
+              current.error = err instanceof Error ? err.message : "接力登录凭据已失效，请重新登录";
+            }
+            closeLink(link, 4401);
+            return;
+          }
+          const retryDelay = Math.min(controlAuthRetryMaxMs, controlAuthRetryBaseMs * 2 ** retryFailures);
+          retryFailures = Math.min(retryFailures + 1, 4);
+          retryAuthTimer = setTimeout(refreshControlAuth, retryDelay);
+        })
+        .finally(() => {
+          refreshingAuth = false;
         });
     };
     const timers = [
@@ -745,10 +792,10 @@ async function connect(current: State, tenant: TenantId, userId: string) {
           }
         }
       }, pingMs),
-      setInterval(refreshControlAuth, authMs),
+      setInterval(refreshControlAuth, controlAuthMs),
       setInterval(() => {
         if (!isCurrent(current)) return closeLink(link, 1000);
-        void desktopAccount.me().then(account => { if (account.id !== userId) closeLink(link, 1000); }, () => closeLink(link, 1000));
+        void desktopAccount.assertAccountSnapshot(snapshot).catch(() => closeLink(link, 1000));
       }, accountCheckMs),
     ];
     const handleClose = (code: number) => {
@@ -765,7 +812,7 @@ async function connect(current: State, tenant: TenantId, userId: string) {
         // 控制链接是票据与开关的来源，断开后 Worker 数据链接一并断开，重连后再按链路恢复。
         closeLink(current.worker);
       }
-      resolve(code);
+      resolve({ code, token: activeToken, snapshot });
     };
     link.closeNow = (code = 1000) => handleClose(code);
     link.socket.onopen = () => {
@@ -821,6 +868,7 @@ function ensureAccountChangeListener() {
   if (accountListenerRegistered) return;
   accountListenerRegistered = true;
   desktopAccount.onAccountChange(() => {
+    authBlockedSnapshotKey = "";
     if (!state?.running) return;
     closeLink(state.control);
     state.wake?.();
@@ -830,34 +878,71 @@ function ensureAccountChangeListener() {
 async function connectLoop(current: State) {
   let delay = 2000;
   let replacedCount = 0;
+  let consecutiveAuthRejectKey = "";
+  let consecutiveAuthRejects = 0;
   while (isCurrent(current)) {
-    const account = await desktopAccount.me().catch(() => null);
-    if (!account?.tenant) {
+    const accountState = await desktopAccount.currentAccountWithSnapshot().catch(() => null);
+    if (!accountState?.signedIn || !accountState.tenant || !accountState.user || !accountState.snapshot) {
       current.error = "未登录账号";
+      consecutiveAuthRejectKey = "";
+      consecutiveAuthRejects = 0;
       await waitLoop(current, 10_000);
       continue;
     }
+    const currentKey = snapshotKey(accountState.snapshot);
+    if (consecutiveAuthRejectKey !== currentKey) {
+      consecutiveAuthRejectKey = currentKey;
+      consecutiveAuthRejects = 0;
+    }
+    if (authBlockedSnapshotKey) {
+      if (authBlockedSnapshotKey === currentKey) {
+        await waitLoop(current, 60_000);
+        continue;
+      }
+      authBlockedSnapshotKey = "";
+    }
     const startedAt = Date.now();
-    const code = await connect(current, account.tenant, account.id).catch(cause => {
+    const outcome = await connect(current, accountState.tenant, accountState.user.id).catch(cause => {
+      const status = (cause as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        authBlockedSnapshotKey = currentKey;
+      }
       current.error = cause instanceof Error ? cause.message : "接力服务暂时不可用";
-      return 0;
+      return { code: 0, token: "", snapshot: accountState.snapshot! };
     });
+    const { code, token: usedToken, snapshot: connectedSnapshot } = outcome;
     if (!isCurrent(current)) return;
     if (Date.now() - startedAt > 30_000) {
       delay = 2000;
       replacedCount = 0;
+      consecutiveAuthRejects = 0;
     }
-    let authRejected = false;
-    if (code === 4401) {
-      // 4401 可能是休眠/切网导致服务端 10 分钟认证窗口到期，先作废缓存令牌并尝试获取新令牌；仅当真实 401/403 拒绝时才进入长退避。
-      await desktopAccount.invalidateWorkbenchAccessToken();
-      authRejected = await desktopAccount.workbenchAccessToken(account.tenant).then(
-        () => false,
-        err => {
-          const status = (err as { status?: number })?.status;
-          return status === 401 || status === 403;
-        },
-      );
+    let authRejected = authBlockedSnapshotKey === currentKey;
+    if (code === 4401 && !authRejected) {
+      const latestState = await desktopAccount.currentAccountWithSnapshot().catch(() => null);
+      if (latestState?.snapshot && desktopAccount.sameAccountSnapshot(connectedSnapshot, latestState.snapshot)) {
+        consecutiveAuthRejects += 1;
+        if (usedToken) await desktopAccount.invalidateWorkbenchAccessToken(usedToken);
+        if (consecutiveAuthRejects >= 2) {
+          authBlockedSnapshotKey = currentKey;
+          authRejected = true;
+          current.error = "接力服务拒绝了当前账号登录凭据，请重新登录后再试";
+        } else {
+          authRejected = await desktopAccount.workbenchAccessToken(accountState.tenant).then(
+            fresh => {
+              if (!desktopAccount.sameAccountSnapshot(connectedSnapshot, fresh.snapshot)) return false;
+              return false;
+            },
+            err => {
+              const status = (err as { status?: number })?.status;
+              if (status === 401 || status === 403) {
+                authBlockedSnapshotKey = currentKey;
+              }
+              return status === 401 || status === 403;
+            },
+          );
+        }
+      }
       if (authRejected && !current.error) current.error = "登录已失效，请重新登录";
     }
     if (code === 4000) {

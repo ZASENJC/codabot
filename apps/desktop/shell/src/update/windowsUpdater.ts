@@ -46,6 +46,7 @@ export default function createWindowsUpdater(resourcesDirectory: string, lifecyc
   let pendingQuitApproval: unknown;
   let observedResult = "";
   let installError = "";
+  let skipPatchHash = "";
   let updateProgress: updateSnapshot["updateProgress"];
   let state = { version: "", hash: "", error: "", updateAvailable: false, updateReady: false };
 
@@ -193,10 +194,27 @@ export default function createWindowsUpdater(resourcesDirectory: string, lifecyc
   }
 
   async function readArchiveInfo(path: string): Promise<versionInfo> {
-    const { stdout } = await execFileAsync(tarExecutable, ["-xOf", path, `${localInfo.name}/Resources/version.json`], { windowsHide: true, timeout: 60000, maxBuffer: 65536 });
-    const info = JSON.parse(stdout);
+    if (!regularFile(tarExecutable)) {
+      throw Object.assign(new Error(t`缺少系统归档组件，请下载完整安装包更新`), { status: 409, localFailure: true });
+    }
+    let stdout: string;
+    try {
+      ({ stdout } = await execFileAsync(tarExecutable, ["-xOf", path, `${localInfo.name}/Resources/version.json`], { windowsHide: true, timeout: 60000, maxBuffer: 65536 }));
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+      if (typeof code === "string" && ["ENOENT", "EACCES", "EPERM", "ENOSPC", "EROFS"].includes(code)) throw cause;
+      throw Object.assign(new Error(t`读取更新包元数据失败`), { status: 502, cause });
+    }
+    let info: versionInfo;
+    try {
+      info = JSON.parse(stdout) as versionInfo;
+    } catch (cause) {
+      throw Object.assign(new Error(t`更新包元数据损坏`), { status: 502, cause });
+    }
     if (!info || info.identifier !== localInfo.identifier || info.channel !== localInfo.channel || typeof info.hash !== "string" || !hashPattern.test(info.hash)
-      || typeof info.version !== "string" || !versionPattern.test(info.version)) throw new Error(t`更新包安装标识不匹配`);
+      || typeof info.version !== "string" || !versionPattern.test(info.version)) {
+      throw Object.assign(new Error(t`更新包安装标识不匹配`), { status: 409 });
+    }
     return info;
   }
 
@@ -204,19 +222,42 @@ export default function createWindowsUpdater(resourcesDirectory: string, lifecyc
     const signal = AbortSignal.timeout(15 * 60_000);
     const progress: NonNullable<updateSnapshot["updateProgress"]> = { phase: "downloading", received: 0 };
     updateProgress = progress;
-    const response = await fetch(artifactUrl(fileName), { signal });
-    if (!response.ok) throw new Error(t`下载更新失败：HTTP ${response.status}`);
-    if (!response.body) throw new Error(t`下载更新失败：响应为空`);
+    let response: Response;
+    try {
+      response = await fetch(artifactUrl(fileName), { signal });
+    } catch (cause) {
+      throw Object.assign(new Error(t`下载更新连接失败`), { status: 503, cause });
+    }
+    if (!response.ok) {
+      throw Object.assign(new Error(t`下载更新失败：HTTP ${response.status}`), {
+        status: response.status >= 500 ? 503 : 502,
+      });
+    }
+    if (!response.body) {
+      throw Object.assign(new Error(t`下载更新失败：响应为空`), { status: 502 });
+    }
     const contentLength = response.headers.get("content-length");
     const contentEncoding = response.headers.get("content-encoding");
     const total = Number(contentLength);
     if ((!contentEncoding || contentEncoding === "identity") && contentLength && /^\d+$/.test(contentLength) && Number.isSafeInteger(total) && total > 0) progress.total = total;
-    await pipeline(Readable.from(response.body), new Transform({
+    const writeStream = createWriteStream(path, { flags: "wx", signal });
+    let writeError: unknown;
+    writeStream.once("error", err => { writeError = err; });
+    try {
+      await pipeline(Readable.from(response.body), new Transform({
       transform(chunk: Buffer, encoding, callback) {
         progress.received += chunk.byteLength;
         callback(null, chunk);
       },
-    }), createWriteStream(path, { flags: "wx", signal }), { signal });
+      }), writeStream, { signal });
+    } catch (cause) {
+      const localErr = writeError ?? cause;
+      const code = (localErr as NodeJS.ErrnoException | undefined)?.code;
+      if (typeof code === "string" && ["ENOENT", "ENOTDIR", "EEXIST", "ENOTEMPTY", "EACCES", "EPERM", "EISDIR", "ENOSPC", "EROFS"].includes(code)) {
+        throw localErr;
+      }
+      throw Object.assign(new Error(t`下载更新传输中断`), { status: 503, cause });
+    }
     progress.phase = "preparing";
   }
 
@@ -240,31 +281,45 @@ export default function createWindowsUpdater(resourcesDirectory: string, lifecyc
       let archivePath = join(extractionDirectory, `${localInfo.hash}.tar`);
       let currentHash = localInfo.hash;
       let usedPatch = false;
-      try {
-        if (!regularFile(archivePath)) throw new Error(t`缺少旧版本更新缓存`);
-        const visited = new Set([currentHash]);
-        // ACT: 最多追溯 8 跳；更老的安装直接使用全量包，避免无限补丁链。
-        for (let count = 0; currentHash !== target.hash && count < 8; count++) {
-          const patchPath = temporaryFile(".patch");
-          await download(`${localInfo.channel}-win-x64-${currentHash}.patch`, patchPath);
-          const outputPath = temporaryFile(".tar");
-          await execFileAsync(join(installDirectory, "app/bin/bspatch.exe"), [archivePath, outputPath, patchPath], { windowsHide: true, timeout: 10 * 60_000 });
-          const info = await readArchiveInfo(outputPath);
-          if (visited.has(info.hash)) throw new Error(t`更新补丁链重复`);
-          visited.add(info.hash);
-          currentHash = info.hash;
-          archivePath = outputPath;
-        }
-        usedPatch = currentHash === target.hash;
-      } catch (error) { console.warn("增量更新不可用，改用完整更新包：", error instanceof Error ? error.message : error); }
+      if (skipPatchHash !== target.hash) {
+        try {
+          if (!regularFile(archivePath)) throw new Error(t`缺少旧版本更新缓存`);
+          const visited = new Set([currentHash]);
+          // ACT: 最多追溯 8 跳；更老的安装直接使用全量包，避免无限补丁链。
+          for (let count = 0; currentHash !== target.hash && count < 8; count++) {
+            const patchPath = temporaryFile(".patch");
+            await download(`${localInfo.channel}-win-x64-${currentHash}.patch`, patchPath);
+            const outputPath = temporaryFile(".tar");
+            await execFileAsync(join(installDirectory, "app/bin/bspatch.exe"), [archivePath, outputPath, patchPath], { windowsHide: true, timeout: 10 * 60_000 });
+            const info = await readArchiveInfo(outputPath);
+            if (visited.has(info.hash)) throw new Error(t`更新补丁链重复`);
+            visited.add(info.hash);
+            currentHash = info.hash;
+            archivePath = outputPath;
+          }
+          usedPatch = currentHash === target.hash;
+        } catch (error) { console.warn("增量更新不可用，改用完整更新包：", error instanceof Error ? error.message : error); }
+      }
       if (!usedPatch) {
         const compressedPath = temporaryFile(".tar.zst");
         await download(target.artifact.file, compressedPath);
         archivePath = temporaryFile(".tar");
-        await execFileAsync(join(installDirectory, "app/bin/zig-zstd.exe"), ["decompress", "-i", compressedPath, "-o", archivePath, "--no-timing"], { windowsHide: true, timeout: 10 * 60_000 });
+        const zstdPath = join(installDirectory, "app/bin/zig-zstd.exe");
+        if (!regularFile(zstdPath)) {
+          throw Object.assign(new Error(t`缺少更新解压组件，请下载完整安装包更新`), { status: 409, localFailure: true });
+        }
+        try {
+          await execFileAsync(zstdPath, ["decompress", "-i", compressedPath, "-o", archivePath, "--no-timing"], { windowsHide: true, timeout: 10 * 60_000 });
+        } catch (cause) {
+          const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+          if (typeof code === "string" && ["ENOENT", "EACCES", "EPERM", "ENOSPC", "EROFS"].includes(code)) throw cause;
+          throw Object.assign(new Error(t`解压更新包失败`), { status: 502, cause });
+        }
       }
       const archiveInfo = await readArchiveInfo(archivePath);
-      if (archiveInfo.hash !== target.hash || archiveInfo.version !== target.version) throw new Error(t`更新包版本与清单不一致`);
+      if (archiveInfo.hash !== target.hash || archiveInfo.version !== target.version) {
+        throw Object.assign(new Error(t`更新包版本与清单不一致`), { status: 409 });
+      }
       const digest = createHash("sha256");
       for await (const chunk of file(archivePath).stream()) digest.update(chunk);
       const prepared: preparedUpdate = { hash: target.hash, version: target.version, archiveSha256: digest.digest("hex") };
@@ -377,13 +432,26 @@ export default function createWindowsUpdater(resourcesDirectory: string, lifecyc
 
   async function verifyPrepared(tarSha256: string) {
     const prepared = readPrepared();
-    if (!prepared || !manifest || prepared.hash !== manifest.hash || prepared.version !== manifest.version) throw new Error(t`请先下载当前版本的更新包`);
+    if (!prepared || !manifest || prepared.hash !== manifest.hash || prepared.version !== manifest.version) {
+      throw Object.assign(new Error(t`请先下载当前版本的更新包`), { status: 400 });
+    }
     // ACT: archiveSha256 下载时由实际 tar 计算，更新助手换包前还会按它重新校验，这里只核对它与签名一致。
-    if (prepared.archiveSha256 === tarSha256) return;
-    removeUpdateFile(preparedPath);
-    removeUpdateFile(join(extractionDirectory, `${prepared.hash}.tar`));
+    if (prepared.archiveSha256 === tarSha256) {
+      if (skipPatchHash === prepared.hash) skipPatchHash = "";
+      return;
+    }
+    const archivePath = join(extractionDirectory, `${prepared.hash}.tar`);
     state.updateReady = false;
-    throw new Error(t`更新包与签名不一致，已丢弃，请重新下载`);
+    skipPatchHash = prepared.hash;
+    rmSync(preparedPath, { force: true });
+    rmSync(archivePath, { force: true });
+    if (existsSync(preparedPath) || existsSync(archivePath)) {
+      throw Object.assign(new Error(t`无法清理损坏的更新包缓存，请检查目录权限后重试`), { status: 409, localFailure: true });
+    }
+    throw Object.assign(new Error(t`更新包与签名不一致，已丢弃，请重新下载`), {
+      status: 409,
+      code: "UPDATE_ARCHIVE_MISMATCH",
+    });
   }
 
   return { getLocalInfo, updateInfo: () => ({ ...state, installError, updateProgress }), checkForUpdate, downloadUpdate, applyUpdate, verifyPrepared };

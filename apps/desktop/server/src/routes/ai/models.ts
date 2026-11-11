@@ -9,5 +9,10 @@ const schema = z.strictObject({ siteId: z.enum(["coda", "siteA", "siteB"]).optio
 export default Router().get("/", validateFields(schema.shape, "query"), async (req, res) => {
   u.desktopAccount.guard(req);
   const siteId = u.mobileLink.isMobileLinkRequest(req) || u.mobileLink.isCloudRelayRequest(req) ? undefined : schema.parse(req.query).siteId;
-  res.json(success(await u.desktopAi.listDesktopAiModels(siteId)));
+  const { models, gatewayUnavailable } = await u.desktopAi.listDesktopAiModelsForRoute(siteId);
+  res.set("Cache-Control", "no-store");
+  if (gatewayUnavailable) {
+    res.set("x-coda-gateway-models", "unavailable");
+  }
+  res.json(success(models));
 });

@@ -183,7 +183,8 @@ function outboundFetch(origin: string): typeof fetch {
     fetcher = createSafeOutboundFetch([origin], 2 * 1024 * 1024, {
       forbiddenStatus: 503,
       forbiddenMessage: serviceUnavailableMessage,
-      timeoutMs: 15000,
+      timeoutMs: 30000,
+      connectTimeoutMs: 4000,
       allowFakeIp: true,
     });
     safeFetchers.set(origin, fetcher);
@@ -723,6 +724,8 @@ async function rotateRefreshForAudience({
   const preservedTokens: StoredAccount["accessTokens"] = { ...account.accessTokens };
   delete preservedTokens[audience];
   account.accessTokens = { ...preservedTokens };
+  // 发送前先移除可轮换的旧刷新令牌（仅保留 revocationToken 供退出清理），避免进程异常退出或响应断流后重放已消费令牌触发会话级撤销。
+  delete account.refreshToken;
   account.revocationToken = refreshToken;
   await store.save(state);
 
@@ -734,6 +737,7 @@ async function rotateRefreshForAudience({
     });
   } catch (error) {
     const status = (error as { status?: number })?.status;
+    const notDispatched = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
     if (
       audience === "codaWorkbench" &&
       status === 403 &&
@@ -743,13 +747,17 @@ async function rotateRefreshForAudience({
       account.refreshToken = refreshToken;
       account.accessTokens = { ...preservedTokens };
       delete account.revocationToken;
-      await store.save(state).catch(() => {});
+      await store.save(state);
       throw normalizeClientError(error, "当前账号暂不支持获取工作台令牌");
     }
     if (!isPermanentRefreshFailure(error)) {
-      account.refreshToken = refreshToken;
+      // 仅当请求确认尚未发往上游（或上游在消费令牌前返回 429 限流）时，旧刷新令牌才保证未被消费、可安全恢复。
+      if (notDispatched || status === 429) {
+        account.refreshToken = refreshToken;
+        delete account.revocationToken;
+      }
       account.accessTokens = { ...preservedTokens };
-      await store.save(state).catch(() => {});
+      await store.save(state);
       throw normalizeClientError(error, serviceUnavailableMessage);
     }
     refreshBlockedIssuers.add(issuer);
@@ -759,9 +767,8 @@ async function rotateRefreshForAudience({
 
   const nextRefreshToken = tokenResponse.refresh_token;
   if (!nextRefreshToken || !refreshTokenValueSchema.safeParse(nextRefreshToken).success) {
-    account.refreshToken = refreshToken;
     account.accessTokens = { ...preservedTokens };
-    await store.save(state).catch(() => {});
+    await store.save(state);
     throw serviceUnavailable();
   }
 
@@ -1335,14 +1342,20 @@ const sitesListResponseSchema = z.object({
   data: z.array(siteEntrySchema).length(3),
 });
 
+const defaultSsoSites: DesktopSiteEntry[] = [
+  { id: "coda", label: "Coda Bot 账号", available: true },
+  { id: "siteA", label: "AITREEZ", available: true },
+  { id: "siteB", label: "🍑Code", available: true },
+];
 const ssoSitesTtlMs = 60_000;
+const ssoSitesFailureCooldownMs = 15_000;
+const ssoSitesColdWaitMs = 3_500;
 const ssoSitesCache = new Map<string, { sites: DesktopSiteEntry[]; expiresAt: number }>();
+const ssoSitesInflight = new Map<string, Promise<DesktopSiteEntry[]>>();
+const ssoSitesCooldownUntil = new Map<string, number>();
 
 async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
   const cached = ssoSitesCache.get(origin);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.sites;
-  }
   let response: Response;
   let text: string;
   try {
@@ -1357,10 +1370,12 @@ async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
     });
     text = await readResponseTextLimited(response);
   } catch (error) {
+    ssoSitesCooldownUntil.set(origin, Date.now() + ssoSitesFailureCooldownMs);
     if (cached) return cached.sites;
     throw serviceUnavailable(error);
   }
   if (!response.ok) {
+    ssoSitesCooldownUntil.set(origin, Date.now() + ssoSitesFailureCooldownMs);
     if (cached) return cached.sites;
     if (response.status >= 500) throw serviceUnavailable();
     throw Object.assign(new Error("获取账号站点列表失败"), { status: response.status });
@@ -1369,16 +1384,19 @@ async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
   try {
     json = JSON.parse(text);
   } catch (error) {
+    ssoSitesCooldownUntil.set(origin, Date.now() + ssoSitesFailureCooldownMs);
     if (cached) return cached.sites;
     throw serviceUnavailable(error);
   }
   const parsed = sitesListResponseSchema.safeParse(json);
   if (!parsed.success) {
+    ssoSitesCooldownUntil.set(origin, Date.now() + ssoSitesFailureCooldownMs);
     if (cached) return cached.sites;
     throw serviceUnavailable();
   }
   const ids = new Set(parsed.data.data.map(item => item.id));
   if (ids.size !== 3 || !ids.has("coda") || !ids.has("siteA") || !ids.has("siteB")) {
+    ssoSitesCooldownUntil.set(origin, Date.now() + ssoSitesFailureCooldownMs);
     if (cached) return cached.sites;
     throw serviceUnavailable();
   }
@@ -1388,44 +1406,83 @@ async function fetchSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
     available: item.available,
     ...(item.options !== undefined ? { options: item.options } : {}),
   }));
+  ssoSitesCooldownUntil.delete(origin);
   ssoSitesCache.set(origin, { sites, expiresAt: Date.now() + ssoSitesTtlMs });
   return sites;
+}
+
+function refreshSsoSitesSingleflight(origin: string): Promise<DesktopSiteEntry[]> {
+  let inflight = ssoSitesInflight.get(origin);
+  if (!inflight) {
+    inflight = fetchSsoSites(origin).finally(() => {
+      if (ssoSitesInflight.get(origin) === inflight) ssoSitesInflight.delete(origin);
+    });
+    ssoSitesInflight.set(origin, inflight);
+  }
+  return inflight;
+}
+
+// 公共站点列表不进入账号串行队列：命中缓存立即返回（过期时后台单飞刷新），首次冷启动限时等待并回退固定三站点，不因远端抖动使本机状态接口 503。
+async function resolveSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
+  const now = Date.now();
+  const cached = ssoSitesCache.get(origin);
+  if (cached) {
+    if (cached.expiresAt <= now && (ssoSitesCooldownUntil.get(origin) ?? 0) <= now) {
+      void refreshSsoSitesSingleflight(origin).catch(() => {});
+    }
+    return cached.sites;
+  }
+  if ((ssoSitesCooldownUntil.get(origin) ?? 0) > now) {
+    return defaultSsoSites;
+  }
+  const task = refreshSsoSitesSingleflight(origin);
+  void task.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<DesktopSiteEntry[]>(resolveFallback => {
+        timer = setTimeout(() => resolveFallback(ssoSitesCache.get(origin)?.sites ?? defaultSsoSites), ssoSitesColdWaitMs);
+      }),
+    ]);
+  } catch {
+    return ssoSitesCache.get(origin)?.sites ?? defaultSsoSites;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export async function status(_tenantHint?: TenantId) {
   if (inflightExchanges.size > 0) {
     await Promise.allSettled([...inflightExchanges]);
   }
-  return serial(async ({ origin, issuer, store }) => {
-    if (activePending && activePending.issuer === issuer && !activePending.consumed && activePending.expiresAt <= Date.now()) {
-      closePendingSession(activePending);
-    }
-    const refreshedState = await store.read();
-    const account = refreshedState.account;
-    const sites = await fetchSsoSites(origin).catch(error => {
-      if (account) {
-        return [
-          { id: "coda" as const, label: "Coda Bot 账号", available: true },
-          { id: "siteA" as const, label: "AITREEZ", available: true },
-          { id: "siteB" as const, label: "🍑Code", available: true },
-        ];
+  const origin = ssoOrigin();
+  const [localSnapshot, sites] = await Promise.all([
+    serial(async ({ issuer, store }) => {
+      if (activePending && activePending.issuer === issuer && !activePending.consumed && activePending.expiresAt <= Date.now()) {
+        closePendingSession(activePending);
       }
-      throw error;
-    });
-    if (account && activePending && activePending.issuer === issuer) {
-      closePendingSession(activePending);
-    }
-    const user = account ? userFromAccount(account) : undefined;
-    return {
-      enabled: true,
-      origin,
-      sites,
-      signedIn: Boolean(account),
-      tenant: account?.tenant ?? null,
-      ...(user ? { user } : {}),
-      pending: account ? null : pendingView(activePending, issuer),
-    };
-  });
+      const refreshedState = await store.read();
+      const account = refreshedState.account;
+      if (account && activePending && activePending.issuer === issuer) {
+        closePendingSession(activePending);
+      }
+      const user = account ? userFromAccount(account) : undefined;
+      return {
+        signedIn: Boolean(account),
+        tenant: account?.tenant ?? null,
+        ...(user ? { user } : {}),
+        pending: account ? null : pendingView(activePending, issuer),
+      };
+    }),
+    resolveSsoSites(origin),
+  ]);
+  return {
+    enabled: true,
+    origin,
+    sites,
+    ...localSnapshot,
+  };
 }
 
 export async function start(tenantHint?: TenantId) {
@@ -1676,40 +1733,58 @@ export async function listGatewayModels(
   modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>>;
 }> {
   const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
-  const session = await siteSession(requiredTenant);
-  const cacheKey = [session.profile.issuer, session.userId, session.tenant, session.credentials.sessionId].join("\n");
+  const initialSession = await siteSession(requiredTenant);
+  const initialIdentity = {
+    issuer: initialSession.profile.issuer,
+    userId: initialSession.userId,
+    tenant: initialSession.tenant,
+    sid: initialSession.credentials.sessionId,
+  };
+  const cacheKey = [initialIdentity.issuer, initialIdentity.userId, initialIdentity.tenant, initialIdentity.sid].join("\n");
   const cached = gatewayModelsCache;
   if (cached?.key === cacheKey && cached.expires > Date.now()) {
     signal?.throwIfAborted();
-    return { session, modelIds: cached.modelIds, modelMetadata: cached.modelMetadata };
+    return { session: initialSession, modelIds: cached.modelIds, modelMetadata: cached.modelMetadata };
   }
   const origin = gatewayOrigin();
-  const issuer = session.profile.issuer;
-  const sid = session.credentials.sessionId;
-  const gatewayToken = session.credentials.accessToken;
-  const timeout = AbortSignal.timeout(15000);
-  const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-
-  let response: Response;
-  let text: string;
-  try {
-    response = await outboundFetch(origin)(`${origin}/v1/models`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${gatewayToken}`,
-        Accept: "application/json",
-        Origin: origin,
-      },
-      redirect: "error",
-      signal: effectiveSignal,
-    });
-    text = await readResponseTextLimited(response, gatewayModelsMaxBytes);
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason ?? error;
-    throw serviceUnavailable(error);
-  }
-
-  if (response.status === 401) {
+  let session = initialSession;
+  let response!: Response;
+  let text = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      const retrySession = await siteSession(requiredTenant);
+      if (
+        retrySession.profile.issuer !== initialIdentity.issuer ||
+        retrySession.userId !== initialIdentity.userId ||
+        retrySession.tenant !== initialIdentity.tenant ||
+        retrySession.credentials.sessionId !== initialIdentity.sid
+      ) {
+        throw unauthorized("登录状态已变更，请重试");
+      }
+      session = retrySession;
+    }
+    const issuer = session.profile.issuer;
+    const sid = session.credentials.sessionId;
+    const gatewayToken = session.credentials.accessToken;
+    const timeout = AbortSignal.timeout(20000);
+    const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      response = await outboundFetch(origin)(`${origin}/v1/models`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${gatewayToken}`,
+          Accept: "application/json",
+          Origin: origin,
+        },
+        redirect: "error",
+        signal: effectiveSignal,
+      });
+      text = await readResponseTextLimited(response, gatewayModelsMaxBytes);
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
+      throw serviceUnavailable(error);
+    }
+    if (response.status !== 401) break;
     await serial(async ({ issuer: currentIssuer, store }) => {
       if (currentIssuer !== issuer) return;
       const state = await store.read();
@@ -1721,7 +1796,9 @@ export async function listGatewayModels(
         await store.save(state);
       }
     });
-    throw unauthorized("登录凭证已过期，请重试");
+    if (attempt > 0) {
+      throw unauthorized("登录凭证已过期，请重试");
+    }
   }
 
   if (!response.ok) {
@@ -1752,9 +1829,10 @@ export async function listGatewayModels(
 
   const currentSession = await siteSession(requiredTenant);
   if (
-    currentSession.userId !== session.userId ||
-    currentSession.tenant !== session.tenant ||
-    currentSession.credentials.sessionId !== session.credentials.sessionId
+    currentSession.profile.issuer !== initialIdentity.issuer ||
+    currentSession.userId !== initialIdentity.userId ||
+    currentSession.tenant !== initialIdentity.tenant ||
+    currentSession.credentials.sessionId !== initialIdentity.sid
   ) {
     throw unauthorized("登录状态已变更，请重试");
   }
@@ -2007,8 +2085,8 @@ async function cloudCredentials(tenant: TenantId) {
 
 // 云端接力长连接注册与定期核验用的工作台访问令牌：只交给本机服务的中继连接，不进入页面。
 export async function workbenchAccessToken(tenant: TenantId) {
-  const { token, userId } = await cloudCredentials(tenant);
-  return { token, userId };
+  const { token, userId, issuer, tenant: boundTenant, sid, epoch } = await cloudCredentials(tenant);
+  return { token, userId, snapshot: { issuer, userId, tenant: boundTenant, sid, epoch } satisfies DesktopAccountSnapshot };
 }
 
 const rawRelayDeviceItemSchema = z.object({
@@ -2080,6 +2158,36 @@ export async function currentAccount(): Promise<{
       signedIn: true,
       tenant: account.tenant,
       user: userFromAccount(account),
+    };
+  });
+}
+
+export async function currentAccountWithSnapshot(): Promise<{
+  signedIn: boolean;
+  tenant: TenantId | null;
+  user?: DesktopAccountUser;
+  snapshot?: DesktopAccountSnapshot;
+}> {
+  if (inflightExchanges.size > 0) {
+    await Promise.allSettled([...inflightExchanges]);
+  }
+  return serial(async ({ issuer, store, epoch }) => {
+    const state = await store.read();
+    const account = state.account;
+    if (!account) {
+      return { signedIn: false, tenant: null };
+    }
+    return {
+      signedIn: true,
+      tenant: account.tenant,
+      user: userFromAccount(account),
+      snapshot: {
+        issuer,
+        userId: account.userId,
+        tenant: account.tenant,
+        sid: account.sid,
+        epoch,
+      },
     };
   });
 }

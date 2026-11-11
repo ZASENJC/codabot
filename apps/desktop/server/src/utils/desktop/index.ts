@@ -125,29 +125,86 @@ async function assertUpdateVersion(updater: DesktopRuntime["updater"], state: De
   const local = await updater.getLocalInfo();
   if (compareVersions(version, local.version) >= 0) return;
   state.checkedSource = undefined;
-  throw new Error(`更新源版本 ${version} 早于当前版本 ${local.version}，已阻止降级`);
+  throw Object.assign(new Error(`更新源版本 ${version} 早于当前版本 ${local.version}，已阻止降级`), { status: 409 });
 }
 
 // 检查一个源：SDK 读取清单后，有更新时还必须取得同一版本的有效签名。
 async function checkSource(updater: DesktopRuntime["updater"], state: DesktopState, url: string) {
   const result = await withUpdateSource(updater, url, () => updater.checkForUpdate());
-  if (result.error) throw new Error(result.error);
+  if (result.error) throw classifySdkError(result.error);
   await assertUpdateVersion(updater, state);
   const update = updater.updateInfo();
-  if (update?.error) throw new Error(update.error);
+  if (update?.error) throw classifySdkError(update.error);
   return update?.updateAvailable ? fetchVerifiedRelease(url, await updater.getLocalInfo(), update) : undefined;
 }
 
 // 核对已下载的待安装包与签名中的 tarSha256；不一致时检查结果失效，需重新检查。
 async function verifyPreparedRelease(updater: DesktopRuntime["updater"], state: DesktopState, release: verifiedRelease) {
   const update = updater.updateInfo();
-  if (update?.version !== release.version || update.hash !== release.hash) throw new Error("更新包与已验证的签名不一致，请重新检查更新。");
+  if (update?.version !== release.version || update.hash !== release.hash) {
+    throw Object.assign(new Error("更新包与已验证的签名不一致，请重新检查更新。"), { status: 409 });
+  }
   try {
     await updater.verifyPrepared!(release.tarSha256);
   } catch (error) {
     state.checkedSource = undefined;
     throw error;
   }
+}
+
+const localFileErrorCodes = new Set(["ENOENT", "ENOTDIR", "EEXIST", "ENOTEMPTY", "EACCES", "EPERM", "EISDIR", "ENOSPC", "EROFS"]);
+const sdkLocalErrorPattern = /\b(?:ENOENT|ENOTDIR|EEXIST|ENOTEMPTY|EACCES|EPERM|EISDIR|ENOSPC|EROFS)\b|(?:zig-zstd|bspatch) executable is missing|Failed to write update file|Refusing to replace (?:unsafe update state|an existing patch output)|桌面安装标识无效|更新缓存目录/i;
+const sdkConflictPattern = /早于当前版本|已阻止降级|不匹配当前应用|Invalid update manifest/i;
+const sdkCorruptPattern = /update\.json is not valid JSON|Decompressed update archive is empty|Truncated update archive|Invalid TAR|Decompressed update archive is missing/i;
+
+function classifySdkError(message: string): Error {
+  if (sdkLocalErrorPattern.test(message)) {
+    return Object.assign(new Error(message), { status: 409, localFailure: true });
+  }
+  if (sdkConflictPattern.test(message)) {
+    return Object.assign(new Error(message), { status: 409 });
+  }
+  if (sdkCorruptPattern.test(message)) {
+    return Object.assign(new Error(message), { status: 502 });
+  }
+  return Object.assign(new Error(message), { status: 503 });
+}
+
+function isImmediateUpdateFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError || error instanceof RangeError) {
+    return true;
+  }
+  const candidate = error as { status?: unknown; code?: unknown; localFailure?: unknown };
+  if (candidate.localFailure === true) return true;
+  if (typeof candidate.code === "string" && localFileErrorCodes.has(candidate.code)) return true;
+  return false;
+}
+
+function buildAggregatedUpdateError(failures: { message: string; cause: unknown }[]) {
+  const last = failures.at(-1)?.cause;
+  const statuses = failures
+    .map(item => (item.cause as { status?: number } | undefined)?.status)
+    .filter((value): value is number => typeof value === "number");
+  if (statuses.length === 0) {
+    return last instanceof Error ? last : new Error(failures.map(item => item.message).join("；"));
+  }
+  const status = statuses.length > 0 && statuses.every(code => code === 400)
+    ? 400
+    : statuses.includes(409)
+      ? 409
+      : statuses.includes(502)
+        ? 502
+        : 503;
+  const representativeCause = failures.find(item => (item.cause as { status?: number } | undefined)?.status === status)?.cause ?? last;
+  const code = (representativeCause as { code?: unknown } | undefined)?.code;
+  const message = status >= 500
+    ? "服务暂时不可用，请稍后再试"
+    : failures.map(item => item.message).join("；");
+  return Object.assign(
+    new Error(message, representativeCause !== undefined ? { cause: representativeCause } : undefined),
+    { status, ...(typeof code === "string" ? { code } : {}) },
+  );
 }
 
 function getDesktopState(req: Request): DesktopState {
@@ -261,32 +318,53 @@ export async function downloadDesktopUpdate(req: Request): Promise<void> {
     });
     // ACT: SDK 每次操作只认一个目录；换源时重新检查并整次重新下载，不混用不同源的文件。
     const urls = [target.baseUrl, ...source.urls.filter(url => url !== target.baseUrl)];
-    const errors: string[] = [];
+    const failures: { message: string; cause: unknown }[] = [];
     for (const url of urls) {
       try {
-        if (url !== target.baseUrl) {
-          const release = await checkSource(updater, state, url);
-          if (release?.version !== target.version || release.hash !== target.hash || release.tarSha256 !== target.tarSha256) {
-            throw new Error("该源的更新与已检查的版本不一致");
+        // 首次归档校验不一致并成功清理坏缓存后，在同源锁定同一目标版本自动重下一次（绕过可能失配的补丁链改走完整包）。
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (url !== target.baseUrl || attempt > 0) {
+            const release = await checkSource(updater, state, url);
+            if (release?.version !== target.version || release.hash !== target.hash || release.tarSha256 !== target.tarSha256) {
+              throw Object.assign(new Error(url === target.baseUrl ? "更新源版本已变化，请重新检查更新" : "该源的更新与已检查的版本不一致"), { status: 409 });
+            }
+            state.release = release;
           }
-          state.release = release;
+          await withUpdateSource(updater, url, () => updater.downloadUpdate!());
+          const update = updater.updateInfo();
+          if (update?.error || !update?.updateReady) {
+            throw classifySdkError(update?.error || "更新包尚未准备完成，请重试。");
+          }
+          await assertUpdateVersion(updater, state);
+          try {
+            await verifyPreparedRelease(updater, state, state.release!);
+            state.checkedSource = source.key;
+            return;
+          } catch (verifyError) {
+            if (attempt === 0 && (verifyError as { code?: string })?.code === "UPDATE_ARCHIVE_MISMATCH") {
+              continue;
+            }
+            throw verifyError;
+          }
         }
-        await withUpdateSource(updater, url, () => updater.downloadUpdate!());
-        const update = updater.updateInfo();
-        if (update?.error || !update?.updateReady) throw new Error(update?.error || "更新包尚未准备完成，请重试。");
-        await assertUpdateVersion(updater, state);
-        await verifyPreparedRelease(updater, state, state.release!);
-        state.checkedSource = source.key;
-        return;
       } catch (error) {
-        errors.push(urls.length > 1 ? sourceError(url, error) : error instanceof Error ? error.message : String(error));
+        if (isImmediateUpdateFailure(error)) {
+          state.checkedSource = undefined;
+          state.updateError = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+        failures.push({
+          message: urls.length > 1 ? sourceError(url, error) : error instanceof Error ? error.message : String(error),
+          cause: error,
+        });
       }
     }
     // 尝试过其他源后，SDK 状态已不对应最初检查的源，需重新检查。
-    if (urls.length > 1) state.checkedSource = undefined;
-    throw new Error(errors.join("；"));
+    state.checkedSource = undefined;
+    state.updateError = failures.map(item => item.message).join("；");
+    throw buildAggregatedUpdateError(failures);
   } catch (error) {
-    state.updateError = error instanceof Error ? error.message : String(error);
+    if (!state.updateError) state.updateError = error instanceof Error ? error.message : String(error);
     throw error;
   } finally {
     state.downloadingUpdate = false;
@@ -318,13 +396,15 @@ export async function applyDesktopUpdate(req: Request): Promise<void> {
     await verifyPreparedRelease(updater, state, release);
     const local = await updater.getLocalInfo();
     const target = updater.updateInfo();
-    if (!target?.version || !target.hash) throw new Error("更新包缺少目标版本或构建号，请重新下载。");
+    if (!target?.version || !target.hash) {
+      throw Object.assign(new Error("更新包缺少目标版本或构建号，请重新下载。"), { status: 409 });
+    }
     attempt = { attemptId: crypto.randomUUID(), runtimeId: updateRuntimeId, channel: local.channel, targetVersion: target.version, targetHash: target.hash };
     // ACT: SDK 可能直接退出进程，必须在交接前写入 app 外的数据目录。
     conf.set("desktopUpdateAttempt", attempt);
     await withUpdateSource(updater, release.baseUrl, () => updater.applyUpdate!());
     const error = updater.updateInfo()?.error;
-    if (error) throw new Error(error);
+    if (error) throw Object.assign(new Error(error), { status: 409 });
     state.updateHandoffComplete = true;
     // ACT: 成功后宿主即将退出，保持互斥直到进程结束。
   } catch (error) {

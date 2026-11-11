@@ -148,6 +148,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref } from "vue";
+import axios from "axios";
 import { appMode } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { ElMessage } from "element-plus";
@@ -161,7 +162,7 @@ import qqCommunityQr from "@/assets/qqCommunity.png";
 import settings from "@/components/settings/index.vue";
 import accountPanel from "@/components/settings/panels/account.vue";
 import webAccount from "@/components/webAccount.vue";
-import { readAccount, readEntitlement, selectedSite, signOutAccount, type DesktopAccount } from "@/lib/cloudClient";
+import { isStaleAccountError, peekDesktopAccount, readAccount, readEntitlement, selectedSite, signOutAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { requireLogin } from "@/lib/webSession";
 import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
@@ -190,7 +191,7 @@ const docsUrl = "https://github.com/ZASENJC/codabot/tree/main/docs";
 const open = ref(false);
 const updateOpen = ref(false);
 const accountVisible = ref(false);
-const account = ref<DesktopAccount>({ enabled: false, signedIn: false });
+const account = ref<DesktopAccount>(peekDesktopAccount() ?? { enabled: false, signedIn: false });
 const entitlement = ref<SiteEntitlement>();
 const quotaLoading = ref(false);
 const signingOut = ref(false);
@@ -244,10 +245,29 @@ const quotaTitle = computed(() => [userName.value, quotaText.value].filter(Boole
 let accountRequest = 0;
 async function loadAccount() {
   const current = ++accountRequest;
-  const status = await readAccount(selectedSite()).catch((): DesktopAccount => ({ enabled: false, signedIn: false }));
-  if (current !== accountRequest) return;
-  account.value = status;
-  if (!status.signedIn) entitlement.value = undefined;
+  const snapshot = peekDesktopAccount();
+  if (!snapshot) {
+    account.value = { enabled: hostCapabilities.desktopAccount || isWeb, signedIn: false };
+    entitlement.value = undefined;
+  }
+  try {
+    const status = await readAccount(selectedSite());
+    if (current !== accountRequest) return;
+    account.value = status;
+    if (!status.signedIn) entitlement.value = undefined;
+  } catch (error) {
+    if (isStaleAccountError(error)) return;
+    if (current !== accountRequest) return;
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      account.value = { enabled: true, signedIn: false };
+      entitlement.value = undefined;
+      return;
+    }
+    const latestSnapshot = peekDesktopAccount();
+    if (latestSnapshot) {
+      account.value = latestSnapshot;
+    }
+  }
 }
 void loadAccount();
 
@@ -351,11 +371,31 @@ async function signOut() {
   }
 }
 
+function clearInvalidatedAccount() {
+  accountRequest += 1;
+  account.value = { enabled: hostCapabilities.desktopAccount || isWeb, signedIn: false };
+  entitlement.value = undefined;
+}
+
+function applyReplacedAccount() {
+  const latest = peekDesktopAccount();
+  if (!latest) return;
+  accountRequest += 1;
+  account.value = latest;
+  entitlement.value = undefined;
+}
+
 window.addEventListener("coda:cloud-site-changed", loadAccount);
 window.addEventListener("coda:account-authenticated", loadAccount);
+window.addEventListener("coda:account-scope-changed", loadAccount);
+window.addEventListener("coda:account-replaced", applyReplacedAccount);
+window.addEventListener("coda:account-invalidated", clearInvalidatedAccount);
 onBeforeUnmount(() => {
   window.removeEventListener("coda:cloud-site-changed", loadAccount);
   window.removeEventListener("coda:account-authenticated", loadAccount);
+  window.removeEventListener("coda:account-scope-changed", loadAccount);
+  window.removeEventListener("coda:account-replaced", applyReplacedAccount);
+  window.removeEventListener("coda:account-invalidated", clearInvalidatedAccount);
 });
 </script>
 

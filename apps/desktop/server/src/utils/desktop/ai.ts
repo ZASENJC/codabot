@@ -85,6 +85,29 @@ export async function listDesktopAiModels(siteId?: TenantId, signal?: AbortSigna
   return (await desktopTextCatalog(siteId, signal)).models;
 }
 
+// 页面目录接口专用：区分未登录（401）、跨租户拒绝（403）与网关瞬时故障（5xx/超时），避免网络抖动返回 200 空列表冲掉已有账号模型。
+export async function listDesktopAiModelsForRoute(
+  siteId?: TenantId,
+  signal?: AbortSignal,
+): Promise<{ models: DesktopAiCatalogModel[]; gatewayUnavailable: boolean }> {
+  const catalog = await desktopTextCatalog(siteId, signal);
+  if (!catalog.gatewayError) {
+    return { models: catalog.models, gatewayUnavailable: false };
+  }
+  const status = (catalog.gatewayError as { status?: number })?.status;
+  if (status === 401) {
+    return { models: catalog.models, gatewayUnavailable: false };
+  }
+  if (status === 403) {
+    if (catalog.models.length === 0) throw catalog.gatewayError;
+    return { models: catalog.models, gatewayUnavailable: false };
+  }
+  if (catalog.models.length === 0) {
+    throw catalog.gatewayError;
+  }
+  return { models: catalog.models, gatewayUnavailable: true };
+}
+
 // 记忆检索可选的向量模型：当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型（接力连接仅含账号模型）。
 // 未登录、断网或网关故障时照常返回自定义的，网关错误随结果带回（未登录不算错误）。
 export async function listDesktopEmbeddingModels(signal?: AbortSignal) {

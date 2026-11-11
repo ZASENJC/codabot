@@ -869,7 +869,7 @@ import {
 import { hasInsetTitlebar } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
-import { readAccount, selectedSite, selectSite, type DesktopAccount } from "@/lib/cloudClient";
+import { isStaleAccountError, peekDesktopAccount, readAccount, selectedSite, selectSite, type DesktopAccount } from "@/lib/cloudClient";
 import type { SiteId } from "@/lib/projectManifest";
 import { tenantLabels } from "@coda/identity/types";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -1354,16 +1354,29 @@ function syncSelectedModelFromCatalog() {
   }
 }
 
+let moduleAccountRequest = 0;
 async function refreshModuleAccount() {
+  const current = ++moduleAccountRequest;
+  const snapshot = peekDesktopAccount();
+  if (!snapshot) {
+    accountInfo.value = { enabled: hostCapabilities.desktopAccount, signedIn: false };
+  }
   try {
     const status = await readAccount(currentSiteId.value);
+    if (current !== moduleAccountRequest) return;
     accountInfo.value = status;
     await refreshAiModels().catch(() => {});
-    syncSelectedModelFromCatalog();
-  } catch {
-    accountInfo.value = { enabled: false, signedIn: false };
+    if (current === moduleAccountRequest) syncSelectedModelFromCatalog();
+  } catch (error) {
+    if (isStaleAccountError(error) || current !== moduleAccountRequest) return;
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      accountInfo.value = { enabled: true, signedIn: false };
+    } else {
+      const latestSnapshot = peekDesktopAccount();
+      accountInfo.value = latestSnapshot ?? { enabled: hostCapabilities.desktopAccount, signedIn: false };
+    }
     await refreshAiModels().catch(() => {});
-    syncSelectedModelFromCatalog();
+    if (current === moduleAccountRequest) syncSelectedModelFromCatalog();
   }
 }
 
@@ -1371,6 +1384,20 @@ async function onAccountAuthenticated() {
   accountDialogVisible.value = false;
   await refreshModuleAccount();
   await refreshAccountModels();
+}
+
+function onAccountInvalidated() {
+  moduleAccountRequest += 1;
+  accountInfo.value = { enabled: hostCapabilities.desktopAccount, signedIn: false };
+  syncSelectedModelFromCatalog();
+}
+
+function onAccountReplaced() {
+  const latest = peekDesktopAccount();
+  if (!latest) return;
+  moduleAccountRequest += 1;
+  accountInfo.value = latest;
+  syncSelectedModelFromCatalog();
 }
 
 function onAccountDialogOpenProviders() {
@@ -2112,6 +2139,9 @@ onMounted(() => {
   window.addEventListener("coda:modules-updated", handleModulesUpdated);
   window.addEventListener("coda:cloud-site-changed", handleSiteChange);
   window.addEventListener("coda:account-authenticated", onAccountAuthenticated);
+  window.addEventListener("coda:account-scope-changed", onAccountAuthenticated);
+  window.addEventListener("coda:account-replaced", onAccountReplaced);
+  window.addEventListener("coda:account-invalidated", onAccountInvalidated);
   window.addEventListener("coda:providers-updated", onProvidersUpdated);
   window.addEventListener("focus", handleVisibilityChange);
   window.addEventListener("message", handleFrameMessage);
@@ -2128,6 +2158,9 @@ onUnmounted(() => {
   window.removeEventListener("coda:modules-updated", handleModulesUpdated);
   window.removeEventListener("coda:cloud-site-changed", handleSiteChange);
   window.removeEventListener("coda:account-authenticated", onAccountAuthenticated);
+  window.removeEventListener("coda:account-scope-changed", onAccountAuthenticated);
+  window.removeEventListener("coda:account-replaced", onAccountReplaced);
+  window.removeEventListener("coda:account-invalidated", onAccountInvalidated);
   window.removeEventListener("coda:providers-updated", onProvidersUpdated);
   window.removeEventListener("focus", handleVisibilityChange);
   window.removeEventListener("message", handleFrameMessage);
