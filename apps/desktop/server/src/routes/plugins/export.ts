@@ -32,9 +32,13 @@ export default router.get("/", validateFields({
   }
   let totalBytes = 0;
   async function readFileBytes(path: string) {
-    if (!u.workspaceFile.isWithin(directory, await realpath(path))) throw Object.assign(new Error("插件资源超出目录范围"), { status: 400 });
-    const file = await lstat(path);
+    const file = await lstat(path).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    });
+    if (!file) throw Object.assign(new Error("插件不存在或尚未安装"), { status: 404 });
     if (!file.isFile()) throw Object.assign(new Error("插件不能包含链接或特殊文件"), { status: 400 });
+    if (!u.workspaceFile.isWithin(directory, await realpath(path))) throw Object.assign(new Error("插件资源超出目录范围"), { status: 400 });
     if (totalBytes + file.size > maxBytes) throw Object.assign(new Error("插件文件总大小不能超过 20 MB"), { status: 413 });
     const bytes = await readFile(path);
     totalBytes += bytes.byteLength;

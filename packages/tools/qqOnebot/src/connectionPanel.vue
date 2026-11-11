@@ -68,7 +68,7 @@
       <el-form-item label="长文转合并转发字数阈值（0 为关闭）">
         <el-input-number :modelValue="draft.longMessageThreshold" :min="0" :max="5000" :step="50" @update:modelValue="setField('longMessageThreshold', $event)" />
       </el-form-item>
-      <el-form-item label="自动回复概率（%，私聊或被 @ 时触发）">
+      <el-form-item label="被@回复概率（%，群聊被 @ 时触发，私聊沿用）">
         <el-input-number :modelValue="draft.autoReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('autoReplyProbability', $event)" />
       </el-form-item>
       <el-form-item label="主动回复概率（%，白名单群未 @ 时触发）">

@@ -23,7 +23,7 @@ export type QqOnebotConfig = {
   readOnly: boolean;
 } & QqReplyPolicy;
 
-// 入站自动回复策略：概率为 0–100 的整数百分比；白名单为允许主动回复的群号。
+// 入站回复策略：被@回复概率（私聊沿用）与主动回复概率均为 0–100 的整数百分比；白名单为允许主动回复的群号。
 export type QqReplyPolicy = {
   autoReplyProbability: number;
   proactiveReplyProbability: number;

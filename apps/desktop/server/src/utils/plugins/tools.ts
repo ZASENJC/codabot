@@ -21,7 +21,9 @@ Bun.plugin({
 });
 
 export const toolsDirectory = resolve(dirname(conf.path), "tools");
+export const optionalBundledTools = new Set<string>(["qqOnebot"]);
 const loadedTools = new Map<string, ToolPlugin>();
+const toolLifecycles = new Map<string, AbortController>();
 const require = createRequire(import.meta.url);
 
 export async function toolDataDirectory(name: string) {
@@ -32,11 +34,44 @@ export async function toolDataDirectory(name: string) {
 }
 
 export async function disposeTool(name: string) {
+  const lifecycle = toolLifecycles.get(name);
+  if (lifecycle) {
+    toolLifecycles.delete(name);
+    lifecycle.abort(new Error(t`工具「${name}」已停用或卸载`));
+  }
   const path = resolve(toolsDirectory, `${name}.tool.js`);
   const plugin = loadedTools.get(path);
   if (plugin?.dispose) await plugin.dispose();
   loadedTools.delete(path);
   delete require.cache[path];
+}
+
+export function getToolLifecycleSignal(name: string): AbortSignal {
+  let lifecycle = toolLifecycles.get(name);
+  if (!lifecycle || lifecycle.signal.aborted) {
+    lifecycle = new AbortController();
+    toolLifecycles.set(name, lifecycle);
+  }
+  return lifecycle.signal;
+}
+
+export async function assertToolActive(name: string, expectedSignal: AbortSignal, displayName = name) {
+  if (expectedSignal.aborted) {
+    throw new Error(t`工具「${displayName}」已禁用或卸载`);
+  }
+  const [toolFile, disabledMarker] = await Promise.all([
+    lstat(resolve(toolsDirectory, `${name}.tool.js`)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    }),
+    lstat(resolve(toolsDirectory, `${name}.disabled`)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    }),
+  ]);
+  if (!toolFile?.isFile() || disabledMarker) {
+    throw new Error(t`工具「${displayName}」已禁用或卸载`);
+  }
 }
 
 export function parseTool(source: string, name: string) {
@@ -89,10 +124,32 @@ export async function listTools() {
       const enabled = !files.some(entry => entry.name === `${name}.disabled`);
       try {
         const { metadata, revision } = await readTool(name);
-        return { ...metadata, enabled, config: getToolConfig(metadata), revision, loadError: "" };
+        return { ...metadata, installed: true as const, enabled, config: getToolConfig(metadata), revision, loadError: "" };
       } catch (err) {
         const loadError = translateMessage(err instanceof Error ? err.message : "工具文件无法读取");
-        return { name, version: "", displayName: name, description: loadError, author: "", repository: "", license: "", components: [], configComponent: false, configRules: [], enabled, config: {}, revision: "", loadError };
+        return { name, version: "", displayName: name, description: loadError, author: "", repository: "", license: "", components: [], configComponent: false, configRules: [], installed: true as const, enabled, config: {}, revision: "", loadError };
+      }
+    }));
+}
+
+export async function listOptionalBundledTools(sourceDirectory: string | undefined, installedNames: ReadonlySet<string>) {
+  if (!sourceDirectory) return [];
+  const files = await readdir(sourceDirectory, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return [];
+    throw err;
+  });
+  return Promise.all(files
+    .filter(file => file.isFile() && /^[a-z][a-zA-Z0-9]*\.tool\.js$/.test(file.name))
+    .map(file => file.name.slice(0, -8))
+    .filter(name => optionalBundledTools.has(name) && !installedNames.has(name))
+    .sort((left, right) => left.localeCompare(right))
+    .map(async name => {
+      try {
+        const { metadata, revision } = await readTool(name, sourceDirectory);
+        return { ...metadata, installed: false as const, enabled: false, config: {}, revision, loadError: "" };
+      } catch (err) {
+        const loadError = translateMessage(err instanceof Error ? err.message : "工具文件无法读取");
+        return { name, version: "", displayName: name, description: loadError, author: "", repository: "", license: "", components: [], configComponent: false, configRules: [], installed: false as const, enabled: false, config: {}, revision: "", loadError };
       }
     }));
 }
@@ -104,7 +161,10 @@ export async function loadTool(name: string, directory = toolsDirectory) {
   if (typeof plugin?.createTools !== "function" || typeof plugin.validateConfig !== "function") {
     throw Object.assign(new Error(t`${metadata.displayName} 未导出有效的工具插件`), { status: 400 });
   }
-  if (directory === toolsDirectory) loadedTools.set(path, plugin);
+  if (directory === toolsDirectory) {
+    loadedTools.set(path, plugin);
+    getToolLifecycleSignal(name);
+  }
   return { plugin, metadata };
 }
 

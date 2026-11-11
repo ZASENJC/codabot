@@ -8,7 +8,8 @@ import type { PluginInstallType } from "@coda/contracts/desktop";
 import { compareSemver, parseSemver } from "@coda/contracts/pluginManifest";
 import { parseNodeMetadata } from "@coda/server-kit/plugins";
 import conf from "@/utils/conf";
-import { disposeTool, parseTool, toolsDirectory } from "@/utils/plugins/tools";
+import { recordBundledPlugin } from "@/utils/plugins/initializeBundled";
+import { disposeTool, optionalBundledTools, parseTool, toolsDirectory } from "@/utils/plugins/tools";
 import { extDirectory, parseExt } from "@/utils/plugins/ext";
 import { isSafeSegment } from "@/utils/skills/files";
 import { isWithin, lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files";
@@ -193,6 +194,24 @@ export async function installTool(fileName: string, source: string, force = fals
     delete require.cache[path];
   } finally { release(); }
   return { name };
+}
+
+export async function installBundledTool(name: string, sourceDirectory: string | undefined, force = false, revision?: string) {
+  if (!/^[a-z][a-zA-Z0-9]*$/.test(name) || !optionalBundledTools.has(name)) {
+    invalid("仅支持安装插件列表中提供的内置可选工具");
+  }
+  if (!sourceDirectory) invalid("当前运行环境未提供内置工具目录");
+  const fileName = `${name}.tool.js`;
+  const sourcePath = resolve(sourceDirectory, fileName);
+  const info = await lstat(sourcePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!info?.isFile()) invalid("内置工具安装包不存在", 404);
+  const source = await readFile(sourcePath, "utf8");
+  const installed = await installTool(fileName, source, force);
+  await recordBundledPlugin(toolsDirectory, name, source, revision);
+  return installed;
 }
 
 export function skillPath(value: string, directory = false) {

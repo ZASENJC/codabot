@@ -46,7 +46,7 @@ export const appOperations: {
     parameters: z.strictObject({ name: pluginName }), refresh: { type: "node", nameField: "name" },
   },
   {
-    name: "listTools", description: "列出已安装工具、说明、启用状态和配置。访问凭证由输出统一脱敏。", method: "GET", path: "/api/tools/get", readOnly: true, parameters: z.strictObject({}),
+    name: "listTools", description: "列出插件列表中的工具（含已安装状态 installed、启用状态 enabled、说明和配置）。访问凭证由输出统一脱敏。", method: "GET", path: "/api/tools/get", readOnly: true, parameters: z.strictObject({}),
   },
   {
     name: "setToolEnabled", description: "启用或禁用工具；启用时沿用工具配置校验。", method: "PUT", path: "/api/tools/setEnabled", readOnly: false,
@@ -57,8 +57,18 @@ export const appOperations: {
     parameters: z.strictObject({ name: toolNameSchema, config: z.record(z.string(), z.json()) }), refresh: { type: "tool", nameField: "name" },
   },
   {
-    name: "installTool", description: "通过 fileName/source 安装 .tool.js，或使用 url 下载；force 显式允许覆盖。", method: "POST", path: "/api/tools/install", readOnly: false,
-    parameters: z.strictObject({ ...sourceFields, fileName: z.string().max(104).regex(/^[a-z][a-zA-Z0-9]*\.tool\.js$/).optional() }).refine(sourceRequired, "提供 url 或 fileName/source，不能同时提供 url 和 source"), refresh: { type: "tool" },
+    name: "installTool", description: "通过 name 安装插件列表中的内置可选工具，或通过 fileName/source 安装 .tool.js，或使用 url 下载；force 显式允许覆盖。", method: "POST", path: "/api/tools/install", readOnly: false,
+    parameters: z.strictObject({
+      ...sourceFields,
+      name: toolNameSchema.optional(),
+      fileName: z.string().max(104).regex(/^[a-z][a-zA-Z0-9]*\.tool\.js$/).optional(),
+    }).refine(
+      value => value.name !== undefined
+        ? value.url === undefined && value.fileName === undefined && value.source === undefined
+        : sourceRequired(value),
+      "提供内置可选工具 name、url 或 fileName/source，三者不能混用",
+    ),
+    refresh: { type: "tool" },
   },
   {
     name: "uninstallTool", description: "卸载指定工具并删除其配置。", method: "DELETE", path: "/api/tools/uninstall", readOnly: false,

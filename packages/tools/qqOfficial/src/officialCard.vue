@@ -321,7 +321,7 @@ const summaryText = computed(() => {
   }
   if (r.action === "setReplyPolicy") {
     const groups = Array.isArray(r.proactiveGroupWhitelist) && r.proactiveGroupWhitelist.length ? r.proactiveGroupWhitelist.join("、") : "无";
-    return `已更新回复策略：自动回复 ${String(r.autoReplyProbability ?? 100)}%，主动回复 ${String(r.proactiveReplyProbability ?? 0)}%，白名单群：${groups}`;
+    return `已更新回复策略：被@回复 ${String(r.autoReplyProbability ?? 100)}%，主动回复 ${String(r.proactiveReplyProbability ?? 0)}%，白名单群：${groups}`;
   }
   return "";
 });

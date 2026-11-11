@@ -49,7 +49,7 @@ watch(() => plugin, async (_, __, onCleanup) => {
   const targetName = plugin.name;
   const targetKey = `${plugin.type}:${targetName}`;
   boundCallAction.value = (action: string, input?: Record<string, unknown>) => {
-    if (!canManage) return Promise.reject(new Error("无法管理工具"));
+    if (!canManage || plugin.installed === false) return Promise.reject(new Error("无法管理工具"));
     return enqueuePluginTask(targetKey, async () => {
       const { data } = await axios.post("/api/tools/action", { name: targetName, action, input }, { headers: { "x-coda-workspace": "1" } });
       if (data.code !== 200) throw new Error(data.message || "工具管理操作失败");
@@ -62,6 +62,7 @@ watch(() => plugin, async (_, __, onCleanup) => {
   formRules.value = formCreate.copyRules(plugin.configRules ?? []);
   formValues.value = structuredClone(toRaw(plugin.config ?? {}));
   configError.value = "";
+  if (plugin.installed === false) return;
   if (!customConfig.value) return;
   try {
     const [component, latest] = await Promise.all([
@@ -102,7 +103,7 @@ async function prepareClose() {
 }
 
 async function save() {
-  if (!canManage || busy.value || !ready.value) return;
+  if (!canManage || plugin.installed === false || busy.value || !ready.value) return;
   saving.value = true;
   configError.value = "";
   const targetPlugin = plugin;

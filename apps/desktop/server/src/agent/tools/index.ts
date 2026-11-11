@@ -19,7 +19,7 @@ import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@co
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
 import u from "@/utils";
 import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot } from "@/utils/workspace/files";
-import { getToolConfig, listTools, loadTool, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
+import { assertToolActive, getToolConfig, getToolLifecycleSignal, listTools, loadTool, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
 import { createAssetContext } from "@/agent/assets";
 import { createRunTeamTool } from "@/agent/tools/subAgent";
@@ -415,6 +415,7 @@ export async function createAgentTools(
       });
       if (disabled) continue;
       const { plugin, metadata } = await loadTool(item.name);
+      const lifecycleSignal = getToolLifecycleSignal(item.name);
       const config = validateToolConfig(plugin, getToolConfig(metadata));
       const definitions = await plugin.createTools({ ...context, config, dataDirectory: await toolDataDirectory(item.name) });
       for (const tool of definitions) {
@@ -422,6 +423,11 @@ export async function createAgentTools(
         register({
           ...tool,
           pluginName: item.name,
+          async execute(toolCallId, params, signal, onUpdate, ctx) {
+            await assertToolActive(item.name, lifecycleSignal, item.displayName);
+            const combinedSignal = signal ? AbortSignal.any([signal, lifecycleSignal]) : lifecycleSignal;
+            return tool.execute(toolCallId, params, combinedSignal, onUpdate, ctx);
+          },
           promptGuidelines: [
             ...(metadata.prompt ? [metadata.prompt] : []),
             ...(tool.promptGuidelines ?? []),

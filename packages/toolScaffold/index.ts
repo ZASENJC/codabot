@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile } from "@coda/file";
+import { constants, copyFile, lstat, mkdir, open, readFile } from "@coda/file";
 import { file, write } from "@coda/file/bun";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,11 +21,12 @@ export interface ToolConfig {
   configRules?: Rule[];
   components?: Record<string, string>;
   configComponent?: string;
+  defaultInstalled?: boolean;
 }
 
 // version 与 license 取自插件 package.json，readme 取自 readme.md；构建时按公共清单规则严格校验。
 export async function createToolConfig(config: ToolConfig, configUrl: string) {
-  const { components, configComponent, ...toolConfig } = config;
+  const { components, configComponent, defaultInstalled, ...toolConfig } = config;
   if (configComponent !== undefined && (typeof configComponent !== "string" || !configComponent.trim())) throw new Error("工具配置组件入口无效");
   if (components && Object.hasOwn(components, "config")) throw new Error("config 是保留的配置组件名称");
   if (components !== undefined && (!components || Array.isArray(components) || typeof components !== "object" ||
@@ -155,10 +156,45 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
   if (!result.success) throw new AggregateError(result.logs, `工具构建失败：${metadata.name}`);
   // Bun 会把 @bun 标记放在 banner 前，构建完成后再写入首行元数据。
   const builtPath = resolve(outDir, fileName);
-  await write(builtPath, `${pluginHeader("tool", metadata)}\n${clientBanner}${await result.outputs[0].text()}`);
+  const bundledSource = `${pluginHeader("tool", metadata)}\n${clientBanner}${await result.outputs[0].text()}`;
+  await write(builtPath, bundledSource);
   if (process.env.NODE_ENV === "dev") {
-    await mkdir(dataDir, { recursive: true });
-    // ACT: Windows 的 bun --watch 占用已加载模块，开发同步直接复制覆盖，不使用 rename。
-    await copyFile(builtPath, resolve(dataDir, fileName));
+    const targetPath = resolve(dataDir, fileName);
+    if (defaultInstalled !== false) {
+      await mkdir(dataDir, { recursive: true });
+      // ACT: Windows 的 bun --watch 占用已加载模块，开发同步直接复制覆盖，不使用 rename。
+      await copyFile(builtPath, targetPath);
+    } else {
+      // 可选工具仅更新已安装的普通文件：拒绝符号链接、不带 O_CREAT，核对句柄身份并循环写满全部字节。
+      const pathStat = await lstat(targetPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (pathStat?.isFile()) {
+        const openFlags = typeof constants.O_NOFOLLOW === "number" ? (constants.O_RDWR | constants.O_NOFOLLOW) : "r+";
+        const handle = await open(targetPath, openFlags).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ELOOP") return null;
+          throw error;
+        });
+        if (handle) {
+          try {
+            const fdStat = await handle.stat();
+            const sameIdentity = (!pathStat.ino && !fdStat.ino) || (fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino);
+            if (fdStat.isFile() && sameIdentity) {
+              const bytes = Buffer.from(bundledSource, "utf8");
+              await handle.truncate(0);
+              let offset = 0;
+              while (offset < bytes.byteLength) {
+                const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset, offset);
+                if (bytesWritten <= 0) throw new Error(`开发同步写入中断：${targetPath}`);
+                offset += bytesWritten;
+              }
+            }
+          } finally {
+            await handle.close();
+          }
+        }
+      }
+    }
   }
 }
