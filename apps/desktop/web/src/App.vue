@@ -53,6 +53,9 @@
       </template>
     </el-dialog>
     </template>
+    <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
+    <feedbackNotice />
+    <feedbackDialog v-if="activeFeedback" :error="activeFeedback.error" />
   </el-config-provider>
 </template>
 
@@ -73,6 +76,8 @@ import { useMcpControl } from "@/lib/mcpControl";
 import { modeChosen, workRoute } from "@/lib/appMode";
 import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
+import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
+import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";
 import "element-plus/theme-chalk/dark/css-vars.css";
 
@@ -83,6 +88,7 @@ const modeChooser = defineAsyncComponent(() => import("@/components/bot/modeChoo
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
+const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
 if (hostCapabilities.mcp) useMcpControl();
 
 // 本设备还没选过模式时，先左右分屏选模式。

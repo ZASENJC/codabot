@@ -18,6 +18,7 @@ import { isMobile, isDesktop, isRemoteConnection, isCloudRelay } from "@/lib/pla
 import "@/lib/mobile";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
 import { registerAnonymousData } from "@/lib/anonymousData";
+import { registerFeedback } from "@/lib/feedback";
 import { loadSettings, refreshAiModels, settingsStorage } from "@/stores/settings";
 import { startDesktopUpdateAutoCheck } from "@/stores/desktopUpdate";
 import { registerLanguage } from "@/lib/i18n";
@@ -35,6 +36,7 @@ document.addEventListener("contextmenu", event => {
 });
 
 const app = createApp(App);
+app.onUnmount(registerFeedback(app));
 app.onUnmount(registerLanguage());
 const requiresWebView2Update = isDesktop && /Windows/i.test(navigator.userAgent)
   && [Map.groupBy, URL.canParse, Promise.withResolvers].some(method => typeof method !== "function");

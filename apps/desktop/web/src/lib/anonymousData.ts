@@ -13,7 +13,11 @@ type CanvasSnapshot = { nodes: readonly { type?: string }[]; edgeCount: number }
 const reportUrl = "https://telemetry.codabot.app/report";
 const nodeTypes = ["textNode", "imageNode", "videoNode", "audioNode", "imageGenerationNode", "videoGenerationNode", "audioGenerationNode", "director3dNode", "canvasGroup"];
 const pageEvents: Record<string, string> = { "/coda": "page.coda", "/home": "page.home", "/workspace": "page.workspace" };
-const client = isDesktop ? "desktop" : isMobile ? "mobile" : isWeb ? "web" : isCloudRelay ? "relay" : "browser";
+// 客户端类型与浏览器标识也用于问题反馈（lib/feedback.ts），两个收集端登记的取值一致。
+export const clientKind = isDesktop ? "desktop" : isMobile ? "mobile" : isWeb ? "web" : isCloudRelay ? "relay" : "browser";
+export function browserLabel(ua = navigator.userAgent): string {
+  return ua.match(/Edg(?:A|iOS)?\/\d+/)?.[0] ?? ua.match(/(?:Firefox|FxiOS|Chrome|CriOS)\/\d+/)?.[0] ?? ua.match(/Version\/\d+/)?.[0] ?? "other";
+}
 let readCanvas: (() => CanvasSnapshot | undefined) | undefined;
 let collector: { track: (event: UsageEvent) => void; startAgent: (scope: AgentScope) => (outcome: AgentOutcome) => void } | undefined;
 
@@ -118,9 +122,6 @@ export function registerAnonymousData() {
       const key = nodeTypes.includes(type) ? type : "other";
       types[key] = (types[key] ?? 0) + 1;
     }
-    const ua = navigator.userAgent;
-    const browser =
-      ua.match(/Edg(?:A|iOS)?\/\d+/)?.[0] ?? ua.match(/(?:Firefox|FxiOS|Chrome|CriOS)\/\d+/)?.[0] ?? ua.match(/Version\/\d+/)?.[0] ?? "other";
     // 同一会话发送累计值，收集端每个 sessionId 只保留 sequence 最大的一份，不能把每次上报直接相加。
     const data = {
       schemaVersion: 3,
@@ -133,8 +134,8 @@ export function registerAnonymousData() {
       visibleDurationSeconds: Math.floor(visibleElapsed / 1000),
       activeDurationSeconds: Math.floor(activeElapsed / 1000),
       activitySamples,
-      app: { version: import.meta.env.appVersion, client },
-      environment: { platform: navigator.platform, browser, language: navigator.language },
+      app: { version: import.meta.env.appVersion, client: clientKind },
+      environment: { platform: navigator.platform, browser: browserLabel(), language: navigator.language },
       usage: {
         projectCount: workspace.projectList.length,
         projectOpen: workspace.project !== null,

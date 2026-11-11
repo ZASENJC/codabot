@@ -102,6 +102,10 @@
           </button>
         </div>
       </div>
+      <button type="button" class="menuRow" @click="openFeedbackDialog">
+        <icon-message-report :size="18" aria-hidden="true" />
+        <span class="rowLabel">反馈</span>
+      </button>
       <button type="button" class="menuRow" @click="openSettings()">
         <icon-settings :size="18" aria-hidden="true" />
         <span class="rowLabel">设置</span>
@@ -149,8 +153,9 @@ import { useMenuCommand } from "@/lib/menuCommand";
 import { ElMessage } from "element-plus";
 import {
   IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconCloudDownload, IconDevices, IconExternalLink, IconFileText, IconGauge,
-  IconInfoCircle, IconLogin, IconLogout, IconSettings, IconUser,
+  IconInfoCircle, IconLogin, IconLogout, IconMessageReport, IconSettings, IconUser,
 } from "@tabler/icons-vue";
+import { openFeedback } from "@/lib/feedback";
 import type { SiteEntitlement } from "@coda/identity/types";
 import qqCommunityQr from "@/assets/qqCommunity.png";
 import settings from "@/components/settings/index.vue";
@@ -171,7 +176,7 @@ import {
 } from "@/stores/desktopUpdate";
 import { errorMessage } from "./botState";
 
-// Coda 与 Work 首页左下角、模式开关上方的用户按钮：首字显示当前账号，弹层从上到下是积分、互联、支持、设置、账号（接力中为断开接力）。
+// Coda 与 Work 首页左下角、模式开关上方的用户按钮：首字显示当前账号，弹层从上到下是积分、互联、支持、反馈、设置、账号（接力中为断开接力）。
 // ACT: 账号资料没有头像字段，只显示名称首字；接口提供头像后在按钮里换成图片。
 // coda：挂在 Coda 页上。Coda 页隐藏保留，两边的菜单不能同时响应全局命令。
 // externalSettings：工作台等宿主已经挂了 settings 实例时打开，本组件点击“设置”改为发 openSettings 事件，不渲染第二份设置。
@@ -291,6 +296,10 @@ function openSettings(panel?: string) {
   settingsVisible.value = true;
 }
 useMenuCommand("settings", () => { if (coda === (appMode.value === "bot")) openSettings(); });
+function openFeedbackDialog() {
+  open.value = false;
+  openFeedback();
+}
 function openProviders() {
   accountVisible.value = false;
   openSettings();

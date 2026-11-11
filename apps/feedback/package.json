@@ -1,0 +1,11 @@
+{
+  "name": "@coda/feedback",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bunx wrangler@4 d1 migrations apply coda-feedback --local && bunx wrangler@4 dev --ip 127.0.0.1 --port 5193",
+    "migrate": "bunx wrangler@4 d1 migrations apply coda-feedback --remote",
+    "deploy": "bun run migrate && bunx wrangler@4 deploy",
+    "typecheck": "tsc --noEmit"
+  }
+}
