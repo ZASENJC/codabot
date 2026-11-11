@@ -536,11 +536,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           ? [...new Set([...raw.filter(g => g !== "all"), ...knownNonAutoGroups])].filter(g => !isAutoGroup(g))
           : raw.filter(g => !isAutoGroup(g));
       };
-      const resolveCategories = (groups: readonly string[]) => groups.flatMap(group => {
+      const resolveGroupCategoryOrder = (group: string | undefined): number | undefined => {
+        if (!group) return undefined;
         const categoryId = assignments[group];
-        const category = categoryId ? categoriesById.get(categoryId) : undefined;
-        return category ? [category] : [];
-      }).sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity));
+        return categoryId ? categoriesById.get(categoryId)?.order : undefined;
+      };
 
       if (fullCatalogMode) {
         const allGroupIds = new Set<string>();
@@ -604,22 +604,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           }
           const nonSubNonAuto = enableGroups.filter(group => !isAutoGroup(group) && !isSubscription(group));
           const primaryGroup = nonSubNonAuto[0] ?? enableGroups[0] ?? "base";
-          const matchedCategories = resolveCategories(enableGroups);
           const vendor = vendorOf(item);
-          let category = matchedCategories[0]?.name;
-          let categoryOrder = matchedCategories[0]?.order;
-          if (!category && vendor) {
-            const vendorLower = vendor.toLowerCase();
-            const vendorMatched = [...categoriesById.values()]
-              .filter(entry => entry.name.toLowerCase().includes(vendorLower))
-              .sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))[0];
-            if (vendorMatched) {
-              category = vendorMatched.name;
-              categoryOrder = vendorMatched.order;
-            }
-          }
+          const category = primaryGroup !== "base" ? primaryGroup : uncategorizedCategoryName;
+          const categoryOrder = primaryGroup !== "base" ? resolveGroupCategoryOrder(primaryGroup) : undefined;
           result[modelId] = {
-            category: category ?? uncategorizedCategoryName,
+            category,
             ...(categoryOrder !== undefined ? { categoryOrder } : {}),
             group: primaryGroup,
             groups: enableGroups,
@@ -769,12 +758,12 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           }
           const item = byName.get(modelId)!;
           const ratio = readGroupRatio(group)!;
-          const category = categoriesById.get(categoryKey(group));
+          const categoryOrder = resolveGroupCategoryOrder(group);
           const vendor = vendorOf(item);
           filteredModelIds.push(modelId);
           result[modelId] = {
-            category: category?.name ?? uncategorizedCategoryName,
-            ...(category?.order !== undefined ? { categoryOrder: category.order } : {}),
+            category: group,
+            ...(categoryOrder !== undefined ? { categoryOrder } : {}),
             group,
             groups: [group],
             groupRatios: { [group]: ratio },
@@ -812,13 +801,6 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       const filteredModelIds: string[] = [];
       const result: Record<string, SiteModelMetadata> = {};
       const realModelIds = new Set(modelIds);
-      const vendorCategory = (vendor: string | undefined) => {
-        if (!vendor) return undefined;
-        const vendorLower = vendor.toLowerCase();
-        return [...categoriesById.values()]
-          .filter(entry => entry.name.toLowerCase().includes(vendorLower))
-          .sort((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))[0];
-      };
 
       for (const modelId of modelIds) {
         const item = byName.get(modelId);
@@ -869,18 +851,17 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
 
         filteredModelIds.push(modelId);
         const vendor = vendorOf(item);
-        const fallbackCategory = resolveCategories(candidateGroups)[0] ?? resolveCategories(enableGroups)[0] ?? vendorCategory(vendor);
-        // 分组条目只列有有效倍率的非订阅分组；主条目改归主分组自己的分类，避免与其他分组条目同在一个标题下却走不同分组。
+        // 统一按条目实际所属小分组分类，避免 group_hierarchy 大分组把组内多个小分组混在同一标题下；大分组仅提供排序权重。
         const variantGroups = primaryGroup && !subscriptionOnly ? Object.keys(groupRatios).filter(group => group !== primaryGroup) : [];
-        const ownCategory = (group: string) => resolveCategories([group])[0] ?? fallbackCategory;
-        const category = variantGroups.length ? ownCategory(primaryGroup!) : fallbackCategory;
+        const primaryCategory = primaryGroup?.trim() || undefined;
+        const primaryOrder = resolveGroupCategoryOrder(primaryCategory);
         const rawGroupRatio = !subscriptionOnly && primaryGroup
           ? readGroupRatio(primaryGroup)
           : undefined;
         const groupRatio = typeof rawGroupRatio === "number" && Number.isFinite(rawGroupRatio) && rawGroupRatio > 0 && rawGroupRatio < 999 ? rawGroupRatio : undefined;
         result[modelId] = {
-          ...(category ? { category: category.name } : {}),
-          ...(category?.order !== undefined ? { categoryOrder: category.order } : {}),
+          ...(primaryCategory ? { category: primaryCategory } : {}),
+          ...(primaryOrder !== undefined ? { categoryOrder: primaryOrder } : {}),
           ...(primaryGroup ? { group: primaryGroup } : {}),
           ...(candidateGroups.length ? { groups: [...new Set(candidateGroups)] } : {}),
           ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
@@ -892,11 +873,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           // ACT: 条目 ID 只用于区分与展示，网关按实时权益里的 upstreamModelId 与 group 路由，不解析这个字符串；与真实模型重名或超长时不列。
           const variantId = `${modelId}@${encodeURIComponent(group)}`;
           if (variantId.length > 256 || realModelIds.has(variantId) || result[variantId]) continue;
-          const variantCategory = ownCategory(group);
+          const variantOrder = resolveGroupCategoryOrder(group);
           filteredModelIds.push(variantId);
           result[variantId] = {
-            ...(variantCategory ? { category: variantCategory.name } : {}),
-            ...(variantCategory?.order !== undefined ? { categoryOrder: variantCategory.order } : {}),
+            category: group,
+            ...(variantOrder !== undefined ? { categoryOrder: variantOrder } : {}),
             group,
             groups: [group],
             groupRatios: { [group]: groupRatios[group]! },
