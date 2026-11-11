@@ -2,6 +2,7 @@
   <el-dialog
     v-model="visible"
     class="feedbackDialog"
+    :class="{ isSending: sending }"
     width="420px"
     alignCenter
     appendToBody

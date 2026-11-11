@@ -110,6 +110,9 @@ writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).jo
 const notes = await writeNotes({ repo, version, commit, selected, buildMarker: `<!-- build:${source} -->` });
 const notesPath = join(staging, "releaseNotes.md");
 writeAtomicSync(notesPath, notes.body);
+// 安卓没有更新清单，应用内更新弹窗读取 APK 旁的同名说明；只进 R2，不进 Release 附件。
+const androidNotesPath = selected.includes("androidArm64") ? join(staging, `coda-${version}-android-arm64.md`) : undefined;
+if (androidNotesPath) writeAtomicSync(androidNotesPath, `${notes.body.replace(/<!--[\s\S]*?-->/g, "").trim()}\n`);
 
 // 先建草稿：R2 上传失败时不会出现缺文件的公开发布。
 const existing = (() => {
@@ -141,6 +144,8 @@ function upload(path: string, cacheControl: string) {
 const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
 const isManifest = (path: string) => path.endsWith("-update.json");
 const isSignature = (path: string) => path.endsWith("-update.sig.json");
+// 官网按 APK 文件名发现安卓新版，说明须先于 APK 就位。
+if (androidNotesPath) upload(androidNotesPath, "no-cache");
 for (const path of all.filter(path => !isManifest(path) && !isSignature(path))) upload(path, "no-cache");
 for (const path of all.filter(isSignature)) upload(path, "no-store");
 // 上传前最后核对一次，防止另一路发布在构建期间已推上更高版本。

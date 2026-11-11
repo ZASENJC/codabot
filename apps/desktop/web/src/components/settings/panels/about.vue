@@ -16,9 +16,7 @@
         </div>
       </div>
       <div class="settingRowControl">
-        <el-button v-if="isMobile" tag="a" type="primary" :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">
-          前往 GitHub 更新
-        </el-button>
+        <el-button v-if="isMobile" type="primary" :loading="mobileUpdateChecking" :aria-busy="mobileUpdateChecking" @click="openMobileUpdate(true)">检查更新</el-button>
         <template v-else>
           <el-select :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || sourceSaving" @change="saveUpdateSource">
             <template #prefix>
@@ -157,6 +155,7 @@ import {
   IconQrcode,
 } from "@tabler/icons-vue";
 import { saveSettings } from "@/stores/settings";
+import { mobileUpdateChecking, openMobileUpdate } from "@/lib/mobileUpdate";
 import {
   desktopUpdateSource as updateSource,
   desktopUpdateCustomUrl as customUpdateUrl,

@@ -18,13 +18,6 @@
             <icon-chevron-right :size="20" />
           </button>
           <button v-if="account.signedIn" type="button" class="mobileRow" @click="emit('openPanel', 'account')"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span><icon-chevron-right :size="20" /></button>
-          <button type="button" class="mobileRow" @click="emit('openPanel', 'providers')">
-            <span class="rowText">
-              <strong>模型供应商</strong>
-              <small>{{ mobileConnection.mode === "remote" && mobileConnection.kind === "relay" ? "当前账号接力中，仅允许使用账号站点模型" : "本机独立运行或配对连接时可使用自定义供应商模型" }}</small>
-            </span>
-            <icon-chevron-right :size="20" />
-          </button>
         </div>
         <div v-else class="mobileGroup">
           <button type="button" class="mobileRow accountRow" @click="emit('connect')">
@@ -37,15 +30,36 @@
           </button>
           <div v-if="account.signedIn" class="mobileRow"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span></div>
         </div>
-        <h2>Coda</h2>
+        <h2>连接与模型</h2>
         <div class="mobileGroup">
           <button type="button" class="mobileRow" @click="emit('connect')"><icon-device-desktop :size="22" /><span class="rowText"><strong>连接电脑</strong><small>{{ connectionDescription }}</small></span><icon-chevron-right :size="20" /></button>
-          <button type="button" class="mobileRow" @click="emit('openPanel', 'permissions')"><span class="rowText"><strong>权限</strong><small>{{ permissionModeLabels[mode].label }}</small></span><icon-chevron-right :size="20" /></button>
-          <button type="button" class="mobileRow" @click="emit('openPanel', 'personalization')"><span class="rowText">个性化</span><icon-chevron-right :size="20" /></button>
+          <button v-if="hostCapabilities.desktopAccount" type="button" class="mobileRow" @click="emit('openPanel', 'providers')">
+            <icon-server :size="22" />
+            <span class="rowText">
+              <strong>模型供应商</strong>
+              <small>{{ mobileConnection.mode === "remote" && mobileConnection.kind === "relay" ? "当前账号接力中，仅允许使用账号站点模型" : "本机独立运行或配对连接时可使用自定义供应商模型" }}</small>
+            </span>
+            <icon-chevron-right :size="20" />
+          </button>
         </div>
+        <h2>Coda</h2>
         <div class="mobileGroup">
-          <button type="button" class="mobileRow" @click="emit('openPanel', 'appearance')"><span class="rowText">外观</span><icon-chevron-right :size="20" /></button>
-          <button type="button" class="mobileRow" @click="emit('openPanel', 'about')"><span class="rowText">关于 Coda</span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'permissions')"><icon-shield-check :size="22" /><span class="rowText">权限</span><span class="rowValue">{{ permissionModeLabels[mode].label }}</span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'personalization')"><icon-mood-smile :size="22" /><span class="rowText">个性化</span><icon-chevron-right :size="20" /></button>
+        </div>
+        <h2>通用</h2>
+        <div class="mobileGroup">
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'appearance')"><icon-palette :size="22" /><span class="rowText">外观</span><span class="rowValue">{{ themes.find(theme => theme.value === uiSettings.theme)?.label }}</span><icon-chevron-right :size="20" /></button>
+        </div>
+        <h2>支持</h2>
+        <div class="mobileGroup">
+          <button type="button" class="mobileRow" @click="openFeedback()"><icon-message-report :size="22" /><span class="rowText">反馈问题</span><icon-chevron-right :size="20" /></button>
+          <button type="button" class="mobileRow" :aria-busy="mobileUpdateChecking" @click="openMobileUpdate(true)">
+            <icon-refresh :size="22" /><span class="rowText">检查更新</span>
+            <span class="rowValue" :class="{ hasUpdate: mobileUpdate?.available }">{{ mobileUpdate?.available ? `新版本 v${mobileUpdate.version}` : `v${mobileUpdate?.current ?? appVersion}` }}</span>
+            <icon-chevron-right :size="20" />
+          </button>
+          <button type="button" class="mobileRow" @click="emit('openPanel', 'about')"><icon-info-circle :size="22" /><span class="rowText">关于 Coda</span><icon-chevron-right :size="20" /></button>
         </div>
         <p v-if="failure" class="mobileError" role="alert">{{ failure }}</p>
       </div>
@@ -71,12 +85,14 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconCheck, IconChevronLeft, IconChevronRight, IconDeviceDesktop } from "@tabler/icons-vue";
+import { IconCheck, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconInfoCircle, IconMessageReport, IconMoodSmile, IconPalette, IconRefresh, IconServer, IconShieldCheck } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
+import { openFeedback } from "@/lib/feedback";
 import { hostCapabilities } from "@/lib/host";
 import { fetchAccountDevices, mobileConnection, type AccountRelayDevice } from "@/lib/mobile";
+import { mobileUpdate, mobileUpdateChecking, openMobileUpdate } from "@/lib/mobileUpdate";
 import { saveSettings, settings, uiSettings, updateUiSettings } from "@/stores/settings";
 
 defineProps<{ panel?: string }>();
@@ -87,6 +103,7 @@ const personalizationPanel = defineAsyncComponent(() => import("@/components/set
 const aboutPanel = defineAsyncComponent(() => import("@/components/settings/panels/about.vue"));
 const titles: Record<string, string> = { account: "账号", providers: "模型供应商", personalization: "个性化", appearance: "外观", permissions: "权限", about: "关于 Coda" };
 const themes = [{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "system", label: "跟随系统" }];
+const appVersion = String(import.meta.env.appVersion ?? "");
 const account = ref<DesktopAccount>({ enabled: true, signedIn: false });
 const accountDevices = ref<AccountRelayDevice[]>([]);
 const quota = ref("");
@@ -169,6 +186,8 @@ onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-a
     overflow-y: auto;
     padding: var(--uiSpace24) var(--uiSpace16) max(var(--uiSpace24), env(safe-area-inset-bottom));
     overscroll-behavior: contain;
+    scrollbar-width: none;
+    &::-webkit-scrollbar { display: none; }
     background: var(--uiBgCanvas);
     transform: translate3d(0, 0, 0);
     backface-visibility: hidden;
@@ -196,6 +215,7 @@ onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-a
     }
   }
   .accountRow { min-height: 88px; }
+  .rowValue.hasUpdate { color: var(--uiBrand); font-weight: 500; }
   .accountAvatar { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBrandFill); color: var(--uiTextOnBrand); font-size: var(--uiFontHeading); }
 }
 </style>

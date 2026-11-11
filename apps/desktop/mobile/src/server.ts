@@ -23,7 +23,15 @@ process.env.CODA_DATA_DIR = directory;
 // 远程连接模块会间接加载 utils/conf，须在设置数据目录后再导入。
 const { createRemoteConnection } = await import("@coda/server/remoteConnection");
 await mkdir(exportDirectory, { recursive: true });
-const connection = await createRemoteConnection(directory, { deviceName: process.env.CODA_MOBILE_DEVICE_NAME || "Coda Bot Android", appVersion: config.app.version });
+// 自动同步主工作区会重启手机入口：本机仍有回复或媒体任务时不切换；预留期间拒绝新任务，请求结束即释放（已切换时接口已转发到远端）。
+// 活动计数须在 createApp() 设置数据目录后才能加载，加载前视为忙碌。
+let countActivity = () => 1;
+let switching = false;
+const connection = await createRemoteConnection(directory, {
+  deviceName: process.env.CODA_MOBILE_DEVICE_NAME || "Coda Bot Android", appVersion: config.app.version,
+  reserveSwitch: () => !switching && countActivity() === 0 && (switching = true),
+  releaseSwitch: () => { switching = false; },
+});
 // ACT: 临时导出不属于项目数据；应用被系统终止后，下次启动清理未完成的导出。
 for (const entry of await readdir(exportDirectory, { withFileTypes: true })) {
   if (entry.isFile() && exportId.test(entry.name)) await rm(resolve(exportDirectory, entry.name));
@@ -96,6 +104,53 @@ app.route("/api/mobile/exports/:id")
     await rm(resolve(exportDirectory, request.params.id), { force: true });
     response.sendStatus(204);
   });
+
+// 安卓没有更新清单：官网按 R2 里的 APK 文件名给出最新版本，更新说明由发布脚本以同名 .md 放在 APK 旁。
+// 页面每次启动查询一次；只读公开地址，不带凭据、不跟随重定向。ACT: 地址与官网下载页一致写死，换域名时同步修改。
+const latestReleaseUrl = "https://codabot.app/api/latest";
+const releaseBaseUrl = "https://dl.codabot.app/desktop/";
+const releaseVersion = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
+const isNewerVersion = (left: string, right: string) => Bun.semver.order(left.replace("-dev.", "-0."), right.replace("-dev.", "-0.")) > 0;
+const maxReleaseBytes = 64 * 1024;
+async function readPublicText(url: string): Promise<string | undefined> {
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  if (response.status === 404) { await response.body?.cancel(); return undefined; }
+  if (!response.ok) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
+  if (Number(response.headers.get("content-length")) > maxReleaseBytes) { await response.body?.cancel(); throw new Error("响应过大"); }
+  // 边读边计字节，超限立即取消，不先整体缓冲。
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength;
+    if (size > maxReleaseBytes) { await response.body?.cancel(); throw new Error("响应过大"); }
+    chunks.push(chunk);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, size));
+}
+app.get("/api/mobile/update", async (_request, response) => {
+  const current = config.app.version;
+  let latest: { version?: unknown; size?: unknown; uploaded?: unknown } | undefined;
+  try {
+    latest = (JSON.parse(await readPublicText(latestReleaseUrl) ?? "{}") as { platforms?: { androidArm64?: typeof latest } }).platforms?.androidArm64;
+  } catch (error) {
+    console.warn("检查安卓更新失败", error instanceof Error ? error.message : error);
+    response.status(503).json({ message: translateMessage("暂时无法检查更新，请稍后再试") });
+    return;
+  }
+  const version = latest?.version;
+  if (typeof version !== "string" || !releaseVersion.test(version) || !releaseVersion.test(current) || !isNewerVersion(version, current)) {
+    response.json({ current, available: false });
+    return;
+  }
+  const notes = await readPublicText(`${releaseBaseUrl}coda-${version}-android-arm64.md`).catch(() => undefined);
+  response.json({
+    current, available: true, version,
+    size: typeof latest?.size === "number" ? latest.size : null,
+    uploaded: typeof latest?.uploaded === "string" ? latest.uploaded : null,
+    url: `${releaseBaseUrl}coda-${version}-android-arm64.apk`,
+    notes: notes ?? "",
+  });
+});
 app.use("/api/connection", connection.router);
 
 // 首版手机只提供 Coda 界面：已连接电脑时直连代理电脑后端，未连接时使用手机本机已登录账号或已配置供应商的模型对话；
@@ -144,6 +199,7 @@ app.use((error: Error & { status?: number }, _request: express.Request, response
 
 // 只在原生宿主安装握手，源码 dev 不依赖 stdin；任务入口在第一个 await 前取得共享请求租约。
 const { countBackgroundActivity, setBackgroundActivityHost } = await import("@coda/server/activity");
+countActivity = countBackgroundActivity;
 let acceptingWork = false;
 let lifecycleRevision = 0;
 let idleRevision = -1;
@@ -167,6 +223,8 @@ if (process.env.CODA_MOBILE_NATIVE === "1") {
     changed: reportActivity,
     async acquire() {
       if (!acceptingWork) throw Object.assign(new Error("应用正在关闭，请回到应用后重试"), { status: 503 });
+      // 已进入本机路由、尚未取得租约的旧请求也要拦下：切换已保存（connection.remote）后不再启动本机任务。
+      if (switching || connection.remote) throw Object.assign(new Error("正在切换设备连接，请稍后重试"), { status: 503 });
       const id = ++preparationId;
       await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => finish(false), 5000);
@@ -181,6 +239,7 @@ if (process.env.CODA_MOBILE_NATIVE === "1") {
       });
       // 原生确认期间可能已退出；尚未进入业务逻辑时明确拒绝，不启动或取消任何既有任务。
       if (!acceptingWork) throw Object.assign(new Error("应用正在关闭，请回到应用后重试"), { status: 503 });
+      if (switching || connection.remote) throw Object.assign(new Error("正在切换设备连接，请稍后重试"), { status: 503 });
     },
   });
   createInterface({ input: process.stdin }).on("line", line => {

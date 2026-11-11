@@ -106,6 +106,7 @@ declare module 'vue' {
     MobileConnect: typeof import('./../components/mobileConnect.vue')['default']
     MobileSettings: typeof import('./../components/mobile/mobileSettings.vue')['default']
     MobileStudio: typeof import('./../components/mobile/mobileStudio.vue')['default']
+    MobileUpdate: typeof import('./../components/mobile/mobileUpdate.vue')['default']
     ModeChooser: typeof import('./../components/bot/modeChooser.vue')['default']
     ModelChoiceCard: typeof import('./../components/bot/modelChoiceCard.vue')['default']
     ModelDetails: typeof import('./../components/modelDetails.vue')['default']

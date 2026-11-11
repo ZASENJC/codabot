@@ -14,7 +14,9 @@
 
 - 会话列表采用头像、名称、最近消息、时间与折叠分组；左上角设置按钮实时展示当前登录账号头像徽章，列表顶部在识别到同账号主工作区或在线电脑时提供一键「同步主工作区 / 连接同步」入口；底部搜索，右上角新建。详情页提供重命名、分组、资料库和电脑连接状态（区分内网接力、云端接力与本地直连）。
 - 聊天页顶部是返回、会话标题和详情入口；底部固定输入条。“+”中提供附件、模型和上下文入口，语音与发送保留在输入条上。触屏 Enter 换行，点击发送或 Ctrl / Command + Enter 发送；打开输入法时消息列表自动置底并随软键盘高度同步贴底。
-- 设置采用全屏分组列表，本机模式下复用账号、供应商、个性化和关于面板，连接电脑模式下同步展示电脑端已登录账号与实时额度；不加入未实现的订阅、保管库、通知或时区开关。权限只影响下一次工具请求，不放宽电脑自身策略。
+- 设置采用全屏分组列表，依次为账号、连接与模型（连接电脑、模型供应商）、Coda（权限、个性化）、通用（外观）、支持（反馈问题、检查更新、关于）；本机模式下复用账号、供应商、个性化和关于面板，连接电脑模式下同步展示电脑端已登录账号与实时额度；不加入未实现的订阅、保管库、通知或时区开关。权限只影响下一次工具请求，不放宽电脑自身策略。
+- 报错通知、反馈弹窗与提交动画与桌面共用 `components/feedback/`；手机上反馈弹窗是底部弹层，提交时缩成四角圆角的卡片。设置「反馈问题」可主动打开。
+- 更新：每次打开应用由手机本机服务 `GET /api/mobile/update` 读取官网 `https://codabot.app/api/latest` 的安卓最新版本，以及 APK 旁的同名说明 `coda-<版本>-android-arm64.md`（不带凭据、不跟随重定向、10 秒超时、64 KB 上限；说明缺失时仍提示新版）。有新版时主页「创作」左侧显示下载按钮，点击弹窗展示版本对比与更新说明，「下载新版」交给系统浏览器下载 APK，不在应用内安装。设置「检查更新」与关于页可手动重新检查。
 - 路由记录页面层级，系统返回与界面返回保持一致。已打开聊天保持挂载，返回列表或设置不取消回复。消息继续虚拟滚动，复杂工具表单按需加载。
 - 跟随系统方向与旋转锁定，状态栏与底部导航栏透明沉浸（图标颜色随主题切换），内容经页面安全区与原生容器避让刘海、状态栏、底部导航条与软键盘。聊天界面固定 100% 视口，旧横屏缩放值保留在设置记录但不用于手机首版。
 
@@ -44,6 +46,12 @@ Bun 由 `native/src/mobileService.kt` 持有，不随 Activity 结束。手机�
 Activity 结束或任务被划掉时，原生通过 stdin 发出带递增版本的 `lifecycle` 消息。Bun 先关闭新任务入口，再在同一事件循环内确认请求租约和现有回复/媒体任务计数都为 0，输出 `CODA_MOBILE_IDLE=<生命周期版本>`；原生仅在版本仍匹配、界面仍关闭时停止 Bun 和 Service。重新打开会递增版本并重新开放入口，旧的空闲确认失效。`CODA_MOBILE_ACTIVITY=<数量>` 仍每秒补报异步任务完成，但仅负责通知，缓存的 0 不再有停止进程权限。请求租约直到处理函数真正结束才释放，覆盖断流后的准备、回复与落盘；因此等主人答卡的手机回复也会保留通知。连接电脑时工作在电脑上运行，不走本机任务握手。
 
 聊天流断开（切到后台、锁屏、划掉应用、网络切换）只停止推送，回复在服务端照常跑完；回到对话后页面读取会话续上，运行期间每 2 秒刷新一次，不再逐字流式显示。连接电脑时工作在电脑上运行，手机不需要前台服务。
+
+Activity 回到前台时启动普通 Service；锁屏亮起或刚从其他应用切回时系统可能仍判定应用在后台并拒绝启动（`BackgroundServiceStartNotAllowedException`），此时不再让 Activity 崩溃（旧版会连带杀掉 Bun 与进行中的任务），改在窗口获得焦点后补启动。
+
+自动同步主工作区（启动、切回前台、登录后识别到同账号在线电脑）会切换连接并重启手机入口。手机宿主经 `createRemoteConnection` 的 `reserveSwitch`/`releaseSwitch` 互斥：本机仍有请求租约、回复或媒体任务时返回 `reason: "busy"` 不切换；预留期间新任务入口返回 503，`/syncPrimary` 结束即释放（已切换时连接已改写，之后的接口都转发到电脑，本机任务入口不再可达）。手动连接与断开不受影响。
+
+创作任务的后台监控（`components/mobile/studioMonitor.ts`，挂在会话列表页）：离开创作页后每 5 秒（无进行中任务时 30 秒，页面隐藏时暂停，切回前台立即查询）只读 `/api/ai/media/tasks/list`，进行中任务在「创作」按钮上显示角标，结束时弹出通知，点通知进入创作页；不调用 `tasks/status`，不重发、不恢复任务。
 
 「创作」页（`components/mobile/mobileStudio.vue`）在 Coda 工作区（`~/.coda`）调用桌面共用的 `/api/ai/media/generate` 与 `tasks/*` 异步接口，结果写入 `assets/generated/`，可保存到手机。发送前通过 `useWorkspaceFiles` 把原请求 ID、输入快照和状态写入实际执行后端的 `shared/mobileStudioRequests.json`，日志绑定 `bot/state` 返回的 Coda `projectId`，只保留未终结任务；首次创建仅允许新建，后续按文件修订号原子覆盖，读取失败或并发冲突时不发生成请求。日志不依赖 Android 启动端口，离开页面、刷新或重启后仍查询原 ID，不重新提交；一般 404 不能证明任务未创建。未知视频通过既有状态接口查询和恢复，未知音乐须用户点击「恢复原任务」，不自动调用生成接口。发送前使用共享音乐/媒体 schema 校验输入，无效输入不写提交日志；同模式、同模型、同内容仍有待确认请求时不另发新 ID，其他内容可继续生成。图片/视频在模型选择或兼容参数校验阶段被明确拒绝，会保存可查询的失败终态；音乐网关提交前的定价、能力或余额拒绝通过与预扣共用的用户行锁保存失败记录，不把普通 404 当作未创建证明。
 
@@ -136,7 +144,7 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 在 Actions 中选择 **Debug build → Run workflow**，将 `target` 设为 `androidArm64` 可单独构建 ARM64 APK，选择 `all` 会同时构建桌面与 Android。版本留空时使用所选标签或项目配置。Android 默认生成 debug 包（使用默认调试签名，无需配置签名 Secrets），可在本次运行的 Artifacts 或 Summary 中下载。开启 `androidRelease` 会启用 R8 和资源裁剪、关闭 `debuggable`、去掉文件名中的 `-debug` 后缀，并使用仓库 Secrets 中的私有发布签名（`CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`）；发布和分发必须使用此模式。
 
-现有 **Release Coda Bot** 工作流在推送 `vX.Y.Z` 标签或手动发布时，会并行构建桌面与 Android（自动开启 `androidRelease: true` 并向 Android 构建步骤注入上述 4 个签名 Secrets），全部成功后将 `coda-X.Y.Z-android-arm64.apk` 附加到同一个 GitHub Release。Android APK 暂不上传到桌面更新托管接口，应用内「前往 GitHub 更新」会打开最新发布页。
+现有 **Release Coda Bot** 工作流在推送 `vX.Y.Z` 标签或手动发布时，会并行构建桌面与 Android（自动开启 `androidRelease: true` 并向 Android 构建步骤注入上述 4 个签名 Secrets），全部成功后将 `coda-X.Y.Z-android-arm64.apk` 附加到同一个 GitHub Release。`publishRelease.ts` 在含 Android 时把发布说明（去掉 HTML 注释标记）另存为 `coda-X.Y.Z-android-arm64.md`，先于 APK 上传到 R2（只进 R2，不进 Release 附件），供应用内更新弹窗读取；APK 没有更新清单，官网按 R2 中的 APK 文件名判断最新版本。
 
 CI 使用 Windows 2025 自带 JDK 17 和已接受许可的 Android SDK 目录；依赖安装后，mobile `setup` 负责准备所需 SDK 与构建依赖，再执行离线 `build`。`androidRelease` 开启时要求所选 `ref` 与触发工作流的提交一致，缺少任一 Android 签名 Secret 会直接报错中止。
 
