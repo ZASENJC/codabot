@@ -29,6 +29,7 @@
 | 线上 Web、跨端接力 | [`docs/moduleBoundaries.md`](./moduleBoundaries.md) → [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 双端组装边界、工程清单、对象存储 |
 | 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” → Windows 另看 [`docs/windowsFixLog.md`](./windowsFixLog.md) | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
 | 合并上游或发布版本 | `docs/versionCheckpoints.md` 全文 → `AGENTS.md`“输出要求” | 标签命名、版本说明格式、推送前检查 |
+| 首个公测安全修复验收 | [`docs/betaReleaseValidation.md`](./betaReleaseValidation.md) → `docs/versionCheckpoints.md` 的 `betaP0P1Hardening` 记录 | P0/P1 修复的编译检查、实机步骤、预期结果与未验证限制 |
 | 多语言 | [`packages/i18n/readme.md`](../packages/i18n/readme.md) | 只有用户明确要求时才做 |
 
 ## 第 3 步：文档里查不到时
