@@ -330,7 +330,7 @@ onBeforeUnmount(() => {
   }
 
   .el-select-dropdown__item {
-    padding-inline: var(--uiMenuItemPaddingX, 9px) !important;
+    padding-left: var(--uiMenuItemPaddingX, 9px) !important;
     overflow: hidden;
     text-overflow: clip;
 
