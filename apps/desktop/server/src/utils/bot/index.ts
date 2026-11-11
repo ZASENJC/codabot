@@ -1,21 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { mkdir, realpath, rename, stat, writeAtomic } from "@coda/file";
+import { mkdir, readFile, realpath, rename, stat, writeAtomic } from "@coda/file";
+import { z } from "zod";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type FileEntry, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
-import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
 import { appOwner, botSharedDirectory, botStoreId, botTmpDirectory, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, toolsForSender, type BotPlugins, type BotSender, type MemoryScope } from "@coda/bot";
-import { runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
+import { getActiveAgentSession, runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
 import { pinnedMemories } from "@/utils/memoryStore";
 import type { BotSummary } from "@/utils/bot/bots";
 import { createAgentTools } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
+import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { readDocument } from "@/utils/personalization";
+import conf from "@/utils/conf";
+import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { createHarnessTools, type HarnessToolOptions } from "@/utils/bot/harness";
 import { callWorkbench, createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
 import { createCollabTools } from "@/utils/bot/collab";
@@ -36,7 +42,7 @@ import {
 } from "@/utils/bot/qqGroupMemory";
 import { getRuntimePlatform } from "@/lib/platform";
 
-import { bindExclusivePluginToSession } from "@/utils/bot/registry";
+import { bindExclusivePluginToSession, botFileSchema } from "@/utils/bot/registry";
 export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
@@ -57,7 +63,8 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 // sender 是这一轮消息的发送者，不传时为本机主人；连接器按插件里绑定的主人账号判定，不是主人时这一轮只能聊天（见 createGuestProfile）。
 // restricted 表示请求来自设备互联或 Web 接力的受限设备：这一轮只能聊天（见 createRestrictedProfile），不能由客户端参数指定。
 export type BotRunOptions = HarnessToolOptions & {
-  modelId: string; thinkingLevel?: ThinkingLevel; question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
+  modelId: string; thinkingLevel?: ThinkingLevel; contextWindow?: number; maxOutputTokens?: number;
+  question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
   room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean; restricted?: boolean;
   sessionFileOverride?: string; externalConnector?: boolean; qqGroup?: QqGroupIdentity; queryText?: string; sender?: BotSender;
 };
@@ -230,7 +237,10 @@ export async function createBotProfile(home: string, file: string, options: BotR
       resolveDirectory: options.resolveDirectory, depth,
       // QQ 等连接器的后台线程只属于这个 Coda：转达给其他 Coda 时，对方在自己的会话里回复，不沿用这里的线程与群记忆。
       runBot: (target, relay, signal, onEvent) => runBotTurn(home, target, relay, {
-        ...options, question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal,
+        ...options,
+        contextWindow: relay.kind === "group" ? options.contextWindow : undefined,
+        maxOutputTokens: relay.kind === "group" ? options.maxOutputTokens : undefined,
+        question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal,
         sessionFileOverride: undefined, qqGroup: undefined, queryText: undefined,
       }, onEvent),
       onPluginsChange: async (next, activeToolPlugins) => {
@@ -335,6 +345,170 @@ async function createRestrictedProfile(home: string, file: string, options: BotR
   };
 }
 
+type MemberModelConfig = {
+  modelId: string;
+  thinkingLevel?: ThinkingLevel;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+};
+
+const sessionReasoningSchema = z.object({
+  thinkingLevel: z.enum(thinkingLevels).nullable(),
+  contextWindow: z.number().int().positive().nullish(),
+  maxOutputTokens: z.number().int().positive().nullish(),
+});
+
+const sessionEntryMetaSchema = z.object({
+  type: z.string().min(1),
+  id: z.string().min(1),
+  parentId: z.string().nullable(),
+  timestamp: z.string().min(1),
+});
+
+const sessionModelChangeSchema = z.object({
+  type: z.literal("model_change"),
+  provider: z.literal("newApi"),
+  modelId: z.string().trim().min(1),
+});
+
+async function readStrictSessionEntries(path: string): Promise<FileEntry[]> {
+  const raw = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
+    throw error;
+  });
+  let entries: FileEntry[];
+  try {
+    entries = raw
+      .split("\n")
+      .filter(line => line.trim())
+      .map(line => JSON.parse(line) as FileEntry);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw Object.assign(new Error("成员会话文件损坏，请检查后重试"), { status: 400 });
+    }
+    throw error;
+  }
+  if (entries[0]?.type !== "session") {
+    throw Object.assign(new Error("成员会话文件无效，请检查后重试"), { status: 400 });
+  }
+  const knownIds = new Set<string>();
+  for (const entry of entries.slice(1)) {
+    const parsed = sessionEntryMetaSchema.safeParse(entry);
+    if (!parsed.success || knownIds.has(parsed.data.id) || (parsed.data.parentId !== null && !knownIds.has(parsed.data.parentId))) {
+      throw Object.assign(new Error("成员会话记录结构损坏，请检查后重试"), { status: 400 });
+    }
+    knownIds.add(parsed.data.id);
+  }
+  return entries;
+}
+
+// 读取成员原本主会话当前分支记录的模型、思考强度与上限（内存活跃会话优先，不改写原会话）。
+async function readMemberSessionModel(home: string, file: string): Promise<Partial<MemberModelConfig>> {
+  botFileSchema.parse(file);
+  const { path } = await resolveWorkspacePath(home, `.agent/sessions/${file}`);
+  const active = getActiveAgentSession(path);
+  const entries = active
+    ? [active.history.getHeader()!, ...active.history.getEntries()]
+    : await readStrictSessionEntries(path);
+  if (entries[0]?.type !== "session") throw Object.assign(new Error("成员会话文件无效，请检查后重试"), { status: 400 });
+  const history = SessionManager.inMemory(home, undefined, entries);
+  const branch = history.getBranch();
+  const selection = branch.findLast(entry => entry.type === "model_change");
+  let modelId: string | undefined;
+  if (selection !== undefined) {
+    const parsedSelection = sessionModelChangeSchema.safeParse(selection);
+    if (!parsedSelection.success) {
+      throw Object.assign(new Error("成员会话模型记录损坏，请检查后重试"), { status: 400 });
+    }
+    modelId = parsedSelection.data.modelId;
+  }
+  const reasoning = branch.findLast(entry => entry.type === "custom" && entry.customType === "codaReasoning");
+  if (reasoning !== undefined) {
+    const parsedReasoning = sessionReasoningSchema.safeParse(reasoning.type === "custom" ? reasoning.data : undefined);
+    if (!parsedReasoning.success) {
+      throw Object.assign(new Error("成员会话推理参数记录损坏，请检查后重试"), { status: 400 });
+    }
+    return {
+      modelId,
+      thinkingLevel: parsedReasoning.data.thinkingLevel ?? undefined,
+      contextWindow: parsedReasoning.data.contextWindow ?? undefined,
+      maxOutputTokens: parsedReasoning.data.maxOutputTokens ?? undefined,
+    };
+  }
+  return {
+    modelId,
+    thinkingLevel: z.enum(thinkingLevels).safeParse(history.buildSessionContext().thinkingLevel).data,
+  };
+}
+
+function readSavedLastModel(): MemberModelConfig | undefined {
+  const saved = (conf.get("settings", {}) as { botLastModel?: { modelId?: unknown; thinkingLevel?: unknown } }).botLastModel;
+  const modelId = typeof saved?.modelId === "string" ? saved.modelId.trim() : "";
+  if (!modelId) return undefined;
+  const parsedLevel = z.enum(thinkingLevels).safeParse(saved?.thinkingLevel);
+  return { modelId, thinkingLevel: parsedLevel.success ? parsedLevel.data : undefined };
+}
+
+// 群聊成员发言沿用其主会话模型配置；未选过模型或原模型已下线/不支持当前成员工具回合时，按来源成套回退 botLastModel -> 群聊本次模型。
+async function resolveGroupMemberModel(
+  home: string,
+  file: string,
+  fallback: MemberModelConfig,
+  signal?: AbortSignal,
+): Promise<MemberModelConfig> {
+  const saved = await readMemberSessionModel(home, file);
+  const project = await readDesktopProject(home);
+  const requireTools = !getRuntimePlatform().mobile;
+  const relayActive = isCloudRelayActive();
+
+  const tryCandidate = async (candidate: MemberModelConfig, sourceLabel?: string): Promise<MemberModelConfig | undefined> => {
+    if (relayActive && parseCustomModelKey(candidate.modelId)) return undefined;
+    const selected = await findDesktopAiModel(project, candidate.modelId, signal);
+    if (!selected?.streaming || (requireTools && !selected.toolCalls)) {
+      if (sourceLabel) {
+        console.warn(
+          !selected
+            ? `群聊成员 ${file} 的${sourceLabel} ${candidate.modelId} 已不可用，本轮回退备用模型`
+            : !selected.streaming
+            ? `群聊成员 ${file} 的${sourceLabel} ${candidate.modelId} 未开放流式生成，本轮回退备用模型`
+            : `群聊成员 ${file} 的${sourceLabel} ${candidate.modelId} 未声明工具调用能力，本轮回退备用模型`,
+        );
+      }
+      return undefined;
+    }
+    const levels = modelThinkingLevels(selected.reasoningLevels);
+    const thinkingLevel = candidate.thinkingLevel && levels.includes(candidate.thinkingLevel)
+      ? candidate.thinkingLevel
+      : undefined;
+    return {
+      modelId: selected.modelId,
+      thinkingLevel,
+      contextWindow: candidate.contextWindow,
+      maxOutputTokens: candidate.maxOutputTokens,
+    };
+  };
+
+  if (saved.modelId) {
+    const matched = await tryCandidate({
+      modelId: saved.modelId,
+      thinkingLevel: saved.thinkingLevel,
+      contextWindow: saved.contextWindow,
+      maxOutputTokens: saved.maxOutputTokens,
+    }, "原会话模型");
+    if (matched) return matched;
+  }
+  const lastModel = readSavedLastModel();
+  if (lastModel && lastModel.modelId !== saved.modelId) {
+    const matched = await tryCandidate(lastModel);
+    if (matched) return matched;
+  }
+  const matchedFallback = await tryCandidate(fallback);
+  if (matchedFallback) return matchedFallback;
+  return saved.modelId
+    ? { modelId: saved.modelId, thinkingLevel: saved.thinkingLevel, contextWindow: saved.contextWindow, maxOutputTokens: saved.maxOutputTokens }
+    : fallback;
+}
+
 // 不经页面运行一轮：其他 bot 转达、群聊主持交接或例行任务触发；会话正忙时由 run 拒绝（409）。
 // 群聊主持交来的回合跑在（成员，群）的线程里，结束后在成员的单聊里留一条报告；成员单聊正忙时群里照常能回复。
 export async function runBotTurn(
@@ -343,16 +517,31 @@ export async function runBotTurn(
 ) {
   const { monitor, direct, ...source } = relay;
   const room = source.kind === "group" && source.file ? { file: source.file, name: source.name } : undefined;
+  const modelConfig: MemberModelConfig = room && !options.restricted && !options.externalConnector
+    ? await resolveGroupMemberModel(home, file, {
+      modelId: options.modelId,
+      thinkingLevel: options.thinkingLevel,
+      contextWindow: options.contextWindow,
+      maxOutputTokens: options.maxOutputTokens,
+    }, options.signal)
+    : {
+      modelId: options.modelId,
+      thinkingLevel: options.thinkingLevel,
+      contextWindow: options.contextWindow,
+      maxOutputTokens: options.maxOutputTokens,
+    };
   // 受限设备的回合（含其保存的例行任务）只写独立设备线程，不沿用主人或群聊线程，也不向它们写报告。
   const sessionFile = options.restricted
     ? await ensureRestrictedThread(home, file)
     : options.sessionFileOverride ?? (room ? await ensureGroupThread(home, room, file) : file);
   const profile = await createBotProfile(home, file, {
-    ...options, room, relay: { kind: source.kind, name: source.name }, intent: source.kind === "timer" ? source.content : options.intent,
+    ...options, ...modelConfig, room, relay: { kind: source.kind, name: source.name }, intent: source.kind === "timer" ? source.content : options.intent,
   });
   const reply = await runAgentForReply({
     prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct }, source.content), relay: source, profile,
-    cwd: home, providerId: "newApi", modelId: options.modelId, thinkingLevel: options.thinkingLevel, sessionFile, localClient: options.localClient,
+    cwd: home, providerId: "newApi", modelId: modelConfig.modelId, thinkingLevel: modelConfig.thinkingLevel,
+    contextWindow: modelConfig.contextWindow, maxOutputTokens: modelConfig.maxOutputTokens,
+    sessionFile, localClient: options.localClient,
     restricted: options.restricted === true, signal: options.signal,
   }, onEvent);
   if (room && !options.externalConnector && !options.restricted) reportGroupTurn(home, file, { group: room.name, groupFile: room.file, request: source.content, reply: reply.text });
