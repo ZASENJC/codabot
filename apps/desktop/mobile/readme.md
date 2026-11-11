@@ -1,6 +1,6 @@
 # Coda Bot Android
 
-首版只提供 Coda 会话列表、聊天、详情和设置，没有 Work、画布、文件编辑器或远程桌面入口。页面仍在 `apps/desktop/web`，聊天组件、流式消息、模型选择、附件、授权卡和账号服务与桌面共用；移动端导航位于 `components/mobile/`。
+首版只提供 Coda 会话列表、聊天、详情、设置和「创作」（图片、视频、音乐异步生成），没有 Work、画布、文件编辑器或远程桌面入口。页面仍在 `apps/desktop/web`，聊天组件、流式消息、模型选择、附件、授权卡和账号服务与桌面共用；移动端导航位于 `components/mobile/`。
 
 ## 账号接力与本地配对、本机独立对话
 
@@ -33,9 +33,17 @@
 
 使用官方 **Bun 1.4.2 Android** 运行时，仅构建 `arm64-v8a`。打包参考社区 [minapk](https://github.com/jjtseng93/minapk) 的原生库目录启动方式；通过 Gradle 与 Android SDK 构建，不依赖其终端环境。Bun 运行时随 APK 安装到原生库目录，JS、WASM 和页面复制到应用程序目录，设置与工作区保存在独立的数据目录。来源和许可证见 [thirdParty.md](thirdParty.md)。
 
-启动时先用系统 WebView 加载独立的本地能力预检页面，通过后直接进入 Coda Bot，不初始化 GeckoView。检测项与网页入口共用 `@coda/web/browserCapabilities`，检查 12 项 JavaScript 与 CSS 能力，避免旧内核在加载业务依赖时先白屏。
+启动时先用系统 WebView 加载独立的本地能力预检页面，通过后直接进入 Coda Bot。检测项与网页入口共用 `@coda/web/browserCapabilities`，检查 12 项 JavaScript 与 CSS 能力，避免旧内核在加载业务依赖时先白屏。
 
-系统 WebView 缺少能力时，初始化 APK 内置的 `org.mozilla.geckoview:geckoview-arm64-v8a:157.0.20261005135250`，对 GeckoView 执行同样的 12 项预检，通过后进入 Coda Bot。备用内核随 APK 更新，不依赖腾讯服务、`config.tbs` 或首次启动联网下载；本机页面和后端可在离线时启动，在线模型仍需网络。GeckoView 初始化或预检失败时显示启动错误，不继续进入业务页面。不添加旧内核 polyfill；安装了新版 Chrome 或另一份 WebView APK，也不代表系统已切换到该版本。
+APK 不再内置备用浏览器内核（原 GeckoView 约占安装包 62%）。系统 WebView 无法初始化、无法完成预检或缺少能力时显示启动错误，列出缺少的能力，提示到应用商店更新「Android System WebView」或 Chrome 后重新打开，不继续进入业务页面。不添加旧内核 polyfill；安装了新版 Chrome 或另一份 WebView APK，也不代表系统已切换到该版本。本机页面和后端可在离线时启动，在线模型仍需网络。
+
+## 后台生成
+
+Bun 由前台服务 `native/src/mobileService.kt` 持有，不随 Activity 结束。服务端每秒统计本机后台工作数（运行中且不在等主人答卡的 Coda 回复，加上执行中的媒体任务），变化时在标准输出写一行 `CODA_MOBILE_ACTIVITY=<数量>`：大于 0 时服务进入前台并显示「Coda 正在后台生成」常驻通知（类型 `dataSync`），降为 0 时撤下通知；界面已关闭且数量为 0 时停止 Bun 与服务。Android 13 起首次出现后台工作时申请一次通知权限，拒绝不影响运行。重新打开应用时复用仍在运行的 Bun。
+
+聊天流断开（切到后台、锁屏、划掉应用、网络切换）只停止推送，回复在服务端照常跑完；回到对话后页面读取会话续上，运行期间每 2 秒刷新一次，不再逐字流式显示。连接电脑时工作在电脑上运行，手机不需要前台服务。
+
+「创作」页（`components/mobile/mobileStudio.vue`）在 Coda 工作区（`~/.coda`）调用桌面共用的 `/api/ai/media/generate` 与 `tasks/*` 异步接口，结果写入 `assets/generated/`，可保存到手机；提交后可以离开页面，回来按原请求标识查询，不重新提交。
 
 ## 构建
 
@@ -76,9 +84,9 @@ androidRelease=1 bun run --cwd apps/desktop/mobile build
 
 macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，需显式设置 `JAVA_HOME`。
 
-`setup` 显式下载固定版本 ARM64 Android Bun 和 Gradle 9.6.0，校验 SHA256 后分别缓存到 `build/mobile/runtime`、`build/mobile/gradle`；随后由 AGP 9.4.0 自动安装所需 SDK，并准备 GeckoView 及其构建依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK 或缓存时先重新执行 `setup`。GeckoView 的 Java、资源与 ARM64 原生内核由 Android 构建工具合并进 APK。
+`setup` 显式下载固定版本 ARM64 Android Bun 和 Gradle 9.6.0，校验 SHA256 后分别缓存到 `build/mobile/runtime`、`build/mobile/gradle`；随后由 AGP 9.4.0 自动安装所需 SDK，并准备构建依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK 或缓存时先重新执行 `setup`。
 
-`build` 复用根目录的 `build:server` 准备共用前端和服务依赖，再构建手机聊天宿主。APK payload 只保留 `server.js`、共享代码块、`web` 与文档读取所需依赖，不再复制节点、可执行工具、扩展、技能或 MCP stdio。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
+`build` 复用根目录的 `build:server` 准备共用前端和服务依赖，再构建手机聊天宿主。APK payload 只保留 `server.js`、共享代码块、`web` 与文档读取所需依赖，不再复制节点、可执行工具、扩展、技能或 MCP stdio；构建机上的 anydoc 原生平台包（如 `anydoc-darwin-arm64`）在 Android 上无法加载，打包时删除，只保留 `anydoc-wasm` 回退。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
 
 输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。本地和 CI 共用仓库内公开的默认签名 `native/defaultSigning.keystore`，别名为 `androiddebugkey`，密码均为 `android`。沿用此前本地默认签名，不再每次生成密钥，后续版本可直接覆盖安装并保留应用数据。
 
@@ -90,7 +98,7 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 现有 **Release Coda Bot** 工作流在推送 `vX.Y.Z` 标签或手动发布时，会并行构建桌面与 Android，全部成功后将 `coda-X.Y.Z-android-arm64.apk` 附加到同一个 GitHub Release。Android APK 暂不上传到桌面更新托管接口，应用内「前往 GitHub 更新」会打开最新发布页。
 
-CI 使用 Windows 2025 自带 JDK 17 和已接受许可的 Android SDK 目录；依赖安装后，mobile `setup` 负责准备所需 SDK、GeckoView 与构建依赖，再执行离线 `build`。默认签名文件直接来自源码，Android 构建不读取签名 Secrets。
+CI 使用 Windows 2025 自带 JDK 17 和已接受许可的 Android SDK 目录；依赖安装后，mobile `setup` 负责准备所需 SDK 与构建依赖，再执行离线 `build`。默认签名文件直接来自源码，Android 构建不读取签名 Secrets。
 
 本地需要复现发布构建时，设置 `androidRelease=1`，然后执行同一个 mobile `build` 命令。
 
@@ -127,6 +135,6 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 - 复用真实 Coda Bot 前后端和聊天组件；Bun 仅监听本机随机端口，应用会话鉴权覆盖页面、接口和流式请求。
 - 在线模型仍需要联网、当前站点账号和有效权益；本地安装不等于离线运行云端模型。
 - 文件、终端、构建、插件和 FFmpeg 等执行全部交给已连接电脑；不在手机上提供这些工具。
-- Activity 退出时停止 Bun；没有后台长任务或前台服务。
-- Bun Android 仍为实验性支持。MuMu 的验证不能代替 ARM64 真机验证；真实手机上的系统 WebView / GeckoView 切换、离线启动、相机、文件导入导出、内存、媒体编解码及后台行为仍需单独确认。
+- 有后台工作时由前台服务保活；部分厂商系统仍会清理后台，需要用户关闭电池优化或允许自启动。
+- Bun Android 仍为实验性支持。MuMu 的验证不能代替 ARM64 真机验证；真实手机上的系统 WebView 预检提示、离线启动、相机、文件导入导出、内存、媒体编解码及前台服务后台行为仍需单独确认。
 - 支持 Windows、macOS 本地构建和 GitHub Actions APK 构建与签名，不包含应用商店上架流程。

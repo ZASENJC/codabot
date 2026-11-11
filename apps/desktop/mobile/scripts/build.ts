@@ -75,8 +75,13 @@ const result = await Bun.build({
 });
 if (!result.success) throw new AggregateError(result.logs, "构建移动端服务失败");
 await cp(join(projectRoot, "build/web"), join(payload, "web"), { recursive: true });
-// ACT: Photon 与 anydoc 按自身目录读取 WASM，沿用 server 的完整 external 包布局。
+// ACT: Photon 与 anydoc 按自身目录读取 WASM，沿用 server 的 external 包布局；
+// 构建机上的 anydoc 原生平台包（如 anydoc-darwin-arm64）在 Android 上无法加载，只保留 WASM 回退包。
 await cp(join(projectRoot, "build/server/node_modules"), join(payload, "node_modules"), { recursive: true });
+const documentPackages = join(payload, "node_modules/@firecrawl");
+for (const entry of existsSync(documentPackages) ? await readdir(documentPackages) : []) {
+  if (entry.startsWith("anydoc-") && entry !== "anydoc-wasm") await rm(join(documentPackages, entry), { recursive: true });
+}
 const revision = new Bun.CryptoHasher("sha256");
 async function hashPayload(directory: string) {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -95,14 +100,6 @@ for (const abi of abis) {
 }
 const thirdParty = join(mobileRoot, "thirdParty.md");
 if (existsSync(thirdParty)) await copyFile(thirdParty, join(staging, "assets/thirdParty.md"));
-const browserBridge = join(staging, "assets/browserBridge");
-await mkdir(browserBridge, { recursive: true });
-await copyFile(join(mobileRoot, "native/browserBridge/manifest.json"), join(browserBridge, "manifest.json"));
-const bridgeResult = await Bun.build({
-  entrypoints: [join(mobileRoot, "native/browserBridge/content.ts")], target: "browser", format: "iife",
-  naming: "content.js", outdir: browserBridge, minify: true,
-});
-if (!bridgeResult.success) throw new AggregateError(bridgeResult.logs, "构建移动端浏览器桥接失败");
 await copyFile(join(projectRoot, "apps/desktop/web/node_modules/jsqr/LICENSE"), join(staging, "assets/jsqrLicense.txt"));
 
 const apk = join(buildRoot, "codaMobile.apk");

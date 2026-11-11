@@ -190,6 +190,14 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
   if (modified !== seenModified || running) void sync();
 });
 
+// 回复在后台运行（本页连接断开后续上，或由其他页面发起）时，打开的对话每 2 秒读取一次会话，进度接近实时；页面在后台时跳过。
+let runningPoll: ReturnType<typeof setInterval> | undefined;
+watch(() => active && session.value?.running === true, polling => {
+  clearInterval(runningPoll);
+  runningPoll = polling ? setInterval(() => { if (!document.hidden) void sync(); }, 2000) : undefined;
+}, { immediate: true });
+onBeforeUnmount(() => clearInterval(runningPoll));
+
 // 还没聊过时改了名或更换了角色人设（卡牌上、API 或其他客户端），开场推荐跟着最新设定重新准备；默认 Coda 与预设 Coda 的开场推荐是固定的，不重新生成。
 // 必须用多源数组逐项比较：getter 返回新数组时，每次 loadBots() 换掉 bot 对象都会触发，生成完又重新生成，开场会一直循环。
 watch([() => bot.name, () => bot.persona], () => {

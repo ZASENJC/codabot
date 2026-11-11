@@ -73,7 +73,7 @@ import { modelChoices } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart } from "./types";
 import type { AgentEvent } from "@coda/contracts/agent/types";
-import { createConversationStream, readAgentEvents } from "./replyStream";
+import { createConversationStream, isStreamDetached, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
 import messageList from "./conversation/messageList.vue";
@@ -132,6 +132,8 @@ const appendingCount = ref(0);
 const asking = computed(() => messages.value.some(message => message.parts?.some(part => part.type === "tool" && part.tool.status === "running" && part.tool.question && !part.tool.question.answered)));
 const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled);
 let controller: AbortController | undefined;
+// 主人点了停止：与页面卸载、连接断开区分开，只有它会结束服务端的 Coda 回复与提问。
+let stopRequested = false;
 const appendControllers = new Set<AbortController>();
 let appendQueue = Promise.resolve();
 const selectedModel = ref(props.initialSession?.providerId && props.initialSession.modelId
@@ -302,19 +304,22 @@ async function deleteMessage(item: AgentMessage) {
 function stopMessage() {
   for (const item of appendControllers) item.abort();
   appendControllers.clear();
+  stopRequested = true;
+  const streaming = Boolean(controller);
+  // Coda 的回复在服务端独立运行，断开连接不会停止，须显式通知服务端。
+  if (scope.kind === "bot" && props.sessionFile) {
+    void fetch("/api/bot", {
+      method: "POST",
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+      body: JSON.stringify({ sessionFile: props.sessionFile, stop: true }),
+    }).then(() => { if (!streaming) emit("settled"); }).catch(() => {});
+  }
   if (controller) {
     controller.abort();
     return;
   }
   remoteRunning.value = false;
   compacting.value = false;
-  if (scope.kind === "bot" && props.sessionFile) {
-    void fetch("/api/bot", {
-      method: "POST",
-      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
-      body: JSON.stringify({ sessionFile: props.sessionFile, stop: true }),
-    }).then(() => emit("settled")).catch(() => {});
-  }
 }
 
 async function uploadAttachments(attachments: AgentAttachment[], directory: string, signal: AbortSignal) {
@@ -415,6 +420,8 @@ async function sendMessage(source?: AgentMessage) {
   // Coda 页没有提供 canvas：它的工作台调用另走 workbenchCall，在后台的 Work 工作台执行。
   const canvasDirectory = canvasContext && scope.kind === "project" ? directory : undefined;
   controller = requestController;
+  stopRequested = false;
+  let detached = false;
   busy.value = true;
   compacting.value = false;
   const now = new Date().toISOString();
@@ -522,6 +529,14 @@ async function sendMessage(source?: AgentMessage) {
     finishStats("success");
     emit("sent", mentionPlainText(prompt, mentions) || attachments[0]?.name || "新对话");
   } catch (error) {
+    // 后台生成：服务端已接下这轮 Coda 回复，连接断开或页面卸载时不报错也不算取消，改由读取会话续上进度。
+    // ACT: 断开后本轮结果未知，不上报匿名统计。
+    if (scope.kind === "bot" && (accepted || forwarded) && !stopRequested && (requestController.signal.aborted || isStreamDetached(error))) {
+      detached = true;
+      stream.detach();
+      remoteRunning.value = true;
+      return;
+    }
     finishStats(requestController.signal.aborted ? "cancelled" : "failed");
     if (requestController.signal.aborted) {
       if ((source && !accepted) || !ownsStream) ElMessage.info("已停止生成");
@@ -539,15 +554,18 @@ async function sendMessage(source?: AgentMessage) {
       emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "error", message } });
     }
   } finally {
-    for (const file of activeChildFiles) emit("event", { type: "subAgentEvent", file, event: { type: "error", message: "委派连接已结束，请重新打开子会话查看结果" } });
-    // ACT: Bun 的流断开事件可能不触发；主动结束仍在等待的提问，不依赖断开通知。
-    for (const callId of pendingQuestions.values()) {
-      void fetch("/api/agent/answer", {
-        method: "POST", headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
-        body: JSON.stringify({ directory, callId, cancelled: true }), keepalive: true,
-      }).catch(() => {});
+    if (!detached) for (const file of activeChildFiles) emit("event", { type: "subAgentEvent", file, event: { type: "error", message: "委派连接已结束，请重新打开子会话查看结果" } });
+    // ACT: Bun 的流断开事件可能不触发；Work 主动结束仍在等待的提问，不依赖断开通知。
+    // Coda 的提问随回复留在服务端，回到对话后照常作答，只在主人点停止时结束。
+    if (scope.kind !== "bot" || stopRequested) {
+      for (const callId of pendingQuestions.values()) {
+        void fetch("/api/agent/answer", {
+          method: "POST", headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+          body: JSON.stringify({ directory, callId, cancelled: true }), keepalive: true,
+        }).catch(() => {});
+      }
     }
-    if (ownsStream && !forwarded) stream.finish();
+    if (ownsStream && !forwarded && !detached) stream.finish();
     compacting.value = false;
     busy.value = false;
     controller = undefined;

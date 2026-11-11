@@ -61,14 +61,10 @@ android {
   packaging {
     jniLibs {
       useLegacyPackaging = true
-      // ACT: 官方 Gecko 与 Bun 二进制已处理符号，保留原文件，避免安装 NDK 重新剥离。
+      // ACT: 官方 Bun 二进制已处理符号，保留原文件，避免安装 NDK 重新剥离。
       keepDebugSymbols += "**/*.so"
     }
   }
-}
-
-dependencies {
-  implementation("org.mozilla.geckoview:geckoview-arm64-v8a:157.0.20261005135250")
 }
 
 tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }

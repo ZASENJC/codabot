@@ -41,9 +41,7 @@ app.use((request, response, next) => {
   // ACT: 一次启动凭据换同源 Cookie，覆盖 Axios、SSE、节点脚本和媒体请求，无须逐个修改前端接口。
   if (request.method === "GET" && request.path === "/" && request.query.token === token) {
     response.cookie("codaMobile", token, { httpOnly: true, sameSite: "strict", path: "/" });
-    const engine = request.query.engine === "gecko" ? "&engine=gecko" : "";
-    response.redirect(request.query.probe === "1" ? `/?mobile=1&probe=1${engine}`
-      : `/?mobile=1${engine}${connection.remote ? "&remote=1" : ""}`);
+    response.redirect(request.query.probe === "1" ? "/?mobile=1&probe=1" : `/?mobile=1${connection.remote ? "&remote=1" : ""}`);
     return;
   }
   if (!(request.get("cookie") ?? "").split(";").some(value => value.trim() === `codaMobile=${token}`)) {
@@ -64,10 +62,8 @@ app.get("/", (request, response, next) => {
     return next();
   }
   // ACT: 旧内核先执行独立小页面，避免 Vue 或依赖在能力检测前就抛错。
-  // 旧内核无法解析检测函数时仍有 ES5 基线结果，让原生壳能够进入备用内核流程。
-  const bridge = request.query.engine === "gecko"
-    ? `<meta name="codaBrowserProbe"><script>document.querySelector('meta[name="codaBrowserProbe"]').content=JSON.stringify(window.codaBrowserProbe);</script>` : "";
-  response.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>Coda Bot</title></head><body><script>window.codaBrowserProbe={missing:["Browser capability probe"],userAgent:navigator.userAgent};</script><script>window.codaBrowserProbe={missing:(${getMissingBrowserFeatures.toString()})(),userAgent:navigator.userAgent};</script>${bridge}</body></html>`);
+  // 旧内核无法解析检测函数时仍有 ES5 基线结果，原生壳据此提示更新系统 WebView。
+  response.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>Coda Bot</title></head><body><script>window.codaBrowserProbe={missing:["Browser capability probe"],userAgent:navigator.userAgent};</script><script>window.codaBrowserProbe={missing:(${getMissingBrowserFeatures.toString()})(),userAgent:navigator.userAgent};</script></body></html>`);
 });
 
 app.get("/api/mobile/runtime", (_request, response) => {
@@ -101,10 +97,11 @@ app.route("/api/mobile/exports/:id")
   });
 app.use("/api/connection", connection.router);
 
-// 首版手机只提供 Coda 界面：已连接电脑时直连代理电脑后端，未连接时使用手机本机已登录账号或已配置供应商的模型对话。
+// 首版手机只提供 Coda 界面：已连接电脑时直连代理电脑后端，未连接时使用手机本机已登录账号或已配置供应商的模型对话；
+// 「创作」页在 Coda 工作区里提交图片、视频、音乐异步任务，生成结果保存在实际执行的设备上。
 app.use((request, response, next) => {
   const path = request.path;
-  const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
+  const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|ai\/media\/(?:models|generate|tasks\/(?:status|list|cancel|recover))|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
   if ((path.startsWith("/api/") && !supported) || path === "/mcp" || path.startsWith("/mcp/") || path === "/a2a" || path.startsWith("/a2a/")) {
     response.status(403).json({ code: 403, data: null, message: "手机首版仅提供 Coda 聊天" });
     return;
@@ -150,5 +147,17 @@ const address = server.address();
 if (!address || typeof address === "string") throw new Error("无法获取本地服务端口");
 origin = `http://127.0.0.1:${address.port}`;
 console.log(`CODA_MOBILE_URL=${origin}/?token=${token}`);
+// 本机后台工作数（运行中的回复与媒体任务）交给原生壳：大于 0 时保持前台服务，降为 0 且界面已关闭时停止 Bun。
+// ACT: 每秒查询一次内存计数，变化时才输出，让原生壳在主人离开应用前进入前台服务（Android 12 起后台不能再启动）；远程模式下工作在电脑上运行，这里始终为 0。
+const { countBackgroundActivity } = await import("@coda/server/activity");
+let reportedActivity = -1;
+const reportActivity = () => {
+  const count = countBackgroundActivity();
+  if (count === reportedActivity) return;
+  reportedActivity = count;
+  console.log(`CODA_MOBILE_ACTIVITY=${count}`);
+};
+reportActivity();
+setInterval(reportActivity, 1000);
 server.on("error", error => { console.error(error); process.exit(1); });
 process.on("SIGTERM", () => { connection.stop(); server.close(() => process.exit(0)); });
