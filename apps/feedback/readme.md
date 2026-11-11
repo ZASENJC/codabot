@@ -1,6 +1,6 @@
 # 问题反馈收集
 
-`https://feedback.codabot.app` 是专用于收集问题反馈的 Cloudflare Worker，完整反馈与日志存在 D1 数据库 `coda-feedback`，并同步到私有仓库 `ZASENJC/codabot` 的 issue 供开发者查看。上报端是 `apps/desktop/web/src/lib/feedback.ts`（桌面、Android、设备互联与线上 Web 共用）：只在用户点击「提交反馈」时发送，不带账号信息，日志已在客户端脱敏。
+`https://feedback.codabot.app` 是专用于收集问题反馈的 Cloudflare Worker，完整反馈与日志存在 D1 数据库 `coda-feedback`，并连同完整运行日志同步到私有仓库 `ZASENJC/codabot` 的 issue 供开发者查看。上报端是 `apps/desktop/web/src/lib/feedback.ts`（桌面、Android、设备互联与线上 Web 共用）：只在用户点击「提交反馈」时发送，不带账号信息，日志已在客户端脱敏。
 
 与匿名使用统计（`apps/telemetry`）是两条独立链路：统计是匿名的计数、可在隐私设置里关闭；反馈是用户主动提交的文字与日志，单独存放、单独保留期，不受统计开关影响。
 
@@ -39,7 +39,8 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 | 单条大小 | 64 KB，描述与步骤各 4000 字，日志 200 条 | 413 / 400 |
 
 - 带错误的反馈按错误指纹（错误名 + 规整后的消息取 SHA-256）归为一个问题：第一次建 issue（标签 `feedback`、`bug`），之后在该 issue 下评论。不带错误的反馈（从菜单发起）各建一个 issue（标签 `feedback`）。
-- issue 里用户写的文字一律放进代码块，标题里的 `@` 换成全角，不会渲染链接、图片，也不会提及任何人。完整日志不进 GitHub，只在 D1。
+- issue 与评论的正文依次是描述、触发步骤、错误、环境表格与完整运行日志（每条一行：北京时间、级别、内容，调用栈缩进接在后面），日志与 D1 里是同一份。GitHub 正文上限 65,536 个字符（按字符算，不按字节），超出时从最早的日志整行省略并在日志开头注明，完整日志仍可在 D1 按反馈编号查到；正常大小的反馈（64 KB 请求体内）日志全部放得下。
+- 用户写的文字与日志一律放进代码块（围栏比内容里最长的反引号串多一个），标题里的 `@` 换成全角，不会渲染链接、图片，也不会提及任何人。私有仓库里能看到 issue 的人都能看到这些日志；日志在客户端已脱敏，但仍可能包含页面路径、接口路径与报错原文。
 - 每日上限按北京时间切日；被拒绝的请求不占名额（已满时不再加一），但刷满后当天正常用户的反馈也会被拒绝，这是有意的取舍：宁可当天少收，也不让数据库和 issue 列表被刷爆。
 - 令牌只授予 `ZASENJC/codabot` 一个仓库的 Issues 读写，泄露也只能动 issue。
 
@@ -69,7 +70,7 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 SELECT id, datetime(receivedAt / 1000, 'unixepoch', '+8 hours') AS time, client, appVersion, route, substr(description, 1, 60) AS description, syncState, issueNumber
 FROM reports ORDER BY receivedAt DESC LIMIT 20;
 
--- 按反馈编号取完整日志（编号写在 issue 表格里）
+-- 按反馈编号取完整日志（编号写在 issue 表格里；issue 里的日志因超长被省略时用这条查全）
 SELECT description, steps, error, logs FROM reports WHERE id = '<反馈编号>';
 
 -- 出现最多的错误
