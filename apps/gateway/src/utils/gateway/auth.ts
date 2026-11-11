@@ -57,8 +57,8 @@ export function createAuth(ctx: GatewayContext) {
     const originUrl = assertHttpsOrLoopbackOrigin(session.profile.issuer, "站点 Origin");
     const modelMetadata = ent.modelMetadata?.[modelId];
     // 分组条目按实时权益里登记的真实模型与分组路由，不解析条目 ID，也不接受客户端另传分组。
-    const upstreamModelId = modelMetadata?.upstreamModelId ?? modelId;
-    if (upstreamModelId !== modelId && !ent.modelIds.includes(upstreamModelId)) {
+    const upstreamModelId = modelMetadata?.upstreamModelId?.trim() || modelId;
+    if (upstreamModelId !== modelId && !modelMetadata?.group?.trim()) {
       throw Object.assign(new Error("当前账号无权调用该模型"), { status: 403, code: "model_not_entitled", upstreamNotAccepted: true });
     }
     // 跳转登录站点以系统 accessToken 按条目所属分组在站点 /api/token 查找或创建 sk- 令牌；密码登录站点以登录令牌中继。
