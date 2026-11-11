@@ -224,6 +224,7 @@
       "name": "@coda/cloud-sso-web",
       "dependencies": {
         "@coda/identity": "workspace:*",
+        "@coda/node-shared": "workspace:*",
         "vue": "^3.5.42",
       },
       "devDependencies": {
