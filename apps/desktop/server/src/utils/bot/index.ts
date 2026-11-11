@@ -42,7 +42,7 @@ export { ensureDefaultBot } from "@/utils/bot/defaultBot";
 export { createWorkbenchBridge, finishWorkbenchCall } from "@/utils/bot/workbench";
 export { applyBotPersona, expandTildeDirectory, resolveCharacterCardFile } from "@/utils/bot/collab";
 export * from "@/utils/bot/registry";
-export { ensureQqThread, removeGroupThreads } from "@/utils/bot/groupThread";
+export { ensureQqThread, removeGroupThreads, reportQqTurn } from "@/utils/bot/groupThread";
 export { cleanExpiredBotTmp, confirmGroupImageIsSticker, inspectImageBytes, isStickerByProtocolFormat, saveClassifiedQqImage, tmpRetentionMs, type QqImageHint } from "@/utils/bot/qqMedia";
 export { appendQqGroupChatLine, extractQqGroupMemory, listQqGroupMemories, matchQqGroupMemoryForPrompt, readQqGroupMemory, type QqGroupIdentity } from "@/utils/bot/qqGroupMemory";
 export { runDirectTalk } from "@/utils/bot/directTalk";

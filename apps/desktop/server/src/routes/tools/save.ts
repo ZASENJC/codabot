@@ -7,6 +7,27 @@ import { error, success } from "@/lib/responseFormat";
 
 const router = Router();
 
+const qqConnectionKeys: Record<string, readonly string[]> = {
+  qqOfficial: ["authMode", "appId", "appSecret", "sandbox"],
+  qqOnebot: ["connectionSource", "mode", "wsUrl", "accessToken"],
+};
+
+function canHotApplyQqConfig(
+  name: string,
+  plugin: Awaited<ReturnType<typeof u.plugins.loadTool>>["plugin"],
+  prevRaw: Record<string, unknown>,
+  nextParsed: Record<string, unknown>,
+) {
+  const keys = qqConnectionKeys[name];
+  if (!keys || !plugin.manage || Object.keys(prevRaw).length === 0) return false;
+  try {
+    const prevParsed = u.plugins.validateToolConfig(plugin, prevRaw) as Record<string, unknown>;
+    return keys.every(key => prevParsed[key] === nextParsed[key]);
+  } catch {
+    return false;
+  }
+}
+
 export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, config: z.record(z.string(), z.json()) }), async (req, res) => {
   if (!u.workspace.isLocalWorkspaceRequest(req)) return res.status(403).json(error("请在桌面端或服务器本机管理工具", null, 403));
   const { name, config } = req.body;
@@ -18,13 +39,20 @@ export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, 
     const mergedInput = name === "qqOfficial" && !config.appSecret && typeof prevConfig.appSecret === "string" && prevConfig.appSecret
       ? { ...config, appSecret: prevConfig.appSecret }
       : config;
-    const parsed = u.plugins.validateToolConfig(plugin, mergedInput);
-    await u.plugins.disposeTool(name);
+    const parsed = u.plugins.validateToolConfig(plugin, mergedInput) as Record<string, unknown>;
     const saveConfig = async (next: Record<string, unknown>) => {
       const validated = u.plugins.validateToolConfig(plugin, next);
       u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
       return validated;
     };
+    // QQ 插件只改模型、回复策略、主人账号等运行期配置且连接凭据未变时，热更新运行中管理器，不断开已有扫码或网关连接。
+    if (canHotApplyQqConfig(name, plugin, prevConfig, parsed)) {
+      await saveConfig(parsed);
+      const dataDirectory = await u.plugins.toolDataDirectory(name);
+      await plugin.manage!("applyConfig", {}, { config: parsed, dataDirectory, saveConfig }).catch(() => {});
+      return res.json(success(parsed, "工具配置已保存"));
+    }
+    await u.plugins.disposeTool(name);
     await saveConfig(parsed);
     if (name === "qqOfficial" && plugin.manage) {
       const dataDirectory = await u.plugins.toolDataDirectory(name);

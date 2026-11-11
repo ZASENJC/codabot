@@ -59,6 +59,7 @@ watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previou
   renderer.value = undefined;
   rendererError.value = "";
   if (name === "subAgent") return;
+  if (name === "codaNotice") { renderer.value = botToolLine; return; }
   // 自动审查拦下的操作先显示授权卡，由主人允许或拒绝。
   if (tool.question?.permission) { renderer.value = permissionCard; return; }
   // Coda 生成媒体前先显示模型选择卡，由主人选用哪个模型。

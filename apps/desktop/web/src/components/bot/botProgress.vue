@@ -47,8 +47,11 @@ watch(() => running, active => {
 
 onBeforeUnmount(stopTimer);
 
+const isNotice = (item: AgentMessage | undefined) =>
+  Boolean(item?.parts?.length && item.parts.every(part => part.type === "tool" && part.tool.name === "codaNotice"));
+const lastMessage = computed(() => messages.at(-1));
 const reply = computed(() => messages.findLast(item => item.role === "assistant" && item.streaming)
-  ?? (messages.at(-1)?.role === "assistant" ? messages.at(-1) : undefined));
+  ?? (lastMessage.value?.role === "assistant" && !isNotice(lastMessage.value) ? lastMessage.value : undefined));
 const toolCount = computed(() => reply.value?.parts?.filter(item => item.type === "tool").length ?? 0);
 const elapsedSeconds = computed(() => running && startedAt.value ? Math.max(0, Math.floor((now.value - startedAt.value) / 1000)) : 0);
 const isLongTask = computed(() => toolCount.value >= botProgressStepThreshold || elapsedSeconds.value >= botProgressTimeThresholdMs / 1000);

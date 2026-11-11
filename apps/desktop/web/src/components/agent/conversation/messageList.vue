@@ -101,7 +101,7 @@
                 <template v-if="item.role === 'user' && !item.relay && !item.directTo">
                   <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
                 </template>
-                <el-button v-if="!item.report" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
+                <el-button v-if="!item.report && !isNoticeMessage(item)" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
               </template>
             </div>
             <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
@@ -159,6 +159,9 @@ const browserMessages = computed(() => {
   }
   return { tools: new Map([...groups.values()].map(group => [group.id, group.tools])), liveMessageId };
 });
+function isNoticeMessage(message: AgentMessage) {
+  return Boolean(message.parts?.length && message.parts.every(part => part.type === "tool" && part.tool.name === "codaNotice"));
+}
 // bot 的思考只在输入框上方显示一行进度，不进消息流；还没有内容的回复不占一行。工具调用显示为对话里的状态行。
 function emptyBotReply(message: AgentMessage) {
   return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.cancelled && !message.report && !message.relay && !message.attachments?.length

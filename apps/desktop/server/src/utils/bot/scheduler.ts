@@ -5,7 +5,7 @@ import { getActiveAgentSession } from "@/agent";
 import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
 import { translateError } from "@/lib/i18n";
-import { listDesktopAiModels } from "@/utils/desktop/ai";
+import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
 import { listTools, loadTool, setToolEnabled, toolDataDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import {
   appendQqGroupChatLine,
@@ -20,6 +20,7 @@ import {
   nextRunAt,
   readBotRegistry,
   readQqGroupMemory,
+  reportQqTurn,
   runBotTurn,
   saveClassifiedQqImage,
   updateBotRegistry,
@@ -50,7 +51,12 @@ export function stopBotScheduler() {
   handle = undefined;
 }
 
-async function resolveBotModelId(home: string, preferredFile: string, fallbackFiles: string[]): Promise<string | undefined> {
+async function resolveBotModelId(
+  home: string,
+  preferredFile: string,
+  fallbackFiles: string[],
+  requireToolCalls = false,
+): Promise<string | undefined> {
   const sessionDir = join(home, ".agent", "sessions");
   let recordedModelId: string | undefined;
   for (const file of [preferredFile, ...fallbackFiles.filter(item => item !== preferredFile)]) {
@@ -68,15 +74,52 @@ async function resolveBotModelId(home: string, preferredFile: string, fallbackFi
     } catch {}
   }
   try {
-    const models = (await listDesktopAiModels()).filter(item => item.streaming);
-    if (models.length > 0) {
-      if (recordedModelId && models.some(item => item.modelId === recordedModelId)) {
+    const streamingModels = (await listDesktopAiModels()).filter(item => item.streaming);
+    const eligible = requireToolCalls ? streamingModels.filter(item => item.toolCalls) : streamingModels;
+    const pool = eligible.length > 0 ? eligible : streamingModels;
+    if (pool.length > 0) {
+      if (recordedModelId && pool.some(item => item.modelId === recordedModelId)) {
         return recordedModelId;
       }
-      return models[0]!.modelId;
+      return pool[0]!.modelId;
     }
   } catch {}
   return recordedModelId;
+}
+
+function configuredQqModelId(pluginName: "qqOfficial" | "qqOnebot"): string {
+  const configs = u.conf.get("toolConfigs", {}) as Record<string, Record<string, unknown> | undefined>;
+  const value = configs[pluginName]?.modelId;
+  return typeof value === "string" ? value.trim() : "";
+}
+
+async function resolveQqModelId(
+  home: string,
+  pluginName: "qqOfficial" | "qqOnebot",
+  preferredFile: string,
+  fallbackFiles: string[],
+  options?: { requireToolCalls?: boolean },
+): Promise<string | undefined> {
+  const requireToolCalls = options?.requireToolCalls === true;
+  const configured = configuredQqModelId(pluginName);
+  if (configured) {
+    try {
+      const selected = await findDesktopAiModel(await readDesktopProject(home), configured);
+      if (selected && selected.streaming && (!requireToolCalls || selected.toolCalls)) {
+        return selected.modelId;
+      }
+      console.warn(
+        !selected
+          ? `${pluginName} 配置的模型 ${configured} 当前不可用，已回退跟随 Coda 会话模型`
+          : !selected.streaming
+          ? `${pluginName} 配置的模型 ${configured} 未开放流式生成，已回退跟随 Coda 会话模型`
+          : `${pluginName} 配置的模型 ${configured} 未声明工具调用能力，主人回合已回退跟随 Coda 会话模型`,
+      );
+    } catch (error) {
+      console.warn(`${pluginName} 校验配置的模型 ${configured} 失败，已回退跟随 Coda 会话模型：`, error);
+    }
+  }
+  return resolveBotModelId(home, preferredFile, fallbackFiles, requireToolCalls);
 }
 
 async function resolveTargetQqBot(home: string, pluginName: "qqOfficial" | "qqOnebot") {
@@ -98,6 +141,16 @@ function registerQqOfficialInboundBridge() {
     const { plugin } = await loadTool(name);
     const validated = validateToolConfig(plugin, nextConfig);
     u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
+  };
+
+  (globalThis as Record<string, unknown>).__codaQqValidateModelId = async (modelId: string) => {
+    const trimmed = modelId.trim();
+    if (!trimmed) return "";
+    const home = await botHome();
+    const selected = await findDesktopAiModel(await readDesktopProject(home), trimmed);
+    if (!selected) throw new Error(`未找到可用的文本模型：${trimmed}`);
+    if (!selected.streaming) throw new Error(`所选文本模型未开放流式生成：${trimmed}`);
+    return selected.modelId;
   };
 
   (globalThis as Record<string, unknown>).__codaQqIngestGroupImage = async (input: {
@@ -159,7 +212,7 @@ function registerQqOfficialInboundBridge() {
     const home = await botHome();
     const { targetBot, singleBots } = await resolveTargetQqBot(home, input.pluginName);
     const modelId = targetBot
-      ? await resolveBotModelId(home, targetBot.file, singleBots.map(bot => bot.file))
+      ? await resolveQqModelId(home, input.pluginName, targetBot.file, singleBots.map(bot => bot.file))
       : undefined;
     await appendQqGroupChatLine({
       home,
@@ -183,12 +236,13 @@ function registerQqOfficialInboundBridge() {
     const home = await botHome();
     const bots = await listBots(home);
     const singleBots = bots.filter(bot => !bot.members);
-    const preferred = singleBots.find(bot => bot.plugins?.tools.includes(input.pluginName ?? "qqOnebot"))
+    const pluginName = input.pluginName ?? "qqOnebot";
+    const preferred = singleBots.find(bot => bot.plugins?.tools.includes(pluginName))
       ?? singleBots.find(bot => bot.preset === "fish")
       ?? singleBots.find(bot => bot.isDefault)
       ?? singleBots[0];
     const modelId = preferred
-      ? await resolveBotModelId(home, preferred.file, singleBots.map(bot => bot.file))
+      ? await resolveQqModelId(home, pluginName, preferred.file, singleBots.map(bot => bot.file))
       : undefined;
     return readQqGroupMemory({
       home,
@@ -221,7 +275,7 @@ function registerQqOfficialInboundBridge() {
     const { targetBot, singleBots } = await resolveTargetQqBot(home, pluginName);
     if (!targetBot) return;
 
-    const modelId = await resolveBotModelId(home, targetBot.file, singleBots.map(bot => bot.file));
+    const modelId = await resolveQqModelId(home, pluginName, targetBot.file, singleBots.map(bot => bot.file), { requireToolCalls: item.isOwner === true });
     if (!modelId) {
       console.error(`${pluginLabel}收到消息，但当前没有可用的文本模型`);
       return;
@@ -229,6 +283,11 @@ function registerQqOfficialInboundBridge() {
 
     const qqSessionFile = await ensureQqThread(home, targetBot.file, pluginName, item.chatType, item.targetId);
     const chatLabel = item.chatType === "c2c" || item.chatType === "private" ? "QQ私聊" : item.chatType === "group" ? "QQ群聊" : "QQ频道";
+    const groupTitle = item.chatType === "group" ? item.groupName?.replace(/\s+/g, " ").trim().slice(0, 32) : undefined;
+    const rawSender = item.senderName.slice(0, 64) || "QQ 用户";
+    const senderLabel = `${rawSender.replace(/\s+/g, " ").trim()}${item.isOwner === true ? "（主人）" : ""}`;
+    const noticeSuffix = [groupTitle, senderLabel, trigger === "proactive" ? "主动接话" : ""].filter(Boolean).join(" · ");
+    reportQqTurn(home, targetBot.file, { label: `${chatLabel}触发了对话`, suffix: noticeSuffix });
     const replyInstruction = trigger === "proactive"
       ? "这是白名单群里未 @ 你的发言，本次已命中主动回复概率。请像在群里自然插一句嘴那样简短接话（你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。"
       : "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。";

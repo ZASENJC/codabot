@@ -77,7 +77,7 @@ onBeforeUnmount(stopElapsedTimer);
 const toolElapsed = computed(() => tool.status === "running" && toolElapsedSeconds.value >= 5 ? formatElapsed(toolElapsedSeconds.value) : "");
 
 type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; progress?: unknown; action?: unknown; title?: unknown; targetPath?: unknown; workspace?: unknown; activeDirectory?: unknown };
-const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; target?: unknown; output?: unknown; outputPath?: unknown; directory?: unknown; command?: unknown; query?: unknown; url?: unknown });
+const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; target?: unknown; output?: unknown; outputPath?: unknown; directory?: unknown; command?: unknown; query?: unknown; url?: unknown; label?: unknown; suffix?: unknown });
 // 运行中与完成后的结果都是 JSON；失败时结果是错误文字。
 const details = computed(() => {
   try {
@@ -114,8 +114,9 @@ const progress = computed(() => subStatus.value || "正在回复…");
 const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
-  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.workspace]: IconFolder }[tool.name] ?? IconTool);
+  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.workspace]: IconFolder, codaNotice: IconMessageForward }[tool.name] ?? IconTool);
 const label = computed(() => {
+  if (tool.name === "codaNotice") return text(args.value.label) ?? "QQ触发了对话";
   const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";
   if (tool.name === botTools.message) return { running: "正在等回复", failed: "没能发消息给", done: "已发消息给" }[state];
   if (tool.name === botTools.routine && state === "done") return { save: "已更新 例行任务", remove: "已删除 例行任务" }[action.value ?? ""] ?? "查看了例行任务";
@@ -155,6 +156,7 @@ const toolFile = computed(() => {
 const liveBashLine = computed(() => tool.status === "running" && tool.name === hostTools.bash ? latestToolOutputLine(tool.result, 60) : "");
 // 行尾补上这次操作的对象，和协作行里的对话对象一样一眼看出做了什么；长耗时命令执行中附带最新一行输出。
 const suffix = computed(() => {
+  if (tool.name === "codaNotice") return text(args.value.suffix);
   if (tool.name === botTools.message) return tool.status === "running" && subStatus.value ? subStatus.value : undefined;
   if (tool.name === botTools.routine) return tool.status !== "running" && action.value === "save" ? text(details.value.title) ?? text(args.value.title) : undefined;
   if (tool.name === botTools.workspace) return text(details.value.workspace) ?? text(args.value.directory) ?? text(details.value.activeDirectory);
