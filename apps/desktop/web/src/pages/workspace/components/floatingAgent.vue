@@ -19,6 +19,7 @@
       @pointerup="stopInteraction"
       @pointercancel="stopInteraction"
       @lostpointercapture="stopInteraction">
+      <div v-if="isWindowsWindow && docked && !narrowScreen" class="dockedDragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
       <div
         v-for="handle in resizeHandles"
         :key="handle.edge"
@@ -57,6 +58,7 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue
 import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-vue";
 import agent from "@/components/agent/index.vue";
 import { settingsStorage } from "@/stores/settings";
+import { isWindowsWindow } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { ElFocusTrap } from "element-plus/es/components/focus-trap/index";
 // 面板挂在 body 上，不在 harness 层里；bot 模式时隐藏但保持挂载，进行中的对话继续接收。
@@ -82,12 +84,13 @@ defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
 const docked = ref(savedLayout.docked === true);
 const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
 const gap = computed(() => Math.min(15, viewport.width / 2, viewport.height / 2));
+const topGap = computed(() => Math.max(gap.value, isWindowsWindow ? 40 : 0));
 const maxWidth = computed(() => Math.max(0, docked.value ? viewport.width * 0.45 : viewport.width - gap.value * 2));
 const preferredWidth = ref(validSize(savedLayout.width) && savedLayout.width > 0 ? savedLayout.width : 420);
 const width = computed(() => Math.min(preferredWidth.value, maxWidth.value));
 const preferredHeight = ref(validSize(savedLayout.height) && savedLayout.height > 0 ? savedLayout.height : undefined);
 const height = computed(() =>
-  docked.value ? viewport.height : Math.min(preferredHeight.value ?? viewport.height * 0.8, viewport.height - gap.value * 2)
+  docked.value ? viewport.height : Math.min(preferredHeight.value ?? viewport.height * 0.8, viewport.height - topGap.value - gap.value)
 );
 const resizeHandles = computed(
   () =>
@@ -104,7 +107,7 @@ const resizeHandles = computed(
 const right = ref(validSize(savedLayout.right) ? savedLayout.right : 15);
 const bottom = ref(validSize(savedLayout.bottom) ? savedLayout.bottom : 15);
 const left = computed(() => Math.max(gap.value, Math.min(viewport.width - width.value - right.value, viewport.width - gap.value - width.value)));
-const top = computed(() => Math.max(gap.value, Math.min(viewport.height - height.value - bottom.value, viewport.height - gap.value - height.value)));
+const top = computed(() => Math.max(topGap.value, Math.min(viewport.height - height.value - bottom.value, viewport.height - gap.value - height.value)));
 const panelStyle = computed(() => ({
   left: `${docked.value ? viewport.width - width.value : left.value}px`,
   top: `${docked.value ? 0 : top.value}px`,
@@ -131,7 +134,7 @@ function saveLayout() {
 
 function movePanel(x: number, y: number) {
   right.value = viewport.width - width.value - Math.max(gap.value, Math.min(x, viewport.width - gap.value - width.value));
-  bottom.value = viewport.height - height.value - Math.max(gap.value, Math.min(y, viewport.height - gap.value - height.value));
+  bottom.value = viewport.height - height.value - Math.max(topGap.value, Math.min(y, viewport.height - gap.value - height.value));
 }
 
 function resizeAnchor(edge: ResizeEdge) {
@@ -249,12 +252,21 @@ onBeforeUnmount(() => {
   box-shadow: var(--uiShadowFloat);
 
   &.docked {
+    padding-top: var(--windowControlsTop, 0px);
     border: 0;
     border-radius: 0;
     background: var(--uiBgElevated);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     box-shadow: var(--uiShadowFloat);
+
+    .dockedDragStrip {
+      position: absolute;
+      top: 0;
+      right: 0;
+      left: 0;
+      height: var(--windowControlsTop, 0px);
+    }
   }
 
   :deep(.agent) {

@@ -46,6 +46,14 @@ function withOverlayLayer(component: Component, isAlert = false) {
       }, { immediate: true });
       return () => h(component, {
         ...attrs, open: props.open, close: props.close, zIndex: zIndex.value,
+        ...(isAlert ? {} : {
+          modalStyle: {
+            paddingTop: "var(--windowInsetTop)",
+            ...(attrs.modalStyle && typeof attrs.modalStyle === "object" && !Array.isArray(attrs.modalStyle)
+              ? attrs.modalStyle as Record<string, unknown>
+              : {}),
+          },
+        }),
         "onUpdate:open": (value: boolean) => emit("update:open", value),
         onCancel: () => emit("cancel"),
       }, slots);

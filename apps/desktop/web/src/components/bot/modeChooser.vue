@@ -1,6 +1,6 @@
 <template>
   <div class="modeChooser" :class="[focus && `focus${focus}`, picked && `picked${picked}`]" role="dialog" aria-modal="true" aria-label="选择模式">
-    <div v-if="isMacWindow" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
     <bg class="tide" />
     <button
       type="button"
@@ -37,7 +37,7 @@ import bg from "@/pages/hello/bg.vue";
 import { reducedMotion } from "@/pages/home/dockMotion";
 import { chooseMode, type AppMode } from "@/lib/appMode";
 import { enterMode } from "@/lib/modeRoute";
-import { isMacWindow } from "@/lib/platform";
+import { hasInsetTitlebar } from "@/lib/platform";
 import botAvatar from "./botAvatar.vue";
 import { setModeOrigin } from "./modeMotion";
 import workMark from "./workMark.vue";

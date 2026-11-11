@@ -18,7 +18,6 @@
     <transition name="chooserFade">
       <modeChooser v-if="choosing" />
     </transition>
-    <div v-if="isMacWindow" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
     <ffmpegRequired v-if="hostCapabilities.ffmpeg" />
     <webLogin v-if="isWeb" />
     <updateBox
@@ -68,7 +67,7 @@ import { elementLocales } from "@coda/i18n/elementPlus";
 import { locale } from "@coda/i18n/vue";
 import type { updateSnapshot } from "@coda/contracts/desktop";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { isMobile, isDesktop, isMacWindow } from "@/lib/platform";
+import { isMobile, isDesktop, isMacWindow, isWindowsWindow } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
 import { desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
@@ -195,6 +194,7 @@ watchEffect(() => {
   const root = document.documentElement;
   root.classList.toggle("dark", dark);
   root.classList.toggle("macWindowInset", isMacWindow);
+  root.classList.toggle("winWindowInset", isWindowsWindow);
   root.setAttribute("theme-mode", dark ? "dark" : "light");
   root.style.colorScheme = dark ? "dark" : "light";
   root.style.fontSize = `${(16 * fontScale) / 100}px`;
@@ -202,21 +202,6 @@ watchEffect(() => {
 </script>
 
 <style lang="scss">
-html {
-  --windowInsetTop: env(safe-area-inset-top, 0px);
-  --windowInsetLeft: 0px;
-  background-color: var(--uiBgCanvas);
-  color: var(--uiTextPrimary);
-
-  // macOS 窗口：顶部 40px 用于拖动窗口，左侧 76px 留给红黄绿按钮；页面顶部控件位于拖动带之下。
-  &.macWindowInset {
-    --windowInsetTop: 40px;
-    --windowInsetLeft: 76px;
-
-    .el-overlay-dialog { box-sizing: border-box; padding-top: var(--windowInsetTop); }
-  }
-}
-
 // 在 Work 时只承载 inert，不参与布局；在 Coda 时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
 .harnessLayer {
   display: contents;
@@ -300,15 +285,5 @@ html {
   .vue-flow__minimap {
     background-color: var(--uiBgElevated);
   }
-}
-
-// 拖动带只在页面背景之上、各页顶部控件与对话框之下，不承载任何内容。
-.windowDragRegion {
-  position: fixed;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 1;
-  height: var(--windowInsetTop);
 }
 </style>

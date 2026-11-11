@@ -23,6 +23,8 @@ InstallDirRegKey HKCU "${uninstallKey}" "codaInstallDirectory"
 ShowInstDetails show
 
 !include MUI2.nsh
+!define MUI_ICON "${appIcon}"
+!define MUI_UNICON "${appIcon}"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "请选择 Coda Bot 的安装目录。"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -195,6 +197,7 @@ tarReady:
   StrCpy $installStep "写入系统卸载信息"
   WriteRegStr HKCU "${uninstallKey}" "DisplayName" "${appName}"
   WriteRegStr HKCU "${uninstallKey}" "DisplayVersion" "${appVersion}"
+  WriteRegStr HKCU "${uninstallKey}" "DisplayIcon" "$INSTDIR\app\Resources\app.ico"
   WriteRegStr HKCU "${uninstallKey}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${uninstallKey}" "codaInstallDirectory" "$INSTDIR"
   WriteRegStr HKCU "${uninstallKey}" "UninstallString" '$\"$INSTDIR\UninstallNSIS.exe$\"'
@@ -203,9 +206,10 @@ tarReady:
   StrCpy $installStep "注册 coda:// 协议"
   WriteRegStr HKCU "Software\Classes\coda" "" "URL:Coda Bot Protocol"
   WriteRegStr HKCU "Software\Classes\coda" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\coda\DefaultIcon" "" '$\"$INSTDIR\app\Resources\app.ico$\",0'
   WriteRegStr HKCU "Software\Classes\coda\shell\open\command" "" '$\"$INSTDIR\app\Resources\app\protocolLauncher.exe$\" $\"%1$\"'
   IfErrors installFailed
-  CreateShortCut "$DESKTOP\${appName}.lnk" "$INSTDIR\app\Resources\app\startupLauncher.exe"
+  CreateShortCut "$DESKTOP\${appName}.lnk" "$INSTDIR\app\Resources\app\startupLauncher.exe" "" "$INSTDIR\app\Resources\app.ico" 0
   IfErrors 0 installDone
   ; ACT: 快捷方式不影响程序使用，失败时保留成功安装结果并告知手动启动路径。
   MessageBox MB_OK|MB_ICONEXCLAMATION "Coda Bot 已安装，但无法创建桌面快捷方式。可以从以下位置启动：$\r$\n$INSTDIR\app\Resources\app\startupLauncher.exe" /SD IDOK

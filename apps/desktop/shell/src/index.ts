@@ -1,12 +1,10 @@
 import { setLocaleFallback, t, translateMessage } from "@coda/server-kit/i18n";
 import { setRuntimeHost } from "@coda/server/platform";
 import { detectLocale, normalizeLocale } from "@coda/i18n";
-import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, writeAtomicSync } from "@coda/file";
 import { file } from "@coda/file/bun";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
 import { dlopen } from "bun:ffi";
 import type { DesktopProtocolRequest, DesktopRuntime } from "@coda/contracts/desktop";
 import Electrobun, { BrowserWindow, PATHS, Screen, Utils, Updater } from "electrobun/main";
@@ -18,9 +16,16 @@ import createMacArchiveVerifier from "./update/macArchive";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
 import createAudioTranscription from "./audioTranscription";
-import { configureMainWindow, configureOverlayWindow, createLinuxUpdater, handleMainWindowHostMessage, resolveMainWindowFrame, restoreLinuxInstallRegistration } from "./platform";
+import {
+  configureMainWindow,
+  configureOverlayWindow,
+  createLinuxUpdater,
+  handleMainWindowHostMessage,
+  resolveMainWindowFrame,
+  resolveMainWindowTitleBarStyle,
+  restoreInstallRegistration,
+} from "./platform";
 
-const execFileAsync = promisify(execFile);
 const pendingProtocols: DesktopProtocolRequest[] = [];
 let deliverProtocol: ((request: DesktopProtocolRequest) => void) | undefined;
 function sameProtocolRequest(left: DesktopProtocolRequest, right: DesktopProtocolRequest) {
@@ -43,48 +48,6 @@ Electrobun.events.on("open-url", event => {
     void Utils.showMessageBox({ type: "error", title: t`安装链接无效`, message: translateMessage(error instanceof Error ? error.message : "无法打开安装链接") });
   }
 });
-
-async function restoreInstallRegistration(installDirectory: string) {
-  const uninstaller = resolve(installDirectory, "UninstallNSIS.exe");
-  if (process.platform === "win32" && existsSync(uninstaller)) {
-    try {
-      // SDK 启动和更新会重写卸载入口；安装了 NSIS 时统一交给它处理数据保留选项。
-      const { identifier, channel } = await file(resolve(PATHS.RESOURCES_FOLDER, "version.json")).json();
-      const registryKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${identifier}.${channel}`;
-      for (const [name, command] of [["UninstallString", `"${uninstaller}"`], ["QuietUninstallString", `"${uninstaller}" /S`]]) {
-        await execFileAsync("reg.exe", ["add", registryKey, "/v", name, "/t", "REG_SZ", "/d", command, "/f"], { windowsHide: true });
-      }
-      const protocolLauncher = resolve(PATHS.RESOURCES_FOLDER, "app/protocolLauncher.exe");
-      if (existsSync(protocolLauncher)) {
-        const protocolKey = "HKCU\\Software\\Classes\\coda";
-        const commandKey = `${protocolKey}\\shell\\open\\command`;
-        const command = `"${protocolLauncher}" "%1"`;
-        let protocolExists = true;
-        try {
-          await execFileAsync("reg.exe", ["query", protocolKey], { windowsHide: true });
-        } catch (error) {
-          if ((error as { code?: number }).code !== 1) throw error;
-          protocolExists = false;
-        }
-        // ACT: 自动更新不经过 NSIS；仅补全缺失协议，已有注册（包括其他安装）保持不动。
-        if (!protocolExists) {
-          for (const [key, value] of [[protocolKey, "URL:Coda Bot Protocol"], [commandKey, command]]) {
-            await execFileAsync("reg.exe", ["add", key, "/ve", "/t", "REG_SZ", "/d", value, "/f"], { windowsHide: true });
-          }
-          await execFileAsync("reg.exe", ["add", protocolKey, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"], { windowsHide: true });
-        }
-      }
-    } catch (error) {
-      console.error("恢复桌面安装注册信息失败：", error);
-    }
-  } else if (process.platform === "linux") {
-    try {
-      await restoreLinuxInstallRegistration(resolve(PATHS.RESOURCES_FOLDER, "../bin/launcher"), resolve(PATHS.VIEWS_FOLDER, "../tray/trayIcon.png"));
-    } catch (error) {
-      console.error("注册 Linux 桌面协议失败：", error);
-    }
-  }
-}
 
 function resolveDefaultDataDirectory(installDirectory: string) {
   const candidate = resolve(installDirectory, "data");
@@ -166,10 +129,10 @@ async function start() {
     const { workArea } = Screen.getPrimaryDisplay();
     // ACT: 宽高分别限制在屏幕可用区域内，设置最小窗口尺寸并预留标题栏和边距，不固定比例。
     const { minWidth, minHeight, frame } = resolveMainWindowFrame(workArea);
+    const titleBarStyle = resolveMainWindowTitleBarStyle();
     const mainWindow = new BrowserWindow({
       title: "Coda Bot",
-      // macOS 隐藏标题栏与标题文字，红黄绿按钮内嵌到页面左上角；页面在 macWindowInset 下预留拖动带并避让按钮。
-      ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
+      ...(titleBarStyle ? { titleBarStyle } : {}),
       url: `http://127.0.0.1:${connection.port}/?desktop=1${connection.remote ? "&remote=1" : ""}`,
       navigationRules: JSON.stringify(getNavigationRules(connection.port)),
       // ACT: Windows SDK 未接管普通新窗口请求，在创建 WebView 弹窗前交给宿主。
@@ -306,7 +269,7 @@ async function start() {
         if (!isShowing) {
           isShowing = true;
           // ACT: 安装器已完成注册；更新后的修复仅首次展示时执行，不阻塞主窗口。
-          void restoreInstallRegistration(installDirectory);
+          void restoreInstallRegistration(installDirectory, PATHS.RESOURCES_FOLDER, PATHS.VIEWS_FOLDER);
         }
         if (failed && !connection.remote) {
           if (process.platform === "win32") confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER, true);

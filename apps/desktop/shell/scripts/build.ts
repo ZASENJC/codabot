@@ -83,16 +83,17 @@ if (isMac && mode !== "dev") {
 if (isWin) {
   const protocolDir = resolve(projectDir, "build/desktop/protocol");
   const csc = resolve(process.env.WINDIR!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
+  const winIcon = resolve(projectDir, "apps/desktop/shell/assets/icon.ico");
   mkdirSync(protocolDir, { recursive: true });
   const overlayDir = resolve(projectDir, "build/desktop/overlay");
   rmSync(overlayDir, { recursive: true, force: true });
   mkdirSync(overlayDir, { recursive: true });
-  await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Net.Http.dll /out:${resolve(overlayDir, "overlayHost.exe")} ${resolve(projectDir, "apps/desktop/shell/native/overlayHost.cs")}`;
-  await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /out:${resolve(protocolDir, "shellJob.exe")} ${resolve(projectDir, "apps/desktop/shell/native/shellJob.cs")}`;
-  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /out:${resolve(protocolDir, "startupLauncher.exe")} ${resolve(projectDir, "apps/desktop/shell/native/startupLauncher.cs")}`;
-  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /out:${resolve(protocolDir, "protocolLauncher.exe")} ${resolve(projectDir, "apps/desktop/shell/native/protocolLauncher.cs")}`;
-  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:${resolve(protocolDir, "saveFileDialog.exe")} ${resolve(projectDir, "apps/desktop/shell/native/saveFileDialog.cs")}`;
-  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll /out:${resolve(protocolDir, "updateHelper.exe")} ${resolve(projectDir, "apps/desktop/shell/native/updateHelper.cs")}`;
+  await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /win32icon:${winIcon} /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Net.Http.dll /out:${resolve(overlayDir, "overlayHost.exe")} ${resolve(projectDir, "apps/desktop/shell/native/overlayHost.cs")}`;
+  await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /win32icon:${winIcon} /out:${resolve(protocolDir, "shellJob.exe")} ${resolve(projectDir, "apps/desktop/shell/native/shellJob.cs")}`;
+  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /win32icon:${winIcon} /reference:System.Windows.Forms.dll /out:${resolve(protocolDir, "startupLauncher.exe")} ${resolve(projectDir, "apps/desktop/shell/native/startupLauncher.cs")}`;
+  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /win32icon:${winIcon} /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /out:${resolve(protocolDir, "protocolLauncher.exe")} ${resolve(projectDir, "apps/desktop/shell/native/protocolLauncher.cs")}`;
+  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /win32icon:${winIcon} /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:${resolve(protocolDir, "saveFileDialog.exe")} ${resolve(projectDir, "apps/desktop/shell/native/saveFileDialog.cs")}`;
+  await $`${csc} /nologo /target:winexe /platform:x64 /optimize+ /win32icon:${winIcon} /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll /out:${resolve(protocolDir, "updateHelper.exe")} ${resolve(projectDir, "apps/desktop/shell/native/updateHelper.cs")}`;
 }
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。

@@ -20,6 +20,8 @@ internal static class saveFileDialog
       using (var owner = new Form())
       using (var dialog = new SaveFileDialog())
       {
+        var associatedIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        if (associatedIcon != null) owner.Icon = associatedIcon;
         owner.ShowInTaskbar = false;
         owner.TopMost = true;
         owner.Opacity = 0;

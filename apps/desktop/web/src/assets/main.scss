@@ -164,6 +164,7 @@ html:root {
   --uiZDrag: 50;
   --uiZPopover: 2050;
   --uiZNotification: 2100;
+  --uiZWindowControls: 2200;
 
   /* 9. 动效 */
   --uiDurationInstant: 80ms;
@@ -409,6 +410,61 @@ body,
   font-family: var(--uiFontSans);
   font-size: var(--uiFontBody);
   line-height: var(--uiLineBody);
+}
+
+html {
+  --windowInsetTop: env(safe-area-inset-top, 0px);
+  --windowInsetLeft: 0px;
+  --windowInsetRight: 0px;
+  --windowControlsTop: 0px;
+  background-color: var(--uiBgCanvas);
+
+  // macOS 窗口：顶部 40px 用于拖动窗口，左侧 76px 留给红黄绿按钮；页面顶部控件位于拖动带之下。
+  &.macWindowInset {
+    --windowInsetTop: 40px;
+    --windowInsetLeft: 76px;
+  }
+
+  // Windows 窗口：顶部 36px 用于拖动窗口，右侧 138px 留给最小化、最大化与关闭按钮。
+  &.winWindowInset {
+    --windowInsetTop: 36px;
+    --windowInsetRight: 138px;
+    --windowControlsTop: 36px;
+  }
+
+  &.macWindowInset,
+  &.winWindowInset {
+    .el-overlay-dialog { box-sizing: border-box; padding-top: var(--windowInsetTop); }
+    .el-dialog.is-fullscreen {
+      box-sizing: border-box;
+      height: 100%;
+      margin-top: 0 !important;
+
+      @media (max-width: 640px) {
+        height: calc(var(--appHeight) - var(--windowInsetTop));
+        margin-top: var(--windowInsetTop) !important;
+      }
+    }
+    .el-image-viewer__wrapper .el-image-viewer__close {
+      top: max(40px, calc(var(--windowInsetTop) + 16px));
+    }
+  }
+}
+
+// 拖动带只在页面背景之上、各页顶部控件与对话框之下，不承载任何内容。
+.windowDragRegion {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: var(--windowInsetTop);
+}
+
+.startupErrorFallback {
+  box-sizing: border-box;
+  min-height: var(--appHeight);
+  padding-top: var(--windowInsetTop);
 }
 
 *,

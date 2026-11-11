@@ -133,6 +133,7 @@ declare module 'vue' {
     VideoPlayer: typeof import('./../components/videoPlayer.vue')['default']
     WebAccount: typeof import('./../components/webAccount.vue')['default']
     WebLogin: typeof import('./../components/webLogin.vue')['default']
+    WindowControls: typeof import('./../components/windowControls.vue')['default']
     WorkMark: typeof import('./../components/bot/workMark.vue')['default']
     WorkspaceMedia: typeof import('./../components/workspaceMedia.vue')['default']
   }

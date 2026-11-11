@@ -14,7 +14,7 @@ import "element-plus/es/components/result/style/css";
 import router from "@/router";
 import { registerDesktopProtocol } from "@/lib/desktopProtocol";
 import { registerDownloads } from "@/lib/saveFile";
-import { isMobile, isDesktop, isRemoteConnection, isCloudRelay } from "@/lib/platform";
+import { isMobile, isDesktop, isRemoteConnection, isCloudRelay, isMacWindow, isWindowsWindow, hasInsetTitlebar } from "@/lib/platform";
 import "@/lib/mobile";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
 import { registerAnonymousData } from "@/lib/anonymousData";
@@ -25,6 +25,22 @@ import { registerLanguage } from "@/lib/i18n";
 import { locale, translate } from "@coda/i18n/vue";
 import { isWeb } from "@/lib/host";
 import { bootSession, saveFailureNotice, sessionUser, setIdentityMismatchHandler, setSignedOutHandler } from "@/lib/webSession";
+import windowControls from "@/components/windowControls.vue";
+
+// 桌面融合标题栏独立于业务 App 挂载：启动等待、设置加载失败与 WebView2 升级提示页均保留窗口拖动与右上角控制按钮。
+if (hasInsetTitlebar) {
+  document.documentElement.classList.toggle("macWindowInset", isMacWindow);
+  document.documentElement.classList.toggle("winWindowInset", isWindowsWindow);
+  const chromeHost = document.createElement("div");
+  chromeHost.id = "windowChrome";
+  document.body.appendChild(chromeHost);
+  createApp({
+    render: () => [
+      h("div", { class: "windowDragRegion electrobun-webkit-app-region-drag", "aria-hidden": "true" }),
+      isWindowsWindow ? h(windowControls) : null,
+    ],
+  }).mount(chromeHost);
+}
 
 // 不显示浏览器自带的右键菜单（返回、重新载入、检查元素等）；各处的业务右键菜单自行处理。
 // 输入框与可编辑区域保留系统菜单，便于剪切、复制、粘贴。
@@ -113,21 +129,23 @@ async function bootWeb() {
     }
   }
   createApp({
-    render: () => h(ElResult, {
-      icon: "error",
-      title: requiresWebView2Update ? translate("需要更新 WebView2") : requiresMobileWebViewUpdate ? "需要更新系统浏览器内核" : translate("启动失败"),
-      subTitle: error instanceof Error ? error.message : translate("无法加载应用，请重试。"),
-    }, {
-      extra: () => [h(ElButton, {
-        type: "primary",
-        disabled: disconnecting.value,
-        onClick: () => requiresWebView2Update
-          ? window.open("https://developer.microsoft.com/microsoft-edge/webview2/#download", "_blank")
-          : window.location.reload(),
-      }, () => requiresWebView2Update ? translate("前往微软官网更新") : translate("重试")),
-      isRemoteConnection ? h(ElButton, { loading: disconnecting.value, onClick: disconnectRemote }, () => "断开并独立运行") : null,
-      recoveryError.value ? h("p", { role: "alert" }, recoveryError.value) : null],
-    }),
+    render: () => h("div", { class: "startupErrorFallback" }, [
+      h(ElResult, {
+        icon: "error",
+        title: requiresWebView2Update ? translate("需要更新 WebView2") : requiresMobileWebViewUpdate ? "需要更新系统浏览器内核" : translate("启动失败"),
+        subTitle: error instanceof Error ? error.message : translate("无法加载应用，请重试。"),
+      }, {
+        extra: () => [h(ElButton, {
+          type: "primary",
+          disabled: disconnecting.value,
+          onClick: () => requiresWebView2Update
+            ? window.open("https://developer.microsoft.com/microsoft-edge/webview2/#download", "_blank")
+            : window.location.reload(),
+        }, () => requiresWebView2Update ? translate("前往微软官网更新") : translate("重试")),
+        isRemoteConnection ? h(ElButton, { loading: disconnecting.value, onClick: disconnectRemote }, () => "断开并独立运行") : null,
+        recoveryError.value ? h("p", { role: "alert" }, recoveryError.value) : null],
+      }),
+    ]),
   }).mount("#app");
   await nextTick();
   // ACT: 错误页也要结束启动动画，但不能消费尚未注册监听的安装请求。
