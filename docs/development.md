@@ -182,7 +182,7 @@ bun run build:desktop
 | `bun run build:teams` | 构建团队到 `build/agents/`。 |
 | `bun run start:server` | 运行 `build/server/` 中已构建的本地服务；线上工作台使用 `bun run --cwd apps/lite/server start`。 |
 | `bun run build:desktop` | 构建当前平台的桌面应用及随包资源。 |
-| `bun run package:desktop` | 生成当前平台安装包（Windows NSIS、macOS DMG、Linux deb）；Android APK 见 [Android 说明](../apps/desktop/mobile/readme.md)。 |
+| `bun run package:desktop` | 生成当前平台安装包（Windows NSIS、macOS DMG、Linux DEB/RPM/Flatpak）；Android APK 见 [Android 说明](../apps/desktop/mobile/readme.md)。 |
 | `bun run version [阶段\|版本] [--tag]` | 查看或推进四阶段版本号（`dev` / `alpha` / `beta` / `rc` / `stable` / `patch` / `minor` / `major`），可选创建 Git 标签。 |
 | `bun run release:desktop <版本号> --auto` | 生成当前平台安装包、完整更新包，并在存在上一版时生成 patch。 |
 | `bun run typecheck` | 单独执行各工作区的类型检查。 |
@@ -279,7 +279,15 @@ bun run --cwd apps/lite/server start
 
 1. **容器版 · 仅后端服务（远程连接版，`--headless`）**：基于 `apps/desktop/shell/scripts/linuxContainer.dockerfile`（`WITH_DESKTOP=0`）构建并运行，自动开启设备互联（默认 `43123` 端口，对局域网开放，终端打印地址为 `https://<IP>:43123`，凭设备令牌配对）与云端接力，并在终端直接输出连接地址与 12 位配对码；随时可执行 `bash apps/desktop/shell/scripts/installLinux.sh pair` 重新生成配对码。`3000` 端口的 Web 界面不含登录认证，默认仅绑定宿主机 `127.0.0.1`（`-p 127.0.0.1:3000:3000`）；确需在受控可信局域网或带鉴权的反向代理后访问时，显式设置 `CODA_BIND_ADDRESS`（如 `0.0.0.0` 或指定内网网卡 IP），脚本会打印醒目安全警告。
 2. **容器版 · 完整桌面支持（`--desktop`）**：在容器内额外集成 `Xvfb`、`openbox`、`x11vnc`、`noVNC`（默认 `6080` 端口）与 Chromium 桌面窗口（`WITH_DESKTOP=1`），兼具远程桌面操作、内置浏览器工具和设备互联/云端接力能力。`6080` 端口同样默认只绑定宿主机 `127.0.0.1`（随 `CODA_BIND_ADDRESS` 控制）。容器桌面强制启用 VNC 密码，任何情况下不再使用 `x11vnc -nopw`：未设置 `CODA_VNC_PASSWORD` 时自动生成 16 位随机密码，安装时只打印一次，并以 `0600` 权限保存在数据目录 `$CODA_LINUX_DATA_ROOT/data/vncPassword`（默认 `~/.coda-container/data/vncPassword`），可通过 `bash apps/desktop/shell/scripts/installLinux.sh status` 查看密码文件路径。当前限制：容器内进程仍以 `root` 运行，并挂载宿主机的 `~/.coda`。
-3. **原生 Linux 桌面安装版（`--native`）**：在 Linux x64/arm64 桌面系统（需 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`dpkg-dev`、`zstd`）上执行 `bun run build:desktop` 与 `bun run package:desktop`，在 `build/desktop/artifacts/linuxX64/`（或 `linuxArm64/`）产出 `coda-<版本>-linux-<架构>.deb` 安装包与 `.tar.zst` 更新包。
+3. **原生 Linux 桌面安装版（`--native`）**：在 Debian/Ubuntu 系 Linux x64/arm64 构建机准备 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libayatana-appindicator3-1`、`dpkg-dev`、`rpm`、`flatpak`、`zstd` 后执行 `bun run package:desktop`（包含应用构建），在 `build/desktop/artifacts/linuxX64/`（或 `linuxArm64/`）同时产出 `coda-<版本>-linux-<架构>.deb`、`.rpm`、`.flatpak` 和 `.tar.zst` 更新包。交互式安装向导仍只自动安装 DEB；其他格式从发布产物单独安装。
+
+Linux 三种安装包复用同一次构建的应用和同一份 `stable-linux-<架构>-update.json`，不新增发布目标或更新频道。CI 与自构建链路均在准备阶段安装上述打包工具，打包脚本本身不安装系统依赖或 Flatpak 运行时；缺少任一工具、运行库或安装包时直接失败，不发布残缺的 Linux 版本。
+
+- **DEB / RPM**：安装到 `/opt/codaBot`，入口 `/usr/bin/coda-bot`，不将用户数据打进安装包。RPM 用 `rpmbuild` 生成，预发布版本转换为 `~` 排序（`dev` 映射为 `~0.dev`，早于 alpha/beta/rc）；禁用打包后的二进制剥离，保留 Bun/Electrobun 的内嵌内容。RPM 声明 GTK 3、WebKit2GTK 4.1、Ayatana AppIndicator 与 librsvg 运行库，具体发行版必须能满足依赖；尚未验证所有 RPM 发行版。安装示例：`sudo dnf install ./coda-<版本>-linux-x64.rpm`。
+- **Flatpak**：单文件 bundle，应用 ID `app.codabot.Coda`，分支 `stable`，运行时固定 `org.gnome.Platform//49`；打包时附带 Ayatana/DBusMenu 运行库及版权声明，运行时由 bundle 内声明的 Flathub 地址在安装时获取，不包含在 bundle 中。导出时使用 `--disable-sandbox`，仅让可信仓库图标的校验器在现有构建容器内执行，应用运行时仍使用 Flatpak 沙箱。安装或覆盖升级用 `flatpak install --user --reinstall ./coda-<版本>-linux-x64.flatpak`，启动用 `flatpak run app.codabot.Coda`。不发布 Flatpak 仓库、不提交 Flathub，应用更新仍下载新版 bundle 后覆盖安装；桌面入口和 `coda://` 声明交由 Flatpak 导出，应用不在沙箱内另写原生桌面入口。
+- **Flatpak 权限与数据**：允许网络、X11/Wayland、音频、GPU、主机文件访问及托盘/WebKit portal；文件访问用于现有本地工程与 `~/.coda` 工作区。配置默认位于 Flatpak 的 `XDG_DATA_HOME` 下（通常为 `~/.var/app/app.codabot.Coda/data/coda-bot/data`），不自动迁移 DEB/RPM 配置。命令和外部程序仍在 Flatpak 沙箱内执行，宿主工具、浏览器、设备互联与 portal 行为需分别实机验收。
+
+当前新增 RPM/Flatpak 仅完成源码接线；原有 Linux 发布前启动检查仍是干净容器安装 DEB 后运行 `linuxSmoke.sh`，不能据此认定 RPM 安装或 Flatpak 沙箱运行已通过。
 
 **Windows x64**
 
@@ -442,7 +450,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 | --- | --- | --- |
 | Windows x64 | `coda-<版本号>-Setup.exe` | `stable-win-x64-*` |
 | macOS Apple Silicon | `macos-arm64-CodaBot.dmg` | `stable-macos-arm64-*` |
-| Linux x64 | `coda-<版本号>-linux-x64.deb` | `stable-linux-x64-*` |
+| Linux x64 | `coda-<版本号>-linux-x64.deb`、`.rpm`、`.flatpak`（三种格式必须齐全，均加入 `SHA256SUMS`） | `stable-linux-x64-*`（三种格式共用） |
 | Android ARM64 | `coda-<版本号>-android-arm64.apk` | — |
 
 各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
@@ -572,7 +580,7 @@ bun run publish:update build/desktop/releases/2.0.1
 
 Mac 发布目录增加 `macArm64/`，例如 `build/desktop/releases/macArm64/2.0.1`。所有 release 模式都会生成安装包；`--auto` 自动判断基线，不带选项要求已有上一版，`--initial` 跳过基线检查且不生成 patch。同一平台、架构和版本不能重复生成快照。普通 `build:desktop`、`package:desktop` 不访问更新服务器。
 
-应用版本在关于页、更新说明和更新状态中标注为“内测开发版”；版本号和更新渠道仍用于构建识别及更新检查。桌面端启动就绪后静默检查一次更新，并在运行期间每 30 分钟及唤醒聚焦、网络恢复时按节流静默复查（已下载就绪待重启或手动更新模式已发现新版本时不重查）；用户也可在“设置 → 关于”手动检查更新、下载并重启应用。关于页的交流群为 QQ 交流群，行内附带群号 `1131025199` 的加群超链接，“展示二维码”弹层使用 `apps/desktop/web/src/assets/qqCommunity.png` 原图按比例完整显示；关于页不再加载或展示赞助商。Windows 更新交换程序目录，保留 `data/` 和 `WebView2/`；卸载时也默认保留这些数据，选择“同时删除用户数据”才会一并清理。Linux 下仅位于 Electrobun 受管目录（`<XDG_DATA_HOME 或 ~/.local/share>/local.coda.desktop/<channel>/`）的安装支持应用内原地更新；通过 `.deb` 安装到 `/opt/codaBot` 等系统级只读目录时，外壳启动时由 `src/platform/linux.ts` 自动识别并切换为手动更新模式：客户端照常检查新版本并校验签名，不再尝试应用内下载与替换，左下角更新胶囊与“设置 → 关于”统一显示“下载新版安装包”，点击后在系统浏览器打开官网最新 x64 安装包地址（`https://codabot.app/download/linuxX64`）；其他架构转到 GitHub 发行页选择对应架构的安装包，当前官网没有 ARM64 直链。x64 下载后执行 `sudo apt install ./coda-<版本>-linux-x64.deb`（或 `sudo dpkg -i`）覆盖安装即可，用户数据保留在 `~/.local/share/coda-bot/data`。
+应用版本在关于页、更新说明和更新状态中标注为“内测开发版”；版本号和更新渠道仍用于构建识别及更新检查。桌面端启动就绪后静默检查一次更新，并在运行期间每 30 分钟及唤醒聚焦、网络恢复时按节流静默复查（已下载就绪待重启或手动更新模式已发现新版本时不重查）；用户也可在“设置 → 关于”手动检查更新、下载并重启应用。关于页的交流群为 QQ 交流群，行内附带群号 `1131025199` 的加群超链接，“展示二维码”弹层使用 `apps/desktop/web/src/assets/qqCommunity.png` 原图按比例完整显示；关于页不再加载或展示赞助商。Windows 更新交换程序目录，保留 `data/` 和 `WebView2/`；卸载时也默认保留这些数据，选择“同时删除用户数据”才会一并清理。Linux 下仅位于 Electrobun 受管目录（`<XDG_DATA_HOME 或 ~/.local/share>/local.coda.desktop/<channel>/`）的安装支持应用内原地更新；DEB/RPM 的 `/opt/codaBot` 和 Flatpak 的 `/app/codaBot` 安装由 `src/platform/linux.ts` 识别为手动更新：照常检查版本并校验签名，不尝试原地替换。更新胶囊与关于页的“下载新版安装包”按启动器的包格式打开官网最新 x64 安装包（`/download/linuxX64` 默认 DEB，RPM/Flatpak 分别使用 `?format=rpm` / `?format=flatpak`；需同步部署支持格式选择的官网）。其他架构仍转到 GitHub 发行页。覆盖安装命令见上文 Linux 章节；DEB/RPM 数据保留在 `~/.local/share/coda-bot/data`，Flatpak 使用自己的 `XDG_DATA_HOME`。
 
 内置节点与工具按构建 hash 同步：升级或降级后首次启动会替换同名内置插件；Windows 同版本重装也会触发同步。普通重启不重复覆盖。技能按首次初始化规则处理，保留已有文件；第三方插件和用户素材不随内置节点、工具的同步被覆盖。旧专用 `providers` 目录只按不可逆迁移清理，不再初始化。
 

@@ -4,6 +4,7 @@ import { file } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import desktopConfig from "../../../../electrobun.config";
+import { linuxInstallers } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -109,7 +110,7 @@ if (isMac) {
   if (installers.length !== 1) throw new Error("Mac 发布必须包含且仅包含一个 DMG 安装包。");
   names.push(installers[0]!);
 } else if (isLinux) {
-  names.push(`coda-${version}-linux-${process.arch}.deb`);
+  names.push(...linuxInstallers(version, process.arch));
 } else names.push(`coda-${version}-Setup.exe`);
 if (previousHash) names.push(`${prefix}-${previousHash}.patch`);
 for (const name of names) {

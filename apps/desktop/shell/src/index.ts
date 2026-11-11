@@ -18,7 +18,7 @@ import createMacArchiveVerifier from "./update/macArchive";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
 import createAudioTranscription from "./audioTranscription";
-import { configureMainWindow, configureOverlayWindow, createLinuxUpdater, handleMainWindowHostMessage, resolveMainWindowFrame } from "./platform";
+import { configureMainWindow, configureOverlayWindow, createLinuxUpdater, handleMainWindowHostMessage, resolveMainWindowFrame, restoreLinuxInstallRegistration } from "./platform";
 
 const execFileAsync = promisify(execFile);
 const pendingProtocols: DesktopProtocolRequest[] = [];
@@ -79,28 +79,7 @@ async function restoreInstallRegistration(installDirectory: string) {
     }
   } else if (process.platform === "linux") {
     try {
-      const applicationsDir = resolve(process.env.XDG_DATA_HOME || resolve(homedir(), ".local/share"), "applications");
-      const desktopEntryPath = resolve(applicationsDir, "coda-bot.desktop");
-      const launcherPath = resolve(PATHS.RESOURCES_FOLDER, "../bin/launcher");
-      if (existsSync(launcherPath) && !existsSync("/usr/share/applications/coda-bot.desktop") && !existsSync(desktopEntryPath)) {
-        mkdirSync(applicationsDir, { recursive: true });
-        const iconPath = resolve(PATHS.VIEWS_FOLDER, "../tray/trayIcon.png");
-        const entry = [
-          "[Desktop Entry]",
-          "Name=Coda Bot",
-          "Comment=Coda Bot AI 创作助手",
-          `Exec="${launcherPath}" %u`,
-          `Icon=${iconPath}`,
-          "Terminal=false",
-          "Type=Application",
-          "Categories=Utility;Development;",
-          "MimeType=x-scheme-handler/coda;",
-          "StartupWMClass=coda",
-          "",
-        ].join("\n");
-        writeAtomicSync(desktopEntryPath, entry, { mode: 0o644 });
-        await execFileAsync("xdg-mime", ["default", "coda-bot.desktop", "x-scheme-handler/coda"]).catch(() => {});
-      }
+      await restoreLinuxInstallRegistration(resolve(PATHS.RESOURCES_FOLDER, "../bin/launcher"), resolve(PATHS.VIEWS_FOLDER, "../tray/trayIcon.png"));
     } catch (error) {
       console.error("注册 Linux 桌面协议失败：", error);
     }

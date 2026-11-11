@@ -107,7 +107,7 @@ async function buildAndroid() {
   await $`bun run --cwd apps/desktop/mobile build`.cwd(projectDir).env(env);
   const directory = join(releasesRoot, "androidArm64", version);
   mkdirSync(directory, { recursive: true });
-  copyFileSync(join(projectDir, "build/mobile/codaMobile.apk"), join(directory, targets.androidArm64.installer(version)));
+  copyFileSync(join(projectDir, "build/mobile/codaMobile.apk"), join(directory, targets.androidArm64.installers(version)[0]!));
 }
 
 // Windows：PowerShell 脚本里设好环境，检出同一提交，构建并启动检查，产物取回本机。
@@ -174,7 +174,9 @@ if (failed.length) throw new Error(`以下平台构建或启动检查失败，�
 
 for (const target of selected) {
   const files = readdirSync(join(releasesRoot, target, version));
-  if (!files.includes(targets[target].installer(version))) throw new Error(`${target} 缺少安装包 ${targets[target].installer(version)}`);
+  for (const installer of targets[target].installers(version)) {
+    if (!files.includes(installer)) throw new Error(`${target} 缺少安装包 ${installer}`);
+  }
 }
 console.log(`全部平台构建并启动检查通过：${selected.join(", ")}`);
 if (values.skipPublish) {

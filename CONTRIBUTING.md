@@ -147,7 +147,7 @@ bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
 | `bun run --cwd apps/desktop/server build` | 构建 Server、MCP，并输出技能与提供方文件；不代替路由生成。 |
 | `bun run build` | 构建节点、工具、扩展、Web 与 Server（含 MCP 与随包技能）；**不包含团队、桌面构建或类型检查**。 |
 | `bun run build:desktop` | 构建当前平台桌面应用及随包资源，包含节点、工具、Web 与 MCP 构建。 |
-| `bun run package:desktop` | 重新构建并制作当前平台安装包（Windows NSIS、macOS DMG、Linux deb），需满足对应平台的打包要求；Android 见 [Android 说明](./apps/desktop/mobile/readme.md)。 |
+| `bun run package:desktop` | 重新构建并制作当前平台安装包（Windows NSIS、macOS DMG、Linux DEB/RPM/Flatpak），需满足对应平台的打包要求；Android 见 [Android 说明](./apps/desktop/mobile/readme.md)。 |
 
 需要验证构建后的 Web 与独立 Server 时，首次仍先执行 `bun run dev:plugins`，再执行 `bun run build`、`bun run start:server`，访问 `http://localhost:3000`。独立 Server 不负责初始化节点；不能只复制 `build/` 就视作完整安装，也不要与开发 Server 同时占用 `3000`。
 

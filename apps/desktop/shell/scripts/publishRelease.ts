@@ -62,21 +62,22 @@ try {
 }
 if (tagCommit && tagCommit !== commit) throw new Error(`${tag} 指向 ${tagCommit.slice(0, 8)}，不是本次构建的 ${commit.slice(0, 8)}；请使用新版本号。`);
 
-// 产物：每个平台恰好一个安装包，桌面平台恰好一份清单。
 const dirOf = (target: TargetName) => values.artifacts ? resolve(values.artifacts, `coda-${version}-${target}`) : join(projectDir, "build/desktop/releases", target, version);
 const platforms = selected.map(target => {
   const dir = dirOf(target);
   if (!existsSync(dir)) throw new Error(`${target} 的产物目录不存在：${dir}`);
   const files = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
-  const installer = targets[target].installer(version);
-  if (!files.includes(installer)) throw new Error(`${targets[target].label} 缺少安装包 ${installer}：${dir}`);
+  const installers = targets[target].installers(version);
+  for (const installer of installers) {
+    if (!files.includes(installer)) throw new Error(`${targets[target].label} 缺少安装包 ${installer}：${dir}`);
+  }
   const manifest = targets[target].manifest;
   if (manifest && !files.includes(manifest)) throw new Error(`${targets[target].label} 缺少更新清单 ${manifest}：${dir}`);
   if (manifest) {
     const built = JSON.parse(readFileSync(join(dir, manifest), "utf8"));
     if (built.version !== version) throw new Error(`${manifest} 的版本是 ${built.version}，不是 ${version}`);
   }
-  return { target, dir, files, installer, manifest };
+  return { target, dir, files, installers, manifest };
 });
 const manifests = platforms.flatMap(p => p.manifest ?? []);
 await assertRemoteNotNewer(version, manifests);
@@ -92,7 +93,7 @@ for (const p of platforms.filter(p => p.manifest)) {
 const staging = join(projectDir, "build/desktop/publish", version);
 mkdirSync(staging, { recursive: true });
 const sumsPath = join(staging, "SHA256SUMS");
-const installers = platforms.map(p => join(p.dir, p.installer));
+const installers = platforms.flatMap(platform => platform.installers.map(installer => join(platform.dir, installer)));
 const sums = new Map<string, string>();
 try {
   const previous = execFileSync("gh", ["release", "download", tag, "--pattern", "SHA256SUMS", "--output", "-", "--repo", repo], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
