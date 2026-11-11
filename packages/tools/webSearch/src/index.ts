@@ -21,8 +21,21 @@ const configSchema = z.object({
 }).strict();
 const searchSchema = z.object({ query: z.string().trim().min(1).max(500) }).strict();
 const tavilyResultSchema = z.object({
-  results: z.array(z.object({ url: z.url(), title: z.string(), content: z.string(), published_date: z.string().optional() })),
+  results: z.array(z.object({ url: z.url(), title: z.string().nullish(), content: z.string().nullish(), published_date: z.string().nullish() })),
 });
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function unwrapTavilyBody(body: unknown) {
+  let current = body;
+  for (let depth = 0; depth < 4 && isRecord(current) && !("results" in current); depth++) current = current.data;
+  return current;
+}
+
+function tavilyServiceMessage(body: unknown, apiKey: string) {
+  if (!isRecord(body)) return "";
+  const message = [body.message, body.error, isRecord(body.detail) ? body.detail.error : body.detail].find(item => typeof item === "string" && item.trim());
+  return typeof message === "string" ? `\n服务返回：${message.replaceAll(apiKey, "[REDACTED]").slice(0, 200)}` : "";
+}
 
 // Tavily 官方或兼容服务：只取 Base URL 的协议、主机与路径，去掉末尾斜杠后拼接 `/search`。
 function tavilyEndpoint(baseUrl: string) {
@@ -101,14 +114,15 @@ const plugin: ToolPlugin = {
             redirect: "error",
             signal: requestSignal,
           }).catch(failed);
+          const body: unknown = await response.json().catch(error => response.ok || requestSignal.aborted ? failed(error) : undefined);
           if (!response.ok) {
-            await response.body?.cancel();
-            throw new Error(`Tavily 搜索失败（HTTP ${response.status}），请检查 Base URL、密钥、额度或稍后重试`);
+            const pathHint = response.status === 404 || response.status === 405 ? "，Base URL 可能不是接口根地址（插件会在其后拼接 /search）" : "";
+            throw new Error(`Tavily 搜索失败（HTTP ${response.status}）${pathHint}，请检查 Base URL、密钥、额度或稍后重试${tavilyServiceMessage(body, config.tavilyApiKey)}`);
           }
-          const parsed = tavilyResultSchema.safeParse(await response.json().catch(failed));
-          if (!parsed.success) throw new Error("Tavily 返回的搜索结果格式无效，请确认 Base URL 指向 Tavily 兼容接口");
+          const parsed = tavilyResultSchema.safeParse(unwrapTavilyBody(body));
+          if (!parsed.success) throw new Error(`Tavily 返回的搜索结果格式无效，请确认 Base URL 指向 Tavily 兼容接口${tavilyServiceMessage(body, config.tavilyApiKey)}`);
           result = {
-            sources: parsed.data.results.map(item => ({ url: item.url, title: item.title, snippet: item.content, ...(item.published_date ? { publishedAt: item.published_date } : {}) })),
+            sources: parsed.data.results.map(item => ({ url: item.url, title: item.title ?? "", snippet: item.content ?? "", ...(item.published_date ? { publishedAt: item.published_date } : {}) })),
             truncated: false,
           };
         }

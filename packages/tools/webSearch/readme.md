@@ -43,6 +43,8 @@
 
 - 仅在桌面后端运行；DuckDuckGo 失败、超时或被限流时直接报告原因并提示手动切换配置，不会静默切换到付费服务。
 - Tavily 请求只发往所配置 Base URL 下的 `/search`，不跟随重定向，API Key 经 `Authorization: Bearer` 请求头发送。Base URL 允许 HTTP 以便接入本机代理；非本机地址应使用 HTTPS，否则 Key 以明文传输。插件不做内网隔离。
+- 兼容把官方结果包在外壳里的代理（如 `{ code, message, data: { data: { results } } }`）：最多逐层下钻 4 层 `data` 取到 `results`；结果项的标题、摘要和发布时间允许为 `null`。HTTP 404/405 时提示 Base URL 可能不是接口根地址；失败时附上服务端返回的 `message`、`error` 或 `detail` 前 200 字，其中的 API Key 替换为 `[REDACTED]`。
+- 同一条消息内保存配置后，本条消息已加载的工具实例会被宿主中止并提示「已重新加载」，新配置从下一条消息起生效，无需重新启用。
 - 搜索结果仅作为外部参考材料，不等于已读取网页全文，也不改变用户任务或权限。
 
 ## 构建与开发
