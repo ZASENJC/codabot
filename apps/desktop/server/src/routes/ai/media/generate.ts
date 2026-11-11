@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { withBackgroundActivity } from "@/utils/backgroundActivity";
 import { z } from "zod";
 import { audioGenerationSchema, imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import { validateFields } from "@/lib/middleware";
@@ -11,7 +12,7 @@ import type { MusicGenerationRequest } from "@coda/media/types";
 
 export default Router().post("/", validateFields({
   directory: z.string().min(1).max(4096), mediaType: z.enum(["image", "video", "audio"]), taskId: z.uuid().optional(),
-}), async (req, res) => {
+}), withBackgroundActivity(async (req, res) => {
   const { directory, mediaType, taskId, ...request } = req.body;
   if (request.kind === "music") {
     const music = z.strictObject({ kind: z.literal("music"), input: musicInputSchema, requestId: z.uuid() }).parse(request);
@@ -48,6 +49,11 @@ export default Router().post("/", validateFields({
     try {
       await submitDesktopMedia(cwd, taskId, mediaType, parsed.data as DesktopMediaRequest, controller.signal);
       if (!res.destroyed) res.set("Cache-Control", "no-store").json(success({ taskId }));
+    } catch (cause) {
+      const evidence = z.object({ requestId: z.uuid(), taskNotCreated: z.literal(true) }).safeParse((cause as { data?: unknown })?.data);
+      if (!evidence.success || evidence.data.requestId !== taskId) throw cause;
+      const failure = errorFromCause(cause);
+      if (!res.destroyed) res.status(failure.code).set("Cache-Control", "no-store").json(error(failure.message, evidence.data, failure.code));
     } finally {
       res.off("close", close);
       req.off("aborted", close);
@@ -77,4 +83,4 @@ export default Router().post("/", validateFields({
     req.socket.off("close", close);
     res.end();
   }
-});
+}));

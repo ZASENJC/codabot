@@ -136,13 +136,8 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
       const abortSignal = requestConcurrencySignal(res);
       let clientClosed = abortSignal?.aborted === true;
 
-      // 客户端断开后立即取消上游读取；槽位仍由处理生命周期持有，结算在下方完成后再释放。
-      const onClientClose = () => {
-        if (clientClosed) return;
-        clientClosed = true;
-        void reader.cancel().catch(() => {});
-      };
-      if (clientClosed) void reader.cancel().catch(() => {});
+      // 客户端断开只停止下行写入；继续在上游超时与大小上限内读取权威用量，结算后才释放槽位。
+      const onClientClose = () => { clientClosed = true; };
       abortSignal?.addEventListener("abort", onClientClose, { once: true });
       res.on("close", onClientClose);
       res.on("error", onClientClose);
@@ -245,9 +240,8 @@ export function createText(ctx: GatewayContext, { authenticateRequest, settleSyn
 
       try {
         while (true) {
-          if (clientClosed) break;
           const { done, value } = await reader.read();
-          if (done || clientClosed) break;
+          if (done) break;
           totalBytes += value.byteLength;
           if (totalBytes > maxBytes) {
             await reader.cancel().catch(() => {});

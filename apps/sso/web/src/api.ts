@@ -112,6 +112,8 @@ export type SiteRebateRecord = {
 
 export type SiteRebateAccountStatus = {
   tenant: TenantId;
+  siteUsername?: string;
+  linkToken?: string;
   promo: SiteRebatePromoConfig;
   suggestedUsername?: string;
   turnstileSiteKey?: string;
@@ -137,7 +139,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const body = await response.json().catch(() => null) as { code?: number; data?: T; message?: string } | null;
   if (!response.ok || !body || body.code !== 200) {
-    throw Object.assign(new Error(body?.message || "请求失败"), { status: response.status });
+    const errorCode =
+      body?.data && typeof body.data === "object" && "code" in body.data && typeof (body.data as { code?: unknown }).code === "string"
+        ? (body.data as { code: string }).code
+        : undefined;
+    throw Object.assign(new Error(body?.message || "请求失败"), {
+      status: response.status,
+      ...(errorCode ? { code: errorCode } : {}),
+    });
   }
   return body.data as T;
 }
@@ -161,10 +170,13 @@ export const ssoApi = {
     request<SsoLoginReply>("/auth/verify", { method: "POST", body: JSON.stringify(input) }),
   sendCode: (input: { tenant_hint: TenantId; email: string; turnstileToken?: string }) =>
     request<{ sent: boolean }>("/auth/sendCode", { method: "POST", body: JSON.stringify(input) }),
-  siteRebateStatus: () => request<SiteRebateAccountStatus>("/account/siteRebate/status"),
-  createSiteRebateCoda: (input: { username: string; email: string; verificationCode: string; password: string; turnstileToken: string }) =>
+  siteRebateStatus: (linkToken?: string) => {
+    const qs = linkToken ? `?${new URLSearchParams({ linkToken }).toString()}` : "";
+    return request<SiteRebateAccountStatus>(`/account/siteRebate/status${qs}`);
+  },
+  createSiteRebateCoda: (input: { linkToken: string; username: string; email: string; verificationCode: string; password: string; turnstileToken: string }) =>
     request<SiteRebateAccountStatus>("/account/siteRebate/createCoda", { method: "POST", body: JSON.stringify(input) }),
-  bindSiteRebateCoda: (input: { email: string; password: string; twoFactorCode?: string; turnstileToken: string }) =>
+  bindSiteRebateCoda: (input: { linkToken: string; email: string; password: string; twoFactorCode?: string; turnstileToken: string }) =>
     request<SiteRebateAccountStatus>("/account/siteRebate/bindCoda", { method: "POST", body: JSON.stringify(input) }),
   register: (input: { tenant_hint: TenantId; username: string; password: string; email?: string; verificationCode?: string; turnstileToken?: string }) =>
     request<{ registered: boolean }>("/auth/register", { method: "POST", body: JSON.stringify(input) }),

@@ -17,7 +17,7 @@
             </svg>
           </span>
           <h3 id="siteRebateDialogTitle">关联 Coda 账号领返利</h3>
-          <p class="dialogSubtitle">{{ siteLabel }} 站点登录状态保持不变，返利自动入账到 Coda 账号。</p>
+          <p class="dialogSubtitle">{{ siteLabel }}{{ confirmedSiteUsername ? `（@${confirmedSiteUsername}）` : "" }} 站点登录状态保持不变，返利自动入账到 Coda 账号。</p>
           <button type="button" class="iconCloseButton" :disabled="busy" aria-label="关闭关联窗口" @click="requestClose">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -30,7 +30,7 @@
             type="button"
             :class="{ activeSegment: mode === 'create' }"
             :aria-pressed="mode === 'create'"
-            :disabled="busy || !createAvailable"
+            :disabled="busy || identityMismatch || !createAvailable"
             @click="switchMode('create')"
           >
             创建新 Coda 账号
@@ -39,7 +39,7 @@
             type="button"
             :class="{ activeSegment: mode === 'bind' }"
             :aria-pressed="mode === 'bind'"
-            :disabled="busy || !siteKey"
+            :disabled="busy || identityMismatch || !siteKey"
             @click="switchMode('bind')"
           >
             关联已有 Coda 账号
@@ -55,7 +55,7 @@
               required
               minlength="2"
               maxlength="32"
-              :disabled="busy"
+              :disabled="busy || identityMismatch"
               placeholder="2–32 位中英文、数字或 _ . -"
             />
           </label>
@@ -66,7 +66,7 @@
               type="email"
               autocomplete="email"
               required
-              :disabled="busy || sendingCode"
+              :disabled="busy || sendingCode || identityMismatch"
               placeholder="用于接收验证码与找回账号"
             />
           </label>
@@ -80,14 +80,14 @@
                 pattern="\d{6}"
                 maxlength="6"
                 required
-                :disabled="busy"
+                :disabled="busy || identityMismatch"
                 placeholder="6 位数字"
               />
             </label>
             <button
               type="button"
               class="ghostButton"
-              :disabled="busy || sendingCode || !createEmail || !registerToken || !createAvailable"
+              :disabled="busy || sendingCode || identityMismatch || !createEmail || !registerToken || !createAvailable"
               :aria-busy="sendingCode"
               @click="sendRegisterCode"
             >
@@ -103,13 +103,13 @@
               minlength="8"
               maxlength="128"
               required
-              :disabled="busy"
+              :disabled="busy || identityMismatch"
               placeholder="8–128 位密码"
             />
           </label>
           <p v-if="!createAvailable" class="fieldError">{{ createUnavailableHint }}</p>
           <turnstileBox
-            v-if="siteKey"
+            v-if="siteKey && !identityMismatch"
             :key="`register-${turnstileKey}`"
             :siteKey="siteKey"
             action="register"
@@ -119,7 +119,10 @@
           <p v-if="formError || turnstileError" class="fieldError" role="alert">{{ formError || turnstileError }}</p>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="busy" @click="requestClose">取消</button>
-            <button type="submit" class="primaryButton" :disabled="createSubmitDisabled" :aria-busy="busy">
+            <button v-if="identityMismatch" type="button" class="primaryButton" @click="reloadPage">
+              刷新页面确认当前账号
+            </button>
+            <button v-else type="submit" class="primaryButton" :disabled="createSubmitDisabled" :aria-busy="busy">
               {{ busy ? "正在创建…" : "创建并关联" }}
             </button>
           </div>
@@ -133,7 +136,7 @@
               type="email"
               autocomplete="email"
               required
-              :disabled="busy"
+              :disabled="busy || identityMismatch"
               placeholder="已有 Coda 账号的登录邮箱"
             />
           </label>
@@ -144,7 +147,7 @@
               type="password"
               autocomplete="current-password"
               required
-              :disabled="busy"
+              :disabled="busy || identityMismatch"
             />
           </label>
           <label>
@@ -152,12 +155,12 @@
             <input
               v-model.trim="bindTwoFactorCode"
               autocomplete="one-time-code"
-              :disabled="busy"
+              :disabled="busy || identityMismatch"
               placeholder="已开启双重验证时填写"
             />
           </label>
           <turnstileBox
-            v-if="siteKey"
+            v-if="siteKey && !identityMismatch"
             :key="`login-${turnstileKey}`"
             :siteKey="siteKey"
             action="login"
@@ -167,7 +170,10 @@
           <p v-if="formError || turnstileError" class="fieldError" role="alert">{{ formError || turnstileError }}</p>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="busy" @click="requestClose">取消</button>
-            <button type="submit" class="primaryButton" :disabled="bindSubmitDisabled" :aria-busy="busy">
+            <button v-if="identityMismatch" type="button" class="primaryButton" @click="reloadPage">
+              刷新页面确认当前账号
+            </button>
+            <button v-else type="submit" class="primaryButton" :disabled="bindSubmitDisabled" :aria-busy="busy">
               {{ busy ? "正在验证…" : "验证并关联" }}
             </button>
           </div>
@@ -192,6 +198,8 @@ type LinkMode = "create" | "bind";
 
 const props = defineProps<{
   initialMode: LinkMode;
+  linkToken: string;
+  siteUsername?: string;
   siteKey: string;
   suggestedUsername: string;
   registrationEnabled?: boolean;
@@ -203,10 +211,15 @@ const emit = defineEmits<{
   linked: [status: SiteRebateAccountStatus];
 }>();
 
+// 固定弹窗打开时确认的原站点身份与服务端确认凭据，复核或提交时不再用最新会话刷新替换。
+const confirmedLinkToken = props.linkToken.trim();
+const confirmedSiteUsername = props.siteUsername?.trim() ?? "";
+
 const dialogRef = ref<HTMLElement>();
 const mode = ref<LinkMode>(props.initialMode);
 const busy = ref(false);
 const sendingCode = ref(false);
+const identityMismatch = ref(false);
 const formError = ref("");
 const turnstileError = ref("");
 const noticeMessage = ref("");
@@ -222,7 +235,7 @@ const registerToken = ref("");
 const loginToken = ref("");
 const turnstileKey = ref(0);
 
-const createAvailable = computed(() => Boolean(props.siteKey) && props.registrationEnabled !== false);
+const createAvailable = computed(() => Boolean(props.siteKey) && Boolean(confirmedLinkToken) && props.registrationEnabled !== false);
 const createUnavailableHint = computed(() => {
   if (props.registrationEnabled === false) return "公开注册暂未开放，请关联已有 Coda 账号。";
   if (!props.siteKey) return "当前未配置人机验证，暂时无法创建账号。";
@@ -236,6 +249,7 @@ function isEmail(value: string): boolean {
 const createSubmitDisabled = computed(() =>
   busy.value ||
   sendingCode.value ||
+  identityMismatch.value ||
   !createAvailable.value ||
   !createUsername.value.trim() ||
   !isEmail(createEmail.value) ||
@@ -247,11 +261,47 @@ const createSubmitDisabled = computed(() =>
 
 const bindSubmitDisabled = computed(() =>
   busy.value ||
+  identityMismatch.value ||
+  !confirmedLinkToken ||
   !props.siteKey ||
   !isEmail(bindEmail.value) ||
   !bindPassword.value ||
   !loginToken.value,
 );
+
+function isSiteIdentityMismatch(error: unknown): boolean {
+  return (error as { code?: unknown })?.code === "site_identity_mismatch";
+}
+
+function markIdentityMismatch(error: unknown) {
+  identityMismatch.value = true;
+  createPassword.value = "";
+  createCode.value = "";
+  bindPassword.value = "";
+  bindTwoFactorCode.value = "";
+  noticeMessage.value = "";
+  turnstileError.value = "";
+  formError.value = error instanceof Error
+    ? error.message
+    : "当前登录的站点账号已变化，请刷新页面确认当前账号后再关联";
+}
+
+async function verifyOriginalSiteSession(): Promise<boolean> {
+  if (!confirmedLinkToken) {
+    markIdentityMismatch(new Error("站点账号确认凭据无效，请刷新页面确认当前账号后再关联"));
+    return false;
+  }
+  const latest = await ssoApi.siteRebateStatus(confirmedLinkToken);
+  if (latest.linkedCoda) {
+    emit("linked", latest);
+    return false;
+  }
+  return true;
+}
+
+function reloadPage() {
+  window.location.reload();
+}
 
 function onRegisterToken(token: string) {
   registerToken.value = token;
@@ -271,7 +321,7 @@ function resetTokens() {
 }
 
 function switchMode(next: LinkMode) {
-  if (busy.value || mode.value === next) return;
+  if (busy.value || identityMismatch.value || mode.value === next) return;
   mode.value = next;
   formError.value = "";
   turnstileError.value = "";
@@ -289,7 +339,7 @@ function handleDialogKeydown(event: KeyboardEvent) {
 }
 
 async function sendRegisterCode() {
-  if (busy.value || sendingCode.value) return;
+  if (busy.value || sendingCode.value || identityMismatch.value) return;
   formError.value = "";
   noticeMessage.value = "";
   if (!createAvailable.value) {
@@ -306,6 +356,7 @@ async function sendRegisterCode() {
   }
   sendingCode.value = true;
   try {
+    if (!(await verifyOriginalSiteSession())) return;
     await ssoApi.sendCode({
       tenant_hint: "coda",
       email: createEmail.value,
@@ -314,6 +365,10 @@ async function sendRegisterCode() {
     noticeMessage.value = "验证码已发送，请查收邮箱（10 分钟内有效）。";
     resetTokens();
   } catch (error) {
+    if (isSiteIdentityMismatch(error)) {
+      markIdentityMismatch(error);
+      return;
+    }
     formError.value = error instanceof Error ? error.message : "发送验证码失败";
     resetTokens();
   } finally {
@@ -327,6 +382,7 @@ async function submitCreate() {
   formError.value = "";
   try {
     const status = await ssoApi.createSiteRebateCoda({
+      linkToken: confirmedLinkToken,
       username: createUsername.value.trim(),
       email: createEmail.value.trim(),
       verificationCode: createCode.value,
@@ -335,6 +391,10 @@ async function submitCreate() {
     });
     emit("linked", status);
   } catch (error) {
+    if (isSiteIdentityMismatch(error)) {
+      markIdentityMismatch(error);
+      return;
+    }
     formError.value = error instanceof Error ? error.message : "创建并关联失败";
     resetTokens();
   } finally {
@@ -349,6 +409,7 @@ async function submitBind() {
   try {
     const twoFactorCode = bindTwoFactorCode.value.trim();
     const status = await ssoApi.bindSiteRebateCoda({
+      linkToken: confirmedLinkToken,
       email: bindEmail.value.trim(),
       password: bindPassword.value,
       ...(twoFactorCode ? { twoFactorCode } : {}),
@@ -356,6 +417,10 @@ async function submitBind() {
     });
     emit("linked", status);
   } catch (error) {
+    if (isSiteIdentityMismatch(error)) {
+      markIdentityMismatch(error);
+      return;
+    }
     formError.value = error instanceof Error ? error.message : "验证并关联失败";
     resetTokens();
   } finally {
@@ -366,6 +431,11 @@ async function submitBind() {
 onMounted(() => {
   createUsername.value = props.suggestedUsername;
   void nextTick(() => focusFirstAction(dialogRef.value));
+  void verifyOriginalSiteSession().catch(error => {
+    if (isSiteIdentityMismatch(error)) {
+      markIdentityMismatch(error);
+    }
+  });
 });
 </script>
 

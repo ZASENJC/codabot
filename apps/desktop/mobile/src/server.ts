@@ -1,6 +1,7 @@
 import express from "express";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { mkdir, readFile, readdir, rm, writeAtomic } from "@coda/file";
 import { getMissingBrowserFeatures } from "@coda/web/browserCapabilities";
@@ -141,23 +142,80 @@ app.use((error: Error & { status?: number }, _request: express.Request, response
   response.status(error.status ?? 500).json({ message: translateError(error) });
 });
 
+// 只在原生宿主安装握手，源码 dev 不依赖 stdin；任务入口在第一个 await 前取得共享请求租约。
+const { countBackgroundActivity, setBackgroundActivityHost } = await import("@coda/server/activity");
+let acceptingWork = false;
+let lifecycleRevision = 0;
+let idleRevision = -1;
+let reportedActivity = -1;
+let preparationId = 0;
+const preparations = new Map<number, (ready: boolean) => void>();
+const reportActivity = () => {
+  const count = countBackgroundActivity();
+  if (count !== reportedActivity) {
+    reportedActivity = count;
+    console.log(`CODA_MOBILE_ACTIVITY=${count}`);
+  }
+  // 入口已关闭且本事件循环内的准备/运行计数同时归零，才允许原生停止；旧的计数 0 没有退出权限。
+  if (!acceptingWork && lifecycleRevision > 0 && count === 0 && idleRevision !== lifecycleRevision) {
+    idleRevision = lifecycleRevision;
+    console.log(`CODA_MOBILE_IDLE=${lifecycleRevision}`);
+  }
+};
+if (process.env.CODA_MOBILE_NATIVE === "1") {
+  setBackgroundActivityHost({
+    changed: reportActivity,
+    async acquire() {
+      if (!acceptingWork) throw Object.assign(new Error("应用正在关闭，请回到应用后重试"), { status: 503 });
+      const id = ++preparationId;
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => finish(false), 5000);
+        const finish = (ready: boolean) => {
+          clearTimeout(timeout);
+          preparations.delete(id);
+          if (ready) resolve();
+          else reject(Object.assign(new Error("无法确认安卓后台服务，请回到应用后重试"), { status: 503 }));
+        };
+        preparations.set(id, finish);
+        console.log(`CODA_MOBILE_PREPARE=${id}`);
+      });
+      // 原生确认期间可能已退出；尚未进入业务逻辑时明确拒绝，不启动或取消任何既有任务。
+      if (!acceptingWork) throw Object.assign(new Error("应用正在关闭，请回到应用后重试"), { status: 503 });
+    },
+  });
+  createInterface({ input: process.stdin }).on("line", line => {
+    try {
+      const value: unknown = JSON.parse(line);
+      if (!value || typeof value !== "object") return;
+      const control = value as { type?: unknown; revision?: unknown; attached?: unknown; id?: unknown; ready?: unknown };
+      if (control.type === "lifecycle" && typeof control.revision === "number" && Number.isSafeInteger(control.revision)
+        && control.revision > lifecycleRevision && typeof control.attached === "boolean") {
+        lifecycleRevision = control.revision;
+        acceptingWork = control.attached;
+        reportActivity();
+      } else if (control.type === "prepared" && typeof control.id === "number" && typeof control.ready === "boolean") {
+        preparations.get(control.id)?.(control.ready);
+      }
+    } catch (error) { console.error("安卓生命周期消息无效", error); }
+  }).on("close", () => {
+    acceptingWork = false;
+    for (const finish of preparations.values()) finish(false);
+    console.error("安卓生命周期通道已关闭，拒绝启动新任务");
+  }).on("error", error => {
+    acceptingWork = false;
+    for (const finish of preparations.values()) finish(false);
+    console.error("安卓生命周期通道失败，拒绝启动新任务", error);
+  });
+}
+
 const server = app.listen(0, "127.0.0.1");
 await once(server, "listening");
 const address = server.address();
 if (!address || typeof address === "string") throw new Error("无法获取本地服务端口");
 origin = `http://127.0.0.1:${address.port}`;
 console.log(`CODA_MOBILE_URL=${origin}/?token=${token}`);
-// 本机后台工作数（运行中的回复与媒体任务）交给原生壳：大于 0 时保持前台服务，降为 0 且界面已关闭时停止 Bun。
-// ACT: 每秒查询一次内存计数，变化时才输出，让原生壳在主人离开应用前进入前台服务（Android 12 起后台不能再启动）；远程模式下工作在电脑上运行，这里始终为 0。
-const { countBackgroundActivity } = await import("@coda/server/activity");
-let reportedActivity = -1;
-const reportActivity = () => {
-  const count = countBackgroundActivity();
-  if (count === reportedActivity) return;
-  reportedActivity = count;
-  console.log(`CODA_MOBILE_ACTIVITY=${count}`);
-};
 reportActivity();
+// 轮询只用于异步任务完成后的通知/排空，不参与任务启动与是否安全退出的判断。
 setInterval(reportActivity, 1000);
 server.on("error", error => { console.error(error); process.exit(1); });
 process.on("SIGTERM", () => { connection.stop(); server.close(() => process.exit(0)); });

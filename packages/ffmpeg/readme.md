@@ -20,7 +20,7 @@
   - 不修改 `@renmu/fluent-ffmpeg` 的全局原型；每个 `createFfmpeg(directory)` 实例通过独立原型链绑定各自的工作区根目录。
   - 文件操作统一经 `@coda/file` 与 `@coda/file/bun` 执行；安装流程在 `ffmpeg` 与 `ffprobe` 均通过 SHA-256 及 `-version` 校验后才整体替换目录。
   - 浏览器端 `src/browser.ts` 仅传输可序列化的调用描述与工作区相对路径，不在浏览器内运行 FFmpeg，也不传输流对象或媒体字节。
-  - `src/runtime.ts` 在启动前校验最终 `_getArguments()`，所有 fluent 方法、别名、原始选项及远程桥接共用边界；FFprobe 的数组、索引和配置对象重载也统一校验。子进程不继承会写日志的 `FFREPORT`。
+  - `src/runtime.ts` 在启动前校验最终 `_getArguments()`，所有 fluent 方法、别名、原始选项及远程桥接共用边界；校验失败通过命令的 `error` 事件返回，异步探测后启动的拼接和截图也会结束请求并清理。FFprobe 的数组、索引和配置对象重载也统一校验。子进程不继承会写日志的 `FFREPORT`。
 
 ## 媒体命令安全边界
 

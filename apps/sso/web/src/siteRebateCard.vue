@@ -43,7 +43,7 @@
           <button type="button" class="primaryButton" :disabled="!createAvailable" :title="createUnavailableHint || undefined" @click="openDialog('create')">
             一键创建 Coda 账号领返利
           </button>
-          <button type="button" :disabled="!turnstileSiteKey" :title="turnstileSiteKey ? undefined : '当前未配置人机验证，暂时无法关联'" @click="openDialog('bind')">
+          <button type="button" :disabled="!bindAvailable" :title="turnstileSiteKey ? undefined : '当前未配置人机验证，暂时无法关联'" @click="openDialog('bind')">
             关联已有 Coda 账号
           </button>
         </div>
@@ -117,6 +117,8 @@
     <siteRebateLinkDialog
       v-if="dialogOpen"
       :initialMode="dialogMode"
+      :linkToken="linkToken"
+      :siteUsername="status.siteUsername ?? ''"
       :siteKey="turnstileSiteKey"
       :suggestedUsername="status.suggestedUsername ?? ''"
       :registrationEnabled="status.registrationEnabled"
@@ -195,7 +197,9 @@ const linkedAccountLine = computed(() => {
   return [linkedCoda.value.email, `@${linkedCoda.value.username}`].filter(Boolean).join(" · ");
 });
 const turnstileSiteKey = computed(() => props.status.turnstileSiteKey ?? "");
-const createAvailable = computed(() => Boolean(turnstileSiteKey.value) && props.status.registrationEnabled !== false);
+const linkToken = computed(() => props.status.linkToken ?? "");
+const bindAvailable = computed(() => Boolean(turnstileSiteKey.value) && Boolean(linkToken.value));
+const createAvailable = computed(() => bindAvailable.value && props.status.registrationEnabled !== false);
 const createUnavailableHint = computed(() => {
   if (props.status.registrationEnabled === false) return "公开注册暂未开放，请关联已有 Coda 账号。";
   if (!turnstileSiteKey.value) return "当前未配置人机验证，暂时无法创建账号。";
@@ -210,6 +214,7 @@ const successMessage = ref("");
 useAutoClear(successMessage, "");
 
 function openDialog(next: LinkMode) {
+  if (!bindAvailable.value) return;
   dialogMode.value = next === "create" && !createAvailable.value ? "bind" : next;
   lastTrigger.value = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   successMessage.value = "";

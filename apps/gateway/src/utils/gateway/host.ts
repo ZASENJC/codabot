@@ -55,6 +55,7 @@ export interface GatewayBilling {
   getUsageById(userId: string, usageId: string): Promise<UsageRecord | undefined>;
   viewUsage(usage: UsageRecord): PublicUsageView;
   holdForRequest(input: HoldRequestInput): Promise<HoldRequestResult>;
+  rejectUnstartedRequest(input: Pick<HoldRequestInput, "userId" | "tenant" | "requestId" | "requestHash" | "modelId" | "mediaType">): Promise<{ duplicate: boolean; usage: UsageRecord }>;
   settleRequest(input: SettleRequestInput): Promise<UsageRecord | undefined>;
   prepareDispatch(input: {
     userId: string;

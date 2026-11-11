@@ -68,6 +68,7 @@ export type CodaLinkAccount = {
   email: string;
   username: string;
   displayName: string;
+  authVersion: string;
 };
 
 function currentClientIp(): string {
@@ -536,7 +537,7 @@ export function createCodaIdentityProvider({
       }
       const rows = await database.sql`
         SELECT "id", "email", "username", "displayName", "passwordHash", "status", "emailVerified",
-               "totpEnabled", "sealedTotpSecret", "sealedPasskey", "lastTotpStep", "recoveryCodeHashes"
+               "totpEnabled", "sealedTotpSecret", "sealedPasskey", "lastTotpStep", "recoveryCodeHashes", "authVersion"
         FROM "users"
         WHERE "tenant" = 'coda' AND "email" = ${email}
         LIMIT 1
@@ -553,6 +554,7 @@ export function createCodaIdentityProvider({
         sealedPasskey: string | null;
         lastTotpStep: string | null;
         recoveryCodeHashes: string[] | null;
+        authVersion: string;
       }[];
       const row = rows[0];
       const valid = await Bun.password.verify(input.password, row?.passwordHash ?? dummyPasswordHash);
@@ -566,6 +568,7 @@ export function createCodaIdentityProvider({
       }
       if (row.status !== "active") throw Object.assign(new Error("账号已被停用"), { status: 403 });
       if (!row.emailVerified) throw Object.assign(new Error("该账号邮箱尚未验证"), { status: 403 });
+      const expectedAuthVersion = String(row.authVersion);
       loginFailures.remove(acctKey);
       if (row.totpEnabled) {
         const twoFactorCode = input.twoFactorCode?.trim() ?? "";
@@ -586,46 +589,57 @@ export function createCodaIdentityProvider({
           }
           const outcome = await database.sql.begin(async tx => {
             const currentRows = await tx`
-              SELECT "id", "status", "totpEnabled", "sealedTotpSecret", "lastTotpStep", "recoveryCodeHashes"
+              SELECT "id", "status", "emailVerified", "totpEnabled", "sealedTotpSecret", "lastTotpStep", "recoveryCodeHashes", "authVersion"
               FROM "users"
               WHERE "id" = ${row.id}::uuid AND "tenant" = 'coda'
               FOR UPDATE
             ` as {
               id: string;
               status: string;
+              emailVerified: boolean;
               totpEnabled: boolean;
               sealedTotpSecret: string | null;
               lastTotpStep: string | null;
               recoveryCodeHashes: string[] | null;
+              authVersion: string;
             }[];
             const current = currentRows[0];
-            if (!current || current.status !== "active" || !current.totpEnabled) return { ok: false as const };
+            if (!current || current.status !== "active" || !current.emailVerified) {
+              return { ok: false as const, status: 403, message: "账号已被停用", countFailure: false };
+            }
+            if (!current.totpEnabled || String(current.authVersion) !== expectedAuthVersion) {
+              return { ok: false as const, status: 409, message: "Coda 账号认证状态已变化，请重新验证", countFailure: false };
+            }
             if (current.sealedTotpSecret && /^\d{6}$/.test(twoFactorCode)) {
               const totpRes = verifyTotpCode({
                 secretBase32: database.unseal<string>(current.sealedTotpSecret, `totp:${current.id}`),
                 code: twoFactorCode,
                 lastStep: current.lastTotpStep === null ? null : BigInt(current.lastTotpStep),
               });
-              if (!totpRes.matched) return { ok: false as const };
+              if (!totpRes.matched) return { ok: false as const, status: 401, message: "双重验证码或恢复码错误", countFailure: true };
               await tx`UPDATE "users" SET "lastTotpStep" = ${totpRes.step.toString()}, "updatedAt" = now() WHERE "id" = ${current.id}::uuid`;
               return { ok: true as const };
             }
             const hashes = current.recoveryCodeHashes ?? [];
             const remaining = hashes.filter(item => !matchesRecoveryHash(item, twoFactorCode));
-            if (remaining.length === hashes.length) return { ok: false as const };
+            if (remaining.length === hashes.length) {
+              return { ok: false as const, status: 401, message: "双重验证码或恢复码错误", countFailure: true };
+            }
             await tx`UPDATE "users" SET "recoveryCodeHashes" = ${remaining}::jsonb, "updatedAt" = now() WHERE "id" = ${current.id}::uuid`;
             return { ok: true as const };
           });
           if (!outcome.ok) {
-            const failures = totpLoginFailures.add(failKey, 5).count;
-            await new Promise(resolve => setTimeout(resolve, Math.min(2000, failures * 400)));
-            throw Object.assign(new Error("双重验证码或恢复码错误"), { status: 401 });
+            if (outcome.countFailure) {
+              const failures = totpLoginFailures.add(failKey, 5).count;
+              await new Promise(resolve => setTimeout(resolve, Math.min(2000, failures * 400)));
+            }
+            throw Object.assign(new Error(outcome.message), { status: outcome.status });
           }
           totpLoginFailures.remove(failKey);
         });
       }
       await maybeGrantBootstrapAdmin(row.id);
-      return { id: row.id, email, username: row.username, displayName: row.displayName };
+      return { id: row.id, email, username: row.username, displayName: row.displayName, authVersion: expectedAuthVersion };
     },
 
     async login(input: IdentityLoginInput): Promise<IdentityLoginResult> {

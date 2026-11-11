@@ -5,6 +5,7 @@ import { success } from "@/lib/responseFormat";
 import u from "@/utils";
 
 const schema = z.strictObject({
+  linkToken: z.string().trim().min(16, "站点账号确认凭据无效").max(2048, "站点账号确认凭据无效"),
   email: z.email().max(254),
   password: z.string().min(1, "请输入密码").max(1024, "密码长度无效"),
   twoFactorCode: z.string().trim().max(64).optional(),

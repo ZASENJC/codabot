@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { withBackgroundActivity } from "@/utils/backgroundActivity";
 import { assertDeviceBotFile } from "@/lib/restrictedDevice";
 import { z } from "zod";
 import type { AgentEvent } from "@coda/contracts/agent/types";
@@ -31,7 +32,7 @@ const inputSchema = z.object({
 // ACT: 取消函数只在当前 Server 进程内有效，多进程部署需共享通道。
 const pendingCancels = new Map<string, Set<() => void>>();
 
-export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
+export default Router().post("/", validateFields(inputSchema.shape), withBackgroundActivity(async (req, res) => {
   u.mcpControl.assertAppRequest(req);
   const options = inputSchema.parse(req.body);
   const restricted = u.mobileLink.isMobileLinkRequest(req);
@@ -132,4 +133,4 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     workbench.dispose();
     res.end();
   }
-});
+}));

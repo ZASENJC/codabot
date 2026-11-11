@@ -56,6 +56,10 @@ runContainerInstall() {
     exit 1
   fi
 
+  if [ "$bindAddress" = "localhost" ]; then bindAddress="127.0.0.1"; fi
+  local portHost="$bindAddress"
+  if [[ "$portHost" == *:* && "$portHost" != \[*\] ]]; then portHost="[$portHost]"; fi
+
   local imageTag="coda-bot:headless"
   local modeLabel="仅后端服务（远程连接版）"
   if [ "$withDesktop" = "1" ]; then
@@ -81,12 +85,7 @@ runContainerInstall() {
     hostAddress="127.0.0.1"
   fi
 
-  if docker ps -a --format '{{.Names}}' | grep -Fxq "$containerName"; then
-    echo "正在停止并移除已有容器 $containerName（保留持久化数据目录）..."
-    docker rm -f "$containerName" >/dev/null
-  fi
-
-  if [ "$bindAddress" != "127.0.0.1" ] && [ "$bindAddress" != "localhost" ] && [ "$bindAddress" != "::1" ]; then
+  if [ "$bindAddress" != "127.0.0.1" ] && [ "$bindAddress" != "::1" ] && [ "$bindAddress" != "[::1]" ]; then
     echo "========================================" >&2
     echo "[安全警告] CODA_BIND_ADDRESS=${bindAddress} 已将 Web 界面（${serverPort}）$(if [ "$withDesktop" = "1" ]; then printf "与 noVNC 桌面（%s）" "$novncPort"; fi)暴露到非本机网卡！" >&2
     echo "[安全警告] 3000 端口 Web 界面不含登录认证，6080 端口连接容器内桌面管理会话；请仅在严格受控的可信网络或带鉴权的反向代理后使用。" >&2
@@ -101,20 +100,20 @@ runContainerInstall() {
       vncPassword="$(generateRandomPassword)"
       generatedVncPassword="1"
     fi
-    (umask 077 && printf '%s\n' "$vncPassword" > "$vncPasswordFile")
-    chmod 600 "$vncPasswordFile"
+    # 密码由新容器入口在启动后保存；创建失败时不能覆盖仍在运行的旧容器凭据。
   fi
 
   local portArgs=(
-    -p "${bindAddress}:${serverPort}:3000"
+    -p "${portHost}:${serverPort}:3000"
     -p "${mobileLinkPort}:43123"
   )
   if [ "$withDesktop" = "1" ]; then
-    portArgs+=(-p "${bindAddress}:${novncPort}:6080")
+    portArgs+=(-p "${portHost}:${novncPort}:6080")
   fi
 
-  docker run -d \
-    --name "$containerName" \
+  # 先创建但不启动替代容器，让 Docker 校验地址、端口和挂载；失败时旧容器继续运行。
+  local replacementId
+  replacementId="$(docker create \
     --restart unless-stopped \
     --shm-size=1g \
     "${portArgs[@]}" \
@@ -125,16 +124,30 @@ runContainerInstall() {
     -e "CODA_VNC_PASSWORD=${vncPassword}" \
     -v "$dataRoot/data:/app/data" \
     -v "$codaHome:/root/.coda" \
-    "$imageTag" >/dev/null
+    "$imageTag")"
+
+  if docker ps -a --format '{{.Names}}' | grep -Fxq "$containerName"; then
+    echo "正在停止并移除已有容器 $containerName（保留持久化数据目录）..."
+    if ! docker rm -f "$containerName" >/dev/null; then
+      docker rm "$replacementId" >/dev/null
+      return 1
+    fi
+  fi
+  if ! docker rename "$replacementId" "$containerName"; then
+    docker rm "$replacementId" >/dev/null
+    return 1
+  fi
+  docker start "$containerName" >/dev/null
 
   echo "容器 $containerName 已启动，正在生成远程连接配对信息..."
   printPairInfo || true
 
   local primaryIp="${hostAddress%%,*}"
   local webHost="$bindAddress"
-  if [ "$webHost" = "0.0.0.0" ] || [ "$webHost" = "::" ]; then
+  if [ "$webHost" = "0.0.0.0" ] || [ "$webHost" = "::" ] || [ "$webHost" = "[::]" ]; then
     webHost="$primaryIp"
   fi
+  if [[ "$webHost" == *:* && "$webHost" != \[*\] ]]; then webHost="[$webHost]"; fi
   echo ""
   echo "持久化目录："
   echo "  应用数据与工作区: $dataRoot/data"

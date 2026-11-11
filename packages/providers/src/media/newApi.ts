@@ -138,7 +138,9 @@ export function createNewApiMediaProvider({ origin, model, authorize, reportTask
       throw failure("站点媒体服务暂时不可用", 503, partner ? undefined : { cause });
     }
     if (!response.ok) {
-      const { reason, code, noCharge } = await responseReason(response, apiKey);
+      const { reason, code, noCharge: reportedNoCharge } = await responseReason(response, apiKey);
+      const replyRequestId = response.headers.get("x-coda-request-id");
+      const noCharge = reportedNoCharge && (!useGatewayMusic || !replyRequestId || replyRequestId === idempotencyKey);
       const taskChanged = gateway && queryOnly && response.status === 409 && code === "task_changed";
       const rejected = response.status >= 400 && response.status < 500 && response.status !== 429 && !taskChanged;
       const status = taskChanged ? 503 : rejected ? ([401, 402, 403, 404].includes(response.status) || (partner && response.status === 410) ? response.status : 400) : response.status === 429 ? 429 : response.status >= 500 ? 503 : 502;

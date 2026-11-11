@@ -45,6 +45,18 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
       res.status(202).json({ object: "request", ...view, task_id: usage.id });
     };
 
+    const rejectBeforeDispatch = async (cause: unknown): Promise<void> => {
+      const status = (cause as { status?: number })?.status;
+      if (![400, 401, 402, 403, 409].includes(status ?? 0)) throw cause;
+      const result = await billing.rejectUnstartedRequest({
+        userId: claims.sub, tenant: claims.tenant, requestId, requestHash, modelId, mediaType: "music",
+      });
+      // 同 ID 的并发请求可能已经先预扣，必须返回其真实状态或摘要冲突，不能再宣称未扣费。
+      if (result.duplicate) { respondMusicDuplicate(result.usage); return; }
+      res.set({ "X-Partner-No-Charge": "true", "X-Coda-Request-Id": requestId });
+      throw cause;
+    };
+
     const existing = await billing.getUsageByRequest(claims.sub, requestId);
     if (existing) {
       if (existing.tenant !== claims.tenant || existing.requestHash !== requestHash || existing.modelId !== modelId) {
@@ -56,37 +68,46 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
 
     let resolvedSiteTarget: Awaited<ReturnType<typeof resolveSiteTarget>> | undefined;
     let effectiveAction: MusicOperation;
-    if (claims.tenant === "coda") {
-      const price = await billing.getModelPrice(modelId);
-      if (!price || price.mediaType !== "music") {
-        throw Object.assign(new Error("当前音乐模型未开放或未配置价格"), { status: 403, code: "model_not_available" });
+    try {
+      if (claims.tenant === "coda") {
+        const price = await billing.getModelPrice(modelId);
+        if (!price || price.mediaType !== "music") {
+          throw Object.assign(new Error("当前音乐模型未开放或未配置价格"), { status: 403, code: "model_not_available" });
+        }
+        if (price.billingMode !== "perCall") {
+          throw Object.assign(new Error("音乐网关当前仅支持按次计费模型"), { status: 400, code: "unsupported_billing_mode" });
+        }
+        const rawSpec = price.specs?.modelSpec && typeof price.specs.modelSpec === "object" ? (price.specs.modelSpec as Record<string, unknown>) : undefined;
+        const rawMusicCap = price.specs?.music ?? rawSpec?.music ?? getDirectMusicCapabilities(modelId);
+        effectiveAction = validateMusicBodyAgainstCapabilities(body, rawMusicCap);
+      } else {
+        resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
+        const modelSpec = resolvedSiteTarget.modelMetadata?.modelSpec && typeof resolvedSiteTarget.modelMetadata.modelSpec === "object"
+          ? (resolvedSiteTarget.modelMetadata.modelSpec as Record<string, unknown>)
+          : undefined;
+        const rawMusicCap = modelSpec?.music ?? (resolvedSiteTarget.modelMetadata as Record<string, unknown> | undefined)?.music ?? getDirectMusicCapabilities(resolvedSiteTarget.upstreamModelId);
+        effectiveAction = validateMusicBodyAgainstCapabilities(body, rawMusicCap);
       }
-      if (price.billingMode !== "perCall") {
-        throw Object.assign(new Error("音乐网关当前仅支持按次计费模型"), { status: 400, code: "unsupported_billing_mode" });
-      }
-      const rawSpec = price.specs?.modelSpec && typeof price.specs.modelSpec === "object" ? (price.specs.modelSpec as Record<string, unknown>) : undefined;
-      const rawMusicCap = price.specs?.music ?? rawSpec?.music ?? getDirectMusicCapabilities(modelId);
-      effectiveAction = validateMusicBodyAgainstCapabilities(body, rawMusicCap);
-    } else {
-      resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
-      const modelSpec = resolvedSiteTarget.modelMetadata?.modelSpec && typeof resolvedSiteTarget.modelMetadata.modelSpec === "object"
-        ? (resolvedSiteTarget.modelMetadata.modelSpec as Record<string, unknown>)
-        : undefined;
-      const rawMusicCap = modelSpec?.music ?? (resolvedSiteTarget.modelMetadata as Record<string, unknown> | undefined)?.music ?? getDirectMusicCapabilities(resolvedSiteTarget.upstreamModelId);
-      effectiveAction = validateMusicBodyAgainstCapabilities(body, rawMusicCap);
+    } catch (cause) {
+      return rejectBeforeDispatch(cause);
     }
 
-    const hold = await billing.holdForRequest({
-      userId: claims.sub,
-      tenant: claims.tenant,
-      requestId,
-      requestHash,
-      modelId,
-      mediaType: "music",
-      allowedBillingModes: ["perCall"],
-      count: 1,
-      telemetry: { stream: false, requestPath: "/music/v1/tasks" },
-    });
+    let hold: Awaited<ReturnType<typeof billing.holdForRequest>>;
+    try {
+      hold = await billing.holdForRequest({
+        userId: claims.sub,
+        tenant: claims.tenant,
+        requestId,
+        requestHash,
+        modelId,
+        mediaType: "music",
+        allowedBillingModes: ["perCall"],
+        count: 1,
+        telemetry: { stream: false, requestPath: "/music/v1/tasks" },
+      });
+    } catch (cause) {
+      return rejectBeforeDispatch(cause);
+    }
     if (hold.duplicate) {
       respondMusicDuplicate(hold.usage);
       return;

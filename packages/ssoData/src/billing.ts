@@ -521,6 +521,32 @@ export function createSsoBilling(database: SsoDatabase) {
     return resolved.ok ? resolved.record : undefined;
   }
 
+  // 与预扣共用用户行锁。永久占用被拒请求的 ID，避免出具未扣费证据后同 ID 又并发提交成功。
+  async function rejectUnstartedRequest(input: {
+    userId: string; tenant: TenantId; requestId: string; requestHash: string;
+    modelId: string; mediaType: ModelPriceRecord["mediaType"];
+  }): Promise<{ duplicate: boolean; usage: UsageRecord }> {
+    if (!input.requestHash) throw Object.assign(new Error("缺少有效的请求摘要"), { status: 400, code: "invalid_request" });
+    return sql.begin(async tx => {
+      await tx`SELECT "id" FROM "users" WHERE "id" = ${input.userId}::uuid FOR UPDATE`;
+      const existing = await tx`
+        SELECT * FROM "usage" WHERE "userId" = ${input.userId}::uuid AND "requestId" = ${input.requestId} FOR UPDATE
+      ` as UsageRecord[];
+      if (existing[0]) {
+        assertSameRequestFingerprint(existing[0], input);
+        return { duplicate: true, usage: existing[0] };
+      }
+      const holds = await tx`SELECT "id" FROM "holds" WHERE "userId" = ${input.userId}::uuid AND "requestId" = ${input.requestId}` as { id: string }[];
+      if (holds.length) throw Object.assign(new Error("原请求预扣状态待确认，请查询原请求"), { status: 409, code: "request_id_conflict" });
+      const rows = await tx`
+        INSERT INTO "usage" ("id", "userId", "tenant", "requestId", "requestHash", "modelId", "mediaType", "state")
+        VALUES (${randomUUID()}::uuid, ${input.userId}::uuid, ${input.tenant}, ${input.requestId}, ${input.requestHash}, ${input.modelId}, ${input.mediaType}, 'failed')
+        RETURNING *
+      ` as UsageRecord[];
+      return { duplicate: false, usage: rows[0]! };
+    });
+  }
+
   async function holdForRequest(input: {
     userId: string;
     tenant: TenantId;
@@ -1299,6 +1325,7 @@ export function createSsoBilling(database: SsoDatabase) {
     getUsageByRequest,
     viewUsage,
     holdForRequest,
+    rejectUnstartedRequest,
     settleRequest,
     resolveUnknownUsageInTx,
     unknownUsageDecisions,

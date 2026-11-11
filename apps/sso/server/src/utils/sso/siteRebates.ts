@@ -73,7 +73,24 @@ type UsageCandidateRow = {
   linkedAt: Date;
 };
 
-type SiteUserRow = { id: string; tenant: string; status: string; username: string };
+type SiteUserRow = {
+  id: string;
+  tenant: string;
+  status: string;
+  username: string;
+  emailVerified: boolean;
+  authVersion: string;
+};
+
+type SiteLinkTokenPayload = {
+  siteUserId: string;
+  siteTenant: SiteTenant;
+  siteSubject: string;
+  siteUsername: string;
+  issuedAtMs: number;
+};
+
+const siteLinkTokenTtlMs = 7 * 24 * 60 * 60 * 1000;
 
 function normalizeModelIds(value: unknown): string[] {
   return Array.isArray(value)
@@ -174,7 +191,63 @@ export function createSiteRebates({
     throw Object.assign(new Error("仅站点登录账号可执行此操作"), { status: 403 });
   }
 
-  async function readAccountStatus(session: SsoAuthenticatedSession) {
+  function issueSiteLinkToken(session: SsoAuthenticatedSession, siteTenant: SiteTenant): string {
+    const payload: SiteLinkTokenPayload = {
+      siteUserId: session.userId,
+      siteTenant,
+      siteSubject: session.profile.subject,
+      siteUsername: session.profile.username,
+      issuedAtMs: Date.now(),
+    };
+    return database.seal(payload, "siteRebateLink");
+  }
+
+  function verifySiteLinkToken(session: SsoAuthenticatedSession, rawToken: string): SiteLinkTokenPayload {
+    let payload: SiteLinkTokenPayload;
+    try {
+      payload = database.unseal<SiteLinkTokenPayload>(rawToken.trim(), "siteRebateLink");
+    } catch {
+      if (session.tenant !== "siteA" && session.tenant !== "siteB") {
+        throw Object.assign(new Error("仅站点登录账号可执行此操作"), { status: 403 });
+      }
+      throw Object.assign(new Error("站点账号确认凭据已失效，请刷新页面确认当前账号后再关联"), {
+        status: 409,
+        code: "site_identity_mismatch",
+      });
+    }
+    const now = Date.now();
+    if (
+      !payload ||
+      typeof payload.siteUserId !== "string" ||
+      (payload.siteTenant !== "siteA" && payload.siteTenant !== "siteB") ||
+      typeof payload.siteSubject !== "string" ||
+      typeof payload.issuedAtMs !== "number" ||
+      !Number.isFinite(payload.issuedAtMs) ||
+      payload.issuedAtMs > now + 30_000 ||
+      now - payload.issuedAtMs > siteLinkTokenTtlMs
+    ) {
+      throw Object.assign(new Error("站点账号确认凭据已过期，请刷新页面确认当前账号后再关联"), {
+        status: 409,
+        code: "site_identity_mismatch",
+      });
+    }
+    if (
+      session.tenant !== payload.siteTenant ||
+      session.userId.toLowerCase() !== payload.siteUserId.toLowerCase() ||
+      session.profile.subject !== payload.siteSubject
+    ) {
+      throw Object.assign(new Error("当前登录的站点账号已变化，请刷新页面确认当前账号后再关联"), {
+        status: 409,
+        code: "site_identity_mismatch",
+      });
+    }
+    return payload;
+  }
+
+  async function readAccountStatus(session: SsoAuthenticatedSession, expectedLinkToken?: string) {
+    if (expectedLinkToken !== undefined) {
+      verifySiteLinkToken(session, expectedLinkToken);
+    }
     const config = await readPromoConfig(sql);
     const promo = config ? promoView(config) : disabledPromoView();
     const [turnstileOptions, regEnabled] = await Promise.all([
@@ -210,6 +283,8 @@ export function createSiteRebates({
       const linkRow = linkRows[0];
       return {
         tenant: session.tenant,
+        siteUsername: session.profile.username,
+        linkToken: expectedLinkToken ? expectedLinkToken.trim() : issueSiteLinkToken(session, session.tenant),
         promo,
         suggestedUsername,
         turnstileSiteKey: turnstileOptions.turnstileSiteKey,
@@ -282,7 +357,8 @@ export function createSiteRebates({
     };
   }
 
-  async function createAndLinkCoda(session: SsoAuthenticatedSession, input: CodaLinkRegistrationInput) {
+  async function createAndLinkCoda(session: SsoAuthenticatedSession, input: CodaLinkRegistrationInput & { linkToken: string }) {
+    const confirmedSite = verifySiteLinkToken(session, input.linkToken);
     const siteTenant = requireSiteTenant(session);
     const existing = await sql`
       SELECT 1 FROM "siteCodaLinks" WHERE "siteUserId" = ${session.userId}::uuid LIMIT 1
@@ -292,7 +368,7 @@ export function createSiteRebates({
     const prepared = await codaProvider.prepareRegistrationForLink(input);
     await sql.begin(async tx => {
       const siteRows = await tx`
-        SELECT "id", "tenant", "status", "username"
+        SELECT "id", "tenant", "status", "username", "emailVerified", "authVersion"
         FROM "users"
         WHERE "id" = ${session.userId}::uuid
         FOR UPDATE
@@ -300,6 +376,12 @@ export function createSiteRebates({
       const siteUser = siteRows[0];
       if (!siteUser || siteUser.status !== "active" || siteUser.tenant !== siteTenant) {
         throw Object.assign(new Error("站点账号状态无效，请重新登录"), { status: 403 });
+      }
+      if (siteUser.id.toLowerCase() !== confirmedSite.siteUserId.toLowerCase() || siteUser.tenant !== confirmedSite.siteTenant) {
+        throw Object.assign(new Error("当前登录的站点账号已变化，请刷新页面确认当前账号后再关联"), {
+          status: 409,
+          code: "site_identity_mismatch",
+        });
       }
       const linked = await tx`
         SELECT 1 FROM "siteCodaLinks" WHERE "siteUserId" = ${session.userId}::uuid LIMIT 1
@@ -315,7 +397,8 @@ export function createSiteRebates({
     return readAccountStatus(session);
   }
 
-  async function bindExistingCoda(session: SsoAuthenticatedSession, input: CodaLinkLoginInput) {
+  async function bindExistingCoda(session: SsoAuthenticatedSession, input: CodaLinkLoginInput & { linkToken: string }) {
+    const confirmedSite = verifySiteLinkToken(session, input.linkToken);
     const siteTenant = requireSiteTenant(session);
     const existing = await sql`
       SELECT 1 FROM "siteCodaLinks" WHERE "siteUserId" = ${session.userId}::uuid LIMIT 1
@@ -326,11 +409,11 @@ export function createSiteRebates({
     await sql.begin(async tx => {
       const [firstId, secondId] = [session.userId.toLowerCase(), codaUser.id.toLowerCase()].sort();
       const firstRows = await tx`
-        SELECT "id", "tenant", "status", "username"
+        SELECT "id", "tenant", "status", "username", "emailVerified", "authVersion"
         FROM "users" WHERE "id" = ${firstId}::uuid FOR UPDATE
       ` as SiteUserRow[];
       const secondRows = await tx`
-        SELECT "id", "tenant", "status", "username"
+        SELECT "id", "tenant", "status", "username", "emailVerified", "authVersion"
         FROM "users" WHERE "id" = ${secondId}::uuid FOR UPDATE
       ` as SiteUserRow[];
       const userById = new Map([...firstRows, ...secondRows].map(row => [row.id.toLowerCase(), row]));
@@ -339,8 +422,17 @@ export function createSiteRebates({
       if (!siteUser || siteUser.status !== "active" || siteUser.tenant !== siteTenant) {
         throw Object.assign(new Error("站点账号状态无效，请重新登录"), { status: 403 });
       }
-      if (!codaRow || codaRow.status !== "active" || codaRow.tenant !== "coda") {
+      if (siteUser.id.toLowerCase() !== confirmedSite.siteUserId.toLowerCase() || siteUser.tenant !== confirmedSite.siteTenant) {
+        throw Object.assign(new Error("当前登录的站点账号已变化，请刷新页面确认当前账号后再关联"), {
+          status: 409,
+          code: "site_identity_mismatch",
+        });
+      }
+      if (!codaRow || codaRow.status !== "active" || codaRow.tenant !== "coda" || !codaRow.emailVerified) {
         throw Object.assign(new Error("Coda 账号状态无效，请重新登录"), { status: 403 });
+      }
+      if (String(codaRow.authVersion) !== codaUser.authVersion) {
+        throw Object.assign(new Error("Coda 账号认证状态已变化，请重新验证"), { status: 409 });
       }
       const linked = await tx`
         SELECT 1 FROM "siteCodaLinks" WHERE "siteUserId" = ${session.userId}::uuid LIMIT 1
