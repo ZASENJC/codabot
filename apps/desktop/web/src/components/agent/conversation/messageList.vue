@@ -82,7 +82,7 @@
                       </div>
                     </div>
                     <toolMessage v-else-if="part.type === 'tool' && (!isBrowserTool(part.tool) || part.tool.question?.permission)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
-                    <messageMarkdown v-else-if="part.type === 'text' && part.content && shownText(item, part.id)" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
+                    <messageMarkdown v-else-if="part.type === 'text' && part.content && shownText(item, part.id)" :content="part.content" :streaming="!!item.streaming" :directory="directory" :generatedImage="singleGeneratedImage(item, part.id)" />
                   </template>
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
@@ -121,6 +121,7 @@ import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualiz
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import browserPanel from "@coda/tool-browser/panel";
 import { isBrowserTool } from "@coda/tool-browser/client";
+import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import attachmentList from "../attachmentList.vue";
@@ -181,6 +182,32 @@ function finalTexts(message: AgentMessage): TextPart[] {
 function shownText(message: AgentMessage, partId: string) {
   return scope.kind !== "bot" || message.role !== "assistant" || finalTexts(message).some(part => part.id === partId);
 }
+
+const workspaceImageLine = /^(?:工作区文件|图片已保存到工作区)：(.+)$/gm;
+
+function extractToolImagePaths(parts: NonNullable<AgentMessage["parts"]>): Set<string> {
+  const found = new Set<string>();
+  for (const part of parts) {
+    if (part.type !== "tool" || part.tool.status !== "success" || typeof part.tool.result !== "string") continue;
+    if (part.tool.name !== "generateImage" && part.tool.name !== "downloadImage") continue;
+    for (const match of part.tool.result.matchAll(workspaceImageLine)) {
+      const candidate = match[1]?.trim();
+      if (candidate && mentionAssetType(candidate).dataType === "IMAGE") found.add(candidate);
+    }
+  }
+  return found;
+}
+
+function singleGeneratedImage(message: AgentMessage, partId: string): string | undefined {
+  if (message.role !== "assistant" || !message.parts?.length) return undefined;
+  const partIndex = message.parts.findIndex(part => part.id === partId);
+  const preceding = partIndex > 0 ? extractToolImagePaths(message.parts.slice(0, partIndex)) : new Set<string>();
+  if (preceding.size === 1) return [...preceding][0];
+  if (preceding.size > 1) return undefined;
+  const all = extractToolImagePaths(message.parts);
+  return all.size === 1 ? [...all][0] : undefined;
+}
+
 function copyText(message: AgentMessage) {
   if (scope.kind !== "bot" || message.role !== "assistant" || !message.parts?.length) return message.content;
   return finalTexts(message).map(part => part.content).join("\n\n");

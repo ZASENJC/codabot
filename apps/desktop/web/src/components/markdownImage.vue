@@ -1,5 +1,5 @@
 <template>
-  <span class="markdownImageHost" v-bind="fileDataset(resolvedFile)">
+  <span class="markdownImageHost" v-bind="fileDataset(resolvedFile)" @error.capture="onImageError">
     <component v-if="error" :is="UI.ErrorComponent" variant="image" :message="error" />
     <component v-else :is="COMPONENT_RENDERERS.image" :key="directory + image.node.url" v-bind="image" :node="resolvedNode" />
   </span>
@@ -10,15 +10,32 @@ import { computed, ref, watch } from "vue";
 import axios from "axios";
 import { COMPONENT_RENDERERS, UI, useContext, type ImageNodeRendererProps } from "vue-stream-markdown";
 import { useAgentScope } from "@/components/agent/scope";
-import { fileDataset, joinNativePath, parseMarkdownLink, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
+import {
+  fileDataset,
+  isAncestorDirectory,
+  isDirectoryReadError,
+  joinNativePath,
+  parseMarkdownLink,
+  resolveDialogFile,
+  shouldTryFallbackFile,
+  type ResolvedDialogFile,
+} from "@/lib/codaFiles";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 
-const props = defineProps<{ image: ImageNodeRendererProps; directory: string; workspace?: string; storeId?: string }>();
+const props = defineProps<{
+  image: ImageNodeRendererProps;
+  directory: string;
+  workspace?: string;
+  storeId?: string;
+  streaming?: boolean;
+  generatedImage?: string;
+}>();
 const scope = useAgentScope();
 const imageUrl = ref("");
 const loading = ref(false);
 const error = ref("");
 const resolvedFile = ref<ResolvedDialogFile>();
+const retryCount = ref(0);
 const remoteImage = computed(() => /^(?:https?:)?\/\//i.test(props.image.node.url));
 const localLink = computed(() => {
   if (remoteImage.value) return undefined;
@@ -33,6 +50,19 @@ const { parsedNodes, provideContext } = useContext();
 // ACT: 落盘图片按单张预览；多图切换需集中维护解析后的地址，避免重新请求原网址或相对路径。
 provideContext({ parsedNodes: computed(() => workspaceImage.value ? [resolvedNode.value] : parsedNodes.value) });
 
+function onImageError(event: Event) {
+  if (event.target instanceof HTMLImageElement && imageUrl.value && !loading.value) {
+    error.value = "无法预览此图片";
+  }
+}
+
+watch(
+  () => Boolean(props.streaming),
+  (isStreaming, wasStreaming) => {
+    if (wasStreaming && !isStreaming && error.value) retryCount.value++;
+  },
+);
+
 watch(
   [
     () => props.directory,
@@ -40,13 +70,15 @@ watch(
     () => Boolean(props.image.node.loading),
     () => props.workspace ?? scope.workspace?.(),
     () => props.storeId ?? scope.storeId?.(),
+    () => props.generatedImage,
+    retryCount,
   ],
-  async ([directory, url, streaming, activeWorkspace, activeStoreId], _previous, onCleanup) => {
+  async ([directory, url, nodeLoading, activeWorkspace, activeStoreId, generatedImage], _previous, onCleanup) => {
     imageUrl.value = "";
     loading.value = false;
     error.value = "";
     resolvedFile.value = undefined;
-    if (!workspaceImage.value || streaming) return;
+    if (!workspaceImage.value || nodeLoading) return;
     loading.value = true;
     let cancelled = false;
     let release = () => {};
@@ -67,6 +99,31 @@ watch(
         if (!handedOff) preview.release();
       }
     };
+    const acquireTarget = async (target: ResolvedDialogFile) => {
+      try {
+        const primaryUrl = await tryAcquire(target.directory, target.path);
+        return primaryUrl ? { url: primaryUrl, file: target } : undefined;
+      } catch (primaryErr) {
+        if (shouldTryFallbackFile(primaryErr) && target.fallbackDirectory && target.fallbackPath) {
+          try {
+            const fallbackUrl = await tryAcquire(target.fallbackDirectory, target.fallbackPath);
+            return fallbackUrl
+              ? {
+                  url: fallbackUrl,
+                  file: {
+                    directory: target.fallbackDirectory,
+                    path: target.fallbackPath,
+                    absolutePath: joinNativePath(target.fallbackDirectory, target.fallbackPath),
+                  },
+                }
+              : undefined;
+          } catch (fallbackErr) {
+            throw axios.isAxiosError(fallbackErr) && fallbackErr.response?.status === 404 ? primaryErr : fallbackErr;
+          }
+        }
+        throw primaryErr;
+      }
+    };
     try {
       if (remoteImage.value) {
         const files = useWorkspaceFiles(directory);
@@ -85,37 +142,53 @@ watch(
       }
       const localPath = localLink.value;
       if (!localPath) return;
-      const target = resolveDialogFile(localPath, {
+      const context = {
         directory,
         workspace: activeWorkspace,
         storeId: activeStoreId,
-      });
-      if (!target) throw new Error("无法解析图片路径");
+      };
+      const resolveGeneratedFallback = (failedDirectory?: string) => {
+        if (!generatedImage) return undefined;
+        const candidate = resolveDialogFile(generatedImage, context);
+        if (!candidate) return undefined;
+        if (!failedDirectory) {
+          const cleanTrimmed = localPath.trim().replace(/[\\/]+$/, "");
+          return /^(?:\.|~|~[\\/]\.coda)$/i.test(cleanTrimmed) || isAncestorDirectory(localPath, candidate.absolutePath)
+            ? candidate
+            : undefined;
+        }
+        return isAncestorDirectory(failedDirectory, candidate.absolutePath) ? candidate : undefined;
+      };
+      const target = resolveDialogFile(localPath, context);
+      if (!target) {
+        const fallbackCandidate = resolveGeneratedFallback();
+        if (!fallbackCandidate) throw new Error("无法解析图片路径");
+        const recovered = await acquireTarget(fallbackCandidate);
+        if (!cancelled && recovered) {
+          imageUrl.value = recovered.url;
+          resolvedFile.value = recovered.file;
+        }
+        return;
+      }
       try {
-        const resolvedUrl = await tryAcquire(target.directory, target.path);
-        if (!cancelled && resolvedUrl) {
-          imageUrl.value = resolvedUrl;
-          resolvedFile.value = target;
+        const resolved = await acquireTarget(target);
+        if (!cancelled && resolved) {
+          imageUrl.value = resolved.url;
+          resolvedFile.value = resolved.file;
         }
       } catch (primaryErr) {
-        if (
-          axios.isAxiosError(primaryErr)
-          && primaryErr.response?.status === 404
-          && target.fallbackDirectory
-          && target.fallbackPath
-        ) {
-          const fallbackUrl = await tryAcquire(target.fallbackDirectory, target.fallbackPath);
-          if (!cancelled && fallbackUrl) {
-            imageUrl.value = fallbackUrl;
-            resolvedFile.value = {
-              directory: target.fallbackDirectory,
-              path: target.fallbackPath,
-              absolutePath: joinNativePath(target.fallbackDirectory, target.fallbackPath),
-            };
+        if (isDirectoryReadError(primaryErr)) {
+          const fallbackCandidate = resolveGeneratedFallback(target.absolutePath);
+          if (fallbackCandidate) {
+            const recovered = await acquireTarget(fallbackCandidate);
+            if (!cancelled && recovered) {
+              imageUrl.value = recovered.url;
+              resolvedFile.value = recovered.file;
+              return;
+            }
           }
-        } else {
-          throw primaryErr;
         }
+        throw primaryErr;
       }
     } catch (cause) {
       if (!cancelled) error.value = axios.isAxiosError<{ message?: string }>(cause)
