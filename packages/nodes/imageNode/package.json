@@ -32,7 +32,7 @@
     "@types/three": "0.184.0",
     "@coda/nodes-scaffold": "workspace:*",
     "typescript": "~6.0.3",
-    "vite": "^8.2.2",
+    "vite": "^8.2.4",
     "vue-tsc": "^3.3.11"
   }
 }

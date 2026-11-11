@@ -22,6 +22,6 @@
     "@coda/media": "workspace:*",
     "@coda/music": "workspace:*",
     "@coda/providers": "workspace:*",
-    "zod": "^4.6.2"
+    "zod": "^4.6.6"
   }
 }

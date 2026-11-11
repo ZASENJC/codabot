@@ -185,6 +185,12 @@
 
         <telemetryPanel v-if="activeSection === 'telemetry'" ref="telemetryPanelRef" />
 
+        <deepseekPromoPanel
+          v-else-if="activeSection === 'deepseekPromo'"
+          ref="deepseekPromoPanelRef"
+          @dialogChange="deepseekPromoDialogOpen = $event"
+        />
+
         <section v-else class="panelCard adminMainPane" aria-labelledby="sectionMainHeading">
           <header class="panelHeader">
             <div>
@@ -1067,6 +1073,7 @@ import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigat
 import switchField from "./switchField.vue";
 import usageDetailModal from "./usageDetailModal.vue";
 import telemetryPanel from "./telemetryPanel.vue";
+import deepseekPromoPanel from "./deepseekPromoPanel.vue";
 import usageTableCell from "./usageTableCell.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
@@ -1099,6 +1106,7 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
   groups: { id: "groups", label: "分组定价管理", shortLabel: "分组" },
   siteGroups: { id: "siteGroups", label: `${tenantLabels.siteB} 分组显示`, shortLabel: "分组显示" },
+  deepseekPromo: { id: "deepseekPromo", label: "DeepSeek 活动", shortLabel: "DeepSeek 活动" },
   mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
   turnstile: { id: "turnstile", label: "人机验证", shortLabel: "Turnstile" },
   registration: { id: "registration", label: "公开注册开关", shortLabel: "注册" },
@@ -1138,7 +1146,7 @@ const navGroups: { title: string; items: { id: SsoAdminSection; label: string }[
   },
   {
     title: "模型与渠道",
-    items: [navItem("models"), navItem("channels"), navItem("groups"), navItem("siteGroups")],
+    items: [navItem("models"), navItem("channels"), navItem("groups"), navItem("siteGroups"), navItem("deepseekPromo")],
   },
   {
     title: "审计与流水",
@@ -1159,6 +1167,8 @@ const mobileNav = window.matchMedia("(max-width: 760px)");
 const navOpen = ref(!mobileNav.matches);
 const contentRef = ref<HTMLElement>();
 const telemetryPanelRef = ref<InstanceType<typeof telemetryPanel>>();
+const deepseekPromoPanelRef = ref<InstanceType<typeof deepseekPromoPanel>>();
+const deepseekPromoDialogOpen = ref(false);
 const loading = ref(false);
 let sectionLoadRevision = 0;
 const saving = ref(false);
@@ -1287,7 +1297,8 @@ const anyDialogOpen = computed(() =>
   editorModalOpen.value ||
   usageResolveModalOpen.value ||
   Boolean(usageDetail.value) ||
-  Boolean(issuedSecretModal.value),
+  Boolean(issuedSecretModal.value) ||
+  deepseekPromoDialogOpen.value,
 );
 
 const currentSectionMeta = computed(() => sectionMetaMap[activeSection.value]);
@@ -2802,6 +2813,11 @@ async function loadSection(preserveSelection = false) {
     loading.value = false;
     return;
   }
+  // DeepSeek 活动页自己加载配置、统计与返利记录。
+  if (sec === "deepseekPromo") {
+    loading.value = false;
+    return;
+  }
   loading.value = true;
   try {
     const [data, extraChannels, extraGroups, auxEntries] = await Promise.all([
@@ -2898,6 +2914,7 @@ function switchSection(event: MouseEvent, section: SsoAdminSection) {
 async function reloadCurrentSection() {
   clearBanners();
   if (activeSection.value === "telemetry") return telemetryPanelRef.value?.refresh();
+  if (activeSection.value === "deepseekPromo") return deepseekPromoPanelRef.value?.refresh();
   await loadSection(true);
 }
 

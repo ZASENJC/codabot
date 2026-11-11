@@ -62,9 +62,18 @@ export function detectMimeType(bytes: Uint8Array, fallback: string) {
 }
 
 async function downloadAsset(url: string, signal: AbortSignal | undefined, translateMessage: (message: string | MessageDescriptor) => string, fetchRequest: typeof fetch, maxBytes = maxMediaSize) {
-  if (!/^https?:\/\//i.test(url)) invalid("生成结果必须使用 HTTP 或 HTTPS 地址");
-  const response = await fetchRequest(url, { signal });
-  if (!response.ok) throw new Error(translateMessage(msg`下载生成结果失败（HTTP ${response.status}）`));
+  let parsedUrl: URL;
+  try { parsedUrl = new URL(url); } catch { invalid("生成结果必须使用 HTTPS 地址"); }
+  if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password) {
+    invalid("生成结果必须使用不含账号密码的 HTTPS 地址");
+  }
+  parsedUrl.hash = "";
+  // 来源与 DNS 由宿主的受控下载校验；URL 产物禁止任何重定向。
+  const response = await fetchRequest(parsedUrl.href, { signal, redirect: "error" });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(translateMessage(msg`下载生成结果失败（HTTP ${response.status}）`));
+  }
   if (Number(response.headers.get("content-length")) > maxBytes) {
     await response.body?.cancel();
     invalid(`生成文件不能超过 ${sizeLabel(maxBytes)}`);

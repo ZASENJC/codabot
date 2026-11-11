@@ -14,6 +14,7 @@ export const ssoAdminSections = [
   "channels",
   "groups",
   "siteGroups",
+  "deepseekPromo",
   "mail",
   "turnstile",
   "registration",
@@ -159,6 +160,33 @@ export const packageSaveSchema = z.strictObject({
 }).refine(v => BigInt(v.points) + BigInt(v.bonusPoints) <= maxPostgresBigInt, "总积分超出上限");
 
 export const modelIdSchema = z.string().min(1, "模型 ID 不能为空").max(256, "模型 ID 过长").regex(/^[^,\s]+$/, "模型 ID 不能包含空白或逗号");
+export const deepseekPromoSaveSchema = z.strictObject({
+  enabled: z.boolean(),
+  startsAt: z.string().trim().min(1).refine(v => Number.isFinite(Date.parse(v)), "活动开始时间格式无效"),
+  endsAt: z.string().trim().min(1).refine(v => Number.isFinite(Date.parse(v)), "活动结束时间格式无效"),
+  codaEnabled: z.boolean(),
+  codaModelIds: z.array(modelIdSchema).max(64),
+  codaDiscountBps: z.coerce.number().int().min(1, "折扣基点须在 1–10000 之间").max(10000, "折扣基点须在 1–10000 之间"),
+  siteAEnabled: z.boolean(),
+  siteAGroupId: z.string().trim().max(128),
+  siteBEnabled: z.boolean(),
+  siteBGroupId: z.string().trim().max(128),
+  rebateBps: z.coerce.number().int().min(1, "返利基点须在 1–10000 之间").max(10000, "返利基点须在 1–10000 之间"),
+}).superRefine((val, ctx) => {
+  if (Date.parse(val.endsAt) <= Date.parse(val.startsAt)) {
+    ctx.addIssue({ code: "custom", path: ["endsAt"], message: "结束时间必须晚于开始时间" });
+  }
+  if (val.codaEnabled && val.codaModelIds.length === 0) {
+    ctx.addIssue({ code: "custom", path: ["codaModelIds"], message: "启用 Coda 折扣时至少指定一个模型" });
+  }
+  if (val.siteAEnabled && !val.siteAGroupId) {
+    ctx.addIssue({ code: "custom", path: ["siteAGroupId"], message: "启用 AITREEZ 返利时必须指定分组 ID" });
+  }
+  if (val.siteBEnabled && !val.siteBGroupId) {
+    ctx.addIssue({ code: "custom", path: ["siteBGroupId"], message: "启用 🍑Code 返利时必须指定分组 ID" });
+  }
+});
+
 export const labelSchema = z.string().trim().min(1, "模型显示名称不能为空").max(128, "模型显示名称过长");
 export const vendorSchema = z.enum(["seedance", "hailuo", "suno", "minimaxMusic", "lyria", "seedAudio", "openaiSpeech", "openaiImages"]);
 export const endpointStyleSchema = z.enum(["auto", "unified", "official"]);

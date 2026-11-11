@@ -427,6 +427,146 @@ export function createAdminRead(ctx: AdminContext) {
       case "siteGroups":
         return readSiteGroups(sql);
 
+      case "deepseekPromo": {
+        const configRows = await sql`
+          SELECT "enabled", "startsAt", "endsAt", "codaEnabled", "codaModelIds", "codaDiscountBps",
+                 "siteAEnabled", "siteAGroupId", "siteBEnabled", "siteBGroupId", "rebateBps", "updatedAt"
+          FROM "deepseekPromoConfig"
+          WHERE "id" = 1
+        ` as {
+          enabled: boolean;
+          startsAt: Date;
+          endsAt: Date;
+          codaEnabled: boolean;
+          codaModelIds: unknown;
+          codaDiscountBps: number;
+          siteAEnabled: boolean;
+          siteAGroupId: string;
+          siteBEnabled: boolean;
+          siteBGroupId: string;
+          rebateBps: number;
+          updatedAt: Date;
+        }[];
+        const configRow = configRows[0];
+        if (!configRow) throw Object.assign(new Error("DeepSeek 活动配置尚未初始化"), { status: 503 });
+        type GroupRow = { tenant: "siteA" | "siteB"; groupId: string };
+        const [modelRows, catalogGroupRows, siteGroupRows, usageGroupRows, statsRows, recentRows] = await Promise.all([
+          sql`
+            SELECT "modelId" FROM "modelPrices"
+            WHERE "enabled" = true AND "mediaType" = 'text'
+            ORDER BY "modelId" ASC
+          ` as Promise<{ modelId: string }[]>,
+          sql`
+            SELECT DISTINCT groupItem->>'id' AS "groupId"
+            FROM "channelCatalogs" cc
+            CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(cc."catalog"->'groups') = 'array' THEN cc."catalog"->'groups' ELSE '[]'::jsonb END
+            ) AS groupItem
+          ` as Promise<{ groupId: string | null }[]>,
+          sql`
+            SELECT DISTINCT "tenant", "groupId"
+            FROM "siteGroups"
+            WHERE "tenant" IN ('siteA', 'siteB')
+          ` as Promise<GroupRow[]>,
+          sql`
+            SELECT DISTINCT "tenant", "telemetry"->>'groupId' AS "groupId"
+            FROM "usage"
+            WHERE "tenant" IN ('siteA', 'siteB')
+              AND "telemetry"->>'groupId' IS NOT NULL
+              AND "telemetry"->>'groupId' <> ''
+          ` as Promise<GroupRow[]>,
+          sql`
+            SELECT
+              (SELECT COUNT(*)::int FROM "siteCodaLinks" WHERE "siteTenant" = 'siteA') AS "linkedSiteACount",
+              (SELECT COUNT(*)::int FROM "siteCodaLinks" WHERE "siteTenant" = 'siteB') AS "linkedSiteBCount",
+              (SELECT COUNT(*)::int FROM "siteRebates" WHERE "status" = 'credited') AS "creditedCount",
+              (SELECT COUNT(*)::int FROM "siteRebates" WHERE "status" = 'skipped') AS "skippedCount",
+              (SELECT COALESCE(SUM("rebateQuota"), 0)::text FROM "siteRebates" WHERE "status" = 'credited') AS "totalRebateQuota"
+          ` as Promise<{
+            linkedSiteACount: number;
+            linkedSiteBCount: number;
+            creditedCount: number;
+            skippedCount: number;
+            totalRebateQuota: string;
+          }[]>,
+          sql`
+            SELECT sr."usageId", sr."siteTenant", l."siteUsername", u."email" AS "codaEmail",
+                   u."username" AS "codaUsername", sr."modelId", sr."groupId",
+                   sr."estimatedSiteQuota"::text AS "estimatedSiteQuota",
+                   sr."rebateQuota"::text AS "rebateQuota", sr."status", sr."skipReason", sr."createdAt"
+            FROM "siteRebates" sr
+            JOIN "users" u ON u."id" = sr."codaUserId"
+            LEFT JOIN "siteCodaLinks" l ON l."siteUserId" = sr."siteUserId"
+            ORDER BY sr."createdAt" DESC, sr."usageId" DESC
+            LIMIT 50
+          ` as Promise<{
+            usageId: string;
+            siteTenant: "siteA" | "siteB";
+            siteUsername: string | null;
+            codaEmail: string | null;
+            codaUsername: string;
+            modelId: string;
+            groupId: string;
+            estimatedSiteQuota: string;
+            rebateQuota: string;
+            status: "credited" | "skipped";
+            skipReason: string | null;
+            createdAt: Date;
+          }[]>,
+        ]);
+        const groupIdsFor = (tenant: "siteA" | "siteB", includeCatalog: boolean) => {
+          const ids = [
+            ...(includeCatalog ? catalogGroupRows.map(row => row.groupId) : []),
+            ...siteGroupRows.filter(row => row.tenant === tenant).map(row => row.groupId),
+            ...usageGroupRows.filter(row => row.tenant === tenant).map(row => row.groupId),
+          ];
+          return Array.from(new Set(ids.map(id => id?.trim()).filter((id): id is string => Boolean(id)))).sort();
+        };
+        const stats = statsRows[0];
+        return {
+          config: {
+            enabled: configRow.enabled,
+            startsAt: configRow.startsAt.toISOString(),
+            endsAt: configRow.endsAt.toISOString(),
+            codaEnabled: configRow.codaEnabled,
+            codaModelIds: Array.isArray(configRow.codaModelIds)
+              ? configRow.codaModelIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+              : [],
+            codaDiscountBps: Number(configRow.codaDiscountBps),
+            siteAEnabled: configRow.siteAEnabled,
+            siteAGroupId: configRow.siteAGroupId,
+            siteBEnabled: configRow.siteBEnabled,
+            siteBGroupId: configRow.siteBGroupId,
+            rebateBps: Number(configRow.rebateBps),
+            updatedAt: configRow.updatedAt.toISOString(),
+          },
+          knownModels: modelRows.map(row => row.modelId),
+          knownSiteAGroups: groupIdsFor("siteA", true),
+          knownSiteBGroups: groupIdsFor("siteB", false),
+          stats: {
+            linkedSiteACount: Number(stats?.linkedSiteACount ?? 0),
+            linkedSiteBCount: Number(stats?.linkedSiteBCount ?? 0),
+            creditedCount: Number(stats?.creditedCount ?? 0),
+            skippedCount: Number(stats?.skippedCount ?? 0),
+            totalRebatePoints: formatQuotaToPoints(stats?.totalRebateQuota ?? "0"),
+          },
+          recentRebates: recentRows.map(row => ({
+            usageId: row.usageId,
+            siteTenant: row.siteTenant,
+            siteUsername: row.siteUsername ?? "",
+            codaEmail: row.codaEmail,
+            codaUsername: row.codaUsername,
+            modelId: row.modelId,
+            groupId: row.groupId,
+            estimatedSitePoints: formatQuotaToPoints(row.estimatedSiteQuota),
+            rebatePoints: formatQuotaToPoints(row.rebateQuota),
+            status: row.status,
+            skipReason: row.skipReason,
+            createdAt: row.createdAt.toISOString(),
+          })),
+        };
+      }
+
       case "mail": {
         const rows = await sql`
           SELECT "value" FROM "ssoConfig" WHERE "key" = 'mail'

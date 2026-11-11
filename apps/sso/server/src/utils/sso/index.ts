@@ -17,6 +17,7 @@ import { createSsoMusicPartner } from "@/utils/sso/musicPartner";
 import { createSsoPayments } from "@/utils/sso/pay";
 import { createSsoAdmin } from "@/utils/sso/admin";
 import { createAdminTelemetry } from "@/utils/sso/adminTelemetry";
+import { createSiteRebates } from "@/utils/sso/siteRebates";
 import { normalizeClientIp } from "@coda/server-kit/net";
 import { createWindowCounter } from "@coda/server-kit/rateLimit";
 
@@ -64,13 +65,19 @@ export async function initialize(app: Application, env = process.env) {
       bootstrapAdminEmail: env.CODA_SSO_BOOTSTRAP_ADMIN_EMAIL,
     });
     const identity = createSsoIdentity({ database, sites, codaProvider });
+    const siteRebates = createSiteRebates({
+      database,
+      codaProvider,
+      turnstile,
+      registrationEnabled: async () => (await codaProvider.options()).registration,
+    });
     const http = createSsoHttp(identity, sites.ssoOrigin);
     const federation = createSsoFederation({ database, identity, http, ssoOrigin: sites.ssoOrigin });
     const oidc = createSsoOidc({ database, ssoOrigin: sites.ssoOrigin, identity });
     const billing = createSsoBilling(database);
     const musicPartner = createSsoMusicPartner({ database, identity, sites, env });
     const payments = createSsoPayments({ database, ssoOrigin: sites.ssoOrigin });
-    const admin = createSsoAdmin({ database, sites, payments, billing });
+    const admin = createSsoAdmin({ database, sites, payments, billing, siteRebates });
     const adminTelemetry = createAdminTelemetry({ database, env });
 
     const publicSsoPaths = new Set([
@@ -103,7 +110,9 @@ export async function initialize(app: Application, env = process.env) {
       lowerPath === "/account/totp" ||
       lowerPath.startsWith("/account/totp/") ||
       lowerPath === "/account/passkey" ||
-      lowerPath.startsWith("/account/passkey/");
+      lowerPath.startsWith("/account/passkey/") ||
+      lowerPath === "/account/siterebate" ||
+      lowerPath.startsWith("/account/siterebate/");
 
     function checkAccountRateLimit(req: Request, lowerPath: string) {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -139,7 +148,9 @@ export async function initialize(app: Application, env = process.env) {
             lowerPath === "/account/totp" ||
             lowerPath.startsWith("/account/totp/") ||
             lowerPath === "/account/passkey" ||
-            lowerPath.startsWith("/account/passkey/");
+            lowerPath.startsWith("/account/passkey/") ||
+            lowerPath === "/account/siterebate/createcoda" ||
+            lowerPath === "/account/siterebate/bindcoda";
           if (isTotpPath) limiters.totp.hit(`ip:${ip}:${lowerPath}`, rateQuotas.totpPerPath);
           if (isPublic || key === "POST /auth/logout") {
             next();
@@ -225,6 +236,7 @@ export async function initialize(app: Application, env = process.env) {
       { name: "paymentReconcile", run: () => payments.reconcilePendingOrders() },
       { name: "pointExpiry", run: () => billing.expirePoints() },
       { name: "pricingSync", run: () => admin.runPricingSyncIfDue() },
+      { name: "siteRebate", run: () => siteRebates.reconcilePendingSiteRebates() },
     ];
     const runningTasks = new Map<string, Promise<void>>();
 
@@ -256,6 +268,7 @@ export async function initialize(app: Application, env = process.env) {
       payments,
       admin,
       adminTelemetry,
+      siteRebates,
       ssoMiddleware,
       oidcMiddleware,
       limitOidcClient,

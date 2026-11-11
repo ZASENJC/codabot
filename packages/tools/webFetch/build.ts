@@ -12,5 +12,6 @@ await createToolConfig({
   configRules: [
     { type: "inputNumber", field: "timeoutMs", title: "超时（毫秒）", value: 20000, props: { min: 1000, max: 60000, step: 1000 } },
     { type: "inputNumber", field: "maxChars", title: "正文最大字符数", value: 40000, props: { min: 1000, max: 100000, step: 1000 } },
+    { type: "switch", field: "allowPrivateNetwork", title: "允许访问局域网与本机地址", value: false, info: "默认拦截本机、局域网、保留网段与云元数据地址；仅在需要读取受信任的局域网服务时开启。" },
   ],
 }, import.meta.url);

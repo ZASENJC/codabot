@@ -1,4 +1,4 @@
-import { copyFile, cp, existsSync, mkdir, readFile, readdir, realpath, rm, writeAtomic } from "@coda/file";
+import { copyFile, cp, existsSync, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeAtomic } from "@coda/file";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import config from "../../../../electrobun.config";
 
@@ -35,8 +35,57 @@ function requireFile(path: string, help: string) {
   return path;
 }
 
-// ACT: 使用仓库内公开的默认签名，保证不同 CI 构建可覆盖安装；商店发布需改用专用签名。
-requireFile(join(mobileRoot, "native/defaultSigning.keystore"), "请使用包含默认签名文件的完整源码。");
+const defaultKeystore = join(mobileRoot, "native/defaultSigning.keystore");
+// 仓库默认调试签名（CN=Toonflow Mobile Debug）的证书与公钥 SHA-256 指纹；release 构建严禁使用。
+const defaultCertSha256 = "32c4ad6f68a19bb8fcd390b1f3e0f39c85c9e163681b0771dffd0b0c3a91d04a";
+const defaultPublicKeySha256 = "47535bc6e1d632d1578cc80b96efacc725ea476855d4afe51a09743fee4571e6";
+
+const rawKeystorePath = process.env.CODA_ANDROID_KEYSTORE?.trim() ?? "";
+const rawKeystoreBase64 = process.env.CODA_ANDROID_KEYSTORE_BASE64?.trim() ?? "";
+const keystorePassword = process.env.CODA_ANDROID_KEYSTORE_PASSWORD ?? "";
+const keyAlias = process.env.CODA_ANDROID_KEY_ALIAS?.trim() ?? "";
+const keyPassword = process.env.CODA_ANDROID_KEY_PASSWORD ?? "";
+
+let releaseKeystorePath = "";
+let releaseKeystoreBytes: Uint8Array | undefined;
+
+if (release) {
+  const missing = [
+    !rawKeystorePath && !rawKeystoreBase64 ? "CODA_ANDROID_KEYSTORE 或 CODA_ANDROID_KEYSTORE_BASE64" : "",
+    !keystorePassword ? "CODA_ANDROID_KEYSTORE_PASSWORD" : "",
+    !keyAlias ? "CODA_ANDROID_KEY_ALIAS" : "",
+    !keyPassword ? "CODA_ANDROID_KEY_PASSWORD" : "",
+  ].filter(Boolean);
+  if (missing.length) {
+    throw new Error(`Android 发布构建缺少私有签名配置（${missing.join("、")}）；请提供私有发布密钥，禁止回退到仓库默认签名。`);
+  }
+  if (rawKeystorePath) {
+    releaseKeystorePath = resolve(rawKeystorePath);
+    if (!existsSync(releaseKeystorePath)) {
+      throw new Error(`找不到 CODA_ANDROID_KEYSTORE 指定的签名文件：${releaseKeystorePath}`);
+    }
+    releaseKeystoreBytes = new Uint8Array(await readFile(releaseKeystorePath));
+  } else {
+    const cleaned = rawKeystoreBase64.replace(/\s+/g, "");
+    if (!cleaned || cleaned.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+      throw new Error("CODA_ANDROID_KEYSTORE_BASE64 不是有效的 Base64 编码。");
+    }
+    releaseKeystoreBytes = new Uint8Array(Buffer.from(cleaned, "base64"));
+  }
+  if (!releaseKeystoreBytes.byteLength) {
+    throw new Error("Android 发布签名 Keystore 内容为空。");
+  }
+  if (existsSync(defaultKeystore)) {
+    const defaultHash = new Bun.CryptoHasher("sha256").update(await readFile(defaultKeystore)).digest("hex");
+    const releaseHash = new Bun.CryptoHasher("sha256").update(releaseKeystoreBytes).digest("hex");
+    if (releaseHash === defaultHash) {
+      throw new Error("Android 发布构建禁止使用仓库内的默认签名密钥 defaultSigning.keystore。");
+    }
+  }
+} else {
+  // ACT: 仅 debug 构建使用仓库内的默认调试签名；release 构建强制使用私有发布密钥。
+  requireFile(defaultKeystore, "请使用包含默认签名文件的完整源码。");
+}
 requireFile(join(sdkRoot, "platforms/android-37.1/package.xml"), "请使用 SDK Manager 安装 Android SDK Platform 37.1。");
 requireFile(join(sdkRoot, "platforms/android-37.1/android.jar"), "请安装 Android SDK Platform 37.1。");
 const exe = process.platform === "win32" ? ".exe" : "";
@@ -46,8 +95,8 @@ const java = requireFile(javaRoot ? join(javaRoot, `bin/java${exe}`) : Bun.which
 for (const abi of abis) requireFile(join(buildRoot, "runtime", abi, "libbun.so"), "请先执行 bun run --cwd apps/desktop/mobile setup。");
 const gradleLauncher = requireFile(join(buildRoot, "gradle/gradle-9.6.0/lib/gradle-gradle-cli-main-9.6.0.jar"), "请先执行 bun run --cwd apps/desktop/mobile setup。");
 
-async function run(command: string[], cwd = staging) {
-  const result = Bun.spawn(command, { cwd, env: process.env, stdout: "inherit", stderr: "inherit" });
+async function run(command: string[], cwd = staging, env: Record<string, string | undefined> = process.env) {
+  const result = Bun.spawn(command, { cwd, env, stdout: "inherit", stderr: "inherit" });
   if (await result.exited !== 0) throw new Error(`命令执行失败：${command[0]}`);
 }
 
@@ -127,14 +176,58 @@ await writeAtomic(join(valuesDir, "ic_launcher_background.xml"), `<?xml version=
 const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n  <background android:drawable="@color/ic_launcher_background" />\n  <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n</adaptive-icon>\n`;
 await writeAtomic(join(anydpi, "ic_launcher.xml"), adaptiveXml);
 await writeAtomic(join(anydpi, "ic_launcher_round.xml"), adaptiveXml);
-await run([
-  java, "-cp", gradleLauncher, "org.gradle.launcher.GradleMain", "--offline", "--no-daemon", "--console=plain", "--stacktrace",
-  "--gradle-user-home", join(buildRoot, "gradleHome"), "--project-cache-dir", join(buildRoot, "gradleProject"),
-  "-Pandroid.builder.sdkDownload=false",
-  `-Pandroid.aapt2FromMavenOverride=${aapt}`, `-PmobileVersion=${version}`, `-PmobileVersionCode=${versionCode}`,
-  release ? "assembleRelease" : "assembleDebug",
-], join(mobileRoot, "native"));
+let temporarySigningDirectory: string | undefined;
+const gradleEnv: Record<string, string | undefined> = { ...process.env };
+delete gradleEnv.CODA_ANDROID_KEYSTORE_BASE64;
+try {
+  if (release) {
+    if (!releaseKeystorePath && releaseKeystoreBytes) {
+      temporarySigningDirectory = await mkdtemp(join(buildRoot, "androidSigning"));
+      releaseKeystorePath = join(temporarySigningDirectory, "release.keystore");
+      await writeAtomic(releaseKeystorePath, releaseKeystoreBytes, { mode: 0o600, exclusive: true });
+    }
+    gradleEnv.CODA_ANDROID_KEYSTORE = releaseKeystorePath;
+  }
+  await run([
+    java, "-cp", gradleLauncher, "org.gradle.launcher.GradleMain", "--offline", "--no-daemon", "--console=plain", "--stacktrace",
+    "--gradle-user-home", join(buildRoot, "gradleHome"), "--project-cache-dir", join(buildRoot, "gradleProject"),
+    "-Pandroid.builder.sdkDownload=false",
+    `-Pandroid.aapt2FromMavenOverride=${aapt}`, `-PmobileVersion=${version}`, `-PmobileVersionCode=${versionCode}`,
+    release ? "assembleRelease" : "assembleDebug",
+  ], join(mobileRoot, "native"), gradleEnv);
+} finally {
+  if (temporarySigningDirectory) await rm(temporarySigningDirectory, { recursive: true, force: true });
+}
 const variant = release ? "release" : "debug";
 await copyFile(join(buildRoot, "native/outputs/apk", variant, `codaMobile-${variant}.apk`), apk);
-await run([java, "-jar", signer, "verify", "--verbose", apk]);
+const verifyResult = Bun.spawn([java, "-jar", signer, "verify", "--verbose", "--print-certs", apk], {
+  cwd: staging,
+  env: process.env,
+  stdout: "pipe",
+  stderr: "pipe",
+});
+const [verifyStdout, verifyStderr, verifyExitCode] = await Promise.all([
+  new Response(verifyResult.stdout).text(),
+  new Response(verifyResult.stderr).text(),
+  verifyResult.exited,
+]);
+if (verifyStdout) process.stdout.write(verifyStdout);
+if (verifyStderr) process.stderr.write(verifyStderr);
+if (verifyExitCode !== 0) {
+  await rm(apk, { force: true });
+  throw new Error(`APK 签名校验失败：${apk}`);
+}
+const certSha256List = [...verifyStdout.matchAll(/Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F:]+)/g)]
+  .map(match => match[1]!.replaceAll(":", "").toLowerCase());
+const pubKeySha256List = [...verifyStdout.matchAll(/Signer #\d+ public key SHA-256 digest:\s*([0-9a-fA-F:]+)/g)]
+  .map(match => match[1]!.replaceAll(":", "").toLowerCase());
+if (!certSha256List.length) {
+  await rm(apk, { force: true });
+  throw new Error("APK 签名校验失败：未能从 apksigner 输出中读取签名证书 SHA-256 指纹。");
+}
+if (release && (certSha256List.includes(defaultCertSha256) || pubKeySha256List.includes(defaultPublicKeySha256))) {
+  await rm(apk, { force: true });
+  throw new Error("Android 发布构建签名校验失败：检测到 APK 使用了仓库默认签名证书（defaultSigning.keystore），已拒绝生成发布包。");
+}
+console.log(`APK 签名证书 SHA-256：${certSha256List.join(", ")}`);
 console.log(`APK 已生成：${apk}`);

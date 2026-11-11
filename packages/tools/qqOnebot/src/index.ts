@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ToolPlugin } from "@coda/tools-scaffold/runtime";
-import { getOnebotManager } from "./onebotClient";
+import { getOnebotManager, reverseTokenRequired } from "./onebotClient";
 import { evaluateProactiveChat } from "./securityAndProactive";
 import { getManagedQqRuntime } from "./managedRuntime";
 import type { QqConnectionStatus, QqOnebotConfig } from "./onebotTypes";
@@ -49,6 +49,10 @@ const readActions = [
 
 // 只改插件自身配置、不对外发送，只读潜水模式下也可用；审查时需主人确认。
 const configActions = ["setReplyPolicy", "setModel"] as const;
+
+function sameWsUrl(left: string, right: string) {
+  try { return new URL(left).href === new URL(right).href; } catch { return false; }
+}
 
 async function persistOnebotConfig(nextConfig: QqOnebotConfig) {
   const saver = (globalThis as Record<string, unknown>).__codaSaveToolConfig;
@@ -116,6 +120,7 @@ const plugin: ToolPlugin = {
       const request = z.object({ config: configSchema }).strict().parse(input);
       const config = request.config;
       if (config.connectionSource !== (action === "connect" ? "websocket" : "qr")) throw new Error("连接方式不匹配");
+      if (action === "connect" && config.mode === "reverse" && !config.accessToken.trim()) throw new Error(reverseTokenRequired);
       await context.saveConfig(config);
       if (action === "startQr") {
         currentManager?.stopConnection();
@@ -309,22 +314,32 @@ const plugin: ToolPlugin = {
         }
 
         if (input.action === "connect" && (input.wsUrl || input.mode || input.accessToken !== undefined || input.ownerQq !== undefined)) {
-          for (const runtime of runtimes) await runtime.stop();
+          const mode = input.mode ?? config.mode;
+          const wsUrl = input.wsUrl?.trim() || config.wsUrl;
+          // 换了地址或模式时，旧 Access Token 不带到新地址：没提供新 Token 就清空，由主人重新填写。
+          const keepToken = mode === config.mode && sameWsUrl(wsUrl, config.wsUrl);
+          const tokenCleared = input.accessToken === undefined && !keepToken && Boolean(config.accessToken.trim());
           const nextConfig: QqOnebotConfig = configSchema.parse({
             ...config,
             connectionSource: "websocket",
-            mode: input.mode ?? config.mode,
-            wsUrl: input.wsUrl?.trim() || config.wsUrl,
-            accessToken: input.accessToken ?? config.accessToken,
+            mode,
+            wsUrl,
+            accessToken: input.accessToken ?? (keepToken ? config.accessToken : ""),
             ownerQq: input.ownerQq !== undefined ? input.ownerQq.trim() : config.ownerQq,
           });
+          if (nextConfig.mode === "reverse" && !nextConfig.accessToken.trim()) throw new Error(reverseTokenRequired);
+          for (const runtime of runtimes) await runtime.stop();
           await persistOnebotConfig(nextConfig);
+          config = nextConfig;
           const manager = managerFor(nextConfig);
           await manager.waitForConnection(12_000, signal);
           const status = await manager.getStatus(signal);
+          const details = tokenCleared
+            ? { ...status, note: "连接地址或模式已更改，原 Access Token 没有带到新地址；新地址需要鉴权时请重新提供 accessToken。" }
+            : status;
           return {
-            content: [{ type: "text", text: JSON.stringify(status, null, 2) }],
-            details: status,
+            content: [{ type: "text", text: JSON.stringify(details, null, 2) }],
+            details,
           };
         }
 

@@ -6,11 +6,26 @@ export CODA_CONTAINER="1"
 export CODA_REMOTE_SERVE="${CODA_REMOTE_SERVE:-1}"
 export CODA_DATA_DIR="${CODA_DATA_DIR:-/app/data}"
 export CODA_SERVER_PORT="${CODA_SERVER_PORT:-3000}"
-# 容器经端口映射对外提供 Web 界面，须监听全部网卡；服务本身默认只监听本机。
+# 容器内监听全部网卡，由宿主机 docker 端口映射控制是否仅限 127.0.0.1 访问。
 export CODA_SERVER_HOST="${CODA_SERVER_HOST:-0.0.0.0}"
 export CODA_MOBILE_LINK_PORT="${CODA_MOBILE_LINK_PORT:-43123}"
 
 mkdir -p "$CODA_DATA_DIR/workspaces" "$HOME/.coda"
+
+generateRandomPassword() {
+  local pwd=""
+  if command -v openssl >/dev/null 2>&1; then
+    pwd="$(openssl rand -base64 24 | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-16)"
+  fi
+  if [ "${#pwd}" -lt 12 ] && [ -r /dev/urandom ]; then
+    pwd="$(dd if=/dev/urandom bs=64 count=1 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-16)"
+  fi
+  if [ "${#pwd}" -lt 12 ]; then
+    echo "[错误] 无法生成随机 VNC 密码，请显式设置 CODA_VNC_PASSWORD。" >&2
+    exit 1
+  fi
+  printf '%s' "$pwd"
+}
 
 if [ "${CODA_DESKTOP_GUI:-0}" = "1" ]; then
   if ! command -v Xvfb >/dev/null 2>&1; then
@@ -36,11 +51,22 @@ if [ "${CODA_DESKTOP_GUI:-0}" = "1" ]; then
 
   vncPort="${CODA_VNC_PORT:-5900}"
   novncPort="${CODA_NOVNC_PORT:-6080}"
-  if [ -n "${CODA_VNC_PASSWORD:-}" ]; then
-    x11vnc -display "$DISPLAY" -forever -shared -rfbport "$vncPort" -passwd "$CODA_VNC_PASSWORD" -quiet >/tmp/x11vnc.log 2>&1 &
-  else
-    x11vnc -display "$DISPLAY" -forever -shared -rfbport "$vncPort" -nopw -quiet >/tmp/x11vnc.log 2>&1 &
+  vncPasswordFile="$CODA_DATA_DIR/vncPassword"
+  vncPassword="${CODA_VNC_PASSWORD:-}"
+  if [ -z "$vncPassword" ] && [ -s "$vncPasswordFile" ]; then
+    vncPassword="$(tr -d '\r\n' < "$vncPasswordFile")"
   fi
+  if [ -z "$vncPassword" ]; then
+    vncPassword="$(generateRandomPassword)"
+    (umask 077 && printf '%s\n' "$vncPassword" > "$vncPasswordFile")
+    chmod 600 "$vncPasswordFile"
+    echo "[容器桌面] 未设置 CODA_VNC_PASSWORD，已自动生成随机密码并保存至 $vncPasswordFile（只打印一次）：$vncPassword"
+  else
+    (umask 077 && printf '%s\n' "$vncPassword" > "$vncPasswordFile")
+    chmod 600 "$vncPasswordFile"
+  fi
+  unset CODA_VNC_PASSWORD
+  x11vnc -display "$DISPLAY" -forever -shared -rfbport "$vncPort" -localhost -passwd "$vncPassword" -quiet >/tmp/x11vnc.log 2>&1 &
 
   if command -v websockify >/dev/null 2>&1 && [ -d /usr/share/novnc ]; then
     websockify --web=/usr/share/novnc/ "$novncPort" "127.0.0.1:${vncPort}" >/tmp/novnc.log 2>&1 &

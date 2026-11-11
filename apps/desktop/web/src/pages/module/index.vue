@@ -1008,6 +1008,7 @@ const searchExpanded = ref(false);
 const searchQuery = ref("");
 const collapsedWorkspaces = ref(new Set<string>());
 const currentWorkspaceId = ref("");
+const ungroupedSessionSelected = ref(false);
 const activeSessionId = ref("");
 const promptDraft = ref("");
 const composerFocused = ref(false);
@@ -1029,6 +1030,7 @@ const currentSiteId = ref<SiteId>(selectedSite());
 const selectedModelKey = ref("");
 const selectedReasoningEffort = ref("");
 let followBottom = true;
+let sessionBlanked = false;
 
 const envInfo = reactive({
   installed: false,
@@ -1125,21 +1127,22 @@ const ungroupedSessions = computed(() => {
   });
 });
 
-const currentWorkspace = computed(() =>
+const currentWorkspace = computed(() => ungroupedSessionSelected.value ? null :
   dshState.workspaces.find(w => w.workspaceId === currentWorkspaceId.value) ?? dshState.workspaces[0] ?? null,
 );
 
-const currentWorkspaceLabel = computed(() => {
-  if (currentWorkspace.value) return currentWorkspace.value.title;
-  if (dshState.activeSession?.cwd) {
-    return dshState.activeSession.cwd.split(/[\\/]/).filter(Boolean).at(-1) || dshState.activeSession.cwd;
-  }
-  return "选择项目文件夹";
+const currentWorkspacePath = computed(() => {
+  if (currentWorkspace.value) return currentWorkspace.value.path;
+  if (!activeSessionId.value) return "";
+  return (dshState.activeSession?.sessionId === activeSessionId.value ? dshState.activeSession.cwd : "")
+    || dshState.sessions.find(s => s.sessionId === activeSessionId.value)?.cwd || "";
 });
 
-const currentWorkspacePath = computed(() =>
-  currentWorkspace.value?.path || dshState.activeSession?.cwd || "",
-);
+const currentWorkspaceLabel = computed(() => {
+  if (currentWorkspace.value) return currentWorkspace.value.title;
+  const cwd = currentWorkspacePath.value;
+  return cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd : "选择项目文件夹";
+});
 
 const currentSessionTitle = computed(() => {
   if (dshState.activeSession?.sessionId === activeSessionId.value && dshState.activeSession.title) {
@@ -1271,16 +1274,19 @@ function applyStateSnapshot(snapshot: any) {
   dshState.accountModels = typeof snapshot.accountModels === "number" ? snapshot.accountModels : 0;
   dshState.accountError = typeof snapshot.accountError === "string" ? snapshot.accountError : "";
   dshState.identityLost = Boolean(snapshot.identityLost);
-  if (Array.isArray(snapshot.workspaces)) {
-    dshState.workspaces = snapshot.workspaces;
-    if (!currentWorkspaceId.value && dshState.workspaces.length > 0) {
-      currentWorkspaceId.value = dshState.workspaces[0]!.workspaceId;
-    } else if (currentWorkspaceId.value && !dshState.workspaces.some(w => w.workspaceId === currentWorkspaceId.value)) {
-      currentWorkspaceId.value = dshState.workspaces[0]?.workspaceId ?? "";
-    }
-  }
   if (Array.isArray(snapshot.sessions)) {
     dshState.sessions = snapshot.sessions;
+  }
+  if (Array.isArray(snapshot.workspaces)) {
+    dshState.workspaces = snapshot.workspaces;
+    if (!ungroupedSessionSelected.value) {
+      if (!currentWorkspaceId.value && dshState.workspaces.length > 0) {
+        currentWorkspaceId.value = dshState.workspaces[0]!.workspaceId;
+      } else if (currentWorkspaceId.value && !dshState.workspaces.some(w => w.workspaceId === currentWorkspaceId.value)) {
+        currentWorkspaceId.value = dshState.workspaces[0]?.workspaceId ?? "";
+      }
+    }
+    syncSessionWithWorkspace(currentWorkspaceId.value);
   }
   if (Array.isArray(snapshot.pinnedSessionIds)) {
     dshState.pinnedSessionIds = snapshot.pinnedSessionIds;
@@ -1290,21 +1296,30 @@ function applyStateSnapshot(snapshot: any) {
     syncSelectedModelFromCatalog();
   }
   if (snapshot.activeSession) {
-    dshState.activeSession = snapshot.activeSession;
-    if (!activeSessionId.value) {
+    if (!activeSessionId.value && !sessionBlanked && sessionBelongsToWorkspace(snapshot.activeSession.sessionId)) {
       activeSessionId.value = snapshot.activeSession.sessionId;
     }
-    const sel = snapshot.activeSession.modelSelection;
-    if (sel?.provider && sel?.model) {
-      const key = `${sel.provider}:::${sel.model}`;
-      if (availableModelOptions.value.some(opt => opt.key === key)) {
-        selectedModelKey.value = key;
-        selectedReasoningEffort.value = sel.reasoningEffort || "";
+    if (activeSessionId.value === snapshot.activeSession.sessionId && sessionBelongsToWorkspace(snapshot.activeSession.sessionId)) {
+      dshState.activeSession = snapshot.activeSession;
+      const sel = snapshot.activeSession.modelSelection;
+      if (sel?.provider && sel?.model) {
+        const key = `${sel.provider}:::${sel.model}`;
+        if (availableModelOptions.value.some(opt => opt.key === key)) {
+          selectedModelKey.value = key;
+          selectedReasoningEffort.value = sel.reasoningEffort || "";
+        }
       }
+      if (followBottom) {
+        void scrollToBottom();
+      }
+    } else {
+      if (activeSessionId.value === snapshot.activeSession.sessionId) {
+        activeSessionId.value = "";
+      }
+      dshState.activeSession = null;
     }
-    if (followBottom) {
-      void scrollToBottom();
-    }
+  } else {
+    dshState.activeSession = null;
   }
 }
 
@@ -1521,8 +1536,7 @@ async function addWorkspaceFolder() {
     const res = await callDsh("createWorkspace", { path: directory });
     if (res?.state) applyStateSnapshot(res.state);
     if (res?.workspace?.workspaceId) {
-      currentWorkspaceId.value = res.workspace.workspaceId;
-      collapsedWorkspaces.value.delete(res.workspace.workspaceId);
+      selectWorkspaceById(res.workspace.workspaceId);
     }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "添加项目文件夹失败");
@@ -1539,8 +1553,36 @@ async function importCodaProjects() {
   }
 }
 
+function findSessionWorkspaceId(sessionId: string) {
+  if (!sessionId) return "";
+  const byId = dshState.workspaces.find(w => w.sessionIds.includes(sessionId));
+  if (byId) return byId.workspaceId;
+  const sess = dshState.sessions.find(s => s.sessionId === sessionId)
+    ?? (dshState.activeSession?.sessionId === sessionId ? dshState.activeSession : undefined);
+  if (sess?.cwd) {
+    const byPath = dshState.workspaces.find(w => w.path === sess.cwd);
+    if (byPath) return byPath.workspaceId;
+  }
+  return "";
+}
+
+function sessionBelongsToWorkspace(sessionId: string, workspaceId = currentWorkspace.value?.workspaceId || currentWorkspaceId.value) {
+  if (!sessionId) return false;
+  const ownerId = findSessionWorkspaceId(sessionId);
+  if (!workspaceId) return !ownerId;
+  return ownerId === workspaceId;
+}
+
+function syncSessionWithWorkspace(workspaceId = currentWorkspaceId.value) {
+  if (activeSessionId.value && !sessionBelongsToWorkspace(activeSessionId.value, workspaceId)) {
+    resetActiveSessionBlank();
+  }
+}
+
 function selectAndToggleWorkspace(ws: DshWorkspace) {
+  ungroupedSessionSelected.value = false;
   currentWorkspaceId.value = ws.workspaceId;
+  syncSessionWithWorkspace(ws.workspaceId);
   if (collapsedWorkspaces.value.has(ws.workspaceId)) {
     collapsedWorkspaces.value.delete(ws.workspaceId);
   } else {
@@ -1549,8 +1591,10 @@ function selectAndToggleWorkspace(ws: DshWorkspace) {
 }
 
 function selectWorkspaceById(workspaceId: string) {
+  ungroupedSessionSelected.value = false;
   currentWorkspaceId.value = workspaceId;
-  collapsedWorkspaces.value.delete(workspaceId);
+  if (workspaceId) collapsedWorkspaces.value.delete(workspaceId);
+  syncSessionWithWorkspace(workspaceId);
 }
 
 function handleWorkspaceSwitch(command: string) {
@@ -1558,14 +1602,13 @@ function handleWorkspaceSwitch(command: string) {
     void addWorkspaceFolder();
     return;
   }
-  currentWorkspaceId.value = command;
+  selectWorkspaceById(command);
 }
 
 async function createNewSession(workspaceId?: string) {
   const targetWsId = workspaceId || currentWorkspaceId.value || dshState.workspaces[0]?.workspaceId;
   if (targetWsId) {
-    currentWorkspaceId.value = targetWsId;
-    collapsedWorkspaces.value.delete(targetWsId);
+    selectWorkspaceById(targetWsId);
   }
   composerError.value = "";
   try {
@@ -1573,6 +1616,7 @@ async function createNewSession(workspaceId?: string) {
       ...(targetWsId ? { workspaceId: targetWsId } : {}),
     });
     if (res?.sessionId) {
+      sessionBlanked = false;
       activeSessionId.value = res.sessionId;
     }
     if (res?.state) {
@@ -1587,13 +1631,20 @@ async function createNewSession(workspaceId?: string) {
 }
 
 function resetActiveSessionBlank() {
+  sessionBlanked = true;
   activeSessionId.value = "";
   dshState.activeSession = null;
 }
 
 async function selectSession(sessionId: string, workspaceId?: string) {
   if (!sessionId) return;
-  if (workspaceId) currentWorkspaceId.value = workspaceId;
+  const ownerWsId = workspaceId || findSessionWorkspaceId(sessionId);
+  ungroupedSessionSelected.value = !ownerWsId;
+  currentWorkspaceId.value = ownerWsId;
+  if (ownerWsId) {
+    collapsedWorkspaces.value.delete(ownerWsId);
+  }
+  sessionBlanked = false;
   activeSessionId.value = sessionId;
   followBottom = true;
   try {
@@ -1630,6 +1681,9 @@ async function removeWorkspace(ws: DshWorkspace) {
   if (!confirmed) return;
   try {
     const res = await callDsh("deleteWorkspace", { workspaceId: ws.workspaceId });
+    if (currentWorkspaceId.value === ws.workspaceId) {
+      resetActiveSessionBlank();
+    }
     if (res?.state) applyStateSnapshot(res.state);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "移除项目失败");
@@ -1712,25 +1766,37 @@ async function handleModelChange() {
 }
 
 async function submitPrompt() {
-  const text = promptDraft.value.trim();
+  const draftSnapshot = promptDraft.value;
+  const text = draftSnapshot.trim();
   if (!text || sendingPrompt.value || !envInfo.installed) return;
+  if (activeSessionId.value && !sessionBelongsToWorkspace(activeSessionId.value)) {
+    resetActiveSessionBlank();
+  }
+  if (ungroupedSessionSelected.value && (!activeSessionId.value || !currentWorkspacePath.value)) {
+    composerError.value = "无法确认当前对话的工作目录，请重新打开对话";
+    return;
+  }
+  const sessionId = activeSessionId.value || undefined;
   sendingPrompt.value = true;
   composerError.value = "";
   followBottom = true;
   const opt = currentModelOption.value;
   try {
     const res = await callDsh("sendPrompt", {
-      sessionId: activeSessionId.value || undefined,
-      workspaceId: currentWorkspaceId.value || undefined,
+      sessionId,
+      workspaceId: currentWorkspace.value?.workspaceId || currentWorkspaceId.value || undefined,
       cwd: currentWorkspacePath.value || undefined,
       text,
-      mode: isCurrentRunning.value ? "steer" : "queue",
+      mode: sessionId && isCurrentRunning.value ? "steer" : "queue",
       provider: opt?.provider,
       model: opt?.model,
       reasoningEffort: selectedReasoningEffort.value || undefined,
     });
-    promptDraft.value = "";
+    if (promptDraft.value === draftSnapshot || promptDraft.value === text) {
+      promptDraft.value = "";
+    }
     if (res?.sessionId) {
+      sessionBlanked = false;
       activeSessionId.value = res.sessionId;
     }
     if (res?.state) {
@@ -1900,8 +1966,7 @@ async function openProjectFolder() {
     const res = await callDsh("createWorkspace", { path: directory });
     if (res?.state) applyStateSnapshot(res.state);
     if (res?.workspace?.workspaceId && props.projectDirectory === directory) {
-      currentWorkspaceId.value = res.workspace.workspaceId;
-      collapsedWorkspaces.value.delete(res.workspace.workspaceId);
+      selectWorkspaceById(res.workspace.workspaceId);
     }
   } catch (error) {
     openedProjectDirectory = "";
@@ -1957,7 +2022,7 @@ async function pollDshState() {
   }
   try {
     const snapshot = await callDsh("state", {
-      sessionId: activeSessionId.value || undefined,
+      sessionId: activeSessionId.value,
       siteId: currentSiteId.value,
     });
     applyStateSnapshot(snapshot);

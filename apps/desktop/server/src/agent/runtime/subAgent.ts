@@ -32,10 +32,12 @@ export async function runSubAgent(options: SubAgentModel & {
   signal?: AbortSignal;
   history?: SessionManager;
   inputRequired?: () => string | undefined;
+  // false 时子 Agent 不加载主人的全局记忆、AGENTS.md 与保存的系统提示词（受限设备、非主人回合）。
+  ownerContext?: boolean;
   onTool?: (tool: ToolCall) => void;
   onProgress?: (message: string) => void;
 }) {
-  const { cwd, name, task, tools, instructions, signal = new AbortController().signal, history, inputRequired, onTool, onProgress, ...modelOptions } = options;
+  const { cwd, name, task, tools, instructions, signal = new AbortController().signal, history, inputRequired, ownerContext = true, onTool, onProgress, ...modelOptions } = options;
   const result: SubAgentResult = { name, status: "running", result: "准备执行" };
   const usage = emptyUsage();
   let session: AgentSession | undefined;
@@ -68,7 +70,7 @@ export async function runSubAgent(options: SubAgentModel & {
     const resources = await createAgentResources(cwd, activeTools, SettingsManager.inMemory({
       compaction: { enabled: false },
       retry: { enabled: false, provider: { maxRetries: 0 } },
-    }), instructions);
+    }), instructions, undefined, undefined, undefined, ownerContext);
     signal.throwIfAborted();
     ({ session } = await createAgentSession({
       ...modelOptions, ...resources, cwd,

@@ -58,6 +58,8 @@ export type updateSnapshot = {
   updateReady: boolean;
   updating: boolean;
   canUpdate: boolean;
+  manualUpdate?: boolean;
+  downloadUrl?: string;
   updateProgress?: { phase: "downloading" | "preparing"; received: number; total?: number };
   installFailure?: {
     attemptId: string;
@@ -99,5 +101,7 @@ export interface DesktopRuntime {
     applyUpdate?(): Promise<void>;
     // 核对已下载的待安装包与签名声明的 tarSha256；不一致时丢弃该包并抛错。
     verifyPrepared?(tarSha256: string): Promise<void>;
+    manualUpdate?: boolean;
+    downloadUrl?: string;
   };
 }

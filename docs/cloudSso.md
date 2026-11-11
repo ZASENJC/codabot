@@ -186,6 +186,13 @@ SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web �
 - 积分有效期：正数入账（注册赠送、充值、管理员正数调账）写入 `pointLots` 批次；充值订单在创建时快照当前 `expiryDays`（`1..3650` 天或 `null` 长期有效）并在套餐与订单视图中展示，入账时按订单快照自到账时刻起算到期时间。预扣按最早到期优先（`expiresAt ASC NULLS LAST`）占用未过期批次并记录在 `pointHoldLots`；预扣期间占用份额不被后台到期任务清理，释放或结算退回原批次后再立即执行到期清理。任何正数入账均在钱包行锁下校验 `当前余额 + 在途预扣 + 本次入账 <= BIGINT 上限`，保证预扣释放永不溢出。
 - 站点租户：不扣积分，只写 `usage` 审计记录。
 
+### 6.1 DeepSeek 限时活动与站点指定分组返利（`m035DeepseekPromo`）
+
+- **定位与租户边界（窄例外）**：三个租户的账号、会话、令牌与站点余额仍完全隔离，不合并账号、不跨租户登录或抵扣站点账单。限时活动包含两条互斥规则：
+  1. **Coda 账号指定模型折扣**：`deepseekPromoConfig`（单行配置 `id=1`）开启且当前时刻处于 `[startsAt, endsAt)` 内、`codaEnabled=true` 时，对 `codaModelIds`（默认 `["deepseek-flash"]`）的本地分组倍率按 `codaDiscountBps`（默认 `8000` 即八折）做 BigInt 定点折算（例如 `0.2 × 8000 ÷ 10000 = 0.16`），由 `codaPricing`（权益展示）与 `resolveRoutedModelPrice`（预扣及 `holds.priceSnapshot.exactPricing` 快照）共用同一纯函数计算；在途请求按预扣快照结算，活动到期后新请求自动恢复原分组倍率。
+  2. **双站点账号关联 Coda 受益账号与 20% 返利**：已登录 `siteA` 或 `siteB` 页面会话的用户可在 SSO 账户概览「DeepSeek 限时返利」卡片中：① 预填当前站点用户名/显示名并完成邮箱验证码、密码与 Turnstile（`action="register"`）一步创建新 `coda` 账号并建立 1 对 1 关联（新号不叠加发放注册赠送），或 ② 输入已有 `coda` 账号的邮箱、密码（启用双重验证时须同时提供 TOTP 动态码或恢复码）与 Turnstile（`action="login"`）校验通过后建立关联；关联过程保留当前站点 Cookie 会话不替换。`siteCodaLinks` 约束每个站点用户至多关联 1 个 `coda` 受益账号，每个 `coda` 账号在同一站点租户下至多关联 1 个站点账号；严禁按未验证邮箱自动匹配合并。
+- **固定分组与返利结算**：网关在转发站点请求时向 `usage.telemetry` 补充 `upstreamModelId`、`subscriptionOnly`、`evaluatedAtMs` 与 `pricing` 详情，结算时一并记录 `cacheCreation1hTokens`；`codaGateway` 角色仅获授 `deepseekPromoConfig` 的 Coda 折扣列 `SELECT` 权限，无权访问 `siteCodaLinks`、`siteRebates`、`ssoConfig` 或插入 `pointLots`。SSO 服务端每 60 秒后台任务扫描关联生效后且落入活动时间窗 `[startsAt, endsAt)` 内、`state='succeeded'`、`mediaType='text'` 的站点 `usage`：仅当对应站点开关（`siteAEnabled` / `siteBEnabled`）启用、`telemetry.groupId` 精确等于该站点配置的指定 DeepSeek 分组（`siteAGroupId` 默认 `DeepSeek-MIX`，`siteBGroupId` 默认 `国模 | DeepSeek Flash`）、真实模型 ID 属于 DeepSeek 系列、非订阅分组（`subscriptionOnly !== true`）、价格完整且无 `unsupportedReason`、有效输入或输出 Token 大于 0 时，按请求时刻 `evaluatedAtMs`、缓存拆分与站点 `groupRatio` 计算估算实付 `estimatedSiteQuota`，再按 `floor(estimatedSiteQuota × rebateBps ÷ 10000)`（默认 `rebateBps=2000` 即 20%）得出 `rebateQuota`。大于 0 时在单事务内以 `siteRebates(usageId PRIMARY KEY)` 幂等防重，按 `users → wallets` 锁序执行到期清理、BIGINT 上限校验、更新 `wallets.balance` 并写入 `ledger`（`type='gift'`、`referenceType='siteRebate'`、`referenceId=usageId`，由现有触发器自动生成 `pointLots`）；不符合条件或折算为 0 的记录标为 `skipped` 并记录原因，避免重复扫描。仅统计经 Coda `/v1` 网关的站点调用，直接在站点网页调用不可见。
+
 ## 7. `/v1` 模型网关
 
 - 接口形状遵循 `@coda/providers/compat` 与 OpenAI 兼容约定；桌面、DSH 与工作台统一使用 `baseUrl = ${CODA_SSO_ORIGIN}/v1`，凭据为 SSO Access Token（`aud=codaGateway`，scope 含 `coda.gateway`）。

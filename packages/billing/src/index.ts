@@ -119,6 +119,9 @@ export type ExactPricingSnapshot = {
   // AITREEZ 计费表达式（美元/百万 Token 系数）与预扣时刻，结算沿用同一时刻判定时段规则。
   billingExpr?: string;
   evaluatedAtMs?: number;
+  // 限时活动折扣审计字段（基点，如 8000 表示八折；groupRatio 已乘该折扣）。
+  promoDiscountBps?: number;
+  originalGroupRatio?: number;
 };
 
 export type PriceSnapshot = {
@@ -156,6 +159,7 @@ export type UsageTelemetryPricing = {
   cacheWrite?: number;
   callPrice?: number;
   billingExpr?: string;
+  unsupportedReason?: string;
 };
 
 export type UsageTelemetry = {
@@ -165,6 +169,10 @@ export type UsageTelemetry = {
   firstTokenMs?: number;
   durationMs?: number;
   upstreamOrigin?: string;
+  upstreamModelId?: string;
+  subscriptionOnly?: boolean;
+  evaluatedAtMs?: number;
+  cacheCreation1hTokens?: number;
   groupId?: string;
   billingGroupLabel?: string;
   groupRatio?: number;
@@ -419,6 +427,161 @@ export function calculatePointsFromSnapshot(snapshot: PriceSnapshot, params: Sna
   }
   const rate = BigInt(snapshot.pointsPerCall || "0");
   return count * rate;
+}
+
+export type CodaPromoRule = {
+  enabled: boolean;
+  startsAt: Date | string;
+  endsAt: Date | string;
+  codaEnabled: boolean;
+  codaModelIds: string[];
+  codaDiscountBps: number;
+};
+
+// Coda 限时折扣倍率换算：展示与预扣共用同一 BigInt 十进制算法，避免 0.2 * 0.8 产生浮点尾差。
+export function resolveCodaPromoRatio(
+  baseRatio: number,
+  modelId: string,
+  promo: CodaPromoRule | null | undefined,
+  at = new Date(),
+): { ratio: number; ratioText: string; promoDiscountBps?: number; originalGroupRatio?: number } {
+  const base = parseDecimalRatio(baseRatio);
+  const fallbackText = base ? (formatExactDecimalRate(base.num, base.scale) ?? String(baseRatio)) : String(baseRatio);
+  if (
+    !base ||
+    !promo ||
+    !promo.enabled ||
+    !promo.codaEnabled ||
+    !Number.isInteger(promo.codaDiscountBps) ||
+    promo.codaDiscountBps <= 0 ||
+    promo.codaDiscountBps >= 10000 ||
+    !Array.isArray(promo.codaModelIds) ||
+    !promo.codaModelIds.includes(modelId)
+  ) {
+    return { ratio: baseRatio, ratioText: fallbackText };
+  }
+  const startMs = promo.startsAt instanceof Date ? promo.startsAt.getTime() : new Date(promo.startsAt).getTime();
+  const endMs = promo.endsAt instanceof Date ? promo.endsAt.getTime() : new Date(promo.endsAt).getTime();
+  const atMs = at.getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || atMs < startMs || atMs >= endMs) {
+    return { ratio: baseRatio, ratioText: fallbackText };
+  }
+  const scaledNum = base.num * BigInt(promo.codaDiscountBps);
+  const scaledScale = base.scale + 4;
+  const ratioText = formatExactDecimalRate(scaledNum, scaledScale);
+  const ratio = ratioText ? Number(ratioText) : NaN;
+  if (!ratioText || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1000) {
+    return { ratio: baseRatio, ratioText: fallbackText };
+  }
+  return { ratio, ratioText, promoDiscountBps: promo.codaDiscountBps, originalGroupRatio: baseRatio };
+}
+
+export function isDeepseekModelId(rawModelId: string): boolean {
+  const base = rawModelId.split("@")[0]?.trim() ?? "";
+  return /^(?:[\w.-]+\/)?deepseek(?:[-._/0-9a-z]|$)/i.test(base);
+}
+
+// 站点指定分组 DeepSeek 消费估算与返利换算（floor(估算实付 quota × rebateBps ÷ 10000)）。
+export function estimateSiteDeepseekRebate(
+  usage: Pick<
+    UsageRecord,
+    "modelId" | "mediaType" | "state" | "inputTokens" | "outputTokens" | "cachedTokens" | "cacheCreationTokens" | "createdAt" | "telemetry"
+  >,
+  expectedGroupId: string,
+  rebateBps: number,
+):
+  | { ok: true; upstreamModelId: string; groupId: string; estimatedSiteQuota: bigint; rebateQuota: bigint }
+  | { ok: false; skipReason: string } {
+  if (usage.state !== "succeeded") return { ok: false, skipReason: "not_succeeded" };
+  if (usage.mediaType !== "text") return { ok: false, skipReason: "not_text" };
+  const targetGroup = expectedGroupId.trim();
+  if (!targetGroup) return { ok: false, skipReason: "group_not_configured" };
+  const telemetry = usage.telemetry ?? undefined;
+  const actualGroup = typeof telemetry?.groupId === "string" ? telemetry.groupId.trim() : "";
+  if (!actualGroup || actualGroup !== targetGroup) return { ok: false, skipReason: "group_mismatch" };
+  const rawUpstreamId = typeof telemetry?.upstreamModelId === "string" && telemetry.upstreamModelId.trim()
+    ? telemetry.upstreamModelId.trim()
+    : (usage.modelId.split("@")[0]?.trim() ?? "");
+  if (!rawUpstreamId || !isDeepseekModelId(rawUpstreamId)) return { ok: false, skipReason: "not_deepseek_model" };
+  if (telemetry?.subscriptionOnly === true) return { ok: false, skipReason: "subscription_group" };
+  const groupRatio = telemetry?.groupRatio;
+  if (typeof groupRatio !== "number" || !Number.isFinite(groupRatio) || groupRatio <= 0 || groupRatio > 1000) {
+    return { ok: false, skipReason: "missing_group_ratio" };
+  }
+  const pricing = telemetry?.pricing;
+  if (!pricing || pricing.unsupportedReason) return { ok: false, skipReason: "unsupported_pricing" };
+  const promptTokens = safeTokenCount(usage.inputTokens);
+  const completionTokens = safeTokenCount(usage.outputTokens);
+  if (promptTokens === 0 && completionTokens === 0) return { ok: false, skipReason: "missing_token_usage" };
+  const evaluatedAtMs = typeof telemetry?.evaluatedAtMs === "number" && Number.isFinite(telemetry.evaluatedAtMs)
+    ? telemetry.evaluatedAtMs
+    : new Date(usage.createdAt).getTime();
+
+  let estimatedSiteQuota = 0n;
+  if (pricing.billingExpr) {
+    try {
+      estimatedSiteQuota = calculateExprQuota(
+        {
+          rateUnit: "points",
+          pointsPerUsd: "1",
+          group: actualGroup,
+          groupRatio,
+          billingExpr: pricing.billingExpr,
+          evaluatedAtMs,
+        },
+        pricing.billingExpr,
+        {
+          inputTokens: promptTokens,
+          outputTokens: completionTokens,
+          cachedTokens: usage.cachedTokens,
+          cacheCreationTokens: usage.cacheCreationTokens,
+          cacheCreation1hTokens: telemetry?.cacheCreation1hTokens,
+        },
+      );
+    } catch {
+      return { ok: false, skipReason: "invalid_billing_expr" };
+    }
+  } else if (
+    typeof pricing.input === "number" && Number.isFinite(pricing.input) && pricing.input > 0 &&
+    typeof pricing.output === "number" && Number.isFinite(pricing.output) && pricing.output > 0
+  ) {
+    const scaledIn = scaleExactDecimalRate(String(pricing.input), groupRatio);
+    const scaledOut = scaleExactDecimalRate(String(pricing.output), groupRatio);
+    if (!scaledIn || !scaledOut) return { ok: false, skipReason: "invalid_token_rates" };
+    estimatedSiteQuota = calculatePointsFromSnapshot(
+      {
+        modelId: rawUpstreamId,
+        mediaType: "text",
+        billingMode: "tokens",
+        inputPointsPer1m: scaledIn.quota,
+        outputPointsPer1m: scaledOut.quota,
+        pointsPerCall: "0",
+        pointsPerSecond: "0",
+        defaultMaxTokens: 4096,
+        exactPricing: {
+          rateUnit: "points",
+          pointsPerUsd: "1",
+          group: actualGroup,
+          groupRatio,
+          inputPointsPer1mExact: scaledIn.text,
+          outputPointsPer1mExact: scaledOut.text,
+        },
+      },
+      { inputTokens: promptTokens, outputTokens: completionTokens },
+    );
+  } else {
+    return { ok: false, skipReason: "missing_token_rates" };
+  }
+
+  if (estimatedSiteQuota <= 0n || estimatedSiteQuota > maxPostgresBigInt) {
+    return { ok: false, skipReason: "zero_site_charge" };
+  }
+  if (!Number.isInteger(rebateBps) || rebateBps <= 0 || rebateBps > 10000) {
+    return { ok: false, skipReason: "invalid_rebate_bps" };
+  }
+  const rebateQuota = (estimatedSiteQuota * BigInt(rebateBps)) / 10000n;
+  if (rebateQuota <= 0n) return { ok: false, skipReason: "zero_rebate_after_floor" };
+  return { ok: true, upstreamModelId: rawUpstreamId, groupId: actualGroup, estimatedSiteQuota, rebateQuota };
 }
 
 

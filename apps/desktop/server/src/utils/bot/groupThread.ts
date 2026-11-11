@@ -8,8 +8,10 @@ import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files"
 // 群聊不串台（docs/memoryAndContext.md）：成员在群里的回合跑在“（成员，群）”专属的线程会话里，
 // 不带它和主人的单聊；线程放在 sessions/groups/<群>/ 下，listBots 只读顶层会话，卡牌栏里看不到。
 // 通过 QQ 连接的后台会话放在 sessions/qq/<bot>/ 下，聊天正文不进入 Coda 主会话上下文，触发对话时仅在主会话记一条提示条。
+// 受限设备（设备互联、Web 接力）的回合放在 sessions/devices/<botFile>，与主人会话完全隔离，也不进入顶层列表。
 const threadDirectory = "groups";
 const qqThreadDirectory = "qq";
+const restrictedThreadDirectory = "devices";
 const reportRetryMs = 2000;
 const reportLimits = { request: 300, reply: 600 };
 
@@ -25,15 +27,38 @@ function qqBotDirectory(home: string, botFile: string) {
   return join(sessionsDirectory(home), qqThreadDirectory, botFile.replace(/\.jsonl$/, ""));
 }
 
+// 受限设备的独立会话相对 sessions 目录的路径。只由服务端按请求来源选择，客户端不能指定。
+export function restrictedThreadName(botFile: string) {
+  return `${restrictedThreadDirectory}/${botFile}`;
+}
+
+// 没有设备线程时先建好会话头；返回相对 sessions 目录的路径，供 run/会话读取直接使用。
+export async function ensureRestrictedThread(home: string, botFile: string) {
+  const relative = restrictedThreadName(botFile);
+  const path = join(sessionsDirectory(home), relative);
+  const exists = await stat(path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
+  if (!exists) {
+    await mkdir(dirname(path), { recursive: true });
+    const history = SessionManager.open(path, dirname(path), home);
+    history.appendCustomEntry("codaRestrictedThread", { bot: botFile });
+    history.appendSessionInfo("受限设备对话");
+    await writeWorkspaceFile(path, [history.getHeader(), ...history.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n", true)
+      .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+  }
+  return relative;
+}
+
 // 返回 QQ 外部连接后台会话相对 sessions 目录的路径：隔离在 sessions/qq/<bot>/ 下，聊天正文不进 Coda 主会话上下文。
+// 主人和其他人的回合分开存：主人的线程里可能有工具读到的私有内容，其他人（guest）只用自己的线程；修复前已有的线程归主人。
 export async function ensureQqThread(
   home: string,
   botFile: string,
   pluginName: "qqOfficial" | "qqOnebot",
   chatType: string,
   targetId: string,
+  guest = false,
 ) {
-  const hash = createHash("sha256").update(`${pluginName}:${chatType}:${targetId}`).digest("hex").slice(0, 16);
+  const hash = createHash("sha256").update(`${pluginName}:${chatType}:${targetId}${guest ? ":guest" : ""}`).digest("hex").slice(0, 16);
   const fileName = `${pluginName}-${hash}.jsonl`;
   const path = join(qqBotDirectory(home, botFile), fileName);
   const exists = await stat(path).then(() => true, (error: NodeJS.ErrnoException) => {
@@ -43,8 +68,8 @@ export async function ensureQqThread(
   if (!exists) {
     await mkdir(dirname(path), { recursive: true });
     const history = SessionManager.open(path, dirname(path), home);
-    history.appendCustomEntry("codaQqThread", { bot: botFile, pluginName, chatType, targetId });
-    history.appendSessionInfo(`QQ(${pluginName}:${chatType}:${targetId.slice(0, 24)})`);
+    history.appendCustomEntry("codaQqThread", { bot: botFile, pluginName, chatType, targetId, ...(guest ? { guest: true } : {}) });
+    history.appendSessionInfo(`QQ(${pluginName}:${chatType}:${targetId.slice(0, 24)}${guest ? ":guest" : ""})`);
     await writeWorkspaceFile(
       path,
       [history.getHeader(), ...history.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n",
@@ -147,6 +172,7 @@ export async function removeGroupThreads(home: string, file: string) {
     ...groups.filter(group => `${group}.jsonl` === file).map(group => join(root, group)),
     ...groups.map(group => join(root, group, file)),
     qqBotDirectory(home, file),
+    join(sessionsDirectory(home), restrictedThreadDirectory, file),
   ];
   const release = lockWorkspaceFiles(targets);
   try {

@@ -2,14 +2,27 @@ import express from "express";
 import { request as httpRequest } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
-import { isIP } from "node:net";
 import type { TLSSocket } from "node:tls";
 import { readFile, rm, writeAtomic } from "@coda/file";
 import { getLocale, languageRequest, translateError, translateMessage } from "./lib/i18n";
 import { getRuntimePlatform } from "./lib/platform";
 import type { DesktopAccountSnapshot, RelayClientItem, RelayDeviceItem, TenantId } from "./utils/desktop/account";
+import {
+  createDirectTlsRequestOptions,
+  certificatePairingBinding,
+  deriveManualPairingProofs,
+  formatShortFingerprint,
+  hostnamePairingBinding,
+  inspectDirectTlsEndpoint,
+  isPublicHttpsHostname,
+  normalizeCertificateFingerprint,
+  parseDirectCertificate,
+  requestDirectJson,
+  verifyPairingProof,
+} from "./utils/mobileLink/directTls";
 import {
   createLanTlsRequestOptions,
   filterHttpsLanAddresses,
@@ -23,7 +36,11 @@ type DirectRemoteConnection = {
   url: string;
   name: string;
   deviceToken: string;
+  certificate?: string;
+  fingerprint?: string;
+  shortFingerprint?: string;
   appVersion?: string;
+  requiresRepair?: boolean;
 };
 
 type RelayRemoteConnection = {
@@ -108,18 +125,102 @@ function serverUrl(value: unknown) {
   if (typeof value !== "string" || value.length > 2048) throw new Error("连接地址无效");
   const source = value.trim();
   const bare = !/^[a-z][\w+.-]*:\/\//i.test(source);
-  let url = new URL(bare ? `https://${source}` : source);
-  const lowerHost = url.hostname.toLowerCase();
-  const privateHost = (isIP(lowerHost) === 4 && /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(lowerHost))
-    || lowerHost === "localhost"
-    || lowerHost.endsWith(".lan")
-    || lowerHost.endsWith(".local");
-  if (bare && privateHost) url = new URL(`http://${source}`);
-  if ((url.protocol !== "https:" && !(url.protocol === "http:" && privateHost))
-    || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("请使用局域网 HTTP 地址或公网 HTTPS 地址，且不包含路径");
+  let url: URL;
+  try {
+    url = new URL(bare ? `https://${source}` : source);
+  } catch {
+    throw new Error("请使用有效的 HTTPS 连接地址，且不包含路径");
+  }
+  if (url.protocol === "http:") {
+    throw new Error("设备互联已升级为 HTTPS 加密连接，请使用 https:// 地址或重新生成配对码");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("请使用局域网或公网 HTTPS 地址，且不包含路径、账号或参数");
   }
   return url.origin;
+}
+
+function parseSavedDirectConnection(raw: unknown): DirectRemoteConnection | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  if (
+    typeof record.deviceToken !== "string" ||
+    !/^[\w-]{32,256}$/.test(record.deviceToken) ||
+    typeof record.name !== "string" ||
+    typeof record.url !== "string" ||
+    record.url.length > 2048
+  ) {
+    return undefined;
+  }
+  let parsedUrl: URL;
+  try {
+    const trimmed = record.url.trim();
+    parsedUrl = new URL(/^[a-z][\w+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    return undefined;
+  }
+  if (parsedUrl.username || parsedUrl.password || parsedUrl.pathname !== "/" || parsedUrl.search || parsedUrl.hash) {
+    return undefined;
+  }
+  const name = record.name.slice(0, 128);
+  const appVersion = readAppVersion(record.appVersion);
+  if (parsedUrl.protocol === "http:") {
+    return {
+      kind: "direct",
+      url: parsedUrl.origin,
+      deviceToken: record.deviceToken,
+      name,
+      appVersion,
+      requiresRepair: true,
+    };
+  }
+  if (parsedUrl.protocol !== "https:") return undefined;
+
+  const parsedCert = parseDirectCertificate(
+    record.certificate,
+    typeof record.fingerprint === "string" ? record.fingerprint : undefined,
+    false,
+  );
+  if (parsedCert) {
+    return {
+      kind: "direct",
+      url: parsedUrl.origin,
+      deviceToken: record.deviceToken,
+      certificate: parsedCert.certPem,
+      fingerprint: parsedCert.fingerprint256,
+      shortFingerprint: parsedCert.shortFingerprint,
+      name,
+      appVersion,
+      requiresRepair: false,
+    };
+  }
+  if (!record.certificate && isPublicHttpsHostname(parsedUrl.hostname)) {
+    const fp = normalizeCertificateFingerprint(record.fingerprint);
+    return {
+      kind: "direct",
+      url: parsedUrl.origin,
+      deviceToken: record.deviceToken,
+      ...(fp ? { fingerprint: fp, shortFingerprint: formatShortFingerprint(fp) } : {}),
+      name,
+      appVersion,
+      requiresRepair: false,
+    };
+  }
+  return {
+    kind: "direct",
+    url: parsedUrl.origin,
+    deviceToken: record.deviceToken,
+    name,
+    appVersion,
+    requiresRepair: true,
+  };
 }
 
 function relayServerUrl(value: unknown) {
@@ -237,19 +338,7 @@ export async function createRemoteConnection(directory: string, options: {
   let savedText: string | undefined;
   try {
     const rawDirect = JSON.parse(await readFile(directPath, "utf8"));
-    if (
-      typeof rawDirect?.deviceToken === "string" &&
-      /^[\w-]{32,256}$/.test(rawDirect.deviceToken) &&
-      typeof rawDirect?.name === "string"
-    ) {
-      savedDirect = {
-        kind: "direct",
-        url: serverUrl(rawDirect.url),
-        deviceToken: rawDirect.deviceToken,
-        name: rawDirect.name.slice(0, 128),
-        appVersion: readAppVersion(rawDirect.appVersion),
-      };
-    }
+    savedDirect = parseSavedDirectConnection(rawDirect);
   } catch {
     // 忽略未保存或损坏的配对记录
   }
@@ -280,16 +369,11 @@ export async function createRemoteConnection(directory: string, options: {
         lanAddresses: savedCert ? readLanAddresses(saved.lanAddresses) : [],
       };
     } else {
-      if (typeof saved.deviceToken !== "string" || !/^[\w-]{32,256}$/.test(saved.deviceToken) || typeof saved.name !== "string") {
+      const parsedDirect = parseSavedDirectConnection(saved);
+      if (!parsedDirect) {
         throw new Error("设备连接配置无效");
       }
-      connection = {
-        kind: "direct",
-        url: serverUrl(saved.url),
-        deviceToken: saved.deviceToken,
-        name: saved.name.slice(0, 128),
-        appVersion: readAppVersion(saved.appVersion),
-      };
+      connection = parsedDirect;
       if (!savedDirect) {
         savedDirect = connection;
         await writeAtomic(directPath, JSON.stringify(savedDirect), { mode: 0o600 }).catch(() => {});
@@ -298,15 +382,23 @@ export async function createRemoteConnection(directory: string, options: {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+  // 旧版明文配对与缺少固定证书的内网记录不再作为活动连接使用，保留摘要提示用户重新配对。
+  if (connection?.kind === "direct" && connection.requiresRepair) connection = undefined;
   async function probeDirect(target: DirectRemoteConnection): Promise<boolean> {
+    if (target.requiresRepair) return false;
     try {
-      const result = await fetch(`${target.url}/api/mobileLink/heartbeat`, {
-        headers: { "X-CODA-Device-Token": target.deviceToken, "X-CODA-App-Version": readAppVersion(options.appVersion) ?? "" },
-        redirect: "error",
-        signal: AbortSignal.timeout(2500),
+      const result = await requestDirectJson<{ code?: number }>({
+        url: `${target.url}/api/mobileLink/heartbeat`,
+        certificatePem: target.certificate,
+        expectedFingerprint: target.fingerprint,
+        method: "GET",
+        headers: {
+          "X-CODA-Device-Token": target.deviceToken,
+          "X-CODA-App-Version": readAppVersion(options.appVersion) ?? "",
+        },
+        timeoutMs: 2500,
       });
-      const body = await result.json() as { code?: number };
-      return result.ok && body.code === 200;
+      return result.ok && result.data?.code === 200;
     } catch {
       return false;
     }
@@ -315,7 +407,12 @@ export async function createRemoteConnection(directory: string, options: {
     ? {
         name: savedDirect.name,
         url: savedDirect.url,
-        isPublic: savedDirect.url.startsWith("https://"),
+        isPublic: isPublicHttpsHostname(new URL(savedDirect.url).hostname),
+        ...(savedDirect.shortFingerprint ? { shortFingerprint: savedDirect.shortFingerprint } : {}),
+        requiresRepair: savedDirect.requiresRepair === true,
+        ...(savedDirect.requiresRepair
+          ? { repairMessage: translateMessage("旧版未加密连接已停用，请重新扫码或输入配对码连接") }
+          : {}),
       }
     : null;
   let active = connection;
@@ -500,16 +597,22 @@ export async function createRemoteConnection(directory: string, options: {
           }
         }
         publishClientPresence();
+      } else if (current.requiresRepair) {
+        online = false;
       } else {
-        const result = await fetch(`${current.url}/api/mobileLink/heartbeat`, {
-          headers: { "X-CODA-Device-Token": current.deviceToken, "X-CODA-App-Version": appVersion ?? "" }, redirect: "error",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
+        const result = await requestDirectJson<{ code?: number; data?: { appVersion?: unknown } }>({
+          url: `${current.url}/api/mobileLink/heartbeat`,
+          certificatePem: current.certificate,
+          expectedFingerprint: current.fingerprint,
+          method: "GET",
+          headers: { "X-CODA-Device-Token": current.deviceToken, "X-CODA-App-Version": appVersion ?? "" },
+          timeoutMs: 3000,
+          signal: controller.signal,
         });
-        const body = await result.json() as { code?: number; data?: { appVersion?: unknown } };
-        online = result.ok && body.code === 200;
+        online = result.ok && result.data?.code === 200;
         if (online) {
           lastSuccess = Date.now();
-          remoteAppVersion = readAppVersion(body.data?.appVersion);
+          remoteAppVersion = readAppVersion(result.data?.data?.appVersion);
         }
       }
     } catch {
@@ -898,6 +1001,10 @@ export async function createRemoteConnection(directory: string, options: {
         response.status(400).json({ message: translateMessage("当前没有已保存的配对连接记录") });
         return;
       }
+      if (savedDirect.requiresRepair) {
+        response.status(409).json({ message: translateMessage("旧版未加密连接已停用，请重新扫码或输入配对码连接") });
+        return;
+      }
       changing = true;
       try {
         const reachable = await probeDirect(savedDirect);
@@ -951,19 +1058,22 @@ export async function createRemoteConnection(directory: string, options: {
       return;
     }
 
-    let pair: { url: string; code: string };
+    let pair: { url: string; code: string; fingerprint?: string; manual: boolean };
     try {
       if (request.body?.qrCode !== undefined) {
         const text = request.body.qrCode;
         if (typeof text !== "string" || text.length > 4096) throw new Error("请扫描 Coda Bot 的互联二维码");
         const value = JSON.parse(text);
-        if (value.type !== "codaMobile" || value.version !== 1 || typeof value.code !== "string" || !/^[\w-]{32,256}$/.test(value.code)) {
+        if (value.type !== "codaMobile" || typeof value.code !== "string" || !/^[\w-]{32,256}$/.test(value.code)) {
           throw new Error("请扫描 Coda Bot 的互联二维码");
         }
-        pair = { url: serverUrl(value.url), code: value.code };
+        if (value.version !== 2) throw new Error("二维码版本过旧，请把两端升级到同一版本后重新生成二维码");
+        const fingerprint = normalizeCertificateFingerprint(value.fingerprint);
+        if (!fingerprint) throw new Error("二维码缺少证书指纹，请重新生成");
+        pair = { url: serverUrl(value.url), code: value.code, fingerprint, manual: false };
       } else {
         if (typeof request.body?.code !== "string" || !/^\d{12}$/.test(request.body.code.trim())) throw new Error("请输入 12 位数字配对码");
-        pair = { url: serverUrl(request.body?.url), code: request.body.code.trim() };
+        pair = { url: serverUrl(request.body?.url), code: request.body.code.trim(), manual: true };
       }
       options.validateTarget?.(pair.url);
     } catch (error) {
@@ -973,18 +1083,76 @@ export async function createRemoteConnection(directory: string, options: {
     }
     changing = true;
     try {
-      const result = await fetch(`${pair.url}/api/mobileLink/pair`, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+      // 先取对端实际提供的证书：二维码路径要求与二维码指纹一致；手工码路径先固定观察到的证书再用配对码做通道绑定。
+      const inspection = await inspectDirectTlsEndpoint(pair.url, pair.manual
+        ? { timeoutMs: 5000 }
+        : { expectedFingerprint: pair.fingerprint, timeoutMs: 5000 });
+      const pinnedCertificate = inspection.mode === "pinned" ? inspection.certificatePem : undefined;
+      const deviceName = options.deviceName?.trim().slice(0, 100) || "Coda Bot";
+      let expectedServerProof: string | undefined;
+      let body: string;
+      if (pair.manual) {
+        const binding = inspection.mode === "pinned"
+          ? certificatePairingBinding(inspection.fingerprint256)
+          : hostnamePairingBinding(new URL(pair.url).hostname);
+        if (!binding) throw new Error("无法确定对方的 TLS 身份，请改用二维码配对");
+        const clientNonce = randomBytes(24).toString("base64url");
+        const proofs = await deriveManualPairingProofs(pair.code, binding, clientNonce);
+        expectedServerProof = proofs.serverProof;
+        body = JSON.stringify({ clientNonce, clientProof: proofs.clientProof, name: deviceName });
+      } else {
+        body = JSON.stringify({ code: pair.code, name: deviceName });
+      }
+      const result = await requestDirectJson<{
+        code?: number;
+        message?: string;
+        data?: {
+          name?: unknown;
+          deviceToken?: unknown;
+          appVersion?: unknown;
+          fingerprint?: unknown;
+          shortFingerprint?: unknown;
+          serverProof?: unknown;
+        };
+      }>({
+        url: `${pair.url}/api/mobileLink/pair`,
+        certificatePem: pinnedCertificate,
+        expectedFingerprint: pinnedCertificate ? inspection.fingerprint256 : undefined,
+        method: "POST",
         headers: { "Content-Type": "application/json", "Accept-Language": request.get("accept-language") ?? "" },
-        body: JSON.stringify({ code: pair.code, name: options.deviceName?.trim().slice(0, 100) || "Coda Bot" }),
+        body,
+        timeoutMs: 15000,
       });
-      const body = await result.json() as { code?: number; message?: string; data?: DirectRemoteConnection };
-      if (!result.ok || body.code !== 200) throw Object.assign(new Error(body.message || "连接失败，请刷新二维码重试"), { status: result.ok ? 502 : result.status });
-      if (!body.data || typeof body.data.name !== "string" || typeof body.data.deviceToken !== "string"
-        || !/^[\w-]{32,256}$/.test(body.data.deviceToken)) throw new Error("服务器返回了无效的连接凭据");
+      const bodyData = result.data;
+      if (!result.ok || bodyData?.code !== 200) {
+        throw Object.assign(new Error(bodyData?.message || "连接失败，请刷新二维码重试"), {
+          status: result.ok ? 502 : result.statusCode,
+        });
+      }
+      const data = bodyData.data;
+      if (!data || typeof data.name !== "string" || typeof data.deviceToken !== "string"
+        || !/^[\w-]{32,256}$/.test(data.deviceToken)) throw new Error("服务器返回了无效的连接凭据");
+      if (pair.manual && !verifyPairingProof(data.serverProof, expectedServerProof ?? "")) {
+        throw new Error("对方未能证明持有当前证书对应的配对信息，配对已中止，请重新生成配对码");
+      }
+      if (inspection.mode === "pinned") {
+        const responseFingerprint = normalizeCertificateFingerprint(data.fingerprint);
+        if (responseFingerprint && responseFingerprint !== inspection.fingerprint256) {
+          throw new Error("服务器证书在配对过程中发生变化，请重试");
+        }
+      }
       options.validateTarget?.(pair.url);
-      await saveConnection({ kind: "direct", url: pair.url, name: body.data.name.slice(0, 128), deviceToken: body.data.deviceToken, appVersion: readAppVersion(body.data.appVersion) });
-      completeChange(response, { mode: "remote", url: pair.url, name: body.data.name });
+      await saveConnection({
+        kind: "direct",
+        url: pair.url,
+        name: data.name.slice(0, 128),
+        deviceToken: data.deviceToken,
+        ...(pinnedCertificate
+          ? { certificate: pinnedCertificate, fingerprint: inspection.fingerprint256, shortFingerprint: inspection.shortFingerprint }
+          : {}),
+        appVersion: readAppVersion(data.appVersion),
+      });
+      completeChange(response, { mode: "remote", url: pair.url, name: data.name });
     } catch (error) {
       // 不将请求对象或设备凭据写入日志/错误页。
       const status = (error as { status?: number })?.status;
@@ -1109,6 +1277,10 @@ function remoteProxy(
         showConnectionError(response, "当前未连接远端设备。", request.path === "/");
         return;
       }
+      if (connection.kind === "direct" && connection.requiresRepair) {
+        showConnectionError(response, "旧版未加密连接已停用，请重新扫码或输入配对码连接。", request.path === "/");
+        return;
+      }
       const localOrigin = `http://${request.get("host")}`;
       const queryStart = request.originalUrl.indexOf("?");
       const pathname = queryStart < 0 ? request.originalUrl : request.originalUrl.slice(0, queryStart);
@@ -1204,6 +1376,19 @@ function remoteProxy(
             setActiveLanUrl(undefined);
             refreshTrustFromCloud();
             sendToUpstream(connection.url, false);
+            return;
+          }
+        } else if (connection.kind === "direct") {
+          try {
+            requestOptions = createDirectTlsRequestOptions({
+              url: target,
+              certificatePem: connection.certificate,
+              expectedFingerprint: connection.fingerprint,
+              method: request.method,
+              headers,
+            });
+          } catch {
+            showConnectionError(response, "无法验证对方设备的加密连接，请重新扫码或输入配对码连接。", request.path === "/");
             return;
           }
         } else {

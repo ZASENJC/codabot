@@ -39,7 +39,7 @@
       target="_blank"
       rel="noopener noreferrer"
       @click="updateOpen = false">
-      下载并更新
+      下载新版安装包
     </el-button>
   </el-popover>
   <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="onMenuShow" @hide="flyout = []">
@@ -198,8 +198,8 @@ const settingsMounted = ref(false);
 const settingsVisible = ref(false);
 const settingsPanel = ref<string>();
 const connectVisible = ref(false);
-const canDirectUpdate = computed(() => desktopUpdateSnapshot.value?.canUpdate !== false);
-const updateDownloadUrl = computed(() => desktopUpdateSnapshot.value?.installFailure?.downloadUrl || "https://codabot.app/#download");
+const canDirectUpdate = computed(() => !desktopUpdateSnapshot.value?.manualUpdate && desktopUpdateSnapshot.value?.canUpdate !== false);
+const updateDownloadUrl = computed(() => desktopUpdateSnapshot.value?.downloadUrl || desktopUpdateSnapshot.value?.installFailure?.downloadUrl || "https://codabot.app/#download");
 const updatingDesktop = computed(() =>
   desktopUpdateAction.value === "download" || desktopUpdateAction.value === "apply" || !!desktopUpdateSnapshot.value?.updating
 );

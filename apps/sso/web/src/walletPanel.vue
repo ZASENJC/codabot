@@ -145,6 +145,24 @@
       </ul>
     </section>
 
+    <section v-if="wallet" class="ordersCard ledgerCard" aria-labelledby="ledgerHeading">
+      <h2 id="ledgerHeading">最近积分流水</h2>
+      <ul v-if="wallet.ledger.length" class="ledgerList">
+        <li v-for="item in wallet.ledger" :key="item.id">
+          <div class="ledgerMain">
+            <strong>{{ ledgerLabel(item) }}</strong>
+            <span v-if="item.note" class="mutedText">{{ item.note }}</span>
+            <span class="mutedText">{{ formatLedgerTime(item.createdAt) }}</span>
+          </div>
+          <div class="ledgerValues">
+            <strong :class="item.delta.startsWith('-') ? 'ledgerNegative' : 'ledgerPositive'">{{ formatDelta(item.delta) }}</strong>
+            <span class="mutedText">余额 {{ item.balanceAfter }}</span>
+          </div>
+        </li>
+      </ul>
+      <p v-else class="mutedText">暂无积分流水。</p>
+    </section>
+
     <div
       v-if="qrDialogOpen && activeCheckoutUrl"
       class="dialogScrim"
@@ -182,7 +200,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import qrCode from "@coda/node-shared/qrCode";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 import { payApi } from "./payApi";
-import type { PayMethodItem, PayType, RechargeOptions, RechargePackageItem, SsoOrderItem, WalletOverview } from "./payApi";
+import type { PayMethodItem, PayType, RechargeOptions, RechargePackageItem, SsoOrderItem, WalletLedgerItem, WalletOverview } from "./payApi";
 
 const props = defineProps<{ visible: boolean }>();
 
@@ -244,6 +262,30 @@ function expiryText(days: number | null): string {
 
 function formatTime(iso: string): string {
   const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+const ledgerTypeLabels: Record<string, string> = {
+  recharge: "账户充值",
+  gift: "系统赠送",
+  hold: "消费预扣",
+  settle: "消费结算",
+  release: "预扣释放",
+  adjust: "人工调账",
+  expire: "到期清理",
+};
+
+function ledgerLabel(item: WalletLedgerItem): string {
+  if (item.referenceType === "siteRebate") return "活动返利";
+  return ledgerTypeLabels[item.type] ?? item.type;
+}
+
+function formatDelta(delta: string): string {
+  return delta.startsWith("-") ? delta : `+${delta}`;
+}
+
+function formatLedgerTime(timestamp: number): string {
+  const date = new Date(timestamp);
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
@@ -877,6 +919,52 @@ onUnmounted(() => {
 .paidOrder { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
 .pendingOrder { background: var(--uiInfoTint); color: var(--uiInfoText); }
 .disputedOrder { background: var(--uiWarningTint); color: var(--uiWarningText); }
+
+.ledgerCard {
+  gap: var(--uiSpace4);
+}
+
+.ledgerList > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace12) var(--uiSpace8);
+}
+
+.ledgerList > li + li {
+  border-top: 1px solid var(--uiBorderSubtle);
+}
+
+.ledgerMain,
+.ledgerValues {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  min-width: 0;
+
+  strong {
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+}
+
+.ledgerValues {
+  align-items: flex-end;
+  flex: 0 0 auto;
+}
+
+.ledgerPositive {
+  color: var(--uiSuccessText);
+}
+
+.ledgerNegative {
+  color: var(--uiTextPrimary);
+}
 
 /* 付款码卡片固定白底，深色主题下也能扫（同官网交流群二维码卡片）。 */
 .qrFrame {

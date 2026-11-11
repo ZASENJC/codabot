@@ -67,6 +67,19 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
     return modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata);
   }
 
+  // 读取参考素材前先做功能、工程能力与模型权益预检；start 在落库前仍会重新核验，不能以此替代。
+  async function authorize(session: IdentitySession, input: Pick<CloudAiInput, "projectId" | "modelId">, access: ProjectAccess) {
+    projects.get(session.userId, input.projectId, access);
+    if (!enabled) throw Object.assign(new Error("服务端尚未启用文本生成"), { status: 503 });
+    const current = await identity.authenticateStoredSession(session.id);
+    if (current.userId !== session.userId) throw Object.assign(new Error("登录身份已失效，请重新登录"), { status: 401 });
+    projects.get(session.userId, input.projectId, access);
+    const entitlement = await identity.entitlement(current);
+    const model = modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata).find(item => item.modelId === input.modelId);
+    if (!model || !model.streaming) throw Object.assign(new Error("所选文本模型未开放流式生成"), { status: 400 });
+    return model;
+  }
+
   async function start(session: IdentitySession, input: CloudAiInput, access: ProjectAccess, controller: AbortController) {
     projects.get(session.userId, input.projectId, access);
     if (!enabled) throw Object.assign(new Error("服务端尚未启用文本生成"), { status: 503 });
@@ -94,7 +107,6 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
     let settle = () => {};
     const done = new Promise<void>(resolve => { settle = resolve; });
     active.set(turn.id, { controller, done, settle });
-    let current = session;
     let dispatched = false;
     let upstreamStatus: number | undefined;
     let upstreamReason: string | undefined;
@@ -124,14 +136,8 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
 
     try {
       identity.assertDeviceAccess(data);
-      current = await identity.authenticateStoredSession(data.sessionId);
-      if (current.userId !== turn.userId) throw Object.assign(new Error("登录身份已失效，请重新登录"), { status: 401 });
+      const model = await authorize(session, input, access);
       identity.assertDeviceAccess(data);
-      projects.get(turn.userId, turn.projectId, { channel: data.channel, action: "produce" });
-      const entitlement = await identity.entitlement(current);
-      identity.assertDeviceAccess(data);
-      const model = modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata).find(item => item.modelId === data.modelId);
-      if (!model || !model.streaming) throw Object.assign(new Error("所选文本模型未开放流式生成"), { status: 400 });
       const toolHistory = data.context.messages.some(message => message.role === "toolResult" || message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
       const rawToolHistory = data.messages?.some(message => {
         const value = message as { role?: unknown; tool_calls?: unknown };
@@ -179,5 +185,5 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
     await Promise.all(waiting);
   }
 
-  return { models, start, logoutDevice, stop: () => { for (const entry of active.values()) entry.controller.abort(); } };
+  return { models, authorize, start, logoutDevice, stop: () => { for (const entry of active.values()) entry.controller.abort(); } };
 }

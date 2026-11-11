@@ -55,6 +55,14 @@ bun run --cwd apps/desktop/mobile typecheck
 $env:CODA_DESKTOP_ACCOUNT_ORIGIN = 'https://auth.codabot.app'
 $env:CODA_DESKTOP_GATEWAY_ORIGIN = 'https://gateway.codabot.app'
 $env:CODA_DESKTOP_WORKBENCH_ORIGIN = 'https://web.codabot.app'
+# 本地开发构建 debug 包（使用默认调试签名）：
+bun run --cwd apps/desktop/mobile build
+
+# 发布构建（androidRelease=1）必须提供私有发布密钥：
+$env:CODA_ANDROID_KEYSTORE = 'C:\密钥目录\codaAndroidRelease.jks'
+$env:CODA_ANDROID_KEYSTORE_PASSWORD = '<Keystore 密码>'
+$env:CODA_ANDROID_KEY_ALIAS = 'coda'
+$env:CODA_ANDROID_KEY_PASSWORD = '<密钥密码>'
 $env:androidRelease = '1'
 bun run --cwd apps/desktop/mobile build
 ```
@@ -71,6 +79,14 @@ bun run --cwd apps/desktop/mobile typecheck
 export CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app
 export CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app
 export CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app
+# 本地开发构建 debug 包：
+bun run --cwd apps/desktop/mobile build
+
+# 发布构建（androidRelease=1）必须提供私有发布密钥：
+export CODA_ANDROID_KEYSTORE="$HOME/codaAndroidRelease.jks"
+export CODA_ANDROID_KEYSTORE_PASSWORD="<Keystore 密码>"
+export CODA_ANDROID_KEY_ALIAS="coda"
+export CODA_ANDROID_KEY_PASSWORD="<密钥密码>"
 androidRelease=1 bun run --cwd apps/desktop/mobile build
 ```
 
@@ -80,19 +96,41 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 `build` 复用根目录的 `build:server` 准备共用前端和服务依赖，再构建手机聊天宿主。APK payload 只保留 `server.js`、共享代码块、`web` 与文档读取所需依赖，不再复制节点、可执行工具、扩展、技能或 MCP stdio。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
 
-输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。本地和 CI 共用仓库内公开的默认签名 `native/defaultSigning.keystore`，别名为 `androiddebugkey`，密码均为 `android`。沿用此前本地默认签名，不再每次生成密钥，后续版本可直接覆盖安装并保留应用数据。
+输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。
 
-版本默认沿用 `electrobun.config.ts` 的 `app.version`，可通过 `appVersion` 指定 `X.Y.Z`。Android `versionCode` 按 `X × 1000000 + Y × 1000 + Z` 生成，Y、Z 不超过 999，结果须在 1–2100000000 内；更新时使用更高版本号。
+### 签名与升级迁移
+
+- **调试构建（默认）**：未设置 `androidRelease=1` 时生成 `debug` 包，使用仓库内的调试签名 `native/defaultSigning.keystore`（别名 `androiddebugkey`），仅用于本地开发调试。
+- **发布构建（`androidRelease=1`）**：强制使用私有发布密钥，不再使用或回退到仓库内的 `defaultSigning.keystore`。构建脚本通过环境变量（Gradle 亦支持同名属性）读取：
+  - `CODA_ANDROID_KEYSTORE`（本机 keystore 文件路径）或 `CODA_ANDROID_KEYSTORE_BASE64`（keystore 文件的 Base64 编码，临时解码到 `build/mobile/androidSigning<随机后缀>/release.keystore`，目录 `0700`、文件 `0600`，构建后只删除本次创建的临时目录，外部传入的密钥文件不清理）
+  - `CODA_ANDROID_KEYSTORE_PASSWORD`（Keystore 口令）
+  - `CODA_ANDROID_KEY_ALIAS`（密钥别名）
+  - `CODA_ANDROID_KEY_PASSWORD`（密钥口令；PKCS12 格式与 `CODA_ANDROID_KEYSTORE_PASSWORD` 相同）
+  缺少任一配置时，构建在开始前直接报错中止；口令仅经子进程环境变量传递，不进入命令行参数或日志。构建结束时执行 `apksigner verify --verbose --print-certs` 打印签名证书 SHA-256 指纹，并校验签名证书与公钥不等于仓库默认密钥（纵深防御）。
+- **首次生成私有发布密钥**：使用 JDK 自带的 `keytool` 生成 PKCS12 格式发布密钥：
+  ```bash
+  keytool -genkeypair -v \
+    -keystore ~/codaAndroidRelease.jks \
+    -storetype PKCS12 \
+    -keyalg RSA -keysize 4096 -validity 10000 \
+    -alias coda \
+    -dname "CN=CodaBot Release, O=CodaBot, C=CN"
+  chmod 600 ~/codaAndroidRelease.jks
+  ```
+  生成后**必须将密钥文件与口令离线安全备份**，严禁提交到代码仓库、写入镜像或打印到日志。Android 覆盖升级要求新旧 APK 的签名证书一致，一旦丢失私有发布密钥，已安装用户将无法直接覆盖升级。
+- **旧版默认签名包升级说明**：此前已安装由仓库默认调试密钥（`defaultSigning.keystore`）签名的旧版本 APK 的设备，在升级到私有发布密钥签名的公测/正式包时，Android 会因签名证书不同拒绝直接覆盖安装（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。升级前请先在应用内导出需要保留的文件，**卸载旧包后再安装新包**；切换为固定私有发布密钥后，后续版本即可正常覆盖安装并保留应用数据。
+
+版本默认沿用 `electrobun.config.ts` 的 `app.version`，可通过 `appVersion` 指定 `X.Y.Z`（或 `X.Y.Z-(dev|alpha|beta|rc).N`）。
 
 ## GitHub Actions
 
-在 Actions 中选择 **Debug build → Run workflow**，将 `target` 设为 `androidArm64` 可单独构建 ARM64 APK，选择 `all` 会同时构建桌面与 Android。版本留空时使用所选标签或项目配置。Android 默认生成 debug 包，可在本次运行的 Artifacts 或 Summary 中下载。开启 `androidRelease` 会启用 R8 和资源裁剪、关闭 `debuggable` 并去掉文件名中的 `-debug` 后缀；发布和分发应使用此模式。两种模式使用相同默认签名，无需配置 Android Secrets。
+在 Actions 中选择 **Debug build → Run workflow**，将 `target` 设为 `androidArm64` 可单独构建 ARM64 APK，选择 `all` 会同时构建桌面与 Android。版本留空时使用所选标签或项目配置。Android 默认生成 debug 包（使用默认调试签名，无需配置签名 Secrets），可在本次运行的 Artifacts 或 Summary 中下载。开启 `androidRelease` 会启用 R8 和资源裁剪、关闭 `debuggable`、去掉文件名中的 `-debug` 后缀，并使用仓库 Secrets 中的私有发布签名（`CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`）；发布和分发必须使用此模式。
 
-现有 **Release Coda Bot** 工作流在推送 `vX.Y.Z` 标签或手动发布时，会并行构建桌面与 Android，全部成功后将 `coda-X.Y.Z-android-arm64.apk` 附加到同一个 GitHub Release。Android APK 暂不上传到桌面更新托管接口，应用内「前往 GitHub 更新」会打开最新发布页。
+现有 **Release Coda Bot** 工作流在推送 `vX.Y.Z` 标签或手动发布时，会并行构建桌面与 Android（自动开启 `androidRelease: true` 并向 Android 构建步骤注入上述 4 个签名 Secrets），全部成功后将 `coda-X.Y.Z-android-arm64.apk` 附加到同一个 GitHub Release。Android APK 暂不上传到桌面更新托管接口，应用内「前往 GitHub 更新」会打开最新发布页。
 
-CI 使用 Windows 2025 自带 JDK 17 和已接受许可的 Android SDK 目录；依赖安装后，mobile `setup` 负责准备所需 SDK、GeckoView 与构建依赖，再执行离线 `build`。默认签名文件直接来自源码，Android 构建不读取签名 Secrets。
+CI 使用 Windows 2025 自带 JDK 17 和已接受许可的 Android SDK 目录；依赖安装后，mobile `setup` 负责准备所需 SDK、GeckoView 与构建依赖，再执行离线 `build`。`androidRelease` 开启时要求所选 `ref` 与触发工作流的提交一致，缺少任一 Android 签名 Secret 会直接报错中止。
 
-本地需要复现发布构建时，设置 `androidRelease=1`，然后执行同一个 mobile `build` 命令。
+本地需要复现发布构建时，配置上述 `CODA_ANDROID_*` 环境变量并设置 `androidRelease=1`，然后执行同一个 mobile `build` 命令。
 
 ## 安装到 ARM64 设备
 

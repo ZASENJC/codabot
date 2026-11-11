@@ -1,36 +1,38 @@
 import { TextDecoder } from "node:util";
 import { z } from "zod";
+import { resolvePublicNetworkUrl } from "@coda/server-kit/net";
 import type { ToolDefinition, ToolPlugin } from "@coda/tools-scaffold/runtime";
 
 const configSchema = z.object({
   timeoutMs: z.number().int().min(1000).max(60000).default(20000),
   maxChars: z.number().int().min(1000).max(100000).default(40000),
+  allowPrivateNetwork: z.boolean().default(false),
 }).strict();
 const fetchSchema = z.object({ url: z.string().trim().min(1).max(8192).describe("公开 HTTP(S) 网页地址") }).strict();
+const privateNetworkMessage = "已拦截访问本机、内网或保留网络地址；如需访问局域网服务，请在「读取网页」插件设置中开启「允许访问局域网与本机地址」（allowPrivateNetwork）";
 
 function parseUrl(value: string, base?: URL) {
-  const url = new URL(value, base);
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("仅支持 HTTP(S) 网页地址");
-  if (url.username || url.password) throw new Error("网页地址不能包含用户名或密码");
-  url.hash = "";
-  return url;
+  try { return new URL(value, base); }
+  catch { throw new Error("网页地址无效，请使用完整的 HTTP/HTTPS 地址"); }
 }
 
-async function fetchText(value: string, signal: AbortSignal) {
-  let url = parseUrl(value);
+async function fetchText(value: string, signal: AbortSignal, allowPrivateNetwork: boolean) {
+  let current = parseUrl(value);
   for (let redirects = 0; ; redirects++) {
-    // ACT: 交给运行环境处理 DNS/代理以兼容 Fake-IP；本工具不提供内网隔离，需由部署环境限制网络边界。
+    signal.throwIfAborted();
+    // ACT: 每跳复核 DNS，但 fetch 的实际连接仍会重新解析；Fake-IP 仅兼容域名解析结果，无法保证代理背后的目标为公网。
+    const { url } = await resolvePublicNetworkUrl(current, { signal, allowPrivateNetwork, forbiddenMessage: privateNetworkMessage });
     const response = await fetch(url, {
       redirect: "manual",
       signal,
       headers: { "user-agent": "CODA/2.0", accept: "text/html, text/plain, application/json, application/xml;q=0.9, */*;q=0.5" },
     });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       if (redirects >= 5) throw new Error("网页重定向超过 5 次");
       const location = response.headers.get("location");
       if (!location) throw new Error("网页重定向缺少目标地址");
-      url = parseUrl(location, url);
+      current = parseUrl(location, url);
       continue;
     }
     const contentType = response.headers.get("content-type") ?? "";
@@ -104,7 +106,7 @@ const plugin: ToolPlugin = {
       async execute(_id, params, signal) {
         const { url } = fetchSchema.parse(params);
         const timeout = AbortSignal.timeout(config.timeoutMs);
-        const result = await fetchText(url, signal ? AbortSignal.any([signal, timeout]) : timeout);
+        const result = await fetchText(url, signal ? AbortSignal.any([signal, timeout]) : timeout, config.allowPrivateNetwork);
         const text = result.html ? htmlText(result.content) : result.content;
         const truncated = result.truncated || text.length > config.maxChars;
         return {

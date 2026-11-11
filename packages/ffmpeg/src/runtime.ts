@@ -1,20 +1,22 @@
 import ffmpeg from "@renmu/fluent-ffmpeg";
 import { lstatSync, realpathSync, statSync } from "@coda/file";
-import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
+import { validateArguments } from "./arguments";
+import { executionEnvironment, probe } from "./probe";
 
 type FfmpegInternals = ffmpeg.FfmpegCommand & {
   options: ffmpeg.FfmpegCommandOptions;
   _inputs: { source: string | Readable }[];
   _outputs: { target?: string | NodeJS.WritableStream }[];
   _currentOutput?: FfmpegInternals["_outputs"][number];
+  _getFfprobePath(callback: (error: Error | null, path: string) => void): void;
+  _spawnFfmpeg(args: string[], options: unknown, ...callbacks: unknown[]): void;
 };
 
-const require = createRequire(import.meta.url);
 const native = ffmpeg.prototype as FfmpegInternals;
 
-/** 原生 fluent 工厂；文件路径相对工作区解析，不修改库的全局原型。 */
+/** 原生 fluent 工厂；路径与最终参数均受工作区边界约束，不修改库的全局原型。 */
 export function createFfmpeg(directory: string): typeof ffmpeg {
   const root = realpathSync(directory);
   if (!statSync(root).isDirectory()) throw new Error("FFmpeg 工作区必须是目录");
@@ -30,8 +32,8 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
     if (!path || /[\x00-\x1f]/.test(path) || (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path))) {
       throw new Error("FFmpeg 文件路径无效，不能使用协议或设备路径");
     }
+    // 先按真实路径解析，再判断边界；工作区自身可能通过符号链接别名访问（如 macOS /tmp）。
     const target = resolve(root, path);
-    assertWithin(target);
     if (process.platform === "win32" && target.slice(parse(target).root.length).split(/[\\/]/).some(part =>
       /[:<>"|?*]|[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
       throw new Error("FFmpeg 文件路径无效");
@@ -58,7 +60,7 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
     if (typeof value === "string") return resolvePath(value) as T;
     if (value && typeof value === "object" && "path" in value) {
       const path = value.path;
-      if (typeof path === "string" || Buffer.isBuffer(path)) resolvePath(resolve(String(path)));
+      if (typeof path === "string" || Buffer.isBuffer(path)) resolvePath(String(path));
     }
     return value;
   }
@@ -69,7 +71,7 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
     for (const output of command._outputs) fileArgument(output.target);
   }
 
-  // ACT: 只保护显式文件入口；原始参数、滤镜、清单内的间接 I/O 仍是可信代码，不是进程沙箱。
+  // ACT: 最终 argv 与 FFprobe 独立入口均按白名单检查；不支持未登记的隐式 I/O，仍不是操作系统进程沙箱。
   const proto = Object.create(native) as FfmpegInternals;
   proto.input = proto.addInput = proto.mergeAdd = function(source) {
     return native.input.call(this, fileArgument(source));
@@ -89,7 +91,23 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
   };
   proto._getArguments = function() {
     checkFiles(this);
-    return native._getArguments.call(this);
+    return validateArguments(native._getArguments.call(this), {
+      inputs: this._inputs.map(input => typeof input.source === "string" ? input.source : "pipe:0"),
+      outputs: this._outputs.flatMap(output => output.target ? [typeof output.target === "string" ? output.target : "pipe:1"] : []),
+      cwd: this.options.cwd!, root, resolvePath,
+    });
+  };
+  proto.run = function() {
+    // 在 fluent 的能力探测、进度探测等准备步骤之前拒绝不安全参数。
+    this._getArguments();
+    native.run.call(this);
+  };
+  proto._spawnFfmpeg = function(args, options, ...callbacks) {
+    if (typeof options === "function") {
+      Reflect.apply(native._spawnFfmpeg, this, [args, { env: executionEnvironment() }, options, ...callbacks]);
+    } else {
+      Reflect.apply(native._spawnFfmpeg, this, [args, { ...(options as object), env: executionEnvironment() }, ...callbacks]);
+    }
   };
   proto.ffprobe = function(...args: unknown[]) {
     try { checkFiles(this); }
@@ -99,10 +117,10 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
       callback(error);
       return;
     }
-    Reflect.apply(native.ffprobe, this, args);
+    probe(this, args, resolvePath, this.options.cwd!, root);
   };
   proto.screenshots = proto.screenshot = proto.takeScreenshots = proto.thumbnail = proto.thumbnails = function(config, folder) {
-    const settings = typeof config === "number" ? { count: config } : { ...config };
+    const settings = typeof config === "number" ? { count: config } : { ...(config || { count: 1 }) };
     settings.folder = resolvePath(settings.folder ?? folder ?? root, true);
     resolvePath(join(settings.folder, settings.filename || "tn.png"));
     return native.screenshots.call(this, settings);
@@ -111,11 +129,7 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
     return Reflect.apply(native.concat, this, [fileArgument(target), options]);
   };
   proto.preset = proto.usingPreset = function(preset) {
-    if (typeof preset === "string") {
-      this.options.presets = resolvePath(this.options.presets ?? this.options.preset ?? root, true);
-      const path = resolvePath(join(this.options.presets, preset));
-      resolvePath(require.resolve(path));
-    }
+    if (typeof preset !== "function") throw new Error("FFmpeg 不允许从文件加载可执行预设，请使用宿主预设函数");
     return native.preset.call(this, preset);
   };
 
@@ -131,5 +145,14 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
     const command = factory(file);
     Reflect.apply(command.ffprobe, command, args);
   };
+  // 静态能力查询在原生实现里会新建原始命令，绕过本工厂的子进程环境；改为经本工厂实例执行。
+  const factoryStatics = factory as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const method of ["availableFilters", "getAvailableFilters", "availableCodecs", "getAvailableCodecs",
+    "availableEncoders", "getAvailableEncoders", "availableFormats", "getAvailableFormats"] as const) {
+    factoryStatics[method] = (...args: unknown[]) => {
+      const command = factory() as unknown as Record<string, (...args: unknown[]) => unknown>;
+      return Reflect.apply(command[method]!, command, args);
+    };
+  }
   return factory;
 }

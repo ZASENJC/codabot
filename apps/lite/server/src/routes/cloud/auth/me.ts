@@ -9,6 +9,7 @@ export default Router().get("/", (req, res) => {
     id: session.userId,
     username: session.profile.username,
     displayName: session.profile.displayName,
+    issuer: session.profile.issuer,
     ...(session.profile.tenant ? { tenant: session.profile.tenant } : {}),
     ...(device ? { session: { userId: session.userId, profile: session.profile, credentials: session.credentials, expiresAt: session.expiresAt } } : {}),
   }));

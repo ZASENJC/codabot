@@ -104,11 +104,16 @@ export function checkDesktopUpdate(readFirst = false, silent = false) {
 }
 
 export async function downloadAndApplyDesktopUpdate() {
+  if (desktopUpdateSnapshot.value?.manualUpdate || desktopUpdateSnapshot.value?.canUpdate === false) {
+    const url = desktopUpdateSnapshot.value.downloadUrl || "https://codabot.app/#download";
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
   if (!desktopUpdateSnapshot.value?.updateReady) await runDesktopUpdate("download");
   if (desktopUpdateSnapshot.value?.updateReady) await runDesktopUpdate("apply");
 }
 
-// ACT: 关窗只隐藏窗口不销毁页面；运行期间每 30 分钟及唤醒聚焦、联网恢复时静默复查，已下载待重启包时不再重查以免断网冲掉就绪状态。
+// ACT: 关窗只隐藏窗口不销毁页面；运行期间每 30 分钟及唤醒聚焦、联网恢复时静默复查，已下载待重启包或手动更新已发现新版时不再重查以免断网冲掉就绪状态。
 export function startDesktopUpdateAutoCheck() {
   const runSilentCheck = (readFirst = false) => {
     if (isRemoteConnection || pendingUpdate) return;
@@ -117,7 +122,7 @@ export function startDesktopUpdateAutoCheck() {
       return;
     }
     const snapshot = desktopUpdateSnapshot.value;
-    if (snapshot && (snapshot.channel === "dev" || snapshot.updating || snapshot.updateReady || snapshot.installFailure)) return;
+    if (snapshot && (snapshot.channel === "dev" || snapshot.updating || snapshot.updateReady || (!snapshot.canUpdate && snapshot.updateAvailable) || snapshot.installFailure)) return;
     void checkDesktopUpdate(readFirst, true).catch(() => {});
   };
   const checkIfDue = () => {

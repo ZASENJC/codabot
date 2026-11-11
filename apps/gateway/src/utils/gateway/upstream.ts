@@ -100,6 +100,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       stream: bodyObj?.stream === true,
       ...(rawEffort ? { reasoningEffort: rawEffort } : {}),
       upstreamOrigin,
+      ...(siteTarget?.upstreamModelId ? { upstreamModelId: siteTarget.upstreamModelId } : {}),
+      ...(siteTarget?.modelMetadata?.subscriptionOnly !== undefined
+        ? { subscriptionOnly: siteTarget.modelMetadata.subscriptionOnly === true }
+        : {}),
+      ...(siteTarget ? { evaluatedAtMs: Date.now() } : {}),
       ...(siteTarget?.modelMetadata?.group ? { groupId: siteTarget.modelMetadata.group } : {}),
       ...(typeof sitePricing?.groupRatio === "number" && Number.isFinite(sitePricing.groupRatio) ? { groupRatio: sitePricing.groupRatio } : {}),
       ...(sitePricing ? {
@@ -111,6 +116,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           ...(sitePricing.tokenPrices?.cacheWrite !== undefined ? { cacheWrite: sitePricing.tokenPrices.cacheWrite } : {}),
           ...(sitePricing.callPrice !== undefined ? { callPrice: sitePricing.callPrice } : {}),
           ...(sitePricing.effectiveExpr || sitePricing.billingExpr ? { billingExpr: sitePricing.effectiveExpr ?? sitePricing.billingExpr } : {}),
+          ...(sitePricing.unsupportedReason ? { unsupportedReason: sitePricing.unsupportedReason } : {}),
         },
       } : {}),
     };

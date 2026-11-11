@@ -24,8 +24,8 @@
     "@coda/identity": "workspace:*",
     "@coda/i18n": "workspace:*",
     "fast-glob": "^3.3.3",
-    "undici": "8.9.0",
-    "zod": "^4.6.2"
+    "undici": "8.12.3",
+    "zod": "^4.6.6"
   },
   "peerDependencies": { "express": "^5.2.1" },
   "devDependencies": { "@types/express": "^5.0.6" }

@@ -69,6 +69,14 @@
       </div>
     </section>
 
+    <siteRebateCard
+      v-if="view === 'overview' && siteRebateStatus"
+      :inert="securityModalOpen || recoveryCodesModal.length > 0"
+      :tenant="user.tenant"
+      :status="siteRebateStatus"
+      @updated="siteRebateStatus = $event"
+    />
+
     <walletPanel v-if="user.tenant === 'coda'" :visible="view === 'wallet'" :inert="securityModalOpen || recoveryCodesModal.length > 0" @walletUpdated="refreshAfterWalletUpdate" @busyChange="setWalletBusy" />
 
     <usagePanel
@@ -347,14 +355,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { SiteEntitlement } from "@coda/identity/types";
 import { setNavigationBlocked } from "./router";
 import type { AccountView } from "./router";
 import { ssoApi } from "./api";
-import type { SsoMe, SsoStepUp, SsoTenantEntry } from "./api";
+import type { SiteRebateAccountStatus, SsoMe, SsoStepUp, SsoTenantEntry } from "./api";
 import walletPanel from "./walletPanel.vue";
 import usagePanel from "./usagePanel.vue";
+import siteRebateCard from "./siteRebateCard.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 import { createPasskeyCredential, getPasskeyAssertion, isPasskeySupported } from "./passkeyClient";
 import logoMarkUrl from "./logoMark.svg";
@@ -380,6 +389,7 @@ const loggingOut = ref(false);
 const settingUpTotp = ref(false);
 const errorMessage = ref("");
 const noticeMessage = ref("");
+const siteRebateStatus = ref<SiteRebateAccountStatus | null>(null);
 useAutoClear(errorMessage, "");
 useAutoClear(noticeMessage, "");
 const invalidField = ref<"totpCode" | "stepUpPassword" | "stepUpCode" | "currentPassword" | "newPassword" | null>(null);
@@ -438,6 +448,24 @@ function clearErrors() {
 function refreshAfterWalletUpdate() {
   if (!busy.value && !recoveryCodesModal.value.length) emit("refreshUser");
 }
+
+// 返利状态与概览并行读取；接口不可用时只隐藏卡片，不影响账户概览。
+async function loadSiteRebateStatus() {
+  try {
+    siteRebateStatus.value = await ssoApi.siteRebateStatus();
+  } catch {
+    siteRebateStatus.value = null;
+  }
+}
+
+onMounted(() => {
+  void loadSiteRebateStatus();
+});
+
+watch(() => props.user.id, () => {
+  siteRebateStatus.value = null;
+  void loadSiteRebateStatus();
+});
 
 async function handleLogout() {
   busy.value = true;

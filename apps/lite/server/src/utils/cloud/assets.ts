@@ -351,13 +351,16 @@ export async function createCloudAssets(
         signal?.throwIfAborted();
         const asset = get(userId, projectId, reference.path, access);
         if (!isSupportedMediaMime(asset.mimeType, mediaType)) throw Object.assign(new Error("参考素材类型不匹配"), { status: 400 });
-        await requireObject(asset);
+        await requireObject(asset, signal);
+        signal?.throwIfAborted();
         let data: Uint8Array;
-        try { data = await objects.read(objects.objectKey(asset)); }
+        try { data = await objects.read(objects.objectKey(asset), signal); }
         catch (cause) {
+          signal?.throwIfAborted();
           console.error("读取对象存储素材失败", asset.id, cause);
           throw Object.assign(new Error("素材存储暂时不可用，请稍后再试", { cause }), { status: 503 });
         }
+        signal?.throwIfAborted();
         if (data.byteLength !== asset.size) throw Object.assign(new Error("素材文件与记录不一致，请联系管理员检查存储"), { status: 409 });
         return { type: "binary", data, mimeType: asset.mimeType, name: asset.name };
       },

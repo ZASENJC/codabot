@@ -11,7 +11,7 @@ import type {
   SiteModelPricing,
   TenantId,
 } from "@coda/identity/types";
-import { formatQuotaToPoints, scaleExactDecimalRate } from "@coda/billing";
+import { formatQuotaToPoints, resolveCodaPromoRatio, scaleExactDecimalRate, type CodaPromoRule } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
 import { createSiteGroups, hideSiteGroups } from "./siteGroups";
@@ -218,7 +218,7 @@ export function createSessionAccess({
   async function entitlement(session: IdentitySession & { tenant?: TenantId }): Promise<SiteEntitlement> {
     const tenant = session.tenant ?? resolveTenantByIssuer(session.profile.issuer);
     if (tenant === "coda") {
-      const [walletRows, priceRows, userRows] = await Promise.all([
+      const [walletRows, priceRows, userRows, promoRows] = await Promise.all([
         database.sql`
           SELECT GREATEST(0, w."balance" - COALESCE((
             SELECT SUM(pl."available") FROM "pointLots" pl
@@ -303,20 +303,47 @@ export function createSessionAccess({
           lastSuccessAt: Date | null;
         }[]>,
         database.sql`SELECT "status" FROM "users" WHERE "id" = ${session.userId}::uuid` as Promise<{ status: string }[]>,
+        database.sql`
+          SELECT "enabled", "startsAt", "endsAt", "codaEnabled", "codaModelIds", "codaDiscountBps"
+          FROM "deepseekPromoConfig"
+          WHERE "id" = 1
+        ` as Promise<{
+          enabled: boolean;
+          startsAt: Date;
+          endsAt: Date;
+          codaEnabled: boolean;
+          codaModelIds: unknown;
+          codaDiscountBps: number;
+        }[]>,
       ]);
+      const rawPromo = promoRows[0];
+      const promo: CodaPromoRule | null = rawPromo
+        ? {
+            enabled: rawPromo.enabled,
+            startsAt: rawPromo.startsAt,
+            endsAt: rawPromo.endsAt,
+            codaEnabled: rawPromo.codaEnabled,
+            codaModelIds: Array.isArray(rawPromo.codaModelIds)
+              ? rawPromo.codaModelIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+              : [],
+            codaDiscountBps: Number(rawPromo.codaDiscountBps),
+          }
+        : null;
+      const now = new Date();
       const validGroupCache = new Map<string, boolean>();
       const routableRows = priceRows.filter(row => {
         if (!Array.isArray(row.conflictModelIds) || row.conflictModelIds.includes(row.modelId)) {
           return false;
         }
         const ratio = Number(row.billingGroupRatio);
+        const effectiveRatioText = resolveCodaPromoRatio(ratio, row.modelId, promo, now).ratioText;
         if (!row.pricingPointsPerUsd) return false;
         if (row.billingMode === "tokens") {
-          if (!row.pricingBillingExpr || !scaleExactDecimalRate(row.pricingInputPer1mText, ratio)
-            || !scaleExactDecimalRate(row.pricingOutputPer1mText, ratio)) return false;
+          if (!row.pricingBillingExpr || !scaleExactDecimalRate(row.pricingInputPer1mText, effectiveRatioText)
+            || !scaleExactDecimalRate(row.pricingOutputPer1mText, effectiveRatioText)) return false;
           try { compileBillingExpr(row.pricingBillingExpr); }
           catch { return false; }
-        } else if (!scaleExactDecimalRate(row.pricingPerCallText, ratio)) {
+        } else if (!scaleExactDecimalRate(row.pricingPerCallText, effectiveRatioText)) {
           return false;
         }
         const groupKey = row.billingGroupId.toLowerCase();
@@ -366,12 +393,15 @@ export function createSessionAccess({
           ? { streaming: true, toolCalls: true }
           : compat.type === type && compat.protocol === protocol ? compat : {};
         const declaredMusic = publicSpecs.music as MusicModelCapabilities | undefined;
+        const effectiveRatio = row.billingGroupRatio !== null && row.billingGroupRatio !== undefined
+          ? resolveCodaPromoRatio(Number(row.billingGroupRatio), row.modelId, promo, now).ratio
+          : null;
         return [row.modelId, {
           // 客户端按 category 聚合列表；Coda 的展示分类与计费分组使用同一本地名称。
           category: row.billingGroupLabel,
           group: row.billingGroupLabel,
           groups: [row.billingGroupLabel],
-          pricing: codaPricing(row),
+          pricing: codaPricing({ ...row, billingGroupRatio: effectiveRatio }),
           modelSpec: {
             ...defaults,
             ...publicSpecs,

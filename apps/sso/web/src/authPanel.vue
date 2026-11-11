@@ -506,7 +506,7 @@ async function handleSendRegisterCode() {
   const targetTenant = selectedTenant.value;
   const targetEmail = email.value.trim();
   try {
-    await ssoApi.sendRegisterCode({
+    await ssoApi.sendCode({
       tenant_hint: targetTenant,
       email: targetEmail,
       ...(token ? { turnstileToken: token } : {}),

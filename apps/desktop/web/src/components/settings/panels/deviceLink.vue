@@ -195,9 +195,15 @@
           <div class="settingRowDesc">
             {{ mobileConnection.pairedConnection.isPublic ? "公网 HTTPS" : "同一 Wi-Fi" }}（<code dir="ltr">{{ mobileConnection.pairedConnection.url }}</code>）· 优先于账号接力，清除后改用账号接力。
           </div>
+          <div v-if="mobileConnection.pairedConnection.shortFingerprint" class="settingRowDesc">
+            证书核对码：<code dir="ltr">{{ mobileConnection.pairedConnection.shortFingerprint }}</code>
+          </div>
+          <div v-if="mobileConnection.pairedConnection.requiresRepair" class="settingRowDesc warningText" role="alert">
+            {{ mobileConnection.pairedConnection.repairMessage || "旧版未加密连接已停用，请重新扫码或输入配对码连接。" }}
+          </div>
         </div>
         <div class="settingRowControl">
-          <el-button type="primary" size="small" :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
+          <el-button type="primary" size="small" :loading="saving" :disabled="busy || mobileConnection.pairedConnection.requiresRepair" @click="reconnectSavedDirect">
             恢复连接
           </el-button>
           <el-button type="danger" plain size="small" :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
@@ -269,6 +275,13 @@
                   <code class="manualCode" dir="ltr">{{ formattedManualCode }}</code>
                 </div>
                 <el-button link aria-label="复制配对码" @click="copyConnectionInfo(formattedManualCode)">复制</el-button>
+              </div>
+              <div v-if="pairing.shortFingerprint" class="manualItem">
+                <div class="settingRowText">
+                  <div class="settingRowDesc">证书核对码（应与对方显示一致）</div>
+                  <code class="codeText" dir="ltr">{{ pairing.shortFingerprint }}</code>
+                </div>
+                <el-button link aria-label="复制证书核对码" @click="copyConnectionInfo(pairing.shortFingerprint)">复制</el-button>
               </div>
             </div>
           </div>
@@ -426,8 +439,8 @@ import {
 import { isRemoteConnection } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
 
-type LinkStatus = { enabled: boolean; hubEnabled?: boolean; initialized: boolean; pairingAvailable: boolean; port: number; addresses: string[]; publicUrl: string; directories: string[]; appVersion?: string; devices: { id: string; name: string; online: boolean; lastSeen?: number; appVersion?: string }[] };
-type Pairing = { qrCode: string; manualCode: string; url: string };
+type LinkStatus = { enabled: boolean; hubEnabled?: boolean; initialized: boolean; pairingAvailable: boolean; port: number; addresses: string[]; publicUrl: string; fingerprint?: string; shortFingerprint?: string; directories: string[]; appVersion?: string; devices: { id: string; name: string; online: boolean; lastSeen?: number; appVersion?: string }[] };
+type Pairing = { qrCode: string; manualCode: string; url: string; fingerprint?: string; shortFingerprint?: string };
 type ApiResponse<T> = { code: number; data: T; message?: string };
 
 const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true });

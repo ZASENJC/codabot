@@ -2,14 +2,14 @@ import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import { normalizeClientIp, parseTrustedProxies } from "@coda/server-kit/net";
-import { createConcurrencyLimiter, createWindowCounter } from "@coda/server-kit/rateLimit";
+import { bindRequestConcurrencySlot, createConcurrencyLimiter, createWindowCounter, holdConcurrencySlot } from "@coda/server-kit/rateLimit";
 import { createSsoDatabase } from "@coda/sso-data/database";
 import { createSsoSites } from "@coda/sso-data/sites";
 import { createSessionAccess } from "@coda/sso-data/identity";
 import { createAccessTokenVerifier } from "@coda/sso-data/accessToken";
 import { createSsoBilling } from "@coda/sso-data/billing";
 import buildRoute from "./core";
-import { createGateway } from "./utils/gateway";
+import { createGateway, type Gateway } from "./utils/gateway";
 
 // 网关独立进程：以最小权限角色连接 SSO 已初始化的 PostgreSQL，令牌、会话与积分账本都逐请求实时查库，不经 SSO 进程转发。
 export async function createApp(env = process.env) {
@@ -50,7 +50,8 @@ export async function createApp(env = process.env) {
     const app = express();
     app.disable("x-powered-by");
     app.set("trust proxy", parseTrustedProxies(env.CODA_SSO_TRUSTED_PROXIES, "CODA_SSO_TRUSTED_PROXIES"));
-    app.locals.codaGateway = gateway;
+    const requestGateway = withRequestSlots(gateway);
+    app.locals.codaGateway = requestGateway;
 
     const gatewayHost = new URL(sites.gatewayOrigin).host.toLowerCase();
     // 专用网关的所有入口共用安全链，不能依赖 Express 对 /v1 挂载路径的匹配。
@@ -84,8 +85,16 @@ export async function createApp(env = process.env) {
         return;
       }
       gateway.authenticateRequest(req).then(claims => {
-        const release = inFlight.acquire(claims.sub, rateQuotas.concurrentPerUser);
-        res.once("close", release);
+        let release: () => void;
+        try {
+          release = inFlight.acquire(claims.sub, rateQuotas.concurrentPerUser);
+        } catch (error) {
+          next(error);
+          return;
+        }
+        // 鉴权期间客户端可能已经断开；此时 close 不会再次触发，必须在绑定时立即释放，不能进入处理器。
+        const slot = bindRequestConcurrencySlot(req, res, release);
+        if (slot.ended) return;
         next();
       }).catch(next);
     }, express.json({ limit: "40mb" }));
@@ -108,11 +117,35 @@ export async function createApp(env = process.env) {
       handleGatewayError(cause, req, res);
     });
 
-    return { app, gateway };
+    return { app, gateway: requestGateway };
   } catch (error) {
     await database.close();
     throw error;
   }
+}
+
+// 处理器在整段异步处理（含上游取消与结算）期间持有用户并发槽位；客户端中途断开时槽位延后释放，
+// 不能用“断开后立刻重发”绕过并发上限。鉴权中间件负责绑定与释放，模型列表路由另行持有。
+function withRequestSlots(gateway: Gateway): Gateway {
+  const wrap = <Args extends [Request, Response, ...unknown[]]>(handler: (...args: Args) => Promise<void>) =>
+    async (...args: Args): Promise<void> => {
+      await holdConcurrencySlot(args[1], () => handler(...args));
+    };
+  return {
+    ...gateway,
+    handleChatCompletions: wrap(gateway.handleChatCompletions),
+    handleEmbeddings: wrap(gateway.handleEmbeddings),
+    handleImageGenerations: wrap(gateway.handleImageGenerations),
+    handleAudioSpeech: wrap(gateway.handleAudioSpeech),
+    handleSeedAudioCreate: wrap(gateway.handleSeedAudioCreate),
+    handleSeedAudioStatus: wrap(gateway.handleSeedAudioStatus),
+    submitMusicTask: wrap(gateway.submitMusicTask),
+    getMusicRequestStatus: wrap(gateway.getMusicRequestStatus),
+    submitAsyncMediaTask: wrap(gateway.submitAsyncMediaTask),
+    queryAsyncMediaTask: wrap(gateway.queryAsyncMediaTask),
+    getRequest: wrap(gateway.getRequest),
+    getDownloadPolicy: wrap(gateway.getDownloadPolicy),
+  };
 }
 
 // 连接角色能读到 SSO 的签名私钥、密码、TOTP、恢复码、客户端密钥或渠道 accessToken（含超级用户与表所有者）时拒绝启动，

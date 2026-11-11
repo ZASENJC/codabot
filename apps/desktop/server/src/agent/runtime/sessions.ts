@@ -26,6 +26,8 @@ export const agentAttachmentsSchema = z
 export type ActiveAgentSession = {
   history: SessionManager; session?: AgentSession; send: (event: AgentEvent) => void;
   entryOffset: number; tools: Map<string, AgentToolCall>;
+  // 这一轮是否来自设备互联或 Web 接力的受限设备；另一类请求不能接入、追加或停止它。
+  restricted?: boolean;
   appendable?: boolean; ending?: boolean;
   steer?(prompt: string): Promise<void>;
   abort(): Promise<void>;
