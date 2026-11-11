@@ -5,6 +5,19 @@ import { readResponseTextLimited } from "@coda/identity/oidc";
 import { isValidTokenCount } from "@coda/billing";
 import { maxSafeInt32 } from "./schemas";
 
+// 上游错误原文只写服务端日志、不返回客户端：去掉控制字符，遮蔽疑似密钥与长令牌，截断到 300 字符。
+function redactUpstreamMessage(raw: unknown) {
+  if (typeof raw !== "string") return undefined;
+  const text = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\bBearer\s+[^\s"',;]+/gi, "Bearer ***")
+    .replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{6,}/g, "$1-***")
+    .replace(/([?&](?:key|token|api_key|access_token)=)[^&\s"']+/gi, "$1***")
+    .replace(/[A-Za-z0-9_+/=-]{40,}/g, "***")
+    .trim();
+  return text ? text.slice(0, 300) : undefined;
+}
+
 export async function readUpstreamRejection(response: Response) {
   let body: Record<string, unknown> = {};
   try {
@@ -24,6 +37,7 @@ export async function readUpstreamRejection(response: Response) {
     insufficient_quota: "上游账户额度不足",
   };
   const message = code ? messageByCode[code] : undefined;
+  const upstreamMessage = redactUpstreamMessage(error.message ?? body.message);
   const noCharge = typeof error.no_charge === "boolean" ? error.no_charge
     : response.headers.get("x-partner-no-charge") === "true" ? true : undefined;
   const headerId = response.headers.get("x-oneapi-request-id")?.trim();
@@ -32,6 +46,7 @@ export async function readUpstreamRejection(response: Response) {
     ...(noCharge !== undefined ? { noCharge } : {}),
     ...(code ? { code } : {}),
     ...(message ? { message } : {}),
+    ...(upstreamMessage ? { upstreamMessage } : {}),
     ...(headerId && /^[A-Za-z0-9_.:-]{1,128}$/.test(headerId) ? { upstreamRequestId: headerId } : {}),
   };
 }
@@ -65,7 +80,8 @@ export function upstreamResponseError(status: number, rejectedMessage: string, r
     });
   }
   if (status >= 400 && status < 500) return Object.assign(new Error(rejectedMessage), { status: 400, code: "upstream_rejected" });
-  return Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502, code: "upstream_error" });
+  // 上游明确返回 5xx 属于上游不可用，用 503；502 只留给上游响应无法解析，且 Cloudflare 会把源站 502/504 换成自己的错误页。
+  return Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "upstream_error" });
 }
 
 export function parseBodyOrThrow<T>(schema: z.ZodType<T>, rawBody: unknown, message = "请求参数格式无效"): T {
