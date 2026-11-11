@@ -95,8 +95,17 @@ class mobileService : Service() {
 
     internal fun resumeActivity(context: Context) {
       synchronized(processLock) { activityResumed = true }
-      // 必须在 Activity 已回到前台时启动普通 Service；不从后台补启动，规避 Android 12 限制。
-      context.startService(Intent(context, mobileService::class.java))
+      ensureService(context)
+    }
+
+    // 必须在 Activity 已回到前台时启动普通 Service；锁屏亮起或刚从其他应用切回时系统可能仍判定为后台并拒绝启动，
+    // 这时不能让 Activity 崩溃（会连带杀掉 Bun 与进行中的任务），等窗口获得焦点后再补启动。
+    internal fun ensureService(context: Context) {
+      try {
+        context.startService(Intent(context, mobileService::class.java))
+      } catch (error: IllegalStateException) {
+        Log.w("CODAMobile", "应用尚未回到前台，等窗口获得焦点后再启动服务", error)
+      }
     }
 
     internal fun pauseActivity() {

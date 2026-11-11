@@ -680,6 +680,8 @@ class mobileActivity : Activity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (!hasFocus) return
+    // onResume 时系统可能仍判定应用在后台而拒绝启动服务，获得焦点后补启动。
+    mobileService.ensureService(this)
     if (Build.VERSION.SDK_INT >= 30) {
       window.setDecorFitsSystemWindows(false)
       val controller = window.decorView.windowInsetsController ?: return

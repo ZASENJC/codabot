@@ -1181,6 +1181,12 @@ textarea {
     }
   }
 
+  // 反馈弹窗提交时缩成卡片（components/feedback/sendMotion.ts），手机上改为四角圆角，与桌面一致。
+  .el-overlay-dialog .el-dialog.isSending:not(.is-fullscreen) {
+    border-radius: var(--uiRadiusLg) !important;
+    &::before { display: none; }
+  }
+
   .dialog-fade-enter-active {
     transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo) !important;
     .el-dialog:not(.is-fullscreen) {
@@ -1219,8 +1225,8 @@ textarea {
 
   .fade-in-linear-leave-to .el-message-box { transform: translate3d(100%, 0, 0); }
 
-  // 确认、删除和输入框由 MessageBox 创建，也使用同一底部弹层。
-  .el-overlay-message-box {
+  // 确认、删除和输入框由 MessageBox 创建，也使用同一底部弹层；Element Plus 的同级规则在本文件之后加载，多加 :root 压过它的 16px 内边距与 inset: 0。
+  :root .el-overlay.is-message-box .el-overlay-message-box {
     display: flex;
     align-items: flex-end;
     top: var(--appTop);

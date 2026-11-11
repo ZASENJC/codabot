@@ -8,7 +8,10 @@
         </button>
         <span class="headerSpacer" />
         <div class="headerActions">
-          <button class="mobileIconButton" type="button" aria-label="创作图片、视频与音乐" :disabled="!directory" @click="navigate('studio')"><icon-sparkles :size="24" /></button>
+          <button v-if="mobileUpdate?.available" class="mobileIconButton updateButton" type="button" :aria-label="`下载新版本 v${mobileUpdate.version}`" @click="openMobileUpdate()"><icon-download :size="23" /><span class="badgeDot" aria-hidden="true" /></button>
+          <button class="mobileIconButton studioButton" type="button" :aria-label="studioRunning ? `创作图片、视频与音乐（${studioRunning} 个任务进行中）` : '创作图片、视频与音乐'" :disabled="!directory" @click="navigate('studio')">
+            <icon-sparkles :size="24" /><span v-if="studioRunning" class="badgeDot isRunning" aria-hidden="true" />
+          </button>
           <button class="mobileIconButton" type="button" aria-label="新建 Coda" @click="openCreate"><icon-plus :size="26" /></button>
         </div>
       </header>
@@ -95,6 +98,7 @@
     </transition>
 
     <mobileConnect v-model="connectVisible" @openAccount="openSettingsPanel('account')" />
+    <mobileUpdateDialog />
     <el-dialog v-model="libraryVisible" width="420px" appendToBody>
       <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-books /></span><span :id="titleId" :class="titleClass">资料库</span></template>
       <botDetailBody v-if="currentBot && libraryVisible" :bot="currentBot" libraryOnly />
@@ -115,12 +119,13 @@ import axios from "axios";
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconFolder, IconPencil, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser } from "@tabler/icons-vue";
+import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconDownload, IconFolder, IconPencil, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
 import { ensureAiModelsLoaded, refreshAiModels, settings } from "@/stores/settings";
 import { accountCacheRevision, currentAccountScopeKey, isStaleAccountError, peekDesktopAccount, readAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { changeDeviceConnection, fetchAccountDevices, mobileConnection, syncPrimaryWorkspace, type AccountDevicesResponse, type AccountRelayDevice } from "@/lib/mobile";
+import { checkMobileUpdate, mobileUpdate, openMobileUpdate } from "@/lib/mobileUpdate";
 import { registerMobileBack } from "@/lib/viewport";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import botChat from "@/components/bot/botChat.vue";
@@ -130,8 +135,10 @@ import {
   rememberBotModel, renameBot, type BotSummary,
 } from "@/components/bot/botState";
 import mobileSettings from "./mobileSettings.vue";
+import { useStudioMonitor } from "./studioMonitor";
 
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
+const mobileUpdateDialog = defineAsyncComponent(() => import("./mobileUpdate.vue"));
 const botDetailBody = defineAsyncComponent(() => import("@/components/bot/botDetailBody.vue"));
 const mobileStudio = defineAsyncComponent(() => import("./mobileStudio.vue"));
 const route = useRoute();
@@ -141,6 +148,7 @@ const screen = computed<Screen>(() => ["chat", "detail", "settings", "create", "
 const settingsPanel = computed(() => typeof route.query.panel === "string" ? route.query.panel : undefined);
 const directory = ref<string>();
 provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
+const { running: studioRunning } = useStudioMonitor({ directory, studioOpen: () => screen.value === "studio", openStudio: () => void navigate("studio") });
 const current = ref<string>();
 const currentBot = computed(() => bots.value.find(bot => bot.file === current.value));
 const chatVisible = computed(() => screen.value === "chat" || Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.chat))));
@@ -402,6 +410,7 @@ onMounted(() => {
   unregisterBack = registerMobileBack(goBack);
   void load();
   void loadAccountState();
+  void checkMobileUpdate().catch(() => {});
   document.addEventListener("visibilitychange", handleVisibilityOrOnline);
   window.addEventListener("pageshow", handleVisibilityOrOnline);
   window.addEventListener("online", handleVisibilityOrOnline);
@@ -537,6 +546,12 @@ onBeforeUnmount(() => {
       color: var(--uiTextOnBrand);
       .profileInitial { font-size: var(--uiFontTitle); font-weight: 600; line-height: 1; }
     }
+    .updateButton, .studioButton { position: relative; }
+    .updateButton { color: var(--uiBrand); }
+    .badgeDot {
+      position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: var(--uiRadiusFull); background: var(--uiDangerIcon);
+      &.isRunning { background: var(--uiSuccessIcon); animation: studioPulse 1.6s var(--uiEaseStandard) infinite; }
+    }
   }
   .listScroll {
     flex: 1; min-height: 0; overflow: auto; padding: 0 var(--uiSpace16) var(--uiSpace16); overscroll-behavior: contain;
@@ -632,4 +647,7 @@ onBeforeUnmount(() => {
 }
 .folderChoices .mobileRow { min-height: 44px; }
 .el-dropdown-menu__item.dangerItem { color: var(--uiDangerText); }
+.el-notification.studioNotification { margin-top: env(safe-area-inset-top); cursor: pointer; white-space: pre-line; }
+@keyframes studioPulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .mobileCoda .badgeDot.isRunning { animation: none; } }
 </style>

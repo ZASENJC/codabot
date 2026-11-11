@@ -327,6 +327,11 @@ export async function createRemoteConnection(directory: string, options: {
   onChange?: (remote: boolean) => Promise<void>;
   restart?: () => void;
   reload?: boolean;
+  // 自动同步主工作区会切换连接并重启手机入口：宿主在本机仍有回复或媒体任务时拒绝预留（返回 false），
+  // 预留期间拒绝新任务；请求结束时释放——已切换时 saveConnection 已改写 active，之后的接口都转发到远端，本机任务入口不再可达。
+  // 手动连接与断开不经过这里。
+  reserveSwitch?: () => boolean;
+  releaseSwitch?: () => void;
 } = {}) {
   if (!process.env.CODA_DATA_DIR) process.env.CODA_DATA_DIR = resolve(directory);
   const desktopAccount = await import("./utils/desktop/account");
@@ -919,6 +924,10 @@ export async function createRemoteConnection(directory: string, options: {
       response.json({ synced: false, reason: "selfPrimary" });
       return;
     }
+    if (options.reserveSwitch && !options.reserveSwitch()) {
+      response.json({ synced: false, reason: "busy" });
+      return;
+    }
     changing = true;
     try {
       // 若用户配置了内/公网配对连接且当前可达，默认优先走用户配对连接（同时允许自定义模型与账号模型）。
@@ -993,6 +1002,7 @@ export async function createRemoteConnection(directory: string, options: {
       });
     } finally {
       changing = false;
+      options.releaseSwitch?.();
     }
   });
   router.post("/connect", async (request, response) => {
