@@ -7,6 +7,7 @@
           <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
         </svg>
         <span>{{ errorMessage }}</span>
+        <button v-if="captchaConfigChanged" type="button" class="ghostButton bannerReloadBtn" @click="reloadPage">刷新页面</button>
       </div>
 
       <div v-if="noticeMessage" class="successBanner" aria-live="polite">
@@ -122,9 +123,9 @@
           </span>
         </label>
         <turnstileBox
-          v-if="currentOptions?.turnstileSiteKey"
-          :key="`${selectedTenant}:reset:${turnstileKey}`"
-          :siteKey="currentOptions.turnstileSiteKey"
+          v-if="activeCaptcha"
+          :key="`${selectedTenant}:${captchaIdentityKey(activeCaptcha, 'resetPassword')}:${turnstileKey}`"
+          :captcha="activeCaptcha"
           action="resetPassword"
           @token="onTurnstileToken"
           @failure="errorMessage = $event"
@@ -226,9 +227,9 @@
           </span>
         </label>
         <turnstileBox
-          v-if="currentOptions?.turnstileSiteKey"
-          :key="`${selectedTenant}:register:${turnstileKey}`"
-          :siteKey="currentOptions.turnstileSiteKey"
+          v-if="activeCaptcha"
+          :key="`${selectedTenant}:${captchaIdentityKey(activeCaptcha, 'register')}:${turnstileKey}`"
+          :captcha="activeCaptcha"
           action="register"
           @token="onTurnstileToken"
           @failure="errorMessage = $event"
@@ -293,9 +294,9 @@
           </span>
         </label>
         <turnstileBox
-          v-if="currentOptions?.turnstileSiteKey"
-          :key="`${selectedTenant}:login:${turnstileKey}`"
-          :siteKey="currentOptions.turnstileSiteKey"
+          v-if="activeCaptcha"
+          :key="`${selectedTenant}:${captchaIdentityKey(activeCaptcha, 'login')}:${turnstileKey}`"
+          :captcha="activeCaptcha"
           action="login"
           @token="onTurnstileToken"
           @failure="errorMessage = $event"
@@ -341,6 +342,7 @@ import { ssoApi } from "./api";
 import type { SsoTenantEntry } from "./api";
 import { useAutoClear } from "./dialogFocus";
 import { getPasskeyAssertion, isPasskeySupported, type PasskeyServerRequestOptions } from "./passkeyClient";
+import { captchaIdentityKey, resolveActiveCaptcha } from "./turnstile";
 import turnstileBox from "./turnstileBox.vue";
 import authStage from "./authStage.vue";
 
@@ -381,6 +383,10 @@ useAutoClear(errorMessage, "");
 useAutoClear(noticeMessage, "");
 const invalidField = ref<"username" | "email" | "password" | "code" | "verifyCode" | null>(null);
 const fieldError = ref("");
+const captchaConfigChanged = ref(false);
+watch(errorMessage, value => {
+  if (!value) captchaConfigChanged.value = false;
+});
 
 const formLocked = computed(() => busy.value || sendingCode.value);
 
@@ -390,7 +396,12 @@ watch(() => props.initialTenant, value => {
 
 const currentTenant = computed(() => props.tenants.find(item => item.id === selectedTenant.value));
 const currentOptions = computed(() => currentTenant.value?.options ?? null);
+const activeCaptcha = computed(() => resolveActiveCaptcha(currentOptions.value));
 const otherTenants = computed(() => props.tenants.filter(item => item.id !== selectedTenant.value));
+
+watch(activeCaptcha, () => {
+  turnstileToken.value = "";
+});
 
 // 进入时选中跳转登录渠道就直接跳走，不展示中间页；回调失败带回错误码时停在本页，避免循环跳转。
 let federationTried = Boolean(errorMessage.value);
@@ -423,7 +434,7 @@ function onTurnstileToken(token: string) {
 
 // 令牌未就绪时返回 null：不提交，也不重建验证组件，避免打断正在进行的验证。
 function consumeTurnstileToken(): string | null {
-  if (!currentOptions.value?.turnstileSiteKey) return "";
+  if (!activeCaptcha.value) return "";
   const token = turnstileToken.value;
   if (!token) {
     errorMessage.value = "请先完成上方人机验证";
@@ -439,11 +450,23 @@ function clearMessages() {
   noticeMessage.value = "";
   invalidField.value = null;
   fieldError.value = "";
+  captchaConfigChanged.value = false;
+}
+
+function reloadPage() {
+  window.location.reload();
 }
 
 function assignError(err: unknown, defaultField?: "username" | "email" | "password" | "code" | "verifyCode") {
   const msg = err instanceof Error ? err.message : "操作失败";
   errorMessage.value = msg;
+  if ((err as { code?: unknown })?.code === "captcha_config_changed") {
+    captchaConfigChanged.value = true;
+    invalidField.value = null;
+    fieldError.value = "";
+    return;
+  }
+  captchaConfigChanged.value = false;
   if (msg.includes("验证码") || msg.includes("恢复码")) {
     invalidField.value = challenge.value ? "verifyCode" : "code";
     fieldError.value = msg;
@@ -702,6 +725,11 @@ async function submitReset() {
 
 .retryTenants {
   justify-self: center;
+}
+
+.bannerReloadBtn {
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 /* 表单主按钮铺满卡片宽度，次要操作在其下方居中。 */

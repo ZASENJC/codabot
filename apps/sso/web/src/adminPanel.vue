@@ -730,15 +730,59 @@
         <form v-else-if="editorSection === 'turnstile'" @submit.prevent="submitSave">
           <switchField v-model="formState.enabled" label="启用人机验证" :disabled="saving" />
           <label>
-            <span>Site Key</span>
-            <input v-model.trim="formState.siteKey" maxlength="256" :required="Boolean(formState.enabled)" :disabled="saving" />
+            <span>当前生效供应商</span>
+            <select v-model="formState.provider" :disabled="saving">
+              <option value="turnstile">Cloudflare Turnstile</option>
+              <option value="cap">Cap（自托管验证）</option>
+            </select>
+          </label>
+          <label>
+            <span>Turnstile Site Key</span>
+            <input v-model.trim="formState.siteKey" maxlength="256" :required="Boolean(formState.enabled) && formState.provider === 'turnstile'" :disabled="saving" />
           </label>
           <label>
             <span>
-              Secret Key
+              Turnstile Secret Key
               <template v-if="formState.secretConfigured">（已配置，留空不变）</template>
             </span>
             <input v-model="formState.secretKey" type="password" autocomplete="new-password" :disabled="saving" />
+          </label>
+          <label>
+            <span>Cap 服务地址（HTTPS 根地址）</span>
+            <input v-model.trim="formState.capOrigin" maxlength="256" :required="Boolean(formState.enabled) && formState.provider === 'cap'" :disabled="saving" />
+          </label>
+          <label>
+            <span>Cap 登录（含关联账号）Site Key</span>
+            <input v-model.trim="formState.capLoginSiteKey" maxlength="128" :required="Boolean(formState.enabled) && formState.provider === 'cap'" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              Cap 登录 Secret Key
+              <template v-if="formState.capLoginSecretConfigured">（已配置，留空不变）</template>
+            </span>
+            <input v-model="formState.capLoginSecretKey" type="password" autocomplete="new-password" :disabled="saving" />
+          </label>
+          <label>
+            <span>Cap 注册（含注册发码）Site Key</span>
+            <input v-model.trim="formState.capRegisterSiteKey" maxlength="128" :required="Boolean(formState.enabled) && formState.provider === 'cap'" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              Cap 注册 Secret Key
+              <template v-if="formState.capRegisterSecretConfigured">（已配置，留空不变）</template>
+            </span>
+            <input v-model="formState.capRegisterSecretKey" type="password" autocomplete="new-password" :disabled="saving" />
+          </label>
+          <label>
+            <span>Cap 重置密码 Site Key</span>
+            <input v-model.trim="formState.capResetSiteKey" maxlength="128" :required="Boolean(formState.enabled) && formState.provider === 'cap'" :disabled="saving" />
+          </label>
+          <label>
+            <span>
+              Cap 重置密码 Secret Key
+              <template v-if="formState.capResetSecretConfigured">（已配置，留空不变）</template>
+            </span>
+            <input v-model="formState.capResetSecretKey" type="password" autocomplete="new-password" :disabled="saving" />
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
@@ -1108,7 +1152,7 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   siteGroups: { id: "siteGroups", label: `${tenantLabels.siteB} 分组显示`, shortLabel: "分组显示" },
   deepseekPromo: { id: "deepseekPromo", label: "DeepSeek 活动", shortLabel: "DeepSeek 活动" },
   mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
-  turnstile: { id: "turnstile", label: "人机验证", shortLabel: "Turnstile" },
+  turnstile: { id: "turnstile", label: "人机验证", shortLabel: "人机验证" },
   registration: { id: "registration", label: "公开注册开关", shortLabel: "注册" },
   relay: { id: "relay", label: "跨端接力链路", shortLabel: "接力" },
   payment: { id: "payment", label: "EZpay 易支付", shortLabel: "EZpay" },
@@ -1661,12 +1705,24 @@ function summaryEntriesFor(section: SsoAdminSection, d: Record<string, unknown>)
         { label: "发件人", value: String(d.from || "-") },
         { label: "API Key 尾号", value: d.apiKeyLast4 ? `****${d.apiKeyLast4}` : "未设置" },
       ];
-    case "turnstile":
+    case "turnstile": {
+      const cap = (d.cap ?? {}) as Record<string, unknown>;
+      const capLogin = (cap.login ?? {}) as Record<string, unknown>;
+      const capRegister = (cap.register ?? {}) as Record<string, unknown>;
+      const capReset = (cap.resetPassword ?? {}) as Record<string, unknown>;
+      const formatCapPurpose = (item: Record<string, unknown>) =>
+        item.siteKey ? `${String(item.siteKey)}（${item.secretConfigured ? "密钥已存" : "缺密钥"}）` : "未设置";
       return [
         { label: "启用状态", value: d.enabled ? "已启用" : "未启用" },
-        { label: "Site Key", value: String(d.siteKey || "未设置") },
-        { label: "Secret Key", value: d.secretConfigured ? "已加密存储" : "未设置" },
+        { label: "当前生效供应商", value: d.provider === "cap" ? "Cap（自托管验证）" : "Cloudflare Turnstile" },
+        { label: "Turnstile Site Key", value: String(d.siteKey || "未设置") },
+        { label: "Turnstile Secret", value: d.secretConfigured ? "已加密存储" : "未设置" },
+        { label: "Cap 服务地址", value: String(cap.origin || "未设置") },
+        { label: "Cap 登录密钥", value: formatCapPurpose(capLogin) },
+        { label: "Cap 注册密钥", value: formatCapPurpose(capRegister) },
+        { label: "Cap 重置密码密钥", value: formatCapPurpose(capReset) },
       ];
+    }
     case "registration":
       return [
         { label: "公开自助注册", value: d.enabled ? "允许注册" : "已关闭注册" },
@@ -2213,11 +2269,26 @@ function populateSingletonForm(section: SsoAdminSection, data: Record<string, un
       apiKey: "",
     });
   } else if (section === "turnstile") {
+    const cap = (data.cap ?? {}) as Record<string, unknown>;
+    const capLogin = (cap.login ?? {}) as Record<string, unknown>;
+    const capRegister = (cap.register ?? {}) as Record<string, unknown>;
+    const capReset = (cap.resetPassword ?? {}) as Record<string, unknown>;
     replaceFormState({
       enabled: Boolean(data.enabled),
+      provider: data.provider === "cap" ? "cap" : "turnstile",
       siteKey: String(data.siteKey ?? ""),
       secretConfigured: Boolean(data.secretConfigured),
       secretKey: "",
+      capOrigin: String(cap.origin ?? ""),
+      capLoginSiteKey: String(capLogin.siteKey ?? ""),
+      capLoginSecretConfigured: Boolean(capLogin.secretConfigured),
+      capLoginSecretKey: "",
+      capRegisterSiteKey: String(capRegister.siteKey ?? ""),
+      capRegisterSecretConfigured: Boolean(capRegister.secretConfigured),
+      capRegisterSecretKey: "",
+      capResetSiteKey: String(capReset.siteKey ?? ""),
+      capResetSecretConfigured: Boolean(capReset.secretConfigured),
+      capResetSecretKey: "",
     });
   } else if (section === "registration") {
     replaceFormState({
@@ -2694,9 +2765,35 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
       return payload;
     }
     case "turnstile": {
+      const capLoginSiteKey = String(formState.capLoginSiteKey ?? "").trim();
+      const capRegisterSiteKey = String(formState.capRegisterSiteKey ?? "").trim();
+      const capResetSiteKey = String(formState.capResetSiteKey ?? "").trim();
+      const nonEmptyCapKeys = [capLoginSiteKey, capRegisterSiteKey, capResetSiteKey].filter(Boolean);
+      if (new Set(nonEmptyCapKeys).size !== nonEmptyCapKeys.length) {
+        throw new Error("Cap 登录、注册、重置密码必须使用各自独立的 Site Key");
+      }
+      const capLoginSecret = String(formState.capLoginSecretKey ?? "").trim();
+      const capRegisterSecret = String(formState.capRegisterSecretKey ?? "").trim();
+      const capResetSecret = String(formState.capResetSecretKey ?? "").trim();
       const payload: Record<string, unknown> = {
         enabled: Boolean(formState.enabled),
+        provider: formState.provider === "cap" ? "cap" : "turnstile",
         siteKey: String(formState.siteKey ?? "").trim(),
+        cap: {
+          origin: String(formState.capOrigin ?? "").trim(),
+          login: {
+            siteKey: capLoginSiteKey,
+            ...(capLoginSecret ? { secretKey: capLoginSecret } : {}),
+          },
+          register: {
+            siteKey: capRegisterSiteKey,
+            ...(capRegisterSecret ? { secretKey: capRegisterSecret } : {}),
+          },
+          resetPassword: {
+            siteKey: capResetSiteKey,
+            ...(capResetSecret ? { secretKey: capResetSecret } : {}),
+          },
+        },
       };
       const rawSecret = String(formState.secretKey ?? "").trim();
       if (rawSecret) payload.secretKey = rawSecret;

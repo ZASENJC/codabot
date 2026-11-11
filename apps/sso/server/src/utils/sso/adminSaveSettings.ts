@@ -4,7 +4,17 @@ import type { SsoDatabase } from "@/utils/sso/database";
 import { assertHttpsOrLoopbackOrigin } from "@/utils/sso/database";
 import type { MailConfig } from "@/utils/sso/mail";
 import type { EzpaySnapshot as EzpayMerchantSnapshot } from "@/utils/sso/payConfig";
-import type { TurnstileConfig } from "@/utils/sso/turnstile";
+import {
+  capSecretAad,
+  captchaActions,
+  normalizeCapOrigin,
+  resolveCaptchaProvider,
+  summarizeCaptchaConfig,
+  validateCapSiteKeysDistinct,
+  type CapConfig,
+  type CapPurposeConfig,
+  type TurnstileConfig,
+} from "@/utils/sso/turnstile";
 import { normalizeWorkerOrigin } from "@/utils/sso/relayRoute";
 import { clientSaveSchema, ezpayConfigAad, mailConfigAad, mailSaveSchema, paymentSaveSchema, registrationSaveSchema, relaySaveSchema, sameOrderedStrings, sameStringSet, sha256Hex, turnstileConfigAad, turnstileSaveSchema, validateHttpsRedirectUri } from "@/utils/sso/adminSchemas";
 import type { AdminContext, AdminSaveInput, AdminClientSaveInput } from "@/utils/sso/adminContext";
@@ -73,6 +83,7 @@ export function createAdminSaveSettings(ctx: AdminContext) {
             SELECT "value" FROM "ssoConfig" WHERE "key" = 'turnstile' FOR UPDATE
           ` as { value: TurnstileConfig }[];
     const existing = existingRows[0]?.value ?? null;
+    const resolvedProvider = input.provider ?? resolveCaptchaProvider(existing);
 
     const prevSiteKey = existing?.siteKey ?? "";
     if (input.siteKey !== prevSiteKey && input.siteKey !== "" && !input.secretKey) {
@@ -83,14 +94,82 @@ export function createAdminSaveSettings(ctx: AdminContext) {
       : input.siteKey === ""
         ? undefined
         : existing?.sealedSecretKey;
-    if (input.enabled && (!input.siteKey || !sealedSecretKey)) {
+
+    let nextCap: CapConfig | undefined = existing?.cap;
+    if (input.cap !== undefined) {
+      const origin = normalizeCapOrigin(input.cap.origin);
+      validateCapSiteKeysDistinct({
+        login: input.cap.login.siteKey,
+        register: input.cap.register.siteKey,
+        resetPassword: input.cap.resetPassword.siteKey,
+      });
+      const anyCapKeyOrSecret = captchaActions.some(
+        action => Boolean(input.cap![action].siteKey) || Boolean(input.cap![action].secretKey),
+      );
+      if (anyCapKeyOrSecret && !origin) {
+        throw Object.assign(new Error("配置 Cap 密钥前必须填写有效的 Cap 服务地址"), { status: 400 });
+      }
+      const prevOrigin = existing?.cap?.origin ?? "";
+      const buildPurpose = (action: (typeof captchaActions)[number]): CapPurposeConfig => {
+        const rawPurpose = input.cap![action];
+        const prevPurpose = existing?.cap?.[action];
+        if (!rawPurpose.siteKey) {
+          if (rawPurpose.secretKey) {
+            throw Object.assign(new Error(`填写 Cap ${action} Secret Key 时必须同时填写对应的 Site Key`), { status: 400 });
+          }
+          return { siteKey: "" };
+        }
+        if (rawPurpose.secretKey) {
+          return {
+            siteKey: rawPurpose.siteKey,
+            sealedSecretKey: database.seal(
+              rawPurpose.secretKey,
+              capSecretAad(origin, action, rawPurpose.siteKey),
+            ),
+          };
+        }
+        if (origin !== prevOrigin) {
+          throw Object.assign(new Error("修改 Cap 服务地址时必须重新提供各用途的 Secret Key 或清空对应 Site Key"), { status: 400 });
+        }
+        if (rawPurpose.siteKey !== (prevPurpose?.siteKey ?? "") || !prevPurpose?.sealedSecretKey) {
+          throw Object.assign(new Error(`修改 Cap ${action} Site Key 时必须同时提供对应的 Secret Key`), { status: 400 });
+        }
+        return {
+          siteKey: rawPurpose.siteKey,
+          sealedSecretKey: prevPurpose.sealedSecretKey,
+        };
+      };
+      nextCap = {
+        origin,
+        login: buildPurpose("login"),
+        register: buildPurpose("register"),
+        resetPassword: buildPurpose("resetPassword"),
+      };
+    }
+
+    if (input.enabled && resolvedProvider === "turnstile" && (!input.siteKey || !sealedSecretKey)) {
       throw Object.assign(new Error("启用 Turnstile 必须提供 Site Key 与 Secret Key"), { status: 400 });
+    }
+    if (input.enabled && resolvedProvider === "cap") {
+      const capReady = Boolean(nextCap?.origin) && captchaActions.every(
+        action => Boolean(nextCap?.[action].siteKey && nextCap?.[action].sealedSecretKey),
+      );
+      if (!capReady) {
+        throw Object.assign(new Error("启用 Cap 必须填写服务地址，并为登录、注册、重置密码分别配置独立的 Site Key 与 Secret Key"), { status: 400 });
+      }
+      validateCapSiteKeysDistinct({
+        login: nextCap!.login.siteKey,
+        register: nextCap!.register.siteKey,
+        resetPassword: nextCap!.resetPassword.siteKey,
+      });
     }
 
     const value: TurnstileConfig = {
       enabled: input.enabled,
+      provider: resolvedProvider,
       siteKey: input.siteKey,
       ...(sealedSecretKey ? { sealedSecretKey } : {}),
+      ...(nextCap ? { cap: nextCap } : {}),
     };
     await tx`
             INSERT INTO "ssoConfig" ("key", "value", "updatedAt")
@@ -98,14 +177,8 @@ export function createAdminSaveSettings(ctx: AdminContext) {
             ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updatedAt" = now()
           `;
 
-    const beforeSummary = existing
-      ? { enabled: existing.enabled, siteKey: existing.siteKey, secretConfigured: Boolean(existing.sealedSecretKey) }
-      : null;
-    const afterSummary = {
-      enabled: value.enabled,
-      siteKey: value.siteKey,
-      secretConfigured: Boolean(value.sealedSecretKey),
-    };
+    const beforeSummary = existing ? summarizeCaptchaConfig(existing) : null;
+    const afterSummary = summarizeCaptchaConfig(value);
     await writeAudit(tx, {
       actorId,
       targetType: "ssoConfig",

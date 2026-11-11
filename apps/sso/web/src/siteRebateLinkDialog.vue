@@ -39,7 +39,7 @@
             type="button"
             :class="{ activeSegment: mode === 'bind' }"
             :aria-pressed="mode === 'bind'"
-            :disabled="busy || identityMismatch || !siteKey"
+            :disabled="busy || identityMismatch || !captchaReady"
             @click="switchMode('bind')"
           >
             关联已有 Coda 账号
@@ -109,9 +109,9 @@
           </label>
           <p v-if="!createAvailable" class="fieldError">{{ createUnavailableHint }}</p>
           <turnstileBox
-            v-if="siteKey && !identityMismatch"
-            :key="`register-${turnstileKey}`"
-            :siteKey="siteKey"
+            v-if="captchaReady && !identityMismatch"
+            :key="`${captchaIdentityKey(captcha, 'register')}-${turnstileKey}`"
+            :captcha="captcha"
             action="register"
             @token="onRegisterToken"
             @failure="turnstileError = $event"
@@ -119,8 +119,8 @@
           <p v-if="formError || turnstileError" class="fieldError" role="alert">{{ formError || turnstileError }}</p>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="busy" @click="requestClose">取消</button>
-            <button v-if="identityMismatch" type="button" class="primaryButton" @click="reloadPage">
-              刷新页面确认当前账号
+            <button v-if="identityMismatch || captchaChanged" type="button" class="primaryButton" @click="reloadPage">
+              {{ captchaChanged ? "刷新页面加载新验证" : "刷新页面确认当前账号" }}
             </button>
             <button v-else type="submit" class="primaryButton" :disabled="createSubmitDisabled" :aria-busy="busy">
               {{ busy ? "正在创建…" : "创建并关联" }}
@@ -160,9 +160,9 @@
             />
           </label>
           <turnstileBox
-            v-if="siteKey && !identityMismatch"
-            :key="`login-${turnstileKey}`"
-            :siteKey="siteKey"
+            v-if="captchaReady && !identityMismatch"
+            :key="`${captchaIdentityKey(captcha, 'login')}-${turnstileKey}`"
+            :captcha="captcha"
             action="login"
             @token="onLoginToken"
             @failure="turnstileError = $event"
@@ -170,8 +170,8 @@
           <p v-if="formError || turnstileError" class="fieldError" role="alert">{{ formError || turnstileError }}</p>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="busy" @click="requestClose">取消</button>
-            <button v-if="identityMismatch" type="button" class="primaryButton" @click="reloadPage">
-              刷新页面确认当前账号
+            <button v-if="identityMismatch || captchaChanged" type="button" class="primaryButton" @click="reloadPage">
+              {{ captchaChanged ? "刷新页面加载新验证" : "刷新页面确认当前账号" }}
             </button>
             <button v-else type="submit" class="primaryButton" :disabled="bindSubmitDisabled" :aria-busy="busy">
               {{ busy ? "正在验证…" : "验证并关联" }}
@@ -188,9 +188,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ssoApi } from "./api";
 import type { SiteRebateAccountStatus } from "./api";
+import { captchaIdentityKey, type SsoPublicCaptcha } from "./turnstile";
 import turnstileBox from "./turnstileBox.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
@@ -200,7 +201,7 @@ const props = defineProps<{
   initialMode: LinkMode;
   linkToken: string;
   siteUsername?: string;
-  siteKey: string;
+  captcha: SsoPublicCaptcha;
   suggestedUsername: string;
   registrationEnabled?: boolean;
   siteLabel: string;
@@ -220,6 +221,7 @@ const mode = ref<LinkMode>(props.initialMode);
 const busy = ref(false);
 const sendingCode = ref(false);
 const identityMismatch = ref(false);
+const captchaChanged = ref(false);
 const formError = ref("");
 const turnstileError = ref("");
 const noticeMessage = ref("");
@@ -235,10 +237,15 @@ const registerToken = ref("");
 const loginToken = ref("");
 const turnstileKey = ref(0);
 
-const createAvailable = computed(() => Boolean(props.siteKey) && Boolean(confirmedLinkToken) && props.registrationEnabled !== false);
+const captchaReady = computed(() =>
+  props.captcha.provider === "cap"
+    ? Boolean(props.captcha.origin && props.captcha.siteKeys.login && props.captcha.siteKeys.register)
+    : Boolean(props.captcha.siteKey),
+);
+const createAvailable = computed(() => captchaReady.value && Boolean(confirmedLinkToken) && props.registrationEnabled !== false);
 const createUnavailableHint = computed(() => {
   if (props.registrationEnabled === false) return "公开注册暂未开放，请关联已有 Coda 账号。";
-  if (!props.siteKey) return "当前未配置人机验证，暂时无法创建账号。";
+  if (!captchaReady.value) return "当前未配置人机验证，暂时无法创建账号。";
   return "";
 });
 
@@ -263,14 +270,22 @@ const bindSubmitDisabled = computed(() =>
   busy.value ||
   identityMismatch.value ||
   !confirmedLinkToken ||
-  !props.siteKey ||
+  !captchaReady.value ||
   !isEmail(bindEmail.value) ||
   !bindPassword.value ||
   !loginToken.value,
 );
 
+watch(() => props.captcha, () => {
+  resetTokens();
+});
+
 function isSiteIdentityMismatch(error: unknown): boolean {
   return (error as { code?: unknown })?.code === "site_identity_mismatch";
+}
+
+function isCaptchaConfigChanged(error: unknown): boolean {
+  return (error as { code?: unknown })?.code === "captcha_config_changed";
 }
 
 function markIdentityMismatch(error: unknown) {
@@ -369,6 +384,7 @@ async function sendRegisterCode() {
       markIdentityMismatch(error);
       return;
     }
+    if (isCaptchaConfigChanged(error)) captchaChanged.value = true;
     formError.value = error instanceof Error ? error.message : "发送验证码失败";
     resetTokens();
   } finally {
@@ -395,6 +411,7 @@ async function submitCreate() {
       markIdentityMismatch(error);
       return;
     }
+    if (isCaptchaConfigChanged(error)) captchaChanged.value = true;
     formError.value = error instanceof Error ? error.message : "创建并关联失败";
     resetTokens();
   } finally {
@@ -421,6 +438,7 @@ async function submitBind() {
       markIdentityMismatch(error);
       return;
     }
+    if (isCaptchaConfigChanged(error)) captchaChanged.value = true;
     formError.value = error instanceof Error ? error.message : "验证并关联失败";
     resetTokens();
   } finally {

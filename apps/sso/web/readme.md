@@ -22,7 +22,8 @@
 | `src/walletPanel.vue` | `coda` 租户积分余额与在线充值：套餐、快捷金额、自定义金额，支付宝/微信支付/银行卡，微信付款码弹层 |
 | `src/usagePanel.vue` | 模型调用记录与积分消耗明细面板 |
 | `src/adminPanel.vue` | 管理员后台面板（用户、渠道、模型定价、客户端、订单与系统设置） |
-| `src/turnstileBox.vue` | Cloudflare Turnstile 人机验证组件 |
+| `src/turnstile.ts` | 人机验证脚本按需加载器（按当前生效供应商单选加载 Cloudflare Turnstile 或自托管 Cap Web Component） |
+| `src/turnstileBox.vue` | 人机验证组件（支持 Cloudflare Turnstile 与自托管 Cap `zh-cn` 二选一，卸载与切换即清空令牌） |
 | `src/switchField.vue` | 原生无障碍开关控件组件 |
 | `src/dialogFocus.ts` | 弹窗焦点锁定与 `Esc` 关闭工具 |
 | `src/style.scss` | 基于 `--ui*` 语义 token 的全局与组件样式 |

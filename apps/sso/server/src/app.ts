@@ -1,12 +1,63 @@
+import { randomBytes } from "node:crypto";
 import express from "express";
 import { resolve } from "node:path";
 import type { Request, Response, NextFunction } from "express";
+import { readFile } from "@coda/file";
 import { parseTrustedProxies } from "@coda/server-kit/net";
 import buildRoute from "@/core";
 import { errorFromCause, formatSafeErrorSummary } from "@/lib/responseFormat";
 import { languageRequest } from "@/lib/i18n";
 import { initialize, isPayNotifyPath } from "@/utils/sso";
 import { OidcError } from "@/utils/sso/oidc";
+
+const apiCsp = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "script-src-attr 'none'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join("; ");
+
+function buildHtmlCsp(pageCaptcha: { provider: "turnstile" | "cap"; capOrigin: string | null }, nonce: string): string {
+  if (pageCaptcha.provider === "cap" && pageCaptcha.capOrigin) {
+    const capOrigin = pageCaptcha.capOrigin;
+    return [
+      "default-src 'none'",
+      `script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval' ${capOrigin} https://challenges.cloudflare.com`,
+      "script-src-attr 'none'",
+      "worker-src blob:",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data:",
+      "font-src 'self'",
+      `connect-src 'self' ${capOrigin} https://challenges.cloudflare.com`,
+      "frame-src 'self' https://challenges.cloudflare.com",
+      "frame-ancestors 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+    ].join("; ");
+  }
+  return [
+    "default-src 'none'",
+    "script-src 'self' https://challenges.cloudflare.com",
+    "script-src-attr 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self' https://challenges.cloudflare.com",
+    "frame-src https://challenges.cloudflare.com",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ].join("; ");
+}
 
 export async function createApp({
   appVersion = "",
@@ -25,20 +76,7 @@ export async function createApp({
   app.use(languageRequest);
   app.use((_req, res, next) => {
     res.set({
-      "Content-Security-Policy": [
-        "default-src 'none'",
-        "script-src 'self' https://challenges.cloudflare.com",
-        "script-src-attr 'none'",
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data:",
-        "font-src 'self'",
-        "connect-src 'self' https://challenges.cloudflare.com",
-        "frame-src https://challenges.cloudflare.com",
-        "frame-ancestors 'none'",
-        "object-src 'none'",
-        "base-uri 'none'",
-        "form-action 'self'",
-      ].join("; "),
+      "Content-Security-Policy": apiCsp,
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "strict-origin-when-cross-origin",
@@ -75,9 +113,35 @@ export async function createApp({
 
   if (ssoWebRoot) {
     app.use("/sso/assets", express.static(resolve(ssoWebRoot, "assets"), { dotfiles: "deny", immutable: true, maxAge: "1y" }));
-    const sendIndex: express.RequestHandler = (_req, res, next) => {
-      res.set("Cache-Control", "no-store");
-      res.sendFile(resolve(ssoWebRoot, "index.html"), { dotfiles: "allow" }, cause => { if (cause) next(cause); });
+    const indexPath = resolve(ssoWebRoot, "index.html");
+    let indexTemplatePromise: Promise<string> | null = null;
+    const readIndexTemplate = () => {
+      if (!indexTemplatePromise) {
+        indexTemplatePromise = readFile(indexPath, "utf8").catch(cause => {
+          indexTemplatePromise = null;
+          throw cause;
+        });
+      }
+      return indexTemplatePromise;
+    };
+    const sendIndex: express.RequestHandler = async (_req, res, next) => {
+      try {
+        const [template, pageCaptcha] = await Promise.all([
+          readIndexTemplate(),
+          runtime.turnstile.activePageProvider(),
+        ]);
+        const nonce = randomBytes(16).toString("base64");
+        const headInjection = pageCaptcha.provider === "cap" && pageCaptcha.capOrigin
+          ? `<link rel="preconnect" href="${pageCaptcha.capOrigin}" />\n    <script nonce="${nonce}">window.CAP_CSP_ORIGIN=${JSON.stringify(pageCaptcha.capOrigin)};window.CAP_SCRIPT_NONCE=${JSON.stringify(nonce)};</script>\n  `
+          : `<link rel="preconnect" href="https://challenges.cloudflare.com" />\n  `;
+        res.set({
+          "Cache-Control": "no-store",
+          "Content-Security-Policy": buildHtmlCsp(pageCaptcha, nonce),
+        });
+        res.type("html").send(template.replace("</head>", () => `${headInjection}</head>`));
+      } catch (cause) {
+        next(cause);
+      }
     };
     // 账户中心总览直接在域名根路径提供，不跳转；子页面仍在 /sso/ 下。
     app.get("/", sendIndex);

@@ -288,6 +288,7 @@ export function createSiteRebates({
         promo,
         suggestedUsername,
         turnstileSiteKey: turnstileOptions.turnstileSiteKey,
+        ...(turnstileOptions.captcha ? { captcha: turnstileOptions.captcha } : {}),
         registrationEnabled: regEnabled,
         linkedCoda: linkRow
           ? {

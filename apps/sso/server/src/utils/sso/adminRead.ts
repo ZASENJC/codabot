@@ -3,7 +3,7 @@ import type { SiteModelCatalog } from "@coda/identity/types";
 import { formatQuotaToPoints } from "@coda/billing";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import type { MailConfig } from "@/utils/sso/mail";
-import type { TurnstileConfig } from "@/utils/sso/turnstile";
+import { summarizeCaptchaConfig, type TurnstileConfig } from "@/utils/sso/turnstile";
 import { capabilitySpecs, describeBillingExpr, paginationQuerySchema, sectionSchema } from "@/utils/sso/adminSchemas";
 import type { AdminContext } from "@/utils/sso/adminContext";
 import {
@@ -593,12 +593,7 @@ export function createAdminRead(ctx: AdminContext) {
         const rows = await sql`
           SELECT "value" FROM "ssoConfig" WHERE "key" = 'turnstile'
         ` as { value: TurnstileConfig }[];
-        const cfg = rows[0]?.value;
-        return {
-          enabled: Boolean(cfg?.enabled),
-          siteKey: cfg?.siteKey ?? "",
-          secretConfigured: Boolean(cfg?.sealedSecretKey),
-        };
+        return summarizeCaptchaConfig(rows[0]?.value);
       }
 
       case "registration": {

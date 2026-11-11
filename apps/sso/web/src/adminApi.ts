@@ -218,8 +218,15 @@ export type SsoAdminMailConfig = {
 
 export type SsoAdminTurnstileConfig = {
   enabled: boolean;
+  provider: "turnstile" | "cap";
   siteKey: string;
   secretConfigured: boolean;
+  cap: {
+    origin: string;
+    login: { siteKey: string; secretConfigured: boolean };
+    register: { siteKey: string; secretConfigured: boolean };
+    resetPassword: { siteKey: string; secretConfigured: boolean };
+  };
 };
 
 export type SsoAdminRegistrationConfig = {

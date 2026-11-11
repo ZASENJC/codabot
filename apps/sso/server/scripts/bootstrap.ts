@@ -2,10 +2,24 @@ import { resolve } from "node:path";
 import { lstat, readFile } from "@coda/file";
 import { z } from "zod";
 import { assertHttpsOrLoopbackOrigin, createSsoDatabase } from "../src/utils/sso/database";
+import {
+  capSecretAad,
+  captchaActions,
+  normalizeCapOrigin,
+  turnstileSecretAad,
+  validateCapSiteKeysDistinct,
+  type CapConfig,
+  type TurnstileConfig,
+} from "../src/utils/sso/turnstile";
 import { createSsoSites } from "@coda/sso-data/sites";
 
 const maxConfigBytes = 16 * 1024;
 const bootstrapAdvisoryLock = 70645899;
+
+const bootstrapCapPurposeSchema = z.object({
+  siteKey: z.string().trim().max(128),
+  secretKey: z.string().min(8).max(512).refine(v => v === v.trim()).optional(),
+}).strict();
 
 const bootstrapInputSchema = z.object({
   mail: z.object({
@@ -15,8 +29,15 @@ const bootstrapInputSchema = z.object({
   }).strict(),
   turnstile: z.object({
     enabled: z.boolean(),
-    siteKey: z.string().max(255),
+    provider: z.enum(["turnstile", "cap"]).optional(),
+    siteKey: z.string().max(255).optional(),
     secretKey: z.string().min(8).max(512).refine(v => v === v.trim()).optional(),
+    cap: z.object({
+      origin: z.string().trim().max(255),
+      login: bootstrapCapPurposeSchema,
+      register: bootstrapCapPurposeSchema,
+      resetPassword: bootstrapCapPurposeSchema,
+    }).strict().optional(),
   }).strict(),
 }).strict();
 
@@ -68,9 +89,43 @@ export async function runBootstrap(
   if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(input.mail.from) && !/<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>$/.test(input.mail.from)) {
     throw new Error("发件人地址格式无效");
   }
-  const turnstileSiteKey = input.turnstile.siteKey.trim();
-  if (!input.turnstile.enabled || !turnstileSiteKey || !input.turnstile.secretKey) {
-    throw new Error("首次冷启动初始化必须启用 Turnstile 并同时提供有效的 siteKey 与 secretKey，否则无法注册首个管理员账号");
+  const provider = input.turnstile.provider ?? "turnstile";
+  const turnstileSiteKey = (input.turnstile.siteKey ?? "").trim();
+  if (!input.turnstile.enabled) {
+    throw new Error("首次冷启动初始化必须启用人机验证，否则无法注册首个管理员账号");
+  }
+  let capOrigin = "";
+  let hasCapContent = false;
+  if (input.turnstile.cap) {
+    capOrigin = normalizeCapOrigin(input.turnstile.cap.origin);
+    validateCapSiteKeysDistinct({
+      login: input.turnstile.cap.login.siteKey,
+      register: input.turnstile.cap.register.siteKey,
+      resetPassword: input.turnstile.cap.resetPassword.siteKey,
+    });
+    for (const action of captchaActions) {
+      const purpose = input.turnstile.cap[action];
+      if (!purpose.siteKey && purpose.secretKey) {
+        throw new Error(`初始化配置中 Cap ${action} 填写了 secretKey 但缺少对应的 siteKey`);
+      }
+      if (purpose.siteKey && !purpose.secretKey) {
+        throw new Error(`初始化配置中 Cap ${action} 填写了 siteKey 但缺少对应的 secretKey`);
+      }
+    }
+    const anyCapKey = captchaActions.some(action => Boolean(input.turnstile.cap![action].siteKey));
+    if (anyCapKey && !capOrigin) {
+      throw new Error("初始化配置中填写了 Cap 密钥但缺少有效的 Cap 服务地址");
+    }
+    hasCapContent = Boolean(capOrigin) || anyCapKey;
+  }
+  if (provider === "turnstile" && (!turnstileSiteKey || !input.turnstile.secretKey)) {
+    throw new Error("首次冷启动启用 Turnstile 时必须同时提供有效的 siteKey 与 secretKey");
+  }
+  if (provider === "cap") {
+    const cap = input.turnstile.cap;
+    if (!cap || !capOrigin || captchaActions.some(action => !cap[action].siteKey || !cap[action].secretKey)) {
+      throw new Error("首次冷启动启用 Cap 时必须提供有效的服务地址及三用途独立的 siteKey 与 secretKey");
+    }
   }
 
   const sites = createSsoSites(env);
@@ -102,12 +157,38 @@ export async function runBootstrap(
         apiKeyLast4: input.mail.apiKey.slice(-4),
       };
 
-      const turnstileValue = {
+      const capValue: CapConfig | undefined = input.turnstile.cap && hasCapContent
+        ? {
+            origin: capOrigin,
+            login: {
+              siteKey: input.turnstile.cap.login.siteKey,
+              ...(input.turnstile.cap.login.secretKey
+                ? { sealedSecretKey: database.seal(input.turnstile.cap.login.secretKey, capSecretAad(capOrigin, "login", input.turnstile.cap.login.siteKey)) }
+                : {}),
+            },
+            register: {
+              siteKey: input.turnstile.cap.register.siteKey,
+              ...(input.turnstile.cap.register.secretKey
+                ? { sealedSecretKey: database.seal(input.turnstile.cap.register.secretKey, capSecretAad(capOrigin, "register", input.turnstile.cap.register.siteKey)) }
+                : {}),
+            },
+            resetPassword: {
+              siteKey: input.turnstile.cap.resetPassword.siteKey,
+              ...(input.turnstile.cap.resetPassword.secretKey
+                ? { sealedSecretKey: database.seal(input.turnstile.cap.resetPassword.secretKey, capSecretAad(capOrigin, "resetPassword", input.turnstile.cap.resetPassword.siteKey)) }
+                : {}),
+            },
+          }
+        : undefined;
+
+      const turnstileValue: TurnstileConfig = {
         enabled: input.turnstile.enabled,
+        provider,
         siteKey: turnstileSiteKey,
         ...(input.turnstile.secretKey
-          ? { sealedSecretKey: database.seal(input.turnstile.secretKey, "ssoConfig:turnstile:secret") }
+          ? { sealedSecretKey: database.seal(input.turnstile.secretKey, turnstileSecretAad) }
           : {}),
+        ...(capValue ? { cap: capValue } : {}),
       };
 
       await tx`

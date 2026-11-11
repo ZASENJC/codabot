@@ -43,11 +43,11 @@
           <button type="button" class="primaryButton" :disabled="!createAvailable" :title="createUnavailableHint || undefined" @click="openDialog('create')">
             一键创建 Coda 账号领返利
           </button>
-          <button type="button" :disabled="!bindAvailable" :title="turnstileSiteKey ? undefined : '当前未配置人机验证，暂时无法关联'" @click="openDialog('bind')">
+          <button type="button" :disabled="!bindAvailable" :title="activeCaptcha ? undefined : '当前未配置人机验证，暂时无法关联'" @click="openDialog('bind')">
             关联已有 Coda 账号
           </button>
         </div>
-        <p v-if="!turnstileSiteKey" class="mutedText">当前站点未启用人机验证，暂时无法创建或关联 Coda 账号，请联系管理员。</p>
+        <p v-if="!activeCaptcha" class="mutedText">当前站点未启用人机验证，暂时无法创建或关联 Coda 账号，请联系管理员。</p>
       </div>
 
       <div v-else class="linkedCoda">
@@ -115,11 +115,11 @@
     </template>
 
     <siteRebateLinkDialog
-      v-if="dialogOpen"
+      v-if="dialogOpen && activeCaptcha"
       :initialMode="dialogMode"
       :linkToken="linkToken"
       :siteUsername="status.siteUsername ?? ''"
-      :siteKey="turnstileSiteKey"
+      :captcha="activeCaptcha"
       :suggestedUsername="status.suggestedUsername ?? ''"
       :registrationEnabled="status.registrationEnabled"
       :siteLabel="tenantLabels[tenant]"
@@ -141,6 +141,7 @@ import type { SiteRebateAccountStatus } from "./api";
 import { formatBpsDiscount, formatBpsPercent, formatPromoDateTime } from "./siteRebateFormat";
 import siteRebateLinkDialog from "./siteRebateLinkDialog.vue";
 import { useAutoClear } from "./dialogFocus";
+import { resolveActiveCaptcha } from "./turnstile";
 
 const props = defineProps<{
   tenant: TenantId;
@@ -196,13 +197,13 @@ const linkedAccountLine = computed(() => {
   if (!linkedCoda.value) return "";
   return [linkedCoda.value.email, `@${linkedCoda.value.username}`].filter(Boolean).join(" · ");
 });
-const turnstileSiteKey = computed(() => props.status.turnstileSiteKey ?? "");
+const activeCaptcha = computed(() => resolveActiveCaptcha(props.status));
 const linkToken = computed(() => props.status.linkToken ?? "");
-const bindAvailable = computed(() => Boolean(turnstileSiteKey.value) && Boolean(linkToken.value));
+const bindAvailable = computed(() => Boolean(activeCaptcha.value) && Boolean(linkToken.value));
 const createAvailable = computed(() => bindAvailable.value && props.status.registrationEnabled !== false);
 const createUnavailableHint = computed(() => {
   if (props.status.registrationEnabled === false) return "公开注册暂未开放，请关联已有 Coda 账号。";
-  if (!turnstileSiteKey.value) return "当前未配置人机验证，暂时无法创建账号。";
+  if (!activeCaptcha.value) return "当前未配置人机验证，暂时无法创建账号。";
   return "";
 });
 

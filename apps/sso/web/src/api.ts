@@ -4,6 +4,7 @@ import type {
   PasskeyServerCreationOptions,
   PasskeyServerRequestOptions,
 } from "./passkeyClient";
+import type { SsoPublicCaptcha } from "./turnstile";
 
 export type SsoTenantEntry = {
   id: TenantId;
@@ -14,6 +15,7 @@ export type SsoTenantEntry = {
     registration: boolean;
     emailVerification: boolean;
     turnstileSiteKey?: string;
+    captcha?: SsoPublicCaptcha;
     federatedLogin?: boolean;
   } | null;
 };
@@ -117,6 +119,7 @@ export type SiteRebateAccountStatus = {
   promo: SiteRebatePromoConfig;
   suggestedUsername?: string;
   turnstileSiteKey?: string;
+  captcha?: SsoPublicCaptcha;
   registrationEnabled?: boolean;
   linkedCoda?: SiteRebateLinkedCoda | null;
   linkedSites?: SiteRebateLinkedSite[];

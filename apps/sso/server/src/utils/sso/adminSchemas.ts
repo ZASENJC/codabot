@@ -361,10 +361,22 @@ export const mailSaveSchema = z.strictObject({
   apiKey: z.string().min(8, "邮件 API Key 长度不能少于 8 位").max(512, "邮件 API Key 过长").refine(v => v === v.trim(), "邮件 API Key 首尾不能包含空白字符").optional(),
 });
 
+const capPurposeSaveSchema = z.strictObject({
+  siteKey: z.string().trim().max(128, "Cap Site Key 过长"),
+  secretKey: z.string().min(8, "Cap Secret Key 长度不能少于 8 位").max(512, "Cap Secret Key 过长").refine(v => v === v.trim(), "Secret Key 首尾不能包含空白字符").optional(),
+});
+
 export const turnstileSaveSchema = z.strictObject({
   enabled: z.boolean(),
+  provider: z.enum(["turnstile", "cap"]).optional(),
   siteKey: z.string().trim().max(256),
   secretKey: z.string().min(8, "Turnstile Secret Key 长度不能少于 8 位").max(512, "Turnstile Secret Key 过长").refine(v => v === v.trim(), "Secret Key 首尾不能包含空白字符").optional(),
+  cap: z.strictObject({
+    origin: z.string().trim().max(256, "Cap 服务地址过长"),
+    login: capPurposeSaveSchema,
+    register: capPurposeSaveSchema,
+    resetPassword: capPurposeSaveSchema,
+  }).optional(),
 });
 
 export const registrationSaveSchema = z.strictObject({
