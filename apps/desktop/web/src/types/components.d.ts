@@ -77,6 +77,8 @@ declare module 'vue' {
     ElTimePicker: typeof import('element-plus/es')['ElTimePicker']
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
     ElTree: typeof import('element-plus/es')['ElTree']
+    FeedbackDialog: typeof import('./../components/feedback/feedbackDialog.vue')['default']
+    FeedbackNotice: typeof import('./../components/feedback/feedbackNotice.vue')['default']
     Ffmpeg: typeof import('./../components/settings/panels/pluginMarket/ffmpeg.vue')['default']
     FfmpegRequired: typeof import('./../components/settings/ffmpegRequired.vue')['default']
     General: typeof import('./../components/settings/panels/general/index.vue')['default']
