@@ -105,13 +105,21 @@ const kind = computed(() => mimeType.value.startsWith("image/") ? "image" : mime
 const name = computed(() => props.path.split(/[\\/]/).pop() || props.path);
 
 watch(
-  () => [props.directory, props.path, props.fallbackDirectory, props.fallbackPath, scope.workspace?.(), scope.storeId?.()] as const,
-  async ([directory, rawPath, propFallbackDir, propFallbackPath, scopeWorkspace, scopeStoreId], _previous, onCleanup) => {
-    const inferred = props.absolutePath
+  [
+    () => props.directory,
+    () => props.path,
+    () => props.fallbackDirectory,
+    () => props.fallbackPath,
+    () => props.absolutePath ? undefined : scope.workspace?.(),
+    () => props.absolutePath ? undefined : scope.storeId?.(),
+    () => props.absolutePath,
+  ],
+  async ([directory, rawPath, propFallbackDir, propFallbackPath, scopeWorkspace, scopeStoreId, absolutePath], _previous, onCleanup) => {
+    const inferred = absolutePath
       ? {
           directory,
           path: rawPath,
-          absolutePath: props.absolutePath,
+          absolutePath,
           fallbackDirectory: propFallbackDir,
           fallbackPath: propFallbackPath,
         }
@@ -175,8 +183,10 @@ watch(
       if (measured) rememberSize(key, measured);
       size.value = measured;
       url.value = resolved;
-    } catch {
-      if (!cancelled) error.value = failedText;
+    } catch (cause) {
+      if (!cancelled) error.value = axios.isAxiosError<{ message?: string }>(cause)
+        ? cause.response?.data?.message || cause.message || failedText
+        : failedText;
     }
   },
   { immediate: true },

@@ -19,7 +19,21 @@ const client = axios.create({ baseURL: "/api/workspaces/files", headers: { "x-co
 // 线上 Web 的工程在用户选择的本地文件夹中，请求由浏览器内的适配器直接读写，不经过服务端。
 if (isWeb) client.defaults.adapter = localDirectoryAdapter;
 registerApiLanguage(client);
-client.interceptors.response.use(undefined, error => {
+client.interceptors.response.use(undefined, async error => {
+  if (axios.isAxiosError(error) && !axios.isCancel(error)) {
+    const response = error.response;
+    const body = response?.data;
+    if (response && (body instanceof Blob && body.size <= 64 * 1024 || body instanceof ArrayBuffer && body.byteLength <= 64 * 1024)) {
+      try {
+        const data = JSON.parse(body instanceof Blob ? await body.text() : new TextDecoder().decode(body));
+        if (data && typeof data === "object" && !Array.isArray(data)) response.data = data;
+      } catch {}
+    }
+    const message = response?.data?.message;
+    error.message = typeof message === "string" && message.trim()
+      ? message
+      : response ? `文件请求失败（HTTP ${response.status}）` : "文件请求连接失败，请检查本机服务或设备连接";
+  }
   confirmLeaseAfterRejection(error);
   throw error;
 });
