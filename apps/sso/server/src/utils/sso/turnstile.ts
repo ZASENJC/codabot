@@ -282,16 +282,22 @@ export function createSsoTurnstile(database: SsoDatabase, ssoOrigin: string, cus
     };
   }
 
-  async function activePageProvider(): Promise<{ provider: CaptchaProvider; capOrigin: string | null }> {
+  async function activePageProvider(): Promise<{
+    provider: CaptchaProvider;
+    capOrigin: string | null;
+    trustedCapOrigin: string | null;
+  }> {
     try {
       const config = await readConfig();
+      const trustedCapOrigin = config?.cap?.origin ? config.cap.origin : null;
       if (config?.enabled && resolveCaptchaProvider(config) === "cap" && isCapReady(config)) {
-        return { provider: "cap", capOrigin: config.cap.origin };
+        return { provider: "cap", capOrigin: config.cap.origin, trustedCapOrigin };
       }
+      return { provider: "turnstile", capOrigin: null, trustedCapOrigin };
     } catch {
       // 配置读取异常时 HTML 退回默认严格 CSP，实际接口调用仍由 verify() 严格拒绝。
+      return { provider: "turnstile", capOrigin: null, trustedCapOrigin: null };
     }
-    return { provider: "turnstile", capOrigin: null };
   }
 
   async function verifyTurnstile(

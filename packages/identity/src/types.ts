@@ -52,10 +52,30 @@ export type IdentityLoginResult = { kind: "authenticated"; credentials: Identity
 export type FederatedLoginRequest = { state: string; nonce: string; codeChallenge: string; redirectUri: string };
 export type FederatedLoginCallback = { code: string; codeVerifier: string; nonce: string; redirectUri: string; iss?: string };
 
+export type IdentityCaptchaAction = "login" | "register" | "resetPassword";
+
+export type IdentityPublicCaptcha =
+  | {
+      provider: "turnstile";
+      siteKey: string;
+    }
+  | {
+      provider: "cap";
+      origin: string;
+      siteKeys: Record<IdentityCaptchaAction, string>;
+    };
+
 export interface IdentityProvider {
   id: string;
   issuer: string;
-  options(): Promise<{ passwordLogin: boolean; registration: boolean; emailVerification: boolean; turnstileSiteKey?: string; federatedLogin?: boolean }>;
+  options(): Promise<{
+    passwordLogin: boolean;
+    registration: boolean;
+    emailVerification: boolean;
+    turnstileSiteKey?: string;
+    captcha?: IdentityPublicCaptcha;
+    federatedLogin?: boolean;
+  }>;
   login(input: IdentityLoginInput): Promise<IdentityLoginResult>;
   verify(challenge: IdentityChallenge, input: { method: string; code: string }): Promise<IdentityLoginResult>;
   profile(credentials: IdentityCredentials): Promise<IdentityProfile>;

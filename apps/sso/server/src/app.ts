@@ -24,9 +24,12 @@ const apiCsp = [
   "form-action 'self'",
 ].join("; ");
 
-function buildHtmlCsp(pageCaptcha: { provider: "turnstile" | "cap"; capOrigin: string | null }, nonce: string): string {
-  if (pageCaptcha.provider === "cap" && pageCaptcha.capOrigin) {
-    const capOrigin = pageCaptcha.capOrigin;
+function buildHtmlCsp(
+  pageCaptcha: { provider: "turnstile" | "cap"; capOrigin: string | null; trustedCapOrigin: string | null },
+  nonce: string,
+): string {
+  if (pageCaptcha.trustedCapOrigin) {
+    const capOrigin = pageCaptcha.trustedCapOrigin;
     return [
       "default-src 'none'",
       `script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval' ${capOrigin} https://challenges.cloudflare.com`,
@@ -131,9 +134,13 @@ export async function createApp({
           runtime.turnstile.activePageProvider(),
         ]);
         const nonce = randomBytes(16).toString("base64");
-        const headInjection = pageCaptcha.provider === "cap" && pageCaptcha.capOrigin
-          ? `<link rel="preconnect" href="${pageCaptcha.capOrigin}" />\n    <script nonce="${nonce}">window.CAP_CSP_ORIGIN=${JSON.stringify(pageCaptcha.capOrigin)};window.CAP_SCRIPT_NONCE=${JSON.stringify(nonce)};</script>\n  `
-          : `<link rel="preconnect" href="https://challenges.cloudflare.com" />\n  `;
+        const preconnectOrigin = pageCaptcha.provider === "cap" && pageCaptcha.capOrigin
+          ? pageCaptcha.capOrigin
+          : "https://challenges.cloudflare.com";
+        const capBootstrapScript = pageCaptcha.trustedCapOrigin
+          ? `\n    <script nonce="${nonce}">window.CAP_CSP_ORIGIN=${JSON.stringify(pageCaptcha.trustedCapOrigin)};window.CAP_SCRIPT_NONCE=${JSON.stringify(nonce)};</script>`
+          : "";
+        const headInjection = `<link rel="preconnect" href="${preconnectOrigin}" />${capBootstrapScript}\n  `;
         res.set({
           "Cache-Control": "no-store",
           "Content-Security-Policy": buildHtmlCsp(pageCaptcha, nonce),

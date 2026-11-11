@@ -1,7 +1,8 @@
 import { constants, createCipheriv, publicEncrypt, randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { z } from "zod";
 import { BillingExprUnsupportedError, billingExprUsesFixed, buildRatioBillingExpr, resolveFixedPrice, resolveTokenPricing } from "./billingExpr";
-import type { IdentityCredentials, IdentityLoginResult, IdentityProfile, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
+import type { IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
 
 const userSchema = z.object({ id: z.number().int().positive(), username: z.string().min(1).max(256), display_name: z.string().max(256).optional(), status: z.number().int().optional() });
 const selfSchema = z.object({ id: z.number().int().positive(), status: z.number().int().optional(), group: z.string().max(256).optional(), quota: z.number().int().optional() });
@@ -215,6 +216,124 @@ const challengeSchema = z.object({
   require_verification: z.literal(true), flow_token: z.string().min(1).max(16384), expires_at: z.number().int().positive(),
   methods: z.array(z.object({ method: z.string().min(1).max(64), available: z.boolean(), label: z.string().max(256).optional() })).max(20),
 });
+
+const upstreamCapSiteKeySchema = z.string().trim().regex(/^[A-Za-z0-9_-]{4,128}$/);
+const upstreamTurnstileSiteKeySchema = z.string().trim().regex(/^[A-Za-z0-9._-]{1,255}$/);
+const upstreamCaptchaSchema = z.discriminatedUnion("provider", [
+  z.object({
+    provider: z.literal("turnstile"),
+    site_key: upstreamTurnstileSiteKeySchema,
+  }),
+  z.object({
+    provider: z.literal("cap"),
+    origin: z.string().trim().min(1).max(255),
+    site_keys: z.object({
+      login: upstreamCapSiteKeySchema,
+      register: upstreamCapSiteKeySchema,
+      reset_password: upstreamCapSiteKeySchema,
+    }),
+  }),
+]);
+const cspUnsafeOriginPattern = /[;'"*\s\\<>]/;
+const safeHttpsOriginPattern = /^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?$/;
+const validDnsLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isReservedOrPrivateIpv4(host: string): boolean {
+  const octets = host.split(".").map(part => Number(part));
+  if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = octets as [number, number, number, number];
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function normalizeUpstreamCapOrigin(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || cspUnsafeOriginPattern.test(trimmed)) {
+    throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.origin !== trimmed ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    parsed.pathname !== "/" ||
+    !safeHttpsOriginPattern.test(parsed.origin) ||
+    cspUnsafeOriginPattern.test(parsed.origin)
+  ) {
+    throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+  }
+  const ipKind = isIP(parsed.hostname);
+  if (ipKind === 0) {
+    const labels = parsed.hostname.split(".");
+    const tld = labels[labels.length - 1] ?? "";
+    if (labels.length < 2 || labels.some(label => !validDnsLabelPattern.test(label)) || /^\d+$/.test(tld)) {
+      throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+    }
+  } else if (ipKind !== 4 || isReservedOrPrivateIpv4(parsed.hostname)) {
+    throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+  }
+  return parsed.origin;
+}
+
+function resolveUpstreamCaptchaOptions(settings: Record<string, unknown>): {
+  turnstileSiteKey?: string;
+  captcha?: IdentityPublicCaptcha;
+} {
+  if (settings.captcha !== undefined && settings.captcha !== null) {
+    const parsed = upstreamCaptchaSchema.safeParse(settings.captcha);
+    if (!parsed.success) {
+      throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+    }
+    if (parsed.data.provider === "cap") {
+      const origin = normalizeUpstreamCapOrigin(parsed.data.origin);
+      const { login, register, reset_password: resetPassword } = parsed.data.site_keys;
+      if (new Set([login, register, resetPassword]).size !== 3) {
+        throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+      }
+      return {
+        captcha: {
+          provider: "cap",
+          origin,
+          siteKeys: { login, register, resetPassword },
+        },
+      };
+    }
+    return {
+      turnstileSiteKey: parsed.data.site_key,
+      captcha: {
+        provider: "turnstile",
+        siteKey: parsed.data.site_key,
+      },
+    };
+  }
+  if (settings.turnstile_check === true) {
+    const legacySiteKey = typeof settings.turnstile_site_key === "string" ? settings.turnstile_site_key.trim() : "";
+    if (!legacySiteKey) {
+      throw Object.assign(new Error("账号服务暂时不可用"), { status: 503 });
+    }
+    const validKey = upstreamTurnstileSiteKeySchema.safeParse(legacySiteKey);
+    if (!validKey.success) {
+      throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+    }
+    return { turnstileSiteKey: validKey.data };
+  }
+  return {};
+}
 
 export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/login/2fa", fetchRequest = fetch }: {
   baseUrl: string; verifyPath?: NewApiVerifyPath; fetchRequest?: typeof fetch;
@@ -1246,8 +1365,13 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       // 2xx 读不出 body 属协议异常；非 2xx 仍按真实状态返回。
       if (response.ok) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: response.status });
     }
-    const envelopeSchema = z.object({ success: z.boolean(), message: z.string().max(1024).optional(), data: z.unknown().optional() });
-    let envelope: { success: boolean; message?: string; data?: unknown } | undefined;
+    const envelopeSchema = z.object({
+      success: z.boolean(),
+      code: z.string().max(128).optional(),
+      message: z.string().max(1024).optional(),
+      data: z.unknown().optional(),
+    });
+    let envelope: { success: boolean; code?: string; message?: string; data?: unknown } | undefined;
     let rawBody: unknown;
     if (text.trim()) {
       let parsed: unknown;
@@ -1262,6 +1386,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     return {
       ok: response.ok, status: response.status, headers: response.headers, parsed: envelope !== undefined,
       success: envelope?.success === true,
+      code: envelope?.code ?? "",
       message: envelope?.message ?? "",
       data: envelope?.data,
       raw: rawBody,
@@ -1280,11 +1405,18 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     // 有 body 但不是约定结构才算协议异常；业务失败仍按调用方声明的状态返回。
     if (!result.parsed) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: result.status });
     if (!result.success) {
+      if (result.code === "CAPTCHA_CONFIG_CHANGED" || result.message === "人机验证配置已更新，请刷新页面后重试") {
+        throw Object.assign(new Error("人机验证配置已更新，请刷新页面后重试"), {
+          status: 409,
+          code: "captcha_config_changed",
+          httpStatus: result.status,
+        });
+      }
       // status 是调用方声明的语义，httpStatus 保留上游真实状态：HTTP 200 + success:false 仍是业务失败，
       // 不能当成明确的上游 4xx 拒绝。
       const message = failureStatus >= 500 ? "账号服务暂时不可用"
-        : result.message === "Turnstile token 为空" ? "请先完成人机验证"
-        : result.message === "Turnstile 校验失败，请刷新重试！" ? "人机验证失败，请重新验证后再试"
+        : (result.code === "CAPTCHA_REQUIRED" || result.message === "Turnstile token 为空" || result.message === "请先完成人机验证") ? "请先完成人机验证"
+        : (result.code === "CAPTCHA_FAILED" || result.message === "Turnstile 校验失败，请刷新重试！" || result.message === "人机验证未通过，请重新验证") ? "人机验证失败，请重新验证后再试"
         : "账号服务拒绝请求，请检查账号及验证信息";
       throw Object.assign(new Error(message), { status: failureStatus, httpStatus: result.status });
     }
@@ -1332,7 +1464,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         passwordLogin: settings.password_login_enabled !== false,
         registration: settings.register_enabled === true && settings.password_register_enabled !== false,
         emailVerification: settings.email_verification === true,
-        ...(settings.turnstile_check === true && typeof settings.turnstile_site_key === "string" ? { turnstileSiteKey: settings.turnstile_site_key } : {}),
+        ...resolveUpstreamCaptchaOptions(settings),
       };
     },
     async login(input) {

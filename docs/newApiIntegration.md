@@ -34,7 +34,7 @@
 
 | 能力 | NewAPI 接口 | 统一规则 |
 | --- | --- | --- |
-| 登录与注册选项 | `GET /api/status` | 读取密码登录、注册、邮箱验证和 Turnstile 配置；不支持的能力不得展示 |
+| 登录与注册选项 | `GET /api/status` | 读取密码登录、注册、邮箱验证与人机验证配置（优先解析 `captcha` 区分 Cloudflare Turnstile `site_key` 与自托管 Cap 公网 HTTPS `origin` + `site_keys.{login,register,reset_password}`，旧站点回退 `turnstile_check` + `turnstile_site_key`；开启验证但公钥缺失或格式非法时按 503/502 拒绝）；不支持的能力不得展示 |
 | 注册 | `POST /api/user/register` | 复用 NewAPI 注册字段，密码只用于当前站点请求，不保存 |
 | 注册验证码 | `GET /api/verification?email=<email>` | 只向目标站点请求验证码，不跨站点复用 |
 | 密码加密公钥 | `GET /api/user/login/encryption-key` | 站点启用时按返回的 kid 和公钥执行 RSA-OAEP/AES-GCM；禁用时不自行发明加密 |
@@ -201,7 +201,7 @@ type SiteEntitlement = {
 | 情况 | 统一处理 |
 | --- | --- |
 | 无效或撤销的登录凭据 | 401，清理当前工具会话，不删除项目或素材；普通认证失败不下发清 Cookie，失效 Cookie 保留到过期/被覆盖/显式退出，期间持续 401 |
-| 站点明确返回人机验证令牌为空或校验失败 | 保持原有状态语义，分别提示先完成人机验证或重新验证；不透传其他上游原始错误文本 |
+| 站点明确返回人机验证令牌为空、校验失败或供应商配置变更 | 令牌由适配器经 `?turnstile=...` 原样透传至固定上游认证接口，由上游站点在调用外部校验服务前判定：空令牌与校验失败保持原有状态语义，分别提示先完成人机验证或重新验证；上游拦截异构令牌返回的 `CAPTCHA_CONFIG_CHANGED` 映射为 409 `captcha_config_changed` 提示刷新页面；不透传其他上游原始错误文本 |
 | 站点账号被停用（`/api/user/self` 的 `status !== 1`） | 401「账号已停用」，按站点登录失效处理，不伪造 `active` 权益 |
 | 用户禁用、套餐失效或模型无权限（上游返回 403） | 403，停止新调用，保留历史数据 |
 | 跨站点设备批准、跨站点轮询或其他跨站凭据使用 | 403，不泄露另一站点的记录 |
