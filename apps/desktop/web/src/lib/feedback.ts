@@ -119,7 +119,7 @@ function serverMessage(body: unknown): string {
 
 // 只看同源 /api 的失败响应；readMessage 须在本函数内同步开始读取，调用方之后才会消费响应体。
 function observeResponse(method: string, rawUrl: string, status: number, readMessage: () => Promise<string>) {
-  if (status < 400) return;
+  if (status > 0 && status < 400) return;
   let url: URL;
   try {
     url = new URL(rawUrl, location.href);
@@ -128,6 +128,10 @@ function observeResponse(method: string, rawUrl: string, status: number, readMes
   }
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return;
   const request = `${method.toUpperCase()} ${url.pathname}`;
+  if (status === 0) {
+    void readMessage().catch(() => "").then(message => record("request", `${request} → ${message || "连接失败"}`));
+    return;
+  }
   if (status < 500 || upstreamStatuses.has(status)) return record("request", `${request} → ${status}`);
   void readMessage().catch(() => "").then(message =>
     raise({ source: "http", name: `HTTP ${status}`, message: clip(redact(message ? `${request}：${message}` : request)), stack: "" }));
@@ -137,9 +141,18 @@ function observeResponse(method: string, rawUrl: string, status: number, readMes
 function watchFetch() {
   const current = globalThis.fetch;
   const watched = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    const response = await current(input, init);
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    let response: Response;
+    try {
+      response = await current(input, init);
+    } catch (cause) {
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      if (!signal?.aborted || signal.reason?.name === "TimeoutError") {
+        observeResponse(method, url, 0, async () => signal?.reason?.name === "TimeoutError" ? "请求超时" : "连接失败");
+      }
+      throw cause;
+    }
     observeResponse(method, url, response.status, async () => serverMessage(await response.clone().json()));
     return response;
   }, { preconnect: current.preconnect }) as typeof fetch;
@@ -170,7 +183,15 @@ function watchXhr() {
   prototype.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
     const request = requests.get(this);
     if (request) {
-      this.addEventListener("loadend", () => observeResponse(request.method, request.url, this.status, async () => serverMessage(xhrBody(this))), { once: true });
+      let failure = "";
+      const onFailure = (event: ProgressEvent) => { failure = event.type === "timeout" ? "请求超时" : "连接失败"; };
+      this.addEventListener("error", onFailure, { once: true });
+      this.addEventListener("timeout", onFailure, { once: true });
+      this.addEventListener("loadend", () => {
+        this.removeEventListener("error", onFailure);
+        this.removeEventListener("timeout", onFailure);
+        if (this.status || failure) observeResponse(request.method, request.url, this.status, async () => failure || serverMessage(xhrBody(this)));
+      }, { once: true });
     }
     return send.call(this, body);
   };

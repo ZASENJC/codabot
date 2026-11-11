@@ -34,7 +34,13 @@ const { parsedNodes, provideContext } = useContext();
 provideContext({ parsedNodes: computed(() => workspaceImage.value ? [resolvedNode.value] : parsedNodes.value) });
 
 watch(
-  () => [props.directory, props.image.node.url, props.image.node.loading, props.workspace ?? scope.workspace?.(), props.storeId ?? scope.storeId?.()] as const,
+  [
+    () => props.directory,
+    () => props.image.node.url,
+    () => Boolean(props.image.node.loading),
+    () => props.workspace ?? scope.workspace?.(),
+    () => props.storeId ?? scope.storeId?.(),
+  ],
   async ([directory, url, streaming, activeWorkspace, activeStoreId], _previous, onCleanup) => {
     imageUrl.value = "";
     loading.value = false;
@@ -113,7 +119,7 @@ watch(
       }
     } catch (cause) {
       if (!cancelled) error.value = axios.isAxiosError<{ message?: string }>(cause)
-        ? cause.response?.data?.message || "图片保存或读取失败"
+        ? cause.response?.data?.message || cause.message || "图片保存或读取失败"
         : cause instanceof Error ? cause.message : "图片保存或读取失败";
     } finally {
       if (!cancelled) loading.value = false;
