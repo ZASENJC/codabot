@@ -3,6 +3,11 @@ import { throttle } from "lodash-es";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import type { AgentMessage, AgentMessagePart } from "./types";
 
+// 响应流在 done 之前断开（含网络中断时读取抛出的 TypeError），而不是服务端报错或主动停止。
+export function isStreamDetached(error: unknown) {
+  return error instanceof TypeError || (error as { detached?: boolean } | null)?.detached === true;
+}
+
 export async function* readAgentEvents<T extends { type: string; message?: string } = AgentEvent>(response: Response, signal: AbortSignal) {
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -27,7 +32,8 @@ export async function* readAgentEvents<T extends { type: string; message?: strin
         yield event;
         signal.throwIfAborted();
       }
-      if (done) throw new Error("连接已中断，请重试");
+      // detached：流在 done 之前结束。Coda 的回复仍在服务端运行，调用方据此改为读取会话续上。
+      if (done) throw Object.assign(new Error("连接已中断，请重试"), { detached: true });
     }
   } finally {
     await reader.cancel().catch(() => {});
@@ -104,7 +110,13 @@ export function createReplyStream(reply: AgentMessage) {
     }
   }
 
-  return { receive, finish };
+  // 连接断开、回复仍在服务端运行：补齐已收到的文字，不收尾（不标记中断），之后由读取会话换上服务端内容。
+  function release() {
+    flushContent.flush();
+    flushContent.cancel();
+  }
+
+  return { receive, finish, release };
 }
 
 // 父会话请求和转发的子会话事件共用消息归并，切换界面不改变正在接收的回复。
@@ -122,6 +134,12 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
     finish();
     reply = message;
     stream = createReplyStream(message);
+  }
+
+  function detach() {
+    stream?.release();
+    stream = undefined;
+    reply = undefined;
   }
 
   function ensureReply(userId?: string) {
@@ -167,5 +185,5 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
     }
   }
 
-  return { begin, receive, finish };
+  return { begin, receive, finish, detach };
 }

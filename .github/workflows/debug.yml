@@ -244,7 +244,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/app:ro" -w /app "oven/bun:$(bun -e 'console.log(Bun.version)')" \
             bash apps/desktop/shell/scripts/linuxSmoke.sh "$appVersion"
-      - name: 准备 Android Bun、GeckoView 与构建依赖
+      - name: 准备 Android Bun 与构建依赖
         if: matrix.target == 'androidArm64'
         shell: pwsh
         run: bun run --cwd apps/desktop/mobile setup

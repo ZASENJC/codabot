@@ -52,6 +52,10 @@ type LocalDesktopTask = {
 };
 
 const activeLocalTasks = new Map<string, { directory: string; controller: AbortController; done: Promise<void> }>();
+// 本进程正在提交或执行的媒体任务数；手机原生壳据此决定是否保持前台服务。
+export function countActiveMediaTasks() {
+  return activeLocalTasks.size;
+}
 // 状态轮询触发的自动恢复按任务退避，避免产物持续不可下载时每次轮询都重查网关并重下载。
 // ACT: 仅进程内记录、固定 30 秒间隔；如需跨重启或指数退避，再落盘到任务记录。
 const autoRecoveryCooldownMs = 30_000;
@@ -1021,6 +1025,8 @@ export type DesktopMediaTaskRecord = {
   projectId: string;
   state: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "unknown";
   mediaType: MediaType;
+  // 音乐任务的状态须走音乐状态接口（tasks/status 带 kind: "music"）。
+  kind?: "music";
   modelId?: string;
   prompt?: string;
   result?: MediaTaskResult | MusicTaskStatus["result"];
@@ -1043,6 +1049,7 @@ export async function listDesktopMediaTasks(directory: string, limit = 20, offse
       projectId: item.projectId,
       state: item.state,
       mediaType: item.mediaType,
+      ...(item.kind === "music" ? { kind: "music" as const } : {}),
       modelId: item.modelId,
       prompt: item.prompt,
       result: item.result,

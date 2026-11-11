@@ -82,5 +82,5 @@ const preparation = Bun.spawn([
   "-Pandroid.builder.sdkDownload=true",
   "prepareDependencies",
 ], { cwd: resolve(import.meta.dir, "../native"), env: process.env, stdout: "inherit", stderr: "inherit" });
-if (await preparation.exited !== 0) throw new Error("准备 GeckoView 构建依赖失败");
-console.log("已准备 ARM64 GeckoView 与 Android 构建依赖");
+if (await preparation.exited !== 0) throw new Error("准备 Android 构建依赖失败");
+console.log("已准备 Android 构建依赖");
