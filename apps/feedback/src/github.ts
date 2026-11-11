@@ -1,5 +1,6 @@
 // 把已入库的反馈同步到 GitHub：带错误的反馈按错误指纹一类一个 issue，同类后续反馈只评论；不带错误的反馈各建一个 issue。
-// issue 只放用户描述、环境与错误摘要，完整日志留在 D1。用户写的文字一律放进代码块，不渲染链接、图片，也不会 @ 到任何人。
+// 正文包括用户描述、触发步骤、错误、环境与完整运行日志（与 D1 里是同一份）；超出 GitHub 正文上限时省略最早的日志。
+// 用户写的文字与日志一律放进代码块，不渲染链接、图片，也不会 @ 到任何人。
 
 import type { Env } from "./bindings";
 import { commentsPerProblem, releaseDaily, reserveDaily } from "./limits";
@@ -12,6 +13,9 @@ const retryDelayMs = 60_000;
 const retryBatch = 4;
 const requestTimeoutMs = 8_000;
 const repositoryPattern = /^[\w.-]+\/[\w.-]+$/;
+// GitHub 的 issue 正文与评论都限 65,536 个字符，留出余量。
+const maxBodyLength = 65_000;
+const beijingOffsetMs = 8 * 3_600_000;
 
 type ReportRow = {
   id: string;
@@ -25,14 +29,21 @@ type ReportRow = {
   language: string;
   route: string;
   error: string | null;
+  logs: string;
 };
+type LogEntry = { at: number; level: string; message: string };
 type ProblemRow = { fingerprint: string; title: string; reportCount: number; issueNumber: number | null };
 type Outcome = { state: "synced" | "skipped"; issueNumber?: number };
 
+// 围栏比内容里最长的一串反引号多一个，内容里的反引号不会提前结束代码块。
+function fence(value: string): string {
+  const longest = [...value.matchAll(/`+/g)].reduce((max, match) => Math.max(max, match[0].length), 0);
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
 function fenced(value: string): string {
-  const longest = Math.max(0, ...[...value.matchAll(/`+/g)].map(match => match[0].length));
-  const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}text\n${value}\n${fence}`;
+  const marks = fence(value);
+  return `${marks}text\n${value}\n${marks}`;
 }
 
 // 标题不在代码块里：去掉换行，@ 换成全角，避免误提及。
@@ -71,6 +82,30 @@ function reportSections(report: ReportRow): string[] {
   ];
 }
 
+// 每条一行：北京时间、级别、内容；多行内容（调用栈）缩进接在后面。
+function logLine(entry: LogEntry): string {
+  const time = new Date(entry.at + beijingOffsetMs).toISOString().slice(5, 19).replace("T", " ");
+  return `${time} ${`[${entry.level}]`.padEnd(9)} ${entry.message.replace(/\n/g, "\n    ")}`;
+}
+
+// room 是正文还剩的长度；放不下时从最早的日志按整行省略，并在开头注明。
+function logsSection(logs: LogEntry[], room: number): string {
+  if (!logs.length) return "**运行日志**\n\n无（未附带或没有记录）";
+  let text = logs.map(logLine).join("\n");
+  const marks = fence(text);
+  const budget = room - marks.length * 2 - 160;
+  if (text.length > budget) {
+    const cut = text.indexOf("\n", text.length - budget);
+    text = `…较早的日志超出 GitHub 正文长度上限，已省略；完整日志在 D1 按反馈编号查询\n${cut < 0 ? "" : text.slice(cut + 1)}`;
+  }
+  return `**运行日志**（北京时间）\n\n${marks}text\n${text}\n${marks}`;
+}
+
+function reportBody(report: ReportRow, intro?: string): string {
+  const head = [...(intro ? [intro] : []), ...reportSections(report)].join("\n\n");
+  return `${head}\n\n${logsSection(JSON.parse(report.logs) as LogEntry[], maxBodyLength - head.length - 2)}`;
+}
+
 async function github(env: Env, path: string, payload: unknown): Promise<{ number?: number }> {
   const response = await fetch(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}${path}`, {
     method: "POST",
@@ -95,7 +130,7 @@ async function createIssue(env: Env, report: ReportRow, problem: ProblemRow | nu
   try {
     const issue = await github(env, "/issues", {
       title: problem ? problem.title : plainTitle(`[反馈] ${report.description}`, 60),
-      body: [...reportSections(report), "完整日志在 D1 `coda-feedback` 的 `reports` 表，按反馈编号查询。"].join("\n\n"),
+      body: reportBody(report),
       labels: problem ? ["feedback", "bug"] : ["feedback"],
     });
     if (!Number.isSafeInteger(issue.number)) throw new Error("GitHub 没有返回 issue 编号");
@@ -118,7 +153,7 @@ async function addComment(env: Env, report: ReportRow, problem: ProblemRow & { i
   }
   try {
     await github(env, `/issues/${problem.issueNumber}/comments`, {
-      body: [`又收到一次同类反馈，这个错误累计 ${problem.reportCount} 次。`, ...reportSections(report)].join("\n\n"),
+      body: reportBody(report, `又收到一次同类反馈，这个错误累计 ${problem.reportCount} 次。`),
     });
     return { state: "synced", issueNumber: problem.issueNumber };
   } catch (error) {
@@ -158,7 +193,7 @@ export async function syncReport(env: Env, id: string, now = Date.now()): Promis
   const report = await env.DB.prepare(
     `UPDATE reports SET syncState = 'syncing', syncClaimedAt = ?2
      WHERE id = ?1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?3))
-     RETURNING id, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error`,
+     RETURNING id, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs`,
   ).bind(id, now, now - claimTimeoutMs).first<ReportRow>();
   if (!report) return;
   try {
