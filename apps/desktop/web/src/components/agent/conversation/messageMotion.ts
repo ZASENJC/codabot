@@ -37,13 +37,15 @@ export function useMessageMotion(options: {
   track: Ref<HTMLDivElement | undefined>;
   virtualizer: Ref<Virtualizer<HTMLDivElement, HTMLDivElement>>;
   messages: ComputedRef<AgentMessage[]>;
+  atLatestMessage: Ref<boolean>;
   active: () => boolean;
   animated: () => boolean;
 }) {
   const enteringIds = shallowRef(new Set<string>());
   const flyingIds = shallowRef(new Set<string>());
-  let following = true;
+  const { atLatestMessage } = options;
   let lastTop = 0;
+  let lastHeight = 0;
   let push: Animation | undefined;
   let pushFrom = 0;
   let pushStart = 0;
@@ -57,16 +59,73 @@ export function useMessageMotion(options: {
   let bubbleStart = 0;
   let bubbleDuration = 0;
 
-  // 贴底只在往上滚离底部时解除：跳到底部途中虚拟列表先按估算高度滚动、还没到底，这时向下的滚动不算离开。
+  function syncBottom(rectHeight?: number) {
+    const element = options.list.value;
+    if (!element || !options.active()) return false;
+    const height = rectHeight ?? element.clientHeight;
+    if (!height) return false;
+    const instance = options.virtualizer.value;
+    const totalSize = instance.getTotalSize();
+    const space = options.track.value?.parentElement;
+    if (space) space.style.height = `${totalSize}px`;
+    const target = Math.max(Math.max(element.scrollHeight, totalSize) - height, 0);
+    if (Math.abs(element.scrollTop - target) > 0.5) element.scrollTop = target;
+    instance.scrollOffset = element.scrollTop;
+    lastTop = element.scrollTop;
+    lastHeight = element.clientHeight || height;
+    return true;
+  }
+
+  function restoreOffset(offset: number) {
+    const element = options.list.value;
+    if (!element) return;
+    const instance = options.virtualizer.value;
+    const totalSize = instance.getTotalSize();
+    const space = options.track.value?.parentElement;
+    if (space) space.style.height = `${totalSize}px`;
+    element.scrollTop = offset;
+    instance.scrollOffset = element.scrollTop;
+    lastTop = element.scrollTop;
+    lastHeight = element.clientHeight;
+  }
+
+  function scrollToBottom() {
+    atLatestMessage.value = true;
+    syncBottom();
+  }
+
+  // 贴底只在往上滚离底部时解除：跳到底部途中虚拟列表先按估算高度滚动、还没到底，这时向下的滚动不算离开；软键盘压缩视口时保持贴底。
   watch(options.list, (element, _previous, onCleanup) => {
     if (!element) return;
+    lastTop = element.scrollTop;
+    lastHeight = element.clientHeight;
     const onScroll = () => {
+      if (!options.active() || !element.clientHeight) return;
+      if (element.clientHeight < lastHeight && atLatestMessage.value) {
+        syncBottom();
+        return;
+      }
+      lastHeight = element.clientHeight;
       const atEnd = element.scrollTop + element.clientHeight >= element.scrollHeight - followGap;
-      following = atEnd || (following && element.scrollTop >= lastTop);
-      lastTop = element.scrollTop;
+      if (atEnd) {
+        atLatestMessage.value = true;
+        lastTop = element.scrollTop;
+      } else if (element.scrollTop < lastTop - 0.5) {
+        atLatestMessage.value = false;
+        lastTop = element.scrollTop;
+      } else if (element.scrollTop > lastTop + 0.5) {
+        lastTop = element.scrollTop;
+      }
+    };
+    const onViewportResize = () => {
+      if (atLatestMessage.value) syncBottom();
     };
     element.addEventListener("scroll", onScroll, { passive: true });
-    onCleanup(() => element.removeEventListener("scroll", onScroll));
+    window.addEventListener("coda:viewport-resize", onViewportResize);
+    onCleanup(() => {
+      element.removeEventListener("scroll", onScroll);
+      window.removeEventListener("coda:viewport-resize", onViewportResize);
+    });
   }, { immediate: true });
 
   function pushUp(distance: number) {
@@ -131,11 +190,14 @@ export function useMessageMotion(options: {
     if (!element || !options.active() || !element.clientHeight) return;
     const space = options.track.value?.parentElement;
     if (space) space.style.height = `${size}px`;
-    if (!following) { lastTop = element.scrollTop; return; }
-    const target = Math.max(element.scrollHeight - element.clientHeight, 0);
-    const moved = target - lastTop;
-    if (Math.abs(element.scrollTop - target) > 0.5) element.scrollTop = target;
-    lastTop = target;
+    if (!atLatestMessage.value) {
+      lastTop = element.scrollTop;
+      lastHeight = element.clientHeight;
+      return;
+    }
+    const previousTop = lastTop;
+    syncBottom();
+    const moved = lastTop - previousTop;
     // 从很远处跳到底部时不做位移动画，只在一屏以内的增长上平滑过渡。
     if (size > previous && moved > 0 && moved < element.clientHeight && options.animated()) pushUp(moved);
   }, { flush: "post" });
@@ -163,11 +225,7 @@ export function useMessageMotion(options: {
     if (!added.length) return;
     const sent = added.find(item => item.role === "user" && !item.entryId && !item.relay);
     // 直接滚到底，随后各行测量出真实高度时由上面的贴底逻辑逐帧校正，不用虚拟列表按估算高度的多帧对齐。
-    const list = options.list.value;
-    if (sent && list && !following) {
-      following = true;
-      list.scrollTop = list.scrollHeight;
-    }
+    if (sent) scrollToBottom();
     if (!options.animated()) return;
     enteringIds.value = new Set(added.filter(item => !item.streaming && item !== sent).map(item => item.id));
     if (!sent) return;
@@ -175,5 +233,5 @@ export function useMessageMotion(options: {
     requestAnimationFrame(() => flyFromInput(sent.id));
   });
 
-  return { enteringIds, flyingIds, adaptBubble, settle: () => { enteringIds.value = new Set(); } };
+  return { enteringIds, flyingIds, adaptBubble, syncBottom, restoreOffset, scrollToBottom, settle: () => { enteringIds.value = new Set(); } };
 }

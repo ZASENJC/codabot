@@ -1,6 +1,6 @@
 <template>
   <section class="liteCoda" aria-label="Coda Cloud">
-    <ol ref="timeline" class="timeline" aria-live="polite" :aria-busy="loading">
+    <ol ref="timeline" class="timeline" aria-live="polite" :aria-busy="loading" @scroll="onTimelineScroll">
       <li v-if="error" class="notice" role="alert">{{ error }} <el-button text size="small" @click="load">重试</el-button></li>
       <li v-else-if="!loading && !items.length" class="notice intro">
         <botAvatar neutral size="var(--heroSize)" />
@@ -47,6 +47,8 @@
           aria-label="输入内容"
           :disabled="sending"
           @input="fitInput"
+          @focus="onInputFocus"
+          @click="onInputClick"
           @keydown.enter.exact.prevent="send" />
         <el-button class="sendButton" type="primary" circle nativeType="submit" :loading="sending" :disabled="!prompt.trim() || !modelId || chatRunning" aria-label="发送" title="发送">
           <icon-arrow-up v-if="!sending" :size="16" />
@@ -57,10 +59,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
+import { isMobile } from "@/lib/platform";
+import { keyboardOpen, touchInput } from "@/lib/viewport";
 import botAvatar from "./botAvatar.vue";
 
 // 线上 Web 的 Coda Cloud：跑在服务器上，只用登录账号有权益的模型；文本对话走 /api/cloud/chat，图片、视频、音乐走异步任务 /api/cloud/tasks。
@@ -131,9 +135,31 @@ function fromChat(turn: ChatView): Item {
 function upsert(item: Item) {
   items.value = [...items.value.filter(entry => entry.requestId !== item.requestId), item].sort((left, right) => left.createdAt - right.createdAt);
 }
+let atBottom = true;
+function syncTimelineBottom() {
+  const element = timeline.value;
+  if (element) element.scrollTop = element.scrollHeight;
+}
+function onTimelineScroll() {
+  const element = timeline.value;
+  if (element?.clientHeight) atBottom = element.scrollTop + element.clientHeight >= element.scrollHeight - 48;
+}
+function onViewportResize() {
+  if (atBottom) syncTimelineBottom();
+}
+function onInputFocus() {
+  if (isMobile || touchInput.value) { atBottom = true; syncTimelineBottom(); }
+}
+function onInputClick() {
+  if ((isMobile || touchInput.value) && !keyboardOpen.value) { atBottom = true; syncTimelineBottom(); }
+}
+watch(keyboardOpen, open => {
+  if (open && document.activeElement === input.value) { atBottom = true; syncTimelineBottom(); }
+});
 async function scrollToEnd() {
+  atBottom = true;
   await nextTick();
-  timeline.value?.scrollTo({ top: timeline.value.scrollHeight });
+  syncTimelineBottom();
 }
 
 async function load() {
@@ -184,10 +210,16 @@ async function poll() {
         if (item && status.state) upsert({ ...item, state: status.state, assets: taskAssets(status.result), message: status.result && status.result.code !== 200 ? status.result.message : undefined });
       }
     }
+    if (atBottom) void scrollToEnd();
   } catch { /* 临时失败下一轮再查，不重新提交 */ }
   schedulePoll();
 }
-onBeforeUnmount(() => { stopped = true; clearTimeout(pollTimer); });
+onMounted(() => window.addEventListener("coda:viewport-resize", onViewportResize));
+onBeforeUnmount(() => {
+  stopped = true;
+  clearTimeout(pollTimer);
+  window.removeEventListener("coda:viewport-resize", onViewportResize);
+});
 
 // 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐。
 function musicInput(model: MediaModel, text: string) {

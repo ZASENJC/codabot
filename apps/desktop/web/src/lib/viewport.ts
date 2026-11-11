@@ -1,4 +1,5 @@
 import { readonly, ref } from "vue";
+import { isMobile } from "./platform";
 
 // 宿主能力与布局分开：安卓、浏览器接力和缩窄的桌面窗口使用同一断点。
 const narrowQuery = window.matchMedia("(max-width: 640px)");
@@ -9,9 +10,11 @@ const readPortrait = () => screenOrientation?.type ? screenOrientation.type.star
 const narrow = ref(narrowQuery.matches);
 const touch = ref(touchQuery.matches);
 const portrait = ref(readPortrait());
+const keyboard = ref(false);
 export const narrowScreen = readonly(narrow);
 export const touchInput = readonly(touch);
 export const portraitScreen = readonly(portrait);
+export const keyboardOpen = readonly(keyboard);
 const updateNarrow = () => { narrow.value = narrowQuery.matches; };
 const updateTouch = () => { touch.value = touchQuery.matches; };
 const updatePortrait = () => { portrait.value = readPortrait(); scheduleViewport(); };
@@ -20,11 +23,20 @@ touchQuery.addEventListener("change", updateTouch);
 screenOrientation?.addEventListener("change", updatePortrait);
 window.addEventListener("orientationchange", updatePortrait);
 
+const nonTextInputs = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]);
+function isTextInput(element: Element | null): boolean {
+  if (element instanceof HTMLTextAreaElement) return !element.disabled && !element.readOnly;
+  if (element instanceof HTMLInputElement) return !element.disabled && !element.readOnly && !nonTextInputs.has(element.type);
+  return element instanceof HTMLElement && element.isContentEditable;
+}
+
 // 一个视口监听服务所有页面与传送到 body 的弹层；键盘弹出时只改 CSS 变量，不逐帧重排 Vue 树。
 const viewport = window.visualViewport;
 let frame = 0;
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
 let layoutHeight = window.innerHeight;
 let layoutWidth = window.innerWidth;
+let lastEditAt = 0;
 function updateViewport() {
   frame = 0;
   const root = document.documentElement;
@@ -35,13 +47,22 @@ function updateViewport() {
   const heightChanged = root.style.getPropertyValue("--appHeight") !== heightValue;
   if (heightChanged) root.style.setProperty("--appHeight", heightValue);
   if (root.style.getPropertyValue("--appTop") !== topValue) root.style.setProperty("--appTop", topValue);
-  const editing = document.activeElement?.matches("input, textarea, [contenteditable='true']");
-  // adjustResize / resizes-content 会连布局视口一起缩小，保留输入前高度才能识别键盘。
-  if (!editing || !unscaled || layoutWidth !== window.innerWidth) {
-    layoutHeight = window.innerHeight;
+  const editing = isTextInput(document.activeElement);
+  const mobileInput = touch.value || isMobile;
+  if (editing) lastEditAt = performance.now();
+  // adjustResize / resizes-content 会连布局视口一起缩小，保留输入前高度才能识别键盘；失焦瞬间键盘仍在收起途中，等收起后再接受更矮的分屏高度。
+  if (!unscaled || layoutWidth !== window.innerWidth || !mobileInput) {
+    layoutHeight = Math.max(window.innerHeight, unscaled ? height : 0);
     layoutWidth = window.innerWidth;
-  } else layoutHeight = Math.max(layoutHeight, window.innerHeight);
-  root.classList.toggle("keyboardOpen", Boolean(touch.value && editing && unscaled && layoutHeight - height > 120));
+  } else if (window.innerHeight >= layoutHeight || (!editing && performance.now() - lastEditAt > 360)) {
+    layoutHeight = window.innerHeight;
+  } else if (!editing) {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(scheduleViewport, 380);
+  }
+  const nextKeyboard = Boolean(mobileInput && editing && unscaled && layoutHeight - height > 120);
+  if (keyboard.value !== nextKeyboard) keyboard.value = nextKeyboard;
+  root.classList.toggle("keyboardOpen", nextKeyboard);
   if (heightChanged) window.dispatchEvent(new Event("coda:viewport-resize"));
 }
 function scheduleViewport() {
@@ -121,6 +142,7 @@ window.addEventListener("coda:mobile-back", () => {
 
 if (import.meta.hot) import.meta.hot.dispose(() => {
   cancelAnimationFrame(frame);
+  clearTimeout(settleTimer);
   narrowQuery.removeEventListener("change", updateNarrow);
   touchQuery.removeEventListener("change", updateTouch);
   screenOrientation?.removeEventListener("change", updatePortrait);

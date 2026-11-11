@@ -110,7 +110,7 @@
       </div>
     </div>
     <transition name="scrollBottomPop">
-      <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="messageVirtualizer.scrollToEnd()"><icon-arrow-down :size="18" /></el-button>
+      <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="scrollToBottom()"><icon-arrow-down :size="18" /></el-button>
     </transition>
   </div>
 </template>
@@ -208,6 +208,7 @@ const messageList = ref<HTMLDivElement>();
 const atLatestMessage = ref(true);
 let messageListInitialized = false;
 let messageScrollOffset = 0;
+let syncBottomScroll: ((rectHeight?: number) => boolean) | undefined;
 const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
 // ACT: 只常驻当前轮的实时画面，历史浏览器消息仍按需挂载，避免长对话累积连接和 DOM。
 const retainedMessages = computed(() => displayedMessages.value.flatMap((item, index) => item.streaming || item.id === props.editingId || item.id === browserMessages.value.liveMessageId ? [index] : []));
@@ -229,12 +230,14 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     useCachedMeasurements: !props.active,
     // ACT: 实时行读取当前高度，避免延后执行的观察记录覆盖本轮同步测量；历史行仍使用缓存。
     measureElement: (element, entry, instance) => props.active && element.dataset.liveMessage ? element.offsetHeight : measureElement(element, entry, instance),
-    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏。
+    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏；视口被软键盘压缩时同步贴底。
     observeElementRect: (instance, onChange) => observeElementRect(instance, rect => {
       if (!rect.height) return;
       if (!messageListInitialized && atLatestMessage.value) {
         instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
         instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
+      } else if (props.active && atLatestMessage.value) {
+        syncBottomScroll?.(rect.height);
       }
       onChange(rect);
     }),
@@ -248,7 +251,7 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
         return;
       }
       if (!props.active || !messageList.value?.clientHeight) return;
-      atLatestMessage.value = instance.isAtEnd();
+      if (!atLatestMessage.value && instance.isAtEnd()) atLatestMessage.value = true;
       messageScrollOffset = instance.scrollOffset ?? 0;
     },
   };
@@ -260,10 +263,12 @@ let motionReady = false;
 let motionFrame = 0;
 onBeforeUnmount(() => { if (motionFrame) cancelAnimationFrame(motionFrame); });
 // 本页发出的消息两种对话都滚到底；动效只在 bot 对话就绪后播放，避免首次打开历史消息时触发推移动画。
-const { enteringIds, flyingIds, adaptBubble, settle } = useMessageMotion({
-  list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages,
+const { enteringIds, flyingIds, adaptBubble, syncBottom, restoreOffset, scrollToBottom, settle } = useMessageMotion({
+  list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages, atLatestMessage,
   active: () => props.active, animated: () => motionReady && scope.kind === "bot" && !reducedMotion.matches,
 });
+syncBottomScroll = syncBottom;
+defineExpose({ scrollToBottom });
 
 function measureMessage(element: Element | ComponentPublicInstance | null) {
   const instance = messageVirtualizer.value;
@@ -290,14 +295,12 @@ watch([() => props.active, messageList], async ([active, element]) => {
     return;
   }
   const syncScroll = () => {
-    const instance = messageVirtualizer.value;
-    const space = messageTrack.value?.parentElement;
-    if (space) space.style.height = `${instance.getTotalSize()}px`;
-    const target = !messageListInitialized || atLatestMessage.value
-      ? Math.max(element.scrollHeight - element.clientHeight, 0)
-      : messageScrollOffset;
-    element.scrollTop = target;
-    instance.scrollOffset = element.scrollTop;
+    if (!messageListInitialized || atLatestMessage.value) {
+      syncBottom();
+      messageScrollOffset = element.scrollTop;
+      return;
+    }
+    restoreOffset(messageScrollOffset);
   };
   syncScroll();
   await nextTick();
