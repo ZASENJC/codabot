@@ -125,7 +125,6 @@ declare module 'vue' {
     SingleAgentDialog: typeof import('./../components/singleAgentDialog.vue')['default']
     SkillMenu: typeof import('./../components/agent/skillMenu.vue')['default']
     ToolMessage: typeof import('./../components/agent/toolMessage.vue')['default']
-    TurnstileBox: typeof import('./../components/settings/panels/turnstileBox.vue')['default']
     Ui: typeof import('./../components/settings/panels/ui.vue')['default']
     UpdateBox: typeof import('./../components/updateBox.vue')['default']
     UserMenu: typeof import('./../components/bot/userMenu.vue')['default']
