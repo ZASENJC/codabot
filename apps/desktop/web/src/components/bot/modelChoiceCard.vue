@@ -6,11 +6,15 @@
     </div>
     <div v-if="waiting" class="choiceRow">
       <el-select
+        ref="choiceSelect"
         v-model="selected"
         class="choiceSelect"
-        :filterable="options.length > 6"
+        popperClass="modelChoicePopper"
+        :filterable="!isMobile && !touchInput && options.length > 6"
+        :fallbackPlacements="['bottom-start', 'top-start']"
         :disabled="submitting"
-        :aria-label="tool.question?.question">
+        :aria-label="tool.question?.question"
+        @visibleChange="onSelectVisibleChange">
         <el-option v-for="option in options" :key="option" :label="option" :value="option" />
       </el-select>
       <el-button type="primary" :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">生成</el-button>
@@ -25,24 +29,63 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { ElMessage, type ElSelect } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
+import { isMobile } from "@/lib/platform";
+import { touchInput } from "@/lib/viewport";
 import { botRequest, errorMessage } from "./botState";
 
 // Coda 生成图片、视频、音频、音乐前，主人在这里选用哪个模型；选中即授权这次生成，取消则不生成。第一项是 Coda 原本挑的模型。
 const { tool } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
 const scope = useAgentScope();
+const choiceSelect = ref<InstanceType<typeof ElSelect>>();
 const options = computed(() => tool.question?.options ?? []);
 const selected = ref(options.value[0] ?? "");
 const submitting = ref(false);
 const cancelling = ref(false);
+let popperFrame = 0;
+let stopPopperTrack: (() => void) | undefined;
+
+function syncSelectPopper() {
+  if (popperFrame) return;
+  popperFrame = requestAnimationFrame(() => {
+    popperFrame = 0;
+    choiceSelect.value?.tooltipRef?.updatePopper?.();
+  });
+}
+
+function onSelectVisibleChange(visible: boolean) {
+  stopPopperTrack?.();
+  stopPopperTrack = undefined;
+  if (!visible) return;
+  window.addEventListener("coda:viewport-resize", syncSelectPopper);
+  window.addEventListener("resize", syncSelectPopper);
+  document.addEventListener("scroll", syncSelectPopper, true);
+  window.visualViewport?.addEventListener("resize", syncSelectPopper);
+  window.visualViewport?.addEventListener("scroll", syncSelectPopper);
+  syncSelectPopper();
+  stopPopperTrack = () => {
+    if (popperFrame) {
+      cancelAnimationFrame(popperFrame);
+      popperFrame = 0;
+    }
+    window.removeEventListener("coda:viewport-resize", syncSelectPopper);
+    window.removeEventListener("resize", syncSelectPopper);
+    document.removeEventListener("scroll", syncSelectPopper, true);
+    window.visualViewport?.removeEventListener("resize", syncSelectPopper);
+    window.visualViewport?.removeEventListener("scroll", syncSelectPopper);
+  };
+}
+
+onBeforeUnmount(() => stopPopperTrack?.());
 // decided：选中的模型名称；空字符串表示主人取消了。
 const decided = ref<string>();
 const waiting = computed(() => tool.status === "running" && decided.value === undefined);
+watch(waiting, value => { if (!value) onSelectVisibleChange(false); });
 const details = computed(() => {
   const args = tool.question?.toolArgs ?? tool.args;
   if (args === undefined) return "";

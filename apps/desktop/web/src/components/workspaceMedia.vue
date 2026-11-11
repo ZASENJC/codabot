@@ -3,7 +3,7 @@
     <span v-if="error" class="mediaStatus mediaError" role="alert">{{ error }}</span>
     <span v-else-if="!url && size" class="mediaPlaceholder" :style="boxStyle(size)" role="status" aria-busy="true" aria-label="正在读取" />
     <span v-else-if="!url" class="mediaStatus" role="status" aria-busy="true">正在读取…</span>
-    <img v-else-if="kind === 'image'" :class="{ mediaReveal: reveal }" :style="boxStyle(size)" :src="url" :alt="name" decoding="async" @error="error = failedText" />
+    <chatImage v-else-if="kind === 'image'" :class="{ mediaReveal: reveal }" :style="boxStyle(size)" :src="url" :alt="name" @error="error = failedText" />
     <video v-else-if="kind === 'video'" :class="{ mediaReveal: reveal }" :style="boxStyle(size)" :src="url" :aria-label="name" controls playsinline preload="metadata" @error="error = failedText" />
     <audio v-else :src="url" :aria-label="name" controls preload="metadata" @error="error = failedText" />
   </span>
@@ -60,6 +60,7 @@ import axios from "axios";
 import { computed, ref, watch } from "vue";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import { useAgentScope } from "@/components/agent/scope";
+import chatImage from "@/components/bot/chatImage.vue";
 import { fileDataset, joinNativePath, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 

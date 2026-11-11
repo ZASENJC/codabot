@@ -1,5 +1,6 @@
 <template>
   <img
+    v-bind="$attrs"
     class="chatImage"
     :src="src"
     :alt="alt"
@@ -15,62 +16,77 @@
     @click="openPreview"
     @keydown.enter.prevent="openPreview"
     @keydown.space.prevent="openPreview" />
-  <dialog ref="dialog" class="chatImagePreview" :aria-label="alt || title || '图片预览'" @click.self="closePreview" @close="resetPreview">
-    <button class="chatImageClose" type="button" aria-label="关闭图片预览" autofocus @click="closePreview">
-      <icon-x :size="20" aria-hidden="true" />
-    </button>
-    <div
-      ref="stage"
-      class="chatImageStage"
-      :class="{ dragging: isDragging }"
-      @wheel.prevent="wheelZoom"
-      @pointerdown.prevent="beginDrag"
-      @pointermove.prevent="moveDrag"
-      @pointerup="stopDrag"
-      @pointercancel="stopDrag"
-      @pointerleave="stopDrag"
-      @click.self="!dragged && closePreview()"
-      @touchstart="stage && handleTouchStart($event, stage)"
-      @touchmove="stage && handleTouchMove($event, stage)"
-      @touchend="handleTouchEnd">
-      <div class="chatImageTransform" :style="{ ...imageSize, ...transformStyle }">
-        <img
-          class="chatImageFull"
-          :src="src"
-          :alt="alt"
-          :referrerpolicy="referrerPolicy"
-          :style="{ transform: `scaleX(${flipX}) scaleY(${flipY}) rotate(${rotation}deg)` }"
-          decoding="async"
-          draggable="false" />
-      </div>
-    </div>
-    <div class="chatImageControls" role="group" aria-label="图片控制">
-      <button v-if="handleDownload && isControlEnabled('image.download')" type="button" aria-label="下载" title="下载" :disabled="downloading" :aria-busy="downloading" @click="download">
-        <icon-download :size="18" aria-hidden="true" />
+  <teleport to="body">
+    <dialog
+      v-if="dialogOpen"
+      ref="dialog"
+      class="chatImagePreview"
+      :class="{ isEntering: entering, isClosing: closing }"
+      :aria-label="alt || title || '图片预览'"
+      @keydown.esc.stop.prevent="closePreview"
+      @cancel.prevent="closePreview"
+      @close="onNativeClose">
+      <div class="chatImageBackdrop" aria-hidden="true" @click="closePreview" />
+      <button class="chatImageClose" type="button" aria-label="关闭图片预览" autofocus @click="closePreview">
+        <icon-x :size="20" aria-hidden="true" />
       </button>
-      <template v-if="isControlEnabled('image.flip')">
-        <button type="button" aria-label="水平翻转" title="水平翻转" @click="flipX *= -1"><icon-flip-horizontal :size="18" aria-hidden="true" /></button>
-        <button type="button" aria-label="垂直翻转" title="垂直翻转" @click="flipY *= -1"><icon-flip-vertical :size="18" aria-hidden="true" /></button>
-      </template>
-      <template v-if="isControlEnabled('image.rotate')">
-        <button type="button" aria-label="向左旋转" title="向左旋转" @click="rotation -= 90"><icon-rotate-2 :size="18" aria-hidden="true" /></button>
-        <button type="button" aria-label="向右旋转" title="向右旋转" @click="rotation += 90"><icon-rotate-clockwise-2 :size="18" aria-hidden="true" /></button>
-      </template>
-      <button type="button" aria-label="放大" title="放大" @click="zoomIn"><icon-zoom-in :size="18" aria-hidden="true" /></button>
-      <button type="button" aria-label="缩小" title="缩小" @click="zoomOut"><icon-zoom-out :size="18" aria-hidden="true" /></button>
-      <select :value="zoom" aria-label="缩放比例，100% 适应窗口" @change="changeZoom">
-        <option v-if="!zoomLevels.includes(zoom)" :value="zoom">{{ Math.round(zoom * 100) }}%</option>
-        <option v-for="level in zoomLevels" :key="level" :value="level">{{ level * 100 }}%</option>
-      </select>
-    </div>
-  </dialog>
+      <div
+        ref="stage"
+        class="chatImageStage"
+        :class="{ canPan, dragging: isDragging }"
+        @transitionend.self="onStageTransitionEnd"
+        @wheel.prevent="wheelZoom"
+        @pointerdown.prevent="beginDrag"
+        @pointermove.prevent="moveDrag"
+        @pointerup="endDrag"
+        @pointercancel="endDrag"
+        @pointerleave="endDrag"
+        @click.self="!dragged && closePreview()"
+        @touchstart="onTouchStart"
+        @touchmove="onTouchMove"
+        @touchend="onTouchEnd"
+        @touchcancel="onTouchEnd">
+        <div class="chatImageTransform" :class="{ gesturing: isDragging || isPinching }" :style="{ ...imageSize, ...transformStyle }">
+          <img
+            class="chatImageFull"
+            :src="src"
+            :alt="alt"
+            :referrerpolicy="referrerPolicy"
+            :style="{ transform: `scaleX(${flipX}) scaleY(${flipY}) rotate(${rotation}deg)` }"
+            decoding="async"
+            draggable="false" />
+        </div>
+      </div>
+      <div class="chatImageControls" role="group" aria-label="图片控制">
+        <button v-if="handleDownload && isControlEnabled('image.download')" type="button" aria-label="下载" title="下载" :disabled="downloading" :aria-busy="downloading" @click="download">
+          <icon-download :size="18" aria-hidden="true" />
+        </button>
+        <template v-if="isControlEnabled('image.flip')">
+          <button type="button" aria-label="水平翻转" title="水平翻转" @click="flipX *= -1"><icon-flip-horizontal :size="18" aria-hidden="true" /></button>
+          <button type="button" aria-label="垂直翻转" title="垂直翻转" @click="flipY *= -1"><icon-flip-vertical :size="18" aria-hidden="true" /></button>
+        </template>
+        <template v-if="isControlEnabled('image.rotate')">
+          <button type="button" aria-label="向左旋转" title="向左旋转" @click="rotateBy(-90)"><icon-rotate-2 :size="18" aria-hidden="true" /></button>
+          <button type="button" aria-label="向右旋转" title="向右旋转" @click="rotateBy(90)"><icon-rotate-clockwise-2 :size="18" aria-hidden="true" /></button>
+        </template>
+        <button type="button" aria-label="放大" title="放大" @click="zoomIn"><icon-zoom-in :size="18" aria-hidden="true" /></button>
+        <button type="button" aria-label="缩小" title="缩小" :disabled="!canPan" @click="stepZoomOut"><icon-zoom-out :size="18" aria-hidden="true" /></button>
+        <select :value="zoom" aria-label="缩放比例，100% 适应窗口" @change="changeZoom">
+          <option v-if="!zoomLevels.includes(zoom)" :value="zoom">{{ Math.round(zoom * 100) }}%</option>
+          <option v-for="level in zoomLevels" :key="level" :value="level">{{ level * 100 }}%</option>
+        </select>
+      </div>
+    </dialog>
+  </teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { IconDownload, IconFlipHorizontal, IconFlipVertical, IconRotate2, IconRotateClockwise2, IconX, IconZoomIn, IconZoomOut } from "@tabler/icons-vue";
 import { useControls, useZoom, type ControlsConfig } from "vue-stream-markdown";
+import { isMobile } from "@/lib/platform";
+import { narrowScreen } from "@/lib/viewport";
 
 defineOptions({ inheritAttrs: false });
 const props = withDefaults(defineProps<{
@@ -84,21 +100,40 @@ const props = withDefaults(defineProps<{
 }>(), { preview: true });
 const emit = defineEmits<{ load: [event: Event]; error: [event: Event] }>();
 const dialog = ref<HTMLDialogElement>();
+const dialogOpen = ref(false);
+const entering = ref(false);
+const closing = ref(false);
 const stage = ref<HTMLDivElement>();
 const loaded = ref(false);
 const downloading = ref(false);
+const isPinching = ref(false);
 const naturalSize = ref({ width: 1, height: 1 });
 const flipX = ref(1);
 const flipY = ref(1);
 const rotation = ref(0);
-const zoomLevels = [2, 1.5, 1, 0.75, 0.5];
+const minScale = 1;
+const maxScale = 5;
+const zoomLevels = [2, 1.5, 1];
+const mobileView = computed(() => isMobile || narrowScreen.value);
 const { isControlEnabled } = useControls({ controls: () => props.controls });
-const { zoom, isDragging, transformStyle, zoomIn, zoomOut, resetZoom, setZoom, getState, setState, startDrag, onDrag, stopDrag, handleTouchStart, handleTouchMove, handleTouchEnd } = useZoom();
+const { zoom, isDragging, transformStyle, zoomIn, zoomOut, resetZoom, setZoom, getState, setState, startDrag, onDrag, stopDrag, handleTouchStart, handleTouchMove, handleTouchEnd } = useZoom({ minZoom: minScale, maxZoom: maxScale });
+const canPan = computed(() => zoom.value > minScale + 1e-3);
 let dragStart = { x: 0, y: 0 };
+let pointerDown = false;
 let dragged = false;
+let lastPinchDistance = 0;
+let enterFrame = 0;
+let closeTimer: ReturnType<typeof setTimeout> | undefined;
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const imageSize = computed(() => {
   const { width, height } = naturalSize.value;
   const rotated = Math.abs(rotation.value % 180) === 90;
+  if (mobileView.value) {
+    return {
+      width: rotated ? `calc(100vw * ${width / height})` : "100vw",
+      aspectRatio: `${width} / ${height}`,
+    };
+  }
   const widthLimit = rotated ? "var(--previewHeight)" : "var(--previewWidth)";
   const heightLimit = rotated ? "var(--previewWidth)" : "var(--previewHeight)";
   return { width: `min(${width}px, ${widthLimit}, calc(${heightLimit} * ${width / height}))`, aspectRatio: `${width} / ${height}` };
@@ -111,26 +146,106 @@ function onLoad(event: Event) {
   emit("load", event);
 }
 
-function openPreview() {
-  if (props.preview && loaded.value && props.src && dialog.value && !dialog.value.open) dialog.value.showModal();
+function clearMotionTimers() {
+  if (enterFrame) {
+    cancelAnimationFrame(enterFrame);
+    enterFrame = 0;
+  }
+  clearTimeout(closeTimer);
+  closeTimer = undefined;
+}
+
+async function openPreview() {
+  if (!props.preview || !loaded.value || !props.src) return;
+  if (dialogOpen.value && !closing.value) return;
+  clearMotionTimers();
+  closing.value = false;
+  entering.value = !reducedMotion.matches;
+  dialogOpen.value = true;
+  await nextTick();
+  if (!dialogOpen.value || !dialog.value) return;
+  if (!dialog.value.open) dialog.value.showModal();
+  if (entering.value) {
+    enterFrame = requestAnimationFrame(() => {
+      enterFrame = requestAnimationFrame(() => {
+        enterFrame = 0;
+        entering.value = false;
+      });
+    });
+  }
+}
+
+function finishClose() {
+  clearMotionTimers();
+  entering.value = false;
+  closing.value = false;
+  if (dialog.value?.open) dialog.value.close();
+  dialogOpen.value = false;
+  resetPreview();
 }
 
 function closePreview() {
-  dialog.value?.close();
+  if (!dialogOpen.value || closing.value) return;
+  stopDrag();
+  isPinching.value = false;
+  if (reducedMotion.matches) {
+    finishClose();
+    return;
+  }
+  clearMotionTimers();
+  entering.value = false;
+  closing.value = true;
+  closeTimer = setTimeout(finishClose, 320);
+}
+
+function onStageTransitionEnd(event: TransitionEvent) {
+  if (closing.value && event.propertyName === "transform") finishClose();
+}
+
+function onNativeClose() {
+  if (dialogOpen.value) finishClose();
 }
 
 function resetPreview() {
+  pointerDown = false;
   stopDrag();
   resetZoom();
+  isPinching.value = false;
+  lastPinchDistance = 0;
   flipX.value = 1;
   flipY.value = 1;
   rotation.value = 0;
 }
 
+function rotateBy(delta: number) {
+  rotation.value += delta;
+  setState({ translateX: 0, translateY: 0 });
+}
+
+function settleShrink(previous: { zoom: number; translateX: number; translateY: number }, targetZoom: number) {
+  const nextZoom = Math.min(maxScale, Math.max(minScale, targetZoom));
+  if (nextZoom <= minScale + 1e-3) {
+    setState({ zoom: minScale, translateX: 0, translateY: 0 });
+    return;
+  }
+  if (nextZoom < previous.zoom && previous.zoom > minScale) {
+    const ratio = (nextZoom - minScale) / (previous.zoom - minScale);
+    setState({ zoom: nextZoom, translateX: previous.translateX * ratio, translateY: previous.translateY * ratio });
+  }
+}
+
+function stepZoomOut() {
+  const previous = getState();
+  zoomOut();
+  settleShrink(previous, zoom.value);
+}
+
 function changeZoom(event: Event) {
   const value = Number((event.target as HTMLSelectElement).value);
-  if (value === 1) resetZoom();
-  else setZoom(value);
+  const previous = getState();
+  if (value <= minScale) resetZoom();
+  else if (value < previous.zoom) settleShrink(previous, value);
+  else setZoom(Math.min(maxScale, value));
 }
 
 function wheelZoom(event: WheelEvent) {
@@ -138,7 +253,12 @@ function wheelZoom(event: WheelEvent) {
   const rect = stage.value.getBoundingClientRect();
   const previous = getState();
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
-  setZoom(previous.zoom * Math.exp(-delta * 0.002));
+  const nextZoom = previous.zoom * Math.exp(-delta * 0.002);
+  if (delta > 0) {
+    settleShrink(previous, nextZoom);
+    return;
+  }
+  setZoom(nextZoom);
   const ratio = zoom.value / previous.zoom;
   const offsetX = event.clientX - rect.left - rect.width / 2;
   const offsetY = event.clientY - rect.top - rect.height / 2;
@@ -148,16 +268,72 @@ function wheelZoom(event: WheelEvent) {
   });
 }
 
+function touchDistance(touches: TouchList) {
+  if (touches.length < 2) return 0;
+  const first = touches[0]!;
+  const second = touches[1]!;
+  return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
+}
+
 function beginDrag(event: PointerEvent) {
   if (event.button !== 0) return;
+  pointerDown = true;
   dragged = false;
   dragStart = { x: event.clientX, y: event.clientY };
+  if (!canPan.value) return;
   startDrag(event);
 }
 
 function moveDrag(event: PointerEvent) {
-  if (isDragging.value && Math.hypot(event.clientX - dragStart.x, event.clientY - dragStart.y) > 3) dragged = true;
+  if (pointerDown && Math.hypot(event.clientX - dragStart.x, event.clientY - dragStart.y) > 3) dragged = true;
+  if (!canPan.value) {
+    stopDrag();
+    return;
+  }
   onDrag(event);
+}
+
+function endDrag() {
+  pointerDown = false;
+  stopDrag();
+}
+
+function onTouchStart(event: TouchEvent) {
+  if (event.touches.length >= 2) {
+    stopDrag();
+    isPinching.value = true;
+    lastPinchDistance = touchDistance(event.touches);
+  }
+  if (stage.value) handleTouchStart(event, stage.value);
+}
+
+function onTouchMove(event: TouchEvent) {
+  if (!stage.value) return;
+  const previous = getState();
+  handleTouchMove(event, stage.value);
+  if (event.touches.length >= 2) {
+    isPinching.value = true;
+    const distance = touchDistance(event.touches);
+    const shrinking = (lastPinchDistance > 0 && distance < lastPinchDistance) || zoom.value < previous.zoom;
+    lastPinchDistance = distance;
+    if (zoom.value <= minScale + 1e-3) {
+      setState({ zoom: minScale, translateX: 0, translateY: 0 });
+      handleTouchStart(event, stage.value);
+    } else if (shrinking) {
+      settleShrink(previous, zoom.value);
+      handleTouchStart(event, stage.value);
+    }
+  }
+}
+
+function onTouchEnd(event: TouchEvent) {
+  handleTouchEnd(event);
+  if (event.touches.length < 2) {
+    isPinching.value = false;
+    lastPinchDistance = 0;
+    stopDrag();
+    if (!canPan.value) setState({ zoom: minScale, translateX: 0, translateY: 0 });
+  }
 }
 
 async function download() {
@@ -170,9 +346,9 @@ async function download() {
 
 watch(() => props.src, () => {
   loaded.value = false;
-  closePreview();
+  finishClose();
 });
-onBeforeUnmount(closePreview);
+onBeforeUnmount(finishClose);
 </script>
 
 <style scoped lang="scss">
@@ -195,23 +371,34 @@ onBeforeUnmount(closePreview);
 
 .chatImagePreview {
   --previewWidth: min(88vw, calc(100vw - 48px));
-  --previewHeight: min(calc(80dvh - 52px), calc(100dvh - 144px));
+  --previewHeight: min(calc(80dvh - 52px), calc(100dvh - 144px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  position: fixed;
+  inset: 0;
   width: 100vw;
   height: 100dvh;
   max-width: none;
   max-height: none;
-  inset: 0;
   margin: 0;
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: var(--uiRadiusMd);
+  border-radius: 0;
   background: transparent;
 
-  &::backdrop { background: var(--uiScrim); }
-  &[open] { animation: chatImageOpen var(--uiDurationFast) var(--uiEaseOutExpo); }
+  &::backdrop { background: transparent; }
+
+  .chatImageBackdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--uiScrimStrong);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+  }
 
   .chatImageStage {
+    position: relative;
+    z-index: 1;
     display: flex;
     width: 100%;
     height: 100%;
@@ -219,27 +406,34 @@ onBeforeUnmount(closePreview);
     justify-content: center;
     overflow: visible;
     touch-action: none;
-    cursor: grab;
+    cursor: default;
+    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
+    &.canPan { cursor: grab; }
     &.dragging { cursor: grabbing; }
 
     .chatImageTransform {
       flex: none;
+      transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+
+      &.gesturing { transition: none; }
 
       .chatImageFull {
         display: block;
         width: 100%;
         height: 100%;
-        border-radius: var(--uiRadiusMd);
+        border-radius: 0;
         object-fit: contain;
         user-select: none;
+        transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
       }
     }
   }
 
   .chatImageControls {
     position: absolute;
-    bottom: 24px;
+    z-index: 2;
+    bottom: max(24px, calc(env(safe-area-inset-bottom) + 12px));
     left: 50%;
     display: flex;
     width: fit-content;
@@ -255,6 +449,7 @@ onBeforeUnmount(closePreview);
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     transform: translateX(-50%);
+    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
     button, select {
       display: grid;
@@ -277,12 +472,12 @@ onBeforeUnmount(closePreview);
 
   .chatImageClose {
     position: absolute;
-    z-index: 1;
-    top: 24px;
-    right: 24px;
+    z-index: 2;
+    top: max(16px, calc(env(safe-area-inset-top) + 8px));
+    right: max(16px, calc(env(safe-area-inset-right) + 8px));
     display: grid;
-    width: 32px;
-    height: 32px;
+    width: 40px;
+    height: 40px;
     place-items: center;
     padding: 0;
     border: 0;
@@ -290,18 +485,46 @@ onBeforeUnmount(closePreview);
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     cursor: pointer;
+    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
     &:hover { color: var(--uiBrandText); }
     &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
   }
-}
 
-@keyframes chatImageOpen {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  &.isEntering,
+  &.isClosing {
+    pointer-events: none;
+    .chatImageBackdrop { opacity: 0; }
+  }
+
+  &.isEntering {
+    .chatImageStage { opacity: 0; transform: scale(0.92); }
+    .chatImageClose { opacity: 0; transform: scale(0.88); }
+    .chatImageControls { opacity: 0; transform: translate(-50%, 10px); }
+  }
+
+  &.isClosing {
+    .chatImageStage { opacity: 0; transform: translate3d(100%, 0, 0); }
+    .chatImageClose { opacity: 0; transform: translate3d(100vw, 0, 0); }
+    .chatImageControls { opacity: 0; transform: translate3d(calc(-50% + 100vw), 0, 0); }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chatImagePreview[open] { animation: none; }
+  .chatImagePreview .chatImageBackdrop,
+  .chatImagePreview .chatImageStage,
+  .chatImagePreview .chatImageClose,
+  .chatImagePreview .chatImageControls,
+  .chatImagePreview .chatImageStage .chatImageTransform,
+  .chatImagePreview .chatImageStage .chatImageTransform .chatImageFull {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .chatImagePreview .chatImageBackdrop {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 </style>

@@ -893,14 +893,18 @@ onBeforeUnmount(() => {
 }
 
 .mobileModelSheetFade-leave-active {
-  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
-  .mobileModelSplitPanel { transition: transform var(--uiDurationFast) var(--uiEaseExit); }
+  transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+  .mobileModelSplitPanel { transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
 }
 
-.mobileModelSheetFade-enter-from,
-.mobileModelSheetFade-leave-to {
+.mobileModelSheetFade-enter-from {
   opacity: 0;
   .mobileModelSplitPanel { transform: translate3d(0, 100%, 0); }
+}
+
+.mobileModelSheetFade-leave-to {
+  opacity: 0;
+  .mobileModelSplitPanel { transform: translate3d(100%, 0, 0); }
 }
 
 @media (prefers-reduced-motion: reduce) {
