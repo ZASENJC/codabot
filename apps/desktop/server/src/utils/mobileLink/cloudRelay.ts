@@ -254,17 +254,6 @@ export function getCloudRelayStatus() {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const isCurrent = (current: State) => current.running && state === current;
 
-function isForbiddenRelayPath(method: string, rawPath: string): boolean {
-  const path = posix.normalize(decodeURIComponent(rawPath).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
-  // 账号状态与额度只读，供页面显示当前连接设备的登录状态与租户；其余本机管理接口一律拒绝。
-  const readonlyAccount = method === "GET" && (
-    path === "/api/desktop/account/status" ||
-    path === "/api/desktop/account/me" ||
-    path === "/api/desktop/account/entitlement"
-  );
-  return !readonlyAccount && ["/api/desktop", "/api/mobilelink", "/api/connection", "/mcp", "/a2a"].some(prefix => path === prefix || path.startsWith(`${prefix}/`));
-}
-
 // 本机回环入口：只接受带本进程密钥的中继请求，实时校验本机登录态并进入接力上下文（仅限账号模型），标记为共享设备后交给应用。
 async function listen(app: Application, secret: string, mark: (res: ExpressResponse) => void) {
   const gateway = express();
@@ -275,9 +264,6 @@ async function listen(app: Application, secret: string, mark: (res: ExpressRespo
       if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return void res.sendStatus(403);
       if (!state?.running || !state.enabled) {
         return void res.status(503).json({ code: 503, data: null, message: "这台电脑已关闭接力" });
-      }
-      if (isForbiddenRelayPath(req.method, req.path)) {
-        return void res.status(403).json({ code: 403, data: null, message: "接力连接不能访问本机管理接口" });
       }
       const account = await desktopAccount.currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
       if (!account.signedIn || !account.tenant || !account.user?.id) {
@@ -371,9 +357,6 @@ async function listenLan(current: State, preferredPort: number, mark: (res: Expr
             lanAddresses: currentLanAddresses(current),
           },
         });
-      }
-      if (isForbiddenRelayPath(req.method, req.path)) {
-        return void res.status(403).json({ code: 403, data: null, message: "接力连接不能访问本机管理接口" });
       }
       const hostOrigin = `https://${req.get("host") || `127.0.0.1:${current.lanPort}`}`;
       req.headers.origin = hostOrigin;

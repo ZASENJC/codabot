@@ -82,6 +82,7 @@ export async function resolveWorkspace(req: Request, path: string) {
       const offset = relative(root, directory);
       if (offset !== ".." && !offset.startsWith(`..${sep}`) && !isAbsolute(offset)) return directory;
     }
+    throw Object.assign(new Error("共享连接只能访问已共享的工作目录"), { status: 403 });
   }
 
   const root = await realpath(resolve(dirname(conf.path), "workspaces")).catch((err: NodeJS.ErrnoException) => {

@@ -42,6 +42,8 @@ export type BotCollabOptions = {
   self: BotSummary;
   modelId: string;
   localClient: boolean;
+  // 受限设备发起的回合；由服务端从请求来源判定，客户端工具参数不能指定。例行任务沿用创建/修改时的来源。
+  restricted: boolean;
   resolveDirectory(directory: string): Promise<string>;
   // 当前协作链的深度：主人直接对话为 0，每转达一次加 1。
   depth: number;
@@ -422,7 +424,7 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         if (!args.title || !args.prompt || !args.schedule) throw new Error("保存例行任务需要 title、prompt 和 schedule");
         const timers = await saveBotTimer(options.home, self.file, {
           id: args.id, title: args.title, prompt: args.prompt, schedule: args.schedule, enabled: args.enabled ?? true, modelId: options.modelId,
-        }, options.localClient);
+        }, options.localClient, options.restricted);
         return result({ action: "save", title: args.title, timers });
       },
     },

@@ -24,7 +24,10 @@
           当前走账号接力链路：同一内网自动直连、外出自动切换云端中继；<strong>仅可使用当前登录账号有权限的站点模型（禁用自定义模型）</strong>。
         </p>
         <p v-else class="description">
-          当前走用户配对连接（{{ mobileConnection.url?.startsWith('https://') ? '公网 HTTPS 部署' : '同一 Wi-Fi 内网' }}）：<strong>允许使用自定义供应商模型与已登录账号站点模型</strong>。
+          当前走用户配对连接（{{ mobileConnection.pairedConnection?.isPublic ? '公网 HTTPS 部署' : '同一 Wi-Fi 内网' }}）：<strong>允许使用自定义供应商模型与已登录账号站点模型</strong>。
+        </p>
+        <p v-if="mobileConnection.pairedConnection?.shortFingerprint" class="description">
+          加密直连证书核对码：<code dir="ltr">{{ mobileConnection.pairedConnection.shortFingerprint }}</code>
         </p>
         <p v-if="mobileConnection.online !== true" class="description">{{ mobileConnection.online === false ? '无法连接，请检查对方是否运行及网络。' : '正在连接…' }}</p>
         <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
@@ -54,6 +57,9 @@
         <el-tag>已识别设备</el-tag>
         <h3>{{ candidate.name }}</h3>
         <code>{{ candidate.url }}</code>
+        <p v-if="candidate.shortFingerprint" class="description">
+          证书核对码：<code dir="ltr">{{ candidate.shortFingerprint }}</code>（应与对方屏幕显示一致）
+        </p>
         <p class="description">配对连接成功后将优先使用此连接，允许使用自定义模型与已登录账号模型。</p>
         <el-alert v-if="candidateVersionWarning" :title="candidateVersionWarning" type="warning" :closable="false" showIcon />
         <div class="connectionActions">
@@ -67,11 +73,13 @@
             <div class="deviceTitle">
               <icon-device-desktop :size="20" aria-hidden="true" />
               <strong>{{ savedPairedConnection.name }}</strong>
-              <el-tag size="small" type="success">{{ savedPairedConnection.isPublic ? '公网配对' : '内网配对' }}</el-tag>
+              <el-tag size="small" :type="savedPairedConnection.requiresRepair ? 'warning' : 'success'">{{ savedPairedConnection.requiresRepair ? '需要重新配对' : savedPairedConnection.isPublic ? '公网配对' : '内网配对' }}</el-tag>
             </div>
             <span class="deviceMeta" dir="ltr">{{ savedPairedConnection.url }} · 允许自定义模型 + 账号模型</span>
+            <span v-if="savedPairedConnection.shortFingerprint" class="deviceMeta" dir="ltr">证书核对码：{{ savedPairedConnection.shortFingerprint }}</span>
+            <p v-if="savedPairedConnection.requiresRepair" class="deviceWarning">{{ savedPairedConnection.repairMessage || '旧版未加密连接已停用，请重新扫码或输入配对码连接。' }}</p>
           </div>
-          <el-button type="primary" size="default" :loading="submitting" @click="reconnectSavedDirect">恢复配对</el-button>
+          <el-button type="primary" size="default" :loading="submitting" :disabled="savedPairedConnection.requiresRepair" @click="reconnectSavedDirect">恢复配对</el-button>
         </div>
         <template v-if="accountState.signedIn">
           <div class="accountStatusBar">
@@ -169,6 +177,7 @@
       </section>
       <section v-else-if="view === 'manual'" class="manualPanel" aria-label="配对码连接">
         <p class="description">内 / 公网配对连接：在对方“设置 → 设备互联”中开启配对（可选同一 Wi-Fi 或公网 HTTPS），允许使用自定义模型（已登录时亦可同时使用账号模型）。</p>
+        <p class="description">配对过程会校验对方证书；连接成功后显示的证书核对码应与对方屏幕一致。</p>
         <el-form labelPosition="top" size="large" :disabled="submitting" @submit.prevent="connectManually">
           <el-form-item label="服务器地址（局域网 IP:端口 或 公网 HTTPS 地址）">
             <el-input v-model="manualUrl" placeholder="192.168.1.10:43123 或 https://example.com" inputmode="url" autocomplete="off" autocapitalize="none" :spellcheck="false" aria-label="服务器地址" />
@@ -229,7 +238,7 @@ import {
 import { hostCapabilities } from "@/lib/host";
 import { isDesktop, isMobile } from "@/lib/platform";
 
-type Candidate = { name: string; url: string; qrCode: string; appVersion?: string };
+type Candidate = { name: string; url: string; qrCode: string; shortFingerprint?: string; appVersion?: string };
 
 const emit = defineEmits<{ openAccount: [] }>();
 const visible = defineModel<boolean>({ default: false });
@@ -290,18 +299,29 @@ function decodeImage(source: CanvasImageSource, width: number, height: number) {
   return jsQR(image.data, image.width, image.height)?.data ?? null;
 }
 
+function formatShortFingerprint(value: unknown) {
+  if (typeof value !== "string") return "";
+  const normalized = value.replaceAll(":", "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) return "";
+  const upper = normalized.slice(0, 16).toUpperCase();
+  return `${upper.slice(0, 4)}-${upper.slice(4, 8)}-${upper.slice(8, 12)}-${upper.slice(12, 16)}`;
+}
+
 function recognize(qrCode: string) {
   try {
     if (qrCode.length > 4096) throw new Error("请扫描 Coda Bot 的设备互联二维码");
     const value = JSON.parse(qrCode);
-    if (!value || value.type !== "codaMobile" || value.version !== 1 || typeof value.name !== "string" || !value.name.trim()
+    if (!value || value.type !== "codaMobile" || typeof value.name !== "string" || !value.name.trim()
       || typeof value.url !== "string" || typeof value.code !== "string" || !/^[\w-]{32,256}$/.test(value.code)) {
       throw new Error("请扫描 Coda Bot 的设备互联二维码");
     }
+    if (value.version !== 2) throw new Error("二维码版本过旧，请把两端升级到同一版本后重新生成二维码");
+    const shortFingerprint = formatShortFingerprint(value.fingerprint);
+    if (!shortFingerprint) throw new Error("二维码缺少证书指纹，请重新生成");
     const url = normalizeConnectionUrl(value.url);
     stopCamera();
     error.value = "";
-    candidate.value = { name: value.name.slice(0, 128), url, qrCode, appVersion: typeof value.appVersion === "string" && /^[\w.+-]{1,64}$/.test(value.appVersion) ? value.appVersion : undefined };
+    candidate.value = { name: value.name.slice(0, 128), url, qrCode, shortFingerprint, appVersion: typeof value.appVersion === "string" && /^[\w.+-]{1,64}$/.test(value.appVersion) ? value.appVersion : undefined };
     view.value = "confirm";
     return true;
   } catch (cause) {
@@ -314,14 +334,12 @@ function normalizeConnectionUrl(value: string) {
   try {
     const address = value.trim();
     const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(address);
-    let url = new URL(hasScheme ? address : `https://${address}`);
-    const privateHost = /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)
-      && /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url.hostname) || url.hostname === "localhost";
-    if (!hasScheme && privateHost) url = new URL(`http://${address}`);
-    if ((url.protocol !== "https:" && !(url.protocol === "http:" && privateHost)) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error();
+    const url = new URL(hasScheme ? address : `https://${address}`);
+    if (url.protocol === "http:") throw new Error();
+    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error();
     return url.origin;
   } catch {
-    throw new Error("请输入局域网地址或公网 HTTPS 地址，不能包含路径、账号或参数");
+    throw new Error("请输入局域网或公网 HTTPS 地址，不能包含路径、账号或参数；旧版明文连接请重新生成配对码");
   }
 }
 

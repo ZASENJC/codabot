@@ -16,6 +16,12 @@ export const cloudAssetLimits = {
   relayRetentionMs: 24 * 60 * 60 * 1000,
 };
 
+export const cloudAiLimits = {
+  // 参考素材总字节按引用次数计算（重复引用同样计入），同一素材只读取一次并复用同一份 Base64。
+  maxReferenceBytes: 20 * 1024 * 1024,
+  maxReferenceReadConcurrency: 3,
+};
+
 export function mediaTypeFromMime(mimeType: string): MediaType {
   const [type, subtype, ...rest] = mimeType.split("/");
   if (subtype && !rest.length && (type === "image" || type === "video" || type === "audio")) return type;

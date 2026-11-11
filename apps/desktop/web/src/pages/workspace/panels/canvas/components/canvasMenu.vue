@@ -150,7 +150,7 @@ import { IconVector, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight
 import type { CanvasTaskState } from "@coda/nodes-scaffold/nodeAi";
 import { displayModelId } from "@coda/contracts/customModel";
 import { useWorkspaceStore } from "@/stores/workspace";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { type TextSnapshot } from "@/lib/workspaceFiles";
 import { getCanvasAssetDirectories, isCanvasFile } from "@/pages/workspace/canvasFile";
 import taskLogPanel from "./taskLogPanel.vue";
 
@@ -201,6 +201,12 @@ function saveProjectName(event: Event) {
 type Canvas = { id: string; name: string; flow?: Pick<FlowExportObject, "nodes" | "edges" | "viewport"> & { nextNodeSerial?: number } };
 const canvases = inject<ShallowRef<Canvas[]>>("canvasList", shallowRef<Canvas[]>([]));
 const nextNodeSerial = inject<Ref<number>>("nextNodeSerial", ref(1));
+type CanvasSnapshots = {
+  get: (directory: string, fileName: string) => Pick<TextSnapshot, "revision" | "encoding"> | undefined;
+  set: (directory: string, fileName: string, snapshot: Pick<TextSnapshot, "revision" | "encoding">) => void;
+  move: (directory: string, previous: string, target: string) => void;
+};
+const canvasSnapshots = inject<CanvasSnapshots>("canvasSnapshots");
 const getRetainedNodes = inject<(id: string) => { id: string; data?: unknown }[]>("canvasAssetNodes", () => []);
 const performFileAction = inject<(directory: string, action: "copy" | "rename" | "move" | "delete", path: string, target?: string, entryType?: "canvas" | "directory") => Promise<void>>("performWorkspaceFileAction");
 const boundCanvas = shallowRef<Canvas>();
@@ -393,6 +399,8 @@ watch(() => props.directory, async (directory, _previous, onCleanup) => {
   searchQuery.value = "";
   boundCanvas.value = undefined;
   activeCanvasId.value = "";
+  setNodes([]);
+  setEdges([]);
   try {
     if (props.initialCanvasId === undefined) canvases.value = [];
     newCanvasId.value = null;
@@ -401,7 +409,7 @@ watch(() => props.directory, async (directory, _previous, onCleanup) => {
     if (!directory) return;
     if (props.initialCanvasId === "") return;
     if (props.initialCanvasId) {
-      await applyCanvas(props.initialCanvasId, directory);
+      await applyCanvas(props.initialCanvasId, directory, controller.signal);
       return;
     }
     let entries = await listCanvases(directory, "", false, controller.signal);
@@ -409,23 +417,23 @@ watch(() => props.directory, async (directory, _previous, onCleanup) => {
     if (cancelled) return;
     if (!loaded.length && !entries.folders.length) {
       try {
-        loaded = [await createCanvasFile(directory, "工作台1")];
+        loaded = [await createCanvasFile(directory, "工作台1", controller.signal)];
       } catch (err) {
         if (!axios.isAxiosError<{ data?: { code?: string } }>(err) || err.response?.status !== 409 || err.response.data.data?.code !== "EEXIST") throw err;
         // 同时打开工作区时，读取另一请求刚创建的默认工作台，不覆盖同名文件。
         entries = await listCanvases(directory, "", false, controller.signal);
         const refreshed = entries.canvases;
         // 工作台1.json 若被其他 JSON 占用，则使用下一个空闲名称，保留原文件。
-        loaded = refreshed.length ? refreshed : [await createCanvasFile(directory)];
+        loaded = refreshed.length ? refreshed : [await createCanvasFile(directory, undefined, controller.signal)];
       }
     }
     if (cancelled) return;
     folders.value = entries.folders;
     loadedDirectories.value = [""];
     canvases.value = loaded;
-    if (canvases.value[0]) await applyCanvas(canvases.value[0].id, directory);
+    if (canvases.value[0]) await applyCanvas(canvases.value[0].id, directory, controller.signal);
   } catch (err) {
-    if (!cancelled) {
+    if (!cancelled && !controller.signal.aborted) {
       loadError.value = errorMessage(err, "读取工作台失败");
       if (!props.initialCanvasId) ElMessage.error(loadError.value);
     }
@@ -508,15 +516,19 @@ async function applyCanvas(canvasId: string, directory: string, signal?: AbortSi
     checkCanvasDirectory(directory, signal);
     return;
   }
-  if (!nextCanvas.flow) {
-    const data = await useWorkspaceFiles(directory).readJson<Partial<NonNullable<Canvas["flow"]>> & { codaCanvas?: boolean; nextNodeSerial?: number; data?: { nextNodeSerial?: number } } | null>(nextCanvas.id);
+  if (!nextCanvas.flow || !canvasSnapshots?.get(directory, nextCanvas.id)) {
+    const snapshot = await useWorkspaceFiles(directory).readTextSnapshot(nextCanvas.id, { signal });
+    const data = JSON.parse(snapshot.text) as Partial<NonNullable<Canvas["flow"]>> & { codaCanvas?: boolean; nextNodeSerial?: number; data?: { nextNodeSerial?: number } } | null;
     checkCanvasDirectory(directory, signal);
     if (data?.codaCanvas !== true || !Array.isArray(data.nodes) || !Array.isArray(data.edges) || !data.viewport
       || ![data.viewport.x, data.viewport.y, data.viewport.zoom].every(Number.isFinite) || data.viewport.zoom <= 0) throw new Error("工作台文件格式无效");
-    // 旧工作台可能保存了临时导出进度，重新打开时任务已不存在。
-    for (const node of data.nodes) if (node.type === "remote-videoNode" && node.data) delete node.data.exportProgress;
-    const computedNextSerial = normalizeCanvasSerials(data.nodes as unknown as Record<string, unknown>[], data.data?.nextNodeSerial ?? data.nextNodeSerial);
-    nextCanvas.flow = { nodes: data.nodes, edges: data.edges, viewport: data.viewport, nextNodeSerial: computedNextSerial };
+    canvasSnapshots?.set(directory, nextCanvas.id, { revision: snapshot.revision, encoding: snapshot.encoding });
+    if (!nextCanvas.flow) {
+      // 旧工作台可能保存了临时导出进度，重新打开时任务已不存在。
+      for (const node of data.nodes) if (node.type === "remote-videoNode" && node.data) delete node.data.exportProgress;
+      const computedNextSerial = normalizeCanvasSerials(data.nodes as unknown as Record<string, unknown>[], data.data?.nextNodeSerial ?? data.nextNodeSerial);
+      nextCanvas.flow = { nodes: data.nodes, edges: data.edges, viewport: data.viewport, nextNodeSerial: computedNextSerial };
+    }
   }
   await props.flushSave();
   checkCanvasDirectory(directory, signal);
@@ -527,9 +539,17 @@ async function applyCanvas(canvasId: string, directory: string, signal?: AbortSi
   setNodes(nextCanvas.flow.nodes);
   // 命中宽度由工作台统一配置，不使用旧文件中的覆盖值。
   setEdges(nextCanvas.flow.edges.map(({ interactionWidth, ...edge }) => edge));
-  await setViewport(nextCanvas.flow.viewport);
-  await nextTick();
-  checkCanvasDirectory(directory);
+  try {
+    await setViewport(nextCanvas.flow.viewport);
+    await nextTick();
+    checkCanvasDirectory(directory, signal);
+  } catch (error) {
+    if (!boundCanvas.value) {
+      setNodes([]);
+      setEdges([]);
+    }
+    throw error;
+  }
   boundCanvas.value = nextCanvas;
   activeCanvasId.value = nextCanvas.id;
   signal?.throwIfAborted();
@@ -622,6 +642,9 @@ async function createCanvasFile(directory: string, name?: string, signal?: Abort
     const id = `${canvasName}.json`;
     try {
       await files.writeJson(id, { codaCanvas: true, ...flow, data: { nextNodeSerial: 1 } }, true);
+      const snapshot = await files.readTextSnapshot(id, { signal });
+      checkCanvasDirectory(directory, signal);
+      canvasSnapshots?.set(directory, id, { revision: snapshot.revision, encoding: snapshot.encoding });
       return { id, name: canvasName, flow };
     } catch (err) {
       if (name !== undefined || !axios.isAxiosError<{ data?: { code?: string } }>(err) || err.response?.status !== 409 || err.response.data.data?.code !== "EEXIST") throw err;
@@ -873,6 +896,7 @@ async function renameCanvasFile(id: string, name: string, directory: string, sig
     await useWorkspaceFiles(directory).rename(id, target);
     checkCanvasDirectory(directory);
     // 文件已改名时先更新保存路径，再响应取消，避免自动保存重新创建旧文件。
+    canvasSnapshots?.move(directory, id, target);
     if (activeCanvasId.value === id) activeCanvasId.value = target;
     if (newCanvasId.value === id) newCanvasId.value = target;
     if (editingId.value === id) editingId.value = target;
@@ -884,6 +908,7 @@ async function renameCanvasFile(id: string, name: string, directory: string, sig
 }
 
 function syncCanvasPath(previous: string, target: string) {
+  if (props.directory) canvasSnapshots?.move(props.directory, previous, target);
   if (activeCanvasId.value === previous) activeCanvasId.value = target;
   if (newCanvasId.value === previous) newCanvasId.value = target;
   if (editingId.value === previous) editingId.value = target;

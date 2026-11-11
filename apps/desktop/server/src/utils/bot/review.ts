@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
 import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices, requestedModelId, reviewToolCall, withModelId, type IntentCall } from "@coda/bot";
@@ -107,20 +108,22 @@ export function reviewTools(
       const review = reviewToolCall(tool.name, params, mode, {
         isReadOnlyAppOperation: u.mcpOperations.isReadOnlyAppOperation,
         workspace: getWorkspace?.(),
+        home: homedir(),
       });
       if (!review.allow && review.blocked) throw new Error(`「${tool.label || tool.name}」${review.reason}。不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。`);
       const key = review.allow ? "" : `${tool.name}\n${review.reason}`;
-      if (!review.allow && !allowedThisTurn.has(key)) {
+      if (!review.allow && (review.requireConfirmation || !allowedThisTurn.has(key))) {
         const call = { tool: tool.name, args: u.mcpOperations.redactSecrets(params), reason: review.reason };
-        const confirmed = mode === "auto" && intent && words.length > 0
+        const confirmed = !review.requireConfirmation && mode === "auto" && intent && words.length > 0
           && (namedByOwner(words, call) || await intent.judge(words, call, signal));
         if (!confirmed) {
           const action = `「${tool.label || tool.name}」${review.reason}`;
           if (!question) throw new Error(`${action}，需要主人授权。现在主人不在对话中，先在回复里说明要做什么，等主人在对话里让你做时再执行。`);
           const answer = await question.ask(id, {
-            title: "需要你授权", question: `${action}，允许执行吗？`, options: Object.values(permissionChoices), permission: true,
+            title: "需要你授权", question: `${action}，允许执行吗？`,
+            options: review.requireConfirmation ? [permissionChoices.allow, permissionChoices.deny] : Object.values(permissionChoices), permission: true,
           }, signal);
-          if (!answer.skipped && answer.answer === permissionChoices.allowTurn) allowedThisTurn.add(key);
+          if (!review.requireConfirmation && !answer.skipped && answer.answer === permissionChoices.allowTurn) allowedThisTurn.add(key);
           else if (answer.skipped || answer.answer !== permissionChoices.allow) {
             throw new Error("主人没有允许这次操作，已取消。不要换别的工具绕过，先问主人想怎么做。");
           }

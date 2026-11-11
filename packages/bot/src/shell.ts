@@ -178,10 +178,77 @@ const normalized = (command: string) => command.replace(/["'\\]/g, "");
 // 第二种读法只把后面紧跟路径字符的反斜杠换成 /，\; 与空格前的转义照旧去掉。
 const readings = (command: string) => [normalized(command), command.replace(/["']/g, "").replace(/\\+(?=[\w.*~$%{-])/g, "/").replace(/(?<=[a-z]:)\\+/gi, "/").replace(/\\/g, "")];
 
+const deletionCommands = new Set(["rm", "rmdir", "unlink", "shred", "srm", "trash", "rd", "del", "erase", "remove-item", "ri"]);
+const deletionSyntax = /\b(rm|rmdir|unlink|shred|srm|trash|rd|del|erase|remove-item|ri)(\.exe)?\b|\bfind\b[^;|\n]*\s-delete\b/i;
+const personalDirectories = /^(desktop|documents|downloads|pictures|music|videos|library|appdata)$/i;
+
+function cleanDeletionPath(path: string): string {
+  // Git Bash、WSL 与 Cygwin 的盘符挂载写法统一为 C:/，和宿主给出的主目录比较。
+  path = path.replaceAll("\\", "/").replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?=\/|$)/i, "$1:");
+  const parts: string[] = [];
+  for (const part of path.replaceAll("\\", "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
+    else parts.push(part);
+  }
+  return `${path.startsWith("/") ? "/" : ""}${parts.join("/")}`;
+}
+
+function protectedDeletionTarget(raw: string, home?: string): boolean {
+  // 只去掉末尾的通配段，不把 ~/project/*.tmp 当成删除整个主目录。
+  const path = cleanDeletionPath(raw).replace(/\/(?:\*|\*\.\*|\.[*?])$/, "").replace(/\/$/, "").toLowerCase();
+  if (!path || /^~[^/]*$/.test(path) || /^[a-z]:$/.test(path) || /^\/(?:mnt\/|cygdrive\/)?[a-z]$/.test(path)) return true;
+  if (/^\/(users|home)(?:\/[^/]+)?$/.test(path) || /^[a-z]:\/users(?:\/[^/]+)?$/.test(path)) return true;
+  const match = path.match(/^(?:~[^/]*|\/(?:users|home)\/[^/]+|[a-z]:\/users\/[^/]+)\/([^/]+)$/);
+  if (match && personalDirectories.test(match[1]!)) return true;
+  const actualHome = home && cleanDeletionPath(home).replace(/\/$/, "").toLowerCase();
+  return Boolean(actualHome && (path === actualHome || (path.startsWith(`${actualHome}/`) && personalDirectories.test(path.slice(actualHome.length + 1)))));
+}
+
+function deletionRisk(command: string, home?: string, workspace?: string): { blocked?: string; uncertain: boolean } {
+  // ACT: 词法检查是尽力拦截，不是 shell 沙箱；不求值任意变量或内联程序。目标看不准时所有模式都须逐次确认。
+  const text = readings(command)[1]!.replace(/\$(?:\{(?:HOME|USERPROFILE)\}|(?:HOME|USERPROFILE)\b|env:USERPROFILE\b)|%USERPROFILE%/gi, "~");
+  if (!deletionSyntax.test(text)) return { uncertain: false };
+  const segments = splitCommand(text);
+  if (!segments) return { uncertain: true };
+  let cwd = workspace ?? ".";
+  let uncertain = false;
+  for (const words of segments) {
+    const cd = words.findIndex(word => word.text === "cd" || word.text === "chdir");
+    if (cd >= 0) {
+      const destination = words[cd + 1]?.text ?? "~";
+      if (/^(?:\/|~|[a-z]:)/i.test(destination)) cwd = cleanDeletionPath(destination);
+      else if (!destination.startsWith("-") && /^(?:\/|~|[a-z]:)/i.test(cwd)) cwd = cleanDeletionPath(`${cwd}/${destination}`);
+      else { uncertain = true; cwd = "."; }
+    }
+    const index = words.findIndex(word => deletionCommands.has(word.text.replace(/^.*\//, "").replace(/\.exe$/i, "").toLowerCase()) || (word.text === "find" && words.some(item => item.text === "-delete")));
+    if (index < 0) continue;
+    const name = words[index]!.text.toLowerCase();
+    const targets = words.slice(index + 1).filter(word => !word.text.startsWith("-") && !/^\/[sqf]$/i.test(word.text));
+    if (!targets.length) uncertain = true;
+    for (const target of targets) {
+      const raw = target.text;
+      const absolute = /^(?:\/|~|[a-z]:)/i.test(raw);
+      const resolved = absolute ? raw : `${cwd}/${raw}`;
+      if (protectedDeletionTarget(resolved, home)) return { blocked: "会删除根目录、用户主目录或个人资料目录", uncertain: false };
+      if (/[\$`%{}]/.test(raw) || raw.startsWith("..") || raw === "." || target.glob) uncertain = true;
+    }
+    // find 表达式、命令包装与环境赋值不能作为已确定的删除目标自动通过。
+    if (name === "find" || index > 0 || words.some(word => word.text.includes("="))) uncertain = true;
+  }
+  return { uncertain };
+}
+
 // 所有模式都先过这一关：命中硬性禁止时返回 blocked，宿主直接拒绝，不提供授权。
-export function blockedShellCommand(command: string): string | undefined {
+export function blockedShellCommand(command: string, home?: string, workspace?: string): string | undefined {
   const texts = readings(command);
-  return hardline.find(([pattern]) => texts.some(text => pattern.test(text)))?.[1];
+  return hardline.find(([pattern]) => texts.some(text => pattern.test(text)))?.[1] ?? deletionRisk(command, home, workspace).blocked;
+}
+
+export function reviewShellDeletion(command: string, home?: string, workspace?: string): ShellReview {
+  return deletionRisk(command, home, workspace).uncertain
+    ? { allow: false, reason: "删除命令的目标无法静态确定，必须逐次明确授权" }
+    : { allow: true };
 }
 
 // 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。

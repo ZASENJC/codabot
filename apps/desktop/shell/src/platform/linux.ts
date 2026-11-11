@@ -1,5 +1,68 @@
 import { dlopen, FFIType } from "bun:ffi";
-import type { BrowserWindow } from "electrobun/main";
+import { homedir } from "node:os";
+import { isAbsolute, posix } from "node:path";
+import type { DesktopRuntime } from "@coda/contracts/desktop";
+import type { BrowserWindow, Updater } from "electrobun/main";
+import { resolveInstalledChannelRootForPlatform, type LocalUpdateInfo } from "../../../../../.hutch/devkit/api/sdks/main/core/Updater";
+import createMacArchiveVerifier from "../update/macArchive";
+
+const defaultLinuxUpdateInfo: LocalUpdateInfo = {
+  identifier: "local.coda.desktop",
+  channel: "stable",
+  version: "0.0.0",
+  hash: "0",
+  baseUrl: "",
+  name: "CodaBot",
+};
+
+// 官网当前只提供 Linux x64 安装包；其他架构转到发行页自行选择匹配包，不能误下 x64。
+export const linuxInstallerUrl = process.arch === "x64"
+  ? "https://codabot.app/download/linuxX64"
+  : "https://github.com/ZASENJC/codabot/releases";
+
+export function resolveLinuxAppDataDir(xdgDataHome = process.env.XDG_DATA_HOME, homeDirectory = homedir()) {
+  if (xdgDataHome && isAbsolute(xdgDataHome)) {
+    const normalized = posix.resolve(xdgDataHome);
+    if (normalized !== "/") return normalized;
+  }
+  return posix.join(homeDirectory, ".local", "share");
+}
+
+// SDK 要求可执行文件位于 <appData>/<identifier>/<channel>/app/bin/ 下；deb 等系统级安装位于 /opt/codaBot，无法原地更新。
+export function canLinuxUpdateInPlace(
+  infoOrExecutablePath: Partial<LocalUpdateInfo> | string = defaultLinuxUpdateInfo,
+  executablePath = process.execPath,
+  appDataRoot = resolveLinuxAppDataDir(),
+) {
+  const info: LocalUpdateInfo = typeof infoOrExecutablePath === "string"
+    ? defaultLinuxUpdateInfo
+    : { ...defaultLinuxUpdateInfo, ...infoOrExecutablePath };
+  const targetExecutablePath = typeof infoOrExecutablePath === "string" ? infoOrExecutablePath : executablePath;
+  try {
+    resolveInstalledChannelRootForPlatform(info, "linux", targetExecutablePath, appDataRoot);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createLinuxUpdater(
+  updater: typeof Updater,
+  info?: Partial<LocalUpdateInfo>,
+  executablePath = process.execPath,
+  appDataRoot = resolveLinuxAppDataDir(),
+): DesktopRuntime["updater"] {
+  if (canLinuxUpdateInPlace(info, executablePath, appDataRoot)) {
+    return { ...updater, verifyPrepared: createMacArchiveVerifier(updater) };
+  }
+  return {
+    getLocalInfo: () => updater.getLocalInfo(),
+    updateInfo: () => updater.updateInfo(),
+    checkForUpdate: () => updater.checkForUpdate(),
+    manualUpdate: true,
+    downloadUrl: linuxInstallerUrl,
+  };
+}
 
 export function configureLinuxMainWindow(mainWindow: BrowserWindow, minWidth: number, minHeight: number) {
   const ptr = mainWindow.ptr;

@@ -18,7 +18,13 @@
   - 不读写磁盘、不访问网络，也不导入任何 `apps/*` 模块。
   - 不直接维护 `~/.coda` 工作区、`cd-<uuid>` 专属目录、`bots.json` 登记文件、例行任务定时器或会话文件锁（由宿主 `apps/desktop/server/src/utils/bot` 负责）。
   - 不另建 Agent 运行时；会话执行由宿主复用内置 Agent 的 `run()` 并注入 `profile` 完成。
-  - 不允许宿主或插件放宽 `toolsForSender()` 的主人专属工具边界（`listProjects`、`openInHarness`、`workbench`、`listBots`、`readBotChat`、`messageBot`、`copyBotFile`、`routine`、`botPlugins`、`botPersona`、`bash`、`otherAgentMemory`、`listAppOperations`、`appOperation`）与 `reviewToolCall()` 的授权审查结论（权限模式只能由主人在页面上切换）。
+  - 不允许宿主或插件放宽 `toolsForSender()` 的发送者边界（只有主人能让 bot 用工具；QQ 等连接器里不是主人的发送者一个工具也拿不到，只能聊天）与 `reviewToolCall()` 的授权审查结论（权限模式只能由主人在页面上切换）。
+
+## 删除命令审查
+
+`reviewToolCall()` 在所有权限模式下先检查危险删除目标，宿主经 `ReviewToolOptions.home` 传入实际主目录。根目录、用户主目录及整批个人资料目录的直接删除会被拒绝；带未知变量、命令替换或复杂表达式、不能静态确定目标的删除返回 `requireConfirmation: true`，完全访问模式同样须逐次确认，不能用主人意图复核或“本轮都允许”跳过。宿主没有提问通道时拒绝执行。
+
+这是尽力进行的词法检查，不是操作系统沙箱，也不能证明任意脚本的安全性。正常工具文件访问仍由宿主执行路径授权。
 
 ## 常用命令
 

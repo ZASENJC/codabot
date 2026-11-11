@@ -9,6 +9,22 @@ codaHome="${CODA_BOT_HOME:-$HOME/.coda}"
 serverPort="${CODA_SERVER_PORT:-3000}"
 mobileLinkPort="${CODA_MOBILE_LINK_PORT:-43123}"
 novncPort="${CODA_NOVNC_PORT:-6080}"
+bindAddress="${CODA_BIND_ADDRESS:-127.0.0.1}"
+
+generateRandomPassword() {
+  local pwd=""
+  if command -v openssl >/dev/null 2>&1; then
+    pwd="$(openssl rand -base64 24 | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-16)"
+  fi
+  if [ "${#pwd}" -lt 12 ] && [ -r /dev/urandom ]; then
+    pwd="$(dd if=/dev/urandom bs=64 count=1 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-16)"
+  fi
+  if [ "${#pwd}" -lt 12 ]; then
+    echo "[错误] 无法生成随机 VNC 密码，请显式设置 CODA_VNC_PASSWORD。" >&2
+    exit 1
+  fi
+  printf '%s' "$pwd"
+}
 
 detectHostIps() {
   if command -v hostname >/dev/null 2>&1 && hostname -I >/dev/null 2>&1; then
@@ -70,12 +86,31 @@ runContainerInstall() {
     docker rm -f "$containerName" >/dev/null
   fi
 
+  if [ "$bindAddress" != "127.0.0.1" ] && [ "$bindAddress" != "localhost" ] && [ "$bindAddress" != "::1" ]; then
+    echo "========================================" >&2
+    echo "[安全警告] CODA_BIND_ADDRESS=${bindAddress} 已将 Web 界面（${serverPort}）$(if [ "$withDesktop" = "1" ]; then printf "与 noVNC 桌面（%s）" "$novncPort"; fi)暴露到非本机网卡！" >&2
+    echo "[安全警告] 3000 端口 Web 界面不含登录认证，6080 端口连接容器内桌面管理会话；请仅在严格受控的可信网络或带鉴权的反向代理后使用。" >&2
+    echo "========================================" >&2
+  fi
+
+  local vncPassword="${CODA_VNC_PASSWORD:-}"
+  local generatedVncPassword="0"
+  local vncPasswordFile="$dataRoot/data/vncPassword"
+  if [ "$withDesktop" = "1" ]; then
+    if [ -z "$vncPassword" ]; then
+      vncPassword="$(generateRandomPassword)"
+      generatedVncPassword="1"
+    fi
+    (umask 077 && printf '%s\n' "$vncPassword" > "$vncPasswordFile")
+    chmod 600 "$vncPasswordFile"
+  fi
+
   local portArgs=(
-    -p "${serverPort}:3000"
+    -p "${bindAddress}:${serverPort}:3000"
     -p "${mobileLinkPort}:43123"
   )
   if [ "$withDesktop" = "1" ]; then
-    portArgs+=(-p "${novncPort}:6080")
+    portArgs+=(-p "${bindAddress}:${novncPort}:6080")
   fi
 
   docker run -d \
@@ -87,7 +122,7 @@ runContainerInstall() {
     -e "CODA_REMOTE_SERVE=1" \
     -e "CODA_HOST_ADDRESS=${hostAddress}" \
     -e "CODA_MOBILE_LINK_PUBLIC_URL=${CODA_MOBILE_LINK_PUBLIC_URL:-}" \
-    -e "CODA_VNC_PASSWORD=${CODA_VNC_PASSWORD:-}" \
+    -e "CODA_VNC_PASSWORD=${vncPassword}" \
     -v "$dataRoot/data:/app/data" \
     -v "$codaHome:/root/.coda" \
     "$imageTag" >/dev/null
@@ -96,15 +131,24 @@ runContainerInstall() {
   printPairInfo || true
 
   local primaryIp="${hostAddress%%,*}"
+  local webHost="$bindAddress"
+  if [ "$webHost" = "0.0.0.0" ] || [ "$webHost" = "::" ]; then
+    webHost="$primaryIp"
+  fi
   echo ""
   echo "持久化目录："
   echo "  应用数据与工作区: $dataRoot/data"
   echo "  Coda 专属工作区:  $codaHome"
   echo "访问入口："
-  echo "  Web 界面:         http://${primaryIp}:${serverPort}"
-  echo "  设备互联端口:     http://${primaryIp}:${mobileLinkPort}"
+  echo "  Web 界面:         http://${webHost}:${serverPort}"
+  echo "  设备互联端口:     https://${primaryIp}:${mobileLinkPort}"
   if [ "$withDesktop" = "1" ]; then
-    echo "  容器桌面(noVNC):  http://${primaryIp}:${novncPort}/vnc.html?autoconnect=true&resize=scale"
+    echo "  容器桌面(noVNC):  http://${webHost}:${novncPort}/vnc.html?autoconnect=true&resize=scale"
+    if [ "$generatedVncPassword" = "1" ]; then
+      echo "  noVNC 初始密码:   ${vncPassword}（只打印一次，已保存至 $vncPasswordFile，权限 0600）"
+    else
+      echo "  noVNC 密码文件:   $vncPasswordFile（权限 0600）"
+    fi
   fi
   echo "常用管理命令："
   echo "  重新生成配对码:   $0 pair [可选公网HTTPS地址]"
@@ -157,6 +201,9 @@ case "$cmd" in
     ;;
   status)
     docker ps -f "name=^/${containerName}$"
+    if [ -f "$dataRoot/data/vncPassword" ]; then
+      echo "noVNC 密码文件: $dataRoot/data/vncPassword（权限 0600，可执行 cat \"$dataRoot/data/vncPassword\" 查看）"
+    fi
     ;;
   stop)
     docker stop "$containerName"

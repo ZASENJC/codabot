@@ -162,7 +162,8 @@ async function resolveEffectiveConfig(
   const stored = await loadStoredCredentials(dataDirectory);
   const appId = rawConfig.appId.trim() || stored?.appId || "";
   const appSecret = rawConfig.appSecret.trim() || (stored && (!rawConfig.appId.trim() || stored.appId === rawConfig.appId.trim()) ? stored.appSecret : "") || "";
-  const ownerOpenid = rawConfig.ownerOpenid.trim() || stored?.ownerOpenid || "";
+  // 配置里已经绑定了机器人（有 appId）时主人以配置为准：清空即撤销，不再从备份凭据补回旧主人；配置为空（如重装后）才整体用备份恢复。
+  const ownerOpenid = rawConfig.ownerOpenid.trim() || (rawConfig.appId.trim() ? "" : stored?.ownerOpenid ?? "");
   return {
     ...rawConfig,
     appId,
@@ -273,6 +274,11 @@ const plugin: ToolPlugin = {
       }
       if (!context.config.appSecret || !context.config.appId) {
         await context.saveConfig(saved);
+      }
+      // 设置里清空或改了主人 OpenID 后，备份凭据里的主人跟着改，重装后不会补回已撤销的主人。
+      const stored = await loadStoredCredentials(context.dataDirectory);
+      if (stored && stored.appId === saved.appId && (stored.ownerOpenid ?? "") !== saved.ownerOpenid) {
+        await saveStoredCredentials(context.dataDirectory, { appId: saved.appId, appSecret: saved.appSecret, ownerOpenid: saved.ownerOpenid });
       }
       const manager = managerFor(saved);
       manager.ensureStarted();

@@ -43,7 +43,15 @@ export function createCloudObjects(env = process.env) {
     if (!Number.isSafeInteger(size) || size < 0) throw new Error("S3 对象大小无效");
     return { size };
   }
-  function read(key: string) { return file(key).bytes(); }
+  async function read(key: string, signal?: AbortSignal) {
+    if (!signal) return file(key).bytes();
+    signal.throwIfAborted();
+    const response = await fetch(presign(key), { redirect: "error", signal });
+    if (!response.ok) throw Object.assign(new Error("S3 对象读取失败"), { status: response.status });
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    signal.throwIfAborted();
+    return bytes;
+  }
   function presign(key: string) {
     return file(key).presign({ method: "GET", expiresIn: cloudAssetLimits.signedUrlSeconds });
   }

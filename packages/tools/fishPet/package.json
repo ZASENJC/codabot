@@ -11,7 +11,7 @@
   "dependencies": {
     "element-plus": "^2.13.6",
     "vue": "^3.5.32",
-    "zod": "^4.6.2"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@coda/tools-scaffold": "workspace:*"

@@ -26,7 +26,7 @@ function invoke(command: FfmpegCommand, call: FfmpegCall, extra: unknown[] = [])
   return Reflect.apply((command as unknown as Record<string, (...args: unknown[]) => unknown>)[call.method]!, command, [...args, ...extra]);
 }
 
-/** 浏览器只传链式调用数据，执行及显式路径检查仍使用原生工作区工厂。 */
+/** 浏览器只传链式调用数据，执行与最终参数校验统一使用工作区工厂。 */
 export async function executeRemoteFfmpeg(
   factory: FfmpegFactory,
   request: BrowserFfmpegRequest,

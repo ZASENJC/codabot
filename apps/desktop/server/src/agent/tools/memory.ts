@@ -11,6 +11,7 @@ export type MemoryContext = {
   writer: string;
   speaker: string;
   source?: string;
+  allowPinned?: boolean;
   read: Partial<Record<MemoryScope, string[]>>;
   write: Partial<Record<MemoryScope, string>>;
   labels: Record<string, string>;
@@ -82,6 +83,7 @@ export function createMemoryTool(context: MemoryContext = workContext): ToolDefi
       }
       const write = { writer: context.writer, speaker: context.speaker, source: context.source };
       if (args.action === "add") {
+        if (context.allowPinned === false && args.pinned) throw new Error("这一轮来自受限设备，不能新增置顶记忆");
         const scope = args.scope && context.write[args.scope];
         if (!scope) throw new Error(`这一轮只能写这些作用域：${canWrite}`);
         if (!args.content) throw new Error("add 需要提供 content");

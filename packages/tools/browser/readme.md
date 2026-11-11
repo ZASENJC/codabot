@@ -37,11 +37,15 @@
 | 字段 (`field`) | 控件类型 (`type`) | 标题 (`title`) | 默认值 (`value`) | 校验与说明 |
 | --- | --- | --- | --- | --- |
 | `executablePath` | `input` | `浏览器程序路径` | `""` | 可选字符串，留空自动查找本机安装的 Chrome 或 Edge 可执行文件 |
+| `allowPrivateNetwork` | `switch` | `允许访问局域网与本机地址` | `false` | 布尔值；默认对导航与子请求均拦截本机、局域网、保留网段与云元数据地址，开启后允许访问受信任的局域网页面 |
 
 ## 运行环境与边界
 
 - 仅在桌面后端运行，调用宿主注入的 `context.browser.execute`；需本机安装 Chrome 或 Edge。
 - 每个对话使用独立临时浏览器配置目录，不读取个人浏览器的登录资料；在操作执行期间停止对话会关闭当前浏览器会话，应用退出时清理启动的浏览器进程。
+- 页面请求拦截器对导航、iframe、`fetch`、XHR、图片、脚本和样式请求逐次校验，默认拒绝 IPv4/IPv6（含映射地址与非十进制写法）的私网、回环、链路本地、CGNAT、保留地址，以及 `localhost`、`*.local`、`*.internal`、`metadata.google.internal` 等内网与元数据主机名。重定向请求经过同一校验。分类和 DNS 预检统一复用 `@coda/server-kit/net`，超时 3 秒、成功结果缓存 10 秒。
+- 仅域名 DNS 结果允许 `198.18.0.0/15`（可与公网地址混合）；字面 Fake-IP 即使开启 `allowPrivateNetwork` 仍拒绝。预检与浏览器连接之间仍存在 DNS rebinding 窗口；Fake-IP 背后的实际目标由代理决定，代理直连规则仍可能到达内网。
+- 页面按页绕过 ServiceWorker，但这不禁止 Worker 自身发起网络请求。Puppeteer 页级请求拦截不保证覆盖 WebSocket、Worker/SharedWorker 独立目标、新弹窗首段请求及浏览器预连接；不能视为完整网络沙箱。
 - 启动时移除常见自动化开关并清理主文档 User-Agent 中的 `HeadlessChrome`，但不等同完全隐身或操作系统沙箱；SharedWorker、ServiceWorker 或新弹窗首段请求仍可能暴露无头特征，遇到登录或验证码可在预览画面中手动接管。
 
 ## 构建与开发

@@ -1867,8 +1867,14 @@ export default {
             lastAccountCheckAt = Date.now();
             await checkAndSyncAccountIfNeeded(targetSite);
           }
-          if (typeof input?.sessionId === "string" && input.sessionId.trim()) {
-            await subscribeSession(input.sessionId.trim());
+          if (typeof input?.sessionId === "string") {
+            const targetSessionId = input.sessionId.trim();
+            if (targetSessionId) {
+              await subscribeSession(targetSessionId);
+            } else if (activeSessionFollow) {
+              sendMuxFrame({ type: "cancel", streamId: activeSessionFollow.streamId });
+              activeSessionFollow = null;
+            }
           }
           return buildStateSnapshot();
         }
@@ -2039,9 +2045,27 @@ export default {
             ? input.reasoningEffort.trim()
             : undefined;
           let sessionId = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
+          const workspaceId = typeof input?.workspaceId === "string" && input.workspaceId.trim() ? input.workspaceId.trim() : undefined;
+          const cwd = !workspaceId && typeof input?.cwd === "string" && input.cwd.trim() ? validateExecutable(input.cwd) : undefined;
+          if (sessionId && (workspaceId || cwd)) {
+            const targetWs = workspaceId ? workspaceList.find(w => w.workspaceId === workspaceId) : undefined;
+            if (workspaceId && !targetWs) {
+              throw Object.assign(new Error("所选项目文件夹不存在，请重新选择项目"), { status: 409 });
+            }
+            const ownerWs = workspaceList.find(w => w.sessionIds.includes(sessionId));
+            const sum = sessionSummaries.get(sessionId);
+            const currentFollow = activeSessionFollow;
+            const followedCwd = currentFollow && currentFollow.sessionId === sessionId ? currentFollow.header?.cwd : undefined;
+            const sessionCwd = followedCwd || sum?.cwd;
+            const expectedPath = targetWs?.path ?? cwd;
+            const belongs = targetWs
+              ? (ownerWs ? ownerWs.workspaceId === targetWs.workspaceId : Boolean(sessionCwd && sessionCwd === targetWs.path))
+              : (!ownerWs || ownerWs.path === expectedPath) && (!sessionCwd || sessionCwd === expectedPath);
+            if (!belongs) {
+              throw Object.assign(new Error("当前对话不属于所选项目，请新建对话或切换回原项目"), { status: 409 });
+            }
+          }
           if (!sessionId) {
-            const workspaceId = typeof input?.workspaceId === "string" && input.workspaceId.trim() ? input.workspaceId.trim() : undefined;
-            const cwd = !workspaceId && typeof input?.cwd === "string" && input.cwd.trim() ? validateExecutable(input.cwd) : undefined;
             const created = await dshRpc<{ sessionId: string }>("session/create", {
               request: {
                 ...(workspaceId ? { workspaceId } : {}),
@@ -2052,6 +2076,16 @@ export default {
             const ws = workspaceId ? workspaceList.find(w => w.workspaceId === workspaceId) : undefined;
             if (ws && !ws.sessionIds.includes(sessionId)) {
               ws.sessionIds = [sessionId, ...ws.sessionIds];
+            }
+            if (!sessionSummaries.has(sessionId)) {
+              sessionSummaries.set(sessionId, {
+                sessionId,
+                title: text.slice(0, 48) || "新对话",
+                updatedAt: Date.now(),
+                running: true,
+                blank: false,
+                cwd: ws?.path ?? cwd ?? homedir(),
+              });
             }
           }
           await subscribeSession(sessionId);

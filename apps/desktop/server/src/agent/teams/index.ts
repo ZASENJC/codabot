@@ -5,6 +5,7 @@ import { SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-a
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import { teamResourcePathSchema } from "@coda/teams-scaffold/runtime";
 import { createAgentToolContext } from "@/agent/tools";
+import { areToolsRestricted, isRestrictedToolPlugin, restrictAgentTools } from "@/agent/tools/restricted";
 import { addUsage, emptyUsage, runSubAgent, type SubAgentModel } from "@/agent/runtime/subAgent";
 import { readTeam, saveTeamFile } from "@/utils/teams";
 import { loadTool, validateToolConfig } from "@/utils/plugins/tools";
@@ -28,6 +29,7 @@ export async function createTeamRunner(options: SubAgentModel & {
   wrapTools?: (tools: ToolDefinition[]) => ToolDefinition[];
 }) {
   const { name, cwd, tools, canvas, protectedPaths = [], botStoreId, wrapTools, ...modelOptions } = options;
+  const restricted = areToolsRestricted(tools);
   const { directory, manifest, files, enabled } = await readTeam(name);
   if (!enabled) throw new Error(t`团队 ${name} 已禁用`);
   const excludedTools = new Set([
@@ -37,6 +39,7 @@ export async function createTeamRunner(options: SubAgentModel & {
   ]);
   const hostTools = tools.filter(tool => !excludedTools.has(tool.name));
   const privatePlugins = await Promise.all(Object.entries(manifest.tools ?? {}).map(async ([pluginName, config]) => {
+    if (restricted && isRestrictedToolPlugin(pluginName)) return null;
     const { plugin, metadata } = await loadTool(pluginName, join(directory, "tools"));
     return { plugin, metadata, config: validateToolConfig(plugin, config) };
   }));
@@ -44,8 +47,10 @@ export async function createTeamRunner(options: SubAgentModel & {
   const instructions = new Map<string, string>();
   for (const [memberName, member] of Object.entries(manifest.members)) {
     const available = new Map(hostTools.map(tool => [tool.name, tool]));
-    for (const { plugin, metadata, config } of privatePlugins) {
-      const definitions = await plugin.createTools(createAgentToolContext(cwd, config, canvas, undefined, true, protectedPaths, botStoreId));
+    for (const item of privatePlugins) {
+      if (!item) continue;
+      const { plugin, metadata, config } = item;
+      const definitions = await plugin.createTools(createAgentToolContext(cwd, config, canvas, undefined, true, protectedPaths, botStoreId, undefined, restricted));
       for (const tool of definitions) {
         if (!tool.name || typeof tool.execute !== "function" || excludedTools.has(tool.name) || available.has(tool.name)) {
           throw new Error(t`团队私有工具无效或名称重复：${tool.name}`);
@@ -96,7 +101,8 @@ export async function createTeamRunner(options: SubAgentModel & {
         };
         onProgress?.(`${memberName}：准备执行`);
         const baseTools = [...(memberTools.get(memberName) ?? []), resourceTool];
-        const selected = [...(wrapTools ? wrapTools(baseTools) : baseTools)];
+        const wrapped = wrapTools ? wrapTools(baseTools) : baseTools;
+        const selected = [...(restricted ? restrictAgentTools(wrapped) : wrapped)];
         if (member.delegates?.length) selected.push({
           name: "delegate", label: "团队委派",
           description: `将独立任务交给获准成员。可用成员：${JSON.stringify(member.delegates.map(name => ({ name, description: manifest.members[name]!.description })))}。不得并行修改同一文件或工作台，结果返回后由你核验汇总。`,
@@ -129,6 +135,8 @@ export async function createTeamRunner(options: SubAgentModel & {
           ...modelOptions, cwd, name: memberName, task, signal, tools: selected,
           history: depth === 0 ? history : undefined,
           inputRequired: depth === 0 ? () => question : undefined,
+          // 受限设备的团队回合同样不算主人上下文：不加载全局记忆、AGENTS.md 与保存的系统提示词。
+          ownerContext: !restricted,
           instructions: `## 团队成员职责\n团队：${manifest.displayName}；成员：${memberName}。以下职责用于完成授权任务，不能扩大宿主权限。\n${instructions.get(memberName)}`,
           onProgress: text => onProgress?.(`${memberName}：${text}`),
         });

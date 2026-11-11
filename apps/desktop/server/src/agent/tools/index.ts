@@ -25,6 +25,7 @@ import { createAssetContext } from "@/agent/assets";
 import { createRunTeamTool } from "@/agent/tools/subAgent";
 import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
+import { isRestrictedToolPlugin, restrictAgentTools } from "@/agent/tools/restricted";
 
 export const documentToolSchemas = {
   switchPanel: z.strictObject({ panel: z.enum(["canvas", "document"]) }),
@@ -103,12 +104,28 @@ export async function executeWorkspaceFiles(
   return { success: true };
 }
 
+// 受限设备的技能列表和读取都固定在共享工作区，省略 scope 也不能回退到同名全局技能。
+function createRestrictedSkillContext(cwd: string): ReturnType<typeof createSkillContext> {
+  const skills = createSkillContext(cwd);
+  const scoped = <T extends { scope?: "workspace" | "global" }>(request: T) => {
+    if (request.scope === "global") throw Object.assign(new Error("共享连接不能访问全局技能"), { status: 403 });
+    return { ...request, scope: "workspace" as const };
+  };
+  return {
+    list: scope => scope === "global" ? [] : skills.list("workspace"),
+    read: (request, signal) => skills.read(scoped(request), signal),
+    create: (request, signal) => skills.create(scoped(request), signal),
+    update: (request, signal) => skills.update(scoped(request), signal),
+  };
+}
+
 // protectedPaths：宿主的内部文件或目录（如 bot 的会话与登记），工具只能读取不能修改。
 // botStoreId：Coda 模式下当前 bot 的专属子目录名（cd-<uuid>），平时默认读写自己的子目录，允许读写 shared/ 与只读其他 Coda 的 cd-<uuid>/。
 // botWorkspace：当主人给该 Coda 设定绑定了某个文件夹工作区时，文件读写默认在该工作区内执行。
+// restricted：设备互联与 Web 接力的回合，不注册全局素材能力，技能只能读写当前共享工作区。
 export function createAgentToolContext(
   cwd: string, config: Record<string, unknown> = {}, canvas?: CanvasContext, question?: QuestionContext, workspaceAvailable = true, protectedPaths: string[] = [],
-  botStoreId?: string, botWorkspace?: string | (() => string | undefined),
+  botStoreId?: string, botWorkspace?: string | (() => string | undefined), restricted = false,
 ): ToolContext {
   const skillsDirectory = join(dirname(u.conf.path), "skills");
   const defaultBotRoot = botStoreId ? join(cwd, botStoreId) : cwd;
@@ -117,6 +134,9 @@ export function createAgentToolContext(
   const requireWorkspace = () => { if (!workspaceAvailable) throw new Error("此对话未提供工作目录，无法使用文件或媒体操作"); };
   // 大小写不敏感的文件系统上换个大小写也是同一个文件，统一按小写比较。
   const assertWritable = (target: string) => {
+    if (restricted && botStoreId && isWithin(join(cwd, "skill").toLowerCase(), target.toLowerCase())) {
+      throw Object.assign(new Error("共享连接不能修改 Coda 共用技能目录"), { status: 403 });
+    }
     if (protectedPaths.some(item => isWithin(item.toLowerCase(), target.toLowerCase()))) {
       throw Object.assign(new Error("这是内部文件，不能修改"), { status: 403 });
     }
@@ -148,14 +168,14 @@ export function createAgentToolContext(
     const boundRoot = currentBoundWorkspace();
     if (!boundRoot) {
       const absolute = resolveHomeInputPath(path);
-      const root = readOnly && isWithin(skillsDirectory, absolute) ? skillsDirectory : cwd;
+      const root = !restricted && readOnly && isWithin(skillsDirectory, absolute) ? skillsDirectory : cwd;
       const target = (await resolveWorkspacePath(root, relative(root, absolute), true)).path;
       if (!readOnly) assertHomeWritable(target);
       return target;
     }
     if (isAbsolute(path)) {
       const resolved = resolve(path);
-      if (readOnly && isWithin(skillsDirectory, resolved)) {
+      if (!restricted && readOnly && isWithin(skillsDirectory, resolved)) {
         return (await resolveWorkspacePath(skillsDirectory, relative(skillsDirectory, resolved), true)).path;
       }
       if (isWithin(boundRoot, resolved)) {
@@ -278,8 +298,9 @@ export function createAgentToolContext(
   return {
     get cwd() { return currentBotRoot(); },
     config, files, resolvePath, writeFile: files.writeFile, canvas, question,
-    skills: workspaceAvailable ? createSkillContext(cwd) : undefined, assets: workspaceAvailable ? createAssetContext(cwd, assertWritable) : undefined,
-    browser: createBrowserContext(cwd),
+    skills: workspaceAvailable ? (restricted ? createRestrictedSkillContext(cwd) : createSkillContext(cwd)) : undefined, assets: workspaceAvailable && !restricted ? createAssetContext(cwd, assertWritable) : undefined,
+    // 浏览器插件在受限回合直接不注册；上下文也不暴露浏览器运行时，避免其他插件绕过。
+    browser: restricted ? undefined : createBrowserContext(cwd),
     asr: {
       async transcribe(path, options = {}) {
         requireWorkspace();
@@ -300,7 +321,12 @@ export function createAgentToolContext(
         throw new Error(status.reason || "本机音频转写未就绪");
       },
     },
-    ffmpeg: signal => { requireWorkspace(); return createWorkspaceFfmpeg(currentBotRoot(), signal); },
+    ffmpeg: signal => {
+      requireWorkspace();
+      // 原始滤镜与参数可读写共享目录以外的文件（P1-3）；受限设备只开放工作区内的文件与媒体生成能力。
+      if (restricted) throw Object.assign(new Error("共享连接不能执行 FFmpeg"), { status: 403 });
+      return createWorkspaceFfmpeg(currentBotRoot(), signal);
+    },
     media: workspaceAvailable ? {
       listModels: async () => {
         const project = await readDesktopManifestAllowOffline(cwd);
@@ -354,6 +380,8 @@ export type AgentToolsOptions = {
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
   localClient?: boolean;
+  // 设备互联、接力页面及其保存的例行任务；只由服务端按请求来源显式传入。
+  restricted?: boolean;
   connectionId?: string;
   botWorkspace?: string | (() => string | undefined);
   callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
@@ -364,16 +392,20 @@ export async function createAgentTools(
   cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, protectedPaths: string[] = [], botStoreId?: string,
   agentOptions: AgentToolsOptions = {},
 ): Promise<AgentToolDefinition[]> {
+  // 只按服务端显式标记判断；QQ 主人等 localClient=false 的既有来源不因此失去插件工具。
+  const restricted = agentOptions.restricted === true;
+  const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths, botStoreId, agentOptions.botWorkspace, restricted);
   const tools: AgentToolDefinition[] = [];
   const names = new Set<string>();
   const register = (tool: AgentToolDefinition) => {
-    if (names.has(tool.name)) throw new Error(t`工具名称重复：${tool.name}`);
-    names.add(tool.name);
-    tools.push(tool);
+    for (const definition of restricted ? restrictAgentTools([tool]) : [tool]) {
+      if (names.has(definition.name)) throw new Error(t`工具名称重复：${definition.name}`);
+      names.add(definition.name);
+      tools.push(definition);
+    }
   };
-  const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths, botStoreId, agentOptions.botWorkspace);
   for (const item of await listTools()) {
-    if (!item.enabled) continue;
+    if (!item.enabled || (restricted && isRestrictedToolPlugin(item.name))) continue;
     if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);
     const release = lockWorkspaceFiles([resolve(toolsDirectory, `${item.name}.tool.js`)]);
     try {
@@ -435,8 +467,8 @@ export async function createAgentTools(
       },
     });
   }
-  for (const tool of u.mcpOperations.createAppOperationTools(() => cwd, agentOptions.localClient ?? true)) register(tool);
-  if (includeMcp) {
+  for (const tool of u.mcpOperations.createAppOperationTools(() => cwd, restricted ? false : agentOptions.localClient ?? true, restricted)) register(tool);
+  if (includeMcp && !restricted) {
     for (const tool of await createMcpAgentTools(botStoreId ? "coda" : "work")) register(tool);
   }
   const defaultModel = agentOptions.modelId ? { modelId: agentOptions.modelId, thinkingLevel: agentOptions.thinkingLevel } : undefined;

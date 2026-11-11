@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { assertDeviceBotFile } from "@/lib/restrictedDevice";
 import { z } from "zod";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import { validateFields } from "@/lib/middleware";
@@ -28,26 +29,53 @@ const inputSchema = z.object({
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
   const options = inputSchema.parse(req.body);
+  const restricted = u.mobileLink.isMobileLinkRequest(req);
+  // 页面始终用 botFile 作为会话标识；受限设备在服务端映射到独立设备线程，响应里的 file 仍是 botFile。
+  const botFile = options.sessionFile;
   const cwd = await u.bot.botHome();
+  if (restricted && options.directTo) throw Object.assign(new Error("共享连接不能单独传话"), { status: 403 });
   if (options.stop) {
-    const { path } = await u.workspaceFile.resolveWorkspacePath(cwd, `.agent/sessions/${options.sessionFile}`);
-    await u.agent.getActiveAgentSession(path)?.abort();
+    const sessionName = restricted ? u.bot.restrictedThreadName(botFile) : botFile;
+    // 设备线程可能尚未创建；允许缺失父目录，停止不写文件。
+    const { path } = await u.workspaceFile.resolveWorkspacePath(cwd, `.agent/sessions/${sessionName}`, true);
+    const active = u.agent.getActiveAgentSession(path);
+    // 受限设备只能停止自己发起的回合，不能中断电脑本机正在执行的高权限对话。
+    if (restricted && active && !active.restricted) throw Object.assign(new Error("共享连接不能停止本机正在进行的对话"), { status: 403 });
+    await active?.abort();
     res.json({ code: 200, data: null });
     return;
   }
   if (!options.modelId) throw Object.assign(new Error("请先选择模型"), { status: 400 });
+  // 附件与媒体引用会进入模型上下文；受限设备不能借这些路径读取 Coda 的会话、登记、清单与共用技能。
+  if (restricted) {
+    const assertSharedFile = async (path: string) => {
+      const target = await u.workspaceFile.resolveWorkspacePath(cwd, path);
+      assertDeviceBotFile(cwd, target.path);
+    };
+    for (const attachment of options.attachments ?? []) await assertSharedFile(attachment.path);
+    for (const mention of options.mentions ?? []) {
+      const url = mention.value && typeof mention.value === "object" ? (mention.value as { url?: unknown }).url : undefined;
+      if (typeof url === "string") await assertSharedFile(url);
+    }
+  }
+  const threadFile = restricted ? await u.bot.ensureRestrictedThread(cwd, botFile) : undefined;
   const modelId = options.modelId;
   getAgentModelConfiguration("newApi", modelId);
   res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
   res.flushHeaders();
+  // 受限设备的活跃会话在 devices/ 下，事件跟踪必须用内部路径；对外的 session 事件仍只带 botFile。
+  let trackFile = threadFile ?? botFile;
   const send = (event: AgentEvent) => {
     if (event.type === "error") event = { ...event, message: translateMessage(event.message) };
-    if (event.type === "session") options.sessionFile = event.file;
-    u.agent.trackAgentEvent(cwd, options.sessionFile, event);
+    if (event.type === "session") {
+      options.sessionFile = event.file;
+      if (!threadFile) trackFile = event.file;
+    }
+    u.agent.trackAgentEvent(cwd, trackFile, event);
     if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`);
   };
   const controller = new AbortController();
-  const questions = u.question.createQuestionContext(cwd, send, () => controller.abort());
+  const questions = u.question.createQuestionContext(cwd, send, () => controller.abort(), restricted);
   const workbench = u.bot.createWorkbenchBridge(send);
   const heartbeat = setInterval(() => {
     if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write("\n");
@@ -62,20 +90,20 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     if (options.directTo) {
       if (options.attachments?.length || options.mentions?.length || options.append || options.resendFrom) throw Object.assign(new Error("单独传话只能发文字"), { status: 400 });
       const { directTo, thinkingLevel, prompt } = options;
-      const { bot: group, bots } = await u.bot.findBot(cwd, options.sessionFile);
+      const { bot: group, bots } = await u.bot.findBot(cwd, botFile);
       const member = bots.find(item => item.file === directTo);
       if (!member) throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
       await u.bot.runDirectTalk({
         home: cwd, group, member, content: prompt, modelId, signal: controller.signal,
-        runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, { resolveDirectory, modelId, thinkingLevel, localClient, depth: 1, intent: prompt, signal }, onEvent),
+        runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, { resolveDirectory, modelId, thinkingLevel, localClient, restricted, depth: 1, intent: prompt, signal }, onEvent),
       }, send);
     } else {
-      const profile = options.append ? undefined : await u.bot.createBotProfile(cwd, options.sessionFile, {
+      const profile = options.append ? undefined : await u.bot.createBotProfile(cwd, botFile, {
         resolveDirectory, modelId, thinkingLevel: options.thinkingLevel, question: questions.context,
-        workbench: workbench.bridge, intent: options.prompt, localClient,
+        workbench: workbench.bridge, intent: options.prompt, localClient, restricted,
       });
       await u.agent.run({
-        ...options, modelId, profile, providerId: "newApi", cwd, localClient, question: questions.context, signal: controller.signal, onCancel: close,
+        ...options, sessionFile: threadFile ?? botFile, modelId, profile, providerId: "newApi", cwd, localClient, restricted, question: questions.context, signal: controller.signal, onCancel: close,
       }, send);
     }
     send({ type: "done", cancelled: controller.signal.aborted || undefined });
