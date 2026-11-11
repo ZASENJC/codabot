@@ -9,6 +9,7 @@ html:root {
   --uiBgSurface: #FFFFFF;
   --uiBgNode: #FFFFFF;
   --uiBgElevated: #FFFFFF;
+  --uiBgFixedWhite: #FFFFFF;
   --uiFillSubtle: rgba(24, 24, 27, 0.035);
   --uiFillDefault: rgba(24, 24, 27, 0.06);
   --uiFillStrong: rgba(24, 24, 27, 0.09);
@@ -269,6 +270,7 @@ html.dark {
   --uiBgSurface: #161618;
   --uiBgNode: #1E1E21;
   --uiBgElevated: #1E1E21;
+  --uiBgFixedWhite: #FFFFFF;
   --uiFillSubtle: rgba(255, 255, 255, 0.05);
   --uiFillDefault: rgba(255, 255, 255, 0.08);
   --uiFillStrong: rgba(255, 255, 255, 0.12);
