@@ -56,9 +56,6 @@ export function getToolLifecycleSignal(name: string): AbortSignal {
 }
 
 export async function assertToolActive(name: string, expectedSignal: AbortSignal, displayName = name) {
-  if (expectedSignal.aborted) {
-    throw new Error(t`工具「${displayName}」已禁用或卸载`);
-  }
   const [toolFile, disabledMarker] = await Promise.all([
     lstat(resolve(toolsDirectory, `${name}.tool.js`)).catch((err: NodeJS.ErrnoException) => {
       if (err.code === "ENOENT") return null;
@@ -71,6 +68,9 @@ export async function assertToolActive(name: string, expectedSignal: AbortSignal
   ]);
   if (!toolFile?.isFile() || disabledMarker) {
     throw new Error(t`工具「${displayName}」已禁用或卸载`);
+  }
+  if (expectedSignal.aborted) {
+    throw new Error(t`工具「${displayName}」已重新加载（配置、版本或启用状态有变化），本条消息内无法继续调用，新设置从下一条消息起生效，无需重新启用`);
   }
 }
 
