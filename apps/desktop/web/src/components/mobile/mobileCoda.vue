@@ -1,13 +1,16 @@
 <template>
   <main class="mobileCoda">
-    <section class="conversationList mobilePage" :inert="screen !== 'list'" aria-label="Coda 会话">
+    <section class="conversationList mobilePage" :class="{ isCovered: screen !== 'list' }" :inert="screen !== 'list'" aria-label="Coda 会话">
       <header class="mobileHeader listHeader">
         <button class="mobileIconButton profileButton" :class="{ isSignedIn: account.signedIn }" type="button" :aria-label="account.signedIn ? `设置（已登录 ${accountName}）` : '设置'" @click="navigate('settings', undefined)">
           <span v-if="account.signedIn" class="profileInitial">{{ accountInitial }}</span>
           <icon-user v-else :size="23" />
         </button>
         <span class="headerSpacer" />
-        <button class="mobileIconButton" type="button" aria-label="新建 Coda" @click="openCreate"><icon-plus :size="26" /></button>
+        <div class="headerActions">
+          <button class="mobileIconButton" type="button" aria-label="创作图片、视频与音乐" :disabled="!directory" @click="navigate('studio', undefined)"><icon-sparkles :size="24" /></button>
+          <button class="mobileIconButton" type="button" aria-label="新建 Coda" @click="openCreate"><icon-plus :size="26" /></button>
+        </div>
       </header>
       <div class="listScroll" :aria-busy="loading">
         <div v-if="mobileConnection.mode === 'local' && onlineAccountDevices.length" class="syncBanner" role="region" aria-label="同账号在线电脑">
@@ -47,7 +50,7 @@
 
     <!-- 与桌面复用同一个聊天实例；返回列表、查看详情和设置不取消正在接收的回复。 -->
     <transition name="mobilePageSlide">
-      <section v-show="chatVisible" class="mobileChatPage mobilePage" :inert="screen !== 'chat'" aria-label="聊天">
+      <section v-show="chatVisible" class="mobileChatPage mobilePage" :class="{ isCovered: screen !== 'chat' }" :inert="screen !== 'chat'" aria-label="聊天">
         <header class="mobileHeader chatHeader">
           <button class="mobileIconButton" type="button" aria-label="返回会话列表" @click="goBack"><icon-chevron-left :size="26" /></button>
           <button v-if="currentBot" class="chatIdentity" type="button" @click="navigate('detail', currentBot.file)"><botAvatar :file="currentBot.file" :members="currentBot.members" :mood="botMood(currentBot)" :size="28" /><strong>{{ currentBot.name }}</strong></button>
@@ -76,6 +79,7 @@
         </div>
       </section>
       <mobileSettings v-else-if="screen === 'settings'" key="settings" class="mobilePage overlayPage" :panel="settingsPanel" @back="goBack" @openPanel="openSettingsPanel" @connect="connectVisible = true" />
+      <mobileStudio v-else-if="screen === 'studio' && directory" key="studio" class="mobilePage overlayPage" :directory="directory" @back="goBack" />
       <section v-else-if="screen === 'create'" key="create" class="mobileCreate mobilePage overlayPage" aria-label="新建 Coda">
         <header class="mobileHeader"><button class="mobileIconButton" type="button" aria-label="取消新建" :disabled="creating" @click="goBack"><icon-chevron-left :size="26" /></button><h1>新建 Coda</h1><span class="headerSpacer" /></header>
         <form class="createForm" @submit.prevent="create">
@@ -107,7 +111,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconFolder, IconPencil, IconPlus, IconSearch, IconShieldCheck, IconTrash, IconUser } from "@tabler/icons-vue";
+import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconFolder, IconPencil, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
 import { ensureAiModelsLoaded, refreshAiModels, settings } from "@/stores/settings";
@@ -125,10 +129,11 @@ import mobileSettings from "./mobileSettings.vue";
 
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const botDetailBody = defineAsyncComponent(() => import("@/components/bot/botDetailBody.vue"));
+const mobileStudio = defineAsyncComponent(() => import("./mobileStudio.vue"));
 const route = useRoute();
 const router = useRouter();
-type Screen = "list" | "chat" | "detail" | "settings" | "create";
-const screen = computed<Screen>(() => ["chat", "detail", "settings", "create"].includes(String(route.query.view)) ? route.query.view as Screen : "list");
+type Screen = "list" | "chat" | "detail" | "settings" | "create" | "studio";
+const screen = computed<Screen>(() => ["chat", "detail", "settings", "create", "studio"].includes(String(route.query.view)) ? route.query.view as Screen : "list");
 const settingsPanel = computed(() => typeof route.query.panel === "string" ? route.query.panel : undefined);
 const directory = ref<string>();
 provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
@@ -384,6 +389,26 @@ onBeforeUnmount(() => {
     min-height: 0;
   }
 
+  // 原生页面栈的层次：新页面从右侧盖上来时，下层页面同步向左退约四分之一；返回时跟随上层的退出时长与曲线回位。只动 transform。
+  .conversationList, .mobileChatPage {
+    transition: transform var(--uiDurationFast) var(--uiEaseExit);
+
+    &.isCovered { transform: translate3d(-24%, 0, 0); transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
+  }
+
+  // 界面控件长按不选中文字、不弹系统菜单，像原生控件；消息正文与输入框仍可选择和编辑。
+  button, .mobileHeader, .listFooter, .groupHeading, .botAvatar {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .listScroll, .detailScroll, .botChat .messageList, .createForm {
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    &::-webkit-scrollbar { display: none; }
+  }
+
   .mobileChatPage {
     position: absolute;
     inset: 0;
@@ -419,6 +444,7 @@ onBeforeUnmount(() => {
     flex-shrink: 0; min-height: 76px; padding: max(var(--uiSpace12), env(safe-area-inset-top)) var(--uiSpace16) var(--uiSpace12);
     h1 { margin: 0; font-size: var(--uiFontTitle); font-weight: 600; }
     .headerSpacer { width: 44px; height: 44px; }
+    .headerActions { display: flex; gap: var(--uiSpace12); }
   }
   .mobileIconButton {
     display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;

@@ -26,6 +26,11 @@ const inputSchema = z.object({
   directTo: u.bot.botFileSchema.optional(),
 });
 
+// 后台生成：页面断开（切到后台、锁屏、刷新、网络切换）只停止推送，回复照常跑完，页面回来后读取会话续上；只有主人点停止才中止。
+// 停止可能早于会话登记（还在准备人设与工具），所以按会话记下本轮的取消函数，停止时一并调用。
+// ACT: 取消函数只在当前 Server 进程内有效，多进程部署需共享通道。
+const pendingCancels = new Map<string, Set<() => void>>();
+
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
   const options = inputSchema.parse(req.body);
@@ -41,6 +46,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     const active = u.agent.getActiveAgentSession(path);
     // 受限设备只能停止自己发起的回合，不能中断电脑本机正在执行的高权限对话。
     if (restricted && active && !active.restricted) throw Object.assign(new Error("共享连接不能停止本机正在进行的对话"), { status: 403 });
+    for (const cancel of pendingCancels.get(sessionName) ?? []) cancel();
     await active?.abort();
     res.json({ code: 200, data: null });
     return;
@@ -80,10 +86,15 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const heartbeat = setInterval(() => {
     if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write("\n");
   }, 20000);
-  const close = () => { clearInterval(heartbeat); questions.dispose(); workbench.dispose(); controller.abort(); };
-  res.once("close", close);
-  req.once("aborted", close);
-  req.socket.once("close", close);
+  // 断开后不再有页面执行工作台调用，立即结束等待；提问卡保留在会话里，主人回到对话后照常回答。
+  const detach = () => { clearInterval(heartbeat); workbench.dispose(); };
+  const cancel = () => { detach(); questions.dispose(); controller.abort(); };
+  const sessionFile = threadFile ?? botFile;
+  const cancels = pendingCancels.get(sessionFile) ?? new Set<() => void>();
+  pendingCancels.set(sessionFile, cancels.add(cancel));
+  res.once("close", detach);
+  req.once("aborted", detach);
+  req.socket.once("close", detach);
   const resolveDirectory = (directory: string) => u.workspace.resolveWorkspace(req, directory);
   const localClient = u.workspace.isLocalWorkspaceRequest(req);
   try {
@@ -103,7 +114,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
         workbench: workbench.bridge, intent: options.prompt, localClient, restricted,
       });
       await u.agent.run({
-        ...options, sessionFile: threadFile ?? botFile, modelId, profile, providerId: "newApi", cwd, localClient, restricted, question: questions.context, signal: controller.signal, onCancel: close,
+        ...options, sessionFile: threadFile ?? botFile, modelId, profile, providerId: "newApi", cwd, localClient, restricted, question: questions.context, signal: controller.signal, onCancel: cancel,
       }, send);
     }
     send({ type: "done", cancelled: controller.signal.aborted || undefined });
@@ -112,9 +123,11 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       : { type: "error", message: error instanceof Error ? translateError(error) : translateMessage("Coda 运行失败") });
   } finally {
     clearInterval(heartbeat);
-    res.off("close", close);
-    req.off("aborted", close);
-    req.socket.off("close", close);
+    cancels.delete(cancel);
+    if (!cancels.size && pendingCancels.get(sessionFile) === cancels) pendingCancels.delete(sessionFile);
+    res.off("close", detach);
+    req.off("aborted", detach);
+    req.socket.off("close", detach);
     questions.dispose();
     workbench.dispose();
     res.end();
