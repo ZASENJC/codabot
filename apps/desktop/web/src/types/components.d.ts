@@ -30,6 +30,7 @@ declare module 'vue' {
     BotToolLine: typeof import('./../components/bot/botToolLine.vue')['default']
     BrandLogo: typeof import('./../components/brandLogo.vue')['default']
     CanvasShortcuts: typeof import('./../components/settings/panels/general/canvasShortcuts.vue')['default']
+    ChatImage: typeof import('./../components/bot/chatImage.vue')['default']
     ContextUsage: typeof import('./../components/agent/conversation/contextUsage.vue')['default']
     Conversation: typeof import('./../components/agent/conversation.vue')['default']
     Developer: typeof import('./../components/settings/panels/developer/index.vue')['default']

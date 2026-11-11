@@ -13,7 +13,7 @@
       :controls="markdownControls"
       :linkOptions="{ safetyCheck: false }"
       :cdnOptions="cdnOptions"
-      :components="markdownOverlays"
+      :components="markdownComponents"
       :nodeRenderers="nodeRenderers"
       :postnormalize="resolveImageReferences"
       :parseMarkdownIntoBlocks="splitMarkdownBlocks"
@@ -34,6 +34,7 @@ import "vue-stream-markdown/theme.css";
 import markdownOverlays from "./markdownOverlays";
 import markdownImage from "./markdownImage.vue";
 import workspaceMedia from "./workspaceMedia.vue";
+import chatImage from "./bot/chatImage.vue";
 import { useAgentScope } from "@/components/agent/scope";
 import { fileDataset, openDialogFile, parseMarkdownLink, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import { markdownLocale } from "@/lib/i18n";
@@ -48,6 +49,7 @@ const { content, streaming = false, codeOptions, directory, workspace, storeId }
   storeId?: string;
 }>();
 const scope = useAgentScope();
+const markdownComponents = scope.kind === "bot" ? { ...markdownOverlays, Image: chatImage } : markdownOverlays;
 const effectiveDirectory = computed(() => directory ?? scope.directory());
 const effectiveWorkspace = computed(() => workspace ?? scope.workspace?.());
 const effectiveStoreId = computed(() => storeId ?? scope.storeId?.());
