@@ -473,7 +473,7 @@ onBeforeUnmount(finishClose);
   .chatImageClose {
     position: absolute;
     z-index: 2;
-    top: max(16px, calc(env(safe-area-inset-top) + 8px));
+    top: max(16px, calc(max(var(--windowInsetTop), env(safe-area-inset-top)) + 8px));
     right: max(16px, calc(env(safe-area-inset-right) + 8px));
     display: grid;
     width: 40px;

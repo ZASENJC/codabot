@@ -1,6 +1,6 @@
 <template>
   <main ref="root" class="botMode" tabindex="-1" aria-label="Coda" :style="{ '--detailWidth': `${detailWidth}px` }">
-    <div v-if="isMacWindow" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
     <section ref="stage" class="botStage">
       <template v-if="directory">
         <botCreate v-if="showCreate" @created="selectCreated" @cancel="creating = false" />
@@ -89,7 +89,7 @@ import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, 
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
-import { isMacWindow } from "@/lib/platform";
+import { hasInsetTitlebar } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/pages/home/relayDialog.vue";

@@ -1,6 +1,6 @@
 <template>
   <main class="modulePage" :class="{ embedded: !!embeddedName }">
-    <div v-if="isMacWindow" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
     <div v-if="isDshModule" class="dshPage" :class="{ sidebarCollapsed }">
       <div
         v-if="!sidebarCollapsed"
@@ -866,7 +866,7 @@ import {
   IconUser,
   IconX,
 } from "@tabler/icons-vue";
-import { isMacWindow } from "@/lib/platform";
+import { hasInsetTitlebar } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
 import { readAccount, selectedSite, selectSite, type DesktopAccount } from "@/lib/cloudClient";

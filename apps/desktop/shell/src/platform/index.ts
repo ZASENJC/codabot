@@ -1,9 +1,31 @@
+import { resolve } from "node:path";
 import type { BrowserWindow, Rectangle } from "electrobun/main";
 import { configureDarwinMainWindow, configureDarwinOverlayWindow, handleDarwinTitlebarDoubleClick } from "./darwin";
 import { canLinuxUpdateInPlace, configureLinuxMainWindow, createLinuxUpdater, linuxInstallerUrl, resolveLinuxAppDataDir, restoreLinuxInstallRegistration } from "./linux";
-import { configureWin32MainWindow } from "./win32";
+import { configureWin32MainWindow, handleWin32WindowMessage, restoreWin32InstallRegistration } from "./win32";
 
 export { canLinuxUpdateInPlace, createLinuxUpdater, linuxInstallerUrl, resolveLinuxAppDataDir, restoreLinuxInstallRegistration };
+
+// macOS 与 Windows 隐藏原生标题栏与标题文字：macOS 内嵌左上角红黄绿，Windows 保留原生边框与阴影并由页面右上角渲染窗口控制按钮。
+export function resolveMainWindowTitleBarStyle(): "hiddenInset" | undefined {
+  return process.platform === "darwin" || process.platform === "win32" ? "hiddenInset" : undefined;
+}
+
+export async function restoreInstallRegistration(installDirectory: string, resourcesFolder: string, viewsFolder: string) {
+  if (process.platform === "win32") {
+    try {
+      await restoreWin32InstallRegistration(installDirectory, resourcesFolder);
+    } catch (error) {
+      console.error("恢复桌面安装注册信息失败：", error);
+    }
+  } else if (process.platform === "linux") {
+    try {
+      await restoreLinuxInstallRegistration(resolve(resourcesFolder, "../bin/launcher"), resolve(viewsFolder, "../tray/trayIcon.png"));
+    } catch (error) {
+      console.error("注册 Linux 桌面协议失败：", error);
+    }
+  }
+}
 
 export const mainWindowMinWidth = 680;
 export const mainWindowMinHeight = 500;
@@ -32,7 +54,7 @@ export function configureMainWindow(mainWindow: BrowserWindow, resourcesFolder: 
   if (process.platform === "darwin") {
     configureDarwinMainWindow(mainWindow, resourcesFolder, minWidth, minHeight);
   } else if (process.platform === "win32") {
-    configureWin32MainWindow(mainWindow, minWidth, minHeight);
+    configureWin32MainWindow(mainWindow, resourcesFolder, minWidth, minHeight);
   } else if (process.platform === "linux") {
     configureLinuxMainWindow(mainWindow, minWidth, minHeight);
   }
@@ -64,6 +86,9 @@ export function handleMainWindowHostMessage(mainWindow: BrowserWindow, resources
   if (typeof payload === "string") {
     try { payload = JSON.parse(payload); }
     catch { return false; }
+  }
+  if (process.platform === "win32") {
+    return handleWin32WindowMessage(mainWindow, payload);
   }
   if (
     process.platform === "darwin" &&

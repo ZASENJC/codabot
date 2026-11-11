@@ -14,6 +14,7 @@ const nsisDir = resolve("build/desktop/nsis");
 const artifactDir = resolve(desktopConfig.build.artifactFolder);
 const outputFile = join(artifactDir, `coda-${desktopConfig.app.version}-Setup.exe`);
 const installerDir = resolve("apps/desktop/shell/installer");
+const appIcon = resolve("apps/desktop/shell/assets/icon.ico");
 const makensis = process.env.NSIS_PATH ?? "C:/Program Files (x86)/NSIS/makensis.exe";
 const csc = join(process.env.WINDIR!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
 const webViewDir = join(nsisDir, "webview2");
@@ -35,8 +36,8 @@ if (!initializeInstallBuild.success) throw new AggregateError(initializeInstallB
 
 const { default: prepareWebviewSdk } = await import("./webviewSdk");
 await prepareWebviewSdk(projectDir);
-await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:${webViewCore} /out:${join(webViewDir, "checkWebView2.exe")} ${join(installerDir, "checkWebView2.cs")}`;
-await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /out:${runningChecker} ${join(installerDir, "checkRunning.cs")}`;
+await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /win32icon:${appIcon} /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:${webViewCore} /out:${join(webViewDir, "checkWebView2.exe")} ${join(installerDir, "checkWebView2.cs")}`;
+await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /win32icon:${appIcon} /out:${runningChecker} ${join(installerDir, "checkRunning.cs")}`;
 const quotePowerShell = (value: string) => `'${value.replaceAll("'", "''")}'`;
 // ACT: 每次打包刷新微软引导器，验签通过后才替换旧文件，避免长期沿用旧版组件。
 // ACT: 官方短链不可达时，可显式传入它当前重定向的微软 CDN 地址；不关闭 TLS 或复用旧缓存。
@@ -87,7 +88,7 @@ try {
   // ACT: NSIS 仅打包原始 tar，安装时释放应用并保留它作为增量更新基线。
   const archive = await file(join(artifactDir, manifest.artifact.file)).arrayBuffer();
   await write(tarFile, Bun.zstdDecompressSync(archive));
-  await $`${makensis} /INPUTCHARSET UTF8 /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
+  await $`${makensis} /INPUTCHARSET UTF8 /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
     desktopConfig.app.version
   } /DappIdentifier=${desktopConfig.app.identifier} /DappTar=${tarFile} /DappHash=${manifest.hash} /DoutputFile=${outputFile} /DinitializeInstallScript=${initializeInstallScript} ${join(installerDir, "installer.nsi")}`;
   console.log(`NSIS 安装包：${outputFile}`);

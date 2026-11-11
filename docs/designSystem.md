@@ -260,6 +260,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | Element Plus 托管 | 2000 起递增 | 菜单、弹出层、提示、对话框；`ElConfigProvider` `zIndex=2000` |
 | `--uiZPopover` | 2050 | 自绘、需压过 Element Plus 对话框的弹出层（D24） |
 | `--uiZNotification` | 2100 | 自绘的通知与顶层提示（D24） |
+| `--uiZWindowControls` | 2200 | Windows 融合标题栏的右上角窗口控制按钮与上沿缩放热区 |
 
 组件代码里不手写 100 以上的值，需要时用上面的 token。
 
