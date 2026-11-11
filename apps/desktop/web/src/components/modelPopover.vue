@@ -903,7 +903,7 @@ onBeforeUnmount(() => {
 
 .mobileModelSheetFade-leave-to {
   opacity: 0;
-  .mobileModelSplitPanel { transform: translate3d(100%, 0, 0); }
+  .mobileModelSplitPanel { transform: translate3d(0, 100%, 0); }
 }
 
 @media (prefers-reduced-motion: reduce) {

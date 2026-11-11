@@ -102,6 +102,7 @@ declare module 'vue' {
     MessageInput: typeof import('./../components/agent/conversation/messageInput.vue')['default']
     MessageList: typeof import('./../components/agent/conversation/messageList.vue')['default']
     MessageMarkdown: typeof import('./../components/messageMarkdown.vue')['default']
+    MobileAbout: typeof import('./../components/mobile/mobileAbout.vue')['default']
     MobileCoda: typeof import('./../components/mobile/mobileCoda.vue')['default']
     MobileConnect: typeof import('./../components/mobileConnect.vue')['default']
     MobileSettings: typeof import('./../components/mobile/mobileSettings.vue')['default']

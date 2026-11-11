@@ -41,7 +41,7 @@
         @pointerup="endDrag"
         @pointercancel="endDrag"
         @pointerleave="endDrag"
-        @click.self="!dragged && closePreview()"
+        @click.self="closeFromStage"
         @touchstart="onTouchStart"
         @touchmove="onTouchMove"
         @touchend="onTouchEnd"
@@ -86,6 +86,7 @@ import { ElMessage } from "element-plus";
 import { IconDownload, IconFlipHorizontal, IconFlipVertical, IconRotate2, IconRotateClockwise2, IconX, IconZoomIn, IconZoomOut } from "@tabler/icons-vue";
 import { useControls, useZoom, type ControlsConfig } from "vue-stream-markdown";
 import { isMobile } from "@/lib/platform";
+import { haptic } from "@/lib/haptics";
 import { narrowScreen } from "@/lib/viewport";
 
 defineOptions({ inheritAttrs: false });
@@ -200,6 +201,13 @@ function closePreview() {
 
 function onStageTransitionEnd(event: TransitionEvent) {
   if (closing.value && event.propertyName === "transform") finishClose();
+}
+
+// 点图片外的空白处关闭预览；拖动松手不算点按。
+function closeFromStage() {
+  if (dragged) return;
+  haptic("tap");
+  closePreview();
 }
 
 function onNativeClose() {
@@ -390,9 +398,10 @@ onBeforeUnmount(finishClose);
   .chatImageBackdrop {
     position: absolute;
     inset: 0;
+    // 大图背后压暗并模糊：遮罩之外再降低亮度，看清图片本身。
     background: var(--uiScrimStrong);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(24px) saturate(120%) brightness(0.6);
+    backdrop-filter: blur(24px) saturate(120%) brightness(0.6);
     transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
   }
 
@@ -504,9 +513,11 @@ onBeforeUnmount(finishClose);
   }
 
   &.isClosing {
-    .chatImageStage { opacity: 0; transform: translate3d(100%, 0, 0); }
-    .chatImageClose { opacity: 0; transform: translate3d(100vw, 0, 0); }
-    .chatImageControls { opacity: 0; transform: translate3d(calc(-50% + 100vw), 0, 0); }
+    // 浮窗统一向下退出；退出用 Exit 曲线先慢后快，遮罩逐渐变亮，不会在开头一下子从暗跳到亮。
+    .chatImageBackdrop, .chatImageStage, .chatImageClose, .chatImageControls { transition-timing-function: var(--uiEaseExit); }
+    .chatImageStage { opacity: 0; transform: translate3d(0, 100%, 0); }
+    .chatImageClose { opacity: 0; transform: translate3d(0, 100vh, 0); }
+    .chatImageControls { opacity: 0; transform: translate3d(-50%, 100vh, 0); }
   }
 }
 
@@ -523,8 +534,8 @@ onBeforeUnmount(finishClose);
 
 @media (prefers-reduced-transparency: reduce) {
   .chatImagePreview .chatImageBackdrop {
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 </style>

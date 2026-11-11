@@ -16,6 +16,7 @@ import { registerDesktopProtocol } from "@/lib/desktopProtocol";
 import { registerDownloads } from "@/lib/saveFile";
 import { isMobile, isDesktop, isRemoteConnection, isCloudRelay, isMacWindow, isWindowsWindow, hasInsetTitlebar } from "@/lib/platform";
 import "@/lib/mobile";
+import "@/lib/haptics";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
 import { registerAnonymousData } from "@/lib/anonymousData";
 import { registerFeedback } from "@/lib/feedback";

@@ -13,16 +13,19 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.text.method.ScrollingMovementMethod
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -72,6 +75,7 @@ class mobileActivity : Activity() {
   private var systemMissing = ""
   private var darkSystemBars = false
   private var backCallback: OnBackInvokedCallback? = null
+  private var lastHapticAt = 0L
 
   private val browserTimeout = Runnable {
     val suffix = if (systemMissing.isEmpty()) "" else "\n系统 WebView 缺少：$systemMissing"
@@ -185,6 +189,13 @@ class mobileActivity : Activity() {
         isHorizontalScrollBarEnabled = false
       }
       webView = view
+      // 页面经 window.codaNative.haptic(kind) 请求触感反馈。子框架也能调用，所以只接受白名单、不返回任何信息并在原生侧限频。
+      view.addJavascriptInterface(object {
+        @JavascriptInterface
+        fun haptic(kind: String) {
+          mainHandler.post { performHaptic(kind) }
+        }
+      }, "codaNative")
       CookieManager.getInstance().apply {
         setAcceptCookie(true)
         setAcceptThirdPartyCookies(view, true)
@@ -700,9 +711,30 @@ class mobileActivity : Activity() {
       return
     }
     view.evaluateJavascript("Boolean(typeof window.codaHandleBack==='function'&&window.codaHandleBack())") { value ->
-      if (value == "true") return@evaluateJavascript
-      if (view.canGoBack()) view.goBack() else finish()
+      if (value == "true") {
+        performHaptic("back")
+        return@evaluateJavascript
+      }
+      if (view.canGoBack()) {
+        performHaptic("back")
+        view.goBack()
+      } else finish()
     }
+  }
+
+  // 走系统触感反馈，遵循“触摸反馈”开关，不需要 VIBRATE 权限。
+  private fun performHaptic(kind: String) {
+    val view = webView ?: return
+    val constant = when (kind) {
+      "tap" -> HapticFeedbackConstants.KEYBOARD_TAP
+      "back" -> HapticFeedbackConstants.VIRTUAL_KEY
+      "long" -> HapticFeedbackConstants.LONG_PRESS
+      else -> return
+    }
+    val now = SystemClock.uptimeMillis()
+    if (now - lastHapticAt < 40) return
+    lastHapticAt = now
+    view.performHapticFeedback(constant)
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {

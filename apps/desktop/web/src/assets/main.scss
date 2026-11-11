@@ -1134,6 +1134,8 @@ textarea {
 
 /* 14. 移动端对话框改为底部弹层（上沿圆角 lg 18，带拖拽条 4×36） */
 @media (max-width: 640px) {
+  // 手机上的 Element Plus 淡入淡出（MessageBox 遮罩、下拉与提示等）不用线性曲线。
+  html:root { --el-transition-fade-linear: opacity var(--uiDurationBase) var(--uiEaseStandard); }
   .el-input, .el-select, .el-button { --el-component-size: 40px; --el-component-size-small: 40px; }
   .el-input__wrapper, .el-select__wrapper { min-height: 40px; }
   .el-input__inner, .el-textarea__inner { font-size: max(16px, var(--uiFontBody)); }
@@ -1213,17 +1215,20 @@ textarea {
   .dialog-fade-leave-to {
     opacity: 0;
     .el-dialog:not(.is-fullscreen) {
-      transform: translate3d(100%, 0, 0) !important;
+      transform: translate3d(0, 100%, 0) !important;
     }
   }
 
+  // 底部弹层从下方进入、向下退出（从哪来就到哪去）；Element Plus 默认的下落动画与线性淡入一并替换。
+  .fade-in-linear-enter-active:has(.el-overlay-message-box),
   .fade-in-linear-leave-active:has(.el-overlay-message-box) {
     transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
     .el-overlay-message-box { animation: none; }
     .el-message-box { transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
   }
 
-  .fade-in-linear-leave-to .el-message-box { transform: translate3d(100%, 0, 0); }
+  .fade-in-linear-enter-from .el-message-box,
+  .fade-in-linear-leave-to .el-message-box { transform: translate3d(0, 100%, 0); }
 
   // 确认、删除和输入框由 MessageBox 创建，也使用同一底部弹层；Element Plus 的同级规则在本文件之后加载，多加 :root 压过它的 16px 内边距与 inset: 0。
   :root .el-overlay.is-message-box .el-overlay-message-box {

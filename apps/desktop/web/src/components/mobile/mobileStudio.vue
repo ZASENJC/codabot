@@ -2,13 +2,16 @@
   <section ref="studioRoot" class="mobileStudio" aria-label="创作">
     <header class="mobileHeader">
       <button class="mobileIconButton" type="button" aria-label="返回会话列表" @click="emit('back')"><icon-chevron-left :size="26" /></button>
-      <h1>创作</h1>
-      <span class="headerSpacer" />
+      <button class="sessionTitle" type="button" aria-haspopup="dialog" :disabled="!sessions" :aria-label="`当前创作会话：${activeSession?.name ?? '创作'}，点击切换或管理会话`" @click="sessionsVisible = true">
+        <strong>{{ activeSession?.name ?? "创作" }}</strong><icon-chevron-down :size="18" aria-hidden="true" />
+      </button>
+      <button class="mobileIconButton" type="button" aria-label="新建创作会话" :disabled="!sessions || sessionLocked" :aria-busy="sessionSaving" @click="createSession"><icon-plus :size="26" /></button>
     </header>
-    <div ref="timeline" class="studioScroll" :aria-busy="loading">
-      <p v-if="error || storageError" class="mobileError" role="alert">{{ error || storageError }}<el-button text :disabled="loading || sending || !!querying" @click="load">重新查询</el-button></p>
-      <transition-group tag="ol" name="studioArrive" class="studioTimeline" aria-live="polite">
-        <li v-for="item in items" :key="item.requestId" class="studioEntry" :data-state="item.state">
+    <div ref="timeline" class="studioScroll" :aria-busy="loading" @scroll.passive="onTimelineScroll">
+      <p v-if="error || storageError || sessionError" class="mobileError" role="alert">{{ error || storageError || sessionError }}<el-button text :disabled="loading || sending || !!querying || sessionSaving" @click="load">重新查询</el-button></p>
+      <!-- 打开或切换会话时一次铺好，不逐条播放到达动画；之后新提交的任务才有到达动画。 -->
+      <transition-group tag="ol" :name="arrive ? 'studioArrive' : 'studioStill'" class="studioTimeline" aria-live="polite">
+        <li v-for="item in visibleItems" :key="item.requestId" class="studioEntry" :data-state="item.state">
           <p class="studioPrompt">{{ item.prompt }}</p>
           <div class="studioResult">
             <p v-if="!item.assets.length" class="studioStatus" :role="item.state === 'failed' || item.state === 'unknown' ? 'alert' : 'status'">{{ item.message || stateText[item.state] }}</p>
@@ -43,14 +46,34 @@
         </el-button>
       </div>
     </form>
+
+    <el-dialog v-model="sessionsVisible" class="studioSessionsDialog" width="420px" appendToBody>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge"><icon-stack2 aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">创作会话</span>
+      </template>
+      <ul class="sessionList" aria-label="全部创作会话">
+        <li v-for="session in sortedSessions" :key="session.id" class="sessionItem">
+          <button type="button" class="sessionPick" :aria-current="session.id === sessions?.activeId" :disabled="sessionLocked" @click="selectSession(session.id)">
+            <span class="sessionText"><strong>{{ session.name }}</strong><small>{{ session.entries.length }} 条 · {{ timeLabel(session.updatedAt) }}</small></span>
+            <icon-check v-if="session.id === sessions?.activeId" :size="20" aria-hidden="true" />
+          </button>
+          <button type="button" class="sessionAction" :aria-label="`重命名「${session.name}」`" :disabled="sessionLocked" @click="renameSession(session)"><icon-pencil :size="20" /></button>
+          <button type="button" class="sessionAction isDanger" :aria-label="`删除「${session.name}」`" :disabled="sessionLocked" @click="removeSession(session)"><icon-trash :size="20" /></button>
+        </li>
+      </ul>
+      <template #footer>
+        <el-button type="primary" :disabled="sessionLocked" :loading="sessionSaving" :aria-busy="sessionSaving" @click="createSession">新建会话</el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import axios from "axios";
-import { ElMessage, type ElSelect } from "element-plus";
-import { IconArrowUp, IconChevronLeft, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
+import { ElMessage, ElMessageBox, type ElSelect } from "element-plus";
+import { IconArrowUp, IconCheck, IconChevronDown, IconChevronLeft, IconMovie, IconMusic, IconPencil, IconPhoto, IconPlus, IconStack2, IconTrash } from "@tabler/icons-vue";
 import { musicInputSchema } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import workspaceMedia from "@/components/workspaceMedia.vue";
@@ -58,19 +81,22 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { TextSnapshot } from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
 import { mobileConnection, refreshMobileConnection } from "@/lib/mobile";
+import {
+  isTerminal, newSession, nextSessionName, updateStudioSessions,
+  type GeneratedMedia, type StudioEntry, type StudioSessions, type StudioState as State,
+} from "./studioSessions";
 
 // 手机「创作」：在 Coda 工作区（~/.coda，directory 为其绝对路径）提交图片、视频、音乐异步任务，结果写入 assets/generated/。
 // 任务在实际执行的设备上运行：手机本机由前台服务保活，连接电脑时在电脑上运行；提交后离开本页或切到后台都不影响生成。
-const { directory } = defineProps<{ directory: string }>();
+// 生成记录按创作会话分组（studioSessions.ts）；每次生成都是独立请求，不继承上下文，只沿用上次选择的类型与模型。
+const { directory, focusTask } = defineProps<{ directory: string; focusTask?: string }>();
 const emit = defineEmits<{ back: [] }>();
 
 type Mode = "image" | "video" | "music";
-type State = "submitting" | "queued" | "running" | "succeeded" | "failed" | "cancelled" | "unknown";
-type GeneratedMedia = { path: string; mimeType: string; mediaType: "image" | "video" | "audio" };
 type TaskResult = { code: number; data: unknown; message: string };
 type MediaModel = { modelId: string; label: string; type: "image" | "video" | "audio"; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean } };
 type TaskRecord = { requestId: string; state: State; kind?: "music"; mediaType: string; prompt?: string; result?: TaskResult; createdAt: number };
-type Item = { requestId: string; music: boolean; prompt: string; state: State; createdAt: number; message?: string; assets: GeneratedMedia[] };
+type Item = StudioEntry;
 type MusicInput = { op: "generate"; modelId: string; mode: "simple"; prompt: string }
   | { op: "generate"; modelId: string; mode: "custom"; title: string; style: string; instrumental: true };
 type Submission = { requestId: string; state: "submitting" | "queued" | "running" | "unknown"; mode: Mode; modelId: string; prompt: string; input?: MusicInput; createdAt: number };
@@ -86,8 +112,15 @@ const placeholders: Record<Mode, string> = { image: "描述要生成的图片", 
 const headers = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
 const journalPath = "shared/mobileStudioRequests.json";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// ACT: 首次建立会话时最多迁入 5000 条历史任务；更多时需改为分批导入。
+const maxHistory = 5000;
 
 const items = ref<Item[]>([]);
+const sessions = shallowRef<StudioSessions>();
+const sessionsVisible = ref(false);
+const sessionSaving = ref(false);
+const sessionError = ref("");
+const arrive = ref(false);
 const models = ref<MediaModel[]>([]);
 const mode = ref<Mode>("image");
 const modelId = ref("");
@@ -103,7 +136,17 @@ const studioRoot = ref<HTMLElement>();
 const modelSelect = ref<InstanceType<typeof ElSelect>>();
 const timeline = ref<HTMLElement>();
 const input = ref<HTMLTextAreaElement>();
-const unresolved = computed(() => items.value.some(item => item.state === "unknown" || item.state === "submitting"));
+const activeSession = computed(() => sessions.value?.sessions.find(session => session.id === sessions.value!.activeId));
+const sortedSessions = computed(() => [...(sessions.value?.sessions ?? [])].sort((left, right) => right.updatedAt - left.updatedAt));
+// 会话记录不可用时按原样显示全部记录，生成照常可用。
+const visibleItems = computed(() => {
+  const session = activeSession.value;
+  if (!session) return items.value;
+  const ids = new Set(session.entries.map(entry => entry.requestId));
+  return items.value.filter(item => ids.has(item.requestId));
+});
+const sessionLocked = computed(() => loading.value || sending.value || sessionSaving.value);
+const unresolved = computed(() => visibleItems.value.some(item => item.state === "unknown" || item.state === "submitting"));
 // 接力的传输地址会在 LAN/Relay 间变化，身份只用设备 ID；直连还绑定配对证书核对码。
 const backend = computed(() => {
   const connection = mobileConnection.value;
@@ -114,6 +157,8 @@ const backend = computed(() => {
 let revision = 0;
 let context: Context | undefined;
 let stopped = false;
+// 完成通知带来的任务 ID 只在首次加载时用来切换会话，之后重新查询不再覆盖主人的选择。
+let focusPending = true;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
 let popperFrame = 0;
 let stopPopperTrack: (() => void) | undefined;
@@ -176,6 +221,8 @@ async function verifyWorkspace(scope: Context) {
   ready.value = false;
   items.value = [];
   models.value = [];
+  sessions.value = undefined;
+  sessionSaving.value = false;
   error.value = "工作区身份已变化，请重新查询后操作";
   throw new Error(error.value);
 }
@@ -237,14 +284,117 @@ async function persist(scope: Context, update: (records: Submission[]) => Submis
   else await files.write(journalPath, text, true);
   return current(scope);
 }
-async function persistStates(scope: Context, updates: Pick<Item, "requestId" | "state">[]) {
+
+// 会话文件在本页内串行读写，避免轮询、提交与会话管理互相覆盖；他端同时修改时按修订号冲突报错。
+let sessionWrites: Promise<unknown> = Promise.resolve();
+function writeSessions(scope: Context, mutate: (data: StudioSessions | undefined) => StudioSessions | undefined | Promise<StudioSessions | undefined>) {
+  const run = sessionWrites.then(() => updateStudioSessions(scope.directory, scope.projectId, mutate));
+  sessionWrites = run.catch(() => {});
+  return run;
+}
+function entryOf(item: Item): StudioEntry {
+  return {
+    requestId: item.requestId, music: item.music, prompt: item.prompt.slice(0, 32000), state: item.state, createdAt: item.createdAt,
+    ...(item.message ? { message: item.message.slice(0, 2000) } : {}), assets: item.assets,
+  };
+}
+const sameEntry = (left: StudioEntry, right: StudioEntry) => JSON.stringify(left) === JSON.stringify(right);
+// 归属无法确认的记录进固定的默认会话（最早建立的那个），不随当前选择变化。
+const defaultSession = (data: StudioSessions) => data.sessions.reduce((left, right) => right.createdAt < left.createdAt ? right : left);
+// 新条目放进指定会话（已被删除时进默认会话）。
+function addEntry(data: StudioSessions, sessionId: string | undefined, entry: StudioEntry): StudioSessions {
+  const target = data.sessions.find(session => session.id === sessionId) ?? defaultSession(data);
+  return { ...data, sessions: data.sessions.map(session => session.id !== target.id ? session
+    : { ...session, updatedAt: Date.now(), entries: [...session.entries.filter(item => item.requestId !== entry.requestId), entry] }) };
+}
+function journalEntry(record: Submission): Item {
+  return { requestId: record.requestId, music: record.mode === "music", prompt: record.prompt, state: "unknown", createdAt: record.createdAt, assets: [] };
+}
+// 把还不属于任何会话的记录归入默认会话：提交日志里的原请求（会话写入失败时留下的），以及上次同步之后任务表新出现的任务。
+// 随会话删除的任务记在 removed 里跳过；同步水位越过它们之后从 removed 清掉，旧任务靠水位排除，不会被重新收回。
+function attribute(data: StudioSessions, journal: Submission[], records: TaskRecord[]): StudioSessions {
+  const assigned = new Set(data.sessions.flatMap(session => session.entries.map(entry => entry.requestId)));
+  const removed = new Set(data.removed);
+  const added: StudioEntry[] = [];
+  for (const record of journal) {
+    if (assigned.has(record.requestId) || removed.has(record.requestId)) continue;
+    assigned.add(record.requestId);
+    added.push(journalEntry(record));
+  }
+  for (const record of records) {
+    if (assigned.has(record.requestId) || removed.has(record.requestId) || record.createdAt <= data.syncedAt) continue;
+    assigned.add(record.requestId);
+    added.push(entryOf(fromRecord(record)));
+  }
+  const syncedAt = records.reduce((latest, record) => Math.max(latest, record.createdAt), data.syncedAt);
+  const seen = new Set(records.map(record => record.requestId));
+  // 任务表里已见到、且提交日志里也没有了，才清掉删除标记；日志清理失败时标记留着，下次继续跳过并清理日志。
+  const logged = new Set(journal.map(record => record.requestId));
+  const kept = data.removed.filter(id => !seen.has(id) || logged.has(id));
+  if (!added.length && syncedAt === data.syncedAt && kept.length === data.removed.length) return data;
+  const target = defaultSession(data);
+  return { ...data, syncedAt, removed: kept, sessions: data.sessions.map(session => session.id !== target.id || !added.length ? session
+    : { ...session, updatedAt: Date.now(), entries: [...session.entries, ...added].sort((left, right) => left.createdAt - right.createdAt) }) };
+}
+async function listTasks(workspace: string, limit: number, offset: number) {
+  const { data } = await axios.get<{ data: TaskRecord[] }>("/api/ai/media/tasks/list", { params: { directory: workspace, limit, offset }, headers, timeout: 15000 });
+  return Array.isArray(data.data) ? data.data : [];
+}
+// 首次建立会话：分页读入全部历史任务，连同提交日志一起放进「创作 1」。
+async function migrate(scope: Context, journal: Submission[]) {
+  const records: TaskRecord[] = [];
+  for (let offset = 0; offset < maxHistory; offset += 100) {
+    const page = await listTasks(scope.directory, 100, offset);
+    if (!current(scope)) throw new Error("执行设备或工作区已变化");
+    records.push(...page);
+    if (page.length < 100) break;
+  }
+  const session = newSession("创作 1");
+  return attribute({ activeId: session.id, syncedAt: 0, removed: [], sessions: [session] }, journal, records);
+}
+
+// 先把状态快照写进会话，再更新提交日志：已结束的任务只有在快照存好后才从日志移除，
+// 快照保存失败时日志保留原请求，下次打开仍按原 ID 查询（不重发）。随会话删除的任务结束后直接移除。
+async function persistStates(scope: Context, updates: Item[]) {
   if (!updates.length || !current(scope)) return;
-  const states = new Map(updates.map(item => [item.requestId, item.state]));
+  const byId = new Map(updates.map(item => [item.requestId, item]));
+  let saved = new Set<string>();
+  const removed = new Set(sessions.value?.removed);
+  if (sessions.value) {
+    try {
+      const next = await writeSessions(scope, data => {
+        if (!data) return undefined;
+        let changed = false;
+        const result = { ...data, sessions: data.sessions.map(session => {
+          let touched = false;
+          const entries = session.entries.map(entry => {
+            const item = byId.get(entry.requestId);
+            if (!item) return entry;
+            saved.add(entry.requestId);
+            const snapshot = entryOf(item);
+            if (sameEntry(entry, snapshot)) return entry;
+            touched = true;
+            return snapshot;
+          });
+          if (!touched) return session;
+          changed = true;
+          return { ...session, entries, updatedAt: Date.now() };
+        }) };
+        return changed ? result : data;
+      });
+      if (current(scope) && next) sessions.value = next;
+    } catch {
+      saved = new Set();
+      if (current(scope)) sessionError.value = "创作会话保存失败或已被其他页面修改，请重新查询";
+    }
+  }
+  if (!current(scope)) return;
   try {
-    await persist(scope, records => records.flatMap(item => {
-      const state = states.get(item.requestId);
-      if (!state) return [item];
-      return terminal(state) ? [] : [{ ...item, state }];
+    await persist(scope, records => records.flatMap(record => {
+      const update = byId.get(record.requestId);
+      if (!update) return [record];
+      if (terminal(update.state)) return saved.has(record.requestId) || removed.has(record.requestId) ? [] : [record];
+      return [{ ...record, state: update.state }];
     }));
   } catch {
     if (current(scope)) storageError.value = "原任务日志保存失败或已被其他页面修改，请重新查询，勿重复提交";
@@ -284,18 +434,55 @@ function fitInput() {
   element.style.height = "auto";
   element.style.height = `${Math.min(element.scrollHeight, 144)}px`;
 }
-async function scrollToEnd(scope: Context) {
-  await nextTick();
-  if (current(scope)) timeline.value?.scrollTo({ top: timeline.value.scrollHeight, behavior: "smooth" });
+
+// 贴底：打开、切换会话与新提交时滚到最底；图片加载撑高列表或键盘改变高度时继续贴底。
+// 只有用户主动上滑（scrollTop 变小且离底超过 80px）才解除；内容变高不会触发 scroll，不会被误判为上滑。
+let stick = true;
+let lastScrollTop = 0;
+let resizeObserver: ResizeObserver | undefined;
+function scrollToBottom(smooth = false) {
+  const element = timeline.value;
+  if (element) element.scrollTo({ top: element.scrollHeight, behavior: smooth ? "smooth" : "auto" });
 }
+function stickToBottom(smooth = false) {
+  stick = true;
+  void nextTick(() => scrollToBottom(smooth));
+}
+function onTimelineScroll() {
+  const element = timeline.value;
+  if (!element) return;
+  const top = element.scrollTop;
+  if (element.scrollHeight - element.clientHeight - top <= 80) stick = true;
+  else if (top < lastScrollTop - 1) stick = false;
+  lastScrollTop = top;
+}
+// 打开或切换会话时一次铺好并贴底，之后的新条目才播放到达动画。
+function settle() {
+  arrive.value = false;
+  stick = true;
+  void nextTick(() => {
+    scrollToBottom();
+    requestAnimationFrame(() => { arrive.value = true; });
+  });
+}
+watch(() => sessions.value?.activeId, (id, previous) => { if (id !== previous) settle(); });
+onMounted(() => {
+  const element = timeline.value;
+  if (!element) return;
+  resizeObserver = new ResizeObserver(() => { if (stick) scrollToBottom(); });
+  resizeObserver.observe(element);
+  const list = element.querySelector(".studioTimeline");
+  if (list) resizeObserver.observe(list);
+});
 
 async function load() {
-  if (stopped || loading.value || sending.value || querying.value) return;
+  if (stopped || loading.value || sending.value || querying.value || sessionSaving.value) return;
   const run = revision;
   const workspace = directory;
   loading.value = true;
   ready.value = false;
   error.value = "";
+  sessionError.value = "";
   clearTimeout(pollTimer);
   try {
     const [, state] = await Promise.all([refreshMobileConnection(), botState()]);
@@ -312,7 +499,7 @@ async function load() {
     let storageOk = false;
     const [journalResult, list] = await Promise.all([
       submissions(scope).then(value => ({ ok: true as const, value })).catch(() => ({ ok: false as const })),
-      axios.get<{ data: TaskRecord[] }>("/api/ai/media/tasks/list", { params: { directory: workspace, limit: 50 }, headers, timeout: 15000 }),
+      listTasks(workspace, 50, 0),
     ]);
     if (!current(scope)) return;
     if (journalResult.ok) {
@@ -322,10 +509,36 @@ async function load() {
     } else {
       storageError.value = "无法读取原任务日志，已停止生成提交";
     }
-    items.value = saved.map((item): Item => ({ requestId: item.requestId, music: item.mode === "music",
-      prompt: item.prompt, state: "unknown", createdAt: item.createdAt, assets: [] }));
-    for (const record of list.data.data) upsert(fromRecord(record));
-    if (current(scope)) void scrollToEnd(scope);
+    // 会话记录读取失败时不阻止生成：按原样显示提交日志与最近任务，会话管理暂不可用。
+    let data: StudioSessions | undefined;
+    try {
+      const focus = focusPending ? focusTask : undefined;
+      data = await writeSessions(scope, async existing => {
+        const next = existing ? attribute(existing, saved, list) : await migrate(scope, saved);
+        // 从完成通知进入时切到该任务所在的会话。
+        const target = focus ? next.sessions.find(session => session.entries.some(entry => entry.requestId === focus)) : undefined;
+        return target && target.id !== next.activeId ? { ...next, activeId: target.id } : next;
+      });
+      focusPending = false;
+    } catch (cause) {
+      if (!current(scope)) return;
+      sessionError.value = failure(cause, "创作会话读取失败，请重新查询");
+    }
+    if (!current(scope)) return;
+    // 会话快照是历史记录；提交日志里的原请求先标为待确认，任务表的实时状态覆盖快照。
+    const byId = new Map<string, Item>();
+    for (const entry of data?.sessions.flatMap(session => session.entries) ?? []) byId.set(entry.requestId, { ...entry });
+    for (const record of saved) {
+      const known = byId.get(record.requestId);
+      byId.set(record.requestId, { ...(known ?? journalEntry(record)), state: "unknown", message: undefined });
+    }
+    for (const record of list) {
+      const known = byId.get(record.requestId);
+      byId.set(record.requestId, { ...fromRecord(record), ...(known ? { prompt: known.prompt } : {}) });
+    }
+    sessions.value = data;
+    items.value = [...byId.values()].sort((left, right) => left.createdAt - right.createdAt);
+    settle();
     if (storageOk) await persistStates(scope, items.value);
     if (!current(scope)) return;
     const catalog = await catalogPromise;
@@ -350,21 +563,26 @@ function schedulePoll() {
 }
 async function queryStatuses(scope: Context, entries: Item[]) {
   if (!entries.length || !await verifyWorkspace(scope)) return;
+  // 状态接口每次最多 100 个 ID；按音乐与其他媒体分开、再分批，只查询原 ID。
+  const batches: { music: boolean; taskIds: string[] }[] = [];
   for (const music of [false, true]) {
+    const ids = entries.filter(item => item.music === music).map(item => item.requestId);
+    for (let start = 0; start < ids.length; start += 100) batches.push({ music, taskIds: ids.slice(start, start + 100) });
+  }
+  for (const { music, taskIds } of batches) {
     if (!current(scope)) return;
-    const taskIds = entries.filter(item => item.music === music).map(item => item.requestId);
-    if (!taskIds.length) continue;
     const { data } = await axios.post<{ data: TaskStatus[] }>("/api/ai/media/tasks/status",
       { directory: scope.directory, taskIds, ...(music ? { kind: "music" } : {}) }, { headers, timeout: 15000 });
     if (!current(scope)) return;
-    const updates: Pick<Item, "requestId" | "state">[] = [];
+    const updates: Item[] = [];
     for (const status of data.data) {
       const item = items.value.find(entry => entry.requestId === status.taskId);
       if (!item || !taskIds.includes(status.taskId)) continue;
       const state = status.state === "recovering" ? "running" : status.state && Object.hasOwn(stateText, status.state) ? status.state : "unknown";
-      upsert({ ...item, state, assets: resultAssets(status.result), message: status.result?.code === 404
-        ? "尚未查到原任务，结果待确认，请勿重复提交" : resultMessage(status.result) });
-      updates.push({ requestId: item.requestId, state });
+      const next: Item = { ...item, state, assets: resultAssets(status.result), message: status.result?.code === 404
+        ? "尚未查到原任务，结果待确认，请勿重复提交" : resultMessage(status.result) };
+      upsert(next);
+      updates.push(next);
     }
     await persistStates(scope, updates);
   }
@@ -372,7 +590,7 @@ async function queryStatuses(scope: Context, entries: Item[]) {
 async function poll() {
   const scope = context;
   if (!scope || !current(scope)) return;
-  if (!document.hidden && !loading.value && !sending.value && !querying.value) {
+  if (!document.hidden && !loading.value && !sending.value && !querying.value && !sessionSaving.value) {
     querying.value = "poll";
     try { await queryStatuses(scope, items.value.filter(pending)); }
     catch { /* 仅查询既有任务，临时失败留待下轮或用户手动查询。 */ }
@@ -393,8 +611,9 @@ async function queryTask(item: Item, recover = false) {
       if (!await verifyWorkspace(scope)) return;
       await axios.post("/api/ai/media/tasks/recover", { directory: scope.directory, taskId: item.requestId }, { headers, timeout: 15000 });
       if (!current(scope)) return;
-      upsert({ ...item, state: "running", message: undefined });
-      await persistStates(scope, [{ requestId: item.requestId, state: "running" }]);
+      const next: Item = { ...item, state: "running", message: undefined };
+      upsert(next);
+      await persistStates(scope, [next]);
     }
     await queryStatuses(scope, [item]);
   } catch (cause) {
@@ -403,7 +622,7 @@ async function queryTask(item: Item, recover = false) {
     if (current(scope)) { querying.value = ""; schedulePoll(); }
   }
 }
-onBeforeUnmount(() => { stopped = true; revision++; clearTimeout(pollTimer); stopPopperTrack?.(); });
+onBeforeUnmount(() => { stopped = true; revision++; clearTimeout(pollTimer); stopPopperTrack?.(); resizeObserver?.disconnect(); });
 
 // 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐（与 Coda Cloud 一致）。
 function musicInput(model: MediaModel, text: string): MusicInput {
@@ -416,7 +635,9 @@ async function send() {
   const scope = context;
   const text = prompt.value.trim();
   const model = modelChoices.value.find(item => item.modelId === modelId.value);
-  if (!scope || !current(scope) || !ready.value || loading.value || querying.value || storageError.value || !text || !model || sending.value) return;
+  if (!scope || !current(scope) || !ready.value || loading.value || querying.value || sessionSaving.value || storageError.value || !text || !model || sending.value) return;
+  // 结果归入提交时所在的会话；之后切换会话不影响归属。
+  const sessionId = sessions.value?.activeId;
   sending.value = true;
   clearTimeout(pollTimer);
   let submitted: Item | undefined;
@@ -430,13 +651,14 @@ async function send() {
     const validated = music ? musicInputSchema.safeParse(snapshot.input)
       : (snapshot.mode === "image" ? imageGenerationSchema : videoGenerationSchema).safeParse({ modelId: snapshot.modelId, prompt: snapshot.prompt });
     if (!validated.success) throw new Error(validated.error.issues[0]?.message || "请检查创作输入");
-    let blocked = false;
+    let blocked: string | undefined;
     try {
       const saved = await persist(scope, records => {
-        if (records.some(item => (item.state === "unknown" || item.state === "submitting")
+        const duplicate = records.find(item => (item.state === "unknown" || item.state === "submitting")
           && item.mode === snapshot.mode && item.modelId === snapshot.modelId
-          && (music ? JSON.stringify(item.input) === JSON.stringify(snapshot.input) : item.prompt.trim() === snapshot.prompt.trim()))) {
-          blocked = true;
+          && (music ? JSON.stringify(item.input) === JSON.stringify(snapshot.input) : item.prompt.trim() === snapshot.prompt.trim()));
+        if (duplicate) {
+          blocked = duplicate.requestId;
           throw new Error("相同内容已有待确认的原任务");
         }
         return [...records, snapshot];
@@ -444,23 +666,38 @@ async function send() {
       if (!saved || !current(scope)) return;
     } catch {
       if (!current(scope)) return;
-      if (blocked) ElMessage.warning("相同内容已有待确认的原任务，请先查询或恢复原任务");
-      else storageError.value = "原请求日志读取或保存失败（可能已被其他页面修改），未提交生成任务";
+      if (blocked) {
+        const where = sessions.value?.sessions.find(session => session.entries.some(entry => entry.requestId === blocked))?.name;
+        ElMessage.warning(`相同内容已有待确认的原任务${where ? `（在「${where}」）` : ""}，请先查询或恢复原任务`);
+      } else storageError.value = "原请求日志读取或保存失败（可能已被其他页面修改），未提交生成任务";
       return;
     }
     submitted = { requestId, music, prompt: text, state: "submitting", createdAt: snapshot.createdAt, assets: [] };
     upsert(submitted);
+    stickToBottom(true);
     prompt.value = "";
     void nextTick(() => { if (current(scope)) fitInput(); });
+    // 先在本页显示到当前会话；会话写入失败不阻止生成：提交日志已记下原请求，下次打开时按原 ID 查询并归入默认会话。
+    if (sessions.value) {
+      const entry = entryOf(submitted);
+      sessions.value = addEntry(sessions.value, sessionId, entry);
+      try {
+        const next = await writeSessions(scope, data => data ? addEntry(data, sessionId, entry) : undefined);
+        if (current(scope) && next) sessions.value = next;
+      } catch {
+        if (current(scope)) sessionError.value = "创作会话保存失败，本次结果会在重新查询后归入默认会话";
+      }
+      if (!current(scope)) return;
+    }
     const body = music
       ? { directory: scope.directory, mediaType: "audio", taskId: requestId, requestId, kind: "music", input: snapshot.input }
       : { directory: scope.directory, mediaType: snapshot.mode, taskId: requestId, modelId: snapshot.modelId, prompt: snapshot.prompt };
     const { data } = await axios.post<{ code: number; data: { taskId?: string } }>("/api/ai/media/generate", body, { headers, timeout: 35000 });
     if (!current(scope)) return;
     if (data.code !== 200 || data.data?.taskId !== requestId) throw new Error("提交应答无法确认，请查询原任务");
-    upsert({ ...submitted, state: "running" });
-    await persistStates(scope, [{ requestId, state: "running" }]);
-    if (current(scope)) void scrollToEnd(scope);
+    const running: Item = { ...submitted, state: "running" };
+    upsert(running);
+    await persistStates(scope, [running]);
   } catch (cause) {
     if (!current(scope)) return;
     if (submitted) {
@@ -501,6 +738,78 @@ async function save(asset: GeneratedMedia) {
   }
 }
 
+// 会话管理：切换、新建、重命名与删除都写回会话文件；删除只删分组，已生成的文件仍留在 Coda 工作区。
+async function changeSessions(mutate: (data: StudioSessions) => StudioSessions, fallback: string) {
+  const scope = context;
+  if (!scope || !current(scope) || !sessions.value || sessionLocked.value) return false;
+  sessionSaving.value = true;
+  try {
+    const next = await writeSessions(scope, data => data ? mutate(data) : undefined);
+    if (!current(scope)) return false;
+    if (!next) throw new Error("创作会话记录不存在，请重新查询");
+    sessions.value = next;
+    return true;
+  } catch (cause) {
+    if (current(scope)) ElMessage.error(failure(cause, fallback));
+    return false;
+  } finally {
+    if (current(scope)) { sessionSaving.value = false; schedulePoll(); }
+  }
+}
+async function selectSession(id: string) {
+  if (id === sessions.value?.activeId || await changeSessions(data => data.sessions.some(session => session.id === id) ? { ...data, activeId: id } : data, "切换会话失败")) {
+    sessionsVisible.value = false;
+  }
+}
+async function createSession() {
+  const created = await changeSessions(data => {
+    const session = newSession(nextSessionName(data));
+    return { ...data, activeId: session.id, sessions: [...data.sessions, session] };
+  }, "新建会话失败");
+  if (created) sessionsVisible.value = false;
+}
+async function renameSession(session: { id: string; name: string }) {
+  let name: string;
+  try {
+    ({ value: name } = await ElMessageBox.prompt("", "重命名会话", {
+      inputValue: session.name, confirmButtonText: "保存", cancelButtonText: "取消",
+      inputValidator: value => !!value.trim() && value.trim().length <= 40 || "请输入 1–40 个字符",
+    }));
+  } catch { return; }
+  await changeSessions(data => ({ ...data, sessions: data.sessions.map(item => item.id === session.id ? { ...item, name: name.trim(), updatedAt: Date.now() } : item) }), "重命名失败");
+}
+async function removeSession(session: { id: string; name: string; entries: StudioEntry[] }) {
+  const ids = new Set(session.entries.map(entry => entry.requestId));
+  const running = () => new Error("这个会话还有进行中或待确认的任务，结束后再删除");
+  if (items.value.some(item => ids.has(item.requestId) && !isTerminal(item.state))) {
+    ElMessage.warning(running().message);
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(`删除「${session.name}」？只删除这个会话的记录分组，已生成的文件仍保留在 Coda 工作区。`, "删除会话", {
+      type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
+    });
+  } catch { return; }
+  await changeSessions(data => {
+    const target = data.sessions.find(item => item.id === session.id);
+    if (!target) return data;
+    if (target.entries.some(entry => !isTerminal(entry.state))) throw running();
+    const rest = data.sessions.filter(item => item.id !== session.id);
+    if (!rest.length) rest.push(newSession(nextSessionName()));
+    const activeId = data.activeId === session.id ? rest.reduce((left, right) => right.updatedAt > left.updatedAt ? right : left).id : data.activeId;
+    // 只记可能被重新收回的近期任务：早于水位的旧任务本就不会收回。条目时间可能来自手机时钟，按一天留余量。
+    // ACT: 下次归档在最近任务里见到即清掉；删除后又产生 50 条以上新任务时，少量 ID 会一直留着，体量很小。
+    const recent = target.entries.filter(entry => entry.createdAt > data.syncedAt - 86_400_000).map(entry => entry.requestId);
+    const removed = [...new Set([...data.removed, ...recent])];
+    return { ...data, activeId, removed, sessions: rest };
+  }, "删除会话失败");
+}
+function timeLabel(value: number) {
+  const date = new Date(value);
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
 watch(() => [directory, backend.value], () => {
   revision++;
   clearTimeout(pollTimer);
@@ -514,6 +823,10 @@ watch(() => [directory, backend.value], () => {
   storageError.value = "";
   items.value = [];
   models.value = [];
+  sessions.value = undefined;
+  sessionsVisible.value = false;
+  sessionSaving.value = false;
+  sessionError.value = "";
   prompt.value = "";
   void load();
 }, { immediate: true, flush: "sync" });
@@ -521,6 +834,30 @@ watch(() => [directory, backend.value], () => {
 
 <style scoped lang="scss">
 .mobileStudio {
+  .sessionTitle {
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace4);
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 var(--uiSpace12);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontTitle); font-weight: 600; }
+    > svg { flex-shrink: 0; color: var(--uiTextTertiary); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:active:not(:disabled) { background: var(--uiFillSubtle); transform: scale(0.97); }
+    &:disabled { opacity: 0.4; cursor: not-allowed; }
+  }
+
   .studioScroll {
     flex: 1;
     min-height: 0;
@@ -692,6 +1029,80 @@ watch(() => [directory, backend.value], () => {
     }
 
     .sendButton { flex-shrink: 0; width: 44px; height: 44px; }
+  }
+}
+</style>
+
+<style lang="scss">
+// 会话列表弹层传送到 body，不能用 scoped 样式。
+.el-dialog.studioSessionsDialog {
+  .sessionList {
+    display: grid;
+    gap: var(--uiSpace4);
+    max-height: min(420px, calc(var(--appHeight, 100vh) * 0.55));
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    list-style: none;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar { display: none; }
+  }
+
+  .sessionItem { display: flex; align-items: center; gap: var(--uiSpace4); }
+
+  .sessionPick, .sessionAction {
+    border: 0;
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:active:not(:disabled) { background: var(--uiFillSubtle); transform: scale(0.98); }
+    &:disabled { opacity: 0.4; cursor: not-allowed; }
+  }
+
+  .sessionPick {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--uiSpace12);
+    min-width: 0;
+    min-height: 56px;
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    text-align: start;
+
+    &[aria-current="true"] { background: var(--uiBrandTint); }
+    > svg { flex-shrink: 0; color: var(--uiBrand); }
+
+    .sessionText {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+
+      strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+      small { color: var(--uiTextTertiary); font-size: var(--uiFontLabel); }
+    }
+  }
+
+  .sessionAction {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: var(--uiRadiusFull);
+    color: var(--uiTextSecondary);
+
+    &.isDanger { color: var(--uiDangerIcon); }
   }
 }
 </style>

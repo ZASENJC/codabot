@@ -948,8 +948,8 @@ watch(
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiMaterialGlass);
-      backdrop-filter: blur(16px) saturate(140%);
       -webkit-backdrop-filter: blur(16px) saturate(140%);
+      backdrop-filter: blur(16px) saturate(140%);
       box-shadow: var(--uiShadowFloat);
       transform: translateZ(0);
       backface-visibility: hidden;

@@ -1,6 +1,6 @@
 <template>
   <main class="mobileCoda">
-    <section class="conversationList mobilePage" :class="{ isCovered: screen !== 'list' }" :inert="screen !== 'list'" aria-label="Coda 会话">
+    <section class="conversationList mobilePage" :class="{ isCovered: underlay !== 'list' }" :inert="screen !== 'list'" aria-label="Coda 会话">
       <header class="mobileHeader listHeader">
         <button class="mobileIconButton profileButton" :class="{ isSignedIn: account.signedIn }" type="button" :aria-label="account.signedIn ? `设置（已登录 ${accountName}）` : '设置'" @click="navigate('settings')">
           <span v-if="account.signedIn" class="profileInitial">{{ accountInitial }}</span>
@@ -67,7 +67,7 @@
     </transition>
 
     <transition name="mobilePageSlide">
-      <section v-if="detailVisible && currentBot" class="mobileDetail mobilePage overlayPage" :class="{ isCovered: screen !== 'detail' }" :inert="screen !== 'detail'" :aria-label="`${currentBot.name} 的详情`">
+      <section v-if="detailVisible && currentBot" class="mobileDetail mobilePage overlayPage" :class="{ isCovered: underlay !== 'detail' }" :inert="screen !== 'detail'" :aria-label="`${currentBot.name} 的详情`">
         <header class="mobileHeader"><button type="button" class="mobileIconButton" aria-label="返回聊天" @click="goBack"><icon-chevron-left :size="26" /></button><span class="headerSpacer" /><el-dropdown trigger="click" :showArrow="false" @command="runCommand">
           <button class="mobileIconButton" type="button" aria-label="会话操作"><icon-dots :size="25" /></button>
           <template #dropdown><el-dropdown-menu><el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item><el-dropdown-item command="folder" :icon="IconFolder">移到分组</el-dropdown-item><el-dropdown-item v-if="!currentBot.isDefault" command="remove" :icon="IconTrash" class="dangerItem">删除</el-dropdown-item></el-dropdown-menu></template>
@@ -84,8 +84,7 @@
     </transition>
 
     <transition name="mobilePageSlide">
-      <mobileSettings v-if="screen === 'settings'" key="settings" class="mobilePage overlayPage" :panel="settingsPanel" @back="goBack" @openPanel="openSettingsPanel" @connect="connectVisible = true" />
-      <mobileStudio v-else-if="screen === 'studio' && directory" key="studio" class="mobilePage overlayPage" :directory="directory" @back="goBack" />
+      <mobileStudio v-if="screen === 'studio' && directory" key="studio" class="mobilePage overlayPage" :directory="directory" :focusTask="typeof route.query.task === 'string' ? route.query.task : undefined" @back="goBack" />
       <section v-else-if="screen === 'create'" key="create" class="mobileCreate mobilePage overlayPage" aria-label="新建 Coda">
         <header class="mobileHeader"><button class="mobileIconButton" type="button" aria-label="取消新建" :disabled="creating" @click="goBack"><icon-chevron-left :size="26" /></button><h1>新建 Coda</h1><span class="headerSpacer" /></header>
         <form class="createForm" @submit.prevent="create">
@@ -95,6 +94,13 @@
           <el-button type="primary" nativeType="submit" :disabled="!newName.trim()" :loading="creating" :aria-busy="creating">创建</el-button>
         </form>
       </section>
+    </transition>
+
+    <!-- 设置是从底部滑到接近顶部的卡片浮窗，下层页面原位保留；点遮罩收起，二级面板在卡片内左右切换。 -->
+    <transition name="mobileSheet">
+      <div v-if="screen === 'settings'" class="mobileSheetLayer" @click.self="closeSettings">
+        <mobileSettings class="mobileSheetCard" :panel="settingsPanel" @back="goBack" @close="closeSettings" @openPanel="openSettingsPanel" @connect="connectVisible = true" />
+      </div>
     </transition>
 
     <mobileConnect v-model="connectVisible" @openAccount="openSettingsPanel('account')" />
@@ -135,12 +141,12 @@ import {
   rememberBotModel, renameBot, type BotSummary,
 } from "@/components/bot/botState";
 import mobileSettings from "./mobileSettings.vue";
+import mobileStudio from "./mobileStudio.vue";
 import { useStudioMonitor } from "./studioMonitor";
 
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const mobileUpdateDialog = defineAsyncComponent(() => import("./mobileUpdate.vue"));
 const botDetailBody = defineAsyncComponent(() => import("@/components/bot/botDetailBody.vue"));
-const mobileStudio = defineAsyncComponent(() => import("./mobileStudio.vue"));
 const route = useRoute();
 const router = useRouter();
 type Screen = "list" | "chat" | "detail" | "settings" | "create" | "studio";
@@ -148,12 +154,17 @@ const screen = computed<Screen>(() => ["chat", "detail", "settings", "create", "
 const settingsPanel = computed(() => typeof route.query.panel === "string" ? route.query.panel : undefined);
 const directory = ref<string>();
 provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
-const { running: studioRunning } = useStudioMonitor({ directory, studioOpen: () => screen.value === "studio", openStudio: () => void navigate("studio") });
+const { running: studioRunning } = useStudioMonitor({
+  directory, studioOpen: () => screen.value === "studio",
+  openStudio: requestId => void router.replace({ path: "/coda", query: { view: "studio", task: requestId } }),
+});
 const current = ref<string>();
 const currentBot = computed(() => bots.value.find(bot => bot.file === current.value));
 const chatVisible = computed(() => screen.value === "chat" || Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.chat))));
-const chatCovered = computed(() => chatVisible.value && screen.value !== "chat");
 const detailVisible = computed(() => Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.from === "detail"))));
+// 设置卡片下面的那一页：它保持原位，只有被新页面盖住的才左移。
+const underlay = computed<Screen>(() => screen.value !== "settings" ? screen.value : detailVisible.value ? "detail" : chatVisible.value ? "chat" : "list");
+const chatCovered = computed(() => chatVisible.value && underlay.value !== "chat");
 const chatLeaving = ref(false);
 watch(chatVisible, (visible, wasVisible) => { chatLeaving.value = wasVisible && !visible; }, { flush: "sync" });
 const opened = ref<string[]>([]);
@@ -228,6 +239,12 @@ function goBack(): boolean {
   return false;
 }
 function openChat(file: string) { void navigate("chat", file); }
+// 整张设置卡片收起，回到打开它之前的页面（与在设置首页返回相同）。
+function closeSettings() {
+  if (route.query.from === "detail" && current.value) void navigate("detail", current.value);
+  else if (route.query.chat && current.value) void navigate("chat", current.value);
+  else void navigate("list");
+}
 function openSettingsPanel(panel: string) {
   const fromDetail = screen.value === "detail" || route.query.from === "detail";
   const chat = screen.value === "list" ? undefined : route.query.chat;
@@ -458,7 +475,7 @@ onBeforeUnmount(() => {
     backface-visibility: hidden;
   }
 
-  // 原生页面栈的层次：新页面从右侧盖上来时，下层页面同步向左退约四分之一；退出统一向右滑出，下层按同一时长与曲线回位。只动 transform。
+  // 原生页面栈的层次：新页面从右侧盖上来时，下层页面同步向左退约四分之一；退出向右滑出（从哪来到哪去），下层按同一时长与曲线回位。
   .conversationList, .mobileChatPage, .mobileDetail {
     transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
@@ -494,23 +511,73 @@ onBeforeUnmount(() => {
     box-shadow: var(--uiShadowDialog);
   }
 
-  .mobilePage.mobilePageSlide-enter-active {
-    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+  // 进入会话、详情、新建与创作：滑入同时渐显，退出滑出同时渐隐。
+  .mobilePage.mobilePageSlide-enter-active,
+  .mobilePage.mobilePageSlide-leave-active {
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
   }
 
-  .mobilePage.mobilePageSlide-leave-active {
-    pointer-events: none;
-    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
-  }
+  .mobilePage.mobilePageSlide-leave-active { pointer-events: none; }
 
   .mobilePage.mobilePageSlide-enter-from,
   .mobilePage.mobilePageSlide-leave-to {
+    opacity: 0;
     transform: translate3d(100%, 0, 0);
+  }
+
+  // 设置卡片：遮罩淡入，卡片从底部滑到状态栏下方；收起时原路滑回底部。
+  .mobileSheetLayer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    background: var(--uiScrim);
+
+    .mobileSheetCard {
+      position: relative;
+      flex: none;
+      height: calc(100% - env(safe-area-inset-top, 0px) - var(--uiSpace16));
+      overflow: hidden;
+      border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
+      box-shadow: var(--uiShadowDialog);
+
+      &::before {
+        content: "";
+        position: absolute;
+        top: 8px;
+        left: calc(50% - 18px);
+        z-index: 2;
+        width: 36px;
+        height: 4px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillStrong);
+        pointer-events: none;
+      }
+
+      .mobileHeader { min-height: 0; padding-top: var(--uiSpace20); }
+    }
+  }
+
+  .mobileSheet-enter-active,
+  .mobileSheet-leave-active {
+    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+    .mobileSheetCard { transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
+  }
+
+  .mobileSheet-leave-active { pointer-events: none; }
+
+  .mobileSheet-enter-from,
+  .mobileSheet-leave-to {
+    opacity: 0;
+    .mobileSheetCard { transform: translate3d(0, 100%, 0); }
   }
 
   .mobileHeader {
     display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12);
-    flex-shrink: 0; min-height: 76px; padding: max(var(--uiSpace12), env(safe-area-inset-top)) var(--uiSpace16) var(--uiSpace12);
+    // 顶栏在状态栏下方再留出间距，不贴着状态栏。
+    flex-shrink: 0; min-height: 76px; padding: calc(env(safe-area-inset-top, 0px) + var(--uiSpace12)) var(--uiSpace16) var(--uiSpace12);
     h1 { margin: 0; font-size: var(--uiFontTitle); font-weight: 600; }
     .headerSpacer { width: 44px; height: 44px; }
     .headerActions { display: flex; gap: var(--uiSpace12); }
