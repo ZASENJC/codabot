@@ -101,17 +101,21 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
   try {
     if (options.directTo) {
       if (options.attachments?.length || options.mentions?.length || options.append || options.resendFrom) throw Object.assign(new Error("单独传话只能发文字"), { status: 400 });
-      const { directTo, thinkingLevel, prompt } = options;
+      const { directTo, thinkingLevel, contextWindow, maxOutputTokens, prompt } = options;
       const { bot: group, bots } = await u.bot.findBot(cwd, botFile);
       const member = bots.find(item => item.file === directTo);
       if (!member) throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
       await u.bot.runDirectTalk({
         home: cwd, group, member, content: prompt, modelId, signal: controller.signal,
-        runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, { resolveDirectory, modelId, thinkingLevel, localClient, restricted, depth: 1, intent: prompt, signal }, onEvent),
+        runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, {
+          resolveDirectory, modelId, thinkingLevel, contextWindow, maxOutputTokens, localClient, restricted, depth: 1, intent: prompt, signal,
+        }, onEvent),
       }, send);
     } else {
       const profile = options.append ? undefined : await u.bot.createBotProfile(cwd, botFile, {
-        resolveDirectory, modelId, thinkingLevel: options.thinkingLevel, question: questions.context,
+        resolveDirectory, modelId, thinkingLevel: options.thinkingLevel,
+        contextWindow: options.contextWindow, maxOutputTokens: options.maxOutputTokens,
+        question: questions.context,
         workbench: workbench.bridge, intent: options.prompt, localClient, restricted,
       });
       await u.agent.run({
