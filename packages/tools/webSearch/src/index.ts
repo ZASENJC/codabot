@@ -14,6 +14,7 @@ import type { ToolDefinition, ToolPlugin } from "@coda/tools-scaffold/runtime";
 const configSchema = z.object({
   provider: z.enum(["duckduckgo", "deepseek", "tavily"]).default("duckduckgo"),
   apiKey: z.string().trim().max(4096).default(""),
+  tavilyBaseUrl: z.string().trim().max(2048).default("https://api.tavily.com"),
   tavilyApiKey: z.string().trim().max(4096).default(""),
   maxResults: z.number().int().min(1).max(20).default(8),
   timeoutMs: z.number().int().min(1000).max(60000).default(30000),
@@ -23,10 +24,20 @@ const tavilyResultSchema = z.object({
   results: z.array(z.object({ url: z.url(), title: z.string(), content: z.string(), published_date: z.string().optional() })),
 });
 
+// Tavily 官方或兼容服务：只取 Base URL 的协议、主机与路径，去掉末尾斜杠后拼接 `/search`。
+function tavilyEndpoint(baseUrl: string) {
+  const url = URL.canParse(baseUrl) ? new URL(baseUrl) : undefined;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("Tavily Base URL 须为不含账号、查询参数或锚点的 HTTP(S) 地址，如 https://api.tavily.com");
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}/search`;
+}
+
 const plugin: ToolPlugin = {
   validateConfig(config) {
     const parsed = configSchema.parse(config);
     if (parsed.provider === "deepseek" && !parsed.apiKey) throw new Error("请输入官方 DeepSeek API Key");
+    if (parsed.provider === "tavily") tavilyEndpoint(parsed.tavilyBaseUrl);
     if (parsed.provider === "tavily" && !parsed.tavilyApiKey) throw new Error("请输入 Tavily API Key");
     return parsed;
   },
@@ -78,19 +89,24 @@ const plugin: ToolPlugin = {
           result = await provider.search({ query }, requestSignal);
         } else {
           if (!config.tavilyApiKey) throw new Error("联网搜索需要 Tavily API Key，请在联网搜索的工具配置中填写");
-          const response = await fetch("https://api.tavily.com/search", {
+          const failed = (error: unknown): never => {
+            signal?.throwIfAborted();
+            throw new Error(`Tavily 搜索${timeout.aborted ? "超时" : "失败"}，请检查 Base URL 与网络后重试。\n原因：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          };
+          // 不跟随重定向，Key 只发往所配置的地址。
+          const response = await fetch(tavilyEndpoint(config.tavilyBaseUrl), {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.tavilyApiKey}` },
             body: JSON.stringify({ query, max_results: config.maxResults, search_depth: "basic", include_answer: false, include_raw_content: false }),
             redirect: "error",
             signal: requestSignal,
-          });
+          }).catch(failed);
           if (!response.ok) {
             await response.body?.cancel();
-            throw new Error(`Tavily 搜索失败（HTTP ${response.status}），请检查密钥、额度或稍后重试`);
+            throw new Error(`Tavily 搜索失败（HTTP ${response.status}），请检查 Base URL、密钥、额度或稍后重试`);
           }
-          const parsed = tavilyResultSchema.safeParse(await response.json());
-          if (!parsed.success) throw new Error("Tavily 返回的搜索结果格式无效");
+          const parsed = tavilyResultSchema.safeParse(await response.json().catch(failed));
+          if (!parsed.success) throw new Error("Tavily 返回的搜索结果格式无效，请确认 Base URL 指向 Tavily 兼容接口");
           result = {
             sources: parsed.data.results.map(item => ({ url: item.url, title: item.title, snippet: item.content, ...(item.published_date ? { publishedAt: item.published_date } : {}) })),
             truncated: false,
