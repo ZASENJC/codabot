@@ -23,8 +23,8 @@ await createToolConfig({
       control: [
         { value: "deepseek", rule: ["apiKey"] },
         { value: "deepseek", method: "required", rule: ["apiKey"] },
-        { value: "tavily", rule: ["tavilyApiKey"] },
-        { value: "tavily", method: "required", rule: ["tavilyApiKey"] },
+        { value: "tavily", rule: ["tavilyBaseUrl", "tavilyApiKey"] },
+        { value: "tavily", method: "required", rule: ["tavilyBaseUrl", "tavilyApiKey"] },
       ],
     },
     {
@@ -33,6 +33,14 @@ await createToolConfig({
       title: "DeepSeek API Key",
       value: "",
       props: { type: "password", showPassword: true, placeholder: "请输入官方 DeepSeek API Key" },
+    },
+    {
+      type: "input",
+      field: "tavilyBaseUrl",
+      title: "Tavily Base URL",
+      value: "https://api.tavily.com",
+      props: { placeholder: "https://api.tavily.com" },
+      info: "默认为 Tavily 官方地址；使用代理或 Tavily 兼容服务时填写其根地址。搜索请求发往该地址下的 /search，不跟随重定向。",
     },
     {
       type: "input",
