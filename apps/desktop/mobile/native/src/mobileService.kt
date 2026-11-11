@@ -1,0 +1,481 @@
+package com.coda.mobile
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import java.io.BufferedReader
+import java.io.File
+import java.io.IOException
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+
+class mobileService : Service() {
+  internal interface listener {
+    fun onBunReady(origin: Uri)
+    fun onBunError(message: String, error: Exception?)
+    fun onActivityCountChanged(count: Int)
+  }
+
+  companion object {
+    private const val channelId = "background"
+    private const val notificationId = 1
+    private const val activityPrefix = "CODA_MOBILE_ACTIVITY="
+    private const val urlPrefix = "CODA_MOBILE_URL="
+    private val sourceLineRegex = Regex("^\\s*\\d+\\s*\\|.*")
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val processLock = Any()
+
+    private var serviceInstance: mobileService? = null
+    private var currentListener: listener? = null
+    private var activityAttached = false
+    private var runId = 0L
+    private var starting = false
+    private var restarting = false
+    private var bunProcess: Process? = null
+    private var localOrigin: Uri? = null
+    private var activityCount = 0
+    private var lastError: String? = null
+
+    private val startupTimeout = Runnable {
+      val message = "Bun 启动超时（60 秒）。请通过 Logcat 查看 CODAMobile 日志。"
+      val timedOut = synchronized(processLock) {
+        val process = bunProcess
+        if (lastError != null || localOrigin != null || process == null || !process.isAlive) {
+          false
+        } else {
+          stopBunLocked()
+          lastError = message
+          true
+        }
+      }
+      if (timedOut) handleFatalError(message, null)
+    }
+
+    internal fun attachActivity(context: Context, listener: listener) {
+      val appContext = context.applicationContext
+      val origin: Uri?
+      val error: String?
+      val count: Int
+      synchronized(processLock) {
+        activityAttached = true
+        currentListener = listener
+        origin = localOrigin
+        error = lastError
+        count = activityCount
+        if (origin == null && error == null && !starting && !restarting && bunProcess == null) {
+          startBunLocked(appContext)
+        }
+      }
+      if (error != null) {
+        listener.onBunError(error, null)
+      } else if (origin != null) {
+        listener.onBunReady(origin)
+        if (count > 0) listener.onActivityCountChanged(count)
+      }
+    }
+
+    internal fun detachActivity(listener: listener, finishingForReal: Boolean) {
+      var shouldStopService = false
+      synchronized(processLock) {
+        if (currentListener === listener) {
+          currentListener = null
+        }
+        if (finishingForReal) {
+          activityAttached = false
+          if (bunProcess == null && !starting && !restarting) {
+            lastError = null
+          }
+          if (activityCount == 0 && !restarting) {
+            stopBunLocked()
+            lastError = null
+            shouldStopService = true
+          }
+        }
+      }
+      if (shouldStopService) {
+        serviceInstance?.stopForegroundNow()
+        serviceInstance?.stopSelf()
+      }
+    }
+
+    internal fun restartBun(
+      context: Context,
+      onRestarted: () -> Unit,
+      onError: (String, Exception?) -> Unit,
+    ) {
+      val appContext = context.applicationContext
+      val previousProcess: Process?
+      val myRunId: Long
+      synchronized(processLock) {
+        if (restarting) return
+        restarting = true
+        previousProcess = bunProcess
+        stopBunLocked()
+        lastError = null
+        myRunId = runId
+      }
+      serviceInstance?.stopForegroundNow()
+      Thread({
+        try {
+          if (previousProcess != null && !previousProcess.waitFor(5, TimeUnit.SECONDS)) {
+            throw IOException("The previous Bun service did not stop.")
+          }
+          var shouldStopService = false
+          synchronized(processLock) {
+            restarting = false
+            if (myRunId != runId) return@Thread
+            if (activityAttached) {
+              startBunLocked(appContext)
+            } else {
+              shouldStopService = true
+            }
+          }
+          if (shouldStopService) {
+            mainHandler.post {
+              serviceInstance?.stopForegroundNow()
+              serviceInstance?.stopSelf()
+            }
+            return@Thread
+          }
+          mainHandler.post(onRestarted)
+        } catch (error: InterruptedException) {
+          Thread.currentThread().interrupt()
+          failRestart(myRunId, "Unable to restart Coda Bot: interrupted while stopping Bun.", error, onError)
+        } catch (error: IOException) {
+          failRestart(myRunId, "Unable to restart Coda Bot: ${error.message}", error, onError)
+        }
+      }, "mobileRestart").start()
+    }
+
+    private fun failRestart(
+      myRunId: Long,
+      message: String,
+      error: Exception,
+      onError: (String, Exception?) -> Unit,
+    ) {
+      val shouldReport = synchronized(processLock) {
+        restarting = false
+        if (myRunId != runId) {
+          false
+        } else {
+          stopBunLocked()
+          lastError = message
+          true
+        }
+      }
+      if (!shouldReport) return
+      mainHandler.post {
+        onError(message, error)
+        handleFatalError(message, error)
+      }
+    }
+
+    private fun startBunLocked(appContext: Context) {
+      runId++
+      val myRunId = runId
+      starting = true
+      localOrigin = null
+      lastError = null
+      activityCount = 0
+      Thread({ runBun(appContext, myRunId) }, "mobileBun").start()
+    }
+
+    private fun isRunCanceled(myRunId: Long): Boolean {
+      return synchronized(processLock) { myRunId != runId }
+    }
+
+    private fun runBun(appContext: Context, myRunId: Long) {
+      try {
+        val appDirectory = mobilePayload.prepareLocked(appContext) { isRunCanceled(myRunId) } ?: return
+        val nativeDirectory = appContext.applicationInfo.nativeLibraryDir
+        val runtime = File(nativeDirectory, "libbun.so")
+        if (!runtime.canExecute()) throw IOException("APK 中缺少可执行 Bun：$runtime")
+        val builder = ProcessBuilder(runtime.absolutePath, "--no-orphans", File(appDirectory, "server.js").absolutePath)
+        builder.directory(appDirectory).redirectErrorStream(true)
+        val env = builder.environment()
+        env["CODA_MOBILE_DATA_DIR"] = File(appContext.filesDir, "data").absolutePath
+        env["CODA_MOBILE_DEVICE_NAME"] = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+        env["TMPDIR"] = appContext.cacheDir.absolutePath
+        env["HOME"] = appContext.filesDir.absolutePath
+        env["SHELL"] = "/system/bin/sh"
+        val oldPath = env["PATH"]
+        env["PATH"] = "$nativeDirectory:${oldPath ?: "/system/bin"}"
+        val process: Process
+        synchronized(processLock) {
+          if (myRunId != runId) return
+          process = builder.start()
+          bunProcess = process
+          starting = false
+          mainHandler.removeCallbacks(startupTimeout)
+          mainHandler.postDelayed(startupTimeout, 60000)
+        }
+        val outputTail = StringBuilder()
+        val readerThread = Thread({
+          try {
+            BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
+              while (true) {
+                val line = reader.readLine() ?: break
+                if (line.startsWith(activityPrefix)) {
+                  val rawCount = line.substring(activityPrefix.length).trim()
+                  val count = if (rawCount.isNotEmpty() && rawCount.all { it in '0'..'9' }) rawCount.toIntOrNull() else null
+                  if (count != null) {
+                    mainHandler.post { updateActivityCount(myRunId, count) }
+                  }
+                  continue
+                }
+                if (!line.startsWith(urlPrefix)) {
+                  Log.i("CODAMobile", line)
+                  // 压缩源码上下文保留在 Logcat，避免淹没错误页面中的原因与堆栈。
+                  if (sourceLineRegex.matches(line)) continue
+                  synchronized(outputTail) {
+                    outputTail.append(line, maxOf(0, line.length - 8191), line.length).append('\n')
+                    if (outputTail.length > 8192) outputTail.delete(0, outputTail.length - 8192)
+                  }
+                  continue
+                }
+                val url = Uri.parse(line.substring(urlPrefix.length))
+                val token = url.getQueryParameter("token")
+                if (
+                  url.scheme != "http" ||
+                  url.host != "127.0.0.1" ||
+                  url.userInfo != null ||
+                  url.port < 1 ||
+                  url.port > 65535 ||
+                  url.path != "/" ||
+                  token.isNullOrEmpty()
+                ) {
+                  throw IOException("Bun 返回了无效的本地服务地址")
+                }
+                synchronized(processLock) {
+                  if (myRunId != runId || localOrigin != null || !process.isAlive) continue
+                  localOrigin = url
+                  mainHandler.removeCallbacks(startupTimeout)
+                  Log.i("CODAMobile", "Bun ready on port ${url.port}")
+                  mainHandler.post {
+                    val listener = synchronized(processLock) {
+                      if (myRunId == runId && lastError == null && process.isAlive) currentListener else null
+                    }
+                    listener?.onBunReady(url)
+                  }
+                }
+              }
+            }
+          } catch (error: Exception) {
+            val active = synchronized(processLock) { myRunId == runId && process.isAlive }
+            if (active) {
+              failRun(myRunId, "读取本地 Bun 服务日志失败：${error.message}", error)
+            }
+          }
+        }, "mobileBunOutput")
+        readerThread.start()
+        val exitCode = process.waitFor()
+        mainHandler.removeCallbacks(startupTimeout)
+        if (!isRunCanceled(myRunId)) {
+          // ACT: 子进程可能继承输出管道，退出提示最多等待 200ms 排空日志。
+          try {
+            readerThread.join(200)
+          } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+          }
+          val output = synchronized(outputTail) { outputTail.toString().trim() }
+          val suffix = if (output.isEmpty()) "。请通过 Logcat 查看 CODAMobile 日志。" else "\n\n$output"
+          failRun(myRunId, "Bun 已退出，退出码：$exitCode$suffix", null)
+        }
+      } catch (error: Exception) {
+        failRun(myRunId, "无法启动本地 Bun 服务：${error.message}", error)
+      }
+    }
+
+    private fun updateActivityCount(myRunId: Long, count: Int) {
+      var shouldStopService = false
+      var listener: listener? = null
+      synchronized(processLock) {
+        if (myRunId != runId) return
+        activityCount = count
+        listener = currentListener
+        if (count == 0 && !activityAttached && !restarting) {
+          stopBunLocked()
+          lastError = null
+          shouldStopService = true
+        }
+      }
+      if (count > 0) {
+        serviceInstance?.startForegroundNow()
+        listener?.onActivityCountChanged(count)
+      } else {
+        serviceInstance?.stopForegroundNow()
+        listener?.onActivityCountChanged(0)
+        if (shouldStopService) {
+          serviceInstance?.stopSelf()
+        }
+      }
+    }
+
+    private fun failRun(myRunId: Long, message: String, error: Exception?) {
+      val shouldHandle = synchronized(processLock) {
+        if (myRunId != runId || lastError != null) {
+          false
+        } else {
+          stopBunLocked()
+          lastError = message
+          true
+        }
+      }
+      if (!shouldHandle) return
+      mainHandler.post { handleFatalError(message, error) }
+    }
+
+    private fun handleFatalError(message: String, error: Exception?) {
+      Log.e("CODAMobile", message, error)
+      serviceInstance?.stopForegroundNow()
+      val listener: listener?
+      val attached: Boolean
+      synchronized(processLock) {
+        listener = currentListener
+        attached = activityAttached
+      }
+      listener?.onBunError(message, error)
+      if (!attached) {
+        serviceInstance?.stopSelf()
+      }
+    }
+
+    private fun stopBunLocked() {
+      runId++
+      starting = false
+      localOrigin = null
+      activityCount = 0
+      mainHandler.removeCallbacks(startupTimeout)
+      val process = bunProcess ?: return
+      bunProcess = null
+      if (!process.isAlive) return
+      process.destroy()
+      Thread({
+        try {
+          if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
+        } catch (_: InterruptedException) {
+          Thread.currentThread().interrupt()
+          process.destroyForcibly()
+        }
+      }, "mobileBunStop").start()
+    }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    serviceInstance = this
+    syncServiceState()
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    serviceInstance = this
+    syncServiceState()
+    return START_NOT_STICKY
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    super.onTaskRemoved(rootIntent)
+    var shouldStopService = false
+    synchronized(processLock) {
+      activityAttached = false
+      currentListener = null
+      if (bunProcess == null && !starting && !restarting) {
+        lastError = null
+      }
+      if (activityCount == 0 && !restarting) {
+        stopBunLocked()
+        lastError = null
+        shouldStopService = true
+      }
+    }
+    if (shouldStopService) {
+      stopForegroundNow()
+      stopSelf()
+    }
+  }
+
+  override fun onDestroy() {
+    if (serviceInstance === this) {
+      serviceInstance = null
+    }
+    synchronized(processLock) {
+      if (!activityAttached && !restarting) {
+        stopBunLocked()
+      }
+    }
+    super.onDestroy()
+  }
+
+  private fun syncServiceState() {
+    var count = 0
+    var shouldStop = false
+    synchronized(processLock) {
+      if (activityAttached && localOrigin == null && lastError == null && !starting && !restarting && bunProcess == null) {
+        startBunLocked(applicationContext)
+      }
+      count = activityCount
+      if (!activityAttached && count == 0 && !starting && !restarting && bunProcess == null) {
+        shouldStop = true
+      }
+    }
+    if (count > 0) {
+      startForegroundNow()
+    } else if (shouldStop) {
+      stopForegroundNow()
+      stopSelf()
+    }
+  }
+
+  private fun startForegroundNow() {
+    try {
+      val manager = getSystemService(NotificationManager::class.java)
+      manager?.createNotificationChannel(
+        NotificationChannel(channelId, "后台任务", NotificationManager.IMPORTANCE_LOW),
+      )
+      val pendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, mobileActivity::class.java),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      val notification = Notification.Builder(this, channelId)
+        // ACT: 通知小图标须为单色；自适应启动图标在 Android 8.0 上会导致通知异常，暂用系统同步图标，后续可补品牌单色图标资源。
+        .setSmallIcon(android.R.drawable.stat_notify_sync)
+        .setContentTitle("Coda 正在后台生成")
+        .setContentText("完成后回到应用查看结果")
+        .setContentIntent(pendingIntent)
+        .setOngoing(true)
+        .build()
+      if (Build.VERSION.SDK_INT >= 29) {
+        startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+      } else {
+        startForeground(notificationId, notification)
+      }
+    } catch (error: IllegalStateException) {
+      // ForegroundServiceStartNotAllowedException（API 31+）继承自 IllegalStateException。
+      Log.w("CODAMobile", "无法启动前台服务通知", error)
+    }
+  }
+
+  private fun stopForegroundNow() {
+    try {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+    } catch (error: RuntimeException) {
+      Log.w("CODAMobile", "停止前台服务通知失败", error)
+    }
+  }
+}

@@ -10,7 +10,8 @@
     "./modules": "./src/utils/modules/index.ts",
     "./mobileLink": "./src/utils/mobileLink/index.ts",
     "./browser": "./src/utils/browser/index.ts",
-    "./bot": "./src/utils/bot/scheduler.ts"
+    "./bot": "./src/utils/bot/scheduler.ts",
+    "./activity": "./src/utils/backgroundActivity.ts"
   },
   "scripts": {
     "routes": "bun src/core.ts",

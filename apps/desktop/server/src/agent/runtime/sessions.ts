@@ -68,6 +68,11 @@ export function hasPendingAgentQuestion(active: ActiveAgentSession, visited = ne
   });
 }
 
+// 正在运行、且不在等主人答卡的回复数（含子会话）；手机原生壳据此决定是否保持前台服务。
+export function countRunningAgentSessions() {
+  return [...activeSessions.values()].filter(active => !hasPendingAgentQuestion(active)).length;
+}
+
 export function trackAgentEvent(cwd: string, file: string | undefined, event: AgentEvent) {
   if (!file || event.type !== "question") return;
   const active = getActiveAgentSession(resolve(cwd, ".agent/sessions", file));
