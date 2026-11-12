@@ -4,9 +4,9 @@ import { join, resolve } from "node:path";
 
 const buildRoot = resolve(import.meta.dir, "../../../../build/mobile");
 const runtimeRoot = resolve(buildRoot, "runtime");
-const bunVersion = "1.4.2";
+const bunVersion = "1.4.4";
 const runtimes = [
-  { abi: "arm64-v8a", name: "bun-linux-aarch64-android", sha256: "a1c7e2983f1bb65146beb256a4d72449f23042412bc2cf278aa6397ba27e0274" },
+  { abi: "arm64-v8a", name: "bun-linux-aarch64-android", sha256: "d72e42c60e895ccbc16144bb1e0e0ad7ee384841c35b5501a7ec28b4d6d759c9" },
 ];
 const windows = process.platform === "win32";
 
