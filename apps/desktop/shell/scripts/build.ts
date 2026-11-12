@@ -97,13 +97,14 @@ if (isWin) {
 }
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。
+  // 只构建有 package.json 的目录：已删除插件被忽略的残留（如 node_modules）检出后仍在，否则 bun run 会向上落到根 build 脚本。
   await $`${process.execPath} run build:musicAudio`.cwd(projectDir);
   for (const group of ["nodes", "tools", "ext", "teams"]) {
     const groupDir = resolve(projectDir, "packages", group);
     const outputDirectory = group === "teams" ? "agents" : group;
     if (mode !== "dev") rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
     for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || !existsSync(resolve(groupDir, entry.name, "package.json"))) continue;
       await $`${process.execPath} run build`
         .cwd(resolve(groupDir, entry.name))
         .env({ ...process.env, NODE_ENV: mode === "dev" ? "dev" : "production" });
