@@ -26,6 +26,7 @@
 | 前端界面 | [`apps/desktop/web/readme.md`](../apps/desktop/web/readme.md) → [`docs/designSystem.md`](./designSystem.md) | 组件位置、设计 token 与交互规范 |
 | 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则与上游协议；`docs/archive/` 只作历史参考 |
 | 媒体生成与兼容层 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) → [`packages/providers/readme.md`](../packages/providers/readme.md) | 固定通用端口、未实测的付费调用不写成已通过 |
+| 自定义供应商、Magpie 桥接 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) 第 1 节的离线自定义 Provider 与 Magpie 段落、第 4 节 → `apps/desktop/server/src/utils/desktop/providers.ts`、`magpieBridge.ts` → 设置面板 `apps/desktop/web/src/components/settings/panels/providers.vue` | 供应商的存放与按 `customProviderId` 路由；`~/.coda/magpie.json` 的格式、校验与断开后的模型回退；配套 Magpie 插件不在本仓库，改 UA 或文件格式要同步改插件 |
 | 线上 Web、跨端接力 | [`docs/moduleBoundaries.md`](./moduleBoundaries.md) → [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 双端组装边界、工程清单、对象存储 |
 | 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” → Windows 另看 [`docs/windowsFixLog.md`](./windowsFixLog.md) | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
 | 合并上游或发布版本 | `docs/versionCheckpoints.md` 全文 → `AGENTS.md`“输出要求” | 标签命名、版本说明格式、推送前检查 |
