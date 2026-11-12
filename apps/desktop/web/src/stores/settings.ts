@@ -179,6 +179,8 @@ function applyAiModels(models: ResolvedAiModel[]) {
 
 let aiModelGeneration = 0;
 let aiModelsInflight: Promise<void> | undefined;
+const aiModelsStaleMs = 15000;
+let aiModelsRequestedAt = 0;
 let aiModelCatalogScope = "";
 
 function isCustomCatalogModel(model: ResolvedAiModel): boolean {
@@ -212,6 +214,7 @@ export function effectiveCloudSite() {
 
 export async function refreshAiModels() {
   const generation = ++aiModelGeneration;
+  aiModelsRequestedAt = Date.now();
   invalidateNodeModels("language");
   invalidateNodeModels("media");
   const workspace = useWorkspaceStore();
@@ -273,11 +276,22 @@ export async function refreshAiModels() {
     if (aiModelsInflight === task) aiModelsInflight = undefined;
   }
 }
+// 打开模型选择、窗口回到前台时按间隔重拉目录：SSO 后台换绑分组渠道或上下架模型后无需重启即可生效。
+// 打开模型选择时列表为空立即重试；回到前台不论列表是否为空都按间隔节流，避免未登录时每次切回都请求。
 export function ensureAiModelsLoaded() {
-  if (availableModels.value.length || aiModelsInflight) return;
+  if (aiModelsInflight) return;
+  if (availableModels.value.length && Date.now() - aiModelsRequestedAt < aiModelsStaleMs) return;
+  void refreshAiModels().catch(() => {});
+}
+function refreshAiModelsOnResume() {
+  if (aiModelsInflight || !aiModelsRequestedAt || Date.now() - aiModelsRequestedAt < aiModelsStaleMs) return;
   void refreshAiModels().catch(() => {});
 }
 if (typeof window !== "undefined") {
+  window.addEventListener("focus", refreshAiModelsOnResume);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refreshAiModelsOnResume();
+  });
   window.addEventListener("coda:cloud-site-changed", () => {
     clearGatewayModelsFromCache();
     void refreshAiModels().catch(() => {});

@@ -71,13 +71,13 @@ function declaredContextWindow(spec: unknown) {
 }
 
 // 账号模型在前，自定义模型以独立标识追加；接力连接仅允许使用当前登录账号的模型，不包含本机离线自定义供应商。
-async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
+async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal, fresh = false) {
   const relayOnlyAccount = isCloudRelayActive();
   const customModels: DesktopAiCatalogModel[] = relayOnlyAccount
     ? []
     : (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
   try {
-    const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal);
+    const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal, fresh);
     // 账号模型：SSO 后台声明的档位与上下文优先；上游 NewAPI 不提供，没声明时查官方目录（最大输出直接以官方目录为准），再没有由目录默认值与客户端通用档位兜底。
     // 向量模型不能聊天，只在记忆检索的模型选择里出现（listDesktopEmbeddingModels）。
     // 站点分组条目按真实模型 ID 查官方目录。
@@ -119,11 +119,12 @@ export async function listDesktopAiModels(siteId?: TenantId, signal?: AbortSigna
 }
 
 // 页面目录接口专用：区分未登录（401）、跨租户拒绝（403）与网关瞬时故障（5xx/超时），避免网络抖动返回 200 空列表冲掉已有账号模型。
+// 每次直接查网关（不用 30 秒短缓存），页面热刷新即可看到 SSO 后台的分组与模型变化。
 export async function listDesktopAiModelsForRoute(
   siteId?: TenantId,
   signal?: AbortSignal,
 ): Promise<{ models: DesktopAiCatalogModel[]; gatewayUnavailable: boolean }> {
-  const catalog = await desktopTextCatalog(siteId, signal);
+  const catalog = await desktopTextCatalog(siteId, signal, true);
   if (!catalog.gatewayError) {
     return { models: catalog.models, gatewayUnavailable: false };
   }

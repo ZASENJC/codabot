@@ -279,13 +279,13 @@ async function updateMusicRecord(directory: string, requestId: string, state: Mu
 }
 
 // 网关不可用（未登录、断网、故障）时仍返回自定义模型；接力连接仅允许使用当前登录账号的模型。
-async function desktopMediaCatalog(project: Pick<DesktopProject, "origin" | "siteId" | "boundSiteId" | "userId"> | undefined, siteId?: TenantId, signal?: AbortSignal) {
+async function desktopMediaCatalog(project: Pick<DesktopProject, "origin" | "siteId" | "boundSiteId" | "userId"> | undefined, siteId?: TenantId, signal?: AbortSignal, fresh = false) {
   const customModels = isCloudRelayActive() ? [] : await desktopProviders.listEnabledCustomMediaModels();
   if (project?.origin === "cloud" && (!project.boundSiteId || !project.userId)) {
     return { models: customModels, gatewayError: Object.assign(new Error("工程尚未完成站点绑定，不能进行联网生产"), { status: 409 }) };
   }
   try {
-    const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(project?.origin === "cloud" ? project.siteId : siteId, signal);
+    const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(project?.origin === "cloud" ? project.siteId : siteId, signal, fresh);
     const existing = createDesktopCatalog().media(session.profile.issuer, modelIds, modelMetadata);
     return { models: [...desktopMusicCatalog.project(existing, null).models, ...customModels] };
   } catch (cause) {
@@ -294,8 +294,9 @@ async function desktopMediaCatalog(project: Pick<DesktopProject, "origin" | "sit
   }
 }
 
-export async function listDesktopMediaModels(siteId?: TenantId, signal?: AbortSignal): Promise<MediaModel[]> {
-  return (await desktopMediaCatalog(undefined, siteId, signal)).models;
+// fresh 供页面目录接口跳过 30 秒短缓存，SSO 后台换绑分组渠道后热刷新即可生效。
+export async function listDesktopMediaModels(siteId?: TenantId, signal?: AbortSignal, fresh = false): Promise<MediaModel[]> {
+  return (await desktopMediaCatalog(undefined, siteId, signal, fresh)).models;
 }
 
 // 自定义模型的目录标识换回上游模型 ID 后再交给供应商。

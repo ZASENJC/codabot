@@ -1720,13 +1720,15 @@ const gatewayModelsListSchema = z.object({
 
 // 网关模型列表短时缓存：Agent 每步调用模型、开场白和意图复核都要查一次目录，同一登录会话 30 秒内复用，省掉重复的网关往返。
 // 只缓存成功结果，按 issuer、用户、租户与 sid 区分，登录切换或会话变化后自然失效；命中时仍取当前会话（令牌可能已刷新）。
-// ACT: 只留最近一份；网关上下架模型最多晚 30 秒生效，需要立即生效时再加主动失效入口。
+// fresh 跳过缓存直接查网关并刷新缓存：页面目录请求用它，SSO 后台换绑分组渠道或上下架模型后不必重启即可生效。
+// ACT: 只留最近一份；Agent 后台调用最多晚 30 秒看到变化。
 const gatewayModelsTtl = 30000;
 let gatewayModelsCache: { key: string; expires: number; modelIds: string[]; modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>> } | undefined;
 
 export async function listGatewayModels(
   tenant?: TenantId,
   signal?: AbortSignal,
+  fresh = false,
 ): Promise<{
   session: DesktopStoredSession;
   modelIds: string[];
@@ -1742,7 +1744,7 @@ export async function listGatewayModels(
   };
   const cacheKey = [initialIdentity.issuer, initialIdentity.userId, initialIdentity.tenant, initialIdentity.sid].join("\n");
   const cached = gatewayModelsCache;
-  if (cached?.key === cacheKey && cached.expires > Date.now()) {
+  if (!fresh && cached?.key === cacheKey && cached.expires > Date.now()) {
     signal?.throwIfAborted();
     return { session: initialSession, modelIds: cached.modelIds, modelMetadata: cached.modelMetadata };
   }
