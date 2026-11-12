@@ -50,9 +50,11 @@
         <el-select
           class="modelSelect"
           :modelValue="draft.modelId"
+          fitInputWidth
           filterable
           clearable
           :loading="modelsLoading"
+          :popperOptions="{ strategy: 'fixed' }"
           placeholder="跟随当前绑定的 Coda 会话模型"
           noDataText="暂无可用模型"
           noMatchText="无匹配模型"
