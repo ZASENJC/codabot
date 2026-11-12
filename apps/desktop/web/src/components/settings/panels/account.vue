@@ -59,13 +59,6 @@
                   <span class="mobileInfoValue">{{ entitlement.modelIds.length }} 个</span>
                 </div>
               </div>
-
-              <div v-if="ssoRebateHref" class="entitlementLinks">
-                <a class="linkBtn" :href="ssoRebateHref" target="_blank" rel="noopener noreferrer">
-                  <span>关联 Coda 账号领返利</span>
-                  <icon-external-link :size="14" aria-hidden="true" />
-                </a>
-              </div>
             </section>
 
             <section v-if="switcherSites.length" class="mobileSectionGroup" aria-label="切换账号渠道">
@@ -227,17 +220,13 @@
                     </span>
                   </div>
                 </div>
-                <div v-if="entitlement.manageUrl || entitlement.rechargeUrl || ssoRebateHref" class="entitlementLinks">
+                <div v-if="entitlement.manageUrl || entitlement.rechargeUrl" class="entitlementLinks">
                   <a v-if="entitlement.manageUrl" class="linkBtn" :href="entitlement.manageUrl" target="_blank" rel="noopener noreferrer">
                     <span>{{ actualTenant === "coda" ? "SSO 账户中心" : "站点控制台" }}</span>
                     <icon-external-link :size="14" aria-hidden="true" />
                   </a>
                   <a v-if="entitlement.rechargeUrl" class="linkBtn" :href="entitlement.rechargeUrl" target="_blank" rel="noopener noreferrer">
                     <span>{{ actualTenant === "coda" ? "积分充值 / 钱包" : "前往站点充值" }}</span>
-                    <icon-external-link :size="14" aria-hidden="true" />
-                  </a>
-                  <a v-if="ssoRebateHref" class="linkBtn" :href="ssoRebateHref" target="_blank" rel="noopener noreferrer">
-                    <span>关联 Coda 账号领返利</span>
                     <icon-external-link :size="14" aria-hidden="true" />
                   </a>
                 </div>
@@ -389,7 +378,6 @@ const defaultSites: SiteEntry[] = [
 const sites = ref<SiteEntry[]>([]);
 const siteId = ref<TenantId>("coda");
 const enabled = ref(false);
-const accountOrigin = ref("");
 const user = ref<IdentityUser>();
 const entitlement = ref<SiteEntitlement | null>(null);
 const pending = ref<Authorization | null>(null);
@@ -424,10 +412,6 @@ function syncOwnSnapshot(account: Parameters<typeof syncDesktopAccountSnapshot>[
 const displaySites = computed<SiteEntry[]>(() => (sites.value.length ? sites.value : defaultSites));
 const mobileSites = computed<SiteEntry[]>(() => displaySites.value);
 const actualTenant = computed<TenantId>(() => user.value?.tenant ?? siteId.value);
-const ssoRebateHref = computed(() => {
-  if (actualTenant.value === "coda" || !accountOrigin.value) return "";
-  return `${accountOrigin.value.replace(/\/+$/, "")}/sso/`;
-});
 const currentSite = computed(() => displaySites.value.find(item => item.id === siteId.value) ?? displaySites.value[0]);
 const codaSite = computed(() => displaySites.value.find(item => item.id === "coda"));
 const partnerSites = computed(() => displaySites.value.filter(item => item.id !== "coda"));
@@ -536,7 +520,6 @@ async function readStatus(current: number) {
   }>(`status?${new URLSearchParams({ siteId: siteId.value })}`);
   if (current !== generation || startScope !== currentAccountScopeKey()) return;
   enabled.value = result.enabled;
-  accountOrigin.value = result.origin || "";
   loaded.value = true;
   if (result.sites?.length) sites.value = result.sites;
   if (startRevision !== accountCacheRevision()) {
