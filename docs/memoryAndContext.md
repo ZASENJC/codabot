@@ -5,7 +5,7 @@
 ## 设计依据
 
 - 参考 Hermes Agent、Claude Code、oh-my-pi 与 AstrBot 的记忆插件（LivingMemory、Mnemosyne 等）。共同结论：常驻记忆要小而精，其余按需检索；压缩不能按固定小预算频繁触发，否则反复丢细节，还会打碎提示词缓存，反而更贵。
-- 多平台：官方 Bun（安卓 ARM64 1.4.2、Windows x64 1.4.2、macOS）内置的 SQLite 都开启了 FTS5（含 `trigram`），都禁止加载扩展。所以存储统一用 `bun:sqlite` 单文件，中文分词在 JS 里切二字一组再交给 FTS5 的 `unicode61`（`trigram` 搜不到两个字的词），向量以 Float32 存在同一张表里由 JS 计算相似度，不用 sqlite-vec、FAISS、Chroma 等原生库。
+- 多平台：官方 Bun（安卓 ARM64 1.4.4、Windows x64 1.4.2、macOS）内置的 SQLite 都开启了 FTS5（含 `trigram`）。Windows 与 macOS 禁止加载扩展；安卓 1.4.2 与 1.4.4 真机实测 `loadExtension` 没有关闭（会尝试 `dlopen`），但 APK 不带任何 SQLite 扩展，三端也无法共用同一份原生扩展。所以存储统一用 `bun:sqlite` 单文件，中文分词在 JS 里切二字一组再交给 FTS5 的 `unicode61`（`trigram` 搜不到两个字的词），向量以 Float32 存在同一张表里由 JS 计算相似度，不用 sqlite-vec、FAISS、Chroma 等原生库。
 - 实测（deepseek-v4.1-flash 的真实会话）：第一轮输入已有约 1.9 万 token，约六成是 28 个插件工具的定义；前缀缓存命中正常；历史要涨到“窗口 − 16384”才压缩。
 
 ## 上下文压缩（三层）
