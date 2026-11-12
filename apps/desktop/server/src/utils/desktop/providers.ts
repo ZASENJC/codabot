@@ -6,10 +6,11 @@ import { readResponseTextLimited } from "@coda/identity/oidc";
 import type { MediaModel } from "@coda/media/types";
 import { getDirectMusicCapabilities } from "@coda/music";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import { findVideoChannelAdapter, isEmbeddingModelId, parseUpstreamReasoningLevels, reasoningLevelsSchema, resolveModelVendor, resolveUpstreamCompatModel } from "@coda/providers/compat";
+import { findVideoChannelAdapter, isEmbeddingModelId, parseUpstreamReasoningLevels, parseUpstreamSupportedProtocols, reasoningLevelsSchema, resolveModelVendor, resolveUpstreamCompatModel } from "@coda/providers/compat";
+import { resolveOpenAiProtocolOrder, type OpenAiProtocolMode, type OpenAiWireProtocol } from "@coda/server-kit/ai";
 import { z } from "zod";
 import conf from "@/utils/conf";
-import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels } from "@/utils/desktop/officialModels";
+import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
 import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 
 const directory = resolve(dirname(conf.path), "offlineProviders");
@@ -24,7 +25,7 @@ export const maxCustomModelIdLength = 200;
 // embedding：向量模型，只供记忆检索，不进聊天与媒体模型列表（docs/memoryAndContext.md）。
 export const offlineModelTypeSchema = z.enum(["text", "image", "video", "audio", "embedding"]);
 export type OfflineModelType = z.infer<typeof offlineModelTypeSchema>;
-export const offlineProviderProtocolSchema = z.enum(["openai", "anthropic"]);
+export const offlineProviderProtocolSchema = z.enum(["openai", "openaiCompletions", "openaiResponses", "anthropic"]);
 export type OfflineProviderProtocol = z.infer<typeof offlineProviderProtocolSchema>;
 
 export const offlineProviderModelSchema = z.strictObject({
@@ -94,10 +95,14 @@ export type ResolvedCustomTextModel = {
   baseUrl: string;
   v1BaseUrl: string;
   apiKey: string;
+  scopeKey: string;
   model: {
     providerLabel: string;
     customProviderId: string;
-    protocol: "openai-completions" | "anthropic-messages";
+    protocol: "openai-completions" | "openai-responses" | "anthropic-messages";
+    protocolMode?: OpenAiProtocolMode;
+    preferredProtocol?: OpenAiWireProtocol;
+    supportedProtocols?: OpenAiWireProtocol[];
     modelId: string;
     label: string;
     streaming: boolean;
@@ -445,7 +450,13 @@ export async function removeOfflineProvider(id: string): Promise<{ removed: bool
   });
 }
 
-type RemoteModel = { id: string; label: string; type: OfflineModelType; reasoningLevels?: ThinkingLevel[] };
+type RemoteModel = {
+  id: string;
+  label: string;
+  type: OfflineModelType;
+  reasoningLevels?: ThinkingLevel[];
+  supportedProtocols?: OpenAiWireProtocol[];
+};
 
 function parseRemoteModelsPayload(rawText: string): RemoteModel[] {
   let parsed: unknown;
@@ -478,11 +489,13 @@ function parseRemoteModelsPayload(rawText: string): RemoteModel[] {
     seen.add(id);
     const compat = resolveUpstreamCompatModel(id);
     const reasoningLevels = parseUpstreamReasoningLevels(entry);
+    const supportedProtocols = parseUpstreamSupportedProtocols(entry);
     result.push({
       id,
       label: compat.label.slice(0, 128) || id.slice(0, 128),
       type: isEmbeddingModelId(id) ? "embedding" : compat.type,
       ...(reasoningLevels ? { reasoningLevels } : {}),
+      ...(supportedProtocols ? { supportedProtocols } : {}),
     });
     if (result.length >= 512) break;
   }
@@ -522,6 +535,7 @@ export async function fetchRemoteProviderModels(
   }
 
   const anthropic = (input.protocol ?? stored?.protocol) === "anthropic";
+  const fixedResponses = (input.protocol ?? stored?.protocol) === "openaiResponses";
   const v1BaseUrl = toOpenAiV1BaseUrl(normalizedBaseUrl);
   const candidateUrls = anthropic ? [`${toAnthropicBaseUrl(normalizedBaseUrl)}/v1/models`] : [`${v1BaseUrl}/models`];
   if (!anthropic && v1BaseUrl !== normalizedBaseUrl) {
@@ -567,7 +581,7 @@ export async function fetchRemoteProviderModels(
     }
     const text = await readResponseTextLimited(response, maxModelsResponseBytes);
     const models = parseRemoteModelsPayload(text);
-    return anthropic ? models.map(item => ({ ...item, type: "text" as const })) : models;
+    return (anthropic || fixedResponses) ? models.map(item => ({ ...item, type: "text" as const })) : models;
   }
 
   throw Object.assign(new Error(`获取上游模型列表失败（HTTP ${lastStatus}）`), { status: 502 });
@@ -575,12 +589,36 @@ export async function fetchRemoteProviderModels(
 
 const fallbackContextWindow = 262144;
 
+export function customProviderScopeKey(provider: Pick<StoredProvider, "id" | "baseUrl" | "protocol" | "updatedAt">): string {
+  return `custom:${provider.id}\0${provider.baseUrl}\0${provider.protocol}\0${provider.updatedAt}`;
+}
+
 function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProviderModel): ResolvedCustomTextModel {
   const compat = resolveUpstreamCompatModel(model.id);
   const v1BaseUrl = toOpenAiV1BaseUrl(provider.baseUrl);
+  const scopeKey = customProviderScopeKey(provider);
   const defaultStreaming = compat.type === "text" ? compat.streaming : true;
   const defaultToolCalls = compat.type === "text" ? compat.toolCalls : true;
   const defaultMaxOutput = compat.type === "text" ? compat.maxOutputTokens : 16384;
+  const cachedMeta = upstreamLevels.get(provider.id);
+  const supportedProtocols = provider.protocol === "openai" ? cachedMeta?.protocols.get(model.id) : undefined;
+  const preferredProtocol = provider.protocol === "anthropic" ? undefined : officialWireProtocol(model.id);
+  const protocolMode: OpenAiProtocolMode | undefined = provider.protocol === "anthropic"
+    ? undefined
+    : provider.protocol === "openaiCompletions"
+      ? "openai-completions"
+      : provider.protocol === "openaiResponses"
+        ? "openai-responses"
+        : "auto";
+  const resolvedProtocol: "openai-completions" | "openai-responses" | "anthropic-messages" = provider.protocol === "anthropic"
+    ? "anthropic-messages"
+    : resolveOpenAiProtocolOrder({
+        scopeKey,
+        modelId: model.id,
+        protocol: protocolMode,
+        preferredProtocol,
+        supportedProtocols,
+      })[0]!;
   return {
     providerId: provider.id,
     providerName: provider.name,
@@ -588,10 +626,14 @@ function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProvider
     baseUrl: provider.baseUrl,
     v1BaseUrl,
     apiKey: provider.apiKey,
+    scopeKey,
     model: {
       providerLabel: provider.name,
       customProviderId: provider.id,
-      protocol: provider.protocol === "anthropic" ? "anthropic-messages" : "openai-completions",
+      protocol: resolvedProtocol,
+      ...(protocolMode ? { protocolMode } : {}),
+      ...(preferredProtocol ? { preferredProtocol } : {}),
+      ...(supportedProtocols?.length ? { supportedProtocols } : {}),
       modelId: customModelKey(provider.id, model.id),
       label: model.label || compat.label || model.id,
       streaming: model.streaming ?? defaultStreaming,
@@ -600,7 +642,7 @@ function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProvider
       contextWindow: model.contextWindow ?? officialContextWindow(model.id) ?? fallbackContextWindow,
       maxOutputTokens: model.maxOutputTokens ?? officialMaxOutputTokens(model.id) ?? defaultMaxOutput,
       // 手动声明优先，其次上游模型列表的声明，再查官方目录；都没有时为空，由客户端用通用档位。
-      reasoningLevels: model.reasoningLevels ?? upstreamLevels.get(provider.id)?.levels.get(model.id) ?? officialThinkingLevels(model.id) ?? [],
+      reasoningLevels: model.reasoningLevels ?? cachedMeta?.levels.get(model.id) ?? officialThinkingLevels(model.id) ?? [],
       category: provider.name,
     },
   };
@@ -706,7 +748,12 @@ function findCustomModel(state: StoredState, modelId: string, requiredProviderId
 const upstreamLevelsTtlMs = 10 * 60 * 1000;
 const upstreamLevelsRetryMs = 60 * 1000;
 const upstreamLevelsTimeoutMs = 5000;
-const upstreamLevels = new Map<string, { version: number; expires: number; levels: Map<string, ThinkingLevel[]> }>();
+const upstreamLevels = new Map<string, {
+  version: number;
+  expires: number;
+  levels: Map<string, ThinkingLevel[]>;
+  protocols: Map<string, OpenAiWireProtocol[]>;
+}>();
 const upstreamLevelsPending = new Map<string, Promise<void>>();
 
 // 在文件锁外调用：拉取上游列表本身也要读配置，放在锁里会互相等待。
@@ -716,11 +763,18 @@ async function ensureUpstreamLevels(providers: StoredProvider[]) {
     if (cached?.version === provider.updatedAt && cached.expires > Date.now()) return;
     let pending = upstreamLevelsPending.get(provider.id);
     if (!pending) {
-      const previous = cached?.version === provider.updatedAt ? cached.levels : new Map<string, ThinkingLevel[]>();
+      const previousLevels = cached?.version === provider.updatedAt ? cached.levels : new Map<string, ThinkingLevel[]>();
+      const previousProtocols = cached?.version === provider.updatedAt ? cached.protocols : new Map<string, OpenAiWireProtocol[]>();
       pending = fetchRemoteProviderModels({ id: provider.id }, AbortSignal.timeout(upstreamLevelsTimeoutMs))
-        .then(models => ({ ttl: upstreamLevelsTtlMs, levels: new Map(models.flatMap(item => item.reasoningLevels ? [[item.id, item.reasoningLevels] as const] : [])) }))
-        .catch(() => ({ ttl: upstreamLevelsRetryMs, levels: previous }))
-        .then(({ ttl, levels }) => { upstreamLevels.set(provider.id, { version: provider.updatedAt, expires: Date.now() + ttl, levels }); })
+        .then(models => ({
+          ttl: upstreamLevelsTtlMs,
+          levels: new Map(models.flatMap(item => item.reasoningLevels ? [[item.id, item.reasoningLevels] as const] : [])),
+          protocols: new Map(models.flatMap(item => item.supportedProtocols ? [[item.id, item.supportedProtocols] as const] : [])),
+        }))
+        .catch(() => ({ ttl: upstreamLevelsRetryMs, levels: previousLevels, protocols: previousProtocols }))
+        .then(({ ttl, levels, protocols }) => {
+          upstreamLevels.set(provider.id, { version: provider.updatedAt, expires: Date.now() + ttl, levels, protocols });
+        })
         .finally(() => upstreamLevelsPending.delete(provider.id));
       upstreamLevelsPending.set(provider.id, pending);
     }

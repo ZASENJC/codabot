@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { getCurrentTools, type AssistantMessage, type Context } from "@earendil-works/pi-ai";
 import type { IdentitySession } from "@coda/identity/types";
-import { aiContextSchema, streamAi } from "@coda/server-kit/ai";
+import { aiContextSchema, preferredOpenAiProtocol, streamAi } from "@coda/server-kit/ai";
 import type { CloudDatabase } from "@/utils/cloud/database";
 import type { CloudIdentity } from "@/utils/cloud/identity";
 import type { CloudModelCatalog } from "@coda/music-server/modelCatalog";
@@ -147,6 +147,7 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
       identity.assertDeviceAccess(data);
       const gatewayToken = await identity.gatewayAccessToken(data.sessionId);
       controller.signal.throwIfAborted();
+      let activeRequestId = turn.requestId;
       const stream = streamAi({
         provider: { apiKey: gatewayToken },
         model: { id: model.modelId, label: model.label, contextWindow: model.contextWindow, maxOutputTokens: model.maxOutputTokens },
@@ -154,11 +155,23 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
       }, data.context, controller.signal, data.references ?? [], {
         requestId: turn.requestId,
         messages: data.messages,
+        protocol: "auto",
+        preferredProtocol: preferredOpenAiProtocol(model.modelId),
+        supportedProtocols: model.supportedProtocols,
+        scopeKey: `gateway:${identity.gatewayOrigin}\0${session.profile.issuer}\0${model.group ?? ""}`,
+        viaGateway: true,
         onDispatch: () => { dispatched = true; },
+        onFallback: ({ requestId: nextId }) => {
+          // 前一协议已由网关确认未扣费（endpoint_not_supported + no_charge），重置派发状态进入备用协议尝试。
+          dispatched = false;
+          upstreamStatus = undefined;
+          upstreamReason = undefined;
+          if (nextId) activeRequestId = nextId;
+        },
         onResponse: ({ status, reason }) => { upstreamStatus = status; upstreamReason = reason; },
       });
       return {
-        requestId: turn.requestId,
+        get requestId() { return activeRequestId; },
         stream,
         markOutput: () => { hasOutput = true; },
         succeed: (message: AssistantMessage) => finish("succeeded", message),

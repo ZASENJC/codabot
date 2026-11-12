@@ -134,6 +134,7 @@ function withRequestSlots(gateway: Gateway): Gateway {
   return {
     ...gateway,
     handleChatCompletions: wrap(gateway.handleChatCompletions),
+    handleResponses: wrap(gateway.handleResponses),
     handleEmbeddings: wrap(gateway.handleEmbeddings),
     handleImageGenerations: wrap(gateway.handleImageGenerations),
     handleAudioSpeech: wrap(gateway.handleAudioSpeech),
@@ -179,6 +180,7 @@ function parsePoolMax(raw: string | undefined): number {
 function handleGatewayError(cause: unknown, req: Request, res: Response): void {
   const status = (cause as { status?: number })?.status ?? 500;
   const rawCode = (cause as { code?: unknown })?.code;
+  const noCharge = status < 500 && (cause as { noCharge?: unknown })?.noCharge === true;
   const fallbackCode = status === 402 ? "insufficient_points" : status === 401 ? "invalid_api_key" : status === 429 ? "rate_limited" : status >= 500 ? "server_error" : "request_error";
   const code = typeof rawCode === "string" && /^[a-z][a-z0-9_]{2,63}$/.test(rawCode) ? rawCode : fallbackCode;
   const message = status >= 500 ? "服务暂时不可用，请稍后再试" : ((cause as Error)?.message || "请求失败");
@@ -186,5 +188,13 @@ function handleGatewayError(cause: unknown, req: Request, res: Response): void {
     ...formatSafeErrorSummary(cause),
     ...(res.locals.gatewayRequestId ? { requestId: res.locals.gatewayRequestId } : {}),
   });
-  res.status(status).json({ error: { type: status >= 500 ? "server_error" : "invalid_request_error", code, message } });
+  if (noCharge) res.set("X-Coda-No-Charge", "true");
+  res.status(status).json({
+    error: {
+      type: status >= 500 ? "server_error" : "invalid_request_error",
+      code,
+      message,
+      ...(noCharge ? { no_charge: true } : {}),
+    },
+  });
 }

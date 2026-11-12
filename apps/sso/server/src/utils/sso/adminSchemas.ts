@@ -422,7 +422,7 @@ export function sha256Hex(value: string): string {
 }
 
 export function capabilitySpecs(specs: Record<string, unknown> | null | undefined): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(specs ?? {}).filter(([key]) => key !== "specPricing"));
+  return Object.fromEntries(Object.entries(specs ?? {}).filter(([key]) => key !== "specPricing" && key !== "supportedProtocols"));
 }
 
 export function validateAndNormalizeSpecs(
@@ -430,7 +430,7 @@ export function validateAndNormalizeSpecs(
   modelId: string,
   specs: Record<string, unknown>,
 ): Record<string, unknown> {
-  for (const forbidden of ["id", "modelId", "label", "type", "protocol", "maxOutputTokens", "specPricing"]) {
+  for (const forbidden of ["id", "modelId", "label", "type", "protocol", "maxOutputTokens", "specPricing", "supportedProtocols"]) {
     if (forbidden in specs) {
       throw Object.assign(new Error(`模型规格 specs 不允许包含保留字段 ${forbidden}`), { status: 400 });
     }

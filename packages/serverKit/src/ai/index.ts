@@ -1,7 +1,29 @@
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import { DEEPSEEK_MODELS } from "@earendil-works/pi-ai/providers/deepseek.models";
+import { MINIMAX_MODELS } from "@earendil-works/pi-ai/providers/minimax.models";
+import { MOONSHOTAI_MODELS } from "@earendil-works/pi-ai/providers/moonshotai.models";
+import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
+import { OPENAI_MODELS } from "@earendil-works/pi-ai/providers/openai.models";
+import { QWEN_TOKEN_PLAN_MODELS } from "@earendil-works/pi-ai/providers/qwen-token-plan.models";
+import { XAI_MODELS } from "@earendil-works/pi-ai/providers/xai.models";
+import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
+import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
 import type { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
-import { normalizeContext, type Context, type Message, type Model, type ThinkingLevel, type TranscriptContext } from "@earendil-works/pi-ai";
+import {
+  createAssistantMessageEventStream,
+  normalizeContext,
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  type Context,
+  type Message,
+  type Model,
+  type OpenAIResponsesCompat,
+  type SimpleStreamOptions,
+  type ThinkingLevel,
+  type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { Readable } from "node:stream";
 import type { Dispatcher } from "undici/index.js";
@@ -17,9 +39,12 @@ export type AiConfiguration = {
   baseUrl: string;
 };
 
+export type OpenAiWireProtocol = "openai-completions" | "openai-responses";
+export type OpenAiProtocolMode = "auto" | OpenAiWireProtocol;
+
 export type ResolvedAiReference = { dataType: "STRING" | "IMAGE" | "VIDEO" | "FILE"; value: string };
 
-// 云端只暴露 OpenAI Completions；显式协议参数不依赖模型名称或内置目录。
+// 显式协议兼容参数不依赖模型名称或内置目录；Responses 配置与 DeepSeek Harness 的 OpenAIResponsesCompat 对齐。
 export const openAiCompat: Parameters<typeof convertMessages>[2] = {
   supportsStore: false,
   supportsDeveloperRole: true,
@@ -48,6 +73,130 @@ export const openAiCompat: Parameters<typeof convertMessages>[2] = {
   vllmPriority: undefined,
 };
 
+export const openAiResponsesCompat: OpenAIResponsesCompat = {
+  supportsDeveloperRole: true,
+  supportsMidConvoSystemMessages: false,
+  sessionAffinityFormat: "openai",
+  supportsLongCacheRetention: false,
+  supportsStrictMode: true,
+  supportsOpenAIGrammarTools: false,
+  supportsAdditionalTools: false,
+  supportsToolSearch: false,
+  supportsExplicitPromptCacheMode: false,
+  supportsMidConvoEffort: false,
+  supportsMaxOutputTokens: true,
+};
+
+const protocolProbeTtlMs = 30 * 60 * 1000;
+const maxProtocolProbeEntries = 2048;
+
+type ProtocolProbeEntry = {
+  verified?: OpenAiWireProtocol;
+  unsupported: Set<OpenAiWireProtocol>;
+  expiresAt: number;
+};
+
+const protocolProbeCache = new Map<string, ProtocolProbeEntry>();
+let officialProtocolIndex: Map<string, OpenAiWireProtocol> | undefined;
+
+// 依据 pi-ai 官方供应商目录识别模型原生协议偏好；未收录时仅对明确 codex 模型偏好 responses，其余默认 completions。
+export function preferredOpenAiProtocol(modelId: string): OpenAiWireProtocol {
+  if (!officialProtocolIndex) {
+    officialProtocolIndex = new Map();
+    const catalogs = [
+      OPENAI_MODELS, OPENAI_CODEX_MODELS, XAI_MODELS, DEEPSEEK_MODELS,
+      QWEN_TOKEN_PLAN_MODELS, MOONSHOTAI_MODELS, ZAI_MODELS, MINIMAX_MODELS, XIAOMI_MODELS,
+    ] as unknown as Record<string, { id: string; api: string }>[];
+    for (const catalog of catalogs) {
+      for (const entry of Object.values(catalog)) {
+        const key = entry.id.toLowerCase();
+        if (officialProtocolIndex.has(key)) continue;
+        if (entry.api.endsWith("responses")) {
+          officialProtocolIndex.set(key, "openai-responses");
+        } else if (entry.api === "openai-completions") {
+          officialProtocolIndex.set(key, "openai-completions");
+        }
+      }
+    }
+  }
+  const normalized = modelId.split("@")[0]!.trim().toLowerCase();
+  const tail = normalized.slice(normalized.lastIndexOf("/") + 1);
+  const matched = officialProtocolIndex.get(normalized) ?? officialProtocolIndex.get(tail);
+  if (matched) return matched;
+  if (/(?:^|\/|-)codex(?:$|\/|-)/i.test(normalized) || /^gpt-[56](?:[.-]|$)/i.test(tail)) {
+    return "openai-responses";
+  }
+  return "openai-completions";
+}
+
+function readProtocolProbe(cacheKey: string): ProtocolProbeEntry | undefined {
+  const entry = protocolProbeCache.get(cacheKey);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    protocolProbeCache.delete(cacheKey);
+    return undefined;
+  }
+  return entry;
+}
+
+export function recordOpenAiProtocolOutcome(
+  scopeKey: string,
+  modelId: string,
+  outcome: { verified?: OpenAiWireProtocol; unsupported?: OpenAiWireProtocol },
+) {
+  if (!scopeKey || !modelId) return;
+  const cacheKey = `${scopeKey}\0${modelId}`;
+  const now = Date.now();
+  const current = readProtocolProbe(cacheKey) ?? {
+    unsupported: new Set<OpenAiWireProtocol>(),
+    expiresAt: now + protocolProbeTtlMs,
+  };
+  if (outcome.verified) {
+    current.verified = outcome.verified;
+    current.unsupported.delete(outcome.verified);
+  }
+  if (outcome.unsupported) {
+    current.unsupported.add(outcome.unsupported);
+    if (current.verified === outcome.unsupported) current.verified = undefined;
+  }
+  current.expiresAt = now + protocolProbeTtlMs;
+  protocolProbeCache.delete(cacheKey);
+  if (protocolProbeCache.size >= maxProtocolProbeEntries) {
+    const oldest = protocolProbeCache.keys().next().value;
+    if (oldest !== undefined) protocolProbeCache.delete(oldest);
+  }
+  protocolProbeCache.set(cacheKey, current);
+}
+
+export function resolveOpenAiProtocolOrder(input: {
+  scopeKey: string;
+  modelId: string;
+  protocol?: OpenAiProtocolMode;
+  preferredProtocol?: OpenAiWireProtocol;
+  supportedProtocols?: readonly OpenAiWireProtocol[];
+}): OpenAiWireProtocol[] {
+  const mode = input.protocol ?? "auto";
+  if (mode !== "auto") return [mode];
+  const declared = input.supportedProtocols?.filter(
+    (item): item is OpenAiWireProtocol => item === "openai-completions" || item === "openai-responses",
+  );
+  const preferred = input.preferredProtocol ?? preferredOpenAiProtocol(input.modelId);
+  const basePrimary: OpenAiWireProtocol = declared?.length === 1
+    ? declared[0]!
+    : declared?.length
+      ? (declared.includes(preferred) ? preferred : declared[0]!)
+      : preferred;
+  const baseSecondary: OpenAiWireProtocol = basePrimary === "openai-responses" ? "openai-completions" : "openai-responses";
+  const cached = input.scopeKey && input.modelId ? readProtocolProbe(`${input.scopeKey}\0${input.modelId}`) : undefined;
+  if (cached?.verified) {
+    const alt: OpenAiWireProtocol = cached.verified === "openai-responses" ? "openai-completions" : "openai-responses";
+    return [cached.verified, alt];
+  }
+  if (cached?.unsupported.has(basePrimary) && !cached.unsupported.has(baseSecondary)) {
+    return [baseSecondary, basePrimary];
+  }
+  return [basePrimary, baseSecondary];
+}
 export const aiReferenceSchema = z.discriminatedUnion("dataType", [
   z.object({ dataType: z.literal("STRING"), value: z.string().max(1000000) }),
   z.object({ dataType: z.literal("IMAGE"), value: z.object({ url: z.string().min(1).max(4096), mimeType: z.string().startsWith("image/") }) }),
@@ -127,23 +276,57 @@ export function referenceContent(protocol: string, prompt: string, references: R
   return content;
 }
 
-function summarizeUpstreamError(text: string, apiKey?: string): string {
+function parseUpstreamErrorDetail(text: string, apiKey?: string): { reason: string; code?: string; noCharge?: boolean } {
+  let code: string | undefined;
+  let noCharge: boolean | undefined;
   try {
     const parsed = JSON.parse(text);
+    const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : undefined;
+    const rawCode = err?.code ?? parsed?.code;
+    if (typeof rawCode === "string" && /^[a-zA-Z0-9_.-]{2,64}$/.test(rawCode.trim())) {
+      code = rawCode.trim().toLowerCase();
+    }
+    if (err?.no_charge === true || parsed?.no_charge === true) {
+      noCharge = true;
+    }
     text = typeof parsed?.error?.message === "string" ? parsed.error.message : typeof parsed?.message === "string" ? parsed.message : "";
   } catch {
-    if (text.startsWith("<") || text.startsWith("{")) return "";
+    if (text.startsWith("<") || text.startsWith("{")) return { reason: "" };
   }
   if (apiKey) text = text.replaceAll(apiKey, "[已隐藏]");
-  return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
+  const reason = text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
     .replace(/\bsk-[A-Za-z0-9_-]+\b/g, "[已隐藏]")
     .replace(/Bearer\s+\S+/gi, "[已隐藏]")
     .replace(/https?:\/\/\S+/gi, "[已隐藏]")
     .replace(/\b[A-Za-z0-9]{32,}\b/g, "[已隐藏]")
     .trim().slice(0, 200);
+  return {
+    reason,
+    ...(code ? { code } : {}),
+    ...(noCharge ? { noCharge: true } : {}),
+  };
 }
 
-type StreamAiOptions = { requestId?: string; messages?: unknown[]; onDispatch?: () => void; onResponse?: (response: { status: number; reason?: string }) => void };
+export type StreamAiResponseDetail = {
+  status: number;
+  reason?: string;
+  code?: string;
+  noCharge?: boolean;
+};
+
+export type StreamAiOptions = {
+  requestId?: string;
+  messages?: unknown[];
+  protocol?: OpenAiProtocolMode;
+  preferredProtocol?: OpenAiWireProtocol;
+  supportedProtocols?: readonly OpenAiWireProtocol[];
+  scopeKey?: string;
+  viaGateway?: boolean;
+  onPayload?: SimpleStreamOptions["onPayload"];
+  onDispatch?: () => void;
+  onFallback?: (detail: { from: OpenAiWireProtocol; to: OpenAiWireProtocol; requestId?: string }) => void;
+  onResponse?: (response: StreamAiResponseDetail) => void;
+};
 
 // pi-ai 在 Key 为空时直接报错；免 Key 供应商（如本机代理）传占位值通过检查，trackedFetch 发出前删掉 SDK 据此生成的鉴权头。
 const keylessApiKey = "keyless";
@@ -223,8 +406,12 @@ const errorSummaryTimeoutMs = 5_000;
 
 function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = false) {
   return Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    options.onDispatch?.();
-    const isStreamingCall = streaming && !(init?.body instanceof FormData);
+    const rawUrl = input instanceof Request ? input.url : String(input);
+    let pathname = "";
+    try { pathname = new URL(rawUrl).pathname; } catch {}
+    const isFileUpload = init?.body instanceof FormData || /\/files\/?$/i.test(pathname);
+    const isStreamingCall = streaming && !isFileUpload;
+    if (!isFileUpload) options.onDispatch?.();
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
     if (!apiKey) {
@@ -234,9 +421,11 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
     if (isStreamingCall && !headers.has("accept-encoding")) {
       headers.set("accept-encoding", "identity");
     }
-    if (options.requestId) headers.set("Idempotency-Key", options.requestId);
+    if (!isFileUpload && options.requestId) headers.set("Idempotency-Key", options.requestId);
     const response = await fetchModel(input, { ...init, headers }, isStreamingCall);
     let reason = "";
+    let code: string | undefined;
+    let noCharge = response.headers.get("x-coda-no-charge") === "true" || response.headers.get("x-partner-no-charge") === "true";
     if (!response.ok) {
       try {
         const reader = response.clone().body?.getReader();
@@ -269,7 +458,10 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
               }),
             ]);
             if (summaryText !== null) {
-              reason = summarizeUpstreamError(summaryText, apiKey);
+              const detail = parseUpstreamErrorDetail(summaryText, apiKey);
+              reason = detail.reason;
+              code = detail.code;
+              if (detail.noCharge) noCharge = true;
             }
           } finally {
             if (timer !== undefined) clearTimeout(timer);
@@ -281,7 +473,14 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
         }
       } catch {}
     }
-    options.onResponse?.({ status: response.status, ...(reason ? { reason } : {}) });
+    if (!isFileUpload) {
+      options.onResponse?.({
+        status: response.status,
+        ...(reason ? { reason } : {}),
+        ...(code ? { code } : {}),
+        ...(noCharge ? { noCharge: true } : {}),
+      });
+    }
     return response;
   }, fetch);
 }
@@ -335,12 +534,13 @@ export function streamAnthropicAi(
     apiKey: configured.provider.apiKey || keylessApiKey,
     reasoning,
     signal,
+    onPayload: options.onPayload,
     fetch: trackedFetch(configured.provider.apiKey, options, true),
     maxRetries: 0,
   });
 }
 
-export function streamAi(
+export function streamCompletionsAi(
   configured: AiConfiguration,
   context: Context | TranscriptContext,
   signal: AbortSignal,
@@ -358,7 +558,7 @@ export function streamAi(
     signal,
     fetch: files.fetch,
     maxRetries: 0,
-    onPayload: async (payload) => {
+    onPayload: async (payload, requestModel) => {
       let body = (options.messages ? { ...payload as Record<string, unknown>, messages: options.messages } : payload) as Record<string, unknown>;
       if (reasoningEffort) body = { ...body, reasoning_effort: reasoningEffort };
       if (references.length) {
@@ -373,6 +573,10 @@ export function streamAi(
           ] }
           : message) };
       }
+      if (options.onPayload) {
+        const updated = await options.onPayload(body, requestModel);
+        if (updated !== undefined) body = updated as Record<string, unknown>;
+      }
       await files.prepare(body);
       const imageBytes = getRequestFiles(body).filter(file => file.mimeType.toLowerCase().startsWith("image/")).reduce((sum, file) => sum + file.inlineBytes, 0);
       if (imageBytes > (provider.maxRequestImageBytes ?? 20 * 1024 * 1024)
@@ -382,4 +586,241 @@ export function streamAi(
       return body;
     },
   });
+}
+
+export function streamResponsesAi(
+  configured: AiConfiguration,
+  context: Context | TranscriptContext,
+  signal: AbortSignal,
+  references: ResolvedAiReference[] = [],
+  options: StreamAiOptions = {},
+) {
+  const { provider, baseUrl } = configured;
+  const rawReasoning = configured.model.reasoning;
+  const hasReasoning = Boolean(rawReasoning);
+  const sdkReasoning = !rawReasoning || rawReasoning === "off"
+    ? undefined
+    : (rawReasoning === "ultra" ? "max" : rawReasoning) as ThinkingLevel;
+  const model: Model<"openai-responses"> = {
+    ...modelBase(configured),
+    api: "openai-responses",
+    reasoning: hasReasoning,
+    ...(hasReasoning ? {
+      thinkingLevelMap: {
+        off: "none",
+        minimal: "minimal",
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+        max: rawReasoning === "ultra" ? "ultra" : "max",
+      },
+    } : {}),
+    compat: openAiResponsesCompat,
+  };
+  const request = trackedFetch(provider.apiKey, options, true);
+  const files = createFileTransport({ ...provider, protocol: "openai-responses", apiUrl: baseUrl }, { signal, fetch: request });
+  return openAIResponsesApi().streamSimple(model, normalizeContext(context), {
+    apiKey: provider.apiKey || keylessApiKey,
+    ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
+    signal,
+    fetch: files.fetch,
+    maxRetries: 0,
+    onPayload: async (payload, requestModel) => {
+      let body = { ...(payload as Record<string, unknown>), store: false } as Record<string, unknown>;
+      if (!rawReasoning) {
+        delete body.reasoning;
+        delete body.include;
+      } else if (rawReasoning === "off") {
+        body.reasoning = { effort: "none" };
+        delete body.include;
+      } else {
+        body.reasoning = { effort: rawReasoning, summary: "auto" };
+        body.include = ["reasoning.encrypted_content"];
+      }
+      if (references.length) {
+        const items = Array.isArray(body.input) ? (body.input as { role?: string; content?: unknown }[]) : [];
+        const firstUser = items.findIndex(item => item?.role === "user");
+        if (firstUser < 0) throw new Error("模型上下文缺少可附加参考资料的用户消息");
+        const attachmentContent = referenceContent("openai-responses", "", references).slice(1);
+        body = {
+          ...body,
+          input: items.map((item, index) => index === firstUser
+            ? {
+                ...item,
+                content: [
+                  ...(Array.isArray(item.content) ? item.content : referenceContent("openai-responses", String(item.content ?? ""), [])),
+                  ...attachmentContent,
+                ],
+              }
+            : item),
+        };
+      }
+      if (options.onPayload) {
+        const updated = await options.onPayload(body, requestModel);
+        if (updated !== undefined) body = updated as Record<string, unknown>;
+      }
+      await files.prepare(body);
+      const imageBytes = getRequestFiles(body).filter(file => file.mimeType.toLowerCase().startsWith("image/")).reduce((sum, file) => sum + file.inlineBytes, 0);
+      if (imageBytes > (provider.maxRequestImageBytes ?? 20 * 1024 * 1024)
+        || Buffer.byteLength(JSON.stringify(body), "utf8") > (provider.maxRequestBytes ?? 32 * 1024 * 1024)) {
+        throw new Error("模型请求超过附件或请求体字节预算，请减少附件或上下文后重试");
+      }
+      return body;
+    },
+  });
+}
+
+export function isOpenAiEndpointFallbackEligible(
+  response: StreamAiResponseDetail | undefined,
+  errorMessage: string | undefined,
+  viaGateway: boolean,
+): boolean {
+  if (!response) return false;
+  const { status, reason = "", code = "", noCharge = false } = response;
+  const combined = `${code} ${reason} ${errorMessage ?? ""}`;
+  if (viaGateway) {
+    if (code === "endpoint_not_supported" && noCharge) return true;
+    if (status === 404 && code === "not_found") return true;
+    return false;
+  }
+  if ([404, 405, 501].includes(status)) return true;
+  if (status !== 400 && status !== 422) return false;
+  if (code === "endpoint_not_supported" || code === "unsupported_endpoint") return true;
+  if (/\b(?:context_length|maximum\s+context|too\s+many\s+tokens|content_policy|safety)\b/i.test(combined)) return false;
+  return /\b(?:responses?|chat\/completions|v1\/chat|v1\/responses|unsupported[_\s-]*(?:endpoint|protocol|api|parameter)|only\s+support(?:ed|s)?\s+(?:in|on|by)|unknown\s+(?:field|parameter)|unrecognized\s+request\s+argument|messages\s+is\s+required|input\s+is\s+required)\b/i.test(combined);
+}
+
+export function streamAi(
+  configured: AiConfiguration,
+  context: Context | TranscriptContext,
+  signal: AbortSignal,
+  references: ResolvedAiReference[] = [],
+  options: StreamAiOptions = {},
+) {
+  const mode = options.protocol ?? "auto";
+  if (mode === "openai-completions") {
+    return streamCompletionsAi(configured, context, signal, references, options);
+  }
+  if (mode === "openai-responses") {
+    return streamResponsesAi(configured, context, signal, references, options);
+  }
+
+  const scopeKey = options.scopeKey ?? configured.baseUrl;
+  const candidates = resolveOpenAiProtocolOrder({
+    scopeKey,
+    modelId: configured.model.id,
+    protocol: "auto",
+    preferredProtocol: options.preferredProtocol,
+    supportedProtocols: options.supportedProtocols,
+  });
+  const viaGateway = options.viaGateway === true;
+  const output = createAssistantMessageEventStream();
+
+  void (async () => {
+    for (let index = 0; index < candidates.length; index += 1) {
+      const current = candidates[index]!;
+      const isFallback = index > 0;
+      const attemptRequestId = options.requestId
+        ? (isFallback ? `${options.requestId}:${current === "openai-responses" ? "responses" : "chat"}` : options.requestId)
+        : undefined;
+      if (isFallback) {
+        options.onFallback?.({ from: candidates[index - 1]!, to: current, requestId: attemptRequestId });
+      }
+      let lastResponse: StreamAiResponseDetail | undefined;
+      const attemptOptions: StreamAiOptions = {
+        ...options,
+        requestId: attemptRequestId,
+        // 调用方若显式传了预构建的 OpenAI Chat messages，仅在 completions 分支生效。
+        messages: current === "openai-completions" ? options.messages : undefined,
+        onResponse: detail => {
+          lastResponse = detail;
+          options.onResponse?.(detail);
+        },
+      };
+      const inner = current === "openai-responses"
+        ? streamResponsesAi(configured, context, signal, references, attemptOptions)
+        : streamCompletionsAi(configured, context, signal, references, attemptOptions);
+      let pendingStart: Extract<AssistantMessageEvent, { type: "start" }> | undefined;
+      let emittedVisible = false;
+      let fallbackTriggered = false;
+
+      try {
+        for await (const event of inner) {
+          if (event.type === "start") {
+            pendingStart = event;
+            continue;
+          }
+          if (event.type === "error") {
+            if (
+              !emittedVisible &&
+              !signal.aborted &&
+              index + 1 < candidates.length &&
+              isOpenAiEndpointFallbackEligible(lastResponse, event.error.errorMessage, viaGateway)
+            ) {
+              recordOpenAiProtocolOutcome(scopeKey, configured.model.id, { unsupported: current });
+              fallbackTriggered = true;
+              break;
+            }
+            if (pendingStart) {
+              output.push(pendingStart);
+              pendingStart = undefined;
+            }
+            output.push(event);
+            return;
+          }
+          if (pendingStart) {
+            output.push(pendingStart);
+            pendingStart = undefined;
+          }
+          emittedVisible = true;
+          output.push(event);
+          if (event.type === "done") {
+            recordOpenAiProtocolOutcome(scopeKey, configured.model.id, { verified: current });
+            return;
+          }
+        }
+        if (fallbackTriggered) continue;
+        const finalMessage = await inner.result();
+        if (pendingStart) output.push(pendingStart);
+        if (finalMessage.stopReason === "error" || finalMessage.stopReason === "aborted") {
+          output.push({ type: "error", reason: finalMessage.stopReason, error: finalMessage });
+        } else {
+          recordOpenAiProtocolOutcome(scopeKey, configured.model.id, { verified: current });
+          output.push({ type: "done", reason: finalMessage.stopReason as "stop" | "length" | "toolUse" | "deferred", message: finalMessage });
+        }
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "模型请求失败";
+        if (
+          !emittedVisible &&
+          !signal.aborted &&
+          index + 1 < candidates.length &&
+          isOpenAiEndpointFallbackEligible(lastResponse, message, viaGateway)
+        ) {
+          recordOpenAiProtocolOutcome(scopeKey, configured.model.id, { unsupported: current });
+          continue;
+        }
+        const reason = signal.aborted ? "aborted" : "error";
+        const failed: AssistantMessage = {
+          role: "assistant",
+          content: [],
+          api: current,
+          provider: "coda",
+          model: configured.model.id,
+          timestamp: Date.now(),
+          stopReason: reason,
+          errorMessage: message,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        };
+        if (pendingStart) output.push(pendingStart);
+        output.push({ type: "error", reason, error: failed });
+        return;
+      }
+    }
+  })().finally(() => {
+    output.end();
+  });
+
+  return output;
 }

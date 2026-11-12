@@ -6,6 +6,7 @@ import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import type {
   IdentityProfile,
   IdentitySession,
+  OpenAiWireProtocol,
   SiteEntitlement,
   SiteModelMetadata,
   SiteModelPricing,
@@ -387,7 +388,10 @@ export function createSessionAccess({
         text: "openaiChatCompletions", image: "openaiImages", video: "newApiVideoAsync", audio: "openaiSpeech", music: "newApiMusicAsync",
       } as const;
       const modelMetadata: Record<string, SiteModelMetadata> = Object.fromEntries(routableRows.map(row => {
-        const { specPricing: _specPricing, ...publicSpecs } = row.specs;
+        const { specPricing: _specPricing, supportedProtocols: rawProtocols, ...publicSpecs } = row.specs;
+        const supportedProtocols = row.mediaType === "text" && Array.isArray(rawProtocols)
+          ? (["openai-completions", "openai-responses"] as const).filter((item): item is OpenAiWireProtocol => rawProtocols.includes(item))
+          : [];
         const type = row.mediaType === "music" ? "audio" : row.mediaType;
         const protocol = protocolByMediaType[row.mediaType];
         // 类型与计费以后台配置为准；同类型的兼容目录只补未声明的能力，显式 specs 优先。
@@ -404,6 +408,7 @@ export function createSessionAccess({
           category: row.billingGroupLabel,
           group: row.billingGroupLabel,
           groups: [row.billingGroupLabel],
+          ...(supportedProtocols.length ? { supportedProtocols } : {}),
           pricing: codaPricing({ ...row, billingGroupRatio: effectiveRatio }),
           modelSpec: {
             ...defaults,

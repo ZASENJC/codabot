@@ -2,7 +2,7 @@ import { constants, createCipheriv, publicEncrypt, randomBytes } from "node:cryp
 import { isIP } from "node:net";
 import { z } from "zod";
 import { BillingExprUnsupportedError, billingExprUsesFixed, buildRatioBillingExpr, resolveFixedPrice, resolveTokenPricing } from "./billingExpr";
-import type { IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
+import type { IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, OpenAiWireProtocol, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
 
 const userSchema = z.object({ id: z.number().int().positive(), username: z.string().min(1).max(256), display_name: z.string().max(256).optional(), status: z.number().int().optional() });
 const selfSchema = z.object({ id: z.number().int().positive(), status: z.number().int().optional(), group: z.string().max(256).optional(), quota: z.number().int().optional() });
@@ -28,12 +28,28 @@ const pricingModelSchema = z.object({
   display_currency: z.string().max(32).nullish(),
   vendor_id: z.number().int().nullish(),
   enable_groups: z.array(z.string().min(1).max(256)).nullish(),
+  supported_endpoint_types: z.array(z.string().max(64)).max(32).nullish(),
   billing_mode: z.string().max(64).nullish(),
   billing_expr: z.string().max(16384).nullish(),
   billing_usage_schema: z.record(z.string(), z.unknown()).nullish(),
   billing_plugin_variants: z.array(pricingPluginVariantSchema).nullish(),
 });
 type PricingItem = z.infer<typeof pricingModelSchema>;
+
+function parseSupportedProtocols(raw: readonly string[] | null | undefined): OpenAiWireProtocol[] | undefined {
+  if (!raw?.length) return undefined;
+  const found = new Set<OpenAiWireProtocol>();
+  for (const entry of raw) {
+    const token = entry.trim().toLowerCase();
+    if (token === "openai" || token === "openai-chat" || token === "openai-completions" || token === "chat" || token === "chat/completions") {
+      found.add("openai-completions");
+    } else if (token === "openai-response" || token === "openai-responses" || token === "responses" || token === "response") {
+      found.add("openai-responses");
+    }
+  }
+  if (!found.size) return undefined;
+  return (["openai-completions", "openai-responses"] as const).filter(protocol => found.has(protocol));
+}
 
 // 没有归属上游分类的分组统一归入这个兜底分类（分类 id 为空串）。
 export const uncategorizedCategoryName = "未分类分组";
@@ -605,6 +621,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           const nonSubNonAuto = enableGroups.filter(group => !isAutoGroup(group) && !isSubscription(group));
           const primaryGroup = nonSubNonAuto[0] ?? enableGroups[0] ?? "base";
           const vendor = vendorOf(item);
+          const supportedProtocols = parseSupportedProtocols(item.supported_endpoint_types);
           const category = primaryGroup !== "base" ? primaryGroup : uncategorizedCategoryName;
           const categoryOrder = primaryGroup !== "base" ? resolveGroupCategoryOrder(primaryGroup) : undefined;
           result[modelId] = {
@@ -614,6 +631,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             groups: enableGroups,
             ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
             ...(vendor ? { vendor } : {}),
+            ...(supportedProtocols ? { supportedProtocols } : {}),
             pricing: toPricing(item, 1),
           };
         }
@@ -760,6 +778,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           const ratio = readGroupRatio(group)!;
           const categoryOrder = resolveGroupCategoryOrder(group);
           const vendor = vendorOf(item);
+          const supportedProtocols = parseSupportedProtocols(item.supported_endpoint_types);
           filteredModelIds.push(modelId);
           result[modelId] = {
             category: group,
@@ -768,6 +787,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             groups: [group],
             groupRatios: { [group]: ratio },
             ...(vendor ? { vendor } : {}),
+            ...(supportedProtocols ? { supportedProtocols } : {}),
             pricing: toPricing(item, ratio),
           };
         }
@@ -851,6 +871,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
 
         filteredModelIds.push(modelId);
         const vendor = vendorOf(item);
+        const supportedProtocols = parseSupportedProtocols(item.supported_endpoint_types);
         // 统一按条目实际所属小分组分类，避免 group_hierarchy 大分组把组内多个小分组混在同一标题下；大分组仅提供排序权重。
         const variantGroups = primaryGroup && !subscriptionOnly ? Object.keys(groupRatios).filter(group => group !== primaryGroup) : [];
         const primaryCategory = primaryGroup?.trim() || undefined;
@@ -867,6 +888,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
           ...(vendor ? { vendor } : {}),
+          ...(supportedProtocols ? { supportedProtocols } : {}),
           pricing: toPricing(item, groupRatio),
         };
         for (const group of variantGroups) {
@@ -882,6 +904,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             groups: [group],
             groupRatios: { [group]: groupRatios[group]! },
             ...(vendor ? { vendor } : {}),
+            ...(supportedProtocols ? { supportedProtocols } : {}),
             pricing: toPricing(item, groupRatios[group]),
             upstreamModelId: modelId,
           };

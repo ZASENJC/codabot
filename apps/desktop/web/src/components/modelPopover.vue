@@ -215,7 +215,13 @@ const hoveredDetail = computed(() => {
     { key: "context" as const, label: "上下文", max: model.contextWindow, value: current ? contextLimit.value : undefined },
     { key: "output" as const, label: "最大输出", max: model.maxOutputTokens, value: current ? outputLimit.value : undefined },
   ].flatMap(({ max, value, ...slider }) => max ? [{ ...slider, max, min: Math.min(tokenStep, max), value: Math.min(value ?? max, max) }] : []);
-  const protocol = model.protocol === "anthropic-messages" ? "Anthropic Compatible" : model.protocol === "openai-completions" ? "OpenAI Compatible" : "";
+  const protocol = model.protocol === "anthropic-messages"
+    ? "Anthropic Compatible"
+    : model.protocol === "openai-responses"
+      ? "OpenAI Responses"
+      : model.protocol === "openai-completions"
+        ? "OpenAI Compatible"
+        : "";
   const category = model.category || model.vendor || model.providerLabel;
 
   return {

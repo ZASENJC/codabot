@@ -38,7 +38,7 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
         if (claims.tenant === "coda") {
           const price = await billing.getModelPrice(modelId);
           if (!price || price.mediaType !== "video") throw Object.assign(new Error("当前视频模型未开放或未配置价格"), { status: 403 });
-          const { specPricing: _pricing, ...specs } = price.specs;
+          const { specPricing: _pricing, supportedProtocols: _protocols, ...specs } = price.specs;
           declared = { ...resolveUpstreamCompatModel(modelId), ...specs, id: modelId, type: "video", protocol: "newApiVideoAsync" };
         } else {
           resolvedSiteTarget ??= await resolveSiteTarget(claims, modelId);

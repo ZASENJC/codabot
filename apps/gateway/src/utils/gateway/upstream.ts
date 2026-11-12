@@ -93,7 +93,14 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     siteTarget?: Awaited<ReturnType<typeof resolveSiteTarget>>,
   ): UsageTelemetry {
     const bodyObj = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? (rawBody as Record<string, unknown>) : undefined;
-    const rawEffort = typeof bodyObj?.reasoning_effort === "string" ? bodyObj.reasoning_effort.trim().slice(0, 32) : "";
+    const nestedEffort = bodyObj?.reasoning && typeof bodyObj.reasoning === "object" && !Array.isArray(bodyObj.reasoning)
+      ? (bodyObj.reasoning as { effort?: unknown }).effort
+      : undefined;
+    const rawEffort = typeof bodyObj?.reasoning_effort === "string"
+      ? bodyObj.reasoning_effort.trim().slice(0, 32)
+      : typeof nestedEffort === "string"
+        ? nestedEffort.trim().slice(0, 32)
+        : "";
     const sitePricing = siteTarget?.modelMetadata?.pricing;
     return {
       requestPath: path,
@@ -446,11 +453,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     };
   }
 
-  function respondDuplicateUsage(res: ExpressResponse, usage: Awaited<ReturnType<typeof billing.getUsageByRequest>> & {}) {
+  function respondDuplicateUsage(res: ExpressResponse, usage: Awaited<ReturnType<typeof billing.getUsageByRequest>> & {}, isStream = false) {
     const view = billing.viewUsage(usage);
-    if (usage.state === "succeeded" && view.receipt && typeof view.receipt === "object" && !Array.isArray(view.receipt)) {
+    if (!isStream && usage.state === "succeeded" && view.receipt && typeof view.receipt === "object" && !Array.isArray(view.receipt)) {
       const rec = view.receipt as Record<string, unknown>;
-      if (rec.object === "chat.completion" || Array.isArray(rec.data)) {
+      if (rec.object === "chat.completion" || rec.object === "response" || Array.isArray(rec.data)) {
         res.json(rec);
         return;
       }

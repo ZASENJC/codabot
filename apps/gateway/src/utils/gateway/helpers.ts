@@ -139,7 +139,7 @@ export function hasRemoteMultimodalInput(value: unknown): boolean {
   const rec = value as Record<string, unknown>;
   const partType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
   if (
-    (partType && partType !== "text" && partType !== "function" && containsHttpUrl(rec)) ||
+    (partType && !["text", "input_text", "output_text", "function", "message", "reasoning", "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"].includes(partType) && containsHttpUrl(rec)) ||
     containsHttpUrl(rec.image_url) ||
     containsHttpUrl(rec.video_url) ||
     containsHttpUrl(rec.audio_url) ||
@@ -160,14 +160,121 @@ export function estimatePromptTokens(body: Record<string, unknown>, contextBudge
   delete clone.modelId;
   delete clone.max_tokens;
   delete clone.max_completion_tokens;
+  delete clone.max_output_tokens;
   delete clone.stream;
   delete clone.stream_options;
+  delete clone.store;
+  delete clone.include;
+  delete clone.truncation;
   delete clone.request_id;
   delete clone.requestId;
   delete clone.n;
   const rawBytes = Buffer.byteLength(JSON.stringify(clone), "utf8");
-  const estimate = hasRemoteMultimodalInput(clone.messages) ? Math.max(rawBytes, contextBudgetTokens) : Math.max(1, rawBytes);
+  const estimate = hasRemoteMultimodalInput(clone.messages ?? clone.input) ? Math.max(rawBytes, contextBudgetTokens) : Math.max(1, rawBytes);
   return Math.min(maxSafeInt32, contextDeclared ? Math.min(estimate, contextBudgetTokens) : estimate);
+}
+
+export function isUpstreamEndpointUnsupported(
+  status: number,
+  rejection: { code?: string; upstreamMessage?: string },
+): boolean {
+  const code = rejection.code ?? "";
+  const msg = rejection.upstreamMessage ?? "";
+  if (["endpoint_not_supported", "unsupported_endpoint", "not_implemented"].includes(code)) return true;
+  if (code === "model_not_found" || code === "insufficient_quota" || code === "invalid_api_key") return false;
+  if (status === 405 || status === 501) return true;
+  if (status === 404) {
+    return !/\bmodel\b.{0,32}\bnot\s+found\b/i.test(msg);
+  }
+  if (status === 400 || status === 422) {
+    if (/\b(?:context_length|maximum\s+context|too\s+many\s+tokens|content_policy|safety)\b/i.test(`${code} ${msg}`)) return false;
+    return /\b(?:responses?|chat\/completions|v1\/chat|v1\/responses|unsupported[_\s-]*(?:endpoint|protocol|api)|only\s+support(?:ed|s)?\s+(?:in|on|by)|not\s+supported\s+in\s+the\s+v1\/)\b/i.test(msg);
+  }
+  return false;
+}
+
+export function sanitizeResponsesReceipt(parsed: Record<string, unknown>): Record<string, unknown> {
+  const rawOutput = Array.isArray(parsed.output) ? parsed.output : [];
+  const output = rawOutput.flatMap<Record<string, unknown>>(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const entry = item as Record<string, unknown>;
+    const type = typeof entry.type === "string" ? entry.type : "";
+    if (type === "message") {
+      const rawContent = Array.isArray(entry.content) ? entry.content : [];
+      return [{
+        ...(typeof entry.id === "string" ? { id: entry.id } : {}),
+        type: "message",
+        role: typeof entry.role === "string" ? entry.role : "assistant",
+        status: typeof entry.status === "string" ? entry.status : "completed",
+        ...(typeof entry.phase === "string" ? { phase: entry.phase } : {}),
+        content: rawContent.flatMap<Record<string, unknown>>(part => {
+          if (!part || typeof part !== "object" || Array.isArray(part)) return [];
+          const p = part as Record<string, unknown>;
+          const pType = typeof p.type === "string" ? p.type : "output_text";
+          if (pType === "output_text" || pType === "text") {
+            return [{ type: "output_text", text: typeof p.text === "string" ? p.text : "", annotations: [] }];
+          }
+          if (pType === "refusal") {
+            return [{ type: "refusal", refusal: typeof p.refusal === "string" ? p.refusal : "" }];
+          }
+          return [];
+        }),
+      }];
+    }
+    if (type === "function_call" || type === "custom_tool_call") {
+      return [{
+        ...(typeof entry.id === "string" ? { id: entry.id } : {}),
+        type,
+        call_id: typeof entry.call_id === "string" ? entry.call_id : "",
+        name: typeof entry.name === "string" ? entry.name : "",
+        ...(type === "function_call"
+          ? { arguments: typeof entry.arguments === "string" ? entry.arguments : "{}" }
+          : { input: typeof entry.input === "string" ? entry.input : "" }),
+        ...(typeof entry.namespace === "string" ? { namespace: entry.namespace } : {}),
+        status: typeof entry.status === "string" ? entry.status : "completed",
+      }];
+    }
+    if (type === "reasoning") {
+      const summary = Array.isArray(entry.summary)
+        ? entry.summary.flatMap(s => s && typeof s === "object" && typeof (s as { text?: unknown }).text === "string"
+            ? [{ type: "summary_text", text: (s as { text: string }).text }]
+            : [])
+        : [];
+      return [{
+        ...(typeof entry.id === "string" ? { id: entry.id } : {}),
+        type: "reasoning",
+        summary,
+        ...(typeof entry.encrypted_content === "string" ? { encrypted_content: entry.encrypted_content } : {}),
+      }];
+    }
+    return [];
+  });
+  const rawUsage = (parsed.usage && typeof parsed.usage === "object" ? parsed.usage : undefined) as Record<string, unknown> | undefined;
+  const usage = rawUsage && isValidTokenCount(rawUsage.input_tokens) && isValidTokenCount(rawUsage.output_tokens)
+    ? {
+        input_tokens: rawUsage.input_tokens,
+        output_tokens: rawUsage.output_tokens,
+        total_tokens: isValidTokenCount(rawUsage.total_tokens)
+          ? rawUsage.total_tokens
+          : (rawUsage.input_tokens as number) + (rawUsage.output_tokens as number),
+        ...(rawUsage.input_tokens_details && typeof rawUsage.input_tokens_details === "object"
+          ? { input_tokens_details: rawUsage.input_tokens_details }
+          : {}),
+        ...(rawUsage.output_tokens_details && typeof rawUsage.output_tokens_details === "object"
+          ? { output_tokens_details: rawUsage.output_tokens_details }
+          : {}),
+      }
+    : undefined;
+  return {
+    id: typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : `resp_${randomUUID().replaceAll("-", "")}`,
+    object: "response",
+    created_at: typeof parsed.created_at === "number" && Number.isSafeInteger(parsed.created_at) ? parsed.created_at : Math.floor(Date.now() / 1000),
+    model: typeof parsed.model === "string" ? parsed.model : "",
+    status: typeof parsed.status === "string" ? parsed.status : "completed",
+    ...(parsed.incomplete_details && typeof parsed.incomplete_details === "object" ? { incomplete_details: parsed.incomplete_details } : {}),
+    output,
+    ...(usage ? { usage } : {}),
+  };
 }
 
 export function sanitizeChatCompletionReceipt(parsed: Record<string, unknown>): Record<string, unknown> {

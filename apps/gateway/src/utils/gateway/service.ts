@@ -28,7 +28,7 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
   const upstream = createUpstream(ctx, auth);
   const taskQuery = createTaskQuery(ctx, upstream);
   const asyncMedia = createAsyncMedia(ctx, { ...auth, ...upstream, ...taskQuery });
-  const { handleChatCompletions } = createText(ctx, { ...auth, ...upstream });
+  const { handleChatCompletions, handleResponses } = createText(ctx, { ...auth, ...upstream });
   const { handleEmbeddings } = createEmbeddings(ctx, { ...auth, ...upstream });
   const { handleImageGenerations } = createImage(ctx, { ...auth, ...upstream });
   const { handleAudioSpeech, handleSeedAudioCreate, handleSeedAudioStatus } = createAudio(ctx, { ...auth, ...upstream, ...asyncMedia });
@@ -40,6 +40,7 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
     authenticateRequest: auth.authenticateRequest,
     listModels: auth.listModels,
     handleChatCompletions,
+    handleResponses,
     handleEmbeddings,
     handleImageGenerations,
     handleAudioSpeech,

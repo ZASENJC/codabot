@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { completeChat, type ChatMessage } from "@coda/providers/chat";
+import { preferredOpenAiProtocol } from "@coda/server-kit/ai";
 import type { IdentitySession } from "@coda/identity/types";
 import type { CloudDatabase } from "@/utils/cloud/database";
 import type { CloudIdentity } from "@/utils/cloud/identity";
@@ -56,7 +57,8 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       projects.get(turn.userId, turn.projectId, { channel: data.channel === "device" ? "device" : "web", action: "produce" });
       const entitlement = await identity.entitlement(current);
       identity.assertDeviceAccess(data);
-      if (!modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata).some(model => model.modelId === data.modelId)) {
+      const selected = modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata).find(model => model.modelId === data.modelId);
+      if (!selected) {
         throw Object.assign(new Error("所选文本模型未开放"), { status: 400 });
       }
       const previous = db.query<ChatTurn, [string, string]>("SELECT * FROM chatTurns WHERE userId=? AND projectId=? AND state='succeeded' ORDER BY createdAt DESC,id LIMIT 20").all(turn.userId, turn.projectId).reverse();
@@ -70,11 +72,23 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       identity.assertDeviceAccess(data);
       const gatewayToken = await identity.gatewayAccessToken(data.sessionId);
       controller.signal.throwIfAborted();
-      dispatched = true;
-      data.reply = await completeChat({ apiUrl: identity.gatewayOrigin, apiKey: gatewayToken, modelId: data.modelId, messages, requestId: turn.requestId }, AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]));
+      data.reply = await completeChat({
+        apiUrl: identity.gatewayOrigin,
+        apiKey: gatewayToken,
+        modelId: data.modelId,
+        messages,
+        requestId: turn.requestId,
+        protocol: "auto",
+        preferredProtocol: preferredOpenAiProtocol(data.modelId),
+        supportedProtocols: selected.supportedProtocols,
+        scopeKey: `gateway:${identity.gatewayOrigin}\0${current.profile.issuer}\0${selected.group ?? ""}`,
+        viaGateway: true,
+        onBeforeAttempt: () => { dispatched = true; },
+      }, AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]));
       identity.assertDeviceAccess(data);
       db.query("UPDATE chatTurns SET state='succeeded',sealed=?,updatedAt=? WHERE id=?").run(seal(data, `chatTurns:${turn.id}`), Date.now(), turn.id);
-    } catch {
+    } catch (err) {
+      if ((err as { noCharge?: boolean })?.noCharge === true) dispatched = false;
       data.message = dispatched ? "结果待确认，请勿重复发送" : "发送前检查未通过，请确认登录、模型权益和文本服务";
       db.query("UPDATE chatTurns SET state=?,sealed=?,updatedAt=? WHERE id=?")
         .run(dispatched ? "unknown" : "failed", seal(data, `chatTurns:${turn.id}`), Date.now(), turn.id);

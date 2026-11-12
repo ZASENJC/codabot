@@ -72,6 +72,8 @@ export function createAdminPricingSync(ctx: AdminContext) {
             "defaultMaxTokens" = ${input.defaultMaxTokens}, "enabled" = ${input.enabled},
             "specs" = ${normalizedSpecs}::jsonb || CASE
               WHEN "specs" ? 'specPricing' THEN jsonb_build_object('specPricing', "specs"->'specPricing')
+              ELSE '{}'::jsonb END || CASE
+              WHEN ${input.mediaType} = 'text' AND "specs" ? 'supportedProtocols' THEN jsonb_build_object('supportedProtocols', "specs"->'supportedProtocols')
               ELSE '{}'::jsonb END,
             "updatedAt" = now()
         WHERE "modelId" = ${input.modelId}
@@ -98,6 +100,9 @@ export function createAdminPricingSync(ctx: AdminContext) {
     const billingGroupId = pricingMeta.billingGroupId && /^[0-9a-f-]{36}$/i.test(pricingMeta.billingGroupId)
       ? pricingMeta.billingGroupId.toLowerCase()
       : null;
+    const storedSpecs = input.mediaType === "text" && pricingMeta.supportedProtocols?.length
+      ? { ...normalizedSpecs, supportedProtocols: pricingMeta.supportedProtocols }
+      : normalizedSpecs;
     await tx`
       INSERT INTO "modelPrices" (
         "modelId", "label", "mediaType", "billingMode", "inputPointsPer1m", "outputPointsPer1m", "pointsPerCall",
@@ -108,7 +113,7 @@ export function createAdminPricingSync(ctx: AdminContext) {
       ) VALUES (
         ${input.modelId}, ${input.label}, ${input.mediaType}, ${synced.billingMode},
         ${synced.inputPointsPer1m}::bigint, ${synced.outputPointsPer1m}::bigint, ${synced.pointsPerCall}::bigint,
-        ${input.defaultMaxTokens}, ${input.enabled}, ${normalizedSpecs}::jsonb,
+        ${input.defaultMaxTokens}, ${input.enabled}, ${storedSpecs}::jsonb,
         ${pricingMeta.sourceChannelId}::uuid, ${pricingMeta.pointsPerUsd}::bigint,
         ${pricingMeta.category}, ${pricingMeta.group}, ${billingGroupId}::uuid, ${pricingMeta.billingGroupReason ?? null},
         ${pricingMeta.groupRatio}, ${pricingMeta.modelRatio},
@@ -364,6 +369,7 @@ export function createAdminPricingSync(ctx: AdminContext) {
             outputPer1mText: suggestion.exactRates?.outputPer1mText ?? null,
             perCallText: suggestion.exactRates?.perCallText ?? null,
             billingExpr: suggestion.exactRates?.billingExpr ?? null,
+            supportedProtocols: metadata?.supportedProtocols,
             syncStatus: modelSyncStatus,
             syncReason: modelSyncReason,
             syncedAt,

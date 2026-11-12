@@ -7,7 +7,9 @@ import type { Request } from "express";
 import type { DesktopRuntime } from "@coda/contracts/desktop";
 import { createMcpRouter, type McpTool } from "@coda/mcp";
 import conf from "@/utils/conf";
-import { listDesktopAiModels } from "@/utils/desktop/ai";
+import { recordOpenAiProtocolOutcome, type OpenAiWireProtocol } from "@coda/server-kit/ai";
+import type { TenantId } from "@coda/identity/types";
+import { gatewayProtocolScopeKey, listDesktopAiModels } from "@/utils/desktop/ai";
 import { gatewayOrigin, siteSession } from "@/utils/desktop/account";
 import { resolveCustomTextModel } from "@/utils/desktop/providers";
 import { getMcpTools } from "@/utils/mcp/tools";
@@ -74,12 +76,29 @@ function context(app: Request["app"]) {
   return {
     dataDirectory: dirname(conf.path),
     gatewayOrigin,
-    // 模块按 OpenAI Chat Completions 原样转发请求体，Anthropic 协议的自定义模型不提供给模块。
-    listModels: async (...args: Parameters<typeof listDesktopAiModels>) => (await listDesktopAiModels(...args)).filter(model => model.protocol === "openai-completions"),
+    // 模块本机桥接同时支持 OpenAI Chat Completions 与 Responses，Anthropic 协议的自定义模型不提供给模块。
+    listModels: async (...args: Parameters<typeof listDesktopAiModels>) =>
+      (await listDesktopAiModels(...args)).filter(model => model.protocol === "openai-completions" || model.protocol === "openai-responses"),
     siteSession,
     resolveCustomModel: async (...args: Parameters<typeof resolveCustomTextModel>) => {
       const resolved = await resolveCustomTextModel(...args);
-      return resolved?.model.protocol === "openai-completions" ? resolved : null;
+      return resolved && (resolved.model.protocol === "openai-completions" || resolved.model.protocol === "openai-responses")
+        ? resolved
+        : null;
+    },
+    reportProtocolOutcome(input: {
+      modelId: string;
+      scopeKey: string;
+      verified?: OpenAiWireProtocol;
+      unsupported?: OpenAiWireProtocol;
+    }) {
+      recordOpenAiProtocolOutcome(input.scopeKey, input.modelId, {
+        ...(input.verified ? { verified: input.verified } : {}),
+        ...(input.unsupported ? { unsupported: input.unsupported } : {}),
+      });
+    },
+    gatewayScopeKey(tenant: TenantId, group?: string) {
+      return gatewayProtocolScopeKey(tenant, group);
     },
     allowLocalNavigation(origin: string) {
       const target = new URL(origin);

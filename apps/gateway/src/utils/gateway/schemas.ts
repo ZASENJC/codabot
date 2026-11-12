@@ -70,6 +70,11 @@ export const chatForwardKeys = new Set([
   "response_format", "reasoning_effort",
 ]);
 
+export const responsesForwardKeys = new Set([
+  "input", "instructions", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p",
+  "reasoning", "text", "truncation", "include", "prompt_cache_key", "user", "metadata",
+]);
+
 export const forbiddenMetadataKeys = new Set([
   "duration",
   "seconds",
@@ -110,6 +115,187 @@ export const chatCompletionBodySchema = z.object({
   { message: "不能同时提供 max_tokens 和 max_completion_tokens" },
 );
 
+export const responsesBodySchema = z.object({
+  model: z.string().trim().min(1).max(256),
+  input: z.union([
+    z.string().min(1).max(4_000_000),
+    z.array(z.unknown()).min(1).max(4000),
+  ]),
+  instructions: z.string().max(500_000).optional(),
+  max_output_tokens: z.number().int().min(16).max(maxSafeInt32).optional(),
+  stream: z.boolean().optional(),
+  store: z.literal(false, { error: "网关仅支持无状态 store:false 请求" }).optional(),
+  previous_response_id: z.undefined({ error: "网关不支持 previous_response_id 状态引用" }).optional(),
+  conversation: z.undefined({ error: "网关不支持服务端会话存储" }).optional(),
+  background: z.literal(false, { error: "网关不支持后台驻留生成" }).optional(),
+  prompt: z.undefined({ error: "网关不支持托管提示词模板引用" }).optional(),
+  include: z.array(z.literal("reasoning.encrypted_content")).max(4).optional(),
+  metadata: z.unknown().optional(),
+  request_id: z.string().optional(),
+  requestId: z.string().optional(),
+  ...forbiddenMultipliersShape,
+  ...unpricedChatOptionShape,
+}).passthrough().refine(
+  data => !hasForbiddenMetadata(data.metadata),
+  { message: "metadata 包含不允许的计费倍率字段" },
+);
+
+const inlineDataUriPattern = /^data:[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$/;
+const allowedInputRoles = new Set(["user", "assistant", "system", "developer"]);
+const allowedMessageContentTypes = new Set([
+  "input_text", "output_text", "text", "refusal", "input_image", "input_file", "input_audio", "summary_text",
+]);
+
+function assertSafeResponsesTools(rawTools: unknown): void {
+  if (!Array.isArray(rawTools) || rawTools.length > 512) {
+    throw Object.assign(new Error("Responses tools 参数格式无效或数量超限"), { status: 400, code: "invalid_request" });
+  }
+  for (const tool of rawTools) {
+    if (!tool || typeof tool !== "object" || Array.isArray(tool)) {
+      throw Object.assign(new Error("Responses 工具声明格式无效"), { status: 400, code: "invalid_request" });
+    }
+    const toolType = typeof (tool as { type?: unknown }).type === "string" ? (tool as { type: string }).type.trim() : "";
+    if (toolType !== "function" && toolType !== "custom") {
+      throw Object.assign(new Error(`网关不支持未计价的服务端内置工具类型 ${toolType || "unknown"}`), { status: 400, code: "invalid_request" });
+    }
+  }
+}
+
+function assertAllowedResponsesInputItem(item: unknown): void {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    throw Object.assign(new Error("Responses 输入项必须是对象"), { status: 400, code: "invalid_request" });
+  }
+  const rec = item as Record<string, unknown>;
+  const rawType = rec.type === undefined ? undefined : typeof rec.type === "string" ? rec.type.trim() : "";
+  if (rawType === "") {
+    throw Object.assign(new Error("Responses 输入项 type 字段无效"), { status: 400, code: "invalid_request" });
+  }
+  if (rawType === undefined || rawType === "message") {
+    const role = typeof rec.role === "string" ? rec.role.trim() : "";
+    if (!allowedInputRoles.has(role)) {
+      throw Object.assign(new Error("Responses 消息项缺少有效 role，不允许隐式服务端条目引用"), { status: 400, code: "invalid_request" });
+    }
+    if (typeof rec.content !== "string" && !Array.isArray(rec.content)) {
+      throw Object.assign(new Error("Responses 消息项必须包含内联 content，不允许仅按 ID 引用历史条目"), { status: 400, code: "invalid_request" });
+    }
+    if (Array.isArray(rec.content)) {
+      if (rec.content.length > 1000) {
+        throw Object.assign(new Error("Responses 单条消息内容分块过多"), { status: 400, code: "invalid_request" });
+      }
+      for (const part of rec.content) {
+        if (!part || typeof part !== "object" || Array.isArray(part)) {
+          throw Object.assign(new Error("Responses 消息内容块格式无效"), { status: 400, code: "invalid_request" });
+        }
+        const partType = typeof (part as { type?: unknown }).type === "string" ? (part as { type: string }).type.trim() : "";
+        if (!allowedMessageContentTypes.has(partType)) {
+          throw Object.assign(new Error(`Responses 不支持消息内容块类型 ${partType || "unknown"}`), { status: 400, code: "invalid_request" });
+        }
+      }
+    }
+    return;
+  }
+  if (rawType === "reasoning") {
+    const hasSummary = Array.isArray(rec.summary);
+    const hasEncrypted = typeof rec.encrypted_content === "string" && rec.encrypted_content.length > 0;
+    if (!hasSummary && !hasEncrypted) {
+      throw Object.assign(new Error("Responses reasoning 项必须携带内联 summary 或 encrypted_content"), { status: 400, code: "invalid_request" });
+    }
+    return;
+  }
+  if (rawType === "function_call" || rawType === "custom_tool_call") {
+    if (typeof rec.call_id !== "string" || !rec.call_id.trim() || typeof rec.name !== "string" || !rec.name.trim()) {
+      throw Object.assign(new Error(`Responses ${rawType} 项缺少有效的 call_id 或 name`), { status: 400, code: "invalid_request" });
+    }
+    if (rawType === "function_call" && typeof rec.arguments !== "string") {
+      throw Object.assign(new Error("Responses function_call 项必须携带字符串 arguments"), { status: 400, code: "invalid_request" });
+    }
+    if (rawType === "custom_tool_call" && typeof rec.input !== "string") {
+      throw Object.assign(new Error("Responses custom_tool_call 项必须携带字符串 input"), { status: 400, code: "invalid_request" });
+    }
+    return;
+  }
+  if (rawType === "function_call_output" || rawType === "custom_tool_call_output") {
+    if (typeof rec.call_id !== "string" || !rec.call_id.trim()) {
+      throw Object.assign(new Error(`Responses ${rawType} 项缺少有效的 call_id`), { status: 400, code: "invalid_request" });
+    }
+    if (typeof rec.output !== "string" && !Array.isArray(rec.output)) {
+      throw Object.assign(new Error(`Responses ${rawType} 项必须携带内联 output`), { status: 400, code: "invalid_request" });
+    }
+    if (Array.isArray(rec.output)) {
+      for (const part of rec.output) {
+        if (!part || typeof part !== "object" || Array.isArray(part)) {
+          throw Object.assign(new Error(`Responses ${rawType} 输出块格式无效`), { status: 400, code: "invalid_request" });
+        }
+        const partType = typeof (part as { type?: unknown }).type === "string" ? (part as { type: string }).type.trim() : "";
+        if (!allowedMessageContentTypes.has(partType)) {
+          throw Object.assign(new Error(`Responses 工具输出不支持内容块类型 ${partType || "unknown"}`), { status: 400, code: "invalid_request" });
+        }
+      }
+    }
+    return;
+  }
+  throw Object.assign(new Error(`网关不支持 Responses 输入项类型 ${rawType}`), { status: 400, code: "invalid_request" });
+}
+
+function assertSafeResponsesNode(node: unknown, depth = 0): void {
+  if (depth > 24) {
+    throw Object.assign(new Error("Responses 输入嵌套层级过深"), { status: 400, code: "invalid_request" });
+  }
+  if (node === null || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    if (node.length > 4000) {
+      throw Object.assign(new Error("Responses 输入数组项过多"), { status: 400, code: "invalid_request" });
+    }
+    for (const item of node) assertSafeResponsesNode(item, depth + 1);
+    return;
+  }
+  const rec = node as Record<string, unknown>;
+  const itemType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
+  if (itemType === "item_reference") {
+    throw Object.assign(new Error("网关不支持跨请求 item_reference 引用"), { status: 400, code: "invalid_request" });
+  }
+  if (rec.tools !== undefined) {
+    assertSafeResponsesTools(rec.tools);
+  }
+  for (const forbiddenRef of ["file_id", "vector_store_ids", "container_id", "previous_response_id", "prompt_id"]) {
+    if (rec[forbiddenRef] !== undefined && rec[forbiddenRef] !== null) {
+      throw Object.assign(new Error(`网关不支持服务端资源引用字段 ${forbiddenRef}`), { status: 400, code: "invalid_request" });
+    }
+  }
+  if (["input_image", "input_file", "input_audio", "image_url", "video_url", "audio_url", "file"].includes(itemType)) {
+    let hasValidInlineData = false;
+    for (const urlKey of ["image_url", "file_url", "video_url", "audio_url", "file_data", "url"]) {
+      const rawVal = rec[urlKey];
+      const candidate = typeof rawVal === "string"
+        ? rawVal
+        : rawVal && typeof rawVal === "object" && !Array.isArray(rawVal) && typeof (rawVal as Record<string, unknown>).url === "string"
+          ? ((rawVal as Record<string, unknown>).url as string)
+          : undefined;
+      if (candidate !== undefined) {
+        if (!inlineDataUriPattern.test(candidate.trim())) {
+          throw Object.assign(new Error("网关多模态输入仅允许 Base64 data URI，不支持远程 URL 或文件引用"), { status: 400, code: "invalid_request" });
+        }
+        hasValidInlineData = true;
+      }
+    }
+    if (!hasValidInlineData) {
+      throw Object.assign(new Error("网关多模态输入必须提供内联 Base64 data URI"), { status: 400, code: "invalid_request" });
+    }
+  }
+  for (const value of Object.values(rec)) {
+    if (value && typeof value === "object") assertSafeResponsesNode(value, depth + 1);
+  }
+}
+
+export function assertSafeResponsesBody(body: Record<string, unknown>): void {
+  if (body.tools !== undefined) {
+    assertSafeResponsesTools(body.tools);
+  }
+  if (Array.isArray(body.input)) {
+    for (const item of body.input) assertAllowedResponsesInputItem(item);
+  }
+  assertSafeResponsesNode(body.input, 0);
+}
 // 向量：只收文本输入与 float 编码；未计价的参数一律拒绝，不透传给上游。
 export const embeddingLimits = { inputs: 256, inputChars: 32000, totalChars: 400000, dimensions: 8192 };
 export const embeddingsBodySchema = z.strictObject({
@@ -255,11 +441,19 @@ export const musicTaskUpstreamResultSchema = z.object({
 export function readCacheUsage(rawUsage: unknown): { cachedTokens?: number; cacheCreationTokens?: number; cacheCreation1hTokens?: number } {
   if (!rawUsage || typeof rawUsage !== "object") return {};
   const usage = rawUsage as Record<string, unknown>;
-  const details = (usage.prompt_tokens_details && typeof usage.prompt_tokens_details === "object" ? usage.prompt_tokens_details : {}) as Record<string, unknown>;
+  const promptDetails = (usage.prompt_tokens_details && typeof usage.prompt_tokens_details === "object" ? usage.prompt_tokens_details : {}) as Record<string, unknown>;
+  const inputDetails = (usage.input_tokens_details && typeof usage.input_tokens_details === "object" ? usage.input_tokens_details : {}) as Record<string, unknown>;
   const count = (value: unknown) => (isValidTokenCount(value) ? value : 0);
-  const cachedTokens = Math.max(count(details.cached_tokens), count(usage.prompt_cache_hit_tokens));
+  const cachedTokens = Math.max(count(promptDetails.cached_tokens), count(inputDetails.cached_tokens), count(usage.prompt_cache_hit_tokens));
   const cacheCreationTokens = Math.max(
-    count(details.cached_creation_tokens), count(details.cache_write_tokens), count(details.cache_creation_tokens), count(details.cache_creation_input_tokens),
+    count(promptDetails.cached_creation_tokens),
+    count(promptDetails.cache_write_tokens),
+    count(promptDetails.cache_creation_tokens),
+    count(promptDetails.cache_creation_input_tokens),
+    count(inputDetails.cached_creation_tokens),
+    count(inputDetails.cache_write_tokens),
+    count(inputDetails.cache_creation_tokens),
+    count(inputDetails.cache_creation_input_tokens),
   );
   const cacheCreation1hTokens = count(usage.claude_cache_creation_1_h_tokens);
   return {

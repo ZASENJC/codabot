@@ -1,5 +1,5 @@
 import { uncategorizedCategoryName } from "@coda/identity/newApi";
-import type { SiteModelCatalog, SiteModelMetadata } from "@coda/identity/types";
+import type { OpenAiWireProtocol, SiteModelCatalog, SiteModelMetadata } from "@coda/identity/types";
 import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import type { SsoDatabase } from "@/utils/sso/database";
 import { capabilitySpecs, defaultPointsPerUsd, maxSafeIntegerBigInt, modelIdSchema, syncedModelSchema, validateAndNormalizeSpecs } from "@/utils/sso/adminSchemas";
@@ -51,6 +51,7 @@ export type ModelPricingSyncMeta = {
   outputPer1mText: string | null;
   perCallText: string | null;
   billingExpr: string | null;
+  supportedProtocols?: OpenAiWireProtocol[];
   syncStatus: "synced" | "stale";
   syncReason: string | null;
   syncedAt: Date | null;
