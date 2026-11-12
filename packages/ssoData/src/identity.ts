@@ -12,7 +12,7 @@ import type {
   SiteModelPricing,
   TenantId,
 } from "@coda/identity/types";
-import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaPromoRatio, scaleExactDecimalRate, type CodaPromoRule } from "@coda/billing";
+import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaGroupRatio, scaleExactDecimalRate, type CodaPromoRule } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
 import { createSiteGroups, hideSiteGroups } from "./siteGroups";
@@ -25,6 +25,7 @@ function scaleRates<T extends Record<string, number | undefined>>(rates: T, scal
 function codaPricing(row: {
   billingMode: "tokens" | "perCall" | "perSecond";
   billingGroupRatio: number | null;
+  originalGroupRatio?: number;
   pricingModelRatio: number | null;
   pricingModelPrice: number | null;
   pricingBillingExpr: string | null;
@@ -37,6 +38,7 @@ function codaPricing(row: {
   const common = {
     currency: "积分",
     ...(row.billingGroupRatio !== null && row.billingGroupRatio !== undefined ? { groupRatio: Number(row.billingGroupRatio) } : {}),
+    ...(row.originalGroupRatio !== undefined ? { originalGroupRatio: row.originalGroupRatio } : {}),
   };
   if (row.billingMode === "perCall") {
     // 精确基础价已包含积分换算，也覆盖 fixed 表达式，展示与预扣使用同一价格。
@@ -238,6 +240,7 @@ export function createSessionAccess({
                  mp."pricingPointsPerUsd"::text AS "pricingPointsPerUsd", mp."pricingSyncStatus",
                  (bg."id" = mp."billingGroupId") AS "isPrimaryGroup",
                  bg."id" AS "billingGroupId", bg."label" AS "billingGroupLabel", bg."ratio" AS "billingGroupRatio",
+                 bg."discountBps" AS "billingGroupDiscountBps",
                  bg."sourceChannelId", bg."upstreamGroupId", bg."sealedApiKey",
                  bg."credentialRevision"::text AS "credentialRevision",
                  bg."bindingRevision"::text AS "bindingRevision",
@@ -295,6 +298,7 @@ export function createSessionAccess({
           billingGroupId: string;
           billingGroupLabel: string;
           billingGroupRatio: number | null;
+          billingGroupDiscountBps: number | null;
           sourceChannelId: string;
           upstreamGroupId: string;
           sealedApiKey: string;
@@ -338,7 +342,7 @@ export function createSessionAccess({
         // `<ID>@<UUID>` 一律按分组条目解析（计费与网关同一规则）：真实模型 ID 本身是这种形式的不列，避免请求歧义。
         if (parseCodaModelRef(row.modelId).billingGroupId) return false;
         const ratio = Number(row.billingGroupRatio);
-        const effectiveRatioText = resolveCodaPromoRatio(ratio, row.modelId, promo, now).ratioText;
+        const effectiveRatioText = resolveCodaGroupRatio(ratio, Number(row.billingGroupDiscountBps), row.modelId, promo, now).ratioText;
         if (!row.pricingPointsPerUsd) return false;
         if (row.billingMode === "tokens") {
           if (!row.pricingBillingExpr || !scaleExactDecimalRate(row.pricingInputPer1mText, effectiveRatioText)
@@ -405,8 +409,9 @@ export function createSessionAccess({
           ? { streaming: true, toolCalls: true }
           : compat.type === type && compat.protocol === protocol ? compat : {};
         const declaredMusic = publicSpecs.music as MusicModelCapabilities | undefined;
-        const effectiveRatio = row.billingGroupRatio !== null && row.billingGroupRatio !== undefined
-          ? resolveCodaPromoRatio(Number(row.billingGroupRatio), row.modelId, promo, now).ratio
+        // 实付倍率含分组折扣与限时活动折扣；打折时另带折扣前倍率，客户端在列表行内划线显示。
+        const discounted = row.billingGroupRatio !== null && row.billingGroupRatio !== undefined
+          ? resolveCodaGroupRatio(Number(row.billingGroupRatio), Number(row.billingGroupDiscountBps), row.modelId, promo, now)
           : null;
         const music = row.mediaType === "music"
           ? declaredMusic
@@ -421,7 +426,7 @@ export function createSessionAccess({
           ...(entryId !== row.modelId ? { upstreamModelId: row.modelId } : {}),
           ...(supportedProtocols.length ? { supportedProtocols } : {}),
           ...(preferredProtocol ? { preferredProtocol } : {}),
-          pricing: codaPricing({ ...row, billingGroupRatio: effectiveRatio }),
+          pricing: codaPricing({ ...row, billingGroupRatio: discounted?.ratio ?? null, originalGroupRatio: discounted?.originalGroupRatio }),
           modelSpec: {
             ...defaults,
             ...publicSpecs,

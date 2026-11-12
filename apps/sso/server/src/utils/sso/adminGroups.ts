@@ -22,7 +22,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
   async function readGroupItem(sqlOrTx: SsoDatabase["sql"], rawGroupId: string) {
     const groupId = rawGroupId.toLowerCase();
     const rows = await sqlOrTx`
-      SELECT bg."id", bg."label", bg."ratio", bg."sourceChannelId",
+      SELECT bg."id", bg."label", bg."ratio", bg."discountBps", bg."sourceChannelId",
              c."name" AS "channelName", bg."upstreamGroupId",
              bg."bindingRevision"::text AS "bindingRevision",
              bg."syncStatus", bg."syncError",
@@ -37,6 +37,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       id: string;
       label: string;
       ratio: number | null;
+      discountBps: number;
       sourceChannelId: string | null;
       channelName: string | null;
       upstreamGroupId: string | null;
@@ -58,6 +59,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       id: row.id.toLowerCase(),
       label: row.label,
       ratio: row.ratio === null ? null : Number(row.ratio),
+      discountBps: Number(row.discountBps),
       sourceChannelId: row.sourceChannelId ? row.sourceChannelId.toLowerCase() : null,
       channelName: row.channelName ?? null,
       upstreamGroupId: row.upstreamGroupId ?? null,
@@ -120,7 +122,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
     }[];
 
     const allBillingGroups = await tx`
-      SELECT "id", "label", "ratio", "sourceChannelId", "upstreamGroupId",
+      SELECT "id", "label", "ratio", "discountBps", "sourceChannelId", "upstreamGroupId",
              "sealedApiKey", "credentialRevision"::text AS "credentialRevision",
              "bindingRevision"::text AS "bindingRevision",
              "syncStatus", "syncError", "lockToken", "lockUntil"
@@ -131,6 +133,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       id: string;
       label: string;
       ratio: number | null;
+      discountBps: number;
       sourceChannelId: string | null;
       upstreamGroupId: string | null;
       sealedApiKey: string | null;
@@ -147,6 +150,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
 
     const nowMs = Date.now();
     const existing = allBillingGroups.find(g => g.id.toLowerCase() === groupId) ?? null;
+    const discountBps = input.discountBps ?? (existing ? Number(existing.discountBps) : 10000);
     if (existing?.lockToken && existing.lockUntil && existing.lockUntil.getTime() > nowMs) {
       throw Object.assign(new Error("该分组正在同步上游访问密钥，请稍后再试"), { status: 409 });
     }
@@ -216,6 +220,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
           UPDATE "billingGroups"
           SET "label" = ${input.label},
               "ratio" = ${ratio},
+              "discountBps" = ${discountBps},
               "sourceChannelId" = ${sourceChannelId}::uuid,
               "upstreamGroupId" = ${upstreamGroupId},
               "sealedApiKey" = NULL,
@@ -235,6 +240,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
           UPDATE "billingGroups"
           SET "label" = ${input.label},
               "ratio" = ${ratio},
+              "discountBps" = ${discountBps},
               "sealedApiKey" = NULL,
               "credentialRevision" = NULL,
               "syncStatus" = 'idle',
@@ -246,11 +252,12 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
           WHERE "id" = ${groupId}::uuid
         `;
       } else {
-        // 普通改名或改倍率：保留现有密钥与 bindingRevision。
+        // 普通改名、改倍率或折扣：保留现有密钥与 bindingRevision。
         await tx`
           UPDATE "billingGroups"
           SET "label" = ${input.label},
               "ratio" = ${ratio},
+              "discountBps" = ${discountBps},
               "updatedAt" = now()
           WHERE "id" = ${groupId}::uuid
         `;
@@ -258,11 +265,11 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
     } else {
       await tx`
         INSERT INTO "billingGroups" (
-          "id", "label", "ratio", "sourceChannelId", "upstreamGroupId",
+          "id", "label", "ratio", "discountBps", "sourceChannelId", "upstreamGroupId",
           "sealedApiKey", "credentialRevision", "bindingRevision",
           "syncStatus", "syncError", "conflictModelIds"
         ) VALUES (
-          ${groupId}::uuid, ${input.label}, ${ratio}, ${sourceChannelId}::uuid, ${upstreamGroupId},
+          ${groupId}::uuid, ${input.label}, ${ratio}, ${discountBps}, ${sourceChannelId}::uuid, ${upstreamGroupId},
           NULL, NULL, 1, 'idle', '正在签发分组访问密钥', '[]'::jsonb
         )
       `;
@@ -278,6 +285,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
         ? {
             label: existing.label,
             ratio: existing.ratio === null ? null : Number(existing.ratio),
+            discountBps: Number(existing.discountBps),
             sourceChannelId: existing.sourceChannelId,
             upstreamGroupId: existing.upstreamGroupId,
             bindingRevision: existing.bindingRevision,
@@ -286,6 +294,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       afterSummary: {
         label: input.label,
         ratio,
+        discountBps,
         sourceChannelId,
         channelName: targetChannel.name,
         upstreamGroupId,
@@ -305,6 +314,7 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       id: groupId,
       label: input.label,
       ratio,
+      discountBps,
       sourceChannelId,
       channelName: targetChannel.name,
       upstreamGroupId,

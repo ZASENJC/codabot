@@ -311,10 +311,18 @@ export const billingGroupRatioSchema = z
   .transform(v => Number(v))
   .refine(v => Number.isFinite(v) && v > 0 && v <= 1000, "分组倍率必须为大于 0 且不超过 1000 的有效数字");
 
+// 分组倍率折扣基点：10000 = 原价，8000 = 八折。
+export const billingGroupDiscountBpsSchema = z
+  .union([z.number(), z.string().trim().min(1, "折扣基点不能为空")])
+  .transform(v => Number(v))
+  .refine(v => Number.isInteger(v) && v >= 1 && v <= 10000, "折扣基点须为 1–10000 的整数（10000 为原价）");
+
 export const billingGroupSaveSchema = z.strictObject({
   id: uuidSchema.optional(),
   label: z.string().trim().min(1, "分组名称不能为空").max(64, "分组名称过长"),
   ratio: billingGroupRatioSchema,
+  // 省略时保留原折扣（新建分组为原价），避免旧页面保存时把折扣重置。
+  discountBps: billingGroupDiscountBpsSchema.optional(),
   sourceChannelId: uuidSchema,
   upstreamGroupId: upstreamGroupIdSchema,
 });

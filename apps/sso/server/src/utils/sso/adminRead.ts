@@ -150,7 +150,7 @@ export function createAdminRead(ctx: AdminContext) {
       case "groups": {
         const [rows, sourceRows] = await Promise.all([
           sql`
-            SELECT bg."id", bg."label", bg."ratio",
+            SELECT bg."id", bg."label", bg."ratio", bg."discountBps",
                    bg."sourceChannelId", c."name" AS "channelName", bg."upstreamGroupId",
                    bg."syncStatus", bg."syncError",
                    bg."createdAt", bg."updatedAt",
@@ -164,6 +164,7 @@ export function createAdminRead(ctx: AdminContext) {
             id: string;
             label: string;
             ratio: number | null;
+            discountBps: number;
             sourceChannelId: string | null;
             channelName: string | null;
             upstreamGroupId: string | null;
@@ -188,6 +189,7 @@ export function createAdminRead(ctx: AdminContext) {
               id: row.id.toLowerCase(),
               label: row.label,
               ratio: row.ratio === null ? null : Number(row.ratio),
+              discountBps: Number(row.discountBps),
               sourceChannelId: row.sourceChannelId ? row.sourceChannelId.toLowerCase() : null,
               channelName: row.channelName ?? null,
               upstreamGroupId: row.upstreamGroupId ?? null,

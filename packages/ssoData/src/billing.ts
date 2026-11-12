@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TenantId } from "@coda/identity/oidc";
 import {
   calculatePointsFromSnapshot, formatQuotaToPoints, isValidCallCount, isValidDurationSeconds, isValidTokenCount,
-  parseCodaModelRef, resolveCodaPromoRatio, safeTokenCount, scaleExactDecimalRate, type CodaPromoRule, type ExactPricingSnapshot,
+  parseCodaModelRef, resolveCodaGroupRatio, safeTokenCount, scaleExactDecimalRate, type CodaPromoRule, type ExactPricingSnapshot,
   type ModelPriceRecord, type PriceRoutingSnapshot, type PriceSnapshot, type PublicUsageView, type RequestedMedia,
   type SettleRequestInput, type UnknownUsageDecision, type UsageRecord, type UsageTelemetry,
 } from "@coda/billing";
@@ -93,6 +93,8 @@ export function createSsoBilling(database: SsoDatabase) {
     billingGroupId: string;
     billingGroupLabel: string;
     billingGroupRatio: number | null;
+    // 分组倍率折扣基点（10000 为原价），预扣与展示都乘在本地倍率上。
+    billingGroupDiscountBps: number | null;
     sourceChannelId: string | null;
     upstreamGroupId: string | null;
     sealedApiKey: string | null;
@@ -210,11 +212,15 @@ export function createSsoBilling(database: SsoDatabase) {
       return { ok: false, reason: "invalid_exact_price" };
     }
 
-    const promoResolved = resolveCodaPromoRatio(baseGroupRatio, base.modelId, promo);
-    const groupRatio = promoResolved.ratio;
-    const groupRatioText = promoResolved.ratioText;
-    const promoMeta = promoResolved.promoDiscountBps !== undefined
-      ? { promoDiscountBps: promoResolved.promoDiscountBps, originalGroupRatio: promoResolved.originalGroupRatio }
+    const discounted = resolveCodaGroupRatio(baseGroupRatio, Number(route.billingGroupDiscountBps), base.modelId, promo);
+    const groupRatio = discounted.ratio;
+    const groupRatioText = discounted.ratioText;
+    const promoMeta = discounted.originalGroupRatio !== undefined
+      ? {
+          ...(discounted.groupDiscountBps !== undefined ? { groupDiscountBps: discounted.groupDiscountBps } : {}),
+          ...(discounted.promoDiscountBps !== undefined ? { promoDiscountBps: discounted.promoDiscountBps } : {}),
+          originalGroupRatio: discounted.originalGroupRatio,
+        }
       : {};
 
     let exactPricing: ExactPricingSnapshot | undefined;
@@ -373,6 +379,7 @@ export function createSsoBilling(database: SsoDatabase) {
       id: string;
       label: string;
       ratio: number | null;
+      discountBps: number | null;
       sourceChannelId: string | null;
       upstreamGroupId: string | null;
       sealedApiKey: string | null;
@@ -383,7 +390,7 @@ export function createSsoBilling(database: SsoDatabase) {
     let lockedGroup: LockedGroup | undefined;
     if (targetGroupId) {
       const bgRows = await tx`
-        SELECT "id", "label", "ratio", "sourceChannelId", "upstreamGroupId", "sealedApiKey",
+        SELECT "id", "label", "ratio", "discountBps", "sourceChannelId", "upstreamGroupId", "sealedApiKey",
                "credentialRevision"::text AS "credentialRevision", "bindingRevision"::text AS "bindingRevision",
                "syncStatus"
         FROM "billingGroups"
@@ -443,6 +450,7 @@ export function createSsoBilling(database: SsoDatabase) {
           billingGroupId: lockedGroup.id,
           billingGroupLabel: lockedGroup.label,
           billingGroupRatio: lockedGroup.ratio,
+          billingGroupDiscountBps: lockedGroup.discountBps,
           sourceChannelId: lockedGroup.sourceChannelId,
           upstreamGroupId: lockedGroup.upstreamGroupId,
           sealedApiKey: lockedGroup.sealedApiKey,
@@ -482,7 +490,7 @@ export function createSsoBilling(database: SsoDatabase) {
                pcc."sourceRevision"::text AS "priceCatalogRevision",
                pcc."syncStatus" AS "priceCatalogSyncStatus",
                pcc."lastSuccessAt" AS "priceCatalogLastSuccessAt",
-               bg."label" AS "billingGroupLabel", bg."ratio" AS "billingGroupRatio",
+               bg."label" AS "billingGroupLabel", bg."ratio" AS "billingGroupRatio", bg."discountBps" AS "billingGroupDiscountBps",
                bg."sourceChannelId", bg."upstreamGroupId", bg."sealedApiKey",
                bg."credentialRevision"::text AS "credentialRevision",
                bg."bindingRevision"::text AS "bindingRevision",

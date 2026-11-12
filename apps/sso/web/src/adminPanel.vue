@@ -641,6 +641,18 @@
             <input v-model.trim="formState.ratio" type="number" step="any" min="0" max="1000" required :disabled="saving" />
           </label>
           <label>
+            <span>倍率折扣（基点）</span>
+            <input
+              v-model.trim="formState.discountBps"
+              inputmode="numeric"
+              pattern="^[0-9]{1,5}$"
+              required
+              aria-describedby="groupDiscountHint"
+              :disabled="saving"
+            />
+            <span id="groupDiscountHint" class="mutedText">{{ groupDiscountHint }}</span>
+          </label>
+          <label>
             <span>来源渠道</span>
             <select v-model="formState.sourceChannelId" required :disabled="saving" @change="handleGroupSourceChange">
               <option value="" disabled>选择上游渠道</option>
@@ -1132,6 +1144,7 @@ import switchField from "./switchField.vue";
 import usageDetailModal from "./usageDetailModal.vue";
 import telemetryPanel from "./telemetryPanel.vue";
 import deepseekPromoPanel from "./deepseekPromoPanel.vue";
+import { formatBpsDiscount, formatBpsPercent } from "./siteRebateFormat";
 import usageTableCell from "./usageTableCell.vue";
 import { focusFirstAction, trapDialogKeydown, useAutoClear } from "./dialogFocus";
 
@@ -1518,6 +1531,20 @@ const groupFormStatusWarning = computed(() => {
     String(formState.sourceChannelId ?? "").toLowerCase() === String(formState.originalSourceChannelId ?? "").toLowerCase() &&
     String(formState.upstreamGroupId ?? "") === String(formState.originalUpstreamGroupId ?? "");
   return unchangedBinding ? savedError : "";
+});
+
+// 仅用于后台展示折后倍率；实际计费由服务端按 BigInt 定点换算。
+function discountedRatio(ratio: number, bps: number): number {
+  return Number((ratio * bps / 10000).toFixed(6));
+}
+
+const groupDiscountHint = computed(() => {
+  const bps = Number(String(formState.discountBps ?? "").trim());
+  if (!Number.isInteger(bps) || bps < 1 || bps > 10000) return "填写 1–10000 的整数，10000 为原价";
+  if (bps === 10000) return "10000 = 原价，不打折";
+  const ratio = Number(String(formState.ratio ?? "").trim());
+  const after = Number.isFinite(ratio) && ratio > 0 ? `，实付倍率 ×${discountedRatio(ratio, bps)}` : "";
+  return `${bps} = ${formatBpsDiscount(bps)}（${formatBpsPercent(bps)}）${after}`;
 });
 
 const hasUnsavedPricingSourceChanges = computed(() => {
@@ -2130,7 +2157,10 @@ function formatCell(row: Record<string, unknown>, key: string): string {
     return String(row.id).toLowerCase() === pricingSyncState.value?.sourceChannelId?.toLowerCase() ? "定价来源" : "-";
   }
   if (key === "groupRatio") {
-    return typeof row.ratio === "number" ? `×${row.ratio}` : "倍率待确认";
+    if (typeof row.ratio !== "number") return "倍率待确认";
+    const bps = Number(row.discountBps);
+    if (!Number.isInteger(bps) || bps <= 0 || bps >= 10000) return `×${row.ratio}`;
+    return `×${row.ratio} · ${formatBpsDiscount(bps)} → ×${discountedRatio(row.ratio, bps)}`;
   }
   if (key === "assignmentSummary") {
     const binding = extractGroupBinding(row);
@@ -2213,6 +2243,7 @@ function initDefaultFormForSection(section: SsoAdminSection) {
       id: generateUuid(),
       label: "",
       ratio: "1",
+      discountBps: "10000",
       sourceChannelId: "",
       sourceChannelName: "",
       upstreamGroupId: "",
@@ -2393,6 +2424,7 @@ function applyRowToForm(row: Record<string, unknown>) {
       id: String(row.id ?? generateUuid()),
       label: String(row.label ?? ""),
       ratio: typeof row.ratio === "number" ? String(row.ratio) : "",
+      discountBps: typeof row.discountBps === "number" ? String(row.discountBps) : "10000",
       sourceChannelId: binding.sourceChannelId,
       sourceChannelName: binding.channelName,
       upstreamGroupId: binding.upstreamGroupId,
@@ -2727,6 +2759,10 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
       if (!rawRatio || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1000) {
         throw new Error("分组计费倍率必须是大于 0 且不超过 1000 的有效数值");
       }
+      const discountBps = Number(String(formState.discountBps ?? "").trim());
+      if (!Number.isInteger(discountBps) || discountBps < 1 || discountBps > 10000) {
+        throw new Error("倍率折扣基点须为 1–10000 的整数（10000 为原价）");
+      }
       const sourceChannelId = String(formState.sourceChannelId ?? "").trim();
       const upstreamGroupId = String(formState.upstreamGroupId ?? "").trim();
       if (!sourceChannelId) throw new Error("请选择来源渠道");
@@ -2734,6 +2770,7 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
       const payload: Record<string, unknown> = {
         label: String(formState.label ?? "").trim(),
         ratio,
+        discountBps,
         sourceChannelId,
         upstreamGroupId,
       };

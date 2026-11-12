@@ -132,7 +132,8 @@ export type ExactPricingSnapshot = {
   // AITREEZ 计费表达式（美元/百万 Token 系数）与预扣时刻，结算沿用同一时刻判定时段规则。
   billingExpr?: string;
   evaluatedAtMs?: number;
-  // 限时活动折扣审计字段（基点，如 8000 表示八折；groupRatio 已乘该折扣）。
+  // 折扣审计字段（基点，如 8000 表示八折；groupRatio 已乘全部折扣）：分组折扣、限时活动折扣与折扣前的本地分组倍率。
+  groupDiscountBps?: number;
   promoDiscountBps?: number;
   originalGroupRatio?: number;
 };
@@ -451,42 +452,55 @@ export type CodaPromoRule = {
   codaDiscountBps: number;
 };
 
-// Coda 限时折扣倍率换算：展示与预扣共用同一 BigInt 十进制算法，避免 0.2 * 0.8 产生浮点尾差。
-export function resolveCodaPromoRatio(
-  baseRatio: number,
-  modelId: string,
-  promo: CodaPromoRule | null | undefined,
-  at = new Date(),
-): { ratio: number; ratioText: string; promoDiscountBps?: number; originalGroupRatio?: number } {
-  const base = parseDecimalRatio(baseRatio);
-  const fallbackText = base ? (formatExactDecimalRate(base.num, base.scale) ?? String(baseRatio)) : String(baseRatio);
-  if (
-    !base ||
-    !promo ||
-    !promo.enabled ||
-    !promo.codaEnabled ||
-    !Number.isInteger(promo.codaDiscountBps) ||
-    promo.codaDiscountBps <= 0 ||
-    promo.codaDiscountBps >= 10000 ||
-    !Array.isArray(promo.codaModelIds) ||
-    !promo.codaModelIds.includes(modelId)
-  ) {
-    return { ratio: baseRatio, ratioText: fallbackText };
-  }
+// 折扣基点有效且确实打折（1–9999）；10000 即原价，按无折扣处理。
+function isDiscountBps(bps: number | null | undefined): bps is number {
+  return typeof bps === "number" && Number.isInteger(bps) && bps > 0 && bps < 10000;
+}
+
+function activePromoDiscountBps(modelId: string, promo: CodaPromoRule | null | undefined, at: Date): number | undefined {
+  if (!promo || !promo.enabled || !promo.codaEnabled || !isDiscountBps(promo.codaDiscountBps)) return undefined;
+  if (!Array.isArray(promo.codaModelIds) || !promo.codaModelIds.includes(modelId)) return undefined;
   const startMs = promo.startsAt instanceof Date ? promo.startsAt.getTime() : new Date(promo.startsAt).getTime();
   const endMs = promo.endsAt instanceof Date ? promo.endsAt.getTime() : new Date(promo.endsAt).getTime();
   const atMs = at.getTime();
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || atMs < startMs || atMs >= endMs) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || atMs < startMs || atMs >= endMs) return undefined;
+  return promo.codaDiscountBps;
+}
+
+// Coda 实付分组倍率：本地分组折扣与限时活动折扣依次相乘（折上折），展示与预扣共用同一 BigInt 十进制算法，避免 0.2 * 0.8 产生浮点尾差。
+export function resolveCodaGroupRatio(
+  baseRatio: number,
+  groupDiscountBps: number | null | undefined,
+  modelId: string,
+  promo: CodaPromoRule | null | undefined,
+  at = new Date(),
+): { ratio: number; ratioText: string; groupDiscountBps?: number; promoDiscountBps?: number; originalGroupRatio?: number } {
+  const base = parseDecimalRatio(baseRatio);
+  const fallbackText = base ? (formatExactDecimalRate(base.num, base.scale) ?? String(baseRatio)) : String(baseRatio);
+  const groupBps = isDiscountBps(groupDiscountBps) ? groupDiscountBps : undefined;
+  const promoBps = activePromoDiscountBps(modelId, promo, at);
+  if (!base || (groupBps === undefined && promoBps === undefined)) {
     return { ratio: baseRatio, ratioText: fallbackText };
   }
-  const scaledNum = base.num * BigInt(promo.codaDiscountBps);
-  const scaledScale = base.scale + 4;
-  const ratioText = formatExactDecimalRate(scaledNum, scaledScale);
+  let num = base.num;
+  let scale = base.scale;
+  for (const bps of [groupBps, promoBps]) {
+    if (bps === undefined) continue;
+    num *= BigInt(bps);
+    scale += 4;
+  }
+  const ratioText = formatExactDecimalRate(num, scale);
   const ratio = ratioText ? Number(ratioText) : NaN;
   if (!ratioText || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1000) {
     return { ratio: baseRatio, ratioText: fallbackText };
   }
-  return { ratio, ratioText, promoDiscountBps: promo.codaDiscountBps, originalGroupRatio: baseRatio };
+  return {
+    ratio,
+    ratioText,
+    ...(groupBps !== undefined ? { groupDiscountBps: groupBps } : {}),
+    ...(promoBps !== undefined ? { promoDiscountBps: promoBps } : {}),
+    originalGroupRatio: baseRatio,
+  };
 }
 
 export function isDeepseekModelId(rawModelId: string): boolean {

@@ -46,7 +46,10 @@
                     @click="pickMobileModel(model)">
                     <modelIcon :model="model.id" :size="16" />
                     <span class="mobileModelItemName">{{ model.label }}</span>
-                    <span v-if="groupRatioLabel(model)" class="mobileModelRatio">{{ groupRatioLabel(model) }}</span>
+                    <span v-if="ratioLabels.get(model.modelId)" class="mobileModelRatio" :aria-label="ratioLabels.get(model.modelId)!.aria">
+                      <s v-if="ratioLabels.get(model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.original }}</s>
+                      <span :class="{ isDiscounted: ratioLabels.get(model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.current }}</span>
+                    </span>
                   </button>
                 </div>
               </div>
@@ -97,7 +100,10 @@
               <span class="modelOptionName">
                 <span class="modelScrollText">{{ model.label }}</span>
               </span>
-              <span v-if="groupRatioLabel(model)" class="modelGroupRatio" :aria-label="`分组倍率 ${groupRatioLabel(model)}`">{{ groupRatioLabel(model) }}</span>
+              <span v-if="ratioLabels.get(model.modelId)" class="modelGroupRatio" :aria-label="ratioLabels.get(model.modelId)!.aria">
+                <s v-if="ratioLabels.get(model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.original }}</s>
+                <span :class="{ isDiscounted: ratioLabels.get(model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.current }}</span>
+              </span>
             </div>
           </el-option>
         </el-option-group>
@@ -191,10 +197,23 @@ let overflowFrame = 0;
 let resizeObserver: ResizeObserver | undefined;
 
 // 模型所属分组的倍率显示在列表行右侧，详情卡里不再重复；价格已按倍率算好。
+// 分组打折时 SSO 另给折扣前倍率：原倍率划线在前、折后倍率在后。打折时按 6 位有效数字显示（折扣基点最细 0.01%，
+// 两者必能区分、正值不会显示成 0），不用科学计数法。
+const discountRatioFormat = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 6, useGrouping: false });
 function groupRatioLabel(model: ResolvedAiModel) {
   const ratio = model.pricing?.groupRatio;
-  return typeof ratio === "number" && Number.isFinite(ratio) && ratio > 0 ? `${Number(ratio.toFixed(2))}x` : "";
+  if (typeof ratio !== "number" || !Number.isFinite(ratio) || ratio <= 0) return undefined;
+  const rawOriginal = model.pricing?.originalGroupRatio;
+  const originalRatio = typeof rawOriginal === "number" && Number.isFinite(rawOriginal) && rawOriginal > ratio ? rawOriginal : undefined;
+  const format = (value: number) => `${originalRatio === undefined ? Number(value.toFixed(2)) : discountRatioFormat.format(value)}x`;
+  const current = format(ratio);
+  const original = originalRatio === undefined ? "" : format(originalRatio);
+  return { current, original, aria: original ? `分组倍率 ${current}，原倍率 ${original}` : `分组倍率 ${current}` };
 }
+const ratioLabels = computed(() => new Map(modelChoices.value.flatMap(model => {
+  const label = groupRatioLabel(model);
+  return label ? [[model.modelId, label] as const] : [];
+})));
 
 
 const hoveredDetail = computed(() => {
@@ -647,10 +666,18 @@ onBeforeUnmount(() => {
 
       .modelGroupRatio {
         flex-shrink: 0;
+        display: inline-flex;
+        align-items: baseline;
+        gap: var(--uiSpace4);
         color: var(--uiTextTertiary);
         font-size: var(--uiFontCaption);
         line-height: var(--uiLineCaption);
         font-variant-numeric: tabular-nums;
+
+        .isDiscounted {
+          color: var(--uiSuccessText);
+          font-weight: 500;
+        }
       }
 
       .modelOptionName {
@@ -856,10 +883,18 @@ onBeforeUnmount(() => {
 
       .mobileModelRatio {
         flex-shrink: 0;
+        display: inline-flex;
+        align-items: baseline;
+        gap: var(--uiSpace4);
         color: var(--uiTextTertiary);
         font-size: var(--uiFontCaption);
         line-height: var(--uiLineCaption);
         font-variant-numeric: tabular-nums;
+
+        .isDiscounted {
+          color: var(--uiSuccessText);
+          font-weight: 500;
+        }
       }
 
       &.isSelected {

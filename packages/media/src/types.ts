@@ -18,6 +18,8 @@ export interface MediaModelPricing {
   // 按次单价（货币/次），未乘分组倍率。
   callPrice?: number;
   groupRatio?: number;
+  // 打折前的分组倍率；存在时 groupRatio 为折后实付倍率。
+  originalGroupRatio?: number;
   currency?: string;
 }
 
