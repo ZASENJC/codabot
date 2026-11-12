@@ -125,6 +125,8 @@ export const sitePricingSchema = z.object({
   tokenPrices: priceRatesSchema.extend({ longContext: priceRatesSchema.optional(), timeBased: z.boolean().optional() }).optional(),
   callPrice: z.number().optional(),
   groupRatio: z.number().optional(),
+  // 分组打折时 SSO 带上折扣前倍率，模型列表行内划线显示。
+  originalGroupRatio: z.number().optional(),
   currency: z.string().max(32).optional(),
 });
 

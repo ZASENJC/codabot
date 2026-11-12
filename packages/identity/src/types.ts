@@ -137,6 +137,8 @@ export type SiteModelPricing = {
   audioCompletionRatio?: number;
   modelPrice?: number;
   groupRatio?: number;
+  // 打折前的分组倍率（仅 Coda 分组打折时出现）；此时 groupRatio 为折后实付倍率，价格已按折后倍率计算。
+  originalGroupRatio?: number;
   currency?: string;
   billingMode?: string;
   billingExpr?: string;
