@@ -96,7 +96,10 @@ import usageReceipt from "./usageReceipt.vue";
 // 出完纸可以点一下或往上拽把它撕下来，1 秒没动就自动撕下；撕下的小票飞到屏幕正中，完全落定后底下出现「分享」，保存带背景的小票图片。
 // 关闭胶囊只对当天生效（记在本设备），次日零点再出现；昨天没有用量时不出现。printing 由 Coda 页用来收起卡牌栏。
 // 在任意 Coda 对话里发送「打印我今天的用量小票」（runCommand，经对话作用域的本地口令接入）同样走这套效果，打印今天到目前为止的用量。
+// 手机 Coda 也挂这个组件（没有卡牌栏）：covered 表示详情、设置、创作等覆盖页盖在上面，此时收起胶囊，正在打印或展示的小票也一并收起；
+// 胶囊位置与打印口的让位由外层用 --usagePillTop、--usagePrinterAvoid 调整。
 const printing = defineModel<boolean>("printing", { default: false });
+const { covered = false } = defineProps<{ covered?: boolean }>();
 
 const dismissedKey = "coda.dailyUsageDismissed";
 const autoTearDelay = 1000;
@@ -121,7 +124,7 @@ const paperHandle = ref<HTMLElement>();
 const stage = ref<HTMLElement>();
 const card = ref<HTMLElement>();
 // 只认「昨天」那份数据：跨日后新的一天查询失败时，不把前天的小票当昨日用量展示。
-const pillVisible = computed(() => !printing.value && !centered.value && dismissed.value !== today.value
+const pillVisible = computed(() => !covered && !printing.value && !centered.value && dismissed.value !== today.value
   && usage.value?.date === yesterday.value && Boolean(usage.value.totals.tokens));
 
 // 口令读取今天用量时按序号核对：等待期间点了胶囊打印或离开 Coda，这次读取作废，回来的数据不再弹出打印口。
@@ -188,7 +191,20 @@ function runCommand(prompt: string) {
   return true;
 }
 
-defineExpose({ runCommand });
+// 小票在打印口或居中时收起它并返回 true；等待中的今日读取一并作废。手机返回键先调这里，进入覆盖页时也调。
+function closeOverlay() {
+  pendingToday = 0;
+  if (centered.value) {
+    closeReceipt();
+    return true;
+  }
+  if (!printing.value) return false;
+  closePrinter();
+  return true;
+}
+watch(() => covered, value => { if (value) closeOverlay(); });
+
+defineExpose({ runCommand, closeOverlay });
 
 function startPrint(data: DailyUsage, title: string) {
   prepareReceiptSound();
@@ -350,10 +366,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
-// 与报错通知同一位置：页面右上角距视口 16，macOS 窗口在拖动带下方。
+// 与报错通知同一位置：页面右上角距视口 16，macOS 窗口在拖动带下方；手机放在页头下方。
 .usagePill {
   position: fixed;
-  top: calc(var(--windowInsetTop) + var(--uiSpace16));
+  top: var(--usagePillTop, calc(var(--windowInsetTop) + var(--uiSpace16)));
   right: max(var(--uiSpace16), env(safe-area-inset-right));
   z-index: 2;
   display: flex;
@@ -510,10 +526,10 @@ onBeforeUnmount(() => {
 
   &.printer-enter-from, &.printer-leave-to { opacity: 0; transform: translateY(calc(100% + var(--uiSpace24))); }
 
-  // 窄窗口让开左下角的悬浮按钮（44 + 间距 8）。
+  // 窄窗口让开左下角的悬浮按钮（44 + 间距 8）；手机没有悬浮按钮，让位为 0。
   @media (max-width: 760px) {
     right: max(var(--uiSpace16), env(safe-area-inset-right));
-    left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace8));
+    left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--usagePrinterAvoid, calc(44px + var(--uiSpace8))));
     width: auto;
     margin: 0;
 
@@ -523,12 +539,12 @@ onBeforeUnmount(() => {
 
 // 撕下后的小票居中摆在遮罩上，底下是分享按钮；点遮罩、按 Esc 或小票右上角关闭。
 .receiptStage {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 4;
   display: grid;
   place-items: center;
-  padding: calc(var(--windowInsetTop) + var(--uiSpace16)) var(--uiSpace16) max(var(--uiSpace16), env(safe-area-inset-bottom));
+  padding: calc(max(var(--windowInsetTop), env(safe-area-inset-top, 0px)) + var(--uiSpace16)) var(--uiSpace16) max(var(--uiSpace16), env(safe-area-inset-bottom));
   outline: none;
 
   .stageScrim {
