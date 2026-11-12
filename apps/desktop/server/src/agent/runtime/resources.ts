@@ -10,7 +10,8 @@ import conf from "@/utils/conf";
 import { getRuntimePlatform } from "@/lib/platform";
 
 // promptTools 返回当前可用的工具（有折叠的工具组或按 bot 绑定过滤时），提示词只列这些；重新 reload 后随展开或绑定更新。
-// ownerContext 为 false 时（这一轮不是主人发起的，如 QQ 里的其他人、受限设备）提示词不带主人的长期记忆、全局 AGENTS.md、工作区 AGENTS.md 与保存的系统提示词。
+// ownerContext 为 false 时（这一轮不是主人发起的，如 QQ 里的其他人、受限设备）提示词不带主人的长期记忆、全局 AGENTS.md、工作区 AGENTS.md 与保存的系统提示词；
+// ownerMemory 为 false 时只不带主人的长期记忆（如 QQ 群里的主人回合）。
 export async function createAgentResources(
   cwd: string,
   tools: ToolDefinition[],
@@ -20,6 +21,7 @@ export async function createAgentResources(
   promptTools?: () => ToolDefinition[],
   allowedSkills?: () => ReadonlySet<string> | undefined,
   ownerContext = true,
+  ownerMemory = ownerContext,
 ) {
   // 保存的系统提示词是主人本机的配置；受限设备与非主人回合不读取，避免把主人的提示词带进外部回合。
   const savedPrompt = ownerContext ? conf.get("settings", {}).agentSystemPrompt : undefined;
@@ -35,7 +37,7 @@ export async function createAgentResources(
   const empty = { content: "" };
   const [globalAgents, memory] = await Promise.all([
     ownerContext ? readDocument("agents") : empty,
-    ownerContext && isMemoryEnabled() ? readDocument("memory") : empty,
+    ownerContext && ownerMemory && isMemoryEnabled() ? readDocument("memory") : empty,
   ]);
   const currentSkills = () => {
     const loaded = getRuntimePlatform().mobile ? { skills: [], diagnostics: [] } : loadAgentSkills(cwd, ownerContext ? undefined : "workspace");
