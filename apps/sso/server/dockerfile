@@ -1,11 +1,11 @@
-FROM oven/bun:1.3.14 AS builder
+FROM oven/bun:1.4.4 AS builder
 WORKDIR /app
 
 COPY . .
 RUN bun install --frozen-lockfile
 RUN bun run build:cloudSsoWeb && bun run build:cloudSso
 
-FROM oven/bun:1.3.14 AS runtime
+FROM oven/bun:1.4.4 AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production
