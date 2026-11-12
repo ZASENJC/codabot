@@ -1,6 +1,7 @@
-// CI 与自构建两条发布链路共用的平台表、版本比较与 GitHub 调用。
+// CI 与自构建两条发布链路共用的平台表、版本比较、发布配置与 GitHub 调用。
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { readFileSync } from "@coda/file";
 import { file } from "@coda/file/bun";
 import { resolve } from "node:path";
 
@@ -73,9 +74,55 @@ export function git(...args: string[]) {
   return execFileSync("git", args, { cwd: projectDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
+// GitHub 偶发断连（EOF、超时、5xx）时有限重试；新建 Release 不是幂等操作，不重试，失败后整体重跑发布即可。
+const transientGh = /\bEOF\b|ECONNRESET|ETIMEDOUT|timed? ?out|TLS handshake|connection (?:reset|refused)|HTTP 5\d\d/i;
 export function gh(args: string[], options: { repo?: string; input?: string } = {}) {
   const full = options.repo ? [...args, "--repo", options.repo] : args;
-  return execFileSync("gh", full, { cwd: projectDir, encoding: "utf8", input: options.input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+  const attempts = args[0] === "release" && args[1] === "create" ? 1 : 3;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return execFileSync("gh", full, { cwd: projectDir, encoding: "utf8", input: options.input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+    } catch (error) {
+      const stderr = String((error as { stderr?: unknown }).stderr ?? "");
+      if (attempt >= attempts || !transientGh.test(stderr)) throw error;
+      console.warn(`gh ${args.slice(0, 2).join(" ")} 网络异常，${attempt * 3} 秒后重试：${stderr.trim().split("\n")[0]}`);
+      Bun.sleepSync(attempt * 3000);
+    }
+  }
+}
+
+// 发布配置一次查完：自构建开工前调用一次，publishRelease 发布前再调用，避免构建几十分钟后才发现缺配置或提交未推送。
+export function publishConfig(commit: string) {
+  const signingKey = process.env.CODA_UPDATE_SIGNING_KEY?.trim()
+    || (process.env.CODA_UPDATE_SIGNING_KEY_FILE ? readFileSync(resolve(process.env.CODA_UPDATE_SIGNING_KEY_FILE), "utf8").trim() : "");
+  const publicKeys = (process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? "").split(",").map(key => key.trim()).filter(Boolean);
+  const accessKeyId = process.env.CODA_UPDATE_S3_ACCESS_KEY_ID ?? process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.CODA_UPDATE_S3_SECRET_ACCESS_KEY ?? process.env.AWS_SECRET_ACCESS_KEY;
+  const s3Endpoint = (process.env.CODA_UPDATE_S3_ENDPOINT || "https://<R2 账号 ID>.r2.cloudflarestorage.com").replace(/\/+$/, "");
+  const s3Target = /^s3:\/\/([^/]+)\/?(.*)$/.exec((process.env.CODA_UPDATE_S3_TARGET || "s3://coda-updates/desktop").replace(/\/+$/, ""));
+  const mirrorRepo = process.env.CODA_UPDATE_GITHUB_REPOSITORY?.trim();
+  const missing = [
+    !signingKey && "CODA_UPDATE_SIGNING_KEY",
+    !publicKeys.length && "CODA_DESKTOP_UPDATE_PUBLIC_KEYS",
+    !accessKeyId && "CODA_UPDATE_S3_ACCESS_KEY_ID",
+    !secretAccessKey && "CODA_UPDATE_S3_SECRET_ACCESS_KEY",
+    !s3Target && "CODA_UPDATE_S3_TARGET（s3://<桶>/<目录>）",
+    mirrorRepo && !process.env.CODA_UPDATE_GITHUB_TOKEN && "CODA_UPDATE_GITHUB_TOKEN",
+  ].filter(Boolean);
+  if (missing.length) throw new Error(`缺少发布配置：${missing.join("、")}（见 docs/development.md「发布配置」）`);
+  const signingPublicKey = createPublicKey(createPrivateKey(signingKey)).export({ format: "jwk" }).x!;
+  if (!publicKeys.includes(signingPublicKey)) throw new Error("签名私钥对应的公钥不在 CODA_DESKTOP_UPDATE_PUBLIC_KEYS 中，客户端将拒绝此签名。");
+  for (const tool of ["gh", "rclone"]) if (!Bun.which(tool)) throw new Error(`缺少命令：${tool}`);
+  const repo = currentRepo();
+  try {
+    gh(["api", `repos/${repo}/commits/${commit}`, "-q", ".sha"]);
+  } catch (error) {
+    throw new Error(`无法在 ${repo} 上找到提交 ${commit.slice(0, 8)}；先推送分支与标签再发布。`, { cause: error });
+  }
+  return {
+    repo, signingKey, accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey!, s3Endpoint,
+    bucket: s3Target![1]!, prefix: s3Target![2] ? `${s3Target![2]}/` : "", mirrorRepo,
+  };
 }
 
 export type ReleaseInfo = { tag: string; draft: boolean; prerelease: boolean; createdAt: string; body: string; assets: string[] };

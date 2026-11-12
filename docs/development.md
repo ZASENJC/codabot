@@ -62,7 +62,7 @@ Windows 安装器负责注册协议；macOS 需要将应用放入 `/Applications
 
 | 层级 | 技术 |
 | --- | --- |
-| 运行时与包管理 | Bun 1.4.0、Bun Workspaces |
+| 运行时与包管理 | Bun 1.4.4（`packageManager`；桌面应用内置运行时为 Electrobun 2.0.1 自带的 1.4.0）、Bun Workspaces |
 | 前端 | Vue 3、Vite、TypeScript、Pinia、Element Plus、Vue Flow |
 | 服务端 | Bun、Express 5、Zod |
 | Agent | Pi Agent SDK、工具插件、Markdown 技能与记忆 |
@@ -139,7 +139,7 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 | VS 2022 Build Tools | 仅 C++ 工具集与 Windows 11 SDK（Rust MSVC 链接器所需） |
 | .NET Framework `csc.exe` | 系统自带，编译 `native/*.cs` |
 
-前三项已写入系统 `Path`；Cargo 目录只在 Administrator 的用户 `Path` 中，非交互 SSH 会话需手动追加。仓库在 `<Windows 仓库目录>`（`core.autocrlf=false`），已执行过 `electrobun prepare`。装完后 C 盘剩余约 20 GB，`node_modules` 与 Rust 构建缓存较大，空间不足时先清 `target/` 与 `build/`。
+前三项已写入系统 `Path`；Cargo 目录只在 Administrator 的用户 `Path` 中，非交互 SSH 会话需手动追加。仓库在 `<Windows 仓库目录>`（`core.autocrlf=false`），已执行过 `electrobun prepare`；自构建发布另用 `<Windows 发布目录>`（见“自构建链路发布”）。C 盘 2026-11-12 清理后剩余约 14.7 GB，`node_modules` 与 Rust 构建缓存较大，空间不足时先清 `target/` 与 `build/`。该机直连 GitHub 很慢（实测约 10 KB/s），升级 Bun 等大文件时在本机下载、核对官方 `SHA256SUMS` 后经 scp 传过去。断开 SSH 不会结束该机上的远端进程。
 
 测试机没有 GitHub 凭据，代码通过本机 `git bundle` 传过去，不在该机推送：
 
@@ -293,7 +293,7 @@ Linux 三种安装包复用同一次构建的应用和同一份 `stable-linux-<�
 
 使用 Electrobun 2.0.1。打包需要 NSIS，默认查找 `C:/Program Files (x86)/NSIS/makensis.exe`，可通过 `NSIS_PATH` 指定路径。每次打包通过 Windows 自带的 `curl.exe` 下载微软 WebView2 引导程序，逐跳核对官方 HTTPS 域名，并保留 120 秒总时限、16 MiB 上限和微软签名校验，避免 Bun 1.4.0 原生 `fetch` 在微软 CDN 上断连。
 
-开发和构建统一使用 Bun 1.4.0，与 Electrobun 2.0.1 内置的运行时一致。Electrobun 不提供逐项目运行时版本选项，不直接替换 SDK 缓存中的 Bun 文件。Windows 1.4.0 的模型 SSE 断连由 `@coda/server-kit/ai` 的定向 HTTP 兼容分支处理，见该包说明。
+开发、构建与两条发布链路统一使用根 `package.json` 的 `packageManager`（当前 Bun 1.4.4；服务镜像与安卓内置运行时也是 1.4.4）。桌面应用运行时是 Electrobun 2.0.1 内置的 Bun 1.4.0（已装应用 `Contents/MacOS/bun --version` 可核对），不随构建用的 Bun 变化；Electrobun 不提供逐项目运行时版本选项，不直接替换 SDK 缓存中的 Bun 文件，要统一它只能升级 Electrobun。只在桌面运行时出现的问题须在打包后的应用中复现，例如 Windows 1.4.0 的模型 SSE 断连由 `@coda/server-kit/ai` 的定向 HTTP 兼容分支处理，见该包说明。
 
 ```sh
 bun run build:desktop
@@ -369,7 +369,7 @@ bun run typecheck
 | 链路 | 构建位置 | 怎么触发 |
 | --- | --- | --- |
 | CI 链路 | 全部在 GitHub 托管运行器：Windows/Android `windows-2025`、macOS `macos-15`、Linux `ubuntu-24.04` | 推送 `v*` 标签，或 **Actions → Release Coda Bot → Run workflow** |
-| 自构建链路 | macOS ARM64 与 Android ARM64 在本机 维护者本机；Windows x64 在局域网虚拟机 `ssh Windows 构建机`；Linux x64 在开发机 `ssh Linux 构建机` 的原生 amd64 容器 | 本机运行 `bun apps/desktop/shell/scripts/selfBuild.ts <版本> [平台]` |
+| 自构建链路 | macOS ARM64 与 Android ARM64 在本机 维护者本机；Windows x64 在局域网虚拟机 `ssh Windows 构建机`；Linux x64 在开发机 `ssh Linux 构建机` 的原生 amd64 容器 | 本机运行 `bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本> [平台]` |
 
 两条链路只是构建位置不同，发布都经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts)，规则完全一致：
 
@@ -382,30 +382,26 @@ bun run typecheck
 
 **自构建链路发布**
 
-用户要求“使用自构建链路构建并发布 xxx”时按此执行，不再询问。前提：工作树干净、HEAD 已打 `v<版本>` 标签（`bun run version <阶段> --tag`）、本机能免密 `ssh Windows 构建机` 与 `ssh Linux 构建机`。
+用户要求“使用自构建链路构建并发布 xxx”时按此执行，不再询问。前提：工作树干净、HEAD 已打 `v<版本>` 标签（`bun run version <阶段> --tag`）、本机能免密 `ssh Windows 构建机` 与 `ssh Linux 构建机`、本机与 Windows 构建机 的 bun 等于根 `package.json` 的 `packageManager`（当前 `bun@1.4.4`，CI 经 `bun-version-file` 用同一版本，Linux 容器镜像也按它选取；升级 bun 时改这一处并同步两台机器）。
 
 ```sh
-CODA_DESKTOP_UPDATE_PUBLIC_KEYS=<公钥> \
-CODA_UPDATE_SIGNING_KEY_FILE=~/codaUpdateSigning.pem \
-CODA_UPDATE_S3_ACCESS_KEY_ID=<R2 Key> CODA_UPDATE_S3_SECRET_ACCESS_KEY=<R2 Secret> \
-CODA_ANDROID_KEYSTORE=~/codaAndroidRelease.jks \
-CODA_ANDROID_KEYSTORE_PASSWORD=<Keystore 密码> \
-CODA_ANDROID_KEY_ALIAS=coda \
-CODA_ANDROID_KEY_PASSWORD=<密钥密码> \
-DEEPSEEK_API_KEY=<可选> \
-bun apps/desktop/shell/scripts/selfBuild.ts <版本> [macArm64,androidArm64,windowsX64,linuxX64]
+bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本> [macArm64,androidArm64,windowsX64,linuxX64]
 ```
 
-脚本先确认标签指向 HEAD、所选平台所需的签名配置齐全（含 `androidArm64` 时在构建开始前即校验 `CODA_ANDROID_KEYSTORE` 或 `CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，缺失或指向仓库默认密钥时直接报错）、线上清单没有更高版本，再用 `git bundle` 把这个提交同步到两台远端，三处并行构建（本机的 macOS 与 Android 依次进行）：
+凭据放在本机 `~/.<发布环境文件>`（权限 600，`export 名称=值` 或 `名称=值` 每行一项，路径写绝对路径），不要写在命令行里留进 shell 历史：`CODA_DESKTOP_UPDATE_PUBLIC_KEYS`、`CODA_UPDATE_SIGNING_KEY_FILE`、`CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY`、`CODA_ANDROID_KEYSTORE`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，可选 `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`。`bun --env-file` 读入后子进程（含 `publishRelease.ts`）一并继承。
+
+脚本先核对本机 bun 版本并取得本机锁（Git 共用目录下的 `codaSelfBuild.lock`，各工作树共用，同一时间本机只跑一次自构建；持锁进程已退出时自动接管）；要发布时（未加 `--skipPublish`）先把发布配置查完：签名私钥与公钥匹配、R2 凭据、`gh` 登录与 `rclone`、HEAD 提交已推送到 GitHub。再确认标签指向 HEAD、所选平台所需的签名配置齐全（含 `androidArm64` 时在构建开始前即校验 `CODA_ANDROID_KEYSTORE` 或 `CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，缺失或指向仓库默认密钥时直接报错）、线上清单没有更高版本、两台远端连得上（Windows 构建机 的 bun 版本一致，Linux 构建机 的 Docker 可用）且剩余空间不少于 5 GB，再用 `git bundle` 把这个提交同步到两台远端的专用发布目录，三处并行构建（本机的 macOS 与 Android 依次进行）。远端的 `build/desktop/releases` 只作中转，每次开工前清空：
 
 | 平台 | 机器 | 做法 |
 | --- | --- | --- |
 | macOS ARM64 | 本机 | `bun run release:desktop <版本> --auto`（首次缺 macOS 安装器时自动准备），再启动检查 |
 | Android ARM64 | 本机 | `ANDROID_HOME` 默认 `/opt/homebrew/share/android-commandlinetools`，JDK 默认 Homebrew `openjdk@17`（可用 `JAVA_HOME_17` 覆盖）；`setup` 后以 `androidRelease=1` 使用私有发布密钥构建并校验 APK |
-| Windows x64 | `Windows 构建机`（`<Windows 仓库目录>`） | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、检出该提交、`bun install --frozen-lockfile`、`electrobun prepare`、`release:desktop`、启动检查 |
-| Linux x64 | `Linux 构建机`（`<服务器路径>`） | 一次性容器 `oven/bun:1.3.14` 运行 [`linuxRelease.sh`](../apps/desktop/shell/scripts/linuxRelease.sh)（缓存卷 `coda-linux-nm`、`coda-linux-cargo`、`coda-linux-rustup` 保留），再在另一个干净容器运行 `linuxSmoke.sh` |
+| Windows x64 | `Windows 构建机`（`<Windows 发布目录>`） | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、取全局互斥量 `Global\codaSelfBuild`（被占用即停）、首次使用时 `git init`、检出该提交、`bun install --frozen-lockfile`、`electrobun prepare`、`release:desktop`、启动检查 |
+| Linux x64 | `Linux 构建机`（`<服务器路径>`） | 先 `flock` 锁住 `codaRelease.lock`，并确认没有遗留的 `coda-linux` / `coda-linux-smoke` 容器（有则停下，不强删）；首次使用时 `git init`，一次性容器 `oven/bun:<packageManager 版本>` 运行 [`linuxRelease.sh`](../apps/desktop/shell/scripts/linuxRelease.sh)（缓存卷 `coda-linux-nm`、`coda-linux-cargo`、`coda-linux-rustup` 保留），再在另一个干净容器 `coda-linux-smoke` 运行 `linuxSmoke.sh` |
 
-全部通过后产物归入本机 `build/desktop/releases/<平台>/<版本>/`，自动调用 `publishRelease.ts`。只想构建不发布时加 `--skipPublish`，之后单独运行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台>`。首次发布某平台（更新源没有基线）加 `--initial`。Linux x64 不能在本机 Docker 经 Rosetta 构建（Electrobun 的 Hutch 二进制报 `rosetta error: bss_size overflow`）。某平台晚到时可先发其余平台，之后用同一版本号单独发该平台：同一提交上的草稿或部分平台 Release 会追加安装包并更新 `SHA256SUMS`，已公开的全平台 Release 不允许覆盖。
+两台远端的发布目录只给自构建用：`<Windows 仓库目录>` 是 Windows 验证用仓库，`<服务器路径>` 是 Linux 构建机 上 SSO、网关与 Web 工作台的部署源码，自构建不再检出或清理它们。本机中断（Ctrl+C、断网）后远端构建可能仍在运行：Windows 断开 ssh 不会结束远端进程，Linux 容器也会继续。下一次自构建会在远端锁或遗留容器处停下；等它结束，或确认无人使用后 `ssh Linux 构建机 docker rm -f <容器名>`，再重新发布。
+
+全部通过后产物归入本机 `build/desktop/releases/<平台>/<版本>/`，自动调用 `publishRelease.ts`。每个平台的构建与发布都打印用时。发布成功后，本机删掉这些平台更低版本的快照（它们在 GitHub Release 与更新源各有一份，补丁基线也取自线上），只留本次版本。某平台失败时不发布，并打印只重建失败平台再整体发布的两条命令；发布步骤失败时产物保留，按提示重跑 `publishRelease.ts` 即可（`gh` 调用遇断连、超时、5xx 会自动重试两次；新建 Release 不是幂等操作，不重试）。只想构建不发布时加 `--skipPublish`，之后单独运行 `bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/publishRelease.ts <版本> <平台>`。首次发布某平台（更新源没有基线）加 `--initial`。Linux x64 不能在本机 Docker 经 Rosetta 构建（Electrobun 的 Hutch 二进制报 `rosetta error: bss_size overflow`）。某平台晚到时可先发其余平台，之后用同一版本号单独发该平台：同一提交上的草稿或部分平台 Release 会追加安装包并更新 `SHA256SUMS`，已公开的全平台 Release 不允许覆盖。
 
 **通过版本标签自动发布（CI 链路）**
 
@@ -556,7 +552,7 @@ chmod 600 ~/codaAndroidRelease.jks
 | `CODA_ANDROID_KEY_ALIAS` | 密钥别名（如 `coda`）。 |
 | `CODA_ANDROID_KEY_PASSWORD` | 密钥密码（PKCS12 格式与 `CODA_ANDROID_KEYSTORE_PASSWORD` 相同）。 |
 
-本机自构建（`selfBuild.ts`）或手动执行 `androidRelease=1 bun run --cwd apps/desktop/mobile build` 时，在凭据环境中导出同名环境变量（Keystore 可直接设文件路径 `CODA_ANDROID_KEYSTORE=~/codaAndroidRelease.jks` 或设 `CODA_ANDROID_KEYSTORE_BASE64`）。构建结束时通过 `apksigner verify --verbose --print-certs` 打印发布证书 SHA-256 指纹，若检测到仍为仓库默认调试密钥则立即报错失败。此前装过仓库默认密钥签名旧测试包的设备，首次升级到私有发布密钥签名的版本时须先卸载旧包再安装新包。
+本机自构建（`selfBuild.ts`，凭据写在 `~/.<发布环境文件>`，见“自构建链路发布”）或手动执行 `androidRelease=1 bun run --cwd apps/desktop/mobile build` 时，在凭据环境中导出同名环境变量（Keystore 可直接设文件路径 `CODA_ANDROID_KEYSTORE`，或设 `CODA_ANDROID_KEYSTORE_BASE64`；写进 `~/.<发布环境文件>` 时用绝对路径，`bun --env-file` 不展开 `~`）。构建结束时通过 `apksigner verify --verbose --print-certs` 打印发布证书 SHA-256 指纹，若检测到仍为仓库默认调试密钥则立即报错失败。此前装过仓库默认密钥签名旧测试包的设备，首次升级到私有发布密钥签名的版本时须先卸载旧包再安装新包。
 
 **本机打包与独立更新服务**
 

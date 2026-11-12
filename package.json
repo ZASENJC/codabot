@@ -14,7 +14,7 @@
     "email": "hello@codabot.app"
   },
   "type": "module",
-  "packageManager": "bun@1.4.0",
+  "packageManager": "bun@1.4.4",
   "patchedDependencies": {
     "@vue-flow/core@1.48.2": "patches/vueFlowCore.patch"
   },

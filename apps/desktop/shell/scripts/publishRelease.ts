@@ -8,13 +8,12 @@
 //   gh 已登录或 GH_TOKEN；rclone。
 import { $ } from "bun";
 import { execFileSync } from "node:child_process";
-import { createPrivateKey, createPublicKey } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeAtomicSync } from "@coda/file";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
-  assertRemoteNotNewer, currentRepo, gh, git, keepLatestOnNewest, parseTargets, parseVersion, projectDir,
+  assertRemoteNotNewer, gh, git, keepLatestOnNewest, parseTargets, parseVersion, projectDir, publishConfig,
   sha256File, shouldBeLatest, targetNames, targets, type TargetName,
 } from "./releaseShared";
 
@@ -27,31 +26,11 @@ const selected = parseTargets(positionals[1]);
 const source = values.source!;
 if (source !== "ci" && source !== "selfBuild") throw new Error("--source 只能是 ci 或 selfBuild");
 const tag = `v${version}`;
-const repo = currentRepo();
 const commit = values.commit ?? git("rev-parse", "HEAD");
 const complete = targetNames.every(name => selected.includes(name));
 
 // 配置一次检查完，避免发出一半。
-const signingKey = process.env.CODA_UPDATE_SIGNING_KEY?.trim()
-  || (process.env.CODA_UPDATE_SIGNING_KEY_FILE ? readFileSync(resolve(process.env.CODA_UPDATE_SIGNING_KEY_FILE), "utf8").trim() : "");
-const publicKeys = (process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? "").split(",").map(key => key.trim()).filter(Boolean);
-const accessKeyId = process.env.CODA_UPDATE_S3_ACCESS_KEY_ID ?? process.env.AWS_ACCESS_KEY_ID;
-const secretAccessKey = process.env.CODA_UPDATE_S3_SECRET_ACCESS_KEY ?? process.env.AWS_SECRET_ACCESS_KEY;
-const s3Endpoint = (process.env.CODA_UPDATE_S3_ENDPOINT || "https://<R2 账号 ID>.r2.cloudflarestorage.com").replace(/\/+$/, "");
-const s3Target = /^s3:\/\/([^/]+)\/?(.*)$/.exec((process.env.CODA_UPDATE_S3_TARGET || "s3://coda-updates/desktop").replace(/\/+$/, ""));
-const mirrorRepo = process.env.CODA_UPDATE_GITHUB_REPOSITORY?.trim();
-const missing = [
-  !signingKey && "CODA_UPDATE_SIGNING_KEY",
-  !publicKeys.length && "CODA_DESKTOP_UPDATE_PUBLIC_KEYS",
-  !accessKeyId && "CODA_UPDATE_S3_ACCESS_KEY_ID",
-  !secretAccessKey && "CODA_UPDATE_S3_SECRET_ACCESS_KEY",
-  !s3Target && "CODA_UPDATE_S3_TARGET（s3://<桶>/<目录>）",
-  mirrorRepo && !process.env.CODA_UPDATE_GITHUB_TOKEN && "CODA_UPDATE_GITHUB_TOKEN",
-].filter(Boolean);
-if (missing.length) throw new Error(`缺少发布配置：${missing.join("、")}（见 docs/development.md「发布配置」）`);
-const signingPublicKey = createPublicKey(createPrivateKey(signingKey)).export({ format: "jwk" }).x!;
-if (!publicKeys.includes(signingPublicKey)) throw new Error("签名私钥对应的公钥不在 CODA_DESKTOP_UPDATE_PUBLIC_KEYS 中，客户端将拒绝此签名。");
-for (const tool of ["gh", "rclone"]) if (!Bun.which(tool)) throw new Error(`缺少命令：${tool}`);
+const { repo, signingKey, accessKeyId, secretAccessKey, s3Endpoint, bucket, prefix, mirrorRepo } = publishConfig(commit);
 
 // 标签已存在时必须指向本次构建的提交。
 let tagCommit = "";
@@ -132,11 +111,9 @@ if (existing) {
 }
 
 // 主更新源：先安装包、完整包与补丁，再签名，最后切换清单；旧补丁保留供多跳升级。
-const bucket = s3Target![1]!;
-const prefix = s3Target![2] ? `${s3Target![2]}/` : "";
 function upload(path: string, cacheControl: string) {
   execFileSync("rclone", ["copyto", path, `:s3:${bucket}/${prefix}${basename(path)}`,
-    "--s3-provider", "Cloudflare", "--s3-access-key-id", accessKeyId!, "--s3-secret-access-key", secretAccessKey!,
+    "--s3-provider", "Cloudflare", "--s3-access-key-id", accessKeyId, "--s3-secret-access-key", secretAccessKey,
     "--s3-endpoint", s3Endpoint, "--s3-no-check-bucket", "--header-upload", `Cache-Control: ${cacheControl}`,
     "--retries", "3", "--low-level-retries", "10", "--quiet"], { stdio: "inherit" });
   console.log(`已上传 ${basename(path)}`);

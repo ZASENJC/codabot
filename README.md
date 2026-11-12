@@ -33,7 +33,7 @@
 
 ## 开发
 
-需要 Git 和 Bun 1.4.0：
+需要 Git 和 Bun 1.4.4（与根目录 `package.json` 的 `packageManager` 一致）：
 
 ```sh
 bun install --frozen-lockfile
