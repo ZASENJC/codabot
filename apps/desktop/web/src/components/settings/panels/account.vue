@@ -403,10 +403,10 @@ let retryPoll = false;
 let generation = 0;
 let dispatchingOwnAuthEvent = false;
 
-function emitAccountAuthenticated() {
+function emitAccountAuthenticated(signedIn = false) {
   dispatchingOwnAuthEvent = true;
   try {
-    window.dispatchEvent(new Event("coda:account-authenticated"));
+    window.dispatchEvent(new CustomEvent("coda:account-authenticated", { detail: { signedIn } }));
   } finally {
     dispatchingOwnAuthEvent = false;
   }
@@ -677,7 +677,7 @@ function poll() {
       const tenant = syncAuthenticatedTenant(result.user);
       await loadEntitlement(current, tenant);
       if (current !== generation) return;
-      emitAccountAuthenticated();
+      emitAccountAuthenticated(true);
       syncOwnSnapshot({ enabled: true, signedIn: true, tenant, user: { ...result.user, tenant } });
       emit("authenticated", result.user);
     } else if (result.state !== "pending") {

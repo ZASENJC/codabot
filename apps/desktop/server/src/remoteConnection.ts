@@ -341,6 +341,7 @@ export async function createRemoteConnection(directory: string, options: {
   let connection: RemoteConnection | undefined;
   let savedDirect: DirectRemoteConnection | undefined;
   let savedText: string | undefined;
+  let manualDisconnect = false;
   try {
     const rawDirect = JSON.parse(await readFile(directPath, "utf8"));
     savedDirect = parseSavedDirectConnection(rawDirect);
@@ -350,7 +351,9 @@ export async function createRemoteConnection(directory: string, options: {
   try {
     savedText = await readFile(path, "utf8");
     const saved = JSON.parse(savedText);
-    if (saved.kind === "relay") {
+    if (saved && typeof saved === "object" && (saved as { mode?: unknown }).mode === "local") {
+      manualDisconnect = (saved as { manualDisconnect?: unknown }).manualDisconnect === true;
+    } else if (saved && typeof saved === "object" && saved.kind === "relay") {
       const deviceId = readUuid(saved.deviceId);
       if (!deviceId || typeof saved.name !== "string") {
         throw new Error("设备连接配置无效");
@@ -385,7 +388,13 @@ export async function createRemoteConnection(directory: string, options: {
       }
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      // 状态文件损坏或无法解析时保留原文件、不阻止本机服务启动，并禁止后台自动重连。
+      console.error("读取设备连接状态失败，保持本机独立模式：", error instanceof Error ? error.message : error);
+      connection = undefined;
+      savedText = undefined;
+      manualDisconnect = true;
+    }
   }
   // 旧版明文配对与缺少固定证书的内网记录不再作为活动连接使用，保留摘要提示用户重新配对。
   if (connection?.kind === "direct" && connection.requiresRepair) connection = undefined;
@@ -450,6 +459,15 @@ export async function createRemoteConnection(directory: string, options: {
   const lanProbeCooldownMs = 8_000;
   const restart = options.restart ? "host" : options.reload ? "reload" : "mobile";
   let changing = false;
+  let committing = false;
+  let syncingPrimary = false;
+  let changeGeneration = 0;
+  let commitQueue: Promise<unknown> = Promise.resolve();
+  function runCommit<T>(task: () => Promise<T>): Promise<T> {
+    const next = commitQueue.then(task, task);
+    commitQueue = next.catch(() => {});
+    return next;
+  }
   let online: boolean | null = null;
   let lastSuccess = 0;
   let heartbeatController: AbortController | undefined;
@@ -476,10 +494,14 @@ export async function createRemoteConnection(directory: string, options: {
     if (nextLanAddresses?.length) {
       target.lanAddresses = readLanAddresses(nextLanAddresses);
     }
-    if (changed && active === target && !changing) {
-      const nextText = JSON.stringify(target);
-      await writeAtomic(path, nextText, { mode: 0o600 });
-      savedText = nextText;
+    if (changed) {
+      const expectedGen = changeGeneration;
+      await runCommit(async () => {
+        if (expectedGen !== changeGeneration || active !== target || changing || committing) return;
+        const nextText = JSON.stringify(target);
+        await writeAtomic(path, nextText, { mode: 0o600 });
+        savedText = nextText;
+      });
     }
   }
 
@@ -658,39 +680,60 @@ export async function createRemoteConnection(directory: string, options: {
     : {
         mode: "local" as const,
         appVersion,
+        manualDisconnect,
         pairedConnection: pairedSummary(),
         allowCustomModels: true,
       };
   const router = express.Router();
   router.use(languageRequest);
-  async function saveConnection(value?: RemoteConnection) {
-    const previous = savedText;
-    const next = value ? JSON.stringify(value) : undefined;
-    if (next) await writeAtomic(path, next, { mode: 0o600 });
-    else await rm(path, { force: true });
-    if (value && value.kind !== "relay") {
-      savedDirect = value;
-      await writeAtomic(directPath, JSON.stringify(value), { mode: 0o600 }).catch(() => {});
-    }
-    try {
-      // 写入让出事件循环后也要复检，不能在配对期间开启共享后自动停掉它。
-      if (value) options.validateTarget?.(value.url);
-      await options.onChange?.(Boolean(value));
-      savedText = next;
-      heartbeatController?.abort();
-      heartbeatController = undefined;
-      activeLanProbe = undefined;
-      active = value;
-      activeLanUrl = undefined;
-      lastLanProbeFailedAt = 0;
-      remoteAppVersion = value?.appVersion;
-      online = null;
-      if (value) void refreshConnection();
-    } catch (error) {
-      if (previous) await writeAtomic(path, previous, { mode: 0o600 });
-      else await rm(path, { force: true });
-      throw error;
-    }
+  async function saveConnection(
+    value: RemoteConnection | undefined,
+    nextManualDisconnect = false,
+    expectedGeneration = changeGeneration,
+  ): Promise<boolean> {
+    return runCommit(async () => {
+      if (expectedGeneration !== changeGeneration) return false;
+      // 进入本地提交与宿主切换阶段后互斥锁定（路由层拒绝并发切换请求），确保 onChange 副作用开始后不会因中途代次变化被半途放弃。
+      committing = true;
+      try {
+        // 先在产生宿主副作用前校验目标地址。
+        if (value) options.validateTarget?.(value.url);
+        const previous = savedText;
+        const next = value
+          ? JSON.stringify(value)
+          : nextManualDisconnect
+            ? JSON.stringify({ mode: "local", manualDisconnect: true })
+            : undefined;
+        if (next) await writeAtomic(path, next, { mode: 0o600 });
+        else await rm(path, { force: true });
+        if (value && value.kind !== "relay") {
+          savedDirect = value;
+          await writeAtomic(directPath, JSON.stringify(value), { mode: 0o600 }).catch(() => {});
+        }
+        try {
+          if (value) options.validateTarget?.(value.url);
+          await options.onChange?.(Boolean(value));
+          savedText = next;
+          manualDisconnect = Boolean(!value && nextManualDisconnect);
+          heartbeatController?.abort();
+          heartbeatController = undefined;
+          activeLanProbe = undefined;
+          active = value;
+          activeLanUrl = undefined;
+          lastLanProbeFailedAt = 0;
+          remoteAppVersion = value?.appVersion;
+          online = null;
+          if (value) void refreshConnection();
+          return true;
+        } catch (error) {
+          if (previous) await writeAtomic(path, previous, { mode: 0o600 });
+          else await rm(path, { force: true });
+          throw error;
+        }
+      } finally {
+        committing = false;
+      }
+    });
   }
   function completeChange(
     response: express.Response,
@@ -842,10 +885,10 @@ export async function createRemoteConnection(directory: string, options: {
   router.use(express.json({ limit: "8kb" }));
   router.use((request, response, next) => {
     if (request.get("x-coda-workspace") !== "1") return void response.sendStatus(403);
-    if (changing) return void response.status(409).json({ message: translateMessage("正在切换连接，请稍候") });
+    if (changing || committing) return void response.status(409).json({ message: translateMessage("正在切换连接，请稍候") });
     next();
   });
-  async function connectToRelayDevice(deviceId: string) {
+  async function connectToRelayDevice(deviceId: string, expectedGeneration: number) {
     const origin = relayServerUrl(desktopAccount.workbenchOrigin());
     options.validateTarget?.(origin);
     const creds = await desktopAccount.currentWorkbenchCredentials();
@@ -891,7 +934,7 @@ export async function createRemoteConnection(directory: string, options: {
         ])
       : [];
     await desktopAccount.assertAccountSnapshot(creds);
-    await saveConnection({
+    const committed = await saveConnection({
       kind: "relay",
       url: origin,
       deviceId,
@@ -903,7 +946,8 @@ export async function createRemoteConnection(directory: string, options: {
       primary,
       primaryDirectory,
       lanAddresses,
-    });
+    }, false, expectedGeneration);
+    if (!committed) return undefined;
     if (lanHit && lanCertificate && active?.kind === "relay" && active.deviceId === deviceId) {
       activeLanUrl = lanHit.url;
       online = true;
@@ -918,21 +962,46 @@ export async function createRemoteConnection(directory: string, options: {
     };
   }
   router.post("/syncPrimary", async (request, response) => {
+    const force = request.body?.force === true;
     const forceRelay = request.body?.forceRelay === true;
     const relayConfig = getCloudRelayConfig();
     if (relayConfig.primaryWorkspace) {
       response.json({ synced: false, reason: "selfPrimary" });
       return;
     }
+    if (!force && manualDisconnect) {
+      response.json({ synced: false, reason: "manualDisconnect" });
+      return;
+    }
+    if (syncingPrimary) {
+      response.json({ synced: false, reason: "syncing" });
+      return;
+    }
     if (options.reserveSwitch && !options.reserveSwitch()) {
       response.json({ synced: false, reason: "busy" });
       return;
     }
-    changing = true;
+    const myGeneration = changeGeneration;
+    const wasManualDisconnect = manualDisconnect;
+    syncingPrimary = true;
     try {
-      // 若用户配置了内/公网配对连接且当前可达，默认优先走用户配对连接（同时允许自定义模型与账号模型）。
+      // 主动断开状态下仅当新完成账号登录（force && listed.signedIn）时才恢复自动连接，未登录时不恢复旧配对；
+      // 确认已登录后仍遵守“配对直连优先于同账号接力”的既定优先级。
+      const preloadedListed = wasManualDisconnect ? await desktopAccount.listRelayDevices(relayConfig.deviceId) : undefined;
+      if (myGeneration !== changeGeneration || (!force && manualDisconnect)) {
+        response.json({ synced: false, reason: "superseded" });
+        return;
+      }
+      if (wasManualDisconnect && !preloadedListed?.signedIn) {
+        response.json({ synced: false, reason: "unsigned" });
+        return;
+      }
       if (!forceRelay && active && active.kind !== "relay") {
         const directOk = await probeDirect(active);
+        if (myGeneration !== changeGeneration || (!force && manualDisconnect)) {
+          response.json({ synced: false, reason: "superseded" });
+          return;
+        }
         if (directOk) {
           online = true;
           lastSuccess = Date.now();
@@ -948,8 +1017,16 @@ export async function createRemoteConnection(directory: string, options: {
       }
       if (!forceRelay && !active && savedDirect) {
         const directOk = await probeDirect(savedDirect);
+        if (myGeneration !== changeGeneration || (!force && manualDisconnect)) {
+          response.json({ synced: false, reason: "superseded" });
+          return;
+        }
         if (directOk) {
-          await saveConnection(savedDirect);
+          const committed = await saveConnection(savedDirect, false, myGeneration);
+          if (!committed) {
+            response.json({ synced: false, reason: "superseded" });
+            return;
+          }
           completeChange(response, {
             synced: true,
             mode: "remote",
@@ -959,13 +1036,21 @@ export async function createRemoteConnection(directory: string, options: {
           return;
         }
       }
-      const listed = await desktopAccount.listRelayDevices(relayConfig.deviceId);
+      const listed = preloadedListed ?? await desktopAccount.listRelayDevices(relayConfig.deviceId);
+      if (myGeneration !== changeGeneration || (!force && manualDisconnect)) {
+        response.json({ synced: false, reason: "superseded" });
+        return;
+      }
       if (!listed.signedIn) {
         response.json({ synced: false, reason: "unsigned" });
         return;
       }
       if (listed.devices.length) {
         await enrichDevicesWithLanProbe(listed);
+      }
+      if (myGeneration !== changeGeneration || (!force && manualDisconnect)) {
+        response.json({ synced: false, reason: "superseded" });
+        return;
       }
       const primaryDevice =
         listed.devices.find(item => item.primary && item.online) ??
@@ -985,7 +1070,11 @@ export async function createRemoteConnection(directory: string, options: {
         });
         return;
       }
-      const connected = await connectToRelayDevice(primaryDevice.deviceId);
+      const connected = await connectToRelayDevice(primaryDevice.deviceId, myGeneration);
+      if (!connected) {
+        response.json({ synced: false, reason: "superseded" });
+        return;
+      }
       completeChange(response, {
         synced: true,
         mode: "remote",
@@ -1001,7 +1090,7 @@ export async function createRemoteConnection(directory: string, options: {
         message: error instanceof Error ? translateError(error) : translateMessage("同步主工作区失败"),
       });
     } finally {
-      changing = false;
+      syncingPrimary = false;
       options.releaseSwitch?.();
     }
   });
@@ -1016,12 +1105,14 @@ export async function createRemoteConnection(directory: string, options: {
         return;
       }
       changing = true;
+      const myGeneration = ++changeGeneration;
       try {
         const reachable = await probeDirect(savedDirect);
         if (!reachable) {
           throw Object.assign(new Error("已保存的配对设备当前不可达，请检查网络或重新扫码配对"), { status: 502 });
         }
-        await saveConnection(savedDirect);
+        const committed = await saveConnection(savedDirect, false, myGeneration);
+        if (!committed) throw Object.assign(new Error("正在切换连接，请稍候"), { status: 409 });
         completeChange(response, {
           mode: "remote",
           url: savedDirect.url,
@@ -1048,8 +1139,10 @@ export async function createRemoteConnection(directory: string, options: {
         return;
       }
       changing = true;
+      const myGeneration = ++changeGeneration;
       try {
-        const connected = await connectToRelayDevice(deviceId);
+        const connected = await connectToRelayDevice(deviceId, myGeneration);
+        if (!connected) throw Object.assign(new Error("正在切换连接，请稍候"), { status: 409 });
         completeChange(response, {
           mode: "remote",
           url: connected.url,
@@ -1092,6 +1185,7 @@ export async function createRemoteConnection(directory: string, options: {
       return;
     }
     changing = true;
+    const myGeneration = ++changeGeneration;
     try {
       // 先取对端实际提供的证书：二维码路径要求与二维码指纹一致；手工码路径先固定观察到的证书再用配对码做通道绑定。
       const inspection = await inspectDirectTlsEndpoint(pair.url, pair.manual
@@ -1152,7 +1246,7 @@ export async function createRemoteConnection(directory: string, options: {
         }
       }
       options.validateTarget?.(pair.url);
-      await saveConnection({
+      const committed = await saveConnection({
         kind: "direct",
         url: pair.url,
         name: data.name.slice(0, 128),
@@ -1161,7 +1255,8 @@ export async function createRemoteConnection(directory: string, options: {
           ? { certificate: pinnedCertificate, fingerprint: inspection.fingerprint256, shortFingerprint: inspection.shortFingerprint }
           : {}),
         appVersion: readAppVersion(data.appVersion),
-      });
+      }, false, myGeneration);
+      if (!committed) throw Object.assign(new Error("正在切换连接，请稍候"), { status: 409 });
       completeChange(response, { mode: "remote", url: pair.url, name: data.name });
     } catch (error) {
       // 不将请求对象或设备凭据写入日志/错误页。
@@ -1173,12 +1268,14 @@ export async function createRemoteConnection(directory: string, options: {
   });
   router.post("/disconnect", async (request, response) => {
     changing = true;
+    const myGeneration = ++changeGeneration;
     try {
       if (request.body?.clearSavedDirect === true) {
         savedDirect = undefined;
         await rm(directPath, { force: true }).catch(() => {});
       }
-      await saveConnection();
+      const committed = await saveConnection(undefined, true, myGeneration);
+      if (!committed) throw Object.assign(new Error("正在切换连接，请稍候"), { status: 409 });
       completeChange(response, { mode: "local" });
     } finally {
       changing = false;

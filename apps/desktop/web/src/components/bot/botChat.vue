@@ -60,7 +60,7 @@ import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
 import { modelChoices } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
-import { isMobile } from "@/lib/platform";
+import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
 import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
@@ -128,6 +128,7 @@ let introController: AbortController | undefined;
 
 // 开场白流式返回：边收边按行解析，招呼和推荐写到哪显示到哪；收到校验后的结果才算完成，推荐按钮在此之前不可点。
 async function generateIntro() {
+  if (isRemoteConnection || isCloudRelay) return;
   const model = modelId.value;
   if (!model || introState.value.loading) return;
   introState.value = { loading: true };
