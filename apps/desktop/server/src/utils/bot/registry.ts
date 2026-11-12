@@ -4,6 +4,7 @@ import { readFile, writeAtomic } from "@coda/file";
 import { isWithin } from "@coda/server-kit/files";
 import { botStoreId, exclusiveBotToolPlugins, getBotPreset, isBotStoreId, maxPersonaLength } from "@coda/bot";
 import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
+import { currentCloudRelayIdentity } from "@/utils/mobileLink/cloudRelay";
 
 // bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
 export const botFileSchema = z.string().regex(/^[\w-]+\.jsonl$/);
@@ -25,6 +26,8 @@ export const timerSchema = z.strictObject({
   localClient: z.boolean().default(false),
   // 由受限设备保存的例行任务只能聊天；旧任务缺少记录时按 localClient 判定（见 scheduler）。
   restricted: z.boolean().optional(),
+  // 经同账号接力保存时由服务端记下接力账号：执行时核对电脑当前账号并回到接力上下文，整轮只用账号模型。
+  cloudRelay: z.strictObject({ userId: z.string().min(1).max(256), tenant: z.enum(["coda", "siteA", "siteB"]) }).optional(),
   lastRunAt: z.iso.datetime({ offset: true }).optional(),
   lastError: z.string().max(500).optional(),
   nextRunAt: z.iso.datetime({ offset: true }).optional(),
@@ -115,8 +118,9 @@ export type BotTimerInput = z.infer<typeof timerInputSchema>;
 const maxTimers = 20;
 
 // 新增或修改例行任务；修改了时间安排时重新计时，单次任务可以再次执行。
-// restricted 与 localClient 一样由服务端按发起请求的来源写入，客户端与工具参数不能指定。
+// restricted、localClient 与 cloudRelay 都由服务端按发起请求的来源写入（含页面接口与 Coda 回合里的工具调用），客户端与工具参数不能指定。
 export async function saveBotTimer(home: string, file: string, input: BotTimerInput, localClient: boolean, restricted = false) {
+  const cloudRelay = currentCloudRelayIdentity();
   if (input.enabled) {
     const model = await findDesktopAiModel(await readDesktopProject(home), input.modelId);
     if (!model?.streaming) throw Object.assign(new Error("例行任务模型未开放流式生成，请选择当前可用的模型"), { status: 400 });
@@ -129,7 +133,7 @@ export async function saveBotTimer(home: string, file: string, input: BotTimerIn
     const previous = index < 0 ? undefined : meta.timers[index];
     const rescheduled = !previous || JSON.stringify(previous.schedule) !== JSON.stringify(input.schedule);
     const timer = {
-      ...input, id: previous?.id ?? crypto.randomUUID(), localClient, restricted,
+      ...input, id: previous?.id ?? crypto.randomUUID(), localClient, restricted, ...(cloudRelay ? { cloudRelay: { ...cloudRelay } } : {}),
       lastRunAt: rescheduled ? undefined : previous.lastRunAt, lastError: rescheduled ? undefined : previous.lastError,
     };
     const saved = { ...timer, nextRunAt: nextRunAt(timer) };

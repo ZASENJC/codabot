@@ -61,7 +61,8 @@ import { readAgentEvents } from "@/components/agent/replyStream";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { magpieDefaultModel, modelChoices } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
-import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
+import { isMobile, isRemoteConnection } from "@/lib/platform";
+import { mobileConnection } from "@/lib/mobile";
 import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
@@ -138,7 +139,8 @@ let introController: AbortController | undefined;
 
 // 开场白流式返回：边收边按行解析，招呼和推荐写到哪显示到哪；收到校验后的结果才算完成，推荐按钮在此之前不可点。
 async function generateIntro() {
-  if (isRemoteConnection || isCloudRelay) return;
+  // 本地配对连接不能生成开场白；同账号接力（含线上 Web 接力）等同电脑本机。连接类型未读到时按配对连接处理。
+  if (isRemoteConnection && mobileConnection.value.kind !== "relay") return;
   const model = modelId.value;
   if (!model || introState.value.loading) return;
   introState.value = { loading: true };

@@ -2,13 +2,17 @@ import { z } from "zod";
 import type { QuestionAnswer, QuestionContext, QuestionRequest } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 
-type PendingQuestion = { cwd: string; restricted: boolean; request: QuestionRequest; cancel(): void; finish(result: QuestionAnswer | Error): void };
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
+
+type PendingQuestion = { cwd: string; restricted: boolean; cloudRelay: boolean; request: QuestionRequest; cancel(): void; finish(result: QuestionAnswer | Error): void };
 
 // ACT: 提问随当前流存活，不设用户答题超时；断开或停止时取消，多进程时需共享通道。
 const pendingQuestions = new Map<string, PendingQuestion>();
 
-// restricted 标记提问所属回合的来源（设备互联、Web 接力）；回答必须来自同一类请求，受限设备不能替本机正在运行的回合授权。
+// restricted 标记提问所属回合是否来自本地配对的受限设备，cloudRelay 标记是否由同账号接力发起（只用账号模型）；
+// 回答必须来自同一类请求：受限设备不能替本机回合授权，接力与本机也不能替对方回答授权卡或模型选择卡。
 export function createQuestionContext(cwd: string, send: (event: Extract<AgentEvent, { type: "question" }>) => void, onCancel?: () => void, restricted = false) {
+  const cloudRelay = isCloudRelayActive();
   const activeQuestions = new Set<string>();
   let disposed = false;
   const context: QuestionContext = {
@@ -25,7 +29,7 @@ export function createQuestionContext(cwd: string, send: (event: Extract<AgentEv
           else resolve(result);
         };
         const abort = () => finish(new Error("提问已取消"));
-        pendingQuestions.set(callId, { cwd, restricted, request, finish, cancel() { onCancel?.(); abort(); } });
+        pendingQuestions.set(callId, { cwd, restricted, cloudRelay, request, finish, cancel() { onCancel?.(); abort(); } });
         activeQuestions.add(callId);
         signal?.addEventListener("abort", abort, { once: true });
         try { send({ ...request, type: "question", toolCallId, callId }); }
@@ -51,6 +55,9 @@ export function answerQuestion(cwd: string, callId: string, response: { answer?:
   const pending = pendingQuestions.get(callId);
   // 按 cwd + 来源一起核对：受限设备不能回答本机回合的授权卡，本机页面也不能误答设备回合。
   if (!pending || pending.cwd !== cwd || pending.restricted !== restricted) throw Object.assign(new Error("提问不存在或已结束"), { status: 404 });
+  if (pending.cloudRelay !== isCloudRelayActive()) {
+    throw Object.assign(new Error(pending.cloudRelay ? "这条提问来自接力设备发起的对话，请在接力设备上回答" : "这条提问来自电脑本机发起的对话，请在电脑上回答"), { status: 409 });
+  }
   if (response.cancelled) {
     pending.cancel();
     return;

@@ -43,7 +43,7 @@ Authorization: Bearer <设置中的访问凭证>
 
 MCP 凭证只保护 MCP 入口。现有本机 Web 页面及其接口本身就是管理端，不属于全站认证方案；Linux 远程部署应由反向代理身份认证或私有网络等部署侧措施保护整个站点。
 
-配对设备与接力页面按受限设备处理：不能访问 `/mcp`、`/a2a`、`/api/mcp/*` 或修改 MCP 配置，设置读取中的凭据会脱敏。Coda 回合只聊天，不注册 `bash`、`otherMemory`、插件、外部 MCP、QQ、记忆或技能工具；Work 与团队只使用共享目录内的受限工具，不提供 `browser`、`webFetch` 与 FFmpeg，不能借子 Agent、团队或例行任务恢复本机管理能力。共享工程内的正常 Work 仍按原有工作区边界使用。
+同账号接力页面等同电脑本机，可管理 `/api/mcp/*` 与 MCP 配置，但同样不能访问 `/mcp`、`/a2a`；通用设置读取中的凭据会脱敏。本地配对设备按受限设备处理：不能访问 `/mcp`、`/a2a`、`/api/mcp/*` 或修改 MCP 配置，设置读取中的凭据会脱敏。Coda 回合只聊天，不注册 `bash`、`otherMemory`、插件、外部 MCP、QQ、记忆或技能工具；Work 与团队只使用共享目录内的受限工具，不提供 `browser`、`webFetch` 与 FFmpeg，不能借子 Agent、团队或例行任务恢复本机管理能力。共享工程内的正常 Work 仍按原有工作区边界使用。
 
 ## stdio
 

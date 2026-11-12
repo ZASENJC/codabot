@@ -26,8 +26,10 @@ export const agentAttachmentsSchema = z
 export type ActiveAgentSession = {
   history: SessionManager; session?: AgentSession; send: (event: AgentEvent) => void;
   entryOffset: number; tools: Map<string, AgentToolCall>;
-  // 这一轮是否来自设备互联或 Web 接力的受限设备；另一类请求不能接入、追加或停止它。
+  // 这一轮是否来自本地配对的受限设备；另一类请求不能接入、追加或停止它。
   restricted?: boolean;
+  // 这一轮是否由同账号接力发起（只用账号模型）；接力与电脑本机的回合互不接入或追加，避免消息进入另一套模型限制下的执行。
+  cloudRelay?: boolean;
   appendable?: boolean; ending?: boolean;
   steer?(prompt: string): Promise<void>;
   abort(): Promise<void>;

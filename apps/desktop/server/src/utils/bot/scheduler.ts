@@ -8,6 +8,8 @@ import { botHomeDirectory } from "@/utils/workspace";
 import { lockWorkspaceFiles } from "@/utils/workspace/files";
 import { translateError } from "@/lib/i18n";
 import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
+import { currentAccount } from "@/utils/desktop/account";
+import { runInCloudRelayContext } from "@/utils/mobileLink/cloudRelay";
 import { getToolConfig, listTools, loadTool, setToolEnabled, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import {
   appendQqGroupChatLine,
@@ -542,13 +544,21 @@ async function fire(file: string, id: string) {
   if (!claim) return;
   const { timer, lastRunAt } = claim;
   try {
-    await runBotTurn(home, file, { kind: "timer", name: timer.title, content: timer.prompt, monitor: timer.schedule.kind === "interval" }, {
+    const run = () => runBotTurn(home, file, { kind: "timer", name: timer.title, content: timer.prompt, monitor: timer.schedule.kind === "interval" }, {
       modelId: timer.modelId, localClient: timer.localClient,
       // 旧任务缺少 restricted 记录时按来源判定：非本机创建的任务按受限设备处理，不能借例行任务升级为完整工具。
       restricted: timer.restricted ?? !timer.localClient,
       // ACT: 后台没有请求上下文，只按真实路径解析；打开 Work 的目标仍须在最近项目中（见 harness）。
       resolveDirectory: directory => realpath(directory),
     });
+    // 经接力保存的任务回到接力上下文执行，整轮（含媒体工具与群聊成员）只用账号模型；电脑已换账号或退出时不执行。
+    if (timer.cloudRelay) {
+      const account = await currentAccount();
+      if (!account.signedIn || account.tenant !== timer.cloudRelay.tenant || account.user?.id !== timer.cloudRelay.userId) {
+        throw new Error("这个例行任务经接力保存，电脑当前登录的账号已变化，请重新保存后再运行");
+      }
+      await runInCloudRelayContext(timer.cloudRelay, run);
+    } else await run();
   } catch (error) {
     // 只有这次领取之后没被主人改过时才回写；会话被占用（EBUSY）说明还没开始执行，恢复原执行记录并稍后重试，其他失败不自动重发。
     const busy = (error as { code?: string }).code === "EBUSY";
