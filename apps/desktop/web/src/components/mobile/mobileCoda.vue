@@ -117,6 +117,7 @@
         <button class="mobileRow" type="button" @click="newFolder"><icon-plus :size="20" />新建分组</button>
       </div>
     </el-dialog>
+    <dailyUsage v-if="directory" ref="dailyUsageRef" :covered="screen !== 'list' && screen !== 'chat'" />
   </main>
 </template>
 
@@ -135,6 +136,7 @@ import { checkMobileUpdate, mobileUpdate, openMobileUpdate } from "@/lib/mobileU
 import { registerMobileBack } from "@/lib/viewport";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import botChat from "@/components/bot/botChat.vue";
+import dailyUsage from "@/components/bot/dailyUsage.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import {
   botLastModel, botMood, botRequest, bots, createFolder, errorMessage, folders, loadBots, moveToFolder, nextFolderName,
@@ -153,7 +155,9 @@ type Screen = "list" | "chat" | "detail" | "settings" | "create" | "studio";
 const screen = computed<Screen>(() => ["chat", "detail", "settings", "create", "studio"].includes(String(route.query.view)) ? route.query.view as Screen : "list");
 const settingsPanel = computed(() => typeof route.query.panel === "string" ? route.query.panel : undefined);
 const directory = ref<string>();
-provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
+// 昨日用量胶囊与「打印我今天的用量小票」口令：与桌面 Coda 页同一个组件，口令在页面里处理、不发给模型。
+const dailyUsageRef = ref<InstanceType<typeof dailyUsage>>();
+provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false });
 const { running: studioRunning } = useStudioMonitor({
   directory, studioOpen: () => screen.value === "studio",
   openStudio: requestId => void router.replace({ path: "/coda", query: { view: "studio", task: requestId } }),
@@ -427,7 +431,8 @@ function handleAccountReplaced() {
 }
 let unregisterBack: (() => void) | undefined;
 onMounted(() => {
-  unregisterBack = registerMobileBack(goBack);
+  // 系统返回键先收起正在打印或展示的用量小票，再按页面层级返回；页头的返回按钮仍直接走 goBack。
+  unregisterBack = registerMobileBack(() => dailyUsageRef.value?.closeOverlay() || goBack());
   void load();
   void loadAccountState();
   void checkMobileUpdate().catch(() => {});
@@ -456,6 +461,9 @@ onBeforeUnmount(() => {
 
 <style lang="scss">
 .mobileCoda {
+  // 昨日用量胶囊放在页头（76 + 状态栏安全区）下方；打印口不用让开悬浮按钮。
+  --usagePillTop: calc(env(safe-area-inset-top, 0px) + 76px + var(--uiSpace8));
+  --usagePrinterAvoid: 0px;
   position: fixed;
   top: var(--appTop);
   inset-inline: 0;
