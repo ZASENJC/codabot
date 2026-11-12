@@ -144,6 +144,8 @@ export type SiteModelPricing = {
   hasUsageSchema?: boolean;
 };
 
+export type OpenAiWireProtocol = "openai-completions" | "openai-responses";
+
 export type SiteModelMetadata = {
   category?: string;
   categoryOrder?: number;
@@ -154,6 +156,7 @@ export type SiteModelMetadata = {
   vendor?: string;
   pricing?: SiteModelPricing;
   modelSpec?: unknown;
+  supportedProtocols?: OpenAiWireProtocol[];
   // 站点分组条目：同一模型在多个可用分组时，主分组沿用原模型 ID，其余分组各列一条独立 ID，这里记录站点真实模型 ID，`group` 为该条目固定使用的分组。
   upstreamModelId?: string;
 };

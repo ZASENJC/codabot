@@ -16,7 +16,7 @@
 | `@coda/server-kit/files` | [src/files.ts](./src/files.ts) | 文件响应及工作区路径规范化、边界检查 |
 | `@coda/server-kit/textSnapshot` | [src/textSnapshot.ts](./src/textSnapshot.ts) | 文本编码、解码与内容版本摘要 |
 | `@coda/server-kit/plugins` | [src/plugins.ts](./src/plugins.ts) | 节点和文件扩展的元数据解析与校验 |
-| `@coda/server-kit/ai` | [src/ai/index.ts](./src/ai/index.ts) | 模型上下文与引用校验、流式调用及请求文件处理 |
+| `@coda/server-kit/ai` | [src/ai/index.ts](./src/ai/index.ts) | 模型上下文与引用校验、`openai-completions` / `openai-responses` / `anthropic-messages` 流式调用、协议探测缓存与零输出前置安全回退及请求文件处理 |
 
 ## 职责与边界
 

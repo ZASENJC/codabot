@@ -8,7 +8,7 @@
 
 | 文件 | 角色 | 职责 |
 | --- | --- | --- |
-| `./src/index.ts` | 模块源码入口 | 默认导出模块定义 `{ id: "deepseekHarness", label: "Coda Bot Work", create(host) }`，实现环境探测、子进程生命周期、本机 `/v1/chat/completions` 代理、MCP 挂载、WebSocket 实时状态同步与 `dispatch(action, input)` 动作分发 |
+| `./src/index.ts` | 模块源码入口 | 默认导出模块定义 `{ id: "deepseekHarness", label: "Coda Bot Work", create(host) }`，实现环境探测、子进程生命周期、按模型协议注入 `coda` / `coda-responses` 路由、本机 `/v1/chat/completions` 与 `/v1/responses` 代理及探测联动、MCP 挂载、WebSocket 实时状态同步与 `dispatch(action, input)` 动作分发 |
 | `./build.ts` | 构建脚本 | 使用 `Bun.build` 将 `./src/index.ts` 打包输出至仓库根目录 `build/modules/deepseekHarness.module.js` |
 
 ## 职责与边界

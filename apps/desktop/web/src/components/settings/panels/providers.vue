@@ -83,7 +83,9 @@
         <div class="fieldItem">
           <label class="fieldLabel" for="providerProtocolSelect">接口协议</label>
           <select id="providerProtocolSelect" v-model="formProtocol" class="selectInput">
-            <option value="openai">OpenAI 兼容</option>
+            <option value="openai">OpenAI 自适应（Chat / Responses 自动探测与回退）</option>
+            <option value="openaiResponses">OpenAI Responses（仅文本）</option>
+            <option value="openaiCompletions">OpenAI Chat Completions</option>
             <option value="anthropic">Anthropic Messages（仅文本）</option>
           </select>
         </div>
@@ -175,7 +177,7 @@
             aria-label="模型显示名称"
             @keydown.enter.prevent="handleAddManualModel"
           />
-          <select v-model="newModelType" class="selectInput modelTypeSelect" aria-label="模型类型" :disabled="formProtocol === 'anthropic'">
+          <select v-model="newModelType" class="selectInput modelTypeSelect" aria-label="模型类型" :disabled="textOnlyProtocol">
             <option value="text">文本</option>
             <option value="image">图片</option>
             <option value="video">视频</option>
@@ -271,7 +273,7 @@
               <select
                 :value="item.type"
                 class="selectInput modelRowSelect"
-                :disabled="formProtocol === 'anthropic'"
+                :disabled="textOnlyProtocol"
                 :aria-label="`修改模型 ${item.id} 的类型`"
                 @change="handleModelTypeChange(item.id, ($event.target as HTMLSelectElement).value)"
               >
@@ -340,7 +342,7 @@
             <span class="settingRowTitle">{{ item.name }}</span>
             <span class="settingTag">{{ item.hasApiKey ? `Key: ${item.apiKeyMasked}` : "免密 / 未设 Key" }}</span>
           </div>
-          <span class="settingRowDesc">{{ item.protocol === "anthropic" ? "Anthropic" : "OpenAI 兼容" }} · {{ item.baseUrl }}</span>
+          <span class="settingRowDesc">{{ formatProviderProtocol(item.protocol) }} · {{ item.baseUrl }}</span>
         </div>
 
         <div class="settingRowControl">
@@ -434,7 +436,14 @@ import { refreshAiModels } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
 
 type ModelType = "text" | "image" | "video" | "audio" | "embedding";
-type ProviderProtocol = "openai" | "anthropic";
+type ProviderProtocol = "openai" | "openaiCompletions" | "openaiResponses" | "anthropic";
+
+function formatProviderProtocol(protocol: ProviderProtocol): string {
+  if (protocol === "anthropic") return "Anthropic";
+  if (protocol === "openaiResponses") return "OpenAI Responses";
+  if (protocol === "openaiCompletions") return "OpenAI Chat";
+  return "OpenAI 自适应";
+}
 
 interface ProviderModelItem {
   id: string;
@@ -488,6 +497,7 @@ const editingEnabled = ref(true);
 const nameInputRef = ref<HTMLInputElement | null>(null);
 const formName = ref("");
 const formProtocol = ref<ProviderProtocol>("openai");
+const textOnlyProtocol = computed(() => formProtocol.value === "anthropic" || formProtocol.value === "openaiResponses");
 const formBaseUrl = ref("");
 const formApiKey = ref("");
 const formClearApiKey = ref(false);
@@ -641,9 +651,9 @@ const isProviderBusy = (_id: string): boolean => {
   return busyAction.value;
 };
 
-// Anthropic Messages 只承载文本，切换后已选模型统一按文本处理。
+// Anthropic Messages 与固定 OpenAI Responses 只承载文本，切换后已选模型统一按文本处理。
 watch(formProtocol, protocol => {
-  if (protocol !== "anthropic") return;
+  if (protocol !== "anthropic" && protocol !== "openaiResponses") return;
   newModelType.value = "text";
   formModels.value = formModels.value.map(m => ({ ...m, type: "text" }));
 });

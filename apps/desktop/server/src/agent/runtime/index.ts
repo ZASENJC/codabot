@@ -366,9 +366,12 @@ export async function run(
         }
       }
       if (!mediaMessages.size) return body;
-      const field = "messages";
-      const textType = "text";
-      const messages = body[field] as { role?: string; content?: string | { type: string; text?: string }[] }[];
+      const activeProtocol = requestModel?.api || provider.protocol;
+      const isResponses = activeProtocol === "openai-responses";
+      const field = isResponses ? "input" : "messages";
+      const textType = isResponses ? "input_text" : "text";
+      const messages = body[field] as { role?: string; content?: string | { type: string; text?: string }[] }[] | undefined;
+      if (!Array.isArray(messages)) return body;
       return { ...body, [field]: await Promise.all(messages.map(async message => {
         if (message.role !== "user") return message;
         const parts = typeof message.content === "string" ? [{ type: textType, text: message.content }] : message.content;
@@ -376,7 +379,7 @@ export async function run(
         const content = await Promise.all(parts.map(async (part, partIndex) => {
           const source = part.type === textType && part.text ? mediaMessages.get(part.text) : undefined;
           if (!source) return [part];
-          const content = referenceContent(provider.protocol, part.text!, []);
+          const content = referenceContent(activeProtocol, part.text!, []);
           for (const [index, media] of source.references.entries()) {
             const id = `user:${source.id}:${partIndex}:${index}`;
             const saved = imageReferences.get(id);
@@ -388,8 +391,8 @@ export async function run(
             const key = saved ? saved.path : `${source.id}:${index}`;
             if (!mediaContents.has(key)) mediaContents.set(key, saved
               ? readAgentImage(cwd, saved, signal).then(image => [{ dataType: "IMAGE", value: `data:${image.mimeType};base64,${image.data}` }])
-              : readAiReferences(cwd, [media], signal, provider));
-            content.push(...referenceContent(provider.protocol, "", await mediaContents.get(key)!, index).slice(1).map(content =>
+              : readAiReferences(cwd, [media], signal, { ...provider, protocol: activeProtocol }));
+            content.push(...referenceContent(activeProtocol, "", await mediaContents.get(key)!, index).slice(1).map(content =>
               ["image", "image_url", "input_image"].includes((content as { type: string }).type) ? { ...content, codaImageId: id } : content));
           }
           return content;

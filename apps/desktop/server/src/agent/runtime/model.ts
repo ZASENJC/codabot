@@ -27,7 +27,7 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
     contextWindow: Math.min(limits.contextWindow || selected.contextWindow, selected.contextWindow),
     maxOutputTokens: Math.min(limits.maxOutputTokens || selected.maxOutputTokens, selected.maxOutputTokens),
   });
-  const provider: Provider<"openai-completions"> = {
+  const provider: Provider<"openai-completions" | "openai-responses" | "anthropic-messages"> = {
     id: "newApi",
     name: selected.providerLabel,
     auth: { apiKey: {
@@ -42,7 +42,7 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   runtime.registerNativeProvider(provider);
   return {
-    provider: { apiUrl: "", apiKey: "", protocol: "openai-completions" as const },
+    provider: { apiUrl: "", apiKey: "", protocol: selected.protocol },
     runtime,
     // SDK 只认到 max；请求里实际发送的档位由上面的 stream 显式传入，不受这里影响。
     effectiveThinkingLevel: sdkThinkingLevel(thinkingLevel ?? "off"),

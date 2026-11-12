@@ -1,23 +1,41 @@
 import { createAssistantMessageEventStream, getCurrentTools, normalizeContext, type AssistantMessage, type Context, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
-import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { isEmbeddingModelId } from "@coda/providers/compat";
 import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { SiteModelPricing, TenantId } from "@coda/identity/types";
-import { openAiCompat, streamAi, streamAnthropicAi, type readAiReferences } from "@/utils/ai";
-import { getRequestFiles } from "@/utils/ai/requestFiles";
+import {
+  openAiCompat,
+  openAiResponsesCompat,
+  resolveOpenAiProtocolOrder,
+  streamAi,
+  streamAnthropicAi,
+  type OpenAiProtocolMode,
+  type OpenAiWireProtocol,
+  type readAiReferences,
+} from "@/utils/ai";
 import { createCloudModelCatalog } from "@/utils/modelCatalog";
 import * as desktopAccount from "@/utils/desktop/account";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
-import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels } from "@/utils/desktop/officialModels";
+import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 
 export type DesktopAiCatalogModel = {
-  providerLabel: string; customProviderId?: string; protocol: "openai-completions" | "anthropic-messages"; modelId: string; label: string;
+  providerLabel: string;
+  customProviderId?: string;
+  protocol: "openai-completions" | "openai-responses" | "anthropic-messages";
+  protocolMode?: OpenAiProtocolMode;
+  preferredProtocol?: OpenAiWireProtocol;
+  supportedProtocols?: OpenAiWireProtocol[];
+  modelId: string;
+  label: string;
   streaming: boolean; toolCalls: boolean; contextWindow: number; maxOutputTokens: number; reasoningLevels: ThinkingLevel[];
   category?: string; categoryOrder?: number; group?: string; groups?: string[]; vendor?: string; pricing?: SiteModelPricing;
 };
+
+export function gatewayProtocolScopeKey(tenant: TenantId, group?: string) {
+  return `gateway:${desktopAccount.gatewayOrigin()}\0${tenant}\0${group ?? ""}`;
+}
 
 function createDesktopCatalog() {
   return createCloudModelCatalog({
@@ -66,8 +84,22 @@ async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
     const gatewayModels = (createDesktopCatalog().text(session.profile.issuer, modelIds.filter(id => !isEmbeddingModelId(id)), modelMetadata) as DesktopAiCatalogModel[])
       .map(model => {
         const officialId = modelMetadata?.[model.modelId]?.upstreamModelId ?? model.modelId;
+        const preferredProtocol = officialWireProtocol(officialId);
+        const supportedProtocols = modelMetadata?.[model.modelId]?.supportedProtocols;
+        const scopeKey = gatewayProtocolScopeKey(session.tenant, model.group);
+        const resolvedProtocol = resolveOpenAiProtocolOrder({
+          scopeKey,
+          modelId: model.modelId,
+          protocol: "auto",
+          preferredProtocol,
+          supportedProtocols,
+        })[0]!;
         return {
           ...model,
+          protocol: resolvedProtocol,
+          protocolMode: "auto" as const,
+          preferredProtocol,
+          ...(supportedProtocols?.length ? { supportedProtocols } : {}),
           reasoningLevels: model.reasoningLevels.length ? model.reasoningLevels : officialThinkingLevels(officialId) ?? [],
           contextWindow: declaredContextWindow(modelMetadata?.[model.modelId]?.modelSpec) ?? officialContextWindow(officialId) ?? model.contextWindow,
           // SSO 的 defaultMaxTokens 是计费默认值而非模型上限，官方目录有声明时以官方为准。
@@ -143,6 +175,7 @@ export async function findDesktopAiModel(project: Awaited<ReturnType<typeof read
 export async function fetchDesktopAi(input: {
   directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
+  onPayload?: SimpleStreamOptions["onPayload"];
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
   const context = normalizeContext(sanitize(input.context, input.directory));
@@ -181,17 +214,47 @@ export async function fetchDesktopAi(input: {
   }
   const maxOutputTokens = Math.min(input.maxOutputTokens || selected.maxOutputTokens, selected.maxOutputTokens);
 
-  let target: { apiKey: string; baseUrl: string; anthropic: boolean; modelId: string };
+  let target: {
+    apiKey: string;
+    baseUrl: string;
+    anthropic: boolean;
+    modelId: string;
+    protocolMode: OpenAiProtocolMode;
+    preferredProtocol?: OpenAiWireProtocol;
+    supportedProtocols?: readonly OpenAiWireProtocol[];
+    scopeKey: string;
+    viaGateway: boolean;
+  };
   if (custom) {
     const anthropic = custom.model.protocol === "anthropic-messages";
-    target = { apiKey: custom.apiKey, baseUrl: anthropic ? desktopProviders.toAnthropicBaseUrl(custom.baseUrl) : custom.v1BaseUrl, anthropic, modelId: custom.upstreamModelId };
+    target = {
+      apiKey: custom.apiKey,
+      baseUrl: anthropic ? desktopProviders.toAnthropicBaseUrl(custom.baseUrl) : custom.v1BaseUrl,
+      anthropic,
+      modelId: custom.upstreamModelId,
+      protocolMode: custom.model.protocolMode ?? "auto",
+      preferredProtocol: custom.model.preferredProtocol,
+      supportedProtocols: custom.model.supportedProtocols,
+      scopeKey: custom.scopeKey,
+      viaGateway: false,
+    };
   } else {
     const listed = catalog!.session!;
     const current = await desktopProjectSession(project);
     if (!current || current.userId !== listed.userId || current.tenant !== listed.tenant || current.credentials.sessionId !== listed.credentials.sessionId) {
       throw Object.assign(new Error("登录账号已切换，请重试"), { status: 409 });
     }
-    target = { apiKey: current.credentials.accessToken, baseUrl: `${desktopAccount.gatewayOrigin()}/v1`, anthropic: false, modelId: selected.modelId };
+    target = {
+      apiKey: current.credentials.accessToken,
+      baseUrl: `${desktopAccount.gatewayOrigin()}/v1`,
+      anthropic: false,
+      modelId: selected.modelId,
+      protocolMode: selected.protocolMode ?? "auto",
+      preferredProtocol: selected.preferredProtocol,
+      supportedProtocols: selected.supportedProtocols,
+      scopeKey: gatewayProtocolScopeKey(current.tenant, "group" in selected ? selected.group : undefined),
+      viaGateway: true,
+    };
   }
 
   let upstreamStatus: number | undefined;
@@ -208,10 +271,20 @@ export async function fetchDesktopAi(input: {
   const streamOptions = {
     requestId: input.requestId,
     messages,
+    protocol: target.protocolMode,
+    preferredProtocol: target.preferredProtocol,
+    supportedProtocols: target.supportedProtocols,
+    scopeKey: target.scopeKey,
+    viaGateway: target.viaGateway,
+    onPayload: input.onPayload,
+    onFallback: () => {
+      upstreamStatus = undefined;
+      upstreamReason = undefined;
+    },
     onResponse: ({ status, reason }: { status: number; reason?: string }) => { upstreamStatus = status; upstreamReason = reason; },
   };
   const signal = input.signal ?? new AbortController().signal;
-  // Anthropic 由 pi-ai 从原始上下文转换，不使用调用方预转换的 OpenAI 消息。
+  // 由实际执行的底层协议从原始上下文转换并驱动 onPayload，保证 Responses / Completions / Anthropic 签名与工具 ID 原生一致。
   const stream = target.anthropic
     ? streamAnthropicAi(configured, context, signal, references ?? [], streamOptions)
     : streamAi(configured, context, signal, references ?? [], streamOptions);
@@ -258,18 +331,35 @@ function emptyUsage() {
 }
 
 // reasoningLevels 有值时声明模型支持推理，SDK 才会把会话的思考强度原样交给 streamDesktopAi。
-export function desktopAiModel(model: Pick<DesktopAiCatalogModel, "modelId" | "label" | "contextWindow" | "maxOutputTokens"> & { reasoningLevels?: readonly ThinkingLevel[] }): Model<"openai-completions"> {
+export function desktopAiModel(
+  model: Pick<DesktopAiCatalogModel, "modelId" | "label" | "contextWindow" | "maxOutputTokens"> & {
+    protocol?: DesktopAiCatalogModel["protocol"];
+    reasoningLevels?: readonly ThinkingLevel[];
+  },
+): Model<"openai-completions" | "openai-responses" | "anthropic-messages"> {
   const levels = model.reasoningLevels ?? [];
+  const api = model.protocol ?? officialWireProtocol(model.modelId);
   return {
-    id: model.modelId, name: model.label, provider: "newApi", api: "openai-completions", baseUrl: "", compat: openAiCompat,
+    id: model.modelId,
+    name: model.label,
+    provider: "newApi",
+    api,
+    baseUrl: "",
+    ...(api === "openai-responses" ? { compat: openAiResponsesCompat } : api === "openai-completions" ? { compat: openAiCompat } : {}),
     reasoning: levels.length > 0, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow, maxTokens: model.maxOutputTokens,
     ...(levels.length ? { thinkingLevelMap: Object.fromEntries(levels.map(level => [sdkThinkingLevel(level), level])) } : {}),
-  };
+  } as Model<"openai-completions" | "openai-responses" | "anthropic-messages">;
 }
 
 // reasoning 默认取 SDK 传来的会话档位；“关闭”不会经 SDK 传来，由调用方显式给出。
-export function streamDesktopAi(directory: string, model: Model<"openai-completions">, context: Context | TranscriptContext, options?: SimpleStreamOptions, reasoning: ThinkingLevel | undefined = options?.reasoning) {
+export function streamDesktopAi(
+  directory: string,
+  model: Model<"openai-completions" | "openai-responses" | "anthropic-messages">,
+  context: Context | TranscriptContext,
+  options?: SimpleStreamOptions,
+  reasoning: ThinkingLevel | undefined = options?.reasoning,
+) {
   const output = createAssistantMessageEventStream();
   void (async () => {
     const partial: AssistantMessage = {
@@ -309,18 +399,10 @@ export function streamDesktopAi(directory: string, model: Model<"openai-completi
     try {
       options?.signal?.throwIfAborted();
       const normalized = normalizeContext(sanitize(context, directory));
-      const converted = convertMessages({ ...model, compat: openAiCompat }, normalized, openAiCompat);
-      const initial = { model: model.id, messages: converted, stream: true };
-      const payload = await options?.onPayload?.(initial, model) ?? initial;
-      if (!payload || typeof payload !== "object" || !Array.isArray((payload as { messages?: unknown }).messages)) throw new Error("本机模型消息转换失败");
-      const messages = (payload as { messages: unknown[] }).messages;
-      const imageBytes = getRequestFiles({ messages }).filter(file => file.mimeType.toLowerCase().startsWith("image/")).reduce((sum, file) => sum + file.inlineBytes, 0);
-      if (imageBytes > 20 * 1024 * 1024 || Buffer.byteLength(JSON.stringify(messages), "utf8") > 32 * 1024 * 1024) {
-        throw new Error("模型请求超过附件或请求体字节预算，请减少附件或上下文后重试");
-      }
       const response = await fetchDesktopAi({
-        directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, messages, signal: options?.signal,
+        directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, signal: options?.signal,
         reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
+        onPayload: options?.onPayload,
       });
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";

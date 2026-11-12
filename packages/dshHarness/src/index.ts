@@ -14,6 +14,9 @@ interface Model {
   label: string;
   providerLabel?: string;
   customProviderId?: string;
+  protocol?: "openai-completions" | "openai-responses";
+  protocolMode?: "auto" | "openai-completions" | "openai-responses";
+  reasoningLevels?: string[];
   streaming: boolean;
   toolCalls: boolean;
   contextWindow: number;
@@ -47,8 +50,16 @@ interface Host {
     v1BaseUrl: string;
     apiKey: string;
     upstreamModelId: string;
+    scopeKey?: string;
     model: Model;
   } | null>;
+  reportProtocolOutcome?(input: {
+    modelId: string;
+    scopeKey: string;
+    verified?: "openai-completions" | "openai-responses";
+    unsupported?: "openai-completions" | "openai-responses";
+  }): void;
+  gatewayScopeKey?(tenant: TenantId, group?: string): string;
   allowLocalNavigation(origin: string): () => void;
   createMcpApp(authorize: (req: any) => boolean, mapTools?: (tools: ModuleTool[]) => ModuleTool[]): any;
 }
@@ -820,6 +831,66 @@ export default {
         && session.profile.issuer === expected.profile.issuer
         && session.profile.subject === expected.profile.subject;
     }
+    function isCodaProvider(value: unknown): boolean {
+      return value === "coda" || value === "coda-responses";
+    }
+    function dshProviderForModel(modelId: string): "coda" | "coda-responses" {
+      const found = models.find(item => item.modelId === modelId);
+      return found?.protocol === "openai-responses" ? "coda-responses" : "coda";
+    }
+    function toDshReasoningEfforts(levels?: readonly string[]): false | Record<string, string | null> | undefined {
+      if (!levels?.length) return undefined;
+      const dshKnown = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+      const map: Record<string, string | null> = {};
+      let hasNonOff = false;
+      for (const raw of levels) {
+        const level = raw === "ultra" ? "max" : raw;
+        if (!dshKnown.has(level)) continue;
+        if (level === "off") {
+          map.off = "none";
+        } else {
+          map[level] = raw === "ultra" && !levels.includes("max") ? "ultra" : level;
+          hasNonOff = true;
+        }
+      }
+      return hasNonOff ? map : false;
+    }
+    function toDshModelEntry(model: Model, isResponses: boolean) {
+      const efforts = toDshReasoningEfforts(model.reasoningLevels);
+      return {
+        id: model.modelId,
+        name: model.label,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxOutputTokens,
+        input: ["text", "image"],
+        ...(efforts !== undefined ? { reasoningEfforts: efforts } : {}),
+        ...(isResponses ? { compat: { supportsStrictMode: true } } : {}),
+      };
+    }
+    function isBridgeFallbackEligible(status: number, rawBody: string, headers: Headers, viaGateway: boolean): boolean {
+      let code = "";
+      let message = "";
+      let noCharge = headers.get("x-coda-no-charge") === "true" || headers.get("x-partner-no-charge") === "true";
+      try {
+        const parsed = JSON.parse(rawBody) as { code?: unknown; message?: unknown; error?: { code?: unknown; message?: unknown; no_charge?: unknown } };
+        const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : undefined;
+        if (typeof err?.code === "string") code = err.code.trim().toLowerCase();
+        else if (typeof parsed?.code === "string") code = parsed.code.trim().toLowerCase();
+        if (typeof err?.message === "string") message = err.message;
+        else if (typeof parsed?.message === "string") message = parsed.message;
+        if (err?.no_charge === true) noCharge = true;
+      } catch {}
+      if (viaGateway) {
+        if (code === "endpoint_not_supported" && noCharge) return true;
+        if (status === 404 && code === "not_found") return true;
+        return false;
+      }
+      if ([404, 405, 501].includes(status)) return true;
+      if (status !== 400 && status !== 422) return false;
+      if (code === "endpoint_not_supported" || code === "unsupported_endpoint") return true;
+      if (/\b(?:context_length|maximum\s+context|too\s+many\s+tokens|content_policy|safety)\b/i.test(`${code} ${message}`)) return false;
+      return /\b(?:responses?|chat\/completions|v1\/chat|v1\/responses|unsupported[_\s-]*(?:endpoint|protocol|api|parameter)|only\s+support(?:ed|s)?\s+(?:in|on|by)|unknown\s+(?:field|parameter)|unrecognized\s+request\s+argument|messages\s+is\s+required|input\s+is\s+required)\b/i.test(message);
+    }
 
     function invalidateRequests() {
       for (const controller of activeRequests) controller.abort();
@@ -881,7 +952,7 @@ export default {
         {
           id: "agent-default-model",
           config: {
-            provider: "coda",
+            provider: models[0] ? dshProviderForModel(models[0].modelId) : "coda",
             model: models[0]?.modelId ?? "unavailable",
           },
         },
@@ -902,38 +973,63 @@ export default {
       ];
       const orderedProviders: Record<string, unknown> = {};
       if (models.length) {
-        orderedProviders.coda = {
-          displayName: identity ? `Coda Bot · ${tenantLabel(siteId)}` : "Coda Bot · 离线供应商",
-          apiKeyEnv: "CODA_DSH_BRIDGE_KEY",
-          api: "openai-completions",
-          baseURL: `http://127.0.0.1:${address}/v1`,
-          retryPolicy: { mode: "normal", maxRetries: 0 },
-          compat: {
-            supportsStore: false,
-            supportsDeveloperRole: true,
-            supportsReasoningEffort: false,
-            supportsUsageInStreaming: true,
-            supportsFinishReason: true,
-            maxTokensField: "max_tokens",
-            requiresToolResultName: false,
-            requiresAssistantAfterToolResult: false,
-            requiresThinkingAsText: false,
-            requiresReasoningContentOnAssistantMessages: false,
-            supportsStrictMode: true,
-          },
-          models: models.map(model => ({
-            id: model.modelId,
-            name: model.label,
-            contextWindow: model.contextWindow,
-            maxTokens: model.maxOutputTokens,
-            input: ["text"],
-          })),
-        };
+        const completionsModels = models.filter(model => model.protocol !== "openai-responses");
+        const responsesModels = models.filter(model => model.protocol === "openai-responses");
+        const baseLabel = identity ? `Coda Bot · ${tenantLabel(siteId)}` : "Coda Bot · 离线供应商";
+        if (completionsModels.length) {
+          orderedProviders.coda = {
+            displayName: baseLabel,
+            apiKeyEnv: "CODA_DSH_BRIDGE_KEY",
+            api: "openai-completions",
+            baseURL: `http://127.0.0.1:${address}/v1`,
+            retryPolicy: { mode: "normal", maxRetries: 0 },
+            compat: {
+              supportsStore: false,
+              supportsDeveloperRole: true,
+              supportsReasoningEffort: false,
+              supportsUsageInStreaming: true,
+              supportsFinishReason: true,
+              maxTokensField: "max_tokens",
+              requiresToolResultName: false,
+              requiresAssistantAfterToolResult: false,
+              requiresThinkingAsText: false,
+              requiresReasoningContentOnAssistantMessages: false,
+              supportsStrictMode: true,
+            },
+            models: completionsModels.map(model => toDshModelEntry(model, false)),
+          };
+        }
+        if (responsesModels.length) {
+          orderedProviders["coda-responses"] = {
+            displayName: `${baseLabel} · Responses`,
+            apiKeyEnv: "CODA_DSH_BRIDGE_KEY",
+            api: "openai-responses",
+            baseURL: `http://127.0.0.1:${address}/v1`,
+            retryPolicy: { mode: "normal", maxRetries: 0 },
+            compat: {
+              supportsDeveloperRole: true,
+              supportsMaxOutputTokens: true,
+              supportsStrictMode: true,
+              supportsLongCacheRetention: false,
+            },
+            models: responsesModels.map(model => toDshModelEntry(model, true)),
+          };
+        }
       }
       injected.push({ id: "llm-pi-ai", config: { providers: orderedProviders } });
       await writeAtomic(join(dshHome, "profiles", "web", "cordis.patch.yml"), "[]\n", { mode: 0o600 });
       await writeAtomic(join(dshHome, "cordis.patch.yml"), "[]\n", { mode: 0o600 });
       await writeAtomic(join(dshHome, "runtime.patch.yml"), yaml.dump(injected, { schema: entryListSchema, noRefs: true }), { mode: 0o600 });
+    }
+
+    let overlayUpdateQueue: Promise<void> = Promise.resolve();
+    function queueOverlayWrite(executable: string) {
+      const next = overlayUpdateQueue.then(async () => {
+        if (disposed || !installation || installation.executable !== executable) return;
+        await writeOverlay(executable);
+      }, () => {});
+      overlayUpdateQueue = next.then(() => {}, () => {});
+      return next;
     }
 
     async function dshRpc<T = any>(method: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -1317,23 +1413,32 @@ export default {
           })),
         };
         const rawGroups: any[] = Array.isArray(modelCatalogCache?.groups) ? modelCatalogCache.groups : [];
-        const existingCodaGroup = rawGroups.find(g => g?.id === "coda");
+        const existingModels = rawGroups
+          .filter(g => isCodaProvider(g?.id) && Array.isArray(g?.models))
+          .flatMap(g => g.models);
         const metadataByModel = new Map(models.map(m => [m.modelId, m]));
-        const mergedCodaGroup = existingCodaGroup
+        const seenIds = new Set<string>();
+        const mergedModels = existingModels
+          .filter((item: any) => {
+            if (!metadataByModel.has(item?.id) || seenIds.has(item.id)) return false;
+            seenIds.add(item.id);
+            return true;
+          })
+          .map((item: any) => {
+            const meta = metadataByModel.get(item.id)!;
+            return {
+              ...item,
+              category: meta.category || meta.providerLabel || meta.group || meta.vendor,
+              categoryOrder: meta.categoryOrder,
+            };
+          });
+        const mergedCodaGroup = mergedModels.length > 0
           ? {
-              ...existingCodaGroup,
-              models: Array.isArray(existingCodaGroup.models)
-                ? existingCodaGroup.models
-                    .filter((item: any) => metadataByModel.has(item?.id))
-                    .map((item: any) => {
-                      const meta = metadataByModel.get(item?.id)!;
-                      return {
-                        ...item,
-                        category: meta.category || meta.providerLabel || meta.group || meta.vendor,
-                        categoryOrder: meta.categoryOrder,
-                      };
-                    })
-                : codaGroup.models,
+              ...codaGroup,
+              models: [
+                ...mergedModels,
+                ...codaGroup.models.filter(item => !seenIds.has(item.id)),
+              ],
             }
           : codaGroup;
         effectiveCatalog = {
@@ -1515,7 +1620,11 @@ export default {
         ) {
           return void response.writeHead(403).end();
         }
-        if (request.method !== "POST" || request.url !== "/v1/chat/completions") return void response.writeHead(404).end();
+        if (request.method !== "POST" || (request.url !== "/v1/chat/completions" && request.url !== "/v1/responses")) {
+          return void response.writeHead(404).end();
+        }
+        const isResponsesRoute = request.url === "/v1/responses";
+        const attemptedProtocol: "openai-completions" | "openai-responses" = isResponsesRoute ? "openai-responses" : "openai-completions";
         const bound = instanceIdentity;
         if (identity !== bound || siteId !== instanceSiteId) {
           response.writeHead(409, { "Content-Type": "application/json" });
@@ -1555,8 +1664,53 @@ export default {
           }
           assertActiveBinding();
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.model !== "string" || !Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 20000 || body.tools !== undefined && (!Array.isArray(body.tools) || body.tools.length > 1024)) throw Object.assign(new Error("模型请求无效"), { status: 400 });
-          if (body.messages.some((message: unknown) => !message || typeof message !== "object" || Array.isArray(message))) throw Object.assign(new Error("模型消息格式无效"), { status: 400 });
+          if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.model !== "string" || (body.tools !== undefined && (!Array.isArray(body.tools) || body.tools.length > 1024))) {
+            throw Object.assign(new Error("模型请求无效"), { status: 400 });
+          }
+          if (isResponsesRoute) {
+            const validInput = (typeof body.input === "string" && body.input.length > 0 && body.input.length <= 4_000_000)
+              || (Array.isArray(body.input) && body.input.length >= 1 && body.input.length <= 20000 && body.input.every((item: unknown) => item && typeof item === "object" && !Array.isArray(item)));
+            if (!validInput) throw Object.assign(new Error("Responses 请求输入无效"), { status: 400 });
+          } else {
+            if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 20000) throw Object.assign(new Error("模型请求无效"), { status: 400 });
+            if (body.messages.some((message: unknown) => !message || typeof message !== "object" || Array.isArray(message))) throw Object.assign(new Error("模型消息格式无效"), { status: 400 });
+          }
+          const usesTools = Boolean(body.tools?.length) || (isResponsesRoute
+            ? Array.isArray(body.input) && body.input.some((item: any) => ["function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"].includes(item?.type))
+            : body.messages.some((message: any) => message.role === "tool" || message.tool_calls?.length));
+
+          const syncOverlayAfterProtocolFallback = async (
+            catalogModelId: string,
+            probeModelId: string,
+            scopeKey: string | undefined,
+            protocolMode?: string,
+          ): Promise<boolean> => {
+            if (!scopeKey || protocolMode === "openai-completions" || protocolMode === "openai-responses") return false;
+            host.reportProtocolOutcome?.({ modelId: probeModelId, scopeKey, unsupported: attemptedProtocol });
+            const nextProtocol: "openai-completions" | "openai-responses" = attemptedProtocol === "openai-responses"
+              ? "openai-completions"
+              : "openai-responses";
+            let changed = false;
+            for (const list of [models, instanceModels]) {
+              for (const entry of list) {
+                if (entry.modelId === catalogModelId && entry.protocol !== nextProtocol) {
+                  entry.protocol = nextProtocol;
+                  changed = true;
+                }
+              }
+            }
+            if (changed && installation && !disposed && accountGeneration === instanceGeneration && identity === bound) {
+              await queueOverlayWrite(installation.executable).catch(() => {});
+              const activeId = activeSessionFollow?.sessionId;
+              const activeSel = activeSessionFollow?.projections?.modelSelection?.next || activeSessionFollow?.projections?.modelSelection?.lastUsed;
+              if (activeId && activeSel?.model === catalogModelId && isCodaProvider(activeSel?.provider)) {
+                await dshRpc("session/selectModel", {
+                  request: { sessionId: activeId, provider: dshProviderForModel(catalogModelId), model: catalogModelId },
+                }).catch(() => {});
+              }
+            }
+            return changed;
+          };
 
           const forwardToCustom = async (preferredProviderId?: string) => {
             const customModel = host.resolveCustomModel ? await host.resolveCustomModel(body.model, preferredProviderId) : null;
@@ -1564,24 +1718,47 @@ export default {
             if (!customModel || !customModel.model.streaming) {
               throw Object.assign(new Error("所选模型不在已启用的离线自定义供应商内"), { status: 403 });
             }
-            if ((body.tools?.length || body.messages.some((message: any) => message.role === "tool" || message.tool_calls?.length)) && !customModel.model.toolCalls) {
+            if (usesTools && !customModel.model.toolCalls) {
               throw Object.assign(new Error("所选模型未开放工具调用"), { status: 400 });
             }
             const headers: Record<string, string> = { "Content-Type": "application/json" };
             if (customModel.apiKey) headers.Authorization = `Bearer ${customModel.apiKey}`;
-            const upstream = await fetch(`${customModel.v1BaseUrl}/chat/completions`, {
+            const upstreamPath = isResponsesRoute ? "responses" : "chat/completions";
+            const upstreamPayload = isResponsesRoute
+              ? { ...body, model: customModel.upstreamModelId, store: false }
+              : { ...body, model: customModel.upstreamModelId };
+            const upstream = await fetch(`${customModel.v1BaseUrl}/${upstreamPath}`, {
               method: "POST",
               headers,
-              body: JSON.stringify({ ...body, model: customModel.upstreamModelId }),
+              body: JSON.stringify(upstreamPayload),
               redirect: "error",
               signal: controller.signal,
             });
             if (!upstream.ok) {
-              await upstream.body?.cancel().catch(() => {});
+              let errText = "";
+              try { errText = (await upstream.text()).slice(0, 8192); } catch { await upstream.body?.cancel().catch(() => {}); }
+              let switched = false;
+              if (isBridgeFallbackEligible(upstream.status, errText, upstream.headers, false)) {
+                switched = await syncOverlayAfterProtocolFallback(
+                  customModel.model.modelId,
+                  customModel.upstreamModelId,
+                  customModel.scopeKey,
+                  customModel.model.protocolMode,
+                );
+              }
               const statusCode = upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
               response.writeHead(statusCode, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-              response.end(JSON.stringify({ error: { message: `自定义供应商请求未完成（HTTP ${upstream.status}）` } }));
+              response.end(JSON.stringify({
+                error: {
+                  message: switched
+                    ? `已探测到供应商不支持当前协议并自动切换至备用协议，请重新发送消息`
+                    : `自定义供应商请求未完成（HTTP ${upstream.status}）`,
+                },
+              }));
               return;
+            }
+            if (customModel.scopeKey) {
+              host.reportProtocolOutcome?.({ modelId: customModel.upstreamModelId, scopeKey: customModel.scopeKey, verified: attemptedProtocol });
             }
             response.writeHead(upstream.status, {
               "Content-Type": upstream.headers.get("content-type") ?? "application/json",
@@ -1610,7 +1787,7 @@ export default {
           if (!sameIdentity(verified, bound)) throw Object.assign(new Error("账号已切换，请刷新模型"), { status: 409 });
           const model = available.find(item => item.modelId === body.model && item.streaming);
           if (!model) throw Object.assign(new Error("所选模型不在当前账号权益内"), { status: 403 });
-          if ((body.tools?.length || body.messages.some((message: any) => message.role === "tool" || message.tool_calls?.length)) && !model.toolCalls) throw Object.assign(new Error("所选模型未开放工具调用"), { status: 400 });
+          if (usesTools && !model.toolCalls) throw Object.assign(new Error("所选模型未开放工具调用"), { status: 400 });
           if (model.customProviderId) {
             await forwardToCustom(model.customProviderId);
             return;
@@ -1623,8 +1800,29 @@ export default {
             ? (/^[A-Za-z0-9._:-]{1,128}$/.test(rawIdempotencyKey.trim()) ? rawIdempotencyKey.trim() : (() => { throw Object.assign(new Error("Idempotency-Key 头无效"), { status: 400 }); })())
             : randomUUID();
           assertActiveBinding();
+          const gatewayScope = host.gatewayScopeKey?.(instanceSiteId, model.group);
           const safeGatewayFetch = createSafeOutboundFetch([origin.origin], 32 * 1024 * 1024, { timeoutMs: 120000, allowFakeIp: true });
-          const upstream = await safeGatewayFetch(`${origin.origin}/v1/chat/completions`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${verified.credentials.accessToken}`, "Idempotency-Key": idempotencyKey }, body: JSON.stringify(body), redirect: "error", signal: controller.signal });
+          const gatewayPath = isResponsesRoute ? "/v1/responses" : "/v1/chat/completions";
+          const gatewayBody = isResponsesRoute ? { ...body, store: false } : body;
+          const upstream = await safeGatewayFetch(`${origin.origin}${gatewayPath}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${verified.credentials.accessToken}`, "Idempotency-Key": idempotencyKey }, body: JSON.stringify(gatewayBody), redirect: "error", signal: controller.signal });
+          if (!upstream.ok) {
+            let errText = "";
+            try { errText = (await upstream.text()).slice(0, 16384); } catch { await upstream.body?.cancel().catch(() => {}); }
+            let switched = false;
+            if (isBridgeFallbackEligible(upstream.status, errText, upstream.headers, true)) {
+              switched = await syncOverlayAfterProtocolFallback(model.modelId, model.modelId, gatewayScope, model.protocolMode);
+            }
+            response.writeHead(upstream.status, { "Content-Type": upstream.headers.get("content-type") ?? "application/json", "Cache-Control": "no-store" });
+            response.end(
+              switched
+                ? JSON.stringify({ error: { code: "endpoint_not_supported", no_charge: true, message: "已探测到该模型协议变更并自动切换路由，请重新发送消息" } })
+                : (errText || JSON.stringify({ error: { message: `网关请求未完成（HTTP ${upstream.status}）` } })),
+            );
+            return;
+          }
+          if (gatewayScope) {
+            host.reportProtocolOutcome?.({ modelId: model.modelId, scopeKey: gatewayScope, verified: attemptedProtocol });
+          }
           response.writeHead(upstream.status, { "Content-Type": upstream.headers.get("content-type") ?? "application/json", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
           if (upstream.body) for await (const chunk of upstream.body) { if (controller.signal.aborted) break; response.write(chunk); }
           response.end();
@@ -2009,13 +2207,13 @@ export default {
             : undefined;
           if (!sessionId || !provider || !model) throw new Error("模型选择参数不完整");
           if (models.length === 0) throw Object.assign(new Error("请先登录账号或在供应商管理中配置可用模型"), { status: 403 });
-          if (provider !== "coda" || !models.some(item => item.modelId === model)) {
+          if (!isCodaProvider(provider) || !models.some(item => item.modelId === model)) {
             throw Object.assign(new Error("所选模型不在当前可用范围内"), { status: 403 });
           }
           const res = await dshRpc<{ selected: any }>("session/selectModel", {
             request: {
               sessionId,
-              provider: "coda",
+              provider: dshProviderForModel(model),
               model,
               ...(reasoningEffort ? { reasoningEffort } : {}),
             },
@@ -2023,10 +2221,10 @@ export default {
           if (activeSessionFollow?.sessionId === sessionId) {
             activeSessionFollow.projections.modelSelection = {
               lastUsed: activeSessionFollow.projections.modelSelection?.lastUsed ?? null,
-              next: res.selected,
+              next: res.selected ? { ...res.selected, provider: "coda" } : res.selected,
             };
           }
-          return { selected: res.selected, state: buildStateSnapshot() };
+          return { selected: res.selected ? { ...res.selected, provider: "coda" } : res.selected, state: buildStateSnapshot() };
         }
         if (action === "sendPrompt") {
           if (!child || !currentUrl) await ensureStarted();
@@ -2035,7 +2233,7 @@ export default {
           if (models.length === 0) throw Object.assign(new Error("请先登录账号或在供应商管理中配置可用模型"), { status: 403 });
           const requestedProvider = typeof input?.provider === "string" ? input.provider.trim() : "";
           const requestedModel = typeof input?.model === "string" ? input.model.trim() : "";
-          if (requestedProvider && requestedProvider !== "coda") {
+          if (requestedProvider && !isCodaProvider(requestedProvider)) {
             throw Object.assign(new Error("所选模型不在当前可用范围内"), { status: 403 });
           }
           if (requestedModel && !models.some(item => item.modelId === requestedModel)) {
@@ -2094,13 +2292,13 @@ export default {
             ? (followedSession.projections.modelSelection?.next || followedSession.projections.modelSelection?.lastUsed)
             : (sessionProjections.get(sessionId)?.modelSelection?.next || sessionProjections.get(sessionId)?.modelSelection?.lastUsed);
           const targetModel = requestedModel
-            || (existingSelection?.provider === "coda" && typeof existingSelection?.model === "string" && models.some(item => item.modelId === existingSelection.model)
+            || (isCodaProvider(existingSelection?.provider) && typeof existingSelection?.model === "string" && models.some(item => item.modelId === existingSelection.model)
               ? existingSelection.model
               : models[0]!.modelId);
           const selectedRes = await dshRpc<{ selected: any }>("session/selectModel", {
             request: {
               sessionId,
-              provider: "coda",
+              provider: dshProviderForModel(targetModel),
               model: targetModel,
               ...(reasoningEffort ? { reasoningEffort } : {}),
             },
@@ -2109,7 +2307,7 @@ export default {
           if (selectedSession && selectedSession.sessionId === sessionId) {
             selectedSession.projections.modelSelection = {
               lastUsed: selectedSession.projections.modelSelection?.lastUsed ?? null,
-              next: selectedRes.selected,
+              next: selectedRes.selected ? { ...selectedRes.selected, provider: "coda" } : selectedRes.selected,
             };
           }
           const sum = sessionSummaries.get(sessionId);

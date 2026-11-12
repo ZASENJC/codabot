@@ -102,10 +102,14 @@ export function createCloudModelCatalog(env = process.env) {
       const list = resolveModels(issuer, modelIds, metadata).flatMap(model => {
         if (model.type !== "text") return [];
         const meta = metadata?.[model.id];
+        const supportedProtocols = meta?.supportedProtocols?.filter(
+          item => item === "openai-completions" || item === "openai-responses",
+        );
         return [{
           providerLabel: formatProviderLabel(meta), protocol: "openai-completions" as const,
           modelId: model.id, label: model.label, streaming: model.streaming === true, toolCalls: model.toolCalls === true,
           contextWindow: model.contextWindow ?? 262144, maxOutputTokens: model.maxOutputTokens ?? 32768, reasoningLevels: model.reasoningLevels ?? [],
+          ...(supportedProtocols?.length ? { supportedProtocols } : {}),
           ...attachSiteMetadata(meta),
         }];
       });

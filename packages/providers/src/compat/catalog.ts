@@ -15,6 +15,7 @@ const videoModesSchema = z.array(z.union([
 // ACT: providers 不依赖 contracts，档位名在此重复一份；两边改动须同步。
 export const reasoningLevelNames = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 export type ReasoningLevelName = typeof reasoningLevelNames[number];
+export type UpstreamOpenAiProtocol = "openai-completions" | "openai-responses";
 export const reasoningLevelsSchema = z.array(z.enum(reasoningLevelNames))
   .min(1).max(reasoningLevelNames.length).refine(levels => new Set(levels).size === levels.length, "思考强度档位不能重复");
 
@@ -45,6 +46,30 @@ export function parseUpstreamReasoningLevels(entry: unknown): ReasoningLevelName
     if (levels.length) return levels;
   }
   return item.reasoning === false ? ["off"] : undefined;
+}
+
+// 从上游模型条目解析声明支持的 OpenAI 协议（兼容 supported_endpoint_types、endpoints、wire_api、api 等字段）；未声明返回 undefined。
+export function parseUpstreamSupportedProtocols(entry: unknown): UpstreamOpenAiProtocol[] | undefined {
+  if (!entry || typeof entry !== "object") return undefined;
+  const item = entry as Record<string, unknown>;
+  const rawList = ["supported_endpoint_types", "supportedEndpointTypes", "supported_endpoints", "endpoints"]
+    .map(key => item[key])
+    .find(value => Array.isArray(value)) as unknown[] | undefined;
+  const tokens = rawList
+    ? rawList.filter((value): value is string => typeof value === "string")
+    : [item.wire_api, item.wireApi, item.api].filter((value): value is string => typeof value === "string");
+  if (!tokens.length) return undefined;
+  const found = new Set<UpstreamOpenAiProtocol>();
+  for (const raw of tokens) {
+    const token = raw.trim().toLowerCase();
+    if (["openai", "openai-chat", "openai-completions", "chat", "chat/completions", "/v1/chat/completions"].includes(token)) {
+      found.add("openai-completions");
+    } else if (["openai-response", "openai-responses", "responses", "response", "/v1/responses"].includes(token)) {
+      found.add("openai-responses");
+    }
+  }
+  if (!found.size) return undefined;
+  return (["openai-completions", "openai-responses"] as const).filter(protocol => found.has(protocol));
 }
 
 export const modelCatalogEntrySchema = z.discriminatedUnion("protocol", [
