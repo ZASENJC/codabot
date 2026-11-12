@@ -129,6 +129,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     method: "GET" | "POST" | "DELETE";
     body?: unknown;
     timeoutMs: number;
+    headersTimeoutMs?: number;
+    bodyIdleTimeoutMs?: number;
     maxResponseBytes?: number;
     requestId?: string;
     usageId: string;
@@ -176,7 +178,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           nextCheckAt: new Date(Date.now() + Math.max(input.timeoutMs + 30_000, 150_000)),
         });
       }
-      const safeFetch = createSafeOutboundFetch([target.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
+      const safeFetch = createSafeOutboundFetch([target.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, {
+        timeoutMs: input.timeoutMs,
+        ...(input.headersTimeoutMs !== undefined ? { headersTimeoutMs: input.headersTimeoutMs } : {}),
+        ...(input.bodyIdleTimeoutMs !== undefined ? { bodyIdleTimeoutMs: input.bodyIdleTimeoutMs } : {}),
+      });
       // 分组条目提交给站点时换回真实模型 ID，分组由下方分组头与按分组取得的令牌决定。
       const body = target.upstreamModelId !== input.modelId && input.body && typeof input.body === "object" && !Array.isArray(input.body)
         && (input.body as Record<string, unknown>).model === input.modelId
@@ -401,7 +407,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       });
     }
 
-    const safeFetch = createSafeOutboundFetch([originUrl.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, { timeoutMs: input.timeoutMs });
+    const safeFetch = createSafeOutboundFetch([originUrl.origin], input.maxResponseBytes ?? 2 * 1024 * 1024, {
+      timeoutMs: input.timeoutMs,
+      ...(input.headersTimeoutMs !== undefined ? { headersTimeoutMs: input.headersTimeoutMs } : {}),
+      ...(input.bodyIdleTimeoutMs !== undefined ? { bodyIdleTimeoutMs: input.bodyIdleTimeoutMs } : {}),
+    });
     const startedAt = performance.now();
     const telemetry = buildDispatchTelemetry(input.path, input.body, originUrl.origin);
     let response: Response;
