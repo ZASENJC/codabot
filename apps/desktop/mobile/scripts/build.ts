@@ -159,20 +159,12 @@ await writeAtomic(manifest, manifestSource.replace(/ package="[^"]+"/, "").repla
 await mkdir(resources, { recursive: true });
 const nativeResources = join(mobileRoot, "native/res");
 if (existsSync(nativeResources)) await cp(nativeResources, resources, { recursive: true });
+// 启动图标（各密度、自适应前景/单色层与 XML、背景色）和通知小图标都由 brand/logo/source/buildLogos.py 生成，
+// 资源目录原样复制；根目录的商店图标等文件不进 APK。
 const androidIcons = join(projectRoot, "brand/logo/android");
 for (const entry of await readdir(androidIcons, { withFileTypes: true })) {
-  if (entry.isDirectory() && entry.name.startsWith("mipmap-")) {
-    await cp(join(androidIcons, entry.name), join(resources, entry.name), { recursive: true });
-  }
+  if (entry.isDirectory()) await cp(join(androidIcons, entry.name), join(resources, entry.name), { recursive: true });
 }
-const anydpi = join(resources, "mipmap-anydpi-v26");
-const valuesDir = join(resources, "values");
-await mkdir(anydpi, { recursive: true });
-await mkdir(valuesDir, { recursive: true });
-await writeAtomic(join(valuesDir, "ic_launcher_background.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n`);
-const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n  <background android:drawable="@color/ic_launcher_background" />\n  <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n</adaptive-icon>\n`;
-await writeAtomic(join(anydpi, "ic_launcher.xml"), adaptiveXml);
-await writeAtomic(join(anydpi, "ic_launcher_round.xml"), adaptiveXml);
 let temporarySigningDirectory: string | undefined;
 const gradleEnv: Record<string, string | undefined> = { ...process.env };
 delete gradleEnv.CODA_ANDROID_KEYSTORE_BASE64;
