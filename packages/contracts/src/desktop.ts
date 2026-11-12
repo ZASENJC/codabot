@@ -105,3 +105,16 @@ export interface DesktopRuntime {
     downloadUrl?: string;
   };
 }
+
+// GET /api/usage/daily?date=YYYY-MM-DD：某天（本机日期）经本机发起的文本模型用量，按厂商分组，厂商与模型按 Token 从多到少排列。
+// usd 为按目录单价（美元/1M Token 或美元/次，乘分组倍率）估算的美元金额；没有单价（自定义供应商或站点未定价）的 Token 计入 unpricedTokens，不计入 usd。
+export type DailyUsageModel = {
+  modelId: string; label: string; vendor: string;
+  requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; tokens: number;
+  usd: number; unpricedTokens: number;
+};
+export type DailyUsage = {
+  date: string;
+  vendors: { vendor: string; tokens: number; usd: number; models: DailyUsageModel[] }[];
+  totals: { requests: number; tokens: number; usd: number; unpricedTokens: number };
+};

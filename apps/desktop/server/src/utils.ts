@@ -41,6 +41,7 @@ import * as musicConfig from "@/utils/music/config";
 import * as modules from "@/utils/modules";
 import * as bot from "@/utils/bot";
 import * as audioTranscription from "@/utils/audioTranscription";
+import * as usage from "@/utils/usage";
 
 export default {
   assets,
@@ -88,4 +89,5 @@ export default {
   modules,
   bot,
   audioTranscription,
+  usage,
 };

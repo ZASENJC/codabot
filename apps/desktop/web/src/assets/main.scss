@@ -383,6 +383,22 @@ html.dark {
   --el-mask-color-extra-light: var(--uiFillSubtle);
 }
 
+/* 2.5 固定白纸（D38）：小票等实物纸张不随主题变化，深色主题下也是白纸黑字。取值与浅色主题相同，改浅色值时同步这里。 */
+.uiPaperSurface {
+  color-scheme: light;
+  --uiBgCanvas: #F7F7F8;
+  --uiBgElevated: var(--uiBgFixedWhite);
+  --uiFillSubtle: rgba(24, 24, 27, 0.035);
+  --uiFillDefault: rgba(24, 24, 27, 0.06);
+  --uiFillStrong: rgba(24, 24, 27, 0.09);
+  --uiTextPrimary: #18181B;
+  --uiTextSecondary: #52525B;
+  --uiTextTertiary: #6B6B74;
+  --uiTextDisabled: #A1A1AA;
+  --uiBorderControl: #85858E;
+  --uiBrandTintStrong: #FEE9E5;
+}
+
 /* 4.1 多语言字体栈 */
 :lang(zh-TW), :lang(zh-HK) { --uiFontSans: "PingFang TC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei UI", "Noto Sans CJK TC", sans-serif; }
 :lang(ja) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", sans-serif; }
