@@ -120,6 +120,19 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。
 
+### 图标
+
+安卓图标全部由 `brand/logo/source/buildLogos.py` 从 `logoSource.png` 生成到 `brand/logo/android/`，`build` 把其中的资源目录原样复制进 APK，不在构建脚本里另写图标资源。换图或调整版式时重新运行脚本（依赖用 `uv` 临时安装，见脚本开头），只把 `android/` 拷回仓库即可，其他平台的产物不受影响：
+
+| 资源 | 尺寸（mdpi → xxxhdpi） | 用途 |
+| --- | --- | --- |
+| `mipmap-*/ic_launcher.png`、`ic_launcher_round.png` | 48 / 72 / 96 / 144 / 192 px | 旧式方形与圆形启动图标 |
+| `mipmap-*/ic_launcher_foreground.png` | 108 / 162 / 216 / 324 / 432 px | 自适应图标前景：人物按方形图标的版式放在 72dp 可见区内，底部延伸到 108dp 图层边缘，任何遮罩与动效下都不露截断线 |
+| `mipmap-*/ic_launcher_monochrome.png` | 同上 | Android 13 起的主题图标单色层（只保留线条，系统按主题着色） |
+| `mipmap-anydpi-v26/ic_launcher*.xml`、`values/ic_launcher_background.xml` | — | 自适应图标定义与白色背景层 |
+| `drawable-*/ic_stat_coda.png` | 24 / 36 / 48 / 72 / 96 px | 后台生成通知的小图标（白色填充、线条镂空，留 2dp 边距） |
+| `playStoreIcon512.png` | 512 px | 应用商店图标，不进 APK |
+
 ### 签名与升级迁移
 
 - **调试构建（默认）**：未设置 `androidRelease=1` 时生成 `debug` 包，使用仓库内的调试签名 `native/defaultSigning.keystore`（别名 `androiddebugkey`），仅用于本地开发调试。
