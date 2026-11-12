@@ -685,19 +685,19 @@
             </svg>
             <span>{{ groupFormMappingWarning }}</span>
           </div>
-          <div v-if="groupFormConflictWarning" class="errorBanner" role="alert">
+          <div v-if="groupFormStatusWarning" class="errorBanner" role="alert">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
               <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
             </svg>
-            <span>{{ groupFormConflictWarning }}</span>
+            <span>{{ groupFormStatusWarning }}</span>
           </div>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
             <button
               type="submit"
               class="primaryButton"
-              :disabled="saving || Boolean(groupFormMappingWarning) || Boolean(groupFormDraftConflictText)"
+              :disabled="saving || Boolean(groupFormMappingWarning) || Boolean(groupFormLabelConflictText)"
               :aria-busy="saving"
             >
               保存
@@ -1245,13 +1245,21 @@ const modelSearchQuery = ref("");
 const localBillingGroups = ref<SsoAdminLocalGroupOption[]>([]);
 const localGroupsMap = computed(() => new Map(localBillingGroups.value.map(g => [g.id, g])));
 
-function rowGroupKey(row: Record<string, unknown>): string {
-  return typeof row.billingGroupId === "string" && row.billingGroupId ? row.billingGroupId.toLowerCase() : "";
+// 模型可同时属于多个本地分组；旧接口只返回主分组时退回 billingGroupId。
+function rowGroups(row: Record<string, unknown>): { id: string; label: string; ratio: number | null }[] {
+  if (Array.isArray(row.billingGroups)) {
+    return (row.billingGroups as { id: string; label: string; ratio: number | null }[])
+      .map(group => ({ ...group, id: group.id.toLowerCase() }));
+  }
+  const id = typeof row.billingGroupId === "string" && row.billingGroupId ? row.billingGroupId.toLowerCase() : "";
+  if (!id) return [];
+  const label = typeof row.billingGroupLabel === "string" && row.billingGroupLabel ? row.billingGroupLabel : id;
+  return [{ id, label, ratio: typeof row.billingGroupRatio === "number" ? row.billingGroupRatio : null }];
 }
 
 const unassignedModelCount = computed(() => {
   if (activeSection.value !== "models") return 0;
-  return tableRows.value.filter(row => !rowGroupKey(row)).length;
+  return tableRows.value.filter(row => !rowGroups(row).length).length;
 });
 
 const modelGroupOptions = computed(() => {
@@ -1264,13 +1272,9 @@ const modelGroupOptions = computed(() => {
     counts.set(id, 0);
   }
   for (const row of tableRows.value) {
-    const key = rowGroupKey(row);
-    if (!key) continue;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-    if (!metaMap.has(key)) {
-      const label = typeof row.billingGroupLabel === "string" && row.billingGroupLabel ? row.billingGroupLabel : key;
-      const ratio = typeof row.billingGroupRatio === "number" ? row.billingGroupRatio : null;
-      metaMap.set(key, { label, ratio });
+    for (const group of rowGroups(row)) {
+      counts.set(group.id, (counts.get(group.id) ?? 0) + 1);
+      if (!metaMap.has(group.id)) metaMap.set(group.id, { label: group.label, ratio: group.ratio });
     }
   }
   return [...counts.entries()]
@@ -1287,9 +1291,9 @@ const visibleRows = computed(() => {
   const query = modelSearchQuery.value.trim().toLowerCase();
   return tableRows.value.filter(row => {
     if (groupFilter === "__unassigned__") {
-      if (rowGroupKey(row)) return false;
+      if (rowGroups(row).length) return false;
     } else if (groupFilter) {
-      if (rowGroupKey(row) !== groupFilter) return false;
+      if (!rowGroups(row).some(group => group.id === groupFilter)) return false;
     }
     if (query) {
       const label = String(row.label ?? "").toLowerCase();
@@ -1482,55 +1486,25 @@ const groupFormMappingWarning = computed(() => {
   return "";
 });
 
-const groupFormDraftConflictText = computed(() => {
+// 分组之间允许包含相同模型，唯一约束是名称不重复（不区分大小写，与服务端一致）。
+const groupFormLabelConflictText = computed(() => {
   if (activeSection.value !== "groups") return "";
-  const cid = String(formState.sourceChannelId ?? "").trim().toLowerCase();
-  const gid = String(formState.upstreamGroupId ?? "").trim();
+  const label = String(formState.label ?? "").trim().toLowerCase();
   const currentId = String(formState.id ?? "").trim().toLowerCase();
-  if (!cid || !gid) return "";
-  const selectedGroup = findUpstreamCatalogGroup(cid, gid);
-  const selectedModels = Array.isArray(selectedGroup?.modelIds) ? selectedGroup.modelIds : [];
-  if (!selectedModels.length) return "";
-  const selectedSet = new Set(selectedModels);
-  const overlaps: { label: string; models: string[] }[] = [];
-  for (const row of tableRows.value) {
-    const otherId = String(row.id ?? "").toLowerCase();
-    if (otherId === currentId) continue;
-    const otherChannelId = typeof row.sourceChannelId === "string" ? row.sourceChannelId.toLowerCase() : "";
-    const otherUpstreamId = typeof row.upstreamGroupId === "string" ? row.upstreamGroupId : "";
-    if (!otherChannelId || !otherUpstreamId) continue;
-    const otherCatalogGroup = findUpstreamCatalogGroup(otherChannelId, otherUpstreamId);
-    const otherModels = Array.isArray(otherCatalogGroup?.modelIds) ? otherCatalogGroup.modelIds : [];
-    const shared = otherModels.filter(m => selectedSet.has(m));
-    if (shared.length > 0) {
-      overlaps.push({
-        label: String(row.label ?? otherId),
-        models: shared,
-      });
-    }
-  }
-  if (!overlaps.length) return "";
-  const detail = overlaps
-    .map(item => `与分组「${item.label}」重叠模型：${item.models.slice(0, 4).join("、")}${item.models.length > 4 ? ` 等 ${item.models.length} 个` : ""}`)
-    .join("；");
-  return `每个模型只能归属唯一分组，当前选择存在冲突（${detail}）。`;
+  if (!label) return "";
+  const same = tableRows.value.find(row =>
+    String(row.id ?? "").toLowerCase() !== currentId && String(row.label ?? "").trim().toLowerCase() === label);
+  return same ? `分组名称「${String(same.label)}」已存在，请换一个名称。` : "";
 });
 
-const groupFormConflictWarning = computed(() => {
+const groupFormStatusWarning = computed(() => {
   if (activeSection.value !== "groups") return "";
-  if (groupFormDraftConflictText.value) return groupFormDraftConflictText.value;
-  const savedConflicts = Array.isArray(formState.conflictModelIds) ? (formState.conflictModelIds as string[]) : [];
+  if (groupFormLabelConflictText.value) return groupFormLabelConflictText.value;
   const savedError = typeof formState.syncError === "string" && formState.syncError ? formState.syncError : "";
   const unchangedBinding =
     String(formState.sourceChannelId ?? "").toLowerCase() === String(formState.originalSourceChannelId ?? "").toLowerCase() &&
     String(formState.upstreamGroupId ?? "") === String(formState.originalUpstreamGroupId ?? "");
-  if (!unchangedBinding) return "";
-  const parts: string[] = [];
-  if (savedConflicts.length > 0) {
-    parts.push(`冲突模型（${savedConflicts.length}）：${savedConflicts.slice(0, 6).join("、")}${savedConflicts.length > 6 ? " 等" : ""}`);
-  }
-  if (savedError) parts.push(savedError);
-  return parts.join("；");
+  return unchangedBinding ? savedError : "";
 });
 
 const hasUnsavedPricingSourceChanges = computed(() => {
@@ -1843,20 +1817,18 @@ const providerSectionIds: Record<string, SsoAdminSection> = { ezpay: "payment", 
 const payTypeLabels: Record<string, string> = { alipay: "支付宝", wxpay: "微信支付", stripe: "银行卡" };
 
 function formatGroupRatio(row: Record<string, unknown>): string {
-  const groupId = rowGroupKey(row);
+  const groups = rowGroups(row);
   const groupReason = typeof row.billingGroupReason === "string" && row.billingGroupReason ? row.billingGroupReason : "";
-  if (!groupId) {
+  if (!groups.length) {
     return groupReason || "本地分组：未分配分组";
   }
-  const localMeta = localGroupsMap.value.get(groupId);
-  const label = (typeof row.billingGroupLabel === "string" && row.billingGroupLabel) || localMeta?.label || groupId;
-  const ratio = typeof row.billingGroupRatio === "number"
-    ? row.billingGroupRatio
-    : typeof localMeta?.ratio === "number"
-      ? localMeta.ratio
-      : null;
-  const ratioText = ratio !== null ? ` · 本地倍率 ×${ratio}` : "";
-  return `本地分组：${label}${ratioText}${groupReason ? `（${groupReason}）` : ""}`;
+  const parts = groups.map(group => {
+    const localMeta = localGroupsMap.value.get(group.id);
+    const label = group.label || localMeta?.label || group.id;
+    const ratio = group.ratio ?? (typeof localMeta?.ratio === "number" ? localMeta.ratio : null);
+    return ratio !== null ? `${label} ×${ratio}` : label;
+  });
+  return `本地分组：${parts.join("、")}${groupReason ? `（${groupReason}）` : ""}`;
 }
 
 function modelAvailability(row: Record<string, unknown>): { label: string; tone: string; title?: string } {
@@ -1866,17 +1838,14 @@ function modelAvailability(row: Record<string, unknown>): { label: string; tone:
   if (row.enabled !== true) return { label: "已停用", tone: "toneNeutral", title: reason };
   if (row.pricingSyncStatus === "unsupported") return { label: "不支持计价", tone: "toneDanger", title: reason || "上游计费方式暂不支持" };
   if (row.pricingSyncStatus === "missing") return { label: "待同步价格", tone: "toneWarning", title: reason || "基础价格待同步或已下线" };
-  const groupId = rowGroupKey(row);
-  if (!groupId) {
-    if (groupReason.includes("冲突")) return { label: "分组冲突", tone: "toneDanger", title: reason };
+  if (!rowGroups(row).length) {
     return { label: "未分配分组", tone: "toneWarning", title: reason || "尚未被任何分组定价管理覆盖" };
   }
   const canRoute = typeof row.canRoute === "boolean"
     ? row.canRoute
     : row.hasEnabledChannel === true && !groupReason;
   if (!canRoute) {
-    if (groupReason.includes("冲突")) return { label: "分组冲突", tone: "toneDanger", title: reason };
-    return { label: "分组不可用", tone: "toneWarning", title: reason || "所属分组凭据或上游目录未就绪" };
+    return { label: "分组不可用", tone: "toneWarning", title: reason || "所属分组凭据或上游目录均未就绪" };
   }
   if (row.pricingSyncStatus !== "synced") return { label: "可调用（旧价）", tone: "toneWarning", title: reason };
   return { label: "可调用", tone: "toneSuccess", title: reason };
@@ -1993,7 +1962,6 @@ function formatGroupAssignmentDetail(row: Record<string, unknown>): string {
 
 function billingGroupStatus(row: Record<string, unknown>): { label: string; tone: string; detail?: string; title?: string } {
   const binding = extractGroupBinding(row);
-  const conflicts = Array.isArray(row.conflictModelIds) ? (row.conflictModelIds as string[]) : [];
   const syncError = typeof row.syncError === "string" && row.syncError ? row.syncError : "";
   const status = typeof row.syncStatus === "string" ? row.syncStatus : "idle";
 
@@ -2003,17 +1971,6 @@ function billingGroupStatus(row: Record<string, unknown>): { label: string; tone
       tone: "toneWarning",
       detail: syncError || "未绑定上游渠道与分组",
       title: syncError || "尚未配置上游渠道与上游分组",
-    };
-  }
-
-  if (conflicts.length > 0) {
-    const conflictSummary = `冲突模型：${conflicts.slice(0, 3).join("、")}${conflicts.length > 3 ? ` 等 ${conflicts.length} 个` : ""}`;
-    const fullTitle = [syncError, `冲突模型：${conflicts.join("、")}`].filter(Boolean).join("；");
-    return {
-      label: `模型冲突（${conflicts.length}）`,
-      tone: "toneDanger",
-      detail: conflictSummary,
-      title: fullTitle,
     };
   }
 
@@ -2247,7 +2204,6 @@ function initDefaultFormForSection(section: SsoAdminSection) {
       upstreamGroupId: "",
       originalSourceChannelId: "",
       originalUpstreamGroupId: "",
-      conflictModelIds: [],
       syncError: "",
     });
     return;
@@ -2426,7 +2382,6 @@ function applyRowToForm(row: Record<string, unknown>) {
       upstreamGroupId: binding.upstreamGroupId,
       originalSourceChannelId: binding.sourceChannelId,
       originalUpstreamGroupId: binding.upstreamGroupId,
-      conflictModelIds: Array.isArray(row.conflictModelIds) ? [...row.conflictModelIds] : [],
       syncError: typeof row.syncError === "string" ? row.syncError : "",
     });
   } else if (sec === "clients") {

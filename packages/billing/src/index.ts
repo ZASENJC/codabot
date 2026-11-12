@@ -89,6 +89,19 @@ export type ModelPriceRecord = {
   bindingRevision?: string | null;
 };
 
+// Coda 分组条目：同一模型可归属多个本地分组，主分组（最早创建的那个）沿用模型 ID，其余分组列为 `<模型 ID>@<分组 UUID>`。
+// 用分组 UUID 而非名称，分组改名不影响已保存的模型选择；客户端只当不透明 ID 使用，由 SSO 计费与网关解析。
+const codaGroupModelRefPattern = /^(.+)@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+export function codaGroupModelId(modelId: string, billingGroupId: string): string {
+  return `${modelId}@${billingGroupId.toLowerCase()}`;
+}
+
+export function parseCodaModelRef(ref: string): { modelId: string; billingGroupId: string | null } {
+  const match = codaGroupModelRefPattern.exec(ref);
+  return match ? { modelId: match[1]!, billingGroupId: match[2]!.toLowerCase() } : { modelId: ref, billingGroupId: null };
+}
+
 export type PriceRoutingSnapshot = {
   billingGroupId: string;
   sourceChannelId: string;

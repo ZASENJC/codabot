@@ -1,6 +1,7 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import { getDirectMusicCapabilities } from "@coda/music";
+import { parseCodaModelRef } from "@coda/billing";
 import type { MusicOperation } from "@coda/music";
 import { musicTaskBodySchema, validateMusicBodyAgainstCapabilities, type SealedGatewayTask } from "./schemas";
 import { computeRequestHash, normalizeRequestId, parseBodyOrThrow, upstreamResponseError } from "./helpers";
@@ -78,8 +79,10 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
           throw Object.assign(new Error("音乐网关当前仅支持按次计费模型"), { status: 400, code: "unsupported_billing_mode" });
         }
         const rawSpec = price.specs?.modelSpec && typeof price.specs.modelSpec === "object" ? (price.specs.modelSpec as Record<string, unknown>) : undefined;
-        const rawMusicCap = price.specs?.music ?? rawSpec?.music ?? getDirectMusicCapabilities(modelId);
-        effectiveAction = validateMusicBodyAgainstCapabilities(body, rawMusicCap);
+        // 分组条目按真实模型核对能力（能力声明里的 modelId 是真实模型）；计费与路由仍用条目 ID。
+        const upstreamModelId = parseCodaModelRef(modelId).modelId;
+        const rawMusicCap = price.specs?.music ?? rawSpec?.music ?? getDirectMusicCapabilities(upstreamModelId);
+        effectiveAction = validateMusicBodyAgainstCapabilities({ ...body, model: upstreamModelId }, rawMusicCap);
       } else {
         resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
         const modelSpec = resolvedSiteTarget.modelMetadata?.modelSpec && typeof resolvedSiteTarget.modelMetadata.modelSpec === "object"

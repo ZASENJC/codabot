@@ -391,9 +391,11 @@ export function buildAutoModelSuggestion(
   };
 }
 
-// 重算所有计费分组的被动模型冲突与 modelPrices 的唯一分组归属。
-// 死锁约束：固定按 channels -> channelCatalogs -> billingGroups -> modelPrices 顺序加锁，与网关 holdForRequest 保持完全一致。
-// 冲突隔离约束：每个模型只能归属唯一一个本地分组；多组覆盖同一模型时仅冲突模型取消归属（billingGroupId = null）并记入相关分组 conflictModelIds，不连带下线同组非冲突模型。
+// 重算所有计费分组的状态与模型归属。
+// 死锁约束：固定按 channels -> channelCatalogs -> billingGroups -> modelPrices -> modelBillingGroups 顺序加锁，与网关 holdForRequest 保持一致；
+// 调用方须持有 ssoAdmin:write 独占锁，预扣与派发持共享锁读取 modelBillingGroups，因此归属表不再逐行加锁。
+// 多分组归属：模型可同时属于多个本地分组（用户按分组条目选择），全部写入 modelBillingGroups；
+// modelPrices.billingGroupId 为主分组（裸模型 ID 所指，首次指定后固定），billingGroupReason 仅在没有任何可用分组时给出原因。
 export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
   const channelRows = await tx`
     SELECT "id", "name", "enabled", "sealedAccessToken"
@@ -426,7 +428,7 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
     SELECT "id", "label", "ratio", "sourceChannelId", "upstreamGroupId",
            "sealedApiKey", "credentialRevision"::text AS "credentialRevision",
            "bindingRevision"::text AS "bindingRevision",
-           "syncStatus", "syncError", "conflictModelIds"
+           "syncStatus", "syncError", "conflictModelIds", "createdAt"
     FROM "billingGroups"
     ORDER BY "id" ASC
     FOR UPDATE
@@ -442,6 +444,7 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
     syncStatus: BillingGroupSyncStatus;
     syncError: string | null;
     conflictModelIds: unknown;
+    createdAt: Date;
   }[];
 
   const modelRows = await tx`
@@ -454,6 +457,10 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
     billingGroupId: string | null;
     billingGroupReason: string | null;
   }[];
+
+  const membershipRows = await tx`
+    SELECT "modelId", "billingGroupId" FROM "modelBillingGroups"
+  ` as { modelId: string; billingGroupId: string }[];
 
   const channelMap = new Map(channelRows.map(ch => [ch.id.toLowerCase(), ch]));
   const catalogMap = new Map(
@@ -474,16 +481,13 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
     keyValid: boolean;
     syncStatus: BillingGroupSyncStatus;
     syncError: string | null;
-    conflictModelIds: string[];
   };
 
+  // 按创建时间遍历，使每个模型的归属列表首项即主分组。
+  const groupsByCreation = [...groupRows].sort((left, right) =>
+    left.createdAt.getTime() - right.createdAt.getTime() || left.id.toLowerCase().localeCompare(right.id.toLowerCase()));
   const groupsByModel = new Map<string, { id: string; label: string }[]>();
-  const conflictsByGroupId = new Map<string, Set<string>>();
-  for (const bg of groupRows) {
-    conflictsByGroupId.set(bg.id.toLowerCase(), new Set());
-  }
-
-  for (const bg of groupRows) {
+  for (const bg of groupsByCreation) {
     const groupId = bg.id.toLowerCase();
     const chId = bg.sourceChannelId?.toLowerCase() ?? null;
     const upstreamGroupId = bg.upstreamGroupId?.trim() ?? null;
@@ -503,19 +507,11 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
     }
   }
 
-  for (const [modelId, claiming] of groupsByModel.entries()) {
-    if (claiming.length <= 1) continue;
-    for (const g of claiming) {
-      conflictsByGroupId.get(g.id)?.add(modelId);
-    }
-  }
-
   const groupEvalMap = new Map<string, GroupEvaluation>();
   for (const bg of groupRows) {
     const groupId = bg.id.toLowerCase();
     const chId = bg.sourceChannelId?.toLowerCase() ?? null;
     const upstreamGroupId = bg.upstreamGroupId?.trim() ?? null;
-    const conflictModelIds = Array.from(conflictsByGroupId.get(groupId) ?? []).sort();
     const ch = chId ? channelMap.get(chId) : undefined;
     const cat = chId ? catalogMap.get(chId) : undefined;
     const upstreamGroup = cat?.normalizedCatalog && upstreamGroupId
@@ -562,12 +558,7 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
         );
         if (keyValid && catalogUsable) {
           nextSyncStatus = cat.syncStatus === "stale" ? "stale" : "synced";
-          if (conflictModelIds.length > 0) {
-            const preview = conflictModelIds.length <= 3
-              ? conflictModelIds.join("、")
-              : `${conflictModelIds.slice(0, 3).join("、")} 等 ${conflictModelIds.length} 个模型`;
-            nextSyncError = `部分模型存在跨分组冲突已暂停（${preview}）`;
-          } else if (cat.syncStatus === "stale") {
+          if (cat.syncStatus === "stale") {
             nextSyncError = cat.lastError ?? "渠道目录最近一次刷新失败，当前沿用上次有效快照";
           } else {
             nextSyncError = null;
@@ -585,18 +576,13 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
       }
     }
 
-    const prevConflicts = Array.isArray(bg.conflictModelIds)
-      ? bg.conflictModelIds.filter((item): item is string => typeof item === "string")
-      : [];
-    const conflictsChanged =
-      prevConflicts.length !== conflictModelIds.length ||
-      prevConflicts.some((item, idx) => item !== conflictModelIds[idx]);
-    if (bg.syncStatus !== nextSyncStatus || (bg.syncError ?? null) !== nextSyncError || conflictsChanged) {
+    const hadConflicts = Array.isArray(bg.conflictModelIds) && bg.conflictModelIds.length > 0;
+    if (bg.syncStatus !== nextSyncStatus || (bg.syncError ?? null) !== nextSyncError || hadConflicts) {
       await tx`
         UPDATE "billingGroups"
         SET "syncStatus" = ${nextSyncStatus},
             "syncError" = ${nextSyncError},
-            "conflictModelIds" = ${conflictModelIds}::jsonb,
+            "conflictModelIds" = '[]'::jsonb,
             "updatedAt" = now()
         WHERE "id" = ${groupId}::uuid
       `;
@@ -610,38 +596,35 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
       keyValid,
       syncStatus: nextSyncStatus,
       syncError: nextSyncError,
-      conflictModelIds,
     });
   }
 
+  const groupUnavailableReason = (group: { id: string; label: string }): string | null => {
+    const evalState = groupEvalMap.get(group.id)!;
+    if (!evalState.channelEnabled) return `所属分组「${group.label}」关联的上游渠道已停用`;
+    if (!evalState.catalogUsable) return evalState.syncError ?? `所属分组「${group.label}」渠道目录不可用`;
+    if (!evalState.keyValid || (evalState.syncStatus !== "synced" && evalState.syncStatus !== "stale")) {
+      return evalState.syncError ?? `所属分组「${group.label}」尚未完成访问密钥同步`;
+    }
+    return null;
+  };
+
+  const currentMembership = new Set(membershipRows.map(row => `${row.modelId}\n${row.billingGroupId.toLowerCase()}`));
+  const nextMembership = new Set<string>();
   for (const mp of modelRows) {
     const claiming = groupsByModel.get(mp.modelId) ?? [];
-    let nextBillingGroupId: string | null = null;
-    let nextReason: string | null = null;
-
-    if (claiming.length === 0) {
-      nextBillingGroupId = null;
-      nextReason = "未归属任何计费分组";
-    } else if (claiming.length > 1) {
-      nextBillingGroupId = null;
-      nextReason = `分组冲突：同时归属「${claiming.map(g => g.label).join("」、「")}」，每个模型只能归属唯一分组`;
-    } else {
-      const winner = claiming[0]!;
-      const evalState = groupEvalMap.get(winner.id)!;
-      nextBillingGroupId = winner.id;
-      if (!evalState.channelEnabled) {
-        nextReason = `所属分组「${winner.label}」关联的上游渠道已停用`;
-      } else if (!evalState.catalogUsable) {
-        nextReason = evalState.syncError ?? `所属分组「${winner.label}」渠道目录不可用`;
-      } else if (!evalState.keyValid || (evalState.syncStatus !== "synced" && evalState.syncStatus !== "stale")) {
-        nextReason = evalState.syncError ?? `所属分组「${winner.label}」尚未完成访问密钥同步`;
-      } else {
-        // 本模型仅归属单个分组且该组凭据与目录有效；同组内其他模型的冲突不连带禁用本模型。
-        nextReason = null;
-      }
-    }
-
+    for (const group of claiming) nextMembership.add(`${mp.modelId}\n${group.id}`);
+    // 主分组决定裸模型 ID 走哪个分组，一经指定不再改指：原分组不再包含该模型时裸 ID 失效，由用户重新选择分组条目，
+    // 不静默换到其他渠道与倍率。只有从未指定过（为空）的模型才取最早创建的所属分组。
+    // ACT: 分组被直接删库时外键置空会重新指定；后台没有删除分组的入口，需要时再加删除前的处理。
     const prevGroupId = mp.billingGroupId ? mp.billingGroupId.toLowerCase() : null;
+    const nextBillingGroupId = prevGroupId ?? claiming[0]?.id ?? null;
+    // 任一所属分组可用即视为模型可路由；全部不可用时给出主分组（不再所属时取最早的所属分组）的原因。
+    const reasonGroup = claiming.find(group => group.id === nextBillingGroupId) ?? claiming[0];
+    const nextReason = !reasonGroup
+      ? "未归属任何计费分组"
+      : claiming.some(group => groupUnavailableReason(group) === null) ? null : groupUnavailableReason(reasonGroup);
+
     const prevReason = mp.billingGroupReason ?? null;
     if (prevGroupId !== nextBillingGroupId || prevReason !== nextReason) {
       await tx`
@@ -652,6 +635,18 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
         WHERE "modelId" = ${mp.modelId}
       `;
     }
+  }
+
+  // 归属表只增删差异行，避免每次重算整表重写。
+  for (const key of currentMembership) {
+    if (nextMembership.has(key)) continue;
+    const [modelId, billingGroupId] = key.split("\n") as [string, string];
+    await tx`DELETE FROM "modelBillingGroups" WHERE "modelId" = ${modelId} AND "billingGroupId" = ${billingGroupId}::uuid`;
+  }
+  for (const key of nextMembership) {
+    if (currentMembership.has(key)) continue;
+    const [modelId, billingGroupId] = key.split("\n") as [string, string];
+    await tx`INSERT INTO "modelBillingGroups" ("modelId", "billingGroupId") VALUES (${modelId}, ${billingGroupId}::uuid)`;
   }
 }
 
@@ -728,13 +723,13 @@ export async function readPricingSyncSummary(sqlOrTx: SsoDatabase["sql"]) {
                  )
                  AND EXISTS (
                    SELECT 1
-                   FROM "billingGroups" bg
+                   FROM "modelBillingGroups" mbg
+                   JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
                    JOIN "channels" c ON c."id" = bg."sourceChannelId"
                    JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
-                   WHERE bg."id" = mp."billingGroupId"
+                   WHERE mbg."modelId" = mp."modelId"
                      AND bg."sourceChannelId" IS NOT NULL
                      AND bg."upstreamGroupId" IS NOT NULL
-                     AND NOT (COALESCE(bg."conflictModelIds", '[]'::jsonb) ? mp."modelId")
                      AND bg."ratio" > 0 AND bg."ratio" <= 1000
                    AND bg."sealedApiKey" IS NOT NULL
                      AND bg."syncStatus" IN ('synced', 'stale')

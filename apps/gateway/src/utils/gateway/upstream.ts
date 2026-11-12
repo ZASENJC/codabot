@@ -1,7 +1,7 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { createSafeOutboundFetch, isPrivateOrReservedIp } from "@coda/identity/oidc";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
-import type { PriceRoutingSnapshot, PriceSnapshot, UsageTelemetry } from "@coda/billing";
+import { parseCodaModelRef, type PriceRoutingSnapshot, type PriceSnapshot, type UsageTelemetry } from "@coda/billing";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import { assertHttpsOrLoopbackOrigin } from "@coda/server-kit/net";
 import type { SealedGatewayTask } from "./schemas";
@@ -249,12 +249,20 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       });
     }
 
+    // 分组条目按预扣快照里的分组路由，发往上游前换回真实模型 ID；条目所选分组必须与快照一致。
+    const { modelId: upstreamModelId, billingGroupId: selectedGroupId } = parseCodaModelRef(input.modelId);
+    if (selectedGroupId && selectedGroupId !== routing.billingGroupId.toLowerCase()) {
+      throw Object.assign(new Error("渠道或分组配置已变化，请重新提交请求"), {
+        status: 409,
+        code: "channel_changed",
+        upstreamNotAccepted: true,
+      });
+    }
     const routeRows = await database.sql`
       SELECT mp."enabled" AS "modelEnabled",
              mp."pricingSyncStatus",
              mp."pricingSourceChannelId",
              mp."pricingSyncedAt",
-             mp."billingGroupId",
              mp."billingGroupReason",
              ps."sourceChannelId" AS "psSourceChannelId",
              ps."catalogSourceRevision"::text AS "psCatalogSourceRevision",
@@ -270,7 +278,6 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
              bg."credentialRevision"::text AS "credentialRevision",
              bg."bindingRevision"::text AS "bindingRevision",
              bg."syncStatus" AS "groupSyncStatus",
-             bg."conflictModelIds",
              c."id" AS "channelId",
              c."name" AS "channelName",
              c."baseUrl",
@@ -283,11 +290,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       JOIN "pricingSyncState" ps ON ps."id" = 1
       JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
       JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
-      JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+      JOIN "modelBillingGroups" mbg ON mbg."modelId" = mp."modelId" AND mbg."billingGroupId" = ${routing.billingGroupId}::uuid
+      JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
       JOIN "channels" c ON c."id" = bg."sourceChannelId"
       JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
-      WHERE mp."modelId" = ${input.modelId}
-        AND bg."id" = ${routing.billingGroupId}::uuid
+      WHERE mp."modelId" = ${upstreamModelId}
         AND c."id" = ${routing.sourceChannelId}::uuid
     ` as {
       modelEnabled: boolean;
@@ -309,7 +316,6 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       credentialRevision: string | null;
       bindingRevision: string | null;
       groupSyncStatus: string;
-      conflictModelIds: unknown;
       channelId: string;
       channelName: string;
       baseUrl: string;
@@ -351,9 +357,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       (route.catalogSyncStatus !== "synced" && route.catalogSyncStatus !== "stale") ||
       !route.lastSuccessAt ||
       !route.channelEnabled ||
-      (routing.baseUrl !== undefined && route.baseUrl !== routing.baseUrl) ||
-      !Array.isArray(route.conflictModelIds) ||
-      route.conflictModelIds.includes(input.modelId)
+      (routing.baseUrl !== undefined && route.baseUrl !== routing.baseUrl)
     ) {
       throw Object.assign(new Error("渠道或分组配置已变化，请重新提交请求"), {
         status: 409,
@@ -402,7 +406,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         sealedTask: sealed,
         nextCheckAt: new Date(Date.now() + Math.max(input.timeoutMs + 30_000, 150_000)),
         channelSnapshot: {
-          modelId: input.modelId,
+          modelId: upstreamModelId,
           baseUrl: route.baseUrl,
           billingGroupId: route.billingGroupId,
           sourceChannelId: route.sourceChannelId,
@@ -419,8 +423,12 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       ...(input.headersTimeoutMs !== undefined ? { headersTimeoutMs: input.headersTimeoutMs } : {}),
       ...(input.bodyIdleTimeoutMs !== undefined ? { bodyIdleTimeoutMs: input.bodyIdleTimeoutMs } : {}),
     });
+    const body = upstreamModelId !== input.modelId && input.body && typeof input.body === "object" && !Array.isArray(input.body)
+      && (input.body as Record<string, unknown>).model === input.modelId
+      ? { ...(input.body as Record<string, unknown>), model: upstreamModelId }
+      : input.body;
     const startedAt = performance.now();
-    const telemetry = buildDispatchTelemetry(input.path, input.body, originUrl.origin);
+    const telemetry = buildDispatchTelemetry(input.path, body, originUrl.origin);
     let response: Response;
     try {
       response = await fetchWithBreaker(breakerKey, () => safeFetch(`${originUrl.origin}${input.path}`, {
@@ -429,9 +437,9 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           Authorization: `Bearer ${apiKey}`,
           Accept: "application/json, text/event-stream",
           ...idempotencyHeaders,
-          ...(input.body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         },
-        ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(input.timeoutMs),
       }));
     } catch (error) {

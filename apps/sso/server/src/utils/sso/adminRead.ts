@@ -152,10 +152,10 @@ export function createAdminRead(ctx: AdminContext) {
           sql`
             SELECT bg."id", bg."label", bg."ratio",
                    bg."sourceChannelId", c."name" AS "channelName", bg."upstreamGroupId",
-                   bg."syncStatus", bg."syncError", bg."conflictModelIds",
+                   bg."syncStatus", bg."syncError",
                    bg."createdAt", bg."updatedAt",
                    cc."catalog",
-                   (SELECT COUNT(*)::int FROM "modelPrices" mp WHERE mp."billingGroupId" = bg."id") AS "assignedModelCount"
+                   (SELECT COUNT(*)::int FROM "modelBillingGroups" mbg WHERE mbg."billingGroupId" = bg."id") AS "assignedModelCount"
             FROM "billingGroups" bg
             LEFT JOIN "channels" c ON c."id" = bg."sourceChannelId"
             LEFT JOIN "channelCatalogs" cc ON cc."channelId" = bg."sourceChannelId"
@@ -169,7 +169,6 @@ export function createAdminRead(ctx: AdminContext) {
             upstreamGroupId: string | null;
             syncStatus: BillingGroupSyncStatus;
             syncError: string | null;
-            conflictModelIds: unknown;
             createdAt: Date;
             updatedAt: Date;
             catalog: SiteModelCatalog | null;
@@ -185,9 +184,6 @@ export function createAdminRead(ctx: AdminContext) {
             const catalogCount = row.catalog && row.upstreamGroupId
               ? getCatalogGroupModelIds(normalizeFullCatalog(row.catalog), row.upstreamGroupId).length
               : 0;
-            const conflictModelIds = Array.isArray(row.conflictModelIds)
-              ? row.conflictModelIds.filter((id): id is string => typeof id === "string")
-              : [];
             return {
               id: row.id.toLowerCase(),
               label: row.label,
@@ -198,7 +194,6 @@ export function createAdminRead(ctx: AdminContext) {
               modelCount: assignedCount > 0 ? assignedCount : catalogCount,
               syncStatus: row.syncStatus,
               syncError: row.syncError ?? null,
-              conflictModelIds,
               createdAt: row.createdAt.toISOString(),
               updatedAt: row.updatedAt.toISOString(),
             };
@@ -226,6 +221,12 @@ export function createAdminRead(ctx: AdminContext) {
                    mp."pricingInputPer1mText", mp."pricingOutputPer1mText", mp."pricingPerCallText", mp."pricingBillingExpr",
                    mp."pricingManualLocked",
                    mp."pricingSyncStatus", mp."pricingSyncReason", mp."pricingSyncedAt", mp."updatedAt",
+                   COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object('id', g."id", 'label', g."label", 'ratio', g."ratio") ORDER BY g."createdAt", g."id")
+                     FROM "modelBillingGroups" m
+                     JOIN "billingGroups" g ON g."id" = m."billingGroupId"
+                     WHERE m."modelId" = mp."modelId"
+                   ), '[]'::jsonb) AS "billingGroups",
                    (
                      mp."enabled" = true
                      AND mp."pricingSyncStatus" IN ('synced', 'stale')
@@ -238,26 +239,29 @@ export function createAdminRead(ctx: AdminContext) {
                      AND pcc."syncStatus" IN ('synced', 'stale')
                      AND ps."catalogSourceRevision" IS NOT NULL
                      AND ps."catalogSourceRevision" = pcc."sourceRevision"
-                     AND bg."id" IS NOT NULL
-                     AND bg."sourceChannelId" IS NOT NULL
-                     AND bg."upstreamGroupId" IS NOT NULL
-                     AND NOT (COALESCE(bg."conflictModelIds", '[]'::jsonb) ? mp."modelId")
-                     AND bg."ratio" > 0 AND bg."ratio" <= 1000
-                     AND bg."sealedApiKey" IS NOT NULL
-                     AND bg."syncStatus" IN ('synced', 'stale')
-                     AND bg."credentialRevision" IS NOT NULL
-                     AND bg."credentialRevision" = cc."sourceRevision"
-                     AND c."enabled" = true
-                     AND cc."lastSuccessAt" IS NOT NULL
-                     AND cc."syncStatus" IN ('synced', 'stale')
+                     AND EXISTS (
+                       SELECT 1
+                       FROM "modelBillingGroups" mbg
+                       JOIN "billingGroups" rbg ON rbg."id" = mbg."billingGroupId"
+                       JOIN "channels" c ON c."id" = rbg."sourceChannelId"
+                       JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+                       WHERE mbg."modelId" = mp."modelId"
+                         AND rbg."upstreamGroupId" IS NOT NULL
+                         AND rbg."ratio" > 0 AND rbg."ratio" <= 1000
+                         AND rbg."sealedApiKey" IS NOT NULL
+                         AND rbg."syncStatus" IN ('synced', 'stale')
+                         AND rbg."credentialRevision" IS NOT NULL
+                         AND rbg."credentialRevision" = cc."sourceRevision"
+                         AND c."enabled" = true
+                         AND cc."lastSuccessAt" IS NOT NULL
+                         AND cc."syncStatus" IN ('synced', 'stale')
+                     )
                    ) AS "canRoute"
             FROM "modelPrices" mp
             JOIN "pricingSyncState" ps ON ps."id" = 1
             LEFT JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
             LEFT JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
             LEFT JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
-            LEFT JOIN "channels" c ON c."id" = bg."sourceChannelId"
-            LEFT JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
             WHERE ps."sourceChannelId" IS NOT NULL
               AND mp."pricingSourceChannelId" = ps."sourceChannelId"
             ORDER BY mp."modelId" ASC
@@ -294,6 +298,7 @@ export function createAdminRead(ctx: AdminContext) {
             pricingSyncReason: string | null;
             pricingSyncedAt: Date | null;
             updatedAt: Date;
+            billingGroups: { id: string; label: string; ratio: number | null }[];
             canRoute: boolean;
           }[]>,
           sql`
@@ -327,6 +332,12 @@ export function createAdminRead(ctx: AdminContext) {
               billingGroupLabel: r.billingGroupLabel ?? null,
               billingGroupRatio: r.billingGroupRatio !== null && r.billingGroupRatio !== undefined ? Number(r.billingGroupRatio) : null,
               billingGroupReason: r.billingGroupReason ?? null,
+              // 所属全部本地分组（首项为主分组），按分组筛选时任一命中即可。
+              billingGroups: (Array.isArray(r.billingGroups) ? r.billingGroups : []).map(g => ({
+                id: g.id.toLowerCase(),
+                label: g.label,
+                ratio: g.ratio === null || g.ratio === undefined ? null : Number(g.ratio),
+              })),
               pricingGroupRatio: r.pricingGroupRatio !== null && r.pricingGroupRatio !== undefined ? Number(r.pricingGroupRatio) : 1,
               pricingModelRatio: r.pricingModelRatio !== null && r.pricingModelRatio !== undefined ? Number(r.pricingModelRatio) : null,
               pricingCompletionRatio: r.pricingCompletionRatio !== null && r.pricingCompletionRatio !== undefined ? Number(r.pricingCompletionRatio) : null,

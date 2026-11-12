@@ -12,7 +12,7 @@ import type {
   SiteModelPricing,
   TenantId,
 } from "@coda/identity/types";
-import { formatQuotaToPoints, resolveCodaPromoRatio, scaleExactDecimalRate, type CodaPromoRule } from "@coda/billing";
+import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaPromoRatio, scaleExactDecimalRate, type CodaPromoRule } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
 import { createSiteGroups, hideSiteGroups } from "./siteGroups";
@@ -236,18 +236,19 @@ export function createSessionAccess({
                  mp."pricingCategory", mp."pricingModelRatio", mp."pricingModelPrice", mp."pricingBillingExpr",
                  mp."pricingInputPer1mText", mp."pricingOutputPer1mText", mp."pricingPerCallText",
                  mp."pricingPointsPerUsd"::text AS "pricingPointsPerUsd", mp."pricingSyncStatus",
+                 (bg."id" = mp."billingGroupId") AS "isPrimaryGroup",
                  bg."id" AS "billingGroupId", bg."label" AS "billingGroupLabel", bg."ratio" AS "billingGroupRatio",
                  bg."sourceChannelId", bg."upstreamGroupId", bg."sealedApiKey",
                  bg."credentialRevision"::text AS "credentialRevision",
                  bg."bindingRevision"::text AS "bindingRevision",
                  bg."syncStatus" AS "groupSyncStatus",
-                 bg."conflictModelIds",
                  cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt"
           FROM "modelPrices" mp
           JOIN "pricingSyncState" ps ON ps."id" = 1
           JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
           JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
-          JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+          JOIN "modelBillingGroups" mbg ON mbg."modelId" = mp."modelId"
+          JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
           JOIN "channels" c ON c."id" = bg."sourceChannelId"
           JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
           WHERE mp."enabled" = true
@@ -267,15 +268,13 @@ export function createSessionAccess({
             AND bg."sealedApiKey" IS NOT NULL
             AND length(bg."sealedApiKey") > 0
             AND bg."syncStatus" IN ('synced', 'stale')
-            AND jsonb_typeof(bg."conflictModelIds") = 'array'
-            AND NOT (bg."conflictModelIds" ? mp."modelId")
             AND bg."credentialRevision" IS NOT NULL
             AND bg."credentialRevision" = cc."sourceRevision"
             AND bg."bindingRevision" >= 1
             AND cc."lastSuccessAt" IS NOT NULL
             AND cc."syncStatus" IN ('synced', 'stale')
             AND c."enabled" = true
-          ORDER BY mp."modelId" ASC
+          ORDER BY mp."modelId" ASC, (bg."id" = mp."billingGroupId") DESC, bg."createdAt" ASC, bg."id" ASC
         ` as Promise<{
           modelId: string;
           label: string;
@@ -292,6 +291,7 @@ export function createSessionAccess({
           pricingPerCallText: string | null;
           pricingPointsPerUsd: string | null;
           pricingSyncStatus: string;
+          isPrimaryGroup: boolean;
           billingGroupId: string;
           billingGroupLabel: string;
           billingGroupRatio: number | null;
@@ -301,7 +301,6 @@ export function createSessionAccess({
           credentialRevision: string;
           bindingRevision: string;
           groupSyncStatus: string;
-          conflictModelIds: unknown;
           catalogRevision: string;
           catalogSyncStatus: string;
           lastSuccessAt: Date | null;
@@ -336,9 +335,8 @@ export function createSessionAccess({
       const now = new Date();
       const validGroupCache = new Map<string, boolean>();
       const routableRows = priceRows.filter(row => {
-        if (!Array.isArray(row.conflictModelIds) || row.conflictModelIds.includes(row.modelId)) {
-          return false;
-        }
+        // `<ID>@<UUID>` 一律按分组条目解析（计费与网关同一规则）：真实模型 ID 本身是这种形式的不列，避免请求歧义。
+        if (parseCodaModelRef(row.modelId).billingGroupId) return false;
         const ratio = Number(row.billingGroupRatio);
         const effectiveRatioText = resolveCodaPromoRatio(ratio, row.modelId, promo, now).ratioText;
         if (!row.pricingPointsPerUsd) return false;
@@ -387,7 +385,11 @@ export function createSessionAccess({
       const protocolByMediaType = {
         text: "openaiChatCompletions", image: "openaiImages", video: "newApiVideoAsync", audio: "openaiSpeech", music: "newApiMusicAsync",
       } as const;
+      // 主分组条目沿用模型 ID，其他分组条目为 `<模型 ID>@<分组 UUID>` 并登记真实模型 ID；列表按分组名称聚合，名称同真实模型。
+      const entryIdOf = (row: (typeof routableRows)[number]) =>
+        row.isPrimaryGroup ? row.modelId : codaGroupModelId(row.modelId, row.billingGroupId);
       const modelMetadata: Record<string, SiteModelMetadata> = Object.fromEntries(routableRows.map(row => {
+        const entryId = entryIdOf(row);
         const { specPricing: _specPricing, supportedProtocols: rawProtocols, ...publicSpecs } = row.specs;
         const supportedProtocols = row.mediaType === "text" && Array.isArray(rawProtocols)
           ? (["openai-completions", "openai-responses"] as const).filter((item): item is OpenAiWireProtocol => rawProtocols.includes(item))
@@ -403,23 +405,25 @@ export function createSessionAccess({
         const effectiveRatio = row.billingGroupRatio !== null && row.billingGroupRatio !== undefined
           ? resolveCodaPromoRatio(Number(row.billingGroupRatio), row.modelId, promo, now).ratio
           : null;
-        return [row.modelId, {
+        const music = row.mediaType === "music"
+          ? declaredMusic
+            ? { ...declaredMusic, sources: { ...declaredMusic.sources, upload: false, work: false } }
+            : getDirectMusicCapabilities(row.modelId)
+          : undefined;
+        return [entryId, {
           // 客户端按 category 聚合列表；Coda 的展示分类与计费分组使用同一本地名称。
           category: row.billingGroupLabel,
           group: row.billingGroupLabel,
           groups: [row.billingGroupLabel],
+          ...(entryId !== row.modelId ? { upstreamModelId: row.modelId } : {}),
           ...(supportedProtocols.length ? { supportedProtocols } : {}),
           pricing: codaPricing({ ...row, billingGroupRatio: effectiveRatio }),
           modelSpec: {
             ...defaults,
             ...publicSpecs,
             ...(row.mediaType === "text" ? { maxOutputTokens: row.defaultMaxTokens } : {}),
-            ...(row.mediaType === "music" ? {
-              music: declaredMusic
-                ? { ...declaredMusic, sources: { ...declaredMusic.sources, upload: false, work: false } }
-                : getDirectMusicCapabilities(row.modelId),
-            } : {}),
-            id: row.modelId,
+            ...(music ? { music: entryId !== row.modelId ? { ...music, modelId: entryId } : music } : {}),
+            id: entryId,
             label: row.label === row.modelId && compatLabel ? compatLabel : row.label,
             type,
             protocol,
@@ -431,7 +435,7 @@ export function createSessionAccess({
       return {
         status: active ? "active" : "disabled",
         plan: { code: "codaPoints", name: "Coda Bot 积分账户" },
-        modelIds: routableRows.map(row => row.modelId),
+        modelIds: routableRows.map(entryIdOf),
         modelMetadata,
         quota: { unit: "积分", remaining: formatQuotaToPoints(balance), resetAt: null },
         manageUrl: `${sites.ssoOrigin}/sso/`,

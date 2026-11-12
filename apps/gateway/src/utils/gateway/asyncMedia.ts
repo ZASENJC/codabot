@@ -2,6 +2,7 @@ import type { Request, Response as ExpressResponse } from "express";
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import { assertCompatVideoRequest, findVideoChannelAdapter, modelCatalogEntrySchema, resolveUpstreamCompatModel } from "@coda/providers/compat";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
+import { parseCodaModelRef } from "@coda/billing";
 import { asyncMediaBodySchema, requestedMediaOf, type SealedGatewayTask } from "./schemas";
 import { computeRequestHash, normalizeRequestId, parseBodyOrThrow, readUpstreamRejection, upstreamResponseError } from "./helpers";
 import type { GatewayContext } from "./context";
@@ -29,8 +30,9 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
     let resolvedSiteTarget: Awaited<ReturnType<typeof resolveSiteTarget>> | undefined;
     if (mediaType === "video") {
       // 站点分组条目（ID 含 @）先取实时权益，按真实模型查视频渠道适配器；其他模型保持原流程。
+      // Coda 分组条目（`<模型 ID>@<分组 UUID>`）同样按真实模型查适配器与兼容目录。
       if (claims.tenant !== "coda" && modelId.includes("@")) resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
-      const upstreamModelId = resolvedSiteTarget?.upstreamModelId ?? modelId;
+      const upstreamModelId = resolvedSiteTarget?.upstreamModelId ?? (claims.tenant === "coda" ? parseCodaModelRef(modelId).modelId : modelId);
       const adapter = findVideoChannelAdapter(upstreamModelId);
       if (adapter) {
         const request = adapter.assertUpstreamBody({ ...body, model: upstreamModelId });
@@ -39,7 +41,7 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
           const price = await billing.getModelPrice(modelId);
           if (!price || price.mediaType !== "video") throw Object.assign(new Error("当前视频模型未开放或未配置价格"), { status: 403 });
           const { specPricing: _pricing, supportedProtocols: _protocols, ...specs } = price.specs;
-          declared = { ...resolveUpstreamCompatModel(modelId), ...specs, id: modelId, type: "video", protocol: "newApiVideoAsync" };
+          declared = { ...resolveUpstreamCompatModel(upstreamModelId), ...specs, id: modelId, type: "video", protocol: "newApiVideoAsync" };
         } else {
           resolvedSiteTarget ??= await resolveSiteTarget(claims, modelId);
           declared = resolvedSiteTarget.modelMetadata?.modelSpec;

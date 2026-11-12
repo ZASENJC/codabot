@@ -128,6 +128,8 @@ export type SsoAdminModelItem = {
   billingGroupLabel: string | null;
   billingGroupRatio: number | null;
   billingGroupReason: string | null;
+  // 模型所属的全部本地分组，首项为主分组（billingGroupId）。
+  billingGroups?: { id: string; label: string; ratio: number | null }[];
   pricingGroupRatio: number | null;
   pricingModelRatio: number | null;
   pricingCompletionRatio: number | null;

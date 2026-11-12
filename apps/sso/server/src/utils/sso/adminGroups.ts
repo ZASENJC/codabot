@@ -14,7 +14,8 @@ import type { AdminPricingSync } from "@/utils/sso/adminPricingSync";
 import type { SsoDatabase } from "@/utils/sso/database";
 
 // 分组定价管理：每个本地分组固定独立 UUID、名称、本地 ratio，单选上游渠道与上游分组；
-// 严格校验与其他分组模型集合无交集（冲突返回 409，禁止抢占），仅换绑递增 bindingRevision，源变更立即清除旧组凭据并在事务外通过 CAS 签发持久分组密钥。
+// 除分组名称不能重复（不区分大小写，重复返回 409）外不限制模型重叠，同一模型可由多个分组提供、各走自己的上游与倍率。
+// 仅换绑递增 bindingRevision，源变更立即清除旧组凭据并在事务外通过 CAS 签发持久分组密钥。
 export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSync) {
   const { sql } = ctx;
 
@@ -24,10 +25,10 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       SELECT bg."id", bg."label", bg."ratio", bg."sourceChannelId",
              c."name" AS "channelName", bg."upstreamGroupId",
              bg."bindingRevision"::text AS "bindingRevision",
-             bg."syncStatus", bg."syncError", bg."conflictModelIds",
+             bg."syncStatus", bg."syncError",
              bg."createdAt", bg."updatedAt",
              cc."catalog",
-             (SELECT COUNT(*)::int FROM "modelPrices" mp WHERE mp."billingGroupId" = bg."id") AS "assignedModelCount"
+             (SELECT COUNT(*)::int FROM "modelBillingGroups" mbg WHERE mbg."billingGroupId" = bg."id") AS "assignedModelCount"
       FROM "billingGroups" bg
       LEFT JOIN "channels" c ON c."id" = bg."sourceChannelId"
       LEFT JOIN "channelCatalogs" cc ON cc."channelId" = bg."sourceChannelId"
@@ -42,7 +43,6 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       bindingRevision: string;
       syncStatus: BillingGroupSyncStatus;
       syncError: string | null;
-      conflictModelIds: unknown;
       createdAt: Date;
       updatedAt: Date;
       catalog: SiteModelCatalog | null;
@@ -54,9 +54,6 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
     const catalogCount = row.catalog && row.upstreamGroupId
       ? getCatalogGroupModelIds(normalizeFullCatalog(row.catalog), row.upstreamGroupId).length
       : 0;
-    const conflictModelIds = Array.isArray(row.conflictModelIds)
-      ? row.conflictModelIds.filter((id): id is string => typeof id === "string")
-      : [];
     return {
       id: row.id.toLowerCase(),
       label: row.label,
@@ -67,7 +64,6 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       modelCount: assignedCount > 0 ? assignedCount : catalogCount,
       syncStatus: row.syncStatus,
       syncError: row.syncError ?? null,
-      conflictModelIds,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
@@ -194,36 +190,12 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
     }
 
     const targetModels = getCatalogGroupModelIds(normalizedTargetCatalog, upstreamGroupId);
-    const targetModelSet = new Set(targetModels);
 
-    for (const other of allBillingGroups) {
-      const otherId = other.id.toLowerCase();
-      if (otherId === groupId) continue;
-      const otherChannelId = other.sourceChannelId?.toLowerCase() ?? null;
-      const otherUpstreamGroupId = other.upstreamGroupId?.trim() ?? null;
-      if (!otherChannelId || !otherUpstreamGroupId) continue;
-
-      if (otherChannelId === sourceChannelId && otherUpstreamGroupId === upstreamGroupId) {
-        throw Object.assign(
-          new Error(`分组「${other.label}」已绑定该渠道的上游分组 "${upstreamGroupId}"，禁止抢占或重复绑定`),
-          { status: 409, code: "billing_group_conflict" },
-        );
-      }
-
-      const otherCatRow = catalogMap.get(otherChannelId);
-      if (!otherCatRow?.catalog) continue;
-      const otherCatalog = normalizeFullCatalog(otherCatRow.catalog);
-      const otherModels = getCatalogGroupModelIds(otherCatalog, otherUpstreamGroupId);
-      const sharedModels = otherModels.filter(m => targetModelSet.has(m));
-      if (sharedModels.length > 0) {
-        const preview = sharedModels.length <= 3
-          ? sharedModels.join("、")
-          : `${sharedModels.slice(0, 3).join("、")} 等 ${sharedModels.length} 个模型`;
-        throw Object.assign(
-          new Error(`与分组「${other.label}」存在重叠模型（${preview}），每个模型只能归属唯一分组`),
-          { status: 409, code: "billing_group_model_conflict" },
-        );
-      }
+    // 全部分组已在上方 FOR UPDATE 锁定，名称查重与写入处于同一事务，不会并发写出同名分组。
+    const labelKey = input.label.toLowerCase();
+    const sameLabel = allBillingGroups.find(g => g.id.toLowerCase() !== groupId && g.label.trim().toLowerCase() === labelKey);
+    if (sameLabel) {
+      throw Object.assign(new Error(`分组名称「${sameLabel.label}」已存在，请换一个名称`), { status: 409, code: "billing_group_label_conflict" });
     }
 
     const sourceChanged =
@@ -339,7 +311,6 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
       modelCount: targetModels.length,
       syncStatus: (hasValidKey ? (targetCatalogRow.syncStatus === "stale" ? "stale" : "synced") : "idle") as BillingGroupSyncStatus,
       syncError: hasValidKey ? null : "正在签发分组访问密钥",
-      conflictModelIds: [] as string[],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };

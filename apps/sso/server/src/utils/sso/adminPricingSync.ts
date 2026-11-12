@@ -451,13 +451,13 @@ export function createAdminPricingSync(ctx: AdminContext) {
                  )
                  AND EXISTS (
                    SELECT 1
-                   FROM "billingGroups" bg
+                   FROM "modelBillingGroups" mbg
+                   JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
                    JOIN "channels" c ON c."id" = bg."sourceChannelId"
                    JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
-                   WHERE bg."id" = mp."billingGroupId"
+                   WHERE mbg."modelId" = mp."modelId"
                      AND bg."sourceChannelId" IS NOT NULL
                      AND bg."upstreamGroupId" IS NOT NULL
-                     AND NOT (COALESCE(bg."conflictModelIds", '[]'::jsonb) ? mp."modelId")
                      AND bg."ratio" > 0 AND bg."ratio" <= 1000
                      AND bg."sealedApiKey" IS NOT NULL
                      AND bg."syncStatus" IN ('synced', 'stale')
@@ -467,22 +467,17 @@ export function createAdminPricingSync(ctx: AdminContext) {
                      AND cc."lastSuccessAt" IS NOT NULL
                      AND cc."syncStatus" IN ('synced', 'stale')
                  )
-             )::int AS "routable",
-             COUNT(*) FILTER (
-               WHERE mp."billingGroupId" IS NULL
-                 AND mp."billingGroupReason" LIKE '分组冲突%'
-             )::int AS "conflicted"
+             )::int AS "routable"
       FROM "modelPrices" mp
       WHERE mp."pricingSyncStatus" IN ('synced', 'stale')
         AND mp."pricingSourceChannelId" = ${sourceChannelId}::uuid
         AND mp."pricingSyncedAt" IS NOT NULL
         AND mp."billingMode" IN ('tokens', 'perCall')
-    ` as { listed: number; routable: number; conflicted: number }[];
+    ` as { listed: number; routable: number }[];
     const routableCount = Number(summaryCounts[0]?.routable ?? 0);
     const unroutedCount = Math.max(0, syncedCount - routableCount);
-    const conflictedCount = Number(summaryCounts[0]?.conflicted ?? 0);
 
-    // 基础价同步状态只描述价格；分组冲突和可路由数量由管理读取接口实时返回。
+    // 基础价同步状态只描述价格；分组归属和可路由数量由管理读取接口实时返回。
     const nextStatus = isCatalogStale
       ? "failed"
       : (unsupportedCount > 0 || missingCount > 0 ? "partial" : "succeeded");
@@ -532,7 +527,6 @@ export function createAdminPricingSync(ctx: AdminContext) {
           changedPriceCount,
           unsupportedCount,
           missingCount,
-          conflictedCount,
           pointsPerUsd: state.pointsPerUsd,
         },
         ip: options.ip ?? "unknown",

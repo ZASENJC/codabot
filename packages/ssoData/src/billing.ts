@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TenantId } from "@coda/identity/oidc";
 import {
   calculatePointsFromSnapshot, formatQuotaToPoints, isValidCallCount, isValidDurationSeconds, isValidTokenCount,
-  resolveCodaPromoRatio, safeTokenCount, scaleExactDecimalRate, type CodaPromoRule, type ExactPricingSnapshot,
+  parseCodaModelRef, resolveCodaPromoRatio, safeTokenCount, scaleExactDecimalRate, type CodaPromoRule, type ExactPricingSnapshot,
   type ModelPriceRecord, type PriceRoutingSnapshot, type PriceSnapshot, type PublicUsageView, type RequestedMedia,
   type SettleRequestInput, type UnknownUsageDecision, type UsageRecord, type UsageTelemetry,
 } from "@coda/billing";
@@ -99,7 +99,8 @@ export function createSsoBilling(database: SsoDatabase) {
     credentialRevision: string | null;
     bindingRevision: string | null;
     groupSyncStatus: string;
-    conflictModelIds: unknown;
+    // 当前模型是否属于该分组（modelBillingGroups）；用户可选非主分组，不能只比对 modelPrices.billingGroupId。
+    isMember: boolean;
     baseUrl: string;
     downloadOrigins: string[];
     channelEnabled: boolean;
@@ -176,8 +177,7 @@ export function createSsoBilling(database: SsoDatabase) {
     const bindingRevNum = Number(route.bindingRevision);
     if (
       base.billingGroupReason ||
-      !base.billingGroupId ||
-      base.billingGroupId.toLowerCase() !== groupId ||
+      !route.isMember ||
       !Number.isFinite(baseGroupRatio) ||
       baseGroupRatio <= 0 ||
       baseGroupRatio > 1000 ||
@@ -192,9 +192,7 @@ export function createSsoBilling(database: SsoDatabase) {
       (route.groupSyncStatus !== "synced" && route.groupSyncStatus !== "stale") ||
       (route.catalogSyncStatus !== "synced" && route.catalogSyncStatus !== "stale") ||
       !route.lastSuccessAt ||
-      !route.channelEnabled ||
-      !Array.isArray(route.conflictModelIds) ||
-      route.conflictModelIds.includes(base.modelId)
+      !route.channelEnabled
     ) {
       return { ok: false, reason: "route_unavailable" };
     }
@@ -306,6 +304,8 @@ export function createSsoBilling(database: SsoDatabase) {
   }
 
   // 统一锁序：pricingSyncState(id=1) -> channels(id ASC) -> channelCatalogs(channelId ASC) -> billingGroups(id ASC) -> modelPrices(modelId ASC)
+  // modelBillingGroups 只由持有 ssoAdmin:write 独占锁的重算写入，调用方持共享锁读取即可，不逐行加锁。
+  // 未指定分组时走主分组（modelPrices.billingGroupId），指定分组时必须是该模型的所属分组之一。
   async function lockModelAndRoutesInTx(
     tx: SsoDatabase["sql"],
     modelId: string,
@@ -317,17 +317,18 @@ export function createSsoBilling(database: SsoDatabase) {
     promo: CodaPromoRule | null;
     concurrentChanged: boolean;
   }> {
+    const expectedGroupId = expected?.billingGroupId?.toLowerCase() ?? null;
     const preRows = await tx`
       SELECT ps."sourceChannelId" AS "priceChannelId",
              mp."billingGroupId",
              bg."sourceChannelId" AS "routeChannelId"
       FROM "pricingSyncState" ps
       LEFT JOIN "modelPrices" mp ON mp."modelId" = ${modelId}
-      LEFT JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+      LEFT JOIN "billingGroups" bg ON bg."id" = COALESCE(${expectedGroupId}::uuid, mp."billingGroupId")
       WHERE ps."id" = 1
     ` as { priceChannelId: string | null; billingGroupId: string | null; routeChannelId: string | null }[];
     const pre = preRows[0];
-    const targetGroupId = (expected?.billingGroupId ?? pre?.billingGroupId)?.toLowerCase() ?? null;
+    const targetGroupId = expectedGroupId ?? pre?.billingGroupId?.toLowerCase() ?? null;
     const candidateChannels = [...new Set(
       [pre?.priceChannelId, pre?.routeChannelId, expected?.routeChannelId]
         .filter((id): id is string => typeof id === "string" && id.length > 0)
@@ -378,14 +379,13 @@ export function createSsoBilling(database: SsoDatabase) {
       credentialRevision: string | null;
       bindingRevision: string | null;
       syncStatus: string;
-      conflictModelIds: unknown;
     };
     let lockedGroup: LockedGroup | undefined;
     if (targetGroupId) {
       const bgRows = await tx`
         SELECT "id", "label", "ratio", "sourceChannelId", "upstreamGroupId", "sealedApiKey",
                "credentialRevision"::text AS "credentialRevision", "bindingRevision"::text AS "bindingRevision",
-               "syncStatus", "conflictModelIds"
+               "syncStatus"
         FROM "billingGroups"
         WHERE "id" = ${targetGroupId}::uuid
         FOR SHARE
@@ -406,13 +406,20 @@ export function createSsoBilling(database: SsoDatabase) {
       FOR SHARE
     ` as RawModelPriceRow[];
     const basePrice = mpRows[0];
+    const memberRows = basePrice && targetGroupId
+      ? await tx`
+          SELECT 1 FROM "modelBillingGroups"
+          WHERE "modelId" = ${modelId} AND "billingGroupId" = ${targetGroupId}::uuid
+        ` as unknown[]
+      : [];
 
     const lockedPriceChannelId = ps?.sourceChannelId?.toLowerCase() ?? null;
-    const lockedGroupId = basePrice?.billingGroupId?.toLowerCase() ?? null;
+    const lockedPrimaryGroupId = basePrice?.billingGroupId?.toLowerCase() ?? null;
     const lockedRouteChannelId = lockedGroup?.sourceChannelId?.toLowerCase() ?? null;
     const concurrentChanged = Boolean(
       (lockedPriceChannelId && !candidateChannels.includes(lockedPriceChannelId)) ||
-      (lockedGroupId && lockedGroupId !== targetGroupId) ||
+      // 未指定分组时按主分组路由，主分组在预读与加锁之间变化须重新提交；指定分组由归属核对兜底。
+      (!expectedGroupId && lockedPrimaryGroupId && lockedPrimaryGroupId !== targetGroupId) ||
       (lockedRouteChannelId && !candidateChannels.includes(lockedRouteChannelId)),
     );
 
@@ -442,7 +449,7 @@ export function createSsoBilling(database: SsoDatabase) {
           credentialRevision: lockedGroup.credentialRevision,
           bindingRevision: lockedGroup.bindingRevision,
           groupSyncStatus: lockedGroup.syncStatus,
-          conflictModelIds: lockedGroup.conflictModelIds,
+          isMember: memberRows.length > 0,
           baseUrl: routeChannel.baseUrl,
           downloadOrigins: routeChannel.downloadOrigins ?? [],
           channelEnabled: routeChannel.enabled,
@@ -457,7 +464,9 @@ export function createSsoBilling(database: SsoDatabase) {
     return { basePrice, pricingSource, route, promo, concurrentChanged };
   }
 
-  async function getModelPrice(modelId: string): Promise<ModelPriceRecord | undefined> {
+  // modelRef 可为分组条目 ID（`<模型 ID>@<分组 UUID>`），未带分组时按主分组读取。
+  async function getModelPrice(modelRef: string): Promise<ModelPriceRecord | undefined> {
+    const { modelId, billingGroupId: selectedGroupId } = parseCodaModelRef(modelRef);
     const [rows, promo] = await Promise.all([
       sql`
         SELECT mp."modelId", mp."label", mp."mediaType", mp."billingMode", mp."inputPointsPer1m", mp."outputPointsPer1m",
@@ -466,7 +475,7 @@ export function createSsoBilling(database: SsoDatabase) {
                mp."pricingPointsPerUsd"::text AS "pricingPointsPerUsd", mp."pricingGroup", mp."pricingGroupRatio",
                mp."pricingModelRatio", mp."pricingCompletionRatio", mp."pricingModelPrice",
                mp."pricingInputPer1mText", mp."pricingOutputPer1mText", mp."pricingPerCallText", mp."pricingBillingExpr",
-               mp."pricingSyncStatus", mp."pricingSyncReason", mp."billingGroupId", mp."billingGroupReason",
+               mp."pricingSyncStatus", mp."pricingSyncReason", bg."id" AS "billingGroupId", mp."billingGroupReason",
                ps."sourceChannelId" AS "psSourceChannelId",
                ps."catalogSourceRevision"::text AS "psCatalogSourceRevision",
                pc."enabled" AS "priceChannelEnabled",
@@ -478,14 +487,16 @@ export function createSsoBilling(database: SsoDatabase) {
                bg."credentialRevision"::text AS "credentialRevision",
                bg."bindingRevision"::text AS "bindingRevision",
                bg."syncStatus" AS "groupSyncStatus",
-               bg."conflictModelIds",
+               true AS "isMember",
                c."baseUrl", c."downloadOrigins", c."enabled" AS "channelEnabled",
                cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt"
         FROM "modelPrices" mp
         JOIN "pricingSyncState" ps ON ps."id" = 1
         JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
         JOIN "channelCatalogs" pcc ON pcc."channelId" = pc."id"
-        JOIN "billingGroups" bg ON bg."id" = mp."billingGroupId"
+        JOIN "modelBillingGroups" mbg ON mbg."modelId" = mp."modelId"
+          AND mbg."billingGroupId" = COALESCE(${selectedGroupId}::uuid, mp."billingGroupId")
+        JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
         JOIN "channels" c ON c."id" = bg."sourceChannelId"
         JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
         WHERE mp."modelId" = ${modelId}
@@ -619,7 +630,13 @@ export function createSsoBilling(database: SsoDatabase) {
         assertSameRequestFingerprint(existingUsage[0], input);
         return { kind: "duplicate" as const, usage: existingUsage[0] };
       }
-      const { basePrice: lockedBase, pricingSource, route, promo, concurrentChanged } = await lockModelAndRoutesInTx(tx, input.modelId);
+      // 分组条目 ID 解析为真实模型 + 所选分组；usage/holds 仍记录请求的条目 ID，快照 modelId 为真实模型。
+      const modelRef = parseCodaModelRef(input.modelId);
+      const { basePrice: lockedBase, pricingSource, route, promo, concurrentChanged } = await lockModelAndRoutesInTx(
+        tx,
+        modelRef.modelId,
+        modelRef.billingGroupId ? { billingGroupId: modelRef.billingGroupId } : undefined,
+      );
       if (concurrentChanged) {
         throw Object.assign(new Error("模型定价或分组配置已变化，请重新提交请求"), { status: 409, code: "channel_changed" });
       }
@@ -1066,7 +1083,7 @@ export function createSsoBilling(database: SsoDatabase) {
           throw Object.assign(new Error("渠道或分组配置已变化，请重新提交请求"), { status: 409, code: "channel_changed", upstreamNotAccepted: true });
         }
         const expectedChannelId = (snapshot.sourceChannelId ?? input.channelId).toLowerCase();
-        const { basePrice, pricingSource, route, concurrentChanged } = await lockModelAndRoutesInTx(tx, snapshot.modelId, {
+        const { basePrice, pricingSource, route, concurrentChanged } = await lockModelAndRoutesInTx(tx, parseCodaModelRef(snapshot.modelId).modelId, {
           billingGroupId: snapshot.billingGroupId,
           routeChannelId: expectedChannelId,
         });
