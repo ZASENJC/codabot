@@ -1,4 +1,4 @@
-FROM oven/bun:1.3.14 AS builder
+FROM oven/bun:1.4.4 AS builder
 
 WORKDIR /app
 
@@ -26,7 +26,7 @@ RUN bun install --frozen-lockfile \
     && bun run build:musicAudio \
     && bun apps/desktop/server/scripts/buildStandalone.ts
 
-FROM oven/bun:1.3.14 AS runtime
+FROM oven/bun:1.4.4 AS runtime
 
 ARG WITH_DESKTOP=0
 

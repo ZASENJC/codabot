@@ -132,7 +132,7 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 | 工具 | 版本或位置 |
 | --- | --- |
 | Git | 2.55，`C:\Program Files\Git\cmd` |
-| Bun | 1.3.14，`C:\bun\bin` |
+| Bun | 1.4.4（2026-11-12 由 1.3.14 升级），`C:\bun\bin` |
 | NSIS | 3.12，`C:\Program Files (x86)\NSIS` |
 | Rust | stable MSVC + `wasm32-unknown-unknown`，`%USERPROFILE%\.cargo\bin` |
 | wasm-bindgen-cli | 0.2.105 |
