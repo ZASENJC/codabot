@@ -271,8 +271,20 @@ async function sendPrompt(prompt: string) {
 }
 
 function submitMessage() {
+  if (runLocalCommand()) return;
   if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage();
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
+}
+
+// 作用域提供的本地口令在页面里直接处理，不发给模型（回复进行中也不追加）；编辑消息、单独传话、带附件或提及时照常发送。
+// 在发送手势内同步调用，口令处理里可以直接启动音频等需要用户手势的能力。
+function runLocalCommand() {
+  const instance = input.value;
+  if (!scope.command || !instance || editingId.value !== undefined || directTarget.value) return false;
+  const draft = instance.getDraft();
+  if (draft.attachments.length || draft.mentionedIds.length || !scope.command(draft.prompt.trim())) return false;
+  void instance.clearDraft();
+  return true;
 }
 
 async function copyMessage(content: string) {

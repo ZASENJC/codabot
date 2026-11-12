@@ -85,6 +85,7 @@ provide(agentScopeKey, {
   directory: () => parentScope.directory(),
   workspace: () => bot.workspace,
   storeId: () => bot.storeId,
+  command: prompt => parentScope.command?.(prompt) ?? false,
 });
 const scope = parentScope;
 const session = ref<AgentConversation>();

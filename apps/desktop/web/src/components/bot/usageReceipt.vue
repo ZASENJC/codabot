@@ -109,7 +109,8 @@ const titleId = useId();
   }
 
   .receiptScroll {
-    max-height: min(720px, calc(var(--appHeight) - var(--windowInsetTop) - 160px));
+    // 可视高度给下方留出 --receiptReserve（打印口里留给打印口，居中时留给分享按钮与说明），内容多时在纸里滚动。
+    max-height: min(720px, calc(var(--appHeight) - var(--windowInsetTop) - var(--receiptReserve, 160px)));
     padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace16);
     overflow-y: auto;
     outline: none;
