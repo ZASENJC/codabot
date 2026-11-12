@@ -50,6 +50,7 @@
         :contextWindow="contextWindow"
         :placeholder="placeholder"
         :directName="directTarget?.name"
+        :inputHistory="inputHistory"
         @submit="submitMessage"
         @stop="stopMessage"
         @clearDirect="directTarget = undefined"
@@ -104,6 +105,12 @@ const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const list = ref<InstanceType<typeof messageList>>();
 const input = ref<InstanceType<typeof messageInput>>();
+// 输入框上下方向键翻看的历史：本会话主人亲自发送的文字消息，相邻重复只留一条。
+const inputHistory = computed(() => messages.value.reduce<string[]>((list, item) => {
+  const text = item.role === "user" && !item.relay && !item.report ? item.content.trim() : "";
+  if (text && list[list.length - 1] !== text) list.push(text);
+  return list;
+}, []));
 const root = ref<HTMLDivElement>();
 function pauseAllMedia() {
   if (!root.value) return;
