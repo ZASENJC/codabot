@@ -10,5 +10,5 @@ const schema = z.strictObject({ siteId: z.enum(["coda", "siteA", "siteB"]).optio
 export default Router().get("/", validateFields(schema.shape, "query"), async (req, res) => {
   u.desktopAccount.guard(req);
   const siteId = u.mobileLink.isMobileLinkRequest(req) || u.mobileLink.isCloudRelayRequest(req) ? undefined : schema.parse(req.query).siteId;
-  res.set("Cache-Control", "no-store").json(success(await listDesktopMediaModels(siteId)));
+  res.set("Cache-Control", "no-store").json(success(await listDesktopMediaModels(siteId, undefined, true)));
 });
