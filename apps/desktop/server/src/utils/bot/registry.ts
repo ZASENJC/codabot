@@ -149,7 +149,7 @@ export function removeBotTimer(home: string, file: string, id: string) {
 
 const exclusivePluginSet = new Set<string>(exclusiveBotToolPlugins);
 
-// 单会话独占插件（qqOnebot / qqOfficial）：绑定到指定 Coda 会话时，自动从其他所有 Coda 会话解绑，保证全局唯一绑定一个会话。
+// 单会话独占插件（qqOfficial）：绑定到指定 Coda 会话时，自动从其他所有 Coda 会话解绑，保证全局唯一绑定一个会话。
 export function releaseExclusivePluginsFromOthers(registry: BotRegistry, ownerFile: string, tools: readonly string[]) {
   const claimed = tools.filter(name => exclusivePluginSet.has(name));
   if (!claimed.length) return;
@@ -243,7 +243,7 @@ export function saveBotWorkspace(home: string, file: string, workspace: string |
   });
 }
 
-// 将单会话独占的 QQ 插件（qqOnebot / qqOfficial）固定绑定到当前 Coda 会话，并从其他会话移除。
+// 将单会话独占的 QQ 插件（qqOfficial）固定绑定到当前 Coda 会话，并从其他会话移除。
 export function bindExclusivePluginToSession(home: string, file: string, pluginName: string) {
   if (!exclusivePluginSet.has(pluginName)) return Promise.resolve();
   return updateBotRegistry(home, registry => {

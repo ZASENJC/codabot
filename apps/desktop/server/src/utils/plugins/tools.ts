@@ -21,7 +21,8 @@ Bun.plugin({
 });
 
 export const toolsDirectory = resolve(dirname(conf.path), "tools");
-export const optionalBundledTools = new Set<string>(["qqOnebot"]);
+export const optionalBundledTools = new Set<string>();
+export const retiredBundledTools = new Set<string>(["qqOnebot"]);
 const loadedTools = new Map<string, ToolPlugin>();
 const toolLifecycles = new Map<string, AbortController>();
 const require = createRequire(import.meta.url);
@@ -117,7 +118,10 @@ export async function listTools() {
     if (err.code === "ENOENT") return [];
     throw err;
   });
-  return Promise.all(files.filter(file => file.isFile() && /^[a-z][a-zA-Z0-9]*\.tool\.js$/.test(file.name))
+  return Promise.all(files.filter(file => {
+    if (!file.isFile() || !/^[a-z][a-zA-Z0-9]*\.tool\.js$/.test(file.name)) return false;
+    return !retiredBundledTools.has(file.name.slice(0, -8));
+  })
     .sort((left, right) => left.name.localeCompare(right.name))
     .map(async file => {
       const name = file.name.slice(0, -8);
@@ -155,6 +159,9 @@ export async function listOptionalBundledTools(sourceDirectory: string | undefin
 }
 
 export async function loadTool(name: string, directory = toolsDirectory) {
+  if (retiredBundledTools.has(name)) {
+    throw Object.assign(new Error(t`工具「${name}」已下线移除`), { status: 404 });
+  }
   const { path, metadata } = await readTool(name, directory);
   // ACT: 工具是可信的服务端代码，不是沙箱；安装成功后由安装器清除模块缓存。
   const { default: plugin } = await import(pathToFileURL(path).href) as { default: ToolPlugin };

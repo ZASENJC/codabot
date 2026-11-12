@@ -9,7 +9,6 @@ const router = Router();
 
 const qqConnectionKeys: Record<string, readonly string[]> = {
   qqOfficial: ["authMode", "appId", "appSecret", "sandbox"],
-  qqOnebot: ["connectionSource", "mode", "wsUrl", "accessToken"],
 };
 
 function canHotApplyQqConfig(
@@ -19,7 +18,7 @@ function canHotApplyQqConfig(
   nextParsed: Record<string, unknown>,
 ) {
   const keys = qqConnectionKeys[name];
-  if (!keys || !plugin.manage || Object.keys(prevRaw).length === 0) return false;
+  if (!keys || !plugin.manage) return false;
   try {
     const prevParsed = u.plugins.validateToolConfig(plugin, prevRaw) as Record<string, unknown>;
     return keys.every(key => prevParsed[key] === nextParsed[key]);
@@ -33,9 +32,10 @@ export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, 
   const { name, config } = req.body;
   const release = u.workspaceFile.lockWorkspaceFiles([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)]);
   try {
-    const { plugin } = await u.plugins.loadTool(name);
+    const { plugin, metadata } = await u.plugins.loadTool(name);
     const existingConfigs = u.conf.get("toolConfigs", {}) as Record<string, Record<string, unknown>>;
     const prevConfig = existingConfigs[name] ?? {};
+    const prevBaseline = u.plugins.getToolConfig(metadata);
     const mergedInput = name === "qqOfficial" && !config.appSecret && typeof prevConfig.appSecret === "string" && prevConfig.appSecret
       ? { ...config, appSecret: prevConfig.appSecret }
       : config;
@@ -46,10 +46,10 @@ export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, 
       return validated;
     };
     // QQ 插件只改模型、回复策略、主人账号等运行期配置且连接凭据未变时，热更新运行中管理器，不断开已有扫码或网关连接。
-    if (canHotApplyQqConfig(name, plugin, prevConfig, parsed)) {
+    if (canHotApplyQqConfig(name, plugin, prevBaseline, parsed)) {
       await saveConfig(parsed);
       const dataDirectory = await u.plugins.toolDataDirectory(name);
-      await plugin.manage!("applyConfig", {}, { config: parsed, dataDirectory, saveConfig }).catch(() => {});
+      await plugin.manage!("applyConfig", {}, { config: parsed, dataDirectory, saveConfig });
       return res.json(success(parsed, "工具配置已保存"));
     }
     await u.plugins.disposeTool(name);

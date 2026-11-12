@@ -53,7 +53,7 @@ export async function ensureRestrictedThread(home: string, botFile: string) {
 export async function ensureQqThread(
   home: string,
   botFile: string,
-  pluginName: "qqOfficial" | "qqOnebot",
+  pluginName: "qqOfficial",
   chatType: string,
   targetId: string,
   guest = false,

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -16,12 +17,40 @@ import type {
 } from "./officialTypes";
 
 // 群/子频道被 @ 时（单聊与频道私信沿用）按被@回复概率抽样；未 @ 的群或子频道消息只有会话 ID 在白名单内才按主动回复概率抽样。
-export function decideAutoReply(policy: QqReplyPolicy, message: { targetId: string; mentionedBot: boolean }): AutoReplyTrigger | undefined {
+export function decideAutoReply(
+  policy: QqReplyPolicy,
+  message: { targetId: string; mentionedBot: boolean },
+  roll = Math.random() * 100,
+): AutoReplyTrigger | undefined {
   if (message.mentionedBot) {
-    return Math.random() * 100 < policy.autoReplyProbability ? "mention" : undefined;
+    return roll < policy.autoReplyProbability ? "mention" : undefined;
   }
   if (!policy.proactiveGroupWhitelist.includes(message.targetId)) return undefined;
-  return Math.random() * 100 < policy.proactiveReplyProbability ? "proactive" : undefined;
+  return roll < policy.proactiveReplyProbability ? "proactive" : undefined;
+}
+
+const replyTurnStorage = new AsyncLocalStorage<{ sentChatKeys: Set<string> }>();
+
+function readHostOfficialConfig(): Record<string, unknown> | undefined {
+  const reader = (globalThis as Record<string, unknown>).__codaReadToolConfig;
+  if (typeof reader !== "function") return undefined;
+  const raw = (reader as (name: string) => Record<string, unknown> | undefined)("qqOfficial");
+  return raw && typeof raw === "object" ? raw : undefined;
+}
+
+function clampProbability(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const rounded = Math.round(value);
+  return rounded >= 0 && rounded <= 100 ? rounded : fallback;
+}
+
+function normalizeWhitelist(value: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(value)) return fallback;
+  const items = value
+    .filter((entry): entry is string => typeof entry === "string")
+    .map(entry => entry.trim())
+    .filter(entry => entry.length > 0 && entry.length <= 128 && !/\s/.test(entry));
+  return [...new Set(items)].slice(0, 200);
 }
 
 const secretPatterns: RegExp[] = [
@@ -287,6 +316,22 @@ async function assertSafeAttachmentUrl(rawUrl: string, signal?: AbortSignal): Pr
   return parsed.toString();
 }
 
+type MentionClassification = "mention" | "nonMention" | "unknownMention";
+
+interface QueuedReplySlot {
+  item: OfficialMessageItem;
+  trigger: AutoReplyTrigger;
+  cancelled: boolean;
+}
+
+interface DispatchRecord {
+  classification: MentionClassification;
+  state: "none" | "queued" | "started" | "cancelled";
+  roll: number;
+  slot?: QueuedReplySlot;
+  groupImageTask?: Promise<void>;
+}
+
 interface ChatRingBuffer {
   chatKey: string;
   chatType: NormalizedOfficialChatType;
@@ -298,9 +343,12 @@ interface ChatRingBuffer {
   lastInboundMsgId?: string;
   lastInboundAt?: number;
   seqByMsgId: Map<string, number>;
+  dispatchRecords: Map<string, DispatchRecord>;
 }
 
 const maxBufferedPerChat = 200;
+const botStateTimeoutMs = 3_500;
+const botStateNegativeTtlMs = 60_000;
 
 // QQ 官方网关 Intents 位掩码：
 // 1 << 25: GROUP_AND_C2C_EVENT（群聊与 C2C 单聊事件）
@@ -331,7 +379,7 @@ export interface QqOfficialInboundEvent {
 type InboundHandler = (event: QqOfficialInboundEvent) => void | Promise<void>;
 
 type GroupImageIngestHandler = (input: {
-  pluginName: "qqOfficial" | "qqOnebot";
+  pluginName: "qqOfficial";
   bytes: Uint8Array;
   rawNameOrUrl?: string;
   contentType?: string;
@@ -363,7 +411,7 @@ type ImageClassifierHandler = (input: {
 }) => Promise<"sticker" | "tmp">;
 
 type RecordGroupMessageHandler = (input: {
-  pluginName: "qqOfficial" | "qqOnebot";
+  pluginName: "qqOfficial";
   groupId: string;
   groupName?: string;
   senderName: string;
@@ -421,13 +469,18 @@ export class OfficialBotConnectionManager {
   private sessionId = "";
   private lastSeq: number | null = null;
   private selfId = "";
+  private selfUnionOpenid = "";
   private selfNickname = "QQ官方机器人";
   private cachedToken = "";
   private tokenExpiresAt = 0;
   private chatBuffers = new Map<string, ChatRingBuffer>();
   private readyWaiters = new Set<{ resolve: () => void; reject: (err: Error) => void }>();
+  private ingestQueues = new Map<string, Promise<void>>();
   private replyQueues = new Map<string, Promise<void>>();
   private lastOutboundAtByChat = new Map<string, number>();
+  private groupBotMemberIds = new Map<string, string>();
+  private groupBotMemberFailedUntil = new Map<string, number>();
+  private groupBotMemberInflight = new Map<string, Promise<string | undefined>>();
 
   constructor(config: QqOfficialConfig) {
     this.config = config;
@@ -443,13 +496,28 @@ export class OfficialBotConnectionManager {
   }
 
   getConfig(): QqOfficialConfig {
-    return this.config;
+    return this.getEffectiveConfig();
+  }
+
+  getEffectiveConfig(): QqOfficialConfig {
+    const saved = readHostOfficialConfig();
+    if (!saved) return this.config;
+    return {
+      ...this.config,
+      ownerOpenid: typeof saved.ownerOpenid === "string" ? saved.ownerOpenid.trim() : this.config.ownerOpenid,
+      modelId: typeof saved.modelId === "string" ? saved.modelId.trim() : this.config.modelId,
+      redactSecrets: typeof saved.redactSecrets === "boolean" ? saved.redactSecrets : this.config.redactSecrets,
+      readOnly: typeof saved.readOnly === "boolean" ? saved.readOnly : this.config.readOnly,
+      autoReplyProbability: clampProbability(saved.autoReplyProbability, this.config.autoReplyProbability),
+      proactiveReplyProbability: clampProbability(saved.proactiveReplyProbability, this.config.proactiveReplyProbability),
+      proactiveGroupWhitelist: normalizeWhitelist(saved.proactiveGroupWhitelist, this.config.proactiveGroupWhitelist),
+    };
   }
 
   updateConfig(nextConfig: QqOfficialConfig): void {
     const nextKey = this.computeKey(nextConfig);
-    this.config = nextConfig;
     if (nextKey !== this.connectionKey) {
+      this.config = nextConfig;
       this.connectionKey = nextKey;
       this.cachedToken = "";
       this.tokenExpiresAt = 0;
@@ -573,6 +641,12 @@ export class OfficialBotConnectionManager {
     this.live = false;
     this.sessionId = "";
     this.lastSeq = null;
+    this.selfId = "";
+    this.selfUnionOpenid = "";
+    this.selfNickname = "QQ官方机器人";
+    this.groupBotMemberIds.clear();
+    this.groupBotMemberFailedUntil.clear();
+    this.groupBotMemberInflight.clear();
     for (const waiter of this.readyWaiters) {
       waiter.reject(new Error("QQ 官方机器人连接已断开"));
     }
@@ -758,6 +832,9 @@ export class OfficialBotConnectionManager {
           this.sessionId = String(data.session_id ?? "");
           const user = (data.user && typeof data.user === "object" ? data.user : {}) as Record<string, unknown>;
           if (user.id) this.selfId = String(user.id);
+          if (typeof user.union_openid === "string" && user.union_openid.trim()) {
+            this.selfUnionOpenid = user.union_openid.trim();
+          }
           if (user.username) this.selfNickname = String(user.username);
           this.live = true;
           this.lastError = "";
@@ -777,6 +854,123 @@ export class OfficialBotConnectionManager {
         break;
       }
     }
+  }
+
+  private async resolveGroupBotMemberOpenid(groupOpenid: string): Promise<string | undefined> {
+    const cached = this.groupBotMemberIds.get(groupOpenid);
+    if (cached) return cached;
+    const failedUntil = this.groupBotMemberFailedUntil.get(groupOpenid) ?? 0;
+    if (failedUntil > Date.now()) return undefined;
+    const existing = this.groupBotMemberInflight.get(groupOpenid);
+    if (existing) return existing;
+
+    const expectedGen = this.generation;
+    let task: Promise<string | undefined> | undefined;
+    task = (async () => {
+      try {
+        const state = await this.apiRequest<{ member_openid?: unknown }>(
+          "GET",
+          `/v2/groups/${encodeURIComponent(groupOpenid)}/bot_state`,
+          undefined,
+          AbortSignal.timeout(botStateTimeoutMs),
+        );
+        if (expectedGen !== this.generation) return undefined;
+        const memberOpenid = typeof state.member_openid === "string" ? state.member_openid.trim() : "";
+        if (memberOpenid) {
+          this.groupBotMemberIds.set(groupOpenid, memberOpenid);
+          this.groupBotMemberFailedUntil.delete(groupOpenid);
+          return memberOpenid;
+        }
+        this.groupBotMemberFailedUntil.set(groupOpenid, Date.now() + botStateNegativeTtlMs);
+        return undefined;
+      } catch {
+        if (expectedGen === this.generation) {
+          this.groupBotMemberFailedUntil.set(groupOpenid, Date.now() + botStateNegativeTtlMs);
+        }
+        return undefined;
+      } finally {
+        if (this.groupBotMemberInflight.get(groupOpenid) === task) {
+          this.groupBotMemberInflight.delete(groupOpenid);
+        }
+      }
+    })();
+    this.groupBotMemberInflight.set(groupOpenid, task);
+    return task;
+  }
+
+  private parseMentionsAndContent(options: {
+    eventType: string;
+    chatType: NormalizedOfficialChatType;
+    rawContent: string;
+    rawMentions: unknown;
+    knownSelfIds: ReadonlySet<string>;
+    hasGroupBotMemberId: boolean;
+  }): { classification: MentionClassification; mentionedBot: boolean; cleanedContent: string } {
+    const { eventType, chatType, rawContent, rawMentions, knownSelfIds, hasGroupBotMemberId } = options;
+    const mentionList = Array.isArray(rawMentions) ? rawMentions : [];
+    const nameById = new Map<string, string>();
+    const confirmedHumanIds = new Set<string>();
+    let mentionHitSelf = false;
+    let hasBotMention = false;
+
+    for (const entry of mentionList) {
+      if (!entry || typeof entry !== "object") continue;
+      const user = entry as Record<string, unknown>;
+      if (user.bot === true) hasBotMention = true;
+      const candidateIds = [user.id, user.member_openid, user.user_openid, user.union_openid]
+        .filter((val): val is string => typeof val === "string")
+        .map(val => val.trim())
+        .filter(Boolean);
+      const displayName = String(user.username ?? user.nick ?? "").trim();
+      for (const id of candidateIds) {
+        if (knownSelfIds.has(id)) mentionHitSelf = true;
+        if (user.bot === false) confirmedHumanIds.add(id);
+        if (displayName && !nameById.has(id)) nameById.set(id, displayName);
+      }
+    }
+
+    let contentHitSelf = false;
+    let hasUnconfirmedContentMention = false;
+    const tokenPattern = /<@!?([^<>\s]+)>/g;
+    let match: RegExpExecArray | null;
+    while ((match = tokenPattern.exec(rawContent)) !== null) {
+      const token = match[1]!.trim();
+      if (!token || /^(?:all|everyone)$/i.test(token)) continue;
+      if (knownSelfIds.has(token)) {
+        contentHitSelf = true;
+      } else if (!confirmedHumanIds.has(token)) {
+        hasUnconfirmedContentMention = true;
+      }
+    }
+
+    const explicitAtEvent =
+      eventType === "GROUP_AT_MESSAGE_CREATE" ||
+      eventType === "AT_MESSAGE_CREATE" ||
+      chatType === "c2c" ||
+      chatType === "dms";
+    const confirmedMention = explicitAtEvent || mentionHitSelf || contentHitSelf;
+    const unknownMention =
+      !confirmedMention &&
+      eventType === "GROUP_MESSAGE_CREATE" &&
+      !hasGroupBotMemberId &&
+      (hasBotMention || hasUnconfirmedContentMention);
+
+    const cleanedContent = rawContent
+      .replace(/<qqbot-at-everyone\s*\/?>/gi, "@全体成员")
+      .replace(/<@!?([^<>\s]+)>/g, (full, rawToken: string) => {
+        const token = rawToken.trim();
+        if (/^(?:all|everyone)$/i.test(token)) return "@全体成员";
+        if (knownSelfIds.has(token)) return "";
+        const name = nameById.get(token);
+        return name ? `@${name}` : full;
+      })
+      .trim();
+
+    return {
+      classification: confirmedMention ? "mention" : unknownMention ? "unknownMention" : "nonMention",
+      mentionedBot: confirmedMention,
+      cleanedContent,
+    };
   }
 
   private handleDispatchEvent(eventType: string, data: Record<string, unknown>): void {
@@ -823,8 +1017,73 @@ export class OfficialBotConnectionManager {
     }
 
     if (!targetId) return;
+    const chatKey = `${chatType}:${targetId}`;
+    const dispatchGen = this.generation;
+    const prev = this.ingestQueues.get(chatKey) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(() => this.processInboundEvent({
+        dispatchGen,
+        eventType,
+        data,
+        messageId,
+        chatType,
+        targetId,
+        guildId,
+        channelId,
+        senderId,
+        author,
+      }))
+      .catch(error => {
+        console.error("处理 QQ 官方机器人入站事件失败：", error);
+      })
+      .finally(() => {
+        if (this.ingestQueues.get(chatKey) === next) {
+          this.ingestQueues.delete(chatKey);
+        }
+      });
+    this.ingestQueues.set(chatKey, next);
+  }
+
+  private async processInboundEvent(context: {
+    dispatchGen: number;
+    eventType: string;
+    data: Record<string, unknown>;
+    messageId: string;
+    chatType: NormalizedOfficialChatType;
+    targetId: string;
+    guildId?: string;
+    channelId?: string;
+    senderId: string;
+    author: Record<string, unknown>;
+  }): Promise<void> {
+    const { dispatchGen, eventType, data, messageId, chatType, targetId, guildId, channelId, senderId, author } = context;
+    if (dispatchGen !== this.generation) return;
+
+    const rawText = String(data.content ?? "");
+    if (
+      eventType === "GROUP_MESSAGE_CREATE" &&
+      !this.groupBotMemberIds.has(targetId) &&
+      (rawText.includes("<@") || (Array.isArray(data.mentions) && data.mentions.length > 0))
+    ) {
+      await this.resolveGroupBotMemberOpenid(targetId);
+      if (dispatchGen !== this.generation) return;
+    }
+
+    const groupBotMemberId = chatType === "group" ? this.groupBotMemberIds.get(targetId) : undefined;
+    const knownSelfIds = new Set(
+      [this.selfId, this.selfUnionOpenid, groupBotMemberId ?? ""].map(id => id.trim()).filter(Boolean),
+    );
+    const { classification, mentionedBot, cleanedContent } = this.parseMentionsAndContent({
+      eventType,
+      chatType,
+      rawContent: rawText,
+      rawMentions: data.mentions,
+      knownSelfIds,
+      hasGroupBotMemberId: Boolean(groupBotMemberId),
+    });
+
     const senderName = String(author.username ?? author.nick ?? (senderId ? `用户(${senderId.slice(0, 8)})` : "QQ用户"));
-    const rawContent = String(data.content ?? "").replace(/^(?:<@!?\w+>\s*)+/, "").trim();
     const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
     const attachments: OfficialAttachmentItem[] = [];
 
@@ -847,10 +1106,14 @@ export class OfficialBotConnectionManager {
     const attachmentNotes = attachments.map(att =>
       att.contentType.startsWith("image/") ? `[图片:${att.filename} url=${att.url}]` : `[附件:${att.filename} url=${att.url}]`,
     );
-    const text = [rawContent, ...attachmentNotes].filter(Boolean).join(" ") || "[空消息]";
+    const fallbackText = mentionedBot && (chatType === "group" || chatType === "channel")
+      ? `@${this.selfNickname || "Coda"}`
+      : "[空消息]";
+    const text = [cleanedContent, ...attachmentNotes].filter(Boolean).join(" ") || fallbackText;
     const parsedTime = typeof data.timestamp === "string" ? Date.parse(data.timestamp) : NaN;
     const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
-    const ownerOpenid = this.config.ownerOpenid.trim();
+    const effectiveConfig = this.getEffectiveConfig();
+    const ownerOpenid = effectiveConfig.ownerOpenid.trim();
 
     const item: OfficialMessageItem = {
       messageId,
@@ -862,8 +1125,8 @@ export class OfficialBotConnectionManager {
       senderId,
       senderName,
       isOwner: Boolean(ownerOpenid && senderId === ownerOpenid),
-      isSelf: Boolean(this.selfId && senderId === this.selfId),
-      mentionedBot: eventType === "GROUP_AT_MESSAGE_CREATE" || eventType === "AT_MESSAGE_CREATE" || chatType === "c2c" || chatType === "dms",
+      isSelf: Boolean(senderId && knownSelfIds.has(senderId)),
+      mentionedBot,
       timestamp,
       timeText: formatTimestamp(timestamp),
       text,
@@ -872,7 +1135,58 @@ export class OfficialBotConnectionManager {
     };
 
     const buffer = this.getOrCreateBuffer(chatType, targetId, guildId);
-    if (buffer.seenIds.has(messageId)) return;
+    if (buffer.seenIds.has(messageId)) {
+      const existingRecord = buffer.dispatchRecords.get(messageId);
+      if (!existingRecord || existingRecord.classification === "mention" || classification !== "mention") {
+        return;
+      }
+      const existingIdx = buffer.items.findIndex(entry => entry.messageId === messageId);
+      let mergedItem = item;
+      if (existingIdx >= 0) {
+        const prevItem = buffer.items[existingIdx]!;
+        const hasSavedNotes = prevItem.attachments.some(att => Boolean(att.savedPath));
+        mergedItem = {
+          ...item,
+          attachments: hasSavedNotes ? prevItem.attachments : item.attachments,
+          text: hasSavedNotes
+            ? [
+                cleanedContent,
+                ...prevItem.attachments.map(att => {
+                  const prefix = att.contentType.startsWith("image/") ? "图片" : "附件";
+                  const savedNote = att.savedPath ? ` saved=${att.savedPath}` : "";
+                  return `[${prefix}:${att.filename} url=${att.url}${savedNote}]`;
+                }),
+              ].filter(Boolean).join(" ") || fallbackText
+            : item.text,
+        };
+        buffer.items[existingIdx] = mergedItem;
+      }
+      existingRecord.classification = "mention";
+      if (mergedItem.isSelf || effectiveConfig.readOnly) {
+        if (existingRecord.slot && existingRecord.state === "queued") {
+          existingRecord.slot.cancelled = true;
+          existingRecord.state = "cancelled";
+        }
+        return;
+      }
+      const upgradedTrigger = decideAutoReply(effectiveConfig, { targetId, mentionedBot: true }, existingRecord.roll);
+      if (existingRecord.state === "queued" && existingRecord.slot) {
+        if (upgradedTrigger === "mention") {
+          existingRecord.slot.trigger = "mention";
+          existingRecord.slot.item = mergedItem;
+        } else {
+          existingRecord.slot.cancelled = true;
+          existingRecord.state = "cancelled";
+        }
+      } else if (existingRecord.state === "none" && upgradedTrigger === "mention" && getGlobalInboundHandler()) {
+        const slot: QueuedReplySlot = { item: mergedItem, trigger: "mention", cancelled: false };
+        existingRecord.slot = slot;
+        existingRecord.state = "queued";
+        this.enqueueAutoReply(existingRecord, existingRecord.groupImageTask);
+      }
+      return;
+    }
+
     buffer.seenIds.add(messageId);
     buffer.items.push(item);
     buffer.unreadIds.add(messageId);
@@ -892,8 +1206,17 @@ export class OfficialBotConnectionManager {
         buffer.unreadIds.delete(removed.messageId);
         buffer.seenIds.delete(removed.messageId);
         buffer.seqByMsgId.delete(removed.messageId);
+        buffer.dispatchRecords.delete(removed.messageId);
       }
     }
+
+    const roll = Math.random() * 100;
+    const record: DispatchRecord = {
+      classification,
+      state: "none",
+      roll,
+    };
+    buffer.dispatchRecords.set(messageId, record);
 
     if (item.isSelf) return;
     if (chatType === "group") {
@@ -913,9 +1236,15 @@ export class OfficialBotConnectionManager {
     const groupImageTask = chatType === "group" && attachments.some(att => att.contentType.startsWith("image/") || /\.(?:png|jpe?g|gif|webp)$/i.test(att.filename))
       ? this.silentlyIngestGroupImages(item)
       : undefined;
-    if (this.config.readOnly) return;
-    const trigger = decideAutoReply(this.config, item);
-    if (trigger) this.enqueueAutoReply(item, trigger, groupImageTask);
+    record.groupImageTask = groupImageTask;
+    if (effectiveConfig.readOnly || classification === "unknownMention") return;
+    const trigger = decideAutoReply(effectiveConfig, item, roll);
+    if (trigger && getGlobalInboundHandler()) {
+      const slot: QueuedReplySlot = { item, trigger, cancelled: false };
+      record.slot = slot;
+      record.state = "queued";
+      this.enqueueAutoReply(record, groupImageTask);
+    }
   }
 
   private async fetchAttachmentBytes(rawUrl: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string; ext: string }> {
@@ -979,41 +1308,65 @@ export class OfficialBotConnectionManager {
     }
   }
 
-  private enqueueAutoReply(item: OfficialMessageItem, trigger: AutoReplyTrigger, beforeReply?: Promise<void>): void {
+  private enqueueAutoReply(record: DispatchRecord, beforeReply?: Promise<void>): void {
+    const slot = record.slot;
+    if (!slot) return;
     const handler = getGlobalInboundHandler();
-    if (!handler) return;
-    const prev = this.replyQueues.get(item.chatKey) ?? Promise.resolve();
+    if (!handler) {
+      record.state = "none";
+      record.slot = undefined;
+      return;
+    }
+    const chatKey = slot.item.chatKey;
+    const queuedGeneration = this.generation;
+    const prev = this.replyQueues.get(chatKey) ?? Promise.resolve();
     const next = prev
       .then(async () => {
         if (beforeReply) await beforeReply.catch(() => {});
+        if (slot.cancelled || this.generation !== queuedGeneration) {
+          record.state = "cancelled";
+          return;
+        }
+        const latestConfig = this.getEffectiveConfig();
         const activeHandler = getGlobalInboundHandler();
-        if (!activeHandler || this.config.readOnly) return;
-        const startedAt = Date.now();
-        await activeHandler({
-          item,
-          trigger,
-          sendReply: async (replyText: string) => {
-            const trimmed = replyText.trim();
-            if (!trimmed) return;
-            const lastSent = this.lastOutboundAtByChat.get(item.chatKey) ?? 0;
-            // 若模型在回合内已经调用了 sendMessage 工具发过消息，则不再重复发送最终文本
-            if (lastSent >= startedAt) return;
-            await this.sendMessage(
-              {
-                chatType: item.chatType,
-                targetId: item.targetId,
-                text: trimmed,
-                replyToMessageId: item.messageId,
-              },
-              emptyFiles,
-            );
-          },
-        });
+        if (!activeHandler || latestConfig.readOnly) {
+          record.state = "cancelled";
+          return;
+        }
+        const latestOwner = latestConfig.ownerOpenid.trim();
+        const currentItem: OfficialMessageItem = {
+          ...slot.item,
+          isOwner: Boolean(latestOwner && slot.item.senderId === latestOwner),
+        };
+        const currentTrigger = slot.trigger;
+        record.state = "started";
+        const turnStore = { sentChatKeys: new Set<string>() };
+        await replyTurnStorage.run(turnStore, () =>
+          activeHandler({
+            item: currentItem,
+            trigger: currentTrigger,
+            sendReply: async (replyText: string) => {
+              const trimmed = replyText.trim();
+              if (!trimmed || this.generation !== queuedGeneration || this.getEffectiveConfig().readOnly) return;
+              // 若当前回合内模型已主动调用 sendMessage 成功向该会话发送过消息，则不再重复发送最终文本
+              if (turnStore.sentChatKeys.has(currentItem.chatKey)) return;
+              await this.sendMessage(
+                {
+                  chatType: currentItem.chatType,
+                  targetId: currentItem.targetId,
+                  text: trimmed,
+                  replyToMessageId: currentItem.messageId,
+                },
+                emptyFiles,
+              );
+            },
+          }),
+        );
       })
       .catch(error => {
         console.error("处理 QQ 官方机器人入站消息回复失败：", error);
       });
-    this.replyQueues.set(item.chatKey, next);
+    this.replyQueues.set(chatKey, next);
   }
 
   private getOrCreateBuffer(chatType: NormalizedOfficialChatType, targetId: string, guildId?: string): ChatRingBuffer {
@@ -1029,6 +1382,7 @@ export class OfficialBotConnectionManager {
         seenIds: new Set(),
         unreadIds: new Set(),
         seqByMsgId: new Map(),
+        dispatchRecords: new Map(),
       };
       this.chatBuffers.set(chatKey, buffer);
     } else if (guildId && !buffer.guildId) {
@@ -1098,14 +1452,23 @@ export class OfficialBotConnectionManager {
   async getStatus(signal?: AbortSignal, start = true) {
     if (start && this.hasCredentials()) this.ensureStarted();
     if (this.hasCredentials() && !this.selfId) {
+      const expectedGen = this.generation;
       try {
-        const me = await this.apiRequest<{ id?: string; username?: string }>("GET", "/users/@me", undefined, signal);
-        if (me.id) this.selfId = String(me.id);
-        if (me.username) this.selfNickname = String(me.username);
+        const me = await this.apiRequest<{ id?: string; username?: string; union_openid?: string }>("GET", "/users/@me", undefined, signal);
+        if (expectedGen === this.generation) {
+          if (me.id) this.selfId = String(me.id);
+          if (typeof me.union_openid === "string" && me.union_openid.trim()) {
+            this.selfUnionOpenid = me.union_openid.trim();
+          }
+          if (me.username) this.selfNickname = String(me.username);
+        }
       } catch (error) {
-        if (!this.lastError) this.lastError = error instanceof Error ? error.message : String(error);
+        if (expectedGen === this.generation && !this.lastError) {
+          this.lastError = error instanceof Error ? error.message : String(error);
+        }
       }
     }
+    const effectiveConfig = this.getEffectiveConfig();
     const summaries = this.getBufferSummaries();
     const totalUnread = summaries.reduce((sum, item) => sum + item.unreadCount, 0);
     return {
@@ -1115,13 +1478,13 @@ export class OfficialBotConnectionManager {
       sandbox: this.config.sandbox,
       selfId: this.selfId || null,
       selfNickname: this.selfNickname,
-      ownerOpenid: this.config.ownerOpenid.trim() || null,
-      modelId: this.config.modelId.trim() || null,
-      readOnly: this.config.readOnly,
+      ownerOpenid: effectiveConfig.ownerOpenid.trim() || null,
+      modelId: effectiveConfig.modelId.trim() || null,
+      readOnly: effectiveConfig.readOnly,
       replyPolicy: {
-        autoReplyProbability: this.config.autoReplyProbability,
-        proactiveReplyProbability: this.config.proactiveReplyProbability,
-        proactiveGroupWhitelist: this.config.proactiveGroupWhitelist,
+        autoReplyProbability: effectiveConfig.autoReplyProbability,
+        proactiveReplyProbability: effectiveConfig.proactiveReplyProbability,
+        proactiveGroupWhitelist: effectiveConfig.proactiveGroupWhitelist,
       },
       lastError: this.lastError || null,
       totalUnread,
@@ -1247,7 +1610,8 @@ export class OfficialBotConnectionManager {
     files: ToolFiles,
     signal?: AbortSignal,
   ) {
-    if (this.config.readOnly) {
+    const effectiveConfig = this.getEffectiveConfig();
+    if (effectiveConfig.readOnly) {
       throw new Error("当前 QQ 官方机器人处于只读潜水模式，禁止对外发送消息");
     }
     const chatType = normalizeChatType(options.chatType);
@@ -1256,7 +1620,7 @@ export class OfficialBotConnectionManager {
     const chatKey = `${chatType}:${targetId}`;
 
     const rawText = String(options.text ?? "").trim();
-    const { text: cleanText, redactedCount } = redactSensitiveText(rawText, this.config.redactSecrets);
+    const { text: cleanText, redactedCount } = redactSensitiveText(rawText, effectiveConfig.redactSecrets);
     const imagePaths = options.imageWorkspacePaths ?? [];
 
     if (!cleanText && imagePaths.length === 0) {
@@ -1303,6 +1667,7 @@ export class OfficialBotConnectionManager {
           signal,
         );
         if (sent.id) messageIds.push(String(sent.id));
+        replyTurnStorage.getStore()?.sentChatKeys.add(chatKey);
       }
     }
 
@@ -1352,6 +1717,7 @@ export class OfficialBotConnectionManager {
       }
       if (sent.id) messageIds.push(String(sent.id));
       recordOutboundSignature(chatKey, cleanText);
+      replyTurnStorage.getStore()?.sentChatKeys.add(chatKey);
     }
 
     this.lastOutboundAtByChat.set(chatKey, Date.now());

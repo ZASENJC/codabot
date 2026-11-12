@@ -12,7 +12,7 @@ const maxRecentTranscriptLines = 80;
 const maxEntriesPerGroup = 100;
 
 export type QqGroupIdentity = {
-  pluginName: "qqOfficial" | "qqOnebot";
+  pluginName: "qqOfficial";
   groupId: string;
   groupName?: string;
 };
@@ -25,7 +25,7 @@ export type QqGroupMemoryItem = {
 
 export type QqGroupMemoryRecord = {
   formatVersion: 1;
-  pluginName: "qqOfficial" | "qqOnebot";
+  pluginName: "qqOfficial";
   groupId: string;
   groupName: string;
   updatedAt: string;
@@ -41,12 +41,12 @@ function qqMemoriesDirectory(home: string): string {
   return join(home, ".agent", qqMemoriesDirName);
 }
 
-function groupMemoryKey(pluginName: "qqOfficial" | "qqOnebot", groupId: string): string {
+function groupMemoryKey(pluginName: "qqOfficial", groupId: string): string {
   const hash = createHash("sha256").update(`${pluginName}:${groupId.trim()}`).digest("hex").slice(0, 16);
   return `${pluginName}-${hash}`;
 }
 
-function groupMemoryFilePath(home: string, pluginName: "qqOfficial" | "qqOnebot", groupId: string): string {
+function groupMemoryFilePath(home: string, pluginName: "qqOfficial", groupId: string): string {
   return join(qqMemoriesDirectory(home), `${groupMemoryKey(pluginName, groupId)}.json`);
 }
 
@@ -233,7 +233,7 @@ export async function listQqGroupMemories(home: string): Promise<QqGroupMemoryRe
     try {
       const text = await readFile(join(dir, file), "utf8");
       const parsed = JSON.parse(text) as QqGroupMemoryRecord;
-      if (parsed && parsed.formatVersion === 1 && parsed.groupId) {
+      if (parsed && parsed.formatVersion === 1 && parsed.pluginName === "qqOfficial" && parsed.groupId) {
         records.push(parsed);
       }
     } catch {}
@@ -244,13 +244,13 @@ export async function listQqGroupMemories(home: string): Promise<QqGroupMemoryRe
 // 按群号或群名称关键词读取指定 QQ 群聊的独立记忆（若未压缩缓冲较多且提供 modelId，可先即时压缩再返回）。
 export async function readQqGroupMemory(options: {
   home: string;
-  pluginName?: "qqOfficial" | "qqOnebot";
+  pluginName?: "qqOfficial";
   targetId?: string;
   groupQuery?: string;
   modelId?: string;
 }): Promise<{
   matched: {
-    pluginName: "qqOfficial" | "qqOnebot";
+    pluginName: "qqOfficial";
     groupId: string;
     groupName: string;
     updatedAt: string;

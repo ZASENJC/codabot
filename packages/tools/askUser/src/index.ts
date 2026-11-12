@@ -54,7 +54,7 @@ const plugin: ToolPlugin = {
         const parsed = questionSchema.parse(params);
         const promptText = `${parsed.title} ${parsed.question}`;
         const pluginChoiceCount = (parsed.options ?? []).filter(option =>
-          /(?:fishPet|webSearch|webFetch|browser|biliEyes|qqOnebot|qqOfficial|mediaGeneration|桌宠|联网搜索|网页抓取|B\s*站|QQ)/i.test(option),
+          /(?:fishPet|webSearch|webFetch|browser|biliEyes|qqOfficial|mediaGeneration|桌宠|联网搜索|网页抓取|B\s*站|QQ)/i.test(option),
         ).length;
         const shouldForceMultiple = parsed.multiple === undefined
           && (parsed.options?.length ?? 0) >= 2

@@ -57,7 +57,6 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   removeMusicUpload: ["删除", "音乐来源"],
   fishPet: ["互动", "大肥鱼桌宠"],
   biliEyes: ["刷", "B 站"],
-  qqOnebot: ["操作", "QQ三方连接器"],
   qqOfficial: ["操作", "QQ 官方机器人"],
 };
 

@@ -987,23 +987,6 @@
         "vue": "^3.5.42",
       },
     },
-    "packages/tools/qqOnebot": {
-      "name": "@coda/tool-qq-onebot",
-      "version": "0.0.1",
-      "dependencies": {
-        "@coda/file": "workspace:*",
-        "fflate": "^0.8.3",
-        "zod": "^4.6.6",
-      },
-      "devDependencies": {
-        "@coda/tools-scaffold": "workspace:*",
-      },
-      "peerDependencies": {
-        "axios": "^1.20.0",
-        "element-plus": "^2.14.5",
-        "vue": "^3.5.42",
-      },
-    },
     "packages/tools/skillOperator": {
       "name": "@coda/tool-skill-operator",
       "version": "0.0.1",
@@ -1234,8 +1217,6 @@
     "@coda/tool-media-generation": ["@coda/tool-media-generation@workspace:packages/tools/mediaGeneration"],
 
     "@coda/tool-qq-official": ["@coda/tool-qq-official@workspace:packages/tools/qqOfficial"],
-
-    "@coda/tool-qq-onebot": ["@coda/tool-qq-onebot@workspace:packages/tools/qqOnebot"],
 
     "@coda/tool-skill-operator": ["@coda/tool-skill-operator@workspace:packages/tools/skillOperator"],
 

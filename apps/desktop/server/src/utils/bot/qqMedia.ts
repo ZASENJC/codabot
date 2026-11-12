@@ -4,7 +4,6 @@ import { lstat, mkdir, readdir, realpath, rmdir, stat, unlink, writeAtomic } fro
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { botStickerDirectory, botStoreId, botTmpDirectory, isBotStoreId } from "@coda/bot";
 import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
-import { toolDataDirectory } from "@/utils/plugins/tools";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
 // tmp 缓存文件保留时长：24 小时滚动清理。
@@ -172,7 +171,7 @@ function parseStickerVerdict(raw: string): boolean {
 
 const protocolStickerSummaryPattern = /^\[(?:动画表情|市场表情|商城表情|表情|自定义表情|表情包)\]$/;
 
-// 通过 QQ 接口消息内容格式（消息段类型 mface、emoji_id、OneBot sub_type=1 动画表情、客户端 summary 标签）直接判定是否为表情包。
+// 通过 QQ 接口消息内容格式（消息段类型 mface、emoji_id、sub_type 动画表情、客户端 summary 标签）直接判定是否为表情包。
 export function isStickerByProtocolFormat(meta: ImageMeta, hint?: QqImageHint): boolean {
   const maxSide = Math.max(meta.width, meta.height);
   const minSide = Math.min(meta.width, meta.height);
@@ -361,7 +360,7 @@ async function pruneDirectoryOlderThan(dirPath: string, cutoffMs: number, remove
   return remaining === 0;
 }
 
-// 24 小时滚动清理：扫描 ~/.coda/tmp、各 Coda 的 cd-<uuid>/tmp 及 qqOnebot 临时目录。
+// 24 小时滚动清理：扫描 ~/.coda/tmp 及各 Coda 的 cd-<uuid>/tmp 临时目录。
 export async function cleanExpiredBotTmp(home: string, now = Date.now()): Promise<void> {
   const root = await realpath(home).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
@@ -376,13 +375,6 @@ export async function cleanExpiredBotTmp(home: string, now = Date.now()): Promis
     if (entry.isDirectory() && isBotStoreId(entry.name)) {
       targets.push(join(root, entry.name, botTmpDirectory));
     }
-  }
-
-  try {
-    const onebotDataDir = await realpath(await toolDataDirectory("qqOnebot"));
-    targets.push(join(onebotDataDir, "temporary"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("读取 QQ 临时目录失败", error);
   }
 
   for (const dir of targets) {
