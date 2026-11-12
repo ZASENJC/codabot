@@ -26,6 +26,7 @@ export type MobileConnection = {
   online?: boolean | null;
   appVersion?: string;
   remoteAppVersion?: string;
+  manualDisconnect?: boolean;
   pairedConnection?: PairedConnectionSummary | null;
   allowCustomModels?: boolean;
 };
@@ -178,6 +179,7 @@ let syncingPrimary = false;
 export async function syncPrimaryWorkspace(force = false, forceRelay = false): Promise<boolean> {
   if (syncingPrimary || !deviceConnectionSupported.value) return false;
   if (!force) {
+    if (mobileConnection.value.manualDisconnect) return false;
     const skipped = (() => { try { return sessionStorage.getItem(skipAutoSyncKey) === "1"; } catch { return false; } })();
     if (skipped) return false;
   } else {
@@ -186,12 +188,17 @@ export async function syncPrimaryWorkspace(force = false, forceRelay = false): P
   syncingPrimary = true;
   try {
     const conn = await refreshMobileConnection().catch(() => mobileConnection.value);
+    if (!force && conn.manualDisconnect) return false;
     if (!forceRelay && conn.mode === "remote" && conn.online !== false) return false;
+    const requestBody = {
+      ...(force ? { force: true } : {}),
+      ...(forceRelay ? { forceRelay: true } : {}),
+    };
     const { data } = await axios.post<{
       synced?: boolean;
       restart?: "mobile" | "host" | "reload";
       message?: string;
-    }>("/api/connection/syncPrimary", forceRelay ? { forceRelay: true } : {}, { headers: { "x-coda-workspace": "1" }, timeout: 15000 });
+    }>("/api/connection/syncPrimary", requestBody, { headers: { "x-coda-workspace": "1" }, timeout: 15000 });
     if (data?.synced) {
       if (data.restart === "mobile") window.location.href = "coda://restart";
       else if (data.restart === "reload") window.location.href = "/?remote=1";
@@ -214,11 +221,12 @@ if (hostCapabilities.deviceConnection) {
   window.addEventListener("pagehide", () => clearTimeout(connectionTimer));
   window.addEventListener("pageshow", () => { void refreshMobileConnection().catch(() => {}); });
   window.addEventListener("online", () => { void refreshMobileConnection().catch(() => {}); });
-  window.addEventListener("coda:account-authenticated", () => {
+  window.addEventListener("coda:account-authenticated", event => {
+    if ((event as CustomEvent<{ signedIn?: boolean }>).detail?.signedIn !== true) return;
     try { sessionStorage.removeItem(skipAutoSyncKey); } catch { /* 忽略 */ }
-    void syncPrimaryWorkspace(true);
+    void syncPrimaryWorkspace(true, false);
   });
   void refreshMobileConnection().then(conn => {
-    if (conn.mode === "local") void syncPrimaryWorkspace(false);
+    if (conn.mode === "local" && !conn.manualDisconnect) void syncPrimaryWorkspace(false);
   }).catch(() => {});
 }

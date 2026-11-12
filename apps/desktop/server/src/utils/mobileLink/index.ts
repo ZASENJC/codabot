@@ -80,6 +80,12 @@ export function isCloudRelayRequest(req: Request) {
   return Boolean(req.res && Reflect.get(req.res.locals, relayKey)) || isCloudRelayActive();
 }
 
+// 仅本地扫码/配对码直连未核验同一登录账号身份，Coda 会话隔离到 devices/；
+// 同账号接力已由服务端入口核验本人同一登录账号，共享桌面主会话记录（工具执行与管理接口仍按受限设备限权）。
+export function isIsolatedDeviceRequest(req: Request) {
+  return isMobileLinkRequest(req) && !Boolean(req.res && Reflect.get(req.res.locals, relayKey));
+}
+
 export function assertMobileLinkControl(req: Request) {
   const origin = `${req.protocol}://${req.get("host")}`;
   const sameOrigin = req.get("origin") === undefined ? req.get("referer")?.startsWith(`${origin}/`) : req.get("origin") === origin;

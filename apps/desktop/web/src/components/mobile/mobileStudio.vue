@@ -1,14 +1,14 @@
 <template>
   <section ref="studioRoot" class="mobileStudio" aria-label="创作">
     <header class="mobileHeader">
-      <button class="mobileIconButton" type="button" aria-label="返回会话列表" @click="emit('back')"><icon-chevron-left :size="26" /></button>
+      <button class="mobileIconButton" type="button" aria-label="返回会话列表" :disabled="leaving" :aria-busy="leaving" @click="requestLeave"><icon-chevron-left :size="26" /></button>
       <button class="sessionTitle" type="button" aria-haspopup="dialog" :disabled="!sessions" :aria-label="`当前创作会话：${activeSession?.name ?? '创作'}，点击切换或管理会话`" @click="sessionsVisible = true">
         <strong>{{ activeSession?.name ?? "创作" }}</strong><icon-chevron-down :size="18" aria-hidden="true" />
       </button>
       <button class="mobileIconButton" type="button" aria-label="新建创作会话" :disabled="!sessions || sessionLocked" :aria-busy="sessionSaving" @click="createSession"><icon-plus :size="26" /></button>
     </header>
     <div ref="timeline" class="studioScroll" :aria-busy="loading" @scroll.passive="onTimelineScroll">
-      <p v-if="error || storageError || sessionError" class="mobileError" role="alert">{{ error || storageError || sessionError }}<el-button text :disabled="loading || sending || !!querying || sessionSaving" @click="load">重新查询</el-button></p>
+      <p v-if="error || storageError || sessionError || modelError || localStateError" class="mobileError" role="alert">{{ error || storageError || sessionError || modelError || localStateError }}<el-button text :disabled="loading || sending || !!querying || sessionSaving" @click="reloadAll">重新查询</el-button></p>
       <!-- 打开或切换会话时一次铺好，不逐条播放到达动画；之后新提交的任务才有到达动画。 -->
       <transition-group tag="ol" :name="arrive ? 'studioArrive' : 'studioStill'" class="studioTimeline" aria-live="polite">
         <li v-for="item in visibleItems" :key="item.requestId" class="studioEntry" :data-state="item.state">
@@ -31,21 +31,41 @@
       <p v-if="!loading && !sending && unresolved" class="studioNotice" role="status">原任务待确认，相同内容请先查询或恢复；其他内容可继续生成。</p>
       <div class="composerRow">
         <div class="modeRow" role="group" aria-label="生成类型">
-          <button v-for="option in modeOptions" :key="option.value" type="button" class="modeChip" :class="{ on: mode === option.value }" :aria-pressed="mode === option.value" :disabled="sending" @click="mode = option.value">
+          <button v-for="option in modeOptions" :key="option.value" type="button" class="modeChip" :class="{ on: mode === option.value }" :aria-pressed="mode === option.value" :disabled="sending" @click="selectMode(option.value)">
             <component :is="option.icon" :size="16" aria-hidden="true" />{{ option.label }}
           </button>
         </div>
-        <el-select ref="modelSelect" v-model="modelId" class="modelSelect" popperClass="mobileStudioModelPopper" placeholder="选择模型" aria-label="模型" placement="top-end" :fallbackPlacements="['top-end', 'bottom-end']" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型" @visibleChange="onSelectVisibleChange">
+        <el-select ref="modelSelect" v-model="modelId" class="modelSelect" popperClass="mobileStudioModelPopper" placeholder="选择模型" aria-label="模型" placement="top-end" :fallbackPlacements="['top-end', 'bottom-end']" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型" @change="onModelChange" @visibleChange="onSelectVisibleChange">
           <el-option v-for="model in modelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
         </el-select>
       </div>
       <div class="inputBar">
-        <textarea ref="input" v-model="prompt" class="promptInput" rows="1" maxlength="32000" :placeholder="placeholders[mode]" aria-label="描述" :disabled="sending" @input="fitInput" />
+        <textarea ref="input" v-model="prompt" class="promptInput" rows="1" maxlength="8000" :placeholder="placeholders[mode]" aria-label="描述" :disabled="sending || leaving || sessionSaving || !draftReady" @input="onPromptInput" />
         <el-button class="sendButton" type="primary" circle nativeType="submit" :loading="sending" :disabled="!ready || loading || !!querying || !!storageError || !prompt.trim() || !modelId" :aria-busy="sending" aria-label="开始生成" title="开始生成">
           <icon-arrow-up v-if="!sending" :size="18" />
         </el-button>
       </div>
     </form>
+
+    <el-dialog
+      v-model="noticeVisible"
+      class="studioNoticeDialog"
+      width="420px"
+      alignCenter
+      appendToBody
+      :beforeClose="onNoticeBeforeClose">
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="brand"><icon-sparkles aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">创作记录保存说明</span>
+      </template>
+      <div class="studioNoticeDialogBody">
+        <p>本机创作的会话记录、未发送草稿与生成的图片、视频、音乐均保存在应用本地存储中，关闭页面或覆盖更新应用不会清空。</p>
+        <p>卸载应用或清除应用存储数据会删除本地创作内容，重要作品请点击「保存到手机」导出备份。连接电脑创作时，生成记录与素材保存在所连接电脑的工作区，未发送草稿保存在手机本机。</p>
+      </div>
+      <template #footer>
+        <el-button type="primary" :loading="confirmingNotice" :aria-busy="confirmingNotice" @click="confirmNotice">我知道了</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="sessionsVisible" class="studioSessionsDialog" width="420px" appendToBody>
       <template #header="{ titleId, titleClass }">
@@ -73,7 +93,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import axios from "axios";
 import { ElMessage, ElMessageBox, type ElSelect } from "element-plus";
-import { IconArrowUp, IconCheck, IconChevronDown, IconChevronLeft, IconMovie, IconMusic, IconPencil, IconPhoto, IconPlus, IconStack2, IconTrash } from "@tabler/icons-vue";
+import { IconArrowUp, IconCheck, IconChevronDown, IconChevronLeft, IconMovie, IconMusic, IconPencil, IconPhoto, IconPlus, IconSparkles, IconStack2, IconTrash } from "@tabler/icons-vue";
 import { musicInputSchema } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import workspaceMedia from "@/components/workspaceMedia.vue";
@@ -85,14 +105,22 @@ import {
   isTerminal, newSession, nextSessionName, updateStudioSessions,
   type GeneratedMedia, type StudioEntry, type StudioSessions, type StudioState as State,
 } from "./studioSessions";
+import {
+  flushStudioLocalKeepalive,
+  nextStudioRev,
+  queueStudioLocalPatch,
+  readStudioLocalState,
+  syncStudioLocalState,
+  type StudioMode as Mode,
+  type StudioLocalPatch,
+} from "./studioLocalState";
 
 // 手机「创作」：在 Coda 工作区（~/.coda，directory 为其绝对路径）提交图片、视频、音乐异步任务，结果写入 assets/generated/。
 // 任务在实际执行的设备上运行：手机本机由前台服务保活，连接电脑时在电脑上运行；提交后离开本页或切到后台都不影响生成。
-// 生成记录按创作会话分组（studioSessions.ts）；每次生成都是独立请求，不继承上下文，只沿用上次选择的类型与模型。
+// 生成记录按创作会话分组（studioSessions.ts）；每次生成都是独立请求，不继承上下文，本地保存未发送草稿及上次选择的类型与模型。
 const { directory, focusTask } = defineProps<{ directory: string; focusTask?: string }>();
 const emit = defineEmits<{ back: [] }>();
 
-type Mode = "image" | "video" | "music";
 type TaskResult = { code: number; data: unknown; message: string };
 type MediaModel = { modelId: string; label: string; type: "image" | "video" | "audio"; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean } };
 type TaskRecord = { requestId: string; state: State; kind?: "music"; mediaType: string; prompt?: string; result?: TaskResult; createdAt: number };
@@ -130,8 +158,16 @@ const sending = ref(false);
 const saving = ref("");
 const error = ref("");
 const storageError = ref("");
+const modelError = ref("");
+const localStateError = ref("");
 const ready = ref(false);
 const querying = ref("");
+const leaving = ref(false);
+const noticeVisible = ref(false);
+const confirmingNotice = ref(false);
+const localStateReady = ref(false);
+const boundDraftKeyRef = ref("");
+const savedModels = ref<Partial<Record<Mode, string>>>({});
 const studioRoot = ref<HTMLElement>();
 const modelSelect = ref<InstanceType<typeof ElSelect>>();
 const timeline = ref<HTMLElement>();
@@ -160,8 +196,236 @@ let stopped = false;
 // 完成通知带来的任务 ID 只在首次加载时用来切换会话，之后重新查询不再覆盖主人的选择。
 let focusPending = true;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
 let popperFrame = 0;
 let stopPopperTrack: (() => void) | undefined;
+let modeManuallyChanged = false;
+let modelManuallyPicked = false;
+let localModeRev = 0;
+const localModelRevs: Partial<Record<Mode, number>> = {};
+let boundDraftKey = "";
+let dirtyDraftKey = "";
+let activeDraftSavePromise: Promise<unknown> | undefined;
+const localDrafts = new Map<string, string>();
+const localDraftRevs = new Map<string, number>();
+const draftReady = computed(() => localStateReady.value && Boolean(boundDraftKeyRef.value));
+
+function computeDraftKey(scope: Context | undefined, sessionId: string | undefined): string {
+  if (!scope || !scope.backend || !scope.projectId || !sessionId) return "";
+  return JSON.stringify([scope.backend, scope.projectId, sessionId]);
+}
+
+function takeDirtyDraftPatch(): StudioLocalPatch | undefined {
+  clearTimeout(draftTimer);
+  draftTimer = undefined;
+  if (!dirtyDraftKey) return undefined;
+  const key = dirtyDraftKey;
+  dirtyDraftKey = "";
+  const value = localDrafts.get(key) ?? "";
+  const rev = localDraftRevs.get(key) ?? nextStudioRev();
+  localDraftRevs.set(key, rev);
+  return { drafts: { [key]: { value: value || null, rev } } };
+}
+
+function enqueuePendingDraft(keepalive = false): Promise<unknown> | undefined {
+  const patch = takeDirtyDraftPatch();
+  if (!patch) return activeDraftSavePromise;
+  const savingTask = queueStudioLocalPatch(patch, keepalive)
+    .then(result => {
+      if (!stopped) localStateError.value = "";
+      return result;
+    })
+    .catch(cause => {
+      if (!stopped) localStateError.value = failure(cause, "创作草稿保存失败");
+      throw cause;
+    })
+    .finally(() => {
+      if (activeDraftSavePromise === savingTask) activeDraftSavePromise = undefined;
+    });
+  activeDraftSavePromise = savingTask;
+  return savingTask;
+}
+
+function flushDraftKeepalive() {
+  flushStudioLocalKeepalive(takeDirtyDraftPatch());
+}
+
+function scheduleDraftSave(key: string, text: string) {
+  if (!key) return;
+  const rev = nextStudioRev();
+  localDraftRevs.set(key, rev);
+  if (text) localDrafts.set(key, text);
+  else localDrafts.delete(key);
+  dirtyDraftKey = key;
+  localStateError.value = "";
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    void enqueuePendingDraft(false)?.catch(() => {});
+  }, 300);
+}
+
+function bindActiveDraft() {
+  if (!localStateReady.value) return;
+  const nextKey = computeDraftKey(context, sessions.value?.activeId);
+  if (!nextKey) {
+    boundDraftKey = "";
+    boundDraftKeyRef.value = "";
+    return;
+  }
+  if (!nextKey || nextKey === boundDraftKey) return;
+  if (boundDraftKey && dirtyDraftKey === boundDraftKey) {
+    void enqueuePendingDraft(false)?.catch(() => {});
+  }
+  boundDraftKey = nextKey;
+  boundDraftKeyRef.value = nextKey;
+  prompt.value = localDrafts.get(nextKey) ?? "";
+  void nextTick(() => {
+    if (!stopped) fitInput();
+  });
+}
+
+async function loadLocalStudioState() {
+  try {
+    const state = await readStudioLocalState();
+    if (stopped) return;
+    localStateError.value = "";
+    const nextSavedModels: Partial<Record<Mode, string>> = { ...savedModels.value };
+    for (const itemMode of ["image", "video", "music"] as const) {
+      const serverModelRev = state.modelRevs[itemMode] ?? 0;
+      if (serverModelRev >= (localModelRevs[itemMode] ?? 0)) {
+        localModelRevs[itemMode] = serverModelRev;
+        if (state.models[itemMode]) nextSavedModels[itemMode] = state.models[itemMode];
+        else delete nextSavedModels[itemMode];
+      }
+    }
+    savedModels.value = nextSavedModels;
+    // 仅在服务端修订号不旧于本页当前编辑版本时更新，防止重读请求晚到时覆盖读取期间的新输入。
+    const allDraftKeys = new Set([...Object.keys(state.drafts), ...Object.keys(state.draftRevs)]);
+    for (const key of allDraftKeys) {
+      const serverRev = state.draftRevs[key] ?? 0;
+      const localRev = localDraftRevs.get(key) ?? -1;
+      if (serverRev >= localRev) {
+        localDraftRevs.set(key, serverRev);
+        const val = state.drafts[key];
+        if (val) localDrafts.set(key, val);
+        else localDrafts.delete(key);
+        if (key === boundDraftKey && dirtyDraftKey !== key) {
+          prompt.value = val ?? "";
+          void nextTick(() => { if (!stopped) fitInput(); });
+        }
+      }
+    }
+    if (!modeManuallyChanged && state.mode && state.modeRev >= localModeRev) {
+      localModeRev = state.modeRev;
+      mode.value = state.mode;
+    }
+    syncModelChoice();
+    localStateReady.value = true;
+    if (!state.noticeAccepted) {
+      noticeVisible.value = true;
+    }
+    bindActiveDraft();
+  } catch (cause) {
+    if (!stopped) {
+      localStateError.value = failure(cause, "无法读取创作页本地状态");
+    }
+  }
+}
+
+async function confirmNotice(): Promise<boolean> {
+  if (confirmingNotice.value) return false;
+  confirmingNotice.value = true;
+  try {
+    await queueStudioLocalPatch({ noticeAccepted: true });
+    localStateError.value = "";
+    noticeVisible.value = false;
+    return true;
+  } catch (cause) {
+    ElMessage.error(failure(cause, "保存确认状态失败，请重试"));
+    return false;
+  } finally {
+    confirmingNotice.value = false;
+  }
+}
+
+function onNoticeBeforeClose(done: () => void) {
+  void confirmNotice().then(ok => {
+    if (ok) done();
+  });
+}
+
+function selectMode(nextMode: Mode) {
+  if (mode.value === nextMode) return;
+  modeManuallyChanged = true;
+  modelManuallyPicked = false;
+  mode.value = nextMode;
+  syncModelChoice();
+  const rev = nextStudioRev();
+  localModeRev = rev;
+  const currentModel = modelId.value;
+  if (currentModel) localModelRevs[nextMode] = rev;
+  void queueStudioLocalPatch({
+    mode: { value: nextMode, rev },
+    ...(currentModel ? { models: { [nextMode]: { value: currentModel, rev } } } : {}),
+  }).catch(cause => {
+    if (!stopped) localStateError.value = failure(cause, "保存创作偏好失败");
+  });
+}
+
+function onModelChange(value: unknown) {
+  if (typeof value !== "string" || !value) return;
+  modelManuallyPicked = true;
+  const rev = nextStudioRev();
+  localModeRev = rev;
+  localModelRevs[mode.value] = rev;
+  savedModels.value = { ...savedModels.value, [mode.value]: value };
+  void queueStudioLocalPatch({
+    mode: { value: mode.value, rev },
+    models: { [mode.value]: { value, rev } },
+  }).catch(cause => {
+    if (!stopped) localStateError.value = failure(cause, "保存模型选择失败");
+  });
+}
+
+function onPromptInput() {
+  fitInput();
+  if (boundDraftKey) {
+    scheduleDraftSave(boundDraftKey, prompt.value);
+  }
+}
+
+async function requestLeave(): Promise<boolean> {
+  if (leaving.value) return false;
+  leaving.value = true;
+  try {
+    await syncStudioLocalState(takeDirtyDraftPatch());
+    localStateError.value = "";
+    emit("back");
+    return true;
+  } catch (cause) {
+    localStateError.value = failure(cause, "创作草稿保存失败");
+    ElMessage.error(failure(cause, "创作草稿尚未保存成功，请重试"));
+    return false;
+  } finally {
+    leaving.value = false;
+  }
+}
+
+function reloadAll() {
+  if (!localStateReady.value || localStateError.value) {
+    void loadLocalStudioState();
+  }
+  void load();
+}
+
+function handlePageVisibility() {
+  if (document.hidden) flushDraftKeepalive();
+}
+function handlePageHide() {
+  flushDraftKeepalive();
+}
+
+defineExpose({ requestLeave });
 
 function syncSelectPopper() {
   if (popperFrame) return;
@@ -211,6 +475,9 @@ async function verifyWorkspace(scope: Context) {
   const state = await botState();
   if (!current(scope)) return false;
   if (state.directory === scope.directory && state.projectId === scope.projectId) return true;
+  void enqueuePendingDraft(false)?.catch(() => {});
+  boundDraftKey = "";
+  boundDraftKeyRef.value = "";
   context = undefined;
   revision++;
   clearTimeout(pollTimer);
@@ -404,7 +671,17 @@ async function persistStates(scope: Context, updates: Item[]) {
 // 音乐看 music 能力，图片与视频按媒体类型（不列音乐模型）。
 const modelChoices = computed(() => models.value.filter(model => mode.value === "music"
   ? model.music?.operations.includes("generate") : model.type === mode.value && !model.music));
-watch(modelChoices, list => { if (!list.some(model => model.modelId === modelId.value)) modelId.value = list[0]?.modelId ?? ""; }, { immediate: true });
+function syncModelChoice(list = modelChoices.value) {
+  if (modelManuallyPicked && list.some(model => model.modelId === modelId.value)) return;
+  const preferred = savedModels.value[mode.value];
+  if (preferred && list.some(model => model.modelId === preferred)) {
+    modelId.value = preferred;
+    return;
+  }
+  if (list.some(model => model.modelId === modelId.value)) return;
+  modelId.value = list[0]?.modelId ?? "";
+}
+watch(modelChoices, list => syncModelChoice(list), { immediate: true });
 
 function failure(cause: unknown, fallback: string) {
   return axios.isAxiosError<{ message?: string }>(cause) ? cause.response?.data?.message || fallback : cause instanceof Error ? cause.message : fallback;
@@ -465,8 +742,16 @@ function settle() {
     requestAnimationFrame(() => { arrive.value = true; });
   });
 }
-watch(() => sessions.value?.activeId, (id, previous) => { if (id !== previous) settle(); });
+watch(() => sessions.value?.activeId, (id, previous) => {
+  if (id !== previous) {
+    bindActiveDraft();
+    settle();
+  }
+});
 onMounted(() => {
+  void loadLocalStudioState();
+  document.addEventListener("visibilitychange", handlePageVisibility);
+  window.addEventListener("pagehide", handlePageHide);
   const element = timeline.value;
   if (!element) return;
   resizeObserver = new ResizeObserver(() => { if (stick) scrollToBottom(); });
@@ -483,6 +768,7 @@ async function load() {
   ready.value = false;
   error.value = "";
   sessionError.value = "";
+  modelError.value = "";
   clearTimeout(pollTimer);
   try {
     const [, state] = await Promise.all([refreshMobileConnection(), botState()]);
@@ -537,17 +823,25 @@ async function load() {
       byId.set(record.requestId, { ...fromRecord(record), ...(known ? { prompt: known.prompt } : {}) });
     }
     sessions.value = data;
+    bindActiveDraft();
     items.value = [...byId.values()].sort((left, right) => left.createdAt - right.createdAt);
     settle();
     if (storageOk) await persistStates(scope, items.value);
     if (!current(scope)) return;
     const catalog = await catalogPromise;
     if (!current(scope)) return;
-    if (!catalog.ok) throw catalog.cause;
-    models.value = catalog.data;
-    ready.value = true;
-    // unknown 只自动查一次；视频由状态接口恢复既有任务，音乐只查状态，恢复须用户显式操作。
-    await queryStatuses(scope, items.value.filter(item => item.state === "unknown"));
+    if (catalog.ok) {
+      models.value = catalog.data;
+      modelError.value = "";
+      ready.value = true;
+    } else {
+      models.value = [];
+      ready.value = false;
+      modelError.value = failure(catalog.cause, "模型列表暂不可用，本地创作记录仍可查看与导出");
+    }
+    // unknown 只自动查一次；即使模型列表暂不可用也继续查询既有待确认任务状态。
+    await queryStatuses(scope, items.value.filter(item => item.state === "unknown"))
+      .catch(() => { /* 状态接口不可用时保留 unknown 供手动重试 */ });
   } catch (cause) {
     if (!stopped && run === revision) error.value = failure(cause, "无法读取创作记录");
   } finally {
@@ -622,7 +916,16 @@ async function queryTask(item: Item, recover = false) {
     if (current(scope)) { querying.value = ""; schedulePoll(); }
   }
 }
-onBeforeUnmount(() => { stopped = true; revision++; clearTimeout(pollTimer); stopPopperTrack?.(); resizeObserver?.disconnect(); });
+onBeforeUnmount(() => {
+  flushDraftKeepalive();
+  document.removeEventListener("visibilitychange", handlePageVisibility);
+  window.removeEventListener("pagehide", handlePageHide);
+  stopped = true;
+  revision++;
+  clearTimeout(pollTimer);
+  stopPopperTrack?.();
+  resizeObserver?.disconnect();
+});
 
 // 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐（与 Coda Cloud 一致）。
 function musicInput(model: MediaModel, text: string): MusicInput {
@@ -638,6 +941,7 @@ async function send() {
   if (!scope || !current(scope) || !ready.value || loading.value || querying.value || sessionSaving.value || storageError.value || !text || !model || sending.value) return;
   // 结果归入提交时所在的会话；之后切换会话不影响归属。
   const sessionId = sessions.value?.activeId;
+  const submittedDraftKey = computeDraftKey(scope, sessionId);
   sending.value = true;
   clearTimeout(pollTimer);
   let submitted: Item | undefined;
@@ -676,6 +980,15 @@ async function send() {
     upsert(submitted);
     stickToBottom(true);
     prompt.value = "";
+    if (submittedDraftKey) {
+      clearTimeout(draftTimer);
+      draftTimer = undefined;
+      if (dirtyDraftKey === submittedDraftKey) dirtyDraftKey = "";
+      const clearRev = nextStudioRev();
+      localDraftRevs.set(submittedDraftKey, clearRev);
+      localDrafts.delete(submittedDraftKey);
+      void queueStudioLocalPatch({ drafts: { [submittedDraftKey]: { value: null, rev: clearRev } } }).catch(() => {});
+    }
     void nextTick(() => { if (current(scope)) fitInput(); });
     // 先在本页显示到当前会话；会话写入失败不阻止生成：提交日志已记下原请求，下次打开时按原 ID 查询并归入默认会话。
     if (sessions.value) {
@@ -708,7 +1021,15 @@ async function send() {
       upsert(item);
       await persistStates(scope, [item]);
       if (!current(scope)) return;
-      if (notCreated) prompt.value = text;
+      if (notCreated) {
+        if (boundDraftKey === submittedDraftKey && !prompt.value) {
+          prompt.value = text;
+          void nextTick(() => { if (current(scope)) fitInput(); });
+        }
+        if (submittedDraftKey && !localDrafts.get(submittedDraftKey)) {
+          scheduleDraftSave(submittedDraftKey, text);
+        }
+      }
       // 404 只表示本次没查到，不能证明未创建；这里只查询，绝不重发 generate。
       else await queryStatuses(scope, [item]).catch(() => {});
     } else {
@@ -739,15 +1060,20 @@ async function save(asset: GeneratedMedia) {
 }
 
 // 会话管理：切换、新建、重命名与删除都写回会话文件；删除只删分组，已生成的文件仍留在 Coda 工作区。
-async function changeSessions(mutate: (data: StudioSessions) => StudioSessions, fallback: string) {
+async function changeSessions(mutate: (data: StudioSessions) => StudioSessions, fallback: string, syncDraftBeforeChange = false) {
   const scope = context;
   if (!scope || !current(scope) || !sessions.value || sessionLocked.value) return false;
   sessionSaving.value = true;
   try {
+    if (syncDraftBeforeChange) {
+      await syncStudioLocalState(takeDirtyDraftPatch());
+      if (!current(scope)) return false;
+    }
     const next = await writeSessions(scope, data => data ? mutate(data) : undefined);
     if (!current(scope)) return false;
     if (!next) throw new Error("创作会话记录不存在，请重新查询");
     sessions.value = next;
+    bindActiveDraft();
     return true;
   } catch (cause) {
     if (current(scope)) ElMessage.error(failure(cause, fallback));
@@ -757,7 +1083,7 @@ async function changeSessions(mutate: (data: StudioSessions) => StudioSessions, 
   }
 }
 async function selectSession(id: string) {
-  if (id === sessions.value?.activeId || await changeSessions(data => data.sessions.some(session => session.id === id) ? { ...data, activeId: id } : data, "切换会话失败")) {
+  if (id === sessions.value?.activeId || await changeSessions(data => data.sessions.some(session => session.id === id) ? { ...data, activeId: id } : data, "切换会话失败", true)) {
     sessionsVisible.value = false;
   }
 }
@@ -765,7 +1091,7 @@ async function createSession() {
   const created = await changeSessions(data => {
     const session = newSession(nextSessionName(data));
     return { ...data, activeId: session.id, sessions: [...data.sessions, session] };
-  }, "新建会话失败");
+  }, "新建会话失败", true);
   if (created) sessionsVisible.value = false;
 }
 async function renameSession(session: { id: string; name: string }) {
@@ -790,7 +1116,9 @@ async function removeSession(session: { id: string; name: string; entries: Studi
       type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
     });
   } catch { return; }
-  await changeSessions(data => {
+  const scope = context;
+  const removedDraftKey = computeDraftKey(scope, session.id);
+  const deleted = await changeSessions(data => {
     const target = data.sessions.find(item => item.id === session.id);
     if (!target) return data;
     if (target.entries.some(entry => !isTerminal(entry.state))) throw running();
@@ -802,7 +1130,20 @@ async function removeSession(session: { id: string; name: string; entries: Studi
     const recent = target.entries.filter(entry => entry.createdAt > data.syncedAt - 86_400_000).map(entry => entry.requestId);
     const removed = [...new Set([...data.removed, ...recent])];
     return { ...data, activeId, removed, sessions: rest };
-  }, "删除会话失败");
+  }, "删除会话失败", true);
+  if (deleted && removedDraftKey) {
+    if (dirtyDraftKey === removedDraftKey) {
+      clearTimeout(draftTimer);
+      draftTimer = undefined;
+      dirtyDraftKey = "";
+    }
+    const removeRev = nextStudioRev();
+    localDraftRevs.set(removedDraftKey, removeRev);
+    localDrafts.delete(removedDraftKey);
+    await syncStudioLocalState({ drafts: { [removedDraftKey]: { value: null, rev: removeRev } } }).catch(cause => {
+      if (scope && current(scope)) localStateError.value = failure(cause, "清理已删除会话草稿失败");
+    });
+  }
 }
 function timeLabel(value: number) {
   const date = new Date(value);
@@ -811,6 +1152,9 @@ function timeLabel(value: number) {
 }
 
 watch(() => [directory, backend.value], () => {
+  void enqueuePendingDraft(false)?.catch(() => {});
+  boundDraftKey = "";
+  boundDraftKeyRef.value = "";
   revision++;
   clearTimeout(pollTimer);
   context = undefined;
@@ -821,6 +1165,7 @@ watch(() => [directory, backend.value], () => {
   saving.value = "";
   error.value = "";
   storageError.value = "";
+  modelError.value = "";
   items.value = [];
   models.value = [];
   sessions.value = undefined;
@@ -1035,6 +1380,19 @@ watch(() => [directory, backend.value], () => {
 
 <style lang="scss">
 // 会话列表弹层传送到 body，不能用 scoped 样式。
+.el-dialog.studioNoticeDialog {
+  .studioNoticeDialogBody {
+    display: grid;
+    gap: var(--uiSpace8);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBody);
+    line-height: var(--uiLineBody);
+    text-align: start;
+
+    p { margin: 0; }
+  }
+}
+
 .el-dialog.studioSessionsDialog {
   .sessionList {
     display: grid;

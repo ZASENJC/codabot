@@ -84,7 +84,7 @@
     </transition>
 
     <transition name="mobilePageSlide">
-      <mobileStudio v-if="screen === 'studio' && directory" key="studio" class="mobilePage overlayPage" :directory="directory" :focusTask="typeof route.query.task === 'string' ? route.query.task : undefined" @back="goBack" />
+      <mobileStudio v-if="screen === 'studio' && directory" ref="studioRef" key="studio" class="mobilePage overlayPage" :directory="directory" :focusTask="typeof route.query.task === 'string' ? route.query.task : undefined" @back="onStudioBack" />
       <section v-else-if="screen === 'create'" key="create" class="mobileCreate mobilePage overlayPage" aria-label="新建 Coda">
         <header class="mobileHeader"><button class="mobileIconButton" type="button" aria-label="取消新建" :disabled="creating" @click="goBack"><icon-chevron-left :size="26" /></button><h1>新建 Coda</h1><span class="headerSpacer" /></header>
         <form class="createForm" @submit.prevent="create">
@@ -159,6 +159,7 @@ const { running: studioRunning } = useStudioMonitor({
   openStudio: requestId => void router.replace({ path: "/coda", query: { view: "studio", task: requestId } }),
 });
 const current = ref<string>();
+const studioRef = ref<InstanceType<typeof mobileStudio>>();
 const currentBot = computed(() => bots.value.find(bot => bot.file === current.value));
 const chatVisible = computed(() => screen.value === "chat" || Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.chat))));
 const detailVisible = computed(() => Boolean(currentBot.value && (screen.value === "detail" || (screen.value === "settings" && route.query.from === "detail"))));
@@ -232,11 +233,18 @@ function goBack(): boolean {
     void navigate("chat", current.value);
     return true;
   }
+  if (screen.value === "studio" && studioRef.value) {
+    void studioRef.value.requestLeave();
+    return true;
+  }
   if (screen.value !== "list") {
     void navigate("list");
     return true;
   }
   return false;
+}
+function onStudioBack() {
+  if (screen.value === "studio") void navigate("list");
 }
 function openChat(file: string) { void navigate("chat", file); }
 // 整张设置卡片收起，回到打开它之前的页面（与在设置首页返回相同）。
@@ -293,7 +301,7 @@ async function loadAccountState() {
       if (latestSnapshot) account.value = latestSnapshot;
       if (account.value.signedIn) accountDevices.value = devicesResult.devices;
     }
-    if (mobileConnection.value.mode === "local" && onlineAccountDevices.value.length > 0) {
+    if (mobileConnection.value.mode === "local" && !mobileConnection.value.manualDisconnect && onlineAccountDevices.value.length > 0) {
       void syncPrimaryWorkspace(false);
     }
   } catch {
@@ -399,11 +407,6 @@ function handleVisibilityOrOnline() {
 }
 async function handleAccountAuthenticated() {
   accountLoadGeneration += 1;
-  const synced = await syncPrimaryWorkspace().catch(() => false);
-  if (synced) {
-    location.reload();
-    return;
-  }
   await loadAccountState();
 }
 function handleAccountScopeChanged() {
@@ -432,7 +435,7 @@ onMounted(() => {
   window.addEventListener("pageshow", handleVisibilityOrOnline);
   window.addEventListener("online", handleVisibilityOrOnline);
   window.addEventListener("coda:account-authenticated", handleAccountAuthenticated);
-  window.addEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
+  window.addEventListener("coda:cloud-site-changed", handleAccountScopeChanged);
   window.addEventListener("coda:account-scope-changed", handleAccountScopeChanged);
   window.addEventListener("coda:account-replaced", handleAccountReplaced);
   window.addEventListener("coda:account-invalidated", handleAccountInvalidated);
@@ -444,7 +447,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("pageshow", handleVisibilityOrOnline);
   window.removeEventListener("online", handleVisibilityOrOnline);
   window.removeEventListener("coda:account-authenticated", handleAccountAuthenticated);
-  window.removeEventListener("coda:cloud-site-changed", handleAccountAuthenticated);
+  window.removeEventListener("coda:cloud-site-changed", handleAccountScopeChanged);
   window.removeEventListener("coda:account-scope-changed", handleAccountScopeChanged);
   window.removeEventListener("coda:account-replaced", handleAccountReplaced);
   window.removeEventListener("coda:account-invalidated", handleAccountInvalidated);

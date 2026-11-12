@@ -56,7 +56,7 @@ export function registerDesktopProtocol() {
     if (data?.code !== 200) throw new Error(data?.message || "账号请求未完成");
     if (data.data.state === "authenticated") {
       selectSite(request.siteId);
-      window.dispatchEvent(new Event("coda:account-authenticated"));
+      window.dispatchEvent(new CustomEvent("coda:account-authenticated", { detail: { signedIn: true } }));
     } else if (data.data.state !== "pending") {
       throw new Error(data.data.state === "denied" ? "已拒绝登录" : "登录请求已失效，请重新发起");
     }

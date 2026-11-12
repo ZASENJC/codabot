@@ -12,6 +12,7 @@ import config from "../../../../electrobun.config";
 const fromSource = import.meta.path.endsWith(".ts");
 const resources = fromSource ? resolve(import.meta.dirname, "../../../../build") : import.meta.dirname;
 const directory = resolve(process.env.CODA_MOBILE_DATA_DIR ?? resolve(resources, "mobile/data"));
+const studioStatePath = resolve(directory, "mobileStudioState.json");
 const exportDirectory = resolve(process.env.TMPDIR ?? resolve(directory, "cache"), "codaExports");
 const token = randomUUID();
 const exportId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -77,6 +78,273 @@ app.get("/", (request, response, next) => {
 
 app.get("/api/mobile/runtime", (_request, response) => {
   response.json({ bun: Bun.version, platform: process.platform, arch: process.arch, environment: getRuntimePlatform() });
+});
+
+type StudioMode = "image" | "video" | "music";
+type StoredStudioState = {
+  version: 1;
+  noticeAccepted: boolean;
+  mode?: StudioMode;
+  modeRev?: number;
+  models: Partial<Record<StudioMode, string>>;
+  modelRevs?: Partial<Record<StudioMode, number>>;
+  drafts: Record<string, { text: string; updatedAt: number }>;
+  draftRevs?: Record<string, number>;
+  minDraftRev?: number;
+};
+const studioModes = new Set<string>(["image", "video", "music"]);
+const maxStudioDrafts = 1000;
+const maxStudioRevEntries = 2000;
+const maxStudioDraftLength = 8_000;
+const maxStudioKeyLength = 512;
+let studioStateQueue: Promise<unknown> = Promise.resolve();
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function isValidRev(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseStoredStudioState(raw: string): StoredStudioState {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw Object.assign(new Error("本地创作页状态文件损坏，已保留原文件"), { status: 409 });
+  }
+  if (
+    !isPlainRecord(parsed) ||
+    parsed.version !== 1 ||
+    typeof parsed.noticeAccepted !== "boolean" ||
+    (parsed.mode !== undefined && (typeof parsed.mode !== "string" || !studioModes.has(parsed.mode))) ||
+    (parsed.modeRev !== undefined && !isValidRev(parsed.modeRev)) ||
+    !isPlainRecord(parsed.models) ||
+    (parsed.modelRevs !== undefined && !isPlainRecord(parsed.modelRevs)) ||
+    !isPlainRecord(parsed.drafts) ||
+    (parsed.draftRevs !== undefined && !isPlainRecord(parsed.draftRevs)) ||
+    (parsed.minDraftRev !== undefined && !isValidRev(parsed.minDraftRev))
+  ) {
+    throw Object.assign(new Error("本地创作页状态格式无效，已保留原文件"), { status: 409 });
+  }
+  const models: Partial<Record<StudioMode, string>> = {};
+  for (const [key, val] of Object.entries(parsed.models)) {
+    if (!studioModes.has(key) || typeof val !== "string" || val.length > 256) {
+      throw Object.assign(new Error("本地创作页模型配置无效，已保留原文件"), { status: 409 });
+    }
+    if (val) models[key as StudioMode] = val;
+  }
+  const modelRevs: Partial<Record<StudioMode, number>> = {};
+  if (isPlainRecord(parsed.modelRevs)) {
+    for (const [key, val] of Object.entries(parsed.modelRevs)) {
+      if (!studioModes.has(key) || !isValidRev(val)) {
+        throw Object.assign(new Error("本地创作页模型版本记录无效，已保留原文件"), { status: 409 });
+      }
+      modelRevs[key as StudioMode] = val;
+    }
+  }
+  const drafts: Record<string, { text: string; updatedAt: number }> = {};
+  const draftEntries = Object.entries(parsed.drafts);
+  if (draftEntries.length > maxStudioDrafts) {
+    throw Object.assign(new Error("本地创作页草稿数量超限，已保留原文件"), { status: 409 });
+  }
+  for (const [key, item] of draftEntries) {
+    if (
+      !key ||
+      key.length > maxStudioKeyLength ||
+      !isPlainRecord(item) ||
+      typeof item.text !== "string" ||
+      item.text.length > maxStudioDraftLength ||
+      typeof item.updatedAt !== "number" ||
+      !Number.isSafeInteger(item.updatedAt) ||
+      item.updatedAt < 0
+    ) {
+      throw Object.assign(new Error("本地创作页草稿记录无效，已保留原文件"), { status: 409 });
+    }
+    if (item.text) drafts[key] = { text: item.text, updatedAt: item.updatedAt };
+  }
+  const draftRevs: Record<string, number> = {};
+  if (isPlainRecord(parsed.draftRevs)) {
+    const revEntries = Object.entries(parsed.draftRevs);
+    if (revEntries.length > maxStudioRevEntries) {
+      throw Object.assign(new Error("本地创作页草稿版本记录超限，已保留原文件"), { status: 409 });
+    }
+    for (const [key, val] of revEntries) {
+      if (!key || key.length > maxStudioKeyLength || !isValidRev(val)) {
+        throw Object.assign(new Error("本地创作页草稿版本记录无效，已保留原文件"), { status: 409 });
+      }
+      draftRevs[key] = val;
+    }
+  }
+  return {
+    version: 1,
+    noticeAccepted: parsed.noticeAccepted,
+    ...(typeof parsed.mode === "string" ? { mode: parsed.mode as StudioMode } : {}),
+    ...(isValidRev(parsed.modeRev) ? { modeRev: parsed.modeRev } : {}),
+    models,
+    modelRevs,
+    drafts,
+    draftRevs,
+    ...(isValidRev(parsed.minDraftRev) && parsed.minDraftRev > 0 ? { minDraftRev: parsed.minDraftRev } : {}),
+  };
+}
+
+async function readStoredStudioState(): Promise<StoredStudioState> {
+  try {
+    const raw = await readFile(studioStatePath, "utf8");
+    return parseStoredStudioState(raw);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { version: 1, noticeAccepted: false, models: {}, drafts: {} };
+    }
+    throw error;
+  }
+}
+
+function publicStudioState(state: StoredStudioState) {
+  return {
+    noticeAccepted: state.noticeAccepted,
+    ...(state.mode ? { mode: state.mode } : {}),
+    modeRev: state.modeRev ?? 0,
+    models: state.models,
+    modelRevs: state.modelRevs ?? {},
+    drafts: Object.fromEntries(Object.entries(state.drafts).map(([key, item]) => [key, item.text])),
+    draftRevs: state.draftRevs ?? {},
+    minDraftRev: state.minDraftRev ?? 0,
+  };
+}
+
+function runStudioStateTask<T>(task: () => Promise<T>): Promise<T> {
+  const next = studioStateQueue.then(task, task);
+  studioStateQueue = next.catch(() => {});
+  return next;
+}
+
+app.get("/api/mobile/studio/state", async (_request, response, next) => {
+  try {
+    const state = await runStudioStateTask(() => readStoredStudioState());
+    response.json({ code: 200, data: publicStudioState(state) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/mobile/studio/state", express.json({ limit: "1mb" }), async (request, response, next) => {
+  if (request.get("x-coda-workspace") !== "1") {
+    response.sendStatus(403);
+    return;
+  }
+  try {
+    const body = request.body;
+    if (!isPlainRecord(body)) {
+      throw Object.assign(new Error("创作页状态参数无效"), { status: 400 });
+    }
+    const allowedKeys = new Set(["noticeAccepted", "mode", "models", "drafts"]);
+    for (const key of Object.keys(body)) {
+      if (!allowedKeys.has(key)) throw Object.assign(new Error("创作页状态包含未知字段"), { status: 400 });
+    }
+    if (body.noticeAccepted !== undefined && body.noticeAccepted !== true) {
+      throw Object.assign(new Error("说明确认状态无效"), { status: 400 });
+    }
+    let incomingMode: { value: StudioMode; rev: number } | undefined;
+    if (body.mode !== undefined) {
+      if (!isPlainRecord(body.mode) || typeof body.mode.value !== "string" || !studioModes.has(body.mode.value) || !isValidRev(body.mode.rev)) {
+        throw Object.assign(new Error("创作类型参数无效"), { status: 400 });
+      }
+      incomingMode = { value: body.mode.value as StudioMode, rev: body.mode.rev };
+    }
+    const incomingModels: [StudioMode, { value: string; rev: number }][] = [];
+    if (body.models !== undefined) {
+      if (!isPlainRecord(body.models)) throw Object.assign(new Error("创作模型配置无效"), { status: 400 });
+      for (const [key, val] of Object.entries(body.models)) {
+        if (!studioModes.has(key) || !isPlainRecord(val) || typeof val.value !== "string" || val.value.length > 256 || !isValidRev(val.rev)) {
+          throw Object.assign(new Error("创作模型参数无效"), { status: 400 });
+        }
+        incomingModels.push([key as StudioMode, { value: val.value, rev: val.rev }]);
+      }
+    }
+    const incomingDrafts: [string, { value: string | null; rev: number }][] = [];
+    if (body.drafts !== undefined) {
+      if (!isPlainRecord(body.drafts)) throw Object.assign(new Error("创作草稿参数无效"), { status: 400 });
+      const entries = Object.entries(body.drafts);
+      if (entries.length > 50) throw Object.assign(new Error("单次保存的草稿项过多"), { status: 400 });
+      for (const [key, val] of entries) {
+        if (
+          !key ||
+          key.length > maxStudioKeyLength ||
+          !isPlainRecord(val) ||
+          !isValidRev(val.rev) ||
+          (val.value !== null && (typeof val.value !== "string" || val.value.length > maxStudioDraftLength))
+        ) {
+          throw Object.assign(new Error("创作草稿内容无效"), { status: 400 });
+        }
+        incomingDrafts.push([key, { value: val.value as string | null, rev: val.rev }]);
+      }
+    }
+    const updated = await runStudioStateTask(async () => {
+      const current = await readStoredStudioState();
+      let minDraftRev = current.minDraftRev ?? 0;
+      let nextMode = current.mode;
+      let nextModeRev = current.modeRev ?? 0;
+      if (incomingMode && incomingMode.rev >= nextModeRev) {
+        nextMode = incomingMode.value;
+        nextModeRev = incomingMode.rev;
+      }
+      const nextModels: Partial<Record<StudioMode, string>> = { ...current.models };
+      const nextModelRevs: Partial<Record<StudioMode, number>> = { ...(current.modelRevs ?? {}) };
+      for (const [key, item] of incomingModels) {
+        if (item.rev < (nextModelRevs[key] ?? 0)) continue;
+        nextModelRevs[key] = item.rev;
+        const trimmed = item.value.trim();
+        if (trimmed) nextModels[key] = trimmed;
+        else delete nextModels[key];
+      }
+      const nextDrafts: Record<string, { text: string; updatedAt: number }> = { ...current.drafts };
+      const nextDraftRevs: Record<string, number> = { ...(current.draftRevs ?? {}) };
+      const now = Date.now();
+      for (const [key, item] of incomingDrafts) {
+        const knownRev = nextDraftRevs[key];
+        if (knownRev !== undefined ? item.rev < knownRev : item.rev <= minDraftRev) continue;
+        nextDraftRevs[key] = item.rev;
+        if (item.value === null || item.value === "") delete nextDrafts[key];
+        else nextDrafts[key] = { text: item.value, updatedAt: now };
+      }
+      if (Object.keys(nextDrafts).length > maxStudioDrafts) {
+        throw Object.assign(new Error("本地创作草稿数量已达上限，请先清理无用的创作会话后再试"), { status: 409 });
+      }
+      let finalDraftRevs = nextDraftRevs;
+      const revKeys = Object.keys(nextDraftRevs);
+      if (revKeys.length > maxStudioRevEntries) {
+        const activeEntries = revKeys.filter(key => Object.hasOwn(nextDrafts, key)).map(key => [key, nextDraftRevs[key]!] as const);
+        const deletedEntries = revKeys
+          .filter(key => !Object.hasOwn(nextDrafts, key))
+          .map(key => [key, nextDraftRevs[key]!] as const)
+          .sort((left, right) => right[1] - left[1]);
+        const keepCount = Math.max(0, maxStudioRevEntries - activeEntries.length);
+        for (const [, evictedRev] of deletedEntries.slice(keepCount)) {
+          if (evictedRev > minDraftRev) minDraftRev = evictedRev;
+        }
+        finalDraftRevs = Object.fromEntries([...activeEntries, ...deletedEntries.slice(0, keepCount)]);
+      }
+      const next: StoredStudioState = {
+        version: 1,
+        noticeAccepted: current.noticeAccepted || body.noticeAccepted === true,
+        ...(nextMode ? { mode: nextMode } : {}),
+        ...(nextModeRev > 0 ? { modeRev: nextModeRev } : {}),
+        models: nextModels,
+        modelRevs: nextModelRevs,
+        drafts: nextDrafts,
+        draftRevs: finalDraftRevs,
+        ...(minDraftRev > 0 ? { minDraftRev } : {}),
+      };
+      await writeAtomic(studioStatePath, `${JSON.stringify(next)}\n`, { mode: 0o600 });
+      return next;
+    });
+    response.json({ code: 200, data: publicStudioState(updated) });
+  } catch (error) {
+    next(error);
+  }
 });
 app.post("/api/mobile/exports", express.raw({ type: "application/octet-stream", limit: "100mb" }), async (request, response) => {
   if (!Buffer.isBuffer(request.body)) {
