@@ -97,7 +97,7 @@ import { isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 
-const props = defineProps<{ active: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string }>();
+const props = defineProps<{ active: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string; inputHistory?: string[] }>();
 const emit = defineEmits<{ submit: []; stop: []; clearDirect: []; openKeyboard: [] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
@@ -225,6 +225,41 @@ function handleSenderKeydown(event: KeyboardEvent) {
   }
   if (mentionMenuRef.value?.handleKeydown(event)) return;
   skillMenuRef.value?.handleKeydown(event);
+  if (!event.defaultPrevented) browseInputHistory(event);
+}
+
+// Coda 输入框：输入框为空时按上方向键回填上一条发送过的消息，继续按上下键前后翻看，翻过最新一条回到空白。
+// 回填内容被改动后不再翻看，方向键恢复为移动光标。编辑器模型要到下一帧才同步输入，
+// 所以原生 input 事件一到就结束翻看，判空也读编辑区当前文字，避免覆盖刚输入还没同步的内容。
+// ACT: 历史只取当前会话主人发过的文字；回填的多行消息里上下键用于翻看而不是换行移动光标，需要时先改动内容。
+let historyIndex = -1;
+function endHistoryBrowsing() {
+  historyIndex = -1;
+}
+function browseInputHistory(event: KeyboardEvent) {
+  if (scope.kind !== "bot" || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+  if (event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+  const history = props.inputHistory ?? [];
+  if (!history.length || locked.value || editingId.value || !sender) return;
+  const draft = getDraftContent();
+  const browsing = historyIndex >= 0 && historyIndex < history.length && draft === history[historyIndex];
+  if (!browsing) {
+    historyIndex = -1;
+    const liveText = sender.chatElement.richText.textContent?.replace(/[\ufeff\u200b]/g, "").trim();
+    if (event.key === "ArrowDown" || draft.trim() || liveText || draftMentions.value.length) return;
+  }
+  const next = event.key === "ArrowUp"
+    ? (browsing ? Math.max(historyIndex - 1, 0) : history.length - 1)
+    : historyIndex + 1;
+  event.preventDefault();
+  event.stopPropagation();
+  historyIndex = next < history.length ? next : -1;
+  const text = historyIndex >= 0 ? history[historyIndex]! : "";
+  const instance = sender;
+  void instance.reset({ clearHistory: false, chatNode: text.split("\n").map(line => [{ type: "Write", text: line }]) }).then(() => {
+    hasDraft.value = !!text.trim();
+    if (sender === instance) instance.focus("last");
+  });
 }
 
 async function insertMentions(mentions: AgentMention[]) {
@@ -502,6 +537,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   editor.setAttribute("aria-label", translate("消息"));
   editor.setAttribute("aria-multiline", "true");
   element.addEventListener("paste", pasteAttachments, true);
+  element.addEventListener("input", endHistoryBrowsing, true);
   window.addEventListener("dragend", resetAttachmentDrag, true);
   window.addEventListener("drop", resetAttachmentDrag, true);
   window.addEventListener("blur", resetAttachmentDrag);
@@ -514,6 +550,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
     sender = undefined;
     senderResize = undefined;
     element.removeEventListener("paste", pasteAttachments, true);
+    element.removeEventListener("input", endHistoryBrowsing, true);
     window.removeEventListener("dragend", resetAttachmentDrag, true);
     window.removeEventListener("drop", resetAttachmentDrag, true);
     window.removeEventListener("blur", resetAttachmentDrag);
@@ -536,6 +573,7 @@ function getDraft() {
 }
 
 async function clearDraft() {
+  historyIndex = -1;
   draftAttachments.value = [];
   draftMentions.value = [];
   await sender?.reset();
