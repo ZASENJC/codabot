@@ -53,7 +53,7 @@ export { applyBotPersona, expandTildeDirectory, resolveCharacterCardFile } from 
 export * from "@/utils/bot/registry";
 export { ensureQqThread, ensureRestrictedThread, removeGroupThreads, reportQqTurn, restrictedThreadName } from "@/utils/bot/groupThread";
 export { cleanExpiredBotTmp, confirmGroupImageIsSticker, inspectImageBytes, isStickerByProtocolFormat, saveClassifiedQqImage, tmpRetentionMs, type QqImageHint } from "@/utils/bot/qqMedia";
-export { appendQqGroupChatLine, extractQqGroupMemory, listQqGroupMemories, matchQqGroupMemoryForPrompt, readQqGroupMemory, type QqGroupIdentity } from "@/utils/bot/qqGroupMemory";
+export { appendQqGroupChatLine, extractQqGroupMemory, listQqGroupMemories, matchQqGroupMemoryForPrompt, readQqGroupMemory, recentQqGroupLines, type QqGroupIdentity } from "@/utils/bot/qqGroupMemory";
 export { runDirectTalk } from "@/utils/bot/directTalk";
 
 // question 与 workbench 只有主人正在页面上对话时才有：转达与例行任务没有提问通道，也没有执行工作台调用的页面。
@@ -61,7 +61,7 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 // room 是成员在群聊里发言的那一回合所在的群：会话换成（成员，群）的线程，提示词说明身处群里。
 // relay 是这一轮不是主人亲自发起时的来源（其他 Coda、群聊主持、例行任务），决定记忆能写哪些作用域。
 // sessionFileOverride 与 externalConnector 用于外部连接器（如 QQ）后台静默会话：不写入也不显示在 Coda 主会话内，且禁止写入主记忆系统；
-// qqGroup 标识当前 QQ 群聊身份，用于在会话触发压缩时写入该群独立的记忆文件，并在问到“某某群说了什么”时按需读取。
+// qqGroup 标识当前 QQ 群聊身份：这一轮带上该群的共享记忆（主人和群友共用、不带别的群），群友线程压缩时整理进该群的记忆文件。
 // sender 是这一轮消息的发送者，不传时为本机主人；连接器按插件里绑定的主人账号判定，不是主人时这一轮只能聊天（见 createGuestProfile）。
 // restricted 表示请求来自设备互联或 Web 接力的受限设备：这一轮只能聊天（见 createRestrictedProfile），不能由客户端参数指定。
 export type BotRunOptions = HarnessToolOptions & {
@@ -140,9 +140,12 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const restricted = options.restricted === true;
   if (restricted) return createRestrictedProfile(home, file, options);
   if (!sender.owner) return createGuestProfile(home, file, options, sender);
+  // QQ 群里的主人回合：上下文里有群友的话和群记忆，每次工具调用都要是主人这条消息要求的；也不带应用里主人的长期记忆（群里的事只在群里）。
+  const inQqGroup = Boolean(options.qqGroup);
   const intent: OwnerIntent = {
     words: [options.intent ?? ""].filter(Boolean),
     judge: (words, call, signal) => judgeOwnerIntent(home, options.modelId, words, call, signal),
+    ownerWordsOnly: inQqGroup,
   };
   if (getRuntimePlatform().mobile) {
     const [{ bot }, persona] = await Promise.all([findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file)]);
@@ -269,10 +272,11 @@ export async function createBotProfile(home: string, file: string, options: BotR
     }),
   ];
   const memory = botMemory(bot, bots, options);
-  // 置顶的条目进提示词：自己的（群聊主持没有）与这一轮所在群的；记忆关闭时都不加载。
-  const pinned = isMemoryEnabled() ? {
+  // 置顶的条目进提示词：自己的（群聊主持没有）与这一轮所在群的；记忆关闭时与 QQ 群里都不加载。
+  const pinned = isMemoryEnabled() && !inQqGroup ? {
     self: memory.read.self?.flatMap(pinnedMemories), room: memory.write.room ? pinnedMemories(memory.write.room) : undefined,
   } : undefined;
+  // 在 QQ 群里带上这个群的共享记忆；在应用内或主人的 QQ 私聊里，问到某个群时按需带上被问到的群。
   const qqGroupMemorySection = isMemoryEnabled()
     ? await matchQqGroupMemoryForPrompt({
         home,
@@ -285,6 +289,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     .filter(group => group.tools.length);
   return {
     memory,
+    ...(inQqGroup ? { ownerMemory: false as const } : {}),
     toolGroups,
     isToolAllowed,
     allowedSkills,
@@ -305,13 +310,13 @@ export async function createBotProfile(home: string, file: string, options: BotR
 }
 
 // 连接器里不是主人的人（QQ 群友、陌生人私聊）只能聊天：没有任何工具，也不注册记忆工具、不加载技能；
-// 提示词不带主人的长期记忆、置顶记忆、AGENTS.md、插件绑定与工作区，QQ 群记忆只加载当前这个群；后台线程与主人分开（见 ensureQqThread）。
+// 提示词不带主人的长期记忆、置顶记忆、AGENTS.md、插件绑定与工作区，只带当前这个群的共享记忆（私聊不带）；后台线程与主人分开（见 ensureQqThread）。
 async function createGuestProfile(home: string, file: string, options: BotRunOptions, sender: BotSender): Promise<AgentProfile> {
   const [{ bot }, persona] = await Promise.all([findBot(home, file), readDocument("persona")]);
   const qqGroup = options.qqGroup;
   const memoryEnabled = isMemoryEnabled();
   const qqGroupMemorySection = memoryEnabled && qqGroup
-    ? await matchQqGroupMemoryForPrompt({ home, queryText: options.queryText ?? "", currentQqGroup: qqGroup, onlyCurrentGroup: true }).catch(() => undefined)
+    ? await matchQqGroupMemoryForPrompt({ home, queryText: options.queryText ?? "", currentQqGroup: qqGroup }).catch(() => undefined)
     : undefined;
   return {
     ownerContext: false,
