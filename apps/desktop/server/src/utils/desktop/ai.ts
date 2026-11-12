@@ -84,7 +84,8 @@ async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal) {
     const gatewayModels = (createDesktopCatalog().text(session.profile.issuer, modelIds.filter(id => !isEmbeddingModelId(id)), modelMetadata) as DesktopAiCatalogModel[])
       .map(model => {
         const officialId = modelMetadata?.[model.modelId]?.upstreamModelId ?? model.modelId;
-        const preferredProtocol = officialWireProtocol(officialId);
+        // SSO 管理员设置的首选协议优先，未设置时按官方目录推断。
+        const preferredProtocol = modelMetadata?.[model.modelId]?.preferredProtocol ?? officialWireProtocol(officialId);
         const supportedProtocols = modelMetadata?.[model.modelId]?.supportedProtocols;
         const scopeKey = gatewayProtocolScopeKey(session.tenant, model.group);
         const resolvedProtocol = resolveOpenAiProtocolOrder({

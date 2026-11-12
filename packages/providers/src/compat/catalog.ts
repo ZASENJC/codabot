@@ -61,7 +61,8 @@ export function parseUpstreamSupportedProtocols(entry: unknown): UpstreamOpenAiP
   if (!tokens.length) return undefined;
   const found = new Set<UpstreamOpenAiProtocol>();
   for (const raw of tokens) {
-    const token = raw.trim().toLowerCase();
+    // 端点类型同时存在短横线与下划线写法（如 openai-response、openai_responses），统一成短横线再匹配。
+    const token = raw.trim().toLowerCase().replaceAll("_", "-");
     if (["openai", "openai-chat", "openai-completions", "chat", "chat/completions", "/v1/chat/completions"].includes(token)) {
       found.add("openai-completions");
     } else if (["openai-response", "openai-responses", "responses", "response", "/v1/responses"].includes(token)) {

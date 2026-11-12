@@ -5,8 +5,8 @@ export type ChatWireProtocol = "openai-completions" | "openai-responses";
 
 const probeTtlMs = 30 * 60 * 1000;
 const maxProbeEntries = 1024;
+// 只记录确认不支持的协议；成功记录不压过首选协议，首选变更后下一次排序即按新首选。
 const chatProbeCache = new Map<string, {
-  verified?: ChatWireProtocol;
   unsupported: Set<ChatWireProtocol>;
   expiresAt: number;
 }>();
@@ -24,14 +24,8 @@ function readProbeEntry(key: string) {
 function writeProbeState(key: string, update: { verified?: ChatWireProtocol; unsupported?: ChatWireProtocol }) {
   const now = Date.now();
   const current = readProbeEntry(key) ?? { unsupported: new Set<ChatWireProtocol>(), expiresAt: now + probeTtlMs };
-  if (update.verified) {
-    current.verified = update.verified;
-    current.unsupported.delete(update.verified);
-  }
-  if (update.unsupported) {
-    current.unsupported.add(update.unsupported);
-    if (current.verified === update.unsupported) current.verified = undefined;
-  }
+  if (update.verified) current.unsupported.delete(update.verified);
+  if (update.unsupported) current.unsupported.add(update.unsupported);
   current.expiresAt = now + probeTtlMs;
   chatProbeCache.delete(key);
   if (chatProbeCache.size >= maxProbeEntries) {
@@ -53,10 +47,6 @@ function resolveOrder(
     : preferredProtocol ?? "openai-completions";
   const baseSecondary: ChatWireProtocol = basePrimary === "openai-responses" ? "openai-completions" : "openai-responses";
   const cached = readProbeEntry(key);
-  if (cached?.verified) {
-    const alt: ChatWireProtocol = cached.verified === "openai-responses" ? "openai-completions" : "openai-responses";
-    return [cached.verified, alt];
-  }
   if (cached?.unsupported.has(basePrimary) && !cached.unsupported.has(baseSecondary)) {
     return [baseSecondary, basePrimary];
   }

@@ -156,7 +156,7 @@ export function createCloudAi(database: CloudDatabase, projects: ReturnType<type
         requestId: turn.requestId,
         messages: data.messages,
         protocol: "auto",
-        preferredProtocol: preferredOpenAiProtocol(model.modelId),
+        preferredProtocol: model.preferredProtocol ?? preferredOpenAiProtocol(model.modelId),
         supportedProtocols: model.supportedProtocols,
         scopeKey: `gateway:${identity.gatewayOrigin}\0${session.profile.issuer}\0${model.group ?? ""}`,
         viaGateway: true,

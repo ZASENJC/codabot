@@ -90,8 +90,8 @@ export const openAiResponsesCompat: OpenAIResponsesCompat = {
 const protocolProbeTtlMs = 30 * 60 * 1000;
 const maxProtocolProbeEntries = 2048;
 
+// 只记录确认不支持的协议；成功记录不压过首选协议，首选（含 SSO 管理员设置）变更后下一次排序即按新首选。
 type ProtocolProbeEntry = {
-  verified?: OpenAiWireProtocol;
   unsupported: Set<OpenAiWireProtocol>;
   expiresAt: number;
 };
@@ -151,14 +151,8 @@ export function recordOpenAiProtocolOutcome(
     unsupported: new Set<OpenAiWireProtocol>(),
     expiresAt: now + protocolProbeTtlMs,
   };
-  if (outcome.verified) {
-    current.verified = outcome.verified;
-    current.unsupported.delete(outcome.verified);
-  }
-  if (outcome.unsupported) {
-    current.unsupported.add(outcome.unsupported);
-    if (current.verified === outcome.unsupported) current.verified = undefined;
-  }
+  if (outcome.verified) current.unsupported.delete(outcome.verified);
+  if (outcome.unsupported) current.unsupported.add(outcome.unsupported);
   current.expiresAt = now + protocolProbeTtlMs;
   protocolProbeCache.delete(cacheKey);
   if (protocolProbeCache.size >= maxProtocolProbeEntries) {
@@ -188,10 +182,6 @@ export function resolveOpenAiProtocolOrder(input: {
       : preferred;
   const baseSecondary: OpenAiWireProtocol = basePrimary === "openai-responses" ? "openai-completions" : "openai-responses";
   const cached = input.scopeKey && input.modelId ? readProtocolProbe(`${input.scopeKey}\0${input.modelId}`) : undefined;
-  if (cached?.verified) {
-    const alt: OpenAiWireProtocol = cached.verified === "openai-responses" ? "openai-completions" : "openai-responses";
-    return [cached.verified, alt];
-  }
   if (cached?.unsupported.has(basePrimary) && !cached.unsupported.has(baseSecondary)) {
     return [baseSecondary, basePrimary];
   }
