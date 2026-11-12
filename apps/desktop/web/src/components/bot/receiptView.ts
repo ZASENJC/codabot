@@ -9,6 +9,12 @@ export type ReceiptView = {
   totals: ReceiptPair[]; due: ReceiptPair; notes: string[]; pointsNote: string; thanks: string; serial: string;
 };
 
+// 在任意 Coda 对话里发送这句口令即可打印今天到目前为止的用量小票；允许前后空格与句末标点。分享页的小字说明也用这句。
+export const printTodayCommand = "打印我今天的用量小票";
+export function isPrintTodayCommand(prompt: string) {
+  return prompt.trim().replace(/[。.!！~～]+$/u, "") === printTodayCommand;
+}
+
 const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
 const pad = (value: number) => String(value).padStart(2, "0");
 const trimmed = (value: number, digits: number) => Number(value.toFixed(digits)).toString();
@@ -37,13 +43,13 @@ function breakdown(model: DailyUsageModel) {
   return parts.filter(([, value]) => value > 0).map(([label, value]) => `${label} ${formatTokens(value)}`).join("  ");
 }
 
-export function buildReceiptView(usage: DailyUsage, printedAt: Date): ReceiptView {
+export function buildReceiptView(usage: DailyUsage, printedAt: Date, title = "昨日用量小票"): ReceiptView {
   const [year, month, day] = usage.date.split("-").map(Number);
   const modelCount = usage.vendors.reduce((sum, vendor) => sum + vendor.models.length, 0);
   return {
     date: usage.date,
     store: "CODA BOT",
-    title: "昨日用量小票",
+    title,
     meta: [
       ["日期", `${usage.date} 周${weekdays[new Date(year!, month! - 1, day!).getDay()]}`],
       ["打印", `${printedAt.getFullYear()}-${pad(printedAt.getMonth() + 1)}-${pad(printedAt.getDate())} ${pad(printedAt.getHours())}:${pad(printedAt.getMinutes())}`],

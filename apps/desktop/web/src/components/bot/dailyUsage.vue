@@ -17,7 +17,7 @@
       class="usagePrinter"
       :class="{ detached: !paperAttached }"
       role="dialog"
-      aria-label="昨日用量小票打印口"
+      :aria-label="`${view.title}打印口`"
       tabindex="-1"
       @keydown.esc.stop="closePrinter">
       <div class="receiptFeed" :class="{ fed }">
@@ -50,7 +50,7 @@
       class="receiptStage"
       role="dialog"
       aria-modal="true"
-      aria-label="昨日用量小票"
+      :aria-label="view.title"
       tabindex="-1"
       @keydown.esc.stop="closeReceipt"
       @keydown.tab="keepFocus">
@@ -60,17 +60,19 @@
           <usageReceipt class="torn" :view="view" @close="closeReceipt" />
         </div>
         <transition name="shareRise">
-          <el-button
-            v-if="shareVisible"
-            type="primary"
-            class="shareButton"
-            :icon="IconShare"
-            :loading="sharing"
-            :aria-busy="sharing"
-            title="把小票保存为图片"
-            @click="share">
-            分享
-          </el-button>
+          <div v-if="shareVisible" class="shareActions">
+            <el-button
+              type="primary"
+              class="shareButton"
+              :icon="IconShare"
+              :loading="sharing"
+              :aria-busy="sharing"
+              title="把小票保存为图片"
+              @click="share">
+              分享
+            </el-button>
+            <p class="shareHint">在任意 Coda 对话里发送「{{ printTodayCommand }}」，随时打印今天的用量</p>
+          </div>
         </transition>
       </div>
     </div>
@@ -86,13 +88,14 @@ import { appMode } from "@/lib/appMode";
 import saveFile from "@/lib/saveFile";
 import { reducedMotion } from "@/pages/home/dockMotion";
 import { botRequest, errorMessage } from "./botState";
-import { buildReceiptView } from "./receiptView";
+import { buildReceiptView, isPrintTodayCommand, printTodayCommand } from "./receiptView";
 import { playFeedSound, playTearSound, prepareReceiptSound } from "./receiptSound";
 import usageReceipt from "./usageReceipt.vue";
 
 // 每天零点或当天首次打开 Coda 时，右上角出现「昨日用量」胶囊；点开后卡牌栏沉下去换成打印口，伴着走纸声吐出一张白色小票。
 // 出完纸可以点一下或往上拽把它撕下来，1 秒没动就自动撕下；撕下的小票飞到屏幕正中，完全落定后底下出现「分享」，保存带背景的小票图片。
 // 关闭胶囊只对当天生效（记在本设备），次日零点再出现；昨天没有用量时不出现。printing 由 Coda 页用来收起卡牌栏。
+// 在任意 Coda 对话里发送「打印我今天的用量小票」（runCommand，经对话作用域的本地口令接入）同样走这套效果，打印今天到目前为止的用量。
 const printing = defineModel<boolean>("printing", { default: false });
 
 const dismissedKey = "coda.dailyUsageDismissed";
@@ -104,7 +107,9 @@ const today = ref(dateKey(new Date()));
 const yesterday = ref(dateKey(new Date(Date.now() - 86400000)));
 const usage = shallowRef<DailyUsage>();
 const printedAt = ref(new Date());
-const view = computed(() => usage.value && buildReceiptView(usage.value, printedAt.value));
+// 正在打印或展示的那一张：胶囊打昨天的，口令打今天的；内容在打印时定格，之后再查到的数据不改它。
+const receipt = shallowRef<{ usage: DailyUsage; title: string }>();
+const view = computed(() => receipt.value && buildReceiptView(receipt.value.usage, printedAt.value, receipt.value.title));
 const paperAttached = ref(false);
 const fed = ref(false);
 const centered = ref(false);
@@ -118,6 +123,10 @@ const card = ref<HTMLElement>();
 // 只认「昨天」那份数据：跨日后新的一天查询失败时，不把前天的小票当昨日用量展示。
 const pillVisible = computed(() => !printing.value && !centered.value && dismissed.value !== today.value
   && usage.value?.date === yesterday.value && Boolean(usage.value.totals.tokens));
+
+// 口令读取今天用量时按序号核对：等待期间点了胶囊打印或离开 Coda，这次读取作废，回来的数据不再弹出打印口。
+let todaySeq = 0;
+let pendingToday = 0;
 
 function dateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -145,7 +154,10 @@ async function refresh() {
   }
 }
 
-watch(() => appMode.value === "bot", active => { if (active) void refresh(); }, { immediate: true });
+watch(() => appMode.value === "bot", active => {
+  if (active) void refresh();
+  else pendingToday = 0;
+}, { immediate: true });
 const onVisible = () => { if (document.visibilityState === "visible" && appMode.value === "bot") void refresh(); };
 document.addEventListener("visibilitychange", onVisible);
 
@@ -155,7 +167,32 @@ function dismiss() {
 }
 
 function print() {
+  pendingToday = 0;
+  if (usage.value) startPrint(usage.value, "昨日用量小票");
+}
+
+// 口令在发送手势里同步调用：先启动音频，再去读今天的用量；正在打印、展示或读取时不重复打印。
+function runCommand(prompt: string) {
+  if (!isPrintTodayCommand(prompt)) return false;
+  if (printing.value || centered.value || pendingToday) {
+    ElMessage.info("小票已经在打印了");
+    return true;
+  }
   prepareReceiptSound();
+  const request = ++todaySeq;
+  pendingToday = request;
+  botRequest<DailyUsage>("get", "/api/usage/daily", { date: dateKey(new Date()) })
+    .then(data => { if (pendingToday === request && appMode.value === "bot") startPrint(data, "今日用量小票"); })
+    .catch(error => { if (pendingToday === request) ElMessage.error(errorMessage(error, "读取今天的用量失败，请重试")); })
+    .finally(() => { if (pendingToday === request) pendingToday = 0; });
+  return true;
+}
+
+defineExpose({ runCommand });
+
+function startPrint(data: DailyUsage, title: string) {
+  prepareReceiptSound();
+  receipt.value = { usage: data, title };
   printedAt.value = new Date();
   fed.value = false;
   paperAttached.value = true;
@@ -510,7 +547,18 @@ onBeforeUnmount(() => {
     width: min(320px, 100%);
   }
 
-  .receiptCard { width: 100%; }
+  // 小票下面还要放分享按钮与说明，可视高度多让出一些。
+  .receiptCard {
+    --receiptReserve: 230px;
+    width: 100%;
+  }
+
+  .shareActions {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--uiSpace8);
+  }
 
   .shareButton {
     height: 40px;
@@ -518,6 +566,19 @@ onBeforeUnmount(() => {
     border-radius: var(--uiRadiusFull);
     box-shadow: var(--uiShadowFloat);
     font-size: var(--uiFontBody);
+  }
+
+  // 说明小字放在玻璃底的胶囊里，遮罩在深浅色下明暗不同，直接压在遮罩上会看不清。
+  .shareHint {
+    margin: 0;
+    padding: var(--uiSpace4) var(--uiSpace12);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiMaterialGlass);
+    backdrop-filter: blur(20px) saturate(180%);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    text-align: center;
   }
 }
 
@@ -533,7 +594,7 @@ onBeforeUnmount(() => {
   .receiptCard { transform: translateY(var(--uiSpace12)) scale(0.96); }
 }
 
-// 小票落定后分享按钮从下方弹入。
+// 小票落定后分享按钮与说明从下方弹入。
 .shareRise-enter-active { transition: transform var(--uiDurationSpring) var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
 .shareRise-enter-from { opacity: 0; transform: translateY(var(--uiSpace12)) scale(0.9); }
 

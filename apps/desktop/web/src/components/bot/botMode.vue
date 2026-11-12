@@ -60,7 +60,7 @@
       @select="select"
       @create="creating = true"
       @menu="openMenu" />
-    <dailyUsage v-if="directory" v-model:printing="usagePrinting" />
+    <dailyUsage v-if="directory" ref="dailyUsageRef" v-model:printing="usagePrinting" />
     <workspacePicker v-if="hostCapabilities.agentTools" ref="workspacePickerRef" hideTrigger />
     <userMenu coda />
     <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand">
@@ -173,7 +173,9 @@ watch(() => appMode.value === "bot", async active => {
 }, { immediate: true });
 
 // 会话在 Coda 工作区，与 Work 互不相通：不提供 canvas，也不借用 Work 打开的工作台。
-provide(agentScopeKey, { kind: "bot", directory: () => directory.value });
+// 任意 Coda 对话里发「打印我今天的用量小票」由打印组件在页面里处理，不发给模型。
+const dailyUsageRef = ref<InstanceType<typeof dailyUsage>>();
+provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false });
 
 // 详情：对话区居中 820px（见 botChat），两侧各有一块空白；右侧空白放得下面板时贴在对话右边，放不下就弹窗。
 const chatWidth = 820;
