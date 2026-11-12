@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TenantId } from "@coda/identity/oidc";
 import {
   calculatePointsFromSnapshot, formatQuotaToPoints, isValidCallCount, isValidDurationSeconds, isValidTokenCount,
-  parseCodaModelRef, resolveCodaGroupRatio, safeTokenCount, scaleExactDecimalRate, type CodaPromoRule, type ExactPricingSnapshot,
+  parseCodaModelRef, resolveCodaGroupRatio, safeTokenCount, scaleExactDecimalRate, type ExactPricingSnapshot,
   type ModelPriceRecord, type PriceRoutingSnapshot, type PriceSnapshot, type PublicUsageView, type RequestedMedia,
   type SettleRequestInput, type UnknownUsageDecision, type UsageRecord, type UsageTelemetry,
 } from "@coda/billing";
@@ -133,38 +133,10 @@ export function createSsoBilling(database: SsoDatabase) {
     return true;
   }
 
-  async function readCodaPromoRule(sqlOrTx: SsoDatabase["sql"]): Promise<CodaPromoRule | null> {
-    const rows = await sqlOrTx`
-      SELECT "enabled", "startsAt", "endsAt", "codaEnabled", "codaModelIds", "codaDiscountBps"
-      FROM "deepseekPromoConfig"
-      WHERE "id" = 1
-    ` as {
-      enabled: boolean;
-      startsAt: Date;
-      endsAt: Date;
-      codaEnabled: boolean;
-      codaModelIds: unknown;
-      codaDiscountBps: number;
-    }[];
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      enabled: row.enabled,
-      startsAt: row.startsAt,
-      endsAt: row.endsAt,
-      codaEnabled: row.codaEnabled,
-      codaModelIds: Array.isArray(row.codaModelIds)
-        ? row.codaModelIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-        : [],
-      codaDiscountBps: Number(row.codaDiscountBps),
-    };
-  }
-
   function resolveRoutedModelPrice(
     base: RawModelPriceRow,
     pricingSource: RawPricingSourceState | undefined,
     route: RawGroupRouteRow | undefined,
-    promo?: CodaPromoRule | null,
   ):
     | { ok: false; reason: "pricing_source_unavailable" | "route_unavailable" | "invalid_exact_price" }
     | { ok: true; record: ModelPriceRecord; exactPricing: ExactPricingSnapshot; routing: PriceRoutingSnapshot } {
@@ -212,13 +184,12 @@ export function createSsoBilling(database: SsoDatabase) {
       return { ok: false, reason: "invalid_exact_price" };
     }
 
-    const discounted = resolveCodaGroupRatio(baseGroupRatio, Number(route.billingGroupDiscountBps), base.modelId, promo);
+    const discounted = resolveCodaGroupRatio(baseGroupRatio, Number(route.billingGroupDiscountBps));
     const groupRatio = discounted.ratio;
     const groupRatioText = discounted.ratioText;
-    const promoMeta = discounted.originalGroupRatio !== undefined
+    const discountMeta = discounted.originalGroupRatio !== undefined
       ? {
           ...(discounted.groupDiscountBps !== undefined ? { groupDiscountBps: discounted.groupDiscountBps } : {}),
-          ...(discounted.promoDiscountBps !== undefined ? { promoDiscountBps: discounted.promoDiscountBps } : {}),
           originalGroupRatio: discounted.originalGroupRatio,
         }
       : {};
@@ -244,7 +215,7 @@ export function createSsoBilling(database: SsoDatabase) {
           pointsPerUsd: String(base.pricingPointsPerUsd),
           group: route.billingGroupId,
           groupRatio,
-          ...promoMeta,
+          ...discountMeta,
           ...(base.pricingModelRatio !== null && base.pricingModelRatio !== undefined ? { modelRatio: Number(base.pricingModelRatio) } : {}),
           ...(base.pricingCompletionRatio !== null && base.pricingCompletionRatio !== undefined ? { completionRatio: Number(base.pricingCompletionRatio) } : {}),
           inputPointsPer1mExact: scaledIn.text,
@@ -262,7 +233,7 @@ export function createSsoBilling(database: SsoDatabase) {
           pointsPerUsd: String(base.pricingPointsPerUsd),
           group: route.billingGroupId,
           groupRatio,
-          ...promoMeta,
+          ...discountMeta,
           ...(base.pricingModelRatio !== null && base.pricingModelRatio !== undefined ? { modelRatio: Number(base.pricingModelRatio) } : {}),
           ...(base.pricingModelPrice !== null && base.pricingModelPrice !== undefined ? { modelPrice: Number(base.pricingModelPrice) } : {}),
           pointsPerCallExact: scaledCall.text,
@@ -320,7 +291,6 @@ export function createSsoBilling(database: SsoDatabase) {
     basePrice: RawModelPriceRow | undefined;
     pricingSource: RawPricingSourceState | undefined;
     route: RawGroupRouteRow | undefined;
-    promo: CodaPromoRule | null;
     concurrentChanged: boolean;
   }> {
     const expectedGroupId = expected?.billingGroupId?.toLowerCase() ?? null;
@@ -467,15 +437,13 @@ export function createSsoBilling(database: SsoDatabase) {
         }
       : undefined;
 
-    const promo = await readCodaPromoRule(tx);
-
-    return { basePrice, pricingSource, route, promo, concurrentChanged };
+    return { basePrice, pricingSource, route, concurrentChanged };
   }
 
   // modelRef 可为分组条目 ID（`<模型 ID>@<分组 UUID>`），未带分组时按主分组读取。
   async function getModelPrice(modelRef: string): Promise<ModelPriceRecord | undefined> {
     const { modelId, billingGroupId: selectedGroupId } = parseCodaModelRef(modelRef);
-    const [rows, promo] = await Promise.all([
+    const rows = await (
       sql`
         SELECT mp."modelId", mp."label", mp."mediaType", mp."billingMode", mp."inputPointsPer1m", mp."outputPointsPer1m",
                mp."pointsPerCall", mp."pointsPerSecond", mp."defaultMaxTokens", mp."enabled", mp."specs",
@@ -517,9 +485,8 @@ export function createSsoBilling(database: SsoDatabase) {
         priceCatalogRevision: string | null;
         priceCatalogSyncStatus: string | null;
         priceCatalogLastSuccessAt: Date | null;
-      })[]>,
-      readCodaPromoRule(sql),
-    ]);
+      })[]>
+    );
     const row = rows[0];
     if (!row?.enabled) return undefined;
     if (row.pricingSyncStatus !== "synced" && row.pricingSyncStatus !== "stale") return undefined;
@@ -535,7 +502,6 @@ export function createSsoBilling(database: SsoDatabase) {
         lastSuccessAt: row.priceCatalogLastSuccessAt,
       },
       row,
-      promo,
     );
     return resolved.ok ? resolved.record : undefined;
   }
@@ -640,7 +606,7 @@ export function createSsoBilling(database: SsoDatabase) {
       }
       // 分组条目 ID 解析为真实模型 + 所选分组；usage/holds 仍记录请求的条目 ID，快照 modelId 为真实模型。
       const modelRef = parseCodaModelRef(input.modelId);
-      const { basePrice: lockedBase, pricingSource, route, promo, concurrentChanged } = await lockModelAndRoutesInTx(
+      const { basePrice: lockedBase, pricingSource, route, concurrentChanged } = await lockModelAndRoutesInTx(
         tx,
         modelRef.modelId,
         modelRef.billingGroupId ? { billingGroupId: modelRef.billingGroupId } : undefined,
@@ -679,7 +645,7 @@ export function createSsoBilling(database: SsoDatabase) {
           { status: 403, code: "model_not_available" },
         );
       }
-      const resolved = resolveRoutedModelPrice(basePrice, pricingSource, route, promo);
+      const resolved = resolveRoutedModelPrice(basePrice, pricingSource, route);
       if (!resolved.ok) {
         throw Object.assign(
           new Error(

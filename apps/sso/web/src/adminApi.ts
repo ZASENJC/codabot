@@ -6,7 +6,6 @@ export const ssoAdminApiSections = [
   "channels",
   "groups",
   "siteGroups",
-  "deepseekPromo",
   "mail",
   "turnstile",
   "registration",
@@ -392,65 +391,6 @@ export type SsoAdminPayNotificationItem = {
   summary: Record<string, unknown>;
   ip: string;
   createdAt: string;
-};
-
-export type SsoAdminDeepseekPromoConfig = {
-  enabled: boolean;
-  startsAt: string;
-  endsAt: string;
-  codaEnabled: boolean;
-  codaModelIds: string[];
-  codaDiscountBps: number;
-  siteAEnabled: boolean;
-  siteAGroupId: string;
-  siteBEnabled: boolean;
-  siteBGroupId: string;
-  rebateBps: number;
-  updatedAt: string;
-};
-
-export type SsoAdminDeepseekPromoRebateItem = {
-  usageId: string;
-  siteTenant: "siteA" | "siteB";
-  siteUsername: string;
-  codaEmail: string | null;
-  codaUsername: string;
-  modelId: string;
-  groupId: string;
-  estimatedSitePoints: string;
-  rebatePoints: string;
-  status: "credited" | "skipped";
-  skipReason: string | null;
-  createdAt: string;
-};
-
-export type SsoAdminDeepseekPromoResponse = {
-  config: SsoAdminDeepseekPromoConfig;
-  knownModels: string[];
-  knownSiteAGroups: string[];
-  knownSiteBGroups: string[];
-  stats: {
-    linkedSiteACount: number;
-    linkedSiteBCount: number;
-    creditedCount: number;
-    skippedCount: number;
-    totalRebatePoints: string;
-  };
-  recentRebates: SsoAdminDeepseekPromoRebateItem[];
-};
-
-export type SsoAdminDeepseekPromoInput = {
-  enabled: boolean;
-  startsAt: string;
-  endsAt: string;
-  codaEnabled: boolean;
-  codaModelIds: string[];
-  codaDiscountBps: number;
-  siteAEnabled: boolean;
-  siteAGroupId: string;
-  siteBEnabled: boolean;
-  siteBGroupId: string;
-  rebateBps: number;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

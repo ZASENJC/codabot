@@ -3,10 +3,8 @@ import type { SsoDatabase } from "@/utils/sso/database";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import type { SsoPayments } from "@/utils/sso/pay";
 import type { SsoSites } from "@coda/sso-data/sites";
-import { billingGroupDeleteSchema, channelSyncSchema, clientSaveSchema, deepseekPromoSaveSchema, pricingSourceActionSchema, sectionSchema, ssoAdminSections, type SsoAdminSection } from "@/utils/sso/adminSchemas";
-import type { AdminContext, AdminSaveInput } from "@/utils/sso/adminContext";
-import { writeAudit } from "@/utils/sso/adminActor";
-import type { SsoSiteRebates } from "@/utils/sso/siteRebates";
+import { billingGroupDeleteSchema, channelSyncSchema, clientSaveSchema, pricingSourceActionSchema, sectionSchema, ssoAdminSections, type SsoAdminSection } from "@/utils/sso/adminSchemas";
+import type { AdminContext } from "@/utils/sso/adminContext";
 import { verifyAdminActor } from "@/utils/sso/adminActor";
 import { readPricingSyncSummary } from "@/utils/sso/adminCatalog";
 import { createAdminPricingSync } from "@/utils/sso/adminPricingSync";
@@ -27,13 +25,11 @@ export function createSsoAdmin({
   sites,
   payments,
   billing,
-  siteRebates,
 }: {
   database: SsoDatabase;
   sites: SsoSites;
   payments: SsoPayments;
   billing: SsoBilling;
-  siteRebates: SsoSiteRebates;
 }) {
   const sql = database.sql;
   const ctx: AdminContext = { database, sites, payments, billing, sql };
@@ -56,89 +52,6 @@ export function createSsoAdmin({
   } = createAdminSaveChannels(ctx, pricingSync);
   const { saveMail, saveTurnstile, saveRegistration, saveRelay, savePayment, saveClients } = createAdminSaveSettings(ctx);
   const { saveRechargeOptions, saveAlipay, saveWechatPay, saveStripe } = createAdminSavePayments(database);
-
-  type DeepseekPromoRow = {
-    enabled: boolean;
-    startsAt: Date;
-    endsAt: Date;
-    codaEnabled: boolean;
-    codaModelIds: unknown;
-    codaDiscountBps: number;
-    siteAEnabled: boolean;
-    siteAGroupId: string;
-    siteBEnabled: boolean;
-    siteBGroupId: string;
-    rebateBps: number;
-    updatedAt: Date;
-  };
-
-  function deepseekPromoView(row: DeepseekPromoRow) {
-    return {
-      enabled: row.enabled,
-      startsAt: row.startsAt.toISOString(),
-      endsAt: row.endsAt.toISOString(),
-      codaEnabled: row.codaEnabled,
-      codaModelIds: Array.isArray(row.codaModelIds)
-        ? row.codaModelIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-        : [],
-      codaDiscountBps: Number(row.codaDiscountBps),
-      siteAEnabled: row.siteAEnabled,
-      siteAGroupId: row.siteAGroupId,
-      siteBEnabled: row.siteBEnabled,
-      siteBGroupId: row.siteBGroupId,
-      rebateBps: Number(row.rebateBps),
-      updatedAt: row.updatedAt.toISOString(),
-    };
-  }
-
-  async function saveDeepseekPromo(tx: SsoDatabase["sql"], { actorId, rawInput, ip }: AdminSaveInput) {
-    const input = deepseekPromoSaveSchema.parse(rawInput);
-    const existingRows = await tx`
-      SELECT "enabled", "startsAt", "endsAt", "codaEnabled", "codaModelIds", "codaDiscountBps",
-             "siteAEnabled", "siteAGroupId", "siteBEnabled", "siteBGroupId", "rebateBps", "updatedAt"
-      FROM "deepseekPromoConfig"
-      WHERE "id" = 1
-      FOR UPDATE
-    ` as DeepseekPromoRow[];
-    const existing = existingRows[0] ?? null;
-    const startsAt = new Date(input.startsAt);
-    const endsAt = new Date(input.endsAt);
-    const updatedRows = await tx`
-      INSERT INTO "deepseekPromoConfig" (
-        "id", "enabled", "startsAt", "endsAt", "codaEnabled", "codaModelIds", "codaDiscountBps",
-        "siteAEnabled", "siteAGroupId", "siteBEnabled", "siteBGroupId", "rebateBps", "updatedAt"
-      ) VALUES (
-        1, ${input.enabled}, ${startsAt}, ${endsAt}, ${input.codaEnabled}, ${input.codaModelIds}::jsonb,
-        ${input.codaDiscountBps}, ${input.siteAEnabled}, ${input.siteAGroupId}, ${input.siteBEnabled},
-        ${input.siteBGroupId}, ${input.rebateBps}, now()
-      )
-      ON CONFLICT ("id") DO UPDATE SET
-        "enabled" = EXCLUDED."enabled",
-        "startsAt" = EXCLUDED."startsAt",
-        "endsAt" = EXCLUDED."endsAt",
-        "codaEnabled" = EXCLUDED."codaEnabled",
-        "codaModelIds" = EXCLUDED."codaModelIds",
-        "codaDiscountBps" = EXCLUDED."codaDiscountBps",
-        "siteAEnabled" = EXCLUDED."siteAEnabled",
-        "siteAGroupId" = EXCLUDED."siteAGroupId",
-        "siteBEnabled" = EXCLUDED."siteBEnabled",
-        "siteBGroupId" = EXCLUDED."siteBGroupId",
-        "rebateBps" = EXCLUDED."rebateBps",
-        "updatedAt" = now()
-      RETURNING "enabled", "startsAt", "endsAt", "codaEnabled", "codaModelIds", "codaDiscountBps",
-                "siteAEnabled", "siteAGroupId", "siteBEnabled", "siteBGroupId", "rebateBps", "updatedAt"
-    ` as DeepseekPromoRow[];
-    const after = deepseekPromoView(updatedRows[0]!);
-    await writeAudit(tx, {
-      actorId,
-      targetType: "deepseekPromoConfig",
-      targetId: "1",
-      beforeSummary: existing ? deepseekPromoView(existing) : null,
-      afterSummary: after,
-      ip,
-    });
-    return after;
-  }
 
   async function save(
     session: SsoAuthenticatedSession,
@@ -179,7 +92,6 @@ export function createSsoAdmin({
 
     let pendingCatalogSync: { channelId: string; actorId: string } | null = null;
     let pendingGroupKeyProvision: { groupId: string; sampleModelId: string } | null = null;
-    let pendingPromoReconcile = false;
 
     const txResult = await sql.begin(async tx => {
       await lockAdminWrite(tx);
@@ -207,11 +119,6 @@ export function createSsoAdmin({
           requestCatalogSync: (channelId, id) => { pendingCatalogSync = { channelId, actorId: id }; },
         });
         case "siteGroups": return saveSiteGroup(tx, input);
-        case "deepseekPromo": {
-          const saved = await saveDeepseekPromo(tx, input);
-          pendingPromoReconcile = saved.enabled;
-          return saved;
-        }
         case "mail": return saveMail(tx, input);
         case "turnstile": return saveTurnstile(tx, input);
         case "registration": return saveRegistration(tx, input);
@@ -224,11 +131,6 @@ export function createSsoAdmin({
         case "clients": return saveClients(tx, { ...input, preParsedClient });
       }
     });
-
-    if (pendingPromoReconcile) {
-      pendingPromoReconcile = false;
-      void siteRebates.reconcilePendingSiteRebates().catch(() => {});
-    }
 
     if (pendingCatalogSync !== null) {
       const target: { channelId: string; actorId: string } = pendingCatalogSync;

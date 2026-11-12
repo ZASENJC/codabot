@@ -12,7 +12,7 @@ import type {
   SiteModelPricing,
   TenantId,
 } from "@coda/identity/types";
-import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaGroupRatio, scaleExactDecimalRate, type CodaPromoRule } from "@coda/billing";
+import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaGroupRatio, scaleExactDecimalRate } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
 import { createSiteGroups, hideSiteGroups } from "./siteGroups";
@@ -224,7 +224,7 @@ export function createSessionAccess({
   async function entitlement(session: IdentitySession & { tenant?: TenantId }): Promise<SiteEntitlement> {
     const tenant = session.tenant ?? resolveTenantByIssuer(session.profile.issuer);
     if (tenant === "coda") {
-      const [walletRows, priceRows, userRows, promoRows] = await Promise.all([
+      const [walletRows, priceRows, userRows] = await Promise.all([
         database.sql`
           SELECT GREATEST(0, w."balance" - COALESCE((
             SELECT SUM(pl."available") FROM "pointLots" pl
@@ -310,39 +310,13 @@ export function createSessionAccess({
           lastSuccessAt: Date | null;
         }[]>,
         database.sql`SELECT "status" FROM "users" WHERE "id" = ${session.userId}::uuid` as Promise<{ status: string }[]>,
-        database.sql`
-          SELECT "enabled", "startsAt", "endsAt", "codaEnabled", "codaModelIds", "codaDiscountBps"
-          FROM "deepseekPromoConfig"
-          WHERE "id" = 1
-        ` as Promise<{
-          enabled: boolean;
-          startsAt: Date;
-          endsAt: Date;
-          codaEnabled: boolean;
-          codaModelIds: unknown;
-          codaDiscountBps: number;
-        }[]>,
       ]);
-      const rawPromo = promoRows[0];
-      const promo: CodaPromoRule | null = rawPromo
-        ? {
-            enabled: rawPromo.enabled,
-            startsAt: rawPromo.startsAt,
-            endsAt: rawPromo.endsAt,
-            codaEnabled: rawPromo.codaEnabled,
-            codaModelIds: Array.isArray(rawPromo.codaModelIds)
-              ? rawPromo.codaModelIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-              : [],
-            codaDiscountBps: Number(rawPromo.codaDiscountBps),
-          }
-        : null;
-      const now = new Date();
       const validGroupCache = new Map<string, boolean>();
       const routableRows = priceRows.filter(row => {
         // `<ID>@<UUID>` 一律按分组条目解析（计费与网关同一规则）：真实模型 ID 本身是这种形式的不列，避免请求歧义。
         if (parseCodaModelRef(row.modelId).billingGroupId) return false;
         const ratio = Number(row.billingGroupRatio);
-        const effectiveRatioText = resolveCodaGroupRatio(ratio, Number(row.billingGroupDiscountBps), row.modelId, promo, now).ratioText;
+        const effectiveRatioText = resolveCodaGroupRatio(ratio, Number(row.billingGroupDiscountBps)).ratioText;
         if (!row.pricingPointsPerUsd) return false;
         if (row.billingMode === "tokens") {
           if (!row.pricingBillingExpr || !scaleExactDecimalRate(row.pricingInputPer1mText, effectiveRatioText)
@@ -409,9 +383,9 @@ export function createSessionAccess({
           ? { streaming: true, toolCalls: true }
           : compat.type === type && compat.protocol === protocol ? compat : {};
         const declaredMusic = publicSpecs.music as MusicModelCapabilities | undefined;
-        // 实付倍率含分组折扣与限时活动折扣；打折时另带折扣前倍率，客户端在列表行内划线显示。
+        // 实付倍率含分组折扣；打折时另带折扣前倍率，客户端在列表行内划线显示。
         const discounted = row.billingGroupRatio !== null && row.billingGroupRatio !== undefined
-          ? resolveCodaGroupRatio(Number(row.billingGroupRatio), Number(row.billingGroupDiscountBps), row.modelId, promo, now)
+          ? resolveCodaGroupRatio(Number(row.billingGroupRatio), Number(row.billingGroupDiscountBps))
           : null;
         const music = row.mediaType === "music"
           ? declaredMusic

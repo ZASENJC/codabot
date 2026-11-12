@@ -19,15 +19,3 @@ export function formatBpsPercent(bps: number): string {
 export function formatBpsDiscount(bps: number): string {
   return discountLabels[bps] ?? `${formatBpsPercent(bps)} 折扣价`;
 }
-
-export function formatPromoDateTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "未配置";
-  return date.toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
