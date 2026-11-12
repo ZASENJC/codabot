@@ -40,7 +40,8 @@ function parseSupportedProtocols(raw: readonly string[] | null | undefined): Ope
   if (!raw?.length) return undefined;
   const found = new Set<OpenAiWireProtocol>();
   for (const entry of raw) {
-    const token = entry.trim().toLowerCase();
+    // NewAPI 端点类型同时存在短横线与下划线写法（如 openai-response、openai_responses），统一成短横线再匹配。
+    const token = entry.trim().toLowerCase().replaceAll("_", "-");
     if (token === "openai" || token === "openai-chat" || token === "openai-completions" || token === "chat" || token === "chat/completions") {
       found.add("openai-completions");
     } else if (token === "openai-response" || token === "openai-responses" || token === "responses" || token === "response") {

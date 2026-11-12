@@ -107,6 +107,9 @@ export type SsoAdminLocalGroupOption = {
   ratio: number | null;
 };
 
+export type SsoAdminWireProtocol = "openai-completions" | "openai-responses";
+export type SsoAdminPreferredProtocol = "auto" | SsoAdminWireProtocol;
+
 export type SsoAdminModelItem = {
   modelId: string;
   label: string;
@@ -120,6 +123,8 @@ export type SsoAdminModelItem = {
   canRoute?: boolean;
   hasEnabledChannel?: boolean;
   specs: Record<string, unknown>;
+  preferredProtocol: SsoAdminPreferredProtocol;
+  supportedProtocols: SsoAdminWireProtocol[];
   pricingSourceChannelId: string | null;
   pricingPointsPerUsd: string | null;
   pricingCategory: string | null;

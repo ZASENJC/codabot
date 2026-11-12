@@ -79,7 +79,7 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
         messages,
         requestId: turn.requestId,
         protocol: "auto",
-        preferredProtocol: preferredOpenAiProtocol(data.modelId),
+        preferredProtocol: selected.preferredProtocol ?? preferredOpenAiProtocol(data.modelId),
         supportedProtocols: selected.supportedProtocols,
         scopeKey: `gateway:${identity.gatewayOrigin}\0${current.profile.issuer}\0${selected.group ?? ""}`,
         viaGateway: true,

@@ -390,10 +390,13 @@ export function createSessionAccess({
         row.isPrimaryGroup ? row.modelId : codaGroupModelId(row.modelId, row.billingGroupId);
       const modelMetadata: Record<string, SiteModelMetadata> = Object.fromEntries(routableRows.map(row => {
         const entryId = entryIdOf(row);
-        const { specPricing: _specPricing, supportedProtocols: rawProtocols, ...publicSpecs } = row.specs;
+        const { specPricing: _specPricing, supportedProtocols: rawProtocols, preferredProtocol: rawPreferred, ...publicSpecs } = row.specs;
         const supportedProtocols = row.mediaType === "text" && Array.isArray(rawProtocols)
           ? (["openai-completions", "openai-responses"] as const).filter((item): item is OpenAiWireProtocol => rawProtocols.includes(item))
           : [];
+        const preferredProtocol = row.mediaType === "text" && (rawPreferred === "openai-completions" || rawPreferred === "openai-responses")
+          ? rawPreferred
+          : undefined;
         const type = row.mediaType === "music" ? "audio" : row.mediaType;
         const protocol = protocolByMediaType[row.mediaType];
         // 类型与计费以后台配置为准；同类型的兼容目录只补未声明的能力，显式 specs 优先。
@@ -417,6 +420,7 @@ export function createSessionAccess({
           groups: [row.billingGroupLabel],
           ...(entryId !== row.modelId ? { upstreamModelId: row.modelId } : {}),
           ...(supportedProtocols.length ? { supportedProtocols } : {}),
+          ...(preferredProtocol ? { preferredProtocol } : {}),
           pricing: codaPricing({ ...row, billingGroupRatio: effectiveRatio }),
           modelSpec: {
             ...defaults,

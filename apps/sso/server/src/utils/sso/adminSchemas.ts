@@ -248,6 +248,8 @@ export const musicSpecsSchema = z.strictObject({
   music: musicModelCapabilitiesSchema.optional(),
 });
 
+export const preferredProtocolSchema = z.enum(["auto", "openai-responses", "openai-completions"]);
+
 export const modelSaveSchema = z.strictObject({
   modelId: modelIdSchema,
   label: labelSchema,
@@ -255,6 +257,8 @@ export const modelSaveSchema = z.strictObject({
   defaultMaxTokens: z.number().int().min(1).max(1048576),
   enabled: z.boolean(),
   specs: z.record(z.string(), z.unknown()),
+  // 省略时沿用已存值；auto 表示交给客户端按官方目录与探测缓存自适应。
+  preferredProtocol: preferredProtocolSchema.optional(),
 });
 
 export const syncedModelSchema = modelSaveSchema.extend({
@@ -421,8 +425,17 @@ export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+// specs 中由价格同步（specPricing、supportedProtocols）或独立字段（preferredProtocol）维护的保留键，不进入能力规格编辑。
+const reservedSpecKeys = new Set(["specPricing", "supportedProtocols", "preferredProtocol"]);
+
 export function capabilitySpecs(specs: Record<string, unknown> | null | undefined): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(specs ?? {}).filter(([key]) => key !== "specPricing" && key !== "supportedProtocols"));
+  return Object.fromEntries(Object.entries(specs ?? {}).filter(([key]) => !reservedSpecKeys.has(key)));
+}
+
+// 文本模型的首选协议存于 specs 保留键 preferredProtocol，缺省即自动。
+export function storedPreferredProtocol(specs: Record<string, unknown> | null | undefined): "openai-responses" | "openai-completions" | undefined {
+  const value = specs?.preferredProtocol;
+  return value === "openai-responses" || value === "openai-completions" ? value : undefined;
 }
 
 export function validateAndNormalizeSpecs(
@@ -430,7 +443,7 @@ export function validateAndNormalizeSpecs(
   modelId: string,
   specs: Record<string, unknown>,
 ): Record<string, unknown> {
-  for (const forbidden of ["id", "modelId", "label", "type", "protocol", "maxOutputTokens", "specPricing", "supportedProtocols"]) {
+  for (const forbidden of ["id", "modelId", "label", "type", "protocol", "maxOutputTokens", ...reservedSpecKeys]) {
     if (forbidden in specs) {
       throw Object.assign(new Error(`模型规格 specs 不允许包含保留字段 ${forbidden}`), { status: 400 });
     }

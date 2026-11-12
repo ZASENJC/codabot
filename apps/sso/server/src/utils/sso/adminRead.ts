@@ -4,7 +4,7 @@ import { formatQuotaToPoints } from "@coda/billing";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import type { MailConfig } from "@/utils/sso/mail";
 import { summarizeCaptchaConfig, type TurnstileConfig } from "@/utils/sso/turnstile";
-import { capabilitySpecs, describeBillingExpr, paginationQuerySchema, sectionSchema } from "@/utils/sso/adminSchemas";
+import { capabilitySpecs, describeBillingExpr, paginationQuerySchema, sectionSchema, storedPreferredProtocol } from "@/utils/sso/adminSchemas";
 import type { AdminContext } from "@/utils/sso/adminContext";
 import {
   formatChannelCatalogView,
@@ -324,6 +324,10 @@ export function createAdminRead(ctx: AdminContext) {
               canRoute,
               hasEnabledChannel: canRoute,
               specs: capabilitySpecs(r.specs),
+              preferredProtocol: r.mediaType === "text" ? storedPreferredProtocol(r.specs) ?? "auto" : "auto",
+              supportedProtocols: r.mediaType === "text" && Array.isArray(r.specs?.supportedProtocols)
+                ? (r.specs.supportedProtocols as unknown[]).filter(item => item === "openai-completions" || item === "openai-responses")
+                : [],
               pricingSourceChannelId: r.pricingSourceChannelId ? r.pricingSourceChannelId.toLowerCase() : null,
               pricingPointsPerUsd: r.pricingPointsPerUsd ? String(r.pricingPointsPerUsd) : null,
               pricingCategory: r.pricingCategory ?? null,

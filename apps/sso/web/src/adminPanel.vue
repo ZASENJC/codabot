@@ -564,6 +564,19 @@
             <span>默认最大输出 Token</span>
             <input v-model.number="formState.defaultMaxTokens" type="number" min="1" max="1048576" required :disabled="saving" />
           </label>
+          <label v-if="formState.mediaType === 'text'">
+            <span>
+              首选协议
+              <template v-if="formState.supportedProtocols?.length">
+                （上游声明：{{ formState.supportedProtocols.map((item: string) => protocolLabels[item] ?? item).join("、") }}）
+              </template>
+            </span>
+            <select v-model="formState.preferredProtocol" :disabled="saving">
+              <option value="auto">自动</option>
+              <option value="openai-responses">{{ protocolLabels["openai-responses"] }}</option>
+              <option value="openai-completions">{{ protocolLabels["openai-completions"] }}</option>
+            </select>
+          </label>
           <label>
             <span>能力规格（JSON）</span>
             <textarea v-model="formState.specsJson" rows="5" :disabled="saving" />
@@ -1812,6 +1825,7 @@ function formatUpstreamRates(rates: SsoAdminTokenPriceRates): string {
 }
 
 const mediaTypeLabels: Record<string, string> = { text: "文本", image: "图像", video: "视频", audio: "语音", music: "音乐" };
+const protocolLabels: Record<string, string> = { "openai-responses": "Responses", "openai-completions": "Chat Completions" };
 const billingModeLabels: Record<string, string> = { tokens: "按 Token", perCall: "按次", perSecond: "按秒" };
 const providerSectionIds: Record<string, SsoAdminSection> = { ezpay: "payment", alipay: "payAlipay", wechatPay: "payWechat", stripe: "payStripe" };
 const payTypeLabels: Record<string, string> = { alipay: "支付宝", wxpay: "微信支付", stripe: "银行卡" };
@@ -2357,6 +2371,8 @@ function applyRowToForm(row: Record<string, unknown>) {
       billingMode: row.billingMode,
       defaultMaxTokens: Number(row.defaultMaxTokens ?? 4096),
       specsJson: JSON.stringify(editableModelSpecs(row), null, 2),
+      preferredProtocol: String(row.preferredProtocol ?? "auto"),
+      supportedProtocols: Array.isArray(row.supportedProtocols) ? [...row.supportedProtocols] : [],
       enabled: Boolean(row.enabled),
     });
   } else if (sec === "channels") {
@@ -2686,6 +2702,7 @@ function buildPayloadForSection(section: SsoAdminSection): Record<string, unknow
         defaultMaxTokens: Math.trunc(Number(formState.defaultMaxTokens ?? 4096)),
         enabled: Boolean(formState.enabled),
         specs: specsRecord,
+        ...(formState.mediaType === "text" ? { preferredProtocol: String(formState.preferredProtocol ?? "auto") } : {}),
       };
     }
     case "channels": {

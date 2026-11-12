@@ -138,6 +138,7 @@ export const siteModelMetadataSchema = z.object({
   pricing: sitePricingSchema.optional(),
   modelSpec: z.unknown().optional(),
   supportedProtocols: z.array(z.enum(["openai-completions", "openai-responses"])).max(4).optional(),
+  preferredProtocol: z.enum(["openai-completions", "openai-responses"]).optional(),
   // 站点分组条目对应的真实模型 ID，只用于按官方目录补档位与上下文；路由由网关按实时权益决定。
   upstreamModelId: z.string().min(1).max(256).optional(),
 });

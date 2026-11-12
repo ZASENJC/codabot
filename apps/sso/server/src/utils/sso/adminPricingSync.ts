@@ -10,6 +10,7 @@ import {
   capabilitySpecs,
   modelIdSchema,
   modelSaveSchema,
+  storedPreferredProtocol,
   syncedModelSchema,
   validateAndNormalizeSpecs,
 } from "@/utils/sso/adminSchemas";
@@ -66,6 +67,15 @@ export function createAdminPricingSync(ctx: AdminContext) {
       if (existing.billingMode === "perCall" && input.mediaType === "text" && existing.pricingModelPrice === null) {
         throw Object.assign(new Error("按倍率折算为按次计费的媒体模型不能直接改为文本类型"), { status: 400 });
       }
+      if (input.mediaType !== "text" && input.preferredProtocol && input.preferredProtocol !== "auto") {
+        throw Object.assign(new Error("仅文本模型可以设置首选协议"), { status: 400 });
+      }
+      const previousProtocol = storedPreferredProtocol(existing.specs);
+      const preferredProtocol = input.mediaType !== "text"
+        ? undefined
+        : input.preferredProtocol === undefined
+          ? previousProtocol
+          : input.preferredProtocol === "auto" ? undefined : input.preferredProtocol;
       await tx`
         UPDATE "modelPrices"
         SET "label" = ${input.label}, "mediaType" = ${input.mediaType},
@@ -74,7 +84,7 @@ export function createAdminPricingSync(ctx: AdminContext) {
               WHEN "specs" ? 'specPricing' THEN jsonb_build_object('specPricing', "specs"->'specPricing')
               ELSE '{}'::jsonb END || CASE
               WHEN ${input.mediaType} = 'text' AND "specs" ? 'supportedProtocols' THEN jsonb_build_object('supportedProtocols', "specs"->'supportedProtocols')
-              ELSE '{}'::jsonb END,
+              ELSE '{}'::jsonb END || ${preferredProtocol ? { preferredProtocol } : {}}::jsonb,
             "updatedAt" = now()
         WHERE "modelId" = ${input.modelId}
       `;
@@ -89,11 +99,12 @@ export function createAdminPricingSync(ctx: AdminContext) {
           defaultMaxTokens: existing.defaultMaxTokens,
           enabled: existing.enabled,
           specs: capabilitySpecs(existing.specs),
+          preferredProtocol: previousProtocol ?? "auto",
         },
-        afterSummary: { ...input, specs: normalizedSpecs },
+        afterSummary: { ...input, specs: normalizedSpecs, preferredProtocol: preferredProtocol ?? "auto" },
         ip,
       });
-      return { ...input, specs: normalizedSpecs };
+      return { ...input, specs: normalizedSpecs, preferredProtocol: preferredProtocol ?? "auto" };
     }
 
     const synced = syncedModelSchema.parse(rawInput);
@@ -126,7 +137,9 @@ export function createAdminPricingSync(ctx: AdminContext) {
         "pointsPerCall" = EXCLUDED."pointsPerCall", "defaultMaxTokens" = EXCLUDED."defaultMaxTokens",
         "enabled" = EXCLUDED."enabled",
         "specs" = EXCLUDED."specs" || CASE WHEN "modelPrices"."specs" ? 'specPricing'
-          THEN jsonb_build_object('specPricing', "modelPrices"."specs"->'specPricing') ELSE '{}'::jsonb END,
+          THEN jsonb_build_object('specPricing', "modelPrices"."specs"->'specPricing') ELSE '{}'::jsonb END
+          || CASE WHEN EXCLUDED."mediaType" = 'text' AND "modelPrices"."specs" ? 'preferredProtocol'
+          THEN jsonb_build_object('preferredProtocol', "modelPrices"."specs"->'preferredProtocol') ELSE '{}'::jsonb END,
         "pricingSourceChannelId" = EXCLUDED."pricingSourceChannelId",
         "pricingPointsPerUsd" = EXCLUDED."pricingPointsPerUsd", "pricingCategory" = EXCLUDED."pricingCategory",
         "pricingGroup" = EXCLUDED."pricingGroup",

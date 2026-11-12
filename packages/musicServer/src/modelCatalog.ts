@@ -105,11 +105,15 @@ export function createCloudModelCatalog(env = process.env) {
         const supportedProtocols = meta?.supportedProtocols?.filter(
           item => item === "openai-completions" || item === "openai-responses",
         );
+        const preferredProtocol = meta?.preferredProtocol === "openai-completions" || meta?.preferredProtocol === "openai-responses"
+          ? meta.preferredProtocol
+          : undefined;
         return [{
           providerLabel: formatProviderLabel(meta), protocol: "openai-completions" as const,
           modelId: model.id, label: model.label, streaming: model.streaming === true, toolCalls: model.toolCalls === true,
           contextWindow: model.contextWindow ?? 262144, maxOutputTokens: model.maxOutputTokens ?? 32768, reasoningLevels: model.reasoningLevels ?? [],
           ...(supportedProtocols?.length ? { supportedProtocols } : {}),
+          ...(preferredProtocol ? { preferredProtocol } : {}),
           ...attachSiteMetadata(meta),
         }];
       });
