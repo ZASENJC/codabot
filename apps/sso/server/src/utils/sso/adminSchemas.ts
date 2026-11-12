@@ -327,6 +327,11 @@ export const billingGroupSaveSchema = z.strictObject({
   upstreamGroupId: upstreamGroupIdSchema,
 });
 
+export const billingGroupDeleteSchema = z.strictObject({
+  action: z.literal("delete"),
+  id: uuidSchema,
+});
+
 export function billingGroupKeyAad(groupId: string, sourceChannelId: string, upstreamGroupId: string): string {
   return `billingGroup:${groupId.toLowerCase()}:${sourceChannelId.toLowerCase()}:${upstreamGroupId.trim()}`;
 }

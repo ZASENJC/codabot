@@ -448,7 +448,7 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
   }[];
 
   const modelRows = await tx`
-    SELECT "modelId", "billingGroupId", "billingGroupReason"
+    SELECT "modelId", "billingGroupId", "billingGroupReason", "primaryGroupRetired"
     FROM "modelPrices"
     ORDER BY "modelId" ASC
     FOR UPDATE
@@ -456,6 +456,7 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
     modelId: string;
     billingGroupId: string | null;
     billingGroupReason: string | null;
+    primaryGroupRetired: boolean;
   }[];
 
   const membershipRows = await tx`
@@ -615,10 +616,10 @@ export async function recomputeModelBillingGroupsInTx(tx: SsoDatabase["sql"]) {
     const claiming = groupsByModel.get(mp.modelId) ?? [];
     for (const group of claiming) nextMembership.add(`${mp.modelId}\n${group.id}`);
     // 主分组决定裸模型 ID 走哪个分组，一经指定不再改指：原分组不再包含该模型时裸 ID 失效，由用户重新选择分组条目，
-    // 不静默换到其他渠道与倍率。只有从未指定过（为空）的模型才取最早创建的所属分组。
-    // ACT: 分组被直接删库时外键置空会重新指定；后台没有删除分组的入口，需要时再加删除前的处理。
+    // 不静默换到其他渠道与倍率。只有从未指定过的模型才取最早创建的所属分组；
+    // 主分组被删除的模型由删除分组标记 primaryGroupRetired，主分组保持为空，裸 ID 永久失效。
     const prevGroupId = mp.billingGroupId ? mp.billingGroupId.toLowerCase() : null;
-    const nextBillingGroupId = prevGroupId ?? claiming[0]?.id ?? null;
+    const nextBillingGroupId = prevGroupId ?? (mp.primaryGroupRetired ? null : claiming[0]?.id ?? null);
     // 任一所属分组可用即视为模型可路由；全部不可用时给出主分组（不再所属时取最早的所属分组）的原因。
     const reasonGroup = claiming.find(group => group.id === nextBillingGroupId) ?? claiming[0];
     const nextReason = !reasonGroup

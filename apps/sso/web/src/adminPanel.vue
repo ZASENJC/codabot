@@ -396,8 +396,11 @@
     >
       <div ref="editorDialogRef" class="dialogSurface editorDialogSurface" tabindex="-1">
         <header class="dialogHeader">
-          <span class="dialogBadge" :data-tone="selectedRowKey || isSingletonEditor ? undefined : 'brand'" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <span class="dialogBadge" :data-tone="groupDeleteConfirming ? 'danger' : selectedRowKey || isSingletonEditor ? undefined : 'brand'" aria-hidden="true">
+            <svg v-if="groupDeleteConfirming" width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <svg v-else width="24" height="24" viewBox="0 0 24 24" fill="none">
               <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
@@ -627,6 +630,23 @@
           </div>
         </form>
 
+        <form v-else-if="editorSection === 'groups' && groupDeleteConfirming" @submit.prevent="submitGroupDelete">
+          <div v-if="groupDeleteError" class="errorBanner" role="alert">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+              <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <span>{{ groupDeleteError }}</span>
+          </div>
+          <p class="dialogMessage">
+            确定删除分组「{{ formState.originalLabel }}」？用户将不能再选择该分组，尚未发出的请求会被拒绝并退回预扣。以它为主分组的模型，不带分组后缀的模型 ID 将永久失效，用户须改选该模型的其他分组；没有其他分组的模型将不可用。删除后无法恢复。
+          </p>
+          <div class="buttonRow">
+            <button type="button" class="ghostButton" :disabled="saving" @click="cancelGroupDelete">返回</button>
+            <button type="submit" class="dangerButton" :disabled="saving" :aria-busy="saving">确认删除</button>
+          </div>
+        </form>
+
         <form v-else-if="editorSection === 'groups'" @submit.prevent="submitSave">
           <label>
             <span>分组 ID</span>
@@ -718,6 +738,7 @@
             <span>{{ groupFormStatusWarning }}</span>
           </div>
           <div class="buttonRow">
+            <button v-if="selectedRowKey" type="button" class="dangerButton" :disabled="saving" @click="startGroupDelete">删除分组</button>
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
             <button
               type="submit"
@@ -1350,6 +1371,10 @@ const formState = reactive<Record<string, any>>({});
 const issuedSecretModal = ref<{ clientId: string; secret: string } | null>(null);
 const secretDialogRef = ref<HTMLElement>();
 const editorModalOpen = ref(false);
+// 分组编辑弹窗内的删除二次确认视图；失败提示显示在确认视图内，背景层此时不可访问。
+const groupDeleteConfirming = ref(false);
+const groupDeleteError = ref("");
+useAutoClear(groupDeleteError, "");
 const editorDialogRef = ref<HTMLElement>();
 const syncingChannelId = ref("");
 const pricingSyncState = ref<SsoAdminPricingSyncSummary | null>(null);
@@ -1586,6 +1611,7 @@ watch(hasUnsavedPricingSourceChanges, () => {
 
 const editorHeadingText = computed(() => {
   const meta = sectionMetaMap[editorSection.value];
+  if (groupDeleteConfirming.value) return "删除分组";
   if (editorSection.value === "users") return "编辑用户";
   if (isSingletonEditor.value) return `配置${meta.label}`;
   return selectedRowKey.value ? `编辑${meta.shortLabel}` : `新建${meta.shortLabel}`;
@@ -2423,6 +2449,7 @@ function applyRowToForm(row: Record<string, unknown>) {
     replaceFormState({
       id: String(row.id ?? generateUuid()),
       label: String(row.label ?? ""),
+      originalLabel: String(row.label ?? ""),
       ratio: typeof row.ratio === "number" ? String(row.ratio) : "",
       discountBps: typeof row.discountBps === "number" ? String(row.discountBps) : "10000",
       sourceChannelId: binding.sourceChannelId,
@@ -2528,6 +2555,7 @@ function focusPageHeading() {
 
 async function openEditorModal() {
   lastEditorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  groupDeleteConfirming.value = false;
   editorModalOpen.value = true;
   await nextTick();
   focusFirstAction(editorDialogRef.value);
@@ -2536,9 +2564,52 @@ async function openEditorModal() {
 async function closeEditorModal() {
   if (saving.value) return;
   editorModalOpen.value = false;
+  groupDeleteConfirming.value = false;
+  groupDeleteError.value = "";
   errorMessage.value = "";
   await nextTick();
   lastEditorTrigger?.focus();
+}
+
+async function startGroupDelete() {
+  if (saving.value || !selectedRowKey.value) return;
+  clearBanners();
+  groupDeleteError.value = "";
+  groupDeleteConfirming.value = true;
+  await nextTick();
+  focusFirstAction(editorDialogRef.value);
+}
+
+async function cancelGroupDelete() {
+  if (saving.value) return;
+  groupDeleteConfirming.value = false;
+  groupDeleteError.value = "";
+  await nextTick();
+  focusFirstAction(editorDialogRef.value);
+}
+
+async function submitGroupDelete() {
+  const groupId = String(formState.id ?? "");
+  const label = String(formState.originalLabel ?? "");
+  if (saving.value || !groupId || !selectedRowKey.value) return;
+  clearBanners();
+  groupDeleteError.value = "";
+  saving.value = true;
+  setNavigationBlocked(true);
+  try {
+    await ssoAdminApi.save("groups", { action: "delete", id: groupId });
+    editorModalOpen.value = false;
+    groupDeleteConfirming.value = false;
+    await loadSection(true);
+    noticeMessage.value = `已删除分组「${label}」。`;
+    await nextTick();
+    focusPageHeading();
+  } catch (err) {
+    groupDeleteError.value = err instanceof Error ? err.message : "删除分组失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
 }
 
 function isResolvableUsage(row: Record<string, unknown>) {

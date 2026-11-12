@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SiteModelCatalog } from "@coda/identity/types";
-import { billingGroupSaveSchema } from "@/utils/sso/adminSchemas";
+import { billingGroupDeleteSchema, billingGroupSaveSchema } from "@/utils/sso/adminSchemas";
 import type { AdminContext, AdminSaveInput } from "@/utils/sso/adminContext";
 import {
   getCatalogGroupModelIds,
@@ -326,9 +326,69 @@ export function createAdminGroups(ctx: AdminContext, pricingSync: AdminPricingSy
     };
   }
 
+  // 删除分组：先按网关同序锁住全部渠道、目录与分组行，再删行（modelBillingGroups 级联删除、modelPrices 主分组置空），
+  // 随后重算归属；以该分组为主分组的模型主分组保持为空，裸模型 ID 失效，用户须改选该模型的其他分组条目。
+  // 未派发的预扣在网关核对路由时拒绝并释放；已派发请求与异步任务按快照及任务内凭据结算，不受影响。
+  // ACT: 上游站点为该分组签发的 sk- 密钥不删除（与换绑一致），需要时到上游控制台手动清理。
+  async function deleteGroup(tx: SsoDatabase["sql"], { actorId, rawInput, ip }: AdminSaveInput) {
+    const { id: groupId } = billingGroupDeleteSchema.parse(rawInput);
+    if (pricingSync.isGroupKeySyncing(groupId)) {
+      throw Object.assign(new Error("该分组正在同步上游访问密钥，请稍后再试"), { status: 409 });
+    }
+
+    await tx`SELECT "id" FROM "channels" ORDER BY "id" ASC FOR SHARE`;
+    await tx`SELECT "channelId" FROM "channelCatalogs" ORDER BY "channelId" ASC FOR SHARE`;
+    const groupRows = await tx`
+      SELECT "id", "label", "ratio", "discountBps", "sourceChannelId", "upstreamGroupId",
+             "bindingRevision"::text AS "bindingRevision", "lockToken", "lockUntil"
+      FROM "billingGroups"
+      ORDER BY "id" ASC
+      FOR UPDATE
+    ` as {
+      id: string;
+      label: string;
+      ratio: number | null;
+      discountBps: number;
+      sourceChannelId: string | null;
+      upstreamGroupId: string | null;
+      bindingRevision: string;
+      lockToken: string | null;
+      lockUntil: Date | null;
+    }[];
+    const existing = groupRows.find(g => g.id.toLowerCase() === groupId);
+    if (!existing) {
+      throw Object.assign(new Error("分组不存在或已被删除"), { status: 404 });
+    }
+    if (existing.lockToken && existing.lockUntil && existing.lockUntil.getTime() > Date.now()) {
+      throw Object.assign(new Error("该分组正在同步上游访问密钥，请稍后再试"), { status: 409 });
+    }
+
+    // 外键置空前先持久标记，重算据此不再为这些模型补主分组（m038）。
+    await tx`UPDATE "modelPrices" SET "primaryGroupRetired" = true, "updatedAt" = now() WHERE "billingGroupId" = ${groupId}::uuid`;
+    await tx`DELETE FROM "billingGroups" WHERE "id" = ${groupId}::uuid`;
+    await recomputeModelBillingGroupsInTx(tx);
+    await writeAudit(tx, {
+      actorId,
+      targetType: "billingGroup",
+      targetId: groupId,
+      beforeSummary: {
+        label: existing.label,
+        ratio: existing.ratio === null ? null : Number(existing.ratio),
+        discountBps: Number(existing.discountBps),
+        sourceChannelId: existing.sourceChannelId,
+        upstreamGroupId: existing.upstreamGroupId,
+        bindingRevision: existing.bindingRevision,
+      },
+      afterSummary: null,
+      ip,
+    });
+    return { id: groupId, deleted: true };
+  }
+
   return {
     readGroupItem: (groupId: string) => readGroupItem(sql, groupId),
     saveGroups,
+    deleteGroup,
   };
 }
 

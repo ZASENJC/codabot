@@ -3,7 +3,7 @@ import type { SsoDatabase } from "@/utils/sso/database";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import type { SsoPayments } from "@/utils/sso/pay";
 import type { SsoSites } from "@coda/sso-data/sites";
-import { channelSyncSchema, clientSaveSchema, deepseekPromoSaveSchema, pricingSourceActionSchema, sectionSchema, ssoAdminSections, type SsoAdminSection } from "@/utils/sso/adminSchemas";
+import { billingGroupDeleteSchema, channelSyncSchema, clientSaveSchema, deepseekPromoSaveSchema, pricingSourceActionSchema, sectionSchema, ssoAdminSections, type SsoAdminSection } from "@/utils/sso/adminSchemas";
 import type { AdminContext, AdminSaveInput } from "@/utils/sso/adminContext";
 import { writeAudit } from "@/utils/sso/adminActor";
 import type { SsoSiteRebates } from "@/utils/sso/siteRebates";
@@ -45,7 +45,7 @@ export function createSsoAdmin({
     runPricingSyncIfDue,
   } = pricingSync;
   const { read } = createAdminRead(ctx);
-  const { readGroupItem, saveGroups } = createAdminGroups(ctx, pricingSync);
+  const { readGroupItem, saveGroups, deleteGroup } = createAdminGroups(ctx, pricingSync);
   const { saveUsage, saveUsers, savePoints, savePackages } = createAdminSaveAccounts(ctx);
   const {
     readChannelItem,
@@ -174,6 +174,7 @@ export function createSsoAdmin({
       return saveChannelCatalogAction(session, channelSync, ip);
     }
 
+    const isGroupDelete = section === "groups" && billingGroupDeleteSchema.safeParse(rawInput).success;
     const preParsedClient = section === "clients" ? clientSaveSchema.parse(rawInput) : undefined;
 
     let pendingCatalogSync: { channelId: string; actorId: string } | null = null;
@@ -197,7 +198,7 @@ export function createSsoAdmin({
         case "points": return savePoints(tx, input);
         case "packages": return savePackages(tx, input);
         case "models": return saveModels(tx, input);
-        case "groups": return saveGroups(tx, {
+        case "groups": return isGroupDelete ? deleteGroup(tx, input) : saveGroups(tx, {
           ...input,
           requestGroupKeyProvision: info => { pendingGroupKeyProvision = info; },
         });

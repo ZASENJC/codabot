@@ -668,12 +668,13 @@ export function createSsoBilling(database: SsoDatabase) {
           code: "model_not_available",
         });
       }
-      if (basePrice.billingGroupReason || !basePrice.billingGroupId) {
+      // 只有裸模型 ID 依赖主分组；分组条目由路由的归属核对（isMember）兜底，主分组为空（已删除）时仍可调用。
+      if (basePrice.billingGroupReason || (!modelRef.billingGroupId && !basePrice.billingGroupId)) {
         throw Object.assign(
           new Error(
             basePrice.billingGroupReason
               ? `当前模型暂不可用（${basePrice.billingGroupReason}）`
-              : "当前模型尚未分配计费分组，暂不可调用",
+              : "当前模型没有默认计费分组，请改选带分组的模型条目",
           ),
           { status: 403, code: "model_not_available" },
         );
