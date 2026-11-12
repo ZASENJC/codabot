@@ -1,0 +1,555 @@
+<template>
+  <transition name="usagePill">
+    <div v-if="pillVisible" class="usagePill" role="group" aria-label="昨日用量">
+      <button ref="openButton" type="button" class="pillOpen" @click="print">
+        <icon-receipt :size="18" aria-hidden="true" />
+        昨日用量
+      </button>
+      <button type="button" class="pillClose" aria-label="关闭昨日用量，今天不再显示" title="今天不再显示" @click="dismiss">
+        <icon-x :size="16" aria-hidden="true" />
+      </button>
+    </div>
+  </transition>
+  <transition name="printer" @afterEnter="printer?.focus({ preventScroll: true })" @afterLeave="printerLeft">
+    <section
+      v-if="printing && view"
+      ref="printer"
+      class="usagePrinter"
+      :class="{ detached: !paperAttached }"
+      role="dialog"
+      aria-label="昨日用量小票打印口"
+      tabindex="-1"
+      @keydown.esc.stop="closePrinter">
+      <div class="receiptFeed" :class="{ fed }">
+        <div
+          v-if="paperAttached"
+          ref="paperHandle"
+          class="paperHandle"
+          :class="{ fed, dragging: Boolean(drag) }"
+          :style="handleStyle"
+          :title="fed ? '点击或向上拖动撕下小票' : undefined"
+          @animationend="paperFed"
+          @pointerdown="pressPaper"
+          @pointermove="dragPaper"
+          @pointerup="releasePaper"
+          @pointercancel="springBack">
+          <usageReceipt class="receiptPaper" :view="view" @close="closePrinter" />
+        </div>
+      </div>
+      <div class="printerBody" aria-hidden="true">
+        <span class="printerSlot" />
+        <span class="printerBrand">CODA</span>
+        <span class="printerLight" />
+      </div>
+    </section>
+  </transition>
+  <transition name="receiptStage" @afterLeave="focusPill">
+    <div
+      v-if="centered && view"
+      ref="stage"
+      class="receiptStage"
+      role="dialog"
+      aria-modal="true"
+      aria-label="昨日用量小票"
+      tabindex="-1"
+      @keydown.esc.stop="closeReceipt"
+      @keydown.tab="keepFocus">
+      <div class="stageScrim" @click="closeReceipt" />
+      <div class="stageColumn">
+        <div ref="card" class="receiptCard">
+          <usageReceipt class="torn" :view="view" @close="closeReceipt" />
+        </div>
+        <transition name="shareRise">
+          <el-button
+            v-if="shareVisible"
+            type="primary"
+            class="shareButton"
+            :icon="IconShare"
+            :loading="sharing"
+            :aria-busy="sharing"
+            title="把小票保存为图片"
+            @click="share">
+            分享
+          </el-button>
+        </transition>
+      </div>
+    </div>
+  </transition>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { ElMessage } from "element-plus";
+import { IconReceipt, IconShare, IconX } from "@tabler/icons-vue";
+import type { DailyUsage } from "@coda/contracts/desktop";
+import { appMode } from "@/lib/appMode";
+import saveFile from "@/lib/saveFile";
+import { reducedMotion } from "@/pages/home/dockMotion";
+import { botRequest, errorMessage } from "./botState";
+import { buildReceiptView } from "./receiptView";
+import { playFeedSound, playTearSound, prepareReceiptSound } from "./receiptSound";
+import usageReceipt from "./usageReceipt.vue";
+
+// 每天零点或当天首次打开 Coda 时，右上角出现「昨日用量」胶囊；点开后卡牌栏沉下去换成打印口，伴着走纸声吐出一张白色小票。
+// 出完纸可以点一下或往上拽把它撕下来，1 秒没动就自动撕下；撕下的小票飞到屏幕正中，完全落定后底下出现「分享」，保存带背景的小票图片。
+// 关闭胶囊只对当天生效（记在本设备），次日零点再出现；昨天没有用量时不出现。printing 由 Coda 页用来收起卡牌栏。
+const printing = defineModel<boolean>("printing", { default: false });
+
+const dismissedKey = "coda.dailyUsageDismissed";
+const autoTearDelay = 1000;
+const tapSlop = 6;
+const tearDistance = 64;
+const dismissed = ref((() => { try { return localStorage.getItem(dismissedKey) ?? undefined; } catch { return undefined; } })());
+const today = ref(dateKey(new Date()));
+const yesterday = ref(dateKey(new Date(Date.now() - 86400000)));
+const usage = shallowRef<DailyUsage>();
+const printedAt = ref(new Date());
+const view = computed(() => usage.value && buildReceiptView(usage.value, printedAt.value));
+const paperAttached = ref(false);
+const fed = ref(false);
+const centered = ref(false);
+const shareVisible = ref(false);
+const sharing = ref(false);
+const openButton = ref<HTMLButtonElement>();
+const printer = ref<HTMLElement>();
+const paperHandle = ref<HTMLElement>();
+const stage = ref<HTMLElement>();
+const card = ref<HTMLElement>();
+// 只认「昨天」那份数据：跨日后新的一天查询失败时，不把前天的小票当昨日用量展示。
+const pillVisible = computed(() => !printing.value && !centered.value && dismissed.value !== today.value
+  && usage.value?.date === yesterday.value && Boolean(usage.value.totals.tokens));
+
+function dateKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+// 动效时长与曲线读全局 token（规范 §9.4），减弱动效时时长为 0。
+const rootToken = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const durationToken = (name: string) => Number.parseFloat(rootToken(name)) || 0;
+
+let midnightTimer: ReturnType<typeof setTimeout> | undefined;
+async function refresh() {
+  clearTimeout(midnightTimer);
+  const now = new Date();
+  // 过零点 1 秒再查；休眠中定时器可能不准，唤醒后由可见性变化补查。
+  midnightTimer = setTimeout(() => void refresh(), new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime() + 1000);
+  today.value = dateKey(now);
+  const date = dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  yesterday.value = date;
+  // 正在看的小票不中途换内容，收起后再查。
+  if (printing.value || centered.value || dismissed.value === today.value || usage.value?.date === date) return;
+  try {
+    usage.value = await botRequest<DailyUsage>("get", "/api/usage/daily", { date });
+  } catch {
+    // 用量只是提示：读取失败时不显示胶囊，切回 Coda、页面重新可见或零点时再试。
+  }
+}
+
+watch(() => appMode.value === "bot", active => { if (active) void refresh(); }, { immediate: true });
+const onVisible = () => { if (document.visibilityState === "visible" && appMode.value === "bot") void refresh(); };
+document.addEventListener("visibilitychange", onVisible);
+
+function dismiss() {
+  dismissed.value = today.value;
+  try { localStorage.setItem(dismissedKey, today.value); } catch { /* 只在本次打开期间生效 */ }
+}
+
+function print() {
+  prepareReceiptSound();
+  printedAt.value = new Date();
+  fed.value = false;
+  paperAttached.value = true;
+  printing.value = true;
+  // 与出纸动画同步：卡牌栏沉下（Slow）、打印口弹起（Spring）后开始走纸，走纸用两个 Spring 时长。
+  playFeedSound(durationToken("--uiDurationSlow") + durationToken("--uiDurationSpring"), durationToken("--uiDurationSpring") * 2);
+}
+
+let autoTearTimer: ReturnType<typeof setTimeout> | undefined;
+function armAutoTear() {
+  clearTimeout(autoTearTimer);
+  autoTearTimer = setTimeout(() => void tear(), autoTearDelay);
+}
+
+function paperFed(event: AnimationEvent) {
+  if (!event.animationName.startsWith("receiptFeed")) return;
+  fed.value = true;
+  armAutoTear();
+}
+
+// 出完纸后可以捏住往上拽：纵向跟手（往下只有一点阻尼），横向跟一半并带点倾斜；拽过 64px 就撕下，轻点一下也撕下。
+type Drag = { id: number; x: number; y: number; dx: number; dy: number };
+const drag = shallowRef<Drag>();
+const tilt = (value: Drag) => Math.max(-8, Math.min(8, value.dx * 0.06));
+const handleStyle = computed(() => drag.value ? { transform: `translate(${drag.value.dx}px, ${drag.value.dy}px) rotate(${tilt(drag.value)}deg)` } : undefined);
+
+function pressPaper(event: PointerEvent) {
+  if (!fed.value || !event.isPrimary || (event.target as Element).closest("button")) return;
+  clearTimeout(autoTearTimer);
+  paperHandle.value?.setPointerCapture(event.pointerId);
+  drag.value = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0 };
+}
+
+function dragPaper(event: PointerEvent) {
+  const current = drag.value;
+  if (!current || event.pointerId !== current.id) return;
+  const moved = event.clientY - current.y;
+  const next = { ...current, dx: (event.clientX - current.x) * 0.5, dy: Math.min(moved, 0) + Math.max(moved, 0) * 0.15 };
+  drag.value = next;
+  if (-next.dy > tearDistance || Math.abs(next.dx) > tearDistance) void tear();
+}
+
+function releasePaper(event: PointerEvent) {
+  const current = drag.value;
+  if (!current || event.pointerId !== current.id) return;
+  if (Math.hypot(current.dx, current.dy) < tapSlop) void tear();
+  else springBack();
+}
+
+// 没拽够就松手：弹回原位，重新等 1 秒。
+function springBack() {
+  if (!drag.value) return;
+  const element = paperHandle.value;
+  const from = handleStyle.value?.transform;
+  drag.value = undefined;
+  if (element && from && !reducedMotion()) {
+    element.animate([{ transform: from }, { transform: "none" }], { duration: durationToken("--uiDurationSpring"), easing: rootToken("--uiEaseSpring") });
+  }
+  armAutoTear();
+}
+
+// 撕下：记下纸在打印口的位置，换到正中的舞台上再从原位飞过去（FLIP）；打印口随后沉下、卡牌栏弹回。
+async function tear() {
+  const handle = paperHandle.value;
+  if (!handle || !paperAttached.value) return;
+  clearTimeout(autoTearTimer);
+  playTearSound();
+  const from = handle.getBoundingClientRect();
+  const angle = drag.value ? tilt(drag.value) : 0;
+  drag.value = undefined;
+  paperAttached.value = false;
+  shareVisible.value = false;
+  centered.value = true;
+  await nextTick();
+  printing.value = false;
+  flyToCenter(from, angle);
+}
+
+function flyToCenter(from: DOMRect, angle: number) {
+  stage.value?.focus({ preventScroll: true });
+  const element = card.value;
+  const landed = () => { shareVisible.value = true; };
+  if (!element || reducedMotion()) return landed();
+  const to = element.getBoundingClientRect();
+  element.animate(
+    [{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) rotate(${angle}deg)` }, { transform: "none" }],
+    { duration: durationToken("--uiDurationSpring"), easing: rootToken("--uiEaseSpring") },
+  ).finished.then(landed, landed);
+}
+
+// 还在打印口时关掉：小票被扯走，打印口沉下。
+function closePrinter() {
+  clearTimeout(autoTearTimer);
+  if (paperAttached.value) playTearSound();
+  drag.value = undefined;
+  printing.value = false;
+  void refresh();
+}
+
+// 收起后马上又点开时，旧打印口离场结束才回调，此时新一轮已经在出纸，不能清掉它的状态。
+function printerLeft() {
+  if (printing.value) return;
+  paperAttached.value = false;
+  fed.value = false;
+  if (!centered.value) focusPill();
+}
+
+function closeReceipt() {
+  centered.value = false;
+  shareVisible.value = false;
+  void refresh();
+}
+
+function focusPill() {
+  openButton.value?.focus({ preventScroll: true });
+}
+
+// 居中小票盖着整页：Tab 在小票里的关闭键、内容区与分享键之间循环，不落到遮罩后的卡牌与菜单上。
+function keepFocus(event: KeyboardEvent) {
+  const root = stage.value;
+  const items = root ? [...root.querySelectorAll<HTMLElement>("button:not([disabled]), [tabindex='0']")] : [];
+  if (!root || !items.length) return;
+  const first = items[0]!;
+  const last = items.at(-1)!;
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || active === root)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || !root.contains(active))) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+async function share() {
+  const paper = card.value?.querySelector(".usageReceipt");
+  if (!view.value || !paper || sharing.value) return;
+  sharing.value = true;
+  try {
+    const { renderReceiptImage } = await import("./receiptImage");
+    const image = await renderReceiptImage(view.value, paper);
+    if (await saveFile(image, `codaUsage${view.value.date.replaceAll("-", "")}.png`)) ElMessage.success("小票图片已保存");
+  } catch (error) {
+    ElMessage.error(errorMessage(error, "保存小票图片失败，请重试"));
+  } finally {
+    sharing.value = false;
+  }
+}
+
+onBeforeUnmount(() => {
+  document.removeEventListener("visibilitychange", onVisible);
+  clearTimeout(midnightTimer);
+  clearTimeout(autoTearTimer);
+});
+</script>
+
+<style scoped lang="scss">
+// 与报错通知同一位置：页面右上角距视口 16，macOS 窗口在拖动带下方。
+.usagePill {
+  position: fixed;
+  top: calc(var(--windowInsetTop) + var(--uiSpace16));
+  right: max(var(--uiSpace16), env(safe-area-inset-right));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace2);
+  height: 40px;
+  padding: var(--uiSpace4);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiMaterialGlass);
+  box-shadow: var(--uiShadowFloat);
+  backdrop-filter: blur(20px) saturate(180%);
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover { background: var(--uiFillDefault); }
+    &:active { background: var(--uiFillStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  }
+
+  .pillOpen {
+    gap: var(--uiSpace6);
+    padding: 0 var(--uiSpace12) 0 var(--uiSpace8);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    font-weight: 500;
+  }
+
+  .pillClose {
+    width: 32px;
+    color: var(--uiTextSecondary);
+  }
+}
+
+// 出现用弹簧（transform）+ OutExpo（opacity），离开只淡出。
+.usagePill-enter-active { transition: transform var(--uiDurationSpring) var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
+.usagePill-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit); }
+.usagePill-enter-from { opacity: 0; transform: translateY(-12px) scale(0.92); }
+.usagePill-leave-to { opacity: 0; }
+
+// 打印口占据卡牌栏的位置：卡牌栏沉下（Slow）后打印口弹起，再一段段吐出小票；撕下后打印口直接沉下，还没撕就关掉时小票先被扯走。
+.usagePrinter {
+  --bodyHeight: 52px;
+  --slitTop: 16px;
+  --slitHeight: 6px;
+  --enterDelay: var(--uiDurationSlow);
+  --feedDelay: calc(var(--uiDurationSlow) + var(--uiDurationSpring));
+  position: fixed;
+  right: 0;
+  bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + var(--uiSpace8));
+  left: 0;
+  z-index: 3;
+  width: min(360px, calc(100% - var(--uiSpace32)));
+  height: var(--bodyHeight);
+  margin: 0 auto;
+  outline: none;
+
+  // 出纸窗：下沿对齐出纸缝中线，纸从缝里往上走；上方留出锯齿与阴影的位置。出完纸后不再裁切，纸可以被拽出窗外。
+  .receiptFeed {
+    position: absolute;
+    right: var(--uiSpace12);
+    bottom: calc(var(--bodyHeight) - var(--slitTop) - var(--slitHeight) / 2);
+    left: var(--uiSpace12);
+    z-index: 2;
+    display: flex;
+    justify-content: center;
+    padding: var(--uiSpace24) var(--uiSpace12) 0;
+    overflow: hidden;
+
+    &.fed { overflow: visible; }
+  }
+
+  .paperHandle {
+    width: min(320px, 100%);
+
+    &.fed {
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+    }
+
+    &.dragging { cursor: grabbing; }
+  }
+
+  // 每一段都用 OutExpo 减速，连起来是打印机一顿一顿走纸的节奏。
+  .receiptPaper { animation: receiptFeed calc(var(--uiDurationSpring) * 2) var(--uiEaseOutExpo) var(--feedDelay) both; }
+
+  .printerBody {
+    position: relative;
+    z-index: 1;
+    height: 100%;
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowFloat);
+
+    .printerSlot {
+      position: absolute;
+      top: var(--slitTop);
+      right: var(--uiSpace8);
+      left: var(--uiSpace8);
+      height: var(--slitHeight);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBgCanvas);
+    }
+
+    .printerBrand {
+      position: absolute;
+      bottom: var(--uiSpace6);
+      left: var(--uiSpace16);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      font-weight: 600;
+      letter-spacing: 0.3em;
+    }
+
+    // 走纸时闪烁的工作灯，出完纸常亮。
+    .printerLight {
+      position: absolute;
+      right: var(--uiSpace16);
+      bottom: calc(var(--uiSpace6) + 5px);
+      width: 6px;
+      height: 6px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrand);
+      animation: printerBlink var(--uiDurationSlow) var(--uiEaseStandard) var(--feedDelay) 4 alternate;
+    }
+  }
+
+  &.printer-enter-active {
+    transition: transform var(--uiDurationSpring) var(--uiEaseSpring) var(--enterDelay), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--enterDelay);
+  }
+
+  &.printer-leave-active {
+    transition: transform var(--uiDurationSlow) var(--uiEaseExit) var(--uiDurationSlow), opacity var(--uiDurationSlow) var(--uiEaseExit) var(--uiDurationSlow);
+
+    .receiptFeed { overflow: visible; }
+    .receiptPaper { animation: receiptTear var(--uiDurationSlow) var(--uiEaseExit) both; }
+  }
+
+  // 小票已撕下飞走，打印口不用等，直接沉下。
+  &.detached.printer-leave-active { transition-delay: 0s; }
+
+  &.printer-enter-from, &.printer-leave-to { opacity: 0; transform: translateY(calc(100% + var(--uiSpace24))); }
+
+  // 窄窗口让开左下角的悬浮按钮（44 + 间距 8）。
+  @media (max-width: 760px) {
+    right: max(var(--uiSpace16), env(safe-area-inset-right));
+    left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace8));
+    width: auto;
+    margin: 0;
+
+    .receiptFeed { right: var(--uiSpace8); left: var(--uiSpace8); padding-inline: var(--uiSpace4); }
+  }
+}
+
+// 撕下后的小票居中摆在遮罩上，底下是分享按钮；点遮罩、按 Esc 或小票右上角关闭。
+.receiptStage {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  padding: calc(var(--windowInsetTop) + var(--uiSpace16)) var(--uiSpace16) max(var(--uiSpace16), env(safe-area-inset-bottom));
+  outline: none;
+
+  .stageScrim {
+    position: absolute;
+    inset: 0;
+    background: var(--uiScrim);
+    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+  }
+
+  .stageColumn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--uiSpace24);
+    width: min(320px, 100%);
+  }
+
+  .receiptCard { width: 100%; }
+
+  .shareButton {
+    height: 40px;
+    padding: 0 var(--uiSpace20);
+    border-radius: var(--uiRadiusFull);
+    box-shadow: var(--uiShadowFloat);
+    font-size: var(--uiFontBody);
+  }
+}
+
+.receiptStage-enter-from .stageScrim { opacity: 0; }
+.receiptStage-leave-active {
+  transition: opacity var(--uiDurationSlow) var(--uiEaseExit);
+
+  .receiptCard { transition: transform var(--uiDurationSlow) var(--uiEaseExit); }
+}
+.receiptStage-leave-to {
+  opacity: 0;
+
+  .receiptCard { transform: translateY(var(--uiSpace12)) scale(0.96); }
+}
+
+// 小票落定后分享按钮从下方弹入。
+.shareRise-enter-active { transition: transform var(--uiDurationSpring) var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
+.shareRise-enter-from { opacity: 0; transform: translateY(var(--uiSpace12)) scale(0.9); }
+
+@keyframes receiptFeed {
+  0% { transform: translateY(100%); }
+  30% { transform: translateY(68%); }
+  55% { transform: translateY(40%); }
+  80% { transform: translateY(14%); }
+  100% { transform: none; }
+}
+
+@keyframes receiptTear {
+  to { opacity: 0; transform: translateY(calc(var(--uiSpace24) * -1)) rotate(-2deg); }
+}
+
+@keyframes printerBlink {
+  to { opacity: 0.25; }
+}
+</style>

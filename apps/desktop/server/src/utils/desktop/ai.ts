@@ -19,6 +19,7 @@ import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/
 import * as desktopProviders from "@/utils/desktop/providers";
 import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
+import { recordModelUsage } from "@/utils/usage";
 
 export type DesktopAiCatalogModel = {
   providerLabel: string;
@@ -224,6 +225,12 @@ export async function fetchDesktopAi(input: {
     throw Object.assign(new Error("所选模型不支持这一档思考强度，请重新选择"), { status: 400, code: "UNSUPPORTED_REASONING_EFFORT" });
   }
   const maxOutputTokens = Math.min(input.maxOutputTokens || selected.maxOutputTokens, selected.maxOutputTokens);
+  // 每日用量按厂商归类：账号模型取目录厂商，自定义供应商取供应商名称；只有账号模型带目录单价。
+  const usageModel = {
+    modelId: selected.modelId, label: selected.label,
+    vendor: ("vendor" in selected && selected.vendor?.trim()) || selected.providerLabel,
+    pricing: "pricing" in selected ? selected.pricing : undefined,
+  };
 
   let target: {
     apiKey: string;
@@ -316,6 +323,8 @@ export async function fetchDesktopAi(input: {
           }
         }
         const message = await stream.result();
+        // 出错或中止前已产生的 Token 同样计入当天用量。
+        recordModelUsage(usageModel, message.usage);
         if (message.stopReason === "error" || message.stopReason === "aborted") {
           const rejected = !hasOutput && upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus < 500 && upstreamStatus !== 429;
           const errorMessage = rejected

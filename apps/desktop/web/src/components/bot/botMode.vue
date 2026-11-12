@@ -51,7 +51,16 @@
     <nav v-if="cloudOpen" class="cloudDock" aria-label="Coda">
       <botCard kind="bot" :bot="cloudCard" active />
     </nav>
-    <botDock v-if="hostCapabilities.agent" :active="showCreate ? undefined : current" :creating="creating" @select="select" @create="creating = true" @menu="openMenu" />
+    <botDock
+      v-if="hostCapabilities.agent"
+      :class="{ docked: usagePrinting }"
+      :inert="usagePrinting"
+      :active="showCreate ? undefined : current"
+      :creating="creating"
+      @select="select"
+      @create="creating = true"
+      @menu="openMenu" />
+    <dailyUsage v-if="directory" v-model:printing="usagePrinting" />
     <workspacePicker v-if="hostCapabilities.agentTools" ref="workspacePickerRef" hideTrigger />
     <userMenu coda />
     <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand">
@@ -102,6 +111,7 @@ import botCard from "./botCard.vue";
 import botDock, { type DockMenuTarget } from "./botDock.vue";
 import liteCoda from "./liteCoda.vue";
 import botTimers from "./botTimers.vue";
+import dailyUsage from "./dailyUsage.vue";
 import userMenu from "./userMenu.vue";
 import {
   botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
@@ -114,6 +124,8 @@ const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
 const error = ref("");
 const loading = ref(false);
 const relayVisible = ref(false);
+// 打印昨日用量小票时卡牌栏沉下去，把位置让给打印口。
+const usagePrinting = ref(false);
 // 线上 Web 轻量版：进入后未登录先弹登录框；选择记在本浏览器，登录跳转回来直接打开。
 const liteKey = "coda.liteCoda";
 const signedIn = Boolean(sessionUser());
@@ -375,6 +387,17 @@ onBeforeUnmount(() => clearInterval(poll));
     }
 
     p { max-width: 420px; margin: 0; }
+  }
+
+  // 卡牌栏让位给打印口：沉下用 Exit 曲线；收起小票后等小票撕走（Slow）再用弹簧弹回。
+  .botDock {
+    transition: transform var(--uiDurationSpring) var(--uiEaseSpring) var(--uiDurationSlow), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--uiDurationSlow);
+
+    &.docked {
+      opacity: 0;
+      transform: translateY(100%);
+      transition: transform var(--uiDurationSlow) var(--uiEaseExit), opacity var(--uiDurationSlow) var(--uiEaseExit);
+    }
   }
 
   .cloudDock {

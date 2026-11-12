@@ -36,6 +36,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import qqCommunityQr from "@/assets/qqCommunity.png";
 import { haptic } from "@/lib/haptics";
 import { getVersionStageLabel } from "@/lib/versionStage";
+import { glyphRamp, loadGlyphFigure, sampleGlyphFigure } from "@/lib/glyphFigure";
 import { darkTheme } from "@/stores/settings";
 
 // 手机「关于 Coda」：官网首屏同款的 Coda 线稿字符画（沿用 apps/site 的 glyphTide figure 采样规则；手机不挂 WebGL 潮汐，用 2D 画布静态绘制），
@@ -61,7 +62,6 @@ const art = ref<HTMLCanvasElement>();
 const cellWidth = 5;
 const cellHeight = 10;
 const fontSize = 8;
-const ramp = [...".:-=+*#%@"];
 const artNoise = [..."#%@*+=-:.<>/\\|░▒▓"];
 const textNoise = [..."锟斤拷烫屯▓▒░#%@*+=<>/\\"];
 const pick = (chars: string[]) => chars[Math.floor(Math.random() * chars.length)]!;
@@ -73,7 +73,7 @@ let cells: Cell[] = [];
 let figure: HTMLImageElement | undefined;
 let resizeObserver: ResizeObserver | undefined;
 
-// 把线稿按格重采样（每格 4×4 取平均），只留深色线条的覆盖率；剖影的白底与线稿外不画。
+// 把线稿按格重采样（见 @/lib/glyphFigure），格阵在画布里居中。
 function sample() {
   const canvas = art.value;
   if (!canvas || !figure) return;
@@ -82,32 +82,7 @@ function sample() {
   if (cols < 8 || rows < 8) { cells = []; return; }
   const left = (canvas.clientWidth - cols * cellWidth) / 2;
   const top = (canvas.clientHeight - rows * cellHeight) / 2;
-  const scale = 4;
-  const source = document.createElement("canvas");
-  source.width = cols * scale;
-  source.height = rows * scale;
-  const context = source.getContext("2d", { willReadFrequently: true });
-  if (!context) return;
-  context.imageSmoothingQuality = "high";
-  context.drawImage(figure, 0, 0, source.width, source.height);
-  const pixels = context.getImageData(0, 0, source.width, source.height).data;
-  const next: Cell[] = [];
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      let line = 0;
-      for (let sy = 0; sy < scale; sy++) {
-        for (let sx = 0; sx < scale; sx++) {
-          const index = ((row * scale + sy) * source.width + col * scale + sx) * 4;
-          const alpha = pixels[index + 3]! / 255;
-          const luminance = (0.2126 * pixels[index]! + 0.7152 * pixels[index + 1]! + 0.0722 * pixels[index + 2]!) / 255;
-          line += alpha * (1 - luminance);
-        }
-      }
-      const cover = Math.min(1, Math.max(0, (line / (scale * scale) - 0.06) / 0.5));
-      if (cover >= 0.08) next.push({ x: left + (col + 0.5) * cellWidth, y: top + (row + 0.5) * cellHeight, cover });
-    }
-  }
-  cells = next;
+  cells = sampleGlyphFigure(figure, cols, rows).map(cell => ({ x: left + (cell.col + 0.5) * cellWidth, y: top + (cell.row + 0.5) * cellHeight, cover: cell.cover }));
 }
 
 // settle 为 1 时是静止的字符画；小于 1 时按比例把字符换成乱码，并让几条横带错位，模拟信号干扰。
@@ -137,7 +112,7 @@ function draw(settle = 1) {
     const band = bands.find(item => Math.abs(cell.y - item.y) < item.span / 2);
     context.globalAlpha = 0.16 + cell.cover * 0.5;
     context.fillStyle = scrambled && brand && Math.random() < 0.18 ? brand : style.color;
-    const char = scrambled ? pick(artNoise) : ramp[Math.min(ramp.length - 1, Math.floor(cell.cover * ramp.length))]!;
+    const char = scrambled ? pick(artNoise) : glyphRamp[Math.min(glyphRamp.length - 1, Math.floor(cell.cover * glyphRamp.length))]!;
     context.fillText(char, cell.x + (band?.shift ?? 0), cell.y);
   }
   context.globalAlpha = 1;
@@ -232,12 +207,9 @@ function onVisibility() {
 
 onMounted(async () => {
   document.addEventListener("visibilitychange", onVisibility);
-  const image = new Image();
-  image.src = `${import.meta.env.BASE_URL}logoMark.svg`;
-  try { await image.decode(); }
+  try { figure = await loadGlyphFigure(); }
   catch { return; }
   if (!art.value) return;
-  figure = image;
   redraw();
   resizeObserver = new ResizeObserver(redraw);
   resizeObserver.observe(art.value);

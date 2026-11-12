@@ -19,6 +19,7 @@ const localOnlyPrefixes = [
   "/api/ffmpeg/execute", // 参数白名单不是进程沙箱，受限设备保守禁用本机 FFmpeg 执行。
   "/api/workspaces/selectdirectory", "/api/workspaces/projects/save",
   "/api/workspaces/files/open", "/api/workspaces/files/reveal", // 本机目录选择、登记与系统打开能力。
+  "/api/usage", // 整台电脑的模型用量账本。
 ];
 const pluginPrefixes = ["/api/agents", "/api/skills", "/api/tools", "/api/nodes", "/api/ext"];
 // Coda 的登记、人设、插件绑定、工作区与例行任务属于主人的持久化配置；设备只能聊天与查看，修改一律回到电脑本机。

@@ -159,6 +159,11 @@ export const appOperations: {
     name: "saveAsset", description: "以 base64 上传不超过 20 MB 的文件到全局素材库；不覆盖已有文件，父文件夹须存在。", method: "PUT", path: "/api/assets/save", readOnly: false, parameters: z.strictObject({ path, base64 }),
   },
   {
+    name: "readDailyUsage",
+    description: "读取某天（本机日期 YYYY-MM-DD）经本机发起的文本模型用量：按厂商与模型汇总请求次数、Token，并按目录单价估算美元金额 usd（标准汇率 1 积分 = 1 美元；不含媒体生成；自定义供应商不计价，计入 unpricedTokens）。只限本机主人，共享设备与接力会话返回 403。",
+    method: "GET", path: "/api/usage/daily", readOnly: true, parameters: z.strictObject({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
+  },
+  {
     name: "listAgentSessions", description: "列出目标工作区的内置 Agent 历史对话。directory 由当前工作区或 target.directory 注入。", method: "GET", path: "/api/agent/list", readOnly: true, parameters: z.strictObject({ directory }),
   },
   {
@@ -349,7 +354,7 @@ export function createAppOperationTools(resolveAgentDirectory: () => string | Pr
     {
       name: "listAppOperations",
       label: "查询应用操作",
-      description: "按需查询节点、工具、技能、团队、素材库和 Agent 历史管理操作及其参数。先查询 schema，再调用 appOperation。",
+      description: "按需查询节点、工具、技能、团队、素材库、Agent 历史管理与每日模型用量操作及其参数。先查询 schema，再调用 appOperation。",
       parameters: z.toJSONSchema(listAppOperationsSchema),
       async execute(toolCallId, params) {
         void toolCallId;
