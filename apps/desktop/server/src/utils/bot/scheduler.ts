@@ -1,13 +1,14 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { readFile, realpath, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import type { BotSender } from "@coda/bot";
 import { getActiveAgentSession } from "@/agent";
 import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
+import { lockWorkspaceFiles } from "@/utils/workspace/files";
 import { translateError } from "@/lib/i18n";
 import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
-import { listTools, loadTool, setToolEnabled, toolDataDirectory, validateToolConfig } from "@/utils/plugins/tools";
+import { getToolConfig, listTools, loadTool, setToolEnabled, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import {
   appendQqGroupChatLine,
   botHome,
@@ -88,7 +89,7 @@ async function resolveBotModelId(
   return recordedModelId;
 }
 
-function configuredQqModelId(pluginName: "qqOfficial" | "qqOnebot"): string {
+function configuredQqModelId(pluginName: "qqOfficial"): string {
   const configs = u.conf.get("toolConfigs", {}) as Record<string, Record<string, unknown> | undefined>;
   const value = configs[pluginName]?.modelId;
   return typeof value === "string" ? value.trim() : "";
@@ -96,7 +97,7 @@ function configuredQqModelId(pluginName: "qqOfficial" | "qqOnebot"): string {
 
 async function resolveQqModelId(
   home: string,
-  pluginName: "qqOfficial" | "qqOnebot",
+  pluginName: "qqOfficial",
   preferredFile: string,
   fallbackFiles: string[],
   options?: { requireToolCalls?: boolean },
@@ -123,7 +124,7 @@ async function resolveQqModelId(
   return resolveBotModelId(home, preferredFile, fallbackFiles, requireToolCalls);
 }
 
-async function resolveTargetQqBot(home: string, pluginName: "qqOfficial" | "qqOnebot") {
+async function resolveTargetQqBot(home: string, pluginName: "qqOfficial") {
   const bots = await listBots(home);
   const singleBots = bots.filter(bot => !bot.members);
   const explicitBot = singleBots.find(bot => bot.plugins?.tools.includes(pluginName));
@@ -137,11 +138,68 @@ async function resolveTargetQqBot(home: string, pluginName: "qqOfficial" | "qqOn
   return { targetBot, singleBots };
 }
 
+const toolConfigQueues = new Map<string, Promise<unknown>>();
+
+async function withToolConfigLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const prev = toolConfigQueues.get(name) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(async () => {
+    const lockTarget = resolve(toolsDirectory, `${name}.tool.js`);
+    let release: (() => void) | undefined;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        release = lockWorkspaceFiles([lockTarget]);
+        break;
+      } catch (error) {
+        if ((error as { code?: string }).code === "EBUSY" && attempt < 7) {
+          await new Promise(resolveWait => setTimeout(resolveWait, 120));
+          continue;
+        }
+        throw error;
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      release?.();
+    }
+  });
+  const tracked = run.catch(() => {}).finally(() => {
+    if (toolConfigQueues.get(name) === tracked) toolConfigQueues.delete(name);
+  });
+  toolConfigQueues.set(name, tracked);
+  return run;
+}
+
 function registerQqOfficialInboundBridge() {
+  (globalThis as Record<string, unknown>).__codaReadToolConfig = (name: string): Record<string, unknown> | undefined => {
+    const saved = u.conf.get("toolConfigs", {}) as Record<string, Record<string, unknown> | undefined>;
+    const entry = saved[name];
+    return entry && typeof entry === "object" ? { ...entry } : undefined;
+  };
+
+  (globalThis as Record<string, unknown>).__codaPatchToolConfig = async (
+    name: string,
+    patch: Record<string, unknown> | ((current: Record<string, unknown>) => Record<string, unknown>),
+  ) => {
+    return withToolConfigLock(name, async () => {
+      const { plugin, metadata } = await loadTool(name);
+      const current = validateToolConfig(plugin, getToolConfig(metadata)) as Record<string, unknown>;
+      const delta = typeof patch === "function" ? patch(current) : patch;
+      if (!delta || Object.keys(delta).length === 0) return current;
+      const nextInput = { ...current, ...delta };
+      const validated = validateToolConfig(plugin, nextInput) as Record<string, unknown>;
+      u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
+      return validated;
+    });
+  };
+
   (globalThis as Record<string, unknown>).__codaSaveToolConfig = async (name: string, nextConfig: Record<string, unknown>) => {
-    const { plugin } = await loadTool(name);
-    const validated = validateToolConfig(plugin, nextConfig);
-    u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
+    return withToolConfigLock(name, async () => {
+      const { plugin } = await loadTool(name);
+      const validated = validateToolConfig(plugin, nextConfig) as Record<string, unknown>;
+      u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });
+      return validated;
+    });
   };
 
   (globalThis as Record<string, unknown>).__codaQqValidateModelId = async (modelId: string) => {
@@ -155,7 +213,7 @@ function registerQqOfficialInboundBridge() {
   };
 
   (globalThis as Record<string, unknown>).__codaQqIngestGroupImage = async (input: {
-    pluginName: "qqOfficial" | "qqOnebot";
+    pluginName: "qqOfficial";
     bytes: Uint8Array;
     rawNameOrUrl?: string;
     contentType?: string;
@@ -191,7 +249,7 @@ function registerQqOfficialInboundBridge() {
     const home = await botHome();
     const bots = await listBots(home);
     const singleBots = bots.filter(bot => !bot.members);
-    const preferred = singleBots.find(bot => bot.plugins?.tools.includes("qqOnebot") || bot.plugins?.tools.includes("qqOfficial"))
+    const preferred = singleBots.find(bot => bot.plugins?.tools.includes("qqOfficial"))
       ?? singleBots.find(bot => bot.preset === "fish")
       ?? singleBots.find(bot => bot.isDefault)
       ?? singleBots[0];
@@ -203,7 +261,7 @@ function registerQqOfficialInboundBridge() {
   };
 
   (globalThis as Record<string, unknown>).__codaQqRecordGroupMessage = async (input: {
-    pluginName: "qqOfficial" | "qqOnebot";
+    pluginName: "qqOfficial";
     groupId: string;
     groupName?: string;
     senderName: string;
@@ -230,14 +288,14 @@ function registerQqOfficialInboundBridge() {
   };
 
   (globalThis as Record<string, unknown>).__codaQqReadGroupMemory = async (input: {
-    pluginName?: "qqOfficial" | "qqOnebot";
+    pluginName?: "qqOfficial";
     targetId?: string;
     groupQuery?: string;
   }) => {
     const home = await botHome();
     const bots = await listBots(home);
     const singleBots = bots.filter(bot => !bot.members);
-    const pluginName = input.pluginName ?? "qqOnebot";
+    const pluginName = input.pluginName ?? "qqOfficial";
     const preferred = singleBots.find(bot => bot.plugins?.tools.includes(pluginName))
       ?? singleBots.find(bot => bot.preset === "fish")
       ?? singleBots.find(bot => bot.isDefault)
@@ -255,7 +313,7 @@ function registerQqOfficialInboundBridge() {
   };
 
   const dispatchPluginInbound = async (
-    pluginName: "qqOfficial" | "qqOnebot",
+    pluginName: "qqOfficial",
     pluginLabel: string,
     event: {
       item: {
@@ -320,6 +378,7 @@ function registerQqOfficialInboundBridge() {
             ...(item.chatType === "group"
               ? { qqGroup: { pluginName, groupId: item.targetId, groupName: item.groupName } }
               : {}),
+            ...(sender.owner ? { intent: item.text } : {}),
             queryText: item.text,
             resolveDirectory: directory => realpath(directory),
           },
@@ -344,9 +403,6 @@ function registerQqOfficialInboundBridge() {
 
   (globalThis as Record<string, unknown>).__codaQqOfficialInboundHandler = (event: Parameters<typeof dispatchPluginInbound>[2]) =>
     dispatchPluginInbound("qqOfficial", "QQ 官方机器人", event);
-
-  (globalThis as Record<string, unknown>).__codaQqOnebotInboundHandler = (event: Parameters<typeof dispatchPluginInbound>[2]) =>
-    dispatchPluginInbound("qqOnebot", "QQ三方连接器", event);
 }
 
 let qqOfficialAutoConnectTask: Promise<void> | undefined;

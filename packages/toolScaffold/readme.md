@@ -229,7 +229,6 @@ ffmpeg.ffprobe("assets/first.mp4", (error, data) => {
 - `fishPet`：大肥鱼桌宠，提供伴侣状态联动、Token 投喂升级、互动、台词气泡、对话卡片与本地透明角色桌宠窗口（由 `initializeBundled` 的 `disabledOnFirstInstall` 在首次安装且无记录时默认写入 `fishPet.disabled`）。
 - `mediaGeneration`：媒体生成，查询已配置媒体模型并生成图片、视频、音频或操作音乐任务保存到当前工作区。
 - `qqOfficial`：QQ 官方机器人，连接 QQ 开放平台官方机器人（支持手机 QQ 扫码登录授权或填写 `AppID` + `AppSecret`），通过官方 WebSocket 网关与 API v2 收发群聊、单聊与频道消息。
-- `qqOnebot`：QQ三方连接器（默认不自动安装，仅在插件列表中按需安装），通过 OneBot v11 正向/反向 WebSocket 或托管扫码连接 QQ，支持收发群聊与私聊、展开合并转发、贴表情、戳一戳、保存图片及泊松主动搭话评估。
 - `skillOperator`：通过 `action: list/read/create/update` 聚合技能目录与读写，支持按 `name`、`scope`、技能相对 `path` 操作正文及资料。默认同名工作区技能优先；新建默认工作区，`SKILL.md` 校验名称和描述，新建不覆盖、修改只针对已有文件。启用后由此工具按需查询目录，保留 `/skill:名称` 调用。
 - `webFetch`：读取网页，使用 Bun 原生 fetch 读取公开网页、文本与 JSON（最多 5 次重定向、2 MiB 响应正文）。
 - `webSearch`：联网搜索，默认使用免密钥的 DuckDuckGo，可配置切换 DeepSeek 或 Tavily。

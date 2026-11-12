@@ -55,12 +55,15 @@ const qrSession = new OfficialQrAuthSession();
 let currentManager: OfficialBotConnectionManager | undefined;
 let currentKey = "";
 let bgQrPollTimer: ReturnType<typeof setTimeout> | undefined;
-let inFlightQrCompletion: Promise<QqOfficialConfig> | undefined;
+let pendingQrOutcome: { appId: string; appSecret: string; ownerOpenid?: string; appliedConfig?: QqOfficialConfig; notified?: boolean } | undefined;
 let pluginGeneration = 0;
+let connectionOpSeq = 0;
+let connectionExplicitlyStopped = false;
 let qrLifecycle = new AbortController();
 
 function abortQrLifecycle() {
   stopBackgroundQrPoll();
+  pendingQrOutcome = undefined;
   qrLifecycle.abort(new Error("QQ 官方机器人扫码流程已停止"));
   qrLifecycle = new AbortController();
 }
@@ -76,11 +79,40 @@ function stopBackgroundQrPoll() {
   }
 }
 
-async function persistPluginConfig(nextConfig: QqOfficialConfig) {
+function readLatestOfficialConfig(fallback: QqOfficialConfig): QqOfficialConfig {
+  const reader = (globalThis as Record<string, unknown>).__codaReadToolConfig;
+  if (typeof reader !== "function") return fallback;
+  const raw = (reader as (name: string) => Record<string, unknown> | undefined)("qqOfficial");
+  if (!raw) return fallback;
+  const parsed = configSchema.safeParse({ ...fallback, ...raw });
+  return parsed.success ? parsed.data : fallback;
+}
+
+async function patchOfficialConfig(
+  patch: Partial<QqOfficialConfig> | ((current: QqOfficialConfig) => Partial<QqOfficialConfig>),
+  fallback: QqOfficialConfig,
+): Promise<QqOfficialConfig> {
+  const patcher = (globalThis as Record<string, unknown>).__codaPatchToolConfig;
+  if (typeof patcher === "function") {
+    const saved = await (patcher as (
+      name: string,
+      updater: (current: Record<string, unknown>) => Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>)("qqOfficial", currentRaw => {
+      const base = configSchema.parse({ ...fallback, ...currentRaw });
+      const delta = typeof patch === "function" ? patch(base) : patch;
+      if (Object.keys(delta).length === 0) return {};
+      return delta;
+    });
+    return configSchema.parse(saved);
+  }
+  const current = readLatestOfficialConfig(fallback);
+  const delta = typeof patch === "function" ? patch(current) : patch;
+  const nextConfig = configSchema.parse({ ...current, ...delta });
   const saver = (globalThis as Record<string, unknown>).__codaSaveToolConfig;
   if (typeof saver === "function") {
     await (saver as (name: string, cfg: Record<string, unknown>) => Promise<void>)("qqOfficial", nextConfig);
   }
+  return nextConfig;
 }
 
 async function validateQqModelId(modelId: string): Promise<string> {
@@ -101,62 +133,104 @@ async function finalizeQrCompletion(
   expectedGeneration?: number,
   signal?: AbortSignal,
 ): Promise<QqOfficialConfig> {
-  if (inFlightQrCompletion) return inFlightQrCompletion;
   const activeSignal = signal ?? qrLifecycle.signal;
   const isStale = () => activeSignal.aborted || (expectedGeneration !== undefined && expectedGeneration !== pluginGeneration);
-  const task = (async () => {
-    stopBackgroundQrPoll();
-    if (isStale()) return baseConfig;
-    const updatedConfig: QqOfficialConfig = {
-      ...baseConfig,
+  stopBackgroundQrPoll();
+  if (isStale()) return baseConfig;
+
+  if (!pendingQrOutcome || pendingQrOutcome.appId !== outcome.appId || pendingQrOutcome.appSecret !== outcome.appSecret) {
+    pendingQrOutcome = { appId: outcome.appId, appSecret: outcome.appSecret, ownerOpenid: outcome.ownerOpenid };
+  }
+  const state = pendingQrOutcome;
+  if (state.appliedConfig) {
+    return state.appliedConfig;
+  }
+
+  let updatedConfig: QqOfficialConfig;
+  let committedByThisCall = false;
+  if (saveConfigFn) {
+    const fresh = readLatestOfficialConfig(baseConfig);
+    updatedConfig = configSchema.parse({
+      ...fresh,
       authMode: "qr",
       appId: outcome.appId,
       appSecret: outcome.appSecret,
-      ownerOpenid: baseConfig.ownerOpenid || outcome.ownerOpenid || "",
-    };
-    await saveStoredCredentials(dataDirectory, {
-      appId: updatedConfig.appId,
-      appSecret: updatedConfig.appSecret,
-      ownerOpenid: updatedConfig.ownerOpenid,
+      ownerOpenid: fresh.ownerOpenid.trim() || outcome.ownerOpenid || "",
     });
-    if (isStale()) return baseConfig;
-    if (saveConfigFn) {
-      await saveConfigFn(updatedConfig);
-    } else {
-      await persistPluginConfig(updatedConfig);
-    }
-    if (isStale()) return updatedConfig;
-    const manager = managerFor(updatedConfig);
-    await manager.waitForConnection(15_000, activeSignal).catch(() => {});
-    if (!isStale() && updatedConfig.ownerOpenid) {
-      await manager.sendMessage(
-        {
-          chatType: "c2c",
-          targetId: updatedConfig.ownerOpenid,
-          text: "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
-        },
-        {
-          readFile: async () => Buffer.alloc(0),
-          access: async () => {},
-          stat: async () => { throw new Error("不支持"); },
-          readdir: async () => [],
-          detectImageMimeType: async () => null,
-          writeFile: async () => {},
-          mkdir: async () => {},
-          rename: async () => {},
-          remove: async () => {},
-          copyFile: async () => {},
-          importImage: async () => { throw new Error("不支持"); },
-        },
-        activeSignal,
-      ).catch(() => {});
-    }
-    return updatedConfig;
-  })().finally(() => {
-    if (inFlightQrCompletion === task) inFlightQrCompletion = undefined;
+    await saveConfigFn(updatedConfig);
+    state.appliedConfig = updatedConfig;
+    committedByThisCall = true;
+  } else {
+    updatedConfig = await patchOfficialConfig(current => {
+      if (state.appliedConfig) return {};
+      committedByThisCall = true;
+      return {
+        authMode: "qr",
+        appId: outcome.appId,
+        appSecret: outcome.appSecret,
+        ownerOpenid: current.ownerOpenid.trim() || outcome.ownerOpenid || "",
+      };
+    }, baseConfig);
+    if (!state.appliedConfig) state.appliedConfig = updatedConfig;
+  }
+
+  if (!committedByThisCall || isStale()) return state.appliedConfig ?? updatedConfig;
+  await saveStoredCredentials(dataDirectory, {
+    appId: updatedConfig.appId,
+    appSecret: updatedConfig.appSecret,
+    ownerOpenid: updatedConfig.ownerOpenid,
   });
-  inFlightQrCompletion = task;
-  return task;
+  if (isStale()) return updatedConfig;
+
+  connectionExplicitlyStopped = false;
+  connectionOpSeq += 1;
+  const manager = managerFor(updatedConfig);
+  await manager.waitForConnection(15_000, activeSignal).catch(() => {});
+  if (!isStale() && updatedConfig.ownerOpenid && !state.notified) {
+    state.notified = true;
+    await manager.sendMessage(
+      {
+        chatType: "c2c",
+        targetId: updatedConfig.ownerOpenid,
+        text: "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
+      },
+      {
+        readFile: async () => Buffer.alloc(0),
+        access: async () => {},
+        stat: async () => { throw new Error("不支持"); },
+        readdir: async () => [],
+        detectImageMimeType: async () => null,
+        writeFile: async () => {},
+        mkdir: async () => {},
+        rename: async () => {},
+        remove: async () => {},
+        copyFile: async () => {},
+        importImage: async () => { throw new Error("不支持"); },
+      },
+      activeSignal,
+    ).catch(() => {});
+  }
+  return updatedConfig;
+}
+
+async function pollQrSessionOutcome(signal: AbortSignal) {
+  if (pendingQrOutcome) {
+    return {
+      phase: "completed" as const,
+      appId: pendingQrOutcome.appId,
+      appSecret: pendingQrOutcome.appSecret,
+      ownerOpenid: pendingQrOutcome.ownerOpenid,
+    };
+  }
+  const outcome = await qrSession.poll(signal);
+  if (outcome.phase === "completed") {
+    pendingQrOutcome = {
+      appId: outcome.appId,
+      appSecret: outcome.appSecret,
+      ownerOpenid: outcome.ownerOpenid,
+    };
+  }
+  return outcome;
 }
 
 function startBackgroundQrPoll(
@@ -168,9 +242,9 @@ function startBackgroundQrPoll(
 ) {
   stopBackgroundQrPoll();
   const step = async () => {
-    if (lifecycleSignal.aborted || expectedGeneration !== pluginGeneration || !qrSession.hasActiveTask()) return;
+    if (lifecycleSignal.aborted || expectedGeneration !== pluginGeneration || (!qrSession.hasActiveTask() && !pendingQrOutcome)) return;
     try {
-      const outcome = await qrSession.poll(lifecycleSignal);
+      const outcome = await pollQrSessionOutcome(lifecycleSignal);
       if (lifecycleSignal.aborted || expectedGeneration !== pluginGeneration) return;
       if (outcome.phase === "waitingScan") {
         bgQrPollTimer = setTimeout(() => void step(), 2000);
@@ -220,16 +294,39 @@ async function managerForTool(
 ): Promise<OfficialBotConnectionManager> {
   assertActive?.();
   signal?.throwIfAborted();
-  const config = await resolveEffectiveConfig(rawConfig, dataDirectory);
+  if (connectionExplicitlyStopped) {
+    throw new Error("QQ 官方机器人当前已断开或正在等待扫码绑定，请先完成连接后再执行操作");
+  }
+  const opSeq = connectionOpSeq;
+  const authoritative = readLatestOfficialConfig(rawConfig);
+  const config = await resolveEffectiveConfig(authoritative, dataDirectory);
   assertActive?.();
   signal?.throwIfAborted();
+  if (opSeq !== connectionOpSeq || connectionExplicitlyStopped) {
+    throw new Error("QQ 官方机器人连接状态刚刚发生变更，请重试本次操作");
+  }
+  const latestAfterRead = readLatestOfficialConfig(rawConfig);
+  if (
+    latestAfterRead.authMode !== authoritative.authMode ||
+    latestAfterRead.appId.trim() !== authoritative.appId.trim() ||
+    latestAfterRead.appSecret.trim() !== authoritative.appSecret.trim() ||
+    latestAfterRead.sandbox !== authoritative.sandbox
+  ) {
+    throw new Error("QQ 官方机器人连接配置刚刚发生变更，请重试本次操作");
+  }
   if (!config.appId || !config.appSecret) {
     throw new Error("QQ 官方机器人尚未配置凭据，请在「设置 → 插件 → QQ 官方机器人」中使用手机 QQ 扫码授权或填写 AppID 与 AppSecret");
   }
-  const manager = managerFor(config);
+  const targetKey = JSON.stringify([config.appId, config.appSecret, config.sandbox]);
+  const manager = currentManager && currentKey === targetKey
+    ? currentManager
+    : managerFor(config);
   await manager.waitForConnection(15_000, signal);
   assertActive?.();
   signal?.throwIfAborted();
+  if (opSeq !== connectionOpSeq || connectionExplicitlyStopped) {
+    throw new Error("QQ 官方机器人连接状态刚刚发生变更，请重试本次操作");
+  }
   return manager;
 }
 
@@ -249,6 +346,8 @@ const plugin: ToolPlugin = {
     const saved = await resolveEffectiveConfig(configSchema.parse(context.config), context.dataDirectory);
 
     if (action === "startQr") {
+      connectionOpSeq += 1;
+      connectionExplicitlyStopped = true;
       abortQrLifecycle();
       const startGen = pluginGeneration;
       const startQrSignal = withQrSignal(context.signal, qrLifecycle.signal);
@@ -260,6 +359,8 @@ const plugin: ToolPlugin = {
       startQrSignal.throwIfAborted();
       if (startGen !== pluginGeneration) throw new Error("QQ 官方机器人插件已停用或卸载");
       currentManager?.stopConnection();
+      currentManager = undefined;
+      currentKey = "";
       const { qrDataUrl, authUrl } = await qrSession.start(startQrSignal);
       startQrSignal.throwIfAborted();
       if (startGen !== pluginGeneration) throw new Error("QQ 官方机器人插件已停用或卸载");
@@ -292,6 +393,7 @@ const plugin: ToolPlugin = {
     }
 
     if (action === "connect") {
+      connectionOpSeq += 1;
       const request = z.object({ config: configSchema }).strict().parse(input);
       abortQrLifecycle();
       qrSession.stop();
@@ -305,6 +407,8 @@ const plugin: ToolPlugin = {
         ownerOpenid: config.ownerOpenid,
       });
       await context.saveConfig(config);
+      connectionExplicitlyStopped = false;
+      connectionOpSeq += 1;
       const manager = managerFor(config);
       await manager.waitForConnection(15_000, context.signal);
       const status = await manager.getStatus(context.signal, false);
@@ -340,6 +444,7 @@ const plugin: ToolPlugin = {
     }
 
     if (action === "autoStart") {
+      connectionExplicitlyStopped = false;
       if (!saved.appId || !saved.appSecret) {
         return {
           authMode: saved.authMode,
@@ -356,6 +461,7 @@ const plugin: ToolPlugin = {
       if (stored && stored.appId === saved.appId && (stored.ownerOpenid ?? "") !== saved.ownerOpenid) {
         await saveStoredCredentials(context.dataDirectory, { appId: saved.appId, appSecret: saved.appSecret, ownerOpenid: saved.ownerOpenid });
       }
+      connectionOpSeq += 1;
       const manager = managerFor(saved);
       manager.ensureStarted();
       const status = await manager.getStatus(context.signal, false);
@@ -369,6 +475,8 @@ const plugin: ToolPlugin = {
     }
 
     if (action === "disconnect" || action === "cancelQr") {
+      connectionOpSeq += 1;
+      connectionExplicitlyStopped = true;
       abortQrLifecycle();
       qrSession.stop();
       currentManager?.stopConnection();
@@ -386,10 +494,10 @@ const plugin: ToolPlugin = {
       throw new Error(`未知的 QQ 官方机器人管理操作：${action}`);
     }
 
-    if (qrSession.hasActiveTask()) {
+    if (qrSession.hasActiveTask() || pendingQrOutcome) {
       const pollGen = pluginGeneration;
       const pollSignal = withQrSignal(context.signal, qrLifecycle.signal);
-      const outcome = await qrSession.poll(pollSignal);
+      const outcome = await pollQrSessionOutcome(pollSignal);
       pollSignal.throwIfAborted();
       if (pollGen !== pluginGeneration) throw new Error("QQ 官方机器人插件已停用或卸载");
       if (outcome.phase === "waitingScan") {
@@ -437,7 +545,7 @@ const plugin: ToolPlugin = {
 
     const key = JSON.stringify([saved.appId, saved.appSecret, saved.sandbox]);
     if (!currentManager || currentKey !== key) {
-      if (saved.appId && saved.appSecret) {
+      if (saved.appId && saved.appSecret && !connectionExplicitlyStopped) {
         const manager = managerFor(saved);
         manager.ensureStarted();
         const status = await manager.getStatus(context.signal, false);
@@ -470,6 +578,8 @@ const plugin: ToolPlugin = {
   },
   dispose() {
     pluginGeneration += 1;
+    connectionOpSeq += 1;
+    connectionExplicitlyStopped = true;
     abortQrLifecycle();
     qrSession.stop();
     currentManager?.stopConnection();
@@ -538,13 +648,18 @@ const plugin: ToolPlugin = {
         signal?.throwIfAborted();
 
         if (input.action === "startQr") {
+          connectionOpSeq += 1;
+          connectionExplicitlyStopped = true;
           abortQrLifecycle();
           const currentQrSignal = qrLifecycle.signal;
           const qrStartSignal = withQrSignal(signal, currentQrSignal);
-          const effective = await resolveEffectiveConfig(config, dataDirectory);
+          const effective = await resolveEffectiveConfig(readLatestOfficialConfig(config), dataDirectory);
           assertActive();
           qrStartSignal.throwIfAborted();
           config = effective;
+          currentManager?.stopConnection();
+          currentManager = undefined;
+          currentKey = "";
           const { qrDataUrl, authUrl } = await qrSession.start(qrStartSignal);
           assertActive();
           qrStartSignal.throwIfAborted();
@@ -567,7 +682,7 @@ const plugin: ToolPlugin = {
 
         if (input.action === "readGroupMemory") {
           const reader = (globalThis as Record<string, unknown>).__codaQqReadGroupMemory as
-            | ((opts: { pluginName: "qqOfficial" | "qqOnebot"; targetId?: string; groupQuery?: string }) => Promise<unknown>)
+            | ((opts: { pluginName: "qqOfficial"; targetId?: string; groupQuery?: string }) => Promise<unknown>)
             | undefined;
           const memResult = reader
             ? await reader({ pluginName: "qqOfficial", targetId: input.targetId, groupQuery: input.groupQuery })
@@ -580,11 +695,10 @@ const plugin: ToolPlugin = {
 
         if (input.action === "setModel") {
           const nextModelId = await validateQqModelId(input.modelId ?? "");
-          const current = await resolveEffectiveConfig(config, dataDirectory);
           assertActive();
           signal?.throwIfAborted();
-          config = configSchema.parse({ ...current, modelId: nextModelId });
-          await persistPluginConfig(config);
+          const saved = await patchOfficialConfig({ modelId: nextModelId }, config);
+          config = await resolveEffectiveConfig(saved, dataDirectory);
           assertActive();
           currentManager?.updateRuntimeConfig(config);
           const payload = { action: "setModel", modelId: config.modelId || null, followingSession: !config.modelId };
@@ -595,18 +709,17 @@ const plugin: ToolPlugin = {
         }
 
         if (input.action === "setReplyPolicy") {
-          const current = await resolveEffectiveConfig(config, dataDirectory);
-          const nextModelId = input.modelId !== undefined ? await validateQqModelId(input.modelId) : current.modelId;
+          const validatedModelId = input.modelId !== undefined ? await validateQqModelId(input.modelId) : undefined;
           assertActive();
           signal?.throwIfAborted();
-          config = configSchema.parse({
-            ...current,
-            modelId: nextModelId,
-            autoReplyProbability: input.autoReplyProbability ?? current.autoReplyProbability,
-            proactiveReplyProbability: input.proactiveReplyProbability ?? current.proactiveReplyProbability,
-            proactiveGroupWhitelist: input.proactiveGroupWhitelist ?? current.proactiveGroupWhitelist,
-          });
-          await persistPluginConfig(config);
+          const saved = await patchOfficialConfig(current => ({
+            ...(validatedModelId !== undefined ? { modelId: validatedModelId } : {}),
+            ...(input.autoReplyProbability !== undefined ? { autoReplyProbability: input.autoReplyProbability } : {}),
+            ...(input.proactiveReplyProbability !== undefined ? { proactiveReplyProbability: input.proactiveReplyProbability } : {}),
+            ...(input.proactiveGroupWhitelist !== undefined ? { proactiveGroupWhitelist: input.proactiveGroupWhitelist } : {}),
+            appId: current.appId,
+          }), config);
+          config = await resolveEffectiveConfig(saved, dataDirectory);
           assertActive();
           currentManager?.updateRuntimeConfig(config);
           const policy = replyPolicySchema.parse(config);
@@ -618,23 +731,36 @@ const plugin: ToolPlugin = {
         }
 
         if (input.action === "connect" && (input.appId || input.appSecret || input.ownerOpenid !== undefined || input.sandbox !== undefined)) {
+          connectionOpSeq += 1;
           abortQrLifecycle();
           qrSession.stop();
-          const current = await resolveEffectiveConfig(config, dataDirectory);
+          const stored = await loadStoredCredentials(dataDirectory);
           assertActive();
           signal?.throwIfAborted();
-          const nextConfig: QqOfficialConfig = {
-            ...current,
-            authMode: "credentials",
-            appId: input.appId?.trim() || current.appId,
-            appSecret: input.appSecret?.trim() || current.appSecret,
-            ownerOpenid: input.ownerOpenid !== undefined ? input.ownerOpenid.trim() : current.ownerOpenid,
-            sandbox: input.sandbox ?? current.sandbox,
-          };
-          if (!nextConfig.appId || !nextConfig.appSecret) {
-            throw new Error("填写方式绑定需要同时提供有效的 appId 与 appSecret");
-          }
+          const nextConfig = await patchOfficialConfig(current => {
+            const resolvedAppId = input.appId?.trim() || current.appId.trim() || stored?.appId || "";
+            const resolvedSecret =
+              input.appSecret?.trim() ||
+              current.appSecret.trim() ||
+              (stored && (!current.appId.trim() || stored.appId === current.appId.trim()) ? stored.appSecret : "") ||
+              "";
+            if (!resolvedAppId || !resolvedSecret) {
+              throw new Error("填写方式绑定需要同时提供有效的 appId 与 appSecret");
+            }
+            const resolvedOwner = input.ownerOpenid !== undefined
+              ? input.ownerOpenid.trim()
+              : (current.appId.trim() ? current.ownerOpenid.trim() : (current.ownerOpenid.trim() || stored?.ownerOpenid || ""));
+            return {
+              authMode: "credentials" as const,
+              appId: resolvedAppId,
+              appSecret: resolvedSecret,
+              ownerOpenid: resolvedOwner,
+              ...(input.sandbox !== undefined ? { sandbox: input.sandbox } : {}),
+            };
+          }, config);
           config = nextConfig;
+          assertActive();
+          signal?.throwIfAborted();
           await saveStoredCredentials(dataDirectory, {
             appId: nextConfig.appId,
             appSecret: nextConfig.appSecret,
@@ -642,9 +768,8 @@ const plugin: ToolPlugin = {
           });
           assertActive();
           signal?.throwIfAborted();
-          await persistPluginConfig(nextConfig);
-          assertActive();
-          signal?.throwIfAborted();
+          connectionExplicitlyStopped = false;
+          connectionOpSeq += 1;
           const manager = managerFor(nextConfig);
           await manager.waitForConnection(15_000, signal);
           assertActive();

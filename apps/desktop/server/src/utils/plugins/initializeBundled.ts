@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, readdir, writeAtomic } from "@coda/file";
+import { lstat, mkdir, readFile, readdir, unlink, writeAtomic } from "@coda/file";
 import { resolve } from "node:path";
 import { compareSemver } from "@coda/contracts/pluginManifest";
 import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files";
@@ -36,6 +36,7 @@ export default async function initializeBundled(options: {
   revision?: string;
   disabledOnFirstInstall?: string[];
   skipDefaultInstall?: string[];
+  retiredBundled?: string[];
 }) {
   const {
     targetDirectory,
@@ -46,6 +47,7 @@ export default async function initializeBundled(options: {
     revision,
     disabledOnFirstInstall = [],
     skipDefaultInstall = [],
+    retiredBundled = [],
   } = options;
   const files = await readdir(sourceDirectory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
@@ -56,6 +58,40 @@ export default async function initializeBundled(options: {
   const statePath = resolve(targetDirectory, "bundled.json");
   const state = await readBundledState(statePath);
   const updatedEntries: BundledState = {};
+  const retiredRemoved: string[] = [];
+  for (const retiredName of retiredBundled) {
+    const recorded = state[retiredName];
+    if (!recorded) continue;
+    const fileName = `${retiredName}${suffix}`;
+    if (!pattern.test(fileName)) continue;
+    const retiredPath = resolve(targetDirectory, fileName);
+    const release = lockWorkspaceFiles([retiredPath]);
+    try {
+      const mainInfo = await lstat(retiredPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      const unmodifiedBundled = !mainInfo || (
+        mainInfo.isFile() && Bun.hash(await readFile(retiredPath, "utf8")).toString(16) === recorded.hash
+      );
+      if (unmodifiedBundled) {
+        for (const candidate of [
+          retiredPath,
+          resolve(targetDirectory, `${retiredName}.disabled`),
+          resolve(targetDirectory, `${retiredName}.removed`),
+        ]) {
+          const info = await lstat(candidate).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          });
+          if (info?.isFile()) await unlink(candidate);
+        }
+      }
+      retiredRemoved.push(retiredName);
+    } finally {
+      release();
+    }
+  }
   for (const file of files.filter(file => file.isFile() && pattern.test(file.name))) {
     const name = file.name.slice(0, -suffix.length);
     const path = resolve(targetDirectory, file.name);
@@ -100,10 +136,11 @@ export default async function initializeBundled(options: {
       updatedEntries[name] = { hash, ...(revision !== undefined ? { revision } : {}) };
     } finally { release(); }
   }
-  if (Object.keys(updatedEntries).length > 0) {
+  if (Object.keys(updatedEntries).length > 0 || retiredRemoved.length > 0) {
     const releaseState = lockWorkspaceFiles([statePath]);
     try {
       const latest = await readBundledState(statePath);
+      for (const retiredName of retiredRemoved) delete latest[retiredName];
       await writeAtomic(statePath, JSON.stringify({ ...latest, ...updatedEntries }), { mode: 0o600 });
     } finally {
       releaseState();

@@ -167,7 +167,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
   }
   // QQ 插件连接或扫码时把插件独占绑定到当前会话；包在审查里面，被拒绝的调用不改绑定。
   const bindQqOnConnect = (tool: ToolDefinition): ToolDefinition => {
-    if (tool.name !== "qqOfficial" && tool.name !== "qqOnebot") return tool;
+    if (tool.name !== "qqOfficial") return tool;
     return {
       ...tool,
       async execute(id, params, signal, onUpdate, ctx) {
@@ -538,7 +538,7 @@ export async function runBotTurn(
     ...options, ...modelConfig, room, relay: { kind: source.kind, name: source.name }, intent: source.kind === "timer" ? source.content : options.intent,
   });
   const reply = await runAgentForReply({
-    prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct }, source.content), relay: source, profile,
+    prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct, connector: options.externalConnector === true }, source.content), relay: source, profile,
     cwd: home, providerId: "newApi", modelId: modelConfig.modelId, thinkingLevel: modelConfig.thinkingLevel,
     contextWindow: modelConfig.contextWindow, maxOutputTokens: modelConfig.maxOutputTokens,
     sessionFile, localClient: options.localClient,
