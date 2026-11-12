@@ -58,7 +58,8 @@ import { IconAt, IconCopy, IconFish, IconFolderOpen, IconInfoCircle } from "@tab
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
-import { modelChoices } from "@/stores/settings";
+import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { magpieDefaultModel, modelChoices } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
 import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
 import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
@@ -102,7 +103,15 @@ const intro = computed<AgentIntro | undefined>(() => {
   return isMobile && bot.isDefault && value ? { ...value, suggestions: [] } : value;
 });
 // ACT: 启动推荐与页面新建的例行任务用会话最近一次选的模型（每轮结束后随会话刷新），新会话沿用主人上次选的，都没有时取第一个可用模型；以后可改为跟随输入框的选择。
-const modelId = computed(() => session.value?.modelId
+const activeSessionModelId = computed(() => {
+  const id = session.value?.modelId;
+  if (!id) return undefined;
+  if (modelChoices.value.length > 0) {
+    return modelChoices.value.some(item => item.modelId === id) ? id : undefined;
+  }
+  return parseCustomModelKey(id)?.providerId === "magpie" && !magpieDefaultModel.value ? undefined : id;
+});
+const modelId = computed(() => activeSessionModelId.value
   || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
   || modelChoices.value[0]?.modelId);
 let seenModified = bot.modified;

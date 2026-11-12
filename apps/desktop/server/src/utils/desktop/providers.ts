@@ -12,6 +12,18 @@ import { z } from "zod";
 import conf from "@/utils/conf";
 import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
 import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
+import {
+  isMagpieModelId,
+  listMagpieTextModels,
+  magpieProviderId,
+  readMagpieBridge,
+  resolveMagpieTextModel,
+  sanitizePersistedBotLastModel,
+  type ResolvedMagpieTextModel,
+} from "@/utils/desktop/magpieBridge";
+
+export { isMagpieModelId, readMagpieBridge, sanitizePersistedBotLastModel };
 
 const directory = resolve(dirname(conf.path), "offlineProviders");
 const keyFile = resolve(directory, "key");
@@ -96,6 +108,7 @@ export type ResolvedCustomTextModel = {
   v1BaseUrl: string;
   apiKey: string;
   scopeKey: string;
+  headers?: Record<string, string>;
   model: {
     providerLabel: string;
     customProviderId: string;
@@ -384,6 +397,9 @@ export async function saveOfflineProvider(input: {
   }>;
 }): Promise<OfflineProviderView> {
   return serial(async () => {
+    if (input.id?.trim() === magpieProviderId) {
+      throw badRequest("供应商 ID magpie 为系统保留标识");
+    }
     const state = await readStateUnlocked();
     const now = Date.now();
     const existingIndex = input.id ? state.providers.findIndex(item => item.id === input.id) : -1;
@@ -783,20 +799,43 @@ async function ensureUpstreamLevels(providers: StoredProvider[]) {
 }
 
 export async function listEnabledCustomTextModels(): Promise<ResolvedCustomTextModel[]> {
-  const providers = await serial(async () => (await readStateUnlocked()).providers.filter(provider => provider.enabled));
+  const relayActive = isCloudRelayActive();
+  const [providers, magpieModels] = await Promise.all([
+    serial(async () => (await readStateUnlocked()).providers.filter(provider => provider.enabled && provider.id !== magpieProviderId)),
+    listMagpieTextModels({ relayActive }),
+  ]);
   await ensureUpstreamLevels(providers.filter(provider => provider.models.some(model => model.type === "text")));
-  return providers.flatMap(provider =>
+  const offlineModels = providers.flatMap(provider =>
     provider.models.filter(model => model.type === "text").map(model => toCustomTextModelEntry(provider, model)));
+  return [...offlineModels, ...magpieModels];
 }
 
 export async function resolveCustomTextModel(
   modelId: string,
   requiredProviderId?: string,
 ): Promise<ResolvedCustomTextModel | null> {
+  if (requiredProviderId === magpieProviderId || (requiredProviderId === undefined && isMagpieModelId(modelId))) {
+    return resolveMagpieTextModel(modelId, requiredProviderId, { relayActive: isCloudRelayActive() });
+  }
   const found = await serial(async () => findCustomModel(await readStateUnlocked(), modelId, requiredProviderId));
   if (found?.model.type !== "text") return null;
   await ensureUpstreamLevels([found.provider]);
   return toCustomTextModelEntry(found.provider, found.model);
+}
+
+export async function getMagpieBridgeState(): Promise<{
+  connected: boolean;
+  generation: string;
+  defaultModel: string | null;
+  models: ResolvedMagpieTextModel["model"][];
+}> {
+  const snapshot = await readMagpieBridge({ relayActive: isCloudRelayActive() });
+  return {
+    connected: snapshot.connected,
+    generation: snapshot.generation,
+    defaultModel: snapshot.connected ? (snapshot.defaultCatalogModelId ?? null) : null,
+    models: snapshot.connected ? snapshot.models.map(entry => entry.model) : [],
+  };
 }
 
 export async function listEnabledCustomMediaModels(): Promise<(MediaModel & { customProviderId?: string })[]> {

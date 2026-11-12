@@ -320,10 +320,17 @@ function normalizeSelectedModel(items: readonly { modelId: string; value: string
   }
   const fallback = props.fallback && listed(props.fallback.modelId) ? props.fallback : undefined;
   const next = fallback?.modelId ?? items[0]!.value;
+  const nextChoice = modelChoices.value.find(item => item.modelId === next);
+  const nextLevels = nextChoice ? modelThinkingLevels(nextChoice.reasoningLevels) : [];
+  const nextEffort = fallback?.thinkingLevel && nextLevels.includes(fallback.thinkingLevel as ThinkingLevel)
+    ? fallback.thinkingLevel
+    : "";
   const wanted = current || props.fallback?.modelId;
   displaced = wanted ? { wanted, effort: current ? reasoningEffort.value : props.fallback?.thinkingLevel ?? "", shown: next } : undefined;
   selectedModel.value = next;
-  if (fallback) reasoningEffort.value = fallback.thinkingLevel;
+  reasoningEffort.value = nextEffort;
+  contextLimit.value = undefined;
+  outputLimit.value = undefined;
 }
 
 function updateOverflowElement(textEl: HTMLElement | null | undefined) {

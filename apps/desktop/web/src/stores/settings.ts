@@ -150,6 +150,8 @@ export type ResolvedAiModel = {
   pricing?: ModelPricing;
 };
 const availableModels = ref<ResolvedAiModel[]>([]);
+export const magpieDefaultModel = ref("");
+let lastMagpieGeneration = "";
 export const modelChoices = computed(() => availableModels.value.map(model => ({
   ...model,
   value: model.modelId,
@@ -194,6 +196,65 @@ function canRetainCustomModels(): boolean {
     return conn.kind !== "relay" && conn.allowCustomModels !== false;
   }
   return true;
+}
+
+export type MagpieProbePayload = {
+  connected?: boolean;
+  generation?: string;
+  defaultModel?: string | null;
+  models?: ResolvedAiModel[];
+};
+
+function isMagpieCatalogModel(model: Pick<ResolvedAiModel, "modelId" | "customProviderId">): boolean {
+  return model.customProviderId === "magpie" || parseCustomModelKey(model.modelId)?.providerId === "magpie";
+}
+
+function applyMagpieHeaders(headers: Record<string, unknown>) {
+  if (!canRetainCustomModels()) {
+    magpieDefaultModel.value = "";
+    lastMagpieGeneration = "";
+    return;
+  }
+  const def = headers["x-coda-magpie-default-model"];
+  const gen = headers["x-coda-magpie-generation"];
+  magpieDefaultModel.value = typeof def === "string" ? def.trim() : "";
+  if (typeof gen === "string") lastMagpieGeneration = gen;
+}
+
+// 独立于远端账号网关就地同步本地 Magpie 默认模型与目录子集：断开或切换 Magpie 时，哪怕账号网关 5xx/403/超时也能立即清除或更新。
+export function applyMagpieProbeState(probe: MagpieProbePayload) {
+  if (!canRetainCustomModels()) {
+    magpieDefaultModel.value = "";
+    lastMagpieGeneration = "";
+    const withoutCustom = availableModels.value.filter(model => !isCustomCatalogModel(model));
+    if (withoutCustom.length !== availableModels.value.length) {
+      applyAiModels(withoutCustom);
+    }
+    return;
+  }
+  magpieDefaultModel.value = typeof probe.defaultModel === "string" ? probe.defaultModel.trim() : "";
+  if (typeof probe.generation === "string") {
+    lastMagpieGeneration = probe.generation;
+  }
+  const nextMagpieModels = Array.isArray(probe.models)
+    ? probe.models.filter(model => isMagpieCatalogModel(model))
+    : [];
+  const retainedNonMagpie = availableModels.value.filter(model => !isMagpieCatalogModel(model));
+  applyAiModels([...retainedNonMagpie, ...nextMagpieModels]);
+}
+
+async function fetchLocalMagpieProbe(): Promise<MagpieProbePayload | null> {
+  if (!hostCapabilities.desktopAccount || isWeb || !canRetainCustomModels()) return null;
+  try {
+    const response = await axios.get<{ code: number; data: MagpieProbePayload }>("/api/ai/models", {
+      params: { magpieOnly: "1" },
+      headers: { "Cache-Control": "no-cache", "x-coda-desktop": "1", "x-coda-workspace": "1" },
+    });
+    if (response.data?.code === 200 && response.data.data) {
+      return response.data.data;
+    }
+  } catch {}
+  return null;
 }
 
 function clearGatewayModelsFromCache() {
@@ -247,6 +308,7 @@ export async function refreshAiModels() {
       const { data } = response;
       if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
       if (generation !== aiModelGeneration) return;
+      applyMagpieHeaders(response.headers as Record<string, unknown>);
       if (response.headers["x-coda-gateway-models"] === "unavailable") {
         const preservedGateway = aiModelCatalogScope === scope
           ? availableModels.value.filter(model => !isCustomCatalogModel(model))
@@ -258,12 +320,19 @@ export async function refreshAiModels() {
       aiModelCatalogScope = scope;
       applyAiModels(data.data);
     } catch (error) {
-      if (generation === aiModelGeneration && axios.isAxiosError(error)) {
-        const status = error.response?.status;
-        if (status === 401 || status === 403) {
-          aiModelCatalogScope = "";
-          const retained = canRetainCustomModels() ? availableModels.value.filter(isCustomCatalogModel) : [];
-          applyAiModels(retained);
+      if (generation === aiModelGeneration) {
+        if (axios.isAxiosError(error)) {
+          const status = error.response?.status;
+          if (status === 401 || status === 403) {
+            aiModelCatalogScope = "";
+            const retained = canRetainCustomModels() ? availableModels.value.filter(isCustomCatalogModel) : [];
+            applyAiModels(retained);
+          }
+        }
+        // 远端网关失败（5xx/403/超时）时，仍独立同步本机 Magpie 状态，防止残留已断开的 Magpie 模型与默认项。
+        const probe = await fetchLocalMagpieProbe();
+        if (probe && generation === aiModelGeneration) {
+          applyMagpieProbeState(probe);
         }
       }
       throw error;
@@ -283,8 +352,24 @@ export function ensureAiModelsLoaded() {
   if (availableModels.value.length && Date.now() - aiModelsRequestedAt < aiModelsStaleMs) return;
   void refreshAiModels().catch(() => {});
 }
+export async function probeMagpieBridgeChange() {
+  if (!hostCapabilities.desktopAccount || isWeb || isCloudRelay || aiModelsInflight) return;
+  const probe = await fetchLocalMagpieProbe();
+  if (!probe) return;
+  const nextGen = probe.generation ?? "";
+  const prevGen = lastMagpieGeneration;
+  // 先独立应用本地 Magpie 目录与默认模型变更，即使后续完整刷新因账号网关故障失败也不残留失效项。
+  if (nextGen !== prevGen) {
+    applyMagpieProbeState(probe);
+    await refreshAiModels().catch(() => {});
+  }
+}
 function refreshAiModelsOnResume() {
-  if (aiModelsInflight || !aiModelsRequestedAt || Date.now() - aiModelsRequestedAt < aiModelsStaleMs) return;
+  if (aiModelsInflight || !aiModelsRequestedAt) return;
+  if (Date.now() - aiModelsRequestedAt < aiModelsStaleMs) {
+    void probeMagpieBridgeChange();
+    return;
+  }
   void refreshAiModels().catch(() => {});
 }
 if (typeof window !== "undefined") {
