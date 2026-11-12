@@ -188,7 +188,7 @@ bun run build:desktop
 | `bun run typecheck` | 单独执行各工作区的类型检查。 |
 | `bun run --cwd packages/i18n extract` | 手动抽取中文源文案和来源索引，不生成其他语言的译文。 |
 
-构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:tools`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见根目录 `Dockerfile`。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build:server`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 或构建后的 `build/server/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
+构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:tools`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见根目录 `Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build:server`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 或构建后的 `build/server/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
 
 音频工具写回工作区前会校验文件签名，并使用 FFprobe 验证容器和音频流；FFmpeg/FFprobe 缺失时沿用安装引导，不自动安装或重试，工具不可用时不会写入结果。真实桌面 GUI 全流程仍需单独验收。新增、移动或删除业务接口后，在 `apps/desktop/server` 执行 `bun run routes` 生成路由。
 

@@ -20,8 +20,9 @@ RUN bun install --frozen-lockfile
 
 # 轻量端（Web 工作台）：内置节点与扩展只读提供，页面由 build/webWorkbench 提供。
 # ACT: Linux 上 Bun 的 --filter 遇到含大写字母的工作区目录（如 updateServer）会报 ENOENT，这里逐包用 --cwd 构建；Bun 修复后可改回 build:nodes / build:ext。
+# 跳过没有 package.json 的目录（已删除插件的残留），否则 bun run 会向上落到根 build 脚本。
 RUN bun run build:musicAudio \
-    && for d in packages/nodes/*/ packages/ext/*/; do NODE_ENV=production bun run --cwd "$d" build || exit 1; done \
+    && for d in packages/nodes/*/ packages/ext/*/; do [ -f "$d/package.json" ] || continue; NODE_ENV=production bun run --cwd "$d" build || exit 1; done \
     && bun run build:webWorkbench \
     && bun run build:liteServer \
     && mkdir -p data \
