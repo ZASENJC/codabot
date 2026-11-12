@@ -11,6 +11,8 @@
 
 「添加供应商」编辑器顶部推荐 Magpie 本地代理：「一键接入 Magpie」预填名称 `Magpie`、OpenAI 兼容协议与 `http://127.0.0.1:3425/v1`（Magpie 默认本机网关，免 Key，提供对话、图片、视频与语音接口），随即拉取并全选其模型，由用户确认保存；Magpie 未启动时给出提示。供应商未填 API Key 时，拉取模型列表、Agent 对话（OpenAI 兼容与 Anthropic Messages）与媒体请求都不带 `Authorization` / `x-api-key` 头；需要 Key 的上游会直接拒绝（如 HTTP 401），不会收到占位凭据。
 
+Magpie 也能反过来把 Coda Bot 当作自己的 Agent（Magpie 插件 `@magpie-community/agent-coda`，源码不在本仓库）：在 Magpie 的 Agents 页连接 Coda Bot 后，Magpie 把本机网关地址、agent 令牌、模型目录和默认模型写入 `~/.coda/magpie.json`，断开时由 Magpie 还原该文件。桌面服务只经 `apps/desktop/server/src/utils/desktop/magpieBridge.ts` 读这个文件：先找 `$CODA_BOT_HOME/magpie.json`，不存在时回退 `~/.coda/magpie.json`；用 `O_NOFOLLOW` 打开，上限 2 MiB，要求 `gateway.version === 1`，且 `url` 与 `baseUrl` 是同源的回环地址，否则视为未连接。目录里的模型以保留供应商 `magpie` 的 `custom:magpie:<id>` 并入自定义模型列表，按各模型的 `nativeEndpoints` 选 Anthropic Messages、OpenAI Responses 或 Chat Completions 协议，只对这些请求加 `User-Agent: CodaBot/<版本>`；用户不能新建 ID 为 `magpie` 的自定义供应商，云端接力期间这些模型不列出也不能调用。`GET /api/ai/models?magpieOnly=1` 只返回桥接状态（`connected`、`generation`、`defaultModel`、`models`），前端据此增删 Magpie 模型，账号网关故障时也不残留。各 Coda、群聊、例行任务和本地团队显式选的 Magpie 模型在连接期间原样使用，断开或模型下架后回退到有效的默认模型；`botLastModel` 不保存 Magpie 模型。Magpie 的默认模型不在目录里时不伪造能力，忽略并回退本地默认。
+
 ## 2. 本项目固定通用端口规范（Canonical Fixed Ports）
 
 以下为内部目标契约，任务标识不包含凭据，提交的 `requestId` 用于关联和幂等；实际幂等能力须由宿主和上游分别保证。所有响应均需验证结构，提交结果不明确时保留未知结果，不自动重发付费请求。

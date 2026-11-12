@@ -19,9 +19,11 @@ export default router.put("/", validateFields({ settings: z.record(z.string(), z
   path: ["desktopUpdateCustomUrl"], message: "选择自定义更新源前，请先填写有效地址",
 }) }), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
+  const currentStored = u.conf.get("settings", {});
   const settings = u.mobileLink.isMobileLinkRequest(req)
-    ? protectDeviceSettings(req.body.settings, u.conf.get("settings", {}))
+    ? protectDeviceSettings(req.body.settings, currentStored)
     : req.body.settings;
+  u.desktopProviders.sanitizePersistedBotLastModel(settings, currentStored);
   u.removeLegacySettings(settings);
   u.cleanNodeMenuSettings(settings);
   u.conf.set("settings", settings);

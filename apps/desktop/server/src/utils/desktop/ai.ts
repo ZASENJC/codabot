@@ -123,23 +123,32 @@ export async function listDesktopAiModels(siteId?: TenantId, signal?: AbortSigna
 export async function listDesktopAiModelsForRoute(
   siteId?: TenantId,
   signal?: AbortSignal,
-): Promise<{ models: DesktopAiCatalogModel[]; gatewayUnavailable: boolean }> {
-  const catalog = await desktopTextCatalog(siteId, signal, true);
+): Promise<{
+  models: DesktopAiCatalogModel[];
+  gatewayUnavailable: boolean;
+  magpieDefaultModel: string | null;
+  magpieGeneration: string;
+}> {
+  const [catalog, magpie] = await Promise.all([
+    desktopTextCatalog(siteId, signal, true),
+    desktopProviders.getMagpieBridgeState(),
+  ]);
+  const extra = { magpieDefaultModel: magpie.defaultModel, magpieGeneration: magpie.generation };
   if (!catalog.gatewayError) {
-    return { models: catalog.models, gatewayUnavailable: false };
+    return { models: catalog.models, gatewayUnavailable: false, ...extra };
   }
   const status = (catalog.gatewayError as { status?: number })?.status;
   if (status === 401) {
-    return { models: catalog.models, gatewayUnavailable: false };
+    return { models: catalog.models, gatewayUnavailable: false, ...extra };
   }
   if (status === 403) {
     if (catalog.models.length === 0) throw catalog.gatewayError;
-    return { models: catalog.models, gatewayUnavailable: false };
+    return { models: catalog.models, gatewayUnavailable: false, ...extra };
   }
   if (catalog.models.length === 0) {
     throw catalog.gatewayError;
   }
-  return { models: catalog.models, gatewayUnavailable: true };
+  return { models: catalog.models, gatewayUnavailable: true, ...extra };
 }
 
 // 记忆检索可选的向量模型：当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型（接力连接仅含账号模型）。
@@ -226,6 +235,7 @@ export async function fetchDesktopAi(input: {
     supportedProtocols?: readonly OpenAiWireProtocol[];
     scopeKey: string;
     viaGateway: boolean;
+    headers?: Record<string, string>;
   };
   if (custom) {
     const anthropic = custom.model.protocol === "anthropic-messages";
@@ -239,6 +249,7 @@ export async function fetchDesktopAi(input: {
       supportedProtocols: custom.model.supportedProtocols,
       scopeKey: custom.scopeKey,
       viaGateway: false,
+      ...(custom.headers ? { headers: custom.headers } : {}),
     };
   } else {
     const listed = catalog!.session!;
@@ -278,6 +289,7 @@ export async function fetchDesktopAi(input: {
     supportedProtocols: target.supportedProtocols,
     scopeKey: target.scopeKey,
     viaGateway: target.viaGateway,
+    ...(target.headers ? { headers: target.headers } : {}),
     onPayload: input.onPayload,
     onFallback: () => {
       upstreamStatus = undefined;

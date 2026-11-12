@@ -23,7 +23,8 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   res.once("close", abort);
   const personaSnapshot = bot.persona;
   try {
-    const intro = await u.bot.generateBotIntro(home, modelId, bot.name, members, controller.signal, delta => send({ type: "text", delta }), personaSnapshot);
+    const effectiveModel = await u.bot.resolveRunnableBotModelConfig(home, { modelId }, controller.signal);
+    const intro = await u.bot.generateBotIntro(home, effectiveModel.modelId, bot.name, members, controller.signal, delta => send({ type: "text", delta }), personaSnapshot);
     await u.bot.updateBotRegistry(home, registry => {
       const current = registry.bots[file] ?? { timers: [] };
       if ((current.persona ?? undefined) !== (personaSnapshot ?? undefined)) return;

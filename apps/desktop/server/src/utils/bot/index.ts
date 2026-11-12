@@ -20,8 +20,10 @@ import { botHomeDirectory } from "@/utils/workspace";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { readDocument } from "@/utils/personalization";
 import conf from "@/utils/conf";
-import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
+import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
+import * as desktopProviders from "@/utils/desktop/providers";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
+import { isMagpieModelId, readMagpieBridge, resolveEffectiveDefaultBotModel } from "@/utils/desktop/magpieBridge";
 import { createHarnessTools, type HarnessToolOptions } from "@/utils/bot/harness";
 import { callWorkbench, createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
 import { createCollabTools } from "@/utils/bot/collab";
@@ -449,6 +451,138 @@ function readSavedLastModel(): MemberModelConfig | undefined {
   return { modelId, thinkingLevel: parsedLevel.success ? parsedLevel.data : undefined };
 }
 
+export async function readEffectiveBotLastModel(home?: string): Promise<MemberModelConfig | undefined> {
+  const relayActive = isCloudRelayActive();
+  let saved = readSavedLastModel();
+  if (saved && parseCustomModelKey(saved.modelId)) {
+    if (relayActive) {
+      saved = undefined;
+    } else {
+      const resolvedCustom = await desktopProviders.resolveCustomTextModel(saved.modelId);
+      if (!resolvedCustom?.model.streaming) {
+        saved = undefined;
+      }
+    }
+  }
+  const snapshot = await readMagpieBridge({
+    ...(home ? { botHome: home } : {}),
+    relayActive,
+  });
+  return resolveEffectiveDefaultBotModel(saved, snapshot);
+}
+
+function clampModelLimits(
+  selected: { contextWindow: number; maxOutputTokens: number },
+  limits: { contextWindow?: number; maxOutputTokens?: number },
+): { contextWindow?: number; maxOutputTokens?: number } {
+  const contextWindow = typeof limits.contextWindow === "number" && limits.contextWindow > 0
+    ? Math.min(limits.contextWindow, selected.contextWindow)
+    : undefined;
+  const maxOutputTokens = typeof limits.maxOutputTokens === "number" && limits.maxOutputTokens > 0
+    ? Math.min(limits.maxOutputTokens, selected.maxOutputTokens)
+    : undefined;
+  return {
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+  };
+}
+
+// 统一校验会话、例行任务、连接器或页面传入的模型：
+// 1. 仍有效的分身显式 Magpie 选择原样保留（并按模型能力限幅）；
+// 2. 若 Magpie 已断开、模型已下架或处于云接力，依次校验有效默认候选与当前可用目录首模（校验真实存在、已启用、流式及来源限制）；
+// 3. 发生换模回退时重置上下文与输出上限，并按目标新模型重新约束思考档位；无任何可用模型时明确报错。
+export async function resolveRunnableBotModelConfig(
+  home: string,
+  requested: MemberModelConfig,
+  signal?: AbortSignal,
+  options?: { requireTools?: boolean },
+): Promise<MemberModelConfig> {
+  if (!isMagpieModelId(requested.modelId)) {
+    return requested;
+  }
+  const relayActive = isCloudRelayActive();
+  const requireTools = options?.requireTools ?? false;
+  let cachedProject: Awaited<ReturnType<typeof readDesktopProject>> | undefined;
+  const getProject = async () => {
+    if (!cachedProject) {
+      const canonicalHome = await realpath(home).catch(() => home);
+      cachedProject = await readDesktopProject(canonicalHome);
+    }
+    return cachedProject;
+  };
+
+  const tryCandidate = async (
+    candidate: MemberModelConfig,
+    sameModel: boolean,
+  ): Promise<MemberModelConfig | undefined> => {
+    const candidateId = candidate.modelId?.trim();
+    if (!candidateId) return undefined;
+    const isCustom = Boolean(parseCustomModelKey(candidateId));
+    if (relayActive && isCustom) return undefined;
+    let selected: Awaited<ReturnType<typeof findDesktopAiModel>>;
+    try {
+      selected = isCustom
+        ? (await desktopProviders.resolveCustomTextModel(candidateId))?.model
+        : await findDesktopAiModel(await getProject(), candidateId, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return undefined;
+    }
+    if (!selected?.streaming || (requireTools && !selected.toolCalls)) {
+      return undefined;
+    }
+    const levels = modelThinkingLevels(selected.reasoningLevels);
+    const thinkingLevel = candidate.thinkingLevel && levels.includes(candidate.thinkingLevel)
+      ? candidate.thinkingLevel
+      : undefined;
+    if (sameModel) {
+      return {
+        modelId: selected.modelId,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...clampModelLimits(selected, requested),
+      };
+    }
+    return {
+      modelId: selected.modelId,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+    };
+  };
+
+  // 1. 原请求的 custom:magpie:* 若当前仍有效则保留分身选择
+  const matchedRequested = await tryCandidate(requested, true);
+  if (matchedRequested) {
+    return matchedRequested;
+  }
+
+  // 2. 尝试持久默认候选（验证其真实存在、已启用且符合当前接力/能力限制）
+  const effectiveDefault = await readEffectiveBotLastModel(home);
+  if (effectiveDefault && effectiveDefault.modelId !== requested.modelId) {
+    const matchedDefault = await tryCandidate(effectiveDefault, false);
+    if (matchedDefault) {
+      return matchedDefault;
+    }
+  }
+
+  // 3. 落到当前可用模型目录中的首个可用模型（换模不继承旧模型的档位与上下文/输出上限）
+  const available = await listDesktopAiModels(undefined, signal).catch(error => {
+    if (signal?.aborted) throw error;
+    return [];
+  });
+  const firstAvailable = available.find(model =>
+    model.streaming
+    && (!requireTools || model.toolCalls)
+    && !(relayActive && parseCustomModelKey(model.modelId)),
+  );
+  if (firstAvailable) {
+    return { modelId: firstAvailable.modelId };
+  }
+
+  throw Object.assign(
+    new Error("原 Magpie 模型已断开，且当前没有可用的替代模型，请先重新连接 Magpie 或启用可用模型"),
+    { status: 400 },
+  );
+}
+
 // 群聊成员发言沿用其主会话模型配置；未选过模型或原模型已下线/不支持当前成员工具回合时，按来源成套回退 botLastModel -> 群聊本次模型。
 async function resolveGroupMemberModel(
   home: string,
@@ -497,16 +631,17 @@ async function resolveGroupMemberModel(
     }, "原会话模型");
     if (matched) return matched;
   }
-  const lastModel = readSavedLastModel();
+  const lastModel = await readEffectiveBotLastModel(home);
   if (lastModel && lastModel.modelId !== saved.modelId) {
     const matched = await tryCandidate(lastModel);
     if (matched) return matched;
   }
   const matchedFallback = await tryCandidate(fallback);
   if (matchedFallback) return matchedFallback;
-  return saved.modelId
-    ? { modelId: saved.modelId, thinkingLevel: saved.thinkingLevel, contextWindow: saved.contextWindow, maxOutputTokens: saved.maxOutputTokens }
-    : fallback;
+  if (saved.modelId && !isMagpieModelId(saved.modelId)) {
+    return { modelId: saved.modelId, thinkingLevel: saved.thinkingLevel, contextWindow: saved.contextWindow, maxOutputTokens: saved.maxOutputTokens };
+  }
+  return resolveRunnableBotModelConfig(home, fallback, signal, { requireTools });
 }
 
 // 不经页面运行一轮：其他 bot 转达、群聊主持交接或例行任务触发；会话正忙时由 run 拒绝（409）。
@@ -517,19 +652,15 @@ export async function runBotTurn(
 ) {
   const { monitor, direct, ...source } = relay;
   const room = source.kind === "group" && source.file ? { file: source.file, name: source.name } : undefined;
+  const requestedConfig: MemberModelConfig = {
+    modelId: options.modelId,
+    thinkingLevel: options.thinkingLevel,
+    contextWindow: options.contextWindow,
+    maxOutputTokens: options.maxOutputTokens,
+  };
   const modelConfig: MemberModelConfig = room && !options.restricted && !options.externalConnector
-    ? await resolveGroupMemberModel(home, file, {
-      modelId: options.modelId,
-      thinkingLevel: options.thinkingLevel,
-      contextWindow: options.contextWindow,
-      maxOutputTokens: options.maxOutputTokens,
-    }, options.signal)
-    : {
-      modelId: options.modelId,
-      thinkingLevel: options.thinkingLevel,
-      contextWindow: options.contextWindow,
-      maxOutputTokens: options.maxOutputTokens,
-    };
+    ? await resolveGroupMemberModel(home, file, requestedConfig, options.signal)
+    : await resolveRunnableBotModelConfig(home, requestedConfig, options.signal);
   // 受限设备的回合（含其保存的例行任务）只写独立设备线程，不沿用主人或群聊线程，也不向它们写报告。
   const sessionFile = options.restricted
     ? await ensureRestrictedThread(home, file)

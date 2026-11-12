@@ -60,15 +60,19 @@ async function executeTeamTask(options: {
   if (remote) return runRemoteTeam({ ...task, name: task.team, signal, onProgress });
   let modelOptions = options.modelOptions;
   if (!modelOptions || options.modelId || options.thinkingLevel) {
-    const savedBotModel = u.conf.get("settings", {}).botLastModel as { modelId?: string; thinkingLevel?: ThinkingLevel } | undefined;
-    const modelId = options.modelId ?? options.defaultModel?.modelId ?? savedBotModel?.modelId ?? "";
-    const thinkingLevel = options.modelId
+    const savedBotModel = await u.bot.readEffectiveBotLastModel(cwd);
+    const rawModelId = options.modelId ?? options.defaultModel?.modelId ?? savedBotModel?.modelId ?? "";
+    const rawThinkingLevel = options.modelId
       ? options.thinkingLevel
       : options.defaultModel?.modelId
         ? (options.thinkingLevel ?? options.defaultModel.thinkingLevel)
         : (options.thinkingLevel ?? savedBotModel?.thinkingLevel);
-    if (!modelId) throw new Error("请提供 modelId 指定本地团队使用的文本模型");
-    const { runtime, effectiveThinkingLevel } = await createAgentModel(cwd, "newApi", modelId, thinkingLevel);
+    if (!rawModelId) throw new Error("请提供 modelId 指定本地团队使用的文本模型");
+    const resolved = options.modelId
+      ? { modelId: rawModelId, thinkingLevel: rawThinkingLevel }
+      : await u.bot.resolveRunnableBotModelConfig(cwd, { modelId: rawModelId, thinkingLevel: rawThinkingLevel }, signal);
+    const modelId = resolved.modelId;
+    const { runtime, effectiveThinkingLevel } = await createAgentModel(cwd, "newApi", modelId, resolved.thinkingLevel);
     modelOptions = { modelRuntime: runtime, model: runtime.getModel("newApi", modelId), thinkingLevel: effectiveThinkingLevel };
   }
   const runner = await createTeamRunner({ ...modelOptions, cwd, tools, canvas, protectedPaths, botStoreId, wrapTools, name: task.team });

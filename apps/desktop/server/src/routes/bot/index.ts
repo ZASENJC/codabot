@@ -73,7 +73,16 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
     }
   }
   const threadFile = isolated ? await u.bot.ensureRestrictedThread(cwd, botFile) : undefined;
-  const modelId = options.modelId;
+  const resolvedConfig = await u.bot.resolveRunnableBotModelConfig(cwd, {
+    modelId: options.modelId,
+    thinkingLevel: options.thinkingLevel,
+    contextWindow: options.contextWindow,
+    maxOutputTokens: options.maxOutputTokens,
+  });
+  const modelId = resolvedConfig.modelId;
+  options.thinkingLevel = resolvedConfig.thinkingLevel;
+  options.contextWindow = resolvedConfig.contextWindow;
+  options.maxOutputTokens = resolvedConfig.maxOutputTokens;
   getAgentModelConfiguration("newApi", modelId);
   res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
   res.flushHeaders();

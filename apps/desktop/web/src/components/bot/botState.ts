@@ -2,7 +2,8 @@ import { computed, ref } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import type { BotPresetId } from "@coda/bot";
-import { saveSettings, settings } from "@/stores/settings";
+import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { magpieDefaultModel, saveSettings, settings } from "@/stores/settings";
 import { avatarFaces } from "./avatarFaces";
 
 // 与服务端 utils/bot/registry 与 bots 的返回保持一致。
@@ -140,11 +141,20 @@ export const creatingBot = ref(false);
 // 主人在 Coda 里手动选的模型与思考强度：存在应用设置 botLastModel（数据目录，重装和更新都不动），所有 Coda 共用。
 // 新建 Coda、还没选过模型的会话和会话模型已不可用时沿用；是否仍可用由 modelPopover 按当前模型列表判断。
 export type BotModelPick = { modelId: string; thinkingLevel: string };
+function isMagpiePick(modelId: unknown): boolean {
+  return typeof modelId === "string" && parseCustomModelKey(modelId.trim())?.providerId === "magpie";
+}
 export const botLastModel = computed<BotModelPick | undefined>(() => {
+  if (magpieDefaultModel.value) {
+    return { modelId: magpieDefaultModel.value, thinkingLevel: "" };
+  }
   const saved = settings.value.botLastModel as Partial<BotModelPick> | undefined;
-  return saved?.modelId ? { modelId: saved.modelId, thinkingLevel: saved.thinkingLevel ?? "" } : undefined;
+  return saved?.modelId && !isMagpiePick(saved.modelId)
+    ? { modelId: saved.modelId, thinkingLevel: saved.thinkingLevel ?? "" }
+    : undefined;
 });
 export function rememberBotModel(pick: BotModelPick) {
+  if (isMagpiePick(pick.modelId)) return;
   saveSettings(() => ({ botLastModel: pick })).catch(() => { ElMessage.warning("模型选择没能保存，下次打开时可能不会沿用"); });
 }
 

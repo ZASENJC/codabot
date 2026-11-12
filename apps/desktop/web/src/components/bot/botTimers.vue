@@ -57,14 +57,23 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation } from "@/components/agent/types";
-import { modelChoices } from "@/stores/settings";
+import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { magpieDefaultModel, modelChoices } from "@/stores/settings";
 import { botLastModel, botRequest, describeTimer, errorMessage, loadBots, type BotSchedule, type BotSummary, type BotTimer } from "./botState";
 
 const { bot } = defineProps<{ bot: BotSummary }>();
 const emit = defineEmits<{ close: [] }>();
 const scope = useAgentScope();
 const sessionModel = ref<string>();
-const modelId = computed(() => sessionModel.value
+const activeSessionModelId = computed(() => {
+  const id = sessionModel.value;
+  if (!id) return undefined;
+  if (modelChoices.value.length > 0) {
+    return modelChoices.value.some(item => item.modelId === id) ? id : undefined;
+  }
+  return parseCustomModelKey(id)?.providerId === "magpie" && !magpieDefaultModel.value ? undefined : id;
+});
+const modelId = computed(() => activeSessionModelId.value
   || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
   || modelChoices.value[0]?.modelId);
 type Draft = { id?: string; title: string; prompt: string; modelId: string; enabled: boolean; kind: BotSchedule["kind"]; time: string; at: Date; minutes: number };
@@ -82,7 +91,7 @@ watch(() => [bot.file, bot.modified] as const, async ([file]) => {
     const session = await botRequest<AgentConversation>("get", "/api/agent/get", { directory: scope.directory(), sessionFile: file });
     if (bot.file === file) {
       sessionModel.value = session.modelId;
-      if (draft.value && !draft.value.modelId) draft.value.modelId = session.modelId ?? "";
+      if (draft.value && !draft.value.modelId) draft.value.modelId = activeSessionModelId.value ?? "";
     }
   } catch { /* 读取失败时退回最近选择的模型 */ }
 }, { immediate: true });

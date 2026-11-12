@@ -316,6 +316,7 @@ export type StreamAiOptions = {
   onDispatch?: () => void;
   onFallback?: (detail: { from: OpenAiWireProtocol; to: OpenAiWireProtocol; requestId?: string }) => void;
   onResponse?: (response: StreamAiResponseDetail) => void;
+  headers?: Record<string, string>;
 };
 
 // pi-ai 在 Key 为空时直接报错；免 Key 供应商（如本机代理）传占位值通过检查，trackedFetch 发出前删掉 SDK 据此生成的鉴权头。
@@ -404,6 +405,11 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
     if (!isFileUpload) options.onDispatch?.();
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+    if (options.headers) {
+      for (const [key, value] of Object.entries(options.headers)) {
+        if (value) headers.set(key, value);
+      }
+    }
     if (!apiKey) {
       headers.delete("authorization");
       headers.delete("x-api-key");
