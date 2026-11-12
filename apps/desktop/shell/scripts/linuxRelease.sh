@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux x64 发布构建：在原生 amd64 的 oven/bun:1.3.14 容器中运行（仓库挂载到 /app）。
+# Linux x64 发布构建：在原生 amd64 的 oven/bun 容器中运行（镜像版本取根 package.json 的 packageManager，仓库挂载到 /app）。
 # 自构建链路由 selfBuild.ts 在 Linux 构建机 上调用；不能在 Apple Silicon 本机经 Rosetta 模拟构建。
 # 用法：bash /app/apps/desktop/shell/scripts/linuxRelease.sh <版本号> [--auto|--initial]
 # 产物：/app/build/desktop/releases/linuxX64/<版本号>/

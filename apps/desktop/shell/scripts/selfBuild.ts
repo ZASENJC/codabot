@@ -2,14 +2,17 @@
 // 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish]
 //   macOS ARM64 与 Android ARM64 在本机（维护者本机）构建；Windows x64 在局域网虚拟机 Windows 构建机；
 //   Linux x64 在开发机 Linux 构建机 的原生 amd64 容器（不能用本机 Rosetta 模拟）。
-// 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh Windows 构建机 与 Linux 构建机。
+// 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh Windows 构建机 与 Linux 构建机；
+//   本机与 Windows 构建机 的 bun 等于根 package.json 的 packageManager（Linux 容器镜像按它选取）。
 // 发布所需环境变量见 publishRelease.ts。
 import { $ } from "bun";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assertRemoteNotNewer, git, parseTargets, parseVersion, projectDir, targets, type TargetName } from "./releaseShared";
+import {
+  assertRemoteNotNewer, compareVersions, git, parseTargets, parseVersion, projectDir, publishConfig, targets, versionPattern, type TargetName,
+} from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -18,6 +21,10 @@ const { values, positionals } = parseArgs({
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1]);
 const releaseMode = values.initial ? "--initial" : "--auto";
+// 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机 在构建前核对，Linux 直接用同版本镜像。
+const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
+if (!bunVersion) throw new Error("根 package.json 的 packageManager 须写成 bun@X.Y.Z。");
+if (Bun.version !== bunVersion) throw new Error(`本机 bun 为 ${Bun.version}，与 packageManager 指定的 ${bunVersion} 不一致。`);
 const origins = {
   CODA_DESKTOP_ACCOUNT_ORIGIN: "https://auth.codabot.app",
   CODA_DESKTOP_GATEWAY_ORIGIN: "https://gateway.codabot.app",
@@ -50,14 +57,61 @@ if (selected.includes("androidArm64")) {
   }
 }
 
+// 本机同一时间只跑一次自构建：两次并行会互相覆盖构建机上的检出与容器。锁放在各工作树共用的 Git 目录；
+// 持锁进程已不在时视为中断遗留，直接接管。
+const lockPath = resolve(projectDir, git("rev-parse", "--git-common-dir"), "codaSelfBuild.lock");
+const takeLock = () => {
+  try {
+    writeAtomicSync(lockPath, JSON.stringify({ pid: process.pid, version, startedAt: new Date().toISOString() }), { exclusive: true });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  }
+};
+const readLock = (): { pid?: number; version?: string; startedAt?: string } | undefined => {
+  try {
+    return JSON.parse(readFileSync(lockPath, "utf8"));
+  } catch {
+    return undefined; // 锁已释放或内容不完整，按无人持有处理。
+  }
+};
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+if (!takeLock()) {
+  const holder = readLock();
+  if (holder?.pid && isRunning(holder.pid)) {
+    throw new Error(`本机已有自构建在运行（pid ${holder.pid}，${holder.version}，始于 ${holder.startedAt}）；等它结束后再发布。`);
+  }
+  rmSync(lockPath, { force: true });
+  if (!takeLock()) throw new Error("本机另一次自构建刚刚开始；等它结束后再发布。");
+}
+process.on("exit", () => {
+  if (readLock()?.pid === process.pid) rmSync(lockPath, { force: true });
+});
+
 const releasesRoot = join(projectDir, "build/desktop/releases");
-const winRepo = "<Windows 仓库目录>";
+// 发布构建用专用目录：<Windows 仓库目录> 是 Windows 验证用仓库，<服务器路径> 是 Linux 构建机 线上服务的部署源码，
+// 发布时强制检出会冲掉它们的状态。专用目录首次使用时自动 git init，再从 bundle 取提交。
+const winRepo = "<Windows 发布目录>";
 const winHome = "<Windows 用户目录>";
+const winPath = "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:USERPROFILE + '\\.cargo\\bin'";
 const linuxRepo = "<服务器路径>";
+
+const startedAt = Date.now();
+const minutes = (since: number) => `${((Date.now() - since) / 60_000).toFixed(1)} 分钟`;
+const commit = git("rev-parse", "HEAD");
+// 要发布时先查完发布配置、gh 登录与提交是否已推送，不让构建几十分钟后才发现。
+if (!values.skipPublish) publishConfig(commit);
 
 // 同一提交：工作树干净、标签指向 HEAD，远端都检出这个提交。
 if (git("status", "--porcelain")) throw new Error("工作树有未提交改动；自构建发布只构建已提交的代码。");
-const commit = git("rev-parse", "HEAD");
 let tagCommit = "";
 try {
   tagCommit = git("rev-parse", `v${version}^{commit}`);
@@ -74,14 +128,35 @@ await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manif
 const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded/;
 // 远端构建要几十分钟且常长时间无输出：保活防止连接被判超时；异步执行，三台机器才能真正并行。
 const keepAlive = ["-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=20"];
-async function run(command: string[], label: string) {
-  const child = Bun.spawn(command, { stdout: "inherit", stderr: "pipe" });
-  const stderr = (await new Response(child.stderr).text()).split("\n").filter(line => line && !sshNoise.test(line)).join("\n");
-  if (stderr) console.error(stderr);
+async function run(command: string[], label: string, capture = false) {
+  const child = Bun.spawn(command, { stdout: capture ? "pipe" : "inherit", stderr: "pipe" });
+  const [stdout, stderr] = await Promise.all([
+    child.stdout instanceof ReadableStream ? new Response(child.stdout).text() : "",
+    new Response(child.stderr).text(),
+  ]);
+  const message = stderr.split("\n").filter(line => line && !sshNoise.test(line)).join("\n");
+  if (message) console.error(message);
   if (await child.exited !== 0) throw new Error(`${label} 执行失败（退出码 ${child.exitCode}）`);
+  return stdout.trim();
 }
 const ssh = (host: string, command: string) => run(["ssh", ...keepAlive, host, command], host);
 const scp = (...args: string[]) => run(["scp", "-q", ...keepAlive, ...args], "scp");
+
+// 构建开始前核对远端：连得上、Windows 构建机 的 bun 版本一致、剩余空间够；任何一台不满足，本机也不必开工。
+const minFreeGb = 5;
+const assertFree = (host: string, freeGb: number) => {
+  if (!(freeGb >= minFreeGb)) throw new Error(`${host} 剩余空间 ${freeGb} GB，少于 ${minFreeGb} GB；先清理再发布。`);
+};
+if (selected.includes("windowsX64")) {
+  const [remoteBun, freeGb] = (await run(["ssh", ...keepAlive, "Windows 构建机",
+    `powershell -NoProfile -Command "${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)"`], "Windows 构建机", true)).split(/\r?\n/);
+  if (remoteBun?.trim() !== bunVersion) throw new Error(`Windows 构建机 的 bun 为 ${remoteBun?.trim()}，与 packageManager 指定的 ${bunVersion} 不一致。`);
+  assertFree("Windows 构建机", Number(freeGb));
+}
+if (selected.includes("linuxX64")) {
+  assertFree("Linux 构建机", Number(await run(["ssh", ...keepAlive, "Linux 构建机",
+    "docker info >/dev/null && df --output=avail -BG <服务器路径> | tail -1 | tr -dc 0-9"], "Linux 构建机", true)));
+}
 
 const workDir = join(tmpdir(), `codaSelfBuild-${version}`);
 rmSync(workDir, { recursive: true, force: true });
@@ -115,13 +190,21 @@ async function buildWindows() {
   const envLines = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `$env:${key} = '${value.replace(/'/g, "''")}'`);
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:USERPROFILE + '\\.cargo\\bin'",
+    winPath,
     ...envLines,
     "function Run { param([string]$cmd, [string[]]$rest) & $cmd @rest; if ($LASTEXITCODE -ne 0) { throw \"$cmd $rest 失败（$LASTEXITCODE）\" } }",
+    // 全局互斥量随进程退出自动释放，不会留下陈旧锁；被占用说明上次中断的构建仍在跑。
+    "$lock = New-Object System.Threading.Mutex($false, 'Global\\codaSelfBuild')",
+    "try { $owned = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }",
+    "if (-not $owned) { throw 'Windows 构建机 上已有自构建在运行（可能是上次中断的构建）；等它结束后再发布。' }",
+    `New-Item -ItemType Directory -Force -Path ${winRepo} | Out-Null`,
     `Set-Location ${winRepo}`,
+    "Run git @('init', '-q')",
     `Run git @('fetch', '${winHome}\\coda.bundle', 'refs/tags/v${version}:refs/tags/v${version}', '--force')`,
     `Run git @('checkout', '--force', '--detach', '${commit}')`,
     "Run git @('clean', '-fdq', '-e', 'node_modules', '-e', '.hutch', '-e', 'build/desktop/releases')",
+    // 远端产物只作中转：开工前清空，既不累积，也让同一版本在上次失败后能重跑。
+    "if (Test-Path build\\desktop\\releases) { Remove-Item build\\desktop\\releases -Recurse -Force }",
     "Run bun @('install', '--frozen-lockfile')",
     "Run bun @('apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs', 'prepare')",
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
@@ -145,14 +228,20 @@ async function buildLinux() {
   await scp(bundle, "Linux 构建机:/tmp/coda.bundle");
   await ssh("Linux 构建机", [
     "set -euo pipefail",
+    // flock 随进程退出释放；构建容器可能比 ssh 会话活得久，仍在时不强删，停下交给人确认。
+    `exec 9>${linuxRepo}.lock`,
+    "flock -n 9 || { echo 'Linux 构建机 上已有自构建在运行；等它结束后再发布。' >&2; exit 1; }",
+    "for name in coda-linux coda-linux-smoke; do if docker container inspect $name >/dev/null 2>&1; then echo \"Linux 构建机 上容器 $name 仍在（可能是上次中断的构建）；确认无人使用后运行 ssh Linux 构建机 docker rm -f $name。\" >&2; exit 1; fi; done",
+    `mkdir -p ${linuxRepo}`,
     `cd ${linuxRepo}`,
+    "git init -q",
     `git fetch /tmp/coda.bundle 'refs/tags/v${version}:refs/tags/v${version}' --force`,
     `git checkout --force --detach ${commit}`,
     "git clean -fdq -e node_modules -e .hutch -e build/desktop/releases",
-    "docker rm -f coda-linux >/dev/null 2>&1 || true",
-    `docker run --rm --name coda-linux ${env} -v ${linuxRepo}:/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app oven/bun:1.3.14 bash apps/desktop/shell/scripts/linuxRelease.sh ${version} ${releaseMode}`,
-    `docker run --rm -v ${linuxRepo}:/app:ro -v coda-linux-nm:/app/node_modules:ro -w /app oven/bun:1.3.14 bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
-  ].join(" && "));
+    "rm -rf build/desktop/releases",
+    `docker run --rm --name coda-linux ${env} -v ${linuxRepo}:/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxRelease.sh ${version} ${releaseMode}`,
+    `docker run --rm --name coda-linux-smoke -v ${linuxRepo}:/app:ro -v coda-linux-nm:/app/node_modules:ro -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
+  ].join("\n"));
   const directory = join(releasesRoot, "linuxX64", version);
   mkdirSync(directory, { recursive: true });
   await scp("-r", `Linux 构建机:${linuxRepo}/${output}/*`, directory);
@@ -161,16 +250,33 @@ async function buildLinux() {
 const builders: Record<TargetName, () => Promise<void>> = {
   macArm64: buildMac, androidArm64: buildAndroid, windowsX64: buildWindows, linuxX64: buildLinux,
 };
+// 每个平台单独计时并记下是否通过，失败时据此给出只重建失败平台的命令。
+const passed = new Set<TargetName>();
+const build = async (name: TargetName) => {
+  const since = Date.now();
+  await builders[name]();
+  passed.add(name);
+  console.log(`${targets[name].label} 构建并启动检查通过，用时 ${minutes(since)}`);
+};
 // 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建。
 const local: TargetName[] = selected.filter(name => name === "macArm64" || name === "androidArm64");
 const jobs = [
-  ...selected.filter(name => !local.includes(name)).map(name => ({ names: [name], run: builders[name] })),
-  ...(local.length ? [{ names: local, run: async () => { for (const name of local) await builders[name](); } }] : []),
+  ...selected.filter(name => !local.includes(name)).map(name => ({ names: [name], run: () => build(name) })),
+  ...(local.length ? [{ names: local, run: async () => { for (const name of local) await build(name); } }] : []),
 ];
 const results = await Promise.allSettled(jobs.map(job => job.run()));
 const failed = results.flatMap((result, index) => result.status === "rejected" ? [`${jobs[index]!.names.join("+")}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`] : []);
 rmSync(workDir, { recursive: true, force: true });
-if (failed.length) throw new Error(`以下平台构建或启动检查失败，未发布：\n${failed.join("\n")}`);
+if (failed.length) {
+  const retry = selected.filter(name => !passed.has(name));
+  throw new Error([
+    "以下平台构建或启动检查失败，未发布：", ...failed,
+    "若是网络、磁盘或远端锁等环境问题，排除后只重建失败的平台，再一起发布（失败平台若已留下本机产物目录，先删掉）：",
+    `  bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts ${version} ${retry.join(",")} --skipPublish`,
+    `  bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`,
+    "需要改代码时，换新版本号重新发布。",
+  ].join("\n"));
+}
 
 for (const target of selected) {
   const files = readdirSync(join(releasesRoot, target, version));
@@ -178,9 +284,23 @@ for (const target of selected) {
     if (!files.includes(installer)) throw new Error(`${target} 缺少安装包 ${installer}`);
   }
 }
-console.log(`全部平台构建并启动检查通过：${selected.join(", ")}`);
+console.log(`全部平台构建并启动检查通过：${selected.join(", ")}，用时 ${minutes(startedAt)}`);
+const publishCommand = `bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`;
 if (values.skipPublish) {
-  console.log(`已跳过发布；之后运行：bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`);
+  console.log(`已跳过发布；之后运行：${publishCommand}`);
 } else {
-  await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")} --source selfBuild`.cwd(projectDir);
+  const publishStart = Date.now();
+  try {
+    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")} --source selfBuild`.cwd(projectDir);
+  } catch (error) {
+    // 发布可安全重跑：已有草稿会追加文件，已上传的对象会覆盖。
+    throw new Error(`发布失败，产物已保留；排除原因后重跑：${publishCommand}`, { cause: error });
+  }
+  console.log(`发布完成，用时 ${minutes(publishStart)}；全程 ${minutes(startedAt)}`);
+  // 已发布的旧版本在 GitHub Release 与更新源各有一份，补丁基线也取自线上，本机只留本次版本。
+  for (const target of selected) {
+    for (const old of readdirSync(join(releasesRoot, target))) {
+      if (versionPattern.test(old) && compareVersions(old, version) < 0) rmSync(join(releasesRoot, target, old), { recursive: true, force: true });
+    }
+  }
 }

@@ -127,4 +127,4 @@ try {
 }
 console.log(`版本快照：${releaseDir}`);
 if (!updatePublicKeys.trim()) console.warn("未设置 CODA_DESKTOP_UPDATE_PUBLIC_KEYS，此版本客户端无法验证签名，也就无法应用内更新。");
-console.log(`签名后交给独立更新服务器发布：bun run sign:update ${releaseDir} && bun run publish:update ${releaseDir}`);
+console.log("签名与发布统一经 publishRelease.ts（自构建与 CI 链路会自动调用）；自建更新服务器的发布方式见 docs/development.md。");
