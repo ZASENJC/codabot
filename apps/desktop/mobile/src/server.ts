@@ -421,12 +421,19 @@ app.get("/api/mobile/update", async (_request, response) => {
 });
 app.use("/api/connection", connection.router);
 
-// 首版手机只提供 Coda 界面：已连接电脑时直连代理电脑后端，未连接时使用手机本机已登录账号或已配置供应商的模型对话；
+// 首版手机只提供 Coda 界面：未连接时手机本机只开放下列接口，使用本机已登录账号或已配置供应商的模型对话；
+// 已连接电脑时请求原样交给电脑后端，权限由电脑按连接身份判定（同账号接力等同电脑本机，本地配对设备受限）。
 // 「创作」页在 Coda 工作区里提交图片、视频、音乐异步任务，生成结果保存在实际执行的设备上。
 app.use((request, response, next) => {
   const path = request.path;
+  // 手机本机的对外协议入口始终关闭；已连接电脑时它们也不转发（下方代理只转发 /api/*）。
+  if (path === "/mcp" || path.startsWith("/mcp/") || path === "/a2a" || path.startsWith("/a2a/")) {
+    response.status(403).json({ code: 403, data: null, message: "手机首版仅提供 Coda 聊天" });
+    return;
+  }
+  if (connection.remote) return next();
   const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|usage\/daily|ai\/media\/(?:models|generate|tasks\/(?:status|list|cancel|recover))|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
-  if ((path.startsWith("/api/") && !supported) || path === "/mcp" || path.startsWith("/mcp/") || path === "/a2a" || path.startsWith("/a2a/")) {
+  if (path.startsWith("/api/") && !supported) {
     response.status(403).json({ code: 403, data: null, message: "手机首版仅提供 Coda 聊天" });
     return;
   }

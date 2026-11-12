@@ -28,6 +28,7 @@ import {
 } from "@/agent/runtime/sessions";
 import { isMemoryEnabled } from "@/utils/personalization";
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { t } from "@/lib/i18n";
 import { decodeTextFile } from "@coda/contracts/documentFormats";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -136,6 +137,11 @@ export async function run(
   if (active && (active.restricted === true) !== restricted) {
     throw Object.assign(new Error(restricted ? "共享连接不能接入本机正在进行的对话，请等本轮结束" : "对话正在由其他设备运行，请等本轮结束"), { status: 409 });
   }
+  // 接力回合只用账号模型、本机回合可用自定义模型：两类回合互不接入，新消息等本轮结束后再发。
+  const cloudRelay = isCloudRelayActive();
+  if (active && (active.cloudRelay === true) !== cloudRelay) {
+    throw Object.assign(new Error(cloudRelay ? "这轮对话由电脑本机发起，请等本轮结束后再发送" : "这轮对话由接力设备发起，请等本轮结束后再发送"), { status: 409 });
+  }
   if (append && relay) throw Object.assign(new Error("只有主人能在回复中追加消息"), { status: 403 });
   if (append && restricted) throw Object.assign(new Error("只有本机主人能在回复中追加消息"), { status: 403 });
   if (append && (!active || active.ending)) throw Object.assign(new Error("当前回复已结束，请重新发送"), { status: 409, code: "ENDED" });
@@ -190,7 +196,7 @@ export async function run(
     const pendingSteers: string[] = [];
     let steeredOwnerCount = 0;
     const active: ActiveAgentSession = {
-      history, send, tools: liveTools, restricted,
+      history, send, tools: liveTools, restricted, cloudRelay,
       entryOffset: history.getEntries().length,
       appendable: Boolean((profile && !relay) || parentFile),
       steer: async text => {

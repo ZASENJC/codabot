@@ -53,6 +53,12 @@ function restoreSecrets(incoming: unknown, current: unknown): unknown {
   }));
 }
 
+// 同账号接力可修改全部设置。通用设置读取时凭据脱敏（页面用不到明文），回存时按原值保留，避免整份回存把凭据写成脱敏占位；
+// 这不是凭据的信任边界，插件、MCP 服务器、A2A 等管理接口对接力与电脑本机一致。
+export function keepDeviceSecrets(incoming: Record<string, unknown>, current: Record<string, unknown>): Record<string, unknown> {
+  return restoreSecrets(incoming, current) as Record<string, unknown>;
+}
+
 export function protectDeviceSettings(incoming: Record<string, unknown>, current: Record<string, unknown>): Record<string, unknown> {
   const visible = deviceSettings(current);
   for (const [key, message] of Object.entries(protectedSettings)) {
@@ -60,6 +66,6 @@ export function protectDeviceSettings(incoming: Record<string, unknown>, current
       throw Object.assign(new Error(message), { status: 403 });
     }
   }
-  const restored = restoreSecrets(incoming, current) as Record<string, unknown>;
+  const restored = keepDeviceSecrets(incoming, current);
   return Object.fromEntries(Object.entries(restored).map(([key, value]) => [key, Object.hasOwn(protectedSettings, key) ? current[key] : value]));
 }

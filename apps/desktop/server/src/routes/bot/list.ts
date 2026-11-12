@@ -13,7 +13,7 @@ export default Router().get("/", async (req, res) => {
   const [bots, registry] = await Promise.all([u.bot.listBots(home), u.bot.readBotRegistry(home)]);
   // 未核验同账号身份的配对设备只看到卡牌基础信息：丢弃主人的最近消息、例行任务、工作区、插件与人设，状态改用 sessions/devices/<botFile>；
   // 同账号接力已核验本人身份，返回桌面主会话的真实摘要与预览。配置修改入口本身仍由请求层拦截。
-  const visible = u.mobileLink.isIsolatedDeviceRequest(req)
+  const visible = u.mobileLink.isPairedDeviceRequest(req)
     ? await Promise.all(bots.map(async bot => {
         const thread = join(home, ".agent", "sessions", u.bot.restrictedThreadName(bot.file));
         const info = await stat(thread).catch(() => undefined);

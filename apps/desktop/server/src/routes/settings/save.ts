@@ -5,7 +5,7 @@ import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
 import { maxSystemPromptLength } from "@/agent/runtime/prompt";
 import { t } from "@/lib/i18n";
-import { protectDeviceSettings } from "@/lib/restrictedSettings";
+import { keepDeviceSecrets, protectDeviceSettings } from "@/lib/restrictedSettings";
 
 const router = Router();
 
@@ -20,9 +20,10 @@ export default router.put("/", validateFields({ settings: z.record(z.string(), z
 }) }), async (req, res) => {
   u.mcpControl.assertAppRequest(req);
   const currentStored = u.conf.get("settings", {});
-  const settings = u.mobileLink.isMobileLinkRequest(req)
-    ? protectDeviceSettings(req.body.settings, currentStored)
-    : req.body.settings;
+  // 本地配对设备不能改影响主人会话与本机程序的设置；同账号接力可改全部设置，读到的脱敏凭据回存时保留原值。
+  const settings = !u.mobileLink.isMobileLinkRequest(req) ? req.body.settings
+    : u.mobileLink.isPairedDeviceRequest(req) ? protectDeviceSettings(req.body.settings, currentStored)
+      : keepDeviceSecrets(req.body.settings, currentStored);
   u.desktopProviders.sanitizePersistedBotLastModel(settings, currentStored);
   u.removeLegacySettings(settings);
   u.cleanNodeMenuSettings(settings);

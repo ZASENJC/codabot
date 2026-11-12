@@ -36,14 +36,13 @@ const pendingCancels = new Map<string, Set<PendingCancel>>();
 export default Router().post("/", validateFields(inputSchema.shape), withBackgroundActivity(async (req, res) => {
   u.mcpControl.assertAppRequest(req);
   const options = inputSchema.parse(req.body);
-  const restricted = u.mobileLink.isMobileLinkRequest(req);
-  const isolated = u.mobileLink.isIsolatedDeviceRequest(req);
-  // 页面始终用 botFile 作为会话标识；配对设备映射到独立设备线程，同账号接力续写桌面主会话（工具执行仍按 restricted 限权）。
+  // 只有本地配对设备受限，且映射到独立设备线程；同账号接力等同电脑本机，续写桌面主会话并使用全部工具。页面始终用 botFile 作为会话标识。
+  const restricted = u.mobileLink.isPairedDeviceRequest(req);
   const botFile = options.sessionFile;
   const cwd = await u.bot.botHome();
   if (restricted && options.directTo) throw Object.assign(new Error("共享连接不能单独传话"), { status: 403 });
   if (options.stop) {
-    const sessionName = isolated ? u.bot.restrictedThreadName(botFile) : botFile;
+    const sessionName = restricted ? u.bot.restrictedThreadName(botFile) : botFile;
     // 设备线程可能尚未创建；允许缺失父目录，停止不写文件。
     const { path } = await u.workspaceFile.resolveWorkspacePath(cwd, `.agent/sessions/${sessionName}`, true);
     const active = u.agent.getActiveAgentSession(path);
@@ -72,7 +71,7 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
       if (typeof url === "string") await assertSharedFile(url);
     }
   }
-  const threadFile = isolated ? await u.bot.ensureRestrictedThread(cwd, botFile) : undefined;
+  const threadFile = restricted ? await u.bot.ensureRestrictedThread(cwd, botFile) : undefined;
   const resolvedConfig = await u.bot.resolveRunnableBotModelConfig(cwd, {
     modelId: options.modelId,
     thinkingLevel: options.thinkingLevel,
