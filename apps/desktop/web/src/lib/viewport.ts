@@ -137,11 +137,6 @@ export function handleMobileBack(): boolean {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
     return true;
   }
-  const providerEditorClose = document.querySelector<HTMLElement>(".providersPanel .editorSection .editorHeader .iconBtn");
-  if (isVisible(providerEditorClose)) {
-    providerEditorClose.click();
-    return true;
-  }
   return mobileBackHandler ? mobileBackHandler() : false;
 }
 

@@ -1,16 +1,28 @@
 <template>
   <div class="providersPanel" :aria-busy="loading">
-    <div class="settingRow">
+    <div v-if="!isMobile" class="settingRow">
       <div class="settingRowText">
-        <span class="settingRowDesc">自定义的模型供应商，离线时也可以使用</span>
+        <div class="rowTitleGroup">
+          <span class="settingRowTitle">用 Magpie 统一管理供应商</span>
+          <span class="settingTag">推荐</span>
+        </div>
+        <span class="settingRowDesc">在 Magpie 里集中配置各家供应商与订阅，用 Coda Bot 插件连接后，模型自动同步到 Coda</span>
       </div>
       <div class="settingRowControl">
-        <button
-          type="button"
-          class="primaryBtn"
-          :disabled="saving || (editorVisible && !editingId)"
-          @click="openCreateEditor"
-        >
+        <button type="button" class="secondaryBtn" @click="openMagpieSite">
+          <icon-external-link :size="16" aria-hidden="true" />
+          <span>下载 Magpie</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span class="settingRowTitle">自定义供应商</span>
+        <span class="settingRowDesc">直接填写接口地址与 Key，离线时也可以使用</span>
+      </div>
+      <div class="settingRowControl">
+        <button type="button" class="primaryBtn" :disabled="busyAction" @click="openCreateEditor">
           <icon-plus :size="16" aria-hidden="true" />
           <span>添加供应商</span>
         </button>
@@ -20,314 +32,16 @@
     <div v-if="errorMessage" class="alertBanner errorBanner" role="alert">
       <icon-alert-circle :size="16" aria-hidden="true" />
       <span>{{ errorMessage }}</span>
-      <button
-        type="button"
-        class="iconBtn"
-        aria-label="关闭错误提示"
-        @click="errorMessage = ''"
-      >
+      <button type="button" class="iconBtn" aria-label="关闭错误提示" @click="errorMessage = ''">
         <icon-x :size="16" aria-hidden="true" />
       </button>
     </div>
-
-    <section v-if="editorVisible" class="editorSection" aria-label="编辑供应商">
-      <div class="editorHeader">
-        <h3 class="editorTitle">{{ editingId ? "编辑供应商" : "新建供应商" }}</h3>
-        <button
-          type="button"
-          class="iconBtn"
-          :disabled="saving"
-          aria-label="关闭编辑表单"
-          @click="closeEditor"
-        >
-          <icon-x :size="16" aria-hidden="true" />
-        </button>
-      </div>
-
-      <div v-if="!editingId && !isMobile" class="settingRow">
-        <div class="settingRowText">
-          <div class="rowTitleGroup">
-            <span id="magpieRecommendTitle" class="settingRowTitle">推荐：Magpie 本地代理</span>
-            <span class="settingTag">推荐</span>
-          </div>
-          <span class="settingRowDesc">接入本机地址即可使用 Magpie 中的全部模型。</span>
-        </div>
-        <div class="settingRowControl">
-          <button
-            type="button"
-            class="secondaryBtn"
-            :disabled="busyAction || fetchingRemote"
-            :aria-busy="connectingMagpie"
-            @click="connectMagpie"
-          >
-            <icon-plug-connected :size="16" aria-hidden="true" />
-            <span>{{ connectingMagpie ? "正在连接 Magpie…" : "一键接入 Magpie" }}</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="formStack">
-        <div class="fieldItem">
-          <label class="fieldLabel" for="providerNameInput">供应商名称</label>
-          <input
-            id="providerNameInput"
-            ref="nameInputRef"
-            v-model.trim="formName"
-            type="text"
-            class="textInput"
-            placeholder="例如：DeepSeek、OpenAI、本地 Ollama"
-            autocomplete="off"
-          />
-        </div>
-
-        <div class="fieldItem">
-          <label class="fieldLabel" for="providerProtocolSelect">接口协议</label>
-          <select id="providerProtocolSelect" v-model="formProtocol" class="selectInput">
-            <option value="openai">OpenAI 自适应（Chat / Responses 自动探测与回退）</option>
-            <option value="openaiResponses">OpenAI Responses（仅文本）</option>
-            <option value="openaiCompletions">OpenAI Chat Completions</option>
-            <option value="anthropic">Anthropic Messages（仅文本）</option>
-          </select>
-        </div>
-
-        <div class="fieldItem">
-          <label class="fieldLabel" for="providerBaseUrlInput">Base URL</label>
-          <input
-            id="providerBaseUrlInput"
-            v-model.trim="formBaseUrl"
-            type="url"
-            class="textInput"
-            dir="ltr"
-            :placeholder="formProtocol === 'anthropic' ? '例如：https://api.anthropic.com' : '例如：https://api.openai.com/v1 或 http://127.0.0.1:11434/v1'"
-            autocomplete="off"
-          />
-        </div>
-
-        <div class="fieldItem">
-          <div class="fieldLabelRow">
-            <label class="fieldLabel" for="providerApiKeyInput">API Key</label>
-            <button
-              v-if="editingHasKey"
-              type="button"
-              class="dangerBtn"
-              @click="toggleClearApiKey"
-            >
-              <icon-trash :size="14" aria-hidden="true" />
-              <span>{{ formClearApiKey ? "将清空已存 Key（点击取消）" : "清空已存 Key" }}</span>
-            </button>
-          </div>
-          <div class="passwordInputWrap">
-            <input
-              id="providerApiKeyInput"
-              v-model="formApiKey"
-              :type="showApiKey ? 'text' : 'password'"
-              class="textInput withTrailingBtn"
-              dir="ltr"
-              :disabled="formClearApiKey"
-              :placeholder="apiKeyPlaceholder"
-              autocomplete="new-password"
-            />
-            <button
-              type="button"
-              class="iconBtn trailingIconBtn"
-              :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
-              :disabled="formClearApiKey"
-              @click="showApiKey = !showApiKey"
-            >
-              <icon-eye-off v-if="showApiKey" :size="16" aria-hidden="true" />
-              <icon-eye v-else :size="16" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="modelsSection">
-        <div class="modelsSectionHeader">
-          <div class="modelsTitleWrap">
-            <span class="settingSubTitle">可用模型配置</span>
-            <span class="settingTag">{{ formModels.length }} 个</span>
-          </div>
-          <button
-            type="button"
-            class="secondaryBtn"
-            :disabled="fetchingRemote || !formBaseUrl.trim()"
-            :aria-busy="fetchingRemote"
-            @click="handleFetchRemoteModels"
-          >
-            <icon-refresh :size="16" :class="{ spinIcon: fetchingRemote }" aria-hidden="true" />
-            <span>{{ fetchingRemote ? "正在获取…" : "从接口获取模型" }}</span>
-          </button>
-        </div>
-
-        <div class="manualAddRow">
-          <input
-            v-model.trim="newModelId"
-            type="text"
-            class="textInput modelIdInput"
-            dir="ltr"
-            placeholder="模型 ID（如 gpt-4o、deepseek-chat）"
-            aria-label="模型 ID"
-            @keydown.enter.prevent="handleAddManualModel"
-          />
-          <input
-            v-model.trim="newModelLabel"
-            type="text"
-            class="textInput modelLabelInput"
-            placeholder="显示名称（可选，默认同 ID）"
-            aria-label="模型显示名称"
-            @keydown.enter.prevent="handleAddManualModel"
-          />
-          <select v-model="newModelType" class="selectInput modelTypeSelect" aria-label="模型类型" :disabled="textOnlyProtocol">
-            <option value="text">文本</option>
-            <option value="image">图片</option>
-            <option value="video">视频</option>
-            <option value="audio">音频</option>
-            <option value="embedding">向量</option>
-          </select>
-          <button
-            type="button"
-            class="secondaryBtn"
-            :disabled="!newModelId.trim()"
-            @click="handleAddManualModel"
-          >
-            <icon-plus :size="16" aria-hidden="true" />
-            <span>添加模型</span>
-          </button>
-        </div>
-
-        <div v-if="remoteFetchError" class="alertBanner warningBanner" role="alert">
-          <icon-alert-triangle :size="16" aria-hidden="true" />
-          <span>{{ remoteFetchError }}</span>
-        </div>
-
-        <div v-if="remoteModels.length > 0" class="remoteModelsBox">
-          <div class="remoteBoxHeader">
-            <span class="settingSubTitle">接口返回的模型（点击添加/移除，共 {{ filteredRemoteModels.length }} 个）</span>
-            <div class="remoteActions">
-              <input
-                v-model.trim="remoteFilterKeyword"
-                type="text"
-                class="textInput remoteFilterInput"
-                placeholder="筛选远端模型…"
-                aria-label="筛选远端模型"
-              />
-              <button
-                type="button"
-                class="ghostBtn"
-                @click="addAllFilteredRemoteModels"
-              >
-                全选添加
-              </button>
-              <button
-                type="button"
-                class="iconBtn"
-                aria-label="收起远端模型列表"
-                @click="remoteModels = []"
-              >
-                <icon-x :size="16" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-          <div class="remoteModelsList" role="list" aria-label="远端模型列表">
-            <div
-              v-for="rm in filteredRemoteModels"
-              :key="rm.id"
-              class="settingRow clickable"
-              role="button"
-              tabindex="0"
-              :aria-pressed="isModelSelected(rm.id)"
-              @click="toggleRemoteModel(rm)"
-              @keydown.enter.prevent="toggleRemoteModel(rm)"
-              @keydown.space.prevent="toggleRemoteModel(rm)"
-            >
-              <div class="settingRowText">
-                <div class="rowTitleGroup">
-                  <span class="settingRowTitle">{{ rm.id }}</span>
-                  <span class="settingTag">{{ formatModelType(rm.type) }}</span>
-                </div>
-              </div>
-              <div class="settingRowControl">
-                <span class="settingTag">{{ isModelSelected(rm.id) ? "已添加" : "点击添加" }}</span>
-                <icon-check v-if="isModelSelected(rm.id)" :size="16" aria-hidden="true" />
-                <icon-plus v-else :size="16" aria-hidden="true" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="formModels.length > 0" class="configuredModelsList" role="list" aria-label="已配置模型列表">
-          <div
-            v-for="item in formModels"
-            :key="item.id"
-            class="settingRow"
-            role="listitem"
-          >
-            <div class="settingRowText">
-              <div class="rowTitleGroup">
-                <span class="settingRowTitle">{{ item.label || item.id }}</span>
-                <span v-if="item.label && item.label !== item.id" class="settingTag">{{ item.id }}</span>
-                <span class="settingTag">{{ formatModelType(item.type) }}</span>
-              </div>
-            </div>
-            <div class="settingRowControl">
-              <select
-                :value="item.type"
-                class="selectInput modelRowSelect"
-                :disabled="textOnlyProtocol"
-                :aria-label="`修改模型 ${item.id} 的类型`"
-                @change="handleModelTypeChange(item.id, ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="text">文本</option>
-                <option value="image">图片</option>
-                <option value="video">视频</option>
-                <option value="audio">音频</option>
-                <option value="embedding">向量</option>
-              </select>
-              <button
-                type="button"
-                class="dangerIconBtn"
-                :aria-label="`移除模型 ${item.id}`"
-                @click="removeConfiguredModel(item.id)"
-              >
-                <icon-trash :size="16" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        </div>
-        <p v-else class="emptyModelsHint">
-          暂未添加模型
-        </p>
-      </div>
-
-      <div class="editorFooter">
-        <button
-          type="button"
-          class="ghostBtn"
-          :disabled="busyAction"
-          @click="closeEditor"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          class="secondaryBtn"
-          :disabled="busyAction || !formName.trim() || !formBaseUrl.trim()"
-          :aria-busy="saving"
-          @click="handleSaveProvider"
-        >
-          <icon-check :size="16" aria-hidden="true" />
-          <span>{{ saving ? "保存中…" : "保存供应商" }}</span>
-        </button>
-      </div>
-    </section>
 
     <div v-if="loading" class="loadingState" role="status" aria-live="polite">
       <span>正在加载供应商配置…</span>
     </div>
 
-    <p v-else-if="providers.length === 0 && !editorVisible" class="emptyState">
-      尚未配置自定义供应商
-    </p>
+    <p v-else-if="providers.length === 0" class="emptyState">尚未配置自定义供应商</p>
 
     <div v-else class="providerList" role="list" aria-label="自定义供应商列表">
       <div
@@ -412,6 +126,226 @@
         </div>
       </div>
     </div>
+
+    <el-dialog
+      v-model="editorVisible"
+      width="520px"
+      alignCenter
+      appendToBody
+      :closeOnClickModal="false"
+      :closeOnPressEscape="!busyAction"
+      :showClose="!busyAction"
+      :beforeClose="handleBeforeClose"
+      @opened="nameInputRef?.focus()"
+      @closed="handleEditorClosed"
+    >
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" :data-tone="editingId ? undefined : 'brand'"><icon-server-2 aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">{{ editingId ? "编辑供应商" : "添加供应商" }}</span>
+        <span v-if="editingName" class="dialogSubtitle">{{ editingName }}</span>
+      </template>
+
+      <div class="providerEditor">
+        <div class="sectionHeader">
+          <h3 class="sectionTitle">连接</h3>
+          <span class="sectionRule" aria-hidden="true" />
+        </div>
+
+        <div class="fieldGrid">
+          <div class="fieldItem">
+            <label class="fieldLabel" for="providerNameInput">名称</label>
+            <input
+              id="providerNameInput"
+              ref="nameInputRef"
+              v-model.trim="formName"
+              type="text"
+              class="textInput"
+              placeholder="例如：DeepSeek、本地 Ollama"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="fieldItem">
+            <label class="fieldLabel" for="providerProtocolSelect">接口协议</label>
+            <select
+              id="providerProtocolSelect"
+              v-model="formProtocol"
+              class="selectInput"
+              aria-describedby="providerProtocolHint"
+            >
+              <option v-for="option in protocolOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+            <span id="providerProtocolHint" class="fieldHint">{{ protocolHint }}</span>
+          </div>
+
+          <div class="fieldItem fieldWide">
+            <label class="fieldLabel" for="providerBaseUrlInput">Base URL</label>
+            <input
+              id="providerBaseUrlInput"
+              v-model.trim="formBaseUrl"
+              type="url"
+              class="textInput"
+              dir="ltr"
+              :placeholder="formProtocol === 'anthropic' ? '例如：https://api.anthropic.com' : '例如：https://api.openai.com/v1 或 http://127.0.0.1:11434/v1'"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="fieldItem fieldWide">
+            <label class="fieldLabel" for="providerApiKeyInput">API Key</label>
+            <div class="passwordInputWrap">
+              <input
+                id="providerApiKeyInput"
+                v-model="formApiKey"
+                :type="showApiKey ? 'text' : 'password'"
+                class="textInput withTrailingBtn"
+                dir="ltr"
+                :disabled="formClearApiKey"
+                :placeholder="apiKeyPlaceholder"
+                autocomplete="new-password"
+              />
+              <button
+                type="button"
+                class="iconBtn trailingIconBtn"
+                :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
+                :disabled="formClearApiKey"
+                @click="showApiKey = !showApiKey"
+              >
+                <icon-eye-off v-if="showApiKey" :size="16" aria-hidden="true" />
+                <icon-eye v-else :size="16" aria-hidden="true" />
+              </button>
+            </div>
+            <div v-if="editingHasKey" class="fieldFoot">
+              <span class="fieldHint">{{ formClearApiKey ? "保存后会清空已存的 Key" : `已保存 ${editingKeyMasked}，留空则保持不变` }}</span>
+              <button type="button" class="dangerBtn" :aria-pressed="formClearApiKey" @click="toggleClearApiKey">
+                <icon-trash :size="16" aria-hidden="true" />
+                <span>{{ formClearApiKey ? "撤销清空" : "清空已存 Key" }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sectionHeader">
+          <h3 class="sectionTitle">模型</h3>
+          <span class="settingTag">{{ modelCountText }}</span>
+          <span class="sectionRule" aria-hidden="true" />
+          <button
+            type="button"
+            class="ghostBtn"
+            :disabled="fetchingRemote || !formBaseUrl.trim()"
+            :aria-busy="fetchingRemote"
+            @click="handleFetchRemoteModels"
+          >
+            <icon-refresh :size="16" :class="{ spinIcon: fetchingRemote }" aria-hidden="true" />
+            <span>{{ fetchingRemote ? "正在获取…" : "从接口获取" }}</span>
+          </button>
+        </div>
+
+        <div class="manualAddRow">
+          <input
+            v-model.trim="newModelId"
+            type="text"
+            class="textInput modelIdInput"
+            dir="ltr"
+            placeholder="模型 ID，如 deepseek-chat"
+            aria-label="模型 ID"
+            autocomplete="off"
+            @keydown.enter.prevent="handleAddManualModel"
+          />
+          <input
+            v-model.trim="newModelLabel"
+            type="text"
+            class="textInput modelLabelInput"
+            placeholder="显示名称（可选）"
+            aria-label="模型显示名称"
+            autocomplete="off"
+            @keydown.enter.prevent="handleAddManualModel"
+          />
+          <select v-if="!textOnlyProtocol" v-model="newModelType" class="selectInput modelTypeSelect" aria-label="模型类型">
+            <option v-for="option in modelTypeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+          <button type="button" class="secondaryBtn" :disabled="!newModelId.trim()" @click="handleAddManualModel">
+            <icon-plus :size="16" aria-hidden="true" />
+            <span>添加</span>
+          </button>
+        </div>
+
+        <div v-if="remoteFetchError" class="alertBanner warningBanner" role="alert">
+          <icon-alert-triangle :size="16" aria-hidden="true" />
+          <span>{{ remoteFetchError }}</span>
+        </div>
+
+        <div v-if="showModelTools" class="modelTools">
+          <div class="searchWrap">
+            <icon-search class="searchIcon" :size="16" aria-hidden="true" />
+            <input
+              v-model.trim="modelFilterKeyword"
+              type="search"
+              class="textInput searchInput"
+              placeholder="筛选模型"
+              aria-label="筛选模型"
+              autocomplete="off"
+            />
+          </div>
+          <button type="button" class="ghostBtn" :disabled="!visibleModelRows.length" @click="toggleAllVisible">
+            {{ allVisibleSelected ? "取消全选" : "全选" }}
+          </button>
+          <button v-if="hasUnselectedRows" type="button" class="ghostBtn" @click="remoteModels = []">只留已选</button>
+        </div>
+
+        <div v-if="visibleModelRows.length" class="modelList" role="list" aria-label="模型列表">
+          <div
+            v-for="row in visibleModelRows"
+            :key="row.id"
+            class="modelRow"
+            :class="{ modelRowSelected: row.selected }"
+            role="listitem"
+          >
+            <button
+              type="button"
+              class="modelToggle"
+              :aria-pressed="row.selected"
+              :title="row.selected ? '点击移除' : '点击添加'"
+              @click="toggleModelRow(row)"
+            >
+              <icon-circle-check-filled v-if="row.selected" class="modelCheck" :size="16" aria-hidden="true" />
+              <icon-circle v-else class="modelCheck" :size="16" aria-hidden="true" />
+              <span class="modelName">{{ row.label }}</span>
+              <span v-if="row.label !== row.id" class="modelId">{{ row.id }}</span>
+            </button>
+            <select
+              v-if="row.selected && !textOnlyProtocol"
+              :value="row.type"
+              class="selectInput modelTypeSelect"
+              :aria-label="`模型 ${row.id} 的类型`"
+              @change="handleModelTypeChange(row.id, ($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="option in modelTypeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+            <span v-else class="settingTag">{{ formatModelType(row.type) }}</span>
+          </div>
+        </div>
+        <p v-else-if="modelRows.length" class="emptyHint">没有匹配的模型</p>
+        <p v-else class="emptyHint">还没有模型：从接口获取，或手动输入模型 ID 添加</p>
+
+        <div v-if="editorError" ref="editorErrorRef" class="alertBanner errorBanner" role="alert">
+          <icon-alert-circle :size="16" aria-hidden="true" />
+          <span>{{ editorError }}</span>
+        </div>
+      </div>
+
+      <template #footer>
+        <el-button :disabled="busyAction" @click="closeEditor">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="saving"
+          :disabled="busyAction || !formName.trim() || !formBaseUrl.trim()"
+          @click="handleSaveProvider"
+        >
+          {{ editingId ? "保存" : "添加" }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -420,13 +354,16 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   IconAlertCircle,
   IconAlertTriangle,
-  IconCheck,
+  IconCircle,
+  IconCircleCheckFilled,
   IconEdit,
+  IconExternalLink,
   IconEye,
   IconEyeOff,
-  IconPlugConnected,
   IconPlus,
   IconRefresh,
+  IconSearch,
+  IconServer2,
   IconTrash,
   IconX,
 } from "@tabler/icons-vue";
@@ -438,11 +375,33 @@ import { isMobile } from "@/lib/platform";
 type ModelType = "text" | "image" | "video" | "audio" | "embedding";
 type ProviderProtocol = "openai" | "openaiCompletions" | "openaiResponses" | "anthropic";
 
+const protocolOptions: { value: ProviderProtocol; label: string; hint: string }[] = [
+  { value: "openai", label: "OpenAI 自适应", hint: "自动在 Chat Completions 与 Responses 之间探测并回退" },
+  { value: "openaiResponses", label: "OpenAI Responses", hint: "只用 Responses 接口，仅支持文本模型" },
+  { value: "openaiCompletions", label: "OpenAI Chat Completions", hint: "只用 Chat Completions 接口" },
+  { value: "anthropic", label: "Anthropic Messages", hint: "Anthropic Messages 接口，仅支持文本模型" },
+];
+
+const modelTypeOptions: { value: ModelType; label: string }[] = [
+  { value: "text", label: "文本" },
+  { value: "image", label: "图片" },
+  { value: "video", label: "视频" },
+  { value: "audio", label: "音频" },
+  { value: "embedding", label: "向量" },
+];
+
+// Magpie 官网的下载区，按系统列出安装包；在系统浏览器中打开。
+const magpieSiteUrl = "https://usemagpie.ai/#get";
+
 function formatProviderProtocol(protocol: ProviderProtocol): string {
   if (protocol === "anthropic") return "Anthropic";
   if (protocol === "openaiResponses") return "OpenAI Responses";
   if (protocol === "openaiCompletions") return "OpenAI Chat";
   return "OpenAI 自适应";
+}
+
+function formatModelType(type: ModelType): string {
+  return modelTypeOptions.find(option => option.value === type)?.label ?? "文本";
 }
 
 interface ProviderModelItem {
@@ -469,6 +428,14 @@ interface OfflineProviderView {
   updatedAt: number;
 }
 
+// 弹窗里的模型列表：已选的模型与接口返回但未选的模型合在一张表里，勾选即添加、取消即移除。
+interface ModelRow {
+  id: string;
+  label: string;
+  type: ModelType;
+  selected: boolean;
+}
+
 const desktopHeaders: Record<string, string> = {
   "Content-Type": "application/json",
   "x-coda-desktop": "1",
@@ -479,10 +446,12 @@ const loading = ref(false);
 const saving = ref(false);
 const fetchingRemote = ref(false);
 const errorMessage = ref("");
+const editorError = ref("");
+const editorErrorRef = ref<HTMLElement | null>(null);
 const remoteFetchError = ref("");
 
 const providers = ref<OfflineProviderView[]>([]);
-// 卡片外只列前三个模型，完整列表在编辑表单里。
+// 卡片外只列前三个模型，完整列表在编辑弹窗里。
 const previewModelCount = 3;
 const togglingId = ref("");
 const confirmingRemoveId = ref("");
@@ -490,9 +459,9 @@ const removingId = ref("");
 
 const editorVisible = ref(false);
 const editingId = ref("");
+const editingName = ref("");
 const editingHasKey = ref(false);
 const editingKeyMasked = ref("");
-const editingEnabled = ref(true);
 
 const nameInputRef = ref<HTMLInputElement | null>(null);
 const formName = ref("");
@@ -509,44 +478,62 @@ const newModelLabel = ref("");
 const newModelType = ref<ModelType>("text");
 
 const remoteModels = ref<ProviderModelItem[]>([]);
-const remoteFilterKeyword = ref("");
-const connectingMagpie = ref(false);
-// Magpie 默认在本机 3425 端口提供 OpenAI 兼容接口（对话、图片、视频、语音），本机调用无需 Key。
-const magpieBaseUrl = "http://127.0.0.1:3425/v1";
+const modelFilterKeyword = ref("");
 let editorSessionId = 0;
 let fetchAbortController: AbortController | null = null;
 
+const protocolHint = computed(() => protocolOptions.find(option => option.value === formProtocol.value)?.hint ?? "");
+
 const apiKeyPlaceholder = computed(() => {
-  if (formClearApiKey.value) {
-    return "保存后将清空已存的 API Key";
-  }
-  if (editingId.value && editingHasKey.value) {
-    return `已保存（${editingKeyMasked.value}），留空保持不变`;
-  }
+  if (formClearApiKey.value) return "保存后将清空已存的 API Key";
+  if (editingId.value && editingHasKey.value) return "留空保持不变";
   return "输入 API Key（本地免密服务可留空）";
 });
 
-const filteredRemoteModels = computed(() => {
-  const kw = remoteFilterKeyword.value.trim().toLowerCase();
-  if (!kw) return remoteModels.value;
-  return remoteModels.value.filter(
-    m => m.id.toLowerCase().includes(kw) || m.label.toLowerCase().includes(kw),
-  );
+// 接口返回过模型时按接口顺序列出（勾选不挪位置），只在本地手动添加的排在最前。
+const modelRows = computed<ModelRow[]>(() => {
+  const picked = new Map(formModels.value.map(m => [m.id, m]));
+  const remoteIds = new Set(remoteModels.value.map(m => m.id));
+  const manualRows = formModels.value
+    .filter(m => !remoteIds.has(m.id))
+    .map(m => ({ id: m.id, label: m.label || m.id, type: m.type, selected: true }));
+  const remoteRows = remoteModels.value.map(rm => {
+    const chosen = picked.get(rm.id);
+    return chosen
+      ? { id: chosen.id, label: chosen.label || chosen.id, type: chosen.type, selected: true }
+      : { id: rm.id, label: rm.label || rm.id, type: rm.type || "text", selected: false };
+  });
+  return [...manualRows, ...remoteRows];
 });
 
-const formatModelType = (type: ModelType): string => {
-  if (type === "image") return "图片";
-  if (type === "video") return "视频";
-  if (type === "audio") return "音频";
-  if (type === "embedding") return "向量";
-  return "文本";
-};
+const visibleModelRows = computed(() => {
+  const keyword = modelFilterKeyword.value.toLowerCase();
+  if (!keyword) return modelRows.value;
+  return modelRows.value.filter(row => row.id.toLowerCase().includes(keyword) || row.label.toLowerCase().includes(keyword));
+});
+
+const allVisibleSelected = computed(() => visibleModelRows.value.length > 0 && visibleModelRows.value.every(row => row.selected));
+const hasUnselectedRows = computed(() => modelRows.value.some(row => !row.selected));
+// ACT: 模型少于这个数时不显示筛选与全选，列表一眼能看完；以后按实际使用再调。
+const modelToolsThreshold = 8;
+const showModelTools = computed(() => remoteModels.value.length > 0 || formModels.value.length > modelToolsThreshold);
+const modelCountText = computed(() =>
+  remoteModels.value.length ? `已选 ${formModels.value.length} / ${modelRows.value.length}` : `${formModels.value.length} 个`,
+);
+
+const busyAction = computed(() => saving.value || Boolean(togglingId.value) || Boolean(removingId.value));
+
+const isProviderBusy = (_id: string): boolean => busyAction.value;
 
 const notifyProvidersChanged = async () => {
   invalidateNodeModels("language");
   invalidateNodeModels("media");
   await refreshAiModels().catch(() => {});
   window.dispatchEvent(new CustomEvent("coda:providers-updated"));
+};
+
+const openMagpieSite = () => {
+  window.open(magpieSiteUrl, "_blank", "noopener,noreferrer");
 };
 
 const loadProviders = async () => {
@@ -569,15 +556,19 @@ const loadProviders = async () => {
   }
 };
 
-const resetEditorState = () => {
-  editorSessionId += 1;
+const stopRemoteFetch = () => {
   fetchAbortController?.abort();
   fetchAbortController = null;
   fetchingRemote.value = false;
+};
+
+const resetEditorState = () => {
+  editorSessionId += 1;
+  stopRemoteFetch();
   editingId.value = "";
+  editingName.value = "";
   editingHasKey.value = false;
   editingKeyMasked.value = "";
-  editingEnabled.value = true;
   formName.value = "";
   formProtocol.value = "openai";
   formBaseUrl.value = "";
@@ -589,25 +580,30 @@ const resetEditorState = () => {
   newModelLabel.value = "";
   newModelType.value = "text";
   remoteModels.value = [];
-  remoteFilterKeyword.value = "";
+  modelFilterKeyword.value = "";
   remoteFetchError.value = "";
+  editorError.value = "";
 };
 
-const openCreateEditor = async () => {
+const showEditorError = async (message: string) => {
+  editorError.value = message;
+  await nextTick();
+  editorErrorRef.value?.scrollIntoView({ block: "nearest" });
+};
+
+const openCreateEditor = () => {
   if (busyAction.value) return;
   resetEditorState();
   editorVisible.value = true;
-  await nextTick();
-  nameInputRef.value?.focus();
 };
 
-const openEditEditor = async (item: OfflineProviderView) => {
+const openEditEditor = (item: OfflineProviderView) => {
   if (busyAction.value) return;
   resetEditorState();
   editingId.value = item.id;
+  editingName.value = item.name;
   editingHasKey.value = item.hasApiKey;
   editingKeyMasked.value = item.apiKeyMasked;
-  editingEnabled.value = item.enabled;
   formName.value = item.name;
   formProtocol.value = item.protocol ?? "openai";
   formBaseUrl.value = item.baseUrl;
@@ -622,13 +618,12 @@ const openEditEditor = async (item: OfflineProviderView) => {
     ...(m.reasoningLevels?.length ? { reasoningLevels: m.reasoningLevels } : {}),
   }));
   editorVisible.value = true;
-  await nextTick();
-  nameInputRef.value?.focus();
 };
 
+// 关闭时先停掉拉取；表单等关闭动画结束再清空，避免内容在动画里闪掉。
 const forceCloseEditor = () => {
+  stopRemoteFetch();
   editorVisible.value = false;
-  resetEditorState();
 };
 
 const closeEditor = () => {
@@ -636,19 +631,19 @@ const closeEditor = () => {
   forceCloseEditor();
 };
 
-const toggleClearApiKey = () => {
-  formClearApiKey.value = !formClearApiKey.value;
-  if (formClearApiKey.value) {
-    formApiKey.value = "";
-  }
+const handleBeforeClose = (done: () => void) => {
+  if (busyAction.value) return;
+  stopRemoteFetch();
+  done();
 };
 
-const busyAction = computed(() => {
-  return saving.value || Boolean(togglingId.value) || Boolean(removingId.value);
-});
+const handleEditorClosed = () => {
+  if (!editorVisible.value) resetEditorState();
+};
 
-const isProviderBusy = (_id: string): boolean => {
-  return busyAction.value;
+const toggleClearApiKey = () => {
+  formClearApiKey.value = !formClearApiKey.value;
+  if (formClearApiKey.value) formApiKey.value = "";
 };
 
 // Anthropic Messages 与固定 OpenAI Responses 只承载文本，切换后已选模型统一按文本处理。
@@ -659,74 +654,55 @@ watch(formProtocol, protocol => {
 });
 
 watch([formBaseUrl, formProtocol], () => {
-  fetchAbortController?.abort();
-  fetchAbortController = null;
-  fetchingRemote.value = false;
+  stopRemoteFetch();
   remoteModels.value = [];
   remoteFetchError.value = "";
 });
 
-const isModelSelected = (modelId: string): boolean => {
-  return formModels.value.some(m => m.id === modelId);
+const addModels = (rows: ModelRow[]) => {
+  const chosen = new Set(formModels.value.map(m => m.id));
+  const additions = rows
+    .filter(row => !chosen.has(row.id))
+    .map(row => ({ id: row.id, label: row.label || row.id, type: textOnlyProtocol.value ? "text" as const : row.type }));
+  formModels.value = [...formModels.value, ...additions];
+};
+
+const removeModels = (ids: string[]) => {
+  const removing = new Set(ids);
+  formModels.value = formModels.value.filter(m => !removing.has(m.id));
+};
+
+const toggleModelRow = (row: ModelRow) => {
+  if (row.selected) removeModels([row.id]);
+  else addModels([row]);
+};
+
+const toggleAllVisible = () => {
+  if (allVisibleSelected.value) removeModels(visibleModelRows.value.map(row => row.id));
+  else addModels(visibleModelRows.value.filter(row => !row.selected));
 };
 
 const handleAddManualModel = (): boolean => {
   const id = newModelId.value.trim();
   if (!id) return true;
   if (/[\s,]/.test(id)) {
-    errorMessage.value = "模型 ID 不能包含空格或逗号";
+    void showEditorError("模型 ID 不能包含空格或逗号");
     return false;
   }
   const label = newModelLabel.value.trim() || id;
-  const type = newModelType.value;
-
-  const existingIdx = formModels.value.findIndex(m => m.id === id);
-  if (existingIdx >= 0) {
-    const previous = formModels.value[existingIdx]!;
-    formModels.value[existingIdx] = { ...previous, id, label, type };
-  } else {
-    formModels.value.push({ id, label, type });
-  }
+  const type: ModelType = textOnlyProtocol.value ? "text" : newModelType.value;
+  formModels.value = formModels.value.some(m => m.id === id)
+    ? formModels.value.map(m => (m.id === id ? { ...m, label, type } : m))
+    : [...formModels.value, { id, label, type }];
   newModelId.value = "";
   newModelLabel.value = "";
+  editorError.value = "";
   return true;
 };
 
-const removeConfiguredModel = (modelId: string) => {
-  formModels.value = formModels.value.filter(m => m.id !== modelId);
-};
-
 const handleModelTypeChange = (modelId: string, rawType: string) => {
-  const validType: ModelType =
-    rawType === "image" || rawType === "video" || rawType === "audio" || rawType === "embedding" ? rawType : "text";
-  const target = formModels.value.find(m => m.id === modelId);
-  if (target) {
-    target.type = validType;
-  }
-};
-
-const toggleRemoteModel = (rm: ProviderModelItem) => {
-  if (isModelSelected(rm.id)) {
-    removeConfiguredModel(rm.id);
-  } else {
-    formModels.value.push({
-      id: rm.id,
-      label: rm.label || rm.id,
-      type: rm.type || "text",
-    });
-  }
-};
-
-const addAllFilteredRemoteModels = () => {
-  for (const rm of filteredRemoteModels.value) {
-    if (!isModelSelected(rm.id)) {
-      formModels.value.push({
-        id: rm.id,
-        label: rm.label || rm.id,
-        type: rm.type || "text",
-      });
-    }
-  }
+  const type = modelTypeOptions.find(option => option.value === rawType)?.value ?? "text";
+  formModels.value = formModels.value.map(m => (m.id === modelId ? { ...m, type } : m));
 };
 
 const handleFetchRemoteModels = async () => {
@@ -767,8 +743,7 @@ const handleFetchRemoteModels = async () => {
     }
   } catch (err) {
     if (controller.signal.aborted || currentSession !== editorSessionId) return;
-    remoteFetchError.value =
-      err instanceof Error ? err.message : "从接口获取模型失败，请检查网络或配置";
+    remoteFetchError.value = err instanceof Error ? err.message : "从接口获取模型失败，请检查网络或配置";
   } finally {
     if (fetchAbortController === controller) {
       fetchAbortController = null;
@@ -777,42 +752,19 @@ const handleFetchRemoteModels = async () => {
   }
 };
 
-// 预填 Magpie 本机地址并拉取其模型，全部勾选后由用户确认保存。
-const connectMagpie = async () => {
-  if (busyAction.value || fetchingRemote.value) return;
-  connectingMagpie.value = true;
-  try {
-    formName.value = formName.value.trim() || "Magpie";
-    formProtocol.value = "openai";
-    formBaseUrl.value = magpieBaseUrl;
-    // 地址变化的监听会重置远端模型状态，等它执行完再拉取。
-    await nextTick();
-    await handleFetchRemoteModels();
-    if (remoteModels.value.length > 0) {
-      addAllFilteredRemoteModels();
-    } else if (remoteFetchError.value) {
-      remoteFetchError.value = `未能从本机 Magpie 获取模型：${remoteFetchError.value}。请确认 Magpie 已启动（默认地址 127.0.0.1:3425）后重试。`;
-    }
-  } finally {
-    connectingMagpie.value = false;
-  }
-};
-
 const handleSaveProvider = async () => {
   if (busyAction.value) return;
   const name = formName.value.trim();
   const baseUrl = formBaseUrl.value.trim();
   if (!name || !baseUrl) {
-    errorMessage.value = "请填写供应商名称与 Base URL";
+    void showEditorError("请填写名称与 Base URL");
     return;
   }
-  if (newModelId.value.trim()) {
-    if (!handleAddManualModel()) return;
-  }
+  if (newModelId.value.trim() && !handleAddManualModel()) return;
 
   const currentSession = editorSessionId;
   saving.value = true;
-  errorMessage.value = "";
+  editorError.value = "";
   try {
     const payload: Record<string, unknown> = {
       name,
@@ -856,7 +808,7 @@ const handleSaveProvider = async () => {
     await notifyProvidersChanged();
   } catch (err) {
     if (currentSession === editorSessionId) {
-      errorMessage.value = err instanceof Error ? err.message : "保存供应商失败";
+      void showEditorError(err instanceof Error ? err.message : "保存供应商失败");
     }
   } finally {
     saving.value = false;
@@ -882,9 +834,6 @@ const handleToggleEnabled = async (item: OfflineProviderView) => {
       throw new Error(json?.message || "更新启用状态失败");
     }
     item.enabled = nextEnabled;
-    if (editingId.value === item.id) {
-      editingEnabled.value = nextEnabled;
-    }
     await notifyProvidersChanged();
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : "更新启用状态失败";
@@ -925,20 +874,14 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  fetchAbortController?.abort();
-  fetchAbortController = null;
+  stopRemoteFetch();
 });
 </script>
 
 <style lang="scss" scoped>
-.providersPanel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace12);
-  width: 100%;
-  min-width: 0;
-  color: var(--uiTextPrimary);
-
+// 编辑弹窗挂到 body 下，不在 .providersPanel 里；两处共用的控件样式写在一起。
+.providersPanel,
+.providerEditor {
   .alertBanner {
     display: flex;
     align-items: center;
@@ -971,179 +914,6 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     gap: var(--uiSpace8);
     min-width: 0;
-  }
-
-  .editorSection {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace16);
-    padding-bottom: var(--uiSpace20);
-    border-bottom: 1px solid var(--uiBorderSubtle);
-    min-width: 0;
-
-    .editorHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--uiSpace8);
-
-      .editorTitle {
-        margin: 0;
-        font-size: var(--uiFontTitleSm);
-        line-height: var(--uiLineTitleSm);
-        font-weight: 600;
-        color: var(--uiTextPrimary);
-      }
-    }
-
-    .formStack {
-      display: flex;
-      flex-direction: column;
-      align-items: stretch;
-      gap: var(--uiSpace12);
-      min-width: 0;
-
-      .fieldItem {
-        display: flex;
-        flex-direction: column;
-        align-items: stretch;
-        gap: var(--uiSpace6);
-        min-width: 0;
-
-        .fieldLabelRow {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          flex-wrap: wrap;
-          gap: var(--uiSpace8);
-        }
-
-        .passwordInputWrap {
-          position: relative;
-          display: flex;
-          align-items: center;
-          min-width: 0;
-
-          .withTrailingBtn {
-            width: 100%;
-            padding-right: var(--uiSpace40);
-          }
-
-          .trailingIconBtn {
-            position: absolute;
-            right: var(--uiSpace2);
-          }
-        }
-      }
-    }
-
-    .modelsSection {
-      display: flex;
-      flex-direction: column;
-      gap: var(--uiSpace12);
-      min-width: 0;
-
-      .modelsSectionHeader {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--uiSpace8);
-        flex-wrap: wrap;
-
-        .modelsTitleWrap {
-          display: flex;
-          align-items: center;
-          flex-wrap: wrap;
-          gap: var(--uiSpace8);
-
-          // 后面紧跟计数，不拖分隔线。
-          .settingSubTitle {
-            margin: 0;
-
-            &::after { display: none; }
-          }
-        }
-      }
-
-      .manualAddRow {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: var(--uiSpace8);
-        min-width: 0;
-      }
-
-      .remoteModelsBox {
-        display: flex;
-        flex-direction: column;
-        gap: var(--uiSpace8);
-        min-width: 0;
-
-        .remoteBoxHeader {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: var(--uiSpace8);
-          flex-wrap: wrap;
-
-          .settingSubTitle {
-            flex: 1;
-            margin: 0;
-          }
-
-          .remoteActions {
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: var(--uiSpace6);
-            min-width: 0;
-
-            .remoteFilterInput {
-              flex: 1 1 140px;
-              min-width: 0;
-            }
-          }
-        }
-
-        .remoteModelsList {
-          display: flex;
-          flex-direction: column;
-          min-width: 0;
-        }
-      }
-
-      .configuredModelsList {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-
-        .modelRowSelect {
-          width: auto;
-        }
-      }
-
-      .emptyModelsHint {
-        margin: 0;
-        color: var(--uiTextTertiary);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-      }
-    }
-
-    .editorFooter {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      flex-wrap: wrap;
-      gap: var(--uiSpace8);
-    }
-  }
-
-  .fieldLabel {
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
-    font-weight: 500;
-    color: var(--uiTextSecondary);
   }
 
   .textInput,
@@ -1191,6 +961,7 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
     gap: var(--uiSpace6);
     min-height: var(--uiSpace32);
     padding: var(--uiSpace6) var(--uiSpace16);
@@ -1200,6 +971,7 @@ onBeforeUnmount(() => {
     font-size: var(--uiFontBodySm);
     font-weight: 500;
     line-height: var(--uiLineBodySm);
+    white-space: nowrap;
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
       color var(--uiDurationFast) var(--uiEaseStandard);
@@ -1320,6 +1092,19 @@ onBeforeUnmount(() => {
     }
   }
 
+  .spinIcon {
+    animation: providerSpin 1s linear infinite;
+  }
+}
+
+.providersPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  width: 100%;
+  min-width: 0;
+  color: var(--uiTextPrimary);
+
   .loadingState,
   .emptyState {
     margin: 0;
@@ -1414,9 +1199,235 @@ onBeforeUnmount(() => {
       cursor: not-allowed;
     }
   }
+}
 
-  .spinIcon {
-    animation: providerSpin 1s linear infinite;
+// 编辑弹窗正文：「连接」两列表单，「模型」一张可勾选的列表，只有弹窗正文滚动。
+.providerEditor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  min-width: 0;
+  color: var(--uiTextPrimary);
+
+  .sectionHeader {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    min-width: 0;
+    margin-top: var(--uiSpace12);
+
+    &:first-child { margin-top: 0; }
+
+    .sectionTitle {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      font-weight: 400;
+      line-height: var(--uiLineLabel);
+    }
+
+    .sectionRule {
+      flex: 1;
+      min-width: var(--uiSpace16);
+      height: 1px;
+      background: var(--uiBorderDefault);
+    }
+  }
+
+  .fieldGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: var(--uiSpace12);
+    min-width: 0;
+
+    .fieldWide { grid-column: 1 / -1; }
+  }
+
+  .fieldItem {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    min-width: 0;
+  }
+
+  .fieldLabel {
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    font-weight: 500;
+    color: var(--uiTextSecondary);
+  }
+
+  .fieldHint {
+    min-width: 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
+
+  .fieldFoot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--uiSpace8);
+  }
+
+  .passwordInputWrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+
+    .withTrailingBtn {
+      padding-right: var(--uiSpace40);
+    }
+
+    .trailingIconBtn {
+      position: absolute;
+      right: var(--uiSpace2);
+    }
+  }
+
+  .modelTypeSelect {
+    flex: 0 0 auto;
+    width: auto;
+  }
+
+  .manualAddRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
+    min-width: 0;
+
+    .modelIdInput { flex: 2 1 160px; }
+    .modelLabelInput { flex: 1 1 120px; }
+  }
+
+  .modelTools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
+    min-width: 0;
+
+    .searchWrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      flex: 1 1 180px;
+      min-width: 0;
+
+      .searchIcon {
+        position: absolute;
+        left: var(--uiSpace12);
+        color: var(--uiTextTertiary);
+        pointer-events: none;
+      }
+
+      .searchInput {
+        padding-left: calc(var(--uiSpace12) + var(--uiSpace16) + var(--uiSpace6));
+      }
+    }
+  }
+
+  // 行规格同菜单（§11.3 对话框内的列表）：高 34、左右 9、悬停圆角 12，不另加容器内边距。
+  .modelList {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+
+    .modelRow {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace8);
+      min-width: 0;
+      padding: 0 var(--uiMenuItemPaddingX);
+      border-radius: var(--uiRadiusMd);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &:focus-within {
+        background: var(--uiFillDefault);
+      }
+
+      .modelToggle {
+        display: flex;
+        align-items: center;
+        flex: 1;
+        gap: var(--uiSpace8);
+        min-width: 0;
+        min-height: 34px;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--uiTextSecondary);
+        font: inherit;
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+        text-align: left;
+        cursor: pointer;
+
+        &:focus-visible { outline: none; }
+      }
+
+      .modelCheck {
+        flex-shrink: 0;
+        color: var(--uiTextTertiary);
+      }
+
+      .modelName {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .modelId {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--uiTextTertiary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      // 行内的类型下拉做成无底的文字下拉，悬停才显底，不和输入框抢视线。
+      .modelTypeSelect {
+        min-height: 28px;
+        padding: var(--uiSpace2) var(--uiSpace8);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+
+        &:hover:not(:disabled) { background: var(--uiFillStrong); }
+      }
+
+      &.modelRowSelected {
+        .modelToggle { color: var(--uiTextPrimary); }
+        .modelCheck { color: var(--uiBrand); }
+      }
+    }
+  }
+
+  .emptyHint {
+    margin: 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
+}
+
+@media (max-width: 640px) {
+  .providerEditor {
+    .fieldGrid { grid-template-columns: minmax(0, 1fr); }
+
+    .modelList .modelRow .modelToggle { min-height: 44px; }
   }
 }
 
@@ -1427,7 +1438,8 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .providersPanel .spinIcon {
+  .providersPanel .spinIcon,
+  .providerEditor .spinIcon {
     animation: none;
   }
 }
