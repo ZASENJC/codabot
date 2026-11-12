@@ -391,7 +391,15 @@ export function createSafeOutboundFetch(
   allowedOrigins: readonly string[],
   maxBytes = maxControlPlaneBytes,
   // allowFakeIp 只给桌面本机出站使用：仅放行域名解析得到的 Fake-IP，IP 字面量仍拦截，且仍强制 HTTPS 与证书主机名校验；服务端不得开启。
-  options: { forbiddenStatus?: number; forbiddenMessage?: string; timeoutMs?: number; connectTimeoutMs?: number; allowFakeIp?: boolean } = {},
+  options: {
+    forbiddenStatus?: number;
+    forbiddenMessage?: string;
+    timeoutMs?: number;
+    headersTimeoutMs?: number;
+    bodyIdleTimeoutMs?: number;
+    connectTimeoutMs?: number;
+    allowFakeIp?: boolean;
+  } = {},
 ): typeof fetch {
   const allowed = new Set(allowedOrigins);
   const rejectStatus = options.forbiddenStatus ?? 503;
@@ -402,6 +410,8 @@ export function createSafeOutboundFetch(
   const lastCandidateConnectMs = Math.max(perCandidateConnectMs, 6000);
   const maxConnectPhaseMs = Math.max(lastCandidateConnectMs, perCandidateConnectMs * 3);
   const responseBudgetMs = Math.max(1000, options.timeoutMs ?? 20000);
+  const headersBudgetMs = options.headersTimeoutMs !== undefined ? Math.max(1000, options.headersTimeoutMs) : undefined;
+  const bodyIdleBudgetMs = options.bodyIdleTimeoutMs !== undefined ? Math.max(1000, options.bodyIdleTimeoutMs) : undefined;
 
   function orderCandidates(hostKey: string, records: readonly { address: string; family: number }[]) {
     const v4: { address: string; family: 4 | 6 }[] = [];
@@ -632,6 +642,20 @@ export function createSafeOutboundFetch(
       let settled = false;
       let responseRes: import("node:http").IncomingMessage | undefined;
       let req: import("node:http").ClientRequest | undefined;
+      let headersTimer: ReturnType<typeof setTimeout> | undefined;
+      let bodyIdleTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearHeadersTimer = () => {
+        if (headersTimer !== undefined) {
+          clearTimeout(headersTimer);
+          headersTimer = undefined;
+        }
+      };
+      const clearBodyIdleTimer = () => {
+        if (bodyIdleTimer !== undefined) {
+          clearTimeout(bodyIdleTimer);
+          bodyIdleTimer = undefined;
+        }
+      };
       const singleUseAgent = isHttps
         ? new HttpsAgent({ keepAlive: false, maxSockets: 1 })
         : new HttpAgent({ keepAlive: false, maxSockets: 1 });
@@ -641,10 +665,11 @@ export function createSafeOutboundFetch(
         return activeSocket;
       };
       const cleanupAbort = () => {
+        clearHeadersTimer();
+        clearBodyIdleTimer();
         signal.removeEventListener("abort", onAbort);
       };
-      const onAbort = () => {
-        const abortErr = new Error("出站请求超时或已中止");
+      const abortWithError = (abortErr: Error) => {
         responseRes?.destroy(abortErr);
         req?.destroy(abortErr);
         if (!socketHandedOff && !activeSocket.destroyed) activeSocket.destroy();
@@ -654,6 +679,15 @@ export function createSafeOutboundFetch(
           rejectPromise(socketHandedOff ? abortErr : markNotDispatched(abortErr));
         }
       };
+      const onAbort = () => {
+        abortWithError(new Error("出站请求超时或已中止"));
+      };
+      if (headersBudgetMs !== undefined && headersBudgetMs < responseBudgetMs) {
+        headersTimer = setTimeout(() => {
+          headersTimer = undefined;
+          abortWithError(new Error("等待上游响应头超时"));
+        }, headersBudgetMs);
+      }
       try {
         req = reqFn(
         {
@@ -672,6 +706,7 @@ export function createSafeOutboundFetch(
             : {}),
         },
         res => {
+          clearHeadersTimer();
           responseRes = res;
           const status = res.statusCode ?? 502;
           if (status >= 300 && status < 400 && status !== 304) {
@@ -722,7 +757,18 @@ export function createSafeOutboundFetch(
                   if (signal.aborted) {
                     throw new Error("出站请求超时或已中止");
                   }
+                  if (bodyIdleBudgetMs !== undefined) {
+                    clearBodyIdleTimer();
+                    bodyIdleTimer = setTimeout(() => {
+                      bodyIdleTimer = undefined;
+                      const idleErr = new Error("上游流式响应空闲超时");
+                      cleanupAbort();
+                      res.destroy(idleErr);
+                      req?.destroy(idleErr);
+                    }, bodyIdleBudgetMs);
+                  }
                   const { done, value } = await iterator.next();
+                  clearBodyIdleTimer();
                   if (done) {
                     if (!res.complete) {
                       throw new Error("上游响应异常中断");

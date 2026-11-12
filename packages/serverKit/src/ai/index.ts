@@ -156,22 +156,43 @@ function httpProxy(protocol: "http" | "https") {
 
 // ACT: Windows Bun 1.4.0 会在 SSE 已返回 200 后丢失响应并报 ECONNRESET。
 // 按需加载 npm 实现，避免裸 undici 被 Bun 映射回原生 fetch，也避免 Linux 容器（Bun 1.3.14）在模块求值时触发 undici CacheStorage 报错。
+// 显式禁用 HTTP/2（Bun node:http2 流定时器收到 DATA 帧不续期且超时探针会阻塞同源后续请求），直连与代理隧道统一走 HTTP/1.1。
 type WindowsBunHttp = { request: typeof import("undici/index.js").request; agent: Dispatcher };
 let windowsBunHttp: Promise<WindowsBunHttp> | undefined;
+function isWindowsBunAtLeast14() {
+  if (process.platform !== "win32" || !process.versions.bun) return false;
+  const [major, minor] = process.versions.bun.split(".", 2).map(part => Number.parseInt(part, 10));
+  return major > 1 || (major === 1 && minor >= 4);
+}
 function getWindowsBunHttp() {
-  if (process.platform !== "win32" || process.versions.bun !== "1.4.0") return undefined;
+  if (!isWindowsBunAtLeast14()) return undefined;
   return windowsBunHttp ??= import("undici/index.js").then(({ EnvHttpProxyAgent, interceptors, request }) => ({
     request,
-    agent: new EnvHttpProxyAgent({ httpProxy: httpProxy("http"), httpsProxy: httpProxy("https") })
+    agent: new EnvHttpProxyAgent({
+      httpProxy: httpProxy("http"),
+      httpsProxy: httpProxy("https"),
+      allowH2: false,
+      requestTls: { allowH2: false },
+      proxyTls: { allowH2: false },
+      headersTimeout: 600_000,
+      bodyTimeout: 300_000,
+      keepAliveTimeout: 4_000,
+      keepAliveMaxTimeout: 15_000,
+      autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: 3_000,
+    })
       .compose(interceptors.decompress({ skipErrorResponses: false })),
   }));
 }
 
-async function fetchModel(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+async function fetchModel(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], streaming = false): Promise<Response> {
   const http = await getWindowsBunHttp();
   if (!http) return fetch(input, init);
   const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
-  if (!request.headers.has("accept-encoding")) request.headers.set("accept-encoding", "gzip, deflate, br");
+  const acceptsEventStream = streaming || (request.headers.get("accept") ?? "").toLowerCase().includes("text/event-stream");
+  if (!request.headers.has("accept-encoding")) {
+    request.headers.set("accept-encoding", acceptsEventStream ? "identity" : "gzip, deflate, br");
+  }
   const response = await http.request(request.url, {
     method: request.method as Dispatcher.HttpMethod,
     headers: Object.fromEntries(request.headers),
@@ -198,39 +219,65 @@ async function fetchModel(input: Parameters<typeof fetch>[0], init?: Parameters<
   });
 }
 
-function trackedFetch(apiKey: string, options: StreamAiOptions) {
+const errorSummaryTimeoutMs = 5_000;
+
+function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = false) {
   return Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     options.onDispatch?.();
+    const isStreamingCall = streaming && !(init?.body instanceof FormData);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
     if (!apiKey) {
       headers.delete("authorization");
       headers.delete("x-api-key");
     }
+    if (isStreamingCall && !headers.has("accept-encoding")) {
+      headers.set("accept-encoding", "identity");
+    }
     if (options.requestId) headers.set("Idempotency-Key", options.requestId);
-    const response = await fetchModel(input, { ...init, headers });
+    const response = await fetchModel(input, { ...init, headers }, isStreamingCall);
     let reason = "";
     if (!response.ok) {
       try {
         const reader = response.clone().body?.getReader();
         if (reader) {
-          const decoder = new TextDecoder();
-          let text = "";
-          let bytes = 0;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let timedOut = false;
           try {
-            while (bytes < 8192) {
-              const chunk = await reader.read();
-              if (chunk.done) break;
-              const part = chunk.value.subarray(0, 8192 - bytes);
-              bytes += part.byteLength;
-              text += decoder.decode(part, { stream: true });
+            const readSummary = (async () => {
+              const decoder = new TextDecoder();
+              let text = "";
+              let bytes = 0;
+              while (bytes < 8192) {
+                const chunk = await reader.read();
+                if (chunk.done) break;
+                const part = chunk.value.subarray(0, 8192 - bytes);
+                bytes += part.byteLength;
+                text += decoder.decode(part, { stream: true });
+              }
+              text += decoder.decode();
+              return text;
+            })();
+            void readSummary.catch(() => {});
+            const summaryText = await Promise.race([
+              readSummary,
+              new Promise<null>(resolve => {
+                timer = setTimeout(() => {
+                  timedOut = true;
+                  resolve(null);
+                }, errorSummaryTimeoutMs);
+              }),
+            ]);
+            if (summaryText !== null) {
+              reason = summarizeUpstreamError(summaryText, apiKey);
             }
-            text += decoder.decode();
           } finally {
+            if (timer !== undefined) clearTimeout(timer);
             void reader.cancel().catch(() => {});
-            reader.releaseLock();
+            if (!timedOut) {
+              try { reader.releaseLock(); } catch {}
+            }
           }
-          reason = summarizeUpstreamError(text, apiKey);
         }
       } catch {}
     }
@@ -288,7 +335,7 @@ export function streamAnthropicAi(
     apiKey: configured.provider.apiKey || keylessApiKey,
     reasoning,
     signal,
-    fetch: trackedFetch(configured.provider.apiKey, options),
+    fetch: trackedFetch(configured.provider.apiKey, options, true),
     maxRetries: 0,
   });
 }
@@ -304,7 +351,7 @@ export function streamAi(
   const model: Model<"openai-completions"> = { ...modelBase(configured), api: "openai-completions", compat: openAiCompat };
   // 选了思考强度时按 OpenAI 的 reasoning_effort 原样发送档位名（包括上游自定义的 ultra），“关闭”发送 none；默认不带。
   const reasoningEffort = configured.model.reasoning && (configured.model.reasoning === "off" ? "none" : configured.model.reasoning);
-  const request = trackedFetch(provider.apiKey, options);
+  const request = trackedFetch(provider.apiKey, options, true);
   const files = createFileTransport({ ...provider, protocol: "openai-completions", apiUrl: baseUrl }, { signal, fetch: request });
   return openAICompletionsApi().streamSimple(model, normalizeContext(context), {
     apiKey: provider.apiKey || keylessApiKey,
