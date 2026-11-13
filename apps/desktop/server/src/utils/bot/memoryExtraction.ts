@@ -1,4 +1,4 @@
-import { buildMemoryExtraction, parseMemoryExtraction, type MemoryScope } from "@coda/bot";
+import { buildMemoryExtraction, parseMemoryExtraction, stripThinkingChain, type MemoryScope } from "@coda/bot";
 import { getToolResultText } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
@@ -30,7 +30,7 @@ export async function extractMemories(home: string, modelId: string, summary: st
   // 等回复期间主人关了记忆、清空了记忆或删了这个 Coda：放弃这次整理。下面的写入都是同步的，检查之后不会再被插队。
   if (!isMemoryEnabled() || memoryGeneration() !== startedAt) return;
   const write ={ writer: `${context.writer}（压缩时整理）`, speaker: context.speaker, source: context.source };
-  for (const operation of parseMemoryExtraction(getToolResultText(message.content.filter(part => part.type === "text")))) {
+  for (const operation of parseMemoryExtraction(stripThinkingChain(getToolResultText(message.content.filter(part => part.type === "text"))))) {
     if (operation.op === "add") {
       const key = context.write[operation.scope as MemoryScope];
       if (key) addMemory({ ...write, scope: key, content: operation.content });

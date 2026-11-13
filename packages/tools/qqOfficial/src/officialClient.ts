@@ -96,6 +96,76 @@ export function redactSensitiveText(input: string, enabled = true): { text: stri
   return { text: output, redactedCount };
 }
 
+const outboundLeadingThinkTagPattern = /^\s*<(?:think|thinking|thought)\b[^>]*>/i;
+const outboundAnyThinkTagPattern = /<(\/?)(?:think|thinking|thought)\b[^>]*>/gi;
+const outboundVetHeaderPattern = /^\s*vet_context:\s*\r?\n\s*-/i;
+const outboundVetLinePattern = /^\s*(?:vet_context:|-\s*(?:Current time|Sender|Message|Context|Group rule|User|Target|Trigger|Tone|Goal|Rule|Constraint|Note|History|Status|Intent|Check)\b|"[^"\n]+"\s*(?:->.*)?$|(?:Let's|Keep it|Wait|Actually|Maybe|Hmm|Draft|Option \d|Final (?:reply|response)|Nice[!., ]|Good[!., ]|Looks good|Fits the|Short,\s*natural|Make it|Avoid|Remember|Ensure|Check|Since|The user|The sender|They said|We should|I should|I'll|I will)\b)/i;
+
+// 自动回复出站兜底清洗：即使宿主或上游反代未剥离 `<thought>` / `<thinking>` 标签或 `vet_context:` 思考前缀，也绝不外发到 QQ。
+export function stripOutboundReplyThinking(rawText: string): string {
+  if (!rawText) return "";
+  let rest = rawText;
+
+  while (outboundLeadingThinkTagPattern.test(rest)) {
+    outboundAnyThinkTagPattern.lastIndex = 0;
+    let depth = 0;
+    let blockEnd = -1;
+    for (const match of rest.matchAll(outboundAnyThinkTagPattern)) {
+      const idx = match.index ?? 0;
+      const isClose = match[1] === "/";
+      if (!isClose) depth += 1;
+      else if (depth > 0) {
+        depth -= 1;
+        if (depth === 0) {
+          blockEnd = idx + match[0].length;
+          break;
+        }
+      }
+    }
+    if (blockEnd < 0) return "";
+    rest = rest.slice(blockEnd);
+  }
+
+  if (outboundVetHeaderPattern.test(rest)) {
+    const seamPatterns = [
+      /([A-Za-z]{2,}[.!?:])([\u3400-\u9fff\uf900-\ufaff「『（【《“‘…—~～！？])/g,
+      /([a-z]{2,}[.!?])([A-Z][a-z]{1,20}\b)/g,
+    ];
+    let bestSplit = -1;
+    for (const pattern of seamPatterns) {
+      for (const match of rest.matchAll(pattern)) {
+        const splitIdx = (match.index ?? 0) + match[1]!.length;
+        const lineStart = rest.lastIndexOf("\n", splitIdx - 1) + 1;
+        const prefix = rest.slice(lineStart, splitIdx);
+        let quotes = 0;
+        for (let i = 0; i < prefix.length; i++) {
+          if (prefix[i] === "\"" && prefix[i - 1] !== "\\") quotes++;
+        }
+        if (quotes % 2 !== 0) continue;
+        const tail = rest.slice(splitIdx).trim();
+        if (!tail || tail.split(/\r?\n/).some((line, idx) => idx > 0 && outboundVetLinePattern.test(line))) continue;
+        if (splitIdx > bestSplit) bestSplit = splitIdx;
+      }
+    }
+    if (bestSplit > 0) return rest.slice(bestSplit).trim();
+
+    const lines = rest.split(/\r?\n/);
+    let end = lines.length - 1;
+    while (end >= 0 && !lines[end]!.trim()) end--;
+    let replyStart = end + 1;
+    for (let i = end; i >= 1; i--) {
+      const trimmed = lines[i]!.trim();
+      if (!trimmed) break;
+      const nonAscii = trimmed.replace(/[\x20-\x7e]/g, "").length;
+      if (outboundVetLinePattern.test(trimmed) || (nonAscii === 0 && (trimmed.includes("->") || /:\s*$/.test(trimmed)))) break;
+      replyStart = i;
+    }
+    return replyStart <= end ? lines.slice(replyStart, end + 1).join("\n").trim() : "";
+  }
+
+  return rest.trim();
+}
+
 interface OutboundSignatureEntry {
   signature: string;
   sentAt: number;
@@ -1346,7 +1416,7 @@ export class OfficialBotConnectionManager {
             item: currentItem,
             trigger: currentTrigger,
             sendReply: async (replyText: string, replyOptions?: { intermediate?: boolean }) => {
-              const trimmed = replyText.trim();
+              const trimmed = stripOutboundReplyThinking(replyText);
               if (!trimmed || this.generation !== queuedGeneration || this.getEffectiveConfig().readOnly) return;
               // 若当前回合内模型已主动调用 sendMessage 成功向该会话发送过消息，则不再重复发送最终文本
               if (turnStore.sentChatKeys.has(currentItem.chatKey)) return;

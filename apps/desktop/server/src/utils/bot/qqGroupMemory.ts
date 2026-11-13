@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, readFile, readdir, writeAtomic } from "@coda/file";
-import { buildQqGroupMemoryExtraction, parseMemoryExtraction, type MemoryCandidate } from "@coda/bot";
+import { buildQqGroupMemoryExtraction, parseMemoryExtraction, stripThinkingChain, type MemoryCandidate } from "@coda/bot";
 import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
 import { isMemoryEnabled } from "@/utils/personalization";
 
@@ -137,10 +137,12 @@ export async function extractQqGroupMemory(
     if (message.stopReason === "error" || message.stopReason === "aborted") return;
     if (!isMemoryEnabled()) return;
 
-    const answer = message.content
-      .filter((part): part is { type: "text"; text: string } => part.type === "text")
-      .map(part => part.text)
-      .join("\n");
+    const answer = stripThinkingChain(
+      message.content
+        .filter((part): part is { type: "text"; text: string } => part.type === "text")
+        .map(part => part.text)
+        .join("\n"),
+    );
     const operations = parseMemoryExtraction(answer);
 
     await withGroupLock(key, async () => {

@@ -1,5 +1,6 @@
 import { readFile } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { stripThinkingChain } from "@coda/bot";
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import { run } from "@/agent/runtime";
@@ -39,14 +40,23 @@ export async function runAgentForReply(options: Parameters<typeof run>[0], onEve
   const lastToolIdx = ordered.findLastIndex(item => item.kind === "tool");
   const afterLastTool = ordered
     .slice(lastToolIdx + 1)
-    .filter((item): item is { kind: "text"; blockId: string; text: string } => item.kind === "text" && Boolean(item.text.trim()));
+    .flatMap(item => {
+      if (item.kind !== "text") return [];
+      const cleaned = stripThinkingChain(item.text);
+      return cleaned ? [{ ...item, text: cleaned }] : [];
+    });
   if (afterLastTool.length > 0) {
     return { sessionFile, text: afterLastTool.map(item => item.text).join("\n") };
   }
-  const lastText = ordered.findLast((item): item is { kind: "text"; blockId: string; text: string } =>
-    item.kind === "text" && Boolean(item.text.trim()) && !isEmittedStep(item.blockId) && !emittedStatuses.has(item.text.trim())
-  );
-  return { sessionFile, text: lastText?.text ?? "" };
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const item = ordered[i]!;
+    if (item.kind !== "text" || isEmittedStep(item.blockId)) continue;
+    const cleaned = stripThinkingChain(item.text);
+    if (cleaned && !emittedStatuses.has(cleaned)) {
+      return { sessionFile, text: cleaned };
+    }
+  }
+  return { sessionFile, text: "" };
 }
 
 export async function runDelegatedAgent(options: {
