@@ -3,19 +3,27 @@
     v-model="visible"
     class="feedbackDialog"
     :class="{ isSending: sending }"
-    width="420px"
+    width="440px"
     alignCenter
     appendToBody
     :closeOnClickModal="false"
     :closeOnPressEscape="!sending"
     :showClose="!sending"
-    @closed="closeFeedback">
+    @closed="handleDialogClosed">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-message-report aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">{{ error ? "报告给开发者" : "反馈" }}</span>
       <span class="dialogSubtitle">{{ error ? "说说刚才发生了什么，开发者会照着去修" : "遇到问题或有想法，都可以告诉开发者" }}</span>
     </template>
-    <el-form labelPosition="top" :disabled="sending" @submit.prevent="submit">
+    <el-form
+      labelPosition="top"
+      :disabled="sending"
+      :class="{ isDraggingImages: draggingImages }"
+      @submit.prevent="submit"
+      @dragenter.prevent="onDragEnter"
+      @dragover.prevent="onDragOver"
+      @dragleave.prevent="onDragLeave"
+      @drop.prevent="onDropImages">
       <p v-if="error" class="attachedError" :title="`${error.name}: ${error.message}`">
         <icon-bug :size="14" aria-hidden="true" />
         <span>已附上刚才的错误：{{ error.name }}: {{ error.message }}</span>
@@ -27,7 +35,7 @@
           autofocus
           :autosize="{ minRows: 3, maxRows: 8 }"
           :maxlength="maxLength"
-          placeholder="比如：点了运行之后画布卡住，一直没有输出" />
+          placeholder="比如：点了运行之后画布卡住，一直没有输出（可直接粘贴截图）" />
       </el-form-item>
       <el-form-item label="怎么触发的（选填）">
         <el-input
@@ -37,10 +45,60 @@
           :maxlength="maxLength"
           placeholder="按顺序写下操作步骤，开发者能更快复现" />
       </el-form-item>
+      <el-form-item :label="`截图或图片（选填，支持粘贴，${images.length}/${maxFeedbackImages}）`">
+        <input
+          ref="imageInput"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          :disabled="sending || images.length >= maxFeedbackImages"
+          @change="onSelectImageFiles" />
+        <div class="feedbackImageRow">
+          <div v-for="(img, index) in images" :key="img.id" class="feedbackImageItem">
+            <el-image
+              class="feedbackImageThumb"
+              :src="img.previewUrl"
+              fit="cover"
+              :previewSrcList="previewUrls"
+              :initialIndex="index"
+              previewTeleported
+              :alt="`附图 ${index + 1}`" />
+            <button
+              type="button"
+              class="removeImageBtn"
+              :disabled="sending"
+              :aria-label="`移除附图 ${index + 1}`"
+              @click="removeImage(index)">
+              <icon-x :size="12" aria-hidden="true" />
+            </button>
+          </div>
+          <template v-if="images.length < maxFeedbackImages">
+            <button
+              type="button"
+              class="imageActionBtn"
+              :disabled="sending || processingImages"
+              aria-label="添加本地图片"
+              @click="imageInput?.click()">
+              <icon-photo-plus :size="16" aria-hidden="true" />
+              <span>添加图片</span>
+            </button>
+            <button
+              type="button"
+              class="imageActionBtn"
+              :disabled="sending || processingImages"
+              aria-label="从剪贴板粘贴图片"
+              @click="pasteFromClipboard">
+              <icon-clipboard :size="16" aria-hidden="true" />
+              <span>粘贴图片</span>
+            </button>
+          </template>
+        </div>
+      </el-form-item>
       <el-checkbox v-model="includeLogs">附带运行日志</el-checkbox>
       <details class="preview" @toggle="togglePreview">
         <summary>查看将发送的内容</summary>
-        <pre v-if="preview">{{ JSON.stringify(preview, null, 2) }}</pre>
+        <pre v-if="preview">{{ formatFeedbackPreview(preview) }}</pre>
       </details>
       <p class="privacyNote">反馈不含账号信息；日志里的本机路径、链接参数和密钥已隐藏。</p>
       <el-alert v-if="failure" :title="failure" type="error" :closable="false" showIcon />
@@ -55,16 +113,27 @@
     </div>
     <template #footer>
       <el-button :disabled="sending" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="sending" :aria-busy="sending" :disabled="!description.trim()" @click="submit">提交反馈</el-button>
+      <el-button type="primary" :loading="sending" :aria-busy="sending" :disabled="!description.trim() || processingImages" @click="submit">提交反馈</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { ref, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconBug, IconCircleCheck, IconMessageReport, IconSend } from "@tabler/icons-vue";
-import { buildFeedbackReport, closeFeedback, submitFeedback, type FeedbackError, type FeedbackReport } from "@/lib/feedback";
+import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
+import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
+import {
+  buildFeedbackReport,
+  closeFeedback,
+  formatFeedbackPreview,
+  maxFeedbackImages,
+  prepareFeedbackImage,
+  submitFeedback,
+  type FeedbackError,
+  type FeedbackReport,
+  type PreparedFeedbackImage,
+} from "@/lib/feedback";
 import { foldIntoCard } from "./sendMotion";
 
 // 反馈弹窗：从报错通知进入时附带那次错误，从用户菜单进入时不带。提交时弹窗缩成卡片，发送成功后滑出屏幕底部再关闭。
@@ -75,12 +144,27 @@ const visible = ref(true);
 const description = ref("");
 const steps = ref("");
 const includeLogs = ref(true);
+const images = ref<PreparedFeedbackImage[]>([]);
+const processingImages = ref(false);
+const draggingImages = ref(false);
 const sending = ref(false);
 const sent = ref(false);
 const failure = ref("");
 const face = useTemplateRef<HTMLElement>("face");
+const imageInput = useTemplateRef<HTMLInputElement>("imageInput");
+let dragDepth = 0;
+let unmounted = false;
+let pendingImageOps = 0;
+let imageAppendQueue: Promise<void> = Promise.resolve();
 
-const build = () => buildFeedbackReport({ description: description.value, steps: steps.value, includeLogs: includeLogs.value, error });
+const previewUrls = computed(() => images.value.map(item => item.previewUrl));
+const build = () => buildFeedbackReport({
+  description: description.value,
+  steps: steps.value,
+  includeLogs: includeLogs.value,
+  error,
+  images: images.value,
+});
 // 展开预览时取一份快照，提交时发送的就是这份；之后新产生的日志不会悄悄混进去。表单改动时快照跟着刷新。
 const preview = shallowRef<FeedbackReport>();
 
@@ -88,12 +172,175 @@ function togglePreview(event: Event) {
   preview.value = (event.target as HTMLDetailsElement).open ? build() : undefined;
 }
 
-watch([description, steps, includeLogs], () => {
+watch([description, steps, includeLogs, images], () => {
   if (preview.value) preview.value = build();
+}, { deep: true });
+
+function revokeAllImages() {
+  for (const item of images.value) {
+    URL.revokeObjectURL(item.previewUrl);
+  }
+  images.value = [];
+}
+
+function removeImage(index: number) {
+  const removed = images.value[index];
+  if (!removed) return;
+  URL.revokeObjectURL(removed.previewUrl);
+  images.value = images.value.filter((_, idx) => idx !== index);
+}
+
+function appendImageBlobs(blobs: readonly Blob[]): Promise<boolean> {
+  if (!blobs.length || sending.value || unmounted) return Promise.resolve(false);
+  pendingImageOps += 1;
+  processingImages.value = true;
+  const task = imageAppendQueue.then(async () => {
+    if (unmounted || sending.value || !visible.value) return false;
+    const remaining = maxFeedbackImages - images.value.length;
+    if (remaining <= 0) {
+      ElMessage.warning(`最多可添加 ${maxFeedbackImages} 张图片`);
+      return false;
+    }
+    const selected = blobs.slice(0, remaining);
+    if (blobs.length > remaining) {
+      ElMessage.warning(`最多可添加 ${maxFeedbackImages} 张图片，已取前 ${remaining} 张`);
+    }
+    let added = 0;
+    for (const blob of selected) {
+      if (unmounted || sending.value || !visible.value || images.value.length >= maxFeedbackImages) break;
+      try {
+        const prepared = await prepareFeedbackImage(blob);
+        if (unmounted || sending.value || !visible.value || images.value.length >= maxFeedbackImages) {
+          URL.revokeObjectURL(prepared.previewUrl);
+          break;
+        }
+        images.value = [...images.value, prepared];
+        added += 1;
+      } catch (err) {
+        if (!unmounted) ElMessage.error(err instanceof Error ? err.message : "读取图片失败");
+      }
+    }
+    return added > 0;
+  });
+  imageAppendQueue = task.then(() => {}, () => {});
+  return task.finally(() => {
+    pendingImageOps = Math.max(0, pendingImageOps - 1);
+    if (pendingImageOps === 0) processingImages.value = false;
+  });
+}
+
+function onSelectImageFiles(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []).filter(file => file.type.startsWith("image/"));
+  input.value = "";
+  if (files.length) void appendImageBlobs(files);
+}
+
+function extractClipboardImages(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const collected: File[] = [];
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) collected.push(file);
+    }
+  }
+  if (!collected.length) {
+    for (const file of Array.from(data.files ?? [])) {
+      if (file.type.startsWith("image/")) collected.push(file);
+    }
+  }
+  return collected;
+}
+
+async function readNativeClipboardImages(): Promise<Blob[]> {
+  try {
+    const files = (await readClipboardFiles()).filter(file => file.type.startsWith("image/"));
+    if (files.length) return files;
+  } catch {
+    // 继续尝试读取剪贴板位图
+  }
+  const imageBlob = await readClipboardImage();
+  return imageBlob ? [imageBlob] : [];
+}
+
+async function pasteFromClipboard() {
+  if (sending.value || processingImages.value) return;
+  try {
+    const blobs = await readNativeClipboardImages();
+    if (!blobs.length) {
+      ElMessage.info("剪贴板里没有图片");
+      return;
+    }
+    await appendImageBlobs(blobs);
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : "读取剪贴板图片失败，请直接使用快捷键粘贴");
+  }
+}
+
+function onWindowPaste(event: ClipboardEvent) {
+  if (!visible.value || sending.value) return;
+  const directFiles = extractClipboardImages(event.clipboardData);
+  if (directFiles.length) {
+    event.preventDefault();
+    event.stopPropagation();
+    void appendImageBlobs(directFiles);
+    return;
+  }
+  const plainText = event.clipboardData?.getData("text/plain") ?? "";
+  if (!plainText) {
+    void readNativeClipboardImages()
+      .then(blobs => { if (blobs.length) void appendImageBlobs(blobs); })
+      .catch(() => {});
+  }
+}
+
+function hasDraggedFiles(event: DragEvent): boolean {
+  return Boolean(event.dataTransfer?.types.includes("Files"));
+}
+
+function onDragEnter(event: DragEvent) {
+  if (!hasDraggedFiles(event) || sending.value) return;
+  dragDepth += 1;
+  draggingImages.value = true;
+}
+
+function onDragOver(event: DragEvent) {
+  if (!hasDraggedFiles(event) || sending.value) return;
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  draggingImages.value = true;
+}
+
+function onDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) draggingImages.value = false;
+}
+
+function onDropImages(event: DragEvent) {
+  dragDepth = 0;
+  draggingImages.value = false;
+  if (sending.value) return;
+  const files = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
+  if (files.length) void appendImageBlobs(files);
+}
+
+function handleDialogClosed() {
+  revokeAllImages();
+  closeFeedback();
+}
+
+onMounted(() => {
+  window.addEventListener("paste", onWindowPaste, true);
+});
+
+onBeforeUnmount(() => {
+  unmounted = true;
+  window.removeEventListener("paste", onWindowPaste, true);
+  revokeAllImages();
 });
 
 async function submit() {
-  if (sending.value || !description.value.trim()) return;
+  if (sending.value || processingImages.value || !description.value.trim()) return;
   sending.value = true;
   failure.value = "";
   const report = preview.value ?? build();
@@ -116,6 +363,12 @@ async function submit() {
 </script>
 
 <style scoped lang="scss">
+.isDraggingImages {
+  border-radius: var(--uiRadiusMd);
+  outline: 2px dashed var(--uiBrand);
+  outline-offset: 6px;
+}
+
 .attachedError {
   display: flex;
   align-items: center;
@@ -127,6 +380,86 @@ async function submit() {
 
   > svg { flex-shrink: 0; color: var(--uiDangerIcon); }
   > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+.feedbackImageRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+  width: 100%;
+
+  .feedbackImageItem {
+    position: relative;
+    width: 64px;
+    height: 64px;
+    border-radius: var(--uiRadiusSm);
+    overflow: hidden;
+    background: var(--uiFillSubtle);
+
+    .feedbackImageThumb {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: zoom-in;
+    }
+
+    .removeImageBtn {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiScrimStrong);
+      color: var(--uiTextOnBrand);
+      cursor: pointer;
+      transition: transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover:not(:disabled),
+      &:focus-visible {
+        outline: none;
+        transform: scale(1.08);
+      }
+    }
+  }
+
+  .imageActionBtn {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 76px;
+    height: 64px;
+    padding: 0 var(--uiSpace12);
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillDefault);
+    color: var(--uiTextSecondary);
+    font: inherit;
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover:not(:disabled),
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
 }
 
 .preview {

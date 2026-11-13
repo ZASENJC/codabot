@@ -8,11 +8,29 @@ import { retryPending, problemTitle, syncReport } from "./github";
 import { reserveDaily } from "./limits";
 import { beijingDay, fingerprintOf, InvalidReport, parseReport } from "./report";
 
-const maxBodyBytes = 64 * 1024;
+const maxBodyBytes = 3 * 1024 * 1024;
 const retentionDays = 180;
 const dayMs = 86_400_000;
+const allowedImageMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const imagePathPattern = /^\/images\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([A-Za-z0-9_-]{24,64})$/i;
 
 const corsHeaders = { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+
+function randomImageToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function timingSafeStringMatch(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return diff === 0;
+}
 
 function respond(status: number, extra: Record<string, string> = {}): Response {
   return new Response(null, { status, headers: { ...corsHeaders, ...extra } });
@@ -69,24 +87,67 @@ async function handleReport(request: Request, env: Env, ctx: ExecutionContext): 
     id, now, fingerprint, report.description, report.steps, report.appVersion, report.client, report.platform, report.browser,
     report.language, report.route, report.error && JSON.stringify(report.error), JSON.stringify(report.logs),
   ));
+  for (const image of report.images) {
+    statements.push(env.DB.prepare(
+      `INSERT INTO reportImages (id, reportId, token, receivedAt, mimeType, width, height, data)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+    ).bind(
+      crypto.randomUUID(), id, randomImageToken(), now, image.mimeType, image.width, image.height, image.bytes.buffer,
+    ));
+  }
   await env.DB.batch(statements);
   ctx.waitUntil(syncReport(env, id, now).catch(error => console.error("feedback sync failed", id, error)));
   return respond(204);
 }
 
+async function handleImage(pathname: string, env: Env): Promise<Response> {
+  const match = imagePathPattern.exec(pathname);
+  if (!match) return respond(404);
+  const [, id, token] = match;
+  const row = await env.DB.prepare(
+    "SELECT token, mimeType, data FROM reportImages WHERE id = ?1",
+  ).bind(id!.toLowerCase()).first<{ token: string; mimeType: string; data: ArrayBuffer | number[] }>();
+  if (!row || !timingSafeStringMatch(row.token, token!) || !allowedImageMimes.has(row.mimeType)) {
+    return respond(404);
+  }
+  const bytes = row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : new Uint8Array(row.data);
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      "Content-Type": row.mimeType,
+      "Content-Security-Policy": "default-src 'none'",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Cache-Control": "private, max-age=86400, immutable",
+    },
+  });
+}
+
 // 当天第一次运行时删除超过保留期的反馈与问题、7 天前的计数；当天已清理过则跳过。
 async function cleanupDaily(env: Env, now: number): Promise<void> {
   if (!(await reserveDaily(env.DB, "cleanup", now))) return;
+  const cutoff = now - retentionDays * dayMs;
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM reports WHERE receivedAt < ?1").bind(now - retentionDays * dayMs),
-    env.DB.prepare("DELETE FROM problems WHERE lastReceivedAt < ?1").bind(now - retentionDays * dayMs),
+    env.DB.prepare("DELETE FROM reportImages WHERE receivedAt < ?1").bind(cutoff),
+    env.DB.prepare("DELETE FROM reports WHERE receivedAt < ?1").bind(cutoff),
+    env.DB.prepare("DELETE FROM problems WHERE lastReceivedAt < ?1").bind(cutoff),
     env.DB.prepare("DELETE FROM dailyCounters WHERE day < ?1").bind(beijingDay(now - 7 * dayMs)),
   ]);
 }
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    if (new URL(request.url).pathname !== "/report") return respond(404);
+    const pathname = new URL(request.url).pathname;
+    if (pathname.startsWith("/images/")) {
+      if (request.method !== "GET" && request.method !== "HEAD") return respond(405, { Allow: "GET, HEAD" });
+      try {
+        return await handleImage(pathname, env);
+      } catch (error) {
+        console.error("feedback image read failed", error);
+        return respond(503);
+      }
+    }
+    if (pathname !== "/report") return respond(404);
     if (request.method === "OPTIONS") {
       return respond(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" });
     }
