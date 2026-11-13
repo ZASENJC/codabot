@@ -44,6 +44,7 @@
 - **离线自定义供应商**：仅桌面本机 `/api/desktop/providers/*` 可访问，配置密封存于 `data/offlineProviders/`，页面不返回明文 Key，修改 Base URL 时须重新提供或清空 Key；任务恢复严格绑定原 `customProviderId`，在线网关异常不静默切换到同名自定义供应商。
 - **工作台会话**：`webSession.ts` 的 Web Locks 串行、`revision` 广播与 `x-coda-user` 比对继续适用（不一致或写请求缺失返回 409 + `x-coda-identity: mismatch`，`GET /auth/me` 例外，该头只作拒绝条件）。普通 401 不清除 Cookie，只有显式退出才清除。
 - **权益、充值与管理员**：`coda` 租户用 SSO 整数积分账本，充值走 EZpay 或支付宝、微信支付、Stripe 官方接口（凭据整体密封、下单时快照进订单）；余额变更与只追加账本在同一事务内锁钱包完成，不允许负余额；各渠道通知先验签，再在同一事务内锁订单、校验 `pending -> paid`、核对收款方、唯一流水号与精确金额后入账。首个管理员只由 `CODA_SSO_BOOTSTRAP_ADMIN_EMAIL` 授予已验证邮箱的 `coda` 用户，且须启用 TOTP 后才能管理。`siteA`/`siteB` 只展示站点实时数据（`quota: null` 不是无限，`modelIds` 为空即无可用模型），管理与充值只跳转站点 `/console`、`/console/topup`，SSO 不为站点租户记账，站点账单由站点唯一负责。
+- **视频渠道适配器**：视频模型按精确模型 ID 逐个登记在 `packages/providers/src/compat/videoChannels/`（唯一登记点 `registrations`），不按模型名前缀或同步结果自动匹配，旧 ID 只增不删。定价同步收录了未登记的视频模型时由 SSO 后台弹窗提醒；登记按 [`docs/videoChannelRegistration.md`](docs/videoChannelRegistration.md) 的步骤与检查清单完成，分辨率与上游 `billing_usage_schema` 逐字一致，时长与素材规则以插件说明或实测为准，不猜测。
 - **状态码语义**：会话失效 401，积分不足 402，权限不足或跨租户操作 403，跨用户或跨租户访问资源 404，真实状态冲突 409，请求过频 429，上游响应无法解析 502，上游不可达 503。5xx 对外文案统一为「服务暂时不可用，请稍后再试」。
 - **SSO 前端**（详见 `docs/designSystem.md` 与 `docs/cloudSso.md` §11.1）：`apps/sso/web` 只用 Vue 3 与原生语义元素，不引入任何第三方 UI 组件库；与 `apps/desktop/web` 共用 `--ui*` 语义 token，组件样式不硬编码色值、圆角与阴影；交互控件具备 `:focus-visible`、禁用态、加载态 `aria-busy` 与无障碍标签。对话框、输入控件与移动端弹层的具体尺寸以设计规范为准。
 
