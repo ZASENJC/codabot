@@ -56,6 +56,19 @@ if (selected.includes("androidArm64")) {
     }
   }
 }
+// Windows 发布包必须签名：证书与口令经 ssh 标准输入交给 Windows 构建机，不写入远端文件。
+// 两项都编成单行 Base64（口令先转 UTF-8），远端按 UTF-8 解码，不受远端输入代码页与换行影响。
+let windowsSigningInput: string | undefined;
+if (selected.includes("windowsX64")) {
+  const pfxPath = process.env.CODA_WINDOWS_SIGNING_PFX?.trim();
+  const password = process.env.CODA_WINDOWS_SIGNING_PASSWORD ?? "";
+  if ((!pfxPath && !process.env.CODA_WINDOWS_SIGNING_PFX_BASE64?.trim()) || !password) {
+    throw new Error("缺少 Windows 签名配置（CODA_WINDOWS_SIGNING_PFX 或 CODA_WINDOWS_SIGNING_PFX_BASE64、CODA_WINDOWS_SIGNING_PASSWORD）。");
+  }
+  if (pfxPath && !existsSync(resolve(projectDir, pfxPath))) throw new Error(`找不到 CODA_WINDOWS_SIGNING_PFX 指定的证书：${resolve(projectDir, pfxPath)}`);
+  const pfxBase64 = process.env.CODA_WINDOWS_SIGNING_PFX_BASE64?.replace(/\s+/g, "") || readFileSync(resolve(projectDir, pfxPath!)).toString("base64");
+  windowsSigningInput = `${pfxBase64}\n${Buffer.from(password, "utf8").toString("base64")}\n`;
+}
 
 // 本机同一时间只跑一次自构建：两次并行会互相覆盖构建机上的检出与容器。锁放在各工作树共用的 Git 目录；
 // 持锁进程已不在时视为中断遗留，直接接管。
@@ -128,8 +141,11 @@ await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manif
 const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded/;
 // 远端构建要几十分钟且常长时间无输出：保活防止连接被判超时；异步执行，三台机器才能真正并行。
 const keepAlive = ["-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=20"];
-async function run(command: string[], label: string, capture = false) {
-  const child = Bun.spawn(command, { stdout: capture ? "pipe" : "inherit", stderr: "pipe" });
+async function run(command: string[], label: string, capture = false, input?: string) {
+  const child = Bun.spawn(command, {
+    ...(input === undefined ? {} : { stdin: new TextEncoder().encode(input) }),
+    stdout: capture ? "pipe" : "inherit", stderr: "pipe",
+  });
   const [stdout, stderr] = await Promise.all([
     child.stdout instanceof ReadableStream ? new Response(child.stdout).text() : "",
     new Response(child.stderr).text(),
@@ -139,7 +155,7 @@ async function run(command: string[], label: string, capture = false) {
   if (await child.exited !== 0) throw new Error(`${label} 执行失败（退出码 ${child.exitCode}）`);
   return stdout.trim();
 }
-const ssh = (host: string, command: string) => run(["ssh", ...keepAlive, host, command], host);
+const ssh = (host: string, command: string, input?: string) => run(["ssh", ...keepAlive, host, command], host, false, input);
 const scp = (...args: string[]) => run(["scp", "-q", ...keepAlive, ...args], "scp");
 
 // 构建开始前核对远端：连得上、Windows 构建机 的 bun 版本一致、剩余空间够；任何一台不满足，本机也不必开工。
@@ -190,6 +206,10 @@ async function buildWindows() {
   const envLines = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `$env:${key} = '${value.replace(/'/g, "''")}'`);
   const script = [
     "$ErrorActionPreference = 'Stop'",
+    // 签名证书与口令先从标准输入读进脚本变量，等 bun install 之后才放进环境变量，依赖的安装脚本读不到。
+    "$signingPfx = [Console]::In.ReadLine()",
+    "$signingPassword = [Console]::In.ReadLine()",
+    "if (-not $signingPfx -or -not $signingPassword) { throw '未收到 Windows 签名证书。' }",
     winPath,
     ...envLines,
     "function Run { param([string]$cmd, [string[]]$rest) & $cmd @rest; if ($LASTEXITCODE -ne 0) { throw \"$cmd $rest 失败（$LASTEXITCODE）\" } }",
@@ -207,7 +227,10 @@ async function buildWindows() {
     "if (Test-Path build\\desktop\\releases) { Remove-Item build\\desktop\\releases -Recurse -Force }",
     "Run bun @('install', '--frozen-lockfile')",
     "Run bun @('apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs', 'prepare')",
+    "$env:CODA_WINDOWS_SIGNING_PFX_BASE64 = $signingPfx",
+    "$env:CODA_WINDOWS_SIGNING_PASSWORD = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signingPassword))",
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
+    "Remove-Item Env:CODA_WINDOWS_SIGNING_PFX_BASE64, Env:CODA_WINDOWS_SIGNING_PASSWORD",
     `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', 'build\\desktop\\releases\\${version}')`,
   ].join("\r\n");
   const scriptPath = join(workDir, "winBuild.ps1");
@@ -215,7 +238,7 @@ async function buildWindows() {
   writeAtomicSync(scriptPath, `\uFEFF${script}\r\n`);
   await scp(bundle, `Windows 构建机:${winHome.replace(/\\/g, "/")}/coda.bundle`);
   await scp(scriptPath, `Windows 构建机:${winHome.replace(/\\/g, "/")}/codaBuild.ps1`);
-  await ssh("Windows 构建机", `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`);
+  await ssh("Windows 构建机", `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`, windowsSigningInput);
   const directory = join(releasesRoot, "windowsX64", version);
   mkdirSync(directory, { recursive: true });
   await scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/build/desktop/releases/${version}/*`, directory);

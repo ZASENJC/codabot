@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "@coda/
 import { file, write } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
 import desktopConfig from "../../../../electrobun.config";
+import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
 
 if (process.platform !== "win32" || process.arch !== "x64") {
   throw new Error("NSIS 打包需要 Windows x64 环境。");
@@ -38,6 +39,7 @@ const { default: prepareWebviewSdk } = await import("./webviewSdk");
 await prepareWebviewSdk(projectDir);
 await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /win32icon:${appIcon} /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:${webViewCore} /out:${join(webViewDir, "checkWebView2.exe")} ${join(installerDir, "checkWebView2.cs")}`;
 await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /win32icon:${appIcon} /out:${runningChecker} ${join(installerDir, "checkRunning.cs")}`;
+signWindowsFiles([join(webViewDir, "checkWebView2.exe"), runningChecker]);
 const quotePowerShell = (value: string) => `'${value.replaceAll("'", "''")}'`;
 // ACT: 每次打包刷新微软引导器，验签通过后才替换旧文件，避免长期沿用旧版组件。
 // ACT: 官方短链不可达时，可显式传入它当前重定向的微软 CDN 地址；不关闭 TLS 或复用旧缓存。
@@ -88,9 +90,16 @@ try {
   // ACT: NSIS 仅打包原始 tar，安装时释放应用并保留它作为增量更新基线。
   const archive = await file(join(artifactDir, manifest.artifact.file)).arrayBuffer();
   await write(tarFile, Bun.zstdDecompressSync(archive));
+  if (windowsSigningConfigured()) {
+    // 抽查更新包里的启动器：postBuild 钩子没签到应用目录时直接失败，不产出程序未签名的发布包。
+    const launcher = `${desktopConfig.app.name.replace(/\s+/g, "")}/bin/launcher.exe`;
+    await $`${join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")} -xf app.tar ${launcher}`.cwd(stagingDir);
+    assertWindowsSigned(join(stagingDir, launcher));
+  }
   await $`${makensis} /INPUTCHARSET UTF8 /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
     desktopConfig.app.version
   } /DappIdentifier=${desktopConfig.app.identifier} /DappTar=${tarFile} /DappHash=${manifest.hash} /DoutputFile=${outputFile} /DinitializeInstallScript=${initializeInstallScript} ${join(installerDir, "installer.nsi")}`;
+  signWindowsFiles([outputFile]);
   console.log(`NSIS 安装包：${outputFile}`);
 } finally {
   if (dirname(realpathSync(stagingDir)) !== realpathSync(nsisDir)) throw new Error("拒绝清理暂存目录以外的路径。");

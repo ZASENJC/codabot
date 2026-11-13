@@ -388,15 +388,15 @@ bun run typecheck
 bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本> [macArm64,androidArm64,windowsX64,linuxX64]
 ```
 
-凭据放在本机 `~/.<发布环境文件>`（权限 600，`export 名称=值` 或 `名称=值` 每行一项，路径写绝对路径），不要写在命令行里留进 shell 历史：`CODA_DESKTOP_UPDATE_PUBLIC_KEYS`、`CODA_UPDATE_SIGNING_KEY_FILE`、`CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY`、`CODA_ANDROID_KEYSTORE`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，可选 `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`。`bun --env-file` 读入后子进程（含 `publishRelease.ts`）一并继承。
+凭据放在本机 `~/.<发布环境文件>`（权限 600，`export 名称=值` 或 `名称=值` 每行一项，路径写绝对路径），不要写在命令行里留进 shell 历史：`CODA_DESKTOP_UPDATE_PUBLIC_KEYS`、`CODA_UPDATE_SIGNING_KEY_FILE`、`CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY`、`CODA_ANDROID_KEYSTORE`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`、`CODA_WINDOWS_SIGNING_PFX`、`CODA_WINDOWS_SIGNING_PASSWORD`，可选 `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`。`bun --env-file` 读入后子进程（含 `publishRelease.ts`）一并继承。
 
-脚本先核对本机 bun 版本并取得本机锁（Git 共用目录下的 `codaSelfBuild.lock`，各工作树共用，同一时间本机只跑一次自构建；持锁进程已退出时自动接管）；要发布时（未加 `--skipPublish`）先把发布配置查完：签名私钥与公钥匹配、R2 凭据、`gh` 登录与 `rclone`、HEAD 提交已推送到 GitHub。再确认标签指向 HEAD、所选平台所需的签名配置齐全（含 `androidArm64` 时在构建开始前即校验 `CODA_ANDROID_KEYSTORE` 或 `CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，缺失或指向仓库默认密钥时直接报错）、线上清单没有更高版本、两台远端连得上（Windows 构建机 的 bun 版本一致，Linux 构建机 的 Docker 可用）且剩余空间不少于 5 GB，再用 `git bundle` 把这个提交同步到两台远端的专用发布目录，三处并行构建（本机的 macOS 与 Android 依次进行）。远端的 `build/desktop/releases` 只作中转，每次开工前清空：
+脚本先核对本机 bun 版本并取得本机锁（Git 共用目录下的 `codaSelfBuild.lock`，各工作树共用，同一时间本机只跑一次自构建；持锁进程已退出时自动接管）；要发布时（未加 `--skipPublish`）先把发布配置查完：签名私钥与公钥匹配、R2 凭据、`gh` 登录与 `rclone`、HEAD 提交已推送到 GitHub。再确认标签指向 HEAD、所选平台所需的签名配置齐全（含 `androidArm64` 时在构建开始前即校验 `CODA_ANDROID_KEYSTORE` 或 `CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，缺失或指向仓库默认密钥时直接报错；含 `windowsX64` 时校验 `CODA_WINDOWS_SIGNING_PFX` 或 `CODA_WINDOWS_SIGNING_PFX_BASE64` 与 `CODA_WINDOWS_SIGNING_PASSWORD`，缺失即报错，见下文“Windows 代码签名”）、线上清单没有更高版本、两台远端连得上（Windows 构建机 的 bun 版本一致，Linux 构建机 的 Docker 可用）且剩余空间不少于 5 GB，再用 `git bundle` 把这个提交同步到两台远端的专用发布目录，三处并行构建（本机的 macOS 与 Android 依次进行）。远端的 `build/desktop/releases` 只作中转，每次开工前清空：
 
 | 平台 | 机器 | 做法 |
 | --- | --- | --- |
 | macOS ARM64 | 本机 | `bun run release:desktop <版本> --auto`（首次缺 macOS 安装器时自动准备），再启动检查 |
 | Android ARM64 | 本机 | `ANDROID_HOME` 默认 `/opt/homebrew/share/android-commandlinetools`，JDK 默认 Homebrew `openjdk@17`（可用 `JAVA_HOME_17` 覆盖）；`setup` 后以 `androidRelease=1` 使用私有发布密钥构建并校验 APK |
-| Windows x64 | `Windows 构建机`（`<Windows 发布目录>`） | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、取全局互斥量 `Global\codaSelfBuild`（被占用即停）、首次使用时 `git init`、检出该提交、`bun install --frozen-lockfile`、`electrobun prepare`、`release:desktop`、启动检查 |
+| Windows x64 | `Windows 构建机`（`<Windows 发布目录>`） | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、取全局互斥量 `Global\codaSelfBuild`（被占用即停）、首次使用时 `git init`、检出该提交、`bun install --frozen-lockfile`、`electrobun prepare`、`release:desktop`（带 Windows 签名）、启动检查。签名证书与口令经 ssh 标准输入传入脚本变量，不写入远端文件，`bun install` 之后才放进环境变量，`release:desktop` 结束即移除 |
 | Linux x64 | `Linux 构建机`（`<服务器路径>`） | 先 `flock` 锁住 `codaRelease.lock`，并确认没有遗留的 `coda-linux` / `coda-linux-smoke` 容器（有则停下，不强删）；首次使用时 `git init`，一次性容器 `oven/bun:<packageManager 版本>` 运行 [`linuxRelease.sh`](../apps/desktop/shell/scripts/linuxRelease.sh)（缓存卷 `coda-linux-nm`、`coda-linux-cargo`、`coda-linux-rustup` 保留），再在另一个干净容器 `coda-linux-smoke` 运行 `linuxSmoke.sh` |
 
 两台远端的发布目录只给自构建用：`<Windows 仓库目录>` 是 Windows 验证用仓库，`<服务器路径>` 是 Linux 构建机 上 SSO、网关与 Web 工作台的部署源码，自构建不再检出或清理它们。本机中断（Ctrl+C、断网）后远端构建可能仍在运行：Windows 断开 ssh 不会结束远端进程，Linux 容器也会继续。下一次自构建会在远端锁或遗留容器处停下；等它结束，或确认无人使用后 `ssh Linux 构建机 docker rm -f <容器名>`，再重新发布。
@@ -434,7 +434,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 **一次构建全部或部分平台**
 
-在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。`targets` 默认 `all`，也可填 `windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个（英文逗号分隔），例如只发 Windows 填 `windowsX64`。推送 `vX.Y.Z` 标签始终发布全部平台。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；仅构建 Windows 时仍可指定其他 `ref`。
+在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，选择要发布的可信分支，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。`targets` 默认 `all`，也可填 `windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个（英文逗号分隔），例如只发 Windows 填 `windowsX64`。推送 `vX.Y.Z` 标签始终发布全部平台。包含 ARM 的构建要求 `ref` 与触发工作流的分支或标签指向同一提交，不允许借此切换到其他提交；配置了 Windows 签名 Secret 时 Windows 构建同样要求同一提交，只有未配置签名时仅构建 Windows 才可指定其他 `ref`。
 
 **各平台更新互不影响**：同一主源目录里，每个平台只读写自己前缀的文件（`stable-win-x64-*`、`stable-macos-arm64-*` 等），补丁也只基于该平台上一次发布的清单生成。只发 Windows 时，Mac 用户的清单、签名和补丁链都不会变动，反之亦然。版本号全仓唯一且递增，建议每个版本号只发布一次：例如 `0.0.2-dev.1` 只发 Windows，`0.0.2-dev.2` 只发 Mac，`0.0.2-dev.3` 再发 Windows（Windows 补丁基于 `dev.1`，跳过的版本不影响补丁链）。工作流允许在**同一提交**上用同一版本号补发另一个平台，但会覆盖该 Release 的说明且不设为 latest，因此不作为常规做法；标签已指向其他提交时直接中止。
 
@@ -472,6 +472,27 @@ bun run sign:update --generate ~/codaUpdateSigning.pem
 ```
 
 命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到仓库 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名只在 `publishRelease.ts` 中执行：CI 只把私钥注入发布任务，不进入各平台构建任务；自构建链路的私钥只在本机，不传到 Windows 构建机 或 Linux 构建机；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
+
+**Windows 代码签名**
+
+Windows 安装包与程序另用 Authenticode 签名，和上面的更新签名互不相关：自动更新只认 Ed25519 更新签名，加签或更换证书都不影响已安装客户端的更新。
+
+- **证书**：当前是自签证书 `CN=codabot, O=codacode`（RSA 4096，有效期至 2036-11-10）。PFX 与公钥 `.cer` 只放在发布机本机，路径由 `CODA_WINDOWS_SIGNING_PFX` 指定，口令为 `CODA_WINDOWS_SIGNING_PASSWORD`。Windows 不信任自签证书：UAC 与 SmartScreen 仍显示“未知发布者”，codabot 只出现在文件属性的“数字签名”页，并提示证书链不受信任。
+- **签名范围**：Electrobun 组装好应用目录、尚未打更新包时，`postBuild` 钩子 [`windowsSigning.ts`](../apps/desktop/shell/scripts/windowsSigning.ts) 签其中全部 `.exe`、`.dll`、`.node`，更新包与安装后的程序都带签名；已有签名的文件保持原样。`bun.exe` 例外不签：Electrobun 给它嵌入图标后，原 Bun 签名表残留在段数据里，Windows 拒绝重新签名，与此前发布一样保持原样。`packageWindows.ts` 先抽查更新包里的 `launcher.exe` 已签名（钩子没有生效时 Electrobun 不会报错，这里直接失败），再签安装器内的 `checkWebView2.exe`、`checkRunning.exe` 与最终的 `Setup.exe`。NSIS 安装时生成的卸载程序不签名。
+- **未配置时**：本地构建与未配置 Secret 的 CI 照常生成未签名包；自构建发布含 `windowsX64` 时必须配置，缺失即在开工前报错。
+- **CI**：在仓库 Secrets 配置 `CODA_WINDOWS_SIGNING_PFX_BASE64`（PFX 的 Base64）与 `CODA_WINDOWS_SIGNING_PASSWORD` 后，Windows 构建自动签名。证书只注入构建 Windows 的那一步，且与 macOS 签名构建一样只使用触发工作流的提交。
+- **PFX 格式**：须为 Windows 兼容格式（3DES 加密、SHA1 校验并注明 CSP）。OpenSSL 3 起默认导出的 AES 格式在 Windows PowerShell 中导入后找不到密钥提供程序，签名会失败。可由现有 PFX 转换，证书与私钥不变：
+
+```sh
+umask 077
+openssl pkcs12 -in old.pfx -noenc -out pair.pem   # pair.pem 含明文私钥，转换后立即删除
+openssl pkcs12 -export -in pair.pem -name codabot -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 \
+  -CSP "Microsoft Enhanced RSA and AES Cryptographic Provider" -out ~/codaWindowsSigning.pfx
+rm pair.pem
+```
+
+- **私钥落点**：Windows 构建机 经 SSH 公钥登录，会话取不到用户的 DPAPI 主密钥，私钥写不进用户密钥库。签名时私钥临时导入计算机密钥库，签完即删除该密钥容器；签名进程被强制结束时，可能在 `C:\ProgramData\Microsoft\Crypto\RSA\MachineKeys` 留下密钥文件，按修改时间核对后删除。
+- **换正规证书**：OV、EV 证书的私钥只能放在硬件令牌或云端签名服务中，届时把 `windowsSigning.ts` 换成对应的签名工具，并加时间戳服务器。
 
 **推送到更新源**
 
