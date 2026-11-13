@@ -32,26 +32,71 @@
           <div v-if="mobileSheetOpen" class="mobileModelSplitOverlay" @click.self="closeMobileSheet">
             <section class="mobileModelSplitPanel" role="dialog" aria-modal="true" aria-label="选择模型与思考强度">
               <div class="mobileModelListPane" role="listbox" aria-label="模型列表">
-                <div v-if="!modelGroups.length" class="mobileModelEmpty">当前没有可用模型</div>
-                <div v-for="provider in modelGroups" :key="provider.id" class="mobileModelGroup">
-                  <div class="mobileModelGroupTitle">{{ provider.label }}</div>
+                <div v-if="modelChoices.length" class="mobileModelSearchBar">
+                  <icon-search :size="15" aria-hidden="true" />
+                  <input
+                    v-model="mobileSearchQuery"
+                    type="search"
+                    class="mobileModelSearchInput"
+                    placeholder="搜索模型…"
+                    aria-label="搜索模型"
+                    autocomplete="off"
+                    spellcheck="false" />
                   <button
-                    v-for="model in provider.models"
-                    :key="model.id"
+                    v-if="mobileSearchQuery"
+                    type="button"
+                    class="mobileModelClearBtn"
+                    aria-label="清空搜索"
+                    @click="mobileSearchQuery = ''">
+                    <icon-x :size="14" aria-hidden="true" />
+                  </button>
+                </div>
+                <div v-if="!modelGroups.length" class="mobileModelEmpty">当前没有可用模型</div>
+                <template v-else-if="isMobileSearching">
+                  <div v-if="!mobileRankedModels.length" class="mobileModelEmpty">没有匹配的模型</div>
+                  <button
+                    v-for="entry in mobileRankedModels"
+                    :key="entry.model.id"
                     type="button"
                     role="option"
                     class="mobileModelItem"
-                    :class="{ isSelected: readNodeModelId(selectedModel) === model.modelId }"
-                    :aria-selected="readNodeModelId(selectedModel) === model.modelId"
-                    @click="pickMobileModel(model)">
-                    <modelIcon :model="model.id" :size="16" />
-                    <span class="mobileModelItemName">{{ model.label }}</span>
-                    <span v-if="ratioLabels.get(model.modelId)" class="mobileModelRatio" :aria-label="ratioLabels.get(model.modelId)!.aria">
-                      <s v-if="ratioLabels.get(model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.original }}</s>
-                      <span :class="{ isDiscounted: ratioLabels.get(model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.current }}</span>
+                    :class="{ isSelected: readNodeModelId(selectedModel) === entry.model.modelId }"
+                    :aria-selected="readNodeModelId(selectedModel) === entry.model.modelId"
+                    @click="pickMobileModel(entry.model)">
+                    <modelIcon :model="entry.model.id" :size="16" />
+                    <span class="mobileModelItemName">
+                      <template v-for="(part, partIndex) in highlightModelText(entry.model.label, mobileSearchQuery)" :key="partIndex">
+                        <span :class="{ modelMatchMark: part.matched }">{{ part.text }}</span>
+                      </template>
+                    </span>
+                    <span v-if="showGroupHint" class="modelGroupHint">{{ entry.groupLabel }}</span>
+                    <span v-if="ratioLabels.get(entry.model.modelId)" class="mobileModelRatio" :aria-label="ratioLabels.get(entry.model.modelId)!.aria">
+                      <s v-if="ratioLabels.get(entry.model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(entry.model.modelId)!.original }}</s>
+                      <span :class="{ isDiscounted: ratioLabels.get(entry.model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(entry.model.modelId)!.current }}</span>
                     </span>
                   </button>
-                </div>
+                </template>
+                <template v-else>
+                  <div v-for="provider in modelGroups" :key="provider.id" class="mobileModelGroup">
+                    <div class="mobileModelGroupTitle">{{ provider.label }}</div>
+                    <button
+                      v-for="model in provider.models"
+                      :key="model.id"
+                      type="button"
+                      role="option"
+                      class="mobileModelItem"
+                      :class="{ isSelected: readNodeModelId(selectedModel) === model.modelId }"
+                      :aria-selected="readNodeModelId(selectedModel) === model.modelId"
+                      @click="pickMobileModel(model)">
+                      <modelIcon :model="model.id" :size="16" />
+                      <span class="mobileModelItemName">{{ model.label }}</span>
+                      <span v-if="ratioLabels.get(model.modelId)" class="mobileModelRatio" :aria-label="ratioLabels.get(model.modelId)!.aria">
+                        <s v-if="ratioLabels.get(model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.original }}</s>
+                        <span :class="{ isDiscounted: ratioLabels.get(model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.current }}</span>
+                      </span>
+                    </button>
+                  </div>
+                </template>
               </div>
               <aside class="mobileModelSidePane" aria-label="思考强度与上下文配置">
                 <modelDetails v-if="hoveredDetail" :detail="hoveredDetail" :limits="limits" @reasoning="pickReasoning" @limit="pickLimit" />
@@ -63,51 +108,88 @@
       </teleport>
     </template>
     <template v-else>
-      <el-select
-        ref="selectRef"
-        v-model="selectedModel"
-        class="modelSelectInput"
-        fitInputWidth
-        :disabled="disabled"
-        placeholder="选择模型"
-        aria-label="选择模型"
-        noDataText="当前站点没有可用模型"
-        placement="top-start"
-        :popperOptions="selectPopperOptions"
-        :popperClass="`codaModelSelectPopper ${popperId}`"
-        @change="handleModelChange"
-        @visibleChange="handleVisibleChange">
-        <template #prefix>
-          <modelIcon v-if="selectedModelChoice" :model="selectedModelChoice.modelId" :size="compact ? 16 : 15" />
-          <icon-sparkles v-else-if="compact" :size="16" aria-hidden="true" />
-        </template>
-        <template #label="{ label }">
-          <span class="modelSelectLabel">
-            <span ref="selectedTextRef" class="modelScrollText">{{ label }}</span>
-          </span>
-        </template>
-        <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
-          <el-option
-            v-for="model in provider.models"
-            :key="model.id"
-            :label="model.label"
-            :value="model.id">
-            <div
-              class="modelOptionRow"
-              @mouseenter="showDetail(model, $event)"
-              @mouseleave="scheduleHideDetail">
-              <modelIcon :model="model.id" :size="16" />
-              <span class="modelOptionName">
-                <span class="modelScrollText">{{ model.label }}</span>
-              </span>
-              <span v-if="ratioLabels.get(model.modelId)" class="modelGroupRatio" :aria-label="ratioLabels.get(model.modelId)!.aria">
-                <s v-if="ratioLabels.get(model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.original }}</s>
-                <span :class="{ isDiscounted: ratioLabels.get(model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.current }}</span>
-              </span>
-            </div>
-          </el-option>
-        </el-option-group>
-      </el-select>
+      <div class="modelSelectHost" @keydown.capture="handleSelectKeydown">
+        <el-select
+          ref="selectRef"
+          v-model="selectedModel"
+          class="modelSelectInput"
+          filterable
+          defaultFirstOption
+          :filterMethod="handleFilter"
+          fitInputWidth
+          :disabled="disabled"
+          :placeholder="modelOpen ? '搜索模型…' : '选择模型'"
+          aria-label="选择模型"
+          :noDataText="isSearching ? '没有匹配的模型' : '当前站点没有可用模型'"
+          noMatchText="没有匹配的模型"
+          placement="top-start"
+          :popperOptions="selectPopperOptions"
+          :popperClass="`codaModelSelectPopper ${popperId}`"
+          @change="handleModelChange"
+          @visibleChange="handleVisibleChange">
+          <template #prefix>
+            <modelIcon v-if="isSearching && topRankedModel" :model="topRankedModel.model.id" :size="compact ? 16 : 15" />
+            <icon-search v-else-if="modelOpen" :size="compact ? 16 : 15" aria-hidden="true" />
+            <modelIcon v-else-if="selectedModelChoice" :model="selectedModelChoice.modelId" :size="compact ? 16 : 15" />
+            <icon-sparkles v-else-if="compact" :size="16" aria-hidden="true" />
+          </template>
+          <template #label="{ label }">
+            <span class="modelSelectLabel">
+              <span v-if="modelOpen">{{ "搜索模型…" }}</span>
+              <span v-else ref="selectedTextRef" class="modelScrollText">{{ label }}</span>
+            </span>
+          </template>
+          <template v-if="isSearching">
+            <el-option
+              v-for="entry in rankedModels"
+              :key="entry.model.id"
+              :label="entry.model.label"
+              :value="entry.model.id">
+              <div
+                class="modelOptionRow"
+                @mouseenter="showDetail(entry.model, $event)"
+                @mouseleave="scheduleHideDetail">
+                <modelIcon :model="entry.model.id" :size="16" />
+                <span class="modelOptionName">
+                  <span class="modelScrollText">
+                    <template v-for="(part, partIndex) in highlightModelText(entry.model.label, searchQuery)" :key="partIndex">
+                      <span :class="{ modelMatchMark: part.matched }">{{ part.text }}</span>
+                    </template>
+                  </span>
+                </span>
+                <span v-if="showGroupHint" class="modelGroupHint">{{ entry.groupLabel }}</span>
+                <span v-if="ratioLabels.get(entry.model.modelId)" class="modelGroupRatio" :aria-label="ratioLabels.get(entry.model.modelId)!.aria">
+                  <s v-if="ratioLabels.get(entry.model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(entry.model.modelId)!.original }}</s>
+                  <span :class="{ isDiscounted: ratioLabels.get(entry.model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(entry.model.modelId)!.current }}</span>
+                </span>
+              </div>
+            </el-option>
+          </template>
+          <template v-else>
+            <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+              <el-option
+                v-for="model in provider.models"
+                :key="model.id"
+                :label="model.label"
+                :value="model.id">
+                <div
+                  class="modelOptionRow"
+                  @mouseenter="showDetail(model, $event)"
+                  @mouseleave="scheduleHideDetail">
+                  <modelIcon :model="model.id" :size="16" />
+                  <span class="modelOptionName">
+                    <span class="modelScrollText">{{ model.label }}</span>
+                  </span>
+                  <span v-if="ratioLabels.get(model.modelId)" class="modelGroupRatio" :aria-label="ratioLabels.get(model.modelId)!.aria">
+                    <s v-if="ratioLabels.get(model.modelId)!.original" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.original }}</s>
+                    <span :class="{ isDiscounted: ratioLabels.get(model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.current }}</span>
+                  </span>
+                </div>
+              </el-option>
+            </el-option-group>
+          </template>
+        </el-select>
+      </div>
       <!-- 思考强度只在侧边详情卡里调，输入框上不单独放选择框。 -->
       <!-- 侧边详情挂在下拉弹层内，点档位、拖滑动条都算弹层内操作，下拉框不会收起。 -->
       <el-popover
@@ -140,11 +222,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import type { ElSelect } from "element-plus";
-import { IconChevronDown, IconSparkles } from "@tabler/icons-vue";
+import { IconChevronDown, IconSearch, IconSparkles, IconX } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import { aiModelGroups, ensureAiModelsLoaded, modelChoices, type ResolvedAiModel } from "@/stores/settings";
+import { filterAndRankModels, highlightModelText, suggestModelCompletion } from "@/lib/modelSearch";
 import { isMobile } from "@/lib/platform";
 import modelDetails from "./modelDetails.vue";
 
@@ -177,6 +260,14 @@ const detailPopperOptions = {
 const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "极致" };
 const reasoningHint = "思考越深，回答前想得越久，速度更慢、用量更多；默认按模型自身设置。";
 const modelGroups = aiModelGroups;
+const searchQuery = ref("");
+const mobileSearchQuery = ref("");
+const isSearching = computed(() => Boolean(searchQuery.value.trim()));
+const isMobileSearching = computed(() => Boolean(mobileSearchQuery.value.trim()));
+const rankedModels = computed(() => filterAndRankModels(modelGroups.value, searchQuery.value));
+const mobileRankedModels = computed(() => filterAndRankModels(modelGroups.value, mobileSearchQuery.value));
+const topRankedModel = computed(() => rankedModels.value[0]);
+const showGroupHint = computed(() => modelGroups.value.length > 1);
 const selectedModelChoice = computed(() => modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)));
 const displayModelId = computed(() => selectedModelChoice.value?.modelId || readNodeModelId(selectedModel.value));
 // 目录里给出档位（手动声明、上游或官方目录）用它，都没有时用通用档位。
@@ -396,11 +487,42 @@ function openMobileSheet() {
 
 function closeMobileSheet() {
   mobileSheetOpen.value = false;
+  mobileSearchQuery.value = "";
 }
 
 function pickMobileModel(model: ResolvedAiModel) {
   hoveredModel.value = model;
   selectHoveredModel();
+}
+
+function handleFilter(query: string) {
+  searchQuery.value = query;
+  if (hoveredModel.value && query.trim() && !rankedModels.value.some(entry => entry.model.modelId === hoveredModel.value?.modelId)) {
+    cancelHideDetail();
+    detailVisible.value = false;
+    hoveredModel.value = undefined;
+    activeRowEl.value = undefined;
+  }
+  void nextTick(() => {
+    selectRef.value?.tooltipRef?.updatePopper?.();
+    refreshOverflowAnimations();
+  });
+}
+
+function handleSelectKeydown(event: KeyboardEvent) {
+  if (modelOpen.value && event.key === "Escape" && searchQuery.value) {
+    handleFilter("");
+    return;
+  }
+  if (!modelOpen.value || event.key !== "Tab" || event.shiftKey || event.isComposing) return;
+  const completion = suggestModelCompletion(searchQuery.value, topRankedModel.value?.model);
+  if (!completion) return;
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  target.value = `${searchQuery.value}${completion}`;
+  target.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 function scheduleHideDetail() {
@@ -413,6 +535,7 @@ function scheduleHideDetail() {
 
 function handleModelChange(value: string) {
   displaced = undefined;
+  searchQuery.value = "";
   reasoningEffort.value = "";
   contextLimit.value = undefined;
   outputLimit.value = undefined;
@@ -431,6 +554,7 @@ async function releaseCompactFocus() {
 function handleVisibleChange(visible: boolean) {
   modelOpen.value = visible;
   if (!visible) {
+    searchQuery.value = "";
     void releaseCompactFocus();
     cancelHideDetail();
     detailVisible.value = false;
@@ -458,7 +582,7 @@ watch([selectedModelChoice, contextLimit, outputLimit], ([model, context, output
 }, { immediate: true, flush: "post" });
 watch(() => !props.active || props.disabled, close => {
   if (close) {
-    mobileSheetOpen.value = false;
+    closeMobileSheet();
     handleVisibleChange(false);
     selectRef.value?.blur();
   }
@@ -503,6 +627,13 @@ onBeforeUnmount(() => {
   min-width: 0;
   max-width: 100%;
 
+  .modelSelectHost {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    display: flex;
+  }
+
   .modelSelectInput {
     flex: 1;
     width: 100%;
@@ -528,18 +659,42 @@ onBeforeUnmount(() => {
 
     .el-select__prefix {
       flex-shrink: 0;
+      color: var(--uiTextSecondary);
     }
 
     .el-select__selection {
       flex: 1;
+      flex-wrap: nowrap;
       min-width: 0;
       overflow: hidden;
+      isolation: isolate;
+    }
+
+    .el-select__input-wrapper {
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      min-width: 0;
+
+      &.is-hidden {
+        position: absolute;
+        opacity: 0;
+        z-index: -1;
+      }
+    }
+
+    .el-select__input {
+      width: 100%;
+      min-width: 0;
+      color: var(--uiTextPrimary);
     }
 
     .el-select__selected-item.el-select__placeholder {
-      position: relative;
-      top: auto;
-      transform: none;
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 0;
       display: block;
       width: 100%;
       min-width: 0;
@@ -547,6 +702,11 @@ onBeforeUnmount(() => {
       overflow: hidden;
       text-overflow: clip;
       white-space: nowrap;
+      pointer-events: none;
+
+      &.is-transparent {
+        color: var(--uiTextTertiary);
+      }
 
       .modelSelectLabel {
         display: block;
@@ -687,6 +847,17 @@ onBeforeUnmount(() => {
         }
       }
 
+      .modelGroupHint {
+        flex-shrink: 0;
+        max-width: 76px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+      }
+
       .modelOptionName {
         flex: 1;
         min-width: 0;
@@ -705,6 +876,11 @@ onBeforeUnmount(() => {
       }
     }
   }
+}
+
+.modelMatchMark {
+  color: var(--uiBrandText);
+  font-weight: 600;
 }
 
 // 详情仍在选择弹层内，由 Popper 跟随模型行定位，并响应滚动、窗口与卡片尺寸变化。
@@ -841,6 +1017,74 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace6);
     overscroll-behavior: contain;
 
+    .mobileModelSearchBar {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-height: 36px;
+      margin-bottom: var(--uiSpace6);
+      padding: 0 var(--uiSpace12);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
+
+      &:focus-within {
+        background: var(--uiBgSurface);
+        box-shadow: var(--uiShadowNode);
+      }
+
+      > svg {
+        flex-shrink: 0;
+      }
+
+      .mobileModelSearchInput {
+        flex: 1;
+        min-width: 0;
+        height: 32px;
+        padding: 0;
+        border: 0;
+        outline: none;
+        background: transparent;
+        color: var(--uiTextPrimary);
+        font: inherit;
+        font-size: max(16px, var(--uiFontBodySm));
+        caret-color: var(--uiBrand);
+
+        &::placeholder {
+          color: var(--uiTextTertiary);
+        }
+
+        &::-webkit-search-cancel-button {
+          display: none;
+        }
+      }
+
+      .mobileModelClearBtn {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextTertiary);
+        cursor: pointer;
+
+        &:hover,
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+      }
+    }
+
     .mobileModelGroup {
       & + .mobileModelGroup {
         margin-top: var(--uiSpace8);
@@ -886,6 +1130,17 @@ onBeforeUnmount(() => {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .modelGroupHint {
+        flex-shrink: 0;
+        max-width: 68px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
       }
 
       .mobileModelRatio {
