@@ -82,7 +82,10 @@
         </div>
         <template v-if="accountState.signedIn">
           <div class="accountStatusBar">
-            <span class="accountBadge">{{ accountInitial }}</span>
+            <span class="accountBadge">
+              <img v-if="avatarUrl" class="accountBadgeImg" :src="avatarUrl" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
+              <template v-else>{{ accountInitial }}</template>
+            </span>
             <div class="accountSummary">
               <strong>{{ accountState.user?.displayName || accountState.user?.username || '已登录账号' }}</strong>
               <span>{{ accountState.user?.email || '账号接力仅限使用站点模型；若同时配置配对连接则默认优先走配对连接' }}</span>
@@ -234,6 +237,7 @@ import {
   type AccountDevicesResponse,
   type AccountRelayDevice,
 } from "@/lib/mobile";
+import { clearBrokenAccountAvatar, useAccountAvatar } from "@/lib/accountAvatar";
 import { hostCapabilities } from "@/lib/host";
 import { isDesktop, isMobile } from "@/lib/platform";
 
@@ -253,6 +257,7 @@ const savedPairedConnection = computed(() => mobileConnection.value.pairedConnec
 const loadingDevices = ref(false);
 const connectingDeviceId = ref("");
 const canOpenAccount = computed(() => hostCapabilities.desktopAccount);
+const avatarUrl = useAccountAvatar();
 const accountInitial = computed(() => [...(accountState.value.user?.displayName || accountState.value.user?.username || "C")][0]);
 const manualUrl = ref("");
 const manualCode = ref("");
@@ -665,10 +670,18 @@ onBeforeUnmount(() => {
           flex-shrink: 0;
           width: 36px;
           height: 36px;
+          overflow: hidden;
           border-radius: var(--uiRadiusFull);
           background: var(--uiBrandFill);
           color: var(--uiTextOnBrand);
           font-weight: 600;
+
+          .accountBadgeImg {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+          }
         }
 
         .accountSummary {

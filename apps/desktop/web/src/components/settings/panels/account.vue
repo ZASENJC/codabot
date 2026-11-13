@@ -1,5 +1,12 @@
 <template>
   <div class="accountPanel" :class="{ isMobilePanel: isMobile }" :aria-busy="!loaded && busy">
+    <input
+      ref="avatarFileInput"
+      type="file"
+      class="avatarFileInput"
+      accept="image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif"
+      @change="onAvatarFileChange"
+    />
     <div v-if="error" class="statusBanner errorBanner" role="alert">
       <span>{{ error }}</span>
     </div>
@@ -19,9 +26,24 @@
           <template v-if="user">
             <section class="mobileCard mobileProfileCard" aria-label="当前登录账号">
               <div class="mobileProfileHeader">
-                <span class="mobileAvatar" aria-hidden="true">
-                  {{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}
-                </span>
+                <button
+                  type="button"
+                  class="mobileAvatar"
+                  :disabled="busy || avatarSaving || !canManageAvatar"
+                  aria-label="更换自定义头像"
+                  @click="triggerAvatarUpload"
+                >
+                  <img
+                    v-if="customAvatarUrl"
+                    class="avatarImage"
+                    :src="customAvatarUrl"
+                    alt=""
+                    @error="clearBrokenAccountAvatar(customAvatarUrl)"
+                  />
+                  <span v-else aria-hidden="true">
+                    {{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}
+                  </span>
+                </button>
                 <div class="mobileProfileMeta">
                   <div class="mobileProfileNameRow">
                     <h2 class="mobileProfileName">{{ user.displayName || user.username }}</h2>
@@ -82,6 +104,24 @@
             </section>
 
             <div class="mobileActionStack">
+              <button
+                v-if="canManageAvatar"
+                type="button"
+                class="mobileSecondaryBtn"
+                :disabled="busy || avatarSaving"
+                @click="triggerAvatarUpload"
+              >
+                <span>{{ customAvatarUrl ? "更换自定义头像" : "上传自定义头像" }}</span>
+              </button>
+              <button
+                v-if="canManageAvatar && customAvatarUrl"
+                type="button"
+                class="mobileSecondaryBtn"
+                :disabled="busy || avatarSaving"
+                @click="handleResetAvatar"
+              >
+                <span>恢复默认头像</span>
+              </button>
               <button type="button" class="mobileSecondaryBtn" :disabled="busy" @click="switchAccount(actualTenant)">
                 <span>切换其他 {{ siteName(actualTenant) }}</span>
               </button>
@@ -177,7 +217,24 @@
           <div class="authContent">
             <section v-if="user" class="accountInfo">
               <div class="userIdentity">
-                <span class="userAvatar" aria-hidden="true">{{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}</span>
+                <button
+                  type="button"
+                  class="userAvatar"
+                  :class="{ isEditable: canManageAvatar }"
+                  :disabled="busy || avatarSaving || !canManageAvatar"
+                  :title="canManageAvatar ? '点击上传或更换自定义头像' : undefined"
+                  aria-label="上传或更换自定义头像"
+                  @click="triggerAvatarUpload"
+                >
+                  <img
+                    v-if="customAvatarUrl"
+                    class="avatarImage"
+                    :src="customAvatarUrl"
+                    alt=""
+                    @error="clearBrokenAccountAvatar(customAvatarUrl)"
+                  />
+                  <span v-else aria-hidden="true">{{ (user.displayName || user.username || "U").slice(0, 1).toUpperCase() }}</span>
+                </button>
                 <div class="userSummary">
                   <div class="userTitleRow">
                     <h3 class="userName">{{ user.displayName }}</h3>
@@ -187,6 +244,13 @@
                 </div>
               </div>
               <div class="accountActions">
+                <el-button v-if="canManageAvatar" :loading="avatarSaving" :disabled="busy" @click="triggerAvatarUpload">
+                  <icon-upload v-if="!avatarSaving" :size="16" aria-hidden="true" />
+                  <span>{{ customAvatarUrl ? "更换头像" : "上传头像" }}</span>
+                </el-button>
+                <el-button v-if="canManageAvatar && customAvatarUrl" text :disabled="busy || avatarSaving" @click="handleResetAvatar">
+                  <span>恢复默认头像</span>
+                </el-button>
                 <el-button text :disabled="busy" @click="load">
                   <icon-refresh :size="16" aria-hidden="true" />
                   <span>刷新状态</span>
@@ -336,10 +400,19 @@ import {
   IconLogout,
   IconRefresh,
   IconServerCog,
+  IconUpload,
 } from "@tabler/icons-vue";
 import { createIdentityClient, type IdentityUser } from "@coda/identity/client";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
+import {
+  clearBrokenAccountAvatar,
+  refreshAccountAvatar,
+  resetAccountAvatar,
+  uploadAccountAvatar,
+  useAccountAvatar,
+} from "@/lib/accountAvatar";
 import { accountCacheRevision, currentAccountScopeKey, markDesktopAccountInvalidated, peekDesktopAccount, selectSite, selectedSite, syncDesktopAccountSnapshot } from "@/lib/cloudClient";
+import { isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
 
 // offlineEntry：登录对话框里显示离线入口；设置中心的账号分类下方就是供应商，不再重复。
@@ -385,6 +458,48 @@ const busy = ref(false);
 const loaded = ref(false);
 const error = ref("");
 const notice = ref("");
+const avatarFileInput = ref<HTMLInputElement | null>(null);
+const avatarSaving = ref(false);
+const customAvatarUrl = useAccountAvatar();
+const canManageAvatar = computed(() => !isWeb && Boolean(user.value));
+
+function triggerAvatarUpload() {
+  if (busy.value || avatarSaving.value || !canManageAvatar.value) return;
+  avatarFileInput.value?.click();
+}
+
+async function onAvatarFileChange(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (input) input.value = "";
+  if (!file || busy.value || avatarSaving.value) return;
+  error.value = "";
+  notice.value = "";
+  avatarSaving.value = true;
+  try {
+    await uploadAccountAvatar(file);
+    if (!disposed) notice.value = "自定义头像已更新";
+  } catch (cause) {
+    if (!disposed) error.value = cause instanceof Error ? cause.message : "上传自定义头像失败";
+  } finally {
+    avatarSaving.value = false;
+  }
+}
+
+async function handleResetAvatar() {
+  if (busy.value || avatarSaving.value || !canManageAvatar.value) return;
+  error.value = "";
+  notice.value = "";
+  avatarSaving.value = true;
+  try {
+    await resetAccountAvatar();
+    if (!disposed) notice.value = "已恢复默认头像";
+  } catch (cause) {
+    if (!disposed) error.value = cause instanceof Error ? cause.message : "恢复默认头像失败";
+  } finally {
+    avatarSaving.value = false;
+  }
+}
 let disposed = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let retryPoll = false;
@@ -578,6 +693,7 @@ async function readStatus(current: number) {
 function load() {
   return perform(async current => {
     await readStatus(current);
+    void refreshAccountAvatar();
   });
 }
 
@@ -786,6 +902,18 @@ onBeforeUnmount(() => {
   gap: var(--uiSpace16);
   width: 100%;
   min-width: 0;
+
+  .avatarFileInput {
+    display: none;
+  }
+
+  .avatarImage {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+  }
 
   &.isMobilePanel {
     gap: var(--uiSpace20);
@@ -1044,11 +1172,19 @@ onBeforeUnmount(() => {
         flex-shrink: 0;
         width: 48px;
         height: 48px;
+        padding: 0;
+        border: 0;
+        overflow: hidden;
         border-radius: var(--uiRadiusFull);
         background: var(--uiBrandFill);
         color: #FFFFFF;
         font-size: var(--uiFontHeading);
         font-weight: 600;
+        cursor: pointer;
+
+        &:disabled {
+          cursor: default;
+        }
       }
 
       .mobileProfileMeta {
@@ -1282,12 +1418,28 @@ onBeforeUnmount(() => {
       flex-shrink: 0;
       width: 40px;
       aspect-ratio: 1;
+      padding: 0;
+      border: 0;
+      overflow: hidden;
       border-radius: var(--uiRadiusFull);
       background: var(--uiBrandTint);
       color: var(--uiBrandText);
       font-size: var(--uiFontTitle);
       font-weight: 600;
       line-height: var(--uiLineTitle);
+
+      &.isEditable:not(:disabled) {
+        cursor: pointer;
+        transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover {
+          opacity: 0.86;
+        }
+      }
+
+      &:disabled {
+        cursor: default;
+      }
     }
 
     .userSummary {
