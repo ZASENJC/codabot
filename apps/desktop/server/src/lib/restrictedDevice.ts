@@ -34,7 +34,7 @@ const botConfigPrefixes = [
   "/api/bot/avatar", "/api/bot/create", "/api/bot/dock", "/api/bot/folder", "/api/bot/intro", "/api/bot/persona",
   "/api/bot/remove", "/api/bot/timer", "/api/bot/workbenchResult", "/api/bot/workspace",
 ];
-const readonlyPaths = ["/api/desktop/account/status", "/api/desktop/account/me", "/api/desktop/account/entitlement", "/api/mobilelink/heartbeat"];
+const readonlyPaths = ["/api/desktop/account/status", "/api/desktop/account/me", "/api/desktop/account/entitlement", "/api/desktop/account/avatar", "/api/mobilelink/heartbeat"];
 const matchesPrefix = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 const avatarDenied = () => Object.assign(new Error("头像只能在电脑本机或登录同一账号的接力设备上更换"), { status: 403 });
 

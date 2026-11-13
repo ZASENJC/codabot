@@ -10,7 +10,10 @@
       <div class="settingsScroll" :class="{ isCovered: !!panel }" :inert="!!panel">
         <div v-if="hostCapabilities.desktopAccount" class="mobileGroup">
           <button type="button" class="mobileRow accountRow" @click="emit('openPanel', 'account')">
-            <span class="accountAvatar">{{ initial }}</span>
+            <span class="accountAvatar">
+              <img v-if="account.signedIn && avatarUrl" class="accountAvatarImg" :src="avatarUrl" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
+              <template v-else>{{ initial }}</template>
+            </span>
             <span class="rowText">
               <strong>{{ account.user?.displayName || account.user?.username || "登录账号（Coda / AITREEZ / 🍑Code）" }}</strong>
               <small v-if="account.user?.email">{{ account.user.email }}</small>
@@ -22,7 +25,10 @@
         </div>
         <div v-else class="mobileGroup">
           <button type="button" class="mobileRow accountRow" @click="emit('connect')">
-            <span class="accountAvatar">{{ initial }}</span>
+            <span class="accountAvatar">
+              <img v-if="account.signedIn && avatarUrl" class="accountAvatarImg" :src="avatarUrl" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
+              <template v-else>{{ initial }}</template>
+            </span>
             <span class="rowText">
               <strong>{{ account.user?.displayName || account.user?.username || "电脑端未登录账号" }}</strong>
               <small>{{ account.signedIn ? `${account.user?.email ? `${account.user.email} · ` : ""}已同步电脑端登录状态` : "当前使用所连接电脑的模型配置" }}</small>
@@ -92,6 +98,7 @@ import { parsePermissionMode, permissionModeLabels, permissionModes, type Permis
 import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
 import { openFeedback } from "@/lib/feedback";
 import { hostCapabilities } from "@/lib/host";
+import { clearBrokenAccountAvatar, useAccountAvatar } from "@/lib/accountAvatar";
 import { fetchAccountDevices, mobileConnection, type AccountRelayDevice } from "@/lib/mobile";
 import { mobileUpdate, mobileUpdateChecking, openMobileUpdate } from "@/lib/mobileUpdate";
 import { saveSettings, settings, uiSettings, updateUiSettings } from "@/stores/settings";
@@ -106,6 +113,7 @@ const titles: Record<string, string> = { account: "账号", providers: "模型�
 const themes = [{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "system", label: "跟随系统" }];
 const appVersion = String(import.meta.env.appVersion ?? "");
 const account = ref<DesktopAccount>({ enabled: true, signedIn: false });
+const avatarUrl = useAccountAvatar();
 const accountDevices = ref<AccountRelayDevice[]>([]);
 const quota = ref("");
 const failure = ref("");
@@ -216,6 +224,24 @@ onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-a
   }
   .accountRow { min-height: 88px; }
   .rowValue.hasUpdate { color: var(--uiBrand); font-weight: 500; }
-  .accountAvatar { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBrandFill); color: var(--uiTextOnBrand); font-size: var(--uiFontHeading); }
+  .accountAvatar {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    overflow: hidden;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrandFill);
+    color: var(--uiTextOnBrand);
+    font-size: var(--uiFontHeading);
+
+    .accountAvatarImg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+  }
 }
 </style>

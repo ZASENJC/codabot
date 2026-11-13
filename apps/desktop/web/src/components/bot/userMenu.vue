@@ -13,7 +13,8 @@
   <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="onMenuShow" @hide="flyout = []">
     <template #reference>
       <button type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel" aria-haspopup="true" :aria-expanded="open">
-        <span v-if="initial" aria-hidden="true">{{ initial }}</span>
+        <img v-if="showCustomAvatar" class="userAvatarImg" :src="avatarUrl!" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
+        <span v-else-if="initial" aria-hidden="true">{{ initial }}</span>
         <icon-user v-else :size="20" aria-hidden="true" />
       </button>
     </template>
@@ -142,10 +143,10 @@ import {
   hasDesktopUpdate,
   openDesktopUpdateDialog,
 } from "@/stores/desktopUpdate";
+import { clearBrokenAccountAvatar, useAccountAvatar } from "@/lib/accountAvatar";
 import { errorMessage } from "./botState";
 
-// Coda 与 Work 首页左下角、模式开关上方的用户按钮：首字显示当前账号，弹层从上到下是积分、互联、支持、反馈、设置、账号（接力中为断开接力）。
-// ACT: 账号资料没有头像字段，只显示名称首字；接口提供头像后在按钮里换成图片。
+// Coda 与 Work 首页左下角、模式开关上方的用户按钮：优先展示自定义头像，否则显示名称首字；弹层从上到下是积分、互联、支持、反馈、设置、账号（接力中为断开接力）。
 // coda：挂在 Coda 页上。Coda 页隐藏保留，两边的菜单不能同时响应全局命令。
 // externalSettings：工作台等宿主已经挂了 settings 实例时打开，本组件点击“设置”改为发 openSettings 事件，不渲染第二份设置。
 const { coda = false, externalSettings = false } = defineProps<{ coda?: boolean; externalSettings?: boolean }>();
@@ -173,6 +174,8 @@ const updateButtonTitle = computed(() =>
 );
 
 // 按钮与积分行都显示账号 ID 名称（username）；plan.name 在 NewAPI 站点是用户分组，不作为名称。
+const avatarUrl = useAccountAvatar();
+const showCustomAvatar = computed(() => account.value.signedIn && Boolean(avatarUrl.value));
 const userName = computed(() => account.value.user?.username || account.value.user?.displayName || "");
 const initial = computed(() => [...userName.value.trim()][0]?.toUpperCase() ?? "");
 const buttonLabel = computed(() => userName.value ? `用户：${userName.value}` : "用户");
@@ -363,10 +366,20 @@ onBeforeUnmount(() => {
   left: max(var(--uiSpace16), env(safe-area-inset-left));
   bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + 44px + var(--uiSpace8));
   z-index: 2;
+  padding: 0;
+  overflow: hidden;
   font: inherit;
   font-size: var(--uiFontTitle);
   font-weight: 600;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+  .userAvatarImg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+  }
 
   &:hover:not(:disabled),
   &:active:not(:disabled) {
