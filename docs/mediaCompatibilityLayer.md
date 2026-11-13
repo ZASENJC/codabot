@@ -21,7 +21,8 @@ Magpie 也能反过来把 Coda Bot 当作自己的 Agent（Magpie 插件 `@magpi
 
 | 能力 | 方法与路径 | 契约 |
 | --- | --- | --- |
-| 图片提交 | `POST /v1/images/generations` | `model`、`prompt`；可选 `size`、`ratio`；兼容数组或对象形 `data`、同条同时含 `url` 与 `b64_json`、单图拆分为 `url` 与 `b64_json` 两项、`revised_prompt` 附加项及 `data:image/*;base64,...` 内联地址，同时存在时优先使用 Base64 |
+| 图片提交（文生图） | `POST /v1/images/generations` | JSON 请求：`model`、`prompt`；可选 `n`、`size`、`quality`、`output_format`（本地按 `ratio` 核对像素尺寸后不向接口透传非标准 `ratio`）；兼容数组或对象形 `data`、同条同时含 `url` 与 `b64_json`、单图拆分为 `url` 与 `b64_json` 两项、`revised_prompt` 附加项及 `data:image/*;base64,...` 内联地址，同时存在时优先使用 Base64 |
+| 图片编辑（参考图/蒙版） | `POST /v1/images/edits` | `multipart/form-data` 请求：`model`、`prompt`；单张参考图用文件字段 `image`，多张参考图用 `image[]`（PNG/JPG/WebP 魔数校验并配对应文件扩展名），可选 PNG 蒙版 `mask`，以及可选 `n`、`size`、`quality`、`output_format`；响应解析与文生图一致 |
 | 视频提交 | `POST /v1/video/generations` | `requestId`、`model`、`prompt`；可选 `duration`（秒）、`resolution`、`aspectRatio`、首尾帧及参考素材、音频选项；返回 `taskId` 和状态 |
 | 视频查询 | `GET /v1/video/generations/:taskId` | 返回任务状态、可选进度和脱敏错误 |
 | 视频产物 | `GET /v1/video/generations/:taskId/artifacts` | 返回 `artifacts` 数组；每项含稳定标识、`type: "video"`、MIME，以及受控的 URL 或内联字节引用，可附封面、时长和尺寸 |
@@ -50,6 +51,7 @@ Magpie 也能反过来把 Coda Bot 当作自己的 Agent（Magpie 插件 `@magpi
 | Lyria 统一音乐：`/music/v1/tasks` 及其任务查询、`/artifacts` | 与统一音乐任务相同，按响应归一文本和音轨；模型和参数支持由站点能力声明决定。 |
 | Seed Audio：`POST /v1/tts/create`、`GET /v1/tts/getAudioStatus` | 映射文本、模型、音色与受支持的参考和时长；按实际协议查询任务并提取音频 URL 或字节。此路径为现有站点协议，不能泛称厂商官方原生端口。 |
 | OpenAI Speech：`POST /v1/audio/speech` | 映射 `model`、`input`、`voice` 和可选 `response_format`；按返回的音频字节和内容类型归一，通常为同步响应，无须虚构轮询。 |
+| OpenAI Images：`POST /v1/images/generations`、`POST /v1/images/edits` | 纯文生图发 JSON 至 `/v1/images/generations`；携带参考图或蒙版时解码为二进制并按真实魔数发 `multipart/form-data` 至 `/v1/images/edits`（单图 `image`、多图 `image[]`、蒙版 `mask`），避免多兆 Base64 JSON 在上游被截断返回 HTTP 400。 |
 
 上述查询、取消、上传及输入格式是否存在取决于具体 API 和站点版本。未支持的能力应显式拒绝，不自动切换其他厂商、站点或账户。状态、数据编码及错误字段应按明确版本的协议映射，不用猜测兜底。
 

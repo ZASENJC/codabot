@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { CompatAuthContext, CompatModelSpec, CompatSiteId, EndpointStyle, MediaInput, MediaVendorFamily, OfficialEndpointSpec, VideoRequest } from "./types";
+import type { CompatAuthContext, CompatModelSpec, CompatMultipartBody, CompatSiteId, EndpointStyle, MediaInput, MediaVendorFamily, OfficialEndpointSpec, VideoRequest } from "./types";
 import { findVideoChannelAdapter } from "./videoChannels";
 import type { reasoningLevelsSchema } from "./catalog";
 
@@ -10,7 +11,7 @@ export type UpstreamCompatCatalogEntry =
 export const fixedCanonicalPorts = {
   video: { submit: "/v1/video/generations", status: "/v1/video/generations/:taskId", artifacts: "/v1/video/generations/:taskId/artifacts", cancel: "/v1/video/generations/:taskId/cancel" },
   audio: { submit: "/v1/audio/generations", status: "/v1/audio/generations/:taskId", artifacts: "/v1/audio/generations/:taskId/artifacts", cancel: "/v1/audio/generations/:taskId/cancel" },
-  image: { submit: "/v1/images/generations" },
+  image: { submit: "/v1/images/generations", edit: "/v1/images/edits" },
 } as const;
 
 export const defaultSiteBaseUrls: Record<CompatSiteId, string> = { siteA: "https://aitreez.com", siteB: "https://site-b.aitreez.com" };
@@ -71,6 +72,7 @@ export const officialEndpointRegistry: Record<MediaVendorFamily, readonly Offici
   ],
   openaiImages: [
     { id: "openaiImagesOfficial", vendor: "openaiImages", mediaType: "image", style: "official", label: "OpenAI Images", submitMethod: "POST", submitPath: "/v1/images/generations" },
+    { id: "openaiImagesEditsOfficial", vendor: "openaiImages", mediaType: "image", style: "official", label: "OpenAI Image Edits", submitMethod: "POST", submitPath: "/v1/images/edits" },
   ],
 };
 
@@ -226,4 +228,48 @@ export function mediaInputToDataOrUrl(input: MediaInput, expectedType: "image" |
   if (!input.mimeType.startsWith(`${expectedType}/`)) invalid("参考素材类型无效");
   const data = input.type === "binary" ? Buffer.from(input.data).toString("base64") : input.data;
   return expectedType === "image" && data.startsWith("data:") ? data : `data:${input.mimeType};base64,${data}`;
+}
+
+function escapeMultipartToken(value: string): string {
+  return value.replace(/[\r\n"]/g, "");
+}
+
+export function isCompatMultipartBody(value: unknown): value is CompatMultipartBody {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    (value as CompatMultipartBody).kind === "multipart" &&
+    typeof (value as CompatMultipartBody).contentType === "string" &&
+    (value as CompatMultipartBody).bytes instanceof Uint8Array,
+  );
+}
+
+export function encodeCompatMultipart(
+  fields: readonly [string, string][],
+  files: readonly { name: string; filename: string; contentType: string; bytes: Uint8Array }[],
+): CompatMultipartBody {
+  const boundary = `----codaFormBoundary${randomUUID().replaceAll("-", "")}`;
+  const chunks: Buffer[] = [];
+  for (const [name, value] of fields) {
+    chunks.push(Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartToken(name)}"\r\n\r\n${value}\r\n`,
+      "utf8",
+    ));
+  }
+  for (const file of files) {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartToken(file.name)}"; filename="${escapeMultipartToken(file.filename)}"\r\nContent-Type: ${escapeMultipartToken(file.contentType)}\r\n\r\n`,
+        "utf8",
+      ),
+      Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength),
+      Buffer.from("\r\n", "utf8"),
+    );
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  return {
+    kind: "multipart",
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    bytes: Buffer.concat(chunks),
+  };
 }

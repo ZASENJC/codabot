@@ -166,7 +166,7 @@ type SiteEntitlement = {
 
 ### 5.3 当前模型调用边界
 
-图片生成由兼容层 `@coda/providers/compat` 调用 `POST /v1/images/generations`，只接受单张图片结果：支持标准单元素 `data` 数组、对象形 `data`、同一记录同时包含 `url` 与 `b64_json`、单张图片拆分为一条 `url` 记录和一条 `b64_json` 记录、附带仅含 `revised_prompt` 的记录，以及 `data:image/*;base64,...` 内联地址；同时存在 `b64_json` 与 `url` 时优先使用 Base64，保留媒体大小、格式及 URL 来源校验。若未返回图片内容，任务保留结果待确认，不自动重发。
+图片生成由兼容层 `@coda/providers/compat` 按是否携带参考图或蒙版分流：纯文生图调用 `POST /v1/images/generations`（JSON），携带参考图或蒙版时调用 `POST /v1/images/edits`（`multipart/form-data`，单张参考图为 `image`、多张为 `image[]`、蒙版为 `mask`，按文件魔数赋予 `.png`/`.jpg`/`.webp` 文件名，不透传非标准 `ratio` 字段）。网关对 `/v1/images/edits` 限制总请求体 50 MiB、单图 25 MiB、最多 16 张参考图，按每张素材 SHA-256 摘要参与幂等哈希，并默认补齐 `response_format=b64_json` 以避免上游返回未加白名单的临时外部图片地址。响应支持标准 `data` 数组、对象形 `data`、同一记录同时包含 `url` 与 `b64_json`、单张图片拆分为一条 `url` 记录和一条 `b64_json` 记录、附带仅含 `revised_prompt` 的记录，以及 `data:image/*;base64,...` 内联地址；同时存在 `b64_json` 与 `url` 时优先使用 Base64，保留媒体大小、格式及 URL 来源校验。若未返回图片内容，任务保留结果待确认，不自动重发。
 
 文本、媒体、音乐与 Agent 接入 5.1 的站点目录，新任务使用 5.2 的登录鉴权直连；历史伙伴音乐任务保留伙伴会话只查路径。`CODA_CLOUD_TEXT_ENABLED=1` 与 `CODA_CLOUD_GENERATION_ENABLED=1` 分别是显式启用开关（默认关闭），不再读取 `accountText`、旧文本 Origin/模型列表、`CODA_CLOUD_PROVIDERS` 或用户手工 Key。模型调用刷新宿主会话和权益；公开请求只接受工程/请求标识、纯 `modelId`、消息与声明输入。桌面客户端凭 SSO 登录取得的站点会话，在本机经 `@coda/providers/compat` 直连站点完成文本、媒体与音乐调用，鉴权和扣费由所属站点结算，不经 Web 转交。
 

@@ -4,7 +4,7 @@ import {
   assertCompatAudioRequest, assertCompatImageRequest, assertCompatMusicRequest, assertCompatVideoRequest,
   executeCompatAudio, executeCompatImage, executeCompatMusic, executeCompatVideo,
   recoverCompatAudio, recoverCompatMusic, recoverCompatVideo,
-  validateCompatMusicModelPair, resolveCompatBaseUrl, invalid, failure, safeReason,
+  validateCompatMusicModelPair, resolveCompatBaseUrl, isCompatMultipartBody, invalid, failure, safeReason,
 } from "../compat";
 import type { CompatAuthContext, CompatHttpTransport, MediaVendorFamily } from "../compat";
 
@@ -128,10 +128,16 @@ export function createNewApiMediaProvider({ origin, model, authorize, reportTask
       const requestUrl = auth.mode === "custom" && site.pathname !== "/"
         ? new URL(targetPath.replace(/^\/+/, ""), site)
         : new URL(targetPath, site);
+      const multipart = isCompatMultipartBody(body);
       response = partner ? await musicRequest!(path, queryOnly, body, idempotencyKey) : await fetchRequest(requestUrl, {
         method: method ?? (body === undefined ? "GET" : "POST"),
-        headers: { Accept: body === undefined && path.startsWith("/v1/videos/") ? "application/json" : "*/*", ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: requestSignal, redirect: "error",
+        headers: {
+          Accept: body === undefined && path.startsWith("/v1/videos/") ? "application/json" : "*/*",
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          ...(body === undefined ? {} : { "Content-Type": multipart ? body.contentType : "application/json" }),
+          ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+        },
+        ...(body === undefined ? {} : { body: multipart ? body.bytes : JSON.stringify(body) }), signal: requestSignal, redirect: "error",
       });
     } catch (cause) {
       if (signal?.aborted) throw signal.reason;

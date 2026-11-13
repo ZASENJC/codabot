@@ -30,7 +30,7 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
   const asyncMedia = createAsyncMedia(ctx, { ...auth, ...upstream, ...taskQuery });
   const { handleChatCompletions, handleResponses } = createText(ctx, { ...auth, ...upstream });
   const { handleEmbeddings } = createEmbeddings(ctx, { ...auth, ...upstream });
-  const { handleImageGenerations } = createImage(ctx, { ...auth, ...upstream });
+  const { handleImageGenerations, handleImageEdits } = createImage(ctx, { ...auth, ...upstream });
   const { handleAudioSpeech, handleSeedAudioCreate, handleSeedAudioStatus } = createAudio(ctx, { ...auth, ...upstream, ...asyncMedia });
   const { submitMusicTask, getMusicRequestStatus } = createMusic(ctx, { ...auth, ...upstream, ...taskQuery });
   const { getRequest, getDownloadPolicy } = createRequests(ctx, auth);
@@ -43,6 +43,7 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
     handleResponses,
     handleEmbeddings,
     handleImageGenerations,
+    handleImageEdits,
     handleAudioSpeech,
     handleSeedAudioCreate,
     handleSeedAudioStatus,
