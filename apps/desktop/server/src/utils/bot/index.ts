@@ -68,7 +68,7 @@ export type BotRunOptions = HarnessToolOptions & {
   modelId: string; thinkingLevel?: ThinkingLevel; contextWindow?: number; maxOutputTokens?: number;
   question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
   room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean; restricted?: boolean;
-  sessionFileOverride?: string; externalConnector?: boolean; qqGroup?: QqGroupIdentity; queryText?: string; sender?: BotSender;
+  sessionFileOverride?: string; activeSessionFile?: string; externalConnector?: boolean; qqGroup?: QqGroupIdentity; queryText?: string; sender?: BotSender;
 };
 
 function speakerOf(relay: BotRunOptions["relay"]) {
@@ -152,6 +152,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     return {
       systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona }, chatOnly: true }),
       tools: [],
+      enableLongTurnStatusReplies: true,
     };
   }
   const internal = [join(home, ".agent"), join(home, ".coda.json"), join(home, "bots.json")];
@@ -246,8 +247,27 @@ export async function createBotProfile(home: string, file: string, options: BotR
         contextWindow: relay.kind === "group" ? options.contextWindow : undefined,
         maxOutputTokens: relay.kind === "group" ? options.maxOutputTokens : undefined,
         question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal,
-        sessionFileOverride: undefined, qqGroup: undefined, queryText: undefined,
+        sessionFileOverride: undefined, activeSessionFile: undefined, qqGroup: undefined, queryText: undefined,
       }, onEvent),
+      onGroupMemberStatus: (member, statusEvent) => {
+        const targetSessionFile = options.activeSessionFile ?? options.sessionFileOverride ?? file;
+        const groupActive = getActiveAgentSession(join(home, ".agent", "sessions", targetSessionFile));
+        if (!groupActive || groupActive.ending) return;
+        const entryId = groupActive.history.appendCustomEntry("codaStatusReply", {
+          content: statusEvent.content,
+          speaker: member.name,
+          speakerFile: member.file,
+          timestamp: statusEvent.at,
+        });
+        groupActive.send({
+          type: "statusReply",
+          id: entryId,
+          content: statusEvent.content,
+          speaker: member.name,
+          speakerFile: member.file,
+          at: statusEvent.at,
+        });
+      },
       onPluginsChange: async (next, activeToolPlugins) => {
         boundPlugins = next;
         const expandTools = activeToolPlugins?.length
@@ -304,6 +324,8 @@ export async function createBotProfile(home: string, file: string, options: BotR
     systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
+    enableLongTurnStatusReplies: options.relay?.kind !== "timer",
+    persistLocalStatusReplies: !options.room,
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。
     onOwnerMessage: (content: string) => { if (content.trim()) intent.words.push(content); },
   };
@@ -326,6 +348,7 @@ async function createGuestProfile(home: string, file: string, options: BotRunOpt
       identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona },
     }),
     tools: [],
+    enableLongTurnStatusReplies: true,
     onCompaction: memoryEnabled && qqGroup
       ? summary => {
           extractQqGroupMemory(home, options.modelId, qqGroup, summary).catch(error => console.error("压缩时整理 QQ 群聊独立记忆失败", error));
@@ -349,6 +372,7 @@ async function createRestrictedProfile(home: string, file: string, options: BotR
     allowedSkills: () => new Set<string>(),
     systemPrompt: `${base}\n\n## 受限设备\n这一轮来自已配对或接力的受限设备，是主人的设备，但设备本身只能聊天：没有文件、终端、工作台、插件、外部 MCP、记忆或 QQ 能力，也不能修改电脑上的设置与授权。需要这些能力时，请主人在电脑本机页面上操作；不要声称已经执行过这些操作。`,
     tools: [],
+    enableLongTurnStatusReplies: true,
   };
 }
 

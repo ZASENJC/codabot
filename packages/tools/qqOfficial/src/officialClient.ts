@@ -373,7 +373,7 @@ interface GatewayPayload {
 export interface QqOfficialInboundEvent {
   item: OfficialMessageItem;
   trigger: AutoReplyTrigger;
-  sendReply: (text: string) => Promise<void>;
+  sendReply: (text: string, options?: { intermediate?: boolean }) => Promise<void>;
 }
 
 type InboundHandler = (event: QqOfficialInboundEvent) => void | Promise<void>;
@@ -1345,7 +1345,7 @@ export class OfficialBotConnectionManager {
           activeHandler({
             item: currentItem,
             trigger: currentTrigger,
-            sendReply: async (replyText: string) => {
+            sendReply: async (replyText: string, replyOptions?: { intermediate?: boolean }) => {
               const trimmed = replyText.trim();
               if (!trimmed || this.generation !== queuedGeneration || this.getEffectiveConfig().readOnly) return;
               // 若当前回合内模型已主动调用 sendMessage 成功向该会话发送过消息，则不再重复发送最终文本
@@ -1356,6 +1356,7 @@ export class OfficialBotConnectionManager {
                   targetId: currentItem.targetId,
                   text: trimmed,
                   replyToMessageId: currentItem.messageId,
+                  intermediate: replyOptions?.intermediate === true,
                 },
                 emptyFiles,
               );
@@ -1606,6 +1607,7 @@ export class OfficialBotConnectionManager {
       markdown?: boolean;
       replyToMessageId?: string;
       imageWorkspacePaths?: string[];
+      intermediate?: boolean;
     },
     files: ToolFiles,
     signal?: AbortSignal,
@@ -1717,7 +1719,9 @@ export class OfficialBotConnectionManager {
       }
       if (sent.id) messageIds.push(String(sent.id));
       recordOutboundSignature(chatKey, cleanText);
-      replyTurnStorage.getStore()?.sentChatKeys.add(chatKey);
+      if (!options.intermediate) {
+        replyTurnStorage.getStore()?.sentChatKeys.add(chatKey);
+      }
     }
 
     this.lastOutboundAtByChat.set(chatKey, Date.now());

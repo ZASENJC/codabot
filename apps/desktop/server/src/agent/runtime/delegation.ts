@@ -11,16 +11,42 @@ import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { translateError, translateMessage } from "@/lib/i18n";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 
-// 外部调用方（MCP、bot）等待一轮完成，取回会话文件与回复正文；事件另行转给 onEvent。
+// 外部调用方（MCP、bot）等待一轮完成，取回会话文件与最终回复正文（不含已被后续工具步骤取代的中间过渡文本）；事件另行转给 onEvent。
 export async function runAgentForReply(options: Parameters<typeof run>[0], onEvent?: (event: AgentEvent) => void) {
-  const blocks = new Map<string, string>();
+  const ordered: ({ kind: "text"; blockId: string; text: string } | { kind: "tool"; id: string })[] = [];
+  const emittedStepPrefixes = new Set<string>();
+  const emittedStatuses = new Set<string>();
   let sessionFile = options.sessionFile;
   await run(options, event => {
     if (event.type === "session") sessionFile = event.file;
-    if (event.type === "text") blocks.set(event.blockId, event.content ?? (blocks.get(event.blockId) ?? "") + (event.delta ?? ""));
+    if (event.type === "statusReply") {
+      emittedStatuses.add(event.content.trim());
+      if (event.stepBlockPrefix) emittedStepPrefixes.add(event.stepBlockPrefix);
+    }
+    if (event.type === "text") {
+      const existing = ordered.find((item): item is { kind: "text"; blockId: string; text: string } => item.kind === "text" && item.blockId === event.blockId);
+      const nextText = event.content ?? (existing?.text ?? "") + (event.delta ?? "");
+      if (existing) existing.text = nextText;
+      else ordered.push({ kind: "text", blockId: event.blockId, text: nextText });
+    } else if (event.type === "tool") {
+      if (!ordered.some(item => item.kind === "tool" && item.id === event.blockId)) {
+        ordered.push({ kind: "tool", id: event.blockId });
+      }
+    }
     onEvent?.(event);
   });
-  return { sessionFile, text: [...blocks.values()].join("\n") };
+  const isEmittedStep = (blockId: string) => [...emittedStepPrefixes].some(prefix => blockId.startsWith(prefix));
+  const lastToolIdx = ordered.findLastIndex(item => item.kind === "tool");
+  const afterLastTool = ordered
+    .slice(lastToolIdx + 1)
+    .filter((item): item is { kind: "text"; blockId: string; text: string } => item.kind === "text" && Boolean(item.text.trim()));
+  if (afterLastTool.length > 0) {
+    return { sessionFile, text: afterLastTool.map(item => item.text).join("\n") };
+  }
+  const lastText = ordered.findLast((item): item is { kind: "text"; blockId: string; text: string } =>
+    item.kind === "text" && Boolean(item.text.trim()) && !isEmittedStep(item.blockId) && !emittedStatuses.has(item.text.trim())
+  );
+  return { sessionFile, text: lastText?.text ?? "" };
 }
 
 export async function runDelegatedAgent(options: {

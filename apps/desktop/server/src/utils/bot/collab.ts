@@ -48,6 +48,8 @@ export type BotCollabOptions = {
   depth: number;
   // 让另一个 bot 回复一条转达消息，等它本轮完成后返回回复正文。
   runBot(file: string, relay: AgentRelay, signal: AbortSignal | undefined, onEvent: (event: AgentEvent) => void): Promise<{ text: string }>;
+  // 群聊成员回合超过 1 分钟未完成时，将成员产出的简短状态回复分开按条发入群聊主会话。
+  onGroupMemberStatus?(member: BotSummary, event: Extract<AgentEvent, { type: "statusReply" }>): void;
   // 更新当前 bot 的插件绑定后刷新本轮会话的工具与技能。
   onPluginsChange?(plugins: BotPlugins | undefined, activeToolPlugins?: readonly string[]): Promise<void>;
   // 更新当前 bot 的角色人设或名称后刷新本轮会话的系统提示词。
@@ -223,6 +225,9 @@ type ChatItem = { role: string; from?: string; at?: string; content: string };
 // 群聊里成员的回复在主持调用 messageBot 的结果里，读群聊时展开成成员消息，放在主持这一步的正文之前。
 // 结果不是 JSON（例如工具报错）时没有成员回复可展开，跳过即可。
 function chatItems(message: Awaited<ReturnType<typeof getAgentSession>>["messages"][number]): ChatItem[] {
+  if (message.memberSpeaker && message.content) {
+    return [{ role: "member", from: message.memberSpeaker.name, at: message.at, content: message.content }];
+  }
   const replies = message.role === "assistant" ? message.parts.flatMap(part => {
     if (part.type !== "tool" || part.tool.name !== botTools.message || part.tool.status !== "success" || !part.tool.result) return [];
     try {
@@ -323,6 +328,10 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         const reply = await options.runBot(bot.file, {
           kind: group ? "group" : "bot", name: self.name, file: self.file, content: args.message,
         }, signal, event => {
+          if (event.type === "statusReply") {
+            if (group) options.onGroupMemberStatus?.(bot, event);
+            return;
+          }
           if (event.type === "thinking") {
             const current = event.content ?? (thinkingBlocks.get(event.blockId) ?? "") + (event.delta ?? "");
             thinkingBlocks.set(event.blockId, current);

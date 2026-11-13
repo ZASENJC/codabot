@@ -1,6 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { basename } from "node:path";
 import { readFile, stat, unlink } from "@coda/file";
+import {
+  botStatusReplyThresholdMs,
+  buildFallbackStatusReply,
+  extractShortStatusReplies,
+} from "@coda/bot";
 import {
   createAgentSession,
   SessionManager,
@@ -45,6 +51,9 @@ export type AgentProfile = {
   onCompaction?: (summary: string) => void;
   // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
   buildProgressNote?: (steps: number, elapsedMs: number) => string | undefined;
+  // Coda 对话/群聊：回复超过 1 分钟仍未完整完成时，将除思考链以外的简短状态回复分开按条发送到对话中。
+  enableLongTurnStatusReplies?: boolean;
+  persistLocalStatusReplies?: boolean;
   isToolAllowed?: (tool: ToolDefinition) => boolean;
   allowedSkills?: () => ReadonlySet<string> | undefined;
   onBindReload?: (reload: (expandTools?: readonly string[]) => Promise<void>) => void;
@@ -442,6 +451,66 @@ export async function run(
     let messageIndex = 0;
     const toolBlocks = new Map<string, string>();
     const timing = { outputTokens: 0, decodeMs: 0 };
+
+    let overOneMinute = false;
+    let statusTimer: ReturnType<typeof setTimeout> | undefined;
+    const emittedStatusTexts = new Set<string>();
+    const recordedSourceIds = new Set<string>();
+    const queuedEarlyStatuses: { lines: string[]; sourceMessageId?: string; stepBlockPrefix: string }[] = [];
+    const currentStepTextBlocks = new Map<number, string>();
+    let currentStepStatusHandled = false;
+    let activeRunningToolName: string | undefined;
+
+    function markStatusSourceExtracted(sourceMessageId?: string) {
+      if (!sourceMessageId || recordedSourceIds.has(sourceMessageId) || profile?.persistLocalStatusReplies === false) return;
+      recordedSourceIds.add(sourceMessageId);
+      history.appendCustomEntry("codaStatusReplySource", { sourceMessageId });
+    }
+
+    function emitStatusLines(lines: readonly string[], sourceMessageId?: string, stepBlockPrefix?: string) {
+      if (active.ending || signal?.aborted) return;
+      markStatusSourceExtracted(sourceMessageId);
+      for (const line of lines) {
+        if (!line || emittedStatusTexts.has(line)) continue;
+        emittedStatusTexts.add(line);
+        const at = new Date().toISOString();
+        if (profile?.persistLocalStatusReplies !== false) {
+          sendUserMessage();
+          const entryId = history.appendCustomEntry("codaStatusReply", {
+            replyTo: userMessageId,
+            content: line,
+            ...(sourceMessageId ? { sourceMessageId } : {}),
+            timestamp: at,
+          });
+          send({ type: "statusReply", id: entryId, content: line, ...(stepBlockPrefix ? { stepBlockPrefix } : {}), at });
+        } else {
+          send({ type: "statusReply", id: randomUUID(), content: line, ...(stepBlockPrefix ? { stepBlockPrefix } : {}), at });
+        }
+      }
+    }
+
+    function flushOverOneMinuteStatuses() {
+      if (active.ending || signal?.aborted) return;
+      if (hasPendingAgentQuestion(active)) {
+        statusTimer = setTimeout(flushOverOneMinuteStatuses, 5_000);
+        return;
+      }
+      overOneMinute = true;
+      if (queuedEarlyStatuses.length > 0) {
+        for (const item of queuedEarlyStatuses.splice(0)) {
+          emitStatusLines(item.lines, item.sourceMessageId, item.stepBlockPrefix);
+        }
+        return;
+      }
+      if (emittedStatusTexts.size === 0) {
+        emitStatusLines([buildFallbackStatusReply(activeRunningToolName)]);
+      }
+    }
+
+    if (profile?.enableLongTurnStatusReplies) {
+      statusTimer = setTimeout(flushOverOneMinuteStatuses, botStatusReplyThresholdMs);
+    }
+
     session.subscribe((event) => {
       if (event.type === "compaction_start" || event.type === "compaction_end") {
         send({ type: "compaction", active: event.type === "compaction_start" });
@@ -456,6 +525,8 @@ export async function run(
         sendUserMessage();
         messageIndex++;
         firstTokenAt = undefined;
+        currentStepTextBlocks.clear();
+        currentStepStatusHandled = false;
       }
       if (event.type === "message_update") {
         const update = event.assistantMessageEvent;
@@ -466,6 +537,7 @@ export async function run(
           const blockId = `${messageIndex}:${update.contentIndex}`;
           if (update.type === "text_start" || update.type === "thinking_start") {
             const part = update.partial.content[update.contentIndex];
+            if (update.type === "text_start") currentStepTextBlocks.set(update.contentIndex, "");
             send({
               type: update.type === "text_start" ? "text" : "thinking",
               blockId,
@@ -473,9 +545,13 @@ export async function run(
             });
           }
           if (update.type === "text_delta" || update.type === "thinking_delta") {
+            if (update.type === "text_delta") {
+              currentStepTextBlocks.set(update.contentIndex, (currentStepTextBlocks.get(update.contentIndex) ?? "") + update.delta);
+            }
             send({ type: update.type === "text_delta" ? "text" : "thinking", blockId, delta: update.delta });
           }
           if (update.type === "text_end" || update.type === "thinking_end") {
+            if (update.type === "text_end") currentStepTextBlocks.set(update.contentIndex, update.content);
             send({ type: update.type === "text_end" ? "text" : "thinking", blockId, content: update.content, done: true });
           }
           if (update.type === "toolcall_start" || update.type === "toolcall_end") {
@@ -483,11 +559,21 @@ export async function run(
             if (part?.type === "toolCall") {
               toolBlocks.set(part.id, blockId);
               send({ type: "tool", blockId, tool: { id: part.id, name: part.name, args: part.arguments, status: "running" } });
+              if (profile?.enableLongTurnStatusReplies && overOneMinute && !currentStepStatusHandled) {
+                const rawStepText = [...currentStepTextBlocks.values()].join("\n");
+                const lines = extractShortStatusReplies(rawStepText);
+                if (lines.length) {
+                  currentStepStatusHandled = true;
+                  emitStatusLines(lines, undefined, `${messageIndex}:`);
+                }
+              }
             }
           }
         }
       }
       if (event.type === "tool_execution_start" || event.type === "tool_execution_end") {
+        if (event.type === "tool_execution_start") activeRunningToolName = event.toolName;
+        else if (activeRunningToolName === event.toolName) activeRunningToolName = undefined;
         const tool = { id: event.toolCallId, name: event.toolName };
         send({
           type: "tool",
@@ -506,6 +592,7 @@ export async function run(
         });
       }
       if (event.type === "message_end" && event.message.role === "assistant") {
+        const stepHasToolCall = event.message.content.some(part => part.type === "toolCall");
         event.message.content.forEach((part, index) => {
           const blockId = `${messageIndex}:${index}`;
           if (part.type === "text" || part.type === "thinking") {
@@ -515,6 +602,29 @@ export async function run(
             send({ type: "tool", blockId, tool: { id: part.id, name: part.name, args: part.arguments, status: "running" } });
           }
         });
+        if (profile?.enableLongTurnStatusReplies && stepHasToolCall) {
+          const stepRawText = event.message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
+          const lines = extractShortStatusReplies(stepRawText);
+          const alreadyEmittedInStep = currentStepStatusHandled;
+          const stepPrefix = `${messageIndex}:`;
+          currentStepStatusHandled = true;
+          if (lines.length) {
+            queueMicrotask(() => {
+              const savedEntry = history.getBranch().findLast(item => item.type === "message" && item.message.role === "assistant");
+              const sourceId = savedEntry?.id;
+              if (alreadyEmittedInStep) {
+                markStatusSourceExtracted(sourceId);
+                return;
+              }
+              if (overOneMinute) {
+                emitStatusLines(lines, sourceId, stepPrefix);
+              } else {
+                queuedEarlyStatuses.push({ lines, sourceMessageId: sourceId, stepBlockPrefix: stepPrefix });
+                if (queuedEarlyStatuses.length > 3) queuedEarlyStatuses.shift();
+              }
+            });
+          }
+        }
         if (firstTokenAt !== undefined && event.message.usage.output > 0) {
           const decodeMs = performance.now() - firstTokenAt;
           if (decodeMs > 0) {
@@ -581,6 +691,10 @@ export async function run(
       throw error;
     } finally {
       active.ending = true;
+      if (statusTimer !== undefined) {
+        clearTimeout(statusTimer);
+        statusTimer = undefined;
+      }
       signal?.removeEventListener("abort", abort);
       try {
         // ACT: 用户停止时 SDK 队列可能尚未投递；保留已确认接收的文字，重开子会话也不会丢失。
