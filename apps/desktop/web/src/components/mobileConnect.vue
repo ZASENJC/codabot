@@ -73,13 +73,12 @@
             <div class="deviceTitle">
               <icon-device-desktop :size="20" aria-hidden="true" />
               <strong>{{ savedPairedConnection.name }}</strong>
-              <el-tag size="small" :type="savedPairedConnection.requiresRepair ? 'warning' : 'success'">{{ savedPairedConnection.requiresRepair ? '需要重新配对' : savedPairedConnection.isPublic ? '公网配对' : '内网配对' }}</el-tag>
+              <el-tag size="small" type="success">{{ savedPairedConnection.isPublic ? '公网配对' : '内网配对' }}</el-tag>
             </div>
             <span class="deviceMeta" dir="ltr">{{ savedPairedConnection.url }} · 允许自定义模型 + 账号模型</span>
             <span v-if="savedPairedConnection.shortFingerprint" class="deviceMeta" dir="ltr">证书核对码：{{ savedPairedConnection.shortFingerprint }}</span>
-            <p v-if="savedPairedConnection.requiresRepair" class="deviceWarning">{{ savedPairedConnection.repairMessage || '旧版未加密连接已停用，请重新扫码或输入配对码连接。' }}</p>
           </div>
-          <el-button type="primary" size="default" :loading="submitting" :disabled="savedPairedConnection.requiresRepair" @click="reconnectSavedDirect">恢复配对</el-button>
+          <el-button type="primary" size="default" :loading="submitting" @click="reconnectSavedDirect">恢复配对</el-button>
         </div>
         <template v-if="accountState.signedIn">
           <div class="accountStatusBar">

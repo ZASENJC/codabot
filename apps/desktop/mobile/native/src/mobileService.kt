@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import java.io.BufferedReader
 import java.io.File
@@ -268,6 +269,12 @@ class mobileService : Service() {
         env["CODA_MOBILE_DATA_DIR"] = File(appContext.filesDir, "data").absolutePath
         env["CODA_MOBILE_NATIVE"] = "1"
         env["CODA_MOBILE_DEVICE_NAME"] = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+        val androidId = runCatching {
+          Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull()?.trim()
+        if (!androidId.isNullOrEmpty() && androidId != "9774d56d682e549c") {
+          env["CODA_DEVICE_UNIQUE_ID"] = "android:$androidId"
+        }
         env["TMPDIR"] = appContext.cacheDir.absolutePath
         env["HOME"] = appContext.filesDir.absolutePath
         env["SHELL"] = "/system/bin/sh"

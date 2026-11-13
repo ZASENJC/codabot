@@ -12,6 +12,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import * as desktopAccount from "@/utils/desktop/account";
+import { getUniqueDeviceId, isValidDeviceUuid } from "@/utils/mobileLink/deviceIdentity";
 import { ensureDeviceLanTls, isLanCertificateExpiringSoon } from "@/utils/mobileLink/lanTls";
 import { getKnownProjects, saveKnownProjects } from "@/utils/workspace/projects";
 import { errorFromCause } from "@/lib/responseFormat";
@@ -131,8 +132,9 @@ const connectedClients = new Map<string, RelayConnectedClient>();
 const clientOnlineWindowMs = 10 * 60_000;
 
 function recordConnectedClient(req: express.Request, channel: "lan" | "cloud") {
-  const clientId = (req.get("x-coda-client-id") ?? "").trim().slice(0, 64);
-  if (!clientId) return;
+  const rawClientId = (req.get("x-coda-client-id") ?? "").trim();
+  if (!isValidDeviceUuid(rawClientId)) return;
+  const clientId = rawClientId.toLowerCase();
   const clientName = decodeURIComponent(req.get("x-coda-client-name") ?? "").trim().slice(0, 100) || "Coda 客户端";
   const platform = (req.get("x-coda-client-platform") ?? "mobile").trim().slice(0, 32);
   const appVersion = (req.get("x-coda-app-version") ?? "").trim().slice(0, 64);
@@ -153,7 +155,9 @@ function recordConnectedClient(req: express.Request, channel: "lan" | "cloud") {
 function listConnectedClients(): RelayConnectedClient[] {
   const now = Date.now();
   for (const [key, item] of connectedClients) {
-    if (now - item.lastSeenAt > clientOnlineWindowMs) connectedClients.delete(key);
+    if (now - item.lastSeenAt > clientOnlineWindowMs) {
+      connectedClients.delete(key);
+    }
   }
   return [...connectedClients.values()].sort((left, right) => right.lastSeenAt - left.lastSeenAt);
 }
@@ -213,8 +217,9 @@ function syncDeviceMetadata(current?: State) {
 }
 
 export function getCloudRelayConfig(): CloudRelayConfig {
-  // 有账号登录态时默认开启接力，仅当用户显式关闭时记录 userDisabledRelay。
+  // 有账号登录态时默认开启接力，仅当用户显式关闭时记录 userDisabledRelay；设备 ID 固定使用本机唯一标识符并直接替换旧随机记录。
   const saved = conf.get("cloudRelay", {}) as Partial<CloudRelayConfig>;
+  const uniqueDeviceId = getUniqueDeviceId();
   const primaryDirectory = typeof saved.primaryDirectory === "string" ? saved.primaryDirectory.trim() : "";
   const primaryWorkspace = saved.primaryWorkspace === true || (saved.primaryWorkspace === undefined && Boolean(primaryDirectory));
   const userDisabledRelay = primaryWorkspace ? false : saved.userDisabledRelay === true;
@@ -227,11 +232,10 @@ export function getCloudRelayConfig(): CloudRelayConfig {
     userDisabledRelay,
     primaryWorkspace,
     primaryDirectory,
-    deviceId: typeof saved.deviceId === "string" && /^[0-9a-f-]{36}$/.test(saved.deviceId) ? saved.deviceId : "",
+    deviceId: uniqueDeviceId,
     lanPort,
   };
-  if (!config.deviceId) {
-    config.deviceId = crypto.randomUUID();
+  if (saved.deviceId !== uniqueDeviceId) {
     conf.set("cloudRelay", config);
   }
   return config;
@@ -832,6 +836,7 @@ async function connect(current: State, tenant: TenantId, userId: string): Promis
       );
       sendJson(link, {
         t: "register",
+        idScheme: 2,
         token,
         deviceId: config.deviceId,
         name: hostname().slice(0, 100) || "Coda Bot",
