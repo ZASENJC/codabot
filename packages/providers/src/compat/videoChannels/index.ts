@@ -2,6 +2,7 @@ import type { VideoRequest } from "../types";
 import { invalid } from "../endpoints";
 import { botcfAdapter } from "./botcf";
 import { flow2apiAdapter } from "./flow2api";
+import { video03Adapter } from "./video03";
 
 export type VideoChannelModel = {
   label: string;
@@ -31,6 +32,10 @@ const registrations = (): readonly { id: string; modelIds: string[]; adapter?: V
   {
     id: "video-botcf01", adapter: botcfAdapter, enabled: true,
     modelIds: ["seedance-cn-2.0-aitreez", "seedance-cn-2.0-fast-aitreez", "seedance-cn-2.0-mini-aitreez", "seedance-cn-2.5-aitreez", "seedance-intl-2.0-aitreez", "seedance-intl-2.0-fast-aitreez", "seedance-intl-2.0-mini-aitreez", "seedance-intl-2.5-aitreez", "minimax-h3-768p-aitreez"],
+  },
+  {
+    id: "video-03", adapter: video03Adapter, enabled: true,
+    modelIds: ["seedance-cn-2.0-03-aitreez", "seedance-cn-2.0-fast-03-aitreez", "seedance-cn-2.0-fast-gw-03-aitreez", "seedance-cn-2.0-gw-03-aitreez", "seedance-cn-2.0-mini-03-aitreez", "seedance-cn-2.5-03-aitreez", "seedance-cn-2.5-gw-03-aitreez", "seedance-cn-2.5-pro-03-aitreez", "minimax-h3-768p-03-aitreez", "minimax-h3-2k-03-aitreez", "minimax-h3-req-03-aitreez", "wan-3.0-pro-03-aitreez"],
   },
 ];
 

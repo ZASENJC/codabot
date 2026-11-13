@@ -44,7 +44,8 @@ SSO 后台通过 `GET /api/sso/admin/videoModels` 读取待登记清单，条件
 
 1. **取上游信息**：在 `/api/pricing` 中找到该模型，记下 `billing_usage_schema` 的 `resolution.enum`、`seconds` 或 `requests` 字段，以及 `billing_expr`。本机 DNS 可能被代理劫持，可以改用 `ssh Linux 构建机 'curl -s https://aitreez.com/api/pricing'`。可选时长、素材数量与请求格式不在公开字段里，以插件说明或实测为准，不猜测。
 2. **确定插件**：在 NewAPI 后台查看该模型所在渠道绑定的任务插件。
-   - 请求格式与现有适配器一致：放进该适配器（`flow2api.ts`：Veo、Omni；`botcf.ts`：Seedance、MiniMax H3）。
+   - 请求格式与现有适配器一致：放进该适配器（`flow2api.ts`：Veo、Omni；`botcf.ts`：Seedance、MiniMax H3；`video03.ts`：插件 `video-03` 的 Seedance、MiniMax H3、Wan）。
+   - 渠道绑定见生产库 `channels.setting` 的 `task_plugin_key`，插件源码见 `task_plugins` 中该 key 的启用版本（`source_hash` 与源码 SHA-256 一致）；只读查询，不取 `key` 列。
    - 请求格式不同：新建 `videoChannels/<插件标识>.ts`（小驼峰文件名），实现 `VideoChannelAdapter` 的 `assertRequest`、`buildPayload`、`assertUpstreamBody`。
 3. **写能力声明**：在适配器的 `models` 表加一项 `VideoChannelModel`，包括 `label`、`vendor`、`modes`、`durationResolutionMap`、`audio`。
    - 分辨率与上游 `resolution.enum` 逐字一致，包括大小写，如 `768P`、`2K`。插件不接受分辨率时写 `resolution: []`。
