@@ -15,15 +15,19 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 ### `POST /report`
 
-请求体是 JSON 文本，以 `text/plain` 发送（CORS 简单请求，没有预检），上限 64 KB。字段结构以 `src/report.ts` 的 `parseReport()` 为准，客户端在 `feedback.ts` 的 `buildFeedbackReport()` 里构造，两边同时改。
+请求体是 JSON 文本，以 `text/plain` 发送（CORS 简单请求，没有预检），文本与日志部分上限 64 KB，可选附最多 4 张图片（单张解码 ≤ 512 KB、总图 ≤ 2 MB，校验 PNG/JPEG/WebP/GIF 魔数，请求体总上限 3 MB）。字段结构以 `src/report.ts` 的 `parseReport()` 为准，客户端在 `feedback.ts` 的 `buildFeedbackReport()` 里构造，两边同时改。
 
 | 状态码 | 含义 |
 | --- | --- |
 | 204 | 已入库；GitHub 同步在后台进行，失败不影响响应 |
-| 400 | JSON 无法解析，或字段不符合 `schemaVersion: 1` 的结构（描述必填，1–4000 字） |
-| 413 | 请求体超过 64 KB |
+| 400 | JSON 无法解析，或字段不符合 `schemaVersion: 1` 的结构（描述必填，1–4000 字；图片格式或魔数不符） |
+| 413 | 请求体超过 3 MB（或文本部分超过 64 KB、图片超过上限） |
 | 429 | 同一出口 IP 每分钟超过 5 次，或当天（北京时间）已收满 500 条 |
 | 503 | D1 写入失败（详情只写入 Worker 日志） |
+
+### `GET /images/:id/:token`
+
+仅用于 GitHub issue / 评论正文内联展示反馈附图：每张图片入库时生成随机 UUID 与 24 字节不可枚举随机 `token`（`POST /report` 不返回该地址，防止外部滥用），响应带 `Content-Security-Policy: default-src 'none'` 与 `X-Content-Type-Options: nosniff`，满保留期（180 天）随报告一并清理。
 
 ## 防刷
 

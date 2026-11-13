@@ -34,8 +34,8 @@
         </button>
       </div>
       <div class="inputBar">
-        <el-select v-model="modelId" class="modelSelect" placeholder="选择模型" aria-label="模型" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型" :teleported="false">
-          <el-option v-for="model in modelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
+        <el-select v-model="modelId" class="modelSelect" filterable defaultFirstOption :filterMethod="onModelFilter" placeholder="搜索模型" aria-label="模型" :disabled="sending || !modelChoices.length" :noDataText="modelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :teleported="false" @keydown.esc.capture="modelQuery = ''" @visibleChange="onModelVisibleChange">
+          <el-option v-for="model in filteredModelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
         </el-select>
         <textarea
           ref="input"
@@ -64,6 +64,7 @@ import axios from "axios";
 import { ElMessage } from "element-plus";
 import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
 import { isMobile } from "@/lib/platform";
+import { filterAndRankModels } from "@/lib/modelSearch";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
 import botAvatar from "./botAvatar.vue";
 
@@ -92,6 +93,7 @@ const textModels = ref<TextModel[]>([]);
 const mediaModels = ref<MediaModel[]>([]);
 const mode = ref<Mode>("chat");
 const modelId = ref("");
+const modelQuery = ref("");
 const prompt = ref("");
 const loading = ref(false);
 const sending = ref(false);
@@ -110,6 +112,12 @@ const chatRunning = computed(() => mode.value === "chat" && items.value.some(ite
 const modelChoices = computed<TextModel[]>(() => mode.value === "chat" ? textModels.value
   : mediaModels.value.filter(model => mode.value === "music" ? model.protocol === "newApiMusicAsync" && model.music?.operations.includes("generate")
     : model.type === mode.value));
+const filteredModelChoices = computed<TextModel[]>(() => {
+  if (!modelQuery.value.trim()) return modelChoices.value;
+  return filterAndRankModels([{ id: "cloud", label: "", models: modelChoices.value }], modelQuery.value).map(entry => entry.model);
+});
+function onModelFilter(query: string) { modelQuery.value = query; }
+function onModelVisibleChange(visible: boolean) { if (!visible) modelQuery.value = ""; }
 watch(modelChoices, list => { if (!list.some(model => model.modelId === modelId.value)) modelId.value = list[0]?.modelId ?? ""; }, { immediate: true });
 
 function failure(cause: unknown, fallback: string) {

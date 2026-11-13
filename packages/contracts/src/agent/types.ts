@@ -44,6 +44,7 @@ export type AgentEvent =
   | { type: "error"; message: string }
   | { type: "session"; file: string }
   | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[] }
+  | { type: "statusReply"; id: string; content: string; stepBlockPrefix?: string; speaker?: string; speakerFile?: string; at: string }
   | { type: "subAgent"; agent: AgentSubAgent }
   | { type: "subAgentEvent"; file: string; event: AgentEvent }
   | { type: "report"; parentFile: string; file: string; name: string; content: string; id: string }

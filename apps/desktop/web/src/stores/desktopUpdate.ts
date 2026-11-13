@@ -1,8 +1,10 @@
 import axios from "axios";
+import { translate } from "@coda/i18n/vue";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { updateSnapshot } from "@coda/contracts/desktop";
 import { settings } from "@/stores/settings";
-import { isRemoteConnection } from "@/lib/platform";
+import { isDesktop, isRemoteConnection } from "@/lib/platform";
+import { getVersionStageLabel } from "@/lib/versionStage";
 
 export const desktopUpdateCustomUrl = computed(() => typeof settings.value.desktopUpdateCustomUrl === "string" ? settings.value.desktopUpdateCustomUrl : "");
 // 未选择时默认“自动选择”：主源不可用或校验失败时改用 GitHub 备源。
@@ -13,6 +15,7 @@ export const desktopUpdateSnapshot = shallowRef<updateSnapshot | null>(null);
 export const desktopUpdateAction = ref<"read" | "check" | "download" | "apply" | null>(null);
 export const desktopUpdateChecking = computed(() => desktopUpdateAction.value === "check");
 export const desktopUpdateError = ref("");
+export const desktopUpdateDialogVisible = ref(false);
 export const hasDesktopUpdate = computed(() => desktopUpdateSnapshot.value?.channel !== "dev"
   && !!(desktopUpdateSnapshot.value?.updateAvailable || desktopUpdateSnapshot.value?.updateReady));
 
@@ -103,14 +106,32 @@ export function checkDesktopUpdate(readFirst = false, silent = false) {
   return runDesktopUpdate("check", readFirst, silent);
 }
 
-export async function downloadAndApplyDesktopUpdate() {
-  if (desktopUpdateSnapshot.value?.manualUpdate || desktopUpdateSnapshot.value?.canUpdate === false) {
-    const url = desktopUpdateSnapshot.value.downloadUrl || "https://codabot.app/#download";
-    window.open(url, "_blank", "noopener,noreferrer");
+export async function triggerDesktopUpdateAction(nextAction: NonNullable<typeof desktopUpdateAction.value>) {
+  if (desktopUpdateAction.value) return;
+  desktopUpdateError.value = "";
+  if (!isDesktop) {
+    desktopUpdateError.value = "请在桌面客户端中检查更新。";
     return;
   }
-  if (!desktopUpdateSnapshot.value?.updateReady) await runDesktopUpdate("download");
-  if (desktopUpdateSnapshot.value?.updateReady) await runDesktopUpdate("apply");
+  try {
+    await runDesktopUpdate(nextAction);
+    const snapshot = desktopUpdateSnapshot.value;
+    if (snapshot?.channel === "dev") {
+      const stageLabel = translate(getVersionStageLabel(snapshot.version || import.meta.env.appVersion, snapshot.channel));
+      desktopUpdateError.value = `${translate("此源码开发构建不提供更新检查，请使用桌面安装包。")} · ${stageLabel}`;
+    }
+  } catch {
+    // 错误与交接状态由全局 Store 保留，关闭面板不取消更新观察。
+  }
+}
+
+export function openDesktopUpdateDialog(options?: { check?: boolean }) {
+  desktopUpdateDialogVisible.value = true;
+  const snapshot = desktopUpdateSnapshot.value;
+  if (desktopUpdateAction.value || snapshot?.updating || snapshot?.updateReady || snapshot?.installFailure) return;
+  if (options?.check || !snapshot) {
+    void triggerDesktopUpdateAction("check");
+  }
 }
 
 // ACT: 关窗只隐藏窗口不销毁页面；运行期间每 30 分钟及唤醒聚焦、联网恢复时静默复查，已下载待重启包或手动更新已发现新版时不再重查以免断网冲掉就绪状态。

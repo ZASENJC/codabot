@@ -58,6 +58,17 @@ export async function runDirectTalk({ home, group, member, content, modelId, sig
     let isError = false;
     try {
       const reply = await runMember({ kind: "group", name: group.name, file: group.file, content, direct: true }, AbortSignal.any([signal, controller.signal]), event => {
+        if (event.type === "statusReply") {
+          const entryId = history.appendCustomEntry("codaStatusReply", {
+            replyTo: messageId,
+            content: event.content,
+            speaker: member.name,
+            speakerFile: member.file,
+            timestamp: event.at,
+          });
+          send({ type: "statusReply", id: entryId, content: event.content, speaker: member.name, speakerFile: member.file, at: event.at });
+          return;
+        }
         if (event.type !== "tool" || event.tool.status !== "running" || !event.tool.name || event.tool.id === toolId) return;
         toolId = event.tool.id;
         publish({ status: "running", result: JSON.stringify({ ...details, status: event.tool.name }) });

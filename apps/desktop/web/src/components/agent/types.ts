@@ -17,6 +17,8 @@ export type AgentMessage = {
   mentions?: AgentMention[];
   parts?: AgentMessagePart[];
   streaming?: boolean;
+  statusReply?: boolean;
+  memberSpeaker?: { file: string; name: string };
   error?: string;
   cancelled?: boolean;
   report?: { file: string; name: string; kind?: "group" };

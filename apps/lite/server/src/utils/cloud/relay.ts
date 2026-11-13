@@ -55,6 +55,7 @@ const lanTlsSchema = z.object({
 // 旧中继使用 strictObject 会在认证前拒绝 primary/lanAddresses，必须随客户端协议同步部署。
 const registerSchema = z.object({
   t: z.literal("register"),
+  idScheme: z.number().int().optional(),
   token: tokenSchema,
   deviceId: z.uuid(),
   name: z.string().trim().min(1).max(100),
@@ -92,6 +93,7 @@ type Ticket = { r: "agent" | "enter" | "client"; u: string; d: string; s?: strin
 type Agent = { socket: WebSocket; userId: string; device?: Device; registering: boolean; authUntil: number; heardAt: number; jobs: Map<string, Job> };
 type Device = {
   id: string;
+  idScheme: number;
   userId: string;
   name: string;
   appVersion: string;
@@ -269,15 +271,29 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
     device.lastSeenAt = Date.now();
   }
 
+  function pruneLegacyUserDevices(userId: string) {
+    const owned = [...devices.values()].filter(item => item.userId === userId);
+    const hasUniqueIdDevice = owned.some(item => item.idScheme >= 2);
+    if (!hasUniqueIdDevice) return;
+    for (const item of owned) {
+      if (!item.agent && item.idScheme < 2) {
+        devices.delete(key(item.userId, item.id));
+      }
+    }
+  }
+
   async function register(agent: Agent, frame: z.infer<typeof registerSchema>) {
     const session = await identity.authenticateBearer(frame.token, { requireIntrospect: true });
-    let device = devices.get(key(session.userId, frame.deviceId));
+    const normalizedId = frame.deviceId.toLowerCase();
+    const scheme = frame.idScheme ?? 1;
+    let device = devices.get(key(session.userId, normalizedId));
     const demoted = demotedPrimaryDevices.get(session.userId);
-    const primaryReplaced = frame.primary === true && Boolean(demoted?.has(frame.deviceId));
-    if (primaryReplaced) demoted?.delete(frame.deviceId);
+    const primaryReplaced = frame.primary === true && Boolean(demoted?.has(normalizedId));
+    if (primaryReplaced) demoted?.delete(normalizedId);
     const primary = frame.primary === true && !primaryReplaced;
     const resolvedLan = resolveLanTls(frame) ?? { lanCertificate: "", lanAddresses: [] };
     if (!device) {
+      pruneLegacyUserDevices(session.userId);
       const owned = [...devices.values()].filter(item => item.userId === session.userId);
       if (owned.length >= maxDevicesPerUser) {
         const stale = owned.find(item => !item.agent);
@@ -285,7 +301,8 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
         devices.delete(key(stale.userId, stale.id));
       }
       device = {
-        id: frame.deviceId,
+        id: normalizedId,
+        idScheme: scheme,
         userId: session.userId,
         name: frame.name,
         appVersion: frame.appVersion,
@@ -298,10 +315,10 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
         lastSeenAt: Date.now(),
         waiters: new Map(),
       };
-      devices.set(key(session.userId, frame.deviceId), device);
+      devices.set(key(session.userId, normalizedId), device);
     }
     if (frame.primary !== undefined && !primaryReplaced) {
-      setPrimary(session.userId, frame.deviceId, primary);
+      setPrimary(session.userId, normalizedId, primary);
     }
     // 同一台电脑重连时旧连接让位（关闭码 4000），之后的请求只走新连接。
     const previous = device.agent;
@@ -310,6 +327,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
       previous.socket.close(4000, "replaced");
     }
     Object.assign(device, {
+      idScheme: scheme,
       name: frame.name,
       appVersion: frame.appVersion,
       enabled: frame.enabled || primary,
@@ -320,6 +338,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
       workerLinked: false,
       agent,
     });
+    pruneLegacyUserDevices(session.userId);
     Object.assign(agent, { userId: session.userId, device, authUntil: Date.now() + authWindowMs });
     send(agent, { t: "registered", route: await route(frame.token) });
     if (primaryReplaced) send(agent, { t: "primaryReplaced" });
@@ -459,6 +478,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
   sweep.unref?.();
 
   function list(userId: string) {
+    pruneLegacyUserDevices(userId);
     return [...devices.values()]
       .filter(device => device.userId === userId)
       .map(view)
@@ -466,17 +486,18 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
   }
 
   function isAvailable(userId: string, deviceId: string, mode: RelayRoute["mode"]) {
-    const device = devices.get(key(userId, deviceId));
+    const device = devices.get(key(userId, deviceId.toLowerCase()));
     return Boolean(device?.agent && device.enabled && (mode === "server" || device.workerLinked));
   }
 
   // 刚切换链路或刚开启接力时，电脑连上 Worker 需要几秒；进入前最多等 8 秒。
   async function waitAvailable(userId: string, deviceId: string, mode: RelayRoute["mode"]) {
-    for (let waited = 0; waited < 8000 && !isAvailable(userId, deviceId, mode); waited += 500) {
-      if (!devices.get(key(userId, deviceId))?.agent) return false;
+    const normalizedId = deviceId.toLowerCase();
+    for (let waited = 0; waited < 8000 && !isAvailable(userId, normalizedId, mode); waited += 500) {
+      if (!devices.get(key(userId, normalizedId))?.agent) return false;
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    return isAvailable(userId, deviceId, mode);
+    return isAvailable(userId, normalizedId, mode);
   }
 
   // 浏览器进入 Worker 链路：60 秒内有效、只能使用一次的进入票据，由 Worker 立即经 renew 换成浏览器票据。
@@ -503,7 +524,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
 
   // 线上 Web 打开或关闭某台电脑的接力：转给桌面切换，等桌面回报新状态。
   function setEnabled(userId: string, deviceId: string, enabled: boolean) {
-    const device = devices.get(key(userId, deviceId));
+    const device = devices.get(key(userId, deviceId.toLowerCase()));
     const agent = device?.agent;
     if (!device || !agent) throw fail("这台电脑当前不在线，请确认电脑上的 Coda Bot 已打开并登录同一账号", 503);
     const id = crypto.randomUUID();
@@ -523,7 +544,7 @@ export function createCloudRelay(identity: CloudIdentity, origin: string, ticket
 
   // 浏览器请求进入中继：转给所选电脑，上传内容边读边转，响应边到边写回浏览器。
   function forward(userId: string, deviceId: string, req: Request, res: Response) {
-    const device = devices.get(key(userId, deviceId));
+    const device = devices.get(key(userId, deviceId.toLowerCase()));
     const agent = device?.agent;
     if (!device || !agent || !device.enabled) throw fail("这台电脑当前没有开启接力，请在“接力”里打开后再试", 503);
     if (agent.jobs.size >= maxRequestsPerDevice) throw fail("接力请求过多，请稍后再试", 503);

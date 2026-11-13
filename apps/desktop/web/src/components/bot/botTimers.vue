@@ -23,8 +23,8 @@
         <span>分钟检查一次，有新变化才汇报</span>
       </div>
       <span class="fieldLabel">执行模型</span>
-      <el-select v-model="draft.modelId" :disabled="saving" aria-label="例行任务执行模型">
-        <el-option v-for="model in modelChoices" :key="model.modelId" :value="model.modelId" :label="`${model.providerLabel} · ${model.label}`" />
+      <el-select v-model="draft.modelId" filterable defaultFirstOption :filterMethod="onTimerModelFilter" :noDataText="timerModelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :disabled="saving" aria-label="例行任务执行模型" @keydown.esc.capture="timerModelQuery = ''" @visibleChange="onTimerModelVisibleChange">
+        <el-option v-for="model in filteredTimerModels" :key="model.modelId" :value="model.modelId" :label="`${model.providerLabel} · ${model.label}`" />
       </el-select>
     </form>
     <ul v-else-if="bot.timers.length" class="timerList">
@@ -58,7 +58,8 @@ import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/i
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation } from "@/components/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
-import { magpieDefaultModel, modelChoices } from "@/stores/settings";
+import { filterAndRankModels } from "@/lib/modelSearch";
+import { aiModelGroups, magpieDefaultModel, modelChoices } from "@/stores/settings";
 import { botLastModel, botRequest, describeTimer, errorMessage, loadBots, type BotSchedule, type BotSummary, type BotTimer } from "./botState";
 
 const { bot } = defineProps<{ bot: BotSummary }>();
@@ -78,6 +79,13 @@ const modelId = computed(() => activeSessionModelId.value
   || modelChoices.value[0]?.modelId);
 type Draft = { id?: string; title: string; prompt: string; modelId: string; enabled: boolean; kind: BotSchedule["kind"]; time: string; at: Date; minutes: number };
 const draft = ref<Draft>();
+const timerModelQuery = ref("");
+const filteredTimerModels = computed(() => {
+  if (!timerModelQuery.value.trim()) return modelChoices.value;
+  return filterAndRankModels(aiModelGroups.value, timerModelQuery.value).map(entry => entry.model);
+});
+function onTimerModelFilter(query: string) { timerModelQuery.value = query; }
+function onTimerModelVisibleChange(visible: boolean) { if (!visible) timerModelQuery.value = ""; }
 const saving = ref(false);
 const busyId = ref<string>();
 const canSave = computed(() => Boolean(draft.value?.title.trim() && draft.value.prompt.trim() && draft.value.modelId) && !saving.value);

@@ -17,6 +17,8 @@ export interface Env {
   IP_LIMIT: RateLimit;
   // 建 issue 的仓库，形如 owner/name，写在 wrangler.jsonc 的 vars 里。
   GITHUB_REPOSITORY: string;
+  // 对外可访问的反馈服务根地址，默认 https://feedback.codabot.app。
+  PUBLIC_ORIGIN?: string;
   // 只授予该仓库 Issues 读写的细粒度令牌，用 `wrangler secret put GITHUB_TOKEN` 写入；未配置时反馈只入库。
   GITHUB_TOKEN?: string;
 }

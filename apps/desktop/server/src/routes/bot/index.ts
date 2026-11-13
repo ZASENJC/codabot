@@ -133,6 +133,7 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
         contextWindow: options.contextWindow, maxOutputTokens: options.maxOutputTokens,
         question: questions.context,
         workbench: workbench.bridge, intent: options.prompt, localClient, restricted,
+        activeSessionFile: threadFile ?? botFile,
       });
       await u.agent.run({
         ...options, sessionFile: threadFile ?? botFile, modelId, profile, providerId: "newApi", cwd, localClient, restricted, question: questions.context, signal: controller.signal, onCancel: cancel,
