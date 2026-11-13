@@ -8,7 +8,25 @@
     @drop.prevent="onFileDrop">
     <div class="hero">
       <span class="halo" aria-hidden="true" />
-      <span class="heroFrame" data-rise>
+      <button
+        v-if="!isGroup && canEditAvatar"
+        type="button"
+        class="heroFrame editable"
+        data-rise
+        title="点击选择内置形象或上传自定义头像"
+        aria-label="选择或上传头像"
+        :disabled="saving"
+        @click="avatarPickerVisible = true">
+        <botAvatar
+          :key="heroAvatarKey"
+          class="heroFace"
+          :neutral="!heroPreviewAvatar"
+          :avatar="heroPreviewAvatar"
+          follow
+          size="var(--heroSize)" />
+        <span class="avatarBadge" aria-hidden="true"><icon-camera :size="15" /></span>
+      </button>
+      <span v-else class="heroFrame" data-rise>
         <botAvatar
           :key="isGroup ? 'group' : activePreset?.id ?? 'single'"
           class="heroFace"
@@ -102,28 +120,40 @@
         </div>
       </form>
     </div>
+    <botAvatarPicker
+      v-if="avatarPickerVisible"
+      :draftAvatar="draftAvatarPreview"
+      :presetAvatar="activePreset?.avatar"
+      @pickDraft="onPickDraftAvatar"
+      @close="avatarPickerVisible = false" />
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconArrowUp, IconFileImport, IconFolder, IconLoader2 } from "@tabler/icons-vue";
+import { IconArrowUp, IconCamera, IconFileImport, IconFolder, IconLoader2 } from "@tabler/icons-vue";
 import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode } from "@/lib/appMode";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
+import { mobileConnection } from "@/lib/mobile";
+import { isRemoteConnection } from "@/lib/platform";
 import modelPopover from "@/components/modelPopover.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
+import botAvatarPicker, { type AvatarDraftChoice } from "./botAvatarPicker.vue";
 import { draggingFiles, dropKey } from "./cardDrag";
 import { botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage, maxMembers, pickedMembers, rememberBotModel, type BotSummary } from "./botState";
 
-// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡、绑定默认文件夹工作区，或选两位以上已有的 bot 创建群聊。Esc 取消。
+// 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡、自选或上传头像、绑定默认文件夹工作区，或选两位以上已有的 bot 创建群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
+const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.value.kind === "relay");
 const name = ref("");
 const selectedPreset = ref<BotPresetId>();
 const importedCard = ref<{ label: string; name?: string; persona: string }>();
+const avatarDraft = ref<AvatarDraftChoice>();
+const avatarPickerVisible = ref(false);
 const selectedWorkspace = ref("");
 const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
 const cardInput = ref<HTMLInputElement>();
@@ -142,11 +172,14 @@ const memberChoices = computed(() => [
 const isGroup = computed(() => pickedMembers.value.length >= 2);
 const existingPresetIds = computed(() => new Set(bots.value.map(bot => bot.preset).filter((id): id is BotPresetId => Boolean(id))));
 const activePreset = computed(() => !pickedMembers.value.length && selectedPreset.value && !existingPresetIds.value.has(selectedPreset.value) ? getBotPreset(selectedPreset.value) : undefined);
+const draftAvatarPreview = computed(() => avatarDraft.value?.dataUrl ?? avatarDraft.value?.avatar);
+const heroPreviewAvatar = computed(() => draftAvatarPreview.value ?? activePreset.value?.avatar);
+const heroAvatarKey = computed(() => draftAvatarPreview.value ? `draft:${avatarDraft.value?.avatar ?? "custom"}` : (activePreset.value?.id ?? "single"));
 const canSubmit = computed(() => name.value.trim().length > 0 && pickedMembers.value.length !== 1 && !saving.value);
 const dropReady = computed(() => draggingFiles.value.some(canPickMember));
 const dropOver = computed(() => dropKey.value === "members");
 
-// 选中群聊成员（含从底部卡牌栏拖入）时自动取消单个 Coda 的预设选择与已导入的角色卡。
+// 选中群聊成员（含从底部卡牌栏拖入）时自动取消单个 Coda 的预设选择、角色卡、自定义头像与工作区。
 watch(pickedMembers, list => {
   if (!list.length) return;
   if (selectedPreset.value) {
@@ -159,6 +192,7 @@ watch(pickedMembers, list => {
     importedCard.value = undefined;
     if (previousName && name.value.trim() === previousName) name.value = "";
   }
+  if (avatarDraft.value) avatarDraft.value = undefined;
   if (selectedWorkspace.value) selectedWorkspace.value = "";
 });
 
@@ -295,11 +329,17 @@ function toggle(file: string) {
   pickedMembers.value = pickedMembers.value.includes(file) ? pickedMembers.value.filter(item => item !== file) : [...pickedMembers.value, file];
 }
 
+function onPickDraftAvatar(choice: AvatarDraftChoice | null) {
+  avatarDraft.value = choice ?? undefined;
+  nameInput.value?.focus();
+}
+
 function cancel() {
   if (saving.value) return;
   name.value = "";
   selectedPreset.value = undefined;
   importedCard.value = undefined;
+  avatarDraft.value = undefined;
   selectedWorkspace.value = "";
   pickedMembers.value = [];
   emit("cancel");
@@ -313,6 +353,8 @@ async function submit() {
       name: name.value.trim(),
       preset: activePreset.value?.id,
       ...(!isGroup.value && !activePreset.value && importedCard.value ? { persona: importedCard.value.persona } : {}),
+      ...(!isGroup.value && avatarDraft.value?.avatar ? { avatar: avatarDraft.value.avatar } : {}),
+      ...(!isGroup.value && avatarDraft.value?.dataUrl ? { avatarDataBase64: avatarDraft.value.dataUrl } : {}),
       ...(!isGroup.value && selectedWorkspace.value ? { workspace: selectedWorkspace.value } : {}),
       modelId: selectedModel.value || undefined,
       thinkingLevel: reasoningEffort.value || undefined,
@@ -360,8 +402,57 @@ async function submit() {
     position: relative;
     display: flex;
     padding: var(--uiSpace12);
+    border: none;
+    background: transparent;
+    font: inherit;
 
     .heroFace { animation: facePop 420ms var(--uiEaseSpring); }
+
+    &.editable {
+      border-radius: 50%;
+      cursor: pointer;
+      transition: transform var(--uiDurationBase) var(--uiEaseSpring);
+
+      &:hover:not(:disabled) {
+        transform: scale(1.03);
+
+        .avatarBadge {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--uiBrand);
+        outline-offset: 2px;
+      }
+
+      &:disabled {
+        cursor: default;
+      }
+    }
+
+    .avatarBadge {
+      position: absolute;
+      right: 14px;
+      bottom: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--uiBgElevated);
+      color: var(--uiTextSecondary);
+      box-shadow: var(--uiShadowNode);
+      opacity: 0.85;
+      transform: scale(0.95);
+      transition: opacity var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+    }
+
+    &.editable:hover:not(:disabled) .avatarBadge {
+      color: var(--uiBrand);
+    }
   }
 
   &:hover .halo { transform: scale(1.15); opacity: 0.9; }

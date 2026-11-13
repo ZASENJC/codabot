@@ -1,9 +1,23 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { dirname, join, relative } from "node:path";
-import { readFile, writeAtomic } from "@coda/file";
-import { isWithin } from "@coda/server-kit/files";
-import { botStoreId, exclusiveBotToolPlugins, getBotPreset, isBotStoreId, maxPersonaLength } from "@coda/bot";
+import { dirname, join, relative, resolve } from "node:path";
+import { lstat, mkdir, readFile, readdir, realpath, unlink, writeAtomic } from "@coda/file";
+import { resizeImage } from "@earendil-works/pi-coding-agent";
+import { isWithin, resolveWorkspacePath } from "@coda/server-kit/files";
+import {
+  botAvatarIds,
+  botStoreId,
+  customBotAvatarPattern,
+  exclusiveBotToolPlugins,
+  getBotPreset,
+  isBotStoreId,
+  isBuiltinBotAvatarId,
+  isCustomBotAvatar,
+  maxPersonaLength,
+  pickBotAvatar,
+} from "@coda/bot";
 import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
+import { inspectImageBytes } from "@/utils/bot/qqMedia";
 import { currentCloudRelayIdentity } from "@/utils/mobileLink/cloudRelay";
 
 // bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
@@ -48,6 +62,12 @@ export const botPluginsSchema = z.strictObject({
 export type BotPlugins = z.infer<typeof botPluginsSchema>;
 
 export const botPersonaSchema = z.string().trim().min(1).max(maxPersonaLength);
+export const maxBotAvatarBytes = 5 * 1024 * 1024;
+export const maxBotAvatarDimension = 8192;
+export const botAvatarValueSchema = z.string().refine(
+  value => /^[a-z][A-Za-z0-9]{1,39}$/.test(value) || customBotAvatarPattern.test(value),
+  "无效的头像标识",
+);
 
 const botMetaSchema = z.strictObject({
   // 默认 Coda 的标记：每台设备只有一个，无法删除。
@@ -56,8 +76,8 @@ const botMetaSchema = z.strictObject({
   preset: z.string().regex(/^[a-z][A-Za-z0-9]{1,39}$/).optional(),
   // 该 Coda 专属的角色人设（由角色卡导入或对话中设定）；预设 Coda 与群聊主持不使用此字段。
   persona: botPersonaSchema.optional(),
-  // 新建单个 Coda 时随机分到的形象头像 id（见 @coda/bot 的 botAvatarIds）；不在这里校验取值，页面不认识的 id 回退成色块头像。
-  avatar: z.string().regex(/^[a-z][A-Za-z0-9]{1,39}$/).optional(),
+  // 单个 Coda 的头像：内置形象 id（如 pinkShortHair、codaAvatar、fishMaid）或自定义图片相对路径（assets/avatars/<hash16>.<ext>）。
+  avatar: botAvatarValueSchema.optional(),
   intro: introSchema.optional(),
   members: z.array(botFileSchema).min(2).max(12).optional(),
   timers: z.array(timerSchema).max(20).default([]),
@@ -101,11 +121,17 @@ export async function readBotRegistry(home: string): Promise<BotRegistry> {
 
 // ACT: 进程内串行读改写；工作区写入本就是单进程单例，多进程需改为文件锁。
 let queue: Promise<unknown> = Promise.resolve();
-export function updateBotRegistry<T>(home: string, update: (registry: BotRegistry) => T | Promise<T>): Promise<T> {
+export function updateBotRegistry<T>(
+  home: string,
+  update: (registry: BotRegistry) => T | Promise<T>,
+  afterSave?: (registry: BotRegistry) => void | Promise<void>,
+): Promise<T> {
   const task = queue.then(async () => {
     const registry = await readBotRegistry(home);
     const result = await update(registry);
-    await writeAtomic(registryPath(home), `${JSON.stringify(registrySchema.parse(registry), null, 2)}\n`, { mode: 0o600 });
+    const validated = registrySchema.parse(registry);
+    await writeAtomic(registryPath(home), `${JSON.stringify(validated, null, 2)}\n`, { mode: 0o600 });
+    await afterSave?.(validated);
     return result;
   });
   queue = task.catch(() => {});
@@ -204,6 +230,183 @@ export function saveBotPersona(home: string, file: string, persona: string | nul
     meta.persona = saved;
     return saved;
   });
+}
+
+export type PreparedBotAvatar = { fileName: string; relativePath: string; bytes: Uint8Array };
+
+const maxAvatarBase64Chars = Math.ceil(maxBotAvatarBytes / 3) * 4 + 128;
+const avatarFileNamePattern = /^[0-9a-f]{16}\.(?:png|jpg|webp|gif)$/;
+
+// 解码上传的头像图片 base64（兼容带或不带 data:image/...;base64, 前缀）。
+export function decodeBotAvatarBase64(raw: string): Uint8Array {
+  const trimmed = raw.trim();
+  if (!trimmed) throw Object.assign(new Error("请提供有效的头像图片数据"), { status: 400 });
+  if (trimmed.length > maxAvatarBase64Chars) {
+    throw Object.assign(new Error("自定义头像图片不能超过 5MB"), { status: 413 });
+  }
+  const stripped = trimmed.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, "").replace(/\s+/g, "");
+  if (!stripped || stripped.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
+    throw Object.assign(new Error("头像图片 base64 编码格式无效"), { status: 400 });
+  }
+  const bytes = new Uint8Array(Buffer.from(stripped, "base64"));
+  if (!bytes.byteLength) throw Object.assign(new Error("请提供有效的头像图片数据"), { status: 400 });
+  if (bytes.byteLength > maxBotAvatarBytes) {
+    throw Object.assign(new Error("自定义头像图片不能超过 5MB"), { status: 413 });
+  }
+  return bytes;
+}
+
+// 校验真实图片格式与尺寸并生成内容寻址文件名；对话工具从本地文件读取静态大图时可选自动压缩至头像尺寸。
+export async function prepareCustomBotAvatar(rawBytes: Uint8Array, options?: { allowResize?: boolean }): Promise<PreparedBotAvatar> {
+  if (!rawBytes.byteLength) throw Object.assign(new Error("头像图片文件为空"), { status: 400 });
+  let meta = inspectImageBytes(rawBytes);
+  if (!meta) {
+    throw Object.assign(new Error("仅支持 PNG、JPEG、WebP 或 GIF 格式的有效图片"), { status: 400 });
+  }
+  let bytes = rawBytes;
+  const needsResize = bytes.byteLength > maxBotAvatarBytes || meta.width > maxBotAvatarDimension || meta.height > maxBotAvatarDimension;
+  if (needsResize) {
+    if (!options?.allowResize || meta.animated) {
+      throw Object.assign(
+        new Error(bytes.byteLength > maxBotAvatarBytes
+          ? "自定义头像图片不能超过 5MB"
+          : `自定义头像图片宽高不能超过 ${maxBotAvatarDimension}px`),
+        { status: bytes.byteLength > maxBotAvatarBytes ? 413 : 400 },
+      );
+    }
+    const resized = await resizeImage(Buffer.from(bytes), meta.mimeType, {
+      maxWidth: 512,
+      maxHeight: 512,
+      maxBytes: 1_500_000,
+    });
+    if (!resized) {
+      throw Object.assign(new Error("自定义头像图片过大，请裁剪或压缩后重试"), { status: 413 });
+    }
+    bytes = new Uint8Array(Buffer.from(resized.data, "base64"));
+    meta = inspectImageBytes(bytes);
+    if (!meta || bytes.byteLength > maxBotAvatarBytes || meta.width > maxBotAvatarDimension || meta.height > maxBotAvatarDimension) {
+      throw Object.assign(new Error("自定义头像图片处理失败，请更换图片后重试"), { status: 400 });
+    }
+  }
+  const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  const fileName = `${hash}${meta.ext}`;
+  return { fileName, relativePath: `assets/avatars/${fileName}`, bytes };
+}
+
+async function ensureSafeSubdirectory(parentRealPath: string, name: string, create: boolean): Promise<string | undefined> {
+  const target = join(parentRealPath, name);
+  let info = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!info) {
+    if (!create) return undefined;
+    await mkdir(target);
+    info = await lstat(target);
+  }
+  if (!info.isDirectory() || info.isSymbolicLink() || await realpath(target) !== resolve(target)) {
+    if (create) throw Object.assign(new Error("不能通过符号链接访问头像目录"), { status: 403 });
+    return undefined;
+  }
+  return target;
+}
+
+async function resolveSafeAvatarsDir(realHome: string, create: boolean): Promise<string | undefined> {
+  const assetsDir = await ensureSafeSubdirectory(realHome, "assets", create);
+  if (!assetsDir) return undefined;
+  return ensureSafeSubdirectory(assetsDir, "avatars", create);
+}
+
+export async function writePreparedBotAvatar(home: string, prepared: PreparedBotAvatar) {
+  const realHome = await realpath(home);
+  await resolveSafeAvatarsDir(realHome, true);
+  const { path: targetPath } = await resolveWorkspacePath(realHome, `assets/avatars/${prepared.fileName}`, false);
+  await writeAtomic(targetPath, prepared.bytes);
+}
+
+// 清理 ~/.coda/assets/avatars 下已不被任何 Coda 引用的内容寻址头像文件。
+export async function pruneUnusedBotAvatars(home: string, registry: BotRegistry) {
+  const realHome = await realpath(home).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!realHome) return;
+  const dir = await resolveSafeAvatarsDir(realHome, false);
+  if (!dir) return;
+  const referenced = new Set(
+    Object.values(registry.bots)
+      .map(item => item.avatar)
+      .filter(isCustomBotAvatar)
+      .map(item => item.slice("assets/avatars/".length)),
+  );
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.isSymbolicLink() || !avatarFileNamePattern.test(entry.name) || referenced.has(entry.name)) continue;
+    if (await resolveSafeAvatarsDir(realHome, false) !== dir) return;
+    const fullPath = join(dir, entry.name);
+    const info = await lstat(fullPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!info || !info.isFile() || info.isSymbolicLink()) continue;
+    await unlink(fullPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
+}
+
+export type BotAvatarMutation =
+  | { kind: "builtin"; avatar: string }
+  | { kind: "custom"; prepared: PreparedBotAvatar }
+  | { kind: "reset" };
+
+// 保存或重置单个 Coda 的头像（在登记串行队列内原子写入图片、更新 bots.json 并清理未引用的旧头像文件）。
+export function saveBotAvatarValue(home: string, file: string, mutation: BotAvatarMutation): Promise<string> {
+  return updateBotRegistry(
+    home,
+    async registry => {
+      const meta = registry.bots[file] ??= { timers: [] };
+      if (meta.members) throw Object.assign(new Error("群聊使用成员的头像，不支持直接设置群头像"), { status: 400 });
+      const preset = getBotPreset(meta.preset);
+      if (mutation.kind === "reset") {
+        if (meta.isDefault) {
+          delete meta.avatar;
+          return "codaAvatar";
+        }
+        if (preset) {
+          meta.avatar = preset.avatar;
+          return preset.avatar;
+        }
+        if (meta.avatar && (botAvatarIds as readonly string[]).includes(meta.avatar)) {
+          return meta.avatar;
+        }
+        const otherUsed = Object.entries(registry.bots)
+          .filter(([otherFile]) => otherFile !== file)
+          .map(([, otherMeta]) => otherMeta.avatar);
+        const picked = pickBotAvatar(otherUsed);
+        meta.avatar = picked;
+        return picked;
+      }
+      if (mutation.kind === "builtin") {
+        if (!isBuiltinBotAvatarId(mutation.avatar)) {
+          throw Object.assign(new Error(`未知的内置头像形象：${mutation.avatar}`), { status: 400 });
+        }
+        if (meta.isDefault && mutation.avatar === "codaAvatar") {
+          delete meta.avatar;
+          return "codaAvatar";
+        }
+        meta.avatar = mutation.avatar;
+        return mutation.avatar;
+      }
+      await writePreparedBotAvatar(home, mutation.prepared);
+      meta.avatar = mutation.prepared.relativePath;
+      return mutation.prepared.relativePath;
+    },
+    registry => pruneUnusedBotAvatars(home, registry),
+  );
 }
 
 // 校验并规范化单个 Coda 要绑定的文件夹工作区（传 null 或空字符串表示解绑，恢复默认 ~/.coda/cd-<uuid>）。

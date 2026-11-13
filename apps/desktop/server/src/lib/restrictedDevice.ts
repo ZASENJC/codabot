@@ -31,7 +31,7 @@ const localOnlyPrefixes = [
 const pluginPrefixes = ["/api/agents", "/api/skills", "/api/tools", "/api/nodes", "/api/ext"];
 // Coda 的登记、人设、插件绑定、工作区与例行任务属于主人的持久化配置；设备只能聊天与查看，修改一律回到电脑本机。
 const botConfigPrefixes = [
-  "/api/bot/create", "/api/bot/dock", "/api/bot/folder", "/api/bot/intro", "/api/bot/persona",
+  "/api/bot/avatar", "/api/bot/create", "/api/bot/dock", "/api/bot/folder", "/api/bot/intro", "/api/bot/persona",
   "/api/bot/remove", "/api/bot/timer", "/api/bot/workbenchResult", "/api/bot/workspace",
 ];
 const readonlyPaths = ["/api/desktop/account/status", "/api/desktop/account/me", "/api/desktop/account/entitlement", "/api/mobilelink/heartbeat"];

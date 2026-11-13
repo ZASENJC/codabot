@@ -283,7 +283,7 @@ bun run --cwd apps/lite/server start
 
 Linux 三种安装包复用同一次构建的应用和同一份 `stable-linux-<架构>-update.json`，不新增发布目标或更新频道。CI 与自构建链路均在准备阶段安装上述打包工具，打包脚本本身不安装系统依赖或 Flatpak 运行时；缺少任一工具、运行库或安装包时直接失败，不发布残缺的 Linux 版本。
 
-- **DEB / RPM**：安装到 `/opt/codaBot`，入口 `/usr/bin/coda-bot`，不将用户数据打进安装包。RPM 用 `rpmbuild` 生成，预发布版本转换为 `~` 排序（`dev` 映射为 `~0.dev`，早于 alpha/beta/rc）；禁用打包后的二进制剥离，保留 Bun/Electrobun 的内嵌内容。RPM 声明 GTK 3、WebKit2GTK 4.1、Ayatana AppIndicator 与 librsvg 运行库，具体发行版必须能满足依赖；尚未验证所有 RPM 发行版。安装示例：`sudo dnf install ./coda-<版本>-linux-x64.rpm`。
+- **DEB / RPM**：安装到 `/opt/codaBot`，入口 `/usr/bin/coda-bot`，不将用户数据打进安装包。RPM 用 `rpmbuild` 生成，预发布版本转换为 `~` 排序（`dev` 映射为 `~0.dev`，早于 alpha/beta/rc）；禁用打包后的二进制剥离与自动依赖/提供扫描（`AutoReqProv: no`），避免将 `/opt/codaBot` 内置扩展或私有库误推导为系统依赖（如裸 `libc.so()(64bit)`），保留 Bun/Electrobun 的内嵌内容。RPM 声明 GTK 3、WebKit2GTK 4.1、Ayatana AppIndicator 与 librsvg 运行库，具体发行版必须能满足依赖；尚未验证所有 RPM 发行版。安装示例：`sudo dnf install ./coda-<版本>-linux-x64.rpm`。
 - **Flatpak**：单文件 bundle，应用 ID `app.codabot.Coda`，分支 `stable`，运行时固定 `org.gnome.Platform//49`；打包时附带 Ayatana/DBusMenu 运行库及版权声明，运行时由 bundle 内声明的 Flathub 地址在安装时获取，不包含在 bundle 中。导出时使用 `--disable-sandbox`，仅让可信仓库图标的校验器在现有构建容器内执行，应用运行时仍使用 Flatpak 沙箱。安装或覆盖升级用 `flatpak install --user --reinstall ./coda-<版本>-linux-x64.flatpak`，启动用 `flatpak run app.codabot.Coda`。不发布 Flatpak 仓库、不提交 Flathub，应用更新仍下载新版 bundle 后覆盖安装；桌面入口和 `coda://` 声明交由 Flatpak 导出，应用不在沙箱内另写原生桌面入口。
 - **Flatpak 权限与数据**：允许网络、X11/Wayland、音频、GPU、主机文件访问及托盘/WebKit portal；文件访问用于现有本地工程与 `~/.coda` 工作区。配置默认位于 Flatpak 的 `XDG_DATA_HOME` 下（通常为 `~/.var/app/app.codabot.Coda/data/coda-bot/data`），不自动迁移 DEB/RPM 配置。命令和外部程序仍在 Flatpak 沙箱内执行，宿主工具、浏览器、设备互联与 portal 行为需分别实机验收。
 
@@ -304,7 +304,7 @@ bun run package:desktop
 
 在仓库根目录的 PowerShell 中运行 `. .\apps\desktop\shell\scripts\windowsServiceOrigins.ps1`，再执行打包命令，即可使用本分支的官方账号、网关和工作台地址。
 
-本地 Windows 定制包默认安装到 `E:\Apps\CodaBot`，安装时仍可选择其他目录；已有安装记录可能优先带出原目录。Windows 桌面助手工作区默认位于安装目录的 `data/coda/`，可通过 `CODA_BOT_HOME` 指定其他位置。该设置不迁移原 `~/Coda` 工作区；设置、插件和 WebView2 状态继续遵循安装目录的数据布局。构建时将 `TEMP`、`TMP`、`BUN_INSTALL_CACHE_DIR`、`HUTCH_HOME` 和 `CARGO_HOME` 指向 E 盘即可将这些工具的缓存与临时文件保存在 E 盘。Windows 系统组件、注册表和系统快捷方式仍由操作系统管理。
+Windows 安装包默认安装到 `%LOCALAPPDATA%\Programs\CodaBot`，安装时仍可选择其他目录；已有安装记录优先带出原目录。Windows 桌面助手工作区默认位于安装目录的 `data/coda/`，可通过 `CODA_BOT_HOME` 指定其他位置。该设置不迁移原 `~/Coda` 工作区；设置、插件和 WebView2 状态继续遵循安装目录的数据布局。构建时将 `TEMP`、`TMP`、`BUN_INSTALL_CACHE_DIR`、`HUTCH_HOME` 和 `CARGO_HOME` 指向非系统盘即可将这些工具的缓存与临时文件保存在对应磁盘。Windows 系统组件、注册表和系统快捷方式仍由操作系统管理。
 
 **macOS**
 
