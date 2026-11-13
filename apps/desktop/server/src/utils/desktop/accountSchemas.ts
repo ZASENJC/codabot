@@ -124,6 +124,14 @@ export const sitePricingSchema = z.object({
   quotaType: z.union([z.literal(0), z.literal(1)]),
   tokenPrices: priceRatesSchema.extend({ longContext: priceRatesSchema.optional(), timeBased: z.boolean().optional() }).optional(),
   callPrice: z.number().optional(),
+  // 视频任务按时长、次数、分辨率计价的单价档（货币，未乘分组倍率）。
+  usagePrices: z.array(z.object({
+    tier: z.string().max(64),
+    resolution: z.string().max(32).optional(),
+    base: z.number().optional(),
+    perSecond: z.number().optional(),
+    perRequest: z.number().optional(),
+  })).max(64).optional(),
   groupRatio: z.number().optional(),
   // 分组打折时 SSO 带上折扣前倍率，模型列表行内划线显示。
   originalGroupRatio: z.number().optional(),

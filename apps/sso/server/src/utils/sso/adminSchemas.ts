@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { musicModelCapabilitiesSchema } from "@coda/music";
 import { reasoningLevelsSchema } from "@coda/providers/compat";
-import { compileBillingExpr, resolveTokenPricing } from "@coda/identity/billingExpr";
+import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
 import { parsePointsToQuota, specPricingSchema } from "@coda/billing";
 import { assertHttpsOrLoopbackOrigin, isPrivateOrReservedIp } from "@/utils/sso/database";
 
@@ -245,6 +245,16 @@ export function describeBillingExpr(source: string | null) {
   if (!source) return null;
   try {
     return resolveTokenPricing(source);
+  } catch {
+    return null;
+  }
+}
+
+// 任务用量表达式还原为各分辨率档的美元单价（每秒、每次、固定费，未乘分组倍率）；不是任务用量表达式时为 null。
+export function describeTaskUsageExpr(source: string | null) {
+  if (!source) return null;
+  try {
+    return resolveTaskUsagePricing(source);
   } catch {
     return null;
   }

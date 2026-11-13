@@ -33,5 +33,8 @@ export default Router().post("/", validateFields({
   }
   const models = await listDesktopMediaModels(targetSiteId).catch(() => []);
   const model = models.find(item => item.modelId === parsed.data.modelId && item.type === mediaType);
-  res.set("Cache-Control", "no-store").json(success(estimateMediaPrice(model?.pricing)));
+  // 视频分支已由 videoGenerationSchema 校验，时长与分辨率只用于按用量计价的预计费用。
+  const video = mediaType === "video" ? parsed.data as { duration?: number; resolution?: string } : undefined;
+  const usageRequest = video ? { duration: video.duration, resolution: video.resolution } : undefined;
+  res.set("Cache-Control", "no-store").json(success(estimateMediaPrice(model?.pricing, usageRequest)));
 });

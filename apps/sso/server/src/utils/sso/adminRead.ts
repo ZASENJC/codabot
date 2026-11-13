@@ -4,7 +4,7 @@ import { formatQuotaToPoints } from "@coda/billing";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import type { MailConfig } from "@/utils/sso/mail";
 import { summarizeCaptchaConfig, type TurnstileConfig } from "@/utils/sso/turnstile";
-import { capabilitySpecs, describeBillingExpr, paginationQuerySchema, sectionSchema, storedPreferredProtocol } from "@/utils/sso/adminSchemas";
+import { capabilitySpecs, describeBillingExpr, describeTaskUsageExpr, paginationQuerySchema, sectionSchema, storedPreferredProtocol } from "@/utils/sso/adminSchemas";
 import type { AdminContext } from "@/utils/sso/adminContext";
 import {
   formatChannelCatalogView,
@@ -353,6 +353,7 @@ export function createAdminRead(ctx: AdminContext) {
               pricingPerCallText: r.pricingPerCallText ?? null,
               pricingBillingExpr: r.pricingBillingExpr ?? null,
               pricingTokenRates: describeBillingExpr(r.pricingBillingExpr),
+              pricingUsageRates: describeTaskUsageExpr(r.pricingBillingExpr),
               pricingSyncStatus: r.pricingSyncStatus ?? "manual",
               pricingSyncReason: r.pricingSyncReason ?? null,
               pricingSyncedAt: r.pricingSyncedAt ? r.pricingSyncedAt.toISOString() : null,

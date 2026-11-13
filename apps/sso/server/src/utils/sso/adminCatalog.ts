@@ -284,11 +284,16 @@ export function buildAutoModelSuggestion(
   const mediaType = existing?.mediaType && (existing.mediaType !== "text" || inferredMediaType === "text")
     ? existing.mediaType
     : inferredMediaType;
-  const ratioPerCall = mediaType !== "text" && pricing.callPrice === undefined && typeof pricing.modelRatio === "number" && pricing.modelRatio > 0
+  // 任务用量表达式按请求的时长、次数、分辨率求值，不存固定单价，也不折算占位倍率。
+  const taskUsageExpr = pricing.usagePrices?.length ? pricing.effectiveExpr : undefined;
+  if (taskUsageExpr && mediaType === "text") {
+    return { ...base, input: null, reason: "按时长或分辨率计价的任务表达式仅适用于媒体模型" };
+  }
+  const ratioPerCall = !taskUsageExpr && mediaType !== "text" && pricing.callPrice === undefined && typeof pricing.modelRatio === "number" && pricing.modelRatio > 0
     ? pricing.modelRatio / 500
     : undefined;
   const callUsd = pricing.callPrice ?? ratioPerCall;
-  const billingMode = callUsd !== undefined ? "perCall" : "tokens";
+  const billingMode = taskUsageExpr || callUsd !== undefined ? "perCall" : "tokens";
   if (billingMode === "tokens" && (mediaType !== "text" || !pricing.tokenPrices)) {
     return { ...base, input: null, reason: "非文本媒体模型缺少有效的按次价格或倍率" };
   }
@@ -332,6 +337,8 @@ export function buildAutoModelSuggestion(
       completionRatio: tiered ? null : pricing.completionRatio ?? null,
       modelPrice: null,
     };
+  } else if (taskUsageExpr) {
+    perCallText = null;
   } else {
     if (!(callUsd! > 0)) return { ...base, input: null, reason: "上游按次调用价格为 0 或非正数，不支持免费或零价自动同步" };
     const call = toBasePoints(callUsd!);
@@ -384,7 +391,7 @@ export function buildAutoModelSuggestion(
       inputPer1mText,
       outputPer1mText,
       perCallText,
-      billingExpr: billingMode === "tokens" ? (pricing.effectiveExpr ?? null) : null,
+      billingExpr: billingMode === "tokens" ? (pricing.effectiveExpr ?? null) : (taskUsageExpr ?? null),
     },
     input: rawCandidateInput,
     reason: null,

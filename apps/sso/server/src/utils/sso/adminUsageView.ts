@@ -128,6 +128,44 @@ function buildUsagePricingView(row: {
     const exact = snapshot.exactPricing;
     const pointsScale = Number(exact?.pointsPerUsd ?? "1") || 1;
     const ratio = typeof exact?.groupRatio === "number" && exact.groupRatio > 0 ? exact.groupRatio : 1;
+    if (snapshot.billingMode === "perCall" && exact?.billingExpr) {
+      // 任务用量表达式：按快照冻结的时长、次数与分辨率求出本次任务基础价（未乘分组倍率）。
+      let callPrice: number | null = null;
+      let matchedTier: string | null = null;
+      try {
+        const seconds = snapshot.requestedDurationSeconds;
+        const evaluated = evaluateBillingExpr(
+          compileBillingExpr(exact.billingExpr),
+          { p: 0, c: 0, len: 0, cr: 0, cc: 0, cc1h: 0, img: 0, imgCr: 0, imgO: 0, ai: 0, ao: 0 },
+          {
+            at: new Date(exact.evaluatedAtMs ?? row.createdAt.getTime()),
+            usage: {
+              ...(seconds !== undefined ? { seconds } : {}),
+              requests: snapshot.requestedCount ?? 1,
+              ...(snapshot.requestedResolution ? { resolution: snapshot.requestedResolution } : {}),
+            },
+          },
+        );
+        callPrice = Number((evaluated.cost * pointsScale).toPrecision(12));
+        matchedTier = evaluated.tier;
+      } catch {
+        callPrice = null;
+      }
+      return {
+        mode: "perCall",
+        matchedTier,
+        inputPer1m: null,
+        outputPer1m: null,
+        cacheReadPer1m: null,
+        cacheWritePer1m: null,
+        callPrice,
+        requestedCount: 1,
+        heldPoints,
+        holdState,
+        timeBased: false,
+        tiers: [],
+      };
+    }
     if (snapshot.billingMode === "perCall") {
       const exactCall = exact?.pointsPerCallExact ? Number(exact.pointsPerCallExact) : Number(formatQuotaToPoints(snapshot.pointsPerCall || "0"));
       const baseCall = Number.isFinite(exactCall) ? Number((exactCall / (exact?.pointsPerCallExact ? ratio : 1)).toPrecision(12)) : null;

@@ -1,6 +1,6 @@
 import { createIdentityService } from "@coda/identity/service";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
-import { compileBillingExpr, resolveTokenPricing } from "@coda/identity/billingExpr";
+import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
 import { getDirectMusicCapabilities, type MusicModelCapabilities } from "@coda/music";
 import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import type {
@@ -40,6 +40,20 @@ function codaPricing(row: {
     ...(row.billingGroupRatio !== null && row.billingGroupRatio !== undefined ? { groupRatio: Number(row.billingGroupRatio) } : {}),
     ...(row.originalGroupRatio !== undefined ? { originalGroupRatio: row.originalGroupRatio } : {}),
   };
+  if (row.billingMode === "perCall" && row.pricingBillingExpr) {
+    // 任务用量表达式（美元系数）按积分换算后展示各分辨率档的每秒、每次单价；解析失败时不展示价格。
+    try {
+      const usagePrices = resolveTaskUsagePricing(row.pricingBillingExpr).map(({ base, perSecond, perRequest, ...rest }) => ({
+        ...rest,
+        ...(base !== undefined ? { base: Number((base * scale).toPrecision(12)) } : {}),
+        ...(perSecond !== undefined ? { perSecond: Number((perSecond * scale).toPrecision(12)) } : {}),
+        ...(perRequest !== undefined ? { perRequest: Number((perRequest * scale).toPrecision(12)) } : {}),
+      }));
+      return { quotaType: 1, ...common, usagePrices };
+    } catch {
+      return { quotaType: 1, ...common };
+    }
+  }
   if (row.billingMode === "perCall") {
     // 精确基础价已包含积分换算，也覆盖 fixed 表达式，展示与预扣使用同一价格。
     return { quotaType: 1, ...common, callPrice: Number(row.pricingPerCallText) };
@@ -322,6 +336,10 @@ export function createSessionAccess({
           if (!row.pricingBillingExpr || !scaleExactDecimalRate(row.pricingInputPer1mText, effectiveRatioText)
             || !scaleExactDecimalRate(row.pricingOutputPer1mText, effectiveRatioText)) return false;
           try { compileBillingExpr(row.pricingBillingExpr); }
+          catch { return false; }
+        } else if (row.pricingBillingExpr) {
+          // 按次模式带表达式即任务用量计价，须能解析出有效单价。
+          try { resolveTaskUsagePricing(row.pricingBillingExpr); }
           catch { return false; }
         } else if (!scaleExactDecimalRate(row.pricingPerCallText, effectiveRatioText)) {
           return false;

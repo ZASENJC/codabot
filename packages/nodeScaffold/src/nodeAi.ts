@@ -387,7 +387,7 @@ export function useNodeAi() {
     waitingSignal.throwIfAborted();
     const matchedModel = models.find(item => item.modelId === input.modelId && item.type === input.mediaType);
     if (matchedModel?.pricing) {
-      const estimated = estimateMediaPrice(matchedModel.pricing);
+      const estimated = estimateMediaPrice(matchedModel.pricing, input.mediaType === "video" ? { duration: input.duration, resolution: input.resolution } : undefined);
       if (estimated) return estimated;
     }
     const now = Date.now();

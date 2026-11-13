@@ -1,6 +1,10 @@
+import type { SiteUsagePrice as TaskUsagePrice } from "./types";
+
 // AITREEZ（NewAPI 分支）`billing_expr` 的最小只读求值器：系数即真实的 美元/百万 Token 单价，结算与上游同一公式：
 // quota = round(expr ÷ 1e6 × 500000 × 分组倍率)。仅支持定价用到的语法（四则、比较、逻辑、三元、tier、fixed、
-// max/min/abs/ceil/floor、hour/minute/weekday/month/day）；`u()`、`param()`、`header()`、`has()` 依赖请求内容或任务用量，一律视为不支持。
+// max/min/abs/ceil/floor、hour/minute/weekday/month/day）；`param()`、`header()`、`has()` 依赖请求内容，一律视为不支持。
+// 任务用量表达式（视频等异步任务）只认 `u("seconds")`、`u("requests")`、`u("resolution")`，结果直接是美元（不除 1e6）：
+// quota = round(expr × 500000 × 分组倍率)，与上游 `task quota = 表达式结果(USD) × QuotaPerUnit × groupRatio` 一致，且不得与 Token 变量混用。
 
 export type BillingTokens = {
   p: number;
@@ -32,13 +36,19 @@ type Node =
   | { t: "un"; op: string; a: Node }
   | { t: "bin"; op: string; a: Node; b: Node }
   | { t: "cond"; c: Node; a: Node; b: Node }
-  | { t: "call"; f: string; args: Node[] };
+  | { t: "call"; f: string; args: Node[] }
+  | { t: "usage"; key: TaskUsageKey };
 
-export type CompiledBillingExpr = { source: string; root: Node; vars: ReadonlySet<string> };
+export type CompiledBillingExpr = { source: string; root: Node; vars: ReadonlySet<string>; usageKeys: ReadonlySet<TaskUsageKey> };
+
+// 网关能从请求取得的任务用量事实：时长（秒）、次数、分辨率；其他键无法核实，按不支持处理。
+export const taskUsageKeys = ["seconds", "requests", "resolution"] as const;
+export type TaskUsageKey = typeof taskUsageKeys[number];
+export type TaskUsageFacts = { seconds?: number; requests?: number; resolution?: string };
 
 const tokenVariables = ["p", "c", "len", "cr", "cc", "cc1h", "img", "img_cr", "img_o", "ai", "ao", "image_count"] as const;
 const callableFunctions = new Set(["tier", "fixed", "max", "min", "abs", "ceil", "floor", "hour", "minute", "weekday", "month", "day"]);
-const unsupportedFunctions = new Set(["u", "param", "header", "has"]);
+const unsupportedFunctions = new Set(["param", "header", "has"]);
 
 function tokenize(source: string): string[] {
   const out: string[] = [];
@@ -60,6 +70,7 @@ function tokenize(source: string): string[] {
 export function compileBillingExpr(source: string): CompiledBillingExpr {
   const tokens = tokenize(source);
   const vars = new Set<string>();
+  const usageKeys = new Set<TaskUsageKey>();
   let pos = 0;
   const peek = () => tokens[pos];
   const take = () => tokens[pos++];
@@ -84,6 +95,14 @@ export function compileBillingExpr(source: string): CompiledBillingExpr {
     if (/^[A-Za-z_]/.test(token)) {
       if (peek() === "(") {
         take();
+        if (token === "u") {
+          const keyToken = take();
+          const key = keyToken?.[0] === '"' || keyToken?.[0] === "'" ? keyToken.slice(1, -1) : undefined;
+          if (!key || !(taskUsageKeys as readonly string[]).includes(key)) throw new BillingExprUnsupportedError(`不支持的任务用量 u(${keyToken ?? ""})`);
+          expect(")");
+          usageKeys.add(key as TaskUsageKey);
+          return { t: "usage", key: key as TaskUsageKey };
+        }
         if (unsupportedFunctions.has(token)) throw new BillingExprUnsupportedError(`表达式使用了依赖请求内容的函数 ${token}()`);
         if (!callableFunctions.has(token)) throw new BillingExprUnsupportedError(`不支持的函数 ${token}()`);
         const args: Node[] = [];
@@ -120,7 +139,8 @@ export function compileBillingExpr(source: string): CompiledBillingExpr {
   }
   const root = ternary();
   if (pos < tokens.length) throw new BillingExprUnsupportedError(`表达式末尾多余内容 ${tokens[pos]}`);
-  return { source, root, vars };
+  if (usageKeys.size && vars.size) throw new BillingExprUnsupportedError("任务用量表达式不能混用 Token 变量");
+  return { source, root, vars, usageKeys };
 }
 
 // 星期与时刻按 IANA 时区取值，星期日为 0，与 Go 的 time.Weekday 一致；时区无效按 UTC。
@@ -140,7 +160,7 @@ function zonedField(at: Date, zone: string, field: "hour" | "minute" | "weekday"
 export function evaluateBillingExpr(
   compiled: CompiledBillingExpr,
   tokens: BillingTokens,
-  options: { imageCount?: number; at?: Date } = {},
+  options: { imageCount?: number; at?: Date; usage?: TaskUsageFacts } = {},
 ): BillingEvaluation {
   const at = options.at ?? new Date();
   const env: Record<string, number> = {
@@ -153,6 +173,11 @@ export function evaluateBillingExpr(
     switch (node.t) {
       case "num": case "str": return node.v;
       case "id": return env[node.v]!;
+      case "usage": {
+        const value = options.usage?.[node.key];
+        if (value === undefined) throw new BillingExprUnsupportedError(`缺少计费用量 ${node.key}`);
+        return value;
+      }
       case "un": {
         const value = run(node.a) as number;
         return node.op === "-" ? -value : node.op === "!" ? Number(!value) : value;
@@ -274,6 +299,7 @@ function cleanRates(rates: TokenPriceRates): TokenPriceRates {
 
 export function resolveTokenPricing(source: string): ResolvedTokenPricing {
   const compiled = compileBillingExpr(source);
+  if (compiled.usageKeys.size) throw new BillingExprUnsupportedError("任务用量表达式不按 Token 计价");
   if (compiled.vars.has("img") || compiled.vars.has("img_cr") || compiled.vars.has("img_o") || compiled.vars.has("ai") || compiled.vars.has("ao")) {
     throw new BillingExprUnsupportedError("表达式含图片或音频分项计价，暂不支持");
   }
@@ -300,6 +326,70 @@ export function resolveFixedPrice(source: string): number {
 
 export function billingExprUsesFixed(source: string): boolean {
   return /\bfixed\s*\(/.test(source);
+}
+
+export function billingExprUsesTaskUsage(source: string): boolean {
+  return /\bu\s*\(/.test(source);
+}
+
+function collectResolutionValues(node: Node, out: Set<string>): void {
+  if (node.t === "bin" && (node.op === "==" || node.op === "!=")) {
+    const [usage, literal] = node.a.t === "usage" ? [node.a, node.b] : [node.b, node.a];
+    if (usage.t === "usage" && usage.key === "resolution" && literal.t === "str") out.add(literal.v);
+  }
+  if (node.t === "un") collectResolutionValues(node.a, out);
+  if (node.t === "bin") { collectResolutionValues(node.a, out); collectResolutionValues(node.b, out); }
+  if (node.t === "cond") { collectResolutionValues(node.c, out); collectResolutionValues(node.a, out); collectResolutionValues(node.b, out); }
+  if (node.t === "call") for (const arg of node.args) collectResolutionValues(arg, out);
+}
+
+// 解析任务用量表达式的展示与校验单价：逐个分辨率探测，并核对时长、次数为线性计价，非线性或负价一律不支持。
+// ACT: 只覆盖上游可视化编辑器生成的规范形状（常数 + u(数值) × 单价，按分辨率三元分档）；其他写法按不支持下架，需要时再扩展。
+export function resolveTaskUsagePricing(source: string): TaskUsagePrice[] {
+  const compiled = compileBillingExpr(source);
+  if (!compiled.usageKeys.size) throw new BillingExprUnsupportedError("表达式未使用任务用量");
+  if (billingExprUsesFixed(source)) throw new BillingExprUnsupportedError("任务用量表达式不支持 fixed()");
+  const resolutions = new Set<string>();
+  collectResolutionValues(compiled.root, resolutions);
+  // 空串不匹配任何档位，用来探测兜底分支。
+  const probes = compiled.usageKeys.has("resolution") ? [...resolutions, ""] : [""];
+  const prices: TaskUsagePrice[] = [];
+  const seen = new Set<string>();
+  for (const resolution of probes) {
+    const at = (seconds: number, requests: number) =>
+      evaluateBillingExpr(compiled, zeroTokens, { at: offPeakProbeTime, usage: { seconds, requests, resolution } });
+    const zero = at(0, 0);
+    const base = zero.cost;
+    const perSecond = at(1, 0).cost - base;
+    const perRequest = at(0, 1).cost - base;
+    const linear = [[2, 0], [0, 2], [3, 5]].every(([seconds, requests]) =>
+      Math.abs(at(seconds!, requests!).cost - (base + perSecond * seconds! + perRequest * requests!)) <= 1e-9 * Math.max(1, Math.abs(base) + Math.abs(perSecond) * 3 + Math.abs(perRequest) * 5));
+    if (!linear) throw new BillingExprUnsupportedError("任务用量表达式不是按时长或次数线性计价");
+    if (![base, perSecond, perRequest].every(value => Number.isFinite(value) && value >= -1e-12)) {
+      throw new BillingExprUnsupportedError("任务用量表达式含负数或无效价格");
+    }
+    if (base <= 0 && perSecond <= 1e-12 && perRequest <= 1e-12) throw new BillingExprUnsupportedError("任务用量表达式价格为 0");
+    const tier = zero.tier ?? (resolution || "base");
+    const price: TaskUsagePrice = {
+      tier,
+      ...(resolution ? { resolution } : {}),
+      ...(base > 1e-12 ? { base: clean(base) } : {}),
+      ...(perSecond > 1e-12 ? { perSecond: clean(perSecond) } : {}),
+      ...(perRequest > 1e-12 ? { perRequest: clean(perRequest) } : {}),
+    };
+    const key = JSON.stringify({ ...price, resolution: undefined });
+    // 兜底分支与某个已列出的档位完全相同时不重复展示。
+    if (!resolution && seen.has(key)) continue;
+    seen.add(key);
+    prices.push(price);
+  }
+  return prices;
+}
+
+// 任务用量表达式求值：返回美元成本，结算前先核对所需用量齐全。
+export function evaluateTaskUsageCost(compiled: CompiledBillingExpr, usage: TaskUsageFacts, at: Date): number {
+  const { cost } = evaluateBillingExpr(compiled, zeroTokens, { at, usage });
+  return cost;
 }
 
 // 把倍率计价的模型折成等价的表达式：系数为 美元/百万 Token（model_ratio × 2 为基准）。

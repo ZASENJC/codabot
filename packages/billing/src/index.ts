@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TenantId } from "@coda/identity/oidc";
-import { buildBillingTokens, compileBillingExpr, evaluateBillingExpr, type CompiledBillingExpr } from "@coda/identity/billingExpr";
+import { buildBillingTokens, compileBillingExpr, evaluateBillingExpr, evaluateTaskUsageCost, type CompiledBillingExpr, type TaskUsageKey } from "@coda/identity/billingExpr";
 
 const maxPostgresBigInt = 9223372036854775807n;
 
@@ -130,6 +130,7 @@ export type ExactPricingSnapshot = {
   outputPointsPer1kExact?: string;
   pointsPerCallExact?: string;
   // AITREEZ 计费表达式（美元/百万 Token 系数）与预扣时刻，结算沿用同一时刻判定时段规则。
+  // 按次模式下为任务用量表达式（结果为美元/任务），按快照中的时长、次数与分辨率求值。
   billingExpr?: string;
   evaluatedAtMs?: number;
   // 折扣审计字段（基点，如 8000 表示八折；groupRatio 已乘折扣）：分组折扣与折扣前的本地分组倍率。
@@ -151,6 +152,8 @@ export type PriceSnapshot = {
   defaultMaxTokens: number;
   requestedDurationSeconds?: number;
   requestedCount?: number;
+  // 任务用量表达式按分辨率分档时预扣冻结的请求分辨率，结算沿用。
+  requestedResolution?: string;
   specification?: {
     field: "size" | "quality" | "resolution";
     value: string;
@@ -378,6 +381,37 @@ function calculateExprQuota(exact: ExactPricingSnapshot, expr: string, params: S
   return rounded * BigInt(exact.pointsPerUsd || "1");
 }
 
+// 任务用量表达式需要的用量键（seconds / requests / resolution），供预扣前核对请求参数。
+export function taskUsageKeysOf(expr: string): ReadonlySet<TaskUsageKey> {
+  return compileCachedExpr(expr).usageKeys;
+}
+
+// 与上游任务结算同一公式：quota = round(表达式美元 × 500000 × 分组倍率)，再 × 积分换算比例；非零费用至少 1 quota。
+// 与上游一致：结算时任务结果带回实际时长（durationSeconds）就按实际时长重算，否则沿用预扣冻结的时长；分辨率与次数沿用快照。
+// 结算额不超过预扣，超出部分由调用方记为平台补贴。
+function calculateTaskExprQuota(snapshot: PriceSnapshot, exact: ExactPricingSnapshot, expr: string, params: SnapshotUsage): bigint {
+  const compiled = compileCachedExpr(expr);
+  const seconds = params.durationSeconds ?? snapshot.requestedDurationSeconds;
+  const requests = safePositiveInt(params.count ?? snapshot.requestedCount, 1, 100);
+  if (compiled.usageKeys.has("seconds") && !isValidDurationSeconds(seconds)) {
+    throw Object.assign(new Error("缺少有效的按秒计费时长参数"), { status: 400, code: "invalid_duration" });
+  }
+  if (compiled.usageKeys.has("resolution") && !snapshot.requestedResolution) {
+    throw Object.assign(new Error("按分辨率计价的模型必须提供 resolution 参数"), { status: 400, code: "invalid_request" });
+  }
+  const cost = evaluateTaskUsageCost(compiled, {
+    ...(seconds !== undefined ? { seconds: Math.ceil(seconds) } : {}),
+    requests,
+    ...(snapshot.requestedResolution ? { resolution: snapshot.requestedResolution } : {}),
+  }, new Date(exact.evaluatedAtMs ?? Date.now()));
+  const upstreamQuota = Math.round(cost * 500_000 * exact.groupRatio);
+  if (!Number.isFinite(cost) || cost < 0 || !Number.isSafeInteger(upstreamQuota) || upstreamQuota < 0) {
+    throw Object.assign(new Error("计费表达式结果超出有效范围"), { status: 502, code: "invalid_billing_result" });
+  }
+  const rounded = BigInt(upstreamQuota === 0 && cost > 0 && exact.groupRatio > 0 ? 1 : upstreamQuota);
+  return rounded * BigInt(exact.pointsPerUsd || "1");
+}
+
 export function calculatePointsFromSnapshot(snapshot: PriceSnapshot, params: SnapshotUsage): bigint {
   const exactPricing = snapshot.exactPricing;
   // 只有未标记单位的历史快照才沿用旧阈值判断，当前高汇率快照不再被误判为 quota。
@@ -428,6 +462,7 @@ export function calculatePointsFromSnapshot(snapshot: PriceSnapshot, params: Sna
     const secs = BigInt(Math.ceil(effectiveSecs));
     return secs * rate;
   }
+  if (exactPricing?.billingExpr) return calculateTaskExprQuota(snapshot, exactPricing, exactPricing.billingExpr, params);
   const effectiveCount = params.count ?? snapshot.requestedCount;
   const count = BigInt(safePositiveInt(effectiveCount, 1, 100));
   if (!snapshot.specification) {

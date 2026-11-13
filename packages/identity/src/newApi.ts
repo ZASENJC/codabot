@@ -1,7 +1,7 @@
 import { constants, createCipheriv, publicEncrypt, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { BillingExprUnsupportedError, billingExprUsesFixed, buildRatioBillingExpr, resolveFixedPrice, resolveTokenPricing } from "./billingExpr";
+import { BillingExprUnsupportedError, billingExprUsesFixed, billingExprUsesTaskUsage, buildRatioBillingExpr, resolveFixedPrice, resolveTaskUsagePricing, resolveTokenPricing } from "./billingExpr";
 import type { IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, OpenAiWireProtocol, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
 
 const userSchema = z.object({ id: z.number().int().positive(), username: z.string().min(1).max(256), display_name: z.string().max(256).optional(), status: z.number().int().optional() });
@@ -67,9 +67,9 @@ function basePriceValid(item: PricingItem): boolean {
 
 // 价格以上游真实计费为准：tiered_expr 模型取 `billing_expr` 的系数（积分/百万 Token 或固定单价），其余按 model_ratio × 2 折算；
 // 只有 tiered_expr 模型的 model_ratio（常为 37.5 兜底占位）才被忽略，无表达式时 37.5 与其他倍率同样是有效价格。
-// 依赖请求内容或任务用量的表达式（如按秒计费的 MiniMax-H3 系列的 `u("seconds")`）无法在网关求值，回退到上游的按次单价或倍率。
-// 上限：图片、音频分项和 OpenRouter 反推缓存写入不支持，含这些分项的表达式同样回退到基础价。
-type ResolvedSitePrice = Pick<SiteModelPricing, "tokenPrices" | "callPrice" | "effectiveExpr" | "unsupportedReason">;
+// 任务用量表达式（视频按秒、按次、按分辨率分档的 `u("seconds")`/`u("requests")`/`u("resolution")`）原样保留，由网关按请求求值。
+// tiered_expr 模型的表达式无法解析时（`param()`、`header()`、图片或音频分项等）标记不支持，不回退到占位倍率或占位单价。
+type ResolvedSitePrice = Pick<SiteModelPricing, "tokenPrices" | "callPrice" | "usagePrices" | "effectiveExpr" | "unsupportedReason">;
 
 function resolveSitePriceFromRatios(item: PricingItem): ResolvedSitePrice {
   if (item.quota_type === 1) {
@@ -91,21 +91,23 @@ function resolveSitePrice(item: PricingItem): ResolvedSitePrice {
   const expr = item.billing_mode === "tiered_expr" ? item.billing_expr?.trim() : undefined;
   if (!expr) return resolveSitePriceFromRatios(item);
   try {
+    if (billingExprUsesTaskUsage(expr)) return { usagePrices: resolveTaskUsagePricing(expr), effectiveExpr: expr };
     if (item.quota_type === 1 || billingExprUsesFixed(expr)) return { callPrice: resolveFixedPrice(expr), effectiveExpr: expr };
     const { base, longContext, timeBased } = resolveTokenPricing(expr);
     return { tokenPrices: { ...base, ...(longContext ? { longContext } : {}), ...(timeBased ? { timeBased } : {}) }, effectiveExpr: expr };
   } catch (error) {
     if (!(error instanceof BillingExprUnsupportedError)) throw error;
-    const fallback = resolveSitePriceFromRatios(item);
-    return fallback.unsupportedReason ? { unsupportedReason: error.message } : fallback;
+    return { unsupportedReason: error.message };
   }
 }
 
 function toPricing(item: PricingItem, groupRatio?: number): SiteModelPricing {
   const finite = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
+  const resolved = resolveSitePrice(item);
   return {
-    ...resolveSitePrice(item),
-    quotaType: item.quota_type === 1 ? 1 : 0,
+    ...resolved,
+    // 任务用量计价按每个任务结算，与按次同属非 Token 计价。
+    quotaType: item.quota_type === 1 || resolved.usagePrices ? 1 : 0,
     rawQuotaType: item.quota_type === 0 || item.quota_type === 1 ? item.quota_type : (item.quota_type ?? null),
     ...(isPositive(item.model_ratio) ? { modelRatio: item.model_ratio } : {}),
     ...(isPositive(item.completion_ratio) ? { completionRatio: item.completion_ratio } : {}),

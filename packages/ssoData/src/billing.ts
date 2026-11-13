@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TenantId } from "@coda/identity/oidc";
 import {
   calculatePointsFromSnapshot, formatQuotaToPoints, isValidCallCount, isValidDurationSeconds, isValidTokenCount,
-  parseCodaModelRef, resolveCodaGroupRatio, safeTokenCount, scaleExactDecimalRate, type ExactPricingSnapshot,
+  parseCodaModelRef, resolveCodaGroupRatio, safeTokenCount, scaleExactDecimalRate, taskUsageKeysOf, type ExactPricingSnapshot,
   type ModelPriceRecord, type PriceRoutingSnapshot, type PriceSnapshot, type PublicUsageView, type RequestedMedia,
   type SettleRequestInput, type UnknownUsageDecision, type UsageRecord, type UsageTelemetry,
 } from "@coda/billing";
@@ -223,6 +223,17 @@ export function createSsoBilling(database: SsoDatabase) {
           ...(base.pricingBillingExpr ? { billingExpr: base.pricingBillingExpr, evaluatedAtMs: Date.now() } : {}),
         };
       }
+    } else if (base.billingMode === "perCall" && base.pricingBillingExpr) {
+      // 任务用量表达式（视频按秒、按次、按分辨率）：无固定单价，预扣与结算按快照中的请求用量求值。
+      exactPricing = {
+        rateUnit: "points",
+        pointsPerUsd: String(base.pricingPointsPerUsd),
+        group: route.billingGroupId,
+        groupRatio,
+        ...discountMeta,
+        billingExpr: base.pricingBillingExpr,
+        evaluatedAtMs: Date.now(),
+      };
     } else if (base.billingMode === "perCall") {
       const scaledCall = scaleExactDecimalRate(base.pricingPerCallText, groupRatioText);
       if (scaledCall) {
@@ -670,6 +681,12 @@ export function createSsoBilling(database: SsoDatabase) {
       if (input.count !== undefined && !isValidCallCount(input.count, 100)) {
         throw Object.assign(new Error("数量参数无效"), { status: 400, code: "invalid_request" });
       }
+      // 只有按分辨率分档的任务用量表达式才冻结请求分辨率（结算沿用），其余模型不让分辨率参与计价。
+      const taskUsageKeys = price.billingMode === "perCall" && exactPricing.billingExpr ? taskUsageKeysOf(exactPricing.billingExpr) : undefined;
+      const requestedResolution = taskUsageKeys?.has("resolution") ? input.specification?.resolution?.trim() : undefined;
+      if (taskUsageKeys?.has("resolution") && (!requestedResolution || requestedResolution.length > 32)) {
+        throw Object.assign(new Error("按分辨率计价的模型必须提供有效的 resolution 参数"), { status: 400, code: "invalid_request" });
+      }
       const effectivePointsPerCall = String(price.pointsPerCall);
       const effectivePointsPerSecond = "0";
       const normalizedDuration = input.durationSeconds !== undefined ? Math.ceil(input.durationSeconds) : undefined;
@@ -688,6 +705,7 @@ export function createSsoBilling(database: SsoDatabase) {
         defaultMaxTokens: price.defaultMaxTokens,
         ...(normalizedDuration !== undefined ? { requestedDurationSeconds: normalizedDuration } : {}),
         requestedCount: normalizedCount,
+        ...(requestedResolution ? { requestedResolution } : {}),
         ...(input.requested ? { requested: input.requested } : {}),
         exactPricing,
         routing: resolved.routing,
@@ -698,6 +716,10 @@ export function createSsoBilling(database: SsoDatabase) {
         durationSeconds: normalizedDuration,
         count: normalizedCount,
       });
+      // 任务用量表达式按本次参数求得零价时视为价格无效，不放行免费任务。
+      if (taskUsageKeys && heldPoints <= 0n) {
+        throw Object.assign(new Error("当前模型按所选参数没有有效价格，暂不可调用"), { status: 403, code: "model_not_available" });
+      }
       const currentBalance = BigInt(walletRows[0]?.balance ?? "0");
       if (currentBalance < heldPoints) {
         return { kind: "insufficient" as const };

@@ -100,6 +100,9 @@ export type SsoAdminTokenRates = {
   timeBased: boolean;
 };
 
+// 任务用量单价档：resolution 缺省为不区分分辨率或兜底档，tier 为上游档位名。
+export type SsoAdminUsageRate = { tier: string; resolution?: string; base?: number; perSecond?: number; perRequest?: number };
+
 export type SsoAdminLocalGroupOption = {
   id: string;
   label: string;
@@ -144,6 +147,8 @@ export type SsoAdminModelItem = {
   // 上游计费表达式与其还原的 美元/百万 Token 单价（未乘分组倍率）。
   pricingBillingExpr: string | null;
   pricingTokenRates: SsoAdminTokenRates | null;
+  // 任务用量表达式（视频按秒、按次、按分辨率）还原的各档美元单价，未乘分组倍率与积分换算。
+  pricingUsageRates: SsoAdminUsageRate[] | null;
   pricingSyncStatus: SsoAdminPricingSyncStatus;
   pricingSyncReason: string | null;
   pricingSyncedAt: string | null;

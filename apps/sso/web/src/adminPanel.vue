@@ -1153,6 +1153,7 @@ import type {
   SsoAdminTokenRates,
   SsoAdminTenantId,
   SsoAdminUsageItem,
+  SsoAdminUsageRate,
 } from "./adminApi";
 import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
 import switchField from "./switchField.vue";
@@ -1866,6 +1867,19 @@ function formatUpstreamRates(rates: SsoAdminTokenPriceRates): string {
   return `${parts.join(" / ")} 积分/1M Token`;
 }
 
+// 任务用量单价（视频按秒、按次、按分辨率分档），unit 为「积分」或「美元」，scale 为积分换算比例。
+function formatUsageRates(rates: SsoAdminUsageRate[], unit: string, scale = 1): string {
+  const value = (raw: number) => Number((raw * scale).toPrecision(12));
+  return rates.map(rate => {
+    const terms = [
+      ...(rate.base !== undefined ? [`${value(rate.base)} ${unit}`] : []),
+      ...(rate.perSecond !== undefined ? [`${value(rate.perSecond)} ${unit}/秒`] : []),
+      ...(rate.perRequest !== undefined ? [`${value(rate.perRequest)} ${unit}/次`] : []),
+    ];
+    return `${rate.tier === "base" ? "" : `${rate.tier} `}${terms.join(" + ")}`;
+  }).join(" · ");
+}
+
 const mediaTypeLabels: Record<string, string> = { text: "文本", image: "图像", video: "视频", audio: "语音", music: "音乐" };
 const protocolLabels: Record<string, string> = { "openai-responses": "Responses", "openai-completions": "Chat Completions" };
 const billingModeLabels: Record<string, string> = { tokens: "按 Token", perCall: "按次", perSecond: "按秒" };
@@ -2143,6 +2157,12 @@ function formatCell(row: Record<string, unknown>, key: string): string {
       }
       return "基础单价待同步";
     }
+    if (row.billingMode === "perCall" && row.pricingBillingExpr) {
+      const usageRates = row.pricingUsageRates as SsoAdminUsageRate[] | null | undefined;
+      return usageRates?.length
+        ? `基础单价：${formatUsageRates(usageRates, "积分", Number(row.pricingPointsPerUsd ?? 1) || 1)}`
+        : "任务用量表达式无法解析";
+    }
     if (row.billingMode === "perCall") {
       const rate = row.pricingPerCallText;
       return typeof rate === "string" && rate ? `基础单价：${rate} 积分/次` : "基础单价待同步";
@@ -2160,6 +2180,9 @@ function formatCell(row: Record<string, unknown>, key: string): string {
       } else {
         parts.push("上游计费表达式不可用");
       }
+    } else if (row.billingMode === "perCall" && row.pricingBillingExpr) {
+      const usageRates = row.pricingUsageRates as SsoAdminUsageRate[] | null | undefined;
+      parts.push(usageRates?.length ? `上游按用量计价：${formatUsageRates(usageRates, "美元")}` : "上游计费表达式不可用");
     } else if (row.billingMode === "perCall") {
       if (typeof row.pricingModelPrice === "number") parts.push(`上游基础单价：${row.pricingModelPrice} 美元/次`);
       else if (typeof row.pricingModelRatio === "number") parts.push(`上游按次倍率 ×${row.pricingModelRatio}（÷500 = ${row.pricingModelRatio / 500} 美元/次）`);
