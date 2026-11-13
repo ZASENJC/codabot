@@ -16,7 +16,7 @@ import { createAdminSaveSettings } from "@/utils/sso/adminSaveSettings";
 import { createAdminSavePayments } from "@/utils/sso/adminSavePayments";
 import { lockAdminWrite } from "@/utils/sso/adminSyncShared";
 import { saveSiteGroup } from "@/utils/sso/adminSiteGroups";
-import { readPendingVideoModels } from "@/utils/sso/adminVideoModels";
+import { readPendingModels } from "@/utils/sso/adminModelRegistration";
 
 export { ssoAdminSections, type SsoAdminSection };
 
@@ -166,16 +166,16 @@ export function createSsoAdmin({
     return txResult;
   }
 
-  // 待登记渠道适配器的视频模型，供后台打开时与同步后弹窗提醒。
-  async function readPendingVideoModelsForAdmin(session: SsoAuthenticatedSession) {
+  // 能力声明尚未显式登记的模型（全部类型），供后台打开时与同步后弹窗提醒。
+  async function readPendingModelsForAdmin(session: SsoAuthenticatedSession) {
     await verifyAdminActor(sql, session, false);
-    return { items: await readPendingVideoModels(sql) };
+    return { items: await readPendingModels(sql) };
   }
 
   return {
     sections: ssoAdminSections,
     read,
-    readPendingVideoModels: readPendingVideoModelsForAdmin,
+    readPendingModels: readPendingModelsForAdmin,
     save,
     syncChannelCatalog,
     syncDefaultPricingSource,
