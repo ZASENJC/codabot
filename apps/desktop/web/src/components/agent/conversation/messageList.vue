@@ -255,7 +255,7 @@ type VisibleMessageBlock =
   | { kind: "single"; key: string; part: AgentMessagePart }
   | { kind: "noticeGroup"; key: string; parts: ToolPart[] };
 
-const centeredNoticeCollapseLimit = 5;
+const centeredNoticeCollapseLimit = 3;
 const expandedNoticeGroups = reactive(new Set<string>());
 const customCardTools = shallowRef<ReadonlySet<string>>(new Set(["qqOfficial"]));
 
@@ -400,7 +400,7 @@ function copyText(message: AgentMessage) {
   if (scope.kind !== "bot" || message.role !== "assistant" || !message.parts?.length) return message.content;
   return finalTexts(message).map(part => part.content).join("\n\n");
 }
-// 同轮浏览器调用共用该轮首条浏览器消息底部的画面，原始工具记录仍完整保留；连续的纯居中提醒合并以便超过五条时默认折叠。
+// 同轮浏览器调用共用该轮首条浏览器消息底部的画面，原始工具记录仍完整保留；连续的纯居中提醒合并以便超过三条时默认折叠。
 const displayedMessages = computed(() => {
   const filtered = props.messages.filter(message => !emptyBotReply(message) && (browserMessages.value.tools.has(message.id) || message.role === "user" || message.error || message.cancelled || message.report || message.attachments?.length ||
     !message.parts?.length || message.parts.some(part => part.type !== "tool" || !isBrowserTool(part.tool))));

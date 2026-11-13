@@ -17,11 +17,14 @@ export {
   type ParsedCharacterCard,
 } from "./characterCard.ts";
 
-// 长任务进度阈值：连续调用工具达到 3 步或回合耗时达到 15 秒后，提醒模型更新阶段摘要并在界面展示步数与已耗时；
-// 超过 1 分钟（60 秒）仍未完整回复时，将除思考链以外的简短状态回复分开按条发送到对话或群聊中。
+// 长任务进度阈值：连续调用工具达到 3 步或回合耗时达到 15 秒后在输入框上方展示步数与已耗时，之后每满 6 步或每过 30 秒提醒模型更新思考中的阶段摘要；
+// 超过 2 分钟（120 秒）仍未完整回复时，按至少 2 分钟的冷却间隔将单条简短状态回复发送到对话或群聊中，避免刷屏。
 export const botProgressStepThreshold = 3;
 export const botProgressTimeThresholdMs = 15_000;
-export const botStatusReplyThresholdMs = 60_000;
+export const botProgressRemindStepInterval = 6;
+export const botProgressRemindTimeIntervalMs = 30_000;
+export const botStatusReplyThresholdMs = 120_000;
+export const botStatusReplyIntervalMs = 120_000;
 const maxShortStatusLength = 120;
 const maxShortStatusBlockLength = 240;
 const maxShortStatusLines = 4;
@@ -222,7 +225,7 @@ export function stripThinkingChain(text: string): string {
   return splitThinkingChain(text).text;
 }
 
-// 仅当整段文本属于简短状态（无代码块、不超过 4 行、每行不超过 120 字、总长不超过 240 字）时，才按条提取为独立状态回复；
+// 仅当整段文本属于简短状态（无代码块、不超过 4 行、每行不超过 120 字、总长不超过 240 字）时，只提取最新一条作为单条状态回复；
 // 若模型已写出长篇完整解答（例如答完后再顺手调记忆工具），保留原文交给最终回复展示，不截断也不拆分。
 export function extractShortStatusReplies(rawText: string): string[] {
   const withoutThink = stripThinkingChain(rawText);
@@ -250,7 +253,7 @@ export function extractShortStatusReplies(rawText: string): string[] {
       result.push(cleaned);
     }
   }
-  return result;
+  return result.reverse();
 }
 
 const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
@@ -274,7 +277,7 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   runTeam: "正在协调团队处理任务",
 };
 
-// 当超过 1 分钟仍未产生任何非思考链文本时，仅依据当前客观运行动作生成一句不含思考链的简短状态回复。
+// 当超过长耗时阈值仍未产生任何非思考链文本时，仅依据当前客观运行动作生成一句不含思考链的简短状态回复。
 export function buildFallbackStatusReply(activeToolName?: string): string {
   const action = activeToolName ? fallbackToolStatusLabels[activeToolName] : undefined;
   if (action) return `任务还在继续推进，当前${action}，稍等一下～`;
@@ -302,26 +305,37 @@ export function summarizeBotProgress(text: string): string {
   return "";
 }
 
-export function buildProgressReminder(steps: number, elapsedMs: number): string {
+export function buildProgressReminder(steps: number, elapsedMs: number, allowStatusReply = elapsedMs >= botStatusReplyThresholdMs): string {
   const seconds = Math.max(1, Math.round(elapsedMs / 1000));
-  if (elapsedMs >= botStatusReplyThresholdMs) {
-    return `[长耗时阶段汇报提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒（已超过 1 分钟仍未完成）。若接下来仍需调用工具继续工作，请先在思考链以外的正文写 1–2 句简短自然的状态回复（每条单独一行、每句不超过 60 字，用你自己的口吻交代当前进展与下一步，严禁写入推理过程或原始输出），系统会将其按条发送到对话中，然后再调用工具；若已完成全部步骤则直接给出最终完整回复。]`;
+  if (allowStatusReply) {
+    return `[长耗时阶段汇报提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒。若接下来仍需调用工具继续工作，请先在思考链以外的正文只写 1 句简短自然的状态回复（单行、不超过 60 字，用你自己的口吻交代当前进展，严禁写入推理过程、列表或原始输出），系统会将其发送到对话中，然后再调用工具；若已完成全部步骤则直接给出最终完整回复。]`;
   }
-  return `[长任务进度提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒。若后续仍需调用工具继续工作，请先在思考开头用「**当前阶段进展**」（15–30 字，说清已完成什么、正在做什么）向主人更新一行进度；若已完成全部步骤则直接给出最终回复。]`;
+  return `[长任务进度提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒。若后续仍需调用工具继续工作，请只在思考开头用「**当前阶段进展**」（15–30 字，说清已完成什么、正在做什么）更新一行进度，不要写进正文；若已完成全部步骤则直接给出最终回复。]`;
 }
 
-// 按步数与耗时阈值触发阶段进度提醒：短任务不触发；跨过阈值后每满 3 步或每过 15 秒提醒一次。
+// 按步数与耗时阈值触发阶段进度提醒：短任务不触发；首次在满 3 步或 15 秒提醒，之后每满 6 步或每过 30 秒才再提醒一次；
+// 正文简短状态回复仅在满足发送冷却窗口（allowStatusReply 为 true，或未显式传入时满 2 分钟阈值且过 2 分钟冷却）时请求一次，避免刷屏与窗口错位。
 export function createProgressTracker() {
   let lastSteps = 0;
   let lastTimeMs = 0;
-  return (steps: number, elapsedMs: number): string | undefined => {
+  let lastStatusPromptMs = 0;
+  return (steps: number, elapsedMs: number, allowStatusReply?: boolean): string | undefined => {
     if (steps < botProgressStepThreshold && elapsedMs < botProgressTimeThresholdMs) return undefined;
-    if (lastSteps > 0 && steps - lastSteps < botProgressStepThreshold && elapsedMs - lastTimeMs < botProgressTimeThresholdMs) {
+    const statusAllowed = allowStatusReply ?? (elapsedMs >= botStatusReplyThresholdMs);
+    const statusDue = statusAllowed
+      && (lastStatusPromptMs === 0 || elapsedMs - lastStatusPromptMs >= botStatusReplyIntervalMs);
+    if (
+      !statusDue
+      && lastSteps > 0
+      && steps - lastSteps < botProgressRemindStepInterval
+      && elapsedMs - lastTimeMs < botProgressRemindTimeIntervalMs
+    ) {
       return undefined;
     }
     lastSteps = steps;
     lastTimeMs = elapsedMs;
-    return buildProgressReminder(steps, elapsedMs);
+    if (statusDue) lastStatusPromptMs = elapsedMs;
+    return buildProgressReminder(steps, elapsedMs, statusDue);
   };
 }
 
@@ -933,8 +947,8 @@ ${defaultCodaGuide}` : "",
 - 你有自己的喜好和判断：可以不同意，可以说不知道，可以对没兴趣的话题少说；不为讨好附和，也不为反对而反对。
 - 闲聊就好好聊，不把每句话都变成任务；对方情绪不好时先接住情绪，不急着给方案。`,
     `## 回复只写结论
-- 常规回复（1 分钟内完成）主人只看到你每轮最后写的那段回复；推理、计划、对工具结果的逐条分析和自言自语一律不写进正文，想清楚再写。平时调用工具前不用写说明，直接调用。
-- 长任务进度：连续多步调用工具或耗时较久时，在思考中用「**当前阶段进展**」（简短一句话，说明已完成什么、正在做什么）同步阶段进度，界面会在输入框上方实时滚动展示；当收到超过 1 分钟的长耗时提醒且仍需继续调用工具时，可在正文先写一两句简短自然的状态进展（每条一行，不含思考过程），系统会将其分开按条发送到对话中。
+- 常规回复（2 分钟内完成）主人只看到你每轮最后写的那段回复；推理、计划、对工具结果的逐条分析和自言自语一律不写进正文，想清楚再写。平时调用工具前不用写说明，直接调用。
+- 长任务进度：连续多步调用工具或耗时较久时，在思考中用「**当前阶段进展**」（简短一句话，说明已完成什么、正在做什么）同步阶段进度，界面会在输入框上方实时滚动展示；仅在收到长耗时阶段汇报提醒且仍需继续调用工具时，才在正文写一句简短自然的状态进展（单行、不超过 60 字，不含思考过程），系统会按低频间隔发送到对话中，不要每步都写状态回复刷屏。
 - 最终回复只放主人需要的结果：第一句直接给结论，再按重要性分段补充，每段只讲一件事，段与段之间空一行；并列的几项用短列表，关键数字和结论可以加粗。不贴原始输出，不复述你查了哪些步骤，不写“现在总结一下”“我该怎么呈现”这类过程话。
 - 篇幅跟着问题走：简单问题一两句说完；排查、调研类的结果分段写清，没价值的细节直接删掉。需要主人决定的事放在最后，一句话问清。`,
     canWork ? `## 帮用户干活

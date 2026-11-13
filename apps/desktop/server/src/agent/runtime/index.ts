@@ -3,6 +3,7 @@ import { z } from "zod";
 import { basename } from "node:path";
 import { readFile, stat, unlink } from "@coda/file";
 import {
+  botStatusReplyIntervalMs,
   botStatusReplyThresholdMs,
   buildFallbackStatusReply,
   extractShortStatusReplies,
@@ -51,8 +52,8 @@ export type AgentProfile = {
   systemPrompt: string | (() => string); tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; ownerContext?: false; ownerMemory?: false; toolGroups?: readonly ToolGroup[];
   onCompaction?: (summary: string) => void;
   // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
-  buildProgressNote?: (steps: number, elapsedMs: number) => string | undefined;
-  // Coda 对话/群聊：回复超过 1 分钟仍未完整完成时，将除思考链以外的简短状态回复分开按条发送到对话中。
+  buildProgressNote?: (steps: number, elapsedMs: number, allowStatusReply?: boolean) => string | undefined;
+  // Coda 对话/群聊：回复超过 2 分钟仍未完整完成时，按至少 2 分钟的冷却间隔将单条简短状态回复发送到对话中。
   enableLongTurnStatusReplies?: boolean;
   persistLocalStatusReplies?: boolean;
   isToolAllowed?: (tool: ToolDefinition) => boolean;
@@ -330,14 +331,26 @@ export async function run(
     const pruneToolResults = createToolResultPruner(history);
     const transformContext = session.agent.transformContext;
     const turnStartedAt = Date.now();
+    let lastStatusEmittedAt = 0;
+    let statusTimer: ReturnType<typeof setTimeout> | undefined;
+    function canEmitStatusNow() {
+      const now = Date.now();
+      return now - turnStartedAt >= botStatusReplyThresholdMs
+        && !hasPendingAgentQuestion(active)
+        && (lastStatusEmittedAt === 0 || now - lastStatusEmittedAt >= botStatusReplyIntervalMs);
+    }
     session.agent.transformContext = async (messages, contextSignal) => {
       const pruned = pruneToolResults(transformContext ? await transformContext(messages, contextSignal) : messages);
       if (!profile?.buildProgressNote) return pruned;
       const lastUser = pruned.findLastIndex(item => item.role === "user");
       const steps = pruned.slice(lastUser + 1).filter(item => item.role === "toolResult").length;
-      const note = steps > 0 ? profile.buildProgressNote(steps, Date.now() - turnStartedAt) : undefined;
+      const allowStatusReply = Boolean(profile.enableLongTurnStatusReplies) && canEmitStatusNow();
+      const note = steps > 0 ? profile.buildProgressNote(steps, Date.now() - turnStartedAt, allowStatusReply) : undefined;
       const last = pruned.at(-1);
       if (!note || last?.role !== "toolResult") return pruned;
+      if (allowStatusReply && statusTimer !== undefined) {
+        scheduleNextStatusFlush(30_000);
+      }
       return [
         ...pruned.slice(0, -1),
         { ...last, content: [...last.content, { type: "text", text: `\n\n${note}` }] },
@@ -467,14 +480,17 @@ export async function run(
     const toolBlocks = new Map<string, string>();
     const timing = { outputTokens: 0, decodeMs: 0 };
 
-    let overOneMinute = false;
-    let statusTimer: ReturnType<typeof setTimeout> | undefined;
     const emittedStatusTexts = new Set<string>();
     const recordedSourceIds = new Set<string>();
-    const queuedEarlyStatuses: { lines: string[]; sourceMessageId?: string; stepBlockPrefix: string }[] = [];
+    let latestPendingStatus: { lines: string[]; sourceMessageId?: string; stepBlockPrefix: string } | undefined;
     const currentStepTextBlocks = new Map<number, string>();
     let currentStepStatusHandled = false;
     let activeRunningToolName: string | undefined;
+
+    function scheduleNextStatusFlush(delayMs: number) {
+      if (statusTimer !== undefined) clearTimeout(statusTimer);
+      statusTimer = setTimeout(flushLongTurnStatus, delayMs);
+    }
 
     function markStatusSourceExtracted(sourceMessageId?: string) {
       if (!sourceMessageId || recordedSourceIds.has(sourceMessageId) || profile?.persistLocalStatusReplies === false) return;
@@ -483,38 +499,51 @@ export async function run(
     }
 
     function emitStatusLines(lines: readonly string[], sourceMessageId?: string, stepBlockPrefix?: string) {
-      if (active.ending || signal?.aborted) return;
-      markStatusSourceExtracted(sourceMessageId);
-      for (const line of lines) {
-        if (!line || emittedStatusTexts.has(line)) continue;
-        emittedStatusTexts.add(line);
-        const at = new Date().toISOString();
-        if (profile?.persistLocalStatusReplies !== false) {
-          sendUserMessage();
-          const entryId = history.appendCustomEntry("codaStatusReply", {
-            replyTo: userMessageId,
-            content: line,
-            ...(sourceMessageId ? { sourceMessageId } : {}),
-            timestamp: at,
-          });
-          send({ type: "statusReply", id: entryId, content: line, ...(stepBlockPrefix ? { stepBlockPrefix } : {}), at });
-        } else {
-          send({ type: "statusReply", id: randomUUID(), content: line, ...(stepBlockPrefix ? { stepBlockPrefix } : {}), at });
-        }
+      if (active.ending || signal?.aborted) return false;
+      const line = lines.find(item => Boolean(item) && !emittedStatusTexts.has(item));
+      if (!line) {
+        if (lines.some(item => Boolean(item) && emittedStatusTexts.has(item))) markStatusSourceExtracted(sourceMessageId);
+        return false;
       }
+      markStatusSourceExtracted(sourceMessageId);
+      emittedStatusTexts.add(line);
+      lastStatusEmittedAt = Date.now();
+      latestPendingStatus = undefined;
+      const at = new Date().toISOString();
+      if (profile?.persistLocalStatusReplies !== false) {
+        sendUserMessage();
+        const entryId = history.appendCustomEntry("codaStatusReply", {
+          replyTo: userMessageId,
+          content: line,
+          ...(sourceMessageId ? { sourceMessageId } : {}),
+          timestamp: at,
+        });
+        send({ type: "statusReply", id: entryId, content: line, ...(stepBlockPrefix ? { stepBlockPrefix } : {}), at });
+      } else {
+        send({ type: "statusReply", id: randomUUID(), content: line, ...(stepBlockPrefix ? { stepBlockPrefix } : {}), at });
+      }
+      scheduleNextStatusFlush(botStatusReplyIntervalMs);
+      return true;
     }
 
-    function flushOverOneMinuteStatuses() {
+    function flushLongTurnStatus() {
+      statusTimer = undefined;
       if (active.ending || signal?.aborted) return;
       if (hasPendingAgentQuestion(active)) {
-        statusTimer = setTimeout(flushOverOneMinuteStatuses, 5_000);
+        scheduleNextStatusFlush(10_000);
         return;
       }
-      overOneMinute = true;
-      if (queuedEarlyStatuses.length > 0) {
-        for (const item of queuedEarlyStatuses.splice(0)) {
-          emitStatusLines(item.lines, item.sourceMessageId, item.stepBlockPrefix);
-        }
+      if (!canEmitStatusNow()) {
+        const now = Date.now();
+        const untilThreshold = botStatusReplyThresholdMs - (now - turnStartedAt);
+        const untilInterval = lastStatusEmittedAt > 0 ? botStatusReplyIntervalMs - (now - lastStatusEmittedAt) : 0;
+        scheduleNextStatusFlush(Math.max(1_000, untilThreshold, untilInterval));
+        return;
+      }
+      if (latestPendingStatus) {
+        const pending = latestPendingStatus;
+        latestPendingStatus = undefined;
+        emitStatusLines(pending.lines, pending.sourceMessageId, pending.stepBlockPrefix);
         return;
       }
       if (emittedStatusTexts.size === 0) {
@@ -523,7 +552,7 @@ export async function run(
     }
 
     if (profile?.enableLongTurnStatusReplies) {
-      statusTimer = setTimeout(flushOverOneMinuteStatuses, botStatusReplyThresholdMs);
+      scheduleNextStatusFlush(botStatusReplyThresholdMs);
     }
 
     session.subscribe((event) => {
@@ -540,6 +569,7 @@ export async function run(
         sendUserMessage();
         messageIndex++;
         firstTokenAt = undefined;
+        latestPendingStatus = undefined;
         currentStepTextBlocks.clear();
         currentStepStatusHandled = false;
       }
@@ -574,12 +604,11 @@ export async function run(
             if (part?.type === "toolCall") {
               toolBlocks.set(part.id, blockId);
               send({ type: "tool", blockId, tool: { id: part.id, name: part.name, args: part.arguments, status: "running" } });
-              if (profile?.enableLongTurnStatusReplies && overOneMinute && !currentStepStatusHandled) {
+              if (profile?.enableLongTurnStatusReplies && canEmitStatusNow() && !currentStepStatusHandled) {
                 const rawStepText = [...currentStepTextBlocks.values()].join("\n");
                 const lines = extractShortStatusReplies(rawStepText);
-                if (lines.length) {
+                if (lines.length && emitStatusLines(lines, undefined, `${messageIndex}:`)) {
                   currentStepStatusHandled = true;
-                  emitStatusLines(lines, undefined, `${messageIndex}:`);
                 }
               }
             }
@@ -631,11 +660,10 @@ export async function run(
                 markStatusSourceExtracted(sourceId);
                 return;
               }
-              if (overOneMinute) {
+              if (canEmitStatusNow()) {
                 emitStatusLines(lines, sourceId, stepPrefix);
               } else {
-                queuedEarlyStatuses.push({ lines, sourceMessageId: sourceId, stepBlockPrefix: stepPrefix });
-                if (queuedEarlyStatuses.length > 3) queuedEarlyStatuses.shift();
+                latestPendingStatus = { lines, sourceMessageId: sourceId, stepBlockPrefix: stepPrefix };
               }
             });
           }
