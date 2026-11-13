@@ -37,7 +37,7 @@
 import axios from "axios";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { IconAlertCircle, IconBook, IconClock, IconCopy, IconFolder, IconMessageForward, IconTool, IconUsers } from "@tabler/icons-vue";
+import { IconAlertCircle, IconBook, IconClock, IconCopy, IconFolder, IconMessageForward, IconPhoto, IconTool, IconUsers } from "@tabler/icons-vue";
 import { botTools, hostTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
@@ -114,7 +114,7 @@ const progress = computed(() => subStatus.value || "正在回复…");
 const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
-  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.workspace]: IconFolder, codaNotice: IconMessageForward }[tool.name] ?? IconTool);
+  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, codaNotice: IconMessageForward }[tool.name] ?? IconTool);
 const label = computed(() => {
   if (tool.name === "codaNotice") return text(args.value.label) ?? "QQ触发了对话";
   const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";

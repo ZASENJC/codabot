@@ -18,6 +18,7 @@ declare module 'vue' {
     AttachmentPreview: typeof import('./../components/agent/attachmentPreview.vue')['default']
     AudioTranscription: typeof import('./../components/settings/panels/audioTranscription.vue')['default']
     BotAvatar: typeof import('./../components/bot/botAvatar.vue')['default']
+    BotAvatarPicker: typeof import('./../components/bot/botAvatarPicker.vue')['default']
     BotCard: typeof import('./../components/bot/botCard.vue')['default']
     BotChat: typeof import('./../components/bot/botChat.vue')['default']
     BotCreate: typeof import('./../components/bot/botCreate.vue')['default']

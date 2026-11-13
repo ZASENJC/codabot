@@ -12,6 +12,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.routine]: ["设置", "例行任务"],
   [botTools.plugins]: ["配置", "绑定插件"],
   [botTools.persona]: ["设置", "角色人设"],
+  [botTools.avatar]: ["更换", "角色头像"],
   [botTools.workspace]: ["绑定", "工作区"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
@@ -72,6 +73,11 @@ export function toolLabel(name: string, state: "running" | "done" | "failed", ac
     if (action === "import") return { running: "正在导入角色卡", done: "已导入角色卡", failed: "没能导入角色卡" }[state];
     if (action === "reset") return { running: "正在恢复默认人设", done: "已恢复默认人设", failed: "没能恢复默认人设" }[state];
     return { running: "正在设置角色人设", done: "已更新角色人设", failed: "没能设置角色人设" }[state];
+  }
+  if (name === botTools.avatar) {
+    if (action === "get") return { running: "正在查看角色头像", done: "查看了角色头像", failed: "没能查看角色头像" }[state];
+    if (action === "reset") return { running: "正在恢复默认头像", done: "已恢复默认头像", failed: "没能恢复默认头像" }[state];
+    return { running: "正在更换角色头像", done: "已更换角色头像", failed: "没能更换角色头像" }[state];
   }
   if (name === botTools.workspace) {
     if (action === "get") return { running: "正在查看工作区", done: "查看了工作区", failed: "没能查看工作区" }[state];

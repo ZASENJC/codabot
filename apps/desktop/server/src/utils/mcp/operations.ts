@@ -1,6 +1,7 @@
 import { getLocale, t, validationOptions } from "@/lib/i18n";
 import { z } from "zod";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { allBotAvatarIds } from "@coda/bot";
 import { toolNameSchema } from "@coda/tools-scaffold/runtime";
 import { callControl, listConnections } from "@/utils/mcp/control";
 import { getAppRequestHeaders, getMcpRuntime } from "@/utils/mcp/runtime";
@@ -188,6 +189,20 @@ export const appOperations: {
       persona: z.string().trim().min(1).max(20000).nullable().optional(),
       name: z.string().trim().min(1).max(40).optional(),
       renameToCard: z.boolean().optional(),
+    }),
+  },
+  {
+    name: "saveBotAvatar",
+    description: "设置或重置指定单个 Coda 会话的头像（支持内置动态形象 avatar、本地图片路径 path 或 PNG/JPEG/WebP/GIF 图片 base64 数据 dataBase64；action 为 reset 时恢复默认头像）。",
+    method: "POST",
+    path: "/api/bot/avatar/save",
+    readOnly: false,
+    parameters: z.strictObject({
+      file: sessionFile,
+      action: z.enum(["set", "reset"]).optional(),
+      avatar: z.enum(allBotAvatarIds).optional(),
+      path: z.string().trim().min(1).max(1024).optional(),
+      dataBase64: z.string().trim().min(1).max(Math.ceil((5 * 1024 * 1024) / 3) * 4 + 128).optional(),
     }),
   },
   {

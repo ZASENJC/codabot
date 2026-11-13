@@ -5,12 +5,14 @@ import { mkdir, readFile, realpath, stat } from "@coda/file";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import {
+  allBotAvatarIds,
   botSharedDirectory,
   botStoreIdPattern,
   botTools,
   coreBotToolPlugins,
   defaultCodaPersona,
   getBotPreset,
+  isCustomBotAvatar,
   maxCharacterCardBytes,
   maxPersonaLength,
   parseCharacterCard,
@@ -22,9 +24,12 @@ import {
   botFileSchema,
   botPersonaSchema,
   botPluginNameSchema,
+  decodeBotAvatarBase64,
   normalizeBotWorkspace,
+  prepareCustomBotAvatar,
   readBotRegistry,
   removeBotTimer,
+  saveBotAvatarValue,
   saveBotPersona,
   saveBotPlugins,
   saveBotTimer,
@@ -92,6 +97,11 @@ const personaSchema = z.strictObject({
   name: z.string().trim().min(1).max(40).optional().describe("可选：同时将当前 Coda 改名为指定的角色名称（1–40 字）"),
   renameToCard: z.boolean().optional().describe("import 时若未显式传 name，是否自动将当前 Coda 改名为角色卡中的角色名称（默认 true，默认 Coda 除外）"),
 });
+const avatarSchema = z.strictObject({
+  action: z.enum(["get", "set", "reset"]).describe("get 查看当前头像与可选内置形象；set 设置内置形象（传 avatar）或将本地/聊天图片设为自定义头像（传 path）；reset 恢复默认头像"),
+  avatar: z.enum(allBotAvatarIds).optional().describe("set 时可选：内置动态形象 id（codaAvatar 白色双马尾、pinkShortHair 粉色短发、lavenderPonytail 薰衣草单马尾、mintDoubleBuns 薄荷双丸子头、peachHimeCut 蜜桃公主切、creamYellowShortHair 奶黄短发、iceBlueSideBraid 冰蓝侧编发、skyBlueWavyHair 天蓝微卷发、silverBlueCurlyHair 银蓝卷发、lilacSingleBun 丁香丸子头、periwinkleLowTwintails 长春花低双马尾、fishMaid 蓝发小鲸鱼女仆）"),
+  path: z.string().trim().min(1).max(1024).optional().describe("set 时可选：本地图片文件路径（PNG/JPEG/WebP/GIF），支持聊天图片附件（assets/chatImages/...、assets/chat/...、.agent/attachments/...）、生成图（assets/generated/...）或当前工作区 / shared 下的相对路径"),
+});
 const workspaceSchema = z.strictObject({
   action: z.enum(["get", "set", "reset"]).describe("get 查看当前 Coda 的默认工作区文件夹；set 设定绑定某个文件夹作为默认工作区；reset 解除绑定，恢复默认专属目录 ~/.coda/cd-<uuid>"),
   directory: z.string().trim().min(1).max(4096).optional().describe("set 时必填：要绑定的本地文件夹绝对路径（支持 ~/ 展开用户主目录）"),
@@ -104,49 +114,147 @@ export function expandTildeDirectory(rawPath: string): string {
   return trimmed;
 }
 
-export async function resolveCharacterCardFile(home: string, storeId: string | undefined, rawPath: string, workspace?: string) {
-  const trimmed = expandTildeDirectory(rawPath);
-  if (workspace && isAbsolute(trimmed) && isWithin(workspace, resolve(trimmed))) {
-    const candidate = (await resolveWorkspacePath(workspace, relative(workspace, resolve(trimmed)))).path;
-    const info = await stat(candidate);
-    if (!info.isFile()) throw Object.assign(new Error("角色卡路径必须是普通文件"), { status: 400 });
-    if (info.size > maxCharacterCardBytes) throw Object.assign(new Error("角色卡文件不能超过 20MB"), { status: 413 });
-    return { path: candidate, bytes: new Uint8Array(await readFile(candidate)) };
+function relativeWithinRoot(root: string, target: string): string | undefined {
+  if (isWithin(root, target)) return relative(root, target);
+  if (process.platform === "win32" && isWithin(root.toLowerCase(), target.toLowerCase())) {
+    return relative(root.toLowerCase(), target.toLowerCase());
   }
-  const normalized = trimmed.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/^(?:\.\.\/)+/, "");
-  if (!normalized) throw Object.assign(new Error("请指定有效的角色卡文件路径"), { status: 400 });
-  const firstSegment = normalized.split("/")[0] ?? "";
-  const isHomeRelative =
-    normalized.startsWith("assets/")
-    || normalized.startsWith(`${botSharedDirectory}/`)
-    || normalized.startsWith(".agent/attachments/")
-    || botStoreIdPattern.test(firstSegment);
+  return undefined;
+}
 
+async function assertNotProtectedBotFile(realHome: string, targetPath: string, label: string) {
+  const realTarget = await realpath(targetPath);
+  const relRaw = relativeWithinRoot(realHome, realTarget);
+  if (relRaw === undefined) return;
+  const rel = relRaw.replaceAll("\\", "/").toLowerCase();
+  if (
+    rel === ".coda.json"
+    || rel === "bots.json"
+    || rel === ".agent"
+    || (rel.startsWith(".agent/") && !rel.startsWith(".agent/attachments/"))
+  ) {
+    throw Object.assign(new Error(`不能读取 Coda 内部配置文件作为${label}`), { status: 403 });
+  }
+}
+
+async function resolveBotInputFile(
+  home: string,
+  storeId: string | undefined,
+  rawPath: string,
+  workspace: string | undefined,
+  options: { label: string; maxBytes: number; maxLabel: string },
+) {
+  const realHome = await realpath(home);
+  const realWorkspace = workspace
+    ? await realpath(workspace).catch(() => undefined)
+    : undefined;
+  const trimmed = expandTildeDirectory(rawPath);
   let resolvedPath: string | undefined;
-  if (!isHomeRelative && workspace) {
-    const candidate = await resolveWorkspacePath(workspace, normalized).then(item => item.path, () => undefined);
-    const info = candidate ? await stat(candidate).catch(() => undefined) : undefined;
-    if (candidate && info?.isFile()) resolvedPath = candidate;
+
+  if (isAbsolute(trimmed)) {
+    const absTarget = resolve(trimmed);
+    const wsRel = realWorkspace ? relativeWithinRoot(realWorkspace, absTarget) : undefined;
+    const homeRel = relativeWithinRoot(realHome, absTarget);
+    if (realWorkspace && wsRel !== undefined) {
+      resolvedPath = (await resolveWorkspacePath(realWorkspace, wsRel)).path;
+    } else if (homeRel !== undefined) {
+      resolvedPath = (await resolveWorkspacePath(realHome, homeRel)).path;
+    } else {
+      throw Object.assign(new Error("只能操作当前工作区内的文件"), { status: 403 });
+    }
+  } else {
+    const normalized = trimmed.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/^(?:\.\.\/)+/, "");
+    if (!normalized) throw Object.assign(new Error(`请指定有效的${options.label}文件路径`), { status: 400 });
+    const lowerNormalized = normalized.toLowerCase();
+    const firstSegment = normalized.split("/")[0] ?? "";
+    const isHomeRelative =
+      lowerNormalized.startsWith("assets/")
+      || lowerNormalized.startsWith(`${botSharedDirectory.toLowerCase()}/`)
+      || lowerNormalized.startsWith(".agent/attachments/")
+      || botStoreIdPattern.test(firstSegment);
+
+    if (!isHomeRelative && realWorkspace) {
+      const candidate = await resolveWorkspacePath(realWorkspace, normalized).then(item => item.path, () => undefined);
+      const info = candidate ? await stat(candidate).catch(() => undefined) : undefined;
+      if (candidate && info?.isFile()) resolvedPath = candidate;
+    }
+    if (!resolvedPath && !isHomeRelative && storeId) {
+      const storeRoot = await realpath(join(realHome, storeId)).catch(() => undefined);
+      if (storeRoot) {
+        const candidate = (await resolveWorkspacePath(storeRoot, normalized)).path;
+        const info = await stat(candidate).catch((err: NodeJS.ErrnoException) => {
+          if (err.code === "ENOENT") return undefined;
+          throw err;
+        });
+        if (info?.isFile()) resolvedPath = candidate;
+      }
+    }
+    if (!resolvedPath) {
+      resolvedPath = (await resolveWorkspacePath(realHome, normalized)).path;
+    }
   }
-  if (!resolvedPath && !isHomeRelative && storeId) {
-    const candidate = (await resolveWorkspacePath(join(home, storeId), normalized)).path;
-    const info = await stat(candidate).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") return undefined;
-      throw err;
-    });
-    if (info?.isFile()) resolvedPath = candidate;
-  }
-  if (!resolvedPath) {
-    resolvedPath = (await resolveWorkspacePath(home, normalized)).path;
-  }
+
   const info = await stat(resolvedPath).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") throw Object.assign(new Error(`找不到角色卡文件：${rawPath}`), { status: 404 });
+    if (err.code === "ENOENT") throw Object.assign(new Error(`找不到${options.label}文件：${rawPath}`), { status: 404 });
     throw err;
   });
-  if (!info.isFile()) throw Object.assign(new Error("角色卡路径必须是普通文件"), { status: 400 });
-  if (info.size > maxCharacterCardBytes) throw Object.assign(new Error("角色卡文件不能超过 20MB"), { status: 413 });
+  if (!info.isFile()) throw Object.assign(new Error(`${options.label}路径必须是普通文件`), { status: 400 });
+  await assertNotProtectedBotFile(realHome, resolvedPath, options.label);
+  if (info.size > options.maxBytes) throw Object.assign(new Error(`${options.label}文件不能超过 ${options.maxLabel}`), { status: 413 });
   const bytes = await readFile(resolvedPath);
   return { path: resolvedPath, bytes: new Uint8Array(bytes) };
+}
+
+export function resolveCharacterCardFile(home: string, storeId: string | undefined, rawPath: string, workspace?: string) {
+  return resolveBotInputFile(home, storeId, rawPath, workspace, {
+    label: "角色卡",
+    maxBytes: maxCharacterCardBytes,
+    maxLabel: "20MB",
+  });
+}
+
+export async function applyBotAvatar(
+  home: string,
+  bot: BotSummary,
+  input: {
+    action: "set" | "reset";
+    avatar?: string;
+    path?: string;
+    dataBase64?: string;
+  },
+) {
+  if (bot.members) throw Object.assign(new Error("群聊使用成员的头像，不支持直接设置群头像"), { status: 400 });
+  if (input.action === "reset") {
+    const saved = await saveBotAvatarValue(home, bot.file, { kind: "reset" });
+    return { action: "reset" as const, mode: "builtin" as const, avatar: saved };
+  }
+  const avatarId = input.avatar?.trim();
+  const filePath = input.path?.trim();
+  const dataBase64 = input.dataBase64?.trim();
+  const sources = [Boolean(avatarId), Boolean(filePath), Boolean(dataBase64)].filter(Boolean).length;
+  if (sources === 0) {
+    throw Object.assign(new Error("设置头像需要提供内置形象 avatar、图片文件路径 path 或图片数据 dataBase64"), { status: 400 });
+  }
+  if (sources > 1) {
+    throw Object.assign(new Error("设置头像时 avatar、path、dataBase64 不能同时提供，请只指定其中一种"), { status: 400 });
+  }
+  if (avatarId) {
+    const saved = await saveBotAvatarValue(home, bot.file, { kind: "builtin", avatar: avatarId });
+    return { action: "set" as const, mode: "builtin" as const, avatar: saved };
+  }
+  if (dataBase64) {
+    const prepared = await prepareCustomBotAvatar(decodeBotAvatarBase64(dataBase64));
+    const saved = await saveBotAvatarValue(home, bot.file, { kind: "custom", prepared });
+    return { action: "set" as const, mode: "custom" as const, avatar: saved };
+  }
+  const { bytes } = await resolveBotInputFile(home, bot.storeId, filePath!, bot.workspace, {
+    label: "头像图片",
+    maxBytes: maxCharacterCardBytes,
+    maxLabel: "20MB",
+  });
+  const prepared = await prepareCustomBotAvatar(bytes, { allowResize: true });
+  const saved = await saveBotAvatarValue(home, bot.file, { kind: "custom", prepared });
+  return { action: "set" as const, mode: "custom" as const, avatar: saved };
 }
 
 export async function applyBotPersona(
@@ -553,6 +661,32 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         self.name = outcome.name;
         self.persona = effectivePersona;
         await options.onPersonaChange?.({ name: outcome.name, persona: effectivePersona });
+        return result(outcome);
+      },
+    }, {
+      name: botTools.avatar,
+      label: "角色头像",
+      description: "查看、更换或重置你自己（当前 Coda）的头像：可切换内置动态形象，或把聊天附件/工作区/生成的图片（PNG/JPEG/WebP/GIF）设为自定义头像。",
+      promptSnippet: "查看、更换或重置当前 Coda 的头像。",
+      parameters: parameters(avatarSchema),
+      executionMode: "sequential" as const,
+      async execute(_id: string, params: unknown) {
+        const args = avatarSchema.parse(params);
+        const bot = await findBot(options, self.file);
+        if (args.action === "get") {
+          return result({
+            name: bot.name,
+            mode: isCustomBotAvatar(bot.avatar) ? "custom" : bot.avatar ? "builtin" : "color",
+            avatar: bot.avatar ?? null,
+            builtinAvatars: [...allBotAvatarIds],
+          });
+        }
+        const outcome = await applyBotAvatar(options.home, bot, {
+          action: args.action,
+          avatar: args.avatar,
+          path: args.path,
+        });
+        self.avatar = outcome.avatar;
         return result(outcome);
       },
     }, {
