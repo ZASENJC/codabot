@@ -50,6 +50,8 @@ const relaySchema = z.object({
   messageId: z.string(), kind: z.enum(["bot", "group", "timer"]), name: z.string(), file: z.string().optional(), content: z.string(),
 });
 const directTalkSchema = z.object({ messageId: z.string(), file: z.string(), name: z.string() });
+// 群聊协作进行中主人单独对某位成员说的话（utils/bot/directTalk.ts），只做显示，不进主持的模型上下文。
+const groupDirectSchema = z.object({ content: z.string().min(1), file: z.string(), name: z.string(), timestamp: z.string().optional() });
 const noticeSchema = z.object({ label: z.string().trim().min(1).max(120), suffix: z.string().trim().max(120).optional() });
 const statusReplySchema = z.object({
   id: z.string().min(1).max(128).optional(),
@@ -181,7 +183,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
       (entry.type === "message" && entry.message.role === "user") || (entry.type === "custom" && entry.customType === "codaDeletedUser");
     const isDeletableAssistantOrStatus = (entry: SessionEntry) =>
       (entry.type === "message" && entry.message.role === "assistant") ||
-      (entry.type === "custom" && entry.customType === "codaStatusReply");
+      (entry.type === "custom" && (entry.customType === "codaStatusReply" || entry.customType === "codaGroupDirect"));
     let targets = branch.filter((entry) => options.entryIds?.includes(entry.id));
     if (options.replyTo) {
       const index = branch.findIndex((entry) => entry.id === options.replyTo && isUserEntry(entry));
@@ -354,6 +356,8 @@ export async function getAgentSession(cwd: string, path: string) {
     return parsed.success && parsed.data.sourceMessageId ? [parsed.data.sourceMessageId] : [];
   }));
   let replyTo: string | undefined;
+  // 协作中单独传话的显示消息不开启新的回复：与成员状态回复一样排在本轮主持回复之前，也不算最近一条主人消息。
+  const groupDirectIds = new Set<string>();
   const entriesMessages = branch.flatMap<SessionMessage>((entry) => {
     if (entry.type === "custom" && entry.customType === "codaDeletedUser") replyTo = entry.id;
     if (entry.type === "custom" && entry.customType === "codaStatusReply") {
@@ -374,6 +378,16 @@ export async function getAgentSession(cwd: string, path: string) {
         attachments: undefined,
         report: undefined,
         at: parsed.data.timestamp ?? entry.timestamp,
+      }];
+    }
+    if (entry.type === "custom" && entry.customType === "codaGroupDirect") {
+      const parsed = groupDirectSchema.safeParse(entry.data);
+      if (!parsed.success) return [];
+      groupDirectIds.add(entry.id);
+      return [{
+        id: entry.id, entryId: entry.id, replyTo: undefined, role: "user" as const,
+        content: parsed.data.content, parts: [], directTo: { file: parsed.data.file, name: parsed.data.name },
+        error: undefined, attachments: undefined, report: undefined, at: parsed.data.timestamp ?? entry.timestamp,
       }];
     }
     if (entry.type === "custom" && entry.customType === "codaNotice") {
@@ -475,7 +489,7 @@ export async function getAgentSession(cwd: string, path: string) {
   });
   const groupedMessages: typeof entriesMessages = [];
   for (const message of entriesMessages) {
-    if (message.statusReply) {
+    if (message.statusReply || groupDirectIds.has(message.id)) {
       const tail = groupedMessages.at(-1);
       if (tail && tail.role === "assistant" && tail.replyTo && !tail.statusReply && !tail.report) {
         groupedMessages.splice(groupedMessages.length - 1, 0, message);
@@ -504,7 +518,7 @@ export async function getAgentSession(cwd: string, path: string) {
       message.content = message.parts.flatMap(part => part.type === "text" ? [part.content] : []).join("\n\n");
     }
   }
-  const latestUser = groupedMessages.findLast(message => message.role === "user");
+  const latestUser = groupedMessages.findLast(message => message.role === "user" && !groupDirectIds.has(message.id));
   const activeReply = active && latestUser ? groupedMessages.findLast(message =>
     message.role === "assistant" && !message.report && message.replyTo === latestUser.id && messageIndices.has(message.entryId)
   ) : undefined;

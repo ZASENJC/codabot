@@ -33,6 +33,7 @@ import { listBots } from "@/utils/bot/bots";
 import { createShellTool } from "@/utils/bot/shell";
 import { createOtherMemoryTool } from "@/utils/bot/otherMemory";
 import { ensureGroupThread, ensureQqThread, ensureRestrictedThread, reportGroupTurn } from "@/utils/bot/groupThread";
+import { deliverOwnerMessage, listenOwnerWords } from "@/utils/bot/groupBus";
 import { extractMemories } from "@/utils/bot/memoryExtraction";
 import {
   appendQqGroupChatLine,
@@ -208,6 +209,8 @@ export async function createBotProfile(home: string, file: string, options: BotR
     file: roomGroup.file,
     members: bots.filter(item => item.file !== file && roomGroup.members!.includes(item.file)).map(item => ({ file: item.file, name: item.name })),
   };
+  // 协作中主人送来的话（追加或单独传话）记进本轮的主人原话，自动模式据此复核。
+  if (groupRun) listenOwnerWords(groupRun.file, file, text => intent.words.push(text));
   const depth = options.depth ?? 0;
   const corePlugins = new Set<string>(coreBotToolPlugins);
   const pluginByToolName = new Map<string, string>();
@@ -334,7 +337,12 @@ export async function createBotProfile(home: string, file: string, options: BotR
     enableLongTurnStatusReplies: options.relay?.kind !== "timer",
     persistLocalStatusReplies: !options.room,
     // 主人在回复中追加的消息同样是本轮原话，送达后的操作据此复核。
-    onOwnerMessage: (content: string) => { if (content.trim()) intent.words.push(content); },
+    // 群聊主持回复中主人追加的话同时送给正在协作的成员：主持要等这批成员都回复后才收到。
+    onOwnerMessage: (content: string) => {
+      if (!content.trim()) return;
+      intent.words.push(content);
+      if (bot.members) void deliverOwnerMessage(file, content).catch(error => console.error("主人追加的消息转给群成员失败", error));
+    },
   };
 }
 
