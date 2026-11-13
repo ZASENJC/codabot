@@ -25,6 +25,11 @@ async function getRenderers() {
   return rendererRequest;
 }
 
+export async function getCustomRendererToolNames(): Promise<ReadonlySet<string>> {
+  const renderers = await getRenderers();
+  return new Set(renderers.flatMap(item => (Array.isArray(item?.tools) ? item.tools : [])));
+}
+
 export async function loadToolComponent(toolName: string): Promise<Component | undefined> {
   const matches = (await getRenderers()).filter(item => Array.isArray(item?.tools) && item.tools.includes(toolName));
   if (matches.length > 1) throw new Error(`工具界面名称重复：${toolName}`);
