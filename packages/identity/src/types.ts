@@ -117,11 +117,17 @@ export type SiteTokenPrices = SiteTokenPriceRates & {
   timeBased?: boolean;
 };
 
+// 任务用量单价（视频等异步任务，美元，未乘分组倍率）：按分辨率分档，每档为 固定费 + 每秒 + 每次 的线性组合；
+// resolution 缺省表示不区分分辨率或兜底档，tier 为上游档位名。
+export type SiteUsagePrice = { tier: string; resolution?: string; base?: number; perSecond?: number; perRequest?: number };
+
 export type SiteModelPricing = {
   // 真实计费价：tiered_expr 取自 billing_expr，倍率模型由 model_ratio 折算；model_ratio 仅在无表达式时才是价格。
   tokenPrices?: SiteTokenPrices;
   // 按次价格（美元/次），未乘分组倍率。
   callPrice?: number;
+  // 按任务用量计价（u("seconds")/u("requests")/u("resolution") 表达式），存在时不带 callPrice，实际扣费按请求的时长与分辨率求值。
+  usagePrices?: SiteUsagePrice[];
   // 实际用于结算的表达式（倍率模型为等价折算结果）。
   effectiveExpr?: string;
   // 上游未配置有效价格或计价方式本系统不支持（如未配置的 37.5 兜底倍率、按秒用量）。

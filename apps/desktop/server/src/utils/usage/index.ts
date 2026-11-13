@@ -47,7 +47,7 @@ function loadLedger(): Promise<Ledger> {
 function estimateUsd(pricing: SiteModelPricing | undefined, usage: TokenUsage): number | undefined {
   if (!pricing || pricing.unsupportedReason || !hasMediaModelPrice(pricing)) return undefined;
   const ratio = typeof pricing.groupRatio === "number" && Number.isFinite(pricing.groupRatio) && pricing.groupRatio > 0 ? pricing.groupRatio : 1;
-  if (pricing.quotaType === 1) return pricing.callPrice! * ratio;
+  if (pricing.quotaType === 1) return pricing.callPrice === undefined ? undefined : pricing.callPrice * ratio;
   const rates = pricing.tokenPrices!;
   const perMillion = usage.input * rates.input + usage.output * rates.output
     + usage.cacheRead * (rates.cacheRead ?? rates.input) + usage.cacheWrite * (rates.cacheWrite ?? rates.input);

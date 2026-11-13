@@ -12,19 +12,39 @@ export interface MediaModelPriceRates {
   cacheWrite1h?: number;
 }
 
+// 按任务用量计价的单价档（货币，未乘分组倍率）：固定费 + 每秒 + 每次；resolution 缺省为不区分分辨率或兜底档。
+export interface MediaUsagePrice {
+  tier: string;
+  resolution?: string;
+  base?: number;
+  perSecond?: number;
+  perRequest?: number;
+}
+
 export interface MediaModelPricing {
   quotaType: 0 | 1;
   tokenPrices?: MediaModelPriceRates & { longContext?: MediaModelPriceRates; timeBased?: boolean };
   // 按次单价（货币/次），未乘分组倍率。
   callPrice?: number;
+  // 按时长、次数或分辨率计价（视频任务），存在时不带 callPrice。
+  usagePrices?: MediaUsagePrice[];
   groupRatio?: number;
   // 打折前的分组倍率；存在时 groupRatio 为折后实付倍率。
   originalGroupRatio?: number;
   currency?: string;
 }
 
+const positive = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
+
+function hasUsagePrice(pricing: MediaModelPricing): boolean {
+  return Boolean(pricing.usagePrices?.length) && pricing.usagePrices!.every(rate =>
+    [rate.base, rate.perSecond, rate.perRequest].some(positive)
+    && [rate.base, rate.perSecond, rate.perRequest].every(value => value === undefined || positive(value)));
+}
+
 export function hasMediaModelPrice(pricing?: MediaModelPricing): boolean {
   if (!pricing) return false;
+  if (pricing.quotaType === 1 && pricing.usagePrices) return hasUsagePrice(pricing);
   if (pricing.quotaType === 1) return typeof pricing.callPrice === "number" && Number.isFinite(pricing.callPrice) && pricing.callPrice > 0;
   return typeof pricing.tokenPrices?.input === "number" && Number.isFinite(pricing.tokenPrices.input) && pricing.tokenPrices.input > 0;
 }
@@ -35,6 +55,24 @@ function formatPriceNumber(value: number): string {
 
 function readGroupRatio(pricing: MediaModelPricing): number {
   return typeof pricing.groupRatio === "number" && Number.isFinite(pricing.groupRatio) && pricing.groupRatio > 0 ? pricing.groupRatio : 1;
+}
+
+// 把一档任务用量单价写成“0.1积分 + 0.3积分/秒”，price 负责乘分组倍率与带单位。
+function formatUsageTerms(rate: MediaUsagePrice, price: (value: number) => string): string {
+  return [
+    ...(rate.base !== undefined ? [price(rate.base)] : []),
+    ...(rate.perSecond !== undefined ? [`${price(rate.perSecond)}/秒`] : []),
+    ...(rate.perRequest !== undefined ? [`${price(rate.perRequest)}/次`] : []),
+  ].join(" + ");
+}
+
+// 按请求的时长与分辨率估算任务费用（未乘分组倍率）；按秒计价缺少时长或无法匹配分辨率档时返回 undefined。
+function estimateUsageCost(rates: MediaUsagePrice[], request?: { duration?: number; resolution?: string }): number | undefined {
+  const rate = rates.find(item => item.resolution !== undefined && item.resolution === request?.resolution)
+    ?? (rates.some(item => item.resolution !== undefined) && !request?.resolution ? undefined : rates.find(item => item.resolution === undefined));
+  if (!rate) return undefined;
+  if (rate.perSecond !== undefined && !positive(request?.duration)) return undefined;
+  return (rate.base ?? 0) + (rate.perSecond ?? 0) * Math.ceil(request?.duration ?? 0) + (rate.perRequest ?? 0);
 }
 
 // 与 AITREEZ 定价页一致：展示乘分组倍率后的实付单价，Token 模型统一按每 1M Token，写作“5积分/1M”。
@@ -48,7 +86,11 @@ export function buildModelPricingRows(pricing?: MediaModelPricing, options: { me
   const unit = /^[\x00-\x7f]+$/.test(currency) ? ` ${currency}` : currency;
   const price = (value: number) => `${formatPriceNumber(value * groupRatio)}${unit}`;
   const rows: { label: string; value: string; badge?: string }[] = [];
-  if (pricing.quotaType === 1) {
+  if (pricing.quotaType === 1 && pricing.usagePrices) {
+    for (const rate of pricing.usagePrices) {
+      rows.push({ label: rate.tier === "base" ? "视频价格" : `${rate.tier} 价格`, value: formatUsageTerms(rate, price) });
+    }
+  } else if (pricing.quotaType === 1) {
     rows.push({ label: "单次价格", value: `${price(pricing.callPrice!)}/次` });
   } else {
     const rates = pricing.tokenPrices!;
@@ -78,11 +120,21 @@ export function buildModelPricingRows(pricing?: MediaModelPricing, options: { me
   return rows;
 }
 
-export function estimateMediaPrice(pricing?: MediaModelPricing): { price: string; tips: string } | null {
+// request 只用于按时长、分辨率计价的视频任务：带上所选时长与分辨率时给出本次预计费用。
+export function estimateMediaPrice(pricing?: MediaModelPricing, request?: { duration?: number; resolution?: string }): { price: string; tips: string } | null {
   if (!hasMediaModelPrice(pricing) || !pricing) return null;
   const groupRatio = readGroupRatio(pricing);
   const currency = pricing.currency?.trim() || "积分";
   const groupTip = pricing.groupRatio !== undefined ? ` · 分组倍率 ${formatPriceNumber(pricing.groupRatio)}x` : "";
+  if (pricing.quotaType === 1 && pricing.usagePrices) {
+    const unit = /^[\x00-\x7f]+$/.test(currency) ? ` ${currency}` : currency;
+    const rates = pricing.usagePrices.map(rate => `${rate.tier === "base" ? "" : `${rate.tier} `}${formatUsageTerms(rate, value => `${formatPriceNumber(value)}${unit}`)}`).join("；");
+    const cost = estimateUsageCost(pricing.usagePrices, request);
+    return {
+      price: cost !== undefined ? `${formatPriceNumber(cost * groupRatio)} ${currency}` : "按时长与分辨率计价",
+      tips: `基础价 ${rates}${groupTip}，按所选时长与分辨率扣费，实际费用以结算为准。`,
+    };
+  }
   if (pricing.quotaType === 1) {
     const unitPrice = pricing.callPrice!;
     return {
