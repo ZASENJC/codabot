@@ -1,6 +1,6 @@
 <template>
   <div class="detailBody" @contextmenu="onFileContextMenu">
-    <div v-if="!bot.members && !libraryOnly" class="workspaceCard" v-bind="fileDataset(workspaceFileTarget)" :title="activeWorkspacePath">
+    <div v-if="!bot.members && !libraryOnly && !membersOnly" class="workspaceCard" v-bind="fileDataset(workspaceFileTarget)" :title="activeWorkspacePath">
       <icon-folder class="itemIcon" :size="18" aria-hidden="true" />
       <div class="itemText">
         <strong>{{ bot.workspace ? workspaceDisplayName(bot.workspace) : "默认专属工作区" }}</strong>
@@ -11,12 +11,58 @@
         <el-button v-if="bot.workspace" text size="small" :disabled="workspaceSaving" @click="clearWorkspace">解绑</el-button>
       </div>
     </div>
-    <workspacePicker v-if="!bot.members && !libraryOnly && hostCapabilities.agentTools" ref="pickerRef" hideTrigger />
-    <el-radio-group v-if="!libraryOnly" v-model="tab" aria-label="详情分类">
+    <workspacePicker v-if="!bot.members && !libraryOnly && !membersOnly && hostCapabilities.agentTools" ref="pickerRef" hideTrigger />
+    <el-radio-group v-if="!libraryOnly && !membersOnly" v-model="tab" aria-label="详情分类">
+      <el-radio-button v-if="bot.members" value="members">成员（{{ groupMembers.length }}）</el-radio-button>
       <el-radio-button value="timers">例行任务{{ bot.timers.length ? `（${bot.timers.length}）` : "" }}</el-radio-button>
       <el-radio-button value="library">资料库</el-radio-button>
     </el-radio-group>
-    <template v-if="tab === 'timers'">
+    <template v-if="tab === 'members' && bot.members">
+      <ul v-if="groupMembers.length" class="detailList">
+        <li v-for="member in groupMembers" :key="member.file" class="detailItem memberItem">
+          <botAvatar :file="member.file" :mood="botMood(member)" :animate="isBotRunning(member)" :size="24" />
+          <div class="itemText">
+            <strong>{{ member.name }}</strong>
+            <span v-if="isBotRunning(member)">{{ liveBotActivityLabel(member.file) ?? "正在回复" }}</span>
+          </div>
+          <span v-if="isBotRunning(member)" class="memberRunningDot" aria-hidden="true" />
+        </li>
+      </ul>
+      <div v-if="canEditMembers" class="memberAddSection">
+        <template v-if="addingMembers">
+          <span class="addHint">选择要加入的 Coda（还可加 {{ remainingMemberSlots }} 位）</span>
+          <ul v-if="candidateBots.length" class="detailList candidateList" role="group" aria-label="可添加的 Coda">
+            <li v-for="candidate in candidateBots" :key="candidate.file">
+              <button
+                type="button"
+                class="candidateButton"
+                :class="{ selected: pickedToAdd.includes(candidate.file) }"
+                :aria-pressed="pickedToAdd.includes(candidate.file)"
+                :disabled="addingSaving || (!pickedToAdd.includes(candidate.file) && pickedToAdd.length >= remainingMemberSlots)"
+                @click="toggleCandidate(candidate.file)">
+                <botAvatar :file="candidate.file" :size="24" />
+                <span class="candidateName">{{ candidate.name }}</span>
+                <icon-check v-if="pickedToAdd.includes(candidate.file)" class="candidateCheck" :size="14" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
+          <p v-else class="detailEmpty">没有可添加的其他 Coda。</p>
+          <div class="addActions">
+            <el-button type="primary" :loading="addingSaving" :aria-busy="addingSaving" :disabled="!pickedToAdd.length" @click="submitAddMembers">
+              添加{{ pickedToAdd.length ? `（${pickedToAdd.length}）` : "" }}
+            </el-button>
+            <el-button :disabled="addingSaving" @click="cancelAddMembers">取消</el-button>
+          </div>
+        </template>
+        <el-button v-else-if="remainingMemberSlots > 0 && candidateBots.length" class="addTriggerButton" @click="addingMembers = true">
+          <icon-plus :size="16" aria-hidden="true" />
+          <span>新增成员</span>
+        </el-button>
+        <p v-else-if="remainingMemberSlots <= 0" class="detailEmpty">已达 {{ maxMembers }} 位成员上限。</p>
+        <p v-else class="detailEmpty">其他 Coda 都已在群里。</p>
+      </div>
+    </template>
+    <template v-else-if="tab === 'timers'">
       <ul v-if="bot.timers.length" class="detailList">
         <li v-for="timer in bot.timers" :key="timer.id" class="detailItem">
           <component :is="timer.schedule.kind === 'interval' ? IconRadar : IconClock" class="itemIcon" :size="18" aria-hidden="true" />
@@ -71,26 +117,49 @@
 import axios from "axios";
 import { computed, nextTick, reactive, ref, shallowRef, watch } from "vue";
 import { ElMessage, type ElDropdown } from "element-plus";
-import { IconClock, IconCopy, IconFileText, IconFolder, IconFolderOpen, IconRadar } from "@tabler/icons-vue";
+import { IconCheck, IconClock, IconCopy, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconRadar } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation } from "@/components/agent/types";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { hostCapabilities } from "@/lib/host";
+import { mobileConnection } from "@/lib/mobile";
+import { isRemoteConnection } from "@/lib/platform";
 import { copyDialogFilePath, fileDataset, joinNativePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
+import botAvatar from "./botAvatar.vue";
 import { libraryActionLabel, libraryOf, type LibraryFile } from "./botLibrary";
-import { botRequest, describeTimer, errorMessage, updateBotWorkspace, type BotSummary } from "./botState";
+import { addGroupMembers, botMood, botRequest, bots, byCreation, describeTimer, errorMessage, findBot, isBotRunning, liveBotActivityLabel, maxMembers, updateBotWorkspace, type BotSummary } from "./botState";
 
-// Coda 的详情内容：工作区绑定、例行任务（只读，编辑走卡牌菜单的「例行任务」）和资料库（该 Coda 对话里出现过的文件，点开看图片、播放音视频或看开头的文本）。
-const { bot, libraryOnly = false } = defineProps<{ bot: BotSummary; libraryOnly?: boolean }>();
+// Coda 的详情内容：群聊成员管理、工作区绑定、例行任务（只读，编辑走卡牌菜单的「例行任务」）和资料库（该 Coda 对话里出现过的文件，点开看图片、播放音视频或看开头的文本）。
+const { bot, libraryOnly = false, membersOnly = false } = defineProps<{ bot: BotSummary; libraryOnly?: boolean; membersOnly?: boolean }>();
 const scope = useAgentScope();
 const pickerRef = ref<InstanceType<typeof workspacePicker>>();
 const workspaceSaving = ref(false);
 const fileMenu = ref<InstanceType<typeof ElDropdown>>();
 const fileAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuFile = shallowRef<ResolvedDialogFile>();
-const tab = ref<"timers" | "library">(libraryOnly ? "library" : "timers");
+const tab = ref<"members" | "timers" | "library">(
+  membersOnly ? "members" : libraryOnly ? "library" : bot.members ? "members" : "timers",
+);
+const addingMembers = ref(false);
+const pickedToAdd = ref<string[]>([]);
+const addingSaving = ref(false);
+const canEditMembers = computed(() =>
+  (mobileConnection.value.mode === "local" || mobileConnection.value.kind === "relay")
+  && (!isRemoteConnection || mobileConnection.value.kind === "relay"),
+);
+const groupMembers = computed(() =>
+  (bot.members ?? []).flatMap(file => {
+    const matched = findBot(file);
+    return matched && !matched.members ? [matched] : [];
+  }),
+);
+const remainingMemberSlots = computed(() => Math.max(0, maxMembers - groupMembers.value.length));
+const candidateBots = computed(() => {
+  const memberSet = new Set(bot.members ?? []);
+  return bots.value.filter(item => !item.members && !memberSet.has(item.file)).sort(byCreation);
+});
 const files = ref<LibraryFile[]>([]);
 const loading = ref(false);
 const loadError = ref("");
@@ -142,8 +211,53 @@ async function clearWorkspace() {
   }
 }
 
+function toggleCandidate(file: string) {
+  if (addingSaving.value) return;
+  if (pickedToAdd.value.includes(file)) {
+    pickedToAdd.value = pickedToAdd.value.filter(item => item !== file);
+    return;
+  }
+  if (pickedToAdd.value.length >= remainingMemberSlots.value) return;
+  pickedToAdd.value = [...pickedToAdd.value, file];
+}
+
+function cancelAddMembers() {
+  if (addingSaving.value) return;
+  addingMembers.value = false;
+  pickedToAdd.value = [];
+}
+
+async function submitAddMembers() {
+  if (!pickedToAdd.value.length || addingSaving.value) return;
+  addingSaving.value = true;
+  try {
+    const count = pickedToAdd.value.length;
+    await addGroupMembers(bot.file, pickedToAdd.value);
+    addingMembers.value = false;
+    pickedToAdd.value = [];
+    ElMessage.success(`已新增 ${count} 位群聊成员`);
+  } catch (err) {
+    ElMessage.error(errorMessage(err, "新增群聊成员失败"));
+  } finally {
+    addingSaving.value = false;
+  }
+}
+
+watch(candidateBots, list => {
+  if (!pickedToAdd.value.length) return;
+  const valid = new Set(list.map(item => item.file));
+  pickedToAdd.value = pickedToAdd.value.filter(file => valid.has(file)).slice(0, remainingMemberSlots.value);
+});
+
 // 打开资料库时读取该 Coda 的会话，会话有新内容（列表轮询到 modified 变化）时跟着刷新；切换到别的 Coda 先清空。
-watch(() => bot.file, () => {
+watch(() => [bot.file, Boolean(bot.members)] as const, ([, isGroup], previous) => {
+  addingMembers.value = false;
+  pickedToAdd.value = [];
+  if (!libraryOnly && !membersOnly) {
+    if (!isGroup && tab.value === "members") tab.value = "timers";
+    else if (isGroup && previous && !previous[1]) tab.value = "members";
+  }
+  if (previous && previous[0] === bot.file) return;
   files.value = [];
   loadError.value = "";
   opened.value = undefined;
@@ -321,6 +435,111 @@ async function runFileCommand(command: string) {
     margin: 0;
     color: var(--uiTextSecondary);
     font-size: var(--uiFontBodySm);
+  }
+
+  .memberItem {
+    .memberRunningDot {
+      flex-shrink: 0;
+      width: 7px;
+      height: 7px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrand);
+    }
+  }
+
+  .memberAddSection {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+
+    .addHint {
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
+
+    .addTriggerButton {
+      align-self: flex-start;
+      margin: 0;
+
+      svg { margin-inline-end: var(--uiSpace6); }
+    }
+
+    .candidateList {
+      max-height: 220px;
+
+      li { list-style: none; }
+    }
+
+    .candidateButton {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace8);
+      width: 100%;
+      min-height: 36px;
+      padding: var(--uiSpace6) var(--uiSpace12);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextPrimary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      text-align: start;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      @media (max-width: 640px), (hover: none) and (pointer: coarse) {
+        min-height: 44px;
+      }
+
+      &.selected {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+      }
+
+      &:hover:not(:disabled) {
+        background: var(--uiFillDefault);
+      }
+
+      &.selected:hover:not(:disabled) {
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible,
+      &.selected:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
+      }
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      .candidateName {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .candidateCheck {
+        flex-shrink: 0;
+        color: currentColor;
+      }
+    }
+
+    .addActions {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace8);
+
+      .el-button { margin: 0; }
+    }
   }
 }
 </style>

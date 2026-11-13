@@ -16,6 +16,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.persona]: ["设置", "角色人设"],
   [botTools.avatar]: ["更换", "角色头像"],
   [botTools.workspace]: ["绑定", "工作区"],
+  [botTools.groupMembers]: ["管理", "群聊成员"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
   [hostTools.listAppOperations]: ["查看", "应用操作"],
@@ -85,6 +86,10 @@ export function toolLabel(name: string, state: "running" | "done" | "failed", ac
     if (action === "get") return { running: "正在查看工作区", done: "查看了工作区", failed: "没能查看工作区" }[state];
     if (action === "reset") return { running: "正在解绑工作区", done: "已解绑工作区", failed: "没能解绑工作区" }[state];
     return { running: "正在绑定工作区", done: "已绑定工作区", failed: "没能绑定工作区" }[state];
+  }
+  if (name === botTools.groupMembers) {
+    if (action === "list") return { running: "正在查看群聊成员", done: "查看了群聊成员", failed: "没能查看群聊成员" }[state];
+    return { running: "正在新增群聊成员", done: "已新增群聊成员", failed: "没能新增群聊成员" }[state];
   }
   const [verb, object] = toolActions[name] ?? (name.startsWith("mcp_") ? ["调用", "外部 MCP 工具"] : ["调用", ` ${name}`]);
   return { running: `正在${verb}${object}`, done: `${verb}了${object}`, failed: `没能${verb}${object}` }[state];

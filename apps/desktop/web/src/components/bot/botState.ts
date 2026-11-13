@@ -191,6 +191,12 @@ export async function updateBotAvatar(
   return updated;
 }
 
+export async function addGroupMembers(file: string, members: string[]) {
+  const updated = await botRequest<BotSummary>("post", "/api/bot/members/save", { file, members });
+  await loadBots();
+  return updated;
+}
+
 // 还有待执行的例行任务（已执行过的单次任务不算）。
 export function hasPendingTimer(bot: BotSummary) {
   return bot.timers.some(timer => timer.enabled && timer.nextRunAt);

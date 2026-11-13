@@ -118,7 +118,7 @@ const subStatus = computed(() => {
 });
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
-  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, codaNotice: IconMessageForward }[tool.name] ?? IconTool);
+  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, [botTools.groupMembers]: IconUsers, codaNotice: IconMessageForward }[tool.name] ?? IconTool);
 const label = computed(() => {
   if (tool.name === "codaNotice") return text(args.value.label) ?? "QQ触发了对话";
   const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";

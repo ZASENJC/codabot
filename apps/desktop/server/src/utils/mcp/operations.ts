@@ -216,6 +216,17 @@ export const appOperations: {
       directory: z.string().trim().max(4096).nullable().optional(),
     }),
   },
+  {
+    name: "addBotGroupMembers",
+    description: "向已创建的 Coda 群聊新增成员（members 传入要加入的单个 Coda 会话 file 列表，群成员总数最多 12 位）。",
+    method: "POST",
+    path: "/api/bot/members/save",
+    readOnly: false,
+    parameters: z.strictObject({
+      file: sessionFile,
+      members: z.array(sessionFile).min(1).max(12),
+    }),
+  },
 ];
 
 export function isReadOnlyAppOperation(name: string): boolean {
