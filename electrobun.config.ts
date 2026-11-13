@@ -85,5 +85,8 @@ export default {
       postBuild: "apps/desktop/shell/scripts/localizeMac.ts",
       postWrap: "apps/desktop/shell/scripts/localizeMac.ts",
     },
+  } : process.platform === "win32" ? {
+    // 应用目录组装后、打更新包前签名，更新包与安装包里的程序都带签名；未配置证书时跳过。
+    scripts: { postBuild: "apps/desktop/shell/scripts/windowsSigning.ts" },
   } : {}),
 } satisfies ElectrobunConfig;

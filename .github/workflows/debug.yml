@@ -69,6 +69,12 @@ on:
       CODA_ANDROID_KEY_PASSWORD:
         description: Android 发布签名密钥密码
         required: false
+      CODA_WINDOWS_SIGNING_PFX_BASE64:
+        description: Windows 代码签名 PFX（Windows 兼容格式）的 Base64，未配置时生成未签名包
+        required: false
+      CODA_WINDOWS_SIGNING_PASSWORD:
+        description: Windows 代码签名 PFX 口令
+        required: false
     outputs:
       version:
         description: 实际构建的包版本号
@@ -157,6 +163,7 @@ jobs:
       appVersion: ${{ needs.prepare.outputs.version }}
       releaseMode: ${{ inputs.generatePatch && '--auto' || '--initial' }}
       macCodesign: ${{ matrix.target == 'macArm64' && secrets.MACOS_CERTIFICATE_BASE64 != '' && '1' || '0' }}
+      windowsCodesign: ${{ matrix.target == 'windowsX64' && secrets.CODA_WINDOWS_SIGNING_PFX_BASE64 != '' && '1' || '0' }}
       CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN }}
       CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN }}
       CODA_DESKTOP_WORKBENCH_ORIGIN: ${{ vars.CODA_DESKTOP_WORKBENCH_ORIGIN }}
@@ -168,10 +175,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # ACT: 签名只使用触发工作流的代码，避免额外 ref 引入未审查的 PR 代码。
-          ref: ${{ (matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease)) && github.sha || needs.prepare.outputs.commit }}
+          ref: ${{ (matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease) || env.windowsCodesign == '1') && github.sha || needs.prepare.outputs.commit }}
           persist-credentials: false
       - name: 校验签名来源
-        if: matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease)
+        if: matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease) || env.windowsCodesign == '1'
         env:
           buildCommit: ${{ needs.prepare.outputs.commit }}
         run: |
@@ -224,6 +231,10 @@ jobs:
         if: matrix.target == 'windowsX64'
         # ACT: 使用原生环境，避免 Git Bash 的 GNU tar 将 Windows 盘符识别为远程主机。
         shell: pwsh
+        # 签名证书只交给这一步（依赖安装步骤读不到）；未配置 Secret 时为空，构建未签名包。
+        env:
+          CODA_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.CODA_WINDOWS_SIGNING_PFX_BASE64 }}
+          CODA_WINDOWS_SIGNING_PASSWORD: ${{ secrets.CODA_WINDOWS_SIGNING_PASSWORD }}
         run: bun run release:desktop "$env:appVersion" "$env:releaseMode"
       - name: 安装 Linux 桌面构建系统依赖
         if: matrix.target == 'linuxX64'
