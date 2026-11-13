@@ -28,7 +28,11 @@ export async function* readAgentEvents<T extends { type: string; message?: strin
         if (!line.trim()) continue;
         const event = JSON.parse(line) as T | Extract<AgentEvent, { type: "done" }>;
         if (event.type === "done") { yield event; return; }
-        if (event.type === "error") throw new Error(event.message);
+        if (event.type === "error") {
+          // 错误码（如追加时回复已结束 ENDED）随错误带给调用方。
+          const code = (event as { code?: unknown }).code;
+          throw Object.assign(new Error(event.message), typeof code === "string" ? { code } : {});
+        }
         yield event;
         signal.throwIfAborted();
       }
@@ -169,8 +173,8 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
   function receive(event: AgentEvent) {
     if (event.type === "userMessage") {
       const existing = messages.value.find(message => message.entryId === event.id)
-        // 协作中的单独传话不经主持，服务端不会为它回 userMessage，按正文匹配时跳过。
-        ?? messages.value.find(message => message.role === "user" && !message.entryId && !message.directTo && message.content === event.content);
+        // 协作中的单独传话不经主持，服务端不会为它回 userMessage；标着失败的消息没交给服务端。按正文匹配时都跳过。
+        ?? messages.value.find(message => message.role === "user" && !message.entryId && !message.directTo && !message.error && message.content === event.content);
       if (existing) { existing.entryId = event.id; existing.error = undefined; existing.mentions = event.mentions; }
       else messages.value.push({ id: event.id, entryId: event.id, role: "user", content: event.content ?? "", attachments: event.attachments, mentions: event.mentions, at: new Date().toISOString() });
       ensureReply(event.id);

@@ -41,7 +41,7 @@ export type AgentEvent =
   // Coda 操作 Work 工作台：由发起这轮对话的页面在后台工作台执行，directory 为目标工程。
   | ({ type: "workbenchCall"; callId: string; directory: string } & CanvasToolCall)
   | ({ type: "question"; callId: string; toolCallId: string } & QuestionRequest)
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; code?: string }
   | { type: "session"; file: string }
   | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[] }
   | { type: "statusReply"; id: string; content: string; stepBlockPrefix?: string; speaker?: string; speakerFile?: string; at: string }

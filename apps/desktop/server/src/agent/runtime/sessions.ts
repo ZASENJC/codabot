@@ -32,7 +32,11 @@ export type ActiveAgentSession = {
   cloudRelay?: boolean;
   appendable?: boolean; ending?: boolean;
   steer?(prompt: string): Promise<void>;
+  // 主人在回复中追加、还没送到模型的文字（按到达顺序）：读取会话时排在末尾，页面刷新时不会看不见。
+  queuedOwnerMessages?(): readonly string[];
   abort(): Promise<void>;
+  // 这一轮彻底结束（已注销、释放会话锁）时完成：收尾期间到达的新消息等它结束后再处理。
+  settled: Promise<void>;
 };
 type SessionMessage = {
   id: string; entryId: string; role: "user" | "assistant"; content: string; replyTo?: string; error?: string; cancelled?: boolean;
@@ -43,6 +47,8 @@ type SessionMessage = {
   mentions?: AgentMention[];
   relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };
   directTo?: { file: string; name: string };
+  // 主人追加、还在排队等送达的消息（没有会话条目）。
+  queued?: true;
   at?: string;
   parts: ({ id: string; type: "text" | "thinking"; content: string; collapsed?: boolean } | { id: string; type: "tool"; tool: AgentToolCall })[];
 };
@@ -303,6 +309,13 @@ export async function listAgentSessions(cwd: string, directory: string) {
     }));
 }
 
+// 主人在回复中追加、还在排队的消息还没写进会话（要等当前这批工具执行完才送到模型，群聊主持可能要等成员很久），
+// 读取会话时排在末尾，页面刷新或重新打开时照样看得到；送达后由会话里的正式条目取代。id 由页面另行分配。
+function queuedOwnerMessages(active: ActiveAgentSession | undefined): (Omit<SessionMessage, "entryId"> & { entryId?: undefined })[] {
+  const at = new Date().toISOString();
+  return (active?.queuedOwnerMessages?.() ?? []).map(content => ({ id: "queued", role: "user", content, parts: [], queued: true, at }));
+}
+
 export async function getAgentSession(cwd: string, path: string) {
   const active = getActiveAgentSession(path);
   const entries = active
@@ -539,7 +552,7 @@ export async function getAgentSession(cwd: string, path: string) {
   return {
     file: basename(path),
     name: history.getSessionName() || (firstUserMessage?.content.trim() || firstUserMessage?.attachments?.[0]?.name)?.slice(0, 60) || "新对话",
-    messages,
+    messages: [...messages, ...queuedOwnerMessages(active)],
     stats: getAgentStats(history),
     contextUsage: getAgentContext(history, active?.session?.model?.contextWindow ?? 262144),
     providerId: model?.provider,

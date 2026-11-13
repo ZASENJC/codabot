@@ -139,7 +139,14 @@ export async function run(
   signal?.throwIfAborted();
   const { path: sessionsDir } = await resolveWorkspacePath(cwd, ".agent/sessions", true);
   const sessionPath = sessionFile ? (await resolveWorkspacePath(sessionsDir, sessionFile)).path : undefined;
-  const active = sessionPath ? getActiveAgentSession(sessionPath) : undefined;
+  let active = sessionPath ? getActiveAgentSession(sessionPath) : undefined;
+  // 上一轮正在收尾：主人的消息等它彻底结束再处理。追加随后按“已结束”返回（页面改为发新消息），新消息直接开新一轮，
+  // 不会撞上“正在结束回复”而被拒。转达仍按忙碌拒绝，由发起方或调度自行重试。
+  if (active?.ending && !relay) {
+    await active.settled;
+    signal?.throwIfAborted();
+    active = getActiveAgentSession(sessionPath!);
+  }
   // 转达（其他 bot、群聊、例行任务）不是主人发的，不能打断正在进行的回复或等待主人回答的提问，忙时一律拒绝。
   if (active && relay) throw Object.assign(new Error("对方正在忙，请稍后再试"), { status: 409, code: "EBUSY" });
   // 受限设备与本机页面是两类信任来源：不能追加、停止或接手对方正在运行的回合，避免设备消息进入本机高权限执行。
@@ -215,7 +222,9 @@ export async function run(
         if (active.session) await active.session.steer(text);
         else pendingSteers.push(text);
       },
+      queuedOwnerMessages: () => [...pendingSteers, ...(active.session?.getSteeringMessages() ?? [])],
       abort: () => { controller.abort(); onCancel?.(); return finished.promise; },
+      settled: finished.promise,
     };
     unregister = registerAgentSession(history.getSessionFile()!, active);
     const { provider, runtime, effectiveThinkingLevel } = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens });

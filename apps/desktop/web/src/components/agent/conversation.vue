@@ -90,8 +90,9 @@ const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
+// 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
-  return { ...message, id: message.id === "streaming" ? crypto.randomUUID() : message.id };
+  return { ...message, id: message.id === "streaming" || message.queued ? crypto.randomUUID() : message.id };
 }
 
 const messages = ref<AgentMessage[]>((props.initialSession?.messages ?? []).map(normalizeSessionMessage));
@@ -218,6 +219,7 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
     && previous.replyTo === next.replyTo
     && previous.content === next.content
     && previous.directTo?.file === next.directTo?.file
+    && Boolean(previous.queued) === Boolean(next.queued)
     && Boolean(previous.streaming) === Boolean(next.streaming)
     && previous.error === next.error
     && Boolean(previous.cancelled) === Boolean(next.cancelled)
@@ -237,6 +239,8 @@ function refresh(session: AgentConversation) {
     const matched = messages.value.find(old => !used.has(old) && old.role === item.role && Boolean(old.report) === Boolean(item.report) && (
       item.role === "user"
         ? (item.entryId !== undefined && (old.entryId === item.entryId || old.id === item.entryId)) || old.id === item.id
+          // 排队中的追加还没有会话条目：与本页刚追加或上次读到的排队消息按正文对上，送达后同一个气泡换上正式条目，不闪也不重复。
+          || (!old.entryId && !old.error && (old.queued || item.queued) && old.content === item.content && old.directTo?.file === item.directTo?.file)
         : item.report
           ? old.id === item.id || (item.entryId !== undefined && old.entryId === item.entryId)
           : (item.replyTo !== undefined && old.replyTo === item.replyTo) || (item.entryId !== undefined && item.entryId !== "streaming" && (old.entryId === item.entryId || old.id === item.entryId)) || (item.id !== "streaming" && old.id === item.id)
@@ -245,6 +249,8 @@ function refresh(session: AgentConversation) {
     used.add(matched);
     return mergeMessage(matched, item);
   });
+  // 本页发送或追加失败、没写进会话的主人消息（标着失败）留在末尾，刷新不把文字刷掉。
+  next.push(...messages.value.filter(old => !used.has(old) && old.role === "user" && !old.entryId && old.error));
   if (next.length !== messages.value.length || next.some((item, index) => item !== messages.value[index])) {
     messages.value = next;
   }
@@ -416,18 +422,23 @@ async function sendWorkbenchResult(event: Extract<AgentEvent, { type: "workbench
   }
 }
 
-async function sendMessage(source?: AgentMessage) {
+// 追加到达时回复刚结束，改作新消息发出：message 是列表里已有的那条追加；accepted 表示新一轮已在服务端登记
+// （收到 session、accepted 或 userMessage），同时调用 started，之后排着的追加就能排进这一轮。
+// 登记前失败或被停止时 sendMessage 不提示，把错误写进 failure 交回追加调用方，由它退回文字与发送对象。
+type AppendResend = { message: AgentMessage; accepted: boolean; failure?: string; started: () => void };
+
+async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   const instance = input.value;
   const draft = instance?.getDraft();
   const editing = source && editingId.value === source.id;
-  const prompt = (source && !editing ? source.content : (draft?.prompt ?? "")).trim();
-  const attachments = reactive((source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
-  const mentionedIds = source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
+  const prompt = (resend ? resend.message.content : source && !editing ? source.content : (draft?.prompt ?? "")).trim();
+  const attachments = reactive((resend ? [] : source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
+  const mentionedIds = resend ? [] : source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
     : draft?.mentionedIds ?? [];
-  const references = source && !editing ? source.mentions ?? [] : draft?.mentions ?? [];
+  const references = resend ? [] : source && !editing ? source.mentions ?? [] : draft?.mentions ?? [];
   const mentions = references.filter(mention => mentionedIds.includes(mention.id)).map(mention => ({ ...mention }));
   if (mentionedIds.some(id => !mentions.some(mention => mention.id === id))) return ElMessage.warning("存在无法读取的提及，请删除后重新选择");
-  if (!source && editingId.value !== undefined) return;
+  if (!source && !resend && editingId.value !== undefined) return;
   const resendIndex = source ? messages.value.findIndex(item => item.id === source.id) : -1;
   if (source && (source.role !== "user" || resendIndex < 0)) return;
   const resendFrom = source ? source.entryId ?? messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId : undefined;
@@ -435,7 +446,7 @@ async function sendMessage(source?: AgentMessage) {
   const model = selectedModelChoice.value;
   if (!directory) return ElMessage.warning("请先打开项目");
   if (!model) return ElMessage.warning("请先选择模型");
-  const directTo = source ? undefined : directTarget.value;
+  const directTo = resend ? resend.message.directTo : source ? undefined : directTarget.value;
   if (directTo && (attachments.length || mentions.length)) return ElMessage.warning("单独传话只能发文字");
   if (directTo && !prompt) return;
 
@@ -450,12 +461,12 @@ async function sendMessage(source?: AgentMessage) {
   compacting.value = false;
   const now = new Date().toISOString();
   const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, at: now });
-  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, directTo, at: now });
-  directTarget.value = undefined;
+  const userMessage = resend?.message ?? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, directTo, at: now });
+  if (!resend) directTarget.value = undefined;
   let ownsStream = !remoteRunning.value;
   let forwarded = false;
   if (!source) {
-    messages.value.push(userMessage);
+    if (!messages.value.includes(userMessage)) messages.value.push(userMessage);
     if (ownsStream) messages.value.push(reply);
   }
   let accepted = false;
@@ -466,7 +477,7 @@ async function sendMessage(source?: AgentMessage) {
   const activeChildFiles = new Set<string>();
   const finishStats = anonymousData.startAgent(scope.kind === "bot" ? "coda" : "work");
   try {
-    if (!source) await instance.clearDraft();
+    if (!source && !resend) await instance.clearDraft();
     requestController.signal.throwIfAborted();
     await uploadAttachments(attachments, directory, requestController.signal);
     // bot 家目录不是工程，不登记到最近项目。
@@ -488,6 +499,10 @@ async function sendMessage(source?: AgentMessage) {
       signal: requestController.signal,
     });
     for await (const event of readAgentEvents(response, requestController.signal)) {
+      if (resend && !resend.accepted && (event.type === "session" || event.type === "accepted" || event.type === "userMessage")) {
+        resend.accepted = true;
+        resend.started();
+      }
       // 子任务复用发起委派时的工作台与取消通道，界面切换不改变工具执行目标。
       let toolEvent: AgentEvent = event;
       let scope = "";
@@ -562,6 +577,11 @@ async function sendMessage(source?: AgentMessage) {
       return;
     }
     finishStats(requestController.signal.aborted ? "cancelled" : "failed");
+    if (resend && !resend.accepted) {
+      messages.value = messages.value.filter(item => item !== reply);
+      if (!requestController.signal.aborted) resend.failure = error instanceof Error && error.message ? error.message : "发送失败，请重试";
+      return;
+    }
     if (requestController.signal.aborted) {
       if ((source && !accepted) || !ownsStream) ElMessage.info("已停止生成");
       else currentReply.cancelled = true;
@@ -597,6 +617,30 @@ async function sendMessage(source?: AgentMessage) {
   }
 }
 
+// 等本页正在接收的回复结束（服务端回“已结束”后它很快结束），最多等 resendWaitMs；主人点停止或页面卸载时立即结束等待。
+const resendWaitMs = 10000;
+function whenIdle(signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const finish = () => { clearTimeout(timer); stop(); signal.removeEventListener("abort", finish); resolve(); };
+    const timer = setTimeout(finish, resendWaitMs);
+    const stop = watch(busy, value => { if (!value) finish(); });
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+// 把一条“回复已结束”的追加作为新消息发出：新一轮在服务端登记后返回，排在它后面的追加就能排进这一轮。
+// 单独传话另起的是独立回合，不能再追加，等它整轮结束再返回，后面的追加届时按“已结束”改作新消息。
+// 主人点停止（signal）后不再发出。返回值的 accepted 为 false 时没能交给服务端，由调用方退回文字（failure 是具体原因）。
+async function resendAsNew(message: AgentMessage, signal: AbortSignal) {
+  const started = Promise.withResolvers<void>();
+  const resend: AppendResend = { message, accepted: false, started: started.resolve };
+  if (busy.value && !signal.aborted) await whenIdle(signal);
+  if (busy.value || signal.aborted) return resend;
+  const sending = sendMessage(undefined, resend);
+  await (message.directTo ? sending : Promise.race([started.promise, sending]));
+  return resend;
+}
+
 // 回复进行中追加文字：服务端排进当前回复，这一步结束后送达模型，送达时随当前回复流换上服务端的消息。
 // directTo：群聊协作中单独传话，服务端直接送到正在协作的这位成员。
 async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
@@ -623,29 +667,38 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
         body: JSON.stringify({ prompt, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true, ...(directTo ? { directTo: directTo.file } : {}) }),
         signal: requestController.signal,
       });
-      // 追加只排进当前回复；回复已结束或正等答卡时服务端拒绝，不另起一轮，文字退回输入框。
+      // 追加只排进当前回复，服务端不为追加另起一轮：回复已结束时页面改为发新消息，正等答卡等其他拒绝时文字退回输入框。
       let accepted = false;
       for await (const event of readAgentEvents(response, requestController.signal)) if (event.type === "accepted") accepted = true;
       if (!accepted) throw new Error("服务端未确认追加，请重试");
     } catch (error) {
       failure = error;
+    }
+    // 追加的取消通道与计数覆盖到改发与退回结束：等待改发时主人点停止也能取消，期间页面刷新不会把这条气泡刷掉。
+    try {
+      if (!failure || requestController.signal.aborted) return;
+      let message = failure instanceof Error ? failure.message : "追加失败，请重试";
+      // 回复在追加到达前刚结束（服务端已等它彻底收尾）：直接作为新消息发出，后面排着的追加接着排进这条新回复，不用主人重发。
+      if ((failure as { code?: unknown }).code === "ENDED") {
+        const resend = await resendAsNew(userMessage, requestController.signal);
+        if (resend.accepted) return;
+        if (resend.failure) message = resend.failure;
+      }
+      if (!requestController.signal.aborted) ElMessage.error(message);
+      // 文字与发送对象成对退回输入框；输入框已有内容或已改选别的成员时不退回，消息留在列表里标出失败，避免送错对象或丢字。
+      const restorable = input.value === instance && !instance.getDraft().prompt.trim()
+        && (!directTarget.value || directTarget.value.file === directTo?.file);
+      if (!restorable) {
+        userMessage.error = message;
+        return;
+      }
+      messages.value = messages.value.filter(item => item !== userMessage);
+      await instance.fillPrompt(prompt);
+      if (directTo) directTarget.value = directTo;
     } finally {
       appendControllers.delete(requestController);
       appendingCount.value--;
     }
-    if (!failure || requestController.signal.aborted) return;
-    const message = failure instanceof Error ? failure.message : "追加失败，请重试";
-    ElMessage.error(message);
-    // 文字与发送对象成对退回输入框；输入框已有内容或已改选别的成员时不退回，消息留在列表里标出失败，避免送错对象或丢字。
-    const restorable = input.value === instance && !instance.getDraft().prompt.trim()
-      && (!directTarget.value || directTarget.value.file === directTo?.file);
-    if (!restorable) {
-      userMessage.error = message;
-      return;
-    }
-    messages.value = messages.value.filter(item => item !== userMessage);
-    await instance.fillPrompt(prompt);
-    if (directTo) directTarget.value = directTo;
   });
   appendQueue = task.catch(() => {});
   return task;

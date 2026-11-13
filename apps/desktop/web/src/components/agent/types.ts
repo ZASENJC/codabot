@@ -26,6 +26,8 @@ export type AgentMessage = {
   relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };
   // 群聊：主人右键 @ 某位成员单独传话，不经主持。
   directTo?: { file: string; name: string };
+  // bot：主人在回复中追加、还在排队等送达的消息（服务端读取会话时附在末尾，还没有会话条目）。
+  queued?: boolean;
   at?: string;
 };
 
