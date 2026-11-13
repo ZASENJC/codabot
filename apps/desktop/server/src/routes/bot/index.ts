@@ -27,6 +27,12 @@ const inputSchema = z.object({
   directTo: u.bot.botFileSchema.optional(),
 });
 
+// 错误码随错误事件带给页面（例如追加时回复已结束 ENDED，页面据此改为发新消息）。
+function errorCode(error: unknown) {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" ? { code } : {};
+}
+
 // 后台生成：页面断开（切到后台、锁屏、刷新、网络切换）只停止推送，回复照常跑完，页面回来后读取会话续上；只有主人点停止才中止。
 // 停止可能早于会话登记（还在准备人设与工具），所以按会话记下本轮的取消函数，停止时一并调用。
 // ACT: 取消函数只在当前 Server 进程内有效，多进程部署需共享通道。
@@ -72,12 +78,15 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
     }
   }
   const threadFile = restricted ? await u.bot.ensureRestrictedThread(cwd, botFile) : undefined;
-  const resolvedConfig = await u.bot.resolveRunnableBotModelConfig(cwd, {
+  const requestedConfig = {
     modelId: options.modelId,
     thinkingLevel: options.thinkingLevel,
     contextWindow: options.contextWindow,
     maxOutputTokens: options.maxOutputTokens,
-  });
+  };
+  // 回复中追加只排进正在进行的回复，不用这里选的模型：跳过模型解析（Magpie 模型要读模型目录），
+  // 连续追加不必每条都等目录，模型暂时不可用时也不会把追加拒掉。
+  const resolvedConfig = options.append ? requestedConfig : await u.bot.resolveRunnableBotModelConfig(cwd, requestedConfig);
   const modelId = resolvedConfig.modelId;
   options.thinkingLevel = resolvedConfig.thinkingLevel;
   options.contextWindow = resolvedConfig.contextWindow;
@@ -142,7 +151,7 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
     send({ type: "done", cancelled: controller.signal.aborted || undefined });
   } catch (error) {
     send(controller.signal.aborted ? { type: "done", cancelled: true }
-      : { type: "error", message: error instanceof Error ? translateError(error) : translateMessage("Coda 运行失败") });
+      : { type: "error", message: error instanceof Error ? translateError(error) : translateMessage("Coda 运行失败"), ...errorCode(error) });
   } finally {
     clearInterval(heartbeat);
     cancels.delete(pendingEntry);

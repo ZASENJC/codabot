@@ -38,7 +38,13 @@ export async function runDirectTalk({ home, group, member, content, modelId, sig
   if (!group.members?.includes(member.file)) throw Object.assign(new Error("只能单独传话给群里的成员"), { status: 400 });
   if (!content || content.length > maxLength) throw Object.assign(new Error(`单独传话需要 1–${maxLength} 个字`), { status: 400 });
   const path = join(home, ".agent", "sessions", group.file);
-  const active = getActiveAgentSession(path);
+  let active = getActiveAgentSession(path);
+  // 群聊正在收尾：等它彻底结束，之后按“已结束”返回（页面改为直接单独传话）或开一轮，不撞上收尾。
+  if (active?.ending) {
+    await active.settled;
+    signal.throwIfAborted();
+    active = getActiveAgentSession(path);
+  }
   if (active) return interjectDirectTalk(active, group, member, content, send);
   if (append) throw Object.assign(new Error("当前回复已结束，请重新发送"), { status: 409, code: "ENDED" });
   const release = lockWorkspaceFiles([path]);
@@ -51,6 +57,7 @@ export async function runDirectTalk({ home, group, member, content, modelId, sig
     unregister = registerAgentSession(path, {
       history, send, tools, entryOffset: history.getEntries().length,
       abort: () => { controller.abort(); return finished.promise; },
+      settled: finished.promise,
     });
     const messageId = history.appendMessage({ role: "user", content, timestamp: Date.now() });
     history.appendCustomEntry("codaDirectTalk", { messageId, file: member.file, name: member.name });

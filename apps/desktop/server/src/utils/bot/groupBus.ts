@@ -17,10 +17,13 @@ type GroupPost = { name: string; file?: string; owner?: true; direct?: true; con
 // message 收到消息；queued 已有消息作为插话排队、本步结束后送到；othersDone 其他成员都已结束；allWaiting 所有人都在等、没人在干活；timeout 等待超时。
 type WaitEnd = "message" | "queued" | "othersDone" | "allWaiting" | "timeout";
 // ownerWords 是这次协作里送给它的主人原话，onOwnerWords 由成员回合登记，把它们记进本轮的审查依据。
+// retry 是会话还没建好时补送收件箱的定时器。
 type Slot = GroupMember & {
   inbox: GroupPost[]; posts: number; waits: number; wake?: (reason: WaitEnd) => void;
   ownerWords: string[]; onOwnerWords?: (text: string) => void;
+  retry?: ReturnType<typeof setTimeout>;
 };
+const inboxRetryMs = 500;
 type Room = { home: string; group: string; slots: Map<string, Slot>; publish: (speaker: GroupMember, content: string) => void };
 
 const rooms = new Map<string, Room>();
@@ -50,24 +53,37 @@ function hasQueuedPost(room: Room, slot: Slot) {
   return queued.some(message => (message as { customType?: unknown }).customType === groupPostType);
 }
 
-async function deliver(room: Room, slot: Slot, post: GroupPost) {
+// 把收件箱里的消息送到成员：它在 waitGroup 里等时直接唤醒；回合正在运行时作为插话在它下一步前送达；
+// 会话还没建好（刚被交到任务，还在准备模型与工具）时每 500 毫秒重试，建好后送进去，不必等它自己调用 postToGroup 或 waitGroup。
+// 它正在收尾或已离开协作时不再重试，消息只留在群里。
+async function flushInbox(room: Room, slot: Slot) {
+  if (!slot.inbox.length || room.slots.get(slot.file) !== slot) return;
   if (slot.wake) {
-    slot.inbox.push(post);
     slot.wake("message");
     return;
   }
   const active = activeSessionOf(room, slot);
-  // 会话还没建好或正在收尾时放进收件箱，它下次发言或等待时一并取回。
-  if (!active?.session || active.ending) {
-    slot.inbox.push(post);
+  if (active?.ending) return;
+  if (!active?.session) {
+    slot.retry ??= setTimeout(() => {
+      slot.retry = undefined;
+      void flushInbox(room, slot).catch(error => console.error("群聊协作消息补送失败", error));
+    }, inboxRetryMs);
     return;
   }
-  try {
-    await active.session.sendCustomMessage({ customType: groupPostType, content: formatGroupPost(post), display: false, details: post }, { deliverAs: "steer" });
-  } catch (error) {
-    console.error("群聊协作消息插入失败，改为放进收件箱", error);
-    slot.inbox.push(post);
+  for (const post of slot.inbox.splice(0)) {
+    try {
+      await active.session.sendCustomMessage({ customType: groupPostType, content: formatGroupPost(post), display: false, details: post }, { deliverAs: "steer" });
+    } catch (error) {
+      console.error("群聊协作消息插入失败，改为放进收件箱", error);
+      slot.inbox.push(post);
+    }
   }
+}
+
+async function deliver(room: Room, slot: Slot, post: GroupPost) {
+  slot.inbox.push(post);
+  await flushInbox(room, slot);
 }
 
 // 主持交出任务时登记成员，回合结束后调用返回的函数注销；publish 把成员的发言显示到群里。
@@ -81,6 +97,7 @@ export function joinGroupRun(home: string, group: string, member: GroupMember, p
   joined.slots.set(member.file, slot);
   return () => {
     if (joined.slots.get(member.file) !== slot) return;
+    clearTimeout(slot.retry);
     joined.slots.delete(member.file);
     if (!joined.slots.size) {
       if (rooms.get(group) === joined) rooms.delete(group);
