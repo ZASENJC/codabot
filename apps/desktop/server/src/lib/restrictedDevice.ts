@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
-import { posix, relative, resolve } from "node:path";
+import { isAbsolute, posix, relative, resolve } from "node:path";
 import { realpath, stat } from "@coda/file";
 import { botHomeDirectory, resolveWorkspace } from "@/utils/workspace";
 import { isWithin, resolveWorkspacePath } from "@coda/server-kit/files";
@@ -36,6 +36,7 @@ const botConfigPrefixes = [
 ];
 const readonlyPaths = ["/api/desktop/account/status", "/api/desktop/account/me", "/api/desktop/account/entitlement", "/api/mobilelink/heartbeat"];
 const matchesPrefix = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
+const avatarDenied = () => Object.assign(new Error("头像只能在电脑本机或登录同一账号的接力设备上更换"), { status: 403 });
 
 function normalizedPath(path: string) {
   return posix.normalize(decodeURIComponent(path).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
@@ -91,7 +92,6 @@ export async function restrictedDeviceWorkspace(req: Request, _res: Response, ne
   const fileRoute = matchesPrefix(path, "/api/workspaces/files") || path === "/api/workspaces/audio/transcribe"
     // 音乐来源上传会读取工作区内的任意相对路径；必须阻止把 Coda 内部文件上传到外部站点。
     || path === "/api/ai/music/uploads/create" || aiReferenceRoute || mediaGenerateRoute;
-  if (!fileRoute && path !== "/api/workspaces/clone" && !agentRoute) return next();
   const input = req.method === "GET" || req.method === "HEAD" || req.method === "PUT" ? req.query : req.body;
   if (!input || typeof input.directory !== "string") return next();
   const home = await realpath(botHomeDirectory()).catch((cause: NodeJS.ErrnoException) => {
@@ -99,6 +99,18 @@ export async function restrictedDeviceWorkspace(req: Request, _res: Response, ne
     throw cause;
   });
   if (!home) return next();
+  // 自定义头像属于 Coda 登记（主人配置），跟着账号走：同账号接力等同电脑本机，不经过这里，可经 /api/bot/avatar 更换；
+  // 未核验账号的本地配对设备只能读取 assets/avatars。把头像目录当工作目录时只放行读文件、列目录，其余接口一律拒绝
+  // （导入图片、媒体任务记录等会在工作目录下隐式写文件）；工作目录在别处时，另按文末的写入目标判断。
+  const avatarsRoot = resolve(home, "assets", "avatars").toLowerCase();
+  if (isAbsolute(input.directory) && !["/api/workspaces/files/read", "/api/workspaces/files/list"].includes(path)) {
+    const workDirectory = await realpath(input.directory).catch((cause: NodeJS.ErrnoException) => {
+      if (cause.code === "ENOENT" || cause.code === "ENOTDIR") return undefined;
+      throw cause;
+    });
+    if (workDirectory && isWithin(avatarsRoot, workDirectory.toLowerCase())) throw avatarDenied();
+  }
+  if (!fileRoute && path !== "/api/workspaces/clone" && !agentRoute) return next();
   const directory = await resolveWorkspace(req, input.directory);
   if (agentRoute) {
     if (!isWithin(home.toLowerCase(), directory.toLowerCase())) return next();
@@ -147,6 +159,17 @@ export async function restrictedDeviceWorkspace(req: Request, _res: Response, ne
       const info = await stat(target).catch((cause: NodeJS.ErrnoException) => { if (cause.code === "ENOENT") return undefined; throw cause; });
       if (info?.isDirectory()) throw Object.assign(new Error("共享连接不能整体复制、移动或删除 Coda 文件夹，请逐个操作普通文件"), { status: 403 });
     }
+  }
+  // 工作目录在头像目录之外时，配对设备也不能把文件写入、删除、移入移出头像目录，或把它作为复制与生成目标
+  // （克隆到 Coda 家目录内已由上面的整目录规则拒绝）。
+  const writeTargets = path === "/api/workspaces/files/copy" ? [input.target]
+    : ["/api/workspaces/files/write", "/api/workspaces/files/remove", "/api/workspaces/files/mkdir", "/api/workspaces/files/rename"].includes(path) ? [input.path, input.target]
+      : mediaGenerateRoute ? [typeof input.outputDirectory === "string" ? input.outputDirectory : "assets/generated"]
+        : [];
+  for (const item of writeTargets) {
+    if (typeof item !== "string") continue;
+    const target = resolve((await resolveWorkspacePath(directory, item, true)).path).toLowerCase();
+    if (isWithin(avatarsRoot, target)) throw avatarDenied();
   }
   next();
 }
