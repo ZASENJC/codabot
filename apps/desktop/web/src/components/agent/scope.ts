@@ -1,6 +1,8 @@
 import { inject, type InjectionKey } from "vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 
+export type GroupMentionMember = { file: string; name: string; storeId: string };
+
 // 对话组件的作用域：project 为当前工程的内置 Agent；bot 的会话在 Coda 工作区，发送走 /api/bot，不借用 Work 的工作台。
 export type AgentScope = {
   kind: "project" | "bot";
@@ -8,6 +10,7 @@ export type AgentScope = {
   workspace?(): string | undefined;
   storeId?(): string | undefined;
   group?(): boolean;
+  groupMembers?(): GroupMentionMember[];
   // 页面本地口令（如 Coda 页的「打印我今天的用量小票」）：返回 true 表示已在页面处理，这条消息不再发给模型。
   command?(prompt: string): boolean;
 };

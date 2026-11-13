@@ -26,7 +26,7 @@ import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { isMagpieModelId, readMagpieBridge, resolveEffectiveDefaultBotModel } from "@/utils/desktop/magpieBridge";
 import { createHarnessTools, type HarnessToolOptions } from "@/utils/bot/harness";
 import { callWorkbench, createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
-import { createCollabTools } from "@/utils/bot/collab";
+import { createCollabTools, formatGroupMemberLabel } from "@/utils/bot/collab";
 import { reviewTools, type OwnerIntent } from "@/utils/bot/review";
 import { judgeOwnerIntent } from "@/utils/bot/intent";
 import { listBots } from "@/utils/bot/bots";
@@ -202,7 +202,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     callDocument: workbench ? (directory, name, args, signal) => callWorkbench(workbench, directory, name, args, signal) : undefined,
     wrapTeamTools: items => wrapTools(items.filter(isToolAllowed)),
   });
-  const members = bot.members && bots.filter(item => bot.members!.includes(item.file)).map(item => item.name);
+  const members = bot.members && bots.filter(item => bot.members!.includes(item.file)).map(formatGroupMemberLabel);
   // 主持交来的群聊回合可在群里发言、等其他成员的消息；单独传话的回合不参与协作。
   const roomGroup = options.room && !options.room.direct ? bots.find(item => item.file === options.room!.file && item.members) : undefined;
   const groupRun = roomGroup && {

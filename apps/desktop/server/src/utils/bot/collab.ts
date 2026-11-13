@@ -378,8 +378,16 @@ function chatItems(message: Awaited<ReturnType<typeof getAgentSession>>["message
   return [...replies, ...(message.content ? [{ role: message.role, from, at: message.at, content: message.content }] : [])];
 }
 
+export function formatGroupMemberLabel(item: { name: string; storeId: string }): string {
+  return `${item.name}（id: ${item.storeId}）`;
+}
+
 function normalizeBotLookupName(raw: string): string {
-  return raw.trim().replace(/^@+/, "").trim().toLowerCase();
+  return raw.trim().replace(/^[@＠]+/, "").trim().toLowerCase();
+}
+
+function extractEmbeddedStoreId(raw: string): string | undefined {
+  return /(?:^|[^\w-])(cd-[0-9a-f-]{8,})(?=$|[^\w-])/i.exec(raw)?.[1]?.toLowerCase();
 }
 
 function buildBotChoiceOptions(candidates: readonly BotSummary[], cleanQuery: string): BotChoiceOption[] {
@@ -407,7 +415,13 @@ function buildBotChoiceOptions(candidates: readonly BotSummary[], cleanQuery: st
 async function findBot(options: BotCollabOptions, rawRef: string) {
   const all = await listBots(options.home);
   const trimmed = rawRef.trim();
-  const byId = all.find(item => item.file === trimmed || item.storeId.toLowerCase() === trimmed.toLowerCase());
+  const cleanId = trimmed.replace(/^[@＠]+/, "").trim().toLowerCase();
+  const embeddedStoreId = extractEmbeddedStoreId(trimmed);
+  const byId = all.find(item =>
+    item.file === trimmed
+    || item.storeId.toLowerCase() === cleanId
+    || (embeddedStoreId !== undefined && item.storeId.toLowerCase() === embeddedStoreId),
+  );
   if (byId) return byId;
   const cleanName = normalizeBotLookupName(trimmed);
   const byName = all.filter(item => item.name.trim().toLowerCase() === cleanName);
@@ -429,17 +443,22 @@ async function resolveMessageTargetBot(
   const { self } = options;
   const trimmed = rawRef.trim();
   const cleanName = normalizeBotLookupName(trimmed);
+  const embeddedStoreId = extractEmbeddedStoreId(trimmed);
+  const matchesId = (item: BotSummary) =>
+    item.file === trimmed
+    || item.storeId.toLowerCase() === cleanName
+    || (embeddedStoreId !== undefined && item.storeId.toLowerCase() === embeddedStoreId);
   const memberSet = self.members ? new Set(self.members) : undefined;
   const candidates = all.filter(item => item.file !== self.file && !item.members && (!memberSet || memberSet.has(item.file)));
   if (!candidates.length) {
     throw new Error(self.members ? "当前群聊没有可用的成员，请先在群聊详情里新增成员" : "当前没有其他可用的 Coda，请先新建一个 Coda");
   }
-  if (trimmed === self.file || trimmed.toLowerCase() === self.storeId.toLowerCase()) {
+  if (matchesId(self)) {
     throw new Error("不能给自己发消息");
   }
-  const byId = candidates.find(item => item.file === trimmed || item.storeId.toLowerCase() === trimmed.toLowerCase());
+  const byId = candidates.find(matchesId);
   if (byId) return { bot: byId };
-  const otherIdMatch = all.find(item => item.file === trimmed || item.storeId.toLowerCase() === trimmed.toLowerCase());
+  const otherIdMatch = all.find(matchesId);
   if (otherIdMatch) {
     if (otherIdMatch.members) throw new Error("不能给群聊发消息，请直接发给具体的单个 Coda");
     if (self.members && !self.members.includes(otherIdMatch.file)) throw new Error("只能交给本群里的成员");
@@ -791,7 +810,7 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         });
         if (targetGroup.file === self.file && self.members) {
           self.members = savedFiles;
-          await options.onMembersChange?.(savedBots.map(item => item.name));
+          await options.onMembersChange?.(savedBots.map(formatGroupMemberLabel));
         }
         return result({
           action: "add",
