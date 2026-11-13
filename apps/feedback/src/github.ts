@@ -32,6 +32,7 @@ type ReportRow = {
   logs: string;
 };
 type LogEntry = { at: number; level: string; message: string };
+type ImageMetaRow = { id: string; token: string; width: number; height: number };
 type ProblemRow = { fingerprint: string; title: string; reportCount: number; issueNumber: number | null };
 type Outcome = { state: "synced" | "skipped"; issueNumber?: number };
 
@@ -72,11 +73,23 @@ function details(report: ReportRow): string {
   return ["| 项目 | 内容 |", "| --- | --- |", ...rows.map(([name, value]) => `| ${name} | \`${value || "-"}\` |`)].join("\n");
 }
 
-function reportSections(report: ReportRow): string[] {
+function publicOriginOf(env: Env): string {
+  const configured = env.PUBLIC_ORIGIN?.trim().replace(/\/$/, "");
+  return configured && /^https:\/\/[^/?#]+$/.test(configured) ? configured : "https://feedback.codabot.app";
+}
+
+function imagesSection(images: ImageMetaRow[], origin: string): string[] {
+  if (!images.length) return [];
+  const lines = images.map((img, idx) => `![附图 ${idx + 1} (${img.width}×${img.height})](${origin}/images/${img.id}/${img.token})`);
+  return ["**附图**", lines.join("\n\n")];
+}
+
+function reportSections(report: ReportRow, images: ImageMetaRow[], origin: string): string[] {
   const error = errorText(report);
   return [
     "**描述**", fenced(report.description),
     "**怎么触发的**", report.steps ? fenced(report.steps) : "未填写",
+    ...imagesSection(images, origin),
     ...(error ? ["**错误**", fenced(error)] : []),
     details(report),
   ];
@@ -101,8 +114,8 @@ function logsSection(logs: LogEntry[], room: number): string {
   return `**运行日志**（北京时间）\n\n${marks}text\n${text}\n${marks}`;
 }
 
-function reportBody(report: ReportRow, intro?: string): string {
-  const head = [...(intro ? [intro] : []), ...reportSections(report)].join("\n\n");
+function reportBody(report: ReportRow, images: ImageMetaRow[], origin: string, intro?: string): string {
+  const head = [...(intro ? [intro] : []), ...reportSections(report, images, origin)].join("\n\n");
   return `${head}\n\n${logsSection(JSON.parse(report.logs) as LogEntry[], maxBodyLength - head.length - 2)}`;
 }
 
@@ -125,12 +138,12 @@ async function github(env: Env, path: string, payload: unknown): Promise<{ numbe
 }
 
 // 名额都是先占后用：GitHub 请求失败时退回，留到下次重试；当天名额或评论上限已满时不发送，记为只入库。
-async function createIssue(env: Env, report: ReportRow, problem: ProblemRow | null, now: number): Promise<Outcome> {
+async function createIssue(env: Env, report: ReportRow, images: ImageMetaRow[], problem: ProblemRow | null, now: number): Promise<Outcome> {
   if (!(await reserveDaily(env.DB, "issues", now))) return { state: "skipped" };
   try {
     const issue = await github(env, "/issues", {
       title: problem ? problem.title : plainTitle(`[反馈] ${report.description}`, 60),
-      body: reportBody(report),
+      body: reportBody(report, images, publicOriginOf(env)),
       labels: problem ? ["feedback", "bug"] : ["feedback"],
     });
     if (!Number.isSafeInteger(issue.number)) throw new Error("GitHub 没有返回 issue 编号");
@@ -141,7 +154,7 @@ async function createIssue(env: Env, report: ReportRow, problem: ProblemRow | nu
   }
 }
 
-async function addComment(env: Env, report: ReportRow, problem: ProblemRow & { issueNumber: number }, now: number): Promise<Outcome> {
+async function addComment(env: Env, report: ReportRow, images: ImageMetaRow[], problem: ProblemRow & { issueNumber: number }, now: number): Promise<Outcome> {
   const skipped: Outcome = { state: "skipped", issueNumber: problem.issueNumber };
   const slot = await env.DB.prepare("UPDATE problems SET commentCount = commentCount + 1 WHERE fingerprint = ?1 AND commentCount < ?2")
     .bind(problem.fingerprint, commentsPerProblem).run();
@@ -153,7 +166,7 @@ async function addComment(env: Env, report: ReportRow, problem: ProblemRow & { i
   }
   try {
     await github(env, `/issues/${problem.issueNumber}/comments`, {
-      body: reportBody(report, `又收到一次同类反馈，这个错误累计 ${problem.reportCount} 次。`),
+      body: reportBody(report, images, publicOriginOf(env), `又收到一次同类反馈，这个错误累计 ${problem.reportCount} 次。`),
     });
     return { state: "synced", issueNumber: problem.issueNumber };
   } catch (error) {
@@ -162,12 +175,12 @@ async function addComment(env: Env, report: ReportRow, problem: ProblemRow & { i
   }
 }
 
-async function syncProblem(env: Env, report: ReportRow, now: number): Promise<Outcome | "wait"> {
+async function syncProblem(env: Env, report: ReportRow, images: ImageMetaRow[], now: number): Promise<Outcome | "wait"> {
   const fingerprint = report.fingerprint!;
   const problem = await env.DB.prepare("SELECT fingerprint, title, reportCount, issueNumber FROM problems WHERE fingerprint = ?1")
     .bind(fingerprint).first<ProblemRow>();
   if (!problem) return { state: "skipped" };
-  if (problem.issueNumber) return addComment(env, report, { ...problem, issueNumber: problem.issueNumber }, now);
+  if (problem.issueNumber) return addComment(env, report, images, { ...problem, issueNumber: problem.issueNumber }, now);
   // 先占位再建 issue；另一条同类反馈正在建时这条留在 pending，之后补成评论。
   const claim = await env.DB.prepare(
     "UPDATE problems SET issueClaimedAt = ?2 WHERE fingerprint = ?1 AND issueNumber IS NULL AND (issueClaimedAt IS NULL OR issueClaimedAt < ?3)",
@@ -175,7 +188,7 @@ async function syncProblem(env: Env, report: ReportRow, now: number): Promise<Ou
   if (!claim.meta.changes) return "wait";
   const release = env.DB.prepare("UPDATE problems SET issueClaimedAt = NULL WHERE fingerprint = ?1").bind(fingerprint);
   try {
-    const outcome = await createIssue(env, report, problem, now);
+    const outcome = await createIssue(env, report, images, problem, now);
     if (outcome.issueNumber) {
       await env.DB.prepare("UPDATE problems SET issueNumber = ?2, issueClaimedAt = NULL WHERE fingerprint = ?1").bind(fingerprint, outcome.issueNumber).run();
     } else await release.run();
@@ -197,7 +210,11 @@ export async function syncReport(env: Env, id: string, now = Date.now()): Promis
   ).bind(id, now, now - claimTimeoutMs).first<ReportRow>();
   if (!report) return;
   try {
-    const outcome = report.fingerprint ? await syncProblem(env, report, now) : await createIssue(env, report, null, now);
+    const imagesResult = await env.DB.prepare(
+      "SELECT id, token, width, height FROM reportImages WHERE reportId = ?1 ORDER BY rowid ASC",
+    ).bind(id).all<ImageMetaRow>();
+    const images = imagesResult.results;
+    const outcome = report.fingerprint ? await syncProblem(env, report, images, now) : await createIssue(env, report, images, null, now);
     if (outcome === "wait") {
       await env.DB.prepare("UPDATE reports SET syncState = 'pending', syncClaimedAt = NULL WHERE id = ?1").bind(id).run();
       return;

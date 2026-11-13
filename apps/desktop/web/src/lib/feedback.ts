@@ -9,12 +9,28 @@ import { clip, describeError, joinArguments, redact } from "./feedbackRedact";
 // 收集端 apps/feedback/src/report.ts 的 parseReport() 按 buildFeedbackReport() 的结构校验，两边同时改。
 
 export type FeedbackError = { source: "error" | "rejection" | "vue" | "http"; name: string; message: string; stack: string };
+export type FeedbackImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+export type FeedbackImage = {
+  mimeType: FeedbackImageMime;
+  width: number;
+  height: number;
+  data: string;
+};
+export type PreparedFeedbackImage = FeedbackImage & {
+  id: string;
+  previewUrl: string;
+  byteLength: number;
+};
 type LogLevel = "error" | "warn" | "request" | "toast" | "route";
 type FeedbackLog = { at: number; level: LogLevel; message: string };
 
+export const maxFeedbackImages = 4;
+const maxSingleImageBytes = 512 * 1024;
+const maxTotalImageBytes = 2 * 1024 * 1024;
+const maxImageDimension = 1600;
 const reportUrl = "https://feedback.codabot.app/report";
 const maxLogs = 200;
-// 收集端上限 64 KB，留 2 KB 余量。
+// 文本与日志部分的收集端上限 64 KB，留 2 KB 余量。
 const maxReportBytes = 62 * 1024;
 // 502/503/504 多是网络或上游服务的问题，只记日志。
 const upstreamStatuses = new Set([502, 503, 504]);
@@ -66,10 +82,127 @@ export function closeFeedback() {
   activeFeedback.value = undefined;
 }
 
-export function buildFeedbackReport(input: { description: string; steps: string; includeLogs: boolean; error?: FeedbackError }) {
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      const comma = dataUrl.indexOf(",");
+      resolve(comma >= 0 ? dataUrl.slice(comma + 1) : "");
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("读取图片失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function encodeCanvasBlob(canvas: HTMLCanvasElement, mimeType: "image/webp" | "image/jpeg", quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      blob => (blob ? resolve(blob) : reject(new Error("压缩图片失败"))),
+      mimeType,
+      quality,
+    );
+  });
+}
+
+export async function prepareFeedbackImage(source: Blob): Promise<PreparedFeedbackImage> {
+  if (!source.size) throw new Error("图片内容为空");
+  if (source.size > 25 * 1024 * 1024) throw new Error("单张图片不能超过 25 MB");
+  const bitmap = await createImageBitmap(source).catch(() => {
+    throw new Error("无法识别该图片格式，请使用 PNG、JPG、WebP 或 GIF 图片");
+  });
+  try {
+    const rawWidth = bitmap.width;
+    const rawHeight = bitmap.height;
+    if (rawWidth < 1 || rawHeight < 1) throw new Error("图片尺寸无效");
+
+    if (
+      source.type === "image/gif" &&
+      source.size <= maxSingleImageBytes &&
+      rawWidth <= 4096 &&
+      rawHeight <= 4096
+    ) {
+      const data = await blobToBase64(source);
+      return {
+        id: crypto.randomUUID(),
+        mimeType: "image/gif",
+        width: rawWidth,
+        height: rawHeight,
+        data,
+        byteLength: source.size,
+        previewUrl: URL.createObjectURL(source),
+      };
+    }
+
+    const attempts: { maxSide: number; quality: number; format: "image/webp" | "image/jpeg" }[] = [
+      { maxSide: maxImageDimension, quality: 0.82, format: "image/webp" },
+      { maxSide: maxImageDimension, quality: 0.65, format: "image/webp" },
+      { maxSide: 1200, quality: 0.62, format: "image/jpeg" },
+      { maxSide: 960, quality: 0.55, format: "image/jpeg" },
+    ];
+
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.maxSide / Math.max(rawWidth, rawHeight));
+      const width = Math.max(1, Math.round(rawWidth * scale));
+      const height = Math.max(1, Math.round(rawHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("当前环境无法处理图片");
+      if (attempt.format === "image/jpeg") {
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, width, height);
+      }
+      context.drawImage(bitmap, 0, 0, width, height);
+      let outBlob = await encodeCanvasBlob(canvas, attempt.format, attempt.quality);
+      if (attempt.format === "image/webp" && outBlob.type !== "image/webp") {
+        outBlob = await encodeCanvasBlob(canvas, "image/jpeg", attempt.quality);
+      }
+      const outMime: FeedbackImageMime = outBlob.type === "image/webp"
+        ? "image/webp"
+        : outBlob.type === "image/png"
+          ? "image/png"
+          : "image/jpeg";
+      if (outBlob.size <= maxSingleImageBytes) {
+        const data = await blobToBase64(outBlob);
+        return {
+          id: crypto.randomUUID(),
+          mimeType: outMime,
+          width,
+          height,
+          data,
+          byteLength: outBlob.size,
+          previewUrl: URL.createObjectURL(outBlob),
+        };
+      }
+    }
+    throw new Error("图片压缩后仍超出大小上限，请裁剪后再试");
+  } finally {
+    bitmap.close();
+  }
+}
+
+export function buildFeedbackReport(input: {
+  description: string;
+  steps: string;
+  includeLogs: boolean;
+  error?: FeedbackError;
+  images?: FeedbackImage[];
+}) {
   const version = String(import.meta.env.appVersion ?? "");
   const route = router.currentRoute.value.path;
-  const report = {
+  const report: {
+    schemaVersion: number;
+    description: string;
+    steps: string;
+    app: { version: string; client: typeof clientKind };
+    environment: { platform: string; browser: string; language: string };
+    route: string;
+    error?: FeedbackError;
+    images?: FeedbackImage[];
+    logs: FeedbackLog[];
+  } = {
     schemaVersion: 1,
     description: input.description.trim(),
     steps: input.steps.trim(),
@@ -77,34 +210,59 @@ export function buildFeedbackReport(input: { description: string; steps: string;
     environment: { platform: navigator.platform, browser: browserLabel(), language: navigator.language },
     route: /^\/[\w/.:-]{0,200}$/.test(route) ? route : "/",
     ...(input.error ? { error: input.error } : {}),
-    logs: [] as FeedbackLog[],
+    logs: [],
   };
-  if (!input.includeLogs) return report;
-  // 按完整请求体（含描述、错误与 JSON 转义）的 UTF-8 字节数，从最新往前放日志，不超过收集端上限。
-  const encoder = new TextEncoder();
-  let size = encoder.encode(JSON.stringify(report)).length;
-  for (let index = logs.length - 1; index >= 0; index--) {
-    size += encoder.encode(JSON.stringify(logs[index])).length + 1;
-    if (size > maxReportBytes) break;
-    report.logs.unshift(logs[index]!);
+  if (input.includeLogs) {
+    // 按完整文本请求体（含描述、错误与 JSON 转义）的 UTF-8 字节数，从最新往前放日志，不超过收集端文本上限。
+    const encoder = new TextEncoder();
+    let size = encoder.encode(JSON.stringify(report)).length;
+    for (let index = logs.length - 1; index >= 0; index--) {
+      size += encoder.encode(JSON.stringify(logs[index])).length + 1;
+      if (size > maxReportBytes) break;
+      report.logs.unshift(logs[index]!);
+    }
   }
+  const pickedImages: FeedbackImage[] = [];
+  let totalImageBytes = 0;
+  for (const img of (input.images ?? []).slice(0, maxFeedbackImages)) {
+    const approxBytes = Math.floor((img.data.length * 3) / 4);
+    if (approxBytes <= 0 || approxBytes > maxSingleImageBytes || totalImageBytes + approxBytes > maxTotalImageBytes) continue;
+    totalImageBytes += approxBytes;
+    pickedImages.push({ mimeType: img.mimeType, width: img.width, height: img.height, data: img.data });
+  }
+  if (pickedImages.length) report.images = pickedImages;
   return report;
 }
 
 export type FeedbackReport = ReturnType<typeof buildFeedbackReport>;
 
+export function formatFeedbackPreview(report: FeedbackReport): string {
+  if (!report.images?.length) return JSON.stringify(report, null, 2);
+  const summarized = {
+    ...report,
+    images: report.images.map(img => ({
+      mimeType: img.mimeType,
+      width: img.width,
+      height: img.height,
+      size: `${(Math.floor((img.data.length * 3) / 4) / 1024).toFixed(1)} KB`,
+    })),
+  };
+  return JSON.stringify(summarized, null, 2);
+}
+
 const failureMessages: Record<number, string> = {
   400: "反馈内容格式不对，请更新到最新版后再试",
-  413: "反馈内容太长，请缩短描述或取消附带日志",
+  413: "反馈内容或图片过大，请移除部分图片或缩短描述",
   429: "提交得太频繁了，请过一会儿再试",
 };
 
 export async function submitFeedback(report: FeedbackReport): Promise<void> {
   let response: Response;
+  const timeoutMs = report.images?.length ? 30_000 : 15_000;
   try {
     // 字符串请求体（text/plain）属于 CORS 简单请求，不发预检；不带 Cookie 与来源页。
     response = await fetch(reportUrl, {
-      method: "POST", body: JSON.stringify(report), credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15_000),
+      method: "POST", body: JSON.stringify(report), credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new Error("网络连接失败，反馈没有发出，请稍后重试");
