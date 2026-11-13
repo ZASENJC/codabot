@@ -275,7 +275,66 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   waitGroup: "正在等其他成员的消息",
   readBotChat: "正在翻阅相关对话记录",
   runTeam: "正在协调团队处理任务",
+  todoPlan: "正在梳理任务规划",
 };
+
+export const maxTodoPlanItems = 20;
+export const todoPlanStatuses = ["pending", "inProgress", "completed", "cancelled"] as const;
+export type TodoPlanStatus = (typeof todoPlanStatuses)[number];
+export type TodoPlanItem = {
+  id: string;
+  content: string;
+  status: TodoPlanStatus;
+};
+export type TodoPlanPayload = {
+  title?: string;
+  items: TodoPlanItem[];
+};
+
+function parseTodoStatus(raw: unknown): TodoPlanStatus | undefined {
+  if (raw === "in_progress" || raw === "inProgress") return "inProgress";
+  if (raw === "pending" || raw === "completed" || raw === "cancelled") return raw;
+  return undefined;
+}
+
+// 校验并归一化 TODO 规划列表（接受对象或 JSON 字符串，供服务端工具返回与前端原位渲染共用）。
+export function normalizeTodoPlan(input: unknown): TodoPlanPayload | undefined {
+  let source = input;
+  if (typeof source === "string") {
+    if (!source.trim()) return undefined;
+    try { source = JSON.parse(source); } catch { return undefined; }
+  }
+  if (!source || typeof source !== "object") return undefined;
+  const record = source as { title?: unknown; items?: unknown };
+  if (!Array.isArray(record.items) || !record.items.length) return undefined;
+  const usedIds = new Set<string>();
+  const items: TodoPlanItem[] = [];
+  for (const [index, rawItem] of record.items.slice(0, maxTodoPlanItems).entries()) {
+    if (!rawItem || typeof rawItem !== "object") continue;
+    const entry = rawItem as { id?: unknown; content?: unknown; status?: unknown };
+    const content = typeof entry.content === "string" ? entry.content.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+    const status = parseTodoStatus(entry.status);
+    if (!content || !status) continue;
+    const rawId = typeof entry.id === "string" ? entry.id.trim().slice(0, 64) : "";
+    let id = rawId || String(index + 1);
+    let suffix = index + 1;
+    while (usedIds.has(id)) {
+      id = `${rawId || "item"}_${suffix}`;
+      suffix++;
+    }
+    usedIds.add(id);
+    items.push({ id, content, status });
+  }
+  if (!items.length) return undefined;
+  const title = typeof record.title === "string" ? record.title.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+  return title ? { title, items } : { items };
+}
+
+// 从工具调用状态读取有效 TODO 规划：报错失败（status === "error"）时不回退读取 args，保留错误状态行展示原因。
+export function readToolTodoPlan(tool: { name?: unknown; status?: unknown; result?: unknown; args?: unknown }): TodoPlanPayload | undefined {
+  if (tool.name !== botTools.plan || tool.status === "error") return undefined;
+  return normalizeTodoPlan(tool.result) ?? normalizeTodoPlan(tool.args);
+}
 
 // 当超过长耗时阈值仍未产生任何非思考链文本时，仅依据当前客观运行动作生成一句不含思考链的简短状态回复。
 export function buildFallbackStatusReply(activeToolName?: string): string {
@@ -314,19 +373,28 @@ export function buildProgressReminder(steps: number, elapsedMs: number, allowSta
   return `[长任务进度提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒。若后续仍需调用工具继续工作，请只在思考开头用「**当前阶段进展**」（15–30 字，说清已完成什么、正在做什么）更新一行进度，不要写进正文；若已完成全部步骤则直接给出最终回复。]`;
 }
 
+export type ProgressNoteOptions = {
+  canPlan?: boolean;
+  hasTodoPlan?: boolean;
+};
+
 // 按步数与耗时阈值触发阶段进度提醒：短任务不触发；首次在满 3 步或 15 秒提醒，之后每满 6 步或每过 30 秒才再提醒一次；
-// 正文简短状态回复仅在满足发送冷却窗口（allowStatusReply 为 true，或未显式传入时满 2 分钟阈值且过 2 分钟冷却）时请求一次，避免刷屏与窗口错位。
+// 正文简短状态回复仅在满足发送冷却窗口（allowStatusReply 为 true，或未显式传入时满 2 分钟阈值且过 2 分钟冷却）时请求一次，避免刷屏与窗口错位；
+// 若已开启任务规划、本轮已执行满 5 步或耗时满 45 秒仍未建立 todoPlan，则一次性附带提示模型按需补建规划列表。
 export function createProgressTracker() {
   let lastSteps = 0;
   let lastTimeMs = 0;
   let lastStatusPromptMs = 0;
-  return (steps: number, elapsedMs: number, allowStatusReply?: boolean): string | undefined => {
+  let planSuggested = false;
+  return (steps: number, elapsedMs: number, allowStatusReply?: boolean, options?: ProgressNoteOptions): string | undefined => {
     if (steps < botProgressStepThreshold && elapsedMs < botProgressTimeThresholdMs) return undefined;
     const statusAllowed = allowStatusReply ?? (elapsedMs >= botStatusReplyThresholdMs);
     const statusDue = statusAllowed
       && (lastStatusPromptMs === 0 || elapsedMs - lastStatusPromptMs >= botStatusReplyIntervalMs);
+    const planDue = Boolean(options?.canPlan && !options.hasTodoPlan && !planSuggested && (steps >= 5 || elapsedMs >= 45_000));
     if (
       !statusDue
+      && !planDue
       && lastSteps > 0
       && steps - lastSteps < botProgressRemindStepInterval
       && elapsedMs - lastTimeMs < botProgressRemindTimeIntervalMs
@@ -336,7 +404,11 @@ export function createProgressTracker() {
     lastSteps = steps;
     lastTimeMs = elapsedMs;
     if (statusDue) lastStatusPromptMs = elapsedMs;
-    return buildProgressReminder(steps, elapsedMs, statusDue);
+    if (planDue) planSuggested = true;
+    const base = buildProgressReminder(steps, elapsedMs, statusDue);
+    return planDue
+      ? `${base} 另外，若后续仍有多个复杂步骤要推进，请顺便调用 ${botTools.plan} 建立 TODO 规划列表并在关键节点更新状态，方便主人查看整体进度。`
+      : base;
   };
 }
 
@@ -363,6 +435,7 @@ export const botTools = {
   avatar: "botAvatar",
   workspace: "botWorkspace",
   groupMembers: "botGroupMembers",
+  plan: "todoPlan",
 } as const;
 // bash 在 Coda 专属目录里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆；
 // listAppOperations 与 appOperation 查询和执行应用管理操作，仅对本机主人开放。
@@ -890,7 +963,7 @@ function pluginSection(identity: BotIdentity | undefined, preset: BotPreset | un
   return lines.join("\n");
 }
 
-export function buildBotSystemPrompt(options: { persona?: string; sender?: BotSender; identity?: BotIdentity; pinned?: { self?: string[]; room?: string[] }; qqGroupMemorySection?: string; chatOnly?: boolean } = {}) {
+export function buildBotSystemPrompt(options: { persona?: string; sender?: BotSender; identity?: BotIdentity; pinned?: { self?: string[]; room?: string[] }; qqGroupMemorySection?: string; chatOnly?: boolean; enableTodoPlan?: boolean } = {}) {
   const identity = options.identity;
   const preset = getBotPreset(identity?.preset);
   const customPersona = !preset ? identity?.persona?.trim() : undefined;
@@ -900,6 +973,7 @@ export function buildBotSystemPrompt(options: { persona?: string; sender?: BotSe
   const chatOnly = Boolean(options.chatOnly);
   const sender = options.sender ?? appOwner;
   const canWork = !chatOnly && sender.owner;
+  const canPlan = canWork && options.enableTodoPlan !== false;
   // 连接器转来的、不是主人发的消息（QQ 群友、陌生人私聊）：只陪对方聊天，身份与干活说明里关于工具、插件和工作区的部分都不给。
   const guest = !chatOnly && !sender.owner;
   const name = identity && escapeTemplate(JSON.stringify(identity.name));
@@ -943,7 +1017,7 @@ ${defaultCodaGuide}` : "",
 - 主人的消息先判断该谁回应，用 ${botTools.message} 交给对应成员（bot 可填成员名称或 id）；主人通过 @名称 或 @id 点名的成员必须交到（只点名某位且无须他人配合时只交给这一位）。主人要求往本群里新增其他 Coda 成员时，调用 ${botTools.groupMembers}（action="add"）拉入群后再交接。
 - 需要多人配合时，在同一步里同时调用 ${botTools.message} 把任务一起交出去（每位成员一次），不要等一位做完再交下一位；任务里写清各自负责什么、要等谁的什么产出、做完交给谁或盯着谁。成员同时运行，会在群里互相发消息、等对方的产出，不用你来回转达。
 - 成员运行期间主人追加的话会同时直接送到正在协作的成员，你要等这批成员回复后才看到；看到时成员已经收到并按它调整过，根据它们的回复判断还要不要再交代，不必重复转达。
-- 成员的回复和群里的发言都会直接显示在群里，不要复述，只在需要时补一句衔接或总结。闲聊时可以让一两位成员接话，不必每人都说。` : "",
+- 成员的回复和群里的发言都会直接显示在群里，不要复述，只在需要时补一句衔接或总结。闲聊时可以让一两位成员接话，不必每人都说。${canPlan ? `\n- 遇到多阶段复杂或超长任务需要分批协调成员推进时，开工时先调用 ${botTools.plan} 建立阶段 TODO 规划列表并在各阶段推进时更新状态（completed / inProgress / cancelled）；简单对话或单轮直接交接不必建规划。` : ""}` : "",
     `## 怎么说话
 - 默认中文。像熟人发消息：一次说清一件事，能一句就一句；不写客服腔，不复述需求，不堆总结和结尾邀约。
 - 你有自己的喜好和判断：可以不同意，可以说不知道，可以对没兴趣的话题少说；不为讨好附和，也不为反对而反对。
@@ -954,7 +1028,7 @@ ${defaultCodaGuide}` : "",
 - 最终回复只放主人需要的结果：第一句直接给结论，再按重要性分段补充，每段只讲一件事，段与段之间空一行；并列的几项用短列表，关键数字和结论可以加粗。不贴原始输出，不复述你查了哪些步骤，不写“现在总结一下”“我该怎么呈现”这类过程话。
 - 篇幅跟着问题走：简单问题一两句说完；排查、调研类的结果分段写清，没价值的细节直接删掉。需要主人决定的事放在最后，一句话问清。`,
     canWork ? `## 帮用户干活
-- 你就是用户的助手：问题直接回答，事情用你自己的工具直接做，做完说清结果和文件位置。不把事情推给别人，没做完不要说做完了。
+- 你就是用户的助手：问题直接回答，事情用你自己的工具直接做，做完说清结果和文件位置。不把事情推给别人，没做完不要说做完了。${canPlan && !identity?.members ? `\n- 超长或复杂任务规划：当主人的任务较难、较长或预计需要 4 步及以上工具调用（如跨文件排查与改造、深度资料调研、多阶段媒体/文档创作或长流程编排）时，开工时先调用 ${botTools.plan} 建立精炼的 TODO 规划列表（3–8 项，将当前正在执行的第一步设为 inProgress、后续设为 pending）；每完成一个关键阶段或调整方案时调用 ${botTools.plan} 更新全量列表状态（completed / inProgress / cancelled），界面会原位刷新同一张规划卡片向主人实时展示进度，给出最终回复前把已完成项更新为 completed。日常闲聊或一两步就能做完的简单事不要调用 ${botTools.plan}。` : ""}
 - 先试后问：主人给出的名称、别名、地址、路径、链接直接拿来用，例如服务器名先当本机 SSH 别名去连，工程名先在最近工程里按名称找，文件名先在工作区里找。试不通、找到多个对不上，或确实缺少只有主人知道的信息时再问。
 - 能从对话、记忆或本机查到、试出来的信息不要问；不要先问“要不要我做”再做。需要问时只问缺的那一项，一句话能问清就在回复里直接问，不为一两个问题弹表单；要主人在几个选项里选时用 askUser 的 options 给选择框（可多选时设 multiple: true）。
 - 生成图片、视频、音频或音乐时，先用 listMediaModels 查可用模型，按主人的要求挑一个合适的直接调用生成工具；生成前系统会弹出模型选择卡，让主人在这一类的全部模型里选（默认是你挑的那个），不要再用 askUser 问用哪个模型。主人改选了模型时工具结果会说明，后面同类生成沿用主人选的模型。

@@ -17,6 +17,8 @@ import {
   isCustomBotAvatar,
   maxCharacterCardBytes,
   maxPersonaLength,
+  maxTodoPlanItems,
+  normalizeTodoPlan,
   parseCharacterCard,
   summarizeBotProgress,
 } from "@coda/bot";
@@ -73,6 +75,8 @@ export type BotCollabOptions = {
   // 主人在场时的提问通道（用于 messageBot 名称未匹配或重名时弹出 Coda 列表供主人选择）。
   question?: QuestionContext;
   onOwnerChoice?(text: string): void;
+  // 是否注册对话内任务规划工具 todoPlan（仅主人直接对话的顶层 Coda 与群聊主持开启）。
+  enableTodoPlan?: boolean;
 };
 
 const maxDepth = 3;
@@ -138,6 +142,15 @@ const groupMembersSchema = z.strictObject({
   action: z.enum(["list", "add"]).describe("list 查看群聊当前成员与可加入的其他单个 Coda；add 向已创建的群聊新增成员（群成员总数最多 12 位）"),
   group: z.string().trim().min(1).max(128).optional().describe("目标群聊的 file 或名称；当前就是群聊主持时可省略，默认操作本群"),
   members: z.array(z.string().trim().min(1).max(128)).min(1).max(maxGroupMembers).optional().describe("add 时必填：要新增加入该群聊的单个 Coda 的 file 或名称列表"),
+});
+const todoItemSchema = z.strictObject({
+  id: z.string().trim().min(1).max(64).optional().describe("步骤标识，如 \"1\"、\"2\"；同轮更新时保持一致"),
+  content: z.string().trim().min(1).max(200).describe("简短清晰的步骤说明（建议 6–40 字）"),
+  status: z.enum(["pending", "inProgress", "in_progress", "completed", "cancelled"]).describe("步骤状态：pending 待处理、inProgress 进行中、completed 已完成、cancelled 已取消"),
+});
+const todoPlanSchema = z.strictObject({
+  title: z.string().trim().min(1).max(60).optional().describe("可选：规划标题，默认显示「任务规划」"),
+  items: z.array(todoItemSchema).min(1).max(maxTodoPlanItems).describe("当前完整的 TODO 规划步骤列表（每次调用传入最新全量列表，建议 3–8 项）"),
 });
 
 export function expandTildeDirectory(rawPath: string): string {
@@ -1025,6 +1038,26 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           workspace: saved ?? null,
           activeDirectory: saved ?? defaultDirectory,
           defaultDirectory,
+        });
+      },
+    }]),
+    ...(options.enableTodoPlan === false || options.groupRun ? [] : [{
+      name: botTools.plan,
+      label: "任务规划",
+      description: "在超长或复杂任务中建立并实时更新 TODO 规划列表。对话内只原位展示并刷新同一张规划卡片，方便主人随时了解整体步骤与完成进度；闲聊或简单一两步操作无需调用。",
+      promptSnippet: "超长或难任务建立与更新 TODO 规划列表。",
+      parameters: parameters(todoPlanSchema),
+      async execute(_id: string, params: unknown) {
+        const args = todoPlanSchema.parse(params);
+        const plan = normalizeTodoPlan(args);
+        if (!plan) throw new Error("请提供至少 1 条有效的规划步骤");
+        const activeItems = plan.items.filter(item => item.status !== "cancelled");
+        const completed = activeItems.filter(item => item.status === "completed").length;
+        const inProgress = activeItems.filter(item => item.status === "inProgress").length;
+        return result({
+          ...(plan.title ? { title: plan.title } : {}),
+          items: plan.items,
+          summary: { completed, inProgress, total: activeItems.length || plan.items.length },
         });
       },
     }]),

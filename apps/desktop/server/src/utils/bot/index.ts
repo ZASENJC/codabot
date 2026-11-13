@@ -310,6 +310,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
       onOwnerChoice: text => {
         if (text.trim()) intent.words.push(text);
       },
+      enableTodoPlan: !options.relay && !options.room && !options.externalConnector,
     }),
   ];
   const memory = botMemory(bot, bots, options);
@@ -342,7 +343,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
           extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
         }
       : undefined,
-    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members: currentMembers, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
+    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members: currentMembers, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection, enableTodoPlan: !options.relay && !options.room && !options.externalConnector }),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     enableLongTurnStatusReplies: options.relay?.kind !== "timer",

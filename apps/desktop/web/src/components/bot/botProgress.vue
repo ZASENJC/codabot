@@ -10,7 +10,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { botProgressStepThreshold, botProgressTimeThresholdMs, botTools, hostTools, summarizeBotProgress } from "@coda/bot";
+import { botProgressStepThreshold, botProgressTimeThresholdMs, botTools, hostTools, readToolTodoPlan, summarizeBotProgress } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
 import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
@@ -55,14 +55,34 @@ const reply = computed(() => messages.findLast(item => item.role === "assistant"
 const toolCount = computed(() => reply.value?.parts?.filter(item => item.type === "tool").length ?? 0);
 const elapsedSeconds = computed(() => running && startedAt.value ? Math.max(0, Math.floor((now.value - startedAt.value) / 1000)) : 0);
 const isLongTask = computed(() => toolCount.value >= botProgressStepThreshold || elapsedSeconds.value >= botProgressTimeThresholdMs / 1000);
+const activeTodoEntry = computed(() => {
+  const parts = reply.value?.parts;
+  if (!parts?.length) return undefined;
+  for (let index = parts.length - 1; index >= 0; index--) {
+    const part = parts[index]!;
+    if (part.type !== "tool" || part.tool.name !== botTools.plan) continue;
+    const parsed = readToolTodoPlan(part.tool);
+    if (parsed) return { plan: parsed, index };
+  }
+  return undefined;
+});
+const activeTodoPlan = computed(() => activeTodoEntry.value?.plan);
+const todoProgressMeta = computed(() => {
+  const plan = activeTodoPlan.value;
+  if (!plan?.items.length) return "";
+  const activeItems = plan.items.filter(item => item.status !== "cancelled");
+  const total = activeItems.length || plan.items.length;
+  const completed = activeItems.filter(item => item.status === "completed").length;
+  return `规划 ${completed}/${total}`;
+});
 
 // 从思考或工具前的过渡文字里提取最新一条阶段摘要：工具执行中或刚结束、下一段思考还没写完一句时保留上一条摘要，不跳回“正在思考”。
-function findLatestStage(parts: NonNullable<AgentMessage["parts"]>) {
+function findLatestStage(parts: NonNullable<AgentMessage["parts"]>, explicitOnly = false) {
   const lastToolIndex = parts.findLastIndex(item => item.type === "tool");
   for (let index = parts.length - 1; index >= 0; index--) {
     const item = parts[index]!;
     if (item.type === "thinking" || (item.type === "text" && index < lastToolIndex)) {
-      const stage = summarizeBotProgress(item.content);
+      const stage = summarizeBotProgress(item.content, explicitOnly ? { explicitOnly: true } : undefined);
       if (stage) return stage;
     }
   }
@@ -116,20 +136,29 @@ const summary = computed(() => {
   // 群聊主持同时交给多位成员时，列出所有还在运行的成员。
   const waitingBots = parts.flatMap(item => item.type === "tool" && item.tool.name === botTools.message && item.tool.status === "running" ? [botName(item.tool)] : []);
   if (waitingBots.length > 1) return `正在等 ${waitingBots.join("、")} 回复`;
-  const stage = findLatestStage(parts);
+  const todoEntry = activeTodoEntry.value;
+  const inProgressStage = todoEntry?.plan.items.find(item => item.status === "inProgress")?.content ?? "";
+  const stage = inProgressStage
+    ? (findLatestStage(parts.slice(todoEntry!.index + 1), true) || inProgressStage)
+    : findLatestStage(parts);
   if (runningTool) {
     if (runningTool.question) return toolSummary(runningTool);
     const action = toolSummary(runningTool);
-    return isLongTask.value && stage && stage !== action ? `${stage} · ${action}` : action;
+    return (isLongTask.value || Boolean(activeTodoPlan.value)) && stage && stage !== action ? `${stage} · ${action}` : action;
   }
   return stage || thinking;
 });
 
 const meta = computed(() => {
   if (compacting) return elapsedSeconds.value >= botProgressTimeThresholdMs / 1000 ? formatElapsed(elapsedSeconds.value) : "";
-  if (!running || !isLongTask.value) return "";
-  const time = formatElapsed(Math.max(1, elapsedSeconds.value));
-  return toolCount.value > 0 ? `第 ${toolCount.value} 步 · ${time}` : time;
+  if (!running) return "";
+  const segments: string[] = [];
+  if (todoProgressMeta.value) segments.push(todoProgressMeta.value);
+  if (isLongTask.value) {
+    const time = formatElapsed(Math.max(1, elapsedSeconds.value));
+    segments.push(toolCount.value > 0 ? `第 ${toolCount.value} 步 · ${time}` : time);
+  }
+  return segments.join(" · ");
 });
 </script>
 
