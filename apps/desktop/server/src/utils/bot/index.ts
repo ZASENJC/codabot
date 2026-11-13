@@ -58,7 +58,7 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 
 // question 与 workbench 只有主人正在页面上对话时才有：转达与例行任务没有提问通道，也没有执行工作台调用的页面。
 // intent 是主人本轮的原话（页面消息或例行任务内容），自动模式据此复核要授权的操作；bot 之间转达时沿用发起这件事的主人原话。
-// room 是成员在群聊里发言的那一回合所在的群：会话换成（成员，群）的线程，提示词说明身处群里。
+// room 是成员在群聊里发言的那一回合所在的群：会话换成（成员，群）的线程，提示词说明身处群里；direct 为主人单独传话，不参与群聊协作。
 // relay 是这一轮不是主人亲自发起时的来源（其他 Coda、群聊主持、例行任务），决定记忆能写哪些作用域。
 // sessionFileOverride 与 externalConnector 用于外部连接器（如 QQ）后台静默会话：不写入也不显示在 Coda 主会话内，且禁止写入主记忆系统；
 // qqGroup 标识当前 QQ 群聊身份：这一轮带上该群的共享记忆（主人和群友共用、不带别的群），群友线程压缩时整理进该群的记忆文件。
@@ -67,7 +67,7 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 export type BotRunOptions = HarnessToolOptions & {
   modelId: string; thinkingLevel?: ThinkingLevel; contextWindow?: number; maxOutputTokens?: number;
   question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
-  room?: { file: string; name: string }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean; restricted?: boolean;
+  room?: { file: string; name: string; direct?: boolean }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean; restricted?: boolean;
   sessionFileOverride?: string; activeSessionFile?: string; externalConnector?: boolean; qqGroup?: QqGroupIdentity; queryText?: string; sender?: BotSender;
 };
 
@@ -202,6 +202,12 @@ export async function createBotProfile(home: string, file: string, options: BotR
     wrapTeamTools: items => wrapTools(items.filter(isToolAllowed)),
   });
   const members = bot.members && bots.filter(item => bot.members!.includes(item.file)).map(item => item.name);
+  // 主持交来的群聊回合可在群里发言、等其他成员的消息；单独传话的回合不参与协作。
+  const roomGroup = options.room && !options.room.direct ? bots.find(item => item.file === options.room!.file && item.members) : undefined;
+  const groupRun = roomGroup && {
+    file: roomGroup.file,
+    members: bots.filter(item => item.file !== file && roomGroup.members!.includes(item.file)).map(item => ({ file: item.file, name: item.name })),
+  };
   const depth = options.depth ?? 0;
   const corePlugins = new Set<string>(coreBotToolPlugins);
   const pluginByToolName = new Map<string, string>();
@@ -249,25 +255,26 @@ export async function createBotProfile(home: string, file: string, options: BotR
         question: undefined, workbench: undefined, room: undefined, depth: depth + 1, signal,
         sessionFileOverride: undefined, activeSessionFile: undefined, qqGroup: undefined, queryText: undefined,
       }, onEvent),
-      onGroupMemberStatus: (member, statusEvent) => {
+      onGroupMemberStatus: (member, content, at) => {
         const targetSessionFile = options.activeSessionFile ?? options.sessionFileOverride ?? file;
         const groupActive = getActiveAgentSession(join(home, ".agent", "sessions", targetSessionFile));
         if (!groupActive || groupActive.ending) return;
         const entryId = groupActive.history.appendCustomEntry("codaStatusReply", {
-          content: statusEvent.content,
+          content,
           speaker: member.name,
           speakerFile: member.file,
-          timestamp: statusEvent.at,
+          timestamp: at,
         });
         groupActive.send({
           type: "statusReply",
           id: entryId,
-          content: statusEvent.content,
+          content,
           speaker: member.name,
           speakerFile: member.file,
-          at: statusEvent.at,
+          at,
         });
       },
+      groupRun,
       onPluginsChange: async (next, activeToolPlugins) => {
         boundPlugins = next;
         const expandTools = activeToolPlugins?.length
@@ -321,7 +328,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
           extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
         }
       : undefined,
-    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members, isDefault: bot.isDefault, room: options.room?.name, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
+    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     enableLongTurnStatusReplies: options.relay?.kind !== "timer",
@@ -680,7 +687,7 @@ export async function runBotTurn(
   options: BotRunOptions & { signal?: AbortSignal }, onEvent?: (event: AgentEvent) => void,
 ) {
   const { monitor, direct, ...source } = relay;
-  const room = source.kind === "group" && source.file ? { file: source.file, name: source.name } : undefined;
+  const room = source.kind === "group" && source.file ? { file: source.file, name: source.name, ...(direct ? { direct } : {}) } : undefined;
   const requestedConfig: MemberModelConfig = {
     modelId: options.modelId,
     thinkingLevel: options.thinkingLevel,

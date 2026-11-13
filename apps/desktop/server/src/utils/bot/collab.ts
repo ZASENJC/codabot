@@ -40,6 +40,7 @@ import {
 } from "@/utils/bot/registry";
 import { copyWorkspaceFile, isWithin, lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
 import { listTools } from "@/utils/plugins/tools";
+import { groupTurnLimits, joinGroupRun, postGroupMessage, waitGroupMessages, type GroupMember } from "@/utils/bot/groupBus";
 
 export type BotCollabOptions = {
   home: string;
@@ -53,8 +54,10 @@ export type BotCollabOptions = {
   depth: number;
   // 让另一个 bot 回复一条转达消息，等它本轮完成后返回回复正文。
   runBot(file: string, relay: AgentRelay, signal: AbortSignal | undefined, onEvent: (event: AgentEvent) => void): Promise<{ text: string }>;
-  // 群聊成员回合超过 1 分钟未完成时，将成员产出的简短状态回复分开按条发入群聊主会话。
-  onGroupMemberStatus?(member: BotSummary, event: Extract<AgentEvent, { type: "statusReply" }>): void;
+  // 群聊成员的状态回复（回合超过 1 分钟未完成时）与协作中的群内发言，按成员消息发入群聊主会话。
+  onGroupMemberStatus?(member: GroupMember, content: string, at: string): void;
+  // 主持交来的群聊协作回合：所在的群与群里的其他成员，提供群内发言与等待工具。
+  groupRun?: { file: string; members: GroupMember[] };
   // 更新当前 bot 的插件绑定后刷新本轮会话的工具与技能。
   onPluginsChange?(plugins: BotPlugins | undefined, activeToolPlugins?: readonly string[]): Promise<void>;
   // 更新当前 bot 的角色人设或名称后刷新本轮会话的系统提示词。
@@ -74,6 +77,20 @@ const readSchema = z.strictObject({
   before: z.number().int().min(0).optional().describe("翻页：只读这个序号之前的消息，取上次返回的 before；不传时从最新一条往前读"),
 });
 const messageSchema = z.strictObject({ bot: botParameter, message: z.string().trim().min(1).max(8000).describe("发给对方的完整消息：说清背景、要它做什么、需要返回什么") });
+const postSchema = z.strictObject({
+  content: z.string().trim().min(1).max(1000).describe("在群里说的话：阶段成果、进展、问题或审查意见；长内容先写进 shared/ 再发路径"),
+  to: z.array(botFileSchema).min(1).max(12).optional().describe("要 @ 的成员 file，取自提示词里列出的群成员；不传时发给这次协作中所有正在运行的其他成员"),
+});
+const waitSchema = z.strictObject({
+  seconds: z.number().int().min(10).max(groupTurnLimits.maxWaitSeconds).optional().describe(`最多等多少秒，默认 ${groupTurnLimits.waitSeconds}`),
+});
+const waitHints = {
+  message: undefined,
+  queued: "已有成员的消息在送达途中，这一步结束后就会收到，先看消息再决定要不要等",
+  othersDone: "其他成员都已结束，不会再有新消息，按已有信息直接收尾",
+  allWaiting: "所有人都在等、没人在干活，不要再等，按已有信息继续或收尾",
+  timeout: "等待超时；可以再等一次，或按已有信息继续",
+} as const;
 const copySchema = z.strictObject({
   fromBot: z.string().trim().min(1).max(128).describe("源 Coda 的 file 或 storeId（cd-<uuid>），取自 listBots"),
   sourcePath: z.string().trim().min(1).max(1024).describe("源 Coda 专属文件夹内的相对路径"),
@@ -353,8 +370,86 @@ async function findBot(options: BotCollabOptions, file: string) {
   return bot;
 }
 
+// 群聊协作回合里的成员工具：在群里发言并实时送达协作中的成员，等其他成员发来的消息。
+function createGroupRunTools(self: BotSummary, groupRun: NonNullable<BotCollabOptions["groupRun"]>): ToolDefinition[] {
+  return [
+    {
+      name: botTools.post,
+      label: "群里发言",
+      description: "在群聊里发言，并实时送达这次协作中正在运行的其他成员：对方正在干活时在它下一步前收到，正在等时立刻被唤醒。用来交付阶段成果、同步进展、提问或给审查意见。",
+      promptSnippet: "在群里发言并实时通知协作中的成员。",
+      parameters: parameters(postSchema),
+      executionMode: "sequential",
+      async execute(_id, params) {
+        const args = postSchema.parse(params);
+        const to = args.to && [...new Set(args.to)].map(file => {
+          const member = groupRun.members.find(item => item.file === file);
+          if (!member || file === self.file) throw new Error("只能 @ 群里的其他成员，file 取自提示词里列出的群成员");
+          return member;
+        });
+        return result(await postGroupMessage(groupRun.file, self.file, args.content, to));
+      },
+    },
+    {
+      name: botTools.wait,
+      label: "等群消息",
+      description: "等这次协作中其他成员在群里发给你的消息。收到消息、其他成员都已结束、所有人都在等或超时时返回。",
+      promptSnippet: "等其他成员的产出或回应。",
+      parameters: parameters(waitSchema),
+      executionMode: "sequential",
+      async execute(_id, params, signal) {
+        const args = waitSchema.parse(params);
+        const waited = await waitGroupMessages(groupRun.file, self.file, args.seconds ?? groupTurnLimits.waitSeconds, signal);
+        const hint = waitHints[waited.reason];
+        return result({ ...waited, ...(hint ? { hint } : {}) });
+      },
+    },
+  ];
+}
+
 export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
   const { self } = options;
+  // 把消息交给另一个 bot 运行一轮，转发它的进度并取回回复正文；群聊里同时把它的状态回复发进群。
+  const relayToBot = async (bot: BotSummary, group: boolean, message: string, signal: AbortSignal | undefined, onUpdate: Parameters<ToolDefinition["execute"]>[3]) => {
+    const details = { bot: bot.name, file: bot.file, group };
+    onUpdate?.(result(details));
+    let toolId = "";
+    let status = "";
+    let progress = "";
+    const thinkingBlocks = new Map<string, string>();
+    const publishProgress = () => {
+      onUpdate?.(result({ ...details, ...(status ? { status } : {}), ...(progress ? { progress } : {}) }));
+    };
+    const reply = await options.runBot(bot.file, {
+      kind: group ? "group" : "bot", name: self.name, file: self.file, content: message,
+    }, signal, event => {
+      if (event.type === "statusReply") {
+        if (group) options.onGroupMemberStatus?.(bot, event.content, event.at);
+        return;
+      }
+      if (event.type === "thinking") {
+        const current = event.content ?? (thinkingBlocks.get(event.blockId) ?? "") + (event.delta ?? "");
+        thinkingBlocks.set(event.blockId, current);
+        const nextProgress = summarizeBotProgress(current);
+        if (nextProgress && nextProgress !== progress) {
+          progress = nextProgress;
+          publishProgress();
+        }
+        return;
+      }
+      if (event.type !== "tool") return;
+      if (event.tool.status === "running" && event.tool.name) {
+        if (event.tool.id === toolId && event.tool.name === status) return;
+        toolId = event.tool.id;
+        status = event.tool.name;
+        publishProgress();
+      } else if (event.tool.id === toolId && status) {
+        status = "";
+        publishProgress();
+      }
+    });
+    return result({ ...details, reply: reply.text });
+  };
   return [
     {
       name: botTools.list,
@@ -411,11 +506,12 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
       name: botTools.message,
       label: "发消息给 Coda",
       description: self.members
-        ? "把主人的消息或任务交给群里的某个成员，等它回复后返回回复正文；回复会直接显示在群里。"
+        ? "把主人的消息或任务交给群里的某个成员，等它回复后返回回复正文；回复会直接显示在群里。同一步里多次调用时各成员同时运行，可在群里互相发消息。"
         : "给另一个 Coda 发消息请它配合，等它回复后返回回复正文。对方会把这条消息记在自己的对话里。",
       promptSnippet: "请另一个 Coda 配合并取回它的回复。",
       parameters: parameters(messageSchema),
-      executionMode: "sequential",
+      // 群聊主持同一步交给多位成员时同时运行；单聊里互发消息仍逐个进行。
+      executionMode: self.members ? "parallel" : "sequential",
       async execute(_id, params, signal, onUpdate) {
         const args = messageSchema.parse(params);
         if (args.bot === self.file) throw new Error("不能给自己发消息");
@@ -424,46 +520,18 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         if (bot.members) throw new Error("不能给群聊发消息，请直接发给具体的 Coda");
         if (self.members && !self.members.includes(bot.file)) throw new Error("只能交给群里的成员");
         const group = Boolean(self.members);
-        const details = { bot: bot.name, file: bot.file, group };
-        onUpdate?.(result(details));
-        let toolId = "";
-        let status = "";
-        let progress = "";
-        const thinkingBlocks = new Map<string, string>();
-        const publishProgress = () => {
-          onUpdate?.(result({ ...details, ...(status ? { status } : {}), ...(progress ? { progress } : {}) }));
-        };
-        const reply = await options.runBot(bot.file, {
-          kind: group ? "group" : "bot", name: self.name, file: self.file, content: args.message,
-        }, signal, event => {
-          if (event.type === "statusReply") {
-            if (group) options.onGroupMemberStatus?.(bot, event);
-            return;
-          }
-          if (event.type === "thinking") {
-            const current = event.content ?? (thinkingBlocks.get(event.blockId) ?? "") + (event.delta ?? "");
-            thinkingBlocks.set(event.blockId, current);
-            const nextProgress = summarizeBotProgress(current);
-            if (nextProgress && nextProgress !== progress) {
-              progress = nextProgress;
-              publishProgress();
-            }
-            return;
-          }
-          if (event.type !== "tool") return;
-          if (event.tool.status === "running" && event.tool.name) {
-            if (event.tool.id === toolId && event.tool.name === status) return;
-            toolId = event.tool.id;
-            status = event.tool.name;
-            publishProgress();
-          } else if (event.tool.id === toolId && status) {
-            status = "";
-            publishProgress();
-          }
-        });
-        return result({ ...details, reply: reply.text });
+        // ACT: 登记在查到成员后进行；同一批交出的成员都在首次调用模型前登记完，足以让 waitGroup 判断谁还在协作。
+        const leave = group
+          ? joinGroupRun(options.home, self.file, bot, (speaker, content) => options.onGroupMemberStatus?.(speaker, content, new Date().toISOString()))
+          : undefined;
+        try {
+          return await relayToBot(bot, group, args.message, signal, onUpdate);
+        } finally {
+          leave?.();
+        }
       },
     },
+    ...(options.groupRun ? createGroupRunTools(self, options.groupRun) : []),
     {
       name: botTools.copy,
       label: "复制 Coda 文件",
