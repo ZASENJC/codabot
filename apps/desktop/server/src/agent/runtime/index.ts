@@ -5,8 +5,10 @@ import { readFile, stat, unlink } from "@coda/file";
 import {
   botStatusReplyIntervalMs,
   botStatusReplyThresholdMs,
+  botTools,
   buildFallbackStatusReply,
   extractShortStatusReplies,
+  type ProgressNoteOptions,
 } from "@coda/bot";
 import {
   createAgentSession,
@@ -52,7 +54,7 @@ export type AgentProfile = {
   systemPrompt: string | (() => string); tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; ownerContext?: false; ownerMemory?: false; toolGroups?: readonly ToolGroup[];
   onCompaction?: (summary: string) => void;
   // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
-  buildProgressNote?: (steps: number, elapsedMs: number, allowStatusReply?: boolean) => string | undefined;
+  buildProgressNote?: (steps: number, elapsedMs: number, allowStatusReply?: boolean, options?: ProgressNoteOptions) => string | undefined;
   // Coda 对话/群聊：回复超过 2 分钟仍未完整完成时，按至少 2 分钟的冷却间隔将单条简短状态回复发送到对话中。
   enableLongTurnStatusReplies?: boolean;
   persistLocalStatusReplies?: boolean;
@@ -343,9 +345,12 @@ export async function run(
       const pruned = pruneToolResults(transformContext ? await transformContext(messages, contextSignal) : messages);
       if (!profile?.buildProgressNote) return pruned;
       const lastUser = pruned.findLastIndex(item => item.role === "user");
-      const steps = pruned.slice(lastUser + 1).filter(item => item.role === "toolResult").length;
+      const turnItems = pruned.slice(lastUser + 1);
+      const steps = turnItems.filter(item => item.role === "toolResult").length;
+      const hasTodoPlan = turnItems.some(item => item.role === "toolResult" && item.toolName === botTools.plan && !item.isError);
+      const canPlan = activeTools().some(tool => tool.name === botTools.plan);
       const allowStatusReply = Boolean(profile.enableLongTurnStatusReplies) && canEmitStatusNow();
-      const note = steps > 0 ? profile.buildProgressNote(steps, Date.now() - turnStartedAt, allowStatusReply) : undefined;
+      const note = steps > 0 ? profile.buildProgressNote(steps, Date.now() - turnStartedAt, allowStatusReply, { canPlan, hasTodoPlan }) : undefined;
       const last = pruned.at(-1);
       if (!note || last?.role !== "toolResult") return pruned;
       if (allowStatusReply && statusTimer !== undefined) {

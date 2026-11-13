@@ -117,7 +117,7 @@
                             <messageMarkdown :content="block.part.content" :streaming="!!item.streaming" :directory="directory" />
                           </div>
                         </div>
-                        <toolMessage v-else-if="block.part.type === 'tool'" v-model:collapsed="block.part.collapsed" :tool="block.part.tool" :directory="directory" @copy="emit('copy', $event)" />
+                        <toolMessage v-else-if="block.part.type === 'tool'" v-model:collapsed="block.part.collapsed" :tool="block.part.tool" :todoPlan="block.todoPlan" :messageStreaming="block.messageStreaming" :directory="directory" @copy="emit('copy', $event)" />
                         <messageMarkdown v-else-if="block.part.type === 'text'" :content="block.part.content" :streaming="!!item.streaming" :directory="directory" :generatedImage="singleGeneratedImage(item, block.part.id)" />
                       </template>
                     </template>
@@ -157,7 +157,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
-import { botTools, harnessTools } from "@coda/bot";
+import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import browserPanel from "@coda/tool-browser/panel";
 import { isBrowserTool } from "@coda/tool-browser/client";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
@@ -256,7 +256,7 @@ function singleGeneratedImage(message: AgentMessage, partId: string): string | u
 
 type ToolPart = Extract<AgentMessagePart, { type: "tool" }>;
 type VisibleMessageBlock =
-  | { kind: "single"; key: string; part: AgentMessagePart }
+  | { kind: "single"; key: string; part: AgentMessagePart; todoPlan?: TodoPlanPayload; messageStreaming?: boolean }
   | { kind: "noticeGroup"; key: string; parts: ToolPart[] };
 
 const centeredNoticeCollapseLimit = 3;
@@ -307,9 +307,24 @@ function isGroupMemberReplyTool(tool: AgentToolCall): boolean {
   return details?.group === true || (scope.group?.() === true && Boolean(matched));
 }
 
-function isCenteredNoticePart(part: AgentMessagePart): boolean {
+function extractMessageTodoPlan(message: AgentMessage): { anchorPartId: string; plan: TodoPlanPayload } | undefined {
+  if (scope.kind !== "bot" || message.role !== "assistant" || !message.parts?.length) return undefined;
+  let anchorPartId: string | undefined;
+  let latestPlan: TodoPlanPayload | undefined;
+  for (const part of message.parts) {
+    if (part.type !== "tool" || part.tool.name !== botTools.plan) continue;
+    const parsed = readToolTodoPlan(part.tool);
+    if (!parsed) continue;
+    if (!anchorPartId) anchorPartId = part.id;
+    latestPlan = parsed;
+  }
+  return anchorPartId && latestPlan ? { anchorPartId, plan: latestPlan } : undefined;
+}
+
+function isCenteredNoticePart(part: AgentMessagePart, todoAnchorPartId?: string): boolean {
   if (scope.kind !== "bot" || part.type !== "tool") return false;
   const { tool } = part;
+  if (tool.name === botTools.plan && part.id === todoAnchorPartId) return false;
   const hasCardQuestion = Boolean(tool.question && !(tool.question.botChoice && tool.question.answered && !tool.question.skipped));
   if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion) return false;
   if (!isMobile && (tool.name === harnessTools.open || customCardTools.value.has(tool.name))) return false;
@@ -324,7 +339,7 @@ function resolveMemberBot(file: string) {
 function isPureCenteredNoticeMessage(message: AgentMessage): boolean {
   if (scope.kind !== "bot" || message.role !== "assistant") return false;
   if (message.streaming || message.statusReply || message.memberSpeaker || message.error || message.cancelled || message.report || message.relay || message.directTo || message.attachments?.length) return false;
-  if (browserMessages.value.tools.has(message.id) || finalTexts(message).length > 0) return false;
+  if (browserMessages.value.tools.has(message.id) || finalTexts(message).length > 0 || extractMessageTodoPlan(message)) return false;
   const parts = message.parts ?? [];
   if (!parts.length) return false;
   let noticeCount = 0;
@@ -342,6 +357,8 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   const parts = message.parts ?? [];
   const blocks: VisibleMessageBlock[] = [];
   let noticeBuffer: ToolPart[] = [];
+  const todoState = extractMessageTodoPlan(message);
+  const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
 
   const flushNotices = () => {
     if (!noticeBuffer.length) return;
@@ -377,7 +394,14 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     if (part.type === "tool") {
       if (isHiddenGroupMessageTool(part.tool)) continue;
       if (isBrowserTool(part.tool) && !part.tool.question?.permission) continue;
-      if (isCenteredNoticePart(part)) {
+      if (todoState && part.tool.name === botTools.plan && readToolTodoPlan(part.tool)) {
+        if (part.id === todoState.anchorPartId) {
+          flushNotices();
+          blocks.push({ kind: "single", key: part.id, part, todoPlan: todoState.plan, messageStreaming });
+        }
+        continue;
+      }
+      if (isCenteredNoticePart(part, todoState?.anchorPartId)) {
         noticeBuffer.push(part);
       } else {
         flushNotices();

@@ -29,6 +29,7 @@ declare module 'vue' {
     BotMode: typeof import('./../components/bot/botMode.vue')['default']
     BotProgress: typeof import('./../components/bot/botProgress.vue')['default']
     BotTimers: typeof import('./../components/bot/botTimers.vue')['default']
+    BotTodoCard: typeof import('./../components/bot/botTodoCard.vue')['default']
     BotToolLine: typeof import('./../components/bot/botToolLine.vue')['default']
     BrandLogo: typeof import('./../components/brandLogo.vue')['default']
     CanvasShortcuts: typeof import('./../components/settings/panels/general/canvasShortcuts.vue')['default']

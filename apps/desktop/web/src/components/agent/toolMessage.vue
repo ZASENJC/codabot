@@ -1,5 +1,5 @@
 <template>
-  <component v-if="renderer" :is="renderer" :key="tool.question?.callId ?? tool.id" :tool="tool" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
+  <component v-if="renderer" :is="renderer" :key="tool.question?.callId ?? tool.id" :tool="tool" :todoPlan="todoPlan" :messageStreaming="messageStreaming" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
   <el-text v-if="rendererError" type="danger">工具界面加载失败，请停止后重试：{{ rendererError }}</el-text>
   <div v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)" class="messageReasoning toolCall">
     <button
@@ -33,7 +33,7 @@
 import { computed, defineAsyncComponent, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
 import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
-import { botTools, harnessTools, hostTools } from "@coda/bot";
+import { botTools, harnessTools, hostTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
@@ -41,6 +41,7 @@ import botToolLine from "@/components/bot/botToolLine.vue";
 import permissionCard from "@/components/bot/permissionCard.vue";
 import modelChoiceCard from "@/components/bot/modelChoiceCard.vue";
 import botChoiceCard from "@/components/bot/botChoiceCard.vue";
+import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { useAgentScope } from "./scope";
 
 // bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
@@ -48,13 +49,16 @@ const botLineTools = new Set<string>(Object.values(botTools));
 const hostLineTools = new Set<string>(Object.values(hostTools));
 const questionCard = defineAsyncComponent(() => import("@coda/tool-ask-user/questionCard"));
 
-const { tool, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
+const { tool, todoPlan, messageStreaming, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; todoPlan?: TodoPlanPayload; messageStreaming?: boolean; directory?: string; toolSessionId?: string }>();
 const emit = defineEmits<{ copy: [content: string] }>();
 // bot 的对话里工具有自己的界面（任务卡、提问表单）就用它，其余都显示为一行状态，不用通用的工具行。
 const scope = useAgentScope();
 const renderer = shallowRef<Component>();
 const rendererError = ref("");
-watch(() => [tool.name, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped)] as const, async ([name], _previous, onCleanup) => {
+const hasValidTodoPlan = computed(() =>
+  tool.name === botTools.plan && Boolean(todoPlan ?? readToolTodoPlan(tool)),
+);
+watch(() => [tool.name, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped), hasValidTodoPlan.value] as const, async ([name], _previous, onCleanup) => {
   let active = true;
   onCleanup(() => { active = false; });
   renderer.value = undefined;
@@ -67,6 +71,8 @@ watch(() => [tool.name, tool.question?.callId, Boolean(tool.question?.botChoice 
   if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
   // messageBot 名称未匹配或重名时显示目标 Coda 选择卡；主人选定发送后切回协作状态行或成员消息，取消则留在卡片展示状态文字。
   if (tool.question?.botChoice && (!tool.question.answered || tool.question.skipped)) { renderer.value = botChoiceCard; return; }
+  // 超长/难任务的 TODO 规划卡片（桌面与移动端均内嵌展示）。
+  if (scope.kind === "bot" && hasValidTodoPlan.value) { renderer.value = botTodoCard; return; }
   const hasPluginQuestion = Boolean(tool.question && !tool.question.botChoice);
   if (isMobile) { renderer.value = hasPluginQuestion ? questionCard : botToolLine; return; }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
