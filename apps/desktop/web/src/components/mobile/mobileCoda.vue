@@ -34,7 +34,7 @@
           <div class="groupCollapse" :inert="collapsed.has(group.id) && !search">
             <div class="groupCollapseInner">
               <button v-for="bot in group.bots" :key="bot.file" class="conversationRow" type="button" @click="openChat(bot.file)">
-                <span class="listAvatar"><botAvatar :file="bot.file" :members="bot.members" :mood="botMood(bot)" :animate="bot.running" :size="48" /><span v-if="bot.running" class="runningDot" aria-label="正在回复" /></span>
+                <span class="listAvatar"><botAvatar :file="bot.file" :members="bot.members" :mood="botMood(bot)" :animate="isBotRunning(bot)" :size="48" /><span v-if="isBotRunning(bot)" class="runningDot" role="img" :aria-label="liveBotActivityLabel(bot.file) ?? '正在回复'" /></span>
                 <span class="conversationText"><strong>{{ bot.name }}</strong><span v-if="bot.preview">{{ bot.preview }}</span></span>
                 <time :datetime="bot.modified">{{ timeLabel(bot.modified) }}</time>
               </button>
@@ -159,7 +159,7 @@ import botChat from "@/components/bot/botChat.vue";
 import dailyUsage from "@/components/bot/dailyUsage.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import {
-  botDirectory, botLastModel, botMood, botRequest, bots, createFolder, errorMessage, folders, loadBots, moveToFolder, nextFolderName,
+  botDirectory, botLastModel, botMood, botRequest, bots, createFolder, errorMessage, folders, isBotRunning, liveBotActivityLabel, loadBots, moveToFolder, nextFolderName,
   rememberBotModel, renameBot, type BotSummary,
 } from "@/components/bot/botState";
 import mobileSettings from "./mobileSettings.vue";

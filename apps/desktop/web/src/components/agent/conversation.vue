@@ -79,9 +79,12 @@ import type { AgentEvent } from "@coda/contracts/agent/types";
 import { createConversationStream, isStreamDetached, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
+import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 import botProgress from "@/components/bot/botProgress.vue";
+import { bots, findBot, loadBots, setLiveBotActivity } from "@/components/bot/botState";
+import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
@@ -704,7 +707,74 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
   return task;
 }
 
+function resolveLiveTargetBot(rawRef: string) {
+  const trimmed = rawRef.trim();
+  if (!trimmed) return undefined;
+  const byId = findBot(trimmed) ?? bots.value.find(item => !item.members && item.storeId.toLowerCase() === trimmed.toLowerCase());
+  if (byId && !byId.members) return byId;
+  const cleanName = trimmed.replace(/^@+/, "").trim().toLowerCase();
+  const exact = bots.value.filter(item => !item.members && item.name.trim().toLowerCase() === cleanName);
+  return exact.length === 1 ? exact[0] : undefined;
+}
+
+const liveBotTargets = computed(() => {
+  const sessionBot = props.sessionFile ? findBot(props.sessionFile) : undefined;
+  const sessionRunning = busy.value || (remoteRunning.value && (props.active || Boolean(sessionBot?.running)));
+  if (scope.kind !== "bot" || !props.sessionFile || !sessionRunning) {
+    return { running: false, entries: [] as [string, string][] };
+  }
+  const activeReply = messages.value.findLast(item => item.role === "assistant" && item.streaming);
+  const entries = new Map<string, string>();
+  for (const part of activeReply?.parts ?? []) {
+    if (part.type !== "tool" || part.tool.name !== botTools.message || part.tool.status !== "running") continue;
+    let details: { file?: unknown; status?: unknown; progress?: unknown } | undefined;
+    if (typeof part.tool.result === "string" && part.tool.result) {
+      try {
+        const parsed: unknown = JSON.parse(part.tool.result);
+        if (parsed && typeof parsed === "object") details = parsed as { file?: unknown; status?: unknown; progress?: unknown };
+      } catch { /* 忽略非 JSON 中间结果 */ }
+    }
+    const args = (part.tool.args && typeof part.tool.args === "object" ? part.tool.args : {}) as { bot?: unknown };
+    const rawRef = (typeof details?.file === "string" && details.file) || (typeof args.bot === "string" && args.bot) || "";
+    const target = resolveLiveTargetBot(rawRef);
+    if (!target || target.file === props.sessionFile) continue;
+    if (scope.group?.() && !sessionBot?.members?.includes(target.file)) continue;
+    const statusAction = typeof details?.status === "string" && details.status ? toolLabel(details.status, "running") : "";
+    const stage = typeof details?.progress === "string" ? details.progress : "";
+    const label = statusAction || stage || (scope.group?.() ? "正在群聊中回复" : "正在协作回复");
+    entries.set(target.file, label);
+  }
+  return { running: true, entries: [...entries] };
+});
+
+let previousLiveSessionFile: string | undefined;
+let previousLiveMembers = new Set<string>();
+let previousLiveRunning = false;
+
+watch([() => props.sessionFile, liveBotTargets] as const, ([file, current]) => {
+  if (scope.kind !== "bot") return;
+  if (previousLiveSessionFile && previousLiveSessionFile !== file) {
+    setLiveBotActivity(previousLiveSessionFile, null);
+    previousLiveMembers = new Set();
+    previousLiveRunning = false;
+  }
+  previousLiveSessionFile = file;
+  if (!file) return;
+  const nextMembers = new Map(current.entries);
+  const memberFinished = [...previousLiveMembers].some(memberFile => !nextMembers.has(memberFile));
+  const remoteSettled = previousLiveRunning && !current.running && !busy.value;
+  previousLiveMembers = new Set(nextMembers.keys());
+  previousLiveRunning = current.running;
+  setLiveBotActivity(file, current.running ? { running: true, members: nextMembers } : null);
+  if ((current.running && memberFinished) || remoteSettled) {
+    void loadBots().catch(() => {});
+  }
+}, { immediate: true });
+
 onBeforeUnmount(() => {
+  if (scope.kind === "bot" && previousLiveSessionFile) {
+    setLiveBotActivity(previousLiveSessionFile, null);
+  }
   pauseAllMedia();
   controller?.abort();
   for (const item of appendControllers) item.abort();

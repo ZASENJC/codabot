@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import type { BotPresetId } from "@coda/bot";
@@ -236,13 +236,38 @@ export function botTint(file: string): string {
   return color ?? `var(--uiNode${botLook(file).color}Mid)`;
 }
 
-// 头像表情跟着对话状态：默认平静，回复中沉思，刚回完（2 分钟内）微笑。睡觉表情已支持，暂不按空闲时长自动切换。
+// 实时追踪当前页面已打开会话与群聊/跨 Coda 调用中正在运行的成员，不等待 4 秒列表轮询即可点亮对应卡牌状态。
+const liveBotSessions = reactive(new Map<string, { running: boolean; members: Map<string, string> }>());
+
+export function setLiveBotActivity(sessionFile: string, state: { running: boolean; members: Map<string, string> } | null) {
+  if (!state || (!state.running && !state.members.size)) {
+    liveBotSessions.delete(sessionFile);
+    return;
+  }
+  liveBotSessions.set(sessionFile, state);
+}
+
+export function liveBotActivityLabel(file: string): string | undefined {
+  for (const state of liveBotSessions.values()) {
+    const label = state.members.get(file);
+    if (label) return label;
+  }
+  return undefined;
+}
+
+export function isBotRunning(bot: Pick<BotSummary, "file" | "running">): boolean {
+  if (bot.running) return true;
+  if (liveBotSessions.get(bot.file)?.running) return true;
+  return Boolean(liveBotActivityLabel(bot.file));
+}
+
+// 头像表情跟着对话状态：默认平静，回复或被调用协作中沉思，刚回完（2 分钟内）微笑。睡觉表情已支持，暂不按空闲时长自动切换。
 export type BotMood = "calm" | "smile" | "think" | "sleep";
 const smileWindowMs = 2 * 60_000;
 export const moodClock = ref(Date.now());
 setInterval(() => { moodClock.value = Date.now(); }, 30_000);
 
-export function botMood(bot: Pick<BotSummary, "running" | "modified">): BotMood {
-  if (bot.running) return "think";
+export function botMood(bot: Pick<BotSummary, "file" | "running" | "modified">): BotMood {
+  if (isBotRunning(bot)) return "think";
   return moodClock.value - Date.parse(bot.modified) < smileWindowMs ? "smile" : "calm";
 }

@@ -5,6 +5,7 @@
     :type="editing ? undefined : 'button'"
     class="botCard"
     :class="[kind, { active, open, selected, dropTarget, dropBefore, dropAfter, dragging, editing, tinted: bot }]"
+    :title="cardTitle"
     :aria-label="editing ? undefined : label"
     :aria-current="active ? 'true' : undefined"
     :aria-expanded="kind === 'folder' && !editing ? open : undefined"
@@ -15,9 +16,9 @@
     <span v-if="kind === 'folder'" class="deck" aria-hidden="true"><i /><i /></span>
     <span class="surface" aria-hidden="true" />
     <span class="cardFace">
-      <botAvatar v-if="bot" :file="bot.file" :members="bot.members" :mood="botMood(bot)" :animate="bot.running || hovered || active" size="var(--cardAvatar)" />
+      <botAvatar v-if="bot" :file="bot.file" :members="bot.members" :mood="botMood(bot)" :animate="cardRunning || hovered || active" size="var(--cardAvatar)" />
       <span v-else-if="kind === 'folder'" class="folderFaces">
-        <botAvatar v-for="item in members.slice(0, 4)" :key="item.file" :file="item.file" :members="item.members" :mood="botMood(item)" :animate="item.running || hovered" size="var(--folderAvatar)" />
+        <botAvatar v-for="item in members.slice(0, 4)" :key="item.file" :file="item.file" :members="item.members" :mood="botMood(item)" :animate="isBotRunning(item) || hovered" size="var(--folderAvatar)" />
       </span>
       <icon-plus v-else class="plus" :size="22" aria-hidden="true" />
     </span>
@@ -34,7 +35,7 @@
         @blur="commitRename" />
     </form>
     <span v-else-if="kind !== 'add'" class="cardName">{{ name }}</span>
-    <span v-if="bot?.running" class="runningDot" aria-hidden="true" />
+    <span v-if="cardRunning" class="runningDot" aria-hidden="true" />
     <icon-clock v-else-if="bot && hasPendingTimer(bot)" class="timerMark" :size="12" aria-hidden="true" />
     <span v-if="selected" class="selectedMark" aria-hidden="true"><icon-check :size="12" stroke="3" /></span>
   </component>
@@ -46,7 +47,7 @@ import { ElMessage } from "element-plus";
 import { IconCheck, IconClock, IconPlus } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import botAvatar from "./botAvatar.vue";
-import { botMood, botTint, errorMessage, hasPendingTimer, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
+import { botMood, botTint, errorMessage, hasPendingTimer, isBotRunning, liveBotActivityLabel, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
 
 // 底部卡牌栏里的一张牌：bot 或群聊、一叠分组，或者新建。卡面背景放在 surface 上，分组的牌背叠在它后面。
 // 改名时整张牌换成非按钮容器（按钮里不能放输入框），名称处就地输入：回车或失焦保存，Esc 放弃。
@@ -96,10 +97,18 @@ async function commitRename() {
     await finishRename();
   }
 }
+const cardRunning = computed(() => bot ? isBotRunning(bot) : (kind === "folder" && !open && members.some(isBotRunning)));
+const activityLabel = computed(() => bot ? liveBotActivityLabel(bot.file) : undefined);
+const cardTitle = computed(() => {
+  if (editing.value || !bot) return undefined;
+  if (activityLabel.value) return `${name.value} · ${activityLabel.value}`;
+  return cardRunning.value ? `${name.value} · 正在回复` : undefined;
+});
 const label = computed(() => {
   if (kind === "add") return "新建 Coda 或群聊";
-  if (kind === "folder") return `分组 ${name.value}，${members.length} 个，${open ? "收起" : "展开"}`;
-  return `${name.value}${bot?.members ? "（群聊）" : ""}${bot?.running ? "，正在回复" : ""}${selected ? "，已选中" : ""}${active ? "，再点一次打开操作" : ""}`;
+  if (kind === "folder") return `分组 ${name.value}，${members.length} 个${cardRunning.value ? "，有成员正在运行" : ""}，${open ? "收起" : "展开"}`;
+  const runningText = activityLabel.value ? `，${activityLabel.value}` : cardRunning.value ? "，正在回复" : "";
+  return `${name.value}${bot?.members ? "（群聊）" : ""}${runningText}${selected ? "，已选中" : ""}${active ? "，再点一次打开操作" : ""}`;
 });
 </script>
 
