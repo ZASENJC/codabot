@@ -30,9 +30,11 @@ import {
   normalizeLanCertificatePem,
   requestLanJson,
 } from "./utils/mobileLink/lanTls";
+import { getUniqueDeviceId } from "./utils/mobileLink/deviceIdentity";
 
 type DirectRemoteConnection = {
   kind?: "direct";
+  deviceId: string;
   url: string;
   name: string;
   deviceToken: string;
@@ -40,7 +42,6 @@ type DirectRemoteConnection = {
   fingerprint?: string;
   shortFingerprint?: string;
   appVersion?: string;
-  requiresRepair?: boolean;
 };
 
 type RelayRemoteConnection = {
@@ -150,7 +151,9 @@ function serverUrl(value: unknown) {
 function parseSavedDirectConnection(raw: unknown): DirectRemoteConnection | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as Record<string, unknown>;
+  const deviceId = readUuid(record.deviceId);
   if (
+    !deviceId ||
     typeof record.deviceToken !== "string" ||
     !/^[\w-]{32,256}$/.test(record.deviceToken) ||
     typeof record.name !== "string" ||
@@ -166,23 +169,18 @@ function parseSavedDirectConnection(raw: unknown): DirectRemoteConnection | unde
   } catch {
     return undefined;
   }
-  if (parsedUrl.username || parsedUrl.password || parsedUrl.pathname !== "/" || parsedUrl.search || parsedUrl.hash) {
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.username ||
+    parsedUrl.password ||
+    parsedUrl.pathname !== "/" ||
+    parsedUrl.search ||
+    parsedUrl.hash
+  ) {
     return undefined;
   }
   const name = record.name.slice(0, 128);
   const appVersion = readAppVersion(record.appVersion);
-  if (parsedUrl.protocol === "http:") {
-    return {
-      kind: "direct",
-      url: parsedUrl.origin,
-      deviceToken: record.deviceToken,
-      name,
-      appVersion,
-      requiresRepair: true,
-    };
-  }
-  if (parsedUrl.protocol !== "https:") return undefined;
-
   const parsedCert = parseDirectCertificate(
     record.certificate,
     typeof record.fingerprint === "string" ? record.fingerprint : undefined,
@@ -191,6 +189,7 @@ function parseSavedDirectConnection(raw: unknown): DirectRemoteConnection | unde
   if (parsedCert) {
     return {
       kind: "direct",
+      deviceId,
       url: parsedUrl.origin,
       deviceToken: record.deviceToken,
       certificate: parsedCert.certPem,
@@ -198,29 +197,21 @@ function parseSavedDirectConnection(raw: unknown): DirectRemoteConnection | unde
       shortFingerprint: parsedCert.shortFingerprint,
       name,
       appVersion,
-      requiresRepair: false,
     };
   }
   if (!record.certificate && isPublicHttpsHostname(parsedUrl.hostname)) {
     const fp = normalizeCertificateFingerprint(record.fingerprint);
     return {
       kind: "direct",
+      deviceId,
       url: parsedUrl.origin,
       deviceToken: record.deviceToken,
       ...(fp ? { fingerprint: fp, shortFingerprint: formatShortFingerprint(fp) } : {}),
       name,
       appVersion,
-      requiresRepair: false,
     };
   }
-  return {
-    kind: "direct",
-    url: parsedUrl.origin,
-    deviceToken: record.deviceToken,
-    name,
-    appVersion,
-    requiresRepair: true,
-  };
+  return undefined;
 }
 
 function relayServerUrl(value: unknown) {
@@ -336,82 +327,117 @@ export async function createRemoteConnection(directory: string, options: {
   if (!process.env.CODA_DATA_DIR) process.env.CODA_DATA_DIR = resolve(directory);
   const desktopAccount = await import("./utils/desktop/account");
   const { getCloudRelayConfig, getCloudRelayStatus } = await import("./utils/mobileLink/cloudRelay");
+  const localUniqueDeviceId = getUniqueDeviceId(directory);
   const path = resolve(directory, "mobileConnection.json");
   const directPath = resolve(directory, "directConnection.json");
   let connection: RemoteConnection | undefined;
   let savedDirect: DirectRemoteConnection | undefined;
   let savedText: string | undefined;
   let manualDisconnect = false;
+  let rawDirectText: string | undefined;
+  let directReadFailed = false;
   try {
-    const rawDirect = JSON.parse(await readFile(directPath, "utf8"));
-    savedDirect = parseSavedDirectConnection(rawDirect);
-  } catch {
-    // 忽略未保存或损坏的配对记录
-  }
-  try {
-    savedText = await readFile(path, "utf8");
-    const saved = JSON.parse(savedText);
-    if (saved && typeof saved === "object" && (saved as { mode?: unknown }).mode === "local") {
-      manualDisconnect = (saved as { manualDisconnect?: unknown }).manualDisconnect === true;
-    } else if (saved && typeof saved === "object" && saved.kind === "relay") {
-      const deviceId = readUuid(saved.deviceId);
-      if (!deviceId || typeof saved.name !== "string") {
-        throw new Error("设备连接配置无效");
-      }
-      const savedUserId = readUuid(saved.userId);
-      const savedTenant = readTenantId(saved.tenant);
-      const savedCert = savedUserId && savedTenant
-        ? normalizeLanCertificatePem(saved.lanCertificate, deviceId)
-        : undefined;
-      connection = {
-        kind: "relay",
-        url: relayServerUrl(saved.url),
-        deviceId,
-        ...(savedCert && typeof saved.issuer === "string"
-          ? { issuer: saved.issuer, userId: savedUserId, tenant: savedTenant, lanCertificate: savedCert }
-          : {}),
-        name: saved.name.slice(0, 128),
-        appVersion: readAppVersion(saved.appVersion),
-        primary: saved.primary === true,
-        primaryDirectory: typeof saved.primaryDirectory === "string" ? saved.primaryDirectory.slice(0, 4096) : "",
-        lanAddresses: savedCert ? readLanAddresses(saved.lanAddresses) : [],
-      };
-    } else {
-      const parsedDirect = parseSavedDirectConnection(saved);
-      if (!parsedDirect) {
-        throw new Error("设备连接配置无效");
-      }
-      connection = parsedDirect;
-      if (!savedDirect) {
-        savedDirect = connection;
-        await writeAtomic(directPath, JSON.stringify(savedDirect), { mode: 0o600 }).catch(() => {});
-      }
-    }
+    rawDirectText = await readFile(directPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      // 状态文件损坏或无法解析时保留原文件、不阻止本机服务启动，并禁止后台自动重连。
-      console.error("读取设备连接状态失败，保持本机独立模式：", error instanceof Error ? error.message : error);
+      console.error("读取已保存的配对连接失败，保留原文件：", error instanceof Error ? error.message : error);
+      directReadFailed = true;
+    }
+  }
+  if (rawDirectText !== undefined) {
+    try {
+      const parsed = parseSavedDirectConnection(JSON.parse(rawDirectText));
+      if (!parsed || parsed.deviceId === localUniqueDeviceId) {
+        await rm(directPath, { force: true }).catch(() => {});
+      } else {
+        savedDirect = parsed;
+      }
+    } catch {
+      await rm(directPath, { force: true }).catch(() => {});
+    }
+  }
+
+  let connectionReadFailed = false;
+  try {
+    savedText = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("读取设备连接状态失败，保持本机独立模式并保留原文件：", error instanceof Error ? error.message : error);
+      connectionReadFailed = true;
+      manualDisconnect = true;
+    }
+  }
+  if (!connectionReadFailed && savedText !== undefined) {
+    let shouldPruneLegacyFile = false;
+    try {
+      const saved = JSON.parse(savedText);
+      if (saved && typeof saved === "object" && (saved as { mode?: unknown }).mode === "local") {
+        manualDisconnect = (saved as { manualDisconnect?: unknown }).manualDisconnect === true;
+      } else if (saved && typeof saved === "object" && saved.kind === "relay") {
+        const deviceId = readUuid(saved.deviceId);
+        const idScheme = (saved as { idScheme?: unknown }).idScheme;
+        if (!deviceId || deviceId === localUniqueDeviceId || idScheme !== 2 || typeof saved.name !== "string") {
+          shouldPruneLegacyFile = true;
+        } else {
+          const savedUserId = readUuid(saved.userId);
+          const savedTenant = readTenantId(saved.tenant);
+          const savedCert = savedUserId && savedTenant
+            ? normalizeLanCertificatePem(saved.lanCertificate, deviceId)
+            : undefined;
+          connection = {
+            kind: "relay",
+            url: relayServerUrl(saved.url),
+            deviceId,
+            ...(savedCert && typeof saved.issuer === "string"
+              ? { issuer: saved.issuer, userId: savedUserId, tenant: savedTenant, lanCertificate: savedCert }
+              : {}),
+            name: saved.name.slice(0, 128),
+            appVersion: readAppVersion(saved.appVersion),
+            primary: saved.primary === true,
+            primaryDirectory: typeof saved.primaryDirectory === "string" ? saved.primaryDirectory.slice(0, 4096) : "",
+            lanAddresses: savedCert ? readLanAddresses(saved.lanAddresses) : [],
+          };
+        }
+      } else {
+        const parsedDirect = parseSavedDirectConnection(saved);
+        if (!parsedDirect || parsedDirect.deviceId === localUniqueDeviceId) {
+          shouldPruneLegacyFile = true;
+        } else {
+          connection = parsedDirect;
+          if (!savedDirect && !directReadFailed) {
+            savedDirect = connection;
+            await writeAtomic(directPath, JSON.stringify(savedDirect), { mode: 0o600 }).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      console.error("设备连接状态文件语法损坏，保持本机独立模式并保留原文件");
       connection = undefined;
       savedText = undefined;
       manualDisconnect = true;
     }
+    if (shouldPruneLegacyFile) {
+      connection = undefined;
+      savedText = undefined;
+      await rm(path, { force: true }).catch(() => {});
+    }
   }
-  // 旧版明文配对与缺少固定证书的内网记录不再作为活动连接使用，保留摘要提示用户重新配对。
-  if (connection?.kind === "direct" && connection.requiresRepair) connection = undefined;
   async function probeDirect(target: DirectRemoteConnection): Promise<boolean> {
-    if (target.requiresRepair) return false;
     try {
-      const result = await requestDirectJson<{ code?: number }>({
+      const result = await requestDirectJson<{ code?: number; data?: { deviceId?: unknown } }>({
         url: `${target.url}/api/mobileLink/heartbeat`,
         certificatePem: target.certificate,
         expectedFingerprint: target.fingerprint,
         method: "GET",
         headers: {
           "X-CODA-Device-Token": target.deviceToken,
+          "X-CODA-Client-Id": localUniqueDeviceId,
           "X-CODA-App-Version": readAppVersion(options.appVersion) ?? "",
         },
         timeoutMs: 2500,
       });
+      const remoteId = readUuid(result.data?.data?.deviceId);
+      if (remoteId && remoteId !== target.deviceId) return false;
       return result.ok && result.data?.code === 200;
     } catch {
       return false;
@@ -419,14 +445,11 @@ export async function createRemoteConnection(directory: string, options: {
   }
   const pairedSummary = () => savedDirect
     ? {
+        deviceId: savedDirect.deviceId,
         name: savedDirect.name,
         url: savedDirect.url,
         isPublic: isPublicHttpsHostname(new URL(savedDirect.url).hostname),
         ...(savedDirect.shortFingerprint ? { shortFingerprint: savedDirect.shortFingerprint } : {}),
-        requiresRepair: savedDirect.requiresRepair === true,
-        ...(savedDirect.requiresRepair
-          ? { repairMessage: translateMessage("旧版未加密连接已停用，请重新扫码或输入配对码连接") }
-          : {}),
       }
     : null;
   let active = connection;
@@ -435,7 +458,7 @@ export async function createRemoteConnection(directory: string, options: {
   const runtimePlatform = runtimePlatformInfo.mobile ? "mobile" : runtimePlatformInfo.os;
   const clientDeviceName = (options.deviceName?.trim() || (runtimePlatformInfo.mobile ? "Coda Bot Android" : hostname())).slice(0, 100) || "Coda Bot";
   const getClientMeta = (): ClientHeaderMeta => ({
-    clientId: getCloudRelayConfig().deviceId,
+    clientId: localUniqueDeviceId,
     clientName: clientDeviceName,
     platform: runtimePlatform,
     appVersion: appVersion ?? "",
@@ -498,7 +521,7 @@ export async function createRemoteConnection(directory: string, options: {
       const expectedGen = changeGeneration;
       await runCommit(async () => {
         if (expectedGen !== changeGeneration || active !== target || changing || committing) return;
-        const nextText = JSON.stringify(target);
+        const nextText = JSON.stringify({ ...target, idScheme: 2 });
         await writeAtomic(path, nextText, { mode: 0o600 });
         savedText = nextText;
       });
@@ -624,19 +647,22 @@ export async function createRemoteConnection(directory: string, options: {
           }
         }
         publishClientPresence();
-      } else if (current.requiresRepair) {
-        online = false;
       } else {
-        const result = await requestDirectJson<{ code?: number; data?: { appVersion?: unknown } }>({
+        const result = await requestDirectJson<{ code?: number; data?: { appVersion?: unknown; deviceId?: unknown } }>({
           url: `${current.url}/api/mobileLink/heartbeat`,
           certificatePem: current.certificate,
           expectedFingerprint: current.fingerprint,
           method: "GET",
-          headers: { "X-CODA-Device-Token": current.deviceToken, "X-CODA-App-Version": appVersion ?? "" },
+          headers: {
+            "X-CODA-Device-Token": current.deviceToken,
+            "X-CODA-Client-Id": localUniqueDeviceId,
+            "X-CODA-App-Version": appVersion ?? "",
+          },
           timeoutMs: 3000,
           signal: controller.signal,
         });
-        online = result.ok && result.data?.code === 200;
+        const remoteId = readUuid(result.data?.data?.deviceId);
+        online = result.ok && result.data?.code === 200 && (!remoteId || remoteId === current.deviceId);
         if (online) {
           lastSuccess = Date.now();
           remoteAppVersion = readAppVersion(result.data?.data?.appVersion);
@@ -661,11 +687,11 @@ export async function createRemoteConnection(directory: string, options: {
         mode: "remote" as const,
         kind: active.kind === "relay" ? "relay" as const : "direct" as const,
         transport: active.kind === "relay" ? (activeLanUrl ? "lan" as const : "relay" as const) : "direct" as const,
+        deviceId: active.deviceId,
         name: active.name,
         url: active.kind === "relay" ? (activeLanUrl || active.url) : active.url,
         ...(active.kind === "relay"
           ? {
-              deviceId: active.deviceId,
               primary: active.primary === true,
               primaryDirectory: active.primaryDirectory || "",
               lanAddresses: active.lanAddresses ?? [],
@@ -700,7 +726,7 @@ export async function createRemoteConnection(directory: string, options: {
         if (value) options.validateTarget?.(value.url);
         const previous = savedText;
         const next = value
-          ? JSON.stringify(value)
+          ? JSON.stringify(value.kind === "relay" ? { ...value, idScheme: 2 } : value)
           : nextManualDisconnect
             ? JSON.stringify({ mode: "local", manualDisconnect: true })
             : undefined;
@@ -1100,10 +1126,6 @@ export async function createRemoteConnection(directory: string, options: {
         response.status(400).json({ message: translateMessage("当前没有已保存的配对连接记录") });
         return;
       }
-      if (savedDirect.requiresRepair) {
-        response.status(409).json({ message: translateMessage("旧版未加密连接已停用，请重新扫码或输入配对码连接") });
-        return;
-      }
       changing = true;
       const myGeneration = ++changeGeneration;
       try {
@@ -1117,6 +1139,7 @@ export async function createRemoteConnection(directory: string, options: {
           mode: "remote",
           url: savedDirect.url,
           name: savedDirect.name,
+          deviceId: savedDirect.deviceId,
         });
       } catch (error) {
         const status = (error as { status?: number })?.status;
@@ -1134,14 +1157,14 @@ export async function createRemoteConnection(directory: string, options: {
         response.status(400).json({ message: translateMessage("请选择有效的已登录设备") });
         return;
       }
-      if (deviceId === getCloudRelayConfig().deviceId) {
+      if (deviceId.toLowerCase() === localUniqueDeviceId) {
         response.status(400).json({ message: translateMessage("不能连接当前设备自己") });
         return;
       }
       changing = true;
       const myGeneration = ++changeGeneration;
       try {
-        const connected = await connectToRelayDevice(deviceId, myGeneration);
+        const connected = await connectToRelayDevice(deviceId.toLowerCase(), myGeneration);
         if (!connected) throw Object.assign(new Error("正在切换连接，请稍候"), { status: 409 });
         completeChange(response, {
           mode: "remote",
@@ -1161,7 +1184,7 @@ export async function createRemoteConnection(directory: string, options: {
       return;
     }
 
-    let pair: { url: string; code: string; fingerprint?: string; manual: boolean };
+    let pair: { url: string; code: string; fingerprint?: string; expectedDeviceId?: string; manual: boolean };
     try {
       if (request.body?.qrCode !== undefined) {
         const text = request.body.qrCode;
@@ -1173,7 +1196,11 @@ export async function createRemoteConnection(directory: string, options: {
         if (value.version !== 2) throw new Error("二维码版本过旧，请把两端升级到同一版本后重新生成二维码");
         const fingerprint = normalizeCertificateFingerprint(value.fingerprint);
         if (!fingerprint) throw new Error("二维码缺少证书指纹，请重新生成");
-        pair = { url: serverUrl(value.url), code: value.code, fingerprint, manual: false };
+        const expectedDeviceId = readUuid(value.deviceId);
+        if (expectedDeviceId && expectedDeviceId === localUniqueDeviceId) {
+          throw new Error("不能连接当前设备自己");
+        }
+        pair = { url: serverUrl(value.url), code: value.code, fingerprint, expectedDeviceId, manual: false };
       } else {
         if (typeof request.body?.code !== "string" || !/^\d{12}$/.test(request.body.code.trim())) throw new Error("请输入 12 位数字配对码");
         pair = { url: serverUrl(request.body?.url), code: request.body.code.trim(), manual: true };
@@ -1203,14 +1230,26 @@ export async function createRemoteConnection(directory: string, options: {
         const clientNonce = randomBytes(24).toString("base64url");
         const proofs = await deriveManualPairingProofs(pair.code, binding, clientNonce);
         expectedServerProof = proofs.serverProof;
-        body = JSON.stringify({ clientNonce, clientProof: proofs.clientProof, name: deviceName });
+        body = JSON.stringify({
+          clientNonce,
+          clientProof: proofs.clientProof,
+          name: deviceName,
+          deviceId: localUniqueDeviceId,
+          ...(appVersion ? { appVersion } : {}),
+        });
       } else {
-        body = JSON.stringify({ code: pair.code, name: deviceName });
+        body = JSON.stringify({
+          code: pair.code,
+          name: deviceName,
+          deviceId: localUniqueDeviceId,
+          ...(appVersion ? { appVersion } : {}),
+        });
       }
       const result = await requestDirectJson<{
         code?: number;
         message?: string;
         data?: {
+          deviceId?: unknown;
           name?: unknown;
           deviceToken?: unknown;
           appVersion?: unknown;
@@ -1234,8 +1273,17 @@ export async function createRemoteConnection(directory: string, options: {
         });
       }
       const data = bodyData.data;
-      if (!data || typeof data.name !== "string" || typeof data.deviceToken !== "string"
-        || !/^[\w-]{32,256}$/.test(data.deviceToken)) throw new Error("服务器返回了无效的连接凭据");
+      const remoteDeviceId = readUuid(data?.deviceId);
+      if (!data || !remoteDeviceId || typeof data.name !== "string" || typeof data.deviceToken !== "string"
+        || !/^[\w-]{32,256}$/.test(data.deviceToken)) {
+        throw new Error("对方版本过旧或返回了无效的设备唯一标识符，请将两端升级到同一版本后重新配对");
+      }
+      if (remoteDeviceId === localUniqueDeviceId) {
+        throw new Error("不能连接当前设备自己");
+      }
+      if (pair.expectedDeviceId && remoteDeviceId !== pair.expectedDeviceId) {
+        throw new Error("目标设备唯一标识符与二维码不一致，配对已中止");
+      }
       if (pair.manual && !verifyPairingProof(data.serverProof, expectedServerProof ?? "")) {
         throw new Error("对方未能证明持有当前证书对应的配对信息，配对已中止，请重新生成配对码");
       }
@@ -1248,6 +1296,7 @@ export async function createRemoteConnection(directory: string, options: {
       options.validateTarget?.(pair.url);
       const committed = await saveConnection({
         kind: "direct",
+        deviceId: remoteDeviceId,
         url: pair.url,
         name: data.name.slice(0, 128),
         deviceToken: data.deviceToken,
@@ -1257,7 +1306,7 @@ export async function createRemoteConnection(directory: string, options: {
         appVersion: readAppVersion(data.appVersion),
       }, false, myGeneration);
       if (!committed) throw Object.assign(new Error("正在切换连接，请稍候"), { status: 409 });
-      completeChange(response, { mode: "remote", url: pair.url, name: data.name });
+      completeChange(response, { mode: "remote", url: pair.url, name: data.name, deviceId: remoteDeviceId });
     } catch (error) {
       // 不将请求对象或设备凭据写入日志/错误页。
       const status = (error as { status?: number })?.status;
@@ -1384,10 +1433,6 @@ function remoteProxy(
         showConnectionError(response, "当前未连接远端设备。", request.path === "/");
         return;
       }
-      if (connection.kind === "direct" && connection.requiresRepair) {
-        showConnectionError(response, "旧版未加密连接已停用，请重新扫码或输入配对码连接。", request.path === "/");
-        return;
-      }
       const localOrigin = `http://${request.get("host")}`;
       const queryStart = request.originalUrl.indexOf("?");
       const pathname = queryStart < 0 ? request.originalUrl : request.originalUrl.slice(0, queryStart);
@@ -1427,7 +1472,10 @@ function remoteProxy(
         baseHeaders["x-coda-client-platform"] = clientMeta.platform;
         baseHeaders["x-coda-app-version"] = clientMeta.appVersion;
       } else {
+        const clientMeta = getClientMeta();
         baseHeaders["x-coda-device-token"] = connection.deviceToken;
+        baseHeaders["x-coda-client-id"] = clientMeta.clientId;
+        baseHeaders["x-coda-app-version"] = clientMeta.appVersion;
       }
 
       const isSafeMethod = ["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase());

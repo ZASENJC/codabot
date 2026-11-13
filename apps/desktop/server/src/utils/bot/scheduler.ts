@@ -330,7 +330,7 @@ function registerQqOfficialInboundBridge() {
         text: string;
       };
       trigger?: "mention" | "proactive";
-      sendReply: (text: string) => Promise<void>;
+      sendReply: (text: string, options?: { intermediate?: boolean }) => Promise<void>;
     },
   ) => {
     const { item, trigger = "mention", sendReply } = event;
@@ -377,6 +377,8 @@ function registerQqOfficialInboundBridge() {
 
     let lastError: unknown;
     for (let attempt = 0; attempt < 6; attempt++) {
+      let statusSendChain = Promise.resolve();
+      let lastSentStatus = "";
       try {
         const reply = await runBotTurn(
           home,
@@ -396,9 +398,20 @@ function registerQqOfficialInboundBridge() {
             queryText: item.text,
             resolveDirectory: directory => realpath(directory),
           },
+          event => {
+            if (event.type !== "statusReply") return;
+            const statusText = event.content.trim();
+            if (!statusText || statusText === lastSentStatus) return;
+            lastSentStatus = statusText;
+            statusSendChain = statusSendChain
+              .then(() => sendReply(statusText, { intermediate: true }))
+              .catch(err => console.error(`${pluginLabel}阶段状态发送失败：`, err));
+          },
         );
-        if (reply.text.trim()) {
-          await sendReply(reply.text);
+        await statusSendChain;
+        const finalText = reply.text.trim();
+        if (finalText && finalText !== lastSentStatus) {
+          await sendReply(finalText);
         }
         return;
       } catch (error) {

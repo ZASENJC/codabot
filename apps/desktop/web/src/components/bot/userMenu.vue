@@ -1,47 +1,15 @@
 <template>
-  <el-popover
+  <button
     v-if="hasDesktopUpdate"
-    v-model:visible="updateOpen"
-    trigger="click"
-    placement="right"
-    :offset="8"
-    :teleported="false"
-    :showArrow="false"
-    popperClass="updateActionPopper"
-    @show="open = false">
-    <template #reference>
-      <button
-        type="button"
-        class="updateButton floatButton"
-        :aria-label="updateButtonTitle"
-        :title="updateButtonTitle"
-        aria-haspopup="true"
-        :aria-expanded="updateOpen"
-        :aria-busy="updatingDesktop">
-        <icon-cloud-download :size="20" aria-hidden="true" />
-      </button>
-    </template>
-    <el-button
-      v-if="canDirectUpdate"
-      type="primary"
-      class="updateConfirmButton"
-      :loading="updatingDesktop"
-      :aria-busy="updatingDesktop"
-      @click="startDesktopUpdate">
-      {{ updateActionLabel }}
-    </el-button>
-    <el-button
-      v-else
-      tag="a"
-      type="primary"
-      class="updateConfirmButton"
-      :href="updateDownloadUrl"
-      target="_blank"
-      rel="noopener noreferrer"
-      @click="updateOpen = false">
-      下载新版安装包
-    </el-button>
-  </el-popover>
+    type="button"
+    class="updateButton floatButton"
+    :aria-label="updateButtonTitle"
+    :title="updateButtonTitle"
+    aria-haspopup="dialog"
+    :aria-busy="updatingDesktop"
+    @click="openUpdateDialog">
+    <icon-cloud-download :size="20" aria-hidden="true" />
+  </button>
   <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="onMenuShow" @hide="flyout = []">
     <template #reference>
       <button type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel" aria-haspopup="true" :aria-expanded="open">
@@ -170,10 +138,9 @@ import { isCloudRelay } from "@/lib/platform";
 import { touchInput } from "@/lib/viewport";
 import {
   desktopUpdateAction,
-  desktopUpdateError,
   desktopUpdateSnapshot,
-  downloadAndApplyDesktopUpdate,
   hasDesktopUpdate,
+  openDesktopUpdateDialog,
 } from "@/stores/desktopUpdate";
 import { errorMessage } from "./botState";
 
@@ -189,7 +156,6 @@ const relayDialog = defineAsyncComponent(() => import("@/pages/home/relayDialog.
 const docsUrl = "https://github.com/ZASENJC/codabot/tree/main/docs";
 
 const open = ref(false);
-const updateOpen = ref(false);
 const accountVisible = ref(false);
 const account = ref<DesktopAccount>(peekDesktopAccount() ?? { enabled: false, signedIn: false });
 const entitlement = ref<SiteEntitlement>();
@@ -199,24 +165,12 @@ const settingsMounted = ref(false);
 const settingsVisible = ref(false);
 const settingsPanel = ref<string>();
 const connectVisible = ref(false);
-const canDirectUpdate = computed(() => !desktopUpdateSnapshot.value?.manualUpdate && desktopUpdateSnapshot.value?.canUpdate !== false);
-const updateDownloadUrl = computed(() => desktopUpdateSnapshot.value?.downloadUrl || desktopUpdateSnapshot.value?.installFailure?.downloadUrl || "https://codabot.app/#download");
 const updatingDesktop = computed(() =>
   desktopUpdateAction.value === "download" || desktopUpdateAction.value === "apply" || !!desktopUpdateSnapshot.value?.updating
 );
 const updateButtonTitle = computed(() =>
   desktopUpdateSnapshot.value?.latestVersion ? `有新版本可用（v${desktopUpdateSnapshot.value.latestVersion}）` : "有新版本可用"
 );
-const updateActionLabel = computed(() => {
-  if (desktopUpdateAction.value === "apply") return "正在重启更新…";
-  if (updatingDesktop.value) {
-    const progress = desktopUpdateSnapshot.value?.updateProgress;
-    if (progress?.phase === "preparing") return "正在准备更新…";
-    if (progress?.total) return `下载中 ${Math.min(100, Math.floor((progress.received / progress.total) * 100))}%`;
-    return "正在下载…";
-  }
-  return "下载并更新";
-});
 
 // 按钮与积分行都显示账号 ID 名称（username）；plan.name 在 NewAPI 站点是用户分组，不作为名称。
 const userName = computed(() => account.value.user?.username || account.value.user?.displayName || "");
@@ -292,17 +246,12 @@ async function refresh() {
 }
 
 function onMenuShow() {
-  updateOpen.value = false;
   void refresh();
 }
 
-async function startDesktopUpdate() {
-  if (updatingDesktop.value) return;
-  try {
-    await downloadAndApplyDesktopUpdate();
-  } catch (error) {
-    ElMessage.error(desktopUpdateError.value || errorMessage(error, "下载更新失败，请稍后重试"));
-  }
+function openUpdateDialog() {
+  open.value = false;
+  openDesktopUpdateDialog();
 }
 
 function openSettings(panel?: string) {
@@ -423,16 +372,6 @@ onBeforeUnmount(() => {
   &:active:not(:disabled) {
     transform: none;
   }
-}
-
-.updateConfirmButton {
-  height: 40px;
-  padding: 0 var(--uiSpace16);
-  border-radius: var(--uiRadiusFull);
-  box-shadow: var(--uiShadowFloat);
-  font-size: var(--uiFontBody);
-  font-variant-numeric: tabular-nums;
-  text-decoration: none;
 }
 
 .userMenu {
@@ -563,14 +502,6 @@ onBeforeUnmount(() => {
 }
 
 :global(.userMenuPopper.el-popover.el-popper) { padding: var(--uiSpace6); }
-:global(.updateActionPopper.el-popover.el-popper) {
-  width: auto !important;
-  min-width: 0 !important;
-  padding: 0;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-}
 
 @media (max-width: 640px), (hover: none) and (pointer: coarse) {
   :global(.userMenuPopper.el-popover.el-popper) {

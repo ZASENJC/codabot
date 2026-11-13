@@ -5,12 +5,11 @@ import { isMobile, isDesktop, isRemoteConnection } from "./platform";
 import { hostCapabilities } from "./host";
 
 export type PairedConnectionSummary = {
+  deviceId?: string;
   name: string;
   url: string;
   isPublic: boolean;
   shortFingerprint?: string;
-  requiresRepair?: boolean;
-  repairMessage?: string;
 };
 
 export type MobileConnection = {

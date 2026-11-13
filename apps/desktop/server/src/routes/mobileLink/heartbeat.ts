@@ -6,5 +6,9 @@ const router = Router();
 
 export default router.get("/", (req, res) => {
   if (!u.mobileLink.isMobileLinkRequest(req)) throw Object.assign(new Error("心跳仅允许已配对的共享连接访问"), { status: 403 });
-  res.set("Cache-Control", "no-store").json(success({ online: true, appVersion: req.app.locals.appVersion }));
+  res.set("Cache-Control", "no-store").json(success({
+    online: true,
+    deviceId: u.mobileLink.getLocalDeviceId(),
+    appVersion: req.app.locals.appVersion,
+  }));
 });

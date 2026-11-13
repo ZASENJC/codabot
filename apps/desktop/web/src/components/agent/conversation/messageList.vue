@@ -63,26 +63,64 @@
                     <span>{{ relayLabel(item.relay) }}</span>
                   </div>
                   <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
-                  <template v-for="part in item.parts" :key="part.id">
-                    <div v-if="part.type === 'thinking' && part.content && scope.kind !== 'bot'" class="messageReasoning">
-                      <button
-                        type="button"
-                        class="reasoningToggle"
-                        :aria-expanded="!(part.collapsed ?? true)"
-                        @click="part.collapsed = !(part.collapsed ?? true)">
-                        <component :is="(part.collapsed ?? true) ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
-                        <span class="reasoningHeader">
-                          <icon-atom :size="14" />
-                          <span>思考</span>
-                          <span v-if="part.duration !== undefined" class="thinkingDuration">{{ part.duration.toFixed(1) }} 秒</span>
-                        </span>
-                      </button>
-                      <div v-if="!(part.collapsed ?? true)" class="reasoningBody">
-                        <messageMarkdown :content="part.content" :streaming="!!item.streaming" :directory="directory" />
-                      </div>
+                  <div v-if="item.memberSpeaker" class="memberStatusMessage">
+                    <button
+                      type="button"
+                      class="memberAvatar"
+                      :data-member-file="item.memberSpeaker.file"
+                      :aria-label="`打开和 ${item.memberSpeaker.name} 的对话`"
+                      :title="`左键打开对话，右键 @${item.memberSpeaker.name} 或查看详情`">
+                      <botAvatar :file="item.memberSpeaker.file" :size="28" />
+                    </button>
+                    <div class="memberBody">
+                      <span class="memberName">{{ item.memberSpeaker.name }}</span>
+                      <messageMarkdown :content="item.content" :directory="directory" :workspace="resolveMemberBot(item.memberSpeaker.file)?.workspace" :storeId="resolveMemberBot(item.memberSpeaker.file)?.storeId" />
                     </div>
-                    <toolMessage v-else-if="part.type === 'tool' && (!isBrowserTool(part.tool) || part.tool.question?.permission)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
-                    <messageMarkdown v-else-if="part.type === 'text' && part.content && shownText(item, part.id)" :content="part.content" :streaming="!!item.streaming" :directory="directory" :generatedImage="singleGeneratedImage(item, part.id)" />
+                  </div>
+                  <template v-else>
+                    <template v-for="block in buildVisibleBlocks(item)" :key="block.key">
+                      <div v-if="block.kind === 'noticeGroup'" class="botNoticeGroup" :data-status="noticeGroupStatus(block.parts)">
+                        <button
+                          type="button"
+                          class="noticeGroupToggle"
+                          :aria-expanded="isNoticeGroupExpanded(block.key)"
+                          @click="toggleNoticeGroup(block.key, $event)">
+                          <span class="noticeGroupCount">{{ isNoticeGroupExpanded(block.key) ? `收起 ${block.parts.length} 条提醒` : `已折叠 ${block.parts.length} 条提醒` }}</span>
+                          <span v-if="!isNoticeGroupExpanded(block.key) && latestNoticeLabel(block.parts)" class="noticeGroupLatest">{{ latestNoticeLabel(block.parts) }}</span>
+                          <component :is="isNoticeGroupExpanded(block.key) ? IconChevronUp : IconChevronDown" class="noticeGroupChevron" :size="13" aria-hidden="true" />
+                        </button>
+                        <div v-if="isNoticeGroupExpanded(block.key)" class="noticeGroupItems">
+                          <toolMessage
+                            v-for="noticePart in block.parts"
+                            :key="noticePart.id"
+                            v-model:collapsed="noticePart.collapsed"
+                            :tool="noticePart.tool"
+                            :directory="directory"
+                            @copy="emit('copy', $event)" />
+                        </div>
+                      </div>
+                      <template v-else>
+                        <div v-if="block.part.type === 'thinking' && block.part.content && scope.kind !== 'bot'" class="messageReasoning">
+                          <button
+                            type="button"
+                            class="reasoningToggle"
+                            :aria-expanded="!(block.part.collapsed ?? true)"
+                            @click="block.part.collapsed = !(block.part.collapsed ?? true)">
+                            <component :is="(block.part.collapsed ?? true) ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+                            <span class="reasoningHeader">
+                              <icon-atom :size="14" />
+                              <span>思考</span>
+                              <span v-if="block.part.duration !== undefined" class="thinkingDuration">{{ block.part.duration.toFixed(1) }} 秒</span>
+                            </span>
+                          </button>
+                          <div v-if="!(block.part.collapsed ?? true)" class="reasoningBody">
+                            <messageMarkdown :content="block.part.content" :streaming="!!item.streaming" :directory="directory" />
+                          </div>
+                        </div>
+                        <toolMessage v-else-if="block.part.type === 'tool'" v-model:collapsed="block.part.collapsed" :tool="block.part.tool" :directory="directory" @copy="emit('copy', $event)" />
+                        <messageMarkdown v-else-if="block.part.type === 'text'" :content="block.part.content" :streaming="!!item.streaming" :directory="directory" :generatedImage="singleGeneratedImage(item, block.part.id)" />
+                      </template>
+                    </template>
                   </template>
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
@@ -116,21 +154,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
-import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { botTools, harnessTools } from "@coda/bot";
 import browserPanel from "@coda/tool-browser/panel";
 import { isBrowserTool } from "@coda/tool-browser/client";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
+import { isMobile } from "@/lib/platform";
 import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
 import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
-import type { AgentIntro, AgentMessage } from "../types";
+import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
-import { formatBotTime } from "@/components/bot/botState";
+import botAvatar from "@/components/bot/botAvatar.vue";
+import { findBot, formatBotTime } from "@/components/bot/botState";
+import { toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
 
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
@@ -208,13 +250,183 @@ function singleGeneratedImage(message: AgentMessage, partId: string): string | u
   return all.size === 1 ? [...all][0] : undefined;
 }
 
+type ToolPart = Extract<AgentMessagePart, { type: "tool" }>;
+type VisibleMessageBlock =
+  | { kind: "single"; key: string; part: AgentMessagePart }
+  | { kind: "noticeGroup"; key: string; parts: ToolPart[] };
+
+const centeredNoticeCollapseLimit = 5;
+const expandedNoticeGroups = reactive(new Set<string>());
+const customCardTools = shallowRef<ReadonlySet<string>>(new Set(["qqOfficial"]));
+
+onMounted(() => {
+  if (scope.kind !== "bot" || isMobile) return;
+  void import("@coda/tools-scaffold/client")
+    .then(({ getCustomRendererToolNames }) => getCustomRendererToolNames())
+    .then(names => { customCardTools.value = new Set(["qqOfficial", ...names]); })
+    .catch(() => {});
+});
+
+function isGroupMemberReplyTool(tool: AgentToolCall): boolean {
+  if (tool.name !== botTools.message || typeof tool.result !== "string" || !tool.result) return false;
+  try {
+    const parsed: unknown = JSON.parse(tool.result);
+    if (!parsed || typeof parsed !== "object") return false;
+    const details = parsed as { group?: unknown; file?: unknown; bot?: unknown; fromBot?: unknown; storeId?: unknown };
+    const args = (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown };
+    const hasRef = [details.file, args.bot, details.storeId, args.fromBot].some(val => typeof val === "string" && val.length > 0);
+    return details.group === true && hasRef;
+  } catch {
+    return false;
+  }
+}
+
+function isCenteredNoticePart(part: AgentMessagePart): boolean {
+  if (scope.kind !== "bot" || part.type !== "tool") return false;
+  const { tool } = part;
+  if (tool.name === "subAgent" || isBrowserTool(tool) || tool.question) return false;
+  if (!isMobile && (tool.name === harnessTools.open || customCardTools.value.has(tool.name))) return false;
+  if (isGroupMemberReplyTool(tool)) return false;
+  return true;
+}
+
+function resolveMemberBot(file: string) {
+  return findBot(file);
+}
+
+function isPureCenteredNoticeMessage(message: AgentMessage): boolean {
+  if (scope.kind !== "bot" || message.role !== "assistant") return false;
+  if (message.streaming || message.statusReply || message.memberSpeaker || message.error || message.cancelled || message.report || message.relay || message.directTo || message.attachments?.length) return false;
+  if (browserMessages.value.tools.has(message.id) || finalTexts(message).length > 0) return false;
+  const parts = message.parts ?? [];
+  if (!parts.length) return false;
+  let noticeCount = 0;
+  for (const part of parts) {
+    if (part.type === "thinking") continue;
+    if (part.type === "text" && (!part.content || !shownText(message, part.id))) continue;
+    if (part.type === "tool" && part.tool.name === "subAgent") continue;
+    if (!isCenteredNoticePart(part)) return false;
+    noticeCount += 1;
+  }
+  return noticeCount > 0;
+}
+
+function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
+  const parts = message.parts ?? [];
+  const blocks: VisibleMessageBlock[] = [];
+  let noticeBuffer: ToolPart[] = [];
+
+  const flushNotices = () => {
+    if (!noticeBuffer.length) return;
+    if (noticeBuffer.length > centeredNoticeCollapseLimit) {
+      blocks.push({
+        kind: "noticeGroup",
+        key: `${message.id}:notice:${noticeBuffer[0]!.id}`,
+        parts: noticeBuffer,
+      });
+    } else {
+      for (const noticePart of noticeBuffer) {
+        blocks.push({ kind: "single", key: noticePart.id, part: noticePart });
+      }
+    }
+    noticeBuffer = [];
+  };
+
+  for (const part of parts) {
+    if (part.type === "thinking") {
+      if (part.content && scope.kind !== "bot") {
+        flushNotices();
+        blocks.push({ kind: "single", key: part.id, part });
+      }
+      continue;
+    }
+    if (part.type === "text") {
+      if (part.content && shownText(message, part.id)) {
+        flushNotices();
+        blocks.push({ kind: "single", key: part.id, part });
+      }
+      continue;
+    }
+    if (part.type === "tool") {
+      if (isBrowserTool(part.tool) && !part.tool.question?.permission) continue;
+      if (isCenteredNoticePart(part)) {
+        noticeBuffer.push(part);
+      } else {
+        flushNotices();
+        blocks.push({ kind: "single", key: part.id, part });
+      }
+    }
+  }
+  flushNotices();
+  return blocks;
+}
+
+function isNoticeGroupExpanded(key: string): boolean {
+  return expandedNoticeGroups.has(key);
+}
+
+function toggleNoticeGroup(key: string, event: MouseEvent) {
+  if (expandedNoticeGroups.has(key)) expandedNoticeGroups.delete(key);
+  else expandedNoticeGroups.add(key);
+  const rowEl = (event.currentTarget as HTMLElement | null)?.closest<HTMLDivElement>(".messageRow");
+  void nextTick(() => {
+    if (rowEl) messageVirtualizer.value.measureElement(rowEl);
+  });
+}
+
+function noticeGroupStatus(parts: readonly ToolPart[]): "running" | "error" | "done" {
+  if (parts.some(item => item.tool.status === "running")) return "running";
+  if (parts.some(item => item.tool.status === "error" || item.tool.status === "interrupted")) return "error";
+  return "done";
+}
+
+function latestNoticeLabel(parts: readonly ToolPart[]): string {
+  const latest = parts.findLast(item => item.tool.status === "running") ?? parts.at(-1);
+  if (!latest) return "";
+  const { tool } = latest;
+  const args = (tool.args && typeof tool.args === "object" ? tool.args : {}) as { label?: unknown; action?: unknown };
+  if (tool.name === "codaNotice") {
+    return typeof args.label === "string" && args.label ? args.label : "QQ触发了对话";
+  }
+  const state = tool.status === "running" ? "running" : tool.status === "error" || tool.status === "interrupted" ? "failed" : "done";
+  if (tool.name === botTools.message) {
+    return { running: "正在等回复", failed: "没能发消息", done: "已发消息" }[state];
+  }
+  const action = typeof args.action === "string" ? args.action : undefined;
+  return toolLabel(tool.name, state, action);
+}
+
 function copyText(message: AgentMessage) {
   if (scope.kind !== "bot" || message.role !== "assistant" || !message.parts?.length) return message.content;
   return finalTexts(message).map(part => part.content).join("\n\n");
 }
-// 同轮浏览器调用共用该轮首条浏览器消息底部的画面，原始工具记录仍完整保留。
-const displayedMessages = computed(() => props.messages.filter(message => !emptyBotReply(message) && (browserMessages.value.tools.has(message.id) || message.role === "user" || message.error || message.cancelled || message.report || message.attachments?.length ||
-  !message.parts?.length || message.parts.some(part => part.type !== "tool" || !isBrowserTool(part.tool)))));
+// 同轮浏览器调用共用该轮首条浏览器消息底部的画面，原始工具记录仍完整保留；连续的纯居中提醒合并以便超过五条时默认折叠。
+const displayedMessages = computed(() => {
+  const filtered = props.messages.filter(message => !emptyBotReply(message) && (browserMessages.value.tools.has(message.id) || message.role === "user" || message.error || message.cancelled || message.report || message.attachments?.length ||
+    !message.parts?.length || message.parts.some(part => part.type !== "tool" || !isBrowserTool(part.tool))));
+  if (scope.kind !== "bot") return filtered;
+  const merged: AgentMessage[] = [];
+  for (const message of filtered) {
+    const previous = merged.at(-1);
+    if (
+      previous &&
+      previous.id !== props.editingId &&
+      previous.id !== props.deletingId &&
+      message.id !== props.editingId &&
+      message.id !== props.deletingId &&
+      isPureCenteredNoticeMessage(previous) &&
+      isPureCenteredNoticeMessage(message)
+    ) {
+      merged[merged.length - 1] = {
+        ...previous,
+        parts: [...(previous.parts ?? []), ...(message.parts ?? [])],
+      };
+    } else {
+      merged.push(message);
+    }
+  }
+  return merged;
+});
 // bot 对话按时间分段：与上一条相隔超过 10 分钟时显示时间。
 const timeGap = 10 * 60000;
 const timeLabels = computed(() => {
@@ -800,6 +1012,118 @@ const welcomeSuggestions = [
         max-width: 100%;
         font-size: var(--uiFontBodySm);
         line-height: var(--uiLineBodySm);
+      }
+
+      .memberStatusMessage {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--uiSpace8);
+        padding: var(--uiSpace4) 0;
+
+        .memberAvatar {
+          display: inline-flex;
+          flex-shrink: 0;
+          padding: 0;
+          border: none;
+          border-radius: var(--uiRadiusFull);
+          background: none;
+          cursor: pointer;
+          transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover { transform: scale(1.08); }
+          &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+        }
+
+        .memberBody {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+          min-width: 0;
+          max-width: 85%;
+          padding: 8px 12px;
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillSubtle);
+        }
+
+        .memberName {
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+        }
+      }
+
+      .botNoticeGroup {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--uiSpace4);
+        width: 100%;
+        padding: var(--uiSpace4) 0;
+
+        .noticeGroupToggle {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          max-width: 100%;
+          padding: 4px 12px;
+          border: none;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font: inherit;
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+          cursor: pointer;
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpring) var(--uiEaseSpring);
+
+          &:hover,
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFillDefault);
+            color: var(--uiTextPrimary);
+          }
+
+          &:active {
+            transform: scale(0.96);
+            transition-duration: var(--uiDurationInstant);
+          }
+
+          .noticeGroupCount {
+            flex-shrink: 0;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+          }
+
+          .noticeGroupLatest {
+            min-width: 0;
+            overflow: hidden;
+            color: var(--uiTextTertiary);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+
+            &::before {
+              content: "·";
+              margin-right: 6px;
+            }
+          }
+
+          .noticeGroupChevron {
+            flex-shrink: 0;
+            color: var(--uiTextTertiary);
+          }
+        }
+
+        &[data-status="error"] .noticeGroupToggle {
+          color: var(--uiDangerText);
+        }
+
+        .noticeGroupItems {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace2);
+          width: 100%;
+          animation: messageFade var(--uiDurationBase) var(--uiEaseOutExpo) both;
+        }
       }
     }
   }

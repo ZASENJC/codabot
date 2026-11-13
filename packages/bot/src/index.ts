@@ -17,13 +17,101 @@ export {
   type ParsedCharacterCard,
 } from "./characterCard.ts";
 
-// 长任务进度阈值：连续调用工具达到 3 步或回合耗时达到 15 秒后，提醒模型更新阶段摘要并在界面展示步数与已耗时。
+// 长任务进度阈值：连续调用工具达到 3 步或回合耗时达到 15 秒后，提醒模型更新阶段摘要并在界面展示步数与已耗时；
+// 超过 1 分钟（60 秒）仍未完整回复时，将除思考链以外的简短状态回复分开按条发送到对话或群聊中。
 export const botProgressStepThreshold = 3;
 export const botProgressTimeThresholdMs = 15_000;
+export const botStatusReplyThresholdMs = 60_000;
+const maxShortStatusLength = 120;
+const maxShortStatusBlockLength = 240;
+const maxShortStatusLines = 4;
 const progressLabelPattern = /^(?:当前)?(?:阶段)?(?:进展|进度|状态|小结)$/;
 
 function plainProgressText(text: string) {
   return text.replace(/^(?:#{1,6}\s+|>\s*|[-*]\s+|\d+\.\s+)/, "").replace(/[*_`]/g, "").trim();
+}
+
+// 按标签嵌套深度扫描剥除 <think> / <thinking> 思考链：外层未闭合或存在嵌套时保守丢弃整个思考区间，杜绝泄漏内部推理。
+export function stripThinkingChain(text: string): string {
+  if (!text) return "";
+  const tagPattern = /<(\/?)(?:think|thinking)\b[^>]*>/gi;
+  let result = "";
+  let depth = 0;
+  let cursor = 0;
+  for (const match of text.matchAll(tagPattern)) {
+    const idx = match.index ?? 0;
+    const isClose = match[1] === "/";
+    if (depth === 0) {
+      result += text.slice(cursor, idx);
+    }
+    if (isClose) {
+      if (depth > 0) depth -= 1;
+    } else {
+      depth += 1;
+    }
+    cursor = idx + match[0].length;
+  }
+  if (depth === 0) {
+    result += text.slice(cursor);
+  }
+  return result.trim();
+}
+
+// 仅当整段文本属于简短状态（无代码块、不超过 4 行、每行不超过 120 字、总长不超过 240 字）时，才按条提取为独立状态回复；
+// 若模型已写出长篇完整解答（例如答完后再顺手调记忆工具），保留原文交给最终回复展示，不截断也不拆分。
+export function extractShortStatusReplies(rawText: string): string[] {
+  const withoutThink = stripThinkingChain(rawText);
+  if (!withoutThink) return [];
+  if (/```|~~~/.test(withoutThink) || withoutThink.length > maxShortStatusBlockLength) {
+    return [];
+  }
+
+  const rawLines = withoutThink.split(/\n+/).map(line => line.trim()).filter(Boolean);
+  if (!rawLines.length || rawLines.length > maxShortStatusLines) return [];
+
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of rawLines) {
+    let cleaned = rawLine;
+    const labeled = /^\*\*(.+?)\*\*[：:]\s*(.+)$/.exec(cleaned);
+    if (labeled && progressLabelPattern.test(plainProgressText(labeled[1]!))) {
+      cleaned = labeled[2]!.trim();
+    }
+    cleaned = cleaned.replace(/^(?:#{1,6}\s+|>\s*|[-*]\s+)/, "").trim();
+    if (!cleaned || progressLabelPattern.test(plainProgressText(cleaned))) continue;
+    if (cleaned.length > maxShortStatusLength) return [];
+    if (!seen.has(cleaned)) {
+      seen.add(cleaned);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
+const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
+  bash: "正在执行终端命令",
+  web_search: "正在检索网页资料",
+  web_fetch: "正在读取网页内容",
+  browser: "正在操作浏览器页面",
+  read: "正在读取并核对文件",
+  write: "正在整理并写入文件",
+  edit: "正在修改文件内容",
+  generateImage: "正在生成图片",
+  generateVideo: "正在生成视频",
+  generateAudio: "正在生成音频",
+  generateMusic: "正在生成音乐",
+  ffmpeg: "正在处理音视频文件",
+  transcribeAudio: "正在转写音频内容",
+  messageBot: "正在与其他成员协作确认",
+  readBotChat: "正在翻阅相关对话记录",
+  runTeam: "正在协调团队处理任务",
+};
+
+// 当超过 1 分钟仍未产生任何非思考链文本时，仅依据当前客观运行动作生成一句不含思考链的简短状态回复。
+export function buildFallbackStatusReply(activeToolName?: string): string {
+  const action = activeToolName ? fallbackToolStatusLabels[activeToolName] : undefined;
+  if (action) return `任务还在继续推进，当前${action}，稍等一下～`;
+  return "这步处理花的时间稍久一点，还在整理结果，马上就好～";
 }
 
 // 从思考或工具前的过渡文本中提取最新一句阶段摘要：优先取最新的小标题或加粗摘要，否则取最新写完的第一句。
@@ -49,6 +137,9 @@ export function summarizeBotProgress(text: string): string {
 
 export function buildProgressReminder(steps: number, elapsedMs: number): string {
   const seconds = Math.max(1, Math.round(elapsedMs / 1000));
+  if (elapsedMs >= botStatusReplyThresholdMs) {
+    return `[长耗时阶段汇报提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒（已超过 1 分钟仍未完成）。若接下来仍需调用工具继续工作，请先在思考链以外的正文写 1–2 句简短自然的状态回复（每条单独一行、每句不超过 60 字，用你自己的口吻交代当前进展与下一步，严禁写入推理过程或原始输出），系统会将其按条发送到对话中，然后再调用工具；若已完成全部步骤则直接给出最终完整回复。]`;
+  }
   return `[长任务进度提醒：当前回合已执行 ${steps} 步、耗时 ${seconds} 秒。若后续仍需调用工具继续工作，请先在思考开头用「**当前阶段进展**」（15–30 字，说清已完成什么、正在做什么）向主人更新一行进度；若已完成全部步骤则直接给出最终回复。]`;
 }
 
@@ -651,8 +742,8 @@ ${defaultCodaGuide}` : "",
 - 你有自己的喜好和判断：可以不同意，可以说不知道，可以对没兴趣的话题少说；不为讨好附和，也不为反对而反对。
 - 闲聊就好好聊，不把每句话都变成任务；对方情绪不好时先接住情绪，不急着给方案。`,
     `## 回复只写结论
-- 主人只看到你每轮最后写的那段回复；调用工具前后写的文字不会显示。推理、计划、对工具结果的逐条分析和自言自语一律不写进正文，想清楚再写。调用工具前不用写说明，直接调用。
-- 长任务进度：连续多步调用工具或耗时较久时，在思考中用「**当前阶段进展**」（简短一句话，说明已完成什么、正在做什么）同步阶段进度，界面会在输入框上方实时滚动展示。
+- 常规回复（1 分钟内完成）主人只看到你每轮最后写的那段回复；推理、计划、对工具结果的逐条分析和自言自语一律不写进正文，想清楚再写。平时调用工具前不用写说明，直接调用。
+- 长任务进度：连续多步调用工具或耗时较久时，在思考中用「**当前阶段进展**」（简短一句话，说明已完成什么、正在做什么）同步阶段进度，界面会在输入框上方实时滚动展示；当收到超过 1 分钟的长耗时提醒且仍需继续调用工具时，可在正文先写一两句简短自然的状态进展（每条一行，不含思考过程），系统会将其分开按条发送到对话中。
 - 最终回复只放主人需要的结果：第一句直接给结论，再按重要性分段补充，每段只讲一件事，段与段之间空一行；并列的几项用短列表，关键数字和结论可以加粗。不贴原始输出，不复述你查了哪些步骤，不写“现在总结一下”“我该怎么呈现”这类过程话。
 - 篇幅跟着问题走：简单问题一两句说完；排查、调研类的结果分段写清，没价值的细节直接删掉。需要主人决定的事放在最后，一句话问清。`,
     canWork ? `## 帮用户干活

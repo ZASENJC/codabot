@@ -2362,6 +2362,7 @@ export async function verifySameAccountToken(
 }
 
 const relayDeviceMetaSchema = z.object({
+  idScheme: z.literal(2),
   deviceId: z.uuid(),
   name: z.string().min(1).max(120),
   platform: z.string().max(40).optional(),
@@ -2375,6 +2376,7 @@ const relayDeviceMetaSchema = z.object({
 });
 
 const relayClientMetaSchema = z.object({
+  idScheme: z.literal(2),
   clientId: z.uuid(),
   name: z.string().min(1).max(120),
   platform: z.string().max(40).optional(),
@@ -2444,19 +2446,32 @@ export async function publishRelayDeviceMetadata(input: {
     const existingRaw = settings.relayDevicesMeta;
     const metaMap: Record<string, z.infer<typeof relayDeviceMetaSchema>> = {};
     const now = Date.now();
+    const normalizedSelfId = input.deviceId.toLowerCase();
     if (existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)) {
-      for (const [id, val] of Object.entries(existingRaw)) {
+      for (const val of Object.values(existingRaw)) {
         const parsed = relayDeviceMetaSchema.safeParse(val);
-        if (parsed.success && now - parsed.data.updatedAt < 7 * 24 * 3600_000) {
-          metaMap[id] = input.primary && id !== input.deviceId
-            ? { ...parsed.data, primary: false }
-            : parsed.data;
-        }
+        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
+        const itemDeviceId = parsed.data.deviceId.toLowerCase();
+        metaMap[itemDeviceId] = input.primary && itemDeviceId !== normalizedSelfId
+          ? { ...parsed.data, deviceId: itemDeviceId, primary: false }
+          : { ...parsed.data, deviceId: itemDeviceId };
       }
     }
-    const validCert = normalizeLanCertificatePem(input.lanCertificate, input.deviceId);
-    metaMap[input.deviceId] = {
-      deviceId: input.deviceId,
+    const existingClientsRaw = settings.relayClientsMeta;
+    if (existingClientsRaw && typeof existingClientsRaw === "object" && !Array.isArray(existingClientsRaw)) {
+      const cleanedClients: Record<string, z.infer<typeof relayClientMetaSchema>> = {};
+      for (const val of Object.values(existingClientsRaw)) {
+        const parsed = relayClientMetaSchema.safeParse(val);
+        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
+        const cid = parsed.data.clientId.toLowerCase();
+        cleanedClients[cid] = { ...parsed.data, clientId: cid };
+      }
+      settings.relayClientsMeta = cleanedClients;
+    }
+    const validCert = normalizeLanCertificatePem(input.lanCertificate, normalizedSelfId);
+    metaMap[normalizedSelfId] = {
+      idScheme: 2,
+      deviceId: normalizedSelfId,
       name: input.name.slice(0, 120) || "Coda Bot",
       platform: input.platform?.slice(0, 40) || "Coda Bot",
       appVersion: input.appVersion.slice(0, 64),
@@ -2523,20 +2538,33 @@ export async function publishRelayClientMetadata(
       : {};
     const existingRaw = settings.relayClientsMeta;
     const clientMap: Record<string, z.infer<typeof relayClientMetaSchema>> = {};
+    const normalizedClientId = input.clientId.toLowerCase();
     if (existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)) {
-      for (const [id, val] of Object.entries(existingRaw)) {
+      for (const val of Object.values(existingRaw)) {
         const parsed = relayClientMetaSchema.safeParse(val);
-        if (parsed.success && now - parsed.data.updatedAt < 7 * 24 * 3600_000) {
-          clientMap[id] = parsed.data;
-        }
+        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
+        const cid = parsed.data.clientId.toLowerCase();
+        clientMap[cid] = { ...parsed.data, clientId: cid };
       }
     }
-    clientMap[input.clientId] = {
-      clientId: input.clientId,
+    const existingDevicesRaw = settings.relayDevicesMeta;
+    if (existingDevicesRaw && typeof existingDevicesRaw === "object" && !Array.isArray(existingDevicesRaw)) {
+      const cleanedDevices: Record<string, z.infer<typeof relayDeviceMetaSchema>> = {};
+      for (const val of Object.values(existingDevicesRaw)) {
+        const parsed = relayDeviceMetaSchema.safeParse(val);
+        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
+        const did = parsed.data.deviceId.toLowerCase();
+        cleanedDevices[did] = { ...parsed.data, deviceId: did };
+      }
+      settings.relayDevicesMeta = cleanedDevices;
+    }
+    clientMap[normalizedClientId] = {
+      idScheme: 2,
+      clientId: normalizedClientId,
       name: input.name.slice(0, 120) || "Coda Bot",
       platform: input.platform?.slice(0, 40) || "mobile",
       appVersion: (input.appVersion ?? "").slice(0, 64),
-      connectedDeviceId: (input.connectedDeviceId ?? "").slice(0, 64),
+      connectedDeviceId: (input.connectedDeviceId ?? "").toLowerCase().slice(0, 64),
       connectedDeviceName: (input.connectedDeviceName ?? "").slice(0, 120),
       transport: input.transport ?? "none",
       updatedAt: now,
@@ -2551,7 +2579,10 @@ export async function publishRelayClientMetadata(
   });
 }
 
-export async function listRelayDevices(excludeDeviceId?: string, expected?: DesktopAccountSnapshot): Promise<{
+export async function listRelayDevices(
+  excludeDeviceId?: string,
+  expected?: DesktopAccountSnapshot,
+): Promise<{
   account?: DesktopAccountSnapshot;
   signedIn: boolean;
   tenant: TenantId | null;
@@ -2560,6 +2591,7 @@ export async function listRelayDevices(excludeDeviceId?: string, expected?: Desk
   devices: RelayDeviceItem[];
   clients: RelayClientItem[];
 }> {
+  const normalizedExcludeId = excludeDeviceId?.toLowerCase();
   const current = await currentAccount();
   if (!current.signedIn || !current.tenant || !current.user) {
     return { signedIn: false, tenant: null, selfDevice: null, devices: [], clients: [] };
@@ -2579,40 +2611,53 @@ export async function listRelayDevices(excludeDeviceId?: string, expected?: Desk
   ]);
   await assertAccountSnapshot(account);
   const metaMap = new Map<string, z.infer<typeof relayDeviceMetaSchema>>();
-  const clients: RelayClientItem[] = [];
+  const clientsMap = new Map<string, RelayClientItem>();
   const now = Date.now();
+  let staleMetaFound = false;
+
   if (settingsSettled.status === "fulfilled" && settingsSettled.value && typeof settingsSettled.value === "object") {
     const rawMeta = settingsSettled.value.relayDevicesMeta;
     if (rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)) {
-      for (const val of Object.values(rawMeta)) {
+      for (const [rawKey, val] of Object.entries(rawMeta)) {
         const parsedMeta = relayDeviceMetaSchema.safeParse(val);
-        if (parsedMeta.success && now - parsedMeta.data.updatedAt < 7 * 24 * 3600_000) {
-          metaMap.set(parsedMeta.data.deviceId, parsedMeta.data);
+        if (!parsedMeta.success || now - parsedMeta.data.updatedAt >= 7 * 24 * 3600_000) {
+          staleMetaFound = true;
+          continue;
         }
+        const did = parsedMeta.data.deviceId.toLowerCase();
+        if (rawKey !== did) staleMetaFound = true;
+        metaMap.set(did, { ...parsedMeta.data, deviceId: did });
       }
     }
     const rawClients = settingsSettled.value.relayClientsMeta;
     if (rawClients && typeof rawClients === "object" && !Array.isArray(rawClients)) {
-      for (const val of Object.values(rawClients)) {
+      for (const [rawKey, val] of Object.entries(rawClients)) {
         const parsedClient = relayClientMetaSchema.safeParse(val);
-        if (parsedClient.success && parsedClient.data.clientId !== excludeDeviceId) {
-          clients.push({
-            id: parsedClient.data.clientId,
-            clientId: parsedClient.data.clientId,
+        if (!parsedClient.success || now - parsedClient.data.updatedAt >= 7 * 24 * 3600_000) {
+          staleMetaFound = true;
+          continue;
+        }
+        const cid = parsedClient.data.clientId.toLowerCase();
+        if (rawKey !== cid) staleMetaFound = true;
+        const clientOnline = now - parsedClient.data.updatedAt < 120_000;
+        if (cid !== normalizedExcludeId) {
+          clientsMap.set(cid, {
+            id: cid,
+            clientId: cid,
             name: parsedClient.data.name,
             platform: parsedClient.data.platform?.trim() || "mobile",
             appVersion: parsedClient.data.appVersion ?? "",
-            connectedDeviceId: parsedClient.data.connectedDeviceId ?? "",
+            connectedDeviceId: (parsedClient.data.connectedDeviceId ?? "").toLowerCase(),
             connectedDeviceName: parsedClient.data.connectedDeviceName || undefined,
             transport: parsedClient.data.transport ?? "none",
-            online: now - parsedClient.data.updatedAt < 120_000,
+            online: clientOnline,
             lastSeenAt: parsedClient.data.updatedAt,
           });
         }
       }
     }
   }
-  clients.sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt);
+  const clients = [...clientsMap.values()].sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt);
 
   let parsedDevices: z.infer<typeof rawRelayDeviceItemSchema>[] = [];
   if (devicesSettled.status === "fulfilled") {
@@ -2635,15 +2680,18 @@ export async function listRelayDevices(excludeDeviceId?: string, expected?: Desk
   for (const rawItem of parsedDevices) {
     const item = normalizeRelayDeviceItem(rawItem);
     if (!item) continue;
-    const meta = metaMap.get(item.deviceId);
-    const lanCertificate = item.lanCertificate ?? normalizeLanCertificatePem(meta?.lanCertificate, item.deviceId);
+    const did = item.deviceId.toLowerCase();
+    const meta = metaMap.get(did);
+    if (!item.online && !meta) continue;
+    const lanCertificate = item.lanCertificate ?? normalizeLanCertificatePem(meta?.lanCertificate, did);
     const lanAddresses = lanCertificate
       ? (item.lanAddresses.length ? item.lanAddresses : filterHttpsLanAddresses(meta?.lanAddresses))
       : [];
     const primary = item.online ? (item.primary || meta?.primary === true) : (meta?.primary === true || item.primary);
     const primaryDirectory = item.primaryDirectory || meta?.primaryDirectory || "";
-    byId.set(item.deviceId, {
+    byId.set(did, {
       ...item,
+      deviceId: did,
       name: item.name || meta?.name || "Coda Bot",
       platform: meta?.platform?.trim() || item.platform,
       appVersion: item.appVersion || meta?.appVersion || "",
@@ -2674,12 +2722,54 @@ export async function listRelayDevices(excludeDeviceId?: string, expected?: Desk
     }
   }
 
+  if (staleMetaFound) {
+    void enqueueRelayMeta(async () => {
+      if (authEpoch !== account.epoch) return;
+      const freshCreds = await currentWorkbenchCredentials().catch(() => null);
+      if (!freshCreds || !sameAccountSnapshot(account, freshCreds)) return;
+      let latestRaw: Record<string, unknown>;
+      try {
+        latestRaw = await cloudJson<Record<string, unknown>>(account.tenant, "workbenchSettingsGet", { account: freshCreds });
+      } catch {
+        return;
+      }
+      if (!latestRaw || typeof latestRaw !== "object" || Array.isArray(latestRaw) || authEpoch !== account.epoch) return;
+      const checkTime = Date.now();
+      let dirty = false;
+      const nextDevicesMeta: Record<string, z.infer<typeof relayDeviceMetaSchema>> = {};
+      if (latestRaw.relayDevicesMeta && typeof latestRaw.relayDevicesMeta === "object" && !Array.isArray(latestRaw.relayDevicesMeta)) {
+        for (const [k, v] of Object.entries(latestRaw.relayDevicesMeta)) {
+          const p = relayDeviceMetaSchema.safeParse(v);
+          if (!p.success || checkTime - p.data.updatedAt >= 7 * 24 * 3600_000) { dirty = true; continue; }
+          const did = p.data.deviceId.toLowerCase();
+          if (k !== did) dirty = true;
+          nextDevicesMeta[did] = { ...p.data, deviceId: did };
+        }
+      }
+      const nextClientsMeta: Record<string, z.infer<typeof relayClientMetaSchema>> = {};
+      if (latestRaw.relayClientsMeta && typeof latestRaw.relayClientsMeta === "object" && !Array.isArray(latestRaw.relayClientsMeta)) {
+        for (const [k, v] of Object.entries(latestRaw.relayClientsMeta)) {
+          const p = relayClientMetaSchema.safeParse(v);
+          if (!p.success || checkTime - p.data.updatedAt >= 7 * 24 * 3600_000) { dirty = true; continue; }
+          const cid = p.data.clientId.toLowerCase();
+          if (k !== cid) dirty = true;
+          nextClientsMeta[cid] = { ...p.data, clientId: cid };
+        }
+      }
+      if (!dirty) return;
+      await cloudJson(account.tenant, "workbenchSettingsSave", {
+        account: freshCreds,
+        body: { settings: { ...latestRaw, relayDevicesMeta: nextDevicesMeta, relayClientsMeta: nextClientsMeta } },
+      }).catch(() => {});
+    });
+  }
+
   const normalized = [...byId.values()].sort(
     (left, right) => Number(right.primary) - Number(left.primary) || Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt,
   );
-  const selfDevice = excludeDeviceId ? (normalized.find(item => item.deviceId === excludeDeviceId) ?? null) : null;
-  const devices = excludeDeviceId
-    ? normalized.filter(item => item.deviceId !== excludeDeviceId)
+  const selfDevice = normalizedExcludeId ? (normalized.find(item => item.deviceId === normalizedExcludeId) ?? null) : null;
+  const devices = normalizedExcludeId
+    ? normalized.filter(item => item.deviceId !== normalizedExcludeId)
     : normalized;
   return {
     account,

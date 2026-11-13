@@ -9,6 +9,7 @@ import { mkdir, realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import { errorFromCause } from "@/lib/responseFormat";
 import { isCloudRelayActive, startCloudRelay, stopCloudRelay } from "./cloudRelay";
+import { getUniqueDeviceId, isValidDeviceUuid } from "./deviceIdentity";
 import {
   certificatePairingBinding,
   deriveManualPairingProofs,
@@ -19,15 +20,24 @@ import {
 } from "./directTls";
 
 export { isCloudRelayActive };
+export const getLocalDeviceId = getUniqueDeviceId;
 
 const pairingTtlMs = 5 * 60_000;
+
+export type MobileLinkPairedDevice = {
+  id: string;
+  name: string;
+  tokenHash: string;
+  uidBound?: true;
+  appVersion?: string;
+};
 
 export type MobileLinkConfig = {
   enabled: boolean;
   port: number;
   publicUrl: string;
   directories: string[];
-  devices: { id: string; name: string; tokenHash: string }[];
+  devices: MobileLinkPairedDevice[];
 };
 type Listener = { server: HttpsServer; sockets: Map<Socket, Set<string>>; tls: DirectLinkTlsCredentials };
 type PairingState = {
@@ -42,6 +52,7 @@ type Runtime = {
   supported: boolean;
   changing: boolean;
   pairingBusy: boolean;
+  lastPairedDeviceId?: string;
   lastSeen: Map<string, { at: number; appVersion?: string }>;
   tls?: DirectLinkTlsCredentials;
   listener?: Listener;
@@ -63,7 +74,31 @@ function getRuntime(app: Application) {
 }
 
 export function getMobileLinkConfig(): MobileLinkConfig {
-  return conf.get("mobileLink", { enabled: false, port: 43123, publicUrl: "", directories: [], devices: [] });
+  const raw = conf.get("mobileLink", { enabled: false, port: 43123, publicUrl: "", directories: [], devices: [] });
+  const rawDevices = Array.isArray(raw.devices) ? raw.devices : [];
+  const deduped = new Map<string, MobileLinkPairedDevice>();
+  let pruned = false;
+  for (const item of rawDevices) {
+    if (!item || typeof item !== "object" || item.uidBound !== true || !isValidDeviceUuid(item.id) || typeof item.tokenHash !== "string") {
+      pruned = true;
+      continue;
+    }
+    const normalizedId = item.id.trim().toLowerCase();
+    if (deduped.has(normalizedId)) pruned = true;
+    deduped.set(normalizedId, {
+      id: normalizedId,
+      name: typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 100) : "Coda Bot",
+      tokenHash: item.tokenHash,
+      uidBound: true,
+      ...(typeof item.appVersion === "string" && /^[\w.+-]{1,64}$/.test(item.appVersion) ? { appVersion: item.appVersion } : {}),
+    });
+  }
+  const devices = [...deduped.values()];
+  const normalized: MobileLinkConfig = { ...raw, devices };
+  if (pruned && conf.has("mobileLink")) {
+    conf.set("mobileLink", normalized);
+  }
+  return normalized;
 }
 
 export function isMobileLinkRequest(req: Request) {
@@ -125,6 +160,7 @@ export function getMobileLinkStatus(app: Application) {
     enabled,
     hubEnabled: config.enabled || enabled,
     pairingAvailable: enabled && Boolean(runtime.pairing),
+    lastPairedDeviceId: runtime.lastPairedDeviceId,
     port: config.port,
     addresses: [...new Set([...hostAddresses, ...addresses])],
     publicUrl: config.publicUrl,
@@ -132,9 +168,10 @@ export function getMobileLinkStatus(app: Application) {
     shortFingerprint: tls?.shortFingerprint ?? "",
     directories: config.directories,
     appVersion: app.locals.appVersion,
-    devices: config.devices.map(({ id, name }) => {
+    deviceId: getUniqueDeviceId(),
+    devices: config.devices.map(({ id, name, appVersion: savedVersion }) => {
       const seen = runtime.lastSeen.get(id);
-      return { id, name, online: enabled && seen !== undefined && now - seen.at < 15000, lastSeen: seen?.at, appVersion: seen?.appVersion };
+      return { id, name, online: enabled && seen !== undefined && now - seen.at < 15000, lastSeen: seen?.at, appVersion: seen?.appVersion ?? savedVersion };
     }),
   };
 }
@@ -186,13 +223,24 @@ async function listen(app: Application, port: number) {
       throw Object.assign(new Error("共享连接不能访问本机管理接口"), { status: 403 });
     }
     const token = req.get("x-coda-device-token") ?? "";
-    const device = token.length >= 32 && token.length <= 128 && getMobileLinkConfig().devices.find(item => matchesHash(token, item.tokenHash));
-    if (!device) throw Object.assign(new Error("设备未配对或授权已撤销"), { status: 401 });
+    const clientDeviceHeader = (req.get("x-coda-client-id") ?? "").trim().toLowerCase();
+    const config = getMobileLinkConfig();
+    const device = token.length >= 32 && token.length <= 128 && config.devices.find(item => matchesHash(token, item.tokenHash));
+    if (!device || (clientDeviceHeader && clientDeviceHeader !== device.id)) {
+      throw Object.assign(new Error("设备未配对或授权已撤销"), { status: 401 });
+    }
     Object.defineProperty(res.locals, deviceKey, { value: device.id });
     const lastSeen = getRuntime(app).lastSeen;
     const version = req.get("x-coda-app-version");
     const appVersion = version && /^[\w.+-]{1,64}$/.test(version) ? version : undefined;
-    lastSeen.set(device.id, { at: Date.now(), appVersion: heartbeat ? appVersion : lastSeen.get(device.id)?.appVersion });
+    const nextVersion = heartbeat ? appVersion : (appVersion ?? lastSeen.get(device.id)?.appVersion ?? device.appVersion);
+    lastSeen.set(device.id, { at: Date.now(), appVersion: nextVersion });
+    if (nextVersion && nextVersion !== device.appVersion) {
+      conf.set("mobileLink", {
+        ...config,
+        devices: config.devices.map(item => (item.id === device.id ? { ...item, appVersion: nextVersion } : item)),
+      });
+    }
     listener.sockets.get(req.socket)?.add(device.id);
     app(req, res, next);
   });
@@ -337,6 +385,7 @@ export function createMobilePairing(app: Application, source: string) {
     const hostBinding = hostnamePairingBinding(new URL(origin).hostname);
     if (hostBinding) bindings.add(hostBinding);
   }
+  runtime.lastPairedDeviceId = undefined;
   runtime.pairing = {
     codeHash: digest(code),
     manualCode,
@@ -349,6 +398,7 @@ export function createMobilePairing(app: Application, source: string) {
     qrCode: JSON.stringify({
       type: "codaMobile",
       version: 2,
+      deviceId: getUniqueDeviceId(),
       appVersion: app.locals.appVersion,
       url: url.origin,
       name: hostname(),
@@ -364,7 +414,7 @@ export function createMobilePairing(app: Application, source: string) {
 
 export async function pairMobileDevice(
   req: Request,
-  input: { code?: string; clientNonce?: string; clientProof?: string; name: string },
+  input: { code?: string; clientNonce?: string; clientProof?: string; name: string; deviceId: string; appVersion?: string },
 ) {
   if (!req.res || !Reflect.get(req.res.locals, pairingKey)) {
     throw Object.assign(new Error("请连接设备互联共享端口进行配对"), { status: 403 });
@@ -441,12 +491,35 @@ export async function pairMobileDevice(
     runtime.pairing = undefined;
   }
 
+  if (!isValidDeviceUuid(input.deviceId)) {
+    throw Object.assign(new Error("缺少有效的设备唯一标识符，请升级客户端后重新配对"), { status: 400 });
+  }
+  const clientDeviceId = input.deviceId.trim().toLowerCase();
+  const clientVersion = input.appVersion && /^[\w.+-]{1,64}$/.test(input.appVersion) ? input.appVersion : undefined;
   const deviceToken = randomBytes(32).toString("base64url");
   const config = getMobileLinkConfig();
-  config.devices.push({ id: crypto.randomUUID(), name: input.name.trim(), tokenHash: digest(deviceToken) });
-  conf.set("mobileLink", config);
+  const hadExisting = config.devices.some(item => item.id === clientDeviceId);
+  if (hadExisting) {
+    for (const [socket, socketDevices] of runtime.listener?.sockets ?? []) {
+      if (socketDevices.has(clientDeviceId)) socket.destroy();
+    }
+  }
+  const nextDevice: MobileLinkPairedDevice = {
+    id: clientDeviceId,
+    name: input.name.trim(),
+    tokenHash: digest(deviceToken),
+    uidBound: true,
+    ...(clientVersion ? { appVersion: clientVersion } : {}),
+  };
+  const nextDevices = [...config.devices.filter(item => item.id !== clientDeviceId), nextDevice];
+  conf.set("mobileLink", { ...config, devices: nextDevices });
+  runtime.lastPairedDeviceId = clientDeviceId;
+  if (clientVersion) {
+    runtime.lastSeen.set(clientDeviceId, { at: now, appVersion: clientVersion });
+  }
   return {
     deviceToken,
+    deviceId: getUniqueDeviceId(),
     name: hostname(),
     appVersion: req.app.locals.appVersion,
     fingerprint: tls.fingerprint256,
@@ -459,6 +532,7 @@ export function revokeMobileDevice(app: Application, id: string) {
   const config = getMobileLinkConfig();
   conf.set("mobileLink", { ...config, devices: config.devices.filter(item => item.id !== id) });
   const runtime = getRuntime(app);
+  if (runtime.lastPairedDeviceId === id) runtime.lastPairedDeviceId = undefined;
   runtime.lastSeen.delete(id);
   for (const [socket, devices] of runtime.listener?.sockets ?? []) if (devices.has(id)) socket.destroy();
 }
