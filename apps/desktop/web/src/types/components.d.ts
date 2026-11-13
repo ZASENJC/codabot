@@ -34,6 +34,7 @@ declare module 'vue' {
     ContextUsage: typeof import('./../components/agent/conversation/contextUsage.vue')['default']
     Conversation: typeof import('./../components/agent/conversation.vue')['default']
     DailyUsage: typeof import('./../components/bot/dailyUsage.vue')['default']
+    DesktopUpdateDialog: typeof import('./../components/desktopUpdateDialog.vue')['default']
     Developer: typeof import('./../components/settings/panels/developer/index.vue')['default']
     DeviceLink: typeof import('./../components/settings/panels/deviceLink.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']

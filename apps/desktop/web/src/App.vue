@@ -27,6 +27,7 @@
       :buildCode="updateBoxBuild.hash"
       @opened="rememberUpdateBox"
       @close="rememberUpdateBox" />
+    <desktopUpdateDialog v-if="updateDialogMounted" v-model="desktopUpdateDialogVisible" />
     <el-dialog v-if="installFailure" v-model="installFailureVisible" width="420px" alignCenter appendToBody :closeOnClickModal="false">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="danger"><icon-alert-triangle /></span>
@@ -70,7 +71,7 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile, isDesktop, isMacWindow, isWindowsWindow } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
-import { desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
+import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
 import { modeChosen, workRoute } from "@/lib/appMode";
 import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
@@ -86,6 +87,7 @@ const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitc
 const modeChooser = defineAsyncComponent(() => import("@/components/bot/modeChooser.vue"));
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
+const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desktopUpdateDialog.vue"));
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
 const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
 if (hostCapabilities.mcp) useMcpControl();
@@ -103,6 +105,8 @@ const elementLocale = computed(() => elementLocales[locale.value]);
 
 const updateBoxVisible = ref(false);
 const updateBoxBuild = shallowRef<{ version: string; hash: string }>();
+const updateDialogMounted = ref(false);
+watch(desktopUpdateDialogVisible, open => { if (open) updateDialogMounted.value = true; }, { immediate: true });
 const shownUpdateBuilds = new Set<string>();
 const installFailureVisible = ref(false);
 const installFailure = shallowRef<updateSnapshot["installFailure"]>();
