@@ -173,6 +173,35 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
       if (existing) { existing.entryId = event.id; existing.error = undefined; existing.mentions = event.mentions; }
       else messages.value.push({ id: event.id, entryId: event.id, role: "user", content: event.content ?? "", attachments: event.attachments, mentions: event.mentions, at: new Date().toISOString() });
       ensureReply(event.id);
+    } else if (event.type === "statusReply") {
+      if (messages.value.some(item => item.id === event.id)) return;
+      const statusMessage: AgentMessage = {
+        id: event.id,
+        entryId: event.id,
+        role: "assistant",
+        statusReply: true,
+        content: event.content,
+        parts: [{ id: `${event.id}:0`, type: "text", content: event.content }],
+        streaming: false,
+        ...(event.speaker && event.speakerFile
+          ? { memberSpeaker: { name: event.speaker, file: event.speakerFile } }
+          : {}),
+        at: event.at,
+      };
+      const replyIdx = reply ? messages.value.indexOf(reply) : -1;
+      if (replyIdx >= 0) messages.value.splice(replyIdx, 0, statusMessage);
+      else messages.value.push(statusMessage);
+      if (reply?.parts) {
+        const lastToolIdx = reply.parts.findLastIndex(part => part.type === "tool");
+        if (lastToolIdx >= 0) {
+          for (let idx = 0; idx < lastToolIdx; idx += 1) {
+            const candidate = reply.parts[idx];
+            if (candidate?.type === "text" && candidate.content.includes(event.content)) {
+              candidate.content = "";
+            }
+          }
+        }
+      }
     } else if (["text", "thinking", "tool", "question"].includes(event.type)) {
       ensureReply().receive(event as Extract<AgentEvent, { type: "text" | "thinking" | "tool" | "question" }>);
     } else if (event.type === "error") {

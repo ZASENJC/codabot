@@ -63,6 +63,21 @@
                     <span>{{ relayLabel(item.relay) }}</span>
                   </div>
                   <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
+                  <div v-if="item.memberSpeaker" class="memberStatusMessage">
+                    <button
+                      type="button"
+                      class="memberAvatar"
+                      :data-member-file="item.memberSpeaker.file"
+                      :aria-label="`打开和 ${item.memberSpeaker.name} 的对话`"
+                      :title="`左键打开对话，右键 @${item.memberSpeaker.name} 或查看详情`">
+                      <botAvatar :file="item.memberSpeaker.file" :size="28" />
+                    </button>
+                    <div class="memberBody">
+                      <span class="memberName">{{ item.memberSpeaker.name }}</span>
+                      <messageMarkdown :content="item.content" :directory="directory" :workspace="resolveMemberBot(item.memberSpeaker.file)?.workspace" :storeId="resolveMemberBot(item.memberSpeaker.file)?.storeId" />
+                    </div>
+                  </div>
+                  <template v-else>
                   <template v-for="part in item.parts" :key="part.id">
                     <div v-if="part.type === 'thinking' && part.content && scope.kind !== 'bot'" class="messageReasoning">
                       <button
@@ -83,6 +98,7 @@
                     </div>
                     <toolMessage v-else-if="part.type === 'tool' && (!isBrowserTool(part.tool) || part.tool.question?.permission)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
                     <messageMarkdown v-else-if="part.type === 'text' && part.content && shownText(item, part.id)" :content="part.content" :streaming="!!item.streaming" :directory="directory" :generatedImage="singleGeneratedImage(item, part.id)" />
+                  </template>
                   </template>
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
@@ -130,7 +146,8 @@ import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage } from "../types";
 import { useAgentScope } from "../scope";
-import { formatBotTime } from "@/components/bot/botState";
+import botAvatar from "@/components/bot/botAvatar.vue";
+import { findBot, formatBotTime } from "@/components/bot/botState";
 import { useMessageMotion } from "./messageMotion";
 
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
@@ -206,6 +223,10 @@ function singleGeneratedImage(message: AgentMessage, partId: string): string | u
   if (preceding.size > 1) return undefined;
   const all = extractToolImagePaths(message.parts);
   return all.size === 1 ? [...all][0] : undefined;
+}
+
+function resolveMemberBot(file: string) {
+  return findBot(file);
 }
 
 function copyText(message: AgentMessage) {
@@ -800,6 +821,43 @@ const welcomeSuggestions = [
         max-width: 100%;
         font-size: var(--uiFontBodySm);
         line-height: var(--uiLineBodySm);
+      }
+
+      .memberStatusMessage {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--uiSpace8);
+        padding: var(--uiSpace4) 0;
+
+        .memberAvatar {
+          display: inline-flex;
+          flex-shrink: 0;
+          padding: 0;
+          border: none;
+          border-radius: var(--uiRadiusFull);
+          background: none;
+          cursor: pointer;
+          transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover { transform: scale(1.08); }
+          &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+        }
+
+        .memberBody {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+          min-width: 0;
+          max-width: 85%;
+          padding: 8px 12px;
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillSubtle);
+        }
+
+        .memberName {
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+        }
       }
     }
   }

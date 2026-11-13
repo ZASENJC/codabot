@@ -35,6 +35,8 @@ export type ActiveAgentSession = {
 type SessionMessage = {
   id: string; entryId: string; role: "user" | "assistant"; content: string; replyTo?: string; error?: string; cancelled?: boolean;
   streaming?: boolean;
+  statusReply?: true;
+  memberSpeaker?: { file: string; name: string };
   attachments?: z.infer<typeof agentAttachmentsSchema>; report?: { file: string; name: string; kind?: "group" };
   mentions?: AgentMention[];
   relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };
@@ -47,6 +49,15 @@ const relaySchema = z.object({
 });
 const directTalkSchema = z.object({ messageId: z.string(), file: z.string(), name: z.string() });
 const noticeSchema = z.object({ label: z.string().trim().min(1).max(120), suffix: z.string().trim().max(120).optional() });
+const statusReplySchema = z.object({
+  id: z.string().min(1).max(128).optional(),
+  replyTo: z.string().optional(),
+  content: z.string().trim().min(1).max(1000),
+  speaker: z.string().trim().min(1).max(120).optional(),
+  speakerFile: z.string().trim().min(1).max(128).optional(),
+  sourceMessageId: z.string().optional(),
+  timestamp: z.string().optional(),
+});
 // ACT: 复用正在运行的 SDK 会话，文件锁仍由 run 持有；多进程部署时需共享会话所有权。
 const activeSessions = new Map<string, ActiveAgentSession>();
 const sessionKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
@@ -166,6 +177,9 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
     const branch = history.getBranch();
     const isUserEntry = (entry: SessionEntry) =>
       (entry.type === "message" && entry.message.role === "user") || (entry.type === "custom" && entry.customType === "codaDeletedUser");
+    const isDeletableAssistantOrStatus = (entry: SessionEntry) =>
+      (entry.type === "message" && entry.message.role === "assistant") ||
+      (entry.type === "custom" && entry.customType === "codaStatusReply");
     let targets = branch.filter((entry) => options.entryIds?.includes(entry.id));
     if (options.replyTo) {
       const index = branch.findIndex((entry) => entry.id === options.replyTo && isUserEntry(entry));
@@ -173,12 +187,12 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
       const nextUser = branch.findIndex((entry, position) => position > index && isUserEntry(entry));
       targets = branch
         .slice(index + 1, nextUser < 0 ? undefined : nextUser)
-        .filter((entry) => entry.type === "message" && entry.message.role === "assistant");
+        .filter(isDeletableAssistantOrStatus);
     }
     if (
       options.entryIds &&
       (new Set(options.entryIds).size !== targets.length ||
-        targets.some((entry) => entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")))
+        targets.some((entry) => !(entry.type === "message" && entry.message.role === "user") && !isDeletableAssistantOrStatus(entry)))
     ) {
       throw Object.assign(new Error("消息不在当前对话中，请重新打开对话"), { status: 400 });
     }
@@ -327,9 +341,39 @@ export async function getAgentSession(cwd: string, path: string) {
     const parsed = entry.type === "custom" && entry.customType === "codaDirectTalk" ? directTalkSchema.safeParse(entry.data) : undefined;
     return parsed?.success ? [[parsed.data.messageId, { file: parsed.data.file, name: parsed.data.name }] as const] : [];
   }));
+  const extractedStatusSourceIds = new Set(branch.flatMap(entry => {
+    if (entry.type !== "custom") return [];
+    if (entry.customType === "codaStatusReplySource") {
+      const id = (entry.data as { sourceMessageId?: unknown } | undefined)?.sourceMessageId;
+      return typeof id === "string" && id ? [id] : [];
+    }
+    if (entry.customType !== "codaStatusReply") return [];
+    const parsed = statusReplySchema.safeParse(entry.data);
+    return parsed.success && parsed.data.sourceMessageId ? [parsed.data.sourceMessageId] : [];
+  }));
   let replyTo: string | undefined;
   const entriesMessages = branch.flatMap<SessionMessage>((entry) => {
     if (entry.type === "custom" && entry.customType === "codaDeletedUser") replyTo = entry.id;
+    if (entry.type === "custom" && entry.customType === "codaStatusReply") {
+      const parsed = statusReplySchema.safeParse(entry.data);
+      if (!parsed.success) return [];
+      return [{
+        id: entry.id,
+        entryId: entry.id,
+        replyTo: undefined,
+        statusReply: true,
+        role: "assistant" as const,
+        content: parsed.data.content,
+        parts: [{ id: `${entry.id}:0`, type: "text" as const, content: parsed.data.content }],
+        ...(parsed.data.speaker && parsed.data.speakerFile
+          ? { memberSpeaker: { name: parsed.data.speaker, file: parsed.data.speakerFile } }
+          : {}),
+        error: undefined,
+        attachments: undefined,
+        report: undefined,
+        at: parsed.data.timestamp ?? entry.timestamp,
+      }];
+    }
     if (entry.type === "custom" && entry.customType === "codaNotice") {
       const parsed = noticeSchema.safeParse(entry.data);
       if (!parsed.success) return [];
@@ -369,12 +413,14 @@ export async function getAgentSession(cwd: string, path: string) {
     if (message.role === "user") replyTo = entry.id;
     const attachmentMessage = message.role === "user" ? attachmentMessages.get(entry.id) : undefined;
     const attachments = attachmentMessage?.attachments;
+    const hasToolCall = message.role === "assistant" && message.content.some(part => part.type === "toolCall");
+    const dropExtractedText = hasToolCall && extractedStatusSourceIds.has(entry.id);
     const parts =
       message.role === "assistant"
         ? message.content
             .map((part, index) => {
               const id = `${messageIndices.get(entry.id) ?? entry.id}:${index}`;
-              if (part.type === "text") return { id, type: "text" as const, content: part.text };
+              if (part.type === "text") return dropExtractedText ? undefined : { id, type: "text" as const, content: part.text };
               if (part.type === "thinking") return { id, type: "thinking" as const, content: part.thinking, collapsed: true };
               if (part.type === "toolCall") {
                 const result = toolResults.get(part.id);
@@ -427,16 +473,34 @@ export async function getAgentSession(cwd: string, path: string) {
   });
   const groupedMessages: typeof entriesMessages = [];
   for (const message of entriesMessages) {
-    const previous = groupedMessages.at(-1);
-    if (message.role === "assistant" && message.replyTo && previous?.role === "assistant" && previous.replyTo === message.replyTo) {
-      previous.parts.push(...message.parts);
-      previous.error = message.error;
-      previous.cancelled = message.cancelled;
+    if (message.statusReply) {
+      const tail = groupedMessages.at(-1);
+      if (tail && tail.role === "assistant" && tail.replyTo && !tail.statusReply && !tail.report) {
+        groupedMessages.splice(groupedMessages.length - 1, 0, message);
+      } else {
+        groupedMessages.push(message);
+      }
+      continue;
+    }
+    const existingIndex = message.role === "assistant" && message.replyTo
+      ? groupedMessages.findLastIndex(item => item.role === "assistant" && !item.statusReply && !item.report && item.replyTo === message.replyTo)
+      : -1;
+    if (existingIndex >= 0) {
+      const target = groupedMessages[existingIndex]!;
+      target.parts.push(...message.parts);
+      target.error = message.error;
+      target.cancelled = message.cancelled;
+      if (existingIndex !== groupedMessages.length - 1) {
+        groupedMessages.splice(existingIndex, 1);
+        groupedMessages.push(target);
+      }
     } else groupedMessages.push(message);
   }
-  // ACT: 同轮的工具调用与多步回复合并后，只拼接一次正文。
+  // ACT: 同轮的工具调用与多步回复合并后，只拼接一次正文（独立状态消息保留原 content）。
   for (const message of groupedMessages) {
-    if (message.role === "assistant" && !message.report) message.content = message.parts.flatMap(part => part.type === "text" ? [part.content] : []).join("\n\n");
+    if (message.role === "assistant" && !message.report && !message.statusReply) {
+      message.content = message.parts.flatMap(part => part.type === "text" ? [part.content] : []).join("\n\n");
+    }
   }
   const latestUser = groupedMessages.findLast(message => message.role === "user");
   const activeReply = active && latestUser ? groupedMessages.findLast(message =>
