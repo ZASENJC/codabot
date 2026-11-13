@@ -3,10 +3,17 @@ import { posix, relative, resolve } from "node:path";
 import { realpath, stat } from "@coda/file";
 import { botHomeDirectory, resolveWorkspace } from "@/utils/workspace";
 import { isWithin, resolveWorkspacePath } from "@coda/server-kit/files";
-import { isMobileLinkRequest } from "@/utils/mobileLink";
+import { isCloudRelayRequest, isMobileLinkRequest, isPairedDeviceRequest } from "@/utils/mobileLink";
 import { error } from "@/lib/responseFormat";
 
-// 设备互联与接力共用此清单；保留各接口的本机校验作为纵深防御。
+// 同账号接力等同电脑本机主人，只拦必须在电脑本机完成或会切断接力本身的操作：
+// 自带凭证的对外协议入口、账号登录与供应商密钥、设备配对、切换电脑自身连接，以及在电脑屏幕上弹出的文件对话框与打开文件。
+const relayLocalOnlyPrefixes = [
+  "/mcp", "/a2a",
+  "/api/desktop", "/api/mobilelink", "/api/connection",
+  "/api/workspaces/selectdirectory", "/api/workspaces/files/open", "/api/workspaces/files/reveal",
+];
+// 本地配对设备未核验账号身份，按此清单限权；保留各接口的本机校验作为纵深防御。
 const localOnlyPrefixes = [
   "/mcp", "/a2a", "/api/mcp", // 本机身份执行工具、控制页面及访问凭证。
   "/api/desktop", "/api/mobilelink", "/api/connection", // 账号、供应商、更新与设备授权。
@@ -40,6 +47,11 @@ export default function restrictedDevice(req: Request, res: Response, next: Next
   try { path = normalizedPath(req.path); }
   catch { return res.status(403).json(error("共享连接不能访问本机管理接口", null, 403)); }
   if (req.method === "GET" && readonlyPaths.includes(path)) return next();
+  if (isCloudRelayRequest(req)) {
+    return relayLocalOnlyPrefixes.some(prefix => matchesPrefix(path, prefix))
+      ? res.status(403).json(error("请在电脑本机上完成此操作", null, 403))
+      : next();
+  }
   // 已安装工具、节点和扩展脚本供设备渲染使用；全局技能及写入、执行 action、配置变更均属于本机管理。
   const pluginWrite = !["GET", "HEAD", "OPTIONS"].includes(req.method) && pluginPrefixes.some(prefix => matchesPrefix(path, prefix));
   const globalAssetQuery = path === "/api/agent/mentionsource" && ["assets", "selectAsset"].includes(String(req.query.operation));
@@ -66,7 +78,7 @@ export function assertDeviceBotFile(home: string, target: string) {
 // 普通文件接口也不能成为读取或修改 Coda 会话、登记、清单、共用技能或其他内部目录的旁路；
 // 所有方法都检查（读也能泄露主人的会话与登记），目录与目标都按真实路径比较，覆盖大小写、符号链接与相对路径。
 export async function restrictedDeviceWorkspace(req: Request, _res: Response, next: NextFunction) {
-  if (!isMobileLinkRequest(req)) return next();
+  if (!isPairedDeviceRequest(req)) return next();
   if (Array.isArray(req.body?.mentions) && req.body.mentions.some((item: { source?: { kind?: string } } | null) => item?.source?.kind === "asset")) {
     throw Object.assign(new Error("共享连接不能引用未共享的全局素材库"), { status: 403 });
   }

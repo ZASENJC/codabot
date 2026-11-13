@@ -1,7 +1,8 @@
 """Coda Bot logo set from a transparent-background figure (white fill + black linework).
 
 Light tile: white. Dark tile: near-black. The figure itself is never inverted.
-usage: build2.py <logo.png> <outDir>
+usage: buildLogos.py <logo.png> <outDir>
+deps:  uv run --no-project --with pillow --with numpy --with potracer python -I buildLogos.py <logo.png> <outDir>
 """
 import io
 import shutil
@@ -186,14 +187,73 @@ save(sized(trayFigure, 44), "macos/trayIcon@2x.png")
 writeIco(out / "windows/trayIcon.ico", (16, 24, 32), trayFigure)
 
 # ---------- Android (res names must be snake_case) ----------
-for name, n in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
+# Everything under android/ is copied into the APK res/ as-is (apps/desktop/mobile/scripts/build.ts).
+# Adaptive layers are 108dp; launcher masks show at most the centre 72dp. The figure sits in that viewport
+# exactly like the square tile (92% wide, flush to the bottom), and its bottom row bleeds to the layer edge
+# so masks, parallax and press animations never reveal the cut line under the shoulders.
+LAYER_DP, VIEW_DP = 108, 72
+DENSITIES = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}
+
+
+def adaptiveLayer(art: Image.Image) -> Image.Image:
+    unit = SIDE / LAYER_DP
+    width = round(VIEW_DP * FIG_WIDTH * unit)
+    height = round(art.height * width / art.width)
+    placed = art.resize((width, height), Image.LANCZOS)
+    left, bottom = (SIDE - width) // 2, round((LAYER_DP + VIEW_DP) / 2 * unit)
+    layer = Image.new("RGBA", (SIDE, SIDE), (0, 0, 0, 0))
+    layer.alpha_composite(placed, (left, bottom - height))
+    layer.alpha_composite(placed.crop((0, height - 1, width, height)).resize((width, SIDE - bottom), Image.NEAREST), (left, bottom))
+    return layer
+
+
+def inkOnly(art: Image.Image) -> Image.Image:
+    """Themed (monochrome) icons use alpha only: keep the black linework, drop the white fill."""
+    rgba = np.asarray(art).astype(np.float32)
+    darkness = 1 - rgba[..., :3].mean(axis=2) / 255
+    alphaInk = np.clip(darkness * rgba[..., 3], 0, 255).astype(np.uint8)
+    ink = Image.new("RGBA", art.size, (0, 0, 0, 255))
+    ink.putalpha(Image.fromarray(alphaInk))
+    return ink
+
+
+def statusIcon(dp: int, scale: float) -> Image.Image:
+    """Notification small icon, alpha only (Android tints it): the white fill with the linework cut out,
+    which still reads as the face at 24dp; a plain silhouette is just a dome. 2dp padding."""
+    side, live = round(dp * scale), round((dp - 4) * scale)
+    rgba = np.asarray(figure).astype(np.float32)
+    fillAlpha = np.clip(rgba[..., :3].mean(axis=2) / 255 * rgba[..., 3], 0, 255).astype(np.uint8)
+    shape = Image.new("RGBA", figure.size, (255, 255, 255, 255))
+    shape.putalpha(Image.fromarray(fillAlpha))
+    k2 = live / max(fw, fh)
+    shape = shape.resize((round(fw * k2), round(fh * k2)), Image.LANCZOS)
+    icon = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    icon.alpha_composite(shape, ((side - shape.width) // 2, (side - shape.height) // 2))
+    return icon
+
+
+foreground, monochrome = adaptiveLayer(figure), adaptiveLayer(inkOnly(figure))
+for name, scale in DENSITIES.items():
+    n = round(48 * scale)
     save(sized(lightSq, n), f"android/mipmap-{name}/ic_launcher.png")
     circle = sized(lightSq, n)
     circle.putalpha(roundedMask(n, 0.5))
     save(circle, f"android/mipmap-{name}/ic_launcher_round.png")
-    fg = Image.new("RGBA", (SIDE, SIDE), (0, 0, 0, 0))
-    art = tile(LIGHT).resize((int(SIDE * 0.61),) * 2, Image.LANCZOS)
-    fg.alpha_composite(art, ((SIDE - art.width) // 2, (SIDE - art.height) // 2))
-    save(sized(fg, int(n * 108 / 48)), f"android/mipmap-{name}/ic_launcher_foreground.png")
+    save(sized(foreground, round(LAYER_DP * scale)), f"android/mipmap-{name}/ic_launcher_foreground.png")
+    save(sized(monochrome, round(LAYER_DP * scale)), f"android/mipmap-{name}/ic_launcher_monochrome.png")
+    save(statusIcon(24, scale), f"android/drawable-{name}/ic_stat_coda.png")
+adaptiveXml = ('<?xml version="1.0" encoding="utf-8"?>\n'
+               '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+               '  <background android:drawable="@color/ic_launcher_background" />\n'
+               '  <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+               '  <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />\n'
+               '</adaptive-icon>\n')
+for icon in ("ic_launcher", "ic_launcher_round"):
+    (out / "android/mipmap-anydpi-v26").mkdir(parents=True, exist_ok=True)
+    (out / f"android/mipmap-anydpi-v26/{icon}.xml").write_text(adaptiveXml)
+(out / "android/values").mkdir(parents=True, exist_ok=True)
+(out / "android/values/ic_launcher_background.xml").write_text(
+    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#%02X%02X%02X</color>\n</resources>\n' % LIGHT)
+# Google Play applies its own mask; the listing icon stays a full-bleed square.
 save(sized(lightSq, 512), "android/playStoreIcon512.png")
 print("ok", len(list(out.rglob("*"))))

@@ -151,7 +151,7 @@ import { ensureAiModelsLoaded, refreshAiModels, settings } from "@/stores/settin
 import { accountCacheRevision, currentAccountScopeKey, isStaleAccountError, peekDesktopAccount, readAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { changeDeviceConnection, fetchAccountDevices, mobileConnection, syncPrimaryWorkspace, type AccountDevicesResponse, type AccountRelayDevice } from "@/lib/mobile";
 import { checkMobileUpdate, mobileUpdate, openMobileUpdate } from "@/lib/mobileUpdate";
-import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
+import { isRemoteConnection } from "@/lib/platform";
 import { registerMobileBack } from "@/lib/viewport";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import botAvatarPicker, { type AvatarDraftChoice } from "@/components/bot/botAvatarPicker.vue";
@@ -208,7 +208,7 @@ const newThinking = ref("");
 const newAvatarDraft = ref<AvatarDraftChoice>();
 const createAvatarPickerVisible = ref(false);
 const avatarBot = ref<string>();
-const canEditAvatar = computed(() => mobileConnection.value.mode === "local" && !isRemoteConnection && !isCloudRelay);
+const canEditAvatar = computed(() => (mobileConnection.value.mode === "local" || mobileConnection.value.kind === "relay") && (!isRemoteConnection || mobileConnection.value.kind === "relay"));
 const avatarTarget = computed(() => (
   canEditAvatar.value && avatarBot.value
     ? bots.value.find(item => item.file === avatarBot.value && !item.members)

@@ -100,7 +100,8 @@ import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, 
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
-import { hasInsetTitlebar, isCloudRelay, isRemoteConnection } from "@/lib/platform";
+import { mobileConnection } from "@/lib/mobile";
+import { hasInsetTitlebar, isRemoteConnection } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/pages/home/relayDialog.vue";
@@ -122,7 +123,7 @@ import {
 } from "./botState";
 
 // bot 模式：上方是直接嵌在背景上的对话（或正中一个头像用来新建），下方是所有 bot、群聊与分组排成的一手牌；点一张牌直接切到它。
-const canEditAvatar = !isRemoteConnection && !isCloudRelay;
+const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.value.kind === "relay");
 const directory = ref<string>();
 const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
 const error = ref("");

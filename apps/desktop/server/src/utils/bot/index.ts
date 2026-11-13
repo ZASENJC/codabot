@@ -347,7 +347,7 @@ async function createRestrictedProfile(home: string, file: string, options: BotR
   return {
     ownerContext: false,
     allowedSkills: () => new Set<string>(),
-    systemPrompt: `${base}\n\n## 受限设备\n这一轮来自已配对或接力的受限设备，是主人的设备，但设备本身只能聊天：没有文件、终端、工作台、插件、外部 MCP、记忆或 QQ 能力，也不能修改电脑上的设置与授权。需要这些能力时，请主人在电脑本机页面上操作；不要声称已经执行过这些操作。`,
+    systemPrompt: `${base}\n\n## 受限设备\n这一轮来自本地配对的受限设备，是主人的设备，但设备本身只能聊天：没有文件、终端、工作台、插件、外部 MCP、记忆或 QQ 能力，也不能修改电脑上的设置与授权。需要这些能力时，请主人在电脑本机页面上操作；不要声称已经执行过这些操作。`,
     tools: [],
   };
 }
