@@ -149,6 +149,12 @@
           >
             <span>{{ pricingSyncState.lastError }}</span>
           </div>
+
+          <div v-if="pendingVideoModels.length" class="pendingVideoNotice" role="status">
+            <span class="statusBadge toneWarning">待登记</span>
+            <span>{{ pendingVideoModels.length }} 个视频模型尚未登记渠道适配器</span>
+            <button type="button" class="ghostButton" @click="openVideoReminder">查看清单</button>
+          </div>
         </section>
 
         <section
@@ -1101,6 +1107,13 @@
       @resolve="openResolveFromDetail"
     />
 
+    <videoModelReminder
+      :models="pendingVideoModels"
+      :open="videoReminderOpen"
+      @close="closeVideoReminder(false)"
+      @acknowledge="closeVideoReminder(true)"
+    />
+
     <div
       v-if="issuedSecretModal"
       class="dialogScrim"
@@ -1152,12 +1165,15 @@ import type {
   SsoAdminTokenPriceRates,
   SsoAdminTokenRates,
   SsoAdminTenantId,
+  SsoAdminPendingVideoModel,
   SsoAdminUsageItem,
   SsoAdminUsageRate,
 } from "./adminApi";
 import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
 import switchField from "./switchField.vue";
 import usageDetailModal from "./usageDetailModal.vue";
+import videoModelReminder from "./videoModelReminder.vue";
+import { formatUsageRates } from "./usageFormat";
 import telemetryPanel from "./telemetryPanel.vue";
 import { formatBpsDiscount, formatBpsPercent } from "./discountFormat";
 import usageTableCell from "./usageTableCell.vue";
@@ -1394,12 +1410,88 @@ let lastUsageDetailTrigger: HTMLElement | null = null;
 let lastFocusedElement: HTMLElement | null = null;
 let lastEditorTrigger: HTMLElement | null = null;
 
+// 待登记渠道适配器的视频模型：打开后台、刷新与每次手动同步后重新读取，出现未确认过的模型时弹窗提醒。
+const pendingVideoModels = ref<SsoAdminPendingVideoModel[]>([]);
+const videoReminderOpen = ref(false);
+const videoReminderAckKey = "codaSsoAdminVideoModelAck";
+// 本页已关闭过提醒的模型（「稍后提醒」只在本次打开后台期间生效）。
+const videoReminderSeen = new Set<string>();
+
 const anyDialogOpen = computed(() =>
   editorModalOpen.value ||
   usageResolveModalOpen.value ||
   Boolean(usageDetail.value) ||
-  Boolean(issuedSecretModal.value),
+  Boolean(issuedSecretModal.value) ||
+  (videoReminderOpen.value && pendingVideoModels.value.length > 0),
 );
+
+// 「知道了」的模型记在本浏览器；存储不可用时按未确认处理，最多多提醒一次。
+function readVideoReminderAck(): Set<string> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(videoReminderAckKey) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+async function refreshPendingVideoModels() {
+  let items: SsoAdminPendingVideoModel[];
+  try {
+    items = (await ssoAdminApi.pendingVideoModels()).items;
+  } catch {
+    // ACT: 提醒只是辅助信息，读取失败不打断后台操作，保留上次结果，下次刷新或同步后再读。
+    return;
+  }
+  pendingVideoModels.value = items;
+  if (!items.length) {
+    if (videoReminderOpen.value) closeVideoReminder(false);
+    return;
+  }
+  maybeOpenVideoReminder();
+}
+
+// 打开前记下焦点，关闭后还给原来的按钮；原元素已不在页面时落到页面标题。
+let videoReminderReturnFocus: HTMLElement | null = null;
+
+function openVideoReminder() {
+  videoReminderReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  videoReminderOpen.value = true;
+}
+
+// 有未确认（没选过「知道了」、本页也没关过）的待登记模型，且没有其他弹窗时自动弹出。
+function maybeOpenVideoReminder() {
+  if (anyDialogOpen.value || !pendingVideoModels.value.length) return;
+  const acked = readVideoReminderAck();
+  if (pendingVideoModels.value.some(item => !acked.has(item.modelId) && !videoReminderSeen.has(item.modelId))) {
+    openVideoReminder();
+  }
+}
+
+function closeVideoReminder(acknowledge: boolean) {
+  const ids = pendingVideoModels.value.map(item => item.modelId);
+  for (const id of ids) videoReminderSeen.add(id);
+  if (acknowledge) {
+    try {
+      localStorage.setItem(videoReminderAckKey, JSON.stringify(ids));
+    } catch {
+      // 存储不可用时只在本次打开期间不再弹出。
+    }
+  }
+  videoReminderOpen.value = false;
+  const target = videoReminderReturnFocus;
+  videoReminderReturnFocus = null;
+  // 等背景解除 inert 后再还焦点。
+  void nextTick(() => {
+    if (target?.isConnected && target !== document.body) target.focus();
+    else focusPageHeading();
+  });
+}
+
+// 自动提醒被其他弹窗挡住时，其他弹窗关闭后补弹（提醒自身关闭时模型已记为看过，不会重复弹出）。
+watch(anyDialogOpen, open => {
+  if (!open) maybeOpenVideoReminder();
+});
 
 const currentSectionMeta = computed(() => sectionMetaMap[activeSection.value]);
 const pageLabel = computed(() => navItem(activeSection.value).label);
@@ -1867,18 +1959,6 @@ function formatUpstreamRates(rates: SsoAdminTokenPriceRates): string {
   return `${parts.join(" / ")} 积分/1M Token`;
 }
 
-// 任务用量单价（视频按秒、按次、按分辨率分档），unit 为「积分」或「美元」，scale 为积分换算比例。
-function formatUsageRates(rates: SsoAdminUsageRate[], unit: string, scale = 1): string {
-  const value = (raw: number) => Number((raw * scale).toPrecision(12));
-  return rates.map(rate => {
-    const terms = [
-      ...(rate.base !== undefined ? [`${value(rate.base)} ${unit}`] : []),
-      ...(rate.perSecond !== undefined ? [`${value(rate.perSecond)} ${unit}/秒`] : []),
-      ...(rate.perRequest !== undefined ? [`${value(rate.perRequest)} ${unit}/次`] : []),
-    ];
-    return `${rate.tier === "base" ? "" : `${rate.tier} `}${terms.join(" + ")}`;
-  }).join(" · ");
-}
 
 const mediaTypeLabels: Record<string, string> = { text: "文本", image: "图像", video: "视频", audio: "语音", music: "音乐" };
 const protocolLabels: Record<string, string> = { "openai-responses": "Responses", "openai-completions": "Chat Completions" };
@@ -3120,6 +3200,7 @@ function switchSection(event: MouseEvent, section: SsoAdminSection) {
 
 async function reloadCurrentSection() {
   clearBanners();
+  void refreshPendingVideoModels();
   if (activeSection.value === "telemetry") return telemetryPanelRef.value?.refresh();
   await loadSection(true);
 }
@@ -3177,6 +3258,7 @@ async function submitPricingSourceConfig() {
     pricingSourceRateInput.value = res.pricingSync.pointsPerUsd || "1";
     pricingSourceDraftInitialized.value = true;
     await loadSection(true);
+    void refreshPendingVideoModels();
     if (!sourceId) {
       noticeMessage.value = "已解除定价来源绑定，当前不提供 Coda Bot 模型。";
     } else if (
@@ -3207,6 +3289,7 @@ async function triggerSyncPricingNow() {
     const res = await ssoAdminApi.syncPricingNow();
     pricingSyncState.value = res.pricingSync;
     await loadSection(true);
+    void refreshPendingVideoModels();
     if (
       res.pricingSync.syncStatus === "succeeded" ||
       res.pricingSync.syncStatus === "synced" ||
@@ -3241,6 +3324,7 @@ async function refreshChannelCatalog(row: Record<string, unknown>) {
   try {
     await ssoAdminApi.syncChannelCatalog(channelId);
     await loadSection(true);
+    void refreshPendingVideoModels();
     noticeMessage.value = `已刷新渠道「${row.name ?? channelId}」的分组与模型目录。`;
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : "刷新渠道目录失败";
@@ -3338,6 +3422,7 @@ onMounted(() => {
   document.title = `${pageLabel.value} · Coda Bot 管理后台`;
   initDefaultFormForSection(activeSection.value);
   loadSection(false);
+  void refreshPendingVideoModels();
 });
 
 onUnmounted(() => {
@@ -3759,6 +3844,20 @@ watch(pageLabel, label => {
   flex: 0 0 auto;
   margin-left: auto;
   flex-wrap: nowrap;
+}
+
+.pendingVideoNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+  color: var(--uiTextSecondary);
+
+  button {
+    margin-left: auto;
+  }
 }
 
 .pricingSyncMeta {

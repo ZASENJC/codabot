@@ -1,7 +1,20 @@
 import { tenantLabels } from "@coda/identity/types";
-import type { SsoAdminTenantId, SsoAdminUsageItem } from "./adminApi";
+import type { SsoAdminTenantId, SsoAdminUsageItem, SsoAdminUsageRate } from "./adminApi";
 
 export type UsageTone = "success" | "info" | "warning" | "danger" | "neutral";
+
+// 任务用量单价（视频按秒、按次、按分辨率分档），unit 为「积分」或「美元」，scale 为积分换算比例。
+export function formatUsageRates(rates: SsoAdminUsageRate[], unit: string, scale = 1): string {
+  const value = (raw: number) => Number((raw * scale).toPrecision(12));
+  return rates.map(rate => {
+    const terms = [
+      ...(rate.base !== undefined ? [`${value(rate.base)} ${unit}`] : []),
+      ...(rate.perSecond !== undefined ? [`${value(rate.perSecond)} ${unit}/秒`] : []),
+      ...(rate.perRequest !== undefined ? [`${value(rate.perRequest)} ${unit}/次`] : []),
+    ];
+    return `${rate.tier === "base" ? "" : `${rate.tier} `}${terms.join(" + ")}`;
+  }).join(" · ");
+}
 
 export const mediaTypeLabels: Record<string, string> = {
   text: "文本",

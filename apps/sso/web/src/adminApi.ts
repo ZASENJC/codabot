@@ -103,6 +103,16 @@ export type SsoAdminTokenRates = {
 // 任务用量单价档：resolution 缺省为不区分分辨率或兜底档，tier 为上游档位名。
 export type SsoAdminUsageRate = { tier: string; resolution?: string; base?: number; perSecond?: number; perRequest?: number };
 
+// 定价同步已收录、但尚未登记视频渠道适配器的模型；callable 表示已启用且有可用分组，现在就能按通用参数调用。
+export type SsoAdminPendingVideoModel = {
+  modelId: string;
+  label: string;
+  enabled: boolean;
+  callable: boolean;
+  usageRates: SsoAdminUsageRate[] | null;
+  perCallText: string | null;
+};
+
 export type SsoAdminLocalGroupOption = {
   id: string;
   label: string;
@@ -461,6 +471,9 @@ export const ssoAdminApi = {
       method: "POST",
       body: JSON.stringify({ section, input }),
     });
+  },
+  pendingVideoModels: (): Promise<{ items: SsoAdminPendingVideoModel[] }> => {
+    return request<{ items: SsoAdminPendingVideoModel[] }>("/admin/videoModels");
   },
   syncChannelCatalog: (id: string): Promise<Record<string, unknown>> => {
     return request<Record<string, unknown>>("/admin/save", {
