@@ -1,5 +1,5 @@
 <template>
-  <!-- 群聊里交给成员的消息：成员的回复以成员身份显示。 -->
+  <!-- 群聊里交给成员的消息：运行期间与无回复完成时不占位，产出回复正文或失败时以成员身份显示。 -->
   <div v-if="memberReply" class="memberMessage">
     <!-- 左键进入和这位成员的单聊，右键弹出 @ 与详情菜单，由 botChat 统一处理。 -->
     <button type="button" class="memberAvatar" :data-member-file="target!.file" :aria-label="`打开和 ${target!.name} 的对话`" :title="`左键打开对话，右键 @${target!.name} 或查看详情`">
@@ -8,10 +8,10 @@
     <div class="memberBody">
       <span class="memberName">{{ target!.name }}</span>
       <messageMarkdown v-if="reply" :content="reply" :directory="directory" :workspace="targetBot?.workspace" :storeId="targetBot?.storeId" />
-      <p v-else class="memberStatus" :role="tool.status === 'running' ? 'status' : 'alert'">{{ state }}{{ toolElapsed ? `（${toolElapsed}）` : "" }}</p>
+      <p v-else class="memberStatus" role="alert">{{ errorText }}</p>
     </div>
   </div>
-  <div v-else class="botToolLine" :data-status="tool.status">
+  <div v-else-if="!hiddenGroupMessage" class="botToolLine" :data-status="tool.status">
     <button
       type="button"
       class="lineToggle"
@@ -102,7 +102,13 @@ const target = computed(() => {
   const matched = targetBot.value;
   return { file: matched?.file ?? ref, name: text(details.value.bot) ?? text(details.value.fromBot) ?? text(details.value.name) ?? matched?.name ?? "Coda" };
 });
-const memberReply = computed(() => tool.name === botTools.message && details.value.group === true && target.value);
+const inGroupScope = computed(() => tool.name === botTools.message && (details.value.group === true || scope.group?.() === true));
+const hiddenGroupMessage = computed(() => inGroupScope.value && (tool.status === "running" || (!failed.value && !reply.value)));
+const isGroupMemberTarget = computed(() =>
+  tool.name === botTools.message
+  && (details.value.group === true || (scope.group?.() === true && Boolean(targetBot.value && !targetBot.value.members))),
+);
+const memberReply = computed(() => isGroupMemberTarget.value && !hiddenGroupMessage.value && Boolean(target.value));
 const subStatus = computed(() => {
   const status = text(details.value.status);
   const stage = text(details.value.progress);
@@ -110,8 +116,6 @@ const subStatus = computed(() => {
   if (stage && action && stage !== action) return `${stage} · ${action}`;
   return stage || action || "";
 });
-const progress = computed(() => subStatus.value || "正在回复…");
-const state = computed(() => tool.status === "running" ? progress.value : errorText.value);
 const action = computed(() => text(details.value.action) ?? text(args.value.action));
 const icon = computed(() => failed.value ? IconAlertCircle
   : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, codaNotice: IconMessageForward }[tool.name] ?? IconTool);

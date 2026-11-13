@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent, AgentToolCall } from "@coda/contracts/agent/types";
-import { botTools } from "@coda/bot";
+import { botTools, stripThinkingChain } from "@coda/bot";
 import { getActiveAgentSession, hasPendingAgentQuestion, registerAgentSession, type AgentRelay } from "@/agent";
 import type { ActiveAgentSession } from "@/agent/runtime/sessions";
 import type { BotSummary } from "@/utils/bot/bots";
@@ -78,31 +78,35 @@ export async function runDirectTalk({ home, group, member, content, modelId, sig
     };
     publish({ status: "running", result: JSON.stringify(details) });
 
+    const memberSignal = AbortSignal.any([signal, controller.signal]);
     let toolId = "";
     let result: string;
     let isError = false;
     try {
-      const reply = await runMember({ kind: "group", name: group.name, file: group.file, content, direct: true }, AbortSignal.any([signal, controller.signal]), event => {
+      const reply = await runMember({ kind: "group", name: group.name, file: group.file, content, direct: true }, memberSignal, event => {
         if (event.type === "statusReply") {
+          const cleaned = stripThinkingChain(event.content).trim();
+          if (!cleaned) return;
           const entryId = history.appendCustomEntry("codaStatusReply", {
             replyTo: messageId,
-            content: event.content,
+            content: cleaned,
             speaker: member.name,
             speakerFile: member.file,
             timestamp: event.at,
           });
-          send({ type: "statusReply", id: entryId, content: event.content, speaker: member.name, speakerFile: member.file, at: event.at });
+          send({ type: "statusReply", id: entryId, content: cleaned, speaker: member.name, speakerFile: member.file, at: event.at });
           return;
         }
         if (event.type !== "tool" || event.tool.status !== "running" || !event.tool.name || event.tool.id === toolId) return;
         toolId = event.tool.id;
         publish({ status: "running", result: JSON.stringify({ ...details, status: event.tool.name }) });
       });
+      if (memberSignal.aborted) throw new Error("已中断");
       result = JSON.stringify({ ...details, reply: reply.text });
     } catch (error) {
       // 成员忙或被停止时结果记成工具错误，显示在这位成员的消息上，会话结构保持完整。
       isError = true;
-      result = error instanceof Error && error.message ? error.message : "没能传给对方";
+      result = memberSignal.aborted ? "已中断" : error instanceof Error && error.message ? error.message : "没能传给对方";
     }
     history.appendMessage({ role: "toolResult", toolCallId: id, toolName: botTools.message, content: [{ type: "text", text: result }], isError, timestamp: Date.now() });
     publish({ status: isError ? "error" : "success", result });

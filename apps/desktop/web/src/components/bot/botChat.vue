@@ -86,6 +86,7 @@ provide(agentScopeKey, {
   directory: () => parentScope.directory(),
   workspace: () => bot.workspace,
   storeId: () => bot.storeId,
+  group: () => Boolean(bot.members),
   command: prompt => parentScope.command?.(prompt) ?? false,
 });
 const scope = parentScope;

@@ -9,7 +9,7 @@ import type { AgentEvent } from "@coda/contracts/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, botSharedDirectory, botStoreId, botTmpDirectory, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, toolsForSender, type BotPlugins, type BotSender, type MemoryScope } from "@coda/bot";
+import { appOwner, botSharedDirectory, botStoreId, botTmpDirectory, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, stripThinkingChain, toolsForSender, type BotPlugins, type BotSender, type MemoryScope } from "@coda/bot";
 import { getActiveAgentSession, runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
@@ -259,11 +259,13 @@ export async function createBotProfile(home: string, file: string, options: BotR
         sessionFileOverride: undefined, activeSessionFile: undefined, qqGroup: undefined, queryText: undefined,
       }, onEvent),
       onGroupMemberStatus: (member, content, at) => {
+        const cleaned = stripThinkingChain(content).trim();
+        if (!cleaned) return;
         const targetSessionFile = options.activeSessionFile ?? options.sessionFileOverride ?? file;
         const groupActive = getActiveAgentSession(join(home, ".agent", "sessions", targetSessionFile));
         if (!groupActive || groupActive.ending) return;
         const entryId = groupActive.history.appendCustomEntry("codaStatusReply", {
-          content,
+          content: cleaned,
           speaker: member.name,
           speakerFile: member.file,
           timestamp: at,
@@ -271,7 +273,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
         groupActive.send({
           type: "statusReply",
           id: entryId,
-          content,
+          content: cleaned,
           speaker: member.name,
           speakerFile: member.file,
           at,
@@ -723,6 +725,7 @@ export async function runBotTurn(
     sessionFile, localClient: options.localClient,
     restricted: options.restricted === true, signal: options.signal,
   }, onEvent);
+  if (options.signal?.aborted) throw new Error("已中断");
   if (room && !options.externalConnector && !options.restricted) reportGroupTurn(home, file, { group: room.name, groupFile: room.file, request: source.content, reply: reply.text });
   return reply;
 }

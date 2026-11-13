@@ -430,7 +430,7 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
       if (event.type === "thinking") {
         const current = event.content ?? (thinkingBlocks.get(event.blockId) ?? "") + (event.delta ?? "");
         thinkingBlocks.set(event.blockId, current);
-        const nextProgress = summarizeBotProgress(current);
+        const nextProgress = summarizeBotProgress(current, { explicitOnly: true });
         if (nextProgress && nextProgress !== progress) {
           progress = nextProgress;
           publishProgress();
