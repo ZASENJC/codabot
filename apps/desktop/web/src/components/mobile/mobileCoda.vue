@@ -83,6 +83,7 @@
             <el-button @click="runCommand('rename')">编辑</el-button>
           </div>
           <div class="mobileGroup">
+            <button v-if="currentBot.members" class="mobileRow" type="button" @click="membersVisible = true"><icon-users :size="23" /><span class="rowText">成员</span><span class="rowValue">{{ currentBot.members.length }} 位</span><icon-chevron-right :size="20" /></button>
             <button class="mobileRow" type="button" @click="libraryVisible = true"><icon-books :size="23" /><span class="rowText">资料库</span><icon-chevron-right :size="20" /></button>
             <button class="mobileRow" type="button" @click="connectVisible = true"><icon-device-desktop :size="23" /><span class="rowText">电脑</span><span class="rowValue">{{ computerLabel }}</span><icon-chevron-right :size="20" /></button>
             <button class="mobileRow" type="button" @click="openSettingsPanel('permissions')"><icon-shield-check :size="23" /><span class="rowText">权限</span><span class="rowValue">{{ permissionModeLabels[permission].label }}</span><icon-chevron-right :size="20" /></button>
@@ -117,6 +118,10 @@
 
     <mobileConnect v-model="connectVisible" @openAccount="openSettingsPanel('account')" />
     <mobileUpdateDialog />
+    <el-dialog v-model="membersVisible" width="420px" appendToBody>
+      <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-users /></span><span :id="titleId" :class="titleClass">群聊成员</span></template>
+      <botDetailBody v-if="currentBot && membersVisible" :bot="currentBot" membersOnly />
+    </el-dialog>
     <el-dialog v-model="libraryVisible" width="420px" appendToBody>
       <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-books /></span><span :id="titleId" :class="titleClass">资料库</span></template>
       <botDetailBody v-if="currentBot && libraryVisible" :bot="currentBot" libraryOnly />
@@ -144,7 +149,7 @@ import axios from "axios";
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconBooks, IconCamera, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconDownload, IconFolder, IconPencil, IconPhoto, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser } from "@tabler/icons-vue";
+import { IconBooks, IconCamera, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconDownload, IconFolder, IconPencil, IconPhoto, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser, IconUsers } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
 import { ensureAiModelsLoaded, refreshAiModels, settings } from "@/stores/settings";
@@ -199,6 +204,7 @@ const error = ref("");
 const search = ref("");
 const collapsed = ref(new Set<string>());
 const connectVisible = ref(false);
+const membersVisible = ref(false);
 const libraryVisible = ref(false);
 const folderVisible = ref(false);
 const creating = ref(false);

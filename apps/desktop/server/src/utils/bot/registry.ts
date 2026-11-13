@@ -69,6 +69,8 @@ export const botAvatarValueSchema = z.string().refine(
   "无效的头像标识",
 );
 
+export const maxGroupMembers = 12;
+
 const botMetaSchema = z.strictObject({
   // 默认 Coda 的标记：每台设备只有一个，无法删除。
   isDefault: z.literal(true).optional(),
@@ -79,7 +81,7 @@ const botMetaSchema = z.strictObject({
   // 单个 Coda 的头像：内置形象 id（如 pinkShortHair、codaAvatar、fishMaid）或自定义图片相对路径（assets/avatars/<hash16>.<ext>）。
   avatar: botAvatarValueSchema.optional(),
   intro: introSchema.optional(),
-  members: z.array(botFileSchema).min(2).max(12).optional(),
+  members: z.array(botFileSchema).min(2).max(maxGroupMembers).optional(),
   timers: z.array(timerSchema).max(20).default([]),
   // 该 Coda 绑定的工具插件与技能；群聊主持不绑定插件。
   plugins: botPluginsSchema.optional(),
@@ -434,6 +436,41 @@ export async function normalizeBotWorkspace(
     }
   }
   return resolved;
+}
+
+// 向已创建的群聊新增单个 Coda 成员（保留现有有效成员顺序并去重，总数最多 12 位）。
+export function addBotGroupMembers(
+  home: string,
+  file: string,
+  membersToAdd: readonly string[],
+  validSingleFiles: ReadonlySet<string>,
+): Promise<string[]> {
+  return updateBotRegistry(home, registry => {
+    const meta = registry.bots[file];
+    if (!meta?.members) {
+      throw Object.assign(new Error("只有已创建的群聊才能新增成员"), { status: 400 });
+    }
+    const additions = [...new Set(membersToAdd.map(item => botFileSchema.parse(item)))];
+    if (!additions.length) {
+      throw Object.assign(new Error("请选择要新增的群聊成员"), { status: 400 });
+    }
+    if (additions.some(member => member === file || !validSingleFiles.has(member) || Boolean(registry.bots[member]?.members))) {
+      throw Object.assign(new Error("群聊成员必须是不重复的已有单个 Coda，请刷新后重试"), { status: 400 });
+    }
+    const current = meta.members.filter(member => validSingleFiles.has(member) && !registry.bots[member]?.members);
+    const next = [...new Set([...current, ...additions])];
+    if (next.length > maxGroupMembers) {
+      throw Object.assign(new Error(`群聊最多 ${maxGroupMembers} 位成员`), { status: 409 });
+    }
+    if (next.length < 2) {
+      throw Object.assign(new Error("群聊至少需要 2 位成员"), { status: 400 });
+    }
+    if (next.length !== current.length) {
+      delete meta.intro;
+    }
+    meta.members = next;
+    return next;
+  });
 }
 
 // 保存单个 Coda 绑定的文件夹工作区（传 null 解绑并恢复使用 ~/.coda/cd-<uuid>）；群聊主持不直接绑定工作区。

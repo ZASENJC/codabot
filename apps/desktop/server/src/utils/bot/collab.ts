@@ -21,10 +21,12 @@ import {
 import { getAgentSession, loadAgentSkills, renameAgentSession, type AgentRelay } from "@/agent";
 import { listBots, type BotSummary } from "@/utils/bot/bots";
 import {
+  addBotGroupMembers,
   botFileSchema,
   botPersonaSchema,
   botPluginNameSchema,
   decodeBotAvatarBase64,
+  maxGroupMembers,
   normalizeBotWorkspace,
   prepareCustomBotAvatar,
   readBotRegistry,
@@ -64,6 +66,8 @@ export type BotCollabOptions = {
   onPersonaChange?(next: { name: string; persona: string | undefined }): Promise<void>;
   // 更新当前 bot 绑定的文件夹工作区后刷新本轮会话的工作目录与系统提示词。
   onWorkspaceChange?(workspace: string | undefined): Promise<void>;
+  // 更新当前群聊主持的成员列表后刷新本轮会话的系统提示词。
+  onMembersChange?(memberNames: string[]): Promise<void>;
 };
 
 const maxDepth = 3;
@@ -124,6 +128,11 @@ const avatarSchema = z.strictObject({
 const workspaceSchema = z.strictObject({
   action: z.enum(["get", "set", "reset"]).describe("get 查看当前 Coda 的默认工作区文件夹；set 设定绑定某个文件夹作为默认工作区；reset 解除绑定，恢复默认专属目录 ~/.coda/cd-<uuid>"),
   directory: z.string().trim().min(1).max(4096).optional().describe("set 时必填：要绑定的本地文件夹绝对路径（支持 ~/ 展开用户主目录）"),
+});
+const groupMembersSchema = z.strictObject({
+  action: z.enum(["list", "add"]).describe("list 查看群聊当前成员与可加入的其他单个 Coda；add 向已创建的群聊新增成员（群成员总数最多 12 位）"),
+  group: z.string().trim().min(1).max(128).optional().describe("目标群聊的 file 或名称；当前就是群聊主持时可省略，默认操作本群"),
+  members: z.array(z.string().trim().min(1).max(128)).min(1).max(maxGroupMembers).optional().describe("add 时必填：要新增加入该群聊的单个 Coda 的 file 或名称列表"),
 });
 
 export function expandTildeDirectory(rawPath: string): string {
@@ -612,6 +621,79 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         return result({ action: "save", title: args.title, timers });
       },
     },
+    ...(options.groupRun ? [] : [{
+      name: botTools.groupMembers,
+      label: "群聊成员",
+      description: "查看已创建群聊的当前成员与可加入成员，或向已创建的群聊新增单个 Coda 成员（最多 12 位；在群聊内新增后本轮即可立即交接）。",
+      promptSnippet: "查看或向已创建的群聊新增 Coda 成员。",
+      parameters: parameters(groupMembersSchema),
+      executionMode: "sequential" as const,
+      async execute(_id: string, params: unknown) {
+        const args = groupMembersSchema.parse(params);
+        const all = await listBots(options.home);
+        const groups = all.filter(item => Boolean(item.members));
+        let targetGroup: BotSummary | undefined;
+        if (!args.group) {
+          if (!self.members) throw new Error("当前不是群聊会话，请通过 group 参数指定目标群聊的名称或 file");
+          targetGroup = groups.find(item => item.file === self.file);
+        } else {
+          const query = args.group.trim();
+          targetGroup = groups.find(item => item.file === query);
+          if (!targetGroup) {
+            const byName = groups.filter(item => item.name.trim().toLowerCase() === query.toLowerCase());
+            if (byName.length > 1) throw new Error(`存在多个同名群聊「${query}」，请传入具体的群聊 file（${byName.map(item => item.file).join("、")}）`);
+            targetGroup = byName[0];
+          }
+        }
+        if (!targetGroup?.members) {
+          throw new Error(groups.length ? `找不到该群聊；当前已有的群聊：${groups.map(item => `${item.name}（${item.file}）`).join("、")}` : "当前还没有已创建的群聊");
+        }
+        const singles = all.filter(item => !item.members);
+        if (args.action === "list") {
+          const currentSet = new Set(targetGroup.members);
+          return result({
+            group: { name: targetGroup.name, file: targetGroup.file },
+            maxMembers: maxGroupMembers,
+            members: targetGroup.members.flatMap(file => {
+              const matched = singles.find(item => item.file === file);
+              return matched ? [{ name: matched.name, file: matched.file, storeId: matched.storeId }] : [];
+            }),
+            candidates: singles.filter(item => !currentSet.has(item.file)).map(item => ({ name: item.name, file: item.file, storeId: item.storeId })),
+          });
+        }
+        if (!args.members?.length) {
+          throw new Error("新增群聊成员需要提供 members 列表");
+        }
+        const resolvedFiles = args.members.map(raw => {
+          const query = raw.trim().replace(/^@+/, "").trim();
+          const byFile = singles.find(item => item.file === query || item.storeId.toLowerCase() === query.toLowerCase());
+          if (byFile) return byFile.file;
+          const byName = singles.filter(item => item.name.trim().toLowerCase() === query.toLowerCase());
+          if (byName.length > 1) {
+            throw new Error(`存在多个名为「${query}」的单个 Coda，请传入具体 file（${byName.map(item => item.file).join("、")}）`);
+          }
+          if (!byName[0]) {
+            throw new Error(`找不到名为「${raw}」的单个 Coda；可选的单个 Coda：${singles.map(item => item.name).join("、")}`);
+          }
+          return byName[0].file;
+        });
+        const validSingleFiles = new Set(singles.map(item => item.file));
+        const savedFiles = await addBotGroupMembers(options.home, targetGroup.file, resolvedFiles, validSingleFiles);
+        const savedBots = savedFiles.flatMap(file => {
+          const matched = singles.find(item => item.file === file);
+          return matched ? [matched] : [];
+        });
+        if (targetGroup.file === self.file && self.members) {
+          self.members = savedFiles;
+          await options.onMembersChange?.(savedBots.map(item => item.name));
+        }
+        return result({
+          action: "add",
+          group: { name: targetGroup.name, file: targetGroup.file },
+          members: savedBots.map(item => ({ name: item.name, file: item.file, storeId: item.storeId })),
+        });
+      },
+    }]),
     ...(self.members ? [] : [{
       name: botTools.plugins,
       label: "插件绑定",

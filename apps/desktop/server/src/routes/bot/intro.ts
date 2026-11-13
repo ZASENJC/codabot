@@ -22,12 +22,16 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const abort = () => controller.abort();
   res.once("close", abort);
   const personaSnapshot = bot.persona;
+  const existingFiles = new Set(bots.map(item => item.file));
+  const membersSnapshot = bot.members?.join(",") ?? "";
   try {
     const effectiveModel = await u.bot.resolveRunnableBotModelConfig(home, { modelId }, controller.signal);
     const intro = await u.bot.generateBotIntro(home, effectiveModel.modelId, bot.name, members, controller.signal, delta => send({ type: "text", delta }), personaSnapshot);
     await u.bot.updateBotRegistry(home, registry => {
       const current = registry.bots[file] ?? { timers: [] };
       if ((current.persona ?? undefined) !== (personaSnapshot ?? undefined)) return;
+      const currentMembers = current.members?.filter(member => existingFiles.has(member)).join(",") ?? "";
+      if (currentMembers !== membersSnapshot) return;
       registry.bots[file] = { ...current, intro };
     });
     send({ type: "intro", ...intro });

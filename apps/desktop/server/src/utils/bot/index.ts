@@ -229,6 +229,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
   let boundPlugins: BotPlugins | undefined = bot.plugins;
   let currentName = bot.name;
   let currentPersona: string | undefined = bot.persona;
+  let currentMembers = members;
   let reloadSession: ((expandTools?: readonly string[]) => Promise<void>) | undefined;
   const isToolAllowed = (tool: { name: string }) => {
     const pluginName = pluginByToolName.get(tool.name);
@@ -301,6 +302,10 @@ export async function createBotProfile(home: string, file: string, options: BotR
         workspaceMissing = false;
         await reloadSession?.();
       },
+      onMembersChange: async nextNames => {
+        currentMembers = nextNames;
+        await reloadSession?.();
+      },
     }),
   ];
   const memory = botMemory(bot, bots, options);
@@ -333,7 +338,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
           extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
         }
       : undefined,
-    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
+    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members: currentMembers, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection }),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     enableLongTurnStatusReplies: options.relay?.kind !== "timer",
