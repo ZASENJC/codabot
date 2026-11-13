@@ -198,12 +198,9 @@
           <div v-if="mobileConnection.pairedConnection.shortFingerprint" class="settingRowDesc">
             证书核对码：<code dir="ltr">{{ mobileConnection.pairedConnection.shortFingerprint }}</code>
           </div>
-          <div v-if="mobileConnection.pairedConnection.requiresRepair" class="settingRowDesc warningText" role="alert">
-            {{ mobileConnection.pairedConnection.repairMessage || "旧版未加密连接已停用，请重新扫码或输入配对码连接。" }}
-          </div>
         </div>
         <div class="settingRowControl">
-          <el-button type="primary" size="small" :loading="saving" :disabled="busy || mobileConnection.pairedConnection.requiresRepair" @click="reconnectSavedDirect">
+          <el-button type="primary" size="small" :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
             恢复连接
           </el-button>
           <el-button type="danger" plain size="small" :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
@@ -439,7 +436,7 @@ import {
 import { isRemoteConnection } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
 
-type LinkStatus = { enabled: boolean; hubEnabled?: boolean; initialized: boolean; pairingAvailable: boolean; port: number; addresses: string[]; publicUrl: string; fingerprint?: string; shortFingerprint?: string; directories: string[]; appVersion?: string; devices: { id: string; name: string; online: boolean; lastSeen?: number; appVersion?: string }[] };
+type LinkStatus = { enabled: boolean; hubEnabled?: boolean; initialized: boolean; pairingAvailable: boolean; lastPairedDeviceId?: string; deviceId?: string; port: number; addresses: string[]; publicUrl: string; fingerprint?: string; shortFingerprint?: string; directories: string[]; appVersion?: string; devices: { id: string; name: string; online: boolean; lastSeen?: number; appVersion?: string }[] };
 type Pairing = { qrCode: string; manualCode: string; url: string; fingerprint?: string; shortFingerprint?: string };
 type ApiResponse<T> = { code: number; data: T; message?: string };
 
@@ -457,7 +454,11 @@ const formattedManualCode = computed(() => (pairing.value?.manualCode ?? "").rep
 const pairingMessage = ref<string | MessageDescriptor>("");
 const pairedSuccessfully = ref(false);
 const pairingFinished = ref(false);
-const pairedDevice = computed(() => status.value?.devices.find(device => !pairingDeviceIds.has(device.id)));
+const pairedDevice = computed(() => {
+  const pairedId = status.value?.lastPairedDeviceId;
+  if (pairedId) return status.value?.devices.find(device => device.id === pairedId);
+  return status.value?.devices.find(device => !pairingDeviceIds.has(device.id));
+});
 const pairingNotice = computed(() => {
   if (!pairedSuccessfully.value) return translate(pairingMessage.value);
   if (pairedDevice.value?.online) return translate("设备已连接");
@@ -657,13 +658,17 @@ async function loadStatus(resetForm = true, quiet = false) {
     if (request.signal.aborted) return;
     if (data.code !== 200) throw new Error(data.message || "读取互联状态失败");
     const preserveForm = quiet || !resetForm && dirty.value;
+    const hasPairedMatch = (next: LinkStatus) => Boolean(
+      (next.lastPairedDeviceId && next.devices.some(device => device.id === next.lastPairedDeviceId)) ||
+      next.devices.some(device => !pairingDeviceIds.has(device.id)),
+    );
     if (pairing.value && !data.data.pairingAvailable) {
-      pairedSuccessfully.value = data.data.devices.some(device => !pairingDeviceIds.has(device.id));
+      pairedSuccessfully.value = hasPairedMatch(data.data);
       pairingMessage.value = pairedSuccessfully.value ? "" : msg`二维码已更新，请重新生成。`;
       pairingFinished.value = true;
       pairing.value = undefined;
     }
-    if (pairedSuccessfully.value && !data.data.devices.some(device => !pairingDeviceIds.has(device.id))) {
+    if (pairedSuccessfully.value && !hasPairedMatch(data.data)) {
       pairedSuccessfully.value = false;
       pairingMessage.value = msg`设备授权已撤销，可重新生成二维码。`;
     }
