@@ -145,6 +145,8 @@ async function packageRpm(nativeRoot: string, outputFile: string) {
     "License: MIT",
     "URL: https://codabot.app",
     `BuildArch: ${packageArch}`,
+    // ACT: /opt/codaBot 为自包含应用目录，关闭自动依赖与提供扫描，避免将内置扩展或私有库误推导为系统依赖（如裸 libc.so()(64bit)）。
+    "AutoReqProv: no",
     "Source0: codaBot.tar",
     "Requires: /bin/bash, xdg-utils",
     "Requires: libgtk-3.so.0()(64bit), libwebkit2gtk-4.1.so.0()(64bit)",

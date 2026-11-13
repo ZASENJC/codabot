@@ -12,8 +12,9 @@
           :active="appMode === 'bot' && !showCreate && bot.file === current"
           @open="select"
           @detail="showDetail" />
-        <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @close="detailBot = undefined" />
+        <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @avatar="avatarBot = $event" @close="detailBot = undefined" />
         <botTimers v-if="timerTarget" :bot="timerTarget" @close="timerBot = undefined" />
+        <botAvatarPicker v-if="avatarTarget" :bot="avatarTarget" @close="avatarBot = undefined" />
       </template>
       <liteCoda v-else-if="cloudOpen" />
       <div v-else-if="!hostCapabilities.agent" class="stageNotice editionChoice">
@@ -68,6 +69,7 @@
         <el-dropdown-menu v-if="menuBot" :aria-label="menuBot.name">
           <el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item>
           <el-dropdown-item command="detail" :icon="IconInfoCircle">详情</el-dropdown-item>
+          <el-dropdown-item v-if="!menuBot.members && canEditAvatar" command="avatar" :icon="IconPhoto">更换头像</el-dropdown-item>
           <el-dropdown-item command="timers" :icon="IconClock">例行任务{{ menuBot.timers.length ? `（${menuBot.timers.length}）` : "" }}</el-dropdown-item>
           <el-dropdown-item v-if="!menuBot.members && hostCapabilities.agentTools" command="bindWorkspace" :icon="IconFolder">{{ menuBot.workspace ? `更换工作区（${workspaceDisplayName(menuBot.workspace)}）` : "绑定工作区" }}</el-dropdown-item>
           <el-dropdown-item v-if="!menuBot.members && menuBot.workspace && hostCapabilities.agentTools" command="clearWorkspace" :icon="IconFolderOff">解绑工作区</el-dropdown-item>
@@ -94,16 +96,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
-import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
+import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconPhoto, IconTrash } from "@tabler/icons-vue";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
-import { hasInsetTitlebar } from "@/lib/platform";
+import { mobileConnection } from "@/lib/mobile";
+import { hasInsetTitlebar, isRemoteConnection } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/pages/home/relayDialog.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
+import botAvatarPicker from "./botAvatarPicker.vue";
 import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
 import botDetail from "./botDetail.vue";
@@ -114,11 +118,12 @@ import botTimers from "./botTimers.vue";
 import dailyUsage from "./dailyUsage.vue";
 import userMenu from "./userMenu.vue";
 import {
-  botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
+  botDirectory, botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
   removeFolder, renamingCard, selectedCards, updateBotWorkspace, type BotSummary,
 } from "./botState";
 
 // bot 模式：上方是直接嵌在背景上的对话（或正中一个头像用来新建），下方是所有 bot、群聊与分组排成的一手牌；点一张牌直接切到它。
+const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.value.kind === "relay");
 const directory = ref<string>();
 const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
 const error = ref("");
@@ -187,6 +192,8 @@ const roomForDetail = computed(() => stageWidth.value >= chatWidth + 2 * (detail
 const detailTarget = computed(() => detailBot.value ? findBot(detailBot.value) : undefined);
 const timerBot = ref<string>();
 const timerTarget = computed(() => timerBot.value ? findBot(timerBot.value) : undefined);
+const avatarBot = ref<string>();
+const avatarTarget = computed(() => avatarBot.value ? findBot(avatarBot.value) : undefined);
 const stageObserver = new ResizeObserver(([entry]) => { stageWidth.value = entry.contentRect.width; });
 onMounted(() => { if (stage.value) stageObserver.observe(stage.value); });
 onBeforeUnmount(() => stageObserver.disconnect());
@@ -286,6 +293,7 @@ async function runCommand(command: string) {
     const { file } = target;
     if (command === "rename") renamingCard.value = `bot:${file}`;
     else if (command === "detail") showDetail(file);
+    else if (command === "avatar") avatarBot.value = file;
     else if (command === "timers") timerBot.value = file;
     else if (command === "bindWorkspace") {
       const chosen = await workspacePickerRef.value?.chooseDirectory();
@@ -314,6 +322,7 @@ async function load() {
   error.value = "";
   try {
     const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
+    botDirectory.value = state.directory;
     await loadBots();
     directory.value = state.directory;
   } catch (err) {

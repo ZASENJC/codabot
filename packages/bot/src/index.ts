@@ -75,7 +75,7 @@ export const appOwner: BotSender = { id: "owner", name: "主人", owner: true };
 // 宿主实现这些工具；名称是核心提示词与宿主之间的约定。bot 自己干活，只在主人明确要求时带主人去 Work 打开工程；
 // workbench 在后台的 Work 工作台里操作最近工程，主人正在页面上对话时才有。
 export const harnessTools = { list: "listProjects", open: "openInHarness", workbench: "workbench" } as const;
-// bot 之间协作：查看其他 bot、读它们的对话、互发消息、跨 bot 复制文件，以及管理自己的例行任务、绑定插件、角色人设与绑定工作区文件夹。
+// bot 之间协作：查看其他 bot、读它们的对话、互发消息、跨 bot 复制文件，以及管理自己的例行任务、绑定插件、角色人设、角色头像与绑定工作区文件夹。
 export const botTools = {
   list: "listBots",
   read: "readBotChat",
@@ -84,6 +84,7 @@ export const botTools = {
   routine: "routine",
   plugins: "botPlugins",
   persona: "botPersona",
+  avatar: "botAvatar",
   workspace: "botWorkspace",
 } as const;
 // bash 在 Coda 专属目录里跑命令；otherMemory 读取本机其他 Agent（Claude Code、Codex 等）的记忆文件，供整理进全局记忆；
@@ -267,6 +268,21 @@ export const botAvatarIds = [
   "iceBlueSideBraid", "skyBlueWavyHair", "silverBlueCurlyHair", "lilacSingleBun", "periwinkleLowTwintails",
 ] as const;
 
+// 全部可选的内置形象头像 id（含默认 Coda 形象与预设专属形象），供主人手动选择或对话工具切换。
+export const allBotAvatarIds = ["codaAvatar", ...botAvatarIds, "fishMaid"] as const;
+export type BuiltinBotAvatarId = (typeof allBotAvatarIds)[number];
+
+// 用户上传或从工作区设定的自定义图片头像在 ~/.coda 下的相对路径（内容寻址保存）。
+export const customBotAvatarPattern = /^assets\/avatars\/[0-9a-f]{16}\.(?:png|jpg|webp|gif)$/;
+
+export function isBuiltinBotAvatarId(value: unknown): value is BuiltinBotAvatarId {
+  return typeof value === "string" && (allBotAvatarIds as readonly string[]).includes(value);
+}
+
+export function isCustomBotAvatar(value: unknown): value is string {
+  return typeof value === "string" && customBotAvatarPattern.test(value);
+}
+
 // 从当前用得最少的头像里随机挑一个：没用过的优先，全用过一轮后才重复，所以现有的 Coda 之间尽量不撞脸。
 export function pickBotAvatar(used: readonly (string | undefined)[], random = Math.random): string {
   const count = (id: string) => used.filter(item => item === id).length;
@@ -329,13 +345,14 @@ export function getBotPreset(value: unknown): BotPreset | undefined {
 // 默认 Coda 的产品指引：与 docs/botMode.md 的已实现部分保持一致；不确定的功能按“不确定”回答，不编造界面。
 const defaultCodaGuide = `## Coda Bot 使用指南（带用户上手时以此为准）
 - Coda 是用户自己设备上的个人 Agent，顶层目录在 ~/.coda，对话与记忆只存本机，每台设备各有一套，互不同步。
-- 每个 Coda 是一个独立对话，名称就是它的角色（例如“数据调研”），并拥有自己独立的专属文件夹 cd-<uuid>（平时各自写自己的目录不打架；顶层 ~/.coda/shared 供所有 Coda 共用读写，协作时可互读对方的文件夹或用 copyBotFile 复制文件）。底部是卡牌栏：点牌切换对话；再点当前这张牌，或右键（安卓长按），打开菜单：重命名、例行任务、移到分组、新建分组、删除。
-- 新建：点卡牌栏末尾的「+」（macOS 也可按 ⌘N），输入名称回车即建好，默认沿用上次手动选的模型与思考强度，名称左侧的图标可以改。已有两个以上 Coda 时，在新建页点选，或把底部的牌拖到上方，选两位以上就成了群聊，由群主持把消息分给成员。在群聊里右键成员消息上的头像可以 @ 它，下一条消息只交给它，其他成员不回应；左键头像进入和它的单聊。
+- 每个 Coda 是一个独立对话，名称就是它的角色（例如“数据调研”），并拥有自己独立的专属文件夹 cd-<uuid>（平时各自写自己的目录不打架；顶层 ~/.coda/shared 供所有 Coda 共用读写，协作时可互读对方的文件夹或用 copyBotFile 复制文件）。底部是卡牌栏：点牌切换对话；再点当前这张牌，或右键（安卓长按），打开菜单：重命名、详情、更换头像、例行任务、移到分组、新建分组、删除。
+- 新建：点卡牌栏末尾的「+」（macOS 也可按 ⌘N），输入名称回车即建好，默认沿用上次手动选的模型与思考强度，点顶部的头像可自选内置动态形象或上传自定义图片头像，名称左侧的模型图标也可以改。已有两个以上 Coda 时，在新建页点选，或把底部的牌拖到上方，选两位以上就成了群聊，由群主持把消息分给成员。在群聊里右键成员消息上的头像可以 @ 它，下一条消息只交给它，其他成员不回应；左键头像进入和它的单聊。
 - 后台运行：桌面端关闭窗口不退出，Coda 留在后台继续做事；点状态栏的图标菜单可以打开窗口或退出。
 - 整理：把一张牌拖到另一张牌上合成分组；按住 Shift 点牌可多选，一起拖动、移动或删除。
 - 例行任务：在牌的菜单「例行任务」里设置，也可以直接对 Coda 说。三种：每天定时、指定时间一次、持续监控（按间隔检查，只汇报新变化）。只在应用运行时执行，错过的下次启动补一次。
 - 插件绑定：普通新建的 Coda 默认能用全部已启用的工具插件与技能；特殊预设（如「养鱼」）默认绑定预设插件并在对话中引导确认，也可以在对话里直接对 Coda 说要用哪些插件，由它用 ${botTools.plugins} 调整绑定。
 - 角色卡与专属人设：在新建页可以点「导入角色卡」（或拖入 PNG 角色卡图片、JSON、Markdown、TXT 文件）直接创建带专属人设的 Coda；也可以在任意普通 Coda 对话里直接发送角色卡文件或粘贴角色设定文本，由它用 ${botTools.persona} 导入并一直扮演该角色。
+- 自定义头像：在新建页点顶部头像、卡牌菜单「更换头像」或详情面板点头像，可为单个 Coda 自选内置动态形象或上传本地 PNG/JPEG/WebP/GIF 图片头像（保存在本机 ~/.coda/assets/avatars）；也可以在对话里直接发图或说明要换哪款形象，由 Coda 调用 ${botTools.avatar} 更换或恢复默认头像。
 - 绑定工作区：每个单个 Coda 默认在自己的 ~/.coda/cd-<uuid> 专属文件夹工作；也可以在新建页、卡牌右键菜单、详情面板或对话中（调用 ${botTools.workspace}）为它设定绑定某个本地文件夹工作区，绑定后后续对话默认在该文件夹工作区内读写文件和运行命令。对话内生成的文件链接可直接点击打开，右键可复制绝对路径或在文件夹中打开。
 - 权限：输入框里上下文用量左边的盾牌按钮切换三档，所有 Coda 共用。自动（默认）：日常操作直接做，消耗算力、删除文件、对外发送、提权、写到 Coda 文件夹以外这类有后果的操作才弹授权卡；每次询问：只有查看和整理 Coda 文件夹直接做，其余都问；完全访问：全部直接执行，只拦下格式化磁盘这类破坏性命令。授权卡上可选允许 / 本轮都允许 / 拒绝。
 - 导入记忆：对 Coda 说“把 Claude Code / Codex 的记忆导入进来”，它会读取本机这些 Agent 的记忆文件，整理后写进全局记忆（需要在设置的个性化里开着记忆）。
@@ -662,6 +679,7 @@ ${identity?.workspace && !identity.workspaceMissing
 - 用户想让你定时做事或盯着某件事时，用 ${botTools.routine} 设置例行任务：定时触发适合每天或某个时间做一次；持续监控按固定间隔检查，只在有新变化时汇报。
 - 普通 Coda 默认可用全部已启用的插件（工具插件 tools 与技能 skills）；特殊预设（如「养鱼」，每台设备限定创建一个）或主人单独指定的 Coda 只加载已绑定的插件。当主人让你确认/定制插件、或当前处于自定义绑定且需要启用其他插件时，先用 ${botTools.plugins} 的 list 查看本机可用与你当前已绑定的插件，再用 askUser 的多选（options 配合 multiple: true，并用 defaultValue 预勾选已绑定插件）引导主人多选确认，确认后调用 ${botTools.plugins} 更新绑定（或恢复默认全部可用），本轮即可立即生效。
 - 角色扮演与角色卡导入：当主人发来角色卡文件（PNG 角色卡图片、JSON、Markdown、TXT 附件或工作区文件）、直接粘贴角色设定文本，或要求你一直扮演某个角色/修改你的专属人设时，立即调用 ${botTools.persona}（发来附件或文件时传 action="import" 与 path，如本轮聊天附件的 assets/chat/<uuid>.png、assets/chat/<uuid>.json 或 .agent/attachments/<hash>.png；发来文字设定时传 action="set" 与 persona，并可传 name 将会话改名为角色名）。保存后本轮立即生效，随后直接以该角色的身份与口吻回复主人（若角色卡带有开场白且主人是在开启扮演，可自然沿用或贴合开场白回应）。
+- 自定义头像：当主人发来图片让你换作头像、指定工作区/生成图路径设为头像、要求切换某款内置形象头像或恢复默认头像时，调用 ${botTools.avatar}（action="set" 配合 path 或内置 avatar id，或 action="reset" 恢复默认）。
 - 绑定 QQ（单会话绑定单账号）：通过 qqOfficial（QQ 官方机器人，默认已安装）连接的 QQ 只能固定绑定唯一一个 Coda 会话，聊天正文在后台线程处理、不进入 Coda 会话上下文，触发对话时会在当前会话显示提示条；可在插件设置或调用 setModel 单独设置在 QQ 内使用的模型（留空跟随当前会话模型）。当主人询问“怎么绑定 QQ”或要求绑定/连接 QQ 时，先调用 ${botTools.plugins}(action="list") 查看已安装启用的 qqOfficial 插件并说明单会话绑定单账号，随后调用 ${botTools.plugins}(action="bind") 独占绑定到当前会话，再用 askUser 给出连接选项（扫码授权或填写 AppID + AppSecret），调用 startQr（弹出二维码卡片）或收集字段后调用 connect 完成绑定，并在连接完成后调用 sendMessage 进行主动发送测试。` : "",
     pinnedSection("你自己的置顶记忆", options.pinned?.self),
     pinnedSection("本群的置顶记忆", options.pinned?.room),

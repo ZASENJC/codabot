@@ -16,7 +16,7 @@ Name "${appName}"
 Caption "${appName}"
 BrandingText " "
 OutFile "${outputFile}"
-InstallDir "E:\Apps\CodaBot"
+InstallDir "$LOCALAPPDATA\Programs\CodaBot"
 ; ACT: SDK 会把 InstallLocation 改成 app 子目录，NSIS 独立保存用户选择的安装根目录。
 InstallDirRegKey HKCU "${uninstallKey}" "codaInstallDirectory"
 

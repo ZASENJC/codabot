@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { mkdir, stat } from "@coda/file";
 import { botStoreId, defaultCodaName } from "@coda/bot";
 import { createAgentConversation, renameAgentSession } from "@/agent";
-import { forgetBot, readBotRegistry, updateBotRegistry, type BotRegistry } from "@/utils/bot/registry";
+import { forgetBot, pruneUnusedBotAvatars, readBotRegistry, updateBotRegistry, type BotRegistry } from "@/utils/bot/registry";
 
 const sessionPath = (home: string, file: string) => join(home, ".agent", "sessions", file);
 const defaultFile = (registry: BotRegistry) => Object.entries(registry.bots).find(([, meta]) => meta.isDefault)?.[0];
@@ -20,17 +20,21 @@ export async function ensureDefaultBot(home: string) {
     await mkdir(join(home, botStoreId(known)), { recursive: true });
     return known;
   }
-  return updateBotRegistry(home, async registry => {
-    const current = defaultFile(registry);
-    if (current && await exists(sessionPath(home, current))) {
-      await mkdir(join(home, botStoreId(current)), { recursive: true });
-      return current;
-    }
-    const { file } = await createAgentConversation(home);
-    await renameAgentSession(home, sessionPath(home, file), defaultCodaName);
-    await mkdir(join(home, botStoreId(file)), { recursive: true });
-    if (current) forgetBot(registry, current);
-    registry.bots[file] = { isDefault: true, timers: [] };
-    return file;
-  });
+  return updateBotRegistry(
+    home,
+    async registry => {
+      const current = defaultFile(registry);
+      if (current && await exists(sessionPath(home, current))) {
+        await mkdir(join(home, botStoreId(current)), { recursive: true });
+        return current;
+      }
+      const { file } = await createAgentConversation(home);
+      await renameAgentSession(home, sessionPath(home, file), defaultCodaName);
+      await mkdir(join(home, botStoreId(file)), { recursive: true });
+      if (current) forgetBot(registry, current);
+      registry.bots[file] = { isDefault: true, timers: [] };
+      return file;
+    },
+    registry => pruneUnusedBotAvatars(home, registry),
+  );
 }
