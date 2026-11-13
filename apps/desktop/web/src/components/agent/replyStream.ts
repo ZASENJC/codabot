@@ -169,7 +169,8 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
   function receive(event: AgentEvent) {
     if (event.type === "userMessage") {
       const existing = messages.value.find(message => message.entryId === event.id)
-        ?? messages.value.find(message => message.role === "user" && !message.entryId && message.content === event.content);
+        // 协作中的单独传话不经主持，服务端不会为它回 userMessage，按正文匹配时跳过。
+        ?? messages.value.find(message => message.role === "user" && !message.entryId && !message.directTo && message.content === event.content);
       if (existing) { existing.entryId = event.id; existing.error = undefined; existing.mentions = event.mentions; }
       else messages.value.push({ id: event.id, entryId: event.id, role: "user", content: event.content ?? "", attachments: event.attachments, mentions: event.mentions, at: new Date().toISOString() });
       ensureReply(event.id);

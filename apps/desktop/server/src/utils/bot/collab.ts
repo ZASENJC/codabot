@@ -79,7 +79,7 @@ const readSchema = z.strictObject({
 const messageSchema = z.strictObject({ bot: botParameter, message: z.string().trim().min(1).max(8000).describe("发给对方的完整消息：说清背景、要它做什么、需要返回什么") });
 const postSchema = z.strictObject({
   content: z.string().trim().min(1).max(1000).describe("在群里说的话：阶段成果、进展、问题或审查意见；长内容先写进 shared/ 再发路径"),
-  to: z.array(botFileSchema).min(1).max(12).optional().describe("要 @ 的成员 file，取自提示词里列出的群成员；不传时发给这次协作中所有正在运行的其他成员"),
+  to: z.array(botFileSchema).max(12).optional().describe("要 @ 的成员 file，取自提示词里列出的群成员；不传时发给这次协作中所有正在运行的其他成员；传空数组时只在群里显示、不送给其他成员（例如回复主人）"),
 });
 const waitSchema = z.strictObject({
   seconds: z.number().int().min(10).max(groupTurnLimits.maxWaitSeconds).optional().describe(`最多等多少秒，默认 ${groupTurnLimits.waitSeconds}`),

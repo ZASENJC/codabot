@@ -116,13 +116,13 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
   const localClient = u.workspace.isLocalWorkspaceRequest(req);
   try {
     if (options.directTo) {
-      if (options.attachments?.length || options.mentions?.length || options.append || options.resendFrom) throw Object.assign(new Error("单独传话只能发文字"), { status: 400 });
+      if (options.attachments?.length || options.mentions?.length || options.resendFrom) throw Object.assign(new Error("单独传话只能发文字"), { status: 400 });
       const { directTo, thinkingLevel, contextWindow, maxOutputTokens, prompt } = options;
       const { bot: group, bots } = await u.bot.findBot(cwd, botFile);
       const member = bots.find(item => item.file === directTo);
       if (!member) throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
       await u.bot.runDirectTalk({
-        home: cwd, group, member, content: prompt, modelId, signal: controller.signal,
+        home: cwd, group, member, content: prompt, modelId, signal: controller.signal, append: options.append === true,
         runMember: (relay, signal, onEvent) => u.bot.runBotTurn(cwd, directTo, relay, {
           resolveDirectory, modelId, thinkingLevel, contextWindow, maxOutputTokens, localClient, restricted, depth: 1, intent: prompt, signal,
         }, onEvent),
