@@ -306,6 +306,10 @@ export async function createBotProfile(home: string, file: string, options: BotR
         currentMembers = nextNames;
         await reloadSession?.();
       },
+      question: !options.relay ? options.question : undefined,
+      onOwnerChoice: text => {
+        if (text.trim()) intent.words.push(text);
+      },
     }),
   ];
   const memory = botMemory(bot, bots, options);

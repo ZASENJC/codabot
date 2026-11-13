@@ -79,7 +79,9 @@ function botName(tool: AgentToolCall) {
 
 function toolSummary(tool: AgentToolCall) {
   if (tool.status !== "running") return thinking;
-  if (tool.question && !tool.question.answered) return tool.question.permission ? "等你授权" : tool.question.modelChoice ? "等你选模型" : "等你回答";
+  if (tool.question && !tool.question.answered) {
+    return tool.question.permission ? "等你授权" : tool.question.modelChoice ? "等你选模型" : tool.question.botChoice ? "等你选 Coda" : "等你回答";
+  }
   if (tool.name === hostTools.bash) {
     const live = latestToolOutputLine(tool.result, 60);
     if (live) return `${toolLabel(tool.name, "running")}：${live}`;
@@ -107,6 +109,8 @@ const summary = computed(() => {
   const parts = current.parts;
   const last = parts.at(-1)!;
   if (last.type === "text" && last.content) return "";
+  const pendingQuestionPart = parts.findLast(item => item.type === "tool" && item.tool.status === "running" && item.tool.question && !item.tool.question.answered);
+  if (pendingQuestionPart?.type === "tool") return toolSummary(pendingQuestionPart.tool);
   const runningPart = parts.findLast(item => item.type === "tool" && item.tool.status === "running");
   const runningTool = runningPart?.type === "tool" ? runningPart.tool : undefined;
   // 群聊主持同时交给多位成员时，列出所有还在运行的成员。

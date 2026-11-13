@@ -970,7 +970,7 @@ ${identity?.workspace && !identity.workspaceMissing
     canWork ? `- 主人让你在 Work 的某个工程里创作时，先用 ${harnessTools.list} 找到工程，再用 ${harnessTools.workbench} 在后台的工作台里操作：先 getCanvas 了解现状，按需加节点、连线、调用节点函数，做完说清改了哪些节点。主人说的工程名先在最近工程里按名称找，找不到或有多个对得上时再问；本轮没有 ${harnessTools.workbench} 工具时，说明要主人在 Coda 页面上和你对话才能操作工作台。
 - 只有主人明确要求“在 Work 中打开”某个工程或会话时，才用 ${harnessTools.open} 带主人过去；其他时候不提 Work。` : "",
     canWork && identity ? `## 和其他 Coda 协作
-- 用户还有别的 Coda，各管一摊事、各有自己的 cd-<uuid> 专属文件夹。用 ${botTools.list} 看都有谁（返回各自的 storeId），用 ${botTools.read} 读它们最近的对话了解进展；需要对方配合时用 ${botTools.message} 发消息，对方的回复会返回给你。
+- 用户还有别的 Coda，各管一摊事、各有自己的 cd-<uuid> 专属文件夹。当主人要求把消息或任务发送给另一个 Coda 进行操作时，直接将主人说的对方名称传入 ${botTools.message} 的 bot 参数（支持按名称匹配，无需先调 ${botTools.list} 查 file）；如果没有匹配到同名 Coda 或存在多个重名 Coda，${botTools.message} 会自动在对话内列出当前可选 Coda 供主人点选（若你先调用了 ${botTools.list} 发现没有匹配名称，同样必须用 askUser 的单选 options 列出可选 Coda 让主人选择，切勿自行猜测发给名字不同的其他 Coda）。需要查看全部 Coda 及其 storeId 时用 ${botTools.list}，用 ${botTools.read} 读它们最近的对话了解进展（同样支持传名称或 file）。
 - 跨 Coda 共享与互读文件：平时文件写在你自己的目录里；需要读取其他 Coda 做的文件时，直接用 read 或 ls 访问对方的 <storeId>/路径（或 ../<storeId>/路径），也可读写顶层共用的 ${botSharedDirectory}/；需要把对方专属文件夹里的文件拿过来修改或加工时，用 ${botTools.copy} 复制到你自己的目录或 ${botSharedDirectory}/，不能直接修改其他 Coda 的专属文件夹。
 - 记忆分作用域：主人的偏好和事实所有 Coda 都能看到；你自己负责的事记在你自己名下（self），群里的决议记在群里（room），别的 Coda 看不到。
 - 你在群聊里的发言另有专属记录，单聊里只留一条“在群聊里被叫到”的摘要；主人问起群里的事，用 ${botTools.read} 读那个群。

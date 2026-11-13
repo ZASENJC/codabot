@@ -40,6 +40,7 @@ import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
 import botToolLine from "@/components/bot/botToolLine.vue";
 import permissionCard from "@/components/bot/permissionCard.vue";
 import modelChoiceCard from "@/components/bot/modelChoiceCard.vue";
+import botChoiceCard from "@/components/bot/botChoiceCard.vue";
 import { useAgentScope } from "./scope";
 
 // bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
@@ -53,7 +54,7 @@ const emit = defineEmits<{ copy: [content: string] }>();
 const scope = useAgentScope();
 const renderer = shallowRef<Component>();
 const rendererError = ref("");
-watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previous, onCleanup) => {
+watch(() => [tool.name, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped)] as const, async ([name], _previous, onCleanup) => {
   let active = true;
   onCleanup(() => { active = false; });
   renderer.value = undefined;
@@ -64,10 +65,13 @@ watch(() => [tool.name, tool.question?.callId] as const, async ([name], _previou
   if (tool.question?.permission) { renderer.value = permissionCard; return; }
   // Coda 生成媒体前先显示模型选择卡，由主人选用哪个模型。
   if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
-  if (isMobile) { renderer.value = tool.question ? questionCard : botToolLine; return; }
+  // messageBot 名称未匹配或重名时显示目标 Coda 选择卡；主人选定发送后切回协作状态行或成员消息，取消则留在卡片展示状态文字。
+  if (tool.question?.botChoice && (!tool.question.answered || tool.question.skipped)) { renderer.value = botChoiceCard; return; }
+  const hasPluginQuestion = Boolean(tool.question && !tool.question.botChoice);
+  if (isMobile) { renderer.value = hasPluginQuestion ? questionCard : botToolLine; return; }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
   if (botLineTools.has(name) || (scope.kind === "bot" && hostLineTools.has(name))) { renderer.value = botToolLine; return; }
-  if (scope.kind === "bot" && !tool.question) renderer.value = botToolLine;
+  if (scope.kind === "bot" && !hasPluginQuestion) renderer.value = botToolLine;
   try {
     const { loadToolComponent } = await import("@coda/tools-scaffold/client");
     const component = await loadToolComponent(name);
