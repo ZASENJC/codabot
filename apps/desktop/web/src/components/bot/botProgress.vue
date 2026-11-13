@@ -69,6 +69,14 @@ function findLatestStage(parts: NonNullable<AgentMessage["parts"]>) {
   return "";
 }
 
+function botName(tool: AgentToolCall) {
+  try {
+    const { bot } = JSON.parse(typeof tool.result === "string" ? tool.result : "") as { bot?: unknown };
+    if (typeof bot === "string" && bot) return bot;
+  } catch { /* 结果还不是 JSON，用通用称呼 */ }
+  return "成员";
+}
+
 function toolSummary(tool: AgentToolCall) {
   if (tool.status !== "running") return thinking;
   if (tool.question && !tool.question.answered) return tool.question.permission ? "等你授权" : tool.question.modelChoice ? "等你选模型" : "等你回答";
@@ -101,6 +109,9 @@ const summary = computed(() => {
   if (last.type === "text" && last.content) return "";
   const runningPart = parts.findLast(item => item.type === "tool" && item.tool.status === "running");
   const runningTool = runningPart?.type === "tool" ? runningPart.tool : undefined;
+  // 群聊主持同时交给多位成员时，列出所有还在运行的成员。
+  const waitingBots = parts.flatMap(item => item.type === "tool" && item.tool.name === botTools.message && item.tool.status === "running" ? [botName(item.tool)] : []);
+  if (waitingBots.length > 1) return `正在等 ${waitingBots.join("、")} 回复`;
   const stage = findLatestStage(parts);
   if (runningTool) {
     if (runningTool.question) return toolSummary(runningTool);

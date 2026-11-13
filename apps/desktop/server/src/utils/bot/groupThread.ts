@@ -81,9 +81,14 @@ export async function ensureQqThread(
   return `${qqThreadDirectory}/${botFile.replace(/\.jsonl$/, "")}/${fileName}`;
 }
 
+// （成员，群）线程会话的绝对路径，用于找到成员正在运行的群聊回合。
+export function groupThreadPath(home: string, group: string, member: string) {
+  return join(groupDirectory(home, group), member);
+}
+
 // 返回线程会话相对 sessions 目录的路径，没有时先建好会话头（与 createAgentConversation 一样先落盘，run 才能打开）。
 export async function ensureGroupThread(home: string, group: { file: string; name: string }, member: string) {
-  const path = join(groupDirectory(home, group.file), member);
+  const path = groupThreadPath(home, group.file, member);
   const exists = await stat(path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
   if (!exists) {
     await mkdir(dirname(path), { recursive: true });
