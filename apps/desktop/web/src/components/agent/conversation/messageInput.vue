@@ -52,6 +52,7 @@
         <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
         <el-button v-if="!mobileChat && (!compact || touchInput || narrowScreen)" text circle :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
         <mentionMenu v-if="scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
+        <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
         <skillMenu v-if="scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
         <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
@@ -87,9 +88,10 @@ import { mentionName, mentionParts, mentionThumbnailProps } from "../mentionText
 import attachmentList from "../attachmentList.vue";
 import { createPastedTextFile, readTextAttachment } from "../textAttachments";
 import type { AgentAttachment, AgentMessage } from "../types";
-import { useAgentScope } from "../scope";
+import { useAgentScope, type GroupMentionMember } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
+import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, rememberBotModel } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
@@ -127,9 +129,34 @@ const senderElement = ref<HTMLElement>();
 const skillMenuRef = ref<InstanceType<typeof skillMenu>>();
 const skillQuery = ref<string>();
 const mentionMenuRef = ref<InstanceType<typeof mentionMenu>>();
+const groupMentionMenuRef = ref<InstanceType<typeof groupMentionMenu>>();
+const groupMembers = computed(() => scope.groupMembers?.() ?? []);
 const mentionQuery = ref<string>();
 let mentionPosition: { node: ReturnType<xSender["getCurrentNode"]>; remove: number } | undefined;
 let insertingMentions = false;
+let suppressMentionDepth = 0;
+let suppressedMentionUntilEdit = false;
+
+async function resetWithoutMentionTrigger(
+  instance: xSender,
+  config?: Parameters<xSender["reset"]>[0],
+  afterReset?: () => void,
+) {
+  suppressMentionDepth++;
+  suppressedMentionUntilEdit = true;
+  mentionQuery.value = undefined;
+  mentionPosition = undefined;
+  try {
+    await instance.reset(config);
+    afterReset?.();
+    await instance.nextTick();
+  } finally {
+    mentionQuery.value = undefined;
+    mentionPosition = undefined;
+    suppressMentionDepth--;
+    if (suppressMentionDepth === 0) suppressedMentionUntilEdit = Boolean(getDraftContent().trim());
+  }
+}
 const senderHeight = ref(44);
 const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
@@ -176,7 +203,12 @@ watch([locked, () => props.active], ([locked, active]) => {
   else sender?.enable();
 });
 watch(() => props.active, active => {
-  if (!active) { contextMenuVisible.value = false; mobileActionsVisible.value = false; }
+  if (!active) {
+    contextMenuVisible.value = false;
+    mobileActionsVisible.value = false;
+    mentionQuery.value = undefined;
+    mentionPosition = undefined;
+  }
 }, { flush: "sync" });
 
 function handleEditorFocus(event: FocusEvent) {
@@ -187,6 +219,8 @@ function handleEditorFocus(event: FocusEvent) {
 
 function handleEditorClick() {
   if (props.active && (isMobile || touchInput.value) && !keyboardOpen.value) emit("openKeyboard");
+  if (historyIndex < 0) suppressedMentionUntilEdit = false;
+  if (scope.kind === "bot" && groupMembers.value.length) void sender?.nextTick(() => updateMentionQuery());
 }
 
 watch(keyboardOpen, open => {
@@ -208,10 +242,15 @@ function captureMentionPosition() {
 }
 
 function updateMentionQuery() {
-  if (!sender || insertingMentions || sender.chatEditor.isComposition || !sender.chatElement.richText.contains(sender.getSelection().anchorNode)) return;
+  if (!sender || insertingMentions || suppressMentionDepth > 0 || suppressedMentionUntilEdit || historyIndex >= 0 || sender.chatEditor.isComposition || !sender.chatElement.richText.contains(sender.getSelection().anchorNode)) return;
+  if (scope.kind === "bot" && !groupMembers.value.length) {
+    mentionQuery.value = undefined;
+    return;
+  }
   const current = sender.getCurrentNode();
   const before = current?.instance?.type === "Write" ? current.instance.text.slice(0, current.offset) : "";
-  mentionQuery.value = /(?:^|[^\w@])@([^\s@]*)$/.exec(before)?.[1];
+  const pattern = scope.kind === "bot" ? /(?:^|[^\w@＠])[@＠]([^\s@＠]*)$/ : /(?:^|[^\w@])@([^\s@]*)$/;
+  mentionQuery.value = pattern.exec(before)?.[1];
   if (mentionQuery.value !== undefined) captureMentionPosition();
 }
 
@@ -224,6 +263,7 @@ function handleSenderKeydown(event: KeyboardEvent) {
     return;
   }
   if (mentionMenuRef.value?.handleKeydown(event)) return;
+  if (groupMentionMenuRef.value?.handleKeydown(event)) return;
   skillMenuRef.value?.handleKeydown(event);
   if (!event.defaultPrevented) browseInputHistory(event);
 }
@@ -235,6 +275,7 @@ function handleSenderKeydown(event: KeyboardEvent) {
 let historyIndex = -1;
 function endHistoryBrowsing() {
   historyIndex = -1;
+  suppressedMentionUntilEdit = false;
 }
 function browseInputHistory(event: KeyboardEvent) {
   if (scope.kind !== "bot" || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
@@ -256,10 +297,14 @@ function browseInputHistory(event: KeyboardEvent) {
   historyIndex = next < history.length ? next : -1;
   const text = historyIndex >= 0 ? history[historyIndex]! : "";
   const instance = sender;
-  void instance.reset({ clearHistory: false, chatNode: text.split("\n").map(line => [{ type: "Write", text: line }]) }).then(() => {
-    hasDraft.value = !!text.trim();
-    if (sender === instance) instance.focus("last");
-  });
+  void resetWithoutMentionTrigger(
+    instance,
+    { clearHistory: false, chatNode: text.split("\n").map(line => [{ type: "Write", text: line }]) },
+    () => {
+      hasDraft.value = !!text.trim();
+      if (sender === instance) instance.focus("last");
+    },
+  );
 }
 
 async function insertMentions(mentions: AgentMention[]) {
@@ -286,6 +331,27 @@ async function insertMentions(mentions: AgentMention[]) {
   }
 }
 
+async function insertGroupMention(_member: GroupMentionMember, insertText: string) {
+  const instance = sender;
+  if (!instance || locked.value || !props.active) return;
+  insertingMentions = true;
+  try {
+    if (mentionPosition?.node.instance.$el.isConnected) mentionPosition.node.instance.focus(mentionPosition.node.offset);
+    else instance.focus("last");
+    if (mentionPosition?.remove) await instance.backspace(-mentionPosition.remove);
+    if (sender === instance && props.active) {
+      await instance.setText(insertText);
+      hasDraft.value = !!getDraftContent().trim();
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "添加提及失败");
+  } finally {
+    mentionQuery.value = undefined;
+    mentionPosition = undefined;
+    insertingMentions = false;
+  }
+}
+
 async function removeDraftMention(id: string) {
   if (!locked.value) await sender?.removeMention([id]);
 }
@@ -300,32 +366,38 @@ async function selectSkill(name: string) {
   if (first?.type !== "Write") model[0]!.unshift({ type: "Write", text: `/skill:${name} ` });
   skillQuery.value = undefined;
   mentionMenuRef.value?.closeMenu();
-  await instance.reset({ clearHistory: false, chatNode: model });
-  if (sender === instance) instance.focus("last");
+  await resetWithoutMentionTrigger(instance, { clearHistory: false, chatNode: model }, () => {
+    if (sender === instance) instance.focus("last");
+  });
 }
 
 async function fillPrompt(prompt: string, attachments?: AgentAttachment[]) {
   const instance = sender;
   if (!instance || locked.value) return;
+  historyIndex = -1;
   draftMentions.value = [];
   if (attachments) draftAttachments.value = [...attachments];
-  await instance.reset({ clearHistory: false, chatNode: [[{ type: "Write", text: prompt }]] });
-  hasDraft.value = !!prompt.trim();
-  if (sender === instance) instance.focus("last");
+  await resetWithoutMentionTrigger(instance, { clearHistory: false, chatNode: [[{ type: "Write", text: prompt }]] }, () => {
+    hasDraft.value = !!prompt.trim();
+    if (sender === instance) instance.focus("last");
+  });
 }
 
 async function editMessage(item: AgentMessage) {
   const instance = sender;
   if (!instance || locked.value || props.remoteRunning || item.role !== "user") return;
+  historyIndex = -1;
   if (!editingId.value) editDraft = { model: instance.getModel(), mentions: [...draftMentions.value], attachments: [...draftAttachments.value] };
   editingId.value = item.id;
   draftMentions.value = [...item.mentions ?? []];
   draftAttachments.value = [...item.attachments ?? []];
   mentionMenuRef.value?.closeMenu();
+  groupMentionMenuRef.value?.closeMenu();
   const model: AnyTagProps[][] = item.content.split("\n").map(line => mentionParts(line, item.mentions).map(part => part.mention
     ? { type: "Mention", id: part.mention.id, name: mentionName(part.mention) } : { type: "Write", text: part.text }));
-  await instance.reset({ chatNode: model });
-  if (sender === instance) instance.focus("last");
+  await resetWithoutMentionTrigger(instance, { chatNode: model }, () => {
+    if (sender === instance) instance.focus("last");
+  });
 }
 
 async function restoreEditingDraft() {
@@ -334,7 +406,7 @@ async function restoreEditingDraft() {
   editingId.value = undefined;
   draftMentions.value = draft?.mentions ?? [];
   draftAttachments.value = draft?.attachments ?? [];
-  await sender?.reset({ chatNode: draft?.model });
+  if (sender) await resetWithoutMentionTrigger(sender, { chatNode: draft?.model });
 }
 
 async function cancelEdit() {
@@ -487,6 +559,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   if (!props.active || locked.value) instance.disable();
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => emit("submit"));
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_CHANGE, () => {
+    if (suppressMentionDepth === 0 && !insertingMentions) endHistoryBrowsing();
     skillQuery.value = /^\/([^\s/]*)$/.exec(instance.getText())?.[1];
     hasDraft.value = !!getDraftContent().trim();
     const targets: typeof draftMentionTargets.value = [];
@@ -541,7 +614,15 @@ watch(senderElement, (element, _previous, onCleanup) => {
   window.addEventListener("dragend", resetAttachmentDrag, true);
   window.addEventListener("drop", resetAttachmentDrag, true);
   window.addEventListener("blur", resetAttachmentDrag);
-  const updateCursor = (event: Event) => { if (!(event instanceof KeyboardEvent) || event.key !== "Escape") updateMentionQuery(); };
+  const updateCursor = (event: Event) => {
+    if (event instanceof KeyboardEvent) {
+      if (event.key === "Escape") return;
+      if (historyIndex < 0 && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+        suppressedMentionUntilEdit = false;
+      }
+    }
+    updateMentionQuery();
+  };
   editor.addEventListener("keyup", updateCursor);
   editor.addEventListener("compositionend", updateCursor);
   onCleanup(() => {
@@ -576,7 +657,7 @@ async function clearDraft() {
   historyIndex = -1;
   draftAttachments.value = [];
   draftMentions.value = [];
-  await sender?.reset();
+  if (sender) await resetWithoutMentionTrigger(sender);
   hasDraft.value = false;
 }
 

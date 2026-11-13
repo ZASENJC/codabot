@@ -69,14 +69,18 @@ export function findBot(file: string) {
   return bots.value.find(bot => bot.file === file);
 }
 
-// 按 file、storeId 或唯一精确名称查找 Coda（singleOnly 为 true 时仅匹配单个 Coda，排除群聊）。
+// 按 file、storeId（含 @名称(cd-...) 内嵌格式）或唯一精确名称查找 Coda（singleOnly 为 true 时仅匹配单个 Coda，排除群聊）。
 export function findBotByRef(rawRef: string, options?: { singleOnly?: boolean }) {
   const trimmed = rawRef.trim();
   if (!trimmed) return undefined;
   const singleOnly = options?.singleOnly === true;
-  const byId = findBot(trimmed) ?? bots.value.find(item => item.storeId.toLowerCase() === trimmed.toLowerCase());
+  const clean = trimmed.replace(/^[(@＠\s]+|[)）\s]+$/g, "").trim();
+  const embeddedStoreId = /(?:^|[^\w-])(cd-[0-9a-f-]{8,})(?=$|[^\w-])/i.exec(trimmed)?.[1]?.toLowerCase();
+  const byId = findBot(trimmed)
+    ?? findBot(clean)
+    ?? bots.value.find(item => item.storeId.toLowerCase() === clean.toLowerCase() || (embeddedStoreId !== undefined && item.storeId.toLowerCase() === embeddedStoreId));
   if (byId) return singleOnly && byId.members ? undefined : byId;
-  const cleanName = trimmed.replace(/^@+/, "").trim().toLowerCase();
+  const cleanName = trimmed.replace(/^[@＠]+/, "").trim().toLowerCase();
   const exact = bots.value.filter(item => (!singleOnly || !item.members) && item.name.trim().toLowerCase() === cleanName);
   return exact.length === 1 ? exact[0] : undefined;
 }

@@ -87,6 +87,10 @@ provide(agentScopeKey, {
   workspace: () => bot.workspace,
   storeId: () => bot.storeId,
   group: () => Boolean(bot.members),
+  groupMembers: () => (bot.members ?? []).flatMap(memberFile => {
+    const item = findBot(memberFile);
+    return item && !item.members ? [{ file: item.file, name: item.name, storeId: item.storeId }] : [];
+  }),
   command: prompt => parentScope.command?.(prompt) ?? false,
 });
 const scope = parentScope;
