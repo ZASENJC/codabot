@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { mkdir, readFile, realpath, stat } from "@coda/file";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { QuestionContext } from "@coda/tools-scaffold/runtime";
+import type { BotChoiceOption } from "@coda/contracts/agent/toolCalls";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import {
   allBotAvatarIds,
@@ -68,19 +70,22 @@ export type BotCollabOptions = {
   onWorkspaceChange?(workspace: string | undefined): Promise<void>;
   // 更新当前群聊主持的成员列表后刷新本轮会话的系统提示词。
   onMembersChange?(memberNames: string[]): Promise<void>;
+  // 主人在场时的提问通道（用于 messageBot 名称未匹配或重名时弹出 Coda 列表供主人选择）。
+  question?: QuestionContext;
+  onOwnerChoice?(text: string): void;
 };
 
 const maxDepth = 3;
-const botParameter = botFileSchema.describe("目标 Coda 的 file，取自 listBots");
+const botTargetParameter = z.string().trim().min(1).max(128).describe("目标 Coda 的名称（优先按主人说的名称匹配）或 file");
 // 默认 Coda 能读到所有其他 Coda 的对话，读取的深度也更大，其他 Coda 只看最近的进展。
 // total 是单次返回的总字数：读到的内容会留在会话历史里，之后每轮都要带上，所以按页取，需要更早的再翻。
 const readLimits = { default: { messages: 200, length: 4000, total: 30000 }, other: { messages: 50, length: 2000, total: 12000 } };
 const readSchema = z.strictObject({
-  bot: botParameter,
-  limit: z.number().int().min(1).max(200).optional().describe("读取最近多少条消息，默认 20；最多 50，默认 Coda 最多 200。单次总字数有上限，超出时少返回几条"),
+  bot: botTargetParameter,
+  limit: z.number().int().min(1).max(200).optional().describe("读取最近多少条消息，默认 20；最多 50，默认 Coda 最多 200。单次总字数有上限，超出时少返回一条"),
   before: z.number().int().min(0).optional().describe("翻页：只读这个序号之前的消息，取上次返回的 before；不传时从最新一条往前读"),
 });
-const messageSchema = z.strictObject({ bot: botParameter, message: z.string().trim().min(1).max(8000).describe("发给对方的完整消息：说清背景、要它做什么、需要返回什么") });
+const messageSchema = z.strictObject({ bot: botTargetParameter, message: z.string().trim().min(1).max(8000).describe("发给对方的完整消息：说清背景、要它做什么、需要返回什么") });
 const postSchema = z.strictObject({
   content: z.string().trim().min(1).max(1000).describe("在群里说的话：阶段成果、进展、问题或审查意见；长内容先写进 shared/ 再发路径"),
   to: z.array(botFileSchema).max(12).optional().describe("要 @ 的成员 file，取自提示词里列出的群成员；不传时发给这次协作中所有正在运行的其他成员；传空数组时只在群里显示、不送给其他成员（例如回复主人）"),
@@ -373,10 +378,105 @@ function chatItems(message: Awaited<ReturnType<typeof getAgentSession>>["message
   return [...replies, ...(message.content ? [{ role: message.role, from, at: message.at, content: message.content }] : [])];
 }
 
-async function findBot(options: BotCollabOptions, file: string) {
-  const bot = (await listBots(options.home)).find(item => item.file === file);
-  if (!bot) throw new Error("找不到这个 Coda，请先用 listBots 确认");
-  return bot;
+function normalizeBotLookupName(raw: string): string {
+  return raw.trim().replace(/^@+/, "").trim().toLowerCase();
+}
+
+function buildBotChoiceOptions(candidates: readonly BotSummary[], cleanQuery: string): BotChoiceOption[] {
+  const rank = (item: BotSummary) => {
+    const lower = item.name.trim().toLowerCase();
+    if (!cleanQuery) return 2;
+    if (lower === cleanQuery) return 0;
+    if (lower.includes(cleanQuery) || (cleanQuery.length >= 2 && cleanQuery.includes(lower))) return 1;
+    return 2;
+  };
+  const sorted = [...candidates].sort((left, right) => rank(left) - rank(right) || left.file.localeCompare(right.file));
+  const nameCounts = new Map<string, number>();
+  for (const item of sorted) {
+    nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1);
+  }
+  const usedLabels = new Set<string>();
+  return sorted.map(item => {
+    let label = (nameCounts.get(item.name) ?? 0) > 1 ? `${item.name}（${item.storeId}）` : item.name;
+    if (usedLabels.has(label)) label = `${item.name}（${item.file}）`;
+    usedLabels.add(label);
+    return { label, file: item.file, name: item.name };
+  });
+}
+
+async function findBot(options: BotCollabOptions, rawRef: string) {
+  const all = await listBots(options.home);
+  const trimmed = rawRef.trim();
+  const byId = all.find(item => item.file === trimmed || item.storeId.toLowerCase() === trimmed.toLowerCase());
+  if (byId) return byId;
+  const cleanName = normalizeBotLookupName(trimmed);
+  const byName = all.filter(item => item.name.trim().toLowerCase() === cleanName);
+  if (byName.length === 1) return byName[0]!;
+  if (byName.length > 1) {
+    throw new Error(`存在多个名为「${trimmed}」的 Coda，请用 listBots 确认具体 file（${byName.map(item => item.file).join("、")}）`);
+  }
+  throw new Error(`找不到名为「${trimmed}」的 Coda；当前已有的 Coda：${all.filter(item => item.file !== options.self.file).map(item => item.name).join("、") || "无"}`);
+}
+
+async function resolveMessageTargetBot(
+  options: BotCollabOptions,
+  toolCallId: string,
+  rawRef: string,
+  message: string,
+  signal?: AbortSignal,
+): Promise<{ bot: BotSummary; note?: string }> {
+  const all = await listBots(options.home);
+  const { self } = options;
+  const trimmed = rawRef.trim();
+  const cleanName = normalizeBotLookupName(trimmed);
+  const memberSet = self.members ? new Set(self.members) : undefined;
+  const candidates = all.filter(item => item.file !== self.file && !item.members && (!memberSet || memberSet.has(item.file)));
+  if (!candidates.length) {
+    throw new Error(self.members ? "当前群聊没有可用的成员，请先在群聊详情里新增成员" : "当前没有其他可用的 Coda，请先新建一个 Coda");
+  }
+  if (trimmed === self.file || trimmed.toLowerCase() === self.storeId.toLowerCase()) {
+    throw new Error("不能给自己发消息");
+  }
+  const byId = candidates.find(item => item.file === trimmed || item.storeId.toLowerCase() === trimmed.toLowerCase());
+  if (byId) return { bot: byId };
+  const otherIdMatch = all.find(item => item.file === trimmed || item.storeId.toLowerCase() === trimmed.toLowerCase());
+  if (otherIdMatch) {
+    if (otherIdMatch.members) throw new Error("不能给群聊发消息，请直接发给具体的单个 Coda");
+    if (self.members && !self.members.includes(otherIdMatch.file)) throw new Error("只能交给本群里的成员");
+  }
+  const exactByName = candidates.filter(item => item.name.trim().toLowerCase() === cleanName);
+  if (exactByName.length === 1) return { bot: exactByName[0]! };
+  if (!exactByName.length && !self.members && self.name.trim().toLowerCase() === cleanName) {
+    throw new Error("不能给自己发消息");
+  }
+  const choiceOptions = buildBotChoiceOptions(candidates, cleanName);
+  if (!options.question) {
+    const reason = exactByName.length > 1 ? `存在多个名为「${trimmed}」的 Coda` : `未找到名为「${trimmed}」的 Coda`;
+    throw new Error(`${reason}。当前可选的 Coda：${choiceOptions.map(item => item.label).join("、")}；请在回复中列出这些名称让主人选择。`);
+  }
+  const promptText = exactByName.length > 1
+    ? `存在多个名为「${trimmed}」的 Coda，请选择要发给哪位：`
+    : `未找到名为「${trimmed}」的 Coda，请选择要发给哪位 Coda：`;
+  const answer = await options.question.ask(toolCallId, {
+    title: "选择目标 Coda",
+    question: promptText,
+    options: choiceOptions.map(item => item.label),
+    botChoice: choiceOptions,
+    toolArgs: { bot: trimmed, message },
+  }, signal);
+  const picked = answer.skipped ? undefined : choiceOptions.find(item => item.label === answer.answer);
+  if (!picked) {
+    throw new Error("主人取消了选择目标 Coda。请先询问主人想发给谁或如何处理，不要自行猜测发给其他 Coda。");
+  }
+  const freshAll = await listBots(options.home);
+  const freshBot = freshAll.find(item => item.file === picked.file && !item.members);
+  if (!freshBot) throw new Error("所选的 Coda 已不存在，请刷新后重试");
+  if (self.members && !self.members.includes(freshBot.file)) throw new Error("只能交给本群里的成员");
+  options.onOwnerChoice?.(`主人在列表中选择将消息发给 Coda「${freshBot.name}」（file: ${freshBot.file}）`);
+  return {
+    bot: freshBot,
+    note: `主人在列表中选择了发给「${freshBot.name}」（file: ${freshBot.file}），后续继续找它配合时可直接传此名称或 file`,
+  };
 }
 
 // 群聊协作回合里的成员工具：在群里发言并实时送达协作中的成员，等其他成员发来的消息。
@@ -515,26 +615,25 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
       name: botTools.message,
       label: "发消息给 Coda",
       description: self.members
-        ? "把主人的消息或任务交给群里的某个成员，等它回复后返回回复正文；回复会直接显示在群里。同一步里多次调用时各成员同时运行，可在群里互相发消息。"
-        : "给另一个 Coda 发消息请它配合，等它回复后返回回复正文。对方会把这条消息记在自己的对话里。",
-      promptSnippet: "请另一个 Coda 配合并取回它的回复。",
+        ? "把主人的消息或任务交给群里的某个成员（bot 可传成员名称或 file；名称未匹配时会自动弹出成员列表供主人选择），等它回复后返回回复正文；回复会直接显示在群里。同一步里多次调用时各成员同时运行，可在群里互相发消息。"
+        : "给另一个 Coda 发消息请它配合（bot 可直接传主人说的 Coda 名称或 file；若名称未匹配或重名，会自动在对话内列出所有可选 Coda 让主人选择），等它回复后返回回复正文。对方会把这条消息记在自己的对话里。",
+      promptSnippet: "按名称或 file 请另一个 Coda 配合并取回回复（未匹配时自动列出可选 Coda 供主人选择）。",
       parameters: parameters(messageSchema),
       // 群聊主持同一步交给多位成员时同时运行；单聊里互发消息仍逐个进行。
       executionMode: self.members ? "parallel" : "sequential",
-      async execute(_id, params, signal, onUpdate) {
+      async execute(id, params, signal, onUpdate) {
         const args = messageSchema.parse(params);
-        if (args.bot === self.file) throw new Error("不能给自己发消息");
         if (options.depth >= maxDepth) throw new Error("协作链已经转了太多手，请直接回复或让主人决定");
-        const bot = await findBot(options, args.bot);
-        if (bot.members) throw new Error("不能给群聊发消息，请直接发给具体的 Coda");
-        if (self.members && !self.members.includes(bot.file)) throw new Error("只能交给群里的成员");
+        const { bot, note } = await resolveMessageTargetBot(options, id, args.bot, args.message, signal);
         const group = Boolean(self.members);
         // ACT: 登记在查到成员后进行；同一批交出的成员都在首次调用模型前登记完，足以让 waitGroup 判断谁还在协作。
         const leave = group
           ? joinGroupRun(options.home, self.file, bot, (speaker, content) => options.onGroupMemberStatus?.(speaker, content, new Date().toISOString()))
           : undefined;
         try {
-          return await relayToBot(bot, group, args.message, signal, onUpdate);
+          const outcome = await relayToBot(bot, group, args.message, signal, onUpdate);
+          if (!note) return outcome;
+          return result({ ...outcome.details, note });
         } finally {
           leave?.();
         }
@@ -551,8 +650,15 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
       async execute(_id, params) {
         const args = copySchema.parse(params);
         const all = await listBots(options.home);
-        const sourceBot = all.find(item => item.file === args.fromBot || item.storeId.toLowerCase() === args.fromBot.toLowerCase());
-        if (!sourceBot) throw new Error("找不到源 Coda，请先用 listBots 确认 file 或 storeId");
+        const rawFrom = args.fromBot.trim();
+        const cleanFromName = normalizeBotLookupName(rawFrom);
+        const byId = all.find(item => item.file === rawFrom || item.storeId.toLowerCase() === rawFrom.toLowerCase());
+        const byName = byId ? [] : all.filter(item => !item.members && item.name.trim().toLowerCase() === cleanFromName);
+        if (byName.length > 1) {
+          throw new Error(`存在多个名为「${rawFrom}」的源 Coda，请先用 listBots 确认 file 或 storeId`);
+        }
+        const sourceBot = byId ?? byName[0];
+        if (!sourceBot) throw new Error("找不到源 Coda，请先用 listBots 确认名称、file 或 storeId");
         if (sourceBot.file === self.file) throw new Error("不能从自己的文件夹复制，请直接操作当前文件夹");
         const sourceDefaultRoot = join(options.home, sourceBot.storeId);
         let sourceRoot = sourceDefaultRoot;

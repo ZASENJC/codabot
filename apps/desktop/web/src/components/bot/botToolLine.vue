@@ -44,7 +44,7 @@ import { useAgentScope } from "@/components/agent/scope";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import { fileDataset, openDialogFile, resolveDialogFile } from "@/lib/codaFiles";
 import botAvatar from "./botAvatar.vue";
-import { bots, findBot } from "./botState";
+import { findBotByRef } from "./botState";
 import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
 
 const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
@@ -93,14 +93,19 @@ const targetBot = computed(() => {
   if (tool.name !== botTools.message && tool.name !== botTools.read && tool.name !== botTools.copy) return undefined;
   const ref = text(details.value.file) ?? text(args.value.bot) ?? text(details.value.storeId) ?? text(args.value.fromBot);
   if (!ref) return undefined;
-  return findBot(ref) ?? bots.value.find(item => item.storeId.toLowerCase() === ref.toLowerCase());
+  return findBotByRef(ref, { singleOnly: tool.name === botTools.message || tool.name === botTools.copy });
 });
+function readableBotFallback(ref: string): string {
+  const trimmed = ref.trim().replace(/^@+/, "").trim();
+  if (!trimmed || /\.jsonl$/i.test(trimmed) || /^cd-[0-9a-f-]{8,}$/i.test(trimmed)) return "Coda";
+  return trimmed;
+}
 const target = computed(() => {
   if (tool.name !== botTools.message && tool.name !== botTools.read && tool.name !== botTools.copy) return undefined;
   const ref = text(details.value.file) ?? text(args.value.bot) ?? text(details.value.storeId) ?? text(args.value.fromBot);
   if (!ref) return undefined;
   const matched = targetBot.value;
-  return { file: matched?.file ?? ref, name: text(details.value.bot) ?? text(details.value.fromBot) ?? text(details.value.name) ?? matched?.name ?? "Coda" };
+  return { file: matched?.file ?? ref, name: text(details.value.bot) ?? text(details.value.fromBot) ?? text(details.value.name) ?? matched?.name ?? readableBotFallback(ref) };
 });
 const inGroupScope = computed(() => tool.name === botTools.message && (details.value.group === true || scope.group?.() === true));
 const hiddenGroupMessage = computed(() => inGroupScope.value && (tool.status === "running" || (!failed.value && !reply.value)));

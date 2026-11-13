@@ -113,7 +113,7 @@ export function trackAgentEvent(cwd: string, file: string | undefined, event: Ag
   const active = getActiveAgentSession(resolve(cwd, ".agent/sessions", file));
   const tool = active?.tools.get(event.toolCallId);
   if (tool) tool.question = {
-    callId: event.callId, title: event.title, question: event.question, options: event.options, multiple: event.multiple, defaultValue: event.defaultValue, fields: event.fields, permission: event.permission, modelChoice: event.modelChoice,
+    callId: event.callId, title: event.title, question: event.question, options: event.options, multiple: event.multiple, defaultValue: event.defaultValue, fields: event.fields, permission: event.permission, modelChoice: event.modelChoice, botChoice: event.botChoice, toolArgs: event.toolArgs,
   };
 }
 
@@ -464,10 +464,14 @@ export async function getAgentSession(cwd: string, path: string) {
               if (part.type === "thinking") return { id, type: "thinking" as const, content: part.thinking, collapsed: true };
               if (part.type === "toolCall") {
                 const result = toolResults.get(part.id);
+                const liveTool = active?.tools.get(part.id);
+                const resolvedLiveTool = liveTool?.question && !isQuestionPending(liveTool.question.callId)
+                  ? { ...liveTool, question: { ...liveTool.question, answered: true } }
+                  : liveTool;
                 return {
                   id,
                   type: "tool" as const,
-                  tool: active?.tools.get(part.id) ?? {
+                  tool: resolvedLiveTool ?? {
                     id: part.id,
                     name: part.name,
                     args: part.arguments,

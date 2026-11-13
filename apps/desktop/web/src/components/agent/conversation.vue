@@ -83,7 +83,7 @@ import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 import botProgress from "@/components/bot/botProgress.vue";
-import { bots, findBot, loadBots, setLiveBotActivity } from "@/components/bot/botState";
+import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
 
@@ -200,7 +200,8 @@ function samePart(left: AgentMessagePart, right: AgentMessagePart) {
     && left.tool.result === right.tool.result
     && JSON.stringify(left.tool.args) === JSON.stringify(right.tool.args)
     && left.tool.question?.callId === right.tool.question?.callId
-    && left.tool.question?.answered === right.tool.question?.answered;
+    && left.tool.question?.answered === right.tool.question?.answered
+    && left.tool.question?.skipped === right.tool.question?.skipped;
 }
 
 function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage {
@@ -212,7 +213,14 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
       return { ...part, id: old.id, collapsed: old.collapsed ?? part.collapsed, duration: part.duration ?? old.duration };
     }
     if (part.type === "tool" && old.type === "tool") {
-      const question = part.tool.question ?? (part.tool.status === "running" ? old.tool.question : undefined);
+      const rawQuestion = part.tool.question ?? (part.tool.status === "running" || old.tool.question?.skipped ? old.tool.question : undefined);
+      const question = rawQuestion && old.tool.question?.callId === rawQuestion.callId && (old.tool.question.answered || old.tool.question.skipped)
+        ? {
+          ...rawQuestion,
+          ...(old.tool.question.answered ? { answered: true } : {}),
+          ...(old.tool.question.skipped ? { skipped: true } : {}),
+        }
+        : rawQuestion;
       return { ...part, id: old.id, collapsed: old.collapsed ?? part.collapsed, tool: { ...part.tool, question } };
     }
     return { ...part, id: old.id };
@@ -707,16 +715,6 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
   return task;
 }
 
-function resolveLiveTargetBot(rawRef: string) {
-  const trimmed = rawRef.trim();
-  if (!trimmed) return undefined;
-  const byId = findBot(trimmed) ?? bots.value.find(item => !item.members && item.storeId.toLowerCase() === trimmed.toLowerCase());
-  if (byId && !byId.members) return byId;
-  const cleanName = trimmed.replace(/^@+/, "").trim().toLowerCase();
-  const exact = bots.value.filter(item => !item.members && item.name.trim().toLowerCase() === cleanName);
-  return exact.length === 1 ? exact[0] : undefined;
-}
-
 const liveBotTargets = computed(() => {
   const sessionBot = props.sessionFile ? findBot(props.sessionFile) : undefined;
   const sessionRunning = busy.value || (remoteRunning.value && (props.active || Boolean(sessionBot?.running)));
@@ -727,6 +725,7 @@ const liveBotTargets = computed(() => {
   const entries = new Map<string, string>();
   for (const part of activeReply?.parts ?? []) {
     if (part.type !== "tool" || part.tool.name !== botTools.message || part.tool.status !== "running") continue;
+    if (part.tool.question && !part.tool.question.answered) continue;
     let details: { file?: unknown; status?: unknown; progress?: unknown } | undefined;
     if (typeof part.tool.result === "string" && part.tool.result) {
       try {
@@ -736,7 +735,7 @@ const liveBotTargets = computed(() => {
     }
     const args = (part.tool.args && typeof part.tool.args === "object" ? part.tool.args : {}) as { bot?: unknown };
     const rawRef = (typeof details?.file === "string" && details.file) || (typeof args.bot === "string" && args.bot) || "";
-    const target = resolveLiveTargetBot(rawRef);
+    const target = findBotByRef(rawRef, { singleOnly: true });
     if (!target || target.file === props.sessionFile) continue;
     if (scope.group?.() && !sessionBot?.members?.includes(target.file)) continue;
     const statusAction = typeof details?.status === "string" && details.status ? toolLabel(details.status, "running") : "";

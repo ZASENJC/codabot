@@ -171,7 +171,7 @@ import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
 import botAvatar from "@/components/bot/botAvatar.vue";
-import { bots, findBot, formatBotTime } from "@/components/bot/botState";
+import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
 
@@ -296,20 +296,22 @@ function isHiddenGroupMessageTool(tool: AgentToolCall): boolean {
 
 function isGroupMemberReplyTool(tool: AgentToolCall): boolean {
   if (tool.name !== botTools.message || isHiddenGroupMessageTool(tool)) return false;
+  if (tool.question && (!tool.question.answered || tool.question.skipped)) return false;
   const details = parseMessageToolDetails(tool);
   const args = (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown };
   const ref = [details?.file, args.bot, details?.storeId, args.fromBot].find(
     (val): val is string => typeof val === "string" && val.length > 0,
   );
   if (!ref) return false;
-  const matched = findBot(ref) ?? bots.value.find(item => item.storeId.toLowerCase() === ref.toLowerCase());
-  return details?.group === true || (scope.group?.() === true && Boolean(matched && !matched.members));
+  const matched = findBotByRef(ref, { singleOnly: true });
+  return details?.group === true || (scope.group?.() === true && Boolean(matched));
 }
 
 function isCenteredNoticePart(part: AgentMessagePart): boolean {
   if (scope.kind !== "bot" || part.type !== "tool") return false;
   const { tool } = part;
-  if (tool.name === "subAgent" || isBrowserTool(tool) || tool.question) return false;
+  const hasCardQuestion = Boolean(tool.question && !(tool.question.botChoice && tool.question.answered && !tool.question.skipped));
+  if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion) return false;
   if (!isMobile && (tool.name === harnessTools.open || customCardTools.value.has(tool.name))) return false;
   if (isGroupMemberReplyTool(tool)) return false;
   return true;

@@ -14,6 +14,12 @@ export interface QuestionField {
   defaultValue?: string | number | boolean | string[];
 }
 
+export interface BotChoiceOption {
+  label: string;
+  file: string;
+  name: string;
+}
+
 export interface QuestionRequest {
   title: string;
   question: string;
@@ -27,6 +33,8 @@ export interface QuestionRequest {
   permission?: boolean;
   // 宿主发起的模型选择（如 Coda 生成媒体前），页面显示为模型选择卡，options 为模型名称，第一项是 Agent 原本选的；插件提问不设置。
   modelChoice?: boolean;
+  // 宿主发起的目标 Coda 选择（如 messageBot 名称未匹配或重名时），页面显示为带头像的 Coda 选择卡；插件提问不设置。
+  botChoice?: BotChoiceOption[];
 }
 
 export interface QuestionAnswer {

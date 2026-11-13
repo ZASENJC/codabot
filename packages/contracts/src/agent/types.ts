@@ -1,8 +1,8 @@
 import type { CanvasToolCall, QuestionRequest, ToolCall } from "./toolCalls";
 import type { ThinkingLevel } from "../modelReasoning";
 
-// answered：页面已提交回答（如授权后工具仍在执行），只在页面本地标记，不来自服务端。
-export type AgentToolCall = ToolCall & { question?: QuestionRequest & { callId: string; answered?: boolean } };
+// answered：提问已提交回答或已结束等待（如选人/授权后工具仍在执行）；skipped：页面本次取消了选择。
+export type AgentToolCall = ToolCall & { question?: QuestionRequest & { callId: string; answered?: boolean; skipped?: boolean } };
 
 export type AgentMention = {
   id: string;
