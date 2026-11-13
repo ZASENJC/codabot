@@ -76,6 +76,17 @@ export function getActiveAgentSession(path: string) {
   return activeSessions.get(sessionKey(path));
 }
 
+// 判断指定单个 Coda 是否有正在运行的群聊专属线程（sessions/groups/<group>/<memberFile>），涵盖主持交接与单独 @ 传话。
+export function hasActiveGroupThreadSession(home: string, memberFile: string): boolean {
+  const groupsRoot = sessionKey(resolve(home, ".agent", "sessions", "groups"));
+  const targetFile = basename(sessionKey(memberFile));
+  for (const [key, active] of activeSessions) {
+    if (active.ending || active.restricted) continue;
+    if (basename(key) === targetFile && dirname(dirname(key)) === groupsRoot) return true;
+  }
+  return false;
+}
+
 export function hasPendingAgentQuestion(active: ActiveAgentSession, visited = new Set<ActiveAgentSession>()): boolean {
   if (visited.has(active)) return false;
   visited.add(active);

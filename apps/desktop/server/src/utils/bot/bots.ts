@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { readFile, readdir, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { botStoreId, defaultCodaIntro, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
-import { getActiveAgentSession, getToolResultText } from "@/agent";
+import { getActiveAgentSession, getToolResultText, hasActiveGroupThreadSession } from "@/agent";
+import { isMemberInGroupRun } from "@/utils/bot/groupBus";
 import { botFileSchema, readBotRegistry, type BotIntro, type BotPlugins, type BotTimer } from "@/utils/bot/registry";
 
 export type BotSummary = {
@@ -70,8 +71,9 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     const preset = getBotPreset(meta?.preset);
     const active = getActiveAgentSession(path);
     const activeName = active?.history.getSessionName()?.trim();
+    const runningInGroup = !meta?.members && (isMemberInGroupRun(home, file) || hasActiveGroupThreadSession(home, file));
     bots.push({
-      file, storeId: botStoreId(file), name: activeName || summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(active),
+      file, storeId: botStoreId(file), name: activeName || summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(active) || runningInGroup,
       intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.members ? undefined : (meta?.avatar ?? preset?.avatar ?? (meta?.isDefault ? "codaAvatar" : undefined)), preset: preset?.id, persona: meta?.members || preset ? undefined : (meta?.persona ?? (meta?.isDefault ? defaultCodaPersona : undefined)), plugins: meta?.members ? undefined : meta?.plugins, workspace: meta?.members ? undefined : meta?.workspace,
     });
   }

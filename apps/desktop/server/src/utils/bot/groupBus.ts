@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { appOwner, formatGroupPost } from "@coda/bot";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
 import { groupThreadPath } from "@/utils/bot/groupThread";
@@ -27,6 +28,15 @@ const inboxRetryMs = 500;
 type Room = { home: string; group: string; slots: Map<string, Slot>; publish: (speaker: GroupMember, content: string) => void };
 
 const rooms = new Map<string, Room>();
+const homePathKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+
+export function isMemberInGroupRun(home: string, member: string): boolean {
+  const targetHome = homePathKey(home);
+  for (const room of rooms.values()) {
+    if (homePathKey(room.home) === targetHome && room.slots.has(member)) return true;
+  }
+  return false;
+}
 
 function slotOf(group: string, member: string) {
   const room = rooms.get(group);
