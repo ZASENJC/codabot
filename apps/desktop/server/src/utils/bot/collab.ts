@@ -54,7 +54,7 @@ export type BotCollabOptions = {
   depth: number;
   // 让另一个 bot 回复一条转达消息，等它本轮完成后返回回复正文。
   runBot(file: string, relay: AgentRelay, signal: AbortSignal | undefined, onEvent: (event: AgentEvent) => void): Promise<{ text: string }>;
-  // 群聊成员的状态回复（回合超过 1 分钟未完成时）与协作中的群内发言，按成员消息发入群聊主会话。
+  // 群聊成员的状态回复（回合超过 2 分钟未完成时低频发送）与协作中的群内发言，按成员消息发入群聊主会话。
   onGroupMemberStatus?(member: GroupMember, content: string, at: string): void;
   // 主持交来的群聊协作回合：所在的群与群里的其他成员，提供群内发言与等待工具。
   groupRun?: { file: string; members: GroupMember[] };
