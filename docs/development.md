@@ -304,7 +304,7 @@ bun run package:desktop
 
 在仓库根目录的 PowerShell 中运行 `. .\apps\desktop\shell\scripts\windowsServiceOrigins.ps1`，再执行打包命令，即可使用本分支的官方账号、网关和工作台地址。
 
-本地 Windows 定制包默认安装到 `E:\Apps\CodaBot`，安装时仍可选择其他目录；已有安装记录可能优先带出原目录。Windows 桌面助手工作区默认位于安装目录的 `data/coda/`，可通过 `CODA_BOT_HOME` 指定其他位置。该设置不迁移原 `~/Coda` 工作区；设置、插件和 WebView2 状态继续遵循安装目录的数据布局。构建时将 `TEMP`、`TMP`、`BUN_INSTALL_CACHE_DIR`、`HUTCH_HOME` 和 `CARGO_HOME` 指向 E 盘即可将这些工具的缓存与临时文件保存在 E 盘。Windows 系统组件、注册表和系统快捷方式仍由操作系统管理。
+Windows 安装包默认安装到 `%LOCALAPPDATA%\Programs\CodaBot`，安装时仍可选择其他目录；已有安装记录优先带出原目录。Windows 桌面助手工作区默认位于安装目录的 `data/coda/`，可通过 `CODA_BOT_HOME` 指定其他位置。该设置不迁移原 `~/Coda` 工作区；设置、插件和 WebView2 状态继续遵循安装目录的数据布局。构建时将 `TEMP`、`TMP`、`BUN_INSTALL_CACHE_DIR`、`HUTCH_HOME` 和 `CARGO_HOME` 指向非系统盘即可将这些工具的缓存与临时文件保存在对应磁盘。Windows 系统组件、注册表和系统快捷方式仍由操作系统管理。
 
 **macOS**
 
