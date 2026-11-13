@@ -39,6 +39,9 @@ export type SealedGatewayTask = {
 
 export const maxSafeInt32 = 2_147_483_647;
 export const maxImageResponseBytes = Math.ceil(maxMediaSize / 3) * 4 + 2 * 1024 * 1024;
+export const maxImageEditRequestBytes = 50 * 1024 * 1024;
+export const maxImageEditFileBytes = 25 * 1024 * 1024;
+export const maxImageEditFiles = 16;
 
 export const forbiddenMultipliersShape = {
   best_of: z.undefined().optional(),
@@ -352,6 +355,24 @@ export const imageGenerationBodySchema = z.object({
     !hasConflictingNestedImageSpecs((data as Record<string, unknown>).options, data.size, data.quality),
   { message: "请求中包含不一致或非法的图片规格参数" },
 );
+
+export const imageEditFieldsSchema = z.strictObject({
+  model: z.string().trim().min(1).max(256),
+  prompt: z.string().trim().min(1),
+  n: z.union([
+    z.number().int().min(1).max(10),
+    z.string().trim().regex(/^(?:[1-9]|10)$/).transform(Number),
+  ]).default(1),
+  size: z.string().trim().min(1).max(64).optional(),
+  quality: z.string().trim().min(1).max(64).optional(),
+  response_format: z.enum(["b64_json", "url"]).optional(),
+  output_format: z.enum(["png", "jpeg", "webp"]).optional(),
+  background: z.string().trim().min(1).max(32).optional(),
+  input_fidelity: z.string().trim().min(1).max(32).optional(),
+  user: z.string().trim().min(1).max(256).optional(),
+  request_id: z.string().optional(),
+  requestId: z.string().optional(),
+});
 
 export const audioSpeechBodySchema = z.object({
   model: z.string().trim().min(1).max(256),

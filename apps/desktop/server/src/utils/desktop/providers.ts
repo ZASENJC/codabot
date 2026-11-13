@@ -686,7 +686,7 @@ function buildMediaModelEntry(
       endpointStyle: "auto",
       mode: ["text", "singleImage", "multiReference"],
       imageSizes: ["1024x1024", "1536x1024", "1024x1536"],
-      imageRatios: ["1:1", "16:9", "9:16", "4:3", "3:4"],
+      imageRatios: ["1:1", "3:2", "2:3"],
     };
   }
 

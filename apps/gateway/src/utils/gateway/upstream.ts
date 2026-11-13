@@ -135,6 +135,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     path: string;
     method: "GET" | "POST" | "DELETE";
     body?: unknown;
+    rawBody?: (upstreamModelId: string) => { bytes: Uint8Array; contentType: string };
     timeoutMs: number;
     headersTimeoutMs?: number;
     bodyIdleTimeoutMs?: number;
@@ -195,6 +196,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         && (input.body as Record<string, unknown>).model === input.modelId
         ? { ...(input.body as Record<string, unknown>), model: target.upstreamModelId }
         : input.body;
+      const rawPayload = input.rawBody ? input.rawBody(target.upstreamModelId) : undefined;
+      const rawPayloadBuffer = rawPayload ? Buffer.from(rawPayload.bytes.buffer, rawPayload.bytes.byteOffset, rawPayload.bytes.byteLength) : undefined;
       const startedAt = performance.now();
       const telemetry = buildDispatchTelemetry(input.path, body, target.origin, target);
       let response: Response;
@@ -206,7 +209,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
             Authorization: `Bearer ${target.apiKey}`,
             Accept: "application/json, text/event-stream",
             ...idempotencyHeaders,
-            ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+            ...(rawPayload ? { "Content-Type": rawPayload.contentType } : body !== undefined ? { "Content-Type": "application/json" } : {}),
             // 站点按登录令牌中继时不指定分组会走 auto 而被拒；用所选条目的分组（真实模型 ID 即主分组），分组名可能含非 ASCII，按 URL 编码传递。
             // ACT: AITREEZ（上游合作站点 v4.0.61）只认改名前的 X-ToneAgent-Group，两个头同时发送；站点改认 X-Coda-Group 后删掉旧头。
             ...(target.modelMetadata?.group ? {
@@ -214,7 +217,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
               "X-ToneAgent-Group": encodeURIComponent(target.modelMetadata.group),
             } : {}),
           },
-          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(rawPayloadBuffer ? { body: rawPayloadBuffer } : body !== undefined ? { body: JSON.stringify(body) } : {}),
           signal: AbortSignal.timeout(input.timeoutMs),
         });
       } catch (error) {
@@ -427,6 +430,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       && (input.body as Record<string, unknown>).model === input.modelId
       ? { ...(input.body as Record<string, unknown>), model: upstreamModelId }
       : input.body;
+    const rawPayload = input.rawBody ? input.rawBody(upstreamModelId) : undefined;
+    const rawPayloadBuffer = rawPayload ? Buffer.from(rawPayload.bytes.buffer, rawPayload.bytes.byteOffset, rawPayload.bytes.byteLength) : undefined;
     const startedAt = performance.now();
     const telemetry = buildDispatchTelemetry(input.path, body, originUrl.origin);
     let response: Response;
@@ -437,9 +442,9 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           Authorization: `Bearer ${apiKey}`,
           Accept: "application/json, text/event-stream",
           ...idempotencyHeaders,
-          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(rawPayload ? { "Content-Type": rawPayload.contentType } : body !== undefined ? { "Content-Type": "application/json" } : {}),
         },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        ...(rawPayloadBuffer ? { body: rawPayloadBuffer } : body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(input.timeoutMs),
       }));
     } catch (error) {

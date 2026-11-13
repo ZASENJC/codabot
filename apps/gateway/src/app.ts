@@ -137,6 +137,7 @@ function withRequestSlots(gateway: Gateway): Gateway {
     handleResponses: wrap(gateway.handleResponses),
     handleEmbeddings: wrap(gateway.handleEmbeddings),
     handleImageGenerations: wrap(gateway.handleImageGenerations),
+    handleImageEdits: wrap(gateway.handleImageEdits),
     handleAudioSpeech: wrap(gateway.handleAudioSpeech),
     handleSeedAudioCreate: wrap(gateway.handleSeedAudioCreate),
     handleSeedAudioStatus: wrap(gateway.handleSeedAudioStatus),
