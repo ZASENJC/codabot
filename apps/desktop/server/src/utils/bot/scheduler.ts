@@ -1,7 +1,8 @@
 import { join, resolve } from "node:path";
 import { readFile, realpath, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
-import type { BotSender } from "@coda/bot";
+import { stripThinkingChain, type BotSender } from "@coda/bot";
+import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { getActiveAgentSession } from "@/agent";
 import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
@@ -23,6 +24,8 @@ import {
   listBots,
   nextRunAt,
   readBotRegistry,
+  readBotSessionModel,
+  readEffectiveBotLastModel,
   readQqGroupMemory,
   recentQqGroupLines,
   reportQqTurn,
@@ -56,15 +59,49 @@ export function stopBotScheduler() {
   handle = undefined;
 }
 
-async function resolveBotModelId(
+const knownNativeReasoningModelPattern = /(?:^|\/|-|:)(?:antigravity|gemini-(?:2\.5|[3-9])|deepseek-(?:r1|reasoner)|claude-(?:3[-.]7|(?:sonnet|opus|haiku)-[4-9])|o[134](?:$|[-.]))/i;
+
+type ResolvedQqModelConfig = {
+  modelId: string;
+  thinkingLevel?: ThinkingLevel;
+  autoNegotiatedThinking?: boolean;
+};
+
+function resolvePreferredQqThinking(
+  selected: { modelId: string; reasoningLevels: readonly ThinkingLevel[] },
+  requestedThinking?: ThinkingLevel,
+): { thinkingLevel?: ThinkingLevel; autoNegotiatedThinking?: boolean } {
+  const levels = modelThinkingLevels(selected.reasoningLevels);
+  if (requestedThinking && levels.includes(requestedThinking)) {
+    return { thinkingLevel: requestedThinking };
+  }
+  // 后台会话未显式选定思考档位时：对已声明支持推理或已知自带内部思考链的模型协商最低思考档位，
+  // 让上游（尤其是 Magpie / Antigravity 的 anthropic-messages 反代）将思考拆入独立 thinking 块而非拼入普通 text 块。
+  const hasDeclaredReasoning = selected.reasoningLevels.some(level => level !== "off");
+  if (!hasDeclaredReasoning && !knownNativeReasoningModelPattern.test(selected.modelId)) {
+    return {};
+  }
+  const lightLevel = levels.find(level => level === "minimal" || level === "low")
+    ?? levels.find(level => level !== "off");
+  return lightLevel ? { thinkingLevel: lightLevel, autoNegotiatedThinking: true } : {};
+}
+
+async function resolveBotModelConfig(
   home: string,
   preferredFile: string,
   fallbackFiles: string[],
   requireToolCalls = false,
-): Promise<string | undefined> {
+): Promise<ResolvedQqModelConfig | undefined> {
   const sessionDir = join(home, ".agent", "sessions");
   let recordedModelId: string | undefined;
+  let recordedThinking: ThinkingLevel | undefined;
   for (const file of [preferredFile, ...fallbackFiles.filter(item => item !== preferredFile)]) {
+    const sessionModel = await readBotSessionModel(home, file);
+    if (sessionModel.modelId?.trim()) {
+      recordedModelId = sessionModel.modelId.trim();
+      recordedThinking = sessionModel.thinkingLevel;
+      break;
+    }
     try {
       const entries = parseSessionEntries(await readFile(join(sessionDir, file), "utf8"));
       for (const entry of entries) {
@@ -78,18 +115,42 @@ async function resolveBotModelId(
       if (recordedModelId) break;
     } catch {}
   }
+  if (!recordedModelId) {
+    const effectiveLast = await readEffectiveBotLastModel(home).catch(() => undefined);
+    if (effectiveLast?.modelId) {
+      recordedModelId = effectiveLast.modelId;
+      recordedThinking = effectiveLast.thinkingLevel;
+    }
+  }
   try {
     const streamingModels = (await listDesktopAiModels()).filter(item => item.streaming);
     const eligible = requireToolCalls ? streamingModels.filter(item => item.toolCalls) : streamingModels;
     const pool = eligible.length > 0 ? eligible : streamingModels;
     if (pool.length > 0) {
-      if (recordedModelId && pool.some(item => item.modelId === recordedModelId)) {
-        return recordedModelId;
+      const matched = recordedModelId ? pool.find(item => item.modelId === recordedModelId) : undefined;
+      if (matched) {
+        return {
+          modelId: matched.modelId,
+          ...resolvePreferredQqThinking(matched, recordedThinking),
+        };
       }
-      return pool[0]!.modelId;
+      const fallback = pool[0]!;
+      return {
+        modelId: fallback.modelId,
+        ...resolvePreferredQqThinking(fallback),
+      };
     }
   } catch {}
-  return recordedModelId;
+  return recordedModelId ? { modelId: recordedModelId, ...(recordedThinking ? { thinkingLevel: recordedThinking } : {}) } : undefined;
+}
+
+async function resolveBotModelId(
+  home: string,
+  preferredFile: string,
+  fallbackFiles: string[],
+  requireToolCalls = false,
+): Promise<string | undefined> {
+  return (await resolveBotModelConfig(home, preferredFile, fallbackFiles, requireToolCalls))?.modelId;
 }
 
 function configuredQqModelId(pluginName: "qqOfficial"): string {
@@ -98,20 +159,23 @@ function configuredQqModelId(pluginName: "qqOfficial"): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-async function resolveQqModelId(
+async function resolveQqModelConfig(
   home: string,
   pluginName: "qqOfficial",
   preferredFile: string,
   fallbackFiles: string[],
   options?: { requireToolCalls?: boolean },
-): Promise<string | undefined> {
+): Promise<ResolvedQqModelConfig | undefined> {
   const requireToolCalls = options?.requireToolCalls === true;
   const configured = configuredQqModelId(pluginName);
   if (configured) {
     try {
       const selected = await findDesktopAiModel(await readDesktopProject(home), configured);
       if (selected && selected.streaming && (!requireToolCalls || selected.toolCalls)) {
-        return selected.modelId;
+        return {
+          modelId: selected.modelId,
+          ...resolvePreferredQqThinking(selected),
+        };
       }
       console.warn(
         !selected
@@ -124,7 +188,17 @@ async function resolveQqModelId(
       console.warn(`${pluginName} 校验配置的模型 ${configured} 失败，已回退跟随 Coda 会话模型：`, error);
     }
   }
-  return resolveBotModelId(home, preferredFile, fallbackFiles, requireToolCalls);
+  return resolveBotModelConfig(home, preferredFile, fallbackFiles, requireToolCalls);
+}
+
+async function resolveQqModelId(
+  home: string,
+  pluginName: "qqOfficial",
+  preferredFile: string,
+  fallbackFiles: string[],
+  options?: { requireToolCalls?: boolean },
+): Promise<string | undefined> {
+  return (await resolveQqModelConfig(home, pluginName, preferredFile, fallbackFiles, options))?.modelId;
 }
 
 async function resolveTargetQqBot(home: string, pluginName: "qqOfficial") {
@@ -340,11 +414,14 @@ function registerQqOfficialInboundBridge() {
     const { targetBot, singleBots } = await resolveTargetQqBot(home, pluginName);
     if (!targetBot) return;
 
-    const modelId = await resolveQqModelId(home, pluginName, targetBot.file, singleBots.map(bot => bot.file), { requireToolCalls: item.isOwner === true });
-    if (!modelId) {
+    const modelConfig = await resolveQqModelConfig(home, pluginName, targetBot.file, singleBots.map(bot => bot.file), { requireToolCalls: item.isOwner === true });
+    if (!modelConfig?.modelId) {
       console.error(`${pluginLabel}收到消息，但当前没有可用的文本模型`);
       return;
     }
+    const { modelId } = modelConfig;
+    let activeThinkingLevel = modelConfig.thinkingLevel;
+    let canFallbackThinking = modelConfig.autoNegotiatedThinking === true && Boolean(activeThinkingLevel);
 
     const qqSessionFile = await ensureQqThread(home, targetBot.file, pluginName, item.chatType, item.targetId, !sender.owner);
     const chatLabel = item.chatType === "c2c" || item.chatType === "private" ? "QQ私聊" : item.chatType === "group" ? "QQ群聊" : "QQ频道";
@@ -386,6 +463,7 @@ function registerQqOfficialInboundBridge() {
           { kind: "bot", name: `${chatLabel} · ${sender.name}`, content: promptContent },
           {
             modelId,
+            ...(activeThinkingLevel ? { thinkingLevel: activeThinkingLevel } : {}),
             sender,
             // QQ 消息不是本机页面发起的：主人的消息也不算本机请求，修改型应用管理操作会被拒绝，这里保存的例行任务同样记为非本机。
             localClient: false,
@@ -400,7 +478,7 @@ function registerQqOfficialInboundBridge() {
           },
           event => {
             if (event.type !== "statusReply") return;
-            const statusText = event.content.trim();
+            const statusText = stripThinkingChain(event.content).trim();
             if (!statusText || statusText === lastSentStatus) return;
             lastSentStatus = statusText;
             statusSendChain = statusSendChain
@@ -409,15 +487,25 @@ function registerQqOfficialInboundBridge() {
           },
         );
         await statusSendChain;
-        const finalText = reply.text.trim();
+        const finalText = stripThinkingChain(reply.text).trim();
         if (finalText && finalText !== lastSentStatus) {
           await sendReply(finalText);
         }
         return;
       } catch (error) {
         lastError = error;
-        if ((error as { code?: string }).code === "EBUSY" && attempt < 5) {
+        const errCode = (error as { code?: string })?.code;
+        if (errCode === "EBUSY" && attempt < 5) {
           await new Promise(resolve => setTimeout(resolve, 2000));
+          continue;
+        }
+        const errMsg = error instanceof Error ? error.message : String(error ?? "");
+        if (
+          canFallbackThinking
+          && (errCode === "UNSUPPORTED_REASONING_EFFORT" || /(?:HTTP 4\d\d|400|422).*(?:thinking|reasoning|budget_tokens|effort)/i.test(errMsg))
+        ) {
+          canFallbackThinking = false;
+          activeThinkingLevel = undefined;
           continue;
         }
         break;

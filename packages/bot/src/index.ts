@@ -31,30 +31,195 @@ function plainProgressText(text: string) {
   return text.replace(/^(?:#{1,6}\s+|>\s*|[-*]\s+|\d+\.\s+)/, "").replace(/[*_`]/g, "").trim();
 }
 
-// 按标签嵌套深度扫描剥除 <think> / <thinking> 思考链：外层未闭合或存在嵌套时保守丢弃整个思考区间，杜绝泄漏内部推理。
-export function stripThinkingChain(text: string): string {
-  if (!text) return "";
-  const tagPattern = /<(\/?)(?:think|thinking)\b[^>]*>/gi;
-  let result = "";
+export type ThinkingChainSplit = {
+  thinking: string;
+  text: string;
+};
+
+const leadingOpenThinkTagPattern = /^\s*<(?:think|thinking|thought)\b[^>]*>/i;
+const anyThinkTagPattern = /<(\/?)(?:think|thinking|thought)\b[^>]*>/gi;
+const vetContextHeaderPattern = /^\s*vet_context:\s*\r?\n\s*-/i;
+const vetThoughtLinePattern = /^\s*(?:vet_context:|-\s*(?:Current time|Sender|Message|Context|Group rule|User|Target|Trigger|Tone|Goal|Rule|Constraint|Note|History|Status|Intent|Check)\b|"[^"\n]+"\s*(?:->.*)?$|(?:Let's|Keep it|Wait|Actually|Maybe|Hmm|Draft|Option \d|Final (?:reply|response)|Nice[!., ]|Good[!., ]|Looks good|Fits the|Short,\s*natural|Make it|Avoid|Remember|Ensure|Check|Since|The user|The sender|They said|We should|I should|I'll|I will)\b)/i;
+
+// 收集 markdown 围栏代码块与行内反引号区间，避免正文示例中的 `<thought>` / `</think>` 被误判为思考链标签。
+function findCodeSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  const codePattern = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`/g;
+  for (const match of text.matchAll(codePattern)) {
+    const start = match.index ?? 0;
+    spans.push([start, start + match[0].length]);
+  }
+  return spans;
+}
+
+function isInsideSpans(index: number, spans: readonly [number, number][]): boolean {
+  for (const [start, end] of spans) {
+    if (index < start) return false;
+    if (index >= start && index < end) return true;
+  }
+  return false;
+}
+
+function countQuotes(linePrefix: string): number {
+  let count = 0;
+  for (let i = 0; i < linePrefix.length; i++) {
+    if (linePrefix[i] === "\"" && linePrefix[i - 1] !== "\\") count++;
+  }
+  return count;
+}
+
+function hasRemainingVetDraft(tail: string): boolean {
+  const lines = tail.split(/\r?\n/);
+  return lines.some((line, idx) => idx > 0 && vetThoughtLinePattern.test(line));
+}
+
+function isAsciiMetaThoughtLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (vetThoughtLinePattern.test(trimmed)) return true;
+  const nonAscii = trimmed.replace(/[\x20-\x7e]/g, "").length;
+  return nonAscii === 0 && (trimmed.includes("->") || /:\s*$/.test(trimmed));
+}
+
+// 拆分 Gemini Antigravity 等上游反代未启用 thinking 块时拼入 text 块开头的 `vet_context:` 英文思考草稿链。
+function splitVetContextPrefix(raw: string): ThinkingChainSplit {
+  if (!vetContextHeaderPattern.test(raw)) {
+    return { thinking: "", text: raw };
+  }
+
+  // 1. 行内无缝拼接：反代将英文 thought 分片句尾（如 `well.` / `directly.`）与正文分片直接零空格拼接在同一行。
+  const seamPatterns = [
+    /([A-Za-z]{2,}[.!?:])([\u3400-\u9fff\uf900-\ufaff「『（【《“‘…—~～！？])/g,
+    /([a-z]{2,}[.!?])([A-Z][a-z]{1,20}\b)/g,
+  ];
+  let bestSplit = -1;
+  for (const pattern of seamPatterns) {
+    for (const match of raw.matchAll(pattern)) {
+      const splitIdx = (match.index ?? 0) + match[1]!.length;
+      const lineStart = raw.lastIndexOf("\n", splitIdx - 1) + 1;
+      const linePrefix = raw.slice(lineStart, splitIdx);
+      if (countQuotes(linePrefix) % 2 !== 0) continue;
+      const tail = raw.slice(splitIdx).trim();
+      if (!tail || hasRemainingVetDraft(tail)) continue;
+      if (splitIdx > bestSplit) bestSplit = splitIdx;
+    }
+  }
+  if (bestSplit > 0) {
+    return {
+      thinking: raw.slice(0, bestSplit).trim(),
+      text: raw.slice(bestSplit).trim(),
+    };
+  }
+
+  // 2. 跨行拼接：thought 分片末尾自带换行，最终回复位于末尾连续的非草稿、非英文元推理行。
+  const lines = raw.split(/\r?\n/);
+  let end = lines.length - 1;
+  while (end >= 0 && !lines[end]!.trim()) end--;
+  let replyStart = end + 1;
+  for (let i = end; i >= 1; i--) {
+    const line = lines[i]!;
+    if (!line.trim()) {
+      if (replyStart <= end && i > 0 && !isAsciiMetaThoughtLine(lines[i - 1]!)) {
+        replyStart = i;
+        continue;
+      }
+      break;
+    }
+    if (isAsciiMetaThoughtLine(line)) break;
+    replyStart = i;
+  }
+  if (replyStart <= end) {
+    const candidate = lines.slice(replyStart, end + 1).join("\n").trim();
+    if (candidate) {
+      return {
+        thinking: lines.slice(0, replyStart).join("\n").trim(),
+        text: candidate,
+      };
+    }
+  }
+
+  // 3. 思考尚未结束（如达到输出上限截断）：保守归入 thinking，绝不把内部推理当正文发出。
+  return { thinking: raw.trim(), text: "" };
+}
+
+// 拆分混入普通文本块的思考链（支持前置嵌套 `<think>`/`<thinking>`/`<thought>`、非代码区孤立闭合标签及 `vet_context:` 前缀）。
+export function splitThinkingChain(text: string): ThinkingChainSplit {
+  if (!text) return { thinking: "", text: "" };
+  const thinkingParts: string[] = [];
+  let rest = text;
+
+  // 1. 剥离前置 `<think>` / `<thinking>` / `<thought>` 块（支持连续多个块与内部嵌套；未闭合时整段归入 thinking）。
+  while (leadingOpenThinkTagPattern.test(rest)) {
+    const codeSpans = findCodeSpans(rest);
+    anyThinkTagPattern.lastIndex = 0;
+    let depth = 0;
+    let innerStart = 0;
+    let blockEnd = -1;
+    let inner = "";
+    for (const match of rest.matchAll(anyThinkTagPattern)) {
+      const idx = match.index ?? 0;
+      if (depth > 0 && isInsideSpans(idx, codeSpans)) continue;
+      const isClose = match[1] === "/";
+      if (!isClose) {
+        if (depth === 0) innerStart = idx + match[0].length;
+        depth += 1;
+      } else if (depth > 0) {
+        depth -= 1;
+        if (depth === 0) {
+          inner += rest.slice(innerStart, idx);
+          blockEnd = idx + match[0].length;
+          break;
+        }
+      }
+    }
+    if (blockEnd < 0) {
+      const openMatch = leadingOpenThinkTagPattern.exec(rest);
+      const tailThinking = (openMatch ? rest.slice(openMatch[0].length) : rest).trim();
+      if (tailThinking) thinkingParts.push(tailThinking);
+      return { thinking: thinkingParts.join("\n\n"), text: "" };
+    }
+    if (inner.trim()) thinkingParts.push(inner.trim());
+    rest = rest.slice(blockEnd);
+  }
+
+  // 2. 兼容反代漏发开标签、仅在思考末尾输出非代码区孤立 `</think>` / `</thinking>` / `</thought>` 的情况。
+  const codeSpans = findCodeSpans(rest);
+  anyThinkTagPattern.lastIndex = 0;
   let depth = 0;
-  let cursor = 0;
-  for (const match of text.matchAll(tagPattern)) {
+  let lastOrphanCloseEnd = -1;
+  let lastOrphanCloseStart = -1;
+  for (const match of rest.matchAll(anyThinkTagPattern)) {
     const idx = match.index ?? 0;
+    if (isInsideSpans(idx, codeSpans)) continue;
     const isClose = match[1] === "/";
-    if (depth === 0) {
-      result += text.slice(cursor, idx);
-    }
-    if (isClose) {
-      if (depth > 0) depth -= 1;
-    } else {
+    if (!isClose) {
       depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+    } else {
+      lastOrphanCloseStart = idx;
+      lastOrphanCloseEnd = idx + match[0].length;
     }
-    cursor = idx + match[0].length;
   }
-  if (depth === 0) {
-    result += text.slice(cursor);
+  if (lastOrphanCloseEnd > 0) {
+    const orphanThinking = rest.slice(0, lastOrphanCloseStart).trim();
+    if (orphanThinking) thinkingParts.push(orphanThinking);
+    rest = rest.slice(lastOrphanCloseEnd);
   }
-  return result.trim();
+
+  // 3. 兼容 Gemini Antigravity 等上游反代未拆分 `vet_context:` 思考前缀直接拼入正文的情况。
+  const vetSplit = splitVetContextPrefix(rest);
+  if (vetSplit.thinking) thinkingParts.push(vetSplit.thinking);
+
+  return {
+    thinking: thinkingParts.join("\n\n").trim(),
+    text: vetSplit.text.trim(),
+  };
+}
+
+// 剥除混入正文的 `<think>` / `<thinking>` / `<thought>` 标签与 `vet_context:` 思考链，只保留可对外展示的正文。
+export function stripThinkingChain(text: string): string {
+  return splitThinkingChain(text).text;
 }
 
 // 仅当整段文本属于简短状态（无代码块、不超过 4 行、每行不超过 120 字、总长不超过 240 字）时，才按条提取为独立状态回复；

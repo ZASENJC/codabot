@@ -1,4 +1,5 @@
 import { createAssistantMessageEventStream, getCurrentTools, normalizeContext, type AssistantMessage, type Context, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import { splitThinkingChain } from "@coda/bot";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { isEmbeddingModelId } from "@coda/providers/compat";
 import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -64,6 +65,212 @@ function sanitize<T>(value: T, directory: string): T {
     return item;
   }
   return visit(value) as T;
+}
+
+const openThinkTagPrefixPattern = /^<(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?|o(?:u(?:g(?:h(?:t)?)?)?)?)?)?)?(?:\s[^>]*)?)?$/i;
+const leadingOpenThinkTagPattern = /^(<(?:think|thinking|thought)(?:\s[^>]*)?>)/i;
+const anyThinkTagPattern = /<(\/?)(?:think|thinking|thought)\b[^>]*>/gi;
+const vetContextConfirmedPattern = /^vet_context:\s*\r?\n\s*-/i;
+
+function mayBecomeLeakedThinkingPrefix(trimmed: string): boolean {
+  if (!trimmed) return true;
+  const first = trimmed[0]!;
+  if (first === "<") {
+    return trimmed.length < 64 && openThinkTagPrefixPattern.test(trimmed);
+  }
+  if (first === "v" || first === "V") {
+    if (trimmed.length >= 24) return false;
+    const lower = trimmed.toLowerCase();
+    return "vet_context:".startsWith(lower) || /^vet_context:\s*$/i.test(trimmed);
+  }
+  return false;
+}
+
+// 净化发往上游模型的历史消息：剥除存量会话正文中曾被反代混入的思考链（防止少样本示范传染），并过滤 Anthropic 下无签名的剥离思考块。
+function sanitizeUpstreamContext<T extends Context>(context: T, anthropic: boolean): T {
+  let changed = false;
+  const messages = context.messages.map(message => {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) return message;
+    let msgChanged = false;
+    const nextParts: AssistantMessage["content"] = [];
+    for (const part of message.content) {
+      if (part.type === "thinking") {
+        if (anthropic && !part.redacted && !part.thinkingSignature?.trim()) {
+          msgChanged = true;
+          continue;
+        }
+        nextParts.push(part);
+        continue;
+      }
+      if (part.type === "text") {
+        const split = splitThinkingChain(part.text);
+        if (split.thinking) {
+          msgChanged = true;
+          if (split.text) nextParts.push({ ...part, text: split.text });
+          continue;
+        }
+      }
+      nextParts.push(part);
+    }
+    if (!msgChanged) return message;
+    changed = true;
+    if (nextParts.length === 0) {
+      nextParts.push({ type: "text", text: "…" });
+    }
+    return { ...message, content: nextParts };
+  });
+  return changed ? { ...context, messages } : context;
+}
+
+// 将上游反代未拆分而混入 text 块开头的 `<thought>` / `<thinking>` / `vet_context:` 思考链归一化为独立的 thinking 与 text 块。
+function normalizeAssistantMessageThinking(message: AssistantMessage): AssistantMessage {
+  if (message.content.some(part => part.type === "thinking")) return message;
+  let changed = false;
+  const nextContent: AssistantMessage["content"] = [];
+  for (const part of message.content) {
+    if (part.type !== "text") {
+      nextContent.push(part);
+      continue;
+    }
+    const split = splitThinkingChain(part.text);
+    if (!split.thinking) {
+      nextContent.push(part);
+      continue;
+    }
+    changed = true;
+    nextContent.push({ type: "thinking", thinking: split.thinking });
+    if (split.text) {
+      nextContent.push({ ...part, text: split.text });
+    }
+  }
+  return changed ? { ...message, content: nextContent } : message;
+}
+
+// 流式拦截器：普通首字零延迟透传；命中前置 `<thought>`/`<thinking>` 或 `vet_context:` 时拆分为 reasoning 与 text 事件。
+function createStreamingThoughtFilter(send: (event: { type: "text" | "reasoning"; delta: string }) => void) {
+  let mode: "probing" | "xmlTag" | "vetContext" | "passthrough" = "probing";
+  let sawNativeThinking = false;
+  let buffer = "";
+  let xmlDepth = 0;
+
+  const flushXmlStream = (final: boolean) => {
+    while (buffer) {
+      if (xmlDepth === 0) {
+        const leadingOpen = leadingOpenThinkTagPattern.exec(buffer);
+        if (leadingOpen) {
+          const skip = buffer.indexOf(leadingOpen[1]!) + leadingOpen[1]!.length;
+          buffer = buffer.slice(skip);
+          xmlDepth = 1;
+          continue;
+        }
+        const trimmed = buffer.trimStart();
+        if (!final && mayBecomeLeakedThinkingPrefix(trimmed) && trimmed.startsWith("<")) return;
+        const cleanStart = buffer.replace(/^\r?\n/, "");
+        buffer = "";
+        mode = "passthrough";
+        if (cleanStart) send({ type: "text", delta: cleanStart });
+        return;
+      }
+
+      anyThinkTagPattern.lastIndex = 0;
+      const match = anyThinkTagPattern.exec(buffer);
+      if (match) {
+        const idx = match.index;
+        const before = buffer.slice(0, idx);
+        if (before) send({ type: "reasoning", delta: before });
+        const isClose = match[1] === "/";
+        xmlDepth = isClose ? Math.max(0, xmlDepth - 1) : xmlDepth + 1;
+        buffer = buffer.slice(idx + match[0].length);
+        continue;
+      }
+
+      if (final) {
+        if (buffer) send({ type: "reasoning", delta: buffer });
+        buffer = "";
+        return;
+      }
+
+      const lastLt = buffer.lastIndexOf("<");
+      if (lastLt >= 0 && buffer.length - lastLt < 16) {
+        const safe = buffer.slice(0, lastLt);
+        if (safe) send({ type: "reasoning", delta: safe });
+        buffer = buffer.slice(lastLt);
+      } else {
+        send({ type: "reasoning", delta: buffer });
+        buffer = "";
+      }
+      return;
+    }
+  };
+
+  return {
+    onThinkingDelta(delta: string) {
+      if (!delta) return;
+      if (mode === "probing" && buffer) {
+        send({ type: "text", delta: buffer });
+        buffer = "";
+      }
+      sawNativeThinking = true;
+      mode = "passthrough";
+      send({ type: "reasoning", delta });
+    },
+    onTextDelta(delta: string) {
+      if (!delta) return;
+      if (sawNativeThinking || mode === "passthrough") {
+        send({ type: "text", delta });
+        return;
+      }
+      buffer += delta;
+      if (mode === "vetContext") return;
+      if (mode === "xmlTag") {
+        flushXmlStream(false);
+        return;
+      }
+
+      const trimmed = buffer.trimStart();
+      if (!trimmed) {
+        if (buffer.length > 64) {
+          send({ type: "text", delta: buffer });
+          buffer = "";
+          mode = "passthrough";
+        }
+        return;
+      }
+      const openMatch = leadingOpenThinkTagPattern.exec(trimmed);
+      if (openMatch) {
+        const openIdx = buffer.indexOf(openMatch[1]!);
+        buffer = buffer.slice(openIdx + openMatch[1]!.length);
+        mode = "xmlTag";
+        xmlDepth = 1;
+        flushXmlStream(false);
+        return;
+      }
+      if (vetContextConfirmedPattern.test(trimmed)) {
+        mode = "vetContext";
+        return;
+      }
+      if (mayBecomeLeakedThinkingPrefix(trimmed)) return;
+
+      send({ type: "text", delta: buffer });
+      buffer = "";
+      mode = "passthrough";
+    },
+    finish() {
+      if (mode === "probing" && buffer) {
+        const split = splitThinkingChain(buffer);
+        if (split.thinking) send({ type: "reasoning", delta: split.thinking });
+        if (split.text) send({ type: "text", delta: split.text });
+      } else if (mode === "xmlTag") {
+        flushXmlStream(true);
+      } else if (mode === "vetContext" && buffer) {
+        const split = splitThinkingChain(buffer);
+        if (split.thinking) send({ type: "reasoning", delta: split.thinking });
+        if (split.text) send({ type: "text", delta: split.text });
+      }
+      buffer = "";
+      mode = "passthrough";
+    },
+  };
 }
 
 function declaredContextWindow(spec: unknown) {
@@ -305,33 +512,40 @@ export async function fetchDesktopAi(input: {
     onResponse: ({ status, reason }: { status: number; reason?: string }) => { upstreamStatus = status; upstreamReason = reason; },
   };
   const signal = input.signal ?? new AbortController().signal;
+  const upstreamContext = sanitizeUpstreamContext(context, target.anthropic);
   // 由实际执行的底层协议从原始上下文转换并驱动 onPayload，保证 Responses / Completions / Anthropic 签名与工具 ID 原生一致。
   const stream = target.anthropic
-    ? streamAnthropicAi(configured, context, signal, references ?? [], streamOptions)
-    : streamAi(configured, context, signal, references ?? [], streamOptions);
+    ? streamAnthropicAi(configured, upstreamContext, signal, references ?? [], streamOptions)
+    : streamAi(configured, upstreamContext, signal, references ?? [], streamOptions);
   const encoder = new TextEncoder();
   const readable = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: object) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+      const thoughtFilter = createStreamingThoughtFilter(send);
       try {
         for await (const event of stream) {
-          if (event.type === "text_delta" || event.type === "thinking_delta") {
+          if (event.type === "thinking_delta") {
             hasOutput = true;
-            send({ type: event.type === "text_delta" ? "text" : "reasoning", delta: event.delta });
+            thoughtFilter.onThinkingDelta(event.delta);
+          } else if (event.type === "text_delta") {
+            hasOutput = true;
+            thoughtFilter.onTextDelta(event.delta);
           } else if (event.type === "toolcall_start" || event.type === "toolcall_delta" || event.type === "toolcall_end") {
             hasOutput = true;
           }
         }
-        const message = await stream.result();
+        const rawMessage = await stream.result();
         // 出错或中止前已产生的 Token 同样计入当天用量。
-        recordModelUsage(usageModel, message.usage);
-        if (message.stopReason === "error" || message.stopReason === "aborted") {
+        recordModelUsage(usageModel, rawMessage.usage);
+        if (rawMessage.stopReason === "error" || rawMessage.stopReason === "aborted") {
           const rejected = !hasOutput && upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus < 500 && upstreamStatus !== 429;
           const errorMessage = rejected
             ? (upstreamReason ? `上游拒绝（HTTP ${upstreamStatus}）：${upstreamReason}` : `上游拒绝（HTTP ${upstreamStatus}）`)
-            : message.errorMessage || "模型请求未完成";
+            : rawMessage.errorMessage || "模型请求未完成";
           send({ type: "error", message: errorMessage });
         } else {
+          thoughtFilter.finish();
+          const message = normalizeAssistantMessageThinking(rawMessage);
           send({ type: "done", message });
         }
       } catch (error) {

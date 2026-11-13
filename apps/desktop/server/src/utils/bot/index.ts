@@ -487,6 +487,10 @@ async function readMemberSessionModel(home: string, file: string): Promise<Parti
   };
 }
 
+export async function readBotSessionModel(home: string, file: string): Promise<Partial<MemberModelConfig>> {
+  return readMemberSessionModel(home, file).catch(() => ({}));
+}
+
 function readSavedLastModel(): MemberModelConfig | undefined {
   const saved = (conf.get("settings", {}) as { botLastModel?: { modelId?: unknown; thinkingLevel?: unknown } }).botLastModel;
   const modelId = typeof saved?.modelId === "string" ? saved.modelId.trim() : "";
