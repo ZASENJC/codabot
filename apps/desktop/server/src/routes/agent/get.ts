@@ -17,7 +17,7 @@ export default Router().get("/", validateFields({
     const home = await realpath(u.workspace.botHomeDirectory()).catch(() => undefined);
     if (home && relative(home, cwd) === "") {
       await u.bot.findBot(home, sessionFile);
-      if (u.mobileLink.isIsolatedDeviceRequest(req)) {
+      if (u.mobileLink.isPairedDeviceRequest(req)) {
         const thread = await u.bot.ensureRestrictedThread(home, sessionFile);
         const mapped = await u.workspaceFile.resolveWorkspaceFile(req, directory, `.agent/sessions/${thread}`);
         res.set("Cache-Control", "no-store").json(success(await u.agent.getAgentSession(mapped.directory, mapped.path)));

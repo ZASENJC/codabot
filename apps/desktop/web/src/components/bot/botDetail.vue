@@ -42,15 +42,17 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import { IconInfoCircle, IconX } from "@tabler/icons-vue";
-import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
+import { mobileConnection } from "@/lib/mobile";
+import { isRemoteConnection } from "@/lib/platform";
 import botAvatar from "./botAvatar.vue";
 import botDetailBody from "./botDetailBody.vue";
 import { botMood, type BotSummary } from "./botState";
 
 const { bot, inline } = defineProps<{ bot: BotSummary; inline: boolean }>();
 const emit = defineEmits<{ close: []; avatar: [file: string] }>();
-const canEditAvatar = !isRemoteConnection && !isCloudRelay;
+const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.value.kind === "relay");
 </script>
 
 <style scoped lang="scss">

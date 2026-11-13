@@ -33,7 +33,10 @@ export function botHomeDirectory() {
   return resolve(process.env.CODA_BOT_HOME ?? resolve(homedir(), ".coda"));
 }
 
+// 本机主人的页面请求。同账号接力已由接力入口核验本人账号，按电脑本机处理（必须在电脑本机做的操作由 restrictedDevice 拦截）；
+// 本地配对设备未核验账号身份，始终不是本机。
 export function isLocalWorkspaceRequest(req: Request): boolean {
+  if (isCloudRelayRequest(req)) return isMobileLinkRequest(req) && req.get("x-coda-workspace") === "1";
   if (isMobileLinkRequest(req)) return false;
   const localAddress = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") && req.get("x-coda-local-client") !== "0";
   const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(req.hostname);

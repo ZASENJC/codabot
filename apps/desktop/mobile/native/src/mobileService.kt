@@ -506,8 +506,8 @@ class mobileService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
       val notification = Notification.Builder(this, channelId)
-        // ACT: 通知小图标须为单色；自适应启动图标在 Android 8.0 上会导致通知异常，暂用系统同步图标，后续可补品牌单色图标资源。
-        .setSmallIcon(android.R.drawable.stat_notify_sync)
+        // 通知小图标须为单色位图（自适应启动图标在 Android 8.0 上会导致通知异常），由 buildLogos.py 生成各密度版本。
+        .setSmallIcon(R.drawable.ic_stat_coda)
         .setContentTitle("Coda 正在后台生成")
         .setContentText("完成后回到应用查看结果")
         .setContentIntent(pendingIntent)

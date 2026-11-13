@@ -137,7 +137,8 @@ import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, ty
 import { appMode } from "@/lib/appMode";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
-import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
+import { mobileConnection } from "@/lib/mobile";
+import { isRemoteConnection } from "@/lib/platform";
 import modelPopover from "@/components/modelPopover.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
@@ -147,7 +148,7 @@ import { botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage
 
 // 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡、自选或上传头像、绑定默认文件夹工作区，或选两位以上已有的 bot 创建群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
-const canEditAvatar = !isRemoteConnection && !isCloudRelay;
+const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.value.kind === "relay");
 const name = ref("");
 const selectedPreset = ref<BotPresetId>();
 const importedCard = ref<{ label: string; name?: string; persona: string }>();

@@ -70,7 +70,8 @@ export function isMobileLinkRequest(req: Request) {
   return Boolean(req.res && Reflect.get(req.res.locals, deviceKey));
 }
 
-// 云端接力的请求按共享设备处理（不能访问本机管理接口），可访问的目录另含本机最近项目。
+// 接力请求已由接力入口鉴权，与设备互联一样免去本应用页面来源校验（isMobileLinkRequest 为真）；
+// 权限按电脑本机主人处理，只有必须在电脑本机完成的操作由 restrictedDevice 拦截。
 export function markCloudRelayRequest(res: Response) {
   Object.defineProperty(res.locals, deviceKey, { value: "cloudRelay" });
   Object.defineProperty(res.locals, relayKey, { value: true });
@@ -80,9 +81,9 @@ export function isCloudRelayRequest(req: Request) {
   return Boolean(req.res && Reflect.get(req.res.locals, relayKey)) || isCloudRelayActive();
 }
 
-// 仅本地扫码/配对码直连未核验同一登录账号身份，Coda 会话隔离到 devices/；
-// 同账号接力已由服务端入口核验本人同一登录账号，共享桌面主会话记录（工具执行与管理接口仍按受限设备限权）。
-export function isIsolatedDeviceRequest(req: Request) {
+// 只有本地扫码/配对码直连的设备未核验同一登录账号身份：按受限设备限权，Coda 会话隔离到 devices/。
+// 同账号接力已由接力入口逐请求核验本人同一登录账号，等同电脑本机，共享桌面主会话记录。
+export function isPairedDeviceRequest(req: Request) {
   return isMobileLinkRequest(req) && !Boolean(req.res && Reflect.get(req.res.locals, relayKey));
 }
 
