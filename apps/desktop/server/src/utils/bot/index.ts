@@ -49,7 +49,7 @@ export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
 export { createWorkbenchBridge, finishWorkbenchCall } from "@/utils/bot/workbench";
-export { applyBotPersona, expandTildeDirectory, resolveCharacterCardFile } from "@/utils/bot/collab";
+export { applyBotAvatar, applyBotPersona, expandTildeDirectory, resolveCharacterCardFile } from "@/utils/bot/collab";
 export * from "@/utils/bot/registry";
 export { ensureQqThread, ensureRestrictedThread, removeGroupThreads, reportQqTurn, restrictedThreadName } from "@/utils/bot/groupThread";
 export { cleanExpiredBotTmp, confirmGroupImageIsSticker, inspectImageBytes, isStickerByProtocolFormat, saveClassifiedQqImage, tmpRetentionMs, type QqImageHint } from "@/utils/bot/qqMedia";

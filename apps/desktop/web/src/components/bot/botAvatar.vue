@@ -10,7 +10,7 @@
       v-for="(face, index) in faces"
       :key="face.file"
       class="face"
-      :class="{ portrait: face.portrait }"
+      :class="{ portrait: face.portrait, custom: face.custom }"
       :data-shape="face.portrait ? undefined : face.shape"
       :style="face.portrait ? { '--cycle': `${6.4 + (index % 3) * 0.9}s` } : { background: `var(--uiNode${face.color}Mid)` }">
       <template v-if="face.portrait">
@@ -34,9 +34,11 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { isCustomBotAvatar } from "@coda/bot";
 import defaultAvatar from "@/assets/codaAvatar.svg";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { avatarFaces } from "./avatarFaces";
-import { botLook, findBot, type BotMood } from "./botState";
+import { botDirectory, botLook, findBot, type BotMood } from "./botState";
 
 // 形象头像：文件名就是登记里的 avatar id（与 @coda/bot 的 botAvatarIds 一致）。SVG 只画头发和脸，眼睛按 avatarFaces 的位置另画，才能换表情。
 const portraits = Object.fromEntries(
@@ -45,13 +47,17 @@ const portraits = Object.fromEntries(
 );
 portraits.codaAvatar = defaultAvatar;
 
-// 默认 Coda 是固定形象，新建的单个 Coda 是随机分到的形象；老的 Coda 或不认识的 id 没有形象，仍是色块。
-function portraitIdOf(file: string) {
-  const bot = findBot(file);
-  return bot?.isDefault ? "codaAvatar" : bot?.avatar;
+function isDirectImageUrl(value: string | undefined): value is string {
+  return Boolean(value && (value.startsWith("data:image/") || value.startsWith("blob:")));
 }
 
-// 单个 bot 是一张有眼睛的色块或形象头像；群聊叠放前三位成员（各用各的头像）。neutral 为还没有具体 Coda 时的默认形象（与默认 Coda 同一张 Q 版头像）。
+// 单个 Coda 优先取登记的 avatar（内置形象或自定义图片），未自定义时默认 Coda 用 codaAvatar；老的 Coda 或不认识的 id 仍是色块。
+function portraitIdOf(file: string) {
+  const bot = findBot(file);
+  return bot?.avatar ?? (bot?.isDefault ? "codaAvatar" : undefined);
+}
+
+// 单个 bot 是一张有眼睛的色块、内置形象或自定义图片头像；群聊叠放前三位成员（各用各的头像）。neutral 为还没有具体 Coda 时的默认形象（与默认 Coda 同一张 Q 版头像）。
 // mood 是表情：calm 平静、smile 微笑、think 沉思、sleep 睡觉。animate 时眼睛眨眼、张望（沉思时左右转动，睡觉时轻轻起伏），否则静止；follow 时色块的眼睛跟着指针。
 // size 可以是像素数，也可以是 CSS 长度（例如随断点变化的变量）。
 const { file = "", avatar, members, size = 40, neutral = false, follow = false, mood = "calm", animate } = defineProps<{
@@ -59,9 +65,50 @@ const { file = "", avatar, members, size = 40, neutral = false, follow = false, 
 }>();
 // 未指定 animate 时默认播放：卡牌栏外（首页、新建页、详情）的头像照常眨眼，卡牌自己决定何时播放。
 const animated = computed(() => animate ?? true);
-const faces = computed(() => (members?.length ? members.slice(0, 3) : [file]).map(item => {
-  const id = avatar ?? (neutral ? "codaAvatar" : portraitIdOf(item));
-  return { file: item, portrait: id ? portraits[id] : undefined, eyes: id ? avatarFaces[id]?.eyes : undefined, ...botLook(item) };
+const resolvedCustomUrls = reactive<Record<string, string>>({});
+const customLeases = new Map<string, { directory: string; release: () => void }>();
+
+const rawEntries = computed(() => (members?.length ? members.slice(0, 3) : [file]).map(item => ({
+  file: item,
+  id: avatar ?? (neutral ? "codaAvatar" : portraitIdOf(item)),
+})));
+
+const neededCustomIds = computed(() => [...new Set(rawEntries.value.map(item => item.id).filter(isCustomBotAvatar))]);
+
+watch([() => botDirectory.value, neededCustomIds], ([dir, ids]) => {
+  const needed = new Set(ids);
+  for (const [id, lease] of customLeases) {
+    if (!dir || lease.directory !== dir || !needed.has(id)) {
+      lease.release();
+      customLeases.delete(id);
+      delete resolvedCustomUrls[id];
+    }
+  }
+  if (!dir) return;
+  const files = useWorkspaceFiles(() => dir);
+  for (const id of needed) {
+    if (customLeases.has(id)) continue;
+    const handle = files.acquireUrl(id);
+    const lease = { directory: dir, release: handle.release };
+    customLeases.set(id, lease);
+    void handle.url.then(url => {
+      if (customLeases.get(id) === lease) resolvedCustomUrls[id] = url;
+    }, () => {
+      if (customLeases.get(id) === lease) delete resolvedCustomUrls[id];
+    });
+  }
+}, { immediate: true });
+
+const faces = computed(() => rawEntries.value.map(({ file: item, id }) => {
+  const builtin = id ? portraits[id] : undefined;
+  const customUrl = isDirectImageUrl(id) ? id : (isCustomBotAvatar(id) ? resolvedCustomUrls[id] : undefined);
+  return {
+    file: item,
+    portrait: builtin ?? customUrl,
+    custom: !builtin && Boolean(customUrl),
+    eyes: builtin && id ? avatarFaces[id]?.eyes : undefined,
+    ...botLook(item),
+  };
 }));
 const root = ref<HTMLElement>();
 const gaze = reactive({ x: 0, y: 0 });
@@ -91,6 +138,8 @@ watch(() => follow, active => {
 onBeforeUnmount(() => {
   window.removeEventListener("pointermove", look);
   cancelAnimationFrame(frame);
+  for (const lease of customLeases.values()) lease.release();
+  customLeases.clear();
 });
 </script>
 
@@ -149,6 +198,10 @@ onBeforeUnmount(() => {
       transform: scale(1.4);
       transform-origin: 38% 100%;
       pointer-events: none;
+    }
+
+    &.custom img {
+      transform: none;
     }
 
     // 眼睛层与形象图同样放大、贴左下，坐标沿用 320×320 原图。

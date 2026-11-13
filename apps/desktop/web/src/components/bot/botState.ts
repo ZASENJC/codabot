@@ -16,7 +16,7 @@ export type BotIntro = { greeting: string; suggestions: string[] };
 export type BotSummary = {
   file: string; storeId: string; name: string; modified: string; preview: string; running: boolean;
   intro?: BotIntro; members?: string[]; timers: BotTimer[];
-  // 默认 Coda：每台设备唯一，无法删除，头像是固定的形象。
+  // 默认 Coda：每台设备唯一，无法删除，未自定义时使用默认形象。
   isDefault?: boolean;
   // 新建单个 Coda 时选的预设 id（见 @coda/bot 的 botPresetIds）。
   preset?: BotPresetId;
@@ -24,13 +24,14 @@ export type BotSummary = {
   persona?: string;
   // 单个 Coda 绑定的默认文件夹工作区绝对路径。
   workspace?: string;
-  // 新建单个 Coda 时随机分到的形象头像 id；老的 Coda 没有，仍是色块头像。
+  // 单个 Coda 的头像：内置形象 id 或自定义图片相对路径（assets/avatars/...）；老的 Coda 没有，仍是色块头像。
   avatar?: string;
 };
 
 export type BotFolder = { id: string; name: string; items: string[] };
 
-// bot 与分组由 bot 页面统一加载与轮询，卡牌栏、对话和工具卡片共用。
+// bot 与分组由 bot 页面统一加载与轮询，卡牌栏、对话和工具卡片共用；botDirectory 为当前 Coda 顶层目录（~/.coda）。
+export const botDirectory = ref<string>();
 export const bots = ref<BotSummary[]>([]);
 export const folders = ref<BotFolder[]>([]);
 export const dockOrder = ref<string[]>([]);
@@ -181,6 +182,15 @@ export async function updateBotWorkspace(file: string, directory: string | null)
   return updated;
 }
 
+export async function updateBotAvatar(
+  file: string,
+  input: { action?: "set" | "reset"; avatar?: string; dataBase64?: string },
+) {
+  const updated = await botRequest<BotSummary>("post", "/api/bot/avatar/save", { file, ...input });
+  await loadBots();
+  return updated;
+}
+
 // 还有待执行的例行任务（已执行过的单次任务不算）。
 export function hasPendingTimer(bot: BotSummary) {
   return bot.timers.some(timer => timer.enabled && timer.nextRunAt);
@@ -217,11 +227,12 @@ export function botLook(file: string) {
   return { color: hash % 12, shape: (hash >>> 4) % 5 };
 }
 
-// 卡面淡色跟着头像走：形象头像用发色，色块头像用色块色；群聊取第一位成员。
+// 卡面淡色跟着头像走：形象头像用发色，自定义图片或色块头像用会话哈希色；群聊取第一位成员。
 export function botTint(file: string): string {
   const bot = findBot(file);
   if (bot?.members?.length) return botTint(bot.members[0]);
-  const color = avatarFaces[bot?.isDefault ? "codaAvatar" : bot?.avatar ?? ""]?.color;
+  const avatarId = bot?.avatar ?? (bot?.isDefault ? "codaAvatar" : "");
+  const color = avatarFaces[avatarId]?.color;
   return color ?? `var(--uiNode${botLook(file).color}Mid)`;
 }
 

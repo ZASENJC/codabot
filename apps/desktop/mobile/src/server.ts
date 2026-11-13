@@ -425,7 +425,7 @@ app.use("/api/connection", connection.router);
 // 「创作」页在 Coda 工作区里提交图片、视频、音乐异步任务，生成结果保存在实际执行的设备上。
 app.use((request, response, next) => {
   const path = request.path;
-  const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|usage\/daily|ai\/media\/(?:models|generate|tasks\/(?:status|list|cancel|recover))|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
+  const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|avatar\/save|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|usage\/daily|ai\/media\/(?:models|generate|tasks\/(?:status|list|cancel|recover))|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
   if ((path.startsWith("/api/") && !supported) || path === "/mcp" || path.startsWith("/mcp/") || path === "/a2a" || path.startsWith("/a2a/")) {
     response.status(403).json({ code: 403, data: null, message: "手机首版仅提供 Coda 聊天" });
     return;

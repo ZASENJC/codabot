@@ -70,10 +70,18 @@
       <section v-if="detailVisible && currentBot" class="mobileDetail mobilePage overlayPage" :class="{ isCovered: underlay !== 'detail' }" :inert="screen !== 'detail'" :aria-label="`${currentBot.name} 的详情`">
         <header class="mobileHeader"><button type="button" class="mobileIconButton" aria-label="返回聊天" @click="goBack"><icon-chevron-left :size="26" /></button><span class="headerSpacer" /><el-dropdown trigger="click" :showArrow="false" @command="runCommand">
           <button class="mobileIconButton" type="button" aria-label="会话操作"><icon-dots :size="25" /></button>
-          <template #dropdown><el-dropdown-menu><el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item><el-dropdown-item command="folder" :icon="IconFolder">移到分组</el-dropdown-item><el-dropdown-item v-if="!currentBot.isDefault" command="remove" :icon="IconTrash" class="dangerItem">删除</el-dropdown-item></el-dropdown-menu></template>
+          <template #dropdown><el-dropdown-menu><el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item><el-dropdown-item v-if="!currentBot.members && canEditAvatar" command="avatar" :icon="IconPhoto">更换头像</el-dropdown-item><el-dropdown-item command="folder" :icon="IconFolder">移到分组</el-dropdown-item><el-dropdown-item v-if="!currentBot.isDefault" command="remove" :icon="IconTrash" class="dangerItem">删除</el-dropdown-item></el-dropdown-menu></template>
         </el-dropdown></header>
         <div class="detailScroll">
-          <div class="detailHero"><botAvatar :file="currentBot.file" :members="currentBot.members" :size="88" /><h1>{{ currentBot.name }}</h1><el-button @click="runCommand('rename')">编辑</el-button></div>
+          <div class="detailHero">
+            <button v-if="!currentBot.members && canEditAvatar" type="button" class="mobileAvatarTrigger" aria-label="更换头像" @click="avatarBot = currentBot.file">
+              <botAvatar :file="currentBot.file" :size="88" />
+              <span class="avatarBadge" aria-hidden="true"><icon-camera :size="15" /></span>
+            </button>
+            <botAvatar v-else :file="currentBot.file" :members="currentBot.members" :size="88" />
+            <h1>{{ currentBot.name }}</h1>
+            <el-button @click="runCommand('rename')">编辑</el-button>
+          </div>
           <div class="mobileGroup">
             <button class="mobileRow" type="button" @click="libraryVisible = true"><icon-books :size="23" /><span class="rowText">资料库</span><icon-chevron-right :size="20" /></button>
             <button class="mobileRow" type="button" @click="connectVisible = true"><icon-device-desktop :size="23" /><span class="rowText">电脑</span><span class="rowValue">{{ computerLabel }}</span><icon-chevron-right :size="20" /></button>
@@ -88,7 +96,11 @@
       <section v-else-if="screen === 'create'" key="create" class="mobileCreate mobilePage overlayPage" aria-label="新建 Coda">
         <header class="mobileHeader"><button class="mobileIconButton" type="button" aria-label="取消新建" :disabled="creating" @click="goBack"><icon-chevron-left :size="26" /></button><h1>新建 Coda</h1><span class="headerSpacer" /></header>
         <form class="createForm" @submit.prevent="create">
-          <botAvatar neutral :size="88" />
+          <button v-if="canEditAvatar" type="button" class="mobileAvatarTrigger createAvatarTrigger" aria-label="选择或上传头像" :disabled="creating" @click="createAvatarPickerVisible = true">
+            <botAvatar :neutral="!createDraftAvatarPreview" :avatar="createDraftAvatarPreview" :size="88" />
+            <span class="avatarBadge" aria-hidden="true"><icon-camera :size="15" /></span>
+          </button>
+          <botAvatar v-else neutral :size="88" />
           <label for="mobileBotName">名称</label><el-input id="mobileBotName" v-model="newName" :maxlength="40" :disabled="creating" aria-label="Coda 名称" />
           <label>模型</label><modelPopover v-model="newModel" v-model:reasoningEffort="newThinking" :disabled="creating" :fallback="botLastModel" @picked="rememberBotModel" />
           <el-button type="primary" nativeType="submit" :disabled="!newName.trim()" :loading="creating" :aria-busy="creating">创建</el-button>
@@ -118,6 +130,12 @@
       </div>
     </el-dialog>
     <dailyUsage v-if="directory" ref="dailyUsageRef" :covered="screen !== 'list' && screen !== 'chat'" />
+    <botAvatarPicker v-if="avatarTarget" :bot="avatarTarget" @close="avatarBot = undefined" />
+    <botAvatarPicker
+      v-if="createAvatarPickerVisible"
+      :draftAvatar="createDraftAvatarPreview"
+      @pickDraft="choice => { newAvatarDraft = choice ?? undefined; }"
+      @close="createAvatarPickerVisible = false" />
   </main>
 </template>
 
@@ -126,20 +144,22 @@ import axios from "axios";
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconBooks, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconDownload, IconFolder, IconPencil, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser } from "@tabler/icons-vue";
+import { IconBooks, IconCamera, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconDownload, IconFolder, IconPencil, IconPhoto, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
 import { ensureAiModelsLoaded, refreshAiModels, settings } from "@/stores/settings";
 import { accountCacheRevision, currentAccountScopeKey, isStaleAccountError, peekDesktopAccount, readAccount, type DesktopAccount } from "@/lib/cloudClient";
 import { changeDeviceConnection, fetchAccountDevices, mobileConnection, syncPrimaryWorkspace, type AccountDevicesResponse, type AccountRelayDevice } from "@/lib/mobile";
 import { checkMobileUpdate, mobileUpdate, openMobileUpdate } from "@/lib/mobileUpdate";
+import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
 import { registerMobileBack } from "@/lib/viewport";
 import botAvatar from "@/components/bot/botAvatar.vue";
+import botAvatarPicker, { type AvatarDraftChoice } from "@/components/bot/botAvatarPicker.vue";
 import botChat from "@/components/bot/botChat.vue";
 import dailyUsage from "@/components/bot/dailyUsage.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import {
-  botLastModel, botMood, botRequest, bots, createFolder, errorMessage, folders, loadBots, moveToFolder, nextFolderName,
+  botDirectory, botLastModel, botMood, botRequest, bots, createFolder, errorMessage, folders, loadBots, moveToFolder, nextFolderName,
   rememberBotModel, renameBot, type BotSummary,
 } from "@/components/bot/botState";
 import mobileSettings from "./mobileSettings.vue";
@@ -185,6 +205,22 @@ const creating = ref(false);
 const newName = ref("");
 const newModel = ref("");
 const newThinking = ref("");
+const newAvatarDraft = ref<AvatarDraftChoice>();
+const createAvatarPickerVisible = ref(false);
+const avatarBot = ref<string>();
+const canEditAvatar = computed(() => mobileConnection.value.mode === "local" && !isRemoteConnection && !isCloudRelay);
+const avatarTarget = computed(() => (
+  canEditAvatar.value && avatarBot.value
+    ? bots.value.find(item => item.file === avatarBot.value && !item.members)
+    : undefined
+));
+watch(canEditAvatar, editable => {
+  if (!editable) {
+    avatarBot.value = undefined;
+    createAvatarPickerVisible.value = false;
+  }
+});
+const createDraftAvatarPreview = computed(() => newAvatarDraft.value?.dataUrl ?? newAvatarDraft.value?.avatar);
 const account = ref<DesktopAccount>({ enabled: true, signedIn: false });
 const accountDevices = ref<AccountRelayDevice[]>([]);
 const quickConnecting = ref(false);
@@ -262,7 +298,7 @@ function openSettingsPanel(panel: string) {
   const chat = screen.value === "list" ? undefined : route.query.chat;
   void router.replace({ path: "/coda", query: { view: "settings", panel, ...(chat ? { chat } : {}), ...(fromDetail ? { from: "detail" } : {}) } });
 }
-function openCreate() { newName.value = ""; newModel.value = ""; newThinking.value = ""; void navigate("create"); }
+function openCreate() { newName.value = ""; newModel.value = ""; newThinking.value = ""; newAvatarDraft.value = undefined; void navigate("create"); }
 function removed() { current.value = undefined; void router.replace("/coda"); }
 function toggleGroup(id: string) { const next = new Set(collapsed.value); if (next.has(id)) next.delete(id); else next.add(id); collapsed.value = next; }
 function timeLabel(value: string) {
@@ -333,6 +369,7 @@ async function load() {
   try {
     const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
     directory.value = state.directory;
+    botDirectory.value = state.directory;
     await loadBots();
     error.value = "";
   } catch (cause) { error.value = errorMessage(cause, "无法读取会话"); }
@@ -342,7 +379,14 @@ async function create() {
   if (!newName.value.trim() || creating.value) return;
   creating.value = true;
   try {
-    const bot = await botRequest<BotSummary>("post", "/api/bot/create", { name: newName.value.trim(), modelId: newModel.value || undefined, thinkingLevel: newThinking.value || undefined });
+    const bot = await botRequest<BotSummary>("post", "/api/bot/create", {
+      name: newName.value.trim(),
+      ...(newAvatarDraft.value?.avatar ? { avatar: newAvatarDraft.value.avatar } : {}),
+      ...(newAvatarDraft.value?.dataUrl ? { avatarDataBase64: newAvatarDraft.value.dataUrl } : {}),
+      modelId: newModel.value || undefined,
+      thinkingLevel: newThinking.value || undefined,
+    });
+    newAvatarDraft.value = undefined;
     await loadBots();
     await router.replace({ path: "/coda", query: { view: "chat", chat: bot.file } });
   } catch (cause) { ElMessage.error(errorMessage(cause, "创建失败")); }
@@ -352,6 +396,7 @@ async function runCommand(command: string) {
   const bot = currentBot.value;
   if (!bot) return;
   if (command === "folder") { folderVisible.value = true; return; }
+  if (command === "avatar") { avatarBot.value = bot.file; return; }
   try {
     if (command === "rename") {
       const answer = await ElMessageBox.prompt("", "重命名", { inputValue: bot.name, confirmButtonText: "保存", cancelButtonText: "取消", inputValidator: value => !!value.trim() && value.trim().length <= 40 || "请输入 1–40 个字符" });
@@ -720,8 +765,32 @@ onBeforeUnmount(() => {
     .messageRow { padding-inline: var(--uiSpace16); }
     .messageActions { min-height: 24px; }
   }
+  .mobileAvatarTrigger {
+    position: relative;
+    display: inline-flex;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+
+    .avatarBadge {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--uiBgElevated);
+      color: var(--uiTextSecondary);
+      box-shadow: var(--uiShadowFloat);
+    }
+  }
   .mobileDetail { background: var(--uiBgCanvas); .detailScroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--uiSpace16); } .detailHero { display: flex; flex-direction: column; align-items: center; gap: var(--uiSpace16); padding: var(--uiSpace24) 0 var(--uiSpace32); h1 { margin: 0; font-size: var(--uiFontHeading); font-weight: 600; } } }
-  .createForm { display: flex; flex-direction: column; align-items: stretch; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow-y: auto; > .botAvatar { align-self: center; margin-block: var(--uiSpace16); } > .modelPopover { width: 100%; } > .el-button { margin-top: var(--uiSpace16); min-height: 44px; } }
+  .createForm { display: flex; flex-direction: column; align-items: stretch; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow-y: auto; > .botAvatar, > .createAvatarTrigger { align-self: center; margin-block: var(--uiSpace16); } > .modelPopover { width: 100%; } > .el-button { margin-top: var(--uiSpace16); min-height: 44px; } }
 }
 .folderChoices .mobileRow { min-height: 44px; }
 .el-dropdown-menu__item.dangerItem { color: var(--uiDangerText); }

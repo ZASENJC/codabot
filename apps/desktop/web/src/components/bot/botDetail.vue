@@ -3,7 +3,16 @@
   <div v-if="inline" class="detailSlot">
     <aside class="detailPanel" :aria-label="`${bot.name} 的详情`" @keydown.esc.stop="emit('close')">
       <header class="detailHead">
-        <botAvatar :file="bot.file" :members="bot.members" :mood="botMood(bot)" :size="32" />
+        <button
+          v-if="!bot.members && canEditAvatar"
+          type="button"
+          class="avatarTrigger"
+          title="更换头像"
+          aria-label="更换头像"
+          @click="emit('avatar', bot.file)">
+          <botAvatar :file="bot.file" :mood="botMood(bot)" :size="32" />
+        </button>
+        <botAvatar v-else :file="bot.file" :members="bot.members" :mood="botMood(bot)" :size="32" />
         <div class="headText">
           <strong>{{ bot.name }}</strong>
           <span v-if="bot.members">群聊 · {{ bot.members.length }} 位成员</span>
@@ -15,7 +24,16 @@
   </div>
   <el-dialog v-else :modelValue="true" width="420px" alignCenter appendToBody @close="emit('close')">
     <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge"><icon-info-circle /></span>
+      <button
+        v-if="!bot.members && canEditAvatar"
+        type="button"
+        class="avatarTrigger"
+        title="更换头像"
+        aria-label="更换头像"
+        @click="emit('avatar', bot.file)">
+        <botAvatar :file="bot.file" :mood="botMood(bot)" :size="28" />
+      </button>
+      <span v-else class="dialogBadge"><icon-info-circle /></span>
       <span :id="titleId" :class="titleClass">{{ bot.name }} 的详情</span>
       <span v-if="bot.members" class="dialogSubtitle">群聊 · {{ bot.members.length }} 位成员</span>
     </template>
@@ -25,12 +43,14 @@
 
 <script setup lang="ts">
 import { IconInfoCircle, IconX } from "@tabler/icons-vue";
+import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
 import botAvatar from "./botAvatar.vue";
 import botDetailBody from "./botDetailBody.vue";
 import { botMood, type BotSummary } from "./botState";
 
 const { bot, inline } = defineProps<{ bot: BotSummary; inline: boolean }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; avatar: [file: string] }>();
+const canEditAvatar = !isRemoteConnection && !isCloudRelay;
 </script>
 
 <style scoped lang="scss">
@@ -72,6 +92,26 @@ const emit = defineEmits<{ close: [] }>();
     }
 
     .el-button { margin: 0; }
+  }
+}
+
+.avatarTrigger {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), opacity var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillDefault);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
   }
 }
 </style>

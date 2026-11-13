@@ -72,7 +72,7 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     const activeName = active?.history.getSessionName()?.trim();
     bots.push({
       file, storeId: botStoreId(file), name: activeName || summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(active),
-      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: preset?.avatar ?? meta?.avatar, preset: preset?.id, persona: meta?.members || preset ? undefined : (meta?.persona ?? (meta?.isDefault ? defaultCodaPersona : undefined)), plugins: meta?.members ? undefined : meta?.plugins, workspace: meta?.members ? undefined : meta?.workspace,
+      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.members ? undefined : (meta?.avatar ?? preset?.avatar ?? (meta?.isDefault ? "codaAvatar" : undefined)), preset: preset?.id, persona: meta?.members || preset ? undefined : (meta?.persona ?? (meta?.isDefault ? defaultCodaPersona : undefined)), plugins: meta?.members ? undefined : meta?.plugins, workspace: meta?.members ? undefined : meta?.workspace,
     });
   }
   return bots.sort((left, right) => right.modified.localeCompare(left.modified));
