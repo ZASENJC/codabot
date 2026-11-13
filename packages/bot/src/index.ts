@@ -284,8 +284,8 @@ export function buildFallbackStatusReply(activeToolName?: string): string {
   return "这步处理花的时间稍久一点，还在整理结果，马上就好～";
 }
 
-// 从思考或工具前的过渡文本中提取最新一句阶段摘要：优先取最新的小标题或加粗摘要，否则取最新写完的第一句。
-export function summarizeBotProgress(text: string): string {
+// 从思考或工具前的过渡文本中提取最新一句阶段摘要：优先取最新的小标题或加粗摘要，explicitOnly 为 false 时再回退取最新写完的第一句。
+export function summarizeBotProgress(text: string, options?: { explicitOnly?: boolean }): string {
   const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
   for (const line of [...lines].reverse()) {
     const labeled = /^\*\*(.+?)\*\*[：:]\s*(.+)$/.exec(line);
@@ -299,6 +299,7 @@ export function summarizeBotProgress(text: string): string {
       const value = plainProgressText(title[1] ?? title[2]!).replace(/[：:。；;]$/, "");
       if (value && !progressLabelPattern.test(value)) return value;
     }
+    if (options?.explicitOnly) continue;
     const sentence = /^.+?(?:[。！？!?；;]|\.(?=\s|$))/.exec(plainProgressText(line));
     if (sentence) return sentence[0].replace(/[。；;.]$/, "");
   }

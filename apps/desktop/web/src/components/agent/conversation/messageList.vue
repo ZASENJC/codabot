@@ -135,7 +135,7 @@
                 <span class="editingHint">正在下方编辑</span>
               </template>
               <template v-else>
-                <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" /></el-button>
+                <el-button v-if="copyText(item)" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" /></el-button>
                 <template v-if="item.role === 'user' && !item.relay && !item.directTo">
                   <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
                 </template>
@@ -171,7 +171,7 @@ import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
 import botAvatar from "@/components/bot/botAvatar.vue";
-import { findBot, formatBotTime } from "@/components/bot/botState";
+import { bots, findBot, formatBotTime } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
 
@@ -205,21 +205,25 @@ const browserMessages = computed(() => {
 function isNoticeMessage(message: AgentMessage) {
   return Boolean(message.parts?.length && message.parts.every(part => part.type === "tool" && part.tool.name === "codaNotice"));
 }
-// bot 的思考只在输入框上方显示一行进度，不进消息流；还没有内容的回复不占一行。工具调用显示为对话里的状态行。
+// bot 的思考只在输入框上方显示一行进度，不进消息流；还没有可见内容的回复不占一行。工具调用显示为对话里的状态行。
 function emptyBotReply(message: AgentMessage) {
   return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.cancelled && !message.report && !message.relay && !message.attachments?.length
-    && !message.parts?.some(part => part.type === "tool" || (part.type === "text" && part.content));
+    && !message.parts?.some(part => (part.type === "tool" && !isHiddenGroupMessageTool(part.tool)) || (part.type === "text" && part.content && shownText(message, part.id)));
 }
 // bot 每轮只显示最终回复：最后一次工具调用之前的正文是干活过程（模型常把推理写进正文），不进消息流，会话里仍完整保存。
-// 回复已结束、最后一次工具调用后没有正文时（例如答完再记记忆），显示最后一段正文；进行中则等它写出最终回复。
+// 回复已结束、最后一次工具调用后没有正文时（例如答完再记记忆），单聊显示最后一段正文；群聊主持已调用 messageBot 交接时不回显交接前的过渡推理文本。
 type TextPart = Extract<NonNullable<AgentMessage["parts"]>[number], { type: "text" }>;
 const isText = (part: NonNullable<AgentMessage["parts"]>[number]): part is TextPart => part.type === "text" && !!part.content;
 function finalTexts(message: AgentMessage): TextPart[] {
   const parts = message.parts ?? [];
   const texts = parts.slice(parts.findLastIndex(part => part.type === "tool") + 1).filter(isText);
   if (texts.length || message.streaming) return texts;
-  const last = parts.findLast(isText);
-  return last ? [last] : [];
+  const lastTextIndex = parts.findLastIndex(isText);
+  if (lastTextIndex < 0) return [];
+  if (scope.group?.() && lastTextIndex < parts.findLastIndex(part => part.type === "tool" && part.tool.name === botTools.message)) {
+    return [];
+  }
+  return [parts[lastTextIndex] as TextPart];
 }
 function shownText(message: AgentMessage, partId: string) {
   return scope.kind !== "bot" || message.role !== "assistant" || finalTexts(message).some(part => part.id === partId);
@@ -267,18 +271,39 @@ onMounted(() => {
     .catch(() => {});
 });
 
-function isGroupMemberReplyTool(tool: AgentToolCall): boolean {
-  if (tool.name !== botTools.message || typeof tool.result !== "string" || !tool.result) return false;
+function parseMessageToolDetails(tool: AgentToolCall) {
+  if (tool.name !== botTools.message || typeof tool.result !== "string" || !tool.result) return undefined;
   try {
     const parsed: unknown = JSON.parse(tool.result);
-    if (!parsed || typeof parsed !== "object") return false;
-    const details = parsed as { group?: unknown; file?: unknown; bot?: unknown; fromBot?: unknown; storeId?: unknown };
-    const args = (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown };
-    const hasRef = [details.file, args.bot, details.storeId, args.fromBot].some(val => typeof val === "string" && val.length > 0);
-    return details.group === true && hasRef;
+    return parsed && typeof parsed === "object"
+      ? parsed as { group?: unknown; reply?: unknown; file?: unknown; bot?: unknown; fromBot?: unknown; storeId?: unknown }
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function isHiddenGroupMessageTool(tool: AgentToolCall): boolean {
+  if (scope.kind !== "bot" || tool.name !== botTools.message) return false;
+  if (tool.question && !tool.question.answered) return false;
+  const details = parseMessageToolDetails(tool);
+  const inGroup = scope.group?.() === true || details?.group === true;
+  if (!inGroup) return false;
+  if (tool.status === "running") return true;
+  if (tool.status === "error" || tool.status === "interrupted") return false;
+  return !(typeof details?.reply === "string" && details.reply.length > 0);
+}
+
+function isGroupMemberReplyTool(tool: AgentToolCall): boolean {
+  if (tool.name !== botTools.message || isHiddenGroupMessageTool(tool)) return false;
+  const details = parseMessageToolDetails(tool);
+  const args = (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown };
+  const ref = [details?.file, args.bot, details?.storeId, args.fromBot].find(
+    (val): val is string => typeof val === "string" && val.length > 0,
+  );
+  if (!ref) return false;
+  const matched = findBot(ref) ?? bots.value.find(item => item.storeId.toLowerCase() === ref.toLowerCase());
+  return details?.group === true || (scope.group?.() === true && Boolean(matched && !matched.members));
 }
 
 function isCenteredNoticePart(part: AgentMessagePart): boolean {
@@ -304,7 +329,7 @@ function isPureCenteredNoticeMessage(message: AgentMessage): boolean {
   for (const part of parts) {
     if (part.type === "thinking") continue;
     if (part.type === "text" && (!part.content || !shownText(message, part.id))) continue;
-    if (part.type === "tool" && part.tool.name === "subAgent") continue;
+    if (part.type === "tool" && (part.tool.name === "subAgent" || isHiddenGroupMessageTool(part.tool))) continue;
     if (!isCenteredNoticePart(part)) return false;
     noticeCount += 1;
   }
@@ -348,6 +373,7 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
       continue;
     }
     if (part.type === "tool") {
+      if (isHiddenGroupMessageTool(part.tool)) continue;
       if (isBrowserTool(part.tool) && !part.tool.question?.permission) continue;
       if (isCenteredNoticePart(part)) {
         noticeBuffer.push(part);
