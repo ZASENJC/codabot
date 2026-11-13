@@ -67,6 +67,39 @@ const { file = "", avatar, members, size = 40, neutral = false, follow = false, 
 const animated = computed(() => animate ?? true);
 const resolvedCustomUrls = reactive<Record<string, string>>({});
 const customLeases = new Map<string, { directory: string; release: () => void }>();
+// ACT: 自定义头像读取失败（断网、接力暂不可用）后按 2、5、15、30 秒重试，用完即停；列表定时刷新不再触发重读，
+// 换了头像或目录、重新进入页面时才重新读取，避免对缺失的文件无限轮询。
+const retryDelays = [2_000, 5_000, 15_000, 30_000];
+const retries = new Map<string, { directory: string; attempts: number; timer?: ReturnType<typeof setTimeout> }>();
+
+function dropRetry(id: string) {
+  clearTimeout(retries.get(id)?.timer);
+  retries.delete(id);
+}
+
+function loadCustomAvatar(directory: string, id: string) {
+  const handle = useWorkspaceFiles(() => directory).acquireUrl(id);
+  const lease = { directory, release: handle.release };
+  customLeases.set(id, lease);
+  void handle.url.then(url => {
+    if (customLeases.get(id) !== lease) return;
+    retries.delete(id);
+    resolvedCustomUrls[id] = url;
+  }, () => {
+    if (customLeases.get(id) !== lease) return;
+    // 失败的租约立即释放（共享缓存同时丢弃失败结果），重试或下次刷新时重新读取。
+    lease.release();
+    customLeases.delete(id);
+    delete resolvedCustomUrls[id];
+    const retry = retries.get(id) ?? { directory, attempts: 0 };
+    const delay = retryDelays[retry.attempts++];
+    retry.timer = delay === undefined ? undefined : setTimeout(() => {
+      retry.timer = undefined;
+      if (retries.get(id) === retry && !customLeases.has(id)) loadCustomAvatar(directory, id);
+    }, delay);
+    retries.set(id, retry);
+  });
+}
 
 const rawEntries = computed(() => (members?.length ? members.slice(0, 3) : [file]).map(item => ({
   file: item,
@@ -84,18 +117,13 @@ watch([() => botDirectory.value, neededCustomIds], ([dir, ids]) => {
       delete resolvedCustomUrls[id];
     }
   }
+  // 换了目录或不再需要的头像，等待中的重试作废、失败次数清零。
+  for (const [id, retry] of retries) {
+    if (!dir || retry.directory !== dir || !needed.has(id)) dropRetry(id);
+  }
   if (!dir) return;
-  const files = useWorkspaceFiles(() => dir);
   for (const id of needed) {
-    if (customLeases.has(id)) continue;
-    const handle = files.acquireUrl(id);
-    const lease = { directory: dir, release: handle.release };
-    customLeases.set(id, lease);
-    void handle.url.then(url => {
-      if (customLeases.get(id) === lease) resolvedCustomUrls[id] = url;
-    }, () => {
-      if (customLeases.get(id) === lease) delete resolvedCustomUrls[id];
-    });
+    if (!customLeases.has(id) && !retries.has(id)) loadCustomAvatar(dir, id);
   }
 }, { immediate: true });
 
@@ -140,6 +168,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame);
   for (const lease of customLeases.values()) lease.release();
   customLeases.clear();
+  for (const id of retries.keys()) dropRetry(id);
 });
 </script>
 
