@@ -142,6 +142,8 @@
       vertical-align: 3px;
     }
 
+    &:lang(en) .platformText h3::after { content: "Your device"; }
+
     [data-download] {
       background: var(--uiBrandFill);
       color: #FFFFFF;

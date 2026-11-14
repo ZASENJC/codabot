@@ -187,6 +187,29 @@ em {
     &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   }
 
+  .navLang {
+    gap: var(--uiSpace6);
+    padding-inline: var(--uiSpace12);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    .langShort { display: none; }
+
+    &:hover { background: var(--uiBgElevated); color: var(--uiTextPrimary); }
+    &:active { transform: scale(0.97); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+
+    @media (max-width: 420px) {
+      padding-inline: var(--uiSpace12);
+
+      .icon, .langFull { display: none; }
+      .langShort { display: inline; }
+    }
+  }
+
   @media (max-width: 720px) {
     .navLinks { display: none; }
   }

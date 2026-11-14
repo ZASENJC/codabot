@@ -6,10 +6,15 @@
   <title>Coda Bot：和它说，或者自己来</title>
   <meta name="description" content="Coda Bot 是装在你自己设备上的 AI 创作助手。聊天就能让它查资料、写文档、整理文件；想亲手做图、做视频、做音乐，就打开 Work 画布。支持 Mac、Windows、Linux 与 Android。" />
   <link rel="canonical" href="https://codabot.app/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://codabot.app/" />
+  <link rel="alternate" hreflang="en" href="https://codabot.app/en/" />
+  <link rel="alternate" hreflang="x-default" href="https://codabot.app/en/" />
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F7F8" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0D0D0F" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Coda Bot" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:locale:alternate" content="en_US" />
   <meta property="og:url" content="https://codabot.app/" />
   <meta property="og:title" content="Coda Bot：和它说，或者自己来。" />
   <meta property="og:description" content="装在你自己设备上的 AI 创作助手。文件和记忆留在你这边。" />
@@ -22,7 +27,6 @@
   <script type="module" src="./scripts/main.ts"></script>
 </head>
 <body>
-  <svg class="srOnly" aria-hidden="true">
   <svg class="srOnly" aria-hidden="true">
     <symbol id="workMark" viewBox="0 0 24 24"><rect class="workTile" x="1" y="1" width="22" height="22" rx="6.5"/><polyline class="workLink" points="6.5,6.75 12,12 6.5,17.25"/><line class="workLink" x1="12.5" y1="17.25" x2="17.5" y2="17.25"/><circle class="workNode" cx="6.5" cy="6.75" r="1.75"/><circle class="workNode" cx="12" cy="12" r="1.75"/><circle class="workNode" cx="6.5" cy="17.25" r="1.75"/><circle class="workNode" cx="17.5" cy="17.25" r="1.75"/></symbol>
     <symbol id="iconSearch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
@@ -49,7 +53,6 @@
     <symbol id="iconPhoto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"/><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"/></symbol>
     <symbol id="iconMovie" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12"/><path d="M8 4l0 16"/><path d="M16 4l0 16"/><path d="M4 8l4 0"/><path d="M4 16l4 0"/><path d="M4 12l16 0"/><path d="M16 8l4 0"/><path d="M16 16l4 0"/></symbol>
     <symbol id="iconMusic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/><path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/><path d="M9 17v-13h10v13"/><path d="M9 8h10"/></symbol>
-  </svg>
     <symbol id="iconDownload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"/><path d="M7 11l5 5l5 -5"/><path d="M12 4l0 12"/></symbol>
     <symbol id="iconCopy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/></symbol>
     <symbol id="iconExternal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6"/><path d="M11 13l9 -9"/><path d="M15 4h5v5"/></symbol>
@@ -69,6 +72,10 @@
         <a href="#faq">常见问题</a>
         <a href="#community">交流群</a>
       </nav>
+      <a class="capsule navLang" href="/en/?lang=en" lang="en" hreflang="en" aria-label="Switch to English" data-lang-switch="en">
+        <svg class="icon" aria-hidden="true"><use href="#iconWorld" /></svg>
+        <span class="langFull">English</span><span class="langShort">EN</span>
+      </a>
       <a class="button primary large navDownload" href="#download">下载</a>
     </div>
   </header>
@@ -123,7 +130,7 @@
             <button type="button" class="botCard" data-scenario="0" aria-label="Coda：查资料、做表格"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">Coda</span></button>
             <button type="button" class="botCard" data-scenario="1" aria-label="写作：记住你的习惯"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/skyBlueWavyHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(89.1 225.1) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(158.9 234.9) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">写作</span></button>
             <button type="button" class="botCard" data-scenario="2" aria-label="竞品观察：定时帮你盯着"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/lavenderPonytail.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(86.7 227.3) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(153.3 236.7) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">竞品观察</span></button>
-            <button type="button" class="botCard" data-scenario="3" aria-label="发布小组（群聊）：拉几个 Coda 开会"><span class="surface"></span><span class="faceGroup"><span class="codaFace" data-member="文案" aria-hidden="true"><img src="./images/avatars/mintDoubleBuns.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(88.2 237.2) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(156.8 246.8) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="排期" aria-hidden="true"><img src="./images/avatars/peachHimeCut.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(83.5 225.6) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(145.5 234.4) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="校对" aria-hidden="true"><img src="./images/avatars/pinkShortHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 235.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 244.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span></span><span class="cardName">发布小组</span></button>
+            <button type="button" class="botCard" data-scenario="3" aria-label="发布小组（群聊）：拉几个 Coda 开会"><span class="surface"></span><span class="faceGroup"><span class="codaFace" data-member="copy" aria-hidden="true"><img src="./images/avatars/mintDoubleBuns.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(88.2 237.2) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(156.8 246.8) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="schedule" aria-hidden="true"><img src="./images/avatars/peachHimeCut.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(83.5 225.6) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(145.5 234.4) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="review" aria-hidden="true"><img src="./images/avatars/pinkShortHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 235.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 244.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span></span><span class="cardName">发布小组</span></button>
             <button type="button" class="botCard" data-scenario="4" aria-label="管家：有后果的事先问你"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="./images/avatars/silverBlueCurlyHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(87.6 233.2) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(155.4 242.8) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">管家</span></button>
           </div>
         </div>
@@ -345,7 +352,7 @@
               <svg class="icon platformIcon" aria-hidden="true"><use href="#iconBrowser" /></svg>
               <div class="platformText"><h3>线上 Web</h3><p>电脑上的 Chrome 或 Edge，不用安装</p></div>
               <span class="platformMeta"></span>
-              <a class="button secondary large" href="https://web.codabot.app/" target="_blank" rel="noopener">打开<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
+              <a class="button secondary large" href="https://web.codabot.app/" target="_blank" rel="noopener noreferrer">打开<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
             </div>
             <details class="firstOpen">
               <summary>怎么用？</summary>
@@ -403,7 +410,7 @@
             <strong>1131025199</strong>
             <button type="button" class="button secondary copyButton" data-copy="1131025199"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">复制群号</span></button>
           </div>
-          <a class="groupLink" href="https://qm.qq.com/q/mMk1tXZAcw" target="_blank" rel="noopener">在 QQ 中打开加群页<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
+          <a class="groupLink" href="https://qm.qq.com/q/mMk1tXZAcw" target="_blank" rel="noopener noreferrer">在 QQ 中打开加群页<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
         </div>
         <figure class="qrCard">
           <span class="codaFace" aria-hidden="true"><img src="./images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>
@@ -422,6 +429,7 @@
         <a href="https://web.codabot.app/">线上 Web</a>
         <a href="#community">交流群</a>
         <a href="/thirdPartyNotices.txt">第三方声明</a>
+        <a href="/en/?lang=en" lang="en" hreflang="en" data-lang-switch="en">English</a>
       </nav>
     </div>
   </footer>

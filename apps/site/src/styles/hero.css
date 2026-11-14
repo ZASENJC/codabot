@@ -34,6 +34,11 @@
 
     span { display: block; white-space: nowrap; }
     span + span { color: var(--uiTextSecondary); }
+
+    &:lang(en) {
+      font-size: clamp(40px, 4.8vw, 72px);
+      line-height: 1.04;
+    }
   }
 
   .heroLead {
@@ -97,6 +102,7 @@
     padding-block: calc(64px + var(--uiSpace24)) var(--uiSpace48);
 
     .heroCopy { padding-block-end: 0; }
+    h1:lang(en) { font-size: min(clamp(32px, 9.5vw, 68px), 9.5vw); }
     .heroLead { font-size: var(--uiFontTitle); line-height: var(--uiLineTitle); }
     .heroFigure { display: none; }
   }

@@ -1,11 +1,31 @@
+import { currentLocale } from "./locale";
 import { reducedMotion, token, tokenMs, wait } from "./motion";
-import { scenarios, type MemberStep, type PermissionStep, type SimpleStep, type Step, type TextStep, type ToolStep } from "./scenarios";
+import { scenariosByLocale, type MemberStep, type PermissionStep, type SimpleStep, type Step, type TextStep, type ToolStep } from "./scenarios";
 
 const typingMs = 34;
 const streamMs = 22;
 const toolMs = 780;
 const pauseMs = 420;
 const tourPauseMs = 5200;
+
+const chatLabels = {
+  zh: {
+    placeholder: "和 Coda 说点什么",
+    waitingMember: (name: string) => `正在等 ${name} 回复`,
+    waitingApproval: "等你授权",
+    allow: { label: "允许", running: "已允许，正在执行…", done: "已允许" },
+    allowTurn: { label: "本轮都允许", running: "本轮都允许，正在执行…", done: "本轮都允许" },
+    deny: { label: "拒绝", running: "未授权" },
+  },
+  en: {
+    placeholder: "Say something to Coda",
+    waitingMember: (name: string) => `Waiting for ${name} to reply`,
+    waitingApproval: "Waiting for approval",
+    allow: { label: "Allow", running: "Allowed, running…", done: "Allowed" },
+    allowTurn: { label: "Allow for this turn", running: "Allowed for this turn, running…", done: "Allowed for this turn" },
+    deny: { label: "Deny", running: "Denied" },
+  },
+} as const;
 
 function iconElement(id: string): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -33,6 +53,8 @@ export function initChat(): void {
   const cardBar = stage?.querySelector<HTMLElement>("[data-card-bar]");
   if (!stage || !track || !progress || !input || !send || !cardBar) return;
 
+  const scenarios = scenariosByLocale[currentLocale];
+  const labels = chatLabels[currentLocale];
   const controls = [...stage.querySelectorAll<HTMLButtonElement>("[data-scenario]")];
   let playing = new AbortController();
   let touched = false;
@@ -42,7 +64,7 @@ export function initChat(): void {
   }
 
   function resetInput(): void {
-    input!.replaceChildren(element("span", "placeholder", "和 Coda 说点什么"));
+    input!.replaceChildren(element("span", "placeholder", labels.placeholder));
   }
 
   // 替主人在输入条里打字，再按下发送；气泡由 owner 步骤弹出。
@@ -87,12 +109,12 @@ export function initChat(): void {
   }
 
   async function playMember(step: MemberStep, signal: AbortSignal): Promise<boolean> {
-    setProgress(`正在等 ${step.name} 回复`);
+    setProgress(labels.waitingMember(step.name));
     if (!(await wait(toolMs, signal))) return false;
     setProgress("");
     const message = element("div", "message member");
-    // 头像直接复制卡牌上同名成员的形象（带眨眼的眼睛层）。
-    const avatar = stage!.querySelector(`[data-member="${step.name}"]`)?.cloneNode(true) as HTMLElement | undefined ?? element("span", "codaFace");
+    // 头像按稳定的 data-member 键复制卡牌上的成员形象（带眨眼的眼睛层）。
+    const avatar = stage!.querySelector(`[data-member="${step.member}"]`)?.cloneNode(true) as HTMLElement | undefined ?? element("span", "codaFace");
     const body = element("div", "memberBody");
     const text = element("div", "memberText");
     body.append(element("span", "memberName", step.name), text);
@@ -125,15 +147,15 @@ export function initChat(): void {
 
   // 授权卡不会替主人点：一直等到点了按钮，或切到别的场景。
   async function playPermission(step: PermissionStep, signal: AbortSignal): Promise<boolean> {
-    setProgress("等你授权");
+    setProgress(labels.waitingApproval);
     const card = element("div", "permissionCard");
     const head = element("div", "permissionHead");
     head.append(iconElement("iconShieldCheck"), element("span", "", step.question));
     const actions = element("div", "permissionActions");
-    const choices = [
-      { label: "允许", className: "button primary", state: "已允许，正在执行…", next: step.allowed },
-      { label: "本轮都允许", className: "button secondary", state: "本轮都允许，正在执行…", next: step.allowed },
-      { label: "拒绝", className: "button secondary", state: "未授权", next: step.denied },
+    const choices: Array<{ label: string; className: string; state: string; doneState?: string; next: SimpleStep[] }> = [
+      { label: labels.allow.label, className: "button primary", state: labels.allow.running, doneState: labels.allow.done, next: step.allowed },
+      { label: labels.allowTurn.label, className: "button secondary", state: labels.allowTurn.running, doneState: labels.allowTurn.done, next: step.allowed },
+      { label: labels.deny.label, className: "button secondary", state: labels.deny.running, next: step.denied },
     ];
     card.append(head, element("pre", "", step.command), actions);
     const picked = new Promise<(typeof choices)[number] | undefined>(resolve => {
@@ -157,7 +179,7 @@ export function initChat(): void {
     for (const next of choice.next) {
       if (!(await playSimple(next, signal))) return false;
     }
-    if (choice.next === step.allowed) state.textContent = choice.label === "允许" ? "已允许" : "本轮都允许";
+    if (choice.doneState) state.textContent = choice.doneState;
     return true;
   }
 
