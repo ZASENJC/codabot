@@ -1,5 +1,7 @@
 // 下载区：版本、大小与按钮地址都来自同源的 /api/latest（src/worker.ts 现读 R2），页面不写死版本号。
 // 接口失败时按钮仍指向 /download/<平台>，由 Worker 当场重定向到最新安装包；只有接口明确说某平台没有安装包时才藏起按钮。
+import { currentLocale } from "./locale";
+
 type PlatformId = "macArm64" | "windowsX64" | "linuxX64" | "androidArm64";
 type LinuxPackageFormat = "deb" | "rpm" | "flatpak";
 type Installer = { version: string; size: number; uploaded: string; url: string; formats?: Partial<Record<LinuxPackageFormat, Installer>> };
@@ -21,6 +23,7 @@ function detectPlatform(): PlatformId | undefined {
 
 function formatDate(iso: string): string {
   const date = new Date(iso);
+  if (currentLocale === "en") return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
 }
 
@@ -44,11 +47,17 @@ function fillHero(current: PlatformId | undefined, latest: Latest | undefined): 
   const installer = latest?.platforms[current];
   if (latest && !installer) return;
   link.href = `/download/${current}`;
+  if (currentLocale === "en") {
+    label.textContent = `Download for ${platformNames[current]}`;
+    if (installer) meta.textContent = `Latest beta ${installer.version}, updated ${formatDate(installer.uploaded)}. Also on other platforms.`;
+    return;
+  }
   label.textContent = `下载 ${platformNames[current]} 版`;
   if (installer) meta.textContent = `最新内测版 ${installer.version}，${formatDate(installer.uploaded)}更新。也支持其他平台。`;
 }
 
 function fillRows(latest: Latest): void {
+  const isEn = currentLocale === "en";
   for (const row of document.querySelectorAll<HTMLElement>("[data-platform]")) {
     const id = row.dataset.platform as PlatformId;
     const download = row.querySelector<HTMLAnchorElement>("[data-download]");
@@ -57,11 +66,14 @@ function fillRows(latest: Latest): void {
     const installer = latest.platforms[id];
     if (!installer) {
       row.classList.add("unavailable");
-      meta.textContent = "暂未发布";
+      meta.textContent = isEn ? "Not yet released" : "暂未发布";
       continue;
     }
     download.href = installer.url;
-    download.setAttribute("aria-label", `下载 ${platformNames[id]} 版 ${installer.version}`);
+    download.setAttribute(
+      "aria-label",
+      isEn ? `Download for ${platformNames[id]} (${installer.version})` : `下载 ${platformNames[id]} 版 ${installer.version}`,
+    );
     meta.textContent = describe(installer);
     for (const link of row.querySelectorAll<HTMLAnchorElement>("[data-linux-format]")) {
       const format = link.dataset.linuxFormat as LinuxPackageFormat;
@@ -69,7 +81,10 @@ function fillRows(latest: Latest): void {
       link.hidden = !variant;
       if (!variant) continue;
       link.href = variant.url;
-      link.setAttribute("aria-label", `下载 Linux ${format.toUpperCase()} 版 ${variant.version}`);
+      link.setAttribute(
+        "aria-label",
+        isEn ? `Download Linux ${format.toUpperCase()} (${variant.version})` : `下载 Linux ${format.toUpperCase()} 版 ${variant.version}`,
+      );
     }
   }
 }

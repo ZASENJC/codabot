@@ -1,9 +1,15 @@
 import { initCanvas } from "./canvas";
 import { initChat } from "./chat";
 import { initDownloads } from "./downloads";
+import { currentLocale, initLangSwitch } from "./locale";
 import GlyphTide from "../vendor/glyphTide.js";
 
 const copiedMs = 1600;
+
+const copyFeedback = {
+  zh: { ok: "已复制", fail: "请手动复制" },
+  en: { ok: "Copied", fail: "Copy manually" },
+} as const;
 
 // 字符潮汐用产品默认参数（stores/settings.ts 的 defaultTideSettings），在首屏标题周围留出安静区；
 // 右边的形象由潮汐用字符画出（figure），跟着潮汐变换，鼠标附近 figureHover 内换回固定字符；
@@ -20,6 +26,7 @@ function initTide(): void {
 
 // 复制按钮：成功后按钮文字短暂改成“已复制”，失败时提示手动复制，不吞掉错误。
 function initCopy(): void {
+  const feedback = copyFeedback[currentLocale];
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
     const label = button.querySelector<HTMLElement>("[data-copy-label]");
     if (!label) continue;
@@ -28,9 +35,9 @@ function initCopy(): void {
     button.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(button.dataset.copy ?? "");
-        label.textContent = "已复制";
+        label.textContent = feedback.ok;
       } catch {
-        label.textContent = "请手动复制";
+        label.textContent = feedback.fail;
       }
       clearTimeout(timer);
       timer = setTimeout(() => { label.textContent = idle; }, copiedMs);
@@ -38,6 +45,7 @@ function initCopy(): void {
   }
 }
 
+initLangSwitch();
 initTide();
 initCopy();
 initDownloads();

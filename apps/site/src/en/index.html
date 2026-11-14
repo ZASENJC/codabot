@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Coda Bot: Just ask, or do it yourself</title>
+  <meta name="description" content="Coda Bot is an AI creative assistant installed on your own device. Chat to research, write docs, and tidy files — or open the Work canvas to craft images, video, and music. For Mac, Windows, Linux, and Android." />
+  <link rel="canonical" href="https://codabot.app/en/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://codabot.app/" />
+  <link rel="alternate" hreflang="en" href="https://codabot.app/en/" />
+  <link rel="alternate" hreflang="x-default" href="https://codabot.app/en/" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F7F8" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0D0D0F" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Coda Bot" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="zh_CN" />
+  <meta property="og:url" content="https://codabot.app/en/" />
+  <meta property="og:title" content="Coda Bot: Just ask, or do it yourself." />
+  <meta property="og:description" content="An AI creative assistant on your own device. Your files and memory stay with you." />
+  <meta property="og:image" content="https://codabot.app/ogImage.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="../appleTouchIcon.png" />
+  <link rel="stylesheet" href="../styles/main.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Coda Bot","url":"https://codabot.app/en/","inLanguage":"en","applicationCategory":"ProductivityApplication","operatingSystem":"macOS, Windows, Linux, Android, Web","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"An AI creative assistant on your own device: chat with Coda to get things done, or use the Work canvas to create text, images, video, audio, and music."}</script>
+  <script type="module" src="../scripts/main.ts"></script>
+</head>
+<body>
+  <svg class="srOnly" aria-hidden="true">
+    <symbol id="workMark" viewBox="0 0 24 24"><rect class="workTile" x="1" y="1" width="22" height="22" rx="6.5"/><polyline class="workLink" points="6.5,6.75 12,12 6.5,17.25"/><line class="workLink" x1="12.5" y1="17.25" x2="17.5" y2="17.25"/><circle class="workNode" cx="6.5" cy="6.75" r="1.75"/><circle class="workNode" cx="12" cy="12" r="1.75"/><circle class="workNode" cx="6.5" cy="17.25" r="1.75"/><circle class="workNode" cx="17.5" cy="17.25" r="1.75"/></symbol>
+    <symbol id="iconSearch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
+    <symbol id="iconWorld" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M11.5 3a17 17 0 0 0 0 18"/><path d="M12.5 3a17 17 0 0 1 0 18"/></symbol>
+    <symbol id="iconFileText" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/><path d="M9 9l1 0"/><path d="M9 13l6 0"/><path d="M9 17l6 0"/></symbol>
+    <symbol id="iconTerminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9l3 3l-3 3"/><path d="M13 15l3 0"/><path d="M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12"/></symbol>
+    <symbol id="iconClock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"/><path d="M12 7v5l3 3"/></symbol>
+    <symbol id="iconBrain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8"/><path d="M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8"/><path d="M17.5 16a3.5 3.5 0 0 0 0 -7h-.5"/><path d="M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0"/><path d="M6.5 16a3.5 3.5 0 0 1 0 -7h.5"/><path d="M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10"/></symbol>
+    <symbol id="iconShieldCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06"/><path d="M15 19l2 2l4 -4"/></symbol>
+    <symbol id="iconArrowUp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l0 14"/><path d="M18 11l-6 -6"/><path d="M6 11l6 -6"/></symbol>
+    <symbol id="iconMicrophone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M8 21l8 0"/><path d="M12 17l0 4"/></symbol>
+    <symbol id="iconPlay" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4v16a1 1 0 0 0 1.524 .852l13 -8a1 1 0 0 0 0 -1.704l-13 -8a1 1 0 0 0 -1.524 .852z"/></symbol>
+    <symbol id="iconPointer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7.904 17.563a1.2 1.2 0 0 0 2.228 .308l2.09 -3.093l4.907 4.907a1.067 1.067 0 0 0 1.509 0l1.047 -1.047a1.067 1.067 0 0 0 0 -1.509l-4.907 -4.907l3.113 -2.09a1.2 1.2 0 0 0 -.309 -2.228l-13.582 -3.904l3.904 13.563"/></symbol>
+    <symbol id="iconPlus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l0 14"/><path d="M5 12l14 0"/></symbol>
+    <symbol id="iconMinus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l14 0"/></symbol>
+    <symbol id="iconSparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6"/></symbol>
+    <symbol id="iconCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5l10 -10"/></symbol>
+    <symbol id="iconX" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
+    <symbol id="iconQuestionMark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8a3.5 3 0 0 1 3.5 -3h1a3.5 3 0 0 1 3.5 3a3 3 0 0 1 -2 3a3 4 0 0 0 -2 4"/><path d="M12 19l0 .01"/></symbol>
+    <symbol id="iconApple" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8.286 7.008c-3.216 0 -4.286 3.23 -4.286 5.92c0 3.229 2.143 8.072 4.286 8.072c1.165 -.05 1.799 -.538 3.214 -.538c1.406 0 1.607 .538 3.214 .538s4.286 -3.229 4.286 -5.381c-.03 -.011 -2.649 -.434 -2.679 -3.23c-.02 -2.335 2.589 -3.179 2.679 -3.228c-1.096 -1.606 -3.162 -2.113 -3.75 -2.153c-1.535 -.12 -3.032 1.077 -3.75 1.077c-.729 0 -2.036 -1.077 -3.214 -1.077"/><path d="M12 4a2 2 0 0 0 2 -2a2 2 0 0 0 -2 2"/></symbol>
+    <symbol id="iconWindows" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 20l-12 -1.5c-1 -.1 -1.8 -.9 -1.8 -1.9v-9.2c0 -1 .8 -1.8 1.8 -1.9l12 -1.5c1.2 -.1 2.2 .8 2.2 1.9v12.1c0 1.2 -1.1 2.1 -2.2 1.9l0 .1"/><path d="M12 5l0 14"/><path d="M4 12l16 0"/></symbol>
+    <symbol id="iconAndroid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l0 6"/><path d="M20 10l0 6"/><path d="M7 9h10v8a1 1 0 0 1 -1 1h-8a1 1 0 0 1 -1 -1v-8a5 5 0 0 1 10 0"/><path d="M8 3l1 2"/><path d="M16 3l-1 2"/><path d="M9 18l0 3"/><path d="M15 18l0 3"/></symbol>
+    <symbol id="iconBrowser" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16"/><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12"/><path d="M8 4v4"/></symbol>
+    <symbol id="iconPhoto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"/><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"/></symbol>
+    <symbol id="iconMovie" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12"/><path d="M8 4l0 16"/><path d="M16 4l0 16"/><path d="M4 8l4 0"/><path d="M4 16l4 0"/><path d="M4 12l16 0"/><path d="M16 8l4 0"/><path d="M16 16l4 0"/></symbol>
+    <symbol id="iconMusic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/><path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/><path d="M9 17v-13h10v13"/><path d="M9 8h10"/></symbol>
+    <symbol id="iconDownload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"/><path d="M7 11l5 5l5 -5"/><path d="M12 4l0 12"/></symbol>
+    <symbol id="iconCopy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/></symbol>
+    <symbol id="iconExternal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6"/><path d="M11 13l9 -9"/><path d="M15 4h5v5"/></symbol>
+  </svg>
+
+  <a class="skipLink" href="#coda">Skip to main content</a>
+
+  <header class="siteNav">
+    <a class="capsule navBrand" href="#top" aria-label="Coda Bot home">
+      <img src="../logoMark.svg" width="24" height="24" alt="" />
+      <span>Coda Bot</span>
+    </a>
+    <div class="navEnd">
+      <nav class="capsule navLinks" aria-label="Page navigation">
+        <a href="#coda">Features</a>
+        <a href="#trust">Safety</a>
+        <a href="#faq">FAQ</a>
+        <a href="#community">Community</a>
+      </nav>
+      <a class="capsule navLang" href="/?lang=zh" lang="zh-CN" hreflang="zh-CN" aria-label="切换为简体中文" data-lang-switch="zh">
+        <svg class="icon" aria-hidden="true"><use href="#iconWorld" /></svg>
+        <span>中文</span>
+      </a>
+      <a class="button primary large navDownload" href="#download">Download</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero" aria-labelledby="heroTitle">
+      <div class="heroCopy">
+        <h1 id="heroTitle"><span>Just ask,</span><span>or do it yourself<em>.</em></span></h1>
+        <p class="heroLead">Coda Bot is an AI creative assistant installed on your own device. Chat to look things up, write docs, and tidy files — or open the canvas to craft images, video, and music hands-on.</p>
+        <div class="heroActions">
+          <a class="button primary heroCta" href="#download" data-hero-download><svg class="icon" aria-hidden="true"><use href="#iconDownload" /></svg><span data-hero-label>Download Coda Bot</span></a>
+          <a class="button secondary heroCta" href="https://web.codabot.app/"><svg class="icon" aria-hidden="true"><use href="#iconBrowser" /></svg>Web Lite</a>
+          <a class="button ghost heroCta" href="#coda">See what it does</a>
+        </div>
+        <p class="heroMeta" data-hero-meta>Beta release for Mac, Windows, Linux, and Android.</p>
+      </div>
+      <img class="heroFigure" src="../logoMark.svg" width="1169" height="1161" alt="Coda Bot illustration: a twin-tailed girl in black-and-white line art" fetchpriority="high" />
+    </section>
+
+    <section id="coda" class="modeSection" aria-labelledby="codaTitle">
+      <header class="sectionHead">
+        <p class="modeName"><span class="codaFace" aria-hidden="true"><img src="../images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>Coda</p>
+        <h2 id="codaTitle">Chat away, consider it done<em>.</em></h2>
+        <p class="lead">Coda is your AI assistant. Tell it what you want, and it searches, writes, and organizes on its own. Create several Codas for different jobs — or pull them into a room to work together.</p>
+      </header>
+
+      <div class="codaStage" data-coda-stage>
+        <ul class="featureList">
+          <li><button type="button" class="featureItem" data-scenario="0"><strong>Research &amp; spreadsheets</strong><span>Describe what you need. It searches the web, reads primary sources, and saves a clean table to your workspace with every source linked.</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="1"><strong>Remembers your style</strong><span>State a preference once. Memory is shared across all your Codas, so switching assistants never means repeating yourself.</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="2"><strong>Keeps watch on a schedule</strong><span>Checks in daily or every few hours and only speaks up when something changes. Runs while the app is open and catches up next launch.</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="3"><strong>Group chat with Codas</strong><span>Put 2 to 12 Codas in a group. A host coordinates who speaks next in order, and each member sees only the group's shared context.</span></button></li>
+          <li><button type="button" class="featureItem" data-scenario="4"><strong>Asks before anything risky</strong><span>Before deleting files or connecting to a server, Coda pauses with an approval card and waits for your go-ahead.</span></button></li>
+        </ul>
+
+        <div class="chatColumn">
+          <div class="chatViewport" role="log" aria-label="Coda conversation demo" aria-live="off">
+            <div class="chatTrack" data-chat-track></div>
+          </div>
+          <div class="composer" aria-hidden="true">
+            <div class="progressRow" data-chat-progress></div>
+            <div class="inputBar">
+              <svg class="icon inputIcon"><use href="#iconSparkles" /></svg>
+              <span class="inputText" data-chat-input><span class="placeholder">Say something to Coda</span></span>
+              <svg class="icon inputIcon"><use href="#iconShieldCheck" /></svg>
+              <svg class="icon inputIcon"><use href="#iconMicrophone" /></svg>
+              <span class="sendButton" data-chat-send><svg class="icon"><use href="#iconArrowUp" /></svg></span>
+            </div>
+          </div>
+
+          <div class="cardBar" role="group" aria-label="Switch Coda" data-card-bar>
+            <button type="button" class="botCard" data-scenario="0" aria-label="Coda: Research and spreadsheets"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="../images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">Coda</span></button>
+            <button type="button" class="botCard" data-scenario="1" aria-label="Writer: Remembers your style"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="../images/avatars/skyBlueWavyHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(89.1 225.1) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(158.9 234.9) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">Writer</span></button>
+            <button type="button" class="botCard" data-scenario="2" aria-label="Watch: Keeps watch on a schedule"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="../images/avatars/lavenderPonytail.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(86.7 227.3) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(153.3 236.7) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">Watch</span></button>
+            <button type="button" class="botCard" data-scenario="3" aria-label="Crew (Group): Group chat with Codas"><span class="surface"></span><span class="faceGroup"><span class="codaFace" data-member="copy" aria-hidden="true"><img src="../images/avatars/mintDoubleBuns.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(88.2 237.2) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(156.8 246.8) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="schedule" aria-hidden="true"><img src="../images/avatars/peachHimeCut.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(83.5 225.6) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(145.5 234.4) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="codaFace" data-member="review" aria-hidden="true"><img src="../images/avatars/pinkShortHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 235.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 244.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span></span><span class="cardName">Crew</span></button>
+            <button type="button" class="botCard" data-scenario="4" aria-label="Steward: Asks before anything risky"><span class="surface"></span><span class="codaFace" aria-hidden="true"><img src="../images/avatars/silverBlueCurlyHair.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(87.6 233.2) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(155.4 242.8) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span><span class="cardName">Steward</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="work" class="modeSection workSection" aria-labelledby="workTitle">
+      <header class="sectionHead">
+        <p class="modeName"><svg class="workMark" viewBox="0 0 24 24" aria-hidden="true"><use href="#workMark" /></svg>Work</p>
+        <h2 id="workTitle">Want hands-on control? Open the canvas<em>.</em></h2>
+        <p class="lead">Connect text, images, video, voice, and music like building blocks, then hit play to generate in sequence. A built-in assistant can add blocks, tweak settings, and merge clips for you. Switch freely with Coda without interrupting either side.</p>
+      </header>
+
+      <div class="canvasStage" data-canvas-stage>
+        <div class="canvasScene" data-canvas-scene>
+          <svg class="canvasEdges" aria-hidden="true" data-canvas-edges></svg>
+
+          <article class="node nodeColor0 nodeOne" data-serial="1" aria-label="Node 1, Text">
+            <header><span class="serial">1</span><svg class="icon"><use href="#iconFileText" /></svg><strong>Script</strong></header>
+            <div class="nodeBody"><p>Rainy night outside a convenience store. An orange tabby holding a ticket hops onto the last tram.</p></div>
+            <span class="handle out"></span>
+          </article>
+
+          <article class="node nodeColor5 nodeTwo" data-serial="2" data-from="1" aria-label="Node 2, Image generation">
+            <header><span class="serial">2</span><svg class="icon"><use href="#iconPhoto" /></svg><strong>Orange Cat</strong></header>
+            <div class="nodeMedia"><img src="../images/sampleCat.webp" width="432" height="288" alt="An orange cat holding a ticket on a rainy street at night" draggable="false" /></div>
+            <p class="nodePrompt">Orange cat with a tram ticket</p>
+            <span class="handle in"></span><span class="handle out"></span>
+          </article>
+
+          <article class="node nodeColor10 nodeThree" data-serial="3" data-from="1" aria-label="Node 3, Image generation">
+            <header><span class="serial">3</span><svg class="icon"><use href="#iconPhoto" /></svg><strong>Rainy Street</strong></header>
+            <div class="nodeMedia"><img src="../images/sampleStreet.webp" width="432" height="288" alt="An empty rainy street corner with a lit convenience store" draggable="false" /></div>
+            <p class="nodePrompt">Quiet rainy corner, lit store</p>
+            <span class="handle in"></span><span class="handle out"></span>
+          </article>
+
+          <article class="node nodeColor3 nodeFour" data-serial="4" data-from="2,3" aria-label="Node 4, Video generation">
+            <header><span class="serial">4</span><svg class="icon"><use href="#iconMovie" /></svg><strong>Shot 1</strong></header>
+            <div class="nodeMedia isVideo"><img src="../images/sampleTram.webp" width="584" height="329" alt="An orange cat hopping onto the last tram in the rain" draggable="false" /><span class="playBadge"><svg class="icon"><use href="#iconPlay" /></svg></span></div>
+            <p class="nodePrompt">Cat hops onto the last tram, 8s</p>
+            <span class="handle in"></span>
+          </article>
+
+          <article class="node nodeColor8 nodeFive" data-serial="5" data-from="1" aria-label="Node 5, Audio generation">
+            <header><span class="serial">5</span><svg class="icon"><use href="#iconMusic" /></svg><strong>Score</strong></header>
+            <div class="nodeMedia isAudio" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <p class="nodePrompt">Quiet piano with gentle rain</p>
+            <span class="handle in"></span>
+          </article>
+
+          <aside class="agentPanel" aria-label="Work built-in Agent">
+            <header>Agent</header>
+            <p class="ownerBubble">Merge <button type="button" class="nodeRef nodeColor3" data-node-ref="4">#4</button> and <button type="button" class="nodeRef nodeColor8" data-node-ref="5">#5</button> into one clip and save it to the project</p>
+            <span class="toolLine"><svg class="icon"><use href="#iconTerminal" /></svg>Processed media<small>ffmpeg</small></span>
+            <p class="agentReply">Merged and saved to <code>assets/</code> in your project. Kept <button type="button" class="nodeRef nodeColor3" data-node-ref="4">#4</button> at full length with the score fading out at the end.</p>
+          </aside>
+
+          <div class="minimap" aria-hidden="true" data-canvas-minimap></div>
+        </div>
+
+        <div class="canvasControls">
+          <div class="capsule canvasTools" aria-hidden="true">
+            <span class="toolIcon current"><svg class="icon"><use href="#iconPointer" /></svg></span>
+            <span class="toolIcon"><svg class="icon"><use href="#iconPlus" /></svg></span>
+          </div>
+          <button type="button" class="runButton" aria-label="Run this workflow" data-canvas-run><svg class="icon"><use href="#iconPlay" /></svg></button>
+        </div>
+        <div class="canvasZoom" aria-hidden="true"><svg class="icon"><use href="#iconMinus" /></svg><span>100%</span><svg class="icon"><use href="#iconPlus" /></svg></div>
+      </div>
+
+      <div class="workNotes">
+        <div>
+          <h3>Images, video, and sound</h3>
+          <p>Write scripts, generate visuals and video, voice lines, and compose music. Split sheets into 3×3 grids, inpaint regions, transcribe speech, or shift speed and pitch.</p>
+        </div>
+        <div>
+          <h3>Edit just by asking</h3>
+          <p>Every block has a fixed number — say "change #4 to dusk" and the assistant knows right where to look. It can also search the web, organize local files, and merge audio and video.</p>
+        </div>
+        <div>
+          <h3>Extend your blocks</h3>
+          <p>Install new blocks, tools, and skills from local files, or connect other AI tools you already use.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="trust" class="bandSection" aria-labelledby="trustTitle">
+      <div class="siteWidth">
+        <header class="sectionHead">
+          <h2 id="trustTitle">Hand things over with peace of mind<em>.</em></h2>
+          <p class="lead">Coda reviews every action before it runs. In the default Auto mode, here is where it draws the line:</p>
+        </header>
+
+        <div class="trustColumns">
+          <section class="trustColumn direct" aria-labelledby="trustDirect">
+            <h3 id="trustDirect"><svg class="icon" aria-hidden="true"><use href="#iconCheck" /></svg>Runs directly</h3>
+            <ul>
+              <li>Read and write files inside its own workspace</li>
+              <li>Search the web and read web pages</li>
+              <li>Run scripts inside its workspace</li>
+              <li>Browse in an isolated browser without your logins</li>
+            </ul>
+          </section>
+          <section class="trustColumn confirm" aria-labelledby="trustConfirm">
+            <h3 id="trustConfirm"><svg class="icon" aria-hidden="true"><use href="#iconQuestionMark" /></svg>Asks you first</h3>
+            <ul>
+              <li>Delete files</li>
+              <li>Push code or connect to remote servers</li>
+              <li>Send data outside your device</li>
+              <li>Pick a model before generating images, video, or music (uses credits)</li>
+            </ul>
+          </section>
+          <section class="trustColumn never" aria-labelledby="trustNever">
+            <h3 id="trustNever"><svg class="icon" aria-hidden="true"><use href="#iconX" /></svg>Never does</h3>
+            <ul>
+              <li>Format disks</li>
+              <li>Delete your entire home folder</li>
+            </ul>
+            <p class="trustNote">Blocked in every permission mode, without exception.</p>
+          </section>
+        </div>
+        <p class="footnote">Prefer fewer prompts? Switch to "Full Access." Want tighter control? Choose "Ask Every Time" — toggle anytime right in the input bar. When scheduled routines run while you're away, actions that require approval are declined automatically.</p>
+      </div>
+    </section>
+
+    <section id="download" class="plainSection" aria-labelledby="downloadTitle">
+      <div class="siteWidth">
+        <header class="sectionHead">
+          <h2 id="downloadTitle">Install and start right away<em>.</em></h2>
+          <p class="lead">Currently in beta with frequent updates. Every button below always points to the latest release.</p>
+        </header>
+
+        <ol class="startSteps">
+          <li><strong>Download &amp; install</strong><span>Pick your device. If your OS blocks the first launch, follow the quick steps below that row.</span></li>
+          <li><strong>Sign in</strong><span>Create a Coda account, or sign in with a partner site account.</span></li>
+          <li><strong>Start creating</strong><span>Tell Coda what to get done, or open the Work canvas.</span></li>
+        </ol>
+
+        <ul class="platformList" data-platform-list>
+          <li class="platformRow" data-platform="macArm64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconApple" /></svg>
+              <div class="platformText"><h3>Mac</h3><p>Apple silicon (M1 and later); Intel Macs are not supported</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/macArm64" data-download>Download</a>
+            </div>
+            <details class="firstOpen">
+              <summary>Seeing "damaged" or "unverified developer" on first launch?</summary>
+              <div class="firstOpenBody">
+                <ol>
+                  <li>Open the downloaded .dmg and drag Coda Bot into Applications.</li>
+                  <li>Open Terminal, paste the line below, press Return, then open Coda Bot again.</li>
+                </ol>
+                <div class="command"><code>xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"</code><button type="button" class="button ghost copyButton" data-copy="xattr -dr com.apple.quarantine &quot;/Applications/Coda Bot.app&quot;"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">Copy</span></button></div>
+                <p class="note">Beta builds aren't notarized by Apple yet, so macOS blocks the first launch. This command clears the download quarantine flag for Coda Bot only.</p>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="windowsX64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconWindows" /></svg>
+              <div class="platformText"><h3>Windows</h3><p>64-bit installer</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/windowsX64" data-download>Download</a>
+            </div>
+            <details class="firstOpen">
+              <summary>Seeing "Windows protected your PC"?</summary>
+              <div class="firstOpenBody">
+                <ol>
+                  <li>Run the downloaded installer.</li>
+                  <li>When the SmartScreen prompt appears, click "More info", then "Run anyway".</li>
+                </ol>
+                <p class="note">Beta installers aren't digitally signed yet, so Windows shows a one-time warning.</p>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="linuxX64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconTerminal" /></svg>
+              <div class="platformText"><h3>Linux</h3><p>x64 systems — DEB, RPM, and Flatpak packages</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/linuxX64" data-download>Download DEB</a>
+            </div>
+            <details class="firstOpen">
+              <summary>Install commands &amp; other formats</summary>
+              <div class="firstOpenBody">
+                <p>Ubuntu / Debian — open a terminal in your downloads folder and run:</p>
+                <div class="command"><code>sudo apt install ./coda-*-linux-x64.deb</code><button type="button" class="button ghost copyButton" data-copy="sudo apt install ./coda-*-linux-x64.deb"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">Copy</span></button></div>
+                <p>Fedora and other RPM-based systems:</p>
+                <a class="button secondary" href="/download/linuxX64?format=rpm" data-linux-format="rpm" hidden>Download RPM</a>
+                <div class="command"><code>sudo dnf install ./coda-*-linux-x64.rpm</code><button type="button" class="button ghost copyButton" data-copy="sudo dnf install ./coda-*-linux-x64.rpm"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">Copy</span></button></div>
+                <p>Systems with Flatpak installed (first install downloads the GNOME runtime):</p>
+                <a class="button secondary" href="/download/linuxX64?format=flatpak" data-linux-format="flatpak" hidden>Download Flatpak</a>
+                <div class="command"><code>flatpak install --user --reinstall ./coda-*-linux-x64.flatpak</code><button type="button" class="button ghost copyButton" data-copy="flatpak install --user --reinstall ./coda-*-linux-x64.flatpak"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">Copy</span></button></div>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="androidArm64">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconAndroid" /></svg>
+              <div class="platformText"><h3>Android</h3><p>64-bit phones on Android 8 or later; Coda chat only for now</p></div>
+              <span class="platformMeta" data-meta></span>
+              <a class="button secondary large" href="/download/androidArm64" data-download>Download</a>
+            </div>
+            <details class="firstOpen">
+              <summary>How to install?</summary>
+              <div class="firstOpenBody">
+                <ol>
+                  <li>Tap the downloaded APK file.</li>
+                  <li>If prompted, allow your browser to install unknown apps.</li>
+                </ol>
+                <p class="note">Chat directly using models on your account, or link to your computer to keep talking to your desktop Codas.</p>
+              </div>
+            </details>
+          </li>
+          <li class="platformRow" data-platform="web">
+            <div class="platformMain">
+              <svg class="icon platformIcon" aria-hidden="true"><use href="#iconBrowser" /></svg>
+              <div class="platformText"><h3>Web Workbench</h3><p>Desktop Chrome or Edge, no install required</p></div>
+              <span class="platformMeta"></span>
+              <a class="button secondary large" href="https://web.codabot.app/" target="_blank" rel="noopener noreferrer">Open<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
+            </div>
+            <details class="firstOpen">
+              <summary>How does it work?</summary>
+              <div class="firstOpenBody">
+                <p>Sign in and pick a local folder as your project — your files stay on your computer. Turn on Handoff in the desktop app to keep working on your desktop projects from a mobile browser.</p>
+              </div>
+            </details>
+          </li>
+        </ul>
+        <p class="footnote">Mac is our primary development platform; other builds pass a launch check before every release, though full QA is still underway. Found an issue? Let us know in the community group.</p>
+      </div>
+    </section>
+
+    <section id="faq" class="plainSection" aria-labelledby="faqTitle">
+      <div class="siteWidth faqLayout">
+        <header class="sectionHead">
+          <h2 id="faqTitle">Questions you might have<em>.</em></h2>
+        </header>
+        <div class="faqList">
+          <details>
+            <summary>Do I need to know how to code?</summary>
+            <p>Not at all. Just describe what you want in plain language — like "turn this week's meeting notes into a table." Coda handles the technical steps on its own and asks whenever a decision is yours to make.</p>
+          </details>
+          <details>
+            <summary>Is it free?</summary>
+            <p>The app is free to download. Online models are billed in credits: create a Coda account to top up online, or sign in with a partner site account to use your existing quota there. On desktop, you can also connect your own model provider at no charge from us.</p>
+          </details>
+          <details>
+            <summary>Are my files uploaded to the cloud?</summary>
+            <p>No. Your project folders, Coda conversations, and memory live on your own device — we never store cloud copies of your projects. When you use online models, prompts are sent to that model service. When generating on the Web Workbench, media assets are relayed temporarily and cleared after about 24 hours.</p>
+          </details>
+          <details>
+            <summary>What's the difference between Coda and Work?</summary>
+            <p>Coda is a chat assistant — say what you need and it gets to work. Work is a node canvas built for crafting images, video, and music step by step. Switch between them anytime without interrupting ongoing tasks on either side.</p>
+          </details>
+          <details>
+            <summary>Can I use it on my phone?</summary>
+            <p>On Android, install the app to chat with models on your account or connect to your computer. There's no native iPhone app yet, so iOS users can open the Web Workbench in a mobile browser to control desktop projects via Handoff.</p>
+          </details>
+          <details>
+            <summary>Why does my OS block the app the first time I open it?</summary>
+            <p>Beta builds aren't code-signed or notarized yet, so macOS and Windows flag an unknown publisher on first launch. Make sure you downloaded from codabot.app, then follow the steps under your device row above.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="community" class="plainSection communitySection" aria-labelledby="communityTitle">
+      <div class="siteWidth community">
+        <div class="communityText">
+          <h2 id="communityTitle">Got questions? Come chat with us<em>.</em></h2>
+          <p class="lead">Share feedback, ask for help, or suggest features in our QQ community group.</p>
+          <div class="groupNumber">
+            <span class="groupLabel">QQ Group</span>
+            <strong>1131025199</strong>
+            <button type="button" class="button secondary copyButton" data-copy="1131025199"><svg class="icon" aria-hidden="true"><use href="#iconCopy" /></svg><span data-copy-label aria-live="polite">Copy ID</span></button>
+          </div>
+          <a class="groupLink" href="https://qm.qq.com/q/mMk1tXZAcw" target="_blank" rel="noopener noreferrer">Open group invite in QQ<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
+        </div>
+        <figure class="qrCard">
+          <span class="codaFace" aria-hidden="true"><img src="../images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>
+          <img src="../images/qqGroupQr.svg" width="240" height="240" alt="QQ group QR code, group ID 1131025199" />
+          <figcaption>Scan with QQ to join the group</figcaption>
+        </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer class="siteFooter">
+    <div class="siteWidth">
+      <span class="footerBrand"><img src="../logoMark.svg" width="20" height="20" alt="" />Coda Bot</span>
+      <span>© 2026 Coda Bot</span>
+      <nav class="footerLinks" aria-label="Footer">
+        <a href="https://web.codabot.app/">Web Workbench</a>
+        <a href="#community">Community</a>
+        <a href="/thirdPartyNotices.txt">Third-Party Notices</a>
+        <a href="/?lang=zh" lang="zh-CN" hreflang="zh-CN" data-lang-switch="zh">简体中文</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

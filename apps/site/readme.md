@@ -1,6 +1,6 @@
 # Coda Bot 官网
 
-`https://codabot.app` 的官网。页面是静态资源（Bun 打包，没有运行时依赖），部署为 Cloudflare Worker：Worker 只处理下载相关的两个路径，其余请求直接由 Assets 返回。视觉依据是 [设计规范](../../docs/designSystem.md) §11.9。
+`https://codabot.app` 的官网。页面是静态资源（Bun 打包，没有运行时依赖），部署为 Cloudflare Worker：Worker 处理首页语言分流与下载相关的两个路径，其余请求直接由 Assets 返回。视觉依据是 [设计规范](../../docs/designSystem.md) §11.9。
 
 ```sh
 bun run dev        # 构建后用 wrangler 在 http://127.0.0.1:5191 预览，响应头与线上一致；R2 直接读线上桶（需要 wrangler 登录）
@@ -13,10 +13,10 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/index.html`、`src/404.html` | 页面。所有文案都在这里和 `src/scripts/scenarios.ts` |
-| `src/worker.ts` | 下载接口：`GET /api/latest` 返回各平台最新安装包，`GET /download/<平台>` 302 到 `dl.codabot.app` 上的最新安装包 |
+| `src/index.html`、`src/en/index.html`、`src/404.html`、`src/en/404.html` | 中英文页面。所有文案都在这里和 `src/scripts/scenarios.ts`、`chat.ts`、`downloads.ts` |
+| `src/worker.ts` | 根路径语言分流（Cookie `codaLang` 优先，其次按 `Accept-Language` 将非中文访客 302 到 `/en/`，爬虫保持 `200` 中文页）与下载接口：`GET /api/latest` 返回各平台最新安装包，`GET /download/<平台>` 302 到 `dl.codabot.app` 上的最新安装包 |
 | `src/styles/` | `tokens.css` 是设计 token 的副本，其余按页面分区 |
-| `src/scripts/` | `downloads.ts` 填入版本并把访客的设备排在第一位，`chat.ts` Coda 对话演示，`canvas.ts` Work 画布，`main.ts` 字符潮汐与复制按钮 |
+| `src/scripts/` | `locale.ts` 语言识别与切换记忆，`downloads.ts` 填入版本并把访客的设备排在第一位，`chat.ts` Coda 对话演示，`canvas.ts` Work 画布，`main.ts` 字符潮汐与复制按钮，`notFound.ts` 404 页语言适配 |
 | `src/vendor/glyphTide.js` | 字符潮汐，复制自 `apps/desktop/web/src/pages/hello/`。官网版多 `figure`、`figureRamp`、`figurePeak`、`figureHover` 选项：把首屏线稿采样成字符画并入潮汐，平时随潮汐变换，鼠标附近换回固定字符；图不显示（窄屏与触屏）时不画（标注 `Coda Bot：` 的几处），同步产品版时保留这些改动 |
 | `src/logoMark.svg`、`favicon.svg`、`appleTouchIcon.png` | 品牌标志，复制自 `brand/logo/`（首屏的字符画就是从 `logoMark.svg` 采样的，要求白色剖影 + 黑色线条）。品牌换图时一并替换 |
 | `src/images/avatars/` | Coda 形象头像，复制自 `apps/desktop/web/src/assets/codaAvatar.svg` 与 `assets/avatars/`；眼睛位置写在 `index.html` 里，取自 `components/bot/avatarFaces.ts`。产品换头像时一并同步 |
