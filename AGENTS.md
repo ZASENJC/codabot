@@ -99,12 +99,17 @@
 - **更新链路按平台独立**：同一 R2 主源目录（`coda-updates/desktop`）内，各平台只读写自己前缀 `stable-<平台>-<架构>-*` 的清单、签名、完整包与补丁，补丁基线也按平台读取；发布可只选部分平台，未选平台的更新文件保持不动。版本号仍全仓唯一且递增，未参与的平台直接跳过该版本；部分平台的发布不设为 GitHub latest，也不同步 GitHub 备源。
 - **两条发布链路，一个发布脚本**：CI 链路全部在 GitHub 托管运行器构建（`.github/workflows/release.yml`）；自构建链路由 `apps/desktop/shell/scripts/selfBuild.ts` 编排，macOS 与 Android 在本机，Windows 在 `ssh Windows 构建机`，Linux 在 `ssh Linux 构建机` 的原生 amd64 容器（不得在本机 Rosetta 模拟构建）。用户要求“使用自构建链路构建并发布”时直接走自构建链路。两条链路都只经 `publishRelease.ts` 发布，不另写发布逻辑：每个平台先启动检查；线上清单已是更高版本时停止；草稿 Release 带安装包与 `SHA256SUMS`，R2 传完才公开；latest 只给最高的全平台正式版；说明由 DeepSeek 写中英文，失败时照常发布、标记待补并在提醒 issue 留言。Release 只带安装包与 `SHA256SUMS`，`stable-*` 更新文件只进 R2。步骤见 `docs/development.md`「两条发布链路」。
 
+## 生产热更新（详见 `docs/productionDeployment.md`）
+
+- 用户要求“热更新上生产”时，按 `生产机` 的 `<服务器路径>` 流程执行：读取 `state.json`、核对镜像与源码差异、隔离预演、维护排空、冷备、切槽及观察。不手改 Nginx 绕过门槛，不重建基础数据库，不重新启用 旧开发机 旧部署。Coda Nginx 的代理连接、读取和发送超时统一保持 `360s`，正式配置与发布模板同步。
+- Web 数据目录只允许一个实例持有；当前蓝绿是短维护窗口切换，不承诺零停机。有数据库迁移、数据格式不兼容、密钥轮换、未结束任务或未建立一致恢复方案的 R2 素材时停止自动发布，不降低门槛。切换后的生产新写入必须保留，不直接恢复旧库或只回切 DNS。
+
 ## 本地测试与桌面落地
 
-- **何时构建**：任务全部完成、收尾时，若本次改动涉及 `apps/desktop/**`、`packages/**`、根 `package.json` / 锁文件或构建脚本，先询问用户是否构建安装，得到同意后再执行；一个任务只在结束时问一次，中途不反复构建。只改文档或 `apps/sso`、`apps/gateway`、`apps/lite`、`apps/site` 时不提构建，按各自方式验证（类型检查、构建或部署到 旧开发机）。用户主动要求本地测试、重新构建或重新安装时直接执行。
+- **何时构建**：任务全部完成、收尾时，若本次改动涉及 `apps/desktop/**`、`packages/**`、根 `package.json` / 锁文件或构建脚本，先询问用户是否构建安装，得到同意后再执行；一个任务只在结束时问一次，中途不反复构建。只改文档或 `apps/sso`、`apps/gateway`、`apps/lite`、`apps/site` 时不提桌面构建，按各自方式验证（类型检查、构建或已授权的生产发布）；不再默认部署到已停用的 旧开发机 Coda 环境。用户主动要求本地测试、重新构建或重新安装时直接执行。
 - **构建前核对工作树**：对照 `git status`（含暂存区），存在不是本会话产生的未提交改动时不构建，列出这些文件说明原因，由用户决定；用户仍要求构建时，避免覆盖其他会话成果或中断其正在运行的任务。
 - **构建流程**：停用并删除本项目已安装的桌面 APP 与本次测试用的容器，用当前工作树完整构建、安装并启动桌面 APP，验证应用启动、页面和受影响的关键功能。默认不构建或常驻安装 Docker 容器版 APP。
-- **本地构建与发布版保持一致（支持后续直接升级）**：默认不在本地安装或部署 Web 服务和 S3。线上 SSO 为 `https://auth.codabot.app`（OIDC issuer `/oidc`，`/sso/` 只是页面路径，不能作为 Origin），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，都部署在开发机 Linux 构建机（开发/测试环境，可直接部署和修改，数据可丢弃）；官网由 `apps/site` Cloudflare Worker 提供。本地构建与安装客户端时必须与线上发布版保持同一套配置：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`、`CODA_DESKTOP_GATEWAY_ORIGIN`、`CODA_DESKTOP_WORKBENCH_ORIGIN` 为上述三个地址，保留主更新源 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（`electrobun.config.ts` 默认内置官方公钥，除非用户明确要求隔离测试否则严禁置空；Android 真机安装同样加载 `~/.<发布环境文件>` 以 `androidRelease=1` 使用私有发布密钥签名），确保本机安装版后续可直接通过应用内自动更新或覆盖安装无缝升级。已有同提交正式发布归档时，优先安装该发布归档并同步 `self-extraction/<hash>.tar` 补丁基线。连接公网服务不等于验证了远端部署版本；不得擅自部署、修改或清理生产服务及桶内既有数据。
+- **本地构建与发布版保持一致（支持后续直接升级）**：默认不在本地安装或部署 Web 服务和 S3。线上 SSO 为 `https://auth.codabot.app`（OIDC issuer `/oidc`，`/sso/` 只是页面路径，不能作为 Origin），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，都部署在生产机 `生产机`；`Linux 构建机` 的旧 Coda 服务已停用，只保留恢复材料和原有 Linux 自构建用途，不得按“开发数据可丢弃”的旧规则操作生产；官网由 `apps/site` Cloudflare Worker 提供。本地构建与安装客户端时必须与线上发布版保持同一套配置：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`、`CODA_DESKTOP_GATEWAY_ORIGIN`、`CODA_DESKTOP_WORKBENCH_ORIGIN` 为上述三个地址，保留主更新源 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（`electrobun.config.ts` 默认内置官方公钥，除非用户明确要求隔离测试否则严禁置空；Android 真机安装同样加载 `~/.<发布环境文件>` 以 `androidRelease=1` 使用私有发布密钥签名），确保本机安装版后续可直接通过应用内自动更新或覆盖安装无缝升级。已有同提交正式发布归档时，优先安装该发布归档并同步 `self-extraction/<hash>.tar` 补丁基线。连接公网服务不等于验证了远端部署版本；不得擅自部署、修改或清理生产服务及桶内既有数据。
 - 构建落地过程中需要联调时，临时构建并运行 Docker 容器版 APP，测试完即停用删除，不作为最终安装版本。账号测试用上述公网 SSO；验证目标或用户要求隔离环境时另起独立环境，不影响生产数据。
 - 清理只限已核实属于本项目的本地 APP、容器和可重新生成的构建产物；保留数据库、项目、素材、凭据、配置及持久数据卷，不清理其他项目或共享资源，必要时先备份。
 - `electrobun.config.ts` 的 `app.name`、macOS 显示名称与 DMG 卷名固定为 **Coda Bot**，应用包固定为 `Coda Bot.app`（安装于 `~/Applications/` 或 `/Applications/`），严禁改为 `coda` / `coda.app`。macOS 完整构建用 `bun run build:desktop`；Apple Silicon 首次构建前显式运行 `bun apps/desktop/shell/scripts/prepareMacExtractor.ts`。
