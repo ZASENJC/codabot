@@ -4,30 +4,44 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { loadSkills, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import type { SkillContext, SkillLocation, SkillScope } from "@coda/tools-scaffold/runtime";
 import conf from "@/utils/conf";
+import { assertNotBuiltinPlugin, isKnownBuiltinPlugin } from "@/utils/plugins/builtins";
 import { directory, isEnabled } from "@/utils/skills/files";
 import { isWithin, lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 
 export function loadAgentSkills(cwd: string, scope?: SkillScope) {
   if (scope !== undefined && scope !== "workspace" && scope !== "global") throw new Error("技能范围无效");
-  const result = loadSkills({
-    cwd,
-    agentDir: join(cwd, ".agent"),
-    includeDefaults: false,
-    // 同名技能由工作区优先，列表与运行时共用 SDK 的扫描规则。
-    skillPaths: [
-      ...(scope !== "global" ? [join(cwd, "skill")] : []),
-      ...(scope !== "workspace" ? [join(dirname(conf.path), "skills")] : []),
-    ].filter(existsSync),
+  const agentDir = join(cwd, ".agent");
+  const wsSkillDir = join(cwd, "skill");
+  const globalRoot = directory();
+
+  const wsLoaded = scope !== "global" && existsSync(wsSkillDir)
+    ? loadSkills({ cwd, agentDir, includeDefaults: false, skillPaths: [wsSkillDir] })
+    : { skills: [], diagnostics: [] };
+  const workspaceRoot = scope !== "global" ? (() => { try { return realpathSync(cwd); } catch { return undefined; } })() : undefined;
+  const wsFiltered = wsLoaded.skills.filter(skill => {
+    if (isKnownBuiltinPlugin("skill", skill.name)) return false;
+    if (!workspaceRoot) return false;
+    try { return isWithin(workspaceRoot, realpathSync(skill.filePath)); }
+    catch { return false; }
   });
-  const workspaceRoot = scope === "workspace" ? realpathSync(cwd) : undefined;
-  result.skills = result.skills.filter(skill => {
-    if (workspaceRoot) {
-      try { if (!isWithin(workspaceRoot, realpathSync(skill.filePath))) return false; }
-      catch { return false; }
-    }
-    return !isWithin(directory(), skill.filePath) || isEnabled(skill.name);
-  });
-  return result;
+
+  const globalLoaded = scope !== "workspace" && existsSync(globalRoot)
+    ? loadSkills({ cwd, agentDir, includeDefaults: false, skillPaths: [globalRoot] })
+    : { skills: [], diagnostics: [] };
+  const globalFiltered = globalLoaded.skills.filter(skill => isEnabled(skill.name));
+
+  // 自定义技能保持工作区优先；系统内置技能不会被工作区同名文件覆盖或屏蔽。
+  const seen = new Set<string>();
+  const merged = [];
+  for (const skill of [...wsFiltered, ...globalFiltered]) {
+    if (seen.has(skill.name)) continue;
+    seen.add(skill.name);
+    merged.push(skill);
+  }
+  return {
+    skills: merged,
+    diagnostics: [...wsLoaded.diagnostics, ...globalLoaded.diagnostics],
+  };
 }
 
 export function createSkillContext(cwd: string): SkillContext {
@@ -53,6 +67,7 @@ export function createSkillContext(cwd: string): SkillContext {
 
   async function write(request: SkillLocation & { content: string }, create: boolean, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    await assertNotBuiltinPlugin("skill", request.name, "修改或同名覆盖");
     const { target, manifest, ...document } = await locate(request, create);
     if (manifest) {
       const { frontmatter } = parseFrontmatter(request.content);

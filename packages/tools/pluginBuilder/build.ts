@@ -11,7 +11,7 @@ await createToolConfig({
    - 组合交付：若意图既缺专用底层能力、又含多步流程规范，先构建 tool 插件提供原子能力，再构建 skill 技能包编排流程。
 2. 澄清与重名检查：
    - 影响核心行为且无法从对话确定的关键缺项（如外部接口地址、鉴权方式、输入输出约定），先简短确认或用 askUser 提问；能直接确定的细节不反复追问。
-   - 构建或升级前可调用 pluginBuilder(action="inspect") 查看工作区已有插件与本机已安装名称、版本，避免撞上内置名称或已有工具名；升级已有插件时递增严格 SemVer（如 0.1.0 -> 0.1.1）。
+   - 构建或升级前可调用 pluginBuilder(action="inspect") 查看工作区已有插件与本机已安装名称、版本，避免撞上内置名称或已有工具名；升级已有插件时递增严格 SemVer（如 0.1.0 -> 0.1.1）。禁止修改、覆盖或卸载任何系统内置插件（需要基于内置插件定制时，一律用新的小驼峰名称构建独立插件或技能）。
 3. 工具插件源码规范（kind="tool" 的 code）：
    - 全部标识符、插件 name、导出的工具 name、configRules[].field 及 src/ 下文件名一律使用小驼峰。
    - src/index.ts 默认导出 ToolPlugin（实现 validateConfig 与 createTools(context)）：使用 import { z } from "zod" 与 import type { ToolDefinition, ToolPlugin } from "@coda/tools-scaffold/runtime"；Node 内置模块带 node: 前缀，禁止导入 fs 或 child_process（文件统一用 context.files，网络请求用全局 fetch 并绑定超时与 signal）。

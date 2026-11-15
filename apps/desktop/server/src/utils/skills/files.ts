@@ -2,6 +2,7 @@ import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { lstat, readdir, readFile, realpath, rm } from "@coda/file";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import conf from "@/utils/conf";
+import { assertAgentCanMutatePlugin } from "@/utils/plugins/builtins";
 import { isWithin, writeWorkspaceFile } from "@/utils/workspace/files";
 
 export const maxBytes = 20 * 1024 * 1024;
@@ -78,6 +79,7 @@ async function resolveSkill(name: string) {
 }
 
 export async function uninstall(name: string) {
+  await assertAgentCanMutatePlugin("skill", name, "卸载");
   const { mainTarget, baseDir, isDirectorySkill } = await resolveSkill(name);
   if (isDirectorySkill) {
     const entries = await readdir(baseDir, { recursive: true, withFileTypes: true });
@@ -106,6 +108,7 @@ export async function locate(name: string, path?: string) {
 
 // 供新增文件与移动的目标路径复用：父目录须已存在，目标本身不能已存在。
 export async function resolveNewFile(name: string, path: string) {
+  await assertAgentCanMutatePlugin("skill", name, "修改");
   const { actualRoot, baseDir, isDirectorySkill } = await resolveSkill(name);
   if (!isDirectorySkill) throw Object.assign(new Error("该技能没有可编辑的附属文件"), { status: 400 });
   const parts = validatePath(path);
@@ -123,6 +126,7 @@ export async function resolveNewFile(name: string, path: string) {
 }
 
 export async function move(name: string, sourcePath: string, targetPath: string) {
+  await assertAgentCanMutatePlugin("skill", name, "修改");
   const { target: source, isMain } = await locate(name, sourcePath);
   if (isMain) throw Object.assign(new Error("不能移动主文件"), { status: 400 });
   const target = await resolveNewFile(name, targetPath);
@@ -163,6 +167,7 @@ export async function list(name: string) {
 }
 
 export async function saveOrder(name: string, order: string[]) {
+  await assertAgentCanMutatePlugin("skill", name, "修改");
   const { baseDir, isDirectorySkill } = await resolveSkill(name);
   if (!isDirectorySkill) throw Object.assign(new Error("该技能没有可编辑的附属文件"), { status: 400 });
   if (new Set(order).size !== order.length) throw Object.assign(new Error("顺序列表包含重复路径"), { status: 400 });

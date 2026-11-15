@@ -44,6 +44,7 @@ import {
   type QqGroupIdentity,
 } from "@/utils/bot/qqGroupMemory";
 import { getRuntimePlatform } from "@/lib/platform";
+import { getBuiltinPluginProtectedPaths } from "@/utils/plugins/builtins";
 
 import { bindExclusivePluginToSession, botFileSchema, saveBotPlugins } from "@/utils/bot/registry";
 export { listBots } from "@/utils/bot/bots";
@@ -156,10 +157,10 @@ export async function createBotProfile(home: string, file: string, options: BotR
       enableLongTurnStatusReplies: true,
     };
   }
-  const internal = [join(home, ".agent"), join(home, ".coda.json"), join(home, "bots.json")];
-  const [{ bot, bots }, persona, { storeId, directory: botDirectory }] = await Promise.all([
-    findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file),
+  const [{ bot, bots }, persona, { storeId, directory: botDirectory }, builtinProtectedPaths] = await Promise.all([
+    findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file), getBuiltinPluginProtectedPaths(home),
   ]);
+  const internal = [join(home, ".agent"), join(home, ".coda.json"), join(home, "bots.json"), ...builtinProtectedPaths];
   let configuredWorkspace: string | undefined = bot.workspace;
   let currentWorkspace: string | undefined;
   let workspaceMissing = false;
@@ -190,8 +191,11 @@ export async function createBotProfile(home: string, file: string, options: BotR
       },
     };
   };
-  const wrapTools = (items: ToolDefinition[]) =>
-    reviewTools(toolsForSender(items, sender).map(bindQqOnConnect), options.question, intent, () => currentWorkspace ?? botDirectory);
+  const wrapTools = (items: ToolDefinition[], isBuiltinTeamContext?: boolean) =>
+    reviewTools(toolsForSender(items, sender).map(bindQqOnConnect), options.question, intent, () => currentWorkspace ?? botDirectory, {
+      protectedPluginPaths: builtinProtectedPaths,
+      isBuiltinTeamContext,
+    });
   const workbench = !options.relay && options.workbench ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
   const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
     modelId: options.modelId,
@@ -200,7 +204,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     restricted,
     botWorkspace: () => currentWorkspace,
     callDocument: workbench ? (directory, name, args, signal) => callWorkbench(workbench, directory, name, args, signal) : undefined,
-    wrapTeamTools: items => wrapTools(items.filter(isToolAllowed)),
+    wrapTeamTools: (items, ctx) => wrapTools(items.filter(isToolAllowed), ctx?.isBuiltinTeam),
     onPluginInstalled: async installed => {
       if (!bot.members && !options.room && !options.externalConnector && boundPlugins) {
         const next: BotPlugins = installed.kind === "tool"

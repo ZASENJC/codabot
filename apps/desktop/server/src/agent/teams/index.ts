@@ -8,6 +8,7 @@ import { createAgentToolContext } from "@/agent/tools";
 import { areToolsRestricted, isRestrictedToolPlugin, restrictAgentTools } from "@/agent/tools/restricted";
 import { addUsage, emptyUsage, runSubAgent, type SubAgentModel } from "@/agent/runtime/subAgent";
 import { readTeam, saveTeamFile } from "@/utils/teams";
+import { assertNotBuiltinPlugin, isBuiltinPlugin } from "@/utils/plugins/builtins";
 import { loadTool, validateToolConfig } from "@/utils/plugins/tools";
 
 const resourceSchema = z.strictObject({
@@ -26,10 +27,11 @@ export async function createTeamRunner(options: SubAgentModel & {
   canvas?: CanvasContext;
   protectedPaths?: string[];
   botStoreId?: string;
-  wrapTools?: (tools: ToolDefinition[]) => ToolDefinition[];
+  wrapTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
 }) {
   const { name, cwd, tools, canvas, protectedPaths = [], botStoreId, wrapTools, ...modelOptions } = options;
   const restricted = areToolsRestricted(tools);
+  const isBuiltinTeam = await isBuiltinPlugin("agent", name);
   const { directory, manifest, files, enabled } = await readTeam(name);
   if (!enabled) throw new Error(t`团队 ${name} 已禁用`);
   const excludedTools = new Set([
@@ -87,6 +89,7 @@ export async function createTeamRunner(options: SubAgentModel & {
             const { action, path, content } = resourceSchema.parse(params);
             if (action !== "list" && (!path || !allowed(path))) throw new Error("资料不属于当前成员的授权范围");
             if (action === "write") {
+              if (isBuiltinTeam) await assertNotBuiltinPlugin("agent", name, "修改");
               if (content === undefined) throw new Error("写入资料需要 content");
               await saveTeamFile(name, path!, content);
               return { content: [{ type: "text", text: JSON.stringify({ path, saved: true }) }], details: {} };
@@ -101,7 +104,7 @@ export async function createTeamRunner(options: SubAgentModel & {
         };
         onProgress?.(`${memberName}：准备执行`);
         const baseTools = [...(memberTools.get(memberName) ?? []), resourceTool];
-        const wrapped = wrapTools ? wrapTools(baseTools) : baseTools;
+        const wrapped = wrapTools ? wrapTools(baseTools, { isBuiltinTeam }) : baseTools;
         const selected = [...(restricted ? restrictAgentTools(wrapped) : wrapped)];
         if (member.delegates?.length) selected.push({
           name: "delegate", label: "团队委派",

@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import type { AgentCard } from "@coda/teams-scaffold/a2a";
 import conf from "@/utils/conf";
+import { assertAgentCanMutatePlugin } from "@/utils/plugins/builtins";
 import { decodeText, skillPath } from "@/utils/plugins/install";
 import { resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { agentsDirectory, checkName, editablePath, maxBytes, readFiles, validateFiles, withTeamFiles } from "./files";
@@ -61,6 +62,7 @@ export async function listTeams() {
 
 export async function saveRemoteTeam(record: RemoteTeam) {
   checkName(record.name);
+  await assertAgentCanMutatePlugin("agent", record.name, "覆盖");
   return withTeamFiles(async () => {
     const remotes = conf.get("remoteConnections", {});
     const locals = await readdir(agentsDirectory).catch((error: NodeJS.ErrnoException) => {
@@ -94,6 +96,7 @@ export async function setEnabled(name: string, enabled: boolean) {
 
 export async function uninstall(name: string) {
   checkName(name);
+  await assertAgentCanMutatePlugin("agent", name, "卸载");
   return withTeamFiles(async () => {
     const remote = getRemoteTeam(name);
     if (remote) {
@@ -119,6 +122,7 @@ export async function readEditableTeam(name: string) {
 }
 
 export async function saveTeamFile(name: string, path: string, content: string) {
+  await assertAgentCanMutatePlugin("agent", name, "修改");
   path = skillPath(path);
   if (!editablePath(path)) throw Object.assign(new Error("只能编辑团队配置、成员说明、技能或知识文件"), { status: 403 });
   if (content.includes("\0")) throw Object.assign(new Error("文件内容不能包含空字符"), { status: 400 });
