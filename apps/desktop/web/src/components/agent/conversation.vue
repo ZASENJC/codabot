@@ -39,7 +39,8 @@
         v-model:voiceActive="voiceActive"
         v-model:restoringAttachment="restoringAttachment"
         :active="active"
-        :disabled="disabled"
+        :disabled="disabled || modelSaving"
+        :modelSaving="modelSaving"
         :busy="busy"
         :remoteRunning="remoteRunning"
         :appendable="appendable"
@@ -51,6 +52,7 @@
         :placeholder="placeholder"
         :directName="directTarget?.name"
         :inputHistory="inputHistory"
+        @modelPicked="saveModel"
         @submit="submitMessage"
         @stop="stopMessage"
         @clearDirect="directTarget = undefined"
@@ -71,8 +73,7 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { prepareCloudProject } from "@/lib/cloudClient";
 import { writeClipboardText } from "@/lib/clipboard";
 import anonymousData from "@/lib/anonymousData";
-import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
-import { modelChoices } from "@/stores/settings";
+import useConversationModel from "./conversation/useConversationModel";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart } from "./types";
 import type { AgentEvent } from "@coda/contracts/agent/types";
@@ -139,7 +140,7 @@ watch(dock, (element, _previous, onCleanup) => {
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
 const voiceActive = ref(false);
-const locked = computed(() => props.disabled || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
+const locked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
 // Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
 const appendingCount = ref(0);
@@ -150,15 +151,8 @@ let controller: AbortController | undefined;
 let stopRequested = false;
 const appendControllers = new Set<AbortController>();
 let appendQueue = Promise.resolve();
-const selectedModel = ref(props.initialSession?.providerId && props.initialSession.modelId
-  ? JSON.stringify([props.initialSession.providerId, props.initialSession.modelId]) : "");
-const reasoningEffort = ref(props.initialSession?.thinkingLevel ?? "");
-// 本会话自选的上下文窗口与最大输出，未设置时按模型上限；随每轮请求交给服务端并保存在会话里。
-const contextLimit = ref(props.initialSession?.contextWindow);
-const outputLimit = ref(props.initialSession?.maxOutputTokens);
-const selectedModelChoice = computed(() => modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)));
-// 用量的分母跟随当前设置：自选上限优先，其次模型上限；模型列表未就绪时用上一轮服务端返回的窗口。
-const contextWindow = computed(() => contextLimit.value ?? selectedModelChoice.value?.contextWindow ?? contextUsage.value?.contextWindow ?? 262144);
+const { selectedModel, reasoningEffort, contextLimit, outputLimit, selectedModelChoice, contextWindow, modelSaving, saveModel }
+  = useConversationModel(props, contextUsage, () => emit("settled"));
 function applyEvent(event: AgentEvent) {
   switch (event.type) {
     case "subAgent":
@@ -304,6 +298,7 @@ async function sendPrompt(prompt: string) {
 }
 
 function submitMessage() {
+  if (modelSaving.value) return;
   if (runLocalCommand()) return;
   if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage(directTarget.value);
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);

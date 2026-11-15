@@ -157,7 +157,7 @@ export const creatingBot = ref(false);
 
 // 主人在 Coda 里手动选的模型与思考强度：存在应用设置 botLastModel（数据目录，重装和更新都不动），所有 Coda 共用。
 // 新建 Coda、还没选过模型的会话和会话模型已不可用时沿用；是否仍可用由 modelPopover 按当前模型列表判断。
-export type BotModelPick = { modelId: string; thinkingLevel: string };
+export type BotModelPick = { modelId: string; thinkingLevel: string; contextWindow?: number; maxOutputTokens?: number };
 function isMagpiePick(modelId: unknown): boolean {
   return typeof modelId === "string" && parseCustomModelKey(modelId.trim())?.providerId === "magpie";
 }

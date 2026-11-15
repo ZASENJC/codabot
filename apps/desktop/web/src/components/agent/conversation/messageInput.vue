@@ -1,5 +1,5 @@
 <template>
-  <div class="messageInput" :class="{ compact, mobileChat, draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
+  <div class="messageInput" :aria-busy="modelSaving || undefined" :class="{ compact, mobileChat, draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
     <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
       <icon-paperclip :size="20" aria-hidden="true" />
       <span>松开添加附件</span>
@@ -27,14 +27,14 @@
       @keydown.up.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) + 16)"
       @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
     <div v-if="mobileChat" class="mobileModelBar">
-      <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="disabled || voiceActive" :fallback="botLastModel" @picked="rememberBotModel" />
+      <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" />
     </div>
     <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderBody">
       <el-button v-if="mobileChat" class="mobileAddButton" text circle aria-label="添加附件" :disabled="attachmentLocked" @pointerdown.prevent @click="attachmentInput?.click()">
         <icon-plus :size="23" />
       </el-button>
-      <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="disabled || voiceActive" :fallback="botLastModel" @picked="rememberBotModel" /></div>
+      <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
         <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
         <div v-if="voiceActive" class="voiceOverlay" role="status" aria-live="polite">
@@ -92,15 +92,15 @@ import { useAgentScope, type GroupMentionMember } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
 import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
-import { botLastModel, rememberBotModel } from "@/components/bot/botState";
+import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
 import { isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 
-const props = defineProps<{ active: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string; inputHistory?: string[] }>();
-const emit = defineEmits<{ submit: []; stop: []; clearDirect: []; openKeyboard: [] }>();
+const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string; inputHistory?: string[] }>();
+const emit = defineEmits<{ submit: []; stop: []; clearDirect: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
 const contextLimit = defineModel<number | undefined>("contextLimit");
@@ -162,6 +162,7 @@ const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
 const contextMenuVisible = ref(false);
 const running = computed(() => props.busy || props.remoteRunning);
+const modelDisabled = computed(() => props.disabled || props.modelSaving || voiceActive.value || (compact && running.value));
 // appendable：回复进行中仍可输入并追加文字（Coda），附件要等回复结束。
 const locked = computed(() => props.disabled || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
 const attachmentLocked = computed(() => locked.value || running.value);
