@@ -13,6 +13,7 @@ export type QqOfficialConfig = {
   modelId: string;
   redactSecrets: boolean;
   readOnly: boolean;
+  stickerReplyRules: StickerReplyRule[];
 } & QqReplyPolicy;
 
 // 入站回复策略：被@回复概率（单聊与频道私信沿用）与主动回复概率均为 0–100 的整数百分比；白名单为允许主动回复的 group_openid 或 channel_id。
@@ -23,6 +24,15 @@ export type QqReplyPolicy = {
 };
 
 export type AutoReplyTrigger = "mention" | "proactive";
+
+// 自动回表情规则：命中指定群里的指定发送者时，自动回一张表情图。
+export type StickerReplyRule = {
+  enabled: boolean;
+  groupId: string;
+  senderId: string;
+  imagePath: string;
+  cooldownSeconds: number;
+};
 
 export interface StoredOfficialCredentials {
   appId: string;

@@ -44,6 +44,7 @@
 | `proactiveGroupWhitelist` | `select` / `el-input-tag` | `主动回复群聊白名单` | `[]` | `group_openid` 或 `channel_id` 字符串数组（去重，最多 `200` 个），仅白名单内的会话才会对未 `@` 消息按主动回复概率触发主动接话 |
 | `redactSecrets` | `switch` | `出站敏感信息脱敏` | `true` | 开启后自动遮蔽出站消息中的 API Key、Token、JWT 与私钥片段 |
 | `readOnly` | `switch` | `只读潜水模式` | `false` | 开启后仅开放 `readActions`，禁止对外发送消息 |
+| `stickerReplyRules` | 自定义规则列表 | `自动回表情规则` | `[]` | 最多 `50` 条规则（`enabled`、`groupId`、`senderId`、`imagePath`、`cooldownSeconds`），群聊中指定成员发言时按冷却间隔回复绑定 Coda 工作区内的表情图 |
 
 ## 运行环境与边界
 
