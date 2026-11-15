@@ -236,8 +236,9 @@ const reasoningEffort = defineModel<string>("reasoningEffort", { default: "" });
 // 本会话自选的上下文窗口与最大输出，未设置（undefined）即按模型上限；只有传 limits 的调用方在侧边详情里显示这两个滑动条。
 const contextLimit = defineModel<number | undefined>("contextLimit");
 const outputLimit = defineModel<number | undefined>("outputLimit");
-// 主人亲手换了模型或思考强度时触发；打开会话时的回填不算。
-const emit = defineEmits<{ picked: [pick: { modelId: string; thinkingLevel: string }] }>();
+// 主人亲手修改模型、思考强度或上限时发送完整快照；打开会话时的回填不算。
+type ModelPick = { modelId: string; thinkingLevel: string; contextWindow?: number; maxOutputTokens?: number };
+const emit = defineEmits<{ picked: [pick: ModelPick] }>();
 // compact：平时只露出模型图标，指向或聚焦时向右展开显示当前模型，点击打开选择弹层。
 // fallback：当前模型不可用时优先换成的模型与思考强度，不算主人亲手选。
 const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean; circle?: boolean; limits?: boolean; fallback?: { modelId: string; thinkingLevel: string } }>(), { active: true, disabled: false, compact: false, circle: false, limits: false, fallback: undefined });
@@ -348,35 +349,37 @@ const hoveredDetail = computed(() => {
   };
 });
 
-// 在侧边详情里调档位或滑动条时，指向的若不是当前模型就先换成它（档位与上限回到默认），再写入这一项。
-function selectHoveredModel() {
-  const model = hoveredModel.value;
-  if (!model) return false;
-  if (readNodeModelId(selectedModel.value) !== model.modelId) {
-    displaced = undefined;
-    selectedModel.value = model.modelId;
-    reasoningEffort.value = "";
-    contextLimit.value = undefined;
-    outputLimit.value = undefined;
-    emit("picked", { modelId: model.modelId, thinkingLevel: "" });
-  }
-  return true;
+// 先从事件参数构造快照，再通知父组件；不能同步读回刚赋值的 defineModel。
+function pickModel(modelId: string, changes: Partial<Omit<ModelPick, "modelId">> = {}) {
+  if (props.disabled) return;
+  const current = readNodeModelId(selectedModel.value) === modelId;
+  const pick: ModelPick = {
+    modelId,
+    thinkingLevel: current ? reasoningEffort.value : "",
+    contextWindow: current ? contextLimit.value : undefined,
+    maxOutputTokens: current ? outputLimit.value : undefined,
+    ...changes,
+  };
+  displaced = undefined;
+  selectedModel.value = pick.modelId;
+  reasoningEffort.value = pick.thinkingLevel;
+  contextLimit.value = pick.contextWindow;
+  outputLimit.value = pick.maxOutputTokens;
+  emit("picked", pick);
 }
 
 function pickReasoning(value: string) {
-  if (!selectHoveredModel()) return;
-  reasoningEffort.value = value;
-  emit("picked", { modelId: hoveredModel.value!.modelId, thinkingLevel: value });
+  const model = hoveredModel.value;
+  if (model) pickModel(model.modelId, { thinkingLevel: value });
 }
 
 // 拖到上限即恢复为未设置，以后模型上限变化时跟着变。
 function pickLimit(key: "context" | "output", value: number | number[]) {
   const model = hoveredModel.value;
-  if (typeof value !== "number" || !model || !selectHoveredModel()) return;
+  if (typeof value !== "number" || !model) return;
   const max = key === "context" ? model.contextWindow : model.maxOutputTokens;
   const next = max && value < max ? value : undefined;
-  if (key === "context") contextLimit.value = next;
-  else outputLimit.value = next;
+  pickModel(model.modelId, key === "context" ? { contextWindow: next } : { maxOutputTokens: next });
 }
 
 // 拖动滑动条时指针可能移出详情卡，松开前不收起。
@@ -492,7 +495,7 @@ function closeMobileSheet() {
 
 function pickMobileModel(model: ResolvedAiModel) {
   hoveredModel.value = model;
-  selectHoveredModel();
+  pickModel(model.modelId);
 }
 
 function handleFilter(query: string) {
@@ -534,12 +537,8 @@ function scheduleHideDetail() {
 }
 
 function handleModelChange(value: string) {
-  displaced = undefined;
   searchQuery.value = "";
-  reasoningEffort.value = "";
-  contextLimit.value = undefined;
-  outputLimit.value = undefined;
-  emit("picked", { modelId: readNodeModelId(value), thinkingLevel: "" });
+  pickModel(readNodeModelId(value), { thinkingLevel: "", contextWindow: undefined, maxOutputTokens: undefined });
   void nextTick(refreshOverflowAnimations);
 }
 

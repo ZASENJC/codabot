@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { mkdir, readFile, realpath, rename, stat, writeAtomic } from "@coda/file";
+import { mkdir, realpath, rename, stat, writeAtomic } from "@coda/file";
 import { z } from "zod";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
-import { SessionManager, type FileEntry, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -47,6 +47,8 @@ import { getRuntimePlatform } from "@/lib/platform";
 import { getBuiltinPluginProtectedPaths } from "@/utils/plugins/builtins";
 
 import { bindExclusivePluginToSession, botFileSchema, saveBotPlugins } from "@/utils/bot/registry";
+import { readMemberSessionModel, type MemberModelConfig } from "@/utils/bot/sessionModel";
+export { botModelConfigSchema, readBotSessionModel, saveBotSessionModel } from "@/utils/bot/sessionModel";
 export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
@@ -445,106 +447,6 @@ async function createRestrictedProfile(home: string, file: string, options: BotR
     tools: [],
     enableLongTurnStatusReplies: true,
   };
-}
-
-type MemberModelConfig = {
-  modelId: string;
-  thinkingLevel?: ThinkingLevel;
-  contextWindow?: number;
-  maxOutputTokens?: number;
-};
-
-const sessionReasoningSchema = z.object({
-  thinkingLevel: z.enum(thinkingLevels).nullable(),
-  contextWindow: z.number().int().positive().nullish(),
-  maxOutputTokens: z.number().int().positive().nullish(),
-});
-
-const sessionEntryMetaSchema = z.object({
-  type: z.string().min(1),
-  id: z.string().min(1),
-  parentId: z.string().nullable(),
-  timestamp: z.string().min(1),
-});
-
-const sessionModelChangeSchema = z.object({
-  type: z.literal("model_change"),
-  provider: z.literal("newApi"),
-  modelId: z.string().trim().min(1),
-});
-
-async function readStrictSessionEntries(path: string): Promise<FileEntry[]> {
-  const raw = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
-    throw error;
-  });
-  let entries: FileEntry[];
-  try {
-    entries = raw
-      .split("\n")
-      .filter(line => line.trim())
-      .map(line => JSON.parse(line) as FileEntry);
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      throw Object.assign(new Error("成员会话文件损坏，请检查后重试"), { status: 400 });
-    }
-    throw error;
-  }
-  if (entries[0]?.type !== "session") {
-    throw Object.assign(new Error("成员会话文件无效，请检查后重试"), { status: 400 });
-  }
-  const knownIds = new Set<string>();
-  for (const entry of entries.slice(1)) {
-    const parsed = sessionEntryMetaSchema.safeParse(entry);
-    if (!parsed.success || knownIds.has(parsed.data.id) || (parsed.data.parentId !== null && !knownIds.has(parsed.data.parentId))) {
-      throw Object.assign(new Error("成员会话记录结构损坏，请检查后重试"), { status: 400 });
-    }
-    knownIds.add(parsed.data.id);
-  }
-  return entries;
-}
-
-// 读取成员原本主会话当前分支记录的模型、思考强度与上限（内存活跃会话优先，不改写原会话）。
-async function readMemberSessionModel(home: string, file: string): Promise<Partial<MemberModelConfig>> {
-  botFileSchema.parse(file);
-  const { path } = await resolveWorkspacePath(home, `.agent/sessions/${file}`);
-  const active = getActiveAgentSession(path);
-  const entries = active
-    ? [active.history.getHeader()!, ...active.history.getEntries()]
-    : await readStrictSessionEntries(path);
-  if (entries[0]?.type !== "session") throw Object.assign(new Error("成员会话文件无效，请检查后重试"), { status: 400 });
-  const history = SessionManager.inMemory(home, undefined, entries);
-  const branch = history.getBranch();
-  const selection = branch.findLast(entry => entry.type === "model_change");
-  let modelId: string | undefined;
-  if (selection !== undefined) {
-    const parsedSelection = sessionModelChangeSchema.safeParse(selection);
-    if (!parsedSelection.success) {
-      throw Object.assign(new Error("成员会话模型记录损坏，请检查后重试"), { status: 400 });
-    }
-    modelId = parsedSelection.data.modelId;
-  }
-  const reasoning = branch.findLast(entry => entry.type === "custom" && entry.customType === "codaReasoning");
-  if (reasoning !== undefined) {
-    const parsedReasoning = sessionReasoningSchema.safeParse(reasoning.type === "custom" ? reasoning.data : undefined);
-    if (!parsedReasoning.success) {
-      throw Object.assign(new Error("成员会话推理参数记录损坏，请检查后重试"), { status: 400 });
-    }
-    return {
-      modelId,
-      thinkingLevel: parsedReasoning.data.thinkingLevel ?? undefined,
-      contextWindow: parsedReasoning.data.contextWindow ?? undefined,
-      maxOutputTokens: parsedReasoning.data.maxOutputTokens ?? undefined,
-    };
-  }
-  return {
-    modelId,
-    thinkingLevel: z.enum(thinkingLevels).safeParse(history.buildSessionContext().thinkingLevel).data,
-  };
-}
-
-export async function readBotSessionModel(home: string, file: string): Promise<Partial<MemberModelConfig>> {
-  return readMemberSessionModel(home, file).catch(() => ({}));
 }
 
 function readSavedLastModel(): MemberModelConfig | undefined {

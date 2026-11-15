@@ -5,6 +5,9 @@ import { allBotAvatarIds } from "@coda/bot";
 import { toolNameSchema } from "@coda/tools-scaffold/runtime";
 import { callControl, listConnections } from "@/utils/mcp/control";
 import { getAppRequestHeaders, getMcpRuntime } from "@/utils/mcp/runtime";
+import { botModelConfigSchema } from "@/utils/bot/sessionModel";
+import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 
 const maxBytes = 20 * 1024 * 1024;
 const directory = z.string().min(1).max(4096);
@@ -177,6 +180,12 @@ export const appOperations: {
     name: "renameAgentSession", description: "修改内置 Agent 对话名称；directory 由当前工作区或 target.directory 注入。", method: "PATCH", path: "/api/agent/rename", readOnly: false, parameters: z.strictObject({ directory, sessionFile, name: z.string().trim().min(1).max(80) }),
   },
   {
+    name: "saveBotModel",
+    description: "立即保存指定 Coda 卡片的模型、思考档位和上下文及输出上限，后续单聊与群聊交接共用；省略可选参数即恢复默认。正在回复时返回冲突，不启动生成。",
+    method: "POST", path: "/api/bot/model/save", readOnly: false,
+    parameters: botModelConfigSchema.extend({ file: sessionFile }).strict(),
+  },
+  {
     name: "saveBotPersona",
     description: "设置、从角色卡文件（PNG/JSON/MD/TXT）导入或重置指定 Coda 会话的专属角色人设，可选同步修改会话名称。",
     method: "POST",
@@ -293,6 +302,10 @@ export async function runAppOperation(name: string, parameters: Record<string, u
   const operation = appOperations.find(item => item.name === name);
   if (!operation) throw new Error(t`未知应用操作：${name}`);
   const args = operation.parameters.parse(parameters, validationOptions()) as Record<string, unknown>;
+  // 本机 HTTP 转发不会携带接力上下文，主人模型配置的限制须在转发前执行。
+  if (operation.name === "saveBotModel" && isCloudRelayActive() && parseCustomModelKey(args.modelId as string)) {
+    throw Object.assign(new Error("接力设备只能选择账号模型"), { status: 403 });
+  }
   const origin = getMcpRuntime().appOrigin;
   if (!origin) throw new Error("Coda Bot 服务尚未就绪");
   const url = new URL(operation.path, origin);
