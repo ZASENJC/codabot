@@ -815,18 +815,39 @@ async function ensureValidCachedAccess(
   }
 }
 
+const permanentRefreshOauthErrors = new Set([
+  "invalid_grant",
+  "invalid_client",
+  "unauthorized_client",
+  "access_denied",
+  "invalid_request",
+  "unsupported_grant_type",
+  "invalid_scope",
+  "invalid_token",
+  "login_required",
+  "interaction_required",
+  "consent_required",
+]);
+
 function isPermanentRefreshFailure(error: unknown): boolean {
+  if ((error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true) {
+    return false;
+  }
   const status = (error as { status?: number })?.status;
+  const httpStatus = (error as { httpStatus?: number })?.httpStatus;
   const oauthError = (error as { oauthError?: string })?.oauthError;
   if (
-    oauthError === "invalid_grant" ||
-    oauthError === "invalid_client" ||
-    oauthError === "unauthorized_client" ||
-    oauthError === "access_denied"
+    (error as { refreshUnconsumed?: boolean })?.refreshUnconsumed === true &&
+    oauthError !== "invalid_grant" &&
+    oauthError !== "invalid_client" &&
+    httpStatus !== 401
   ) {
+    return false;
+  }
+  if (typeof oauthError === "string" && permanentRefreshOauthErrors.has(oauthError)) {
     return true;
   }
-  return status === 401;
+  return status === 401 || httpStatus === 400 || httpStatus === 401;
 }
 
 async function rotateRefreshForAudience({
@@ -862,10 +883,7 @@ async function rotateRefreshForAudience({
   const preservedTokens: StoredAccount["accessTokens"] = { ...account.accessTokens };
   delete preservedTokens[audience];
   account.accessTokens = { ...preservedTokens };
-  // 发送前先移除可轮换的旧刷新令牌（仅保留 revocationToken 供退出清理），避免进程异常退出或响应断流后重放已消费令牌触发会话级撤销。
-  delete account.refreshToken;
   account.revocationToken = refreshToken;
-  await store.save(state);
 
   let tokenResponse: Awaited<ReturnType<ReturnType<typeof oidcClient>["refreshToken"]>>;
   try {
@@ -875,37 +893,39 @@ async function rotateRefreshForAudience({
     });
   } catch (error) {
     const status = (error as { status?: number })?.status;
-    const notDispatched = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
-    const refreshUnconsumed = (error as { refreshUnconsumed?: boolean })?.refreshUnconsumed === true;
+    const oauthError = (error as { oauthError?: string })?.oauthError;
+    if (!isPermanentRefreshFailure(error)) {
+      // 非 OAuth 400/401 永久拒绝（含网络超时、连接或响应断流、429、5xx 及反代异常）统一保留 refreshToken，交由外层冷却后重试。
+      account.refreshToken = refreshToken;
+      account.revocationToken = refreshToken;
+      account.accessTokens = { ...preservedTokens };
+      await store.save(state);
+      if (status === 429) {
+        throw normalizeClientError(error, "请求过于频繁，请稍后再试");
+      }
+      throw serviceUnavailable(error);
+    }
     if (
       audience === "codaWorkbench" &&
       status === 403 &&
-      preservedTokens.codaGateway &&
-      preservedTokens.codaGateway.expiresAt > Date.now() + accessRefreshWindowMs
+      oauthError !== "invalid_grant" &&
+      oauthError !== "invalid_client"
     ) {
       account.refreshToken = refreshToken;
+      account.revocationToken = refreshToken;
       account.accessTokens = { ...preservedTokens };
-      delete account.revocationToken;
       await store.save(state);
       throw normalizeClientError(error, "当前账号暂不支持获取工作台令牌");
     }
-    if (!isPermanentRefreshFailure(error)) {
-      // 仅当请求确认尚未发往上游、SSO 显式返回 X-Coda-Refresh-Unconsumed: 1 或返回 429 限流时，旧刷新令牌才保证未被消费、可安全恢复。
-      if (notDispatched || refreshUnconsumed || status === 429) {
-        account.refreshToken = refreshToken;
-        delete account.revocationToken;
-      }
-      account.accessTokens = { ...preservedTokens };
-      await store.save(state);
-      throw normalizeClientError(error, serviceUnavailableMessage);
-    }
     blockIssuerRefresh(issuer);
-    await clearActiveAccount(store, state, origin).catch(() => {});
+    await clearActiveAccount(store, state, origin, refreshToken).catch(() => {});
     throw normalizeClientError(error, "登录已失效，请重新登录");
   }
 
   const nextRefreshToken = tokenResponse.refresh_token;
   if (!nextRefreshToken || !refreshTokenValueSchema.safeParse(nextRefreshToken).success) {
+    account.refreshToken = refreshToken;
+    account.revocationToken = refreshToken;
     account.accessTokens = { ...preservedTokens };
     await store.save(state);
     throw serviceUnavailable();
