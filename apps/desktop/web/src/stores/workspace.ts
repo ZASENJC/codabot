@@ -4,7 +4,7 @@ import axios from "axios";
 import { createManifest, readManifest, writeManifest, blankCanvas, defaultCanvasName, type ProjectManifest, type ProjectOrigin, type SiteId } from "@/lib/projectManifest";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
+import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
 import { checkLocalDirectory } from "@/lib/localDirectory";
 
 export type Project = {
@@ -129,7 +129,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   // 本机最近项目登记到桌面服务端，线上 Web 接力时据此列出本机项目；接力页面改为读取这份列表。
   let registerTimer: ReturnType<typeof setTimeout> | undefined;
-  if (hostCapabilities.desktopAccount && !isRemoteConnection && !isCloudRelay) {
+  if (hostCapabilities.desktopAccount && !isMobile && !isRemoteConnection && !isCloudRelay) {
     watch(projectList, list => {
       clearTimeout(registerTimer);
       registerTimer = setTimeout(() => {
