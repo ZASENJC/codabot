@@ -58,35 +58,11 @@
         恢复界面默认设置
       </el-button>
     </div>
-
-    <div id="tideTitle" class="settingSubTitle">字符潮汐</div>
-    <div v-for="field in tideSettingFields" :key="field.id" class="settingRow">
-      <div class="settingRowText">
-        <span class="settingRowTitle">{{ field.label }}</span>
-      </div>
-      <div class="settingRowControl sliderControl">
-        <span class="settingTag sliderValue">{{ tideDraft[field.id] }}{{ field.unit ? ` ${field.unit}` : "" }}</span>
-        <el-slider
-          v-model="tideDraft[field.id]"
-          class="compactSlider"
-          :min="field.min"
-          :max="field.max"
-          :step="field.step"
-          :aria-label="field.label"
-          @change="value => saveTideField(field.id, value)" />
-      </div>
-    </div>
-
-    <div class="sectionFooter">
-      <el-button text :icon="IconRestore" @click="updateTideSettings({ ...defaultTideSettings })">
-        恢复潮汐默认设置
-      </el-button>
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watchEffect } from "vue";
+import { ref, watchEffect } from "vue";
 import {
   IconSun,
   IconMoon,
@@ -95,14 +71,9 @@ import {
 } from "@tabler/icons-vue";
 import {
   changeTheme,
-  defaultTideSettings,
   defaultUiSettings,
-  tideSettingFields,
-  tideSettings,
   uiSettings,
-  updateTideSettings,
   updateUiSettings,
-  type TideSettings,
 } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
 import languageSelect from "@/components/languageSelect.vue";
@@ -113,15 +84,6 @@ watchEffect(() => {
   mobileScale.value = uiSettings.value.mobileScale;
   fontScale.value = uiSettings.value.fontScale;
 });
-const tideDraft = reactive({ ...tideSettings.value });
-watchEffect(() => Object.assign(tideDraft, tideSettings.value));
-
-function saveTideField(id: keyof TideSettings, value: unknown) {
-  if (typeof value !== "number") return;
-  const patch: Partial<TideSettings> = {};
-  patch[id] = value;
-  updateTideSettings(patch);
-}
 
 const themes = [
   { value: "light", label: "浅色", icon: IconSun },

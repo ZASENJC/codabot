@@ -104,33 +104,6 @@ export function updateGeneralSettings(patch: Omit<Partial<typeof generalSettings
   settings.value = { ...settings.value, general: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
 }
 
-// 字符潮汐背景参数，键名与 glyphTide 选项一致；glyphSize 同时决定字符格宽与字号。
-export const tideSettingFields = [
-  { id: "rest", label: "静止亮度", min: 0, max: 0.2, step: 0.01, unit: "" },
-  { id: "windSpeed", label: "风速", min: 0, max: 300, step: 1, unit: "px/s" },
-  { id: "gustSize", label: "阵风范围", min: 40, max: 800, step: 10, unit: "px" },
-  { id: "peak", label: "阵风对比度", min: 0, max: 1, step: 0.01, unit: "" },
-  { id: "flick", label: "字符闪烁", min: 0, max: 4, step: 0.1, unit: "" },
-  { id: "friction", label: "边缘光照", min: 0, max: 1, step: 0.05, unit: "" },
-  { id: "ripple", label: "涟漪强度", min: 0, max: 2, step: 0.1, unit: "" },
-  { id: "glyphSize", label: "字符尺寸", min: 4, max: 12, step: 0.5, unit: "px" },
-] as const;
-export type TideSettings = Record<(typeof tideSettingFields)[number]["id"], number>;
-export const defaultTideSettings: TideSettings = { rest: 0, windSpeed: 112, gustSize: 120, peak: 0.32, flick: 1, friction: 1, ripple: 1, glyphSize: 6.5 };
-export const tideSettings = computed(() => {
-  const raw = settings.value.tide;
-  const tide = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-  return Object.fromEntries(tideSettingFields.map(field => {
-    const value = tide[field.id];
-    return [field.id, typeof value === "number" && Number.isFinite(value) ? Math.min(field.max, Math.max(field.min, value)) : defaultTideSettings[field.id]];
-  })) as TideSettings;
-});
-
-export function updateTideSettings(patch: Partial<TideSettings>) {
-  const current = settings.value.tide;
-  settings.value = { ...settings.value, tide: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
-}
-
 export const privacySettings = computed(() => {
   const raw = settings.value.privacy;
   const privacy = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
@@ -466,7 +439,9 @@ const isGuest = () => isWeb && !sessionUser();
 function readGuestSettings(): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(guestSettingsKey) ?? "{}");
-    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    const record = value && typeof value === "object" && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
+    delete record.tide;
+    return record;
   } catch { return {}; }
 }
 

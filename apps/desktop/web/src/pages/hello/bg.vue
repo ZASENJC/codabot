@@ -5,23 +5,25 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import GlyphTide, { type GlyphTideHandle } from "./glyphTide.js";
-import { tideSettings } from "@/stores/settings";
 import { touchInput } from "@/lib/viewport";
 
 const tideContainer = ref<HTMLDivElement>();
 let tide: GlyphTideHandle | undefined;
-
-// ACT: 字号按默认 6.5px 格宽对 9px 字号的比例随字符尺寸缩放，保持字形比例不变。
-function tideOptions() {
-  const { glyphSize, ...options } = tideSettings.value;
-  return { ...options, cell: glyphSize, size: (glyphSize * 9) / 6.5 };
-}
+const glyphSize = 6.5;
 
 onMounted(() => {
   const container = tideContainer.value;
   if (!container) return;
   tide = GlyphTide.mount(container, {
-    ...tideOptions(),
+    rest: 0,
+    windSpeed: 112,
+    gustSize: 120,
+    peak: 0.32,
+    flick: 1,
+    friction: 1,
+    ripple: 1,
+    cell: glyphSize,
+    size: (glyphSize * 9) / 6.5,
     calm: container.parentElement?.querySelector(".artBrand") ?? null,
     budget: 8,
     fps: touchInput.value ? 30 : 0,
@@ -29,8 +31,7 @@ onMounted(() => {
   });
 });
 
-// 任一设置保存都会生成新对象，按值比较，只在潮汐参数变化时重绘。
-watch(() => JSON.stringify(tideSettings.value), () => tide?.set(tideOptions()));
+watch(touchInput, touch => tide?.set({ fps: touch ? 30 : 0, maxDpr: touch ? 1.5 : 2 }));
 
 onUnmounted(() => tide?.destroy());
 </script>

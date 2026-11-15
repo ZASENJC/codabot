@@ -24,7 +24,7 @@ export function removeLegacySettings(settings: Record<string, unknown>) {
   let changed = false;
   // ACT: 不可逆清理仅覆盖已废弃键和专用供应商目录，不读取或输出其中的凭据。
   for (const [record, key] of [
-    [settings, "developerConfirmed"], [settings, "customProviders"], [settings, "mediaProviderConfigs"],
+    [settings, "developerConfirmed"], [settings, "customProviders"], [settings, "mediaProviderConfigs"], [settings, "tide"],
     [settings.general, "systemPrompt"], [settings.stores, "coda.developer"],
   ] as const) {
     if (record && typeof record === "object" && !Array.isArray(record) && Object.hasOwn(record, key)) {
