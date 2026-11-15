@@ -674,8 +674,24 @@ const welcomeSuggestions = [
       position: absolute;
       right: 16px;
       bottom: calc(var(--bottomInset, 0px) + 12px);
-      z-index: 1;
+      z-index: 2;
+      // 浮在消息列表之上，fillDefault 叠在不透明的 bgElevated 上，避免滚过操作栏或气泡时透底叠印。
+      background: linear-gradient(var(--uiFillDefault), var(--uiFillDefault)), var(--uiBgElevated) !important;
+      color: var(--uiTextPrimary) !important;
       box-shadow: var(--uiShadowFloat) !important;
+
+      &:hover:not(:disabled) {
+        background: linear-gradient(var(--uiFillStrong), var(--uiFillStrong)), var(--uiBgElevated) !important;
+      }
+
+      &:focus,
+      &:focus-visible {
+        box-shadow: var(--uiShadowFloat) !important;
+      }
+
+      &:focus-visible:not(:disabled) {
+        background: var(--uiBrandTintStrong) !important;
+      }
     }
 
     // “回到最新消息”弹出与收起；写在视口下提高优先级，盖过按钮自带的过渡。
