@@ -280,7 +280,21 @@ function talkTo(member: NonNullable<AgentMessage["directTo"]>) {
   input.value?.focus();
 }
 
-defineExpose({ receiveEvent, refresh, talkTo, isBusy: () => busy.value });
+defineExpose({
+  receiveEvent,
+  refresh,
+  talkTo,
+  isBusy: () => busy.value,
+  hasMessages: () => messages.value.length > 0,
+  hasPendingState: () =>
+    busy.value
+    || appendingCount.value > 0
+    || editingId.value !== undefined
+    || deletingId.value !== undefined
+    || Boolean(directTarget.value)
+    || voiceActive.value
+    || messages.value.some(item => item.role === "user" && !item.entryId && Boolean(item.error)),
+});
 
 // 启动推荐：点选后直接发送。
 async function sendPrompt(prompt: string) {

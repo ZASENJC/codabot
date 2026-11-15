@@ -6,8 +6,9 @@
         <botCreate v-if="showCreate" @created="selectCreated" @cancel="creating = false" />
         <botChat
           v-for="bot in openedBots"
-          v-show="!showCreate && bot.file === current"
           :key="bot.file"
+          :ref="el => setChatRef(bot.file, el)"
+          v-show="!showCreate && bot.file === current"
           :bot="bot"
           :active="appMode === 'bot' && !showCreate && bot.file === current"
           @open="select"
@@ -118,7 +119,7 @@ import botTimers from "./botTimers.vue";
 import dailyUsage from "./dailyUsage.vue";
 import userMenu from "./userMenu.vue";
 import {
-  botDirectory, botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isDefaultBot, loadBots, moveToFolder, nextFolderName,
+  botDirectory, botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isBotRunning, isDefaultBot, loadBots, moveToFolder, nextFolderName,
   removeFolder, renamingCard, selectedCards, updateBotWorkspace, type BotSummary,
 } from "./botState";
 
@@ -156,20 +157,6 @@ watch(current, file => {
   try { if (file) localStorage.setItem(currentKey, file); } catch { /* 只在本次会话生效 */ }
 });
 
-// ACT: 打开过的 bot 保留对话实例到页面关闭，切换后进行中的回复继续接收；数量很多时可改为按最近使用回收。
-const opened = ref<string[]>([]);
-const openedBots = computed(() => opened.value.flatMap(file => bots.value.filter(bot => bot.file === file)));
-
-watch(current, file => {
-  if (file && !opened.value.includes(file)) opened.value = [...opened.value, file];
-}, { immediate: true });
-// 删除或在别处移除的 bot 关闭对话；没有选中时抽出最近活跃的那个。
-watch(bots, list => {
-  opened.value = opened.value.filter(file => list.some(bot => bot.file === file));
-  if (selectedCards.value.some(file => !findBot(file))) selectedCards.value = selectedCards.value.filter(findBot);
-  if (!current.value || !list.some(bot => bot.file === current.value)) current.value = list[0]?.file;
-});
-
 // harness 层变为 inert 后焦点会落回 body，工作台快捷键以 body 为目标仍会响应；切入时由 bot 层接管焦点。
 watch(() => appMode.value === "bot", async active => {
   if (!active) return;
@@ -194,6 +181,58 @@ const timerBot = ref<string>();
 const timerTarget = computed(() => timerBot.value ? findBot(timerBot.value) : undefined);
 const avatarBot = ref<string>();
 const avatarTarget = computed(() => avatarBot.value ? findBot(avatarBot.value) : undefined);
+
+// 打开过的 bot 保留进行中、待答卡或带草稿的实例，其余按最近使用最多保留 6 个热实例（保持 DOM 顺序不重排，避免重置滚动位置）。
+const maxIdleOpenedBots = 6;
+const opened = ref<string[]>([]);
+const chatRefs = new Map<string, InstanceType<typeof botChat>>();
+const lastVisited = new Map<string, number>();
+let visitSeq = 0;
+
+function setChatRef(file: string, instance: unknown) {
+  if (instance) chatRefs.set(file, instance as InstanceType<typeof botChat>);
+  else chatRefs.delete(file);
+}
+
+const openedBots = computed(() => opened.value.flatMap(file => bots.value.filter(bot => bot.file === file)));
+
+function pruneOpenedBots() {
+  const protectedFiles = new Set([current.value, detailBot.value, timerBot.value, avatarBot.value]);
+  const evictable = opened.value.filter(file => {
+    if (protectedFiles.has(file)) return false;
+    const bot = findBot(file);
+    if (!bot || isBotRunning(bot)) return false;
+    const instance = chatRefs.get(file);
+    return Boolean(instance?.canEvict());
+  });
+  if (evictable.length <= maxIdleOpenedBots) return;
+  evictable.sort((left, right) => (lastVisited.get(left) ?? 0) - (lastVisited.get(right) ?? 0));
+  const dropped = new Set(evictable.slice(0, evictable.length - maxIdleOpenedBots));
+  for (const file of dropped) lastVisited.delete(file);
+  opened.value = opened.value.filter(file => !dropped.has(file));
+}
+
+watch(current, async (file, previous) => {
+  if (previous) lastVisited.set(previous, ++visitSeq);
+  if (file) {
+    lastVisited.set(file, ++visitSeq);
+    if (!opened.value.includes(file)) opened.value = [...opened.value, file];
+  }
+  await nextTick();
+  pruneOpenedBots();
+}, { immediate: true });
+
+// 删除或在别处移除的 bot 关闭对话；后台回复结束转为空闲时顺带按上限回收；没有选中时抽出最近活跃的那个。
+watch(bots, list => {
+  const valid = new Set(list.map(bot => bot.file));
+  for (const file of lastVisited.keys()) {
+    if (!valid.has(file)) lastVisited.delete(file);
+  }
+  opened.value = opened.value.filter(file => valid.has(file));
+  if (selectedCards.value.some(file => !findBot(file))) selectedCards.value = selectedCards.value.filter(findBot);
+  if (!current.value || !valid.has(current.value)) current.value = list[0]?.file;
+  pruneOpenedBots();
+});
 const stageObserver = new ResizeObserver(([entry]) => { stageWidth.value = entry.contentRect.width; });
 onMounted(() => { if (stage.value) stageObserver.observe(stage.value); });
 onBeforeUnmount(() => stageObserver.disconnect());
@@ -335,9 +374,11 @@ void load();
 
 // ACT: 每 4 秒轮询列表来发现后台进展（例行任务、bot 间转达）；以后可改为服务端推送。
 const pollInterval = 4000;
+let polling = false;
 const poll = setInterval(() => {
-  if (!directory.value || appMode.value !== "bot" || document.visibilityState !== "visible") return;
-  void loadBots().catch(() => {});
+  if (!directory.value || loading.value || polling || appMode.value !== "bot" || document.visibilityState !== "visible") return;
+  polling = true;
+  void loadBots().catch(() => {}).finally(() => { polling = false; });
 }, pollInterval);
 onBeforeUnmount(() => clearInterval(poll));
 </script>
