@@ -947,7 +947,15 @@ export function createOidcClient({
         throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
       }
       if (response.status === 429) {
-        throw Object.assign(new Error("请求过于频繁，请稍后再试"), { status: 429 });
+        const rawRetryAfter = response.headers.get("retry-after")?.trim();
+        const parsedRetryAfter = rawRetryAfter && /^\d{1,10}$/.test(rawRetryAfter) ? Number(rawRetryAfter) : undefined;
+        const retryAfterSeconds = parsedRetryAfter !== undefined && Number.isSafeInteger(parsedRetryAfter) && parsedRetryAfter > 0
+          ? parsedRetryAfter
+          : undefined;
+        throw Object.assign(new Error("请求过于频繁，请稍后再试"), {
+          status: 429,
+          ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+        });
       }
       const rawOauthError = json && typeof json === "object" && typeof (json as { error?: unknown }).error === "string"
         ? (json as { error: string }).error
