@@ -161,9 +161,7 @@ function materialize(send: Send, directory: string, projectId: string, item: Res
         const blob = await response.blob();
         const declared = response.headers.get("content-length");
         if (!blob.size || (declared !== null && Number(declared) !== blob.size)) throw new Error("下载的生成结果不完整，请重试");
-        for (const folder of ["assets", "assets/generated"]) {
-          await files.mkdir(folder).catch(error => { if ((error as { response?: { data?: { data?: { code?: string } } } }).response?.data?.data?.code !== "EEXIST") throw error; });
-        }
+        await files.mkdir("assets/generated", true);
         await files.write(path, blob, true);
         size = blob.size;
       } else if (recorded) {

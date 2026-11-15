@@ -279,6 +279,20 @@ async function mutate(route: string, directory: string, root: DirectoryHandle, b
   protectRoot(parts);
   const parent = () => directoryAt(root, parts.slice(0, -1));
   if (route === "mkdir") return withLocks(directory, [parts], async () => {
+    if (body.recursive === true) {
+      let current: FileSystemDirectoryHandle = root;
+      for (let index = 0; index < parts.length; index++) {
+        current = await current.getDirectoryHandle(parts[index]!, { create: true }).catch((cause: unknown) => {
+          if (cause instanceof DOMException && cause.name === "TypeMismatchError") {
+            throw index < parts.length - 1
+              ? fail("你选中的是文件，但这里需要选择文件夹。请重新选择。", 404, "ENOTDIR")
+              : fail("这个名称已经被占用了，请换一个名称。原来的内容不会被覆盖。", 409, "EEXIST");
+          }
+          throw cause;
+        });
+      }
+      return;
+    }
     await assertAbsent(root, parts);
     await (await parent()).getDirectoryHandle(parts.at(-1)!, { create: true });
   });

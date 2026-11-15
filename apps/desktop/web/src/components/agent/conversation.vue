@@ -380,12 +380,8 @@ function stopMessage() {
 async function uploadAttachments(attachments: AgentAttachment[], directory: string, signal: AbortSignal) {
   if (!attachments.some(item => item.file)) return;
   const files = useWorkspaceFiles(directory);
-  for (const path of ["assets", "assets/chat"]) {
-    await files.mkdir(path).catch(error => {
-      if (error?.response?.data?.data?.code !== "EEXIST") throw error;
-    });
-    signal.throwIfAborted();
-  }
+  await files.mkdir("assets/chat", true);
+  signal.throwIfAborted();
   for (const attachment of attachments) {
     if (!attachment.file) continue;
     attachment.mimeType = getReadableFileMimeType(attachment.name, attachment.mimeType) ?? attachment.mimeType;
