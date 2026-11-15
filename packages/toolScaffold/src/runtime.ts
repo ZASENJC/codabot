@@ -108,6 +108,7 @@ export interface ToolContext {
     transcribe(path: string, options?: { lang?: string; signal?: AbortSignal }): Promise<string>;
   };
   assets?: { execute: ToolDefinition["execute"] };
+  pluginBuilder?: { execute: ToolDefinition["execute"] };
   browser?: {
     execute(sessionId: string, args: Record<string, unknown>, config: Record<string, unknown>, signal?: AbortSignal,
       onUpdate?: Parameters<ToolDefinition["execute"]>[3]): ReturnType<ToolDefinition["execute"]>;

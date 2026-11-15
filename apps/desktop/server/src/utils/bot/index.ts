@@ -45,7 +45,7 @@ import {
 } from "@/utils/bot/qqGroupMemory";
 import { getRuntimePlatform } from "@/lib/platform";
 
-import { bindExclusivePluginToSession, botFileSchema } from "@/utils/bot/registry";
+import { bindExclusivePluginToSession, botFileSchema, saveBotPlugins } from "@/utils/bot/registry";
 export { listBots } from "@/utils/bot/bots";
 export { generateBotIntro } from "@/utils/bot/intro";
 export { ensureDefaultBot } from "@/utils/bot/defaultBot";
@@ -201,6 +201,15 @@ export async function createBotProfile(home: string, file: string, options: BotR
     botWorkspace: () => currentWorkspace,
     callDocument: workbench ? (directory, name, args, signal) => callWorkbench(workbench, directory, name, args, signal) : undefined,
     wrapTeamTools: items => wrapTools(items.filter(isToolAllowed)),
+    onPluginInstalled: async installed => {
+      if (!bot.members && !options.room && !options.externalConnector && boundPlugins) {
+        const next: BotPlugins = installed.kind === "tool"
+          ? { tools: [...new Set([...boundPlugins.tools, installed.name])], skills: boundPlugins.skills }
+          : { tools: boundPlugins.tools, skills: [...new Set([...boundPlugins.skills, installed.name])] };
+        boundPlugins = (await saveBotPlugins(home, file, next)) ?? next;
+      }
+      await reloadSession?.();
+    },
   });
   const members = bot.members && bots.filter(item => bot.members!.includes(item.file)).map(formatGroupMemberLabel);
   // 主持交来的群聊回合可在群里发言、等其他成员的消息；单独传话的回合不参与协作。

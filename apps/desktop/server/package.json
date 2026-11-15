@@ -38,6 +38,7 @@
     "@coda/tool-asset-operator": "workspace:*",
     "@coda/tool-browser": "workspace:*",
     "@coda/tool-canvas": "workspace:*",
+    "@coda/tool-plugin-builder": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
     "@earendil-works/pi-ai": "1.5.0",
     "@earendil-works/pi-coding-agent": "1.5.0",

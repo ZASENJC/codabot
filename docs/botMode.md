@@ -118,6 +118,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `botWorkspace` | 查看（`get`）、设定绑定（`set`）或解除绑定（`reset`）自己的默认文件夹工作区；绑定后当前 Coda 会话后续默认都在该文件夹工作区内读写文件和运行命令，本轮立即热生效 |
 | `botGroupMembers` | 查看（`list`）已创建群聊的当前成员与可加入的单个 Coda，或向已创建的群聊新增成员（`add`，总数最多 12 位；在群聊内新增后当轮热更新成员列表即可立即交接） |
 | `todoPlan` | 在主人直接对话的顶层 Coda 会话或群聊主持会话中，针对超长或复杂任务建立并实时更新 TODO 规划步骤列表（`pending` / `inProgress` / `completed` / `cancelled`，最多 20 项）；同轮多次调用原位合并刷新同一张 `botTodoCard.vue` 卡片，不重复刷屏 |
+| `pluginBuilder` | 当主人表达创建专属插件或将多步操作流程化的意图时，按 Coda 插件规范在工作区 `plugins/<name>/` 生成源码、校验清单与 7 章节文档、编译打包 `.tool.js` 工具插件或 `.skill.zip` 技能包，并支持经授权安装启用到本机 Coda（配对受限连接不开放，非本机请求拒绝安装全局插件） |
 | `memory` | 全局记忆（开启时） |
 | `bash` | 在当前 Coda 的默认工作区（已绑定的文件夹工作区，或 `~/.coda/cd-<uuid>` 专属文件夹）运行 bash 命令（pi 运行时的 bash 工具，Windows 需 Git Bash），不暴露 `PI_*` 会话环境变量。省略 `timeout` 时，连续 120 秒无输出会停止。显式指定时按整条命令的耗时执行。两种方式的总时限均为 600 秒。 |
 | `otherAgentMemory` | 列出（`list`）并分段读取（`read`）本机其他 Agent 的记忆与全局规则 Markdown，见下文「导入其他 Agent 的记忆」 |
