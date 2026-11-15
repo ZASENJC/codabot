@@ -29,7 +29,7 @@ import { callWorkbench, createWorkbenchTool, type WorkbenchBridge } from "@/util
 import { createCollabTools, formatGroupMemberLabel } from "@/utils/bot/collab";
 import { reviewTools, type OwnerIntent } from "@/utils/bot/review";
 import { judgeOwnerIntent } from "@/utils/bot/intent";
-import { listBots } from "@/utils/bot/bots";
+import { listBots, readBot } from "@/utils/bot/bots";
 import { createShellTool } from "@/utils/bot/shell";
 import { createOtherMemoryTool } from "@/utils/bot/otherMemory";
 import { ensureGroupThread, ensureQqThread, ensureRestrictedThread, reportGroupTurn } from "@/utils/bot/groupThread";
@@ -96,27 +96,56 @@ function botMemory(bot: BotSummary, bots: BotSummary[], options: BotRunOptions):
 
 // Coda 的顶层工作区（~/.coda）：会话、登记、shared/ 共享目录及各 Coda 的 cd-<uuid> 专属文件夹都在这里，访问规则见 resolveWorkspace；不登记为最近项目。
 // 清单只为复用会话与模型运行时（离线桌面身份，不绑定账号），首次使用时创建，不覆盖已有清单；未指定 CODA_BOT_HOME 且旧 ~/Coda 存在、~/.coda 尚未创建时自动迁移。
+const preparedBotHomes = new Map<string, string>();
+const inflightBotHomes = new Map<string, Promise<string>>();
+
 export async function botHome() {
   const directory = botHomeDirectory();
-  const exists = await stat(directory).then(() => true, (error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return false;
-    throw error;
-  });
-  if (!exists && process.env.CODA_BOT_HOME === undefined) {
-    const legacy = resolve(homedir(), "Coda");
-    const legacyExists = await stat(join(legacy, "bots.json")).then(() => true, () => false)
-      || await stat(join(legacy, ".agent")).then(() => true, () => false);
-    if (legacyExists) await rename(legacy, directory).catch(() => {});
+  const cached = preparedBotHomes.get(directory);
+  if (cached) {
+    const intact = await Promise.all([
+      realpath(directory),
+      stat(join(directory, ".coda.json")),
+      stat(join(directory, botSharedDirectory)),
+      stat(join(directory, botTmpDirectory)),
+    ]).then(
+      ([resolved, manifestInfo, sharedInfo, tmpInfo]) =>
+        resolved === cached && manifestInfo.isFile() && sharedInfo.isDirectory() && tmpInfo.isDirectory(),
+      () => false,
+    );
+    if (intact) return cached;
+    preparedBotHomes.delete(directory);
   }
-  await mkdir(directory, { recursive: true });
-  await mkdir(join(directory, botSharedDirectory), { recursive: true });
-  await mkdir(join(directory, botTmpDirectory), { recursive: true });
-  const manifest = parseProjectManifest({
-    formatVersion: 1, projectId: randomUUID(), origin: "desktop", siteId: null, userId: null, canvas: "工作台1.json", assets: [],
-  });
-  await writeAtomic(join(directory, ".coda.json"), `${JSON.stringify(manifest, null, 2)}\n`, { exclusive: true, mode: 0o644 })
-    .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
-  return realpath(directory);
+  let pending = inflightBotHomes.get(directory);
+  if (!pending) {
+    pending = (async () => {
+      const exists = await stat(directory).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      });
+      if (!exists && process.env.CODA_BOT_HOME === undefined) {
+        const legacy = resolve(homedir(), "Coda");
+        const legacyExists = await stat(join(legacy, "bots.json")).then(() => true, () => false)
+          || await stat(join(legacy, ".agent")).then(() => true, () => false);
+        if (legacyExists) await rename(legacy, directory).catch(() => {});
+      }
+      await mkdir(directory, { recursive: true });
+      await mkdir(join(directory, botSharedDirectory), { recursive: true });
+      await mkdir(join(directory, botTmpDirectory), { recursive: true });
+      const manifest = parseProjectManifest({
+        formatVersion: 1, projectId: randomUUID(), origin: "desktop", siteId: null, userId: null, canvas: "工作台1.json", assets: [],
+      });
+      await writeAtomic(join(directory, ".coda.json"), `${JSON.stringify(manifest, null, 2)}\n`, { exclusive: true, mode: 0o644 })
+        .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+      const resolved = await realpath(directory);
+      preparedBotHomes.set(directory, resolved);
+      return resolved;
+    })().finally(() => {
+      if (inflightBotHomes.get(directory) === pending) inflightBotHomes.delete(directory);
+    });
+    inflightBotHomes.set(directory, pending);
+  }
+  return pending;
 }
 
 export async function ensureBotDirectory(home: string, file: string) {
@@ -126,6 +155,8 @@ export async function ensureBotDirectory(home: string, file: string) {
   await mkdir(join(directory, botTmpDirectory), { recursive: true });
   return { storeId, directory };
 }
+
+export { readBot };
 
 export async function findBot(home: string, file: string) {
   const bots = await listBots(home);

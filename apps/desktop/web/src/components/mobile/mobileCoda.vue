@@ -61,7 +61,7 @@
           <button class="mobileIconButton" type="button" aria-label="会话详情" :disabled="!currentBot" @click="navigate('detail', currentBot?.file)"><icon-dots :size="25" /></button>
         </header>
         <div class="chatStage">
-          <botChat v-for="bot in openedBots" :key="bot.file" v-show="bot.file === current" :bot="bot" :active="(screen === 'chat' || chatLeaving) && bot.file === current" @open="openChat" @detail="file => navigate('detail', file)" />
+          <botChat v-for="bot in openedBots" :key="bot.file" :ref="el => setChatRef(bot.file, el)" v-show="bot.file === current" :bot="bot" :active="(screen === 'chat' || chatLeaving) && bot.file === current" @open="openChat" @detail="file => navigate('detail', file)" />
         </div>
       </section>
     </transition>
@@ -146,7 +146,7 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconBooks, IconCamera, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconDownload, IconFolder, IconPencil, IconPhoto, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser, IconUsers } from "@tabler/icons-vue";
@@ -197,8 +197,18 @@ const underlay = computed<Screen>(() => screen.value !== "settings" ? screen.val
 const chatCovered = computed(() => chatVisible.value && underlay.value !== "chat");
 const chatLeaving = ref(false);
 watch(chatVisible, (visible, wasVisible) => { chatLeaving.value = wasVisible && !visible; }, { flush: "sync" });
+const maxIdleOpenedBots = 4;
 const opened = ref<string[]>([]);
-const openedBots = computed(() => directory.value ? bots.value.filter(bot => opened.value.includes(bot.file)) : []);
+const chatRefs = new Map<string, InstanceType<typeof botChat>>();
+const lastVisited = new Map<string, number>();
+let visitSeq = 0;
+
+function setChatRef(file: string, instance: unknown) {
+  if (instance) chatRefs.set(file, instance as InstanceType<typeof botChat>);
+  else chatRefs.delete(file);
+}
+
+const openedBots = computed(() => directory.value ? opened.value.flatMap(file => bots.value.filter(bot => bot.file === file)) : []);
 const loading = ref(false);
 const error = ref("");
 const search = ref("");
@@ -253,12 +263,44 @@ const visibleGroups = computed(() => {
     .sort((left, right) => Number(Boolean(right.isDefault)) - Number(Boolean(left.isDefault)) || right.modified.localeCompare(left.modified)) }))
     .filter(group => group.bots.length);
 });
-watch(() => route.query.chat, file => {
+function pruneOpenedBots() {
+  if (chatLeaving.value) return;
+  const protectedFiles = new Set([current.value, avatarBot.value]);
+  const evictable = opened.value.filter(file => {
+    if (protectedFiles.has(file)) return false;
+    const bot = bots.value.find(item => item.file === file);
+    if (!bot || isBotRunning(bot)) return false;
+    const instance = chatRefs.get(file);
+    return Boolean(instance?.canEvict());
+  });
+  if (evictable.length <= maxIdleOpenedBots) return;
+  evictable.sort((left, right) => (lastVisited.get(left) ?? 0) - (lastVisited.get(right) ?? 0));
+  const dropped = new Set(evictable.slice(0, evictable.length - maxIdleOpenedBots));
+  for (const file of dropped) lastVisited.delete(file);
+  opened.value = opened.value.filter(file => !dropped.has(file));
+}
+
+watch(() => route.query.chat, async file => {
   if (typeof file !== "string") return;
+  const previous = current.value;
+  if (previous && previous !== file) lastVisited.set(previous, ++visitSeq);
   current.value = file;
-  if (!opened.value.includes(file)) opened.value.push(file);
+  lastVisited.set(file, ++visitSeq);
+  if (!opened.value.includes(file)) opened.value = [...opened.value, file];
+  await nextTick();
+  pruneOpenedBots();
 }, { immediate: true });
-watch(bots, list => { opened.value = opened.value.filter(file => list.some(bot => bot.file === file)); });
+watch(chatLeaving, leaving => {
+  if (!leaving) pruneOpenedBots();
+});
+watch(bots, list => {
+  const valid = new Set(list.map(bot => bot.file));
+  for (const file of lastVisited.keys()) {
+    if (!valid.has(file)) lastVisited.delete(file);
+  }
+  opened.value = opened.value.filter(file => valid.has(file));
+  pruneOpenedBots();
+});
 function navigate(view: Screen, file?: string) {
   return router.replace({ path: "/coda", query: { ...(view === "list" ? {} : { view }), ...(file && view !== "list" ? { chat: file } : {}) } });
 }

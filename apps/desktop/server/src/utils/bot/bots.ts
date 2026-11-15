@@ -1,10 +1,10 @@
-import { join } from "node:path";
-import { readFile, readdir, stat } from "@coda/file";
+import { join, sep } from "node:path";
+import { readFile, readdir, stat, type Stats } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { botStoreId, defaultCodaIntro, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
 import { getActiveAgentSession, getToolResultText, hasActiveGroupThreadSession } from "@/agent";
 import { isMemberInGroupRun } from "@/utils/bot/groupBus";
-import { botFileSchema, readBotRegistry, type BotIntro, type BotPlugins, type BotTimer } from "@/utils/bot/registry";
+import { botFileSchema, readBotRegistry, type BotIntro, type BotMeta, type BotPlugins, type BotRegistry, type BotTimer } from "@/utils/bot/registry";
 
 export type BotSummary = {
   file: string; storeId: string; name: string; modified: string; preview: string; running: boolean;
@@ -47,8 +47,67 @@ async function summarize(path: string) {
     }
     summary = { name: name || first.slice(0, 60) || "新对话", preview: preview.slice(0, 120), child: Boolean(header.parentSession) };
   }
-  summaries.set(path, { mtimeMs: info.mtimeMs, size: info.size, summary });
+  const previous = summaries.get(path);
+  if (!previous || info.mtimeMs >= previous.mtimeMs) {
+    summaries.set(path, { mtimeMs: info.mtimeMs, size: info.size, summary });
+  }
   return { info, summary };
+}
+
+function buildBotSummary(
+  home: string,
+  path: string,
+  file: string,
+  info: Stats,
+  summary: SessionSummary,
+  meta: BotMeta | undefined,
+  members: string[] | undefined,
+): BotSummary {
+  const preset = getBotPreset(meta?.preset);
+  const active = getActiveAgentSession(path);
+  const activeName = active?.history.getSessionName()?.trim();
+  const runningInGroup = !meta?.members && (isMemberInGroupRun(home, file) || hasActiveGroupThreadSession(home, file));
+  return {
+    file,
+    storeId: botStoreId(file),
+    name: activeName || summary.name,
+    preview: summary.preview,
+    modified: info.mtime.toISOString(),
+    running: Boolean(active) || runningInGroup,
+    intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro,
+    members,
+    timers: meta?.timers ?? [],
+    isDefault: meta?.isDefault,
+    avatar: meta?.members ? undefined : (meta?.avatar ?? preset?.avatar ?? (meta?.isDefault ? "codaAvatar" : undefined)),
+    preset: preset?.id,
+    persona: meta?.members || preset ? undefined : (meta?.persona ?? (meta?.isDefault ? defaultCodaPersona : undefined)),
+    plugins: meta?.members ? undefined : meta?.plugins,
+    workspace: meta?.members ? undefined : meta?.workspace,
+  };
+}
+
+export async function readBot(home: string, file: string, registry?: BotRegistry): Promise<BotSummary | undefined> {
+  if (!botFileSchema.safeParse(file).success) return undefined;
+  const directory = join(home, ".agent", "sessions");
+  const path = join(directory, file);
+  const [{ info, summary }, resolvedRegistry] = await Promise.all([
+    summarize(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return { info: undefined, summary: undefined };
+      throw error;
+    }),
+    registry ? Promise.resolve(registry) : readBotRegistry(home),
+  ]);
+  if (!info || !summary || summary.child) return undefined;
+  const meta = resolvedRegistry.bots[file];
+  const members = meta?.members
+    ? (await Promise.all(meta.members.map(member =>
+      stat(join(directory, member)).then(() => member, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      })
+    ))).filter((member): member is string => Boolean(member))
+    : undefined;
+  return buildBotSummary(home, path, file, info, summary, meta, members);
 }
 
 // bot 列表：家目录中的顶层会话（委派子会话除外），按最近活动排序；群聊只保留仍存在的成员。
@@ -58,24 +117,25 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     readdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return [] as string[]; throw error; }),
     readBotRegistry(home),
   ]);
-  const bots: BotSummary[] = [];
-  for (const file of files) {
-    if (!botFileSchema.safeParse(file).success) continue;
+  const validFiles = files.filter(file => botFileSchema.safeParse(file).success);
+  const fileSet = new Set(files);
+  const prefix = `${directory}${sep}`;
+  const livePaths = new Set(validFiles.map(file => join(directory, file)));
+  for (const cachedPath of summaries.keys()) {
+    if (cachedPath.startsWith(prefix) && !livePaths.has(cachedPath)) summaries.delete(cachedPath);
+  }
+  const items = await Promise.all(validFiles.map(async file => {
     const path = join(directory, file);
     const { info, summary } = await summarize(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return { info: undefined, summary: undefined };
       throw error;
     });
-    if (!info || !summary || summary.child) continue;
+    if (!info || !summary || summary.child) return undefined;
     const meta = registry.bots[file];
-    const preset = getBotPreset(meta?.preset);
-    const active = getActiveAgentSession(path);
-    const activeName = active?.history.getSessionName()?.trim();
-    const runningInGroup = !meta?.members && (isMemberInGroupRun(home, file) || hasActiveGroupThreadSession(home, file));
-    bots.push({
-      file, storeId: botStoreId(file), name: activeName || summary.name, preview: summary.preview, modified: info.mtime.toISOString(), running: Boolean(active) || runningInGroup,
-      intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro, members: meta?.members?.filter(member => files.includes(member)), timers: meta?.timers ?? [], isDefault: meta?.isDefault, avatar: meta?.members ? undefined : (meta?.avatar ?? preset?.avatar ?? (meta?.isDefault ? "codaAvatar" : undefined)), preset: preset?.id, persona: meta?.members || preset ? undefined : (meta?.persona ?? (meta?.isDefault ? defaultCodaPersona : undefined)), plugins: meta?.members ? undefined : meta?.plugins, workspace: meta?.members ? undefined : meta?.workspace,
-    });
-  }
-  return bots.sort((left, right) => right.modified.localeCompare(left.modified));
+    const members = meta?.members?.filter(member => fileSet.has(member));
+    return buildBotSummary(home, path, file, info, summary, meta, members);
+  }));
+  return items
+    .filter((item): item is BotSummary => Boolean(item))
+    .sort((left, right) => right.modified.localeCompare(left.modified));
 }

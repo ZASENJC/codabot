@@ -1,5 +1,5 @@
 <template>
-  <section class="botChat" :aria-label="`与 ${bot.name} 对话`">
+  <section ref="root" class="botChat" :aria-label="`与 ${bot.name} 对话`">
     <div class="chatBody" @click="openMember" @contextmenu="onChatContextMenu">
       <conversation
         v-if="session"
@@ -51,6 +51,44 @@
   </section>
 </template>
 
+<script lang="ts">
+const introTimeoutMs = 30_000;
+let introQueue: Promise<void> = Promise.resolve();
+
+// 全局串行化开场白流式请求，避免连续新建或切换多个空会话时占满本机 HTTP/1.1 同源连接池。
+function runIntroSerial<T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> {
+  const previous = introQueue;
+  let release!: () => void;
+  const slot = new Promise<void>(resolve => { release = resolve; });
+  introQueue = previous.then(() => slot, () => slot);
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      release();
+      reject(signal.reason);
+      return;
+    }
+    let started = false;
+    const onAbort = () => {
+      if (!started) {
+        release();
+        reject(signal.reason);
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    previous.finally(() => {
+      signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) {
+        release();
+        reject(signal.reason);
+        return;
+      }
+      started = true;
+      task().then(resolve, reject).finally(release);
+    });
+  });
+}
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from "vue";
 import { ElMessage, type ElDropdown } from "element-plus";
@@ -69,11 +107,12 @@ import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import { haptic } from "@/lib/haptics";
 import { libraryOf } from "./botLibrary";
-import { botLastModel, botRequest, errorMessage, findBot, loadBots, type BotIntro, type BotSummary } from "./botState";
+import { botLastModel, botRequest, errorMessage, findBot, isBotRunning, loadBots, type BotIntro, type BotSummary } from "./botState";
 
 // 对话区只有消息与输入框；重命名在卡牌上就地进行。
 const { bot, active } = defineProps<{ bot: BotSummary; active: boolean }>();
 const emit = defineEmits<{ open: [file: string]; detail: [file: string] }>();
+const root = ref<HTMLElement>();
 const memberMenu = ref<InstanceType<typeof ElDropdown>>();
 const memberAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuMember = shallowRef<BotSummary>();
@@ -104,9 +143,12 @@ const knownFiles = computed(() =>
 const error = ref("");
 const view = ref<InstanceType<typeof conversation>>();
 const introState = ref<AgentIntro>({});
-// 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的。
+const introDirty = ref(false);
+// 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的；后台改名待重生成时不回退旧开场。
 const intro = computed<AgentIntro | undefined>(() => {
-  const value = introState.value.greeting || introState.value.loading || introState.value.error ? introState.value : bot.intro;
+  const value = introState.value.greeting || introState.value.loading || introState.value.error
+    ? introState.value
+    : introDirty.value ? undefined : bot.intro;
   return isMobile && bot.isDefault && value ? { ...value, suggestions: [] } : value;
 });
 // ACT: 启动推荐与页面新建的例行任务用会话最近一次选的模型（每轮结束后随会话刷新），新会话沿用主人上次选的，都没有时取第一个可用模型；以后可改为跟随输入框的选择。
@@ -142,40 +184,91 @@ void load();
 type IntroEvent = { type: "text"; delta: string; message?: string } | ({ type: "intro"; message?: string } & BotIntro);
 let introController: AbortController | undefined;
 
+function cancelIntro() {
+  const current = introController;
+  introController = undefined;
+  if (current) current.abort();
+  if (introState.value.loading) introState.value = {};
+}
+
 // 开场白流式返回：边收边按行解析，招呼和推荐写到哪显示到哪；收到校验后的结果才算完成，推荐按钮在此之前不可点。
 async function generateIntro() {
+  if (!active) return;
   // 本地配对连接不能生成开场白；同账号接力（含线上 Web 接力）等同电脑本机。连接类型未读到时按配对连接处理。
   if (isRemoteConnection && mobileConnection.value.kind !== "relay") return;
   const model = modelId.value;
   if (!model || introState.value.loading) return;
   introState.value = { loading: true };
   const controller = new AbortController();
+  const timeoutSignal = AbortSignal.timeout(introTimeoutMs);
+  const signal = AbortSignal.any([controller.signal, timeoutSignal]);
   introController = controller;
   try {
-    const response = await fetch("/api/bot/intro", {
-      method: "POST",
-      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
-      body: JSON.stringify({ file: bot.file, modelId: model }),
-      signal: controller.signal,
+    await runIntroSerial(signal, async () => {
+      const response = await fetch("/api/bot/intro", {
+        method: "POST",
+        headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+        body: JSON.stringify({ file: bot.file, modelId: model }),
+        signal,
+      });
+      let text = "";
+      for await (const event of readAgentEvents<IntroEvent>(response, signal)) {
+        if (introController !== controller) return;
+        if (event.type === "text") {
+          text += event.delta;
+          introState.value = { loading: true, ...parseBotIntro(text) };
+        } else if (event.type === "intro") {
+          introDirty.value = false;
+          introState.value = { greeting: event.greeting, suggestions: event.suggestions };
+        }
+      }
     });
-    let text = "";
-    for await (const event of readAgentEvents<IntroEvent>(response, controller.signal)) {
-      if (event.type === "text") {
-        text += event.delta;
-        introState.value = { loading: true, ...parseBotIntro(text) };
-      } else if (event.type === "intro") introState.value = { greeting: event.greeting, suggestions: event.suggestions };
-    }
+    if (introController !== controller) return;
     if (introState.value.loading) throw new Error("没有收到开场推荐，请重试");
+    introController = undefined;
     await loadBots();
   } catch (err) {
-    if (!controller.signal.aborted) introState.value = { error: errorMessage(err, "没能准备开场推荐") };
+    if (introController !== controller) return;
+    introController = undefined;
+    if (controller.signal.aborted) {
+      introState.value = {};
+      return;
+    }
+    introState.value = {
+      error: timeoutSignal.aborted ? "准备开场推荐超时，请重试" : errorMessage(err, "没能准备开场推荐"),
+    };
   }
 }
-onBeforeUnmount(() => introController?.abort());
+onBeforeUnmount(cancelIntro);
 
-// 还没聊过、也没有开场推荐时，按名称生成一次；模型列表晚到时等它就绪。
-watch(() => [session.value, modelId.value] as const, ([current, model]) => {
-  if (current && !current.messages.length && model && !bot.intro && !introState.value.loading && !introState.value.error && !introState.value.greeting) void generateIntro();
+const hasConversationMessages = computed(() =>
+  Boolean(session.value?.messages.length || view.value?.hasMessages() || bot.preview || isBotRunning(bot)),
+);
+
+// 切走会话或主人已直接发出首条消息时，立即中止排队中或生成中的开场白请求，释放连接与队列。
+watch(() => !active || hasConversationMessages.value, shouldCancel => {
+  if (shouldCancel) {
+    if (hasConversationMessages.value) introDirty.value = false;
+    cancelIntro();
+  }
+});
+
+// 仅在当前可见激活时按需生成一次开场推荐；模型列表晚到或切回未完成卡片时自动接续。
+watch(() => [active, session.value, modelId.value, introDirty.value, hasConversationMessages.value] as const, ([isActive, current, model, dirty, started]) => {
+  if (
+    isActive
+    && current
+    && !started
+    && !bot.isDefault
+    && !bot.preset
+    && model
+    && (dirty || !bot.intro)
+    && !introState.value.loading
+    && !introState.value.error
+    && !introState.value.greeting
+  ) {
+    void generateIntro();
+  }
 }, { immediate: true });
 
 // 换上服务端的最新会话：成功换上后才记为已看到读取前的版本，会话的模型等信息一并更新。
@@ -220,10 +313,11 @@ onBeforeUnmount(() => clearInterval(runningPoll));
 // 还没聊过时改了名、更换了角色人设或增补了群聊成员，开场推荐跟着最新设定重新准备；默认 Coda 与预设 Coda 的开场推荐是固定的，不重新生成。
 // 必须用多源数组逐项比较：getter 返回新数组时，每次 loadBots() 换掉 bot 对象都会触发，生成完又重新生成，开场会一直循环。
 watch([() => bot.name, () => bot.persona, () => bot.members?.join(",") ?? ""], () => {
-  if (!bot.isDefault && !bot.preset && session.value && !session.value.messages.length && !bot.preview) {
-    introController?.abort();
+  if (!bot.isDefault && !bot.preset && session.value && !hasConversationMessages.value) {
+    introDirty.value = true;
+    cancelIntro();
     introState.value = {};
-    void generateIntro();
+    if (active) void generateIntro();
   }
 });
 
@@ -349,6 +443,26 @@ async function toggleFishPetOverlay() {
 watch(() => active, isActive => {
   if (isActive && bot.preset === "fish") void syncFishPetStatus();
 }, { immediate: true });
+
+// 仅无后台运行、无待回答卡片、无待重生成开场且输入框无未发送草稿/附件/编辑态/失败气泡时才允许由外层按最近使用回收实例。
+function canEvict(): boolean {
+  if (active || introDirty.value || isBotRunning(bot) || view.value?.hasPendingState() || session.value?.running) return false;
+  if (session.value?.messages.some(msg => msg.parts?.some(part =>
+    part.type === "tool" && part.tool.status === "running" && Boolean(part.tool.question && !part.tool.question.answered)
+  ))) {
+    return false;
+  }
+  const el = root.value;
+  if (!el) return false;
+  const draftText = el.querySelector<HTMLElement>('.senderEditor [role="textbox"]')?.textContent?.replace(/[\ufeff\u200b]/g, "").trim();
+  if (draftText) return false;
+  if (el.querySelector('.draftAttachments, [data-agent-mention], .editingBanner, .messageInput.voiceActive, .messageInput[aria-busy="true"]')) {
+    return false;
+  }
+  return true;
+}
+
+defineExpose({ canEvict });
 </script>
 
 <style scoped lang="scss">

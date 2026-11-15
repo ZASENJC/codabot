@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { basename } from "node:path";
 import { z } from "zod";
+import { rm, unlink } from "@coda/file";
 import { thinkingLevels } from "@coda/contracts/modelReasoning";
 import { allBotAvatarIds, botPresetIds, getBotPreset, maxPersonaLength, parseCharacterCard, pickBotAvatar } from "@coda/bot";
 import u from "@/utils";
@@ -38,17 +39,26 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     ? await u.bot.prepareCustomBotAvatar(u.bot.decodeBotAvatarBase64(avatarDataBase64))
     : undefined;
   const home = await u.bot.botHome();
-  const bots = await u.bot.listBots(home);
-  if (members) {
-    if (new Set(members).size !== members.length || members.some(file => !bots.some(bot => bot.file === file && !bot.members))) {
-      throw Object.assign(new Error("群聊成员必须是不重复的已有 Coda，请刷新后重试"), { status: 400 });
-    }
-  }
   const preset = !members && presetId ? getBotPreset(presetId) : undefined;
-  if (preset) {
-    const existing = bots.find(bot => bot.preset === preset.id);
-    if (existing) {
-      throw Object.assign(new Error(`「${preset.defaultName}」预设只能创建一个，已存在会话「${existing.name}」`), { status: 409 });
+  if (members || preset) {
+    const registry = await u.bot.readBotRegistry(home);
+    if (members) {
+      if (new Set(members).size !== members.length) {
+        throw Object.assign(new Error("群聊成员必须是不重复的已有 Coda，请刷新后重试"), { status: 400 });
+      }
+      const checked = await Promise.all(members.map(memberFile => u.bot.readBot(home, memberFile, registry)));
+      if (checked.some(bot => !bot || Boolean(bot.members))) {
+        throw Object.assign(new Error("群聊成员必须是不重复的已有 Coda，请刷新后重试"), { status: 400 });
+      }
+    }
+    if (preset) {
+      for (const [candidateFile, meta] of Object.entries(registry.bots)) {
+        if (meta.members || meta.preset !== preset.id) continue;
+        const existing = await u.bot.readBot(home, candidateFile, registry);
+        if (existing) {
+          throw Object.assign(new Error(`「${preset.defaultName}」预设只能创建一个，已存在会话「${existing.name}」`), { status: 409 });
+        }
+      }
     }
   }
   let resolvedPersona = !members && !preset ? persona?.trim() : undefined;
@@ -64,30 +74,54 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const { file } = await u.agent.createAgentConversation(home, undefined, modelId ? { modelId, thinkingLevel } : undefined);
   const { path } = await u.workspaceFile.resolveWorkspacePath(home, `.agent/sessions/${file}`);
   await u.agent.renameAgentSession(home, path, finalName);
-  await u.bot.ensureBotDirectory(home, file);
-  const normalizedWorkspace = !members && workspace
-    ? await u.bot.normalizeBotWorkspace(
+  const { directory: botDir } = await u.bot.ensureBotDirectory(home, file);
+  let savedRegistry: Awaited<ReturnType<typeof u.bot.readBotRegistry>>;
+  try {
+    const normalizedWorkspace = !members && workspace
+      ? await u.bot.normalizeBotWorkspace(
+        home,
+        file,
+        u.bot.expandTildeDirectory(workspace),
+        target => u.workspace.resolveWorkspace(req, target),
+      )
+      : null;
+    let cleanedOrphanPreset = false;
+    // 群聊用成员的头像；选了预设时写入预设标识、专属形象、开场推荐与默认绑定的插件表；普通单个 Coda 不强制绑定插件，未自选头像时随机分一个现有 Coda 里用得最少的形象头像。
+    savedRegistry = await u.bot.updateBotRegistry(
       home,
-      file,
-      u.bot.expandTildeDirectory(workspace),
-      target => u.workspace.resolveWorkspace(req, target),
-    )
-    : null;
-  // 群聊用成员的头像；选了预设时写入预设标识、专属形象、开场推荐与默认绑定的插件表；普通单个 Coda 不强制绑定插件，未自选头像时随机分一个现有 Coda 里用得最少的形象头像。
-  await u.bot.updateBotRegistry(home, async registry => {
-    if (preset) {
-      u.bot.releaseExclusivePluginsFromOthers(registry, file, preset.plugins.tools);
-    }
-    if (preparedAvatar) {
-      await u.bot.writePreparedBotAvatar(home, preparedAvatar);
-    }
-    const chosenAvatar = preparedAvatar?.relativePath ?? avatar;
-    const workspaceField = normalizedWorkspace ? { workspace: normalizedWorkspace } : {};
-    registry.bots[file] = members
-      ? { members, timers: [] }
-      : preset
-      ? { preset: preset.id, avatar: chosenAvatar ?? preset.avatar, intro: preset.intro, plugins: { tools: [...preset.plugins.tools], skills: [...preset.plugins.skills] }, ...workspaceField, timers: [] }
-      : { avatar: chosenAvatar ?? pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), ...(resolvedPersona ? { persona: resolvedPersona } : {}), ...workspaceField, timers: [] };
-  });
-  res.json(success((await u.bot.findBot(home, file)).bot));
+      async registry => {
+        if (preset) {
+          for (const [otherFile, otherMeta] of Object.entries(registry.bots)) {
+            if (otherFile === file || otherMeta.members || otherMeta.preset !== preset.id) continue;
+            const existing = await u.bot.readBot(home, otherFile, registry);
+            if (existing) {
+              throw Object.assign(new Error(`「${preset.defaultName}」预设只能创建一个，已存在会话「${existing.name}」`), { status: 409 });
+            }
+            u.bot.forgetBot(registry, otherFile);
+            cleanedOrphanPreset = true;
+          }
+          u.bot.releaseExclusivePluginsFromOthers(registry, file, preset.plugins.tools);
+        }
+        if (preparedAvatar) {
+          await u.bot.writePreparedBotAvatar(home, preparedAvatar);
+        }
+        const chosenAvatar = preparedAvatar?.relativePath ?? avatar;
+        const workspaceField = normalizedWorkspace ? { workspace: normalizedWorkspace } : {};
+        registry.bots[file] = members
+          ? { members, timers: [] }
+          : preset
+          ? { preset: preset.id, avatar: chosenAvatar ?? preset.avatar, intro: preset.intro, plugins: { tools: [...preset.plugins.tools], skills: [...preset.plugins.skills] }, ...workspaceField, timers: [] }
+          : { avatar: chosenAvatar ?? pickBotAvatar(Object.values(registry.bots).map(meta => meta.avatar)), ...(resolvedPersona ? { persona: resolvedPersona } : {}), ...workspaceField, timers: [] };
+        return registry;
+      },
+      validated => cleanedOrphanPreset ? u.bot.pruneUnusedBotAvatars(home, validated) : undefined,
+    );
+  } catch (error) {
+    await unlink(path).catch(() => {});
+    await rm(botDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+  const created = await u.bot.readBot(home, file, savedRegistry);
+  if (!created) throw Object.assign(new Error("Coda 不存在，请刷新列表"), { status: 404 });
+  res.json(success(created));
 });
