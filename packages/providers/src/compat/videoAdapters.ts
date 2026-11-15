@@ -2,34 +2,101 @@ import type { CompatHttpTransport, CompatModelSpec, EndpointStyle, MediaAsset, V
 import { failure, invalid, malformed, mediaInputToDataOrUrl, resolveModelVendor, resultUrl, safeReason, taskIdSchema } from "./endpoints";
 import { findVideoChannelAdapter } from "./videoChannels";
 
-export function assertCompatVideoRequest(model: CompatModelSpec, request: VideoRequest): void {
-  assertDeclaredVideoRequest(model, request);
-  // 后台 specs 决定可选能力；所属渠道适配器再拦截上游插件必然拒绝的组合，避免预扣后才被上游 400。
-  findVideoChannelAdapter(model.modelId)?.assertRequest(request);
+const codaGroupSuffixPattern = /^(.+)@[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveAdapterModelId(model: CompatModelSpec): string {
+  const upstream = model.upstreamModelId?.trim();
+  if (upstream) return upstream;
+  const id = model.modelId.trim();
+  if (findVideoChannelAdapter(id)) return id;
+  const match = codaGroupSuffixPattern.exec(id);
+  return match ? match[1]!.trim() : id;
 }
 
-function assertDeclaredVideoRequest(model: CompatModelSpec, request: VideoRequest): void {
+function parseReferenceLimits(entries: readonly unknown[]): Map<string, number> | null {
+  if (!entries.length) return null;
+  const map = new Map<string, number>();
+  for (const item of entries) {
+    if (typeof item !== "string") return null;
+    const match = /^(image|video|audio)Reference:([1-9]\d*)$/.exec(item);
+    if (!match || map.has(match[1]!)) return null;
+    map.set(match[1]!, Number(match[2]));
+  }
+  return map;
+}
+
+type ReferenceMatchResult =
+  | { kind: "matched"; limits: Map<string, number> }
+  | { kind: "invalid" | "unsupported" | "exceeded" };
+
+function matchDeclaredReferenceLimits(modes: readonly unknown[], requested: readonly unknown[]): ReferenceMatchResult {
+  const reqMap = parseReferenceLimits(requested);
+  if (!reqMap) return { kind: "invalid" };
+  const declMaps = modes.flatMap(entry => {
+    if (!Array.isArray(entry)) return [];
+    const parsed = parseReferenceLimits(entry);
+    return parsed ? [parsed] : [];
+  });
+  for (const declMap of declMaps) {
+    if ([...reqMap].every(([kind, limit]) => limit <= (declMap.get(kind) ?? 0))) {
+      return { kind: "matched", limits: reqMap };
+    }
+  }
+  const kindSupported = [...reqMap.keys()].every(kind => declMaps.some(declMap => declMap.has(kind)));
+  return { kind: kindSupported ? "exceeded" : "unsupported" };
+}
+
+export function assertCompatVideoRequest(model: CompatModelSpec, request: VideoRequest): void {
+  const adapterModelId = resolveAdapterModelId(model);
+  const adapter = findVideoChannelAdapter(adapterModelId);
+  assertDeclaredVideoRequest(model, request, Boolean(adapter));
+  // 后台 specs 决定可选能力；所属渠道适配器再拦截上游插件必然拒绝的组合，避免预扣后才被上游 400。
+  adapter?.assertRequest({ ...request, model: adapterModelId });
+}
+
+function assertDeclaredVideoRequest(model: CompatModelSpec, request: VideoRequest, hasChannelAdapter = false): void {
   if (model.type !== "video" || model.protocol !== "newApiVideoAsync" || request.model !== model.modelId) invalid("所选媒体模型或协议不匹配");
   if (request.other && Object.keys(request.other).length) invalid("站点媒体协议不接受扩展参数");
   if (!request.prompt.trim()) invalid("请输入视频提示词");
   const modes = Array.isArray(model.mode) ? model.mode : [];
-  const references = Array.isArray(request.mode) ? request.mode : null;
-  const declaredReferences = references && modes.some((mode: unknown) => Array.isArray(mode) && mode.length === references.length && mode.every((value, index) => value === references[index]));
-  if (request.images?.length || request.videos?.length || request.audios?.length) {
-    if (!declaredReferences) invalid("当前视频模型未声明通用参考素材能力");
-    for (const [name, items] of [["image", request.images], ["video", request.videos], ["audio", request.audios]] as const) {
-      const limit = references!.find(value => value.startsWith(`${name}Reference:`));
-      if ((items?.length ?? 0) > (limit ? Number(limit.split(":")[1]) : 0)) invalid("参考素材数量超出模型声明");
+  const hasReferences = Boolean(request.images?.length || request.videos?.length || request.audios?.length);
+  const first = request.firstFrame;
+  const last = request.lastFrame;
+  const declaredReferenceTuples = modes.filter((entry): entry is unknown[] => Array.isArray(entry));
+  const defaultReferenceMode = declaredReferenceTuples.find(entry => {
+    const limits = parseReferenceLimits(entry);
+    return Boolean(limits
+      && (request.images?.length ?? 0) <= (limits.get("image") ?? 0)
+      && (request.videos?.length ?? 0) <= (limits.get("video") ?? 0)
+      && (request.audios?.length ?? 0) <= (limits.get("audio") ?? 0));
+  }) ?? declaredReferenceTuples[0];
+  const mode = request.mode ?? (last ? "endFrameOptional" : first ? "singleImage" : hasReferences && defaultReferenceMode ? defaultReferenceMode : "text");
+  const referenceMatch = Array.isArray(mode) ? matchDeclaredReferenceLimits(modes, mode) : null;
+  if (hasReferences) {
+    if (!declaredReferenceTuples.length) invalid("当前视频模型未声明通用参考素材能力");
+    if (!referenceMatch) invalid("所选视频生成方式不支持通用参考素材");
+    if (referenceMatch.kind !== "matched") {
+      return invalid(referenceMatch.kind === "invalid" ? "所选视频生成方式未在模型目录中声明"
+        : referenceMatch.kind === "unsupported" ? "当前视频模型未声明通用参考素材能力"
+          : "参考素材数量超出模型声明");
     }
+    for (const [name, items] of [["image", request.images], ["video", request.videos], ["audio", request.audios]] as const) {
+      if ((items?.length ?? 0) > (referenceMatch.limits.get(name) ?? 0)) invalid("参考素材数量超出模型声明");
+    }
+  } else if (referenceMatch) {
+    if (!declaredReferenceTuples.length || referenceMatch.kind === "unsupported") invalid("当前视频模型未声明通用参考素材能力");
+    if (referenceMatch.kind === "invalid") invalid("所选视频生成方式未在模型目录中声明");
+    if (referenceMatch.kind === "exceeded") invalid("参考素材数量超出模型声明");
+    invalid("参考生视频需要至少提供一个参考素材");
   }
   const capabilities = model as CompatModelSpec & { ratio?: string[]; watermark?: boolean };
   const ratios = capabilities.ratio ?? model.imageRatios;
-  if (request.ratio !== undefined && !ratios?.includes(request.ratio)) invalid("当前视频模型未声明比例或水印参数");
+  if (request.ratio !== undefined && (ratios ? !ratios.includes(request.ratio) : !hasChannelAdapter)) invalid("当前视频模型未声明比例或水印参数");
   if (request.watermark !== undefined && capabilities.watermark !== true) invalid("当前视频模型未声明比例或水印参数");
-  const mode = request.mode ?? (request.lastFrame ? "endFrameOptional" : request.firstFrame ? "singleImage" : "text");
-  if (Array.isArray(mode) ? !declaredReferences : typeof mode !== "string" || !modes.includes(mode)) invalid("所选视频生成方式未在模型目录中声明");
-  const first = request.firstFrame;
-  const last = request.lastFrame;
+  if (!Array.isArray(mode) && (typeof mode !== "string" || !modes.includes(mode))) {
+    if (request.mode === undefined && mode === "text" && declaredReferenceTuples.length) invalid("当前视频模型不支持纯文生视频，请提供参考素材");
+    invalid("所选视频生成方式未在模型目录中声明");
+  }
   if (mode === "text" && (first || last)) invalid("文生视频不能携带首尾帧");
   if (mode === "singleImage" && (!first || last)) invalid("单图生成需要一张首帧且不能使用尾帧");
   if (mode === "startEndRequired" && (!first || !last)) invalid("首尾帧生成需要同时提供首帧和尾帧");
@@ -155,7 +222,7 @@ async function videoArtifacts(transport: CompatHttpTransport, taskId: string, ta
 
 function paths(model: CompatModelSpec, endpointStyle?: EndpointStyle) {
   if (endpointStyle !== "official") return { submit: "/v1/videos", status: (id: string) => `/v1/videos/${encodeURIComponent(id)}`, vendor: "unified" };
-  const vendor = resolveModelVendor(model.modelId, model.type, model.protocol, model.vendor);
+  const vendor = resolveModelVendor(resolveAdapterModelId(model), model.type, model.protocol, model.vendor);
   if (vendor === "seedance") return { submit: "/api/v3/contents/generations/tasks", status: (id: string) => `/api/v3/contents/generations/tasks/${encodeURIComponent(id)}`, vendor };
   if (vendor === "hailuo") return { submit: "/v1/video_generation", status: (id: string) => `/v1/query/video_generation?task_id=${encodeURIComponent(id)}`, vendor };
   return invalid("当前视频模型不支持官方端口");
@@ -182,7 +249,7 @@ export async function recoverCompatVideo(transport: CompatHttpTransport, model: 
 
 export async function executeCompatVideo(transport: CompatHttpTransport, model: CompatModelSpec, request: VideoRequest, endpointStyle?: EndpointStyle): Promise<MediaAsset[]> {
   assertCompatVideoRequest(model, request);
-  const adapter = findVideoChannelAdapter(request.model);
+  const adapter = findVideoChannelAdapter(resolveAdapterModelId(model));
   if (adapter && endpointStyle === "official") invalid("该渠道模型仅支持统一视频接口，不能使用厂商原生接口");
   const route = paths(model, endpointStyle);
   const payload = route.vendor === "seedance" ? buildSeedanceArkPayload(request)

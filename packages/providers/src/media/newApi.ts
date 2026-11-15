@@ -10,6 +10,7 @@ import type { CompatAuthContext, CompatHttpTransport, MediaVendorFamily } from "
 
 export type NewApiMediaModel = {
   modelId: string;
+  upstreamModelId?: string;
   type: "image" | "video" | "audio";
   protocol: "openaiImages" | "newApiVideoAsync" | "openaiSpeech" | "newApiMusicAsync";
   vendor?: MediaVendorFamily;

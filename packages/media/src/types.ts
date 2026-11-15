@@ -176,6 +176,7 @@ export interface MediaModel {
   vendor?: string;
   endpointStyle?: "auto" | "unified" | "official";
   pricing?: MediaModelPricing;
+  upstreamModelId?: string;
 }
 
 // path 是所属存储适配器内的资源标识，核心不解析本机绝对路径。

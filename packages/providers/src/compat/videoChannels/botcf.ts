@@ -23,6 +23,7 @@ const models: Record<string, VideoChannelModel> = {
   "minimax-h3-768p-aitreez": { label: "MiniMax H3 768P", vendor: "hailuo", modes: frameModes, durationResolutionMap: [{ duration: seconds(15), resolution: ["768P"] }] },
 };
 
+const botcfRatios = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"] as const;
 const source = z.strictObject({ url: z.string().min(1) });
 const contentItem = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("image_url"), image_url: source, role: z.enum(["first_frame", "last_frame", "reference_image"]) }),
@@ -33,7 +34,7 @@ const upstreamSchema = z.strictObject({
   model: z.string(), modelId: z.string().optional(), prompt: z.string().trim().min(1),
   seconds: z.coerce.number().int().positive(), duration: z.coerce.number().int().positive().optional(),
   resolution: z.string(), content: z.array(contentItem).max(15).optional(),
-  ratio: z.enum(["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"]).optional(),
+  ratio: z.enum(botcfRatios).optional(),
   generate_audio: z.boolean().optional(), n: z.literal(1).optional(),
   request_id: z.string().optional(), requestId: z.string().optional(),
 });
@@ -45,6 +46,12 @@ export const botcfAdapter: VideoChannelAdapter = {
     const entries = models[request.model]!.durationResolutionMap;
     if (request.duration === undefined || request.resolution === undefined) invalid("请选择视频时长与分辨率");
     if (!entries.some(entry => entry.duration.includes(request.duration!) && entry.resolution.includes(request.resolution!))) invalid("所选视频时长与分辨率不受该模型支持");
+    const hasFrames = Boolean(request.firstFrame || request.lastFrame);
+    const hasReferences = Boolean(request.images?.length || request.videos?.length || request.audios?.length);
+    if (hasFrames && hasReferences) invalid("BotCF 视频参考素材数量或模式冲突");
+    if (request.ratio !== undefined && !(botcfRatios as readonly string[]).includes(request.ratio)) invalid(`视频比例仅支持 ${botcfRatios.join("、")}`);
+    if (request.ratio === "adaptive" && !hasFrames && !hasReferences) invalid("自适应比例需要参考素材");
+    if (request.watermark !== undefined) invalid("Coda 暂未开放该渠道的水印参数");
   },
   buildPayload(request) {
     const content = videoContentItems(request);
@@ -73,15 +80,21 @@ export const botcfAdapter: VideoChannelAdapter = {
     const images = content.filter(item => item.type === "image_url");
     const videos = content.filter(item => item.type === "video_url");
     const audios = content.filter(item => item.type === "audio_url");
+    const referenceMode = [
+      ...(image ? [`imageReference:${image}` as const] : []),
+      ...(video ? [`videoReference:${video}` as const] : []),
+      ...(audio ? [`audioReference:${audio}` as const] : []),
+    ];
     return {
       model: value.model, prompt: value.prompt, duration: value.seconds, resolution: value.resolution,
-      mode: image || video || audio ? ["imageReference:9", "videoReference:3", "audioReference:3"]
+      mode: referenceMode.length ? referenceMode
         : first && last ? "startEndRequired" : first ? "singleImage" : last ? "startFrameOptional" : "text",
       firstFrame: images.find(item => item.role === "first_frame") ? { type: "url", url: images.find(item => item.role === "first_frame")!.image_url.url } : undefined,
       lastFrame: images.find(item => item.role === "last_frame") ? { type: "url", url: images.find(item => item.role === "last_frame")!.image_url.url } : undefined,
       images: images.filter(item => item.role === "reference_image").map(item => ({ type: "url", url: item.image_url.url })),
       videos: videos.map(item => ({ type: "url", url: item.video_url.url })),
       audios: audios.map(item => ({ type: "url", url: item.audio_url.url })),
+      ...(value.ratio === undefined ? {} : { ratio: value.ratio }),
       generateAudio: value.generate_audio,
     };
   },
