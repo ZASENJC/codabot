@@ -81,6 +81,14 @@ export async function createApp({
       return [type, new Set(names)];
     }),
   ));
+  const { runWithAgentPluginGuard, setRuntimeBuiltinPlugins } = await import("@/utils/plugins/builtins");
+  setRuntimeBuiltinPlugins(app.locals.builtinPlugins, {
+    tool: toolsRoot,
+    node: nodesRoot,
+    ext: extRoot,
+    skill: skillsRoot,
+    agent: agentsRoot,
+  });
 
   if (getRuntimePlatform().development) {
     await buildRoute();
@@ -104,6 +112,10 @@ export async function createApp({
   app.use(express.json({ limit: "100mb" }));
   app.use(express.urlencoded({ extended: true, limit: "100mb" }));
   app.use(restrictedDeviceWorkspace);
+  app.use((req, _res, next) => {
+    if (req.get("x-coda-agent-operation") === "1") return runWithAgentPluginGuard(() => next());
+    next();
+  });
   app.use("/api/desktop", desktopRequest);
 
   const router = await import("@/router");

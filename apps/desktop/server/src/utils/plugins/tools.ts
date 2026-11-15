@@ -7,6 +7,9 @@ import { pathToFileURL } from "node:url";
 import * as zod from "zod";
 import { parseToolMetadata, toolNameSchema, type ToolMetadata, type ToolPlugin } from "@coda/tools-scaffold/runtime";
 import conf from "@/utils/conf";
+import { assertAgentCanToggleCoreTool, optionalBundledTools, retiredBundledTools } from "@/utils/plugins/builtins";
+
+export { optionalBundledTools, retiredBundledTools } from "@/utils/plugins/builtins";
 
 export { toolNameSchema } from "@coda/tools-scaffold/runtime";
 
@@ -21,8 +24,6 @@ Bun.plugin({
 });
 
 export const toolsDirectory = resolve(dirname(conf.path), "tools");
-export const optionalBundledTools = new Set<string>();
-export const retiredBundledTools = new Set<string>(["qqOnebot"]);
 const loadedTools = new Map<string, ToolPlugin>();
 const toolLifecycles = new Map<string, AbortController>();
 const require = createRequire(import.meta.url);
@@ -185,6 +186,7 @@ export function validateToolConfig(plugin: ToolPlugin, config: Record<string, un
 
 export async function setToolEnabled(name: string, enabled: boolean) {
   toolNameSchema.parse(name, validationOptions());
+  assertAgentCanToggleCoreTool(name, enabled);
   const toolFile = await lstat(resolve(toolsDirectory, `${name}.tool.js`)).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return null;
     throw err;

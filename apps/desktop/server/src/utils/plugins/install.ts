@@ -9,6 +9,7 @@ import { compareSemver, parseSemver } from "@coda/contracts/pluginManifest";
 import { parseNodeMetadata } from "@coda/server-kit/plugins";
 import conf from "@/utils/conf";
 import { recordBundledPlugin } from "@/utils/plugins/initializeBundled";
+import { assertAgentCanMutatePlugin, isAgentPluginGuardActive } from "@/utils/plugins/builtins";
 import { disposeTool, optionalBundledTools, parseTool, toolsDirectory } from "@/utils/plugins/tools";
 import { extDirectory, parseExt } from "@/utils/plugins/ext";
 import { isSafeSegment } from "@/utils/skills/files";
@@ -109,6 +110,7 @@ export async function installNode(fileName: string, source: string, force = fals
   if (!source.trim()) invalid("节点文件内容为空，请重新上传节点脚本");
   if (Buffer.byteLength(source, "utf8") > maxBytes) invalid("节点文件不能超过 20 MB", 413);
   const name = fileName.slice(0, -7);
+  await assertAgentCanMutatePlugin("node", name, "覆盖或改动");
   if (/^\s*(?:<!doctype\s+html\b|<html\b)/i.test(source)) {
     invalid("节点文件实际是 HTML 网页，不是节点脚本，请重新上传构建生成的 .umd.js 文件");
   }
@@ -138,6 +140,7 @@ export async function installExt(fileName: string, source: string, force = false
   if (!source.trim()) invalid("文件扩展内容为空，请重新上传扩展脚本");
   if (Buffer.byteLength(source, "utf8") > maxBytes) invalid("文件扩展不能超过 20 MB", 413);
   const name = fileName.slice(0, -7);
+  await assertAgentCanMutatePlugin("ext", name, "覆盖或改动");
   const metadata = parseExt(source, name);
   if (!source.includes("codaExtHost") || !new RegExp(`codaExts\\s*\\[\\s*["']${name}["']\\s*\\]`).test(source)) {
     invalid("文件不是兼容的 Coda Bot 文件扩展，请使用扩展脚手架构建并保留原文件名");
@@ -163,11 +166,19 @@ export async function installExt(fileName: string, source: string, force = false
   return { name };
 }
 
-export async function installTool(fileName: string, source: string, force = false) {
+export async function installTool(
+  fileName: string,
+  source: string,
+  force = false,
+  options?: { allowUninstalledBundled?: boolean },
+) {
   if (!/^[a-z][a-zA-Z0-9]*\.tool\.js$/.test(fileName)) invalid("工具文件名无效，请选择小驼峰命名的 .tool.js 文件");
   if (!source.trim()) invalid("工具文件内容为空，请重新上传工具脚本");
   if (Buffer.byteLength(source, "utf8") > maxBytes) invalid("工具文件不能超过 20 MB", 413);
   const name = fileName.slice(0, -8);
+  if (!(options?.allowUninstalledBundled && !force)) {
+    await assertAgentCanMutatePlugin("tool", name, "覆盖或改动");
+  }
   const { metadata } = parseTool(source, name);
   try {
     if (!new Bun.Transpiler({ loader: "js" }).scan(source).exports.includes("default")) throw new Error("default");
@@ -179,6 +190,9 @@ export async function installTool(fileName: string, source: string, force = fals
   try {
     const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (current && !current.isFile()) invalid("现有工具必须是普通文件", 403);
+    if (current && isAgentPluginGuardActive()) {
+      await assertAgentCanMutatePlugin("tool", name, "覆盖或改动");
+    }
     if (current && !force) {
       let version: unknown;
       if (current.size <= maxBytes) {
@@ -200,6 +214,9 @@ export async function installBundledTool(name: string, sourceDirectory: string |
   if (!/^[a-z][a-zA-Z0-9]*$/.test(name) || !optionalBundledTools.has(name)) {
     invalid("仅支持安装插件列表中提供的内置可选工具");
   }
+  if (isAgentPluginGuardActive() && force) {
+    await assertAgentCanMutatePlugin("tool", name, "强制覆盖");
+  }
   if (!sourceDirectory) invalid("当前运行环境未提供内置工具目录");
   const fileName = `${name}.tool.js`;
   const sourcePath = resolve(sourceDirectory, fileName);
@@ -209,7 +226,7 @@ export async function installBundledTool(name: string, sourceDirectory: string |
   });
   if (!info?.isFile()) invalid("内置工具安装包不存在", 404);
   const source = await readFile(sourcePath, "utf8");
-  const installed = await installTool(fileName, source, force);
+  const installed = await installTool(fileName, source, force, { allowUninstalledBundled: true });
   await recordBundledPlugin(toolsDirectory, name, source, revision);
   return installed;
 }
@@ -384,6 +401,7 @@ export async function installSkill(fileName: string, bytes: Uint8Array, force = 
   // ACT: 兼容本地创建的小驼峰名称与既有短横线名称，不修改包内标识。
   if (typeof name !== "string" || name.length > 64 || !/^[a-z0-9][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*$/.test(name)) invalid("技能 name 必须为不超过 64 字符的小驼峰或短横线名称");
   skillPath(name);
+  await assertAgentCanMutatePlugin("skill", name, "覆盖或改动");
   if (typeof description !== "string" || !description.trim() || description.length > 1024) invalid("技能 description 必须为 1 至 1024 字符");
   const root = dirname(conf.path);
   const directory = join(root, "skills");

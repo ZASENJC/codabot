@@ -45,7 +45,7 @@ async function executeTeamTask(options: {
   canvas?: CanvasContext;
   protectedPaths?: string[];
   botStoreId?: string;
-  wrapTools?: (tools: ToolDefinition[]) => ToolDefinition[];
+  wrapTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
   modelOptions?: SubAgentModel;
   defaultModel?: { modelId: string; thinkingLevel?: ThinkingLevel };
   task: { name: string; team: string; task: string; taskId?: string; contextId?: string };
@@ -86,7 +86,7 @@ export async function createRunTeamTool(options: {
   protectedPaths?: string[];
   botStoreId?: string;
   defaultModel?: { modelId: string; thinkingLevel?: ThinkingLevel };
-  wrapTools?: (tools: ToolDefinition[]) => ToolDefinition[];
+  wrapTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
 }): Promise<ToolDefinition> {
   const teams = (await listTeams()).filter(team => team.enabled && !team.loadError);
   return {

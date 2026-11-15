@@ -13,7 +13,7 @@ import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
   defineTool, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
-  detectSupportedImageMimeTypeFromFile, type ToolDefinition,
+  detectSupportedImageMimeTypeFromFile, parseFrontmatter, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@coda/tools-scaffold/runtime";
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
@@ -23,6 +23,7 @@ import { assertToolActive, getToolConfig, getToolLifecycleSignal, listTools, loa
 import { createSkillContext } from "@/agent/skills";
 import { createAssetContext } from "@/agent/assets";
 import { createPluginBuilderContext } from "@/agent/pluginBuilder";
+import { isKnownBuiltinPlugin } from "@/utils/plugins/builtins";
 import type { PluginBuilderSkillScope } from "@coda/tool-plugin-builder/runtime";
 import { createRunTeamTool } from "@/agent/tools/subAgent";
 import { readDocument } from "@/utils/documents";
@@ -236,6 +237,18 @@ export function createAgentToolContext(
       return withFileAccess([target], "read", () => detectSupportedImageMimeTypeFromFile(target));
     },
     writeFile: (path, content, exclusive = false) => withWritePaths([path], async ([target]) => {
+      const workspaceSkillDir = join(cwd, "skill").toLowerCase();
+      if (isWithin(workspaceSkillDir, target.toLowerCase()) && basename(target).toLowerCase() === "skill.md") {
+        const textContent = typeof content === "string" ? content : Buffer.from(content).toString("utf8");
+        try {
+          const fmName = parseFrontmatter(textContent).frontmatter.name;
+          if (typeof fmName === "string" && isKnownBuiltinPlugin("skill", fmName)) {
+            throw Object.assign(new Error(`禁止在工作区创建与内置技能“${fmName}”同名的 SKILL.md`), { status: 403 });
+          }
+        } catch (err) {
+          if (err && typeof err === "object" && "status" in err) throw err;
+        }
+      }
       await writeWorkspaceFile(target, content, exclusive);
     }),
     mkdir: async (path, recursive = false) => {
@@ -400,7 +413,7 @@ export type AgentToolsOptions = {
   connectionId?: string;
   botWorkspace?: string | (() => string | undefined);
   callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
-  wrapTeamTools?: (tools: ToolDefinition[]) => ToolDefinition[];
+  wrapTeamTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
   onPluginInstalled?: (installed: { kind: "tool" | "skill"; name: string; skillScope?: PluginBuilderSkillScope }) => Promise<void>;
 };
 

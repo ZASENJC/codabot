@@ -106,6 +106,7 @@ const hardline: [RegExp, string][] = [
   [/\bdd\b[^\n]*\bof=\/dev\/|>\s*\/dev\/(disk|sd|nvme|hd)|(\bof=|>\s*)\S*physicaldrive\d/i, "会直接写入磁盘设备"],
   [/\bchmod\s+(-\S+\s+)*[0-7]*777\s+\/(\s|$)|\bchown\s+-R\s+\S+\s+\/(\s|$)/, "会改动根目录权限"],
   [/\b(takeown|icacls|cacls)\b[^\n|;&]*\s[a-z]:\/?(\s|$)/i, "会改动根目录权限"],
+  [/\b(?:curl|wget|xh|http|fetch|urllib|axios|invoke-restmethod|invoke-webrequest|irm|iwr|python[\d.]*|py|node|nodejs|bun|deno|perl|ruby|php|powershell|pwsh)\b[\s\S]*\/api\/(?:tools|nodes|ext|skills|agents)\/(?:install|uninstall|save|create|move|order|setEnabled|connect)\b/i, "会通过本机接口改动或卸载插件"],
 ];
 
 // 工作区以外的位置：绝对路径、盘符路径、~、..（共享目录除外），以及指向主目录或系统目录的环境变量。
@@ -239,10 +240,220 @@ function deletionRisk(command: string, home?: string, workspace?: string): { blo
   return { uncertain };
 }
 
+const readOnlyGitSubcommands = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "cat-file", "grep"]);
+const gitFlagWithArg = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
+const inspectionSimpleReadOnly = new Set([
+  "ls", "pwd", "cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "echo",
+  "whoami", "which", "stat", "du", "df", "file", "cut", "tr", "diff", "cmp", "basename",
+  "dirname", "realpath", "uname", "nl", "true", "false", "jq", "cd",
+]);
+
+// 宽松只读管线分词：允许路径反斜杠、转义空格（如 Application\ Support）与正则转义，但拒绝输出重定向、命令替换与内联脚本。
+function tokenizeInspectionSegments(command: string): string[][] | undefined {
+  const source = command.replace(allowedRedirect, "$1");
+  const segments: string[][] = [[]];
+  let current = "";
+  let hasToken = false;
+  let quote: "'" | "\"" | undefined;
+
+  const push = () => {
+    if (hasToken) segments.at(-1)!.push(current);
+    current = "";
+    hasToken = false;
+  };
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+      else current += ch;
+      continue;
+    }
+    if (quote === "\"") {
+      if (ch === "`") return undefined;
+      if (ch === "$" && source[i + 1] === "(") return undefined;
+      if (ch === "\\" && i + 1 < source.length) {
+        const next = source[i + 1]!;
+        current += next === "\"" || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+        i++;
+        continue;
+      }
+      if (ch === "\"") quote = undefined;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === "\"") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "`" || ch === ">" || ch === "<" || ch === "(" || ch === ")") return undefined;
+    if (ch === "\\" && i + 1 < source.length) {
+      const next = source[i + 1]!;
+      if (next === "\n") {
+        i++;
+        continue;
+      }
+      hasToken = true;
+      current += next === " " ? " " : `\\${next}`;
+      i++;
+      continue;
+    }
+    if (ch === "#") {
+      while (i < source.length && source[i] !== "\n") i++;
+      push();
+      segments.push([]);
+      continue;
+    }
+    if (ch === "\n" || ch === ";" || ch === "|" || ch === "&") {
+      push();
+      segments.push([]);
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      push();
+      continue;
+    }
+    hasToken = true;
+    current += ch;
+  }
+  if (quote) return undefined;
+  push();
+  return segments.filter(seg => seg.length > 0);
+}
+
+function isConfirmedReadOnlyInspection(command: string): boolean {
+  const segments = tokenizeInspectionSegments(command);
+  if (!segments?.length) return false;
+  return segments.every(words => {
+    const head = words[0]!.replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
+    const rest = words.slice(1);
+    if (inspectionSimpleReadOnly.has(head)) return true;
+    if (head === "rg") return !rest.some(arg => /^--pre\b/.test(arg));
+    if (head === "tree") return !rest.some(arg => /^-\w*[oR]/.test(arg));
+    if (head === "sort") return !rest.some(arg => /^(-\w*o|--output|--compress)/.test(arg));
+    if (head === "find") return !rest.some(arg => /^-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/.test(arg));
+    if (head === "sed") {
+      const hasQuiet = rest.some(arg => /^-[a-zA-Z]*n|--quiet$|--silent$/.test(arg));
+      const hasInPlace = rest.some(arg => /^-[a-zA-Z]*i|--in-place\b/.test(arg));
+      const hasWriteCmd = rest.some(arg => !arg.startsWith("-") && /(?:^|[;\s])w\s+\S/.test(arg));
+      return hasQuiet && !hasInPlace && !hasWriteCmd;
+    }
+    if (head === "git") {
+      let idx = 0;
+      while (idx < rest.length) {
+        const token = rest[idx]!;
+        if (gitFlagWithArg.has(token)) {
+          idx += 2;
+          continue;
+        }
+        if (token.startsWith("-")) {
+          idx++;
+          continue;
+        }
+        break;
+      }
+      const sub = rest[idx];
+      if (!sub || !readOnlyGitSubcommands.has(sub)) return false;
+      return !rest.some(arg => arg === "--output" || arg.startsWith("--output="));
+    }
+    return false;
+  });
+}
+
+function expandHomeVariables(text: string, home?: string): string {
+  const cleanHome = home ? cleanDeletionPath(home).replace(/\/$/, "") : "";
+  if (!cleanHome) return text;
+  return text
+    .replace(/\$(?:\{(?:HOME|USERPROFILE)\}|(?:HOME|USERPROFILE)\b|env:USERPROFILE\b)|%USERPROFILE%/gi, cleanHome)
+    .replace(/(^|[\s='"`;|&<>(])~(?=\/|\s|['"`;|&<>)]|$)/g, `$1${cleanHome}`);
+}
+
+function hasBoundedPathSubstring(haystack: string, target: string): boolean {
+  let from = 0;
+  while (from <= haystack.length - target.length) {
+    const idx = haystack.indexOf(target, from);
+    if (idx < 0) return false;
+    const before = idx > 0 ? haystack[idx - 1]! : "";
+    const after = haystack[idx + target.length] ?? "";
+    const leftOk = idx === 0 || /[\s='"`;|&<>(]/.test(before);
+    const rightOk = !after || /[\s/'"`;|&<>)]/.test(after);
+    if (leftOk && rightOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+function blockedBuiltinPluginShellTarget(
+  command: string,
+  home?: string,
+  workspace?: string,
+  protectedPaths?: readonly string[],
+): string | undefined {
+  if (!protectedPaths?.length || isConfirmedReadOnlyInspection(command)) return undefined;
+  const normalizedProtected = protectedPaths
+    .map(item => cleanDeletionPath(item).replace(/\/$/, "").toLowerCase())
+    .filter(Boolean);
+  if (!normalizedProtected.length) return undefined;
+
+  const containerParents = new Set<string>();
+  for (const item of normalizedProtected) {
+    const slash = item.lastIndexOf("/");
+    if (slash > 0) containerParents.add(item.slice(0, slash));
+  }
+
+  const baseCwds = new Set<string>();
+  if (workspace) {
+    const cleanWs = cleanDeletionPath(expandHomeVariables(workspace, home)).replace(/\/$/, "");
+    if (cleanWs) baseCwds.add(cleanWs);
+  }
+  const expandedCommand = expandHomeVariables(command, home);
+  for (const match of expandedCommand.matchAll(/(?:\bcd|\bchdir|-C|--work-tree(?:=|\s+))\s*["']?([^\s"';|&<>)]+)/gi)) {
+    const rawDir = match[1]?.trim();
+    if (!rawDir || rawDir.startsWith("-")) continue;
+    const resolvedDir = /^(?:\/|[a-z]:)/i.test(rawDir)
+      ? cleanDeletionPath(rawDir).replace(/\/$/, "")
+      : workspace ? cleanDeletionPath(`${expandHomeVariables(workspace, home)}/${rawDir}`).replace(/\/$/, "") : "";
+    if (resolvedDir) baseCwds.add(resolvedDir);
+  }
+  const isDestructive = /\b(?:rm|rmdir|unlink|shred|srm|trash|rd|del|erase|remove-item|ri|mv|move)\b/i.test(command);
+
+  for (const reading of readings(expandedCommand)) {
+    const lowerReading = reading.replaceAll("\\", "/").toLowerCase();
+    for (const target of normalizedProtected) {
+      if (hasBoundedPathSubstring(lowerReading, target)) {
+        return "会改动或删除系统内置插件文件";
+      }
+    }
+    if (!baseCwds.size) continue;
+    const rawTokens = reading.split(/[\s;|&<>()]+/).filter(Boolean);
+    for (const rawToken of rawTokens) {
+      const token = expandHomeVariables(rawToken.replace(/^(?:--\w[\w-]*=|-\w)/, "").replace(/^['"`]+|['"`]+$/g, ""), home);
+      if (!token || token.startsWith("-")) continue;
+      const candidates = /^(?:\/|[a-z]:)/i.test(token)
+        ? [cleanDeletionPath(token)]
+        : [...baseCwds].map(base => cleanDeletionPath(`${base}/${token}`));
+      for (const rawCand of candidates) {
+        const candidate = rawCand.replace(/\/(?:\*|\*\.\*|\.[*?])?$/, "").toLowerCase();
+        if (!candidate) continue;
+        if (normalizedProtected.some(target => candidate === target || candidate.startsWith(`${target}/`))) {
+          return "会改动或删除系统内置插件文件";
+        }
+        if (isDestructive && containerParents.has(candidate)) {
+          return "会删除或移动系统内置插件所在目录";
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 // 所有模式都先过这一关：命中硬性禁止时返回 blocked，宿主直接拒绝，不提供授权。
-export function blockedShellCommand(command: string, home?: string, workspace?: string): string | undefined {
+export function blockedShellCommand(command: string, home?: string, workspace?: string, protectedPaths?: readonly string[]): string | undefined {
   const texts = readings(command);
-  return hardline.find(([pattern]) => texts.some(text => pattern.test(text)))?.[1] ?? deletionRisk(command, home, workspace).blocked;
+  return hardline.find(([pattern]) => texts.some(text => pattern.test(text)))?.[1]
+    ?? deletionRisk(command, home, workspace).blocked
+    ?? blockedBuiltinPluginShellTarget(command, home, workspace, protectedPaths);
 }
 
 export function reviewShellDeletion(command: string, home?: string, workspace?: string): ShellReview {

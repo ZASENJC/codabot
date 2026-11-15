@@ -29,6 +29,7 @@ import {
   type PluginBuilderSkillScope,
 } from "@coda/tool-plugin-builder/runtime";
 import conf from "@/utils/conf";
+import { assertNotBuiltinPlugin, listBuiltinPluginNames } from "@/utils/plugins/builtins";
 import { callControl, listConnections } from "@/utils/mcp/control";
 import { redactSecrets } from "@/utils/mcp/operations";
 import { installSkill, installTool, requireNewerVersion, skillZip } from "@/utils/plugins/install";
@@ -36,10 +37,8 @@ import {
   getToolConfig,
   listTools,
   loadTool,
-  optionalBundledTools,
   parseTool,
   readTool,
-  retiredBundledTools,
   setToolEnabled,
   toolDataDirectory,
   toolsDirectory,
@@ -50,8 +49,6 @@ import { isWithin, lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile 
 
 const maxArtifactBytes = 20 * 1024 * 1024;
 const require = createRequire(import.meta.url);
-
-const builtinSkillNames = new Set(["canvas", "episodeWorkflow", "workflow"]);
 
 const allowedNodeBuiltins = new Set([
   "node:assert",
@@ -318,41 +315,9 @@ function assertNoForbiddenJsPrimitives(jsSource: string, rawSourceForMacroCheck:
   }
 }
 
-async function readBundledToolNames(): Promise<Set<string>> {
-  const names = new Set<string>([
-    ...Object.keys(builtinToolPlugins),
-    "pluginBuilder",
-    ...optionalBundledTools,
-    ...retiredBundledTools,
-  ]);
-  const bundledPath = resolve(toolsDirectory, "bundled.json");
-  const raw = await readFile(bundledPath, "utf8").catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return "";
-    throw err;
-  });
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        for (const key of Object.keys(parsed)) names.add(key);
-      }
-    } catch { /* bundled.json 损坏不阻塞读取。 */ }
-  }
-  return names;
-}
-
 async function assertCustomPluginName(name: string, kind: PluginBuilderKind): Promise<void> {
   validatePluginIdentifier(name, kind);
-  if (kind === "tool") {
-    const builtins = await readBundledToolNames();
-    if (builtins.has(name)) {
-      badRequest(`“${name}”是系统内置工具插件名称，请换用其他小驼峰名称（例如 custom${name[0]!.toUpperCase()}${name.slice(1)}）`);
-    }
-    return;
-  }
-  if (builtinSkillNames.has(name)) {
-    badRequest(`“${name}”是系统内置技能名称，请换用其他小驼峰名称`);
-  }
+  await assertNotBuiltinPlugin(kind, name, "改动或覆盖");
 }
 
 async function notifyUiRefresh(type: "tool" | "skill", name: string, signal?: AbortSignal): Promise<string[]> {
@@ -1073,12 +1038,17 @@ async function inspectWorkspaceAndInstalled(options: {
   name?: string;
   kind?: PluginBuilderKind;
 }) {
-  const builtinTools = await readBundledToolNames();
+  const [builtinTools, builtinSkills] = await Promise.all([
+    listBuiltinPluginNames("tool"),
+    listBuiltinPluginNames("skill"),
+  ]);
+  const builtinToolsLower = new Set([...builtinTools].map(item => item.toLowerCase()));
+  const builtinSkillsLower = new Set([...builtinSkills].map(item => item.toLowerCase()));
   const installedTools = (await listTools()).map(item => ({
     name: item.name,
     displayName: item.displayName,
     version: item.version,
-    builtin: builtinTools.has(item.name),
+    builtin: builtinToolsLower.has(item.name.toLowerCase()),
     enabled: item.enabled,
     ...(item.loadError ? { loadError: item.loadError } : {}),
   }));
@@ -1096,7 +1066,7 @@ async function inspectWorkspaceAndInstalled(options: {
       displayName: typeof meta?.displayName === "string" && meta.displayName.trim() ? meta.displayName.trim() : skill.name,
       version: typeof meta?.version === "string" ? meta.version.trim() : "",
       scope: "global" as const,
-      builtin: builtinSkillNames.has(skill.name),
+      builtin: builtinSkillsLower.has(skill.name.toLowerCase()),
       enabled: isSkillEnabled(skill.name),
     };
   }));

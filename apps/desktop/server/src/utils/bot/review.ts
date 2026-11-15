@@ -75,6 +75,7 @@ export function reviewTools(
   question?: QuestionContext,
   intent?: OwnerIntent,
   getWorkspace?: () => string | undefined,
+  extraOptions?: { protectedPluginPaths?: readonly string[]; isBuiltinTeamContext?: boolean },
 ): ToolDefinition[] {
   const allowedThisTurn = new Set<string>();
   // 本轮主人在模型选择卡上为每种生成选定的模型：同一模型的同类生成不再弹卡。
@@ -111,10 +112,18 @@ export function reviewTools(
       const mode = botPermissionMode();
       const review = reviewToolCall(tool.name, params, mode, {
         isReadOnlyAppOperation: u.mcpOperations.isReadOnlyAppOperation,
+        isBuiltinPlugin: u.builtinPlugins.isKnownBuiltinPlugin,
+        isBuiltinTeamContext: extraOptions?.isBuiltinTeamContext,
+        protectedPluginPaths: extraOptions?.protectedPluginPaths,
         workspace: getWorkspace?.(),
         home: homedir(),
       });
-      if (!review.allow && review.blocked) throw new Error(`「${tool.label || tool.name}」${review.reason}。不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。`);
+      if (!review.allow && review.blocked) {
+        const guidance = review.reason.includes("内置") || review.reason.includes("核心基础工具")
+          ? "不要换别的写法或工具绕过；如需定制或扩展能力，请使用新的小驼峰名称创建独立插件或技能。"
+          : "不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。";
+        throw new Error(`「${tool.label || tool.name}」${review.reason}。${guidance}`);
+      }
       if (review.allow && intent?.ownerWordsOnly) {
         const call = { tool: tool.name, args: u.mcpOperations.redactSecrets(params), reason: othersInContextReason };
         const asked = words.length > 0 && (namedByOwner(words, call) || await intent.judge(words, call, signal));

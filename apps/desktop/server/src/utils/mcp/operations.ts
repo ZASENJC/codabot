@@ -299,6 +299,7 @@ export async function runAppOperation(name: string, parameters: Record<string, u
   const headers: Record<string, string> = {
     ...getAppRequestHeaders(),
     "x-coda-workspace": "1",
+    "x-coda-agent-operation": "1",
     "x-coda-local-client": localClient ? "1" : "0",
     Origin: origin,
     Referer: `${origin}/`,
