@@ -276,6 +276,7 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   readBotChat: "正在翻阅相关对话记录",
   runTeam: "正在协调团队处理任务",
   todoPlan: "正在梳理任务规划",
+  pluginBuilder: "正在按规范构建插件",
 };
 
 export const maxTodoPlanItems = 20;
@@ -471,8 +472,8 @@ export function botStoreId(file: string): string {
   return `${botStorePrefix}${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-// 每个 Coda 常驻的基础工具插件（读写自己工作区、向主人提问、画布占位）；其余工具插件与技能按 Coda 独立绑定。
-export const coreBotToolPlugins = ["workspace", "askUser", "canvas"] as const;
+// 每个 Coda 常驻的基础工具插件（读写自己工作区、向主人提问、画布占位、插件构建器）；其余工具插件与技能按 Coda 独立绑定。
+export const coreBotToolPlugins = ["workspace", "askUser", "canvas", "pluginBuilder"] as const;
 // 单会话独占绑定的 QQ 插件：每个 QQ 连接插件全局只能固定绑定到一个 Coda 会话（单会话绑定单账号）。
 export const exclusiveBotToolPlugins = ["qqOfficial"] as const;
 export type ExclusiveBotToolPlugin = (typeof exclusiveBotToolPlugins)[number];
@@ -498,6 +499,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   ],
   assetOperator: ["assetOperator"],
   skillOperator: ["skillOperator"],
+  pluginBuilder: ["pluginBuilder"],
   fishPet: ["fishPet"],
   biliEyes: ["biliEyes"],
   qqOfficial: ["qqOfficial"],
@@ -703,6 +705,7 @@ const defaultCodaGuide = `## Coda Bot 使用指南（带用户上手时以此为
 - 整理：把一张牌拖到另一张牌上合成分组；按住 Shift 点牌可多选，一起拖动、移动或删除。
 - 例行任务：在牌的菜单「例行任务」里设置，也可以直接对 Coda 说。三种：每天定时、指定时间一次、持续监控（按间隔检查，只汇报新变化）。只在应用运行时执行，错过的下次启动补一次。
 - 插件绑定：普通新建的 Coda 默认能用全部已启用的工具插件与技能；特殊预设（如「养鱼」）默认绑定预设插件并在对话中引导确认，也可以在对话里直接对 Coda 说要用哪些插件，由它用 ${botTools.plugins} 调整绑定。
+- 自制插件与流程化：当你希望把一件专门的事或一套多步操作做成可复用的插件/标准流程时，直接在对话里对 Coda 说，它会用 pluginBuilder 按 Coda 插件规范构建成工具插件（.tool.js）或技能包（.skill.zip），保存在你的工作区并支持一键安装启用。
 - 角色卡与专属人设：在新建页可以点「导入角色卡」（或拖入 PNG 角色卡图片、JSON、Markdown、TXT 文件）直接创建带专属人设的 Coda；也可以在任意普通 Coda 对话里直接发送角色卡文件或粘贴角色设定文本，由它用 ${botTools.persona} 导入并一直扮演该角色。
 - 自定义头像：在新建页点顶部头像、卡牌菜单「更换头像」或详情面板点头像，可为单个 Coda 自选内置动态形象或上传本地 PNG/JPEG/WebP/GIF 图片头像（保存在本机 ~/.coda/assets/avatars）；也可以在对话里直接发图或说明要换哪款形象，由 Coda 调用 ${botTools.avatar} 更换或恢复默认头像。
 - 绑定工作区：每个单个 Coda 默认在自己的 ~/.coda/cd-<uuid> 专属文件夹工作；也可以在新建页、卡牌右键菜单、详情面板或对话中（调用 ${botTools.workspace}）为它设定绑定某个本地文件夹工作区，绑定后后续对话默认在该文件夹工作区内读写文件和运行命令。对话内生成的文件链接可直接点击打开，右键可复制绝对路径或在文件夹中打开。
@@ -833,9 +836,23 @@ function extractCommandCandidates(name: string, args: ToolArgs & Record<string, 
   return candidates;
 }
 
+function reviewPluginBuilder(args: Record<string, unknown>): ToolReview {
+  const action = String(args.action ?? "");
+  if (action === "inspect") return { allow: true };
+  if (action === "build" && args.install !== true) return { allow: true };
+  if ((action === "build" || action === "install") && args.kind === "skill" && args.skillScope === "workspace") {
+    return { allow: true };
+  }
+  if ((action === "build" || action === "install") && args.kind === "skill") {
+    return { allow: false, reason: "会安装全局技能插件，Coda 与 Work 都会用到" };
+  }
+  return { allow: false, reason: "会安装并在本机后端加载执行工具插件代码" };
+}
+
 // 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, scope, operation, command } = args;
+  if (name === "pluginBuilder") return reviewPluginBuilder(args);
   if (name === botTools.workspace) {
     return action === "get" ? { allow: true } : { allow: false, reason: "会更改当前 Coda 绑定的工作区目录" };
   }
@@ -882,6 +899,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
 // 自动模式的规则：主人交代的事默认直接做，只拦有后果的操作（Grok Bot 的建议：发送、发布、购买、删除覆盖、改权限要先问）。
 function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, operation, command } = args;
+  if (name === "pluginBuilder") return reviewPluginBuilder(args);
   if (name === botTools.workspace) {
     return action === "get" ? { allow: true } : { allow: false, reason: "会更改当前 Coda 绑定的工作区目录" };
   }

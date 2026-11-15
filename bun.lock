@@ -46,6 +46,7 @@
         "@coda/tool-asset-operator": "workspace:*",
         "@coda/tool-browser": "workspace:*",
         "@coda/tool-canvas": "workspace:*",
+        "@coda/tool-plugin-builder": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
         "@earendil-works/pi-ai": "1.5.0",
         "@earendil-works/pi-coding-agent": "1.5.0",
@@ -971,6 +972,17 @@
         "@coda/tools-scaffold": "workspace:*",
       },
     },
+    "packages/tools/pluginBuilder": {
+      "name": "@coda/tool-plugin-builder",
+      "version": "0.0.1",
+      "dependencies": {
+        "zod": "^4.6.6",
+      },
+      "devDependencies": {
+        "@coda/contracts": "workspace:*",
+        "@coda/tools-scaffold": "workspace:*",
+      },
+    },
     "packages/tools/qqOfficial": {
       "name": "@coda/tool-qq-official",
       "version": "0.0.1",
@@ -1215,6 +1227,8 @@
     "@coda/tool-fish-pet": ["@coda/tool-fish-pet@workspace:packages/tools/fishPet"],
 
     "@coda/tool-media-generation": ["@coda/tool-media-generation@workspace:packages/tools/mediaGeneration"],
+
+    "@coda/tool-plugin-builder": ["@coda/tool-plugin-builder@workspace:packages/tools/pluginBuilder"],
 
     "@coda/tool-qq-official": ["@coda/tool-qq-official@workspace:packages/tools/qqOfficial"],
 

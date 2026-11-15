@@ -76,8 +76,8 @@ onBeforeUnmount(stopElapsedTimer);
 // 单个工具持续运行满 5 秒后显示已耗时，结束后收起，不留历史数字。
 const toolElapsed = computed(() => tool.status === "running" && toolElapsedSeconds.value >= 5 ? formatElapsed(toolElapsedSeconds.value) : "");
 
-type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; progress?: unknown; action?: unknown; title?: unknown; targetPath?: unknown; workspace?: unknown; activeDirectory?: unknown };
-const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; target?: unknown; output?: unknown; outputPath?: unknown; directory?: unknown; command?: unknown; query?: unknown; url?: unknown; label?: unknown; suffix?: unknown });
+type Details = { bot?: unknown; fromBot?: unknown; name?: unknown; displayName?: unknown; file?: unknown; storeId?: unknown; group?: unknown; reply?: unknown; status?: unknown; progress?: unknown; action?: unknown; title?: unknown; targetPath?: unknown; docPath?: unknown; artifactPath?: unknown; workspace?: unknown; activeDirectory?: unknown };
+const args = computed(() => (tool.args && typeof tool.args === "object" ? tool.args : {}) as { bot?: unknown; fromBot?: unknown; name?: unknown; displayName?: unknown; message?: unknown; action?: unknown; title?: unknown; path?: unknown; sourcePath?: unknown; targetPath?: unknown; target?: unknown; output?: unknown; outputPath?: unknown; directory?: unknown; command?: unknown; query?: unknown; url?: unknown; label?: unknown; suffix?: unknown });
 // 运行中与完成后的结果都是 JSON；失败时结果是错误文字。
 const details = computed(() => {
   try {
@@ -152,6 +152,7 @@ const rawToolFilePath = computed(() => {
     return undefined;
   }
   if (tool.name === "ffmpeg") return text(args.value.output) ?? text(args.value.outputPath);
+  if (tool.name === "pluginBuilder") return text(details.value.docPath);
   return undefined;
 });
 const toolFile = computed(() => {
@@ -170,6 +171,7 @@ const suffix = computed(() => {
   if (tool.name === botTools.routine) return tool.status !== "running" && action.value === "save" ? text(details.value.title) ?? text(args.value.title) : undefined;
   if (tool.name === botTools.workspace) return text(details.value.workspace) ?? text(args.value.directory) ?? text(details.value.activeDirectory);
   if (tool.name === botTools.copy) return text(details.value.targetPath) ?? text(args.value.targetPath) ?? text(args.value.sourcePath);
+  if (tool.name === "pluginBuilder") return text(details.value.displayName) ?? text(args.value.displayName) ?? text(details.value.artifactPath) ?? text(args.value.name);
   if (generatedPathMatch.value) return generatedPathMatch.value;
   if (tool.name === hostTools.bash && liveBashLine.value) return [text(args.value.command), liveBashLine.value].filter(Boolean).join(" · ");
   const { path, command, query, url } = args.value;

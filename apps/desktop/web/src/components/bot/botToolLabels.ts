@@ -43,6 +43,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   memory: ["查看", "记忆"],
   loadTools: ["加载", "工具"],
   skillOperator: ["管理", "技能"],
+  pluginBuilder: ["构建", "插件"],
   assetOperator: ["管理", "素材库"],
   ffmpeg: ["处理", "音视频"],
   ffprobe: ["查看", "媒体信息"],
@@ -91,6 +92,11 @@ export function toolLabel(name: string, state: "running" | "done" | "failed", ac
   if (name === botTools.groupMembers) {
     if (action === "list") return { running: "正在查看群聊成员", done: "查看了群聊成员", failed: "没能查看群聊成员" }[state];
     return { running: "正在新增群聊成员", done: "已新增群聊成员", failed: "没能新增群聊成员" }[state];
+  }
+  if (name === "pluginBuilder") {
+    if (action === "inspect") return { running: "正在查看插件信息", done: "查看了插件信息", failed: "没能查看插件信息" }[state];
+    if (action === "install") return { running: "正在安装插件", done: "已安装插件", failed: "没能安装插件" }[state];
+    return { running: "正在构建插件", done: "已构建插件", failed: "没能构建插件" }[state];
   }
   const [verb, object] = toolActions[name] ?? (name.startsWith("mcp_") ? ["调用", "外部 MCP 工具"] : ["调用", ` ${name}`]);
   return { running: `正在${verb}${object}`, done: `${verb}了${object}`, failed: `没能${verb}${object}` }[state];

@@ -4,9 +4,9 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 const restrictedToolKey = Symbol("restrictedTool");
 import { retiredBundledTools } from "@/utils/plugins/tools";
 
-// 受限回合不注册这些插件：QQ 连接器、全局素材库（素材上下文已关闭）、FFmpeg（参数白名单不是进程沙箱）
+// 受限回合不注册这些插件：QQ 连接器、全局素材库（素材上下文已关闭）、插件构建器、FFmpeg（参数白名单不是进程沙箱）
 // 与 browser/webFetch（页级拦截覆盖不了 WebSocket、Worker、弹窗首段与 DNS rebinding，直接不提供）。
-const restrictedPlugins = new Set(["qqOfficial", "assetOperator", "ffmpeg", "browser", "webFetch"]);
+const restrictedPlugins = new Set(["qqOfficial", "assetOperator", "pluginBuilder", "ffmpeg", "browser", "webFetch"]);
 
 export function isRestrictedToolPlugin(name: string) {
   return restrictedPlugins.has(name) || retiredBundledTools.has(name);

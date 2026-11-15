@@ -22,6 +22,8 @@ import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile
 import { assertToolActive, getToolConfig, getToolLifecycleSignal, listTools, loadTool, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
 import { createAssetContext } from "@/agent/assets";
+import { createPluginBuilderContext } from "@/agent/pluginBuilder";
+import type { PluginBuilderSkillScope } from "@coda/tool-plugin-builder/runtime";
 import { createRunTeamTool } from "@/agent/tools/subAgent";
 import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
@@ -126,6 +128,8 @@ function createRestrictedSkillContext(cwd: string): ReturnType<typeof createSkil
 export function createAgentToolContext(
   cwd: string, config: Record<string, unknown> = {}, canvas?: CanvasContext, question?: QuestionContext, workspaceAvailable = true, protectedPaths: string[] = [],
   botStoreId?: string, botWorkspace?: string | (() => string | undefined), restricted = false,
+  localClient = true,
+  onPluginInstalled?: (installed: { kind: "tool" | "skill"; name: string; skillScope?: PluginBuilderSkillScope }) => Promise<void>,
 ): ToolContext {
   const skillsDirectory = join(dirname(u.conf.path), "skills");
   const defaultBotRoot = botStoreId ? join(cwd, botStoreId) : cwd;
@@ -295,10 +299,21 @@ export function createAgentToolContext(
       execute: ((...args: Parameters<TTool["execute"]>) => getTool(currentBotRoot()).execute(...args)) as TTool["execute"],
     };
   };
+  const skillContext = workspaceAvailable ? (restricted ? createRestrictedSkillContext(cwd) : createSkillContext(cwd)) : undefined;
   return {
     get cwd() { return currentBotRoot(); },
     config, files, resolvePath, writeFile: files.writeFile, canvas, question,
-    skills: workspaceAvailable ? (restricted ? createRestrictedSkillContext(cwd) : createSkillContext(cwd)) : undefined, assets: workspaceAvailable && !restricted ? createAssetContext(cwd, assertWritable) : undefined,
+    skills: skillContext, assets: workspaceAvailable && !restricted ? createAssetContext(cwd, assertWritable) : undefined,
+    pluginBuilder: workspaceAvailable && !restricted
+      ? createPluginBuilderContext({
+          getCwd: () => currentBotRoot(),
+          skillWorkspaceRoot: cwd,
+          files,
+          skills: skillContext,
+          localClient,
+          onPluginInstalled,
+        })
+      : undefined,
     // 浏览器插件在受限回合直接不注册；上下文也不暴露浏览器运行时，避免其他插件绕过。
     browser: restricted ? undefined : createBrowserContext(cwd),
     asr: {
@@ -386,6 +401,7 @@ export type AgentToolsOptions = {
   botWorkspace?: string | (() => string | undefined);
   callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
   wrapTeamTools?: (tools: ToolDefinition[]) => ToolDefinition[];
+  onPluginInstalled?: (installed: { kind: "tool" | "skill"; name: string; skillScope?: PluginBuilderSkillScope }) => Promise<void>;
 };
 
 export async function createAgentTools(
@@ -394,7 +410,10 @@ export async function createAgentTools(
 ): Promise<AgentToolDefinition[]> {
   // 只按服务端显式标记判断；QQ 主人等 localClient=false 的既有来源不因此失去插件工具。
   const restricted = agentOptions.restricted === true;
-  const context = createAgentToolContext(cwd, {}, canvas, question, true, protectedPaths, botStoreId, agentOptions.botWorkspace, restricted);
+  const localClient = restricted ? false : agentOptions.localClient ?? true;
+  const context = createAgentToolContext(
+    cwd, {}, canvas, question, true, protectedPaths, botStoreId, agentOptions.botWorkspace, restricted, localClient, agentOptions.onPluginInstalled,
+  );
   const tools: AgentToolDefinition[] = [];
   const names = new Set<string>();
   const register = (tool: AgentToolDefinition) => {
