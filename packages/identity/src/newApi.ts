@@ -434,16 +434,54 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       tokenExpiresAt <= expiresAt && tokenExpiresAt - now <= relayTokenMaxTtlMs;
   }
 
+  const explicitSessionAuthFailureCodes = new Set([
+    "UNAUTHORIZED",
+    "UNAUTHENTICATED",
+    "INVALID_TOKEN",
+    "TOKEN_EXPIRED",
+    "REFRESH_TOKEN_EXPIRED",
+    "REFRESH_TOKEN_INVALID",
+    "SESSION_EXPIRED",
+    "SESSION_INVALID",
+    "SESSION_REVOKED",
+    "USER_DISABLED",
+    "USER_BANNED",
+    "USER_NOT_FOUND",
+  ]);
+  const explicitSessionAuthFailureMessagePattern =
+    /(?:无权进行此操作|未登录|请先登录|登录已(?:过期|失效)|会话已(?:过期|失效)|会话无效|(?:刷新)?令牌(?:无效|已过期|已失效)|(?:access|refresh)[\s_-]*token\s*(?:无效|已过期|invalid|expired)|token\s*(?:无效|已过期|invalid|expired)|(?:invalid|expired)\s+(?:(?:access|refresh)[\s_-]*)?(?:token|session)|用户已被封禁|账号已(?:停用|封禁|禁用)|用户不存在)/i;
+
+  function isExplicitSessionAuthFailure(code: string, message: string): boolean {
+    const normalizedCode = code.trim().toUpperCase();
+    if (normalizedCode && explicitSessionAuthFailureCodes.has(normalizedCode)) return true;
+    return explicitSessionAuthFailureMessagePattern.test(message.trim());
+  }
+
+  async function readOptionalMetadataEndpoint(path: string, credentials: IdentityCredentials) {
+    const result = await send(path, { credentials });
+    if (result.status === 404) return null;
+    if (!result.ok) {
+      const status = result.status >= 500 ? 503 : result.status === 429 ? 429 : result.status === 401 ? 401 : 502;
+      throw Object.assign(
+        new Error(status === 429 ? "请求过于频繁，请稍后再试" : status === 401 ? "账号服务拒绝请求，请检查账号及验证信息" : "账号服务暂时不可用"),
+        { status, httpStatus: result.status },
+      );
+    }
+    if (!result.parsed || !result.success) {
+      if (result.parsed && isExplicitSessionAuthFailure(result.code, result.message)) {
+        throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401, httpStatus: result.status });
+      }
+      throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: result.status });
+    }
+    return result;
+  }
+
   // 解析模型在当前站点与当前用户下的有效渠道分组（如 AITREEZ 将 default 排除并按 GPT-Plus / 生图专用等分组路由）。
   async function resolveRelayTokenGroup(credentials: IdentityCredentials, userGroup: string | undefined, modelId: string) {
-    let pricingResult: Awaited<ReturnType<typeof send>> | null = null;
-    let groupsResult: Awaited<ReturnType<typeof send>> | null = null;
-    try {
-      [pricingResult, groupsResult] = await Promise.all([
-        send("/api/pricing", { credentials }).catch(() => null),
-        send("/api/user/self/groups", { credentials }).catch(() => null),
-      ]);
-    } catch { return ""; }
+    const [pricingResult, groupsResult] = await Promise.all([
+      readOptionalMetadataEndpoint("/api/pricing", credentials),
+      readOptionalMetadataEndpoint("/api/user/self/groups", credentials),
+    ]);
     const parsedPricing = pricingResult?.ok && pricingResult.parsed && pricingResult.success
       ? pricingEnvelopeSchema.safeParse(pricingResult.raw) : undefined;
     const pricingList = parsedPricing?.success ? parsedPricing.data.data : undefined;
@@ -480,11 +518,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     return fallback[0] ?? enableGroups.find(isUsableGroup) ?? "";
   }
 
-  // 并行读取站点 `/api/pricing` 与 `/api/user/self/groups`；两者参与模型过滤，属于授权输入，不缓存。上游未实现时为 null。
+  // 并行读取站点 `/api/pricing` 与 `/api/user/self/groups`；两者参与模型过滤，属于授权输入，不缓存。仅上游返回 404（旧站未实现）时为 null。
   async function fetchModelMetadataSources(credentials: IdentityCredentials) {
     const [pricingResult, groupsResult] = await Promise.all([
-      send("/api/pricing", { credentials }).catch(() => null),
-      send("/api/user/self/groups", { credentials }).catch(() => null),
+      readOptionalMetadataEndpoint("/api/pricing", credentials),
+      readOptionalMetadataEndpoint("/api/user/self/groups", credentials),
     ]);
     return { pricingResult, groupsResult };
   }
@@ -986,7 +1024,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
   }
 
   async function selfIdentity(credentials: IdentityCredentials) {
-    return parse(selfSchema, (await request("/api/user/self", { credentials })).data);
+    return parse(selfSchema, (await requestWithSessionCredentials("/api/user/self", { credentials })).data);
   }
 
   async function readRelayKeyOrCleanup(credentials: IdentityCredentials, id: number, pending: RelayPending) {
@@ -1430,6 +1468,28 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     return { data: result.data, headers: result.headers };
   }
 
+  async function requestWithSessionCredentials(
+    path: string,
+    options: { body?: unknown; credentials: IdentityCredentials; method?: "GET" | "POST" | "PUT" | "DELETE" },
+  ) {
+    const result = await send(path, options);
+    if (!result.ok) {
+      const status = result.status >= 500 ? 503 : result.status;
+      throw Object.assign(
+        new Error(status >= 500 ? "账号服务暂时不可用" : status === 429 ? "请求过于频繁，请稍后再试" : "账号服务拒绝请求，请检查账号及验证信息"),
+        { status, httpStatus: result.status },
+      );
+    }
+    if (!result.parsed) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: result.status });
+    if (!result.success) {
+      if (isExplicitSessionAuthFailure(result.code, result.message)) {
+        throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401, httpStatus: result.status });
+      }
+      throw Object.assign(new Error("账号服务暂时不可用"), { status: 502, httpStatus: result.status });
+    }
+    return { data: result.data, headers: result.headers };
+  }
+
   function loginResult(result: { data: unknown; headers: Headers }): IdentityLoginResult {
     const challenge = challengeSchema.safeParse(result.data);
     if (challenge.success) {
@@ -1501,10 +1561,10 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     async verify(challenge, input) {
       return loginResult(await request(verifyPath, { body: { flow_token: challenge.token, method: input.method, code: input.code } }));
     },
-    async profile(credentials) { return profile((await request("/api/user/self", { credentials })).data); },
+    async profile(credentials) { return profile((await requestWithSessionCredentials("/api/user/self", { credentials })).data); },
     async refresh(credentials) {
       if (!credentials.refreshToken) throw Object.assign(new Error("登录已过期，请重新登录"), { status: 401 });
-      const result = loginResult(await request("/api/user/auth/refresh", { body: {}, credentials }));
+      const result = loginResult(await requestWithSessionCredentials("/api/user/auth/refresh", { body: {}, credentials }));
       if (result.kind !== "authenticated") throw Object.assign(new Error("登录刷新失败，请重新登录"), { status: 401 });
       return result.credentials;
     },
@@ -1521,16 +1581,16 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     async entitlement(credentials) {
       // ACT: `/v1/models` 只接受 sk- 令牌，用户登录 JWT 会被上游拒绝；按用户维度读取的官方接口是 `/api/user/models`。
       const [selfReply, modelsReply, sources] = await Promise.all([
-        request("/api/user/self", { credentials }),
-        request("/api/user/models", { credentials }),
+        requestWithSessionCredentials("/api/user/self", { credentials }),
+        request("/api/user/models", { credentials, failureStatus: 502 }),
         fetchModelMetadataSources(credentials),
       ]);
       return buildEntitlement(parse(selfSchema, selfReply.data), parse(userModelsSchema, modelsReply.data), sources);
     },
     async entitlementWithProfile(credentials) {
       const [selfReply, modelsReply, sources] = await Promise.all([
-        request("/api/user/self", { credentials }),
-        request("/api/user/models", { credentials }),
+        requestWithSessionCredentials("/api/user/self", { credentials }),
+        request("/api/user/models", { credentials, failureStatus: 502 }),
         fetchModelMetadataSources(credentials),
       ]);
       return {

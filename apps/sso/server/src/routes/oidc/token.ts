@@ -36,8 +36,16 @@ export default Router().post("/", async (req, res) => {
   }
   const clientId = basic?.clientId ?? body.client_id ?? "";
   if (!clientId) throw new OidcError("invalid_client", "缺少 client_id", 401, "Basic");
-  const client = await oidc.authenticateClient(clientId, basic?.clientSecret);
-  runtime.limitOidcClient(client, "/token");
+  let client: Awaited<ReturnType<typeof oidc.authenticateClient>>;
+  try {
+    client = await oidc.authenticateClient(clientId, basic?.clientSecret);
+    runtime.limitOidcClient(client, "/token");
+  } catch (err) {
+    if (body.grant_type === "refresh_token" && !(err instanceof OidcError) && err && typeof err === "object") {
+      Object.assign(err, { refreshUnconsumed: true as const });
+    }
+    throw err;
+  }
 
   if (body.grant_type === "authorization_code") {
     if (!body.code || !body.redirect_uri || !body.code_verifier) {

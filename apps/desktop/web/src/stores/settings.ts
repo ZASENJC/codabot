@@ -184,6 +184,17 @@ let aiModelsInflight: Promise<void> | undefined;
 const aiModelsStaleMs = 15000;
 let aiModelsRequestedAt = 0;
 let aiModelCatalogScope = "";
+let confirmedModelAccount: { scopeKey: string; signedIn: boolean; userId: string; tenant: string } | undefined;
+
+function isSameScopeHydrationUpgrade(previousScope: string, nextScope: string): boolean {
+  const [prevConn = "", prevIdentity = "", prevSite = ""] = previousScope.split("|");
+  const [nextConn = "", nextIdentity = "", nextSite = ""] = nextScope.split("|");
+  return prevConn === nextConn
+    && prevSite === nextSite
+    && prevIdentity.startsWith("rev:")
+    && !nextIdentity.startsWith("rev:")
+    && nextIdentity !== "signedOut";
+}
 
 function isCustomCatalogModel(model: ResolvedAiModel): boolean {
   return Boolean(model.customProviderId || parseCustomModelKey(model.modelId));
@@ -285,18 +296,25 @@ export async function refreshAiModels() {
   const requestSiteId = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId
     ? boundSiteId
     : undefined;
-  const knownAccount = peekDesktopAccount();
-  const identityPart = knownAccount
-    ? knownAccount.signedIn
-      ? `${knownAccount.tenant ?? ""}:${knownAccount.user?.id ?? ""}`
-      : "signedOut"
-    : `rev:${accountCacheRevision()}`;
-  const scope = `${currentAccountScopeKey()}|${identityPart}|${requestSiteId ?? selectedSite()}`;
+  const computeCatalogScope = () => {
+    const knownAccount = peekDesktopAccount();
+    const identityPart = knownAccount
+      ? knownAccount.signedIn
+        ? `${knownAccount.tenant ?? ""}:${knownAccount.user?.id ?? ""}`
+        : "signedOut"
+      : `rev:${accountCacheRevision()}`;
+    return `${currentAccountScopeKey()}|${identityPart}|${requestSiteId ?? selectedSite()}`;
+  };
+  const scope = computeCatalogScope();
   if (aiModelCatalogScope && aiModelCatalogScope !== scope) {
-    aiModelCatalogScope = "";
-    const retained = canRetainCustomModels() ? availableModels.value.filter(isCustomCatalogModel) : [];
-    if (retained.length !== availableModels.value.length) {
-      availableModels.value = retained;
+    if (isSameScopeHydrationUpgrade(aiModelCatalogScope, scope)) {
+      aiModelCatalogScope = scope;
+    } else {
+      aiModelCatalogScope = "";
+      const retained = canRetainCustomModels() ? availableModels.value.filter(isCustomCatalogModel) : [];
+      if (retained.length !== availableModels.value.length) {
+        availableModels.value = retained;
+      }
     }
   }
   const task = (async () => {
@@ -309,15 +327,25 @@ export async function refreshAiModels() {
       if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取站点模型失败");
       if (generation !== aiModelGeneration) return;
       applyMagpieHeaders(response.headers as Record<string, unknown>);
+      const latestScope = computeCatalogScope();
+      if (aiModelCatalogScope && isSameScopeHydrationUpgrade(aiModelCatalogScope, latestScope)) {
+        aiModelCatalogScope = latestScope;
+      }
       if (response.headers["x-coda-gateway-models"] === "unavailable") {
-        const preservedGateway = aiModelCatalogScope === scope
+        const incomingGateway = data.data.filter(model => !isCustomCatalogModel(model));
+        const incomingCustom = canRetainCustomModels() ? data.data.filter(isCustomCatalogModel) : [];
+        if (incomingGateway.length > 0) {
+          aiModelCatalogScope = latestScope;
+          applyAiModels([...incomingGateway, ...incomingCustom]);
+          return;
+        }
+        const preservedGateway = aiModelCatalogScope === latestScope
           ? availableModels.value.filter(model => !isCustomCatalogModel(model))
           : [];
-        const incomingCustom = canRetainCustomModels() ? data.data.filter(isCustomCatalogModel) : [];
         applyAiModels([...preservedGateway, ...incomingCustom]);
         return;
       }
-      aiModelCatalogScope = scope;
+      aiModelCatalogScope = latestScope;
       applyAiModels(data.data);
     } catch (error) {
       if (generation === aiModelGeneration) {
@@ -382,18 +410,52 @@ if (typeof window !== "undefined") {
     void refreshAiModels().catch(() => {});
   });
   window.addEventListener("coda:account-authenticated", () => {
+    confirmedModelAccount = undefined;
     clearGatewayModelsFromCache();
     void refreshAiModels().catch(() => {});
   });
   window.addEventListener("coda:account-scope-changed", () => {
+    confirmedModelAccount = undefined;
     clearGatewayModelsFromCache();
     void refreshAiModels().catch(() => {});
   });
   window.addEventListener("coda:account-replaced", () => {
-    clearGatewayModelsFromCache();
+    const scopeKey = currentAccountScopeKey();
+    const latest = peekDesktopAccount();
+    const next = latest?.signedIn
+      ? { scopeKey, signedIn: true, userId: latest.user?.id ?? "", tenant: latest.tenant ?? "" }
+      : undefined;
+    const prev = confirmedModelAccount?.scopeKey === scopeKey ? confirmedModelAccount : undefined;
+    confirmedModelAccount = next;
+    if (!prev) {
+      if (next) {
+        const workspace = useWorkspaceStore();
+        const boundSiteId = workspace.editing && !workspace.isDesktopProject
+          ? (workspace.manifest?.siteId ?? workspace.project?.siteId ?? undefined)
+          : undefined;
+        const requestSiteId = hostCapabilities.desktopAccount && !hostCapabilities.remoteConnection && boundSiteId
+          ? boundSiteId
+          : undefined;
+        const upgradedScope = `${scopeKey}|${next.tenant}:${next.userId}|${requestSiteId ?? selectedSite()}`;
+        if (aiModelCatalogScope && isSameScopeHydrationUpgrade(aiModelCatalogScope, upgradedScope)) {
+          aiModelCatalogScope = upgradedScope;
+        }
+      }
+      if (!aiModelsInflight && !availableModels.value.some(model => !isCustomCatalogModel(model))) {
+        void refreshAiModels().catch(() => {});
+      }
+      return;
+    }
+    if (prev.signedIn && next && prev.userId === next.userId && prev.tenant === next.tenant) {
+      return;
+    }
+    if (prev.signedIn) {
+      clearGatewayModelsFromCache();
+    }
     void refreshAiModels().catch(() => {});
   });
   window.addEventListener("coda:account-invalidated", () => {
+    confirmedModelAccount = { scopeKey: currentAccountScopeKey(), signedIn: false, userId: "", tenant: "" };
     clearGatewayModelsFromCache();
   });
 }

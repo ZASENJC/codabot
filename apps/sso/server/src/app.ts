@@ -175,6 +175,14 @@ export async function createApp({
         res.status(cause.status).json({ error: cause.oauthError, error_description: cause.message });
         return;
       }
+      if (
+        lowerReqPath === "/oidc/token" &&
+        req.method === "POST" &&
+        (req.body as { grant_type?: unknown } | undefined)?.grant_type === "refresh_token" &&
+        (cause as { refreshUnconsumed?: unknown })?.refreshUnconsumed === true
+      ) {
+        res.set("X-Coda-Refresh-Unconsumed", "1");
+      }
       const status = (cause as { status?: number })?.status ?? 500;
       if (status >= 500) {
         console.error("OIDC 请求失败", req.method, req.path, formatSafeErrorSummary(cause));

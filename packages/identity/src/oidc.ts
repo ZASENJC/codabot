@@ -916,7 +916,7 @@ export function createOidcClient({
       if (value !== undefined) body.set(key, value);
     }
     body.set("client_id", clientId);
-    let response: Response;
+    let response: Response | undefined;
     let text: string;
     try {
       response = await fetchRequest(`${base}${path}`, {
@@ -932,19 +932,35 @@ export function createOidcClient({
       });
       text = await readResponseTextLimited(response);
     } catch (error) {
-      if ((error as { status?: number })?.status === 502) throw error;
+      const headerUnconsumed = Boolean(response && !response.ok && response.headers.get("x-coda-refresh-unconsumed") === "1");
+      if ((error as { status?: number })?.status === 502) {
+        if (headerUnconsumed && error && typeof error === "object") {
+          Object.assign(error, { refreshUnconsumed: true as const });
+        }
+        throw error;
+      }
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), {
         status: 503,
         ...(notAccepted ? { upstreamNotAccepted: true as const } : {}),
+        ...(headerUnconsumed ? { refreshUnconsumed: true as const } : {}),
       });
     }
+    const refreshUnconsumed = !response.ok && response.headers.get("x-coda-refresh-unconsumed") === "1";
     let json: unknown;
     try { json = text ? JSON.parse(text) : {}; }
-    catch { throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502 }); }
+    catch {
+      throw Object.assign(new Error("服务暂时不可用，请稍后再试"), {
+        status: 502,
+        ...(refreshUnconsumed ? { refreshUnconsumed: true as const } : {}),
+      });
+    }
     if (!response.ok) {
       if (response.status >= 500) {
-        throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+        throw Object.assign(new Error("服务暂时不可用，请稍后再试"), {
+          status: 503,
+          ...(refreshUnconsumed ? { refreshUnconsumed: true as const } : {}),
+        });
       }
       if (response.status === 429) {
         const rawRetryAfter = response.headers.get("retry-after")?.trim();
@@ -955,6 +971,7 @@ export function createOidcClient({
         throw Object.assign(new Error("请求过于频繁，请稍后再试"), {
           status: 429,
           ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+          ...(refreshUnconsumed ? { refreshUnconsumed: true as const } : {}),
         });
       }
       const rawOauthError = json && typeof json === "object" && typeof (json as { error?: unknown }).error === "string"
@@ -964,6 +981,7 @@ export function createOidcClient({
         status: response.status === 400 || response.status === 401 ? 401 : response.status,
         httpStatus: response.status,
         ...(rawOauthError ? { oauthError: rawOauthError } : {}),
+        ...(refreshUnconsumed && rawOauthError !== "invalid_grant" && response.status !== 401 ? { refreshUnconsumed: true as const } : {}),
       });
     }
     const parsed = schema.safeParse(json);

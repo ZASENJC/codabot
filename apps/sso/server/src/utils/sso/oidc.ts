@@ -46,6 +46,11 @@ function accessTokenScopeForAudience(grantedScope: string, audience: OidcTokenAu
 }
 
 
+function markRefreshUnconsumed(cause: unknown): Error {
+  const err = cause instanceof Error ? cause : Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+  return Object.assign(err, { refreshUnconsumed: true as const });
+}
+
 export function parseClientBasicAuth(req: Request): { clientId: string; clientSecret: string } | undefined {
   const header = req.get("authorization");
   if (!header) return undefined;
@@ -549,6 +554,7 @@ export function createSsoOidc({
     if (!tokenFormatRegex.test(input.refreshToken)) throw new OidcError("invalid_grant", "刷新令牌格式无效");
     const tokenHash = oidcTokenHash(input.refreshToken);
 
+    let precheckMutated = false;
     const precheck = await sql.begin(async tx => {
       const currentClient = await getClientFromSql(tx, input.client.clientId, "share");
       if (!sameAuthenticatedClient(currentClient, input.client)) {
@@ -574,6 +580,7 @@ export function createSsoOidc({
         return { ok: false as const, error: "客户端安全配置已更新，请重新登录授权" };
       }
       if (current.state !== "active") {
+        precheckMutated = true;
         await tx`UPDATE "sessions" SET "revoked" = true WHERE "id" = ${current.sessionId}`;
         await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "sessionId" = ${current.sessionId}`;
         return { ok: false as const, error: "刷新令牌已被使用，相关会话已撤销" };
@@ -585,6 +592,9 @@ export function createSsoOidc({
         return { ok: false as const, error: "客户端权限配置已变更，刷新令牌已失效" };
       }
       return { ok: true as const, sessionId: lookup.sessionId, tenant: lookup.tenant };
+    }).catch(err => {
+      if (!precheckMutated && !(err instanceof OidcError)) throw markRefreshUnconsumed(err);
+      throw err;
     });
     if (!precheck.ok) {
       throw new OidcError(precheck.oauthError ?? "invalid_grant", precheck.error, precheck.status ?? 400, precheck.scheme);
@@ -594,20 +604,29 @@ export function createSsoOidc({
       try {
         await identity.authenticateStoredSession(precheck.sessionId);
       } catch (cause) {
+        let upstreamMutated = false;
         const upstreamCheck = await sql.begin(async tx => {
           await getClientFromSql(tx, input.client.clientId, "share");
           await lockSessionGraph(tx, precheck.sessionId);
           const rows = await tx`
             SELECT "state", "invalidated" FROM "oidcRefreshTokens" WHERE "tokenHash" = ${tokenHash}
           ` as { state: string; invalidated: boolean }[];
-          if (rows[0]?.invalidated) return "invalidated" as const;
-          if (rows[0] && rows[0].state !== "active") {
+          if (!rows[0]) return "missing" as const;
+          if (rows[0].invalidated) return "invalidated" as const;
+          if (rows[0].state !== "active") {
+            upstreamMutated = true;
             await tx`UPDATE "sessions" SET "revoked" = true WHERE "id" = ${precheck.sessionId}`;
             await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "sessionId" = ${precheck.sessionId}`;
             return "reused" as const;
           }
           return "none" as const;
+        }).catch(checkErr => {
+          if (!upstreamMutated && !(checkErr instanceof OidcError)) throw markRefreshUnconsumed(checkErr);
+          throw checkErr;
         });
+        if (upstreamCheck === "missing") {
+          throw new OidcError("invalid_grant", "刷新令牌无效");
+        }
         if (upstreamCheck === "invalidated") {
           throw new OidcError("invalid_grant", "客户端安全配置已更新，请重新登录授权");
         }
@@ -615,11 +634,12 @@ export function createSsoOidc({
           throw new OidcError("invalid_grant", "刷新令牌已被使用，相关会话已撤销");
         }
         const status = (cause as { status?: number })?.status ?? 500;
-        if (status !== 401 && status !== 403) throw cause;
+        if (status !== 401 && status !== 403) throw markRefreshUnconsumed(cause);
         throw new OidcError("invalid_grant", "上游登录会话已失效");
       }
     }
 
+    let rotationMutated = false;
     const result = await sql.begin(async tx => {
       const currentClient = await getClientFromSql(tx, input.client.clientId, "share");
       if (!sameAuthenticatedClient(currentClient, input.client)) {
@@ -666,12 +686,14 @@ export function createSsoOidc({
         return { ok: false as const, error: "客户端安全配置已更新，请重新登录授权" };
       }
       if (row.state !== "active") {
+        rotationMutated = true;
         await tx`UPDATE "sessions" SET "revoked" = true WHERE "id" = ${row.sessionId}`;
         await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "sessionId" = ${row.sessionId}`;
         return { ok: false as const, error: "刷新令牌已被使用，相关会话已撤销" };
       }
       const now = Date.now();
       if (row.idleExpiresAt.getTime() <= now || row.absoluteExpiresAt.getTime() <= now) {
+        rotationMutated = true;
         await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "tokenHash" = ${tokenHash}`;
         return { ok: false as const, error: "刷新令牌已过期" };
       }
@@ -698,6 +720,7 @@ export function createSsoOidc({
         sessionExpiredForTenant ||
         !codaAuthValid
       ) {
+        rotationMutated = true;
         await tx`UPDATE "oidcRefreshTokens" SET "state" = 'revoked' WHERE "familyId" = ${row.familyId}::uuid`;
         return { ok: false as const, error: "登录会话已失效" };
       }
@@ -720,6 +743,7 @@ export function createSsoOidc({
       } else if (nextStoredScope.split(" ").some(item => !currentClient.allowedScopes.includes(item))) {
         return { ok: false as const, error: "客户端权限配置已变更，刷新令牌已失效" };
       }
+      rotationMutated = true;
       await tx`UPDATE "oidcRefreshTokens" SET "state" = 'consumed' WHERE "tokenHash" = ${tokenHash}`;
       const nextToken = createOidcRandom();
       const idle = new Date(Math.min(
@@ -736,6 +760,9 @@ export function createSsoOidc({
         )
       `;
       return { ok: true as const, row, scope: nextStoredScope, audience, nextToken };
+    }).catch(err => {
+      if (!rotationMutated && !(err instanceof OidcError)) throw markRefreshUnconsumed(err);
+      throw err;
     });
     if (!result.ok) {
       throw new OidcError(result.oauthError ?? "invalid_grant", result.error, result.status ?? 400, result.scheme);

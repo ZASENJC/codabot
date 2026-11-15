@@ -5,6 +5,7 @@ import { createManifest, readManifest, writeManifest, blankCanvas, defaultCanvas
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
+import { selectedSite } from "@/lib/cloudClient";
 import { checkLocalDirectory } from "@/lib/localDirectory";
 
 export type Project = {
@@ -29,7 +30,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const manifest = ref<ProjectManifest | null>(null);
   const editing = ref(false);
   const isDesktopProject = computed(() => manifest.value?.origin === "desktop");
-  watch([manifest, editing], () => { window.dispatchEvent(new Event("coda:cloud-site-changed")); });
+  const boundCloudSite = computed<SiteId | null>(() =>
+    editing.value && !isDesktopProject.value ? (manifest.value?.siteId ?? project.value?.siteId ?? null) : null,
+  );
+  watch(boundCloudSite, (next, prev) => {
+    if ((next ?? selectedSite()) !== (prev ?? selectedSite())) {
+      window.dispatchEvent(new Event("coda:cloud-site-changed"));
+    }
+  });
 
   async function checkDirectory(path: string, signal?: AbortSignal) {
     const { data } = await axios.get<{ code: number; data?: { directory: string }; message?: string }>("/api/workspaces/check", {

@@ -876,6 +876,7 @@ async function rotateRefreshForAudience({
   } catch (error) {
     const status = (error as { status?: number })?.status;
     const notDispatched = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
+    const refreshUnconsumed = (error as { refreshUnconsumed?: boolean })?.refreshUnconsumed === true;
     if (
       audience === "codaWorkbench" &&
       status === 403 &&
@@ -889,8 +890,8 @@ async function rotateRefreshForAudience({
       throw normalizeClientError(error, "当前账号暂不支持获取工作台令牌");
     }
     if (!isPermanentRefreshFailure(error)) {
-      // 仅当请求确认尚未发往上游（或上游在消费令牌前返回 429 限流）时，旧刷新令牌才保证未被消费、可安全恢复。
-      if (notDispatched || status === 429) {
+      // 仅当请求确认尚未发往上游、SSO 显式返回 X-Coda-Refresh-Unconsumed: 1 或返回 429 限流时，旧刷新令牌才保证未被消费、可安全恢复。
+      if (notDispatched || refreshUnconsumed || status === 429) {
         account.refreshToken = refreshToken;
         delete account.revocationToken;
       }
@@ -1909,6 +1910,7 @@ type GatewayModelsData = {
   session: DesktopStoredSession;
   modelIds: string[];
   modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>>;
+  stale?: boolean;
 };
 
 type GatewayModelsInflightEntry = {
@@ -1918,7 +1920,13 @@ type GatewayModelsInflightEntry = {
 };
 
 const gatewayModelsTtl = 30000;
-let gatewayModelsCache: { key: string; expires: number; modelIds: string[]; modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>> } | undefined;
+let gatewayModelsCache: {
+  key: string;
+  expires: number;
+  session: DesktopStoredSession;
+  modelIds: string[];
+  modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>>;
+} | undefined;
 const gatewayModelsInflight = new Map<string, GatewayModelsInflightEntry>();
 
 async function waitGatewayModelsInflight(
@@ -1965,6 +1973,38 @@ async function waitGatewayModelsInflight(
   }
 }
 
+function isTransientGatewayModelsError(error: unknown): boolean {
+  const status = (error as { status?: number })?.status;
+  return status === 429 || (typeof status === "number" && status >= 500);
+}
+
+async function resolveStaleGatewayModelsFallback(
+  origin: string,
+  capturedEpoch: number,
+  requiredTenant?: TenantId,
+): Promise<GatewayModelsData | null> {
+  const fallback = gatewayModelsCache;
+  if (!fallback || authEpoch !== capturedEpoch || signingOutCount > 0) return null;
+  const latest = await readConsistentAccountState();
+  if (!latest.account || latest.epoch !== capturedEpoch || signingOutCount > 0) return null;
+  if (requiredTenant !== undefined && latest.account.tenant !== requiredTenant) return null;
+  const latestKey = [
+    origin,
+    latest.issuer,
+    latest.account.userId,
+    latest.account.tenant,
+    latest.account.sid ?? "",
+    String(capturedEpoch),
+  ].join("\n");
+  if (fallback.key !== latestKey) return null;
+  return {
+    session: fallback.session,
+    modelIds: fallback.modelIds,
+    modelMetadata: fallback.modelMetadata,
+    stale: true,
+  };
+}
+
 export async function listGatewayModels(
   tenant?: TenantId,
   signal?: AbortSignal,
@@ -1976,7 +2016,17 @@ export async function listGatewayModels(
   }
   const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
   const capturedEpoch = authEpoch;
-  const initialSession = await siteSession(requiredTenant);
+  const origin = gatewayOrigin();
+  let initialSession: DesktopStoredSession;
+  try {
+    initialSession = await siteSession(requiredTenant);
+  } catch (error) {
+    if (!signal?.aborted && isTransientGatewayModelsError(error)) {
+      const staleData = await resolveStaleGatewayModelsFallback(origin, capturedEpoch, requiredTenant);
+      if (staleData) return staleData;
+    }
+    throw error;
+  }
   signal?.throwIfAborted();
   if (authEpoch !== capturedEpoch || signingOutCount > 0) {
     throw unauthorized("登录状态已变更，请重试");
@@ -1987,7 +2037,6 @@ export async function listGatewayModels(
     tenant: initialSession.tenant,
     sid: initialSession.credentials.sessionId,
   };
-  const origin = gatewayOrigin();
   const cacheKey = [
     origin,
     initialIdentity.issuer,
@@ -2010,123 +2059,143 @@ export async function listGatewayModels(
       waiters: 0,
       promise: (async () => {
         let session = initialSession;
-        let response!: Response;
-        let text = "";
-        for (let attempt = 0; attempt < 2; attempt++) {
-          if (attempt > 0) {
-            const retrySession = await siteSession(initialIdentity.tenant);
-            if (
-              authEpoch !== capturedEpoch ||
-              signingOutCount > 0 ||
-              retrySession.profile.issuer !== initialIdentity.issuer ||
-              retrySession.userId !== initialIdentity.userId ||
-              retrySession.tenant !== initialIdentity.tenant ||
-              retrySession.credentials.sessionId !== initialIdentity.sid
-            ) {
-              throw unauthorized("登录状态已变更，请重试");
+        try {
+          let response!: Response;
+          let text = "";
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0) {
+              const retrySession = await siteSession(initialIdentity.tenant);
+              if (
+                authEpoch !== capturedEpoch ||
+                signingOutCount > 0 ||
+                retrySession.profile.issuer !== initialIdentity.issuer ||
+                retrySession.userId !== initialIdentity.userId ||
+                retrySession.tenant !== initialIdentity.tenant ||
+                retrySession.credentials.sessionId !== initialIdentity.sid
+              ) {
+                throw unauthorized("登录状态已变更，请重试");
+              }
+              session = retrySession;
             }
-            session = retrySession;
-          }
-          const issuer = session.profile.issuer;
-          const sid = session.credentials.sessionId;
-          const gatewayToken = session.credentials.accessToken;
-          const effectiveSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
-          try {
-            response = await outboundFetch(origin)(`${origin}/v1/models`, {
-              method: "GET",
-              headers: {
-                Authorization: `Bearer ${gatewayToken}`,
-                Accept: "application/json",
-                Origin: origin,
-              },
-              redirect: "error",
-              signal: effectiveSignal,
+            const issuer = session.profile.issuer;
+            const sid = session.credentials.sessionId;
+            const gatewayToken = session.credentials.accessToken;
+            const effectiveSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+            try {
+              response = await outboundFetch(origin)(`${origin}/v1/models`, {
+                method: "GET",
+                headers: {
+                  Authorization: `Bearer ${gatewayToken}`,
+                  Accept: "application/json",
+                  Origin: origin,
+                },
+                redirect: "error",
+                signal: effectiveSignal,
+              });
+              text = await readResponseTextLimited(response, gatewayModelsMaxBytes);
+            } catch (error) {
+              if (controller.signal.aborted) throw controller.signal.reason ?? error;
+              throw serviceUnavailable(error);
+            }
+            if (response.status !== 401) break;
+            await serial(async ({ issuer: currentIssuer, store }) => {
+              if (currentIssuer !== issuer) return;
+              const state = await store.read();
+              if (
+                state.account?.sid === sid &&
+                state.account?.accessTokens.codaGateway?.token === gatewayToken
+              ) {
+                delete state.account.accessTokens.codaGateway;
+                await store.save(state);
+              }
             });
-            text = await readResponseTextLimited(response, gatewayModelsMaxBytes);
+            if (attempt > 0) {
+              throw unauthorized("登录凭证已过期，请重试");
+            }
+          }
+
+          if (!response.ok) {
+            if (response.status >= 500) throw serviceUnavailable();
+            let errMsg = "获取模型列表失败";
+            try {
+              const parsedErr = z.object({ error: z.object({ message: z.string().optional() }).optional(), message: z.string().optional() }).safeParse(JSON.parse(text));
+              if (parsedErr.success) {
+                errMsg = parsedErr.data.error?.message || parsedErr.data.message || errMsg;
+              }
+            } catch {
+              // 忽略解析错误
+            }
+            throw Object.assign(new Error(errMsg), { status: response.status });
+          }
+
+          let json: unknown;
+          try {
+            json = JSON.parse(text);
           } catch (error) {
-            if (controller.signal.aborted) throw controller.signal.reason ?? error;
             throw serviceUnavailable(error);
           }
-          if (response.status !== 401) break;
-          await serial(async ({ issuer: currentIssuer, store }) => {
-            if (currentIssuer !== issuer) return;
-            const state = await store.read();
-            if (
-              state.account?.sid === sid &&
-              state.account?.accessTokens.codaGateway?.token === gatewayToken
-            ) {
-              delete state.account.accessTokens.codaGateway;
-              await store.save(state);
-            }
-          });
-          if (attempt > 0) {
-            throw unauthorized("登录凭证已过期，请重试");
-          }
-        }
 
-        if (!response.ok) {
-          if (response.status >= 500) throw serviceUnavailable();
-          let errMsg = "获取模型列表失败";
-          try {
-            const parsedErr = z.object({ error: z.object({ message: z.string().optional() }).optional(), message: z.string().optional() }).safeParse(JSON.parse(text));
-            if (parsedErr.success) {
-              errMsg = parsedErr.data.error?.message || parsedErr.data.message || errMsg;
-            }
-          } catch {
-            // 忽略解析错误
+          const parsed = gatewayModelsListSchema.safeParse(json);
+          if (!parsed.success) {
+            throw serviceUnavailable();
           }
-          throw Object.assign(new Error(errMsg), { status: response.status });
-        }
 
-        let json: unknown;
-        try {
-          json = JSON.parse(text);
+          const currentSession = await siteSession(initialIdentity.tenant);
+          if (
+            authEpoch !== capturedEpoch ||
+            signingOutCount > 0 ||
+            currentSession.profile.issuer !== initialIdentity.issuer ||
+            currentSession.userId !== initialIdentity.userId ||
+            currentSession.tenant !== initialIdentity.tenant ||
+            currentSession.credentials.sessionId !== initialIdentity.sid
+          ) {
+            throw unauthorized("登录状态已变更，请重试");
+          }
+
+          const modelIds: string[] = [];
+          const modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>> = {};
+          for (const item of parsed.data.data) {
+            modelIds.push(item.id);
+            const spec = item.modelSpec !== undefined ? item.modelSpec : item.metadata?.modelSpec;
+            const resolvedSpec = spec !== undefined ? spec : {
+              id: item.id,
+              label: item.label?.trim() || item.id,
+              type: "text",
+              protocol: "openaiChatCompletions",
+              streaming: true,
+              toolCalls: true,
+            };
+            modelMetadata[item.id] = {
+              ...(item.metadata ?? {}),
+              modelSpec: resolvedSpec,
+            };
+          }
+
+          gatewayModelsCache = {
+            key: cacheKey,
+            expires: Date.now() + gatewayModelsTtl,
+            session: currentSession,
+            modelIds,
+            modelMetadata,
+          };
+          return {
+            session: currentSession,
+            modelIds,
+            modelMetadata,
+          };
         } catch (error) {
-          throw serviceUnavailable(error);
+          if (!controller.signal.aborted && isTransientGatewayModelsError(error)) {
+            const staleData = await resolveStaleGatewayModelsFallback(origin, capturedEpoch, requiredTenant);
+            if (
+              staleData &&
+              staleData.session.userId === initialIdentity.userId &&
+              staleData.session.credentials.sessionId === initialIdentity.sid
+            ) {
+              return { ...staleData, session };
+            }
+          }
+          throw error;
         }
-
-        const parsed = gatewayModelsListSchema.safeParse(json);
-        if (!parsed.success) {
-          throw serviceUnavailable();
-        }
-
-        const currentSession = await siteSession(initialIdentity.tenant);
-        if (
-          authEpoch !== capturedEpoch ||
-          signingOutCount > 0 ||
-          currentSession.profile.issuer !== initialIdentity.issuer ||
-          currentSession.userId !== initialIdentity.userId ||
-          currentSession.tenant !== initialIdentity.tenant ||
-          currentSession.credentials.sessionId !== initialIdentity.sid
-        ) {
-          throw unauthorized("登录状态已变更，请重试");
-        }
-
-        const modelIds: string[] = [];
-        const modelMetadata: Record<string, z.infer<typeof siteModelMetadataSchema>> = {};
-        for (const item of parsed.data.data) {
-          modelIds.push(item.id);
-          const spec = item.modelSpec !== undefined ? item.modelSpec : item.metadata?.modelSpec;
-          const resolvedSpec = spec !== undefined ? spec : {
-            id: item.id,
-            label: item.label?.trim() || item.id,
-            type: "text",
-            protocol: "openaiChatCompletions",
-            streaming: true,
-            toolCalls: true,
-          };
-          modelMetadata[item.id] = {
-            ...(item.metadata ?? {}),
-            modelSpec: resolvedSpec,
-          };
-        }
-
-        gatewayModelsCache = { key: cacheKey, expires: Date.now() + gatewayModelsTtl, modelIds, modelMetadata };
-        return {
-          session: currentSession,
-          modelIds,
-          modelMetadata,
-        };
       })().finally(() => {
         if (gatewayModelsInflight.get(inflightKey) === nextEntry) {
           gatewayModelsInflight.delete(inflightKey);

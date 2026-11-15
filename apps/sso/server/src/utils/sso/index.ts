@@ -200,10 +200,17 @@ export async function initialize(app: Application, env = process.env) {
         const lowerPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
         if (lowerPath === "/token" || lowerPath === "/revoke" || lowerPath === "/introspect") {
           const ip = normalizeClientIp(req.ip);
-          if (/^Basic\s+/i.test(req.get("authorization") ?? "")) {
-            limiters.oidcIp.hit(`basic:${ip}:${lowerPath}`, rateQuotas.oidcBasicPerPath);
-          } else {
-            limiters.oidcIp.hit(`${ip}:${lowerPath}`, rateQuotas.oidcPublicPerPath);
+          try {
+            if (/^Basic\s+/i.test(req.get("authorization") ?? "")) {
+              limiters.oidcIp.hit(`basic:${ip}:${lowerPath}`, rateQuotas.oidcBasicPerPath);
+            } else {
+              limiters.oidcIp.hit(`${ip}:${lowerPath}`, rateQuotas.oidcPublicPerPath);
+            }
+          } catch (limitErr) {
+            if (lowerPath === "/token" && limitErr && typeof limitErr === "object") {
+              Object.assign(limitErr, { refreshUnconsumed: true as const });
+            }
+            throw limitErr;
           }
         }
         next();
