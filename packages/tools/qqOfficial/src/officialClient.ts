@@ -14,6 +14,7 @@ import type {
   OfficialMessageItem,
   QqOfficialConfig,
   QqReplyPolicy,
+  StickerReplyRule,
 } from "./officialTypes";
 
 // 群/子频道被 @ 时（单聊与频道私信沿用）按被@回复概率抽样；未 @ 的群或子频道消息只有会话 ID 在白名单内才按主动回复概率抽样。
@@ -42,6 +43,30 @@ function clampProbability(value: unknown, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   const rounded = Math.round(value);
   return rounded >= 0 && rounded <= 100 ? rounded : fallback;
+}
+
+function normalizeStickerReplyRules(value: unknown, fallback: StickerReplyRule[]): StickerReplyRule[] {
+  if (!Array.isArray(value)) return fallback;
+  const rules: StickerReplyRule[] = [];
+  for (const entry of value.slice(0, 50)) {
+    if (!entry || typeof entry !== "object") continue;
+    const raw = entry as Record<string, unknown>;
+    const groupId = typeof raw.groupId === "string" ? raw.groupId.trim() : "";
+    const senderId = typeof raw.senderId === "string" ? raw.senderId.trim() : "";
+    const imagePath = typeof raw.imagePath === "string" ? raw.imagePath.trim() : "";
+    if (!groupId || groupId.length > 128 || !senderId || senderId.length > 128 || !imagePath || imagePath.length > 1024) continue;
+    const cooldown = typeof raw.cooldownSeconds === "number" && Number.isInteger(raw.cooldownSeconds)
+      ? Math.min(86400, Math.max(0, raw.cooldownSeconds))
+      : 30;
+    rules.push({
+      enabled: raw.enabled !== false,
+      groupId,
+      senderId,
+      imagePath,
+      cooldownSeconds: cooldown,
+    });
+  }
+  return rules;
 }
 
 function normalizeWhitelist(value: unknown, fallback: string[]): string[] {
@@ -548,6 +573,8 @@ export class OfficialBotConnectionManager {
   private ingestQueues = new Map<string, Promise<void>>();
   private replyQueues = new Map<string, Promise<void>>();
   private lastOutboundAtByChat = new Map<string, number>();
+  private stickerReplySentAt = new Map<string, number>();
+  private stickerReplyMessageIds = new Set<string>();
   private groupBotMemberIds = new Map<string, string>();
   private groupBotMemberFailedUntil = new Map<string, number>();
   private groupBotMemberInflight = new Map<string, Promise<string | undefined>>();
@@ -581,6 +608,7 @@ export class OfficialBotConnectionManager {
       autoReplyProbability: clampProbability(saved.autoReplyProbability, this.config.autoReplyProbability),
       proactiveReplyProbability: clampProbability(saved.proactiveReplyProbability, this.config.proactiveReplyProbability),
       proactiveGroupWhitelist: normalizeWhitelist(saved.proactiveGroupWhitelist, this.config.proactiveGroupWhitelist),
+      stickerReplyRules: normalizeStickerReplyRules(saved.stickerReplyRules, this.config.stickerReplyRules),
     };
   }
 
@@ -594,7 +622,9 @@ export class OfficialBotConnectionManager {
       this.intentIndex = 0;
       this.stopConnection();
       if (this.hasCredentials()) this.ensureStarted();
+      return;
     }
+    this.updateRuntimeConfig(nextConfig);
   }
 
   // 只替换回复策略，不动凭据与连接。
@@ -613,6 +643,7 @@ export class OfficialBotConnectionManager {
       autoReplyProbability: nextConfig.autoReplyProbability,
       proactiveReplyProbability: nextConfig.proactiveReplyProbability,
       proactiveGroupWhitelist: nextConfig.proactiveGroupWhitelist,
+      stickerReplyRules: nextConfig.stickerReplyRules,
     };
   }
 
@@ -1210,6 +1241,7 @@ export class OfficialBotConnectionManager {
       if (!existingRecord || existingRecord.classification === "mention" || classification !== "mention") {
         return;
       }
+      this.maybeSendStickerReply(item);
       const existingIdx = buffer.items.findIndex(entry => entry.messageId === messageId);
       let mergedItem = item;
       if (existingIdx >= 0) {
@@ -1289,6 +1321,7 @@ export class OfficialBotConnectionManager {
     buffer.dispatchRecords.set(messageId, record);
 
     if (item.isSelf) return;
+    this.maybeSendStickerReply(item);
     if (chatType === "group") {
       const recordGroup = getGlobalRecordGroupMessageHandler();
       if (recordGroup) {
@@ -1315,6 +1348,93 @@ export class OfficialBotConnectionManager {
       record.state = "queued";
       this.enqueueAutoReply(record, groupImageTask);
     }
+  }
+
+  // 命中自动回表情规则时直接回一张图：同一条消息只发一次，并按规则的冷却时间限频。失败只记日志，不影响后面的自动回复。
+  private maybeSendStickerReply(item: OfficialMessageItem): void {
+    if (item.chatType !== "group" || item.isSelf) return;
+    const config = this.getEffectiveConfig();
+    if (config.readOnly) return;
+    const rules = config.stickerReplyRules.filter(rule =>
+      rule.enabled && rule.groupId === item.targetId && rule.senderId === item.senderId && rule.imagePath,
+    );
+    if (rules.length === 0) return;
+    if (this.stickerReplyMessageIds.has(item.messageId)) return;
+    this.stickerReplyMessageIds.add(item.messageId);
+    while (this.stickerReplyMessageIds.size > maxBufferedPerChat * 4) {
+      const oldest = this.stickerReplyMessageIds.values().next().value;
+      if (oldest === undefined) break;
+      this.stickerReplyMessageIds.delete(oldest);
+    }
+
+    const now = Date.now();
+    const seenKeys = new Set<string>();
+    const due = rules.filter(rule => {
+      const ruleKey = `${rule.groupId}:${rule.senderId}:${rule.imagePath}`;
+      if (seenKeys.has(ruleKey)) return false;
+      seenKeys.add(ruleKey);
+      const lastSentAt = this.stickerReplySentAt.get(ruleKey) ?? 0;
+      return now - lastSentAt >= rule.cooldownSeconds * 1000;
+    });
+    if (due.length === 0) return;
+
+    const generation = this.generation;
+    const files = this.stickerReplyFiles();
+    void (async () => {
+      for (const rule of due) {
+        if (generation !== this.generation) return;
+        const ruleKey = `${rule.groupId}:${rule.senderId}:${rule.imagePath}`;
+        const lastSentAt = this.stickerReplySentAt.get(ruleKey) ?? 0;
+        const attemptAt = Date.now();
+        if (attemptAt - lastSentAt < rule.cooldownSeconds * 1000) continue;
+        this.stickerReplySentAt.set(ruleKey, attemptAt);
+        try {
+          await this.sendMessage({
+            chatType: "group",
+            targetId: item.targetId,
+            replyToMessageId: item.messageId,
+            imageWorkspacePaths: [rule.imagePath],
+          }, files);
+        } catch (error) {
+          if (this.stickerReplySentAt.get(ruleKey) === attemptAt) {
+            if (lastSentAt > 0) this.stickerReplySentAt.set(ruleKey, lastSentAt);
+            else this.stickerReplySentAt.delete(ruleKey);
+          }
+          console.error(`QQ 自动回表情失败（群 ${rule.groupId}）：`, error);
+        }
+      }
+    })();
+  }
+
+  // 表情图经宿主绑定会话工作区只读桥接读取，严格遵守工作区与软链边界。
+  private stickerReplyFiles(): ToolFiles {
+    const missing = async () => { throw new Error("自动回表情只读取配置的表情图"); };
+    const readBridge = async (path: string): Promise<Buffer> => {
+      const reader = (globalThis as Record<string, unknown>).__codaQqReadBotImage;
+      if (typeof reader !== "function") {
+        throw new Error("宿主未初始化 QQ 图片读取桥接");
+      }
+      const bytes = await (reader as (input: { pluginName: "qqOfficial"; imagePath: string }) => Promise<Uint8Array>)({
+        pluginName: "qqOfficial",
+        imagePath: path,
+      });
+      return Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    };
+    return {
+      readFile: readBridge,
+      access: async (path: string) => {
+        await readBridge(path);
+      },
+      stat: missing,
+      readdir: missing,
+      detectImageMimeType: missing,
+      writeFile: missing,
+      mkdir: missing,
+      rename: missing,
+      remove: missing,
+      copyFile: missing,
+      importImage: missing,
+    };
   }
 
   private async fetchAttachmentBytes(rawUrl: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string; ext: string }> {

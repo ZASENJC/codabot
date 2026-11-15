@@ -93,6 +93,22 @@
       <el-form-item label="只读潜水模式">
         <el-switch :modelValue="draft.readOnly" @update:modelValue="setField('readOnly', $event)" />
       </el-form-item>
+      <el-form-item
+        v-for="(rule, index) in draft.stickerReplyRules"
+        :key="index"
+        :label="`自动回表情 ${index + 1}（指定群里的指定成员发言时回一张表情图）`">
+        <div class="stickerRule">
+          <el-switch :modelValue="rule.enabled" @update:modelValue="setStickerRule(index, 'enabled', $event === true)" />
+          <el-input :modelValue="rule.groupId" placeholder="群 group_openid" @update:modelValue="setStickerRule(index, 'groupId', String($event ?? ''))" />
+          <el-input :modelValue="rule.senderId" placeholder="发送者 member_openid" @update:modelValue="setStickerRule(index, 'senderId', String($event ?? ''))" />
+          <el-input class="stickerPathInput" :modelValue="rule.imagePath" placeholder="表情图路径（相对绑定的 Coda 工作区）" @update:modelValue="setStickerRule(index, 'imagePath', String($event ?? ''))" />
+          <el-input-number :modelValue="rule.cooldownSeconds" :min="0" :max="86400" :step="5" @update:modelValue="setStickerCooldown(index, $event)" />
+          <el-button type="danger" text @click="removeStickerRule(index)">删除</el-button>
+        </div>
+      </el-form-item>
+      <el-form-item label="自动回表情规则">
+        <el-button :disabled="draft.stickerReplyRules.length >= 50" @click="addStickerRule">添加规则</el-button>
+      </el-form-item>
     </el-form>
   </section>
 </template>
@@ -113,7 +129,7 @@ import "element-plus/es/components/select/style/css";
 import "element-plus/es/components/tag/style/css";
 import "element-plus/es/components/radio/style/css";
 import "element-plus/es/components/switch/style/css";
-import type { QqOfficialConfig, QqOfficialConnectionStatus } from "./officialTypes";
+import type { QqOfficialConfig, QqOfficialConnectionStatus, StickerReplyRule } from "./officialTypes";
 
 type CatalogModelItem = {
   modelId: string;
@@ -146,9 +162,16 @@ const defaults: QqOfficialConfig = {
   proactiveGroupWhitelist: [],
   redactSecrets: true,
   readOnly: false,
+  stickerReplyRules: [],
 };
 
-const draft = computed(() => ({ ...defaults, ...props.modelValue }) as QqOfficialConfig);
+const draft = computed(() => {
+  const merged = { ...defaults, ...props.modelValue } as QqOfficialConfig;
+  return {
+    ...merged,
+    stickerReplyRules: Array.isArray(merged.stickerReplyRules) ? merged.stickerReplyRules : [],
+  };
+});
 const status = ref<QqOfficialConnectionStatus>();
 const busy = ref(false);
 const error = ref("");
@@ -250,6 +273,30 @@ function setProbability(field: "autoReplyProbability" | "proactiveReplyProbabili
   setField(field, num);
 }
 
+function setStickerRule(index: number, field: keyof StickerReplyRule, value: StickerReplyRule[keyof StickerReplyRule]) {
+  const rules = draft.value.stickerReplyRules.map((rule, ruleIndex) => ruleIndex === index ? { ...rule, [field]: value } : rule);
+  setField("stickerReplyRules", rules);
+}
+
+function setStickerCooldown(index: number, value: unknown) {
+  const seconds = typeof value === "number" && Number.isFinite(value)
+    ? Math.min(86400, Math.max(0, Math.round(value)))
+    : 30;
+  setStickerRule(index, "cooldownSeconds", seconds);
+}
+
+function addStickerRule() {
+  if (draft.value.stickerReplyRules.length >= 50) return;
+  setField("stickerReplyRules", [
+    ...draft.value.stickerReplyRules,
+    { enabled: true, groupId: "", senderId: "", imagePath: "", cooldownSeconds: 30 },
+  ]);
+}
+
+function removeStickerRule(index: number) {
+  setField("stickerReplyRules", draft.value.stickerReplyRules.filter((_, ruleIndex) => ruleIndex !== index));
+}
+
 function setWhitelist(values: unknown) {
   const list = Array.isArray(values)
     ? [...new Set(values.flatMap(item => String(item).split(/[\s,，;；]+/)).map(item => item.trim()).filter(Boolean))]
@@ -328,4 +375,6 @@ onBeforeUnmount(stopPolling);
 .errorText { margin: 0 0 8px; color: var(--el-color-danger, #f56c6c); }
 .modelSelect { width: 100%; }
 .modelHint { margin: 6px 0 0; font-size: 12px; line-height: 1.5; opacity: 0.75; }
+.stickerRule { display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 8px; width: 100%; }
+.stickerRule .stickerPathInput { grid-column: 1 / -1; }
 </style>

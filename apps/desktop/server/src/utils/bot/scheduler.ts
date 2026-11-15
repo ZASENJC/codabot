@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { stripThinkingChain, type BotSender } from "@coda/bot";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { isWithin, normalizeWorkspacePath, resolveWorkspacePath } from "@coda/server-kit/files";
 import { getActiveAgentSession } from "@/agent";
 import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
@@ -287,6 +288,69 @@ function registerQqOfficialInboundBridge() {
     if (!selected) throw new Error(`未找到可用的文本模型：${trimmed}`);
     if (!selected.streaming) throw new Error(`所选文本模型未开放流式生成：${trimmed}`);
     return selected.modelId;
+  };
+
+  const maxQqStickerBytes = 20 * 1024 * 1024;
+  (globalThis as Record<string, unknown>).__codaQqReadBotImage = async (input: {
+    pluginName: "qqOfficial";
+    imagePath: string;
+    signal?: AbortSignal;
+  }): Promise<Uint8Array> => {
+    const normalized = normalizeWorkspacePath(input.imagePath.trim());
+    if (!normalized) {
+      throw Object.assign(new Error("表情图路径不能为空"), { status: 400 });
+    }
+    const home = await botHome();
+    const { targetBot } = await resolveTargetQqBot(home, input.pluginName);
+    if (!targetBot) {
+      throw new Error("未找到可用的 Coda 会话目录");
+    }
+    const candidateRoots: { root: string; relPath: string }[] = [];
+    if (normalized.startsWith("shared/")) {
+      const sharedRoot = await realpath(join(home, "shared")).catch(() => null);
+      if (sharedRoot && isWithin(home, sharedRoot)) {
+        candidateRoots.push({ root: sharedRoot, relPath: normalized.slice("shared/".length) });
+      }
+    } else {
+      if (targetBot.workspace) {
+        const externalRoot = await realpath(targetBot.workspace).catch(() => null);
+        const externalInfo = externalRoot ? await stat(externalRoot).catch(() => null) : null;
+        if (externalRoot && externalInfo?.isDirectory()) {
+          candidateRoots.push({ root: externalRoot, relPath: normalized });
+        }
+      }
+      const storeRoot = await realpath(join(home, targetBot.storeId)).catch(() => null);
+      if (storeRoot && isWithin(home, storeRoot)) {
+        candidateRoots.push({ root: storeRoot, relPath: normalized });
+      }
+    }
+    let resolvedFilePath: string | undefined;
+    for (const candidate of candidateRoots) {
+      if (!candidate.relPath) continue;
+      try {
+        const { path } = await resolveWorkspacePath(candidate.root, candidate.relPath, false);
+        const info = await stat(path);
+        if (!info.isFile()) {
+          throw Object.assign(new Error("表情图路径不是文件"), { status: 400 });
+        }
+        if (info.size <= 0 || info.size > maxQqStickerBytes) {
+          throw Object.assign(new Error("表情图文件大小超出限制（最大 20MB）"), { status: 413 });
+        }
+        resolvedFilePath = path;
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+        throw error;
+      }
+    }
+    if (!resolvedFilePath) {
+      throw Object.assign(new Error(`未找到表情图文件：${normalized}`), { status: 404 });
+    }
+    const bytes = new Uint8Array(await readFile(resolvedFilePath, input.signal ? { signal: input.signal } : undefined));
+    if (!inspectImageBytes(bytes)) {
+      throw Object.assign(new Error("仅支持发送 PNG、JPEG、WebP 或 GIF 表情图片"), { status: 400 });
+    }
+    return bytes;
   };
 
   (globalThis as Record<string, unknown>).__codaQqIngestGroupImage = async (input: {

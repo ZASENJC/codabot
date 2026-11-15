@@ -22,6 +22,14 @@ const replyPolicySchema = z.object({
   proactiveGroupWhitelist: groupWhitelistSchema.default([]),
 });
 
+const stickerReplyRuleSchema = z.object({
+  enabled: z.boolean().default(true),
+  groupId: z.string().trim().max(128).default(""),
+  senderId: z.string().trim().max(128).default(""),
+  imagePath: z.string().trim().max(1024).default(""),
+  cooldownSeconds: z.number().int().min(0).max(86400).default(30),
+}).strict();
+
 const configSchema = z.object({
   authMode: z.enum(["qr", "credentials"]).default("qr"),
   appId: z.string().trim().max(128).default(""),
@@ -31,6 +39,7 @@ const configSchema = z.object({
   modelId: z.string().trim().max(256).default(""),
   redactSecrets: z.boolean().default(true),
   readOnly: z.boolean().default(false),
+  stickerReplyRules: z.array(stickerReplyRuleSchema).max(50).default([]),
 }).extend(replyPolicySchema.shape).strict();
 
 const readActions = [
