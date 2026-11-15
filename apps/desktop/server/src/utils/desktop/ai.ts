@@ -285,7 +285,7 @@ async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal, fresh
     ? []
     : (await desktopProviders.listEnabledCustomTextModels()).map(entry => entry.model);
   try {
-    const { session, modelIds, modelMetadata } = await desktopAccount.listGatewayModels(siteId, signal, fresh);
+    const { session, modelIds, modelMetadata, stale } = await desktopAccount.listGatewayModels(siteId, signal, fresh);
     // 账号模型：SSO 后台声明的档位与上下文优先；上游 NewAPI 不提供，没声明时查官方目录（最大输出直接以官方目录为准），再没有由目录默认值与客户端通用档位兜底。
     // 向量模型不能聊天，只在记忆检索的模型选择里出现（listDesktopEmbeddingModels）。
     // 站点分组条目按真实模型 ID 查官方目录。
@@ -315,10 +315,10 @@ async function desktopTextCatalog(siteId?: TenantId, signal?: AbortSignal, fresh
           maxOutputTokens: officialMaxOutputTokens(officialId) ?? model.maxOutputTokens,
         };
       });
-    return { session, models: [...gatewayModels, ...customModels] };
+    return { session, models: [...gatewayModels, ...customModels], stale: stale === true };
   } catch (error) {
     if (signal?.aborted) throw error;
-    return { gatewayError: error, models: customModels };
+    return { gatewayError: error, models: customModels, stale: false };
   }
 }
 
@@ -343,7 +343,7 @@ export async function listDesktopAiModelsForRoute(
   ]);
   const extra = { magpieDefaultModel: magpie.defaultModel, magpieGeneration: magpie.generation };
   if (!catalog.gatewayError) {
-    return { models: catalog.models, gatewayUnavailable: false, ...extra };
+    return { models: catalog.models, gatewayUnavailable: catalog.stale === true, ...extra };
   }
   const status = (catalog.gatewayError as { status?: number })?.status;
   if (status === 401) {
@@ -367,8 +367,11 @@ export async function listDesktopEmbeddingModels(signal?: AbortSignal) {
     : (await desktopProviders.listEnabledCustomEmbeddingModels())
         .map(({ modelId, label, providerLabel }) => ({ modelId, label, providerLabel }));
   try {
-    const { modelIds } = await desktopAccount.listGatewayModels(undefined, signal);
-    return { models: [...modelIds.filter(isEmbeddingModelId).map(modelId => ({ modelId, label: modelId, providerLabel: "账号模型" })), ...custom] };
+    const { modelIds, stale } = await desktopAccount.listGatewayModels(undefined, signal);
+    return {
+      models: [...modelIds.filter(isEmbeddingModelId).map(modelId => ({ modelId, label: modelId, providerLabel: "账号模型" })), ...custom],
+      ...(stale ? { gatewayError: "服务暂时不可用，请稍后再试" } : {}),
+    };
   } catch (error) {
     if (signal?.aborted) throw error;
     const status = (error as { status?: number })?.status;
