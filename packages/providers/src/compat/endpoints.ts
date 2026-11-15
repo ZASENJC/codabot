@@ -6,7 +6,7 @@ import type { reasoningLevelsSchema } from "./catalog";
 
 export type UpstreamCompatCatalogEntry =
   | { id: string; label: string; type: "text"; protocol: "openaiChatCompletions"; streaming: boolean; toolCalls: boolean; contextWindow?: number; maxOutputTokens: number; reasoningLevels?: z.infer<typeof reasoningLevelsSchema> }
-  | (Omit<CompatModelSpec, "modelId" | "mode"> & { id: string; label: string; modes?: CompatModelSpec["mode"] });
+  | (Omit<CompatModelSpec, "modelId" | "upstreamModelId" | "mode"> & { id: string; label: string; modes?: CompatModelSpec["mode"] });
 
 export const fixedCanonicalPorts = {
   video: { submit: "/v1/video/generations", status: "/v1/video/generations/:taskId", artifacts: "/v1/video/generations/:taskId/artifacts", cancel: "/v1/video/generations/:taskId/cancel" },

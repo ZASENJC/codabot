@@ -50,6 +50,9 @@ export const flow2apiAdapter: VideoChannelAdapter = {
     if (request.generateAudio !== undefined || request.watermark !== undefined || request.videos?.length || request.audios?.length) invalid("Flow 视频只接受提示词、时长、比例与参考图片");
     if (request.ratio !== undefined && request.ratio !== "16:9" && request.ratio !== "9:16") invalid("Flow 视频比例仅支持 16:9 或 9:16");
     if (request.prompt.trim().length > 16000) invalid("视频提示词不能超过 16000 个字符");
+    if ((referenceModels.has(request.model) || request.model === "omni-1.1-flash-aitreez") && (request.firstFrame || request.lastFrame)) {
+      invalid("该模型不区分首尾帧，请改用参考图");
+    }
     const images = (request.firstFrame ? 1 : 0) + (request.lastFrame ? 1 : 0) + (request.images?.length ?? 0);
     const allowed = referenceModels.has(request.model) ? images >= 1 && images <= 3 && duration === 8
       : request.model === "omni-1.1-flash-aitreez" ? images <= 3 && [4, 6, 8, 10].includes(duration)
@@ -82,8 +85,9 @@ export const flow2apiAdapter: VideoChannelAdapter = {
     const mixed = referenceModels.has(value.model) || value.model === "omni-1.1-flash-aitreez";
     return {
       model: value.model, prompt: value.prompt, duration,
-      mode: references.length ? mixed ? ["imageReference:3"] : references.length === 2 ? "startEndRequired" : "singleImage" : "text",
+      mode: references.length ? mixed ? [`imageReference:${references.length}`] : references.length === 2 ? "startEndRequired" : "singleImage" : "text",
       ...(mixed ? { images: references } : { firstFrame: references[0], lastFrame: references[1] }),
+      ...(value.aspect_ratio === undefined ? {} : { ratio: value.aspect_ratio }),
     };
   },
 };

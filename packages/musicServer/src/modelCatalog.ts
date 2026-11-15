@@ -56,6 +56,7 @@ function toMediaModel(model: MediaCatalogModel, meta?: SiteModelMetadata): Media
     providerLabel: formatProviderLabel(meta), modelId: model.id, label: model.label, type: model.type, protocol: model.protocol,
     ...(hasMediaModelPrice(meta?.pricing) ? { supportsPrice: true } : {}),
     ...attachSiteMetadata(meta),
+    ...(meta?.upstreamModelId ? { upstreamModelId: meta.upstreamModelId } : {}),
     ...(model.vendor ? { vendor: model.vendor } : {}),
     ...(model.endpointStyle ? { endpointStyle: model.endpointStyle } : {}),
     ...(model.type === "image" ? {

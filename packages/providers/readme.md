@@ -17,7 +17,7 @@
 - **目录与模型归一**（`src/compat/catalog.ts`、`src/compat/endpoints.ts`）：`modelCatalogEntrySchema` 严格校验文本、图片、视频、音频/音乐目录项；`resolveModelVendor` 与 `resolveUpstreamCompatModel` 归一模型家族与默认能力声明。
 - **地址与鉴权上下文**（`src/compat/endpoints.ts`）：定义内部固定通用端口 `fixedCanonicalPorts` 与上游端点注册表 `officialEndpointRegistry`。`resolveCompatBaseUrl` 支持在线站点模式（`mode: "site"`，按 `siteA` / `siteB` 或显式 `origin` 校验 HTTPS 根地址，本机调试允许 loopback HTTP）与桌面离线自定义供应商模式（`mode: "custom"`，注入 `baseUrl`、`apiKey`、`endpointStyle` 与 `vendor`）。
 - **多家族协议适配**（`src/compat/{imageAdapters,videoAdapters,audioAdapters}.ts`）：先按模型声明校验参数（`assertCompat*Request`），再在统一接口（`unified`）与厂商原生接口（`official`）之间转换 Seedance、海螺 Hailuo、Suno、MiniMax Music、Lyria、Seed Audio、OpenAI Speech 与 OpenAI Images（纯文生图走 `/v1/images/generations` JSON，带参考图或蒙版走 `/v1/images/edits` 二进制 `multipart/form-data`）请求，处理异步轮询、只查恢复（`recoverCompat*`）与产物提取。
-- **视频渠道专用适配**（`src/compat/videoChannels/{index,flow2api,botcf}.ts`）：`findVideoChannelAdapter` 与 `listVideoChannelAdapters` 按精确模型 ID 匹配 `flow2api`、`video-botcf01` 渠道规则，在网关预扣前拦截上游插件不支持的参数组合与静默忽略字段。新增或改名视频模型按 [`docs/videoChannelRegistration.md`](../../docs/videoChannelRegistration.md) 逐个登记。
+- **视频渠道专用适配**（`src/compat/videoChannels/{index,flow2api,botcf,video03}.ts`）：`findVideoChannelAdapter` 与 `listVideoChannelAdapters` 按精确模型 ID 匹配 `flow2api`、`video-botcf01`、`video-03` 渠道规则（带 `@<分组>` 的多分组条目经 `upstreamModelId` 或 Coda 分组后缀解析真实模型 ID 后匹配适配器，请求体 `model` 仍保留分组条目 ID 供网关计费路由；已匹配渠道适配器的模型由适配器校验比例参数，通用参考素材 `mode` 支持自动推断与按声明上限包容校验），在客户端与网关预扣前拦截上游插件不支持的参数组合与静默忽略字段。新增或改名视频模型按 [`docs/videoChannelRegistration.md`](../../docs/videoChannelRegistration.md) 逐个登记。
 
 ## 职责与边界
 
