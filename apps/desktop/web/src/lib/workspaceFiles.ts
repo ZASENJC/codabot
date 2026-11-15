@@ -205,8 +205,8 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     invalidateUrls(directory, path);
   }
 
-  async function mkdir(path: string) {
-    await client.post("/mkdir", { directory: getDirectory(), path });
+  async function mkdir(path: string, recursive = false) {
+    await client.post("/mkdir", { directory: getDirectory(), path, ...(recursive ? { recursive: true } : {}) });
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。

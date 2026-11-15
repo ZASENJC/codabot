@@ -149,11 +149,7 @@ async function loadText(fromDisk = false) {
     const value = fromDisk ? textSnapshot!.text : data.value.textSnapshot !== undefined ? data.value.textSnapshot : textSnapshot?.text ?? outputs.value.text.value;
     if (typeof value !== "string") throw new Error("文本内容无效");
     if (!data.value.textPath && !fromDisk) {
-      for (const directory of ["assets", `assets/${node.id}`]) {
-        await textFiles.mkdir(directory).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
-          if (error.response?.data?.data?.code !== "EEXIST") throw error;
-        });
-      }
+      await textFiles.mkdir(`assets/${node.id}`, true);
       await textFiles.write(textPath, value, true).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
         if (error.response?.data?.data?.code !== "EEXIST") throw error;
       });

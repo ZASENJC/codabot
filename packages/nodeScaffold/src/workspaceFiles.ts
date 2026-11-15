@@ -15,7 +15,7 @@ export interface WorkspaceFiles {
   writeJson(path: string, data: unknown, exclusive?: boolean): Promise<void>;
   rename(path: string, target: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
-  mkdir(path: string): Promise<void>;
+  mkdir(path: string, recursive?: boolean): Promise<void>;
 }
 
 function getNodeDirectory(nodeId: string) {
@@ -25,11 +25,7 @@ function getNodeDirectory(nodeId: string) {
 
 export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file: File) {
   const directory = getNodeDirectory(nodeId);
-  for (const path of ["assets", directory]) {
-    await files.mkdir(path).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
-      if (error.response?.data?.data?.code !== "EEXIST") throw error;
-    });
-  }
+  await files.mkdir(directory, true);
   const extension = file.name.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0].toLowerCase() ?? "";
   const path = `${directory}/${crypto.randomUUID()}${extension}`;
   await files.write(path, file, true);
