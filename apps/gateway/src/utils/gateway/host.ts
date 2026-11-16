@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
 import type { OidcAccessTokenClaims, OidcTokenAudience } from "@coda/identity/oidc";
+import type { PartnerSigner } from "@coda/identity/partnerSignature";
 import type { IdentitySession, SiteEntitlement, SiteId, TenantId } from "@coda/identity/types";
 import type { ModelPriceRecord, PriceSnapshot, PublicUsageView, RequestedMedia, SettleRequestInput, UsageRecord, UsageTelemetry } from "@coda/billing";
 
@@ -14,7 +15,8 @@ export interface GatewayDatabase {
 }
 
 export interface GatewaySites {
-  sites: readonly { id: SiteId; origin: string }[];
+  // partnerSigner：站点伙伴客户端，网关用它签名派发 `pts_` 会话的请求（见 siteAuth）。
+  sites: readonly { id: SiteId; origin: string; partnerSigner?: PartnerSigner }[];
 }
 
 export interface GatewayIdentity {

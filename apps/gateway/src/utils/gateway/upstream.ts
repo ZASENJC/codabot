@@ -9,10 +9,12 @@ import { upstreamUnavailable } from "./helpers";
 import { createUpstreamBreaker } from "./breaker";
 import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
+import { createSiteAuth } from "./siteAuth";
 
 // 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
   const { database, billing, globalDownloadOrigins } = ctx;
+  const siteRequestHeaders = createSiteAuth(ctx.sites);
   const breaker = createUpstreamBreaker();
 
   // 发送并按结果更新熔断状态；连接失败与超时计入失败，响应过大（502）不计入。
@@ -163,6 +165,18 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
 
     if (input.claims.tenant !== "coda") {
       const target = input.resolvedSiteTarget ?? await resolveSiteTarget(input.claims, input.modelId);
+      // 分组条目提交给站点时换回真实模型 ID，分组由下方分组头与按分组取得的令牌决定。
+      const body = target.upstreamModelId !== input.modelId && input.body && typeof input.body === "object" && !Array.isArray(input.body)
+        && (input.body as Record<string, unknown>).model === input.modelId
+        ? { ...(input.body as Record<string, unknown>), model: target.upstreamModelId }
+        : input.body;
+      const rawPayload = input.rawBody ? input.rawBody(target.upstreamModelId) : undefined;
+      // 请求体先定为字节：伙伴会话的签名覆盖这份字节，发送的也是同一个 Buffer（multipart 对已编码的整段字节签名）。
+      const bodyBuffer = rawPayload
+        ? Buffer.from(rawPayload.bytes.buffer, rawPayload.bytes.byteOffset, rawPayload.bytes.byteLength)
+        : body !== undefined ? Buffer.from(JSON.stringify(body)) : undefined;
+      // 在登记派发前确定鉴权头：缺少伙伴签名器时直接失败，不留下已登记但未发出的派发。
+      const authHeaders = siteRequestHeaders(target.origin, target.apiKey, input.method, input.path, bodyBuffer);
       if (input.usageId && input.mediaType) {
         const preTask: SealedGatewayTask = {
           channelId: null,
@@ -191,13 +205,6 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         ...(input.headersTimeoutMs !== undefined ? { headersTimeoutMs: input.headersTimeoutMs } : {}),
         ...(input.bodyIdleTimeoutMs !== undefined ? { bodyIdleTimeoutMs: input.bodyIdleTimeoutMs } : {}),
       });
-      // 分组条目提交给站点时换回真实模型 ID，分组由下方分组头与按分组取得的令牌决定。
-      const body = target.upstreamModelId !== input.modelId && input.body && typeof input.body === "object" && !Array.isArray(input.body)
-        && (input.body as Record<string, unknown>).model === input.modelId
-        ? { ...(input.body as Record<string, unknown>), model: target.upstreamModelId }
-        : input.body;
-      const rawPayload = input.rawBody ? input.rawBody(target.upstreamModelId) : undefined;
-      const rawPayloadBuffer = rawPayload ? Buffer.from(rawPayload.bytes.buffer, rawPayload.bytes.byteOffset, rawPayload.bytes.byteLength) : undefined;
       const startedAt = performance.now();
       const telemetry = buildDispatchTelemetry(input.path, body, target.origin, target);
       let response: Response;
@@ -206,7 +213,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         response = await safeFetch(`${target.origin}${input.path}`, {
           method: input.method,
           headers: {
-            Authorization: `Bearer ${target.apiKey}`,
+            ...authHeaders,
             Accept: "application/json, text/event-stream",
             ...idempotencyHeaders,
             ...(rawPayload ? { "Content-Type": rawPayload.contentType } : body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -217,7 +224,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
               "X-ToneAgent-Group": encodeURIComponent(target.modelMetadata.group),
             } : {}),
           },
-          ...(rawPayloadBuffer ? { body: rawPayloadBuffer } : body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(bodyBuffer ? { body: bodyBuffer } : {}),
           signal: AbortSignal.timeout(input.timeoutMs),
         });
       } catch (error) {

@@ -1,5 +1,5 @@
 import { createIdentityService } from "@coda/identity/service";
-import { isPartnerSession } from "@coda/identity/partnerSignature";
+import { partnerSessionPrefix } from "@coda/identity/partnerSignature";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
 import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
 import { getDirectMusicCapabilities, type MusicModelCapabilities } from "@coda/music";
@@ -493,11 +493,9 @@ export function createSessionAccess({
     session: IdentitySession & { tenant?: TenantId },
     input: { modelId: string; group?: string },
   ): Promise<string> {
-    // ACT: 伙伴会话（`pts_`）只能经 S2S 签名 + `X-Partner-Session` 使用，绝不能作为 Bearer 或 `sk-` 发给站点 `/v1`。
-    // 网关签名转发（设计文档阶段 4）落地前，此类会话的模型调用一律 503；落地后在此改为返回签名派发所需的凭据。
-    if (isPartnerSession(session.credentials.accessToken)) {
-      throw Object.assign(new Error("该账号站点的模型调用尚未开放"), { status: 503, code: "partner_relay_unavailable" });
-    }
+    // 伙伴会话（`pts_`）原样返回，由网关 siteAuth 按 S2S 签名 + `X-Partner-Session` 派发（不会作为 Bearer 发出）；
+    // 也不走按分组查找或创建 `sk-` 的令牌桥。
+    if (session.credentials.accessToken.startsWith(partnerSessionPrefix)) return session.credentials.accessToken;
     const tenant = session.tenant ?? resolveTenantByIssuer(session.profile.issuer);
     const entry = sites.sites.find(item => item.id === tenant);
     if (entry?.identityProvider.resolveGroupApiKey && session.credentials.siteUserId !== undefined) {

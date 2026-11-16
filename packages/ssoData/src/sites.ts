@@ -49,7 +49,8 @@ function readSiteLoginMode(siteId: SiteId, env: NodeJS.ProcessEnv): "password" |
   return value;
 }
 
-// 站点跳转登录只由 SSO 进程配置；网关不读取客户端密钥，仍按会话凭据实时核验站点身份与权益。
+// 站点 OIDC 跳转登录只由 SSO 进程配置，网关不读取 OIDC 客户端密钥。合作站点协议的伙伴客户端例外：网关须持有它，
+// 才能以 S2S 签名 + `pts_` 会话派发模型调用、读取权益与刷新会话（见 readSitePartnerConfig）。
 function readSiteFederation(siteId: SiteId, env: NodeJS.ProcessEnv) {
   const prefix = federationEnvPrefixes[siteId];
   const issuer = env[`${prefix}_ISSUER`]?.trim() ?? "";

@@ -5,10 +5,12 @@ import { assertHttpsOrLoopbackOrigin } from "@coda/server-kit/net";
 import { mapMusicArtifactKey, musicTaskUpstreamResultSchema, type SealedGatewayTask } from "./schemas";
 import type { GatewayContext } from "./context";
 import type { GatewayUpstream } from "./upstream";
+import { createSiteAuth } from "./siteAuth";
 
 // 任务查询：解封任务凭据、读取上游任务状态与产物并校验下载来源。
 export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, validateMediaUrlsInPayload }: GatewayUpstream) {
   const { database, sites, identity, billing } = ctx;
+  const siteRequestHeaders = createSiteAuth(sites);
 
   async function resolveTaskCredential(
     usage: Awaited<ReturnType<typeof billing.getUsageById>> & {},
@@ -142,12 +144,13 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
       : `${basePath}/${encodeURIComponent(meta.upstreamTaskId!)}/artifacts`;
     const safeFetch = createSafeOutboundFetch([originUrl.origin], 2 * 1024 * 1024, { timeoutMs });
     const effectiveSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+    const authHeaders = siteRequestHeaders(originUrl.origin, apiKey, "GET", upstreamPath);
     let response: Response;
     try {
       response = await safeFetch(`${originUrl.origin}${upstreamPath}`, {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          ...authHeaders,
           Accept: "application/json",
         },
         signal: effectiveSignal,
@@ -294,15 +297,17 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
         : `${basePath}/${encodeURIComponent(meta.upstreamTaskId)}${suffix}`;
     const safeFetch = createSafeOutboundFetch([originUrl.origin], 2 * 1024 * 1024, { timeoutMs });
     const method = isSeedAudioTask || suffix === "/cancel" ? "POST" : "GET";
-    const requestBody = isSeedAudioTask ? JSON.stringify({ taskICode: meta.upstreamTaskId }) : undefined;
+    // 请求体定为字节后再签名，发送同一个 Buffer。
+    const requestBody = isSeedAudioTask ? Buffer.from(JSON.stringify({ taskICode: meta.upstreamTaskId })) : undefined;
     const effectiveSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+    const authHeaders = siteRequestHeaders(originUrl.origin, apiKey, method, upstreamPath, requestBody);
 
     let response: Response;
     try {
       response = await safeFetch(`${originUrl.origin}${upstreamPath}`, {
         method,
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          ...authHeaders,
           Accept: "application/json",
           ...(requestBody !== undefined ? { "Content-Type": "application/json" } : {}),
         },

@@ -391,6 +391,7 @@ Android 首版只提供 Coda，与桌面共用本节账号存储、令牌机制�
 | `apps/sso/server` | `CODA_SSO_HOST` / `CODA_SSO_PORT` | 可选 | 监听地址与端口，默认 `0.0.0.0` / `3010` |
 | `apps/gateway` | `CODA_GATEWAY_HOST` / `CODA_GATEWAY_PORT` | 可选 | 网关监听地址与端口，默认 `0.0.0.0` / `3020`；其余变量与 SSO 共用：`CODA_SSO_SECRET`、`CODA_SSO_ORIGIN`、`CODA_SSO_TRUSTED_PROXIES`、站点 Origin/名称/模型声明与 `CODA_CLOUD_DOWNLOAD_ORIGINS` |
 | `apps/gateway` | `CODA_GATEWAY_DATABASE_URL` | 是 | 以 `codaGateway` 角色连接 SSO 数据库的连接串（§17.6）；不得复用 `CODA_SSO_DATABASE_URL`，超级用户、表所有者或能读取 SSO 私密列的角色会被拒绝启动 |
+| `apps/gateway` | `CODA_SITE_A_PARTNER_CLIENT_ID` / `CODA_SITE_A_PARTNER_CLIENT_SECRET`（siteB 同理） | 站点有 `pts_` 会话时必填 | 与 SSO 同一组伙伴客户端（compose 未单独配置时取 `*_MUSIC_*`）。网关以它对 `pts_` 会话的模型调用、任务查询、权益读取与会话刷新做 S2S 签名，签名覆盖实际发送的字节；未配置时这类请求返回 503，不会退回 Bearer |
 | `apps/gateway` | `CODA_GATEWAY_DATABASE_POOL_MAX` | 否 | 网关数据库连接池上限，默认 20，取值 2–200；须小于 PostgreSQL `max_connections` 减去 SSO 占用 |
 | `apps/sso/server` | `CODA_SSO_TRUSTED_PROXIES` | 经代理部署时必填 | 逗号分隔的可信代理 IP 或 CIDR，缺省不信任转发头，禁止 `true`、主机名及 `/0` |
 | `apps/sso/server` | `CODA_SSO_DATABASE_URL` | 是 | PostgreSQL 连接串 |
@@ -402,7 +403,7 @@ Android 首版只提供 Coda，与桌面共用本节账号存储、令牌机制�
 | `apps/sso/server` | `CODA_SITE_A_MUSIC_CLIENT_ID` / `CODA_SITE_A_MUSIC_CLIENT_SECRET` | 启用伙伴音乐时必填 | `siteA` 音乐伙伴 OAuth 凭据 |
 | `apps/sso/server` | `CODA_SITE_B_MUSIC_CLIENT_ID` / `CODA_SITE_B_MUSIC_CLIENT_SECRET` | 启用伙伴音乐时必填 | `siteB` 音乐伙伴 OAuth 凭据 |
 | `apps/sso/server` | `CODA_SITE_A_LOGIN_MODE` / `CODA_SITE_B_LOGIN_MODE` | 可选 | 站点登录方式：`password`（默认，SSO 代收站点账密）或 `partner`（跳转站点授权 `coda.models`，Coda 合作站点协议）；`partner` 需配置伙伴客户端，且不能与同站点 `*_OIDC_*` 同时配置 |
-| `apps/sso/server` | `CODA_SITE_A_PARTNER_CLIENT_ID` / `CODA_SITE_A_PARTNER_CLIENT_SECRET`（siteB 同理） | `LOGIN_MODE=partner` 时必填 | 站点伙伴客户端；未配置时回退同站点 `*_MUSIC_CLIENT_ID/SECRET`（站点只登记一个伙伴客户端）。配置后 `pts_` 会话凭据经 S2S 签名读取 `/api/partner/coda/v1/models/*`、刷新与退出，两种登录方式下都生效，切回 `password` 后已有伙伴会话仍可用到过期。网关尚未接入签名（阶段 4），在此之前不要在生产切到 `partner` |
+| `apps/sso/server` | `CODA_SITE_A_PARTNER_CLIENT_ID` / `CODA_SITE_A_PARTNER_CLIENT_SECRET`（siteB 同理） | `LOGIN_MODE=partner` 时必填 | 站点伙伴客户端；未配置时回退同站点 `*_MUSIC_CLIENT_ID/SECRET`（站点只登记一个伙伴客户端）。配置后 `pts_` 会话凭据经 S2S 签名读取 `/api/partner/coda/v1/models/*`、刷新与退出，两种登录方式下都生效，切回 `password` 后已有伙伴会话仍可用到过期。网关须同时配置同一组伙伴客户端（见下方 `apps/gateway` 行） |
 | `apps/sso/server` | `CODA_SITE_A_OIDC_*` / `CODA_SITE_B_OIDC_*`（`ISSUER`、`CLIENT_ID`、`CLIENT_SECRET`） | 启用跳转登录时三者必填 | 站点自有 OIDC 身份源的 issuer 与机密客户端凭据，见 §4.2；siteB 的 issuer 为 `https://sso.xpeach.codes/t/acme` |
 | `apps/sso/server` | `CODA_CLOUD_DOWNLOAD_ORIGINS` | 推荐 | 逗号分隔的额外可信媒体下载 HTTPS Origin 白名单 |
 | `apps/sso/server` | `CODA_TELEMETRY_ORIGIN` / `CODA_TELEMETRY_STATS_SECRET` | 启用「使用统计」时两者必填 | 匿名统计 Worker 的 HTTPS 根地址（如 `https://telemetry.codabot.app`）与读取汇总数据的共享密钥（32–256 位，同 Worker 的 `STATS_SECRET`）；都不配置时管理后台显示未配置，只配一个时启动失败 |
