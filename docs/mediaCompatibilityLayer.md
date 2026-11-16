@@ -42,7 +42,7 @@ Magpie 也能反过来把 Coda Bot 当作自己的 Agent（Magpie 插件 `@magpi
 | Seedance：火山方舟 `POST /api/v3/contents/generations/tasks`、`GET /api/v3/contents/generations/tasks/:taskId` | 由模型和文本/图片等 `content` 组成请求；读取任务 ID 与状态，成功后提取内容中的视频 URL。实际可用字段和内容类型按方舟版本确认。 |
 | Seedance：NewAPI `POST /volcengine/api/v3/contents/generations/tasks`、对应任务查询；统一视频 `POST /v1/videos` 或 `POST /v1/video/generations` | 按网关声明的协议映射模型、提示词、参考图、时长与分辨率；按网关提供的任务查询及产物端点获取 URL，不假设各部署路径一致。 |
 | 海螺 Hailuo：MiniMax `POST /v1/video_generation`、`GET /v1/query/video_generation`、`GET /v1/files/retrieve` | 将模型、提示词、首尾帧等映射到原生请求；按返回的任务标识查询，成功后以文件标识取回下载地址，再归一视频产物。 |
-| 海螺统一视频：`POST /v1/videos` 或 `POST /v1/video/generations` | 使用站点声明的请求字段、查询和产物接口；当前站点既有 `/v1/videos/:task_id` 和 `/v1/tasks/:task_id/artifacts` 协议见 [NewAPI 接入契约](./newApiIntegration.md#51-媒体能力声明)，不能假定所有网关一致。 |
+| 海螺统一视频：`POST /v1/videos` 或 `POST /v1/video/generations` | 使用站点声明的请求字段、查询和产物接口；当前站点既有 `/v1/videos/:task_id` 和 `/v1/tasks/:task_id/artifacts` 协议见 [NewAPI 接入契约](./newApiIntegration.md#51-站点模型能力声明数据库化与视频适配器边界)，不能假定所有网关一致。 |
 | Suno：`POST /suno/submit/music`、`POST /suno/submit/lyrics`、`POST /suno/submit/concat`、`GET /suno/fetch/:id` | 依操作映射模型、提示词、歌词、曲目引用或拼接输入；按任务 ID 查询，逐曲目提取音频、封面和歌词。此组为待核实的服务/网关协议路径，不宣称为 Suno 官方公开 API。 |
 | Suno 统一音乐：`POST /music/v1/tasks`、`GET /music/v1/tasks/:taskId`、`GET /music/v1/tasks/:taskId/artifacts` | 映射 `model`、操作、提示词及受支持选项；按 clip 关联音轨、封面、歌词，保留其他产物。伙伴专用来源能力不因路径存在而开放。 |
 | MiniMax Music：`POST /v1/music_generation`、`GET /v1/query/music_generation`、`POST /v1/music_upload` | 映射模型、提示词、歌词、输出格式与受支持的参考音频；按实际 API 版本选择同步结果或支持的任务查询。音频若为 Hex，严格校验并解码为字节；若为 URL，交宿主受控下载。查询与上传路径及字段须先核实，不能假定所有版本提供。 |
