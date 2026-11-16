@@ -155,7 +155,7 @@ export type SiteModelPricing = {
 export type OpenAiWireProtocol = "openai-completions" | "openai-responses";
 
 // NewAPI 系站点 `supported_endpoint_types` 的规范化端点词表（与 NewAPI constant.EndpointType 对齐，统一短横线小写）。
-// 阶段 0 只做只读解析与透传，网关路由仍只按 supportedProtocols 校验文本协议。
+// 网关按 `@coda/identity/endpoints` 的族规则校验请求端点（设计文档 §7.5）。
 export const endpointTypes = [
   "openai",
   "openai-response",

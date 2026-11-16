@@ -12,6 +12,7 @@
     "./partnerSignature": "./src/partnerSignature.ts",
     "./partnerSite": "./src/partnerSite.ts",
     "./billingExpr": "./src/billingExpr.ts",
+    "./endpoints": "./src/endpoints.ts",
     "./express": "./src/express.ts",
     "./client": "./src/client.ts",
     "./device": "./src/device.ts",
