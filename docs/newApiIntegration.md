@@ -155,7 +155,7 @@ type SiteEntitlement = {
 
 音频生成节点支持连接视频卡片并读取视频时长；视频配乐采用视觉理解与音乐生成两段式管线：先由 VLM（默认 Gemini 家族模型）理解视频，再由 Suno V6、MiniMax Music 或 Lyria 生成配乐。实际可用模型和参数受站点权益与模型能力限制；真实付费调用的验证范围见第 11 节。
 
-`GET /api/cloud/media/models` 对普通媒体返回声明能力与当前权益 `modelIds` 的交集；未显式覆盖站点目录时，已声明的 `seed-audio-1.0` 保留在媒体目录中，实际调用仍受上游权限约束；`text` 类型不进媒体目录。音乐使用精确登记的模型能力与当前权益匹配，不按名称模糊猜测；允许发现时无需伙伴配置。显式声明的音乐能力也须通过当前权益校验，来源上传和作品引用在登录凭证链路中暂不开放。接单固定 variant 和能力快照，派发前能力变更则拒绝；历史任务查询不依赖新目录。当站点 `/api/pricing` 与 `/api/user/self/groups` 可用时，权益映射会同步提取模型分类、可用分组和价格倍率，供模型选择器展示；站点提供 `coda_usable_groups` 时按该列表过滤，上游未提供时回退为 `"站点模型"`。同一模型属于多个可计价分组时，每个分组各列一条模型（主分组沿用原 ID，其余为 `<模型 ID>@<分组>`），选哪条就走哪个分组，规则见 `cloudSso.md`「站点分组条目」。
+`GET /api/cloud/media/models` 对普通媒体返回声明能力与当前权益 `modelIds` 的交集；未显式覆盖站点目录时，已声明的 `seed-audio-1.0` 保留在媒体目录中，实际调用仍受上游权限约束；`text` 类型不进媒体目录。音乐使用精确登记的模型能力与当前权益匹配，不按名称模糊猜测；允许发现时无需伙伴配置。显式声明的音乐能力也须通过当前权益校验，来源上传和作品引用在登录凭证链路中暂不开放。接单固定 variant 和能力快照，派发前能力变更则拒绝；历史任务查询不依赖新目录。当站点 `/api/pricing` 与 `/api/user/self/groups` 可用时，权益映射会同步提取模型分类、可用分组和价格倍率，供模型选择器展示；站点提供 `coda_usable_groups` 时按该列表过滤，上游未提供时回退为 `"站点模型"`。模型的 `supported_endpoint_types` 规范化为 `supportedEndpoints`（统一短横线小写，`openai_responses`、`chat` 等别名归并，未知值丢弃，按 19 种端点词表排序），`supportedProtocols` 由其中的 `openai`、`openai-response` 派生，取值与改造前一致。模型的 `supported_endpoint_types` 规范化为 `supportedEndpoints`（统一短横线小写，`openai_responses`、`chat` 等别名归并，未知值丢弃，按 19 种端点词表排序），`supportedProtocols` 由其中的 `openai`、`openai-response` 派生，取值与改造前一致。同一模型属于多个可计价分组时，每个分组各列一条模型（主分组沿用原 ID，其余为 `<模型 ID>@<分组>`），选哪条就走哪个分组，规则见 `cloudSso.md`「站点分组条目」。
 
 ### 5.2 登录鉴权直连模型
 

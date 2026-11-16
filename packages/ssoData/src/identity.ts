@@ -6,7 +6,6 @@ import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import type {
   IdentityProfile,
   IdentitySession,
-  OpenAiWireProtocol,
   SiteEntitlement,
   SiteModelMetadata,
   SiteModelPricing,
@@ -15,6 +14,7 @@ import type {
 import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaGroupRatio, scaleExactDecimalRate } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
+import { resolveGroupEndpointDeclaration } from "./endpointDeclaration";
 import { createSiteGroups, hideSiteGroups } from "./siteGroups";
 
 // 工作台展示价：与 AITREEZ 一致的 积分/百万 Token（= 美元价 × 积分换算比例），未乘分组倍率；实际扣费同样以计费表达式为准。
@@ -259,7 +259,9 @@ export function createSessionAccess({
                  bg."credentialRevision"::text AS "credentialRevision",
                  bg."bindingRevision"::text AS "bindingRevision",
                  bg."syncStatus" AS "groupSyncStatus",
-                 cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt"
+                 cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt",
+                 cc."catalog"->'modelMetadata'->mp."modelId"->'supportedProtocols' AS "groupSupportedProtocols",
+                 cc."catalog"->'modelMetadata'->mp."modelId"->'supportedEndpoints' AS "groupSupportedEndpoints"
           FROM "modelPrices" mp
           JOIN "pricingSyncState" ps ON ps."id" = 1
           JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -322,6 +324,8 @@ export function createSessionAccess({
           catalogRevision: string;
           catalogSyncStatus: string;
           lastSuccessAt: Date | null;
+          groupSupportedProtocols: unknown;
+          groupSupportedEndpoints: unknown;
         }[]>,
         database.sql`SELECT "status" FROM "users" WHERE "id" = ${session.userId}::uuid` as Promise<{ status: string }[]>,
       ]);
@@ -387,9 +391,10 @@ export function createSessionAccess({
       const modelMetadata: Record<string, SiteModelMetadata> = Object.fromEntries(routableRows.map(row => {
         const entryId = entryIdOf(row);
         const { specPricing: _specPricing, supportedProtocols: rawProtocols, preferredProtocol: rawPreferred, ...publicSpecs } = row.specs;
-        const supportedProtocols = row.mediaType === "text" && Array.isArray(rawProtocols)
-          ? (["openai-completions", "openai-responses"] as const).filter((item): item is OpenAiWireProtocol => rawProtocols.includes(item))
-          : [];
+        // 端点声明优先取条目所属分组来源渠道的目录，缺失时回落到定价来源（§8.4）；文本协议只对文本模型生效。
+        const declaration = resolveGroupEndpointDeclaration(row.groupSupportedProtocols, row.groupSupportedEndpoints, rawProtocols);
+        const supportedProtocols = row.mediaType === "text" ? declaration.supportedProtocols : [];
+        const { supportedEndpoints } = declaration;
         const preferredProtocol = row.mediaType === "text" && (rawPreferred === "openai-completions" || rawPreferred === "openai-responses")
           ? rawPreferred
           : undefined;
@@ -417,6 +422,7 @@ export function createSessionAccess({
           groups: [row.billingGroupLabel],
           ...(entryId !== row.modelId ? { upstreamModelId: row.modelId } : {}),
           ...(supportedProtocols.length ? { supportedProtocols } : {}),
+          ...(supportedEndpoints.length ? { supportedEndpoints } : {}),
           ...(preferredProtocol ? { preferredProtocol } : {}),
           pricing: codaPricing({ ...row, billingGroupRatio: discounted?.ratio ?? null, originalGroupRatio: discounted?.originalGroupRatio }),
           modelSpec: {

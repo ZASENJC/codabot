@@ -8,6 +8,7 @@ import {
 } from "@coda/billing";
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import type { SsoDatabase } from "./database";
+import { resolveGroupEndpointDeclaration } from "./endpointDeclaration";
 
 // 计费规则与记录类型由 @coda/billing 提供；本文件只负责数据库账本，SSO 与网关进程共用。
 
@@ -476,7 +477,9 @@ export function createSsoBilling(database: SsoDatabase) {
                bg."syncStatus" AS "groupSyncStatus",
                true AS "isMember",
                c."baseUrl", c."downloadOrigins", c."enabled" AS "channelEnabled",
-               cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt"
+               cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt",
+               cc."catalog"->'modelMetadata'->mp."modelId"->'supportedProtocols' AS "groupSupportedProtocols",
+               cc."catalog"->'modelMetadata'->mp."modelId"->'supportedEndpoints' AS "groupSupportedEndpoints"
         FROM "modelPrices" mp
         JOIN "pricingSyncState" ps ON ps."id" = 1
         JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -496,6 +499,8 @@ export function createSsoBilling(database: SsoDatabase) {
         priceCatalogRevision: string | null;
         priceCatalogSyncStatus: string | null;
         priceCatalogLastSuccessAt: Date | null;
+        groupSupportedProtocols: unknown;
+        groupSupportedEndpoints: unknown;
       })[]>
     );
     const row = rows[0];
@@ -514,7 +519,19 @@ export function createSsoBilling(database: SsoDatabase) {
       },
       row,
     );
-    return resolved.ok ? resolved.record : undefined;
+    if (!resolved.ok) return undefined;
+    // 目录声明列只用于下方协议合成，不随价格记录返回。
+    const { groupSupportedProtocols: _groupProtocols, groupSupportedEndpoints: _groupEndpoints, ...record } =
+      resolved.record as ModelPriceRecord & Pick<typeof row, "groupSupportedProtocols" | "groupSupportedEndpoints">;
+    if (record.mediaType !== "text") return record;
+    // 文本协议校验与 SSO 展示同源：优先取所选分组来源渠道的目录声明，缺失时保留定价来源写入 specs 的声明（§8.4）。
+    const { supportedProtocols } = resolveGroupEndpointDeclaration(
+      row.groupSupportedProtocols,
+      row.groupSupportedEndpoints,
+      record.specs?.supportedProtocols,
+    );
+    const { supportedProtocols: _previous, ...restSpecs } = record.specs ?? {};
+    return { ...record, specs: supportedProtocols.length ? { ...restSpecs, supportedProtocols } : restSpecs };
   }
 
   // 与预扣共用用户行锁。永久占用被拒请求的 ID，避免出具未扣费证据后同 ID 又并发提交成功。
