@@ -10,6 +10,7 @@ import { createAccessTokenVerifier } from "@coda/sso-data/accessToken";
 import { createSsoBilling } from "@coda/sso-data/billing";
 import buildRoute from "./core";
 import { createGateway, type Gateway } from "./utils/gateway";
+import { errorFormatFor, type ErrorFormat } from "./utils/gateway/protocols/registry";
 
 // 网关独立进程：以最小权限角色连接 SSO 已初始化的 PostgreSQL，令牌、会话与积分账本都逐请求实时查库，不经 SSO 进程转发。
 export async function createApp(env = process.env) {
@@ -135,6 +136,15 @@ function withRequestSlots(gateway: Gateway): Gateway {
     ...gateway,
     handleChatCompletions: wrap(gateway.handleChatCompletions),
     handleResponses: wrap(gateway.handleResponses),
+    handleMessages: wrap(gateway.handleMessages),
+    handleCountTokens: wrap(gateway.handleCountTokens),
+    handleGeminiModelAction: wrap(gateway.handleGeminiModelAction),
+    handleCompletions: wrap(gateway.handleCompletions),
+    handleResponsesCompact: wrap(gateway.handleResponsesCompact),
+    handleRerank: wrap(gateway.handleRerank),
+    handleModerations: wrap(gateway.handleModerations),
+    handleAudioTranscriptions: wrap(gateway.handleAudioTranscriptions),
+    handleAudioTranslations: wrap(gateway.handleAudioTranslations),
     handleEmbeddings: wrap(gateway.handleEmbeddings),
     handleImageGenerations: wrap(gateway.handleImageGenerations),
     handleImageEdits: wrap(gateway.handleImageEdits),
@@ -177,7 +187,46 @@ function parsePoolMax(raw: string | undefined): number {
   return value;
 }
 
-// /v1 错误按 OpenAI 兼容格式返回。
+// 错误按客户端协议返回（设计文档 §7.3）：OpenAI 默认；Anthropic 与 Gemini 入口用各自格式，code 与 no_charge 放在扩展字段，并保留 X-Coda-No-Charge 头。
+const anthropicErrorTypes: Record<number, string> = {
+  400: "invalid_request_error", 401: "authentication_error", 402: "billing_error", 403: "permission_error",
+  404: "not_found_error", 413: "request_too_large", 429: "rate_limit_error",
+};
+const geminiErrorStatuses: Record<number, string> = {
+  400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 402: "FAILED_PRECONDITION", 403: "PERMISSION_DENIED",
+  404: "NOT_FOUND", 409: "ABORTED", 413: "INVALID_ARGUMENT", 429: "RESOURCE_EXHAUSTED", 503: "UNAVAILABLE",
+};
+
+function errorBody(format: ErrorFormat, status: number, code: string, message: string, noCharge: boolean) {
+  if (format === "anthropic") {
+    const type = anthropicErrorTypes[status] ?? (status === 503 ? "overloaded_error" : status >= 500 ? "api_error" : "invalid_request_error");
+    return { type: "error", error: { type, message, code, ...(noCharge ? { no_charge: true } : {}) } };
+  }
+  if (format === "gemini") {
+    return {
+      error: {
+        code: status,
+        message,
+        status: geminiErrorStatuses[status] ?? (status >= 500 ? "INTERNAL" : "FAILED_PRECONDITION"),
+        details: [{
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: code,
+          domain: "codabot.app",
+          ...(noCharge ? { metadata: { no_charge: "true" } } : {}),
+        }],
+      },
+    };
+  }
+  return {
+    error: {
+      type: status >= 500 ? "server_error" : "invalid_request_error",
+      code,
+      message,
+      ...(noCharge ? { no_charge: true } : {}),
+    },
+  };
+}
+
 function handleGatewayError(cause: unknown, req: Request, res: Response): void {
   const status = (cause as { status?: number })?.status ?? 500;
   const rawCode = (cause as { code?: unknown })?.code;
@@ -190,12 +239,5 @@ function handleGatewayError(cause: unknown, req: Request, res: Response): void {
     ...(res.locals.gatewayRequestId ? { requestId: res.locals.gatewayRequestId } : {}),
   });
   if (noCharge) res.set("X-Coda-No-Charge", "true");
-  res.status(status).json({
-    error: {
-      type: status >= 500 ? "server_error" : "invalid_request_error",
-      code,
-      message,
-      ...(noCharge ? { no_charge: true } : {}),
-    },
-  });
+  res.status(status).json(errorBody(errorFormatFor(req), status, code, message, noCharge));
 }

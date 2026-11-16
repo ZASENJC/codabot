@@ -15,6 +15,7 @@ import { computeRequestHash, normalizeRequestId, parseBodyOrThrow, readUpstreamR
 import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 import type { GatewayUpstream } from "./upstream";
+import { badMultipartRequest, extractMultipartBoundary, readMultipartRequestBuffer, splitMultipart } from "./multipart";
 
 type ValidatedEditImage = {
   bytes: Uint8Array;
@@ -30,61 +31,7 @@ const editExtByMime: Record<string, { contentType: "image/png" | "image/jpeg" | 
 };
 
 function badImageRequest(message: string, status = 400, code = "invalid_request"): never {
-  throw Object.assign(new Error(message), { status, code, noCharge: true, upstreamNotAccepted: true });
-}
-
-function extractMultipartBoundary(contentTypeHeader: string | undefined): string {
-  if (!contentTypeHeader || !/^multipart\/form-data\s*;/i.test(contentTypeHeader)) {
-    badImageRequest("图片编辑请求必须使用 multipart/form-data 格式");
-  }
-  const match = /(?:^|;)\s*boundary=(?:"([^"\r\n]{1,200})"|([^;\s\r\n]{1,200}))/i.exec(contentTypeHeader);
-  const boundary = (match?.[1] ?? match?.[2] ?? "").trim();
-  if (!boundary) badImageRequest("缺少有效的 multipart boundary 参数");
-  return boundary;
-}
-
-async function readMultipartRequestBuffer(req: Request, maxBytes: number): Promise<Buffer> {
-  const declaredLength = Number(req.headers["content-length"]);
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    badImageRequest("上传的参考图片总大小超出上限", 413, "payload_too_large");
-  }
-  if (Buffer.isBuffer(req.body)) {
-    if (req.body.byteLength > maxBytes) badImageRequest("上传的参考图片总大小超出上限", 413, "payload_too_large");
-    return req.body;
-  }
-  const chunks: Buffer[] = [];
-  let total = 0;
-  try {
-    for await (const chunk of req) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-      total += buf.byteLength;
-      if (total > maxBytes) {
-        badImageRequest("上传的参考图片总大小超出上限", 413, "payload_too_large");
-      }
-      chunks.push(buf);
-    }
-  } catch (error) {
-    if ((error as { status?: number })?.status) throw error;
-    badImageRequest("读取图片编辑请求体失败");
-  }
-  if (req.aborted || !req.complete) {
-    badImageRequest("图片编辑请求上传中断");
-  }
-  if (!total) badImageRequest("图片编辑请求体为空");
-  return Buffer.concat(chunks, total);
-}
-
-function parseDispositionHeader(headerText: string): { name: string; isFile: boolean } {
-  const lines = headerText.split("\r\n");
-  const dispositionLine = lines.find(line => /^content-disposition\s*:/i.test(line));
-  if (!dispositionLine) badImageRequest("multipart 分段缺少 Content-Disposition");
-  const value = dispositionLine.slice(dispositionLine.indexOf(":") + 1).trim();
-  if (!/^form-data(?:\s*;|$)/i.test(value)) badImageRequest("multipart Content-Disposition 必须为 form-data");
-  const nameMatch = /(?:^|;)\s*name=(?:"([^"\r\n]+)"|([^;\s\r\n]+))/i.exec(value);
-  const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? "").trim();
-  if (!name) badImageRequest("multipart 分段缺少字段名");
-  const isFile = /(?:^|;)\s*filename\*?=/i.test(value);
-  return { name, isFile };
+  return badMultipartRequest(message, status, code);
 }
 
 function parseImageEditMultipart(raw: Buffer, boundary: string): {
@@ -92,66 +39,25 @@ function parseImageEditMultipart(raw: Buffer, boundary: string): {
   images: ValidatedEditImage[];
   mask?: ValidatedEditImage;
 } {
-  const dashBoundary = Buffer.from(`--${boundary}`, "utf8");
-  const crlfDashBoundary = Buffer.from(`\r\n--${boundary}`, "utf8");
-  const headerSep = Buffer.from("\r\n\r\n", "utf8");
-
-  let pos = raw.indexOf(dashBoundary);
-  if (pos < 0 || (pos > 0 && (pos < 2 || raw[pos - 2] !== 13 || raw[pos - 1] !== 10))) {
-    badImageRequest("multipart 请求体边界无效");
-  }
-  pos += dashBoundary.length;
-
   const fields: Record<string, string> = {};
   const rawImages: Buffer[] = [];
   const rawMasks: Buffer[] = [];
-  let partCount = 0;
-  let terminated = false;
-
-  while (pos < raw.byteLength) {
-    if (raw[pos] === 45 && raw[pos + 1] === 45) {
-      const after = pos + 2;
-      if (after === raw.byteLength || (raw[after] === 13 && raw[after + 1] === 10)) {
-        terminated = true;
-        break;
-      }
-    }
-    if (raw[pos] !== 13 || raw[pos + 1] !== 10) {
-      badImageRequest("multipart 分段边界格式无效");
-    }
-    pos += 2;
-    partCount += 1;
-    if (partCount > 32) badImageRequest("multipart 分段数量超出上限");
-
-    const headerEnd = raw.indexOf(headerSep, pos);
-    if (headerEnd < 0 || headerEnd - pos > 8192) {
-      badImageRequest("multipart 分段头部无效或过长");
-    }
-    const disposition = parseDispositionHeader(raw.subarray(pos, headerEnd).toString("utf8"));
-    const contentStart = headerEnd + 4;
-    const nextBoundary = raw.indexOf(crlfDashBoundary, contentStart);
-    if (nextBoundary < 0) {
-      badImageRequest("图片编辑请求体不完整");
-    }
-    const content = raw.subarray(contentStart, nextBoundary);
-    pos = nextBoundary + 2 + dashBoundary.length;
-
-    if (disposition.isFile) {
-      if (disposition.name === "image" || disposition.name === "image[]") {
-        rawImages.push(content);
-      } else if (disposition.name === "mask") {
-        rawMasks.push(content);
+  for (const part of splitMultipart(raw, boundary)) {
+    if (part.isFile) {
+      if (part.name === "image" || part.name === "image[]") {
+        rawImages.push(part.content);
+      } else if (part.name === "mask") {
+        rawMasks.push(part.content);
       } else {
-        badImageRequest(`不支持的图片文件字段 ${disposition.name}`);
+        badImageRequest(`不支持的图片文件字段 ${part.name}`);
       }
     } else {
-      if (content.byteLength > 131072) badImageRequest(`字段 ${disposition.name} 长度超出上限`);
-      if (Object.hasOwn(fields, disposition.name)) badImageRequest(`重复的图片编辑参数 ${disposition.name}`);
-      fields[disposition.name] = content.toString("utf8");
+      if (part.content.byteLength > 131072) badImageRequest(`字段 ${part.name} 长度超出上限`);
+      if (Object.hasOwn(fields, part.name)) badImageRequest(`重复的图片编辑参数 ${part.name}`);
+      fields[part.name] = part.content.toString("utf8");
     }
   }
 
-  if (!terminated) badImageRequest("图片编辑请求体缺少结束边界");
   if (rawImages.length < 1) badImageRequest("缺少参考图片文件");
   if (rawImages.length > maxImageEditFiles) badImageRequest(`参考图片数量不能超过 ${maxImageEditFiles} 张`);
   if (rawMasks.length > 1) badImageRequest("仅支持上传单张蒙版图片");
@@ -219,6 +125,7 @@ export function createImage(ctx: GatewayContext, { authenticateRequest, validate
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: requestPath === "/v1/images/edits" ? "image-edit" : "image-generation",
         path: requestPath,
         method: "POST",
         ...(input.body !== undefined ? { body: input.body } : {}),

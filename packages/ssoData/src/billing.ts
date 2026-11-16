@@ -478,8 +478,8 @@ export function createSsoBilling(database: SsoDatabase) {
                true AS "isMember",
                c."baseUrl", c."downloadOrigins", c."enabled" AS "channelEnabled",
                cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt",
-               cc."catalog"->'modelMetadata'->mp."modelId"->'supportedProtocols' AS "groupSupportedProtocols",
-               cc."catalog"->'modelMetadata'->mp."modelId"->'supportedEndpoints' AS "groupSupportedEndpoints"
+               cme."supportedProtocols" AS "groupSupportedProtocols",
+               cme."supportedEndpoints" AS "groupSupportedEndpoints"
         FROM "modelPrices" mp
         JOIN "pricingSyncState" ps ON ps."id" = 1
         JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -489,6 +489,7 @@ export function createSsoBilling(database: SsoDatabase) {
         JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
         JOIN "channels" c ON c."id" = bg."sourceChannelId"
         JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+        LEFT JOIN "channelModelEndpoints" cme ON cme."channelId" = c."id" AND cme."modelId" = mp."modelId"
         WHERE mp."modelId" = ${modelId}
           AND mp."pricingSourceChannelId" = ps."sourceChannelId"
           AND mp."pricingSyncedAt" IS NOT NULL
@@ -525,13 +526,20 @@ export function createSsoBilling(database: SsoDatabase) {
       resolved.record as ModelPriceRecord & Pick<typeof row, "groupSupportedProtocols" | "groupSupportedEndpoints">;
     if (record.mediaType !== "text") return record;
     // 文本协议校验与 SSO 展示同源：优先取所选分组来源渠道的目录声明，缺失时保留定价来源写入 specs 的声明（§8.4）。
-    const { supportedProtocols } = resolveGroupEndpointDeclaration(
+    const { supportedProtocols, supportedEndpoints } = resolveGroupEndpointDeclaration(
       row.groupSupportedProtocols,
       row.groupSupportedEndpoints,
       record.specs?.supportedProtocols,
     );
-    const { supportedProtocols: _previous, ...restSpecs } = record.specs ?? {};
-    return { ...record, specs: supportedProtocols.length ? { ...restSpecs, supportedProtocols } : restSpecs };
+    const { supportedProtocols: _previous, supportedEndpoints: _previousEndpoints, ...restSpecs } = record.specs ?? {};
+    return {
+      ...record,
+      specs: {
+        ...restSpecs,
+        ...(supportedProtocols.length ? { supportedProtocols } : {}),
+        ...(supportedEndpoints.length ? { supportedEndpoints } : {}),
+      },
+    };
   }
 
   // 与预扣共用用户行锁。永久占用被拒请求的 ID，避免出具未扣费证据后同 ID 又并发提交成功。

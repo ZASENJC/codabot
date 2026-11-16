@@ -12,6 +12,10 @@ import { createAudio } from "./audio";
 import { createMusic } from "./music";
 import { createRequests } from "./requests";
 import { createReconcile } from "./reconcile";
+import { createRelay } from "./protocols/relay";
+import { createAnthropic } from "./protocols/anthropic";
+import { createGemini } from "./protocols/gemini";
+import { createOpenAiExtra } from "./protocols/openaiExtra";
 
 export type { ChannelRecord } from "./schemas";
 
@@ -34,6 +38,11 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
   const { handleAudioSpeech, handleSeedAudioCreate, handleSeedAudioStatus } = createAudio(ctx, { ...auth, ...upstream, ...asyncMedia });
   const { submitMusicTask, getMusicRequestStatus } = createMusic(ctx, { ...auth, ...upstream, ...taskQuery });
   const { getRequest, getDownloadPolicy } = createRequests(ctx, auth);
+  // 设计文档 §7.2 新增协议入口：共用同一套预扣、派发与结算（protocols/relay）。
+  const relay = createRelay(ctx, { ...auth, ...upstream });
+  const anthropic = createAnthropic({ ...auth, ...upstream }, relay);
+  const gemini = createGemini({ ...auth, ...upstream }, relay);
+  const openAiExtra = createOpenAiExtra(ctx, auth, relay);
   const { reconcile, stop } = createReconcile(ctx, taskQuery);
 
   return {
@@ -41,6 +50,10 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
     listModels: auth.listModels,
     handleChatCompletions,
     handleResponses,
+    handleMessages: anthropic.handleMessages,
+    handleCountTokens: anthropic.handleCountTokens,
+    handleGeminiModelAction: gemini.handleModelAction,
+    ...openAiExtra,
     handleEmbeddings,
     handleImageGenerations,
     handleImageEdits,

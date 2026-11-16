@@ -47,6 +47,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: "audio-speech",
         path: "/v1/audio/speech",
         method: "POST",
         body: upstreamBody,
@@ -253,6 +254,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: "audio-speech",
         path: "/v1/tts/create",
         method: "POST",
         body: upstreamBody,

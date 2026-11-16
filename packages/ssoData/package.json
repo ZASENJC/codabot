@@ -9,7 +9,8 @@
     "./identity": "./src/identity.ts",
     "./siteGroups": "./src/siteGroups.ts",
     "./accessToken": "./src/accessToken.ts",
-    "./billing": "./src/billing.ts"
+    "./billing": "./src/billing.ts",
+    "./endpointDeclaration": "./src/endpointDeclaration.ts"
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {

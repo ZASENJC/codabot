@@ -128,6 +128,7 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: "music",
         path: "/music/v1/tasks",
         method: "POST",
         body: upstreamBody,

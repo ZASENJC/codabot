@@ -132,6 +132,7 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: upstreamSubmitPath === "/v1/videos" ? "openai-video" : mediaType === "video" ? "video-generation" : "audio-generation",
         path: upstreamSubmitPath,
         method: "POST",
         body: upstreamBody,

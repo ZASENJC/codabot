@@ -10,6 +10,10 @@ import { createUpstreamBreaker } from "./breaker";
 import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 import { createSiteAuth } from "./siteAuth";
+import type { EndpointType } from "@coda/identity/types";
+import { declaredEndpointsOf } from "@coda/identity/endpoints";
+import { resolveGroupEndpointDeclaration } from "@coda/sso-data/endpointDeclaration";
+import { assertEndpointSupported } from "./protocols/registry";
 
 // 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
@@ -106,7 +110,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     const sitePricing = siteTarget?.modelMetadata?.pricing;
     return {
       requestPath: path,
-      stream: bodyObj?.stream === true,
+      // Gemini 流式由查询串 alt=sse 表示，请求体里没有 stream 字段。
+      stream: bodyObj?.stream === true || /[?&]alt=sse(?:&|$)/.test(path),
       ...(rawEffort ? { reasoningEffort: rawEffort } : {}),
       upstreamOrigin,
       ...(siteTarget?.upstreamModelId ? { upstreamModelId: siteTarget.upstreamModelId } : {}),
@@ -134,9 +139,15 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
   async function dispatchUpstream(input: {
     claims: OidcAccessTokenClaims;
     modelId: string;
+    // 本次请求的端点类型：派发前按条目端点声明校验（设计文档 §7.5），不支持时 400 且不计费。
+    endpoint: EndpointType;
     path: string;
+    // 模型在路径里的协议（Gemini）：按真实模型 ID 生成上游路径，覆盖 path。
+    pathFor?: (upstreamModelId: string) => string;
     method: "GET" | "POST" | "DELETE";
     body?: unknown;
+    // 协议必需的附加请求头（如 anthropic-version），由调用方先行校验。
+    extraHeaders?: Record<string, string>;
     rawBody?: (upstreamModelId: string) => { bytes: Uint8Array; contentType: string };
     timeoutMs: number;
     headersTimeoutMs?: number;
@@ -165,6 +176,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
 
     if (input.claims.tenant !== "coda") {
       const target = input.resolvedSiteTarget ?? await resolveSiteTarget(input.claims, input.modelId);
+      assertEndpointSupported(declaredEndpointsOf(target.modelMetadata), input.endpoint);
+      const path = input.pathFor ? input.pathFor(target.upstreamModelId) : input.path;
       // 分组条目提交给站点时换回真实模型 ID，分组由下方分组头与按分组取得的令牌决定。
       const body = target.upstreamModelId !== input.modelId && input.body && typeof input.body === "object" && !Array.isArray(input.body)
         && (input.body as Record<string, unknown>).model === input.modelId
@@ -176,12 +189,12 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         ? Buffer.from(rawPayload.bytes.buffer, rawPayload.bytes.byteOffset, rawPayload.bytes.byteLength)
         : body !== undefined ? Buffer.from(JSON.stringify(body)) : undefined;
       // 在登记派发前确定鉴权头：缺少伙伴签名器时直接失败，不留下已登记但未发出的派发。
-      const authHeaders = siteRequestHeaders(target.origin, target.apiKey, input.method, input.path, bodyBuffer);
+      const authHeaders = siteRequestHeaders(target.origin, target.apiKey, input.method, path, bodyBuffer);
       if (input.usageId && input.mediaType) {
         const preTask: SealedGatewayTask = {
           channelId: null,
           upstreamOrigin: target.origin,
-          upstreamSubmitPath: input.path,
+          upstreamSubmitPath: path,
           tenant: input.claims.tenant,
           modelId: input.modelId,
           mediaType: input.mediaType,
@@ -206,13 +219,14 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         ...(input.bodyIdleTimeoutMs !== undefined ? { bodyIdleTimeoutMs: input.bodyIdleTimeoutMs } : {}),
       });
       const startedAt = performance.now();
-      const telemetry = buildDispatchTelemetry(input.path, body, target.origin, target);
+      const telemetry = buildDispatchTelemetry(path, body, target.origin, target);
       let response: Response;
       try {
         // 站点自带渠道调度、重试与自动禁用，返回的 5xx 已是站点重试后的结果；网关不再按站点 + 用户熔断，以免一个分组故障连带拦下其他分组。
-        response = await safeFetch(`${target.origin}${input.path}`, {
+        response = await safeFetch(`${target.origin}${path}`, {
           method: input.method,
           headers: {
+            ...input.extraHeaders,
             ...authHeaders,
             Accept: "application/json, text/event-stream",
             ...idempotencyHeaders,
@@ -295,7 +309,10 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
              c."enabled" AS "channelEnabled",
              cc."sourceRevision"::text AS "catalogRevision",
              cc."syncStatus" AS "catalogSyncStatus",
-             cc."lastSuccessAt"
+             cc."lastSuccessAt",
+             cme."supportedProtocols" AS "groupSupportedProtocols",
+             cme."supportedEndpoints" AS "groupSupportedEndpoints",
+             mp."specs"->'supportedProtocols' AS "specSupportedProtocols"
       FROM "modelPrices" mp
       JOIN "pricingSyncState" ps ON ps."id" = 1
       JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -304,6 +321,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
       JOIN "channels" c ON c."id" = bg."sourceChannelId"
       JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+      LEFT JOIN "channelModelEndpoints" cme ON cme."channelId" = c."id" AND cme."modelId" = mp."modelId"
       WHERE mp."modelId" = ${upstreamModelId}
         AND c."id" = ${routing.sourceChannelId}::uuid
     ` as {
@@ -334,6 +352,9 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       catalogRevision: string;
       catalogSyncStatus: string;
       lastSuccessAt: Date | null;
+      groupSupportedProtocols: unknown;
+      groupSupportedEndpoints: unknown;
+      specSupportedProtocols: unknown;
     }[];
 
     const route = routeRows[0];
@@ -376,6 +397,13 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       });
     }
 
+    // 端点声明按条目所属分组的来源渠道目录取，缺失时回落定价来源（与 SSO 展示同一合成，§8.4）。
+    assertEndpointSupported(
+      declaredEndpointsOf(resolveGroupEndpointDeclaration(route.groupSupportedProtocols, route.groupSupportedEndpoints, route.specSupportedProtocols)),
+      input.endpoint,
+    );
+    const path = input.pathFor ? input.pathFor(upstreamModelId) : input.path;
+
     let originUrl: URL;
     let channelOrigins: string[];
     let apiKey: string;
@@ -400,7 +428,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         channelId: route.channelId,
         channelApiKey: apiKey,
         upstreamOrigin: originUrl.origin,
-        upstreamSubmitPath: input.path,
+        upstreamSubmitPath: path,
         tenant: input.claims.tenant,
         modelId: input.modelId,
         mediaType: input.mediaType,
@@ -440,12 +468,13 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     const rawPayload = input.rawBody ? input.rawBody(upstreamModelId) : undefined;
     const rawPayloadBuffer = rawPayload ? Buffer.from(rawPayload.bytes.buffer, rawPayload.bytes.byteOffset, rawPayload.bytes.byteLength) : undefined;
     const startedAt = performance.now();
-    const telemetry = buildDispatchTelemetry(input.path, body, originUrl.origin);
+    const telemetry = buildDispatchTelemetry(path, body, originUrl.origin);
     let response: Response;
     try {
-      response = await fetchWithBreaker(breakerKey, () => safeFetch(`${originUrl.origin}${input.path}`, {
+      response = await fetchWithBreaker(breakerKey, () => safeFetch(`${originUrl.origin}${path}`, {
         method: input.method,
         headers: {
+          ...input.extraHeaders,
           Authorization: `Bearer ${apiKey}`,
           Accept: "application/json, text/event-stream",
           ...idempotencyHeaders,
@@ -473,6 +502,22 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     };
   }
 
+  // 预扣前按当前权益先查一次端点声明，被拒请求不占用 requestId；派发时按预扣快照再核对一次（策略在两者之间变化时以派发为准）。
+  // coda 租户的 getModelPrice 已按条目所选分组合成声明；按时长计费等未返回价格的模型留给派发时校验。
+  async function precheckEndpoint(
+    claims: OidcAccessTokenClaims,
+    modelId: string,
+    endpoint: EndpointType,
+    siteTarget?: Awaited<ReturnType<typeof resolveSiteTarget>>,
+  ): Promise<void> {
+    if (claims.tenant !== "coda") {
+      assertEndpointSupported(declaredEndpointsOf((siteTarget ?? await resolveSiteTarget(claims, modelId)).modelMetadata), endpoint);
+      return;
+    }
+    const specs = (await billing.getModelPrice(modelId))?.specs;
+    if (specs) assertEndpointSupported(declaredEndpointsOf(specs as Parameters<typeof declaredEndpointsOf>[0]), endpoint);
+  }
+
   function respondDuplicateUsage(res: ExpressResponse, usage: Awaited<ReturnType<typeof billing.getUsageByRequest>> & {}, isStream = false) {
     const view = billing.viewUsage(usage);
     if (!isStream && usage.state === "succeeded" && view.receipt && typeof view.receipt === "object" && !Array.isArray(view.receipt)) {
@@ -490,6 +535,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     validateMediaUrlsInPayload,
     settleSyncUnknown,
     dispatchUpstream,
+    precheckEndpoint,
     respondDuplicateUsage,
   };
 }

@@ -1,6 +1,5 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { readResponseTextLimited } from "@coda/identity/oidc";
-import type { OpenAiWireProtocol } from "@coda/identity/types";
 import { isValidTokenCount } from "@coda/billing";
 import { requestConcurrencySignal } from "@coda/server-kit/rateLimit";
 import { assertSafeResponsesBody, chatCompletionBodySchema, chatForwardKeys, maxSafeInt32, readCacheUsage, responsesBodySchema, responsesForwardKeys } from "./schemas";
@@ -8,24 +7,12 @@ import { computeRequestHash, estimatePromptTokens, isUpstreamEndpointUnsupported
 import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 import type { GatewayUpstream } from "./upstream";
+import { declaredEndpointsOf } from "@coda/identity/endpoints";
+import { assertEndpointSupported } from "./protocols/registry";
 
-// 文本：/v1/chat/completions 与 /v1/responses 的预扣、转发（含流式）与结算。
+// 文本：/v1/chat/completions 与 /v1/responses 的预扣、转发（含流式）与结算；端点声明预扣前先查一次，派发时按快照再核对（upstream.dispatchUpstream）。
 export function createText(ctx: GatewayContext, { authenticateRequest, resolveSiteTarget, settleSyncUnknown, dispatchUpstream, respondDuplicateUsage }: GatewayAuth & GatewayUpstream) {
   const { billing } = ctx;
-
-  function assertDeclaredProtocolSupport(rawProtocols: unknown, expected: OpenAiWireProtocol) {
-    if (!Array.isArray(rawProtocols)) return;
-    const valid = rawProtocols.filter(
-      (item): item is OpenAiWireProtocol => item === "openai-completions" || item === "openai-responses",
-    );
-    if (valid.length > 0 && !valid.includes(expected)) {
-      throw Object.assign(new Error("当前模型不支持该请求协议"), {
-        status: 400,
-        code: "endpoint_not_supported",
-        noCharge: true,
-      });
-    }
-  }
 
   async function handleChatCompletions(req: Request, res: ExpressResponse) {
     const claims = await authenticateRequest(req);
@@ -41,7 +28,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
     let resolvedSiteTarget: Awaited<ReturnType<typeof resolveSiteTarget>> | undefined;
     if (claims.tenant === "coda") {
       const price = await billing.getModelPrice(modelId);
-      assertDeclaredProtocolSupport(price?.specs?.supportedProtocols, "openai-completions");
+      if (price) assertEndpointSupported(declaredEndpointsOf(price.specs as Parameters<typeof declaredEndpointsOf>[0]), "openai");
       const declaredCtx = Number(price?.specs?.contextWindow ?? price?.specs?.context_window ?? price?.specs?.maxInputTokens ?? 0);
       if (Number.isFinite(declaredCtx) && declaredCtx > 0) {
         contextBudget = Math.min(maxSafeInt32, Math.ceil(declaredCtx));
@@ -51,7 +38,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       }
     } else {
       resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
-      assertDeclaredProtocolSupport(resolvedSiteTarget.modelMetadata?.supportedProtocols, "openai-completions");
+      assertEndpointSupported(declaredEndpointsOf(resolvedSiteTarget.modelMetadata), "openai");
     }
     const estimatedInput = estimatePromptTokens(body as Record<string, unknown>, contextBudget, contextDeclared);
     const isStream = body.stream === true;
@@ -97,6 +84,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: "openai",
         path: "/v1/chat/completions",
         method: "POST",
         body: upstreamBody,
@@ -389,7 +377,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
     let resolvedSiteTarget: Awaited<ReturnType<typeof resolveSiteTarget>> | undefined;
     if (claims.tenant === "coda") {
       const price = await billing.getModelPrice(modelId);
-      assertDeclaredProtocolSupport(price?.specs?.supportedProtocols, "openai-responses");
+      if (price) assertEndpointSupported(declaredEndpointsOf(price.specs as Parameters<typeof declaredEndpointsOf>[0]), "openai-response");
       if (price && price.defaultMaxTokens * 4 < 16) {
         throw Object.assign(new Error("当前模型输出上限不足以支持 Responses 协议"), {
           status: 400,
@@ -409,7 +397,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       }
     } else {
       resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
-      assertDeclaredProtocolSupport(resolvedSiteTarget.modelMetadata?.supportedProtocols, "openai-responses");
+      assertEndpointSupported(declaredEndpointsOf(resolvedSiteTarget.modelMetadata), "openai-response");
     }
 
     const estimatedInput = estimatePromptTokens(body as Record<string, unknown>, contextBudget, contextDeclared);
@@ -462,6 +450,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: "openai-response",
         path: "/v1/responses",
         method: "POST",
         body: upstreamBody,

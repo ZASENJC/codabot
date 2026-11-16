@@ -261,8 +261,8 @@ export function createSessionAccess({
                  bg."bindingRevision"::text AS "bindingRevision",
                  bg."syncStatus" AS "groupSyncStatus",
                  cc."sourceRevision"::text AS "catalogRevision", cc."syncStatus" AS "catalogSyncStatus", cc."lastSuccessAt",
-                 cc."catalog"->'modelMetadata'->mp."modelId"->'supportedProtocols' AS "groupSupportedProtocols",
-                 cc."catalog"->'modelMetadata'->mp."modelId"->'supportedEndpoints' AS "groupSupportedEndpoints"
+                 cme."supportedProtocols" AS "groupSupportedProtocols",
+                 cme."supportedEndpoints" AS "groupSupportedEndpoints"
           FROM "modelPrices" mp
           JOIN "pricingSyncState" ps ON ps."id" = 1
           JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -271,6 +271,7 @@ export function createSessionAccess({
           JOIN "billingGroups" bg ON bg."id" = mbg."billingGroupId"
           JOIN "channels" c ON c."id" = bg."sourceChannelId"
           JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+          LEFT JOIN "channelModelEndpoints" cme ON cme."channelId" = c."id" AND cme."modelId" = mp."modelId"
           WHERE mp."enabled" = true
             AND mp."pricingSyncStatus" IN ('synced', 'stale')
             AND mp."pricingSourceChannelId" = ps."sourceChannelId"

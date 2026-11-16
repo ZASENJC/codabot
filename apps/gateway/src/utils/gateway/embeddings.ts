@@ -66,6 +66,7 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
       dispatched = await dispatchUpstream({
         claims,
         modelId,
+        endpoint: "embeddings",
         path: "/v1/embeddings",
         method: "POST",
         body: { model: modelId, input: inputs, encoding_format: "float", ...(body.dimensions ? { dimensions: body.dimensions } : {}) },
