@@ -1031,12 +1031,18 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           ? readGroupRatio(primaryGroup)
           : undefined;
         const groupRatio = typeof rawGroupRatio === "number" && Number.isFinite(rawGroupRatio) && rawGroupRatio > 0 && rawGroupRatio < 999 ? rawGroupRatio : undefined;
+        const uniqueGroups = [...new Set(candidateGroups)];
+        const groupEndpoints: Record<string, EndpointType[]> = {};
+        for (const group of uniqueGroups) {
+          groupEndpoints[group] = endpointsFor(item, group).supportedEndpoints ?? [];
+        }
         result[modelId] = {
           ...(primaryCategory ? { category: primaryCategory } : {}),
           ...(primaryOrder !== undefined ? { categoryOrder: primaryOrder } : {}),
           ...(primaryGroup ? { group: primaryGroup } : {}),
-          ...(candidateGroups.length ? { groups: [...new Set(candidateGroups)] } : {}),
+          ...(uniqueGroups.length ? { groups: uniqueGroups } : {}),
           ...(Object.keys(groupRatios).length ? { groupRatios } : {}),
+          ...(Object.keys(groupEndpoints).length ? { groupEndpoints } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
           ...(vendor ? { vendor } : {}),
           ...endpointMetadata,

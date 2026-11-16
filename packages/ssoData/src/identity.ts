@@ -9,15 +9,23 @@ import type {
   IdentityProfile,
   IdentitySession,
   SiteEntitlement,
+  SiteGroupHeaderName,
   SiteModelMetadata,
   SiteModelPricing,
   TenantId,
 } from "@coda/identity/types";
+import type { ModelCatalogEntry } from "@coda/providers/compat";
 import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaGroupRatio, scaleExactDecimalRate } from "@coda/billing";
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
 import { resolveGroupEndpointDeclaration } from "./endpointDeclaration";
-import { applyGroupPolicies, readTenantGroupPolicies, type RouteGroupPolicy } from "./groupPolicies";
+import {
+  applyGroupPolicies,
+  readSiteRoutingBundle,
+  readTenantPolicyBundle,
+  resolveSiteDeclarationState,
+  type SiteRoutingBundle,
+} from "./groupPolicies";
 import { inferRouteEntryMediaType, normalizeSiteRouteEntries, type RouteEntryFact } from "./routeEntries";
 import { createSiteGroups } from "./siteGroups";
 
@@ -181,8 +189,15 @@ export function createSessionAccess({
     };
   }
 
-  function shapeSiteEntitlement(entry: SsoSites["sites"][number], raw: SiteEntitlement): SiteEntitlement {
-    const declaredMap = entry.models !== null ? new Map(entry.models.map(model => [model.id, model])) : null;
+  function shapeSiteEntitlement(
+    raw: SiteEntitlement,
+    declarations: {
+      declaredMap: ReadonlyMap<string, ModelCatalogEntry>;
+      disabledModels: ReadonlySet<string>;
+      declaredModelsOnly: boolean;
+    },
+  ): SiteEntitlement {
+    const { declaredMap, disabledModels, declaredModelsOnly } = declarations;
     const rawMetadata = raw.modelMetadata ?? {};
     const modelIds: string[] = [];
     const modelMetadata: Record<string, SiteModelMetadata> = {};
@@ -196,9 +211,10 @@ export function createSessionAccess({
     for (const rawId of raw.modelIds) {
       const id = rawId.trim();
       if (!id || specs.has(id) || rawMetadata[id]?.upstreamModelId !== undefined) continue;
-      if (declaredMap && !declaredMap.has(id)) continue;
+      if (disabledModels.has(id)) continue;
+      const declared = declaredMap.get(id);
+      if (declaredModelsOnly && !declared) continue;
       const existing = rawMetadata[id] ?? rawMetadata[rawId];
-      const declared = declaredMap?.get(id);
       const baseSpec = declared ?? resolveUpstreamCompatModel(id, existing);
       const declaredMusic = baseSpec.type === "audio" ? baseSpec.music as MusicModelCapabilities | undefined : undefined;
       const music = baseSpec.type === "audio" && baseSpec.protocol === "newApiMusicAsync"
@@ -333,7 +349,7 @@ export function createSessionAccess({
           groupSupportedEndpoints: unknown;
         }[]>,
         database.sql`SELECT "status" FROM "users" WHERE "id" = ${session.userId}::uuid` as Promise<{ status: string }[]>,
-        readTenantGroupPolicies(database.sql, "coda"),
+        readTenantPolicyBundle(database.sql, "coda"),
       ]);
       const validGroupCache = new Map<string, boolean>();
       const routableRows = priceRows.filter(row => {
@@ -475,53 +491,68 @@ export function createSessionAccess({
           rechargeUrl: `${sites.ssoOrigin}/sso/wallet`,
         },
         facts,
-        codaPolicies,
+        codaPolicies.groupPolicies,
+        { modelPolicies: codaPolicies.groupModelPolicies },
       ).entitlement;
     }
     const entry = sites.sites.find(item => item.id === tenant);
     if (!entry) throw Object.assign(new Error("登录站点未配置，请重新登录"), { status: 401 });
     if (!entry.identityProvider.entitlement) throw Object.assign(new Error("此站点暂不提供权益信息"), { status: 501 });
-    const [raw, policies] = await Promise.all([
+    const [raw, bundle] = await Promise.all([
       entry.identityProvider.entitlement(session.credentials),
-      readTenantGroupPolicies(database.sql, tenant),
+      readSiteRoutingBundle(database.sql, entry.id),
     ]);
-    return siteEntitlementView(entry, raw, policies).entitlement;
+    return siteEntitlementView(entry, raw, bundle).entitlement;
   }
 
-  // 站点权益对外视图：先记下用户可用的分组供后台观察，再归一并按分组策略合成（可见性、模型筛选、端点与首选）。
-  function siteEntitlementView(entry: SsoSites["sites"][number], raw: SiteEntitlement, policies: ReadonlyMap<string, RouteGroupPolicy>) {
+  // 站点权益对外视图：先后台记录分组与模型观察目录，再结合站点模型声明与两级分组策略合成。
+  function siteEntitlementView(entry: SsoSites["sites"][number], raw: SiteEntitlement, bundle: SiteRoutingBundle) {
     siteGroups.record(entry.id, raw);
-    const shaped = shapeSiteEntitlement(entry, raw);
-    return applyGroupPolicies(shaped, normalizeSiteRouteEntries(shaped, entry.id), policies);
+    const declarationState = resolveSiteDeclarationState(entry, bundle);
+    const shaped = shapeSiteEntitlement(raw, declarationState);
+    const applied = applyGroupPolicies(shaped, normalizeSiteRouteEntries(shaped, entry.id), bundle.groupPolicies, {
+      modelPolicies: bundle.groupModelPolicies,
+    });
+    return {
+      entitlement: applied.entitlement,
+      policyRevisions: applied.policyRevisions,
+      groupHeaders: declarationState.groupHeaders,
+    };
   }
 
   async function authorizeSiteAccess(claims: OidcAccessTokenClaims): Promise<{
     session: IdentitySession & { tenant: TenantId };
     entitlement: SiteEntitlement;
     policyRevisions: Map<string, string>;
+    groupHeaders: SiteGroupHeaderName[];
   }> {
     const entry = sites.sites.find(item => item.id === claims.tenant);
     if (!entry) throw Object.assign(new Error("登录站点未配置，请重新登录"), { status: 401 });
     if (!entry.identityProvider.entitlementWithProfile) {
       const session = await authenticateAccessSession(claims);
       if (!entry.identityProvider.entitlement) throw Object.assign(new Error("此站点暂不提供权益信息"), { status: 501 });
-      const [raw, policies] = await Promise.all([
+      const [raw, bundle] = await Promise.all([
         entry.identityProvider.entitlement(session.credentials),
-        readTenantGroupPolicies(database.sql, claims.tenant),
+        readSiteRoutingBundle(database.sql, entry.id),
       ]);
-      const applied = siteEntitlementView(entry, raw, policies);
-      return { session, entitlement: applied.entitlement, policyRevisions: applied.policyRevisions };
+      const applied = siteEntitlementView(entry, raw, bundle);
+      return {
+        session,
+        entitlement: applied.entitlement,
+        policyRevisions: applied.policyRevisions,
+        groupHeaders: applied.groupHeaders,
+      };
     }
     const stored = await siteServiceByIssuer(entry.origin).authenticateStoredSession(claims.sid, { verifyProfile: false });
     if (stored.userId !== claims.sub || resolveTenantByIssuer(stored.profile.issuer) !== claims.tenant) {
       throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
     }
     let live: { profile: IdentityProfile; entitlement: SiteEntitlement };
-    let policies: Map<string, RouteGroupPolicy>;
+    let bundle: SiteRoutingBundle;
     try {
-      [live, policies] = await Promise.all([
+      [live, bundle] = await Promise.all([
         entry.identityProvider.entitlementWithProfile(stored.credentials),
-        readTenantGroupPolicies(database.sql, claims.tenant),
+        readSiteRoutingBundle(database.sql, entry.id),
       ]);
     } catch (error) {
       if ((error as { status?: number })?.status === 401) await store.deleteSession(claims.sid);
@@ -531,11 +562,12 @@ export function createSessionAccess({
       await store.deleteSession(claims.sid);
       throw Object.assign(new Error("登录身份不一致，请重新登录"), { status: 401 });
     }
-    const applied = siteEntitlementView(entry, live.entitlement, policies);
+    const applied = siteEntitlementView(entry, live.entitlement, bundle);
     return {
       session: { ...stored, profile: live.profile, tenant: claims.tenant },
       entitlement: applied.entitlement,
       policyRevisions: applied.policyRevisions,
+      groupHeaders: applied.groupHeaders,
     };
   }
 

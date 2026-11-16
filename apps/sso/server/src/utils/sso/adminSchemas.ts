@@ -3,7 +3,7 @@ import { z } from "zod";
 import { musicModelCapabilitiesSchema } from "@coda/music";
 import { reasoningLevelsSchema } from "@coda/providers/compat";
 import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
-import { endpointTypes, preferredEndpoints } from "@coda/identity/types";
+import { endpointTypes, preferredEndpoints, siteGroupHeaderNames } from "@coda/identity/types";
 import { parsePointsToQuota, specPricingSchema } from "@coda/billing";
 import { assertHttpsOrLoopbackOrigin, isPrivateOrReservedIp } from "@/utils/sso/database";
 
@@ -12,9 +12,11 @@ export const ssoAdminSections = [
   "points",
   "packages",
   "models",
+  "siteModels",
   "channels",
   "groups",
   "groupPolicies",
+  "siteSettings",
   "siteGroups",
   "mail",
   "turnstile",
@@ -316,6 +318,14 @@ export const billingGroupDeleteSchema = z.strictObject({
   id: uuidSchema,
 });
 
+export const groupModelOverrideInputSchema = z.strictObject({
+  modelId: modelIdSchema,
+  hidden: z.boolean(),
+  endpointMode: z.enum(["inherit", "restrict", "override"]),
+  endpoints: z.array(z.enum(endpointTypes)).max(32),
+  preferredEndpoint: z.enum(preferredEndpoints).nullable().optional(),
+});
+
 export const groupPolicySaveSchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("save"),
@@ -327,6 +337,7 @@ export const groupPolicySaveSchema = z.discriminatedUnion("action", [
     preferredEndpoint: z.enum(preferredEndpoints).nullable().optional(),
     modelFilterMode: z.enum(["all", "allow", "deny"]),
     modelFilter: z.array(modelIdSchema).max(2048),
+    modelOverrides: z.array(groupModelOverrideInputSchema).max(2048).optional(),
     note: z.string().trim().max(512, "备注长度不能超过 512 字符").nullable().optional(),
     expectedRevision: nonNegBigIntStrSchema.optional(),
   }),
@@ -336,7 +347,56 @@ export const groupPolicySaveSchema = z.discriminatedUnion("action", [
     groupKey: z.string().trim().min(1, "分组标识不能为空").max(256, "分组标识过长"),
     expectedRevision: nonNegBigIntStrSchema.optional(),
   }),
+  z.strictObject({
+    action: z.literal("saveModel"),
+    tenant: z.enum(["coda", "siteA", "siteB"]),
+    groupKey: z.string().trim().min(1, "分组标识不能为空").max(256, "分组标识过长"),
+    modelId: modelIdSchema,
+    hidden: z.boolean(),
+    endpointMode: z.enum(["inherit", "restrict", "override"]),
+    endpoints: z.array(z.enum(endpointTypes)).max(32),
+    preferredEndpoint: z.enum(preferredEndpoints).nullable().optional(),
+    expectedRevision: nonNegBigIntStrSchema.optional(),
+  }),
+  z.strictObject({
+    action: z.literal("resetModel"),
+    tenant: z.enum(["coda", "siteA", "siteB"]),
+    groupKey: z.string().trim().min(1, "分组标识不能为空").max(256, "分组标识过长"),
+    modelId: modelIdSchema,
+    expectedRevision: nonNegBigIntStrSchema.optional(),
+  }),
 ]);
+
+export const siteTenantSchema = z.enum(["siteA", "siteB"]);
+
+export const siteModelSaveSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("save"),
+    tenant: siteTenantSchema,
+    modelId: modelIdSchema,
+    label: labelSchema,
+    mediaType: z.enum(["text", "image", "video", "audio", "music"]),
+    defaultMaxTokens: z.number().int().min(1).max(1048576).nullable().optional(),
+    enabled: z.boolean(),
+    specs: z.record(z.string(), z.unknown()),
+  }),
+  z.strictObject({
+    action: z.literal("delete"),
+    tenant: siteTenantSchema,
+    modelId: modelIdSchema,
+  }),
+]);
+
+export const siteSettingsSaveSchema = z.strictObject({
+  tenant: siteTenantSchema,
+  groupHeaders: z
+    .array(z.enum(siteGroupHeaderNames))
+    .min(1, "至少需要保留一个分组请求头")
+    .max(siteGroupHeaderNames.length)
+    .refine(items => new Set(items).size === items.length, "分组请求头不能重复"),
+  declaredModelsOnly: z.boolean(),
+  expectedRevision: nonNegBigIntStrSchema.optional(),
+});
 
 export function billingGroupKeyAad(groupId: string, sourceChannelId: string, upstreamGroupId: string): string {
   return `billingGroup:${groupId.toLowerCase()}:${sourceChannelId.toLowerCase()}:${upstreamGroupId.trim()}`;

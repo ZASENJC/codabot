@@ -19,12 +19,14 @@ const legacyUpstreamTenants: Partial<Record<SsoAdminSection, SsoAdminTenantId>> 
   channels: "coda",
   groups: "coda",
   groupPolicies: "coda",
+  siteSettings: "siteA",
   siteAGroups: "siteA",
   siteGroups: "siteB",
 };
 const adminSectionHost = new Map<SsoAdminSection, SsoAdminSection>([
   ...Object.entries(adminMergedSections).flatMap(([host, items]) => items.map(item => [item, host as SsoAdminSection] as const)),
   ...(Object.keys(legacyUpstreamTenants) as SsoAdminSection[]).map(item => [item, "upstreams" as SsoAdminSection] as const),
+  ["siteModels", "models"],
 ]);
 
 const currentPath = ref(window.location.pathname);
@@ -58,6 +60,16 @@ export const upstreamRouteTenant = computed<SsoAdminTenantId>(() => {
   const legacy = admin ? legacyUpstreamTenants[admin] : undefined;
   if (legacy) return legacy;
   const param = new URLSearchParams(currentSearch.value).get("tenant");
+  if (param === "siteA" || param === "siteB" || param === "coda") return param;
+  return "coda";
+});
+
+export const modelsRouteTenant = computed<SsoAdminTenantId>(() => {
+  const admin = currentPath.value.match(/^\/sso\/admin\/([^/]+)\/?$/)?.[1] as SsoAdminSection | undefined;
+  const param = new URLSearchParams(currentSearch.value).get("tenant");
+  if (admin === "siteModels") {
+    return param === "siteB" ? "siteB" : "siteA";
+  }
   if (param === "siteA" || param === "siteB" || param === "coda") return param;
   return "coda";
 });

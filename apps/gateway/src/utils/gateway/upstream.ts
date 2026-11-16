@@ -11,9 +11,15 @@ import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 import { createSiteAuth } from "./siteAuth";
 import type { EndpointType } from "@coda/identity/types";
-import { declaredEndpointsOf, preferredEndpointFromProtocol } from "@coda/identity/endpoints";
+import { declaredEndpointsOf, parseSiteGroupHeaders, preferredEndpointFromProtocol } from "@coda/identity/endpoints";
 import { resolveGroupEndpointDeclaration } from "@coda/sso-data/endpointDeclaration";
-import { evaluateRouteEntry, parseRouteGroupPolicyRow } from "@coda/sso-data/groupPolicies";
+import {
+  evaluateRouteEntry,
+  formatPolicyRevision,
+  isSamePolicyRevision,
+  parseRouteGroupModelPolicyRow,
+  parseRouteGroupPolicyRow,
+} from "@coda/sso-data/groupPolicies";
 import { inferRouteEntryMediaType } from "@coda/sso-data/routeEntries";
 import { assertEndpointSupported, assertMetadataEndpointSupported, assertPriceEndpointSupported } from "./protocols/registry";
 
@@ -242,12 +248,15 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
             Accept: "application/json, text/event-stream",
             ...idempotencyHeaders,
             ...(rawPayload ? { "Content-Type": rawPayload.contentType } : body !== undefined ? { "Content-Type": "application/json" } : {}),
-            // 站点按登录令牌中继时不指定分组会走 auto 而被拒；用所选条目的分组（真实模型 ID 即主分组），分组名可能含非 ASCII，按 URL 编码传递。
-            // ACT: AITREEZ（上游合作站点 v4.0.61）只认改名前的 X-ToneAgent-Group，两个头同时发送；站点改认 X-Coda-Group 后删掉旧头。
-            ...(target.modelMetadata?.group ? {
-              "X-Coda-Group": encodeURIComponent(target.modelMetadata.group),
-              "X-ToneAgent-Group": encodeURIComponent(target.modelMetadata.group),
-            } : {}),
+            // 站点按所选条目的分组与该站点 upstreamSiteSettings.groupHeaders 配置的白名单请求头发送（URL 编码传递）。
+            ...(target.modelMetadata?.group
+              ? Object.fromEntries(
+                  parseSiteGroupHeaders(target.groupHeaders).map(name => [
+                    name,
+                    encodeURIComponent(target.modelMetadata!.group!),
+                  ]),
+                )
+              : {}),
           },
           ...(bodyBuffer ? { body: bodyBuffer } : {}),
           signal: AbortSignal.timeout(input.timeoutMs),
@@ -334,7 +343,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
              to_jsonb(rgp."modelFilter") AS "policyModelFilter",
              rgp."note" AS "policyNote",
              rgp."revision"::text AS "rawPolicyRevision",
-             COALESCE(rgp."revision", 0)::text AS "policyRevision"
+             rgmp."hidden" AS "modelPolicyHidden",
+             rgmp."endpointMode" AS "modelPolicyEndpointMode",
+             to_jsonb(rgmp."endpoints") AS "modelPolicyEndpoints",
+             rgmp."preferredEndpoint" AS "modelPolicyPreferredEndpoint",
+             rgmp."revision"::text AS "rawModelPolicyRevision"
       FROM "modelPrices" mp
       JOIN "pricingSyncState" ps ON ps."id" = 1
       JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -345,6 +358,8 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
       LEFT JOIN "channelModelEndpoints" cme ON cme."channelId" = c."id" AND cme."modelId" = mp."modelId"
       LEFT JOIN "routeGroupPolicies" rgp ON rgp."tenant" = 'coda' AND rgp."billingGroupId" = bg."id"
+      LEFT JOIN "routeGroupModelPolicies" rgmp
+        ON rgmp."tenant" = rgp."tenant" AND rgmp."groupKey" = rgp."groupKey" AND rgmp."modelId" = mp."modelId"
       WHERE mp."modelId" = ${upstreamModelId}
         AND c."id" = ${routing.sourceChannelId}::uuid
     ` as {
@@ -388,7 +403,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       policyModelFilter: unknown;
       policyNote: string | null;
       rawPolicyRevision: string | null;
-      policyRevision: string;
+      modelPolicyHidden: boolean | null;
+      modelPolicyEndpointMode: string | null;
+      modelPolicyEndpoints: unknown;
+      modelPolicyPreferredEndpoint: string | null;
+      rawModelPolicyRevision: string | null;
     }[];
 
     const route = routeRows[0];
@@ -414,6 +433,19 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           revision: route.rawPolicyRevision,
         })
       : undefined;
+    const currentModelPolicy = route?.rawModelPolicyRevision !== null && route?.rawModelPolicyRevision !== undefined
+      ? parseRouteGroupModelPolicyRow({
+          tenant: "coda",
+          groupKey: route.billingGroupId.toLowerCase(),
+          modelId: upstreamModelId,
+          hidden: route.modelPolicyHidden === true,
+          endpointMode: route.modelPolicyEndpointMode ?? "inherit",
+          endpoints: route.modelPolicyEndpoints,
+          preferredEndpoint: route.modelPolicyPreferredEndpoint,
+          revision: route.rawModelPolicyRevision,
+        })
+      : undefined;
+    const currentPolicyRevision = formatPolicyRevision(route?.rawPolicyRevision, route?.rawModelPolicyRevision);
     const currentEvaluated = route
       ? evaluateRouteEntry(
           {
@@ -426,6 +458,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
               : {}),
           },
           currentGroupPolicy,
+          { modelPolicy: currentModelPolicy },
         )
       : { listed: false as const };
     if (
@@ -453,7 +486,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       (routing.sealedApiKey !== undefined && route.sealedApiKey !== routing.sealedApiKey) ||
       route.credentialRevision !== String(routing.credentialRevision) ||
       route.bindingRevision !== String(routing.bindingRevision) ||
-      (routing.policyRevision !== undefined && route.policyRevision !== String(routing.policyRevision)) ||
+      !isSamePolicyRevision(currentPolicyRevision, routing.policyRevision) ||
       route.catalogRevision !== String(routing.credentialRevision) ||
       (route.groupSyncStatus !== "synced" && route.groupSyncStatus !== "stale") ||
       (route.catalogSyncStatus !== "synced" && route.catalogSyncStatus !== "stale") ||
@@ -546,7 +579,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     const startedAt = performance.now();
     const telemetry = buildDispatchTelemetry(path, input.endpoint, body, originUrl.origin, undefined, {
       groupKey: route.billingGroupId.toLowerCase(),
-      policyRevision: routing.policyRevision ?? route.policyRevision,
+      policyRevision: routing.policyRevision ?? currentPolicyRevision,
     });
     let response: Response;
     try {

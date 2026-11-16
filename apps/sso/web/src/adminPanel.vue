@@ -5,8 +5,8 @@
         <h1>管理后台</h1>
       </div>
       <div class="buttonRow">
-        <button type="button" class="ghostButton" :disabled="loading || saving" @click="emit('close')">返回</button>
-        <button type="button" :disabled="loading || saving" :aria-busy="loading" @click="reloadCurrentSection">刷新</button>
+        <button type="button" class="ghostButton" :disabled="loading || saving || siteModelsBusy" @click="emit('close')">返回</button>
+        <button type="button" :disabled="loading || saving || siteModelsBusy" :aria-busy="loading || siteModelsBusy" @click="reloadCurrentSection">刷新</button>
       </div>
     </header>
 
@@ -52,11 +52,36 @@
 
         <section
           v-if="activeSection === 'models'"
+          class="panelCard upstreamSwitchCard"
+          aria-labelledby="modelsHeading"
+        >
+          <header class="panelHeader">
+            <div>
+              <h2 id="modelsHeading" tabindex="-1">模型与能力</h2>
+            </div>
+            <div class="segmentedBar upstreamTenantBar" role="group" aria-label="选择模型目录租户">
+              <button
+                v-for="tab in upstreamTenantTabs"
+                :key="tab.id"
+                type="button"
+                :aria-pressed="modelTenant === tab.id"
+                :class="{ activeSegment: modelTenant === tab.id }"
+                :disabled="loading || saving || siteModelsBusy"
+                @click="selectModelTenant(tab.id)"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
+          </header>
+        </section>
+
+        <section
+          v-if="activeSection === 'models' && modelTenant === 'coda'"
           class="panelCard pricingSyncCard"
           aria-labelledby="pricingSyncHeading"
         >
           <header class="pricingSyncHeader">
-            <h2 id="pricingSyncHeading" tabindex="-1">全局定价来源</h2>
+            <h2 id="pricingSyncHeading">全局定价来源</h2>
             <span :class="['statusBadge', pricingSyncStatusTone]">{{ pricingSyncStatusLabel }}</span>
           </header>
 
@@ -192,6 +217,16 @@
 
         <telemetryPanel v-if="activeSection === 'telemetry'" ref="telemetryPanelRef" />
 
+        <siteModelsPanel
+          v-else-if="activeSection === 'models' && modelTenant !== 'coda'"
+          ref="siteModelsPanelRef"
+          :tenant="modelTenant"
+          v-model:busy="siteModelsBusy"
+          v-model:dialogOpen="siteModelsDialogOpen"
+          @notice="noticeMessage = $event"
+          @error="errorMessage = $event"
+        />
+
         <template v-else-if="activeSection === 'upstreams'">
           <section class="panelCard upstreamSwitchCard" aria-labelledby="upstreamsHeading">
             <header class="panelHeader">
@@ -288,6 +323,107 @@
             </div>
           </section>
 
+          <section
+            v-else
+            class="panelCard siteSettingsCard"
+            aria-labelledby="upstreamSiteSettingsHeading"
+          >
+            <header class="panelHeader">
+              <div>
+                <h2 id="upstreamSiteSettingsHeading">{{ `${tenantLabels[upstreamTenant]} 站点运行参数` }}</h2>
+                <p class="mutedText">控制网关发往该站点的分组请求头及未声明模型的目录过滤策略。</p>
+              </div>
+              <div class="siteSettingsMetaRow">
+                <span class="statusBadge toneNeutral">
+                  {{ currentSiteLoginMode === "partner" ? "合作站点 OAuth" : "站点凭据模式" }}
+                </span>
+                <span v-if="currentSiteSettings && currentSiteSettings.revision !== '0'" class="codeBadge">
+                  参数 v{{ currentSiteSettings.revision }}
+                </span>
+              </div>
+            </header>
+
+            <form v-if="currentSiteSettings" class="siteSettingsForm" @submit.prevent="submitSiteSettingsSave">
+              <fieldset class="siteHeaderFieldset">
+                <legend class="siteFieldLegend">网关分组请求头</legend>
+                <div class="siteHeaderCheckList">
+                  <label
+                    v-for="opt in siteGroupHeaderOptions"
+                    :key="opt.name"
+                    class="siteHeaderCheckRow"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="siteSettingsDraftHeaders.includes(opt.name)"
+                      :disabled="loading || saving || savingSiteSettings"
+                      @change="toggleSiteGroupHeader(opt.name, ($event.target as HTMLInputElement).checked)"
+                    />
+                    <span class="codeBadge">{{ opt.name }}</span>
+                    <span class="mutedText">{{ opt.desc }}</span>
+                  </label>
+                </div>
+
+                <p v-if="siteSettingsValidationError" class="siteFieldErrorRow" role="alert">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                    <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span>{{ siteSettingsValidationError }}</span>
+                </p>
+
+                <div v-else-if="siteHeaderTransitionHint" class="siteTransitionNotice" role="status">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                    <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span>{{ siteHeaderTransitionHint }}</span>
+                </div>
+              </fieldset>
+
+              <div class="siteSwitchBlock">
+                <switchField
+                  v-model="siteSettingsDraftDeclaredOnly"
+                  label="仅列出已声明模型"
+                  :disabled="loading || saving || savingSiteSettings"
+                />
+                <p class="mutedText">
+                  开启时仅向用户列出已在「模型与能力」中显式声明且启用的站点模型；关闭时允许列出该站点全部可用模型，未声明模型按兼容层通用推导规格放行。
+                </p>
+                <div
+                  v-if="!currentSiteSettings.declaredModelsOnly && siteSettingsDraftDeclaredOnly"
+                  class="siteTransitionNotice"
+                  role="status"
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                    <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span>保存后，未在「模型与能力」显式声明的站点观察模型将从用户目录及下方分组模型数中过滤。</span>
+                </div>
+              </div>
+
+              <div v-if="hasUnsavedSiteSettingsChanges" class="buttonRow">
+                <button
+                  type="button"
+                  class="ghostButton"
+                  :disabled="loading || saving || savingSiteSettings"
+                  @click="resetSiteSettingsDraft"
+                >
+                  放弃修改
+                </button>
+                <button
+                  type="submit"
+                  class="primaryButton"
+                  :disabled="loading || saving || savingSiteSettings || Boolean(siteSettingsValidationError)"
+                  :aria-busy="savingSiteSettings"
+                >
+                  保存参数
+                </button>
+              </div>
+            </form>
+            <p v-else class="mutedText">正在加载站点运行参数…</p>
+          </section>
+
           <section class="panelCard adminMainPane" aria-labelledby="upstreamGroupsHeading">
             <header class="panelHeader">
               <div>
@@ -380,6 +516,9 @@
                         <span class="codeBadge">{{ item.modelCount === null ? "-" : item.modelCount }}</span>
                         <span v-if="item.policy.modelFilterMode !== 'all'" class="mutedText">
                           {{ item.policy.modelFilterMode === "allow" ? `仅允许 ${item.policy.modelFilter.length}` : `排除 ${item.policy.modelFilter.length}` }}
+                        </span>
+                        <span v-if="item.activeModelOverrideCount > 0" class="mutedText">
+                          单模型覆盖 {{ item.activeModelOverrideCount }}
                         </span>
                       </div>
                       <span v-else-if="col.key === 'lastSeenAt'">{{ item.lastSeenAt ? formatDateTimeText(item.lastSeenAt) : "未出现" }}</span>
@@ -1384,7 +1523,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { tenantLabels, type EndpointType } from "@coda/identity/types";
+import { siteGroupHeaderNames, tenantLabels, type EndpointType, type SiteGroupHeaderName } from "@coda/identity/types";
 import { ssoAdminApi } from "./adminApi";
 import type {
   SsoAdminApiSection,
@@ -1393,9 +1532,12 @@ import type {
   SsoAdminChannelItem,
   SsoAdminClientId,
   SsoAdminGroupPolicyRow,
+  SsoAdminGroupPolicySaveInput,
   SsoAdminLocalGroupOption,
   SsoAdminPricingSyncSummary,
   SsoAdminSection,
+  SsoAdminSiteLoginMode,
+  SsoAdminSiteSettingsView,
   SsoAdminTokenPriceRates,
   SsoAdminTokenRates,
   SsoAdminTenantId,
@@ -1403,11 +1545,18 @@ import type {
   SsoAdminUsageItem,
   SsoAdminUsageRate,
 } from "./adminApi";
-import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked, upstreamRouteTenant } from "./router";
+import {
+  adminMergedSections,
+  modelsRouteTenant,
+  navigate,
+  setNavigationBlocked as setRouterNavigationBlocked,
+  upstreamRouteTenant,
+} from "./router";
 import switchField from "./switchField.vue";
 import usageDetailModal from "./usageDetailModal.vue";
 import modelRegistrationReminder from "./modelRegistrationReminder.vue";
 import groupPolicyModal from "./groupPolicyModal.vue";
+import siteModelsPanel from "./siteModelsPanel.vue";
 import { formatUsageRates } from "./usageFormat";
 import telemetryPanel from "./telemetryPanel.vue";
 import { formatBpsDiscount, formatBpsPercent } from "./discountFormat";
@@ -1440,10 +1589,12 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   points: { id: "points", label: "积分规则", shortLabel: "积分" },
   packages: { id: "packages", label: "充值套餐", shortLabel: "套餐" },
   models: { id: "models", label: "模型定价管理", shortLabel: "模型" },
+  siteModels: { id: "siteModels", label: "站点模型能力声明", shortLabel: "模型声明" },
   upstreams: { id: "upstreams", label: "上游与分组", shortLabel: "分组" },
   channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
   groups: { id: "groups", label: "分组定价管理", shortLabel: "分组" },
   groupPolicies: { id: "groupPolicies", label: "分组路由策略", shortLabel: "策略" },
+  siteSettings: { id: "siteSettings", label: "站点运行参数", shortLabel: "站点参数" },
   siteAGroups: { id: "siteAGroups", label: `${tenantLabels.siteA} 分组显示`, shortLabel: "分组显示" },
   siteGroups: { id: "siteGroups", label: `${tenantLabels.siteB} 分组显示`, shortLabel: "分组显示" },
   mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
@@ -1466,6 +1617,7 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
 
 // 合并了单项配置的页面在导航中使用页面名，页内各卡片仍用分区名。
 const pageLabels: Partial<Record<SsoAdminSection, string>> = {
+  models: "模型与能力",
   packages: "计费与充值",
   clients: "认证与接入",
 };
@@ -1521,6 +1673,10 @@ const mobileNav = window.matchMedia("(max-width: 760px)");
 const navOpen = ref(!mobileNav.matches);
 const contentRef = ref<HTMLElement>();
 const telemetryPanelRef = ref<InstanceType<typeof telemetryPanel>>();
+const siteModelsPanelRef = ref<InstanceType<typeof siteModelsPanel>>();
+const siteModelsBusy = ref(false);
+const siteModelsDialogOpen = ref(false);
+const modelTenant = ref<SsoAdminTenantId>(modelsRouteTenant.value);
 const loading = ref(false);
 let sectionLoadRevision = 0;
 const saving = ref(false);
@@ -1540,6 +1696,15 @@ const tableRows = ref<Record<string, unknown>[]>([]);
 const groupPolicyRows = ref<SsoAdminGroupPolicyRow[]>([]);
 const upstreamTenant = ref<SsoAdminTenantId>(upstreamRouteTenant.value);
 const upstreamGroupSearch = ref("");
+const siteGroupHeaderOptions: { name: SiteGroupHeaderName; desc: string }[] = [
+  { name: "X-Coda-Group", desc: "标准请求头（合作站点协议与新版 Relay 优先读取）" },
+  { name: "X-ToneAgent-Group", desc: "过渡期兼容旧头（待站点切换完成后下线）" },
+];
+const currentSiteSettings = ref<SsoAdminSiteSettingsView | null>(null);
+const currentSiteLoginMode = ref<SsoAdminSiteLoginMode>("password");
+const siteSettingsDraftHeaders = ref<SiteGroupHeaderName[]>([]);
+const siteSettingsDraftDeclaredOnly = ref(false);
+const savingSiteSettings = ref(false);
 const policyModalOpen = ref(false);
 const policyModalTarget = ref<SsoAdminGroupPolicyRow | null>(null);
 const policyCreateTenant = ref<SsoAdminTenantId | null>(null);
@@ -1690,6 +1855,7 @@ const confirmedGenericCount = computed(() => pendingModels.value.length - listed
 const anyDialogOpen = computed(() =>
   editorModalOpen.value ||
   policyModalOpen.value ||
+  siteModelsDialogOpen.value ||
   usageResolveModalOpen.value ||
   Boolean(usageDetail.value) ||
   Boolean(issuedSecretModal.value) ||
@@ -3186,9 +3352,94 @@ function startCreateNew() {
   startCreateForSection(activeSection.value);
 }
 
+const siteSettingsValidationError = computed(() => {
+  if (!currentSiteSettings.value) return "";
+  if (siteSettingsDraftHeaders.value.length === 0) {
+    return "至少需要保留一个网关分组请求头";
+  }
+  return "";
+});
+
+const siteHeaderTransitionHint = computed(() => {
+  if (!currentSiteSettings.value || siteSettingsDraftHeaders.value.length !== 1) return "";
+  const only = siteSettingsDraftHeaders.value[0];
+  if (only === "X-Coda-Group") {
+    return "取消 X-ToneAgent-Group 后，尚未升级识别 X-Coda-Group 的旧版站点 Dashboard Relay 将无法按指定分组路由，请确认目标站点已上线新请求头。";
+  }
+  return "X-Coda-Group 为合作站点协议标准请求头，取消后仅发送旧兼容头，仅建议在排障回退时临时使用。";
+});
+
+const hasUnsavedSiteSettingsChanges = computed(() => {
+  const baseline = currentSiteSettings.value;
+  if (!baseline) return false;
+  const normalizedDraft = siteGroupHeaderNames.filter(name => siteSettingsDraftHeaders.value.includes(name));
+  const normalizedBase = siteGroupHeaderNames.filter(name => baseline.groupHeaders.includes(name));
+  const sameHeaders = normalizedDraft.length === normalizedBase.length
+    && normalizedDraft.every((item, idx) => item === normalizedBase[idx]);
+  return !sameHeaders || siteSettingsDraftDeclaredOnly.value !== baseline.declaredModelsOnly;
+});
+
+function syncSiteSettingsDraft(settings: SsoAdminSiteSettingsView) {
+  siteSettingsDraftHeaders.value = siteGroupHeaderNames.filter(name => settings.groupHeaders.includes(name));
+  siteSettingsDraftDeclaredOnly.value = settings.declaredModelsOnly;
+}
+
+function resetSiteSettingsDraft() {
+  if (!currentSiteSettings.value) return;
+  syncSiteSettingsDraft(currentSiteSettings.value);
+}
+
+function toggleSiteGroupHeader(name: SiteGroupHeaderName, checked: boolean) {
+  const set = new Set<SiteGroupHeaderName>(siteSettingsDraftHeaders.value);
+  if (checked) set.add(name);
+  else set.delete(name);
+  siteSettingsDraftHeaders.value = siteGroupHeaderNames.filter(item => set.has(item));
+}
+
+async function submitSiteSettingsSave() {
+  if (saving.value || savingSiteSettings.value || !currentSiteSettings.value) return;
+  if (siteSettingsValidationError.value) return;
+  clearBanners();
+  savingSiteSettings.value = true;
+  saving.value = true;
+  setNavigationBlocked(true);
+  try {
+    const normalizedHeaders = siteGroupHeaderNames.filter(name => siteSettingsDraftHeaders.value.includes(name));
+    await ssoAdminApi.saveSiteSettings({
+      tenant: currentSiteSettings.value.tenant,
+      groupHeaders: normalizedHeaders,
+      declaredModelsOnly: siteSettingsDraftDeclaredOnly.value,
+      expectedRevision: currentSiteSettings.value.revision,
+    });
+    await loadSection(true);
+    noticeMessage.value = "站点运行参数已保存。";
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "保存站点运行参数失败";
+  } finally {
+    savingSiteSettings.value = false;
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+function selectModelTenant(tenant: SsoAdminTenantId) {
+  if (saving.value || siteModelsBusy.value || modelTenant.value === tenant) return;
+  if (modelTenant.value === "coda" && hasUnsavedPricingSourceChanges.value) {
+    errorMessage.value = "请先保存或放弃「全局定价来源」的未保存修改后再切换租户。";
+    return;
+  }
+  clearBanners();
+  modelTenant.value = tenant;
+  navigate(tenant === "coda" ? "/sso/admin/models" : `/sso/admin/models?tenant=${tenant}`, true);
+  if (tenant === "coda") {
+    void loadSection(false);
+  }
+}
+
 function selectUpstreamTenant(tenant: SsoAdminTenantId) {
   if (saving.value || upstreamTenant.value === tenant) return;
   clearBanners();
+  currentSiteSettings.value = null;
   upstreamTenant.value = tenant;
   upstreamGroupSearch.value = "";
   navigate(tenant === "coda" ? "/sso/admin/upstreams" : `/sso/admin/upstreams?tenant=${tenant}`, true);
@@ -3224,14 +3475,14 @@ async function closePolicyModal() {
   else focusPageHeading();
 }
 
-async function submitPolicySave(payload: Record<string, unknown>) {
+async function submitPolicySave(payload: SsoAdminGroupPolicySaveInput) {
   if (saving.value) return;
   clearBanners();
   policyModalError.value = "";
   saving.value = true;
   setNavigationBlocked(true);
   try {
-    await ssoAdminApi.save("groupPolicies", payload);
+    await ssoAdminApi.saveGroupPolicy(payload);
     policyModalOpen.value = false;
     await loadSection(true);
     if (upstreamTenant.value === "coda") void refreshPendingModels();
@@ -3583,8 +3834,8 @@ function normalizeLocalGroupsList(rawList: unknown): SsoAdminLocalGroupOption[] 
 async function loadSection(preserveSelection = false) {
   const revision = ++sectionLoadRevision;
   const sec = activeSection.value;
-  // 使用统计页自己加载与轮询，不走通用的 /admin/read。
-  if (sec === "telemetry") {
+  // 使用统计页与站点模型声明页自己加载，不走通用的 /admin/read。
+  if (sec === "telemetry" || (sec === "models" && modelTenant.value !== "coda")) {
     loading.value = false;
     return;
   }
@@ -3593,13 +3844,20 @@ async function loadSection(preserveSelection = false) {
     loading.value = true;
     try {
       const [policyData, chData] = await Promise.all([
-        ssoAdminApi.read<{ items?: SsoAdminGroupPolicyRow[] }>("groupPolicies", { tenant }),
+        ssoAdminApi.readGroupPolicies(tenant),
         tenant === "coda"
           ? ssoAdminApi.read<{ items?: SsoAdminChannelItem[]; pricingSync?: SsoAdminPricingSyncSummary }>("channels")
           : Promise.resolve(null),
       ]);
       if (revision !== sectionLoadRevision || sec !== activeSection.value || tenant !== upstreamTenant.value) return;
       groupPolicyRows.value = Array.isArray(policyData.items) ? policyData.items : [];
+      if (policyData.tenant !== "coda") {
+        currentSiteSettings.value = policyData.siteSettings;
+        currentSiteLoginMode.value = policyData.loginMode;
+        syncSiteSettingsDraft(policyData.siteSettings);
+      } else {
+        currentSiteSettings.value = null;
+      }
       if (chData && Array.isArray(chData.items)) {
         channelOptions.value = chData.items;
         if (chData.pricingSync) pricingSyncState.value = chData.pricingSync;
@@ -3723,6 +3981,9 @@ async function reloadCurrentSection() {
   clearBanners();
   void refreshPendingModels();
   if (activeSection.value === "telemetry") return telemetryPanelRef.value?.refresh();
+  if (activeSection.value === "models" && modelTenant.value !== "coda") {
+    return siteModelsPanelRef.value?.refresh();
+  }
   await loadSection(true);
 }
 
@@ -3919,9 +4180,19 @@ async function closeSecretModal() {
 
 watch(upstreamRouteTenant, tenant => {
   if (activeSection.value === "upstreams" && upstreamTenant.value !== tenant) {
+    currentSiteSettings.value = null;
     upstreamTenant.value = tenant;
     upstreamGroupSearch.value = "";
     void loadSection(false);
+  }
+});
+
+watch(modelsRouteTenant, tenant => {
+  if (activeSection.value === "models" && modelTenant.value !== tenant) {
+    modelTenant.value = tenant;
+    if (tenant === "coda") {
+      void loadSection(false);
+    }
   }
 });
 
@@ -3929,13 +4200,18 @@ watch(() => props.section, section => {
   if (activeSection.value === section) return;
   editorModalOpen.value = false;
   policyModalOpen.value = false;
+  siteModelsDialogOpen.value = false;
   usageResolveModalOpen.value = false;
   usageDetail.value = null;
   clearBanners();
   activeSection.value = section;
   if (section === "upstreams") {
+    currentSiteSettings.value = null;
     upstreamTenant.value = upstreamRouteTenant.value;
     upstreamGroupSearch.value = "";
+  }
+  if (section === "models") {
+    modelTenant.value = modelsRouteTenant.value;
   }
   if (mobileNav.matches) navOpen.value = false;
   pageOffset.value = 0;
@@ -4674,5 +4950,109 @@ watch(pageLabel, label => {
   .adminTable button {
     min-height: 44px;
   }
+}
+
+.siteSettingsCard {
+  gap: var(--uiSpace16);
+}
+
+.siteSettingsMetaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+}
+
+.siteSettingsForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+}
+
+.siteHeaderFieldset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.siteFieldLegend {
+  padding: 0;
+  margin-bottom: var(--uiSpace4);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  font-weight: 600;
+  line-height: var(--uiLineLabel);
+}
+
+.siteHeaderCheckList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.siteHeaderCheckRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+  min-height: 36px;
+  padding: var(--uiSpace6) var(--uiSpace8);
+  border-radius: var(--uiRadiusSm);
+  color: var(--uiTextPrimary);
+  cursor: pointer;
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+.siteHeaderCheckRow:hover {
+  background: var(--uiFillSubtle);
+}
+
+.siteFieldErrorRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  margin: 0;
+  padding: var(--uiSpace8) var(--uiSpace12);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+
+  svg {
+    color: var(--uiDangerIcon);
+    flex-shrink: 0;
+    margin-top: var(--uiSpace2);
+  }
+}
+
+.siteTransitionNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace8) var(--uiSpace12);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+
+  svg {
+    color: var(--uiWarningIcon);
+    flex-shrink: 0;
+    margin-top: var(--uiSpace2);
+  }
+}
+
+.siteSwitchBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+  padding-top: var(--uiSpace12);
+  border-top: 1px solid var(--uiBorderSubtle);
 }
 </style>

@@ -1,6 +1,10 @@
 import type { OidcTokenAudience, TenantId } from "@coda/identity/oidc";
+import { declaredEndpointsOf, preferredEndpointFromProtocol } from "@coda/identity/endpoints";
 import type { SiteModelCatalog } from "@coda/identity/types";
-import { formatQuotaToPoints } from "@coda/billing";
+import { formatQuotaToPoints, parseCodaModelRef } from "@coda/billing";
+import { resolveGroupEndpointDeclaration } from "@coda/sso-data/endpointDeclaration";
+import { evaluateRouteEntry, readTenantPolicyBundle } from "@coda/sso-data/groupPolicies";
+import { inferRouteEntryMediaType } from "@coda/sso-data/routeEntries";
 import type { SsoAuthenticatedSession } from "@/utils/sso/identity";
 import type { MailConfig } from "@/utils/sso/mail";
 import { summarizeCaptchaConfig, type TurnstileConfig } from "@/utils/sso/turnstile";
@@ -16,6 +20,7 @@ import {
 import { verifyAdminActor } from "@/utils/sso/adminActor";
 import { readRelayRoute } from "@/utils/sso/relayRoute";
 import { readAdminGroupPolicies } from "@/utils/sso/adminGroupPolicies";
+import { readAdminSiteModels, readAdminSiteSettings } from "@/utils/sso/adminSiteDeclarations";
 import { readSiteGroups } from "@/utils/sso/adminSiteGroups";
 import { readAdminUsage } from "@/utils/sso/adminUsageView";
 import { providerViewOf, readRechargeOptions, readStoredProviderConfig } from "@/utils/sso/payConfig";
@@ -206,7 +211,7 @@ export function createAdminRead(ctx: AdminContext) {
       }
 
       case "models": {
-        const [rows, groupRows, pricingSync] = await Promise.all([
+        const [rows, groupRows, pricingSync, policyBundle, routableMemberRows] = await Promise.all([
           sql`
             SELECT mp."modelId", mp."label", mp."mediaType", mp."billingMode",
                    mp."inputPointsPer1m"::text AS "inputPointsPer1m",
@@ -242,31 +247,7 @@ export function createAdminRead(ctx: AdminContext) {
                      AND pcc."syncStatus" IN ('synced', 'stale')
                      AND ps."catalogSourceRevision" IS NOT NULL
                      AND ps."catalogSourceRevision" = pcc."sourceRevision"
-                     AND EXISTS (
-                       SELECT 1
-                       FROM "modelBillingGroups" mbg
-                       JOIN "billingGroups" rbg ON rbg."id" = mbg."billingGroupId"
-                       JOIN "channels" c ON c."id" = rbg."sourceChannelId"
-                       JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
-                       LEFT JOIN "routeGroupPolicies" rgp ON rgp."tenant" = 'coda' AND rgp."billingGroupId" = rbg."id"
-                       WHERE mbg."modelId" = mp."modelId"
-                         AND rbg."upstreamGroupId" IS NOT NULL
-                         AND rbg."ratio" > 0 AND rbg."ratio" <= 1000
-                         AND rbg."sealedApiKey" IS NOT NULL
-                         AND rbg."syncStatus" IN ('synced', 'stale')
-                         AND rbg."credentialRevision" IS NOT NULL
-                         AND rbg."credentialRevision" = cc."sourceRevision"
-                         AND c."enabled" = true
-                         AND cc."lastSuccessAt" IS NOT NULL
-                         AND cc."syncStatus" IN ('synced', 'stale')
-                         AND COALESCE(rgp."hidden", false) = false
-                         AND (
-                           COALESCE(rgp."modelFilterMode", 'all') = 'all'
-                           OR (rgp."modelFilterMode" = 'allow' AND mp."modelId" = ANY(rgp."modelFilter"))
-                           OR (rgp."modelFilterMode" = 'deny' AND NOT (mp."modelId" = ANY(rgp."modelFilter")))
-                         )
-                     )
-                   ) AS "canRoute"
+                   ) AS "basePriceRoutable"
             FROM "modelPrices" mp
             JOIN "pricingSyncState" ps ON ps."id" = 1
             LEFT JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -309,7 +290,7 @@ export function createAdminRead(ctx: AdminContext) {
             pricingSyncedAt: Date | null;
             updatedAt: Date;
             billingGroups: { id: string; label: string; ratio: number | null }[];
-            canRoute: boolean;
+            basePriceRoutable: boolean;
           }[]>,
           sql`
             SELECT "id", "label", "ratio"
@@ -317,10 +298,75 @@ export function createAdminRead(ctx: AdminContext) {
             ORDER BY "label" ASC, "id" ASC
           ` as Promise<{ id: string; label: string; ratio: number | null }[]>,
           readPricingSyncSummary(sql),
+          readTenantPolicyBundle(sql, "coda"),
+          sql`
+            SELECT mbg."modelId",
+                   rbg."id" AS "billingGroupId",
+                   cme."supportedProtocols" AS "groupSupportedProtocols",
+                   cme."supportedEndpoints" AS "groupSupportedEndpoints"
+            FROM "modelBillingGroups" mbg
+            JOIN "billingGroups" rbg ON rbg."id" = mbg."billingGroupId"
+            JOIN "channels" c ON c."id" = rbg."sourceChannelId"
+            JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+            LEFT JOIN "channelModelEndpoints" cme ON cme."channelId" = c."id" AND cme."modelId" = mbg."modelId"
+            LEFT JOIN "routeGroupPolicies" rgp ON rgp."tenant" = 'coda' AND rgp."billingGroupId" = rbg."id"
+            LEFT JOIN "routeGroupModelPolicies" rgmp
+              ON rgmp."tenant" = rgp."tenant" AND rgmp."groupKey" = rgp."groupKey" AND rgmp."modelId" = mbg."modelId"
+            WHERE rbg."upstreamGroupId" IS NOT NULL
+              AND rbg."ratio" > 0 AND rbg."ratio" <= 1000
+              AND rbg."sealedApiKey" IS NOT NULL
+              AND rbg."syncStatus" IN ('synced', 'stale')
+              AND rbg."credentialRevision" IS NOT NULL
+              AND rbg."credentialRevision" = cc."sourceRevision"
+              AND c."enabled" = true
+              AND cc."lastSuccessAt" IS NOT NULL
+              AND cc."syncStatus" IN ('synced', 'stale')
+              AND COALESCE(rgp."hidden", false) = false
+              AND COALESCE(rgmp."hidden", false) = false
+          ` as Promise<{
+            modelId: string;
+            billingGroupId: string;
+            groupSupportedProtocols: unknown;
+            groupSupportedEndpoints: unknown;
+          }[]>,
         ]);
+        const membersByModel = new Map<string, typeof routableMemberRows>();
+        for (const member of routableMemberRows) {
+          const list = membersByModel.get(member.modelId) ?? [];
+          list.push(member);
+          membersByModel.set(member.modelId, list);
+        }
         return {
           items: rows.map(r => {
-            const canRoute = Boolean(r.canRoute);
+            const members = membersByModel.get(r.modelId) ?? [];
+            const canRoute = Boolean(
+              r.basePriceRoutable &&
+              !parseCodaModelRef(r.modelId).billingGroupId &&
+              members.some(member => {
+                const groupKey = member.billingGroupId.toLowerCase();
+                const declaration = resolveGroupEndpointDeclaration(
+                  member.groupSupportedProtocols,
+                  member.groupSupportedEndpoints,
+                  r.specs?.supportedProtocols,
+                );
+                const declared = declaredEndpointsOf(declaration);
+                const mediaType = inferRouteEntryMediaType(r.modelId, r.mediaType, undefined, declared);
+                const modelPreferredEndpoint = r.mediaType === "text"
+                  ? preferredEndpointFromProtocol(r.specs?.preferredProtocol)
+                  : undefined;
+                return evaluateRouteEntry(
+                  {
+                    upstreamModelId: r.modelId,
+                    groupKey,
+                    mediaType,
+                    ...(declared.length ? { declaredEndpoints: declared } : {}),
+                    ...(modelPreferredEndpoint ? { modelPreferredEndpoint } : {}),
+                  },
+                  policyBundle.groupPolicies.get(groupKey),
+                  { modelPolicy: policyBundle.groupModelPolicies.get(groupKey)?.get(r.modelId) },
+                ).listed;
+              }),
+            );
             return {
               modelId: r.modelId,
               label: r.label,
@@ -449,6 +495,12 @@ export function createAdminRead(ctx: AdminContext) {
           pricingSync,
         };
       }
+
+      case "siteModels":
+        return readAdminSiteModels(ctx, query.tenant);
+
+      case "siteSettings":
+        return readAdminSiteSettings(ctx, query.tenant);
 
       case "groupPolicies":
         return readAdminGroupPolicies(ctx, query.tenant);

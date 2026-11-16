@@ -3,6 +3,7 @@ import { formatSafeErrorSummary } from "@/lib/responseFormat";
 import { createSsoDatabase } from "@/utils/sso/database";
 import { readRelayRoute } from "@/utils/sso/relayRoute";
 import { createSsoSites } from "@coda/sso-data/sites";
+import { seedUpstreamSiteDeclarations } from "@coda/sso-data/groupPolicies";
 import { createSsoMailer } from "@/utils/sso/mail";
 import { createSsoTurnstile } from "@/utils/sso/turnstile";
 import { createCodaIdentityProvider, runWithClientIp } from "@/utils/sso/codaProvider";
@@ -29,6 +30,7 @@ export async function initialize(app: Application, env = process.env) {
   });
 
   try {
+    await seedUpstreamSiteDeclarations(database.sql, sites);
     // ACT: 进程内单实例配额；工作台 BFF 单 IP 超过 3000 次/分钟时需改为可信出口豁免或共享限流。
     const rateQuotas = {
       publicIpPerPath: 15,

@@ -1,13 +1,22 @@
-import type { EndpointType, PreferredEndpoint, RouteEntryMediaType } from "@coda/identity/types";
+import type { EndpointPolicyMode, ModelFilterMode } from "@coda/identity/endpoints";
+import type {
+  EndpointType,
+  PreferredEndpoint,
+  RouteEntryMediaType,
+  SiteGroupHeaderName,
+  SiteId,
+} from "@coda/identity/types";
 
 export const ssoAdminApiSections = [
   "users",
   "points",
   "packages",
   "models",
+  "siteModels",
   "channels",
   "groups",
   "groupPolicies",
+  "siteSettings",
   "siteGroups",
   "mail",
   "turnstile",
@@ -38,6 +47,8 @@ export type SsoAdminApiSection = (typeof ssoAdminApiSections)[number];
 export type SsoAdminSection = (typeof ssoAdminSections)[number];
 
 export type SsoAdminTenantId = "coda" | "siteA" | "siteB";
+export type SsoAdminSiteTenantId = SiteId;
+export type SsoAdminSiteLoginMode = "password" | "partner";
 export type SsoAdminClientId = "codaWorkbench" | "codaDesktop" | "newApiSiteA" | "newApiSiteB";
 export type SsoAdminMediaType = "text" | "image" | "video" | "audio" | "music";
 export type SsoAdminBillingMode = "tokens" | "perCall";
@@ -131,14 +142,27 @@ export type SsoAdminLocalGroupOption = {
   ratio: number | null;
 };
 
+export type SsoAdminEndpointDeclarationSource = "channel" | "pricing" | "observed" | "model";
+
 export type SsoAdminGroupPolicyView = {
   hidden: boolean;
-  endpointMode: "inherit" | "restrict" | "override";
+  endpointMode: EndpointPolicyMode;
   endpoints: EndpointType[];
   preferredEndpoint: PreferredEndpoint | null;
-  modelFilterMode: "all" | "allow" | "deny";
+  modelFilterMode: ModelFilterMode;
   modelFilter: string[];
   note: string | null;
+  revision: string;
+  updatedAt: string | null;
+  isDefault: boolean;
+};
+
+export type SsoAdminGroupModelPolicyView = {
+  modelId: string;
+  hidden: boolean;
+  endpointMode: EndpointPolicyMode;
+  endpoints: EndpointType[];
+  preferredEndpoint: PreferredEndpoint | null;
   revision: string;
   updatedAt: string | null;
   isDefault: boolean;
@@ -151,8 +175,10 @@ export type SsoAdminGroupModelItem = {
   mediaType: RouteEntryMediaType;
   isPrimary: boolean;
   declaredEndpoints: EndpointType[];
-  declarationSource: "channel" | "pricing" | "model" | "none";
+  declarationSource: SsoAdminEndpointDeclarationSource | "none";
   modelPreferredEndpoint: PreferredEndpoint | null;
+  observedLastSeenAt?: string | null;
+  modelPolicy: SsoAdminGroupModelPolicyView;
 };
 
 export type SsoAdminGroupPolicyRow = {
@@ -175,11 +201,184 @@ export type SsoAdminGroupPolicyRow = {
   createdAt?: string;
   updatedAt?: string;
   policy: SsoAdminGroupPolicyView;
+  modelPolicies: SsoAdminGroupModelPolicyView[];
+  activeModelOverrideCount: number;
   upstreamEndpoints: {
     endpoints: EndpointType[];
-    byEndpoint: Record<string, { count: number; source: "channel" | "pricing" | "model" }>;
+    byEndpoint: Record<string, { count: number; source: SsoAdminEndpointDeclarationSource }>;
   };
   models: SsoAdminGroupModelItem[];
+};
+
+export type SsoAdminSiteSettingsView = {
+  tenant: SsoAdminSiteTenantId;
+  groupHeaders: SiteGroupHeaderName[];
+  declaredModelsOnly: boolean;
+  revision: string;
+  updatedAt: string | null;
+};
+
+export type SsoAdminGroupPoliciesReadResult =
+  | {
+      tenant: "coda";
+      items: SsoAdminGroupPolicyRow[];
+      channels: { id: string; name: string; enabled: boolean }[];
+    }
+  | {
+      tenant: SsoAdminSiteTenantId;
+      loginMode: SsoAdminSiteLoginMode;
+      pricingAvailable: boolean;
+      codaUsableGroups: string[] | null;
+      siteSettings: SsoAdminSiteSettingsView;
+      items: SsoAdminGroupPolicyRow[];
+    };
+
+export type SsoAdminGroupModelOverrideInput = {
+  modelId: string;
+  hidden: boolean;
+  endpointMode: EndpointPolicyMode;
+  endpoints: EndpointType[];
+  preferredEndpoint?: PreferredEndpoint | null;
+};
+
+export type SsoAdminGroupPolicySaveInput =
+  | {
+      action: "save";
+      tenant: SsoAdminTenantId;
+      groupKey: string;
+      hidden: boolean;
+      endpointMode: EndpointPolicyMode;
+      endpoints: EndpointType[];
+      preferredEndpoint?: PreferredEndpoint | null;
+      modelFilterMode: ModelFilterMode;
+      modelFilter: string[];
+      modelOverrides?: SsoAdminGroupModelOverrideInput[];
+      note?: string | null;
+      expectedRevision?: string;
+    }
+  | {
+      action: "reset";
+      tenant: SsoAdminTenantId;
+      groupKey: string;
+      expectedRevision?: string;
+    }
+  | {
+      action: "saveModel";
+      tenant: SsoAdminTenantId;
+      groupKey: string;
+      modelId: string;
+      hidden: boolean;
+      endpointMode: EndpointPolicyMode;
+      endpoints: EndpointType[];
+      preferredEndpoint?: PreferredEndpoint | null;
+      expectedRevision?: string;
+    }
+  | {
+      action: "resetModel";
+      tenant: SsoAdminTenantId;
+      groupKey: string;
+      modelId: string;
+      expectedRevision?: string;
+    };
+
+export type SsoAdminGroupPolicySaveResult = {
+  id: string;
+  tenant: SsoAdminTenantId;
+  groupKey: string;
+  policy: SsoAdminGroupPolicyView;
+  modelPolicies: SsoAdminGroupModelPolicyView[];
+};
+
+export type SsoAdminSiteModelItem = {
+  id: string;
+  tenant: SsoAdminSiteTenantId;
+  modelId: string;
+  label: string;
+  mediaType: SsoAdminMediaType;
+  defaultMaxTokens: number | null;
+  specs: Record<string, unknown>;
+  enabled: boolean;
+  updatedAt: string;
+  observedGroups: string[];
+  observedEndpoints: EndpointType[];
+  lastSeenAt: string | null;
+};
+
+export type SsoAdminSiteModelCandidate = {
+  modelId: string;
+  observedGroups: string[];
+  observedEndpoints: EndpointType[];
+  lastSeenAt: string;
+  currentlyListed: boolean;
+  registrationGap: SsoAdminModelRegistrationGap;
+  suggested: {
+    label: string;
+    mediaType: SsoAdminMediaType;
+    defaultMaxTokens: number | null;
+    specs: Record<string, unknown>;
+  };
+};
+
+export type SsoAdminSiteModelsReadResult = {
+  tenant: SsoAdminSiteTenantId;
+  siteSettings: SsoAdminSiteSettingsView;
+  items: SsoAdminSiteModelItem[];
+  candidates: SsoAdminSiteModelCandidate[];
+};
+
+export type SsoAdminSiteModelSaveInput =
+  | {
+      action: "save";
+      tenant: SsoAdminSiteTenantId;
+      modelId: string;
+      label: string;
+      mediaType: SsoAdminMediaType;
+      defaultMaxTokens?: number | null;
+      enabled: boolean;
+      specs: Record<string, unknown>;
+    }
+  | {
+      action: "delete";
+      tenant: SsoAdminSiteTenantId;
+      modelId: string;
+    };
+
+export type SsoAdminSiteModelSaveResult =
+  | {
+      id: string;
+      tenant: SsoAdminSiteTenantId;
+      modelId: string;
+      deleted: true;
+    }
+  | {
+      id: string;
+      tenant: SsoAdminSiteTenantId;
+      modelId: string;
+      label: string;
+      mediaType: SsoAdminMediaType;
+      defaultMaxTokens: number | null;
+      specs: Record<string, unknown>;
+      enabled: boolean;
+      updatedAt: string;
+    };
+
+export type SsoAdminSiteSettingsReadResult = {
+  tenant: SsoAdminSiteTenantId;
+  loginMode: SsoAdminSiteLoginMode;
+  siteSettings: SsoAdminSiteSettingsView;
+};
+
+export type SsoAdminSiteSettingsSaveInput = {
+  tenant: SsoAdminSiteTenantId;
+  groupHeaders: SiteGroupHeaderName[];
+  declaredModelsOnly: boolean;
+  expectedRevision?: string;
+};
+
+export type SsoAdminSiteSettingsSaveResult = {
+  id: SsoAdminSiteTenantId;
+  tenant: SsoAdminSiteTenantId;
+  siteSettings: SsoAdminSiteSettingsView;
 };
 
 export type SsoAdminWireProtocol = "openai-completions" | "openai-responses";
@@ -568,5 +767,23 @@ export const ssoAdminApi = {
         input: { action: "syncPricingNow" },
       }),
     });
+  },
+  readGroupPolicies: (tenant: SsoAdminTenantId): Promise<SsoAdminGroupPoliciesReadResult> => {
+    return ssoAdminApi.read<SsoAdminGroupPoliciesReadResult>("groupPolicies", { tenant });
+  },
+  saveGroupPolicy: (input: SsoAdminGroupPolicySaveInput): Promise<SsoAdminGroupPolicySaveResult> => {
+    return ssoAdminApi.save<SsoAdminGroupPolicySaveResult>("groupPolicies", input);
+  },
+  readSiteSettings: (tenant: SsoAdminSiteTenantId): Promise<SsoAdminSiteSettingsReadResult> => {
+    return ssoAdminApi.read<SsoAdminSiteSettingsReadResult>("siteSettings", { tenant });
+  },
+  saveSiteSettings: (input: SsoAdminSiteSettingsSaveInput): Promise<SsoAdminSiteSettingsSaveResult> => {
+    return ssoAdminApi.save<SsoAdminSiteSettingsSaveResult>("siteSettings", input);
+  },
+  readSiteModels: (tenant: SsoAdminSiteTenantId): Promise<SsoAdminSiteModelsReadResult> => {
+    return ssoAdminApi.read<SsoAdminSiteModelsReadResult>("siteModels", { tenant });
+  },
+  saveSiteModel: (input: SsoAdminSiteModelSaveInput): Promise<SsoAdminSiteModelSaveResult> => {
+    return ssoAdminApi.save<SsoAdminSiteModelSaveResult>("siteModels", input);
   },
 };

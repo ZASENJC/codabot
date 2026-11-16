@@ -2,7 +2,7 @@ import type { Request } from "express";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
 import { assertHttpsOrLoopbackOrigin, normalizeClientIp } from "@coda/server-kit/net";
 import type { GatewayContext } from "./context";
-import { declaredEndpointsOf } from "@coda/identity/endpoints";
+import { declaredEndpointsOf, parseSiteGroupHeaders } from "@coda/identity/endpoints";
 import { credentialSourcesFor, type ErrorFormat } from "./protocols/registry";
 
 // 客户端按自身协议放置 Coda 访问令牌：Bearer 通用；Anthropic 入口另认 x-api-key，Gemini 入口另认 x-goog-api-key 与 ?key=。
@@ -58,8 +58,9 @@ export function createAuth(ctx: GatewayContext) {
     let session: Awaited<ReturnType<typeof identity.authorizeSiteAccess>>["session"];
     let ent: Awaited<ReturnType<typeof identity.authorizeSiteAccess>>["entitlement"];
     let policyRevisions: Map<string, string> | undefined;
+    let groupHeaders: Awaited<ReturnType<typeof identity.authorizeSiteAccess>>["groupHeaders"];
     try {
-      ({ session, entitlement: ent, policyRevisions } = await identity.authorizeSiteAccess(claims));
+      ({ session, entitlement: ent, policyRevisions, groupHeaders } = await identity.authorizeSiteAccess(claims));
     } catch (error) {
       const status = (error as { status?: number })?.status ?? 500;
       if (status === 401) {
@@ -91,7 +92,8 @@ export function createAuth(ctx: GatewayContext) {
       downloadOrigins: globalDownloadOrigins,
       subject: session.profile.subject,
       modelMetadata,
-      policyRevision: policyRevisions?.get(modelId) ?? "0",
+      policyRevision: policyRevisions?.get(modelId) ?? "0:0",
+      groupHeaders: parseSiteGroupHeaders(groupHeaders),
       credentials: {
         accessToken: apiKey,
         ...(session.credentials.expiresAt ? { expiresAt: session.credentials.expiresAt } : {}),
@@ -154,7 +156,7 @@ export function createAuth(ctx: GatewayContext) {
       object: "list" as const,
       data: models.map(model => {
         const publicMetadata = model.metadata
-          ? (({ endpointConstrained: _c, entryMediaType: _m, ...rest }) => rest)(model.metadata)
+          ? (({ endpointConstrained: _c, entryMediaType: _m, groupEndpoints: _g, ...rest }) => rest)(model.metadata)
           : undefined;
         return {
           id: model.id,

@@ -1,10 +1,12 @@
 import {
   endpointTypes,
   preferredEndpoints,
+  siteGroupHeaderNames,
   type EndpointType,
   type OpenAiWireProtocol,
   type PreferredEndpoint,
   type RouteEntryMediaType,
+  type SiteGroupHeaderName,
 } from "./types";
 
 // 端点族：同一族内的端点类型互为替代（例如文本族的 Chat、Responses、Messages），校验只在请求端点所属的族内比较。
@@ -37,6 +39,21 @@ export const endpointFamilyOf: Readonly<Record<EndpointType, EndpointFamily>> = 
 
 const endpointTypeSet: ReadonlySet<string> = new Set(endpointTypes);
 const preferredEndpointSet: ReadonlySet<string> = new Set(preferredEndpoints);
+const siteGroupHeaderSet: ReadonlySet<string> = new Set(siteGroupHeaderNames);
+
+// 过渡期默认双发 X-Coda-Group 与 X-ToneAgent-Group，待 AITREEZ 生产完成切换后可在后台或阶段 8 收窄为单头。
+export const defaultSiteGroupHeaders: readonly SiteGroupHeaderName[] = ["X-Coda-Group", "X-ToneAgent-Group"];
+
+export function parseSiteGroupHeaders(
+  raw: unknown,
+  fallback: readonly SiteGroupHeaderName[] = defaultSiteGroupHeaders,
+): SiteGroupHeaderName[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  const found = new Set(
+    raw.filter((item): item is SiteGroupHeaderName => typeof item === "string" && siteGroupHeaderSet.has(item)),
+  );
+  return siteGroupHeaderNames.filter(name => found.has(name));
+}
 
 // 历史写法与 NewAPI 二开站点常见别名，规范化后映射到标准端点类型。
 const endpointTypeAliases: Readonly<Record<string, EndpointType>> = {
@@ -196,22 +213,65 @@ export type SynthesizedEntryEndpoints =
       preferredProtocol?: OpenAiWireProtocol;
     };
 
-// 设计文档 §8.2 第 5–6 步：合并条目上游声明与分组策略，计算有效端点、首选端点与派生协议字段。
+// 设计文档 §8.2 第 5–6 步：合并条目上游声明、分组策略与可选的分组×模型覆盖，计算有效端点、首选端点与派生协议字段。
 export function synthesizeEntryEndpoints(input: {
   mediaType: RouteEntryMediaType;
   declaredEndpoints?: readonly EndpointType[];
   endpointMode: EndpointPolicyMode;
   policyEndpoints?: readonly EndpointType[];
   preferredEndpoint?: PreferredEndpoint | null;
+  groupModelEndpointMode?: EndpointPolicyMode;
+  groupModelEndpoints?: readonly EndpointType[];
+  groupModelPreferredEndpoint?: PreferredEndpoint | null;
   modelPreferredEndpoint?: PreferredEndpoint | null;
 }): SynthesizedEntryEndpoints {
-  const { mediaType, endpointMode } = input;
+  const { mediaType } = input;
   const rawDeclared = orderEndpointTypes(input.declaredEndpoints ?? []);
   const compatible = compatibleEndpointsForMediaType(mediaType);
   const compatibleSet = new Set<EndpointType>(compatible);
-  const candidatePreferred = input.preferredEndpoint ?? input.modelPreferredEndpoint ?? undefined;
+  const candidatePreferred = input.groupModelPreferredEndpoint ?? input.preferredEndpoint ?? input.modelPreferredEndpoint ?? undefined;
 
-  if (endpointMode === "inherit") {
+  type StageState = { endpoints: EndpointType[]; constrained: boolean };
+
+  const applyStage = (
+    state: StageState,
+    mode: EndpointPolicyMode,
+    stageEndpoints: readonly EndpointType[] | undefined,
+  ): StageState => {
+    if (mode === "inherit") return state;
+    const policySet = new Set<EndpointType>(stageEndpoints ?? []);
+    if (mode === "override") {
+      return {
+        endpoints: orderEndpointTypes([...policySet].filter(item => compatibleSet.has(item))),
+        constrained: true,
+      };
+    }
+    if (!state.constrained) {
+      const expanded = expandImpliedEndpoints(state.endpoints, mediaType);
+      // NewAPI 的 OpenAI 类型渠道会对图片/视频/音乐/向量模型也只输出 ["openai"]；所属媒体类型内无声明时回退该类型的默认集合再收窄。
+      const inMediaType = expanded.filter(item => compatibleSet.has(item));
+      const hasOwnDeclaration = mediaType === "image"
+        ? inMediaType.some(item => endpointFamilyOf[item] === "image")
+        : inMediaType.length > 0;
+      const base = hasOwnDeclaration ? inMediaType : [...inMediaType, ...defaultEndpointsForMediaType(mediaType)];
+      return {
+        endpoints: orderEndpointTypes(base.filter(item => policySet.has(item) && compatibleSet.has(item))),
+        constrained: true,
+      };
+    }
+    // 前一阶段已被 restrict / override 收窄时，不再回退默认集合或重新展开，只在前一阶段结果上继续求交。
+    return {
+      endpoints: orderEndpointTypes(state.endpoints.filter(item => policySet.has(item) && compatibleSet.has(item))),
+      constrained: true,
+    };
+  };
+
+  const afterGroup = applyStage({ endpoints: rawDeclared, constrained: false }, input.endpointMode, input.policyEndpoints);
+  const finalState = input.groupModelEndpointMode
+    ? applyStage(afterGroup, input.groupModelEndpointMode, input.groupModelEndpoints)
+    : afterGroup;
+
+  if (!finalState.constrained) {
     const expanded = expandImpliedEndpoints(rawDeclared, mediaType);
     const hasTextDeclaration = expanded.some(item => endpointFamilyOf[item] === "text");
     const preferred = mediaType === "text" && candidatePreferred && (!hasTextDeclaration || expanded.includes(candidatePreferred))
@@ -229,33 +289,18 @@ export function synthesizeEntryEndpoints(input: {
     };
   }
 
-  const policySet = new Set<EndpointType>(input.policyEndpoints ?? []);
-  let effective: EndpointType[];
-  if (endpointMode === "override") {
-    effective = orderEndpointTypes([...policySet].filter(item => compatibleSet.has(item)));
-  } else {
-    const expanded = expandImpliedEndpoints(rawDeclared, mediaType);
-    // NewAPI 的 OpenAI 类型渠道会对图片/视频/音乐/向量模型也只输出 ["openai"]；所属媒体类型内无声明时回退该类型的默认集合再收窄。
-    const inMediaType = expanded.filter(item => compatibleSet.has(item));
-    const hasOwnDeclaration = mediaType === "image"
-      ? inMediaType.some(item => endpointFamilyOf[item] === "image")
-      : inMediaType.length > 0;
-    const base = hasOwnDeclaration ? inMediaType : [...inMediaType, ...defaultEndpointsForMediaType(mediaType)];
-    effective = orderEndpointTypes(base.filter(item => policySet.has(item) && compatibleSet.has(item)));
-  }
-
-  if (!effective.length) {
+  if (!finalState.endpoints.length) {
     return { listed: false };
   }
 
-  const preferred = mediaType === "text" && candidatePreferred && effective.includes(candidatePreferred)
+  const preferred = mediaType === "text" && candidatePreferred && finalState.endpoints.includes(candidatePreferred)
     ? candidatePreferred
     : undefined;
-  const supportedProtocols = mediaType === "text" ? deriveSupportedProtocols(effective) : undefined;
+  const supportedProtocols = mediaType === "text" ? deriveSupportedProtocols(finalState.endpoints) : undefined;
   const preferredProtocol = derivePreferredProtocol(preferred);
   return {
     listed: true,
-    effectiveEndpoints: effective,
+    effectiveEndpoints: finalState.endpoints,
     endpointConstrained: true,
     ...(preferred ? { preferredEndpoint: preferred } : {}),
     ...(supportedProtocols?.length ? { supportedProtocols } : {}),

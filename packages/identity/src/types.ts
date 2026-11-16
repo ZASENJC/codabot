@@ -191,12 +191,17 @@ export type PreferredEndpoint = (typeof preferredEndpoints)[number];
 
 export type RouteEntryMediaType = "text" | "image" | "video" | "audio" | "music" | "embedding";
 
+export const siteGroupHeaderNames = ["X-Coda-Group", "X-ToneAgent-Group"] as const;
+export type SiteGroupHeaderName = (typeof siteGroupHeaderNames)[number];
+
 export type SiteModelMetadata = {
   category?: string;
   categoryOrder?: number;
   group?: string;
   groups?: string[];
   groupRatios?: Record<string, number>;
+  // 内部观察字段：主条目所属各分组的规范化端点声明，仅供 siteGroupModels 收集后剥离，不对外下发。
+  groupEndpoints?: Record<string, EndpointType[]>;
   subscriptionOnly?: boolean;
   vendor?: string;
   pricing?: SiteModelPricing;

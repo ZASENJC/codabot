@@ -16,6 +16,7 @@ import { createAdminSaveSettings } from "@/utils/sso/adminSaveSettings";
 import { createAdminSavePayments } from "@/utils/sso/adminSavePayments";
 import { lockAdminWrite } from "@/utils/sso/adminSyncShared";
 import { saveGroupPolicy } from "@/utils/sso/adminGroupPolicies";
+import { saveSiteModel, saveSiteSettings } from "@/utils/sso/adminSiteDeclarations";
 import { saveSiteGroup } from "@/utils/sso/adminSiteGroups";
 import { readPendingModels } from "@/utils/sso/adminModelRegistration";
 
@@ -112,6 +113,7 @@ export function createSsoAdmin({
         case "points": return savePoints(tx, input);
         case "packages": return savePackages(tx, input);
         case "models": return saveModels(tx, input);
+        case "siteModels": return saveSiteModel(ctx, tx, input);
         case "groups": return isGroupDelete ? deleteGroup(tx, input) : saveGroups(tx, {
           ...input,
           requestGroupKeyProvision: info => { pendingGroupKeyProvision = info; },
@@ -121,6 +123,7 @@ export function createSsoAdmin({
           requestCatalogSync: (channelId, id) => { pendingCatalogSync = { channelId, actorId: id }; },
         });
         case "groupPolicies": return saveGroupPolicy(tx, input);
+        case "siteSettings": return saveSiteSettings(ctx, tx, input);
         case "siteGroups": return saveSiteGroup(tx, input);
         case "mail": return saveMail(tx, input);
         case "turnstile": return saveTurnstile(tx, input);

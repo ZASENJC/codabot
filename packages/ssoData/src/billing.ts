@@ -10,7 +10,16 @@ import { declaredEndpointsOf, preferredEndpointFromProtocol } from "@coda/identi
 import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import type { SsoDatabase } from "./database";
 import { resolveGroupEndpointDeclaration } from "./endpointDeclaration";
-import { evaluateRouteEntry, parseRouteGroupPolicyRow, type RawRouteGroupPolicyRow, type RouteGroupPolicy } from "./groupPolicies";
+import {
+  evaluateRouteEntry,
+  formatPolicyRevision,
+  isSamePolicyRevision,
+  parseRouteGroupModelPolicyRow,
+  parseRouteGroupPolicyRow,
+  type RawRouteGroupPolicyRow,
+  type RouteGroupModelPolicy,
+  type RouteGroupPolicy,
+} from "./groupPolicies";
 import { inferRouteEntryMediaType } from "./routeEntries";
 
 // 计费规则与记录类型由 @coda/billing 提供；本文件只负责数据库账本，SSO 与网关进程共用。
@@ -116,6 +125,7 @@ export function createSsoBilling(database: SsoDatabase) {
     groupSupportedProtocols?: unknown;
     groupSupportedEndpoints?: unknown;
     groupPolicy?: RouteGroupPolicy;
+    groupModelPolicy?: RouteGroupModelPolicy;
   };
 
   function isPricingSourceValid(base: RawModelPriceRow, pricingSource: RawPricingSourceState | undefined): boolean {
@@ -282,6 +292,7 @@ export function createSsoBilling(database: SsoDatabase) {
         ...(modelPreferredEndpoint ? { modelPreferredEndpoint } : {}),
       },
       route.groupPolicy,
+      { modelPolicy: route.groupModelPolicy },
     );
     if (!evaluated.listed) {
       return { ok: false, reason: "route_unavailable" };
@@ -424,6 +435,7 @@ export function createSsoBilling(database: SsoDatabase) {
     };
     let lockedGroup: LockedGroup | undefined;
     let lockedPolicy: RouteGroupPolicy | undefined;
+    let lockedModelPolicy: RouteGroupModelPolicy | undefined;
     if (targetGroupId) {
       const bgRows = await tx`
         SELECT "id", "label", "ratio", "discountBps", "sourceChannelId", "upstreamGroupId", "sealedApiKey",
@@ -434,17 +446,47 @@ export function createSsoBilling(database: SsoDatabase) {
         FOR SHARE
       ` as LockedGroup[];
       lockedGroup = bgRows[0];
-      // routeGroupPolicies 只在持有 ssoAdmin:write 独占锁的管理事务中写入；预扣与派发已持共享锁，只读查询即可（保持 codaGateway 纯只读权限）。
+      // routeGroupPolicies / routeGroupModelPolicies 只在持有 ssoAdmin:write 独占锁的管理事务中写入；预扣与派发已持共享锁，只读查询即可（保持 codaGateway 纯只读权限）。
       const policyRows = await tx`
-        SELECT "tenant", "groupKey", "billingGroupId", "hidden", "endpointMode",
-               to_jsonb("endpoints") AS "endpoints",
-               "preferredEndpoint", "modelFilterMode",
-               to_jsonb("modelFilter") AS "modelFilter",
-               "note", "revision"::text AS "revision", "updatedAt"
-        FROM "routeGroupPolicies"
-        WHERE "tenant" = 'coda' AND "billingGroupId" = ${targetGroupId}::uuid
-      ` as RawRouteGroupPolicyRow[];
-      if (policyRows[0]) lockedPolicy = parseRouteGroupPolicyRow(policyRows[0]);
+        SELECT rgp."tenant", rgp."groupKey", rgp."billingGroupId", rgp."hidden", rgp."endpointMode",
+               to_jsonb(rgp."endpoints") AS "endpoints",
+               rgp."preferredEndpoint", rgp."modelFilterMode",
+               to_jsonb(rgp."modelFilter") AS "modelFilter",
+               rgp."note", rgp."revision"::text AS "revision", rgp."updatedAt",
+               rgmp."hidden" AS "modelPolicyHidden",
+               rgmp."endpointMode" AS "modelPolicyEndpointMode",
+               to_jsonb(rgmp."endpoints") AS "modelPolicyEndpoints",
+               rgmp."preferredEndpoint" AS "modelPolicyPreferredEndpoint",
+               rgmp."revision"::text AS "modelPolicyRevision",
+               rgmp."updatedAt" AS "modelPolicyUpdatedAt"
+        FROM "routeGroupPolicies" rgp
+        LEFT JOIN "routeGroupModelPolicies" rgmp
+          ON rgmp."tenant" = rgp."tenant" AND rgmp."groupKey" = rgp."groupKey" AND rgmp."modelId" = ${modelId}
+        WHERE rgp."tenant" = 'coda' AND rgp."billingGroupId" = ${targetGroupId}::uuid
+      ` as (RawRouteGroupPolicyRow & {
+        modelPolicyHidden: boolean | null;
+        modelPolicyEndpointMode: string | null;
+        modelPolicyEndpoints: unknown;
+        modelPolicyPreferredEndpoint: string | null;
+        modelPolicyRevision: string | null;
+        modelPolicyUpdatedAt: Date | null;
+      })[];
+      if (policyRows[0]) {
+        lockedPolicy = parseRouteGroupPolicyRow(policyRows[0]);
+        if (policyRows[0].modelPolicyRevision !== null) {
+          lockedModelPolicy = parseRouteGroupModelPolicyRow({
+            tenant: "coda",
+            groupKey: lockedPolicy.groupKey,
+            modelId,
+            hidden: policyRows[0].modelPolicyHidden === true,
+            endpointMode: policyRows[0].modelPolicyEndpointMode ?? "inherit",
+            endpoints: policyRows[0].modelPolicyEndpoints,
+            preferredEndpoint: policyRows[0].modelPolicyPreferredEndpoint,
+            revision: policyRows[0].modelPolicyRevision,
+            ...(policyRows[0].modelPolicyUpdatedAt ? { updatedAt: policyRows[0].modelPolicyUpdatedAt } : {}),
+          });
+        }
+      }
     }
 
     const mpRows = await tx`
@@ -521,6 +563,7 @@ export function createSsoBilling(database: SsoDatabase) {
           groupSupportedProtocols: cmeRows[0]?.supportedProtocols,
           groupSupportedEndpoints: cmeRows[0]?.supportedEndpoints,
           ...(lockedPolicy ? { groupPolicy: lockedPolicy } : {}),
+          ...(lockedModelPolicy ? { groupModelPolicy: lockedModelPolicy } : {}),
         }
       : undefined;
 
@@ -562,7 +605,12 @@ export function createSsoBilling(database: SsoDatabase) {
                rgp."modelFilterMode" AS "policyModelFilterMode",
                to_jsonb(rgp."modelFilter") AS "policyModelFilter",
                rgp."note" AS "policyNote",
-               rgp."revision"::text AS "policyRevision"
+               rgp."revision"::text AS "policyRevision",
+               rgmp."hidden" AS "modelPolicyHidden",
+               rgmp."endpointMode" AS "modelPolicyEndpointMode",
+               to_jsonb(rgmp."endpoints") AS "modelPolicyEndpoints",
+               rgmp."preferredEndpoint" AS "modelPolicyPreferredEndpoint",
+               rgmp."revision"::text AS "modelPolicyRevision"
         FROM "modelPrices" mp
         JOIN "pricingSyncState" ps ON ps."id" = 1
         JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -574,6 +622,8 @@ export function createSsoBilling(database: SsoDatabase) {
         JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
         LEFT JOIN "channelModelEndpoints" cme ON cme."channelId" = c."id" AND cme."modelId" = mp."modelId"
         LEFT JOIN "routeGroupPolicies" rgp ON rgp."tenant" = 'coda' AND rgp."billingGroupId" = bg."id"
+        LEFT JOIN "routeGroupModelPolicies" rgmp
+          ON rgmp."tenant" = rgp."tenant" AND rgmp."groupKey" = rgp."groupKey" AND rgmp."modelId" = mp."modelId"
         WHERE mp."modelId" = ${modelId}
           AND mp."pricingSourceChannelId" = ps."sourceChannelId"
           AND mp."pricingSyncedAt" IS NOT NULL
@@ -594,6 +644,11 @@ export function createSsoBilling(database: SsoDatabase) {
         policyModelFilter: unknown;
         policyNote: string | null;
         policyRevision: string | null;
+        modelPolicyHidden: boolean | null;
+        modelPolicyEndpointMode: string | null;
+        modelPolicyEndpoints: unknown;
+        modelPolicyPreferredEndpoint: string | null;
+        modelPolicyRevision: string | null;
       })[]>
     );
     const row = rows[0];
@@ -615,6 +670,18 @@ export function createSsoBilling(database: SsoDatabase) {
           revision: row.policyRevision,
         })
       : undefined;
+    const groupModelPolicy = row.modelPolicyRevision !== null
+      ? parseRouteGroupModelPolicyRow({
+          tenant: "coda",
+          groupKey: row.billingGroupId.toLowerCase(),
+          modelId: row.modelId,
+          hidden: row.modelPolicyHidden === true,
+          endpointMode: row.modelPolicyEndpointMode ?? "inherit",
+          endpoints: row.modelPolicyEndpoints,
+          preferredEndpoint: row.modelPolicyPreferredEndpoint,
+          revision: row.modelPolicyRevision,
+        })
+      : undefined;
     const resolved = resolveRoutedModelPrice(
       row,
       {
@@ -625,7 +692,11 @@ export function createSsoBilling(database: SsoDatabase) {
         catalogSyncStatus: row.priceCatalogSyncStatus,
         lastSuccessAt: row.priceCatalogLastSuccessAt,
       },
-      { ...row, ...(groupPolicy ? { groupPolicy } : {}) },
+      {
+        ...row,
+        ...(groupPolicy ? { groupPolicy } : {}),
+        ...(groupModelPolicy ? { groupModelPolicy } : {}),
+      },
     );
     if (!resolved.ok) return undefined;
     // 查询辅助列不随价格记录返回；specs 与有效端点已在 resolveRoutedModelPrice 内按同一合成规则填充。
@@ -639,6 +710,11 @@ export function createSsoBilling(database: SsoDatabase) {
       policyModelFilterMode: _policyFilterMode,
       policyModelFilter: _policyFilter,
       policyNote: _policyNote,
+      modelPolicyHidden: _modelPolicyHidden,
+      modelPolicyEndpointMode: _modelPolicyEndpointMode,
+      modelPolicyEndpoints: _modelPolicyEndpoints,
+      modelPolicyPreferredEndpoint: _modelPolicyPreferred,
+      modelPolicyRevision: _modelPolicyRevision,
       ...record
     } = resolved.record as ModelPriceRecord & Record<string, unknown>;
     return record as ModelPriceRecord;
@@ -1215,7 +1291,7 @@ export function createSsoBilling(database: SsoDatabase) {
           routeChannelId: expectedChannelId,
         });
         const resolved = basePrice?.enabled ? resolveRoutedModelPrice(basePrice, pricingSource, route) : { ok: false as const };
-        const currentPolicyRevision = route?.groupPolicy ? String(route.groupPolicy.revision) : "0";
+        const currentPolicyRevision = formatPolicyRevision(route?.groupPolicy?.revision, route?.groupModelPolicy?.revision);
         if (
           concurrentChanged ||
           !resolved.ok ||
@@ -1226,7 +1302,7 @@ export function createSsoBilling(database: SsoDatabase) {
           route.sealedApiKey !== snapshot.sealedApiKey ||
           route.credentialRevision !== String(snapshot.credentialRevision) ||
           route.bindingRevision !== String(snapshot.bindingRevision) ||
-          (snapshot.policyRevision !== undefined && currentPolicyRevision !== String(snapshot.policyRevision)) ||
+          !isSamePolicyRevision(currentPolicyRevision, snapshot.policyRevision) ||
           route.baseUrl !== snapshot.baseUrl
         ) {
           throw Object.assign(new Error("渠道或分组配置已变化，请重新提交请求"), { status: 409, code: "channel_changed", upstreamNotAccepted: true });
