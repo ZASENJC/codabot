@@ -32,7 +32,7 @@ export function createBilibiliSources(database: CloudDatabase, projects: ReturnT
   async function limits(session: IdentitySession) {
     const config = await catalog.config(session, await getModels(session));
     if (!config.sifeng || !config.sourceUpload || !config.bilibiliAudio) throw fail("B站音乐来源未开放", 403);
-    const response = await partner.publicRequest(session, "/api/partner/tone/v1/catalog");
+    const response = await partner.publicRequest(session, "/api/partner/coda/v1/catalog");
     if (!response.ok) throw fail("音乐来源配置不可用", 503);
     let value: any;
     try { value = await response.json(); } catch { throw fail("音乐来源配置无效", 502); }

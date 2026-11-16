@@ -9,6 +9,8 @@
     "./service": "./src/service.ts",
     "./newApi": "./src/newApi.ts",
     "./federation": "./src/federation.ts",
+    "./partnerSignature": "./src/partnerSignature.ts",
+    "./partnerSite": "./src/partnerSite.ts",
     "./billingExpr": "./src/billingExpr.ts",
     "./express": "./src/express.ts",
     "./client": "./src/client.ts",

@@ -5,7 +5,7 @@ import type { MusicIdentity } from "./identity";
 
 type Options = { method?: string; body?: unknown | Uint8Array; contentType?: string; requestId?: string; signal?: AbortSignal };
 
-const account = "/api/partner/tone/v1";
+const account = "/api/partner/coda/v1";
 const maxResponseBytes = 2 * 1024 * 1024;
 
 const fail = (message: string, status = 503, code?: string) =>

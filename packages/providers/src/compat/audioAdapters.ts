@@ -225,7 +225,7 @@ export async function recoverCompatMusic(transport: CompatHttpTransport, model: 
     if (!hasPartnerTransport) throw failure("按请求标识恢复需要伙伴会话认证，当前媒体凭据不支持", 501);
     const requestId = taskIdSchema.parse(identifier.requestId);
     const taskId = await poll(transport, "音乐请求", async () => {
-      const result = z.discriminatedUnion("status", [z.object({ status: z.literal("pending"), task_id: z.null() }), z.object({ status: z.enum(["running", "succeeded", "failed"]), task_id: taskIdSchema })]).safeParse(await transport.json(`/api/partner/tone/v1/tasks?idempotency_key=${encodeURIComponent(requestId)}`, true));
+      const result = z.discriminatedUnion("status", [z.object({ status: z.literal("pending"), task_id: z.null() }), z.object({ status: z.enum(["running", "succeeded", "failed"]), task_id: taskIdSchema })]).safeParse(await transport.json(`/api/partner/coda/v1/tasks?idempotency_key=${encodeURIComponent(requestId)}`, true));
       if (!result.success) malformed("音乐请求查询响应无效");
       return result.data.task_id;
     });
