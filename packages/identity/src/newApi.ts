@@ -1,13 +1,29 @@
-import { constants, createCipheriv, publicEncrypt, randomBytes } from "node:crypto";
+import { constants, createCipheriv, createHash, publicEncrypt, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { BillingExprUnsupportedError, billingExprUsesFixed, billingExprUsesTaskUsage, buildRatioBillingExpr, resolveFixedPrice, resolveTaskUsagePricing, resolveTokenPricing } from "./billingExpr";
+import { createPartnerClient, isPartnerSession, partnerApiPrefix, partnerErrorCode, reportPartnerSignatureFailure, type PartnerSigner } from "./partnerSignature";
 import { endpointTypes } from "./types";
 import type { EndpointType, IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, OpenAiWireProtocol, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
 
 const userSchema = z.object({ id: z.number().int().positive(), username: z.string().min(1).max(256), display_name: z.string().max(256).optional(), status: z.number().int().optional() });
 const selfSchema = z.object({ id: z.number().int().positive(), status: z.number().int().optional(), group: z.string().max(256).optional(), quota: z.number().int().optional() });
 const userModelsSchema = z.array(z.string().min(1).max(256));
+const partnerSessionSchema = z.object({
+  session: z.string().regex(/^pts_[A-Za-z0-9_-]{8,508}$/),
+  session_expires_at: z.number().int().positive(),
+});
+// 合作站点协议 `/models/endpoints`：分组 → 模型 → 端点类型（NewAPI EndpointType 原文，由 parseSupportedEndpoints 过滤）。
+const groupEndpointsSchema = z.object({
+  groups: z.record(z.string().min(1).max(256), z.record(z.string().min(1).max(256), z.array(z.string().max(64)).max(32))),
+});
+type GroupEndpoints = z.infer<typeof groupEndpointsSchema>["groups"];
+const partnerReadPaths: Record<string, string> = {
+  "/api/user/self": `${partnerApiPrefix}/models/self`,
+  "/api/user/models": `${partnerApiPrefix}/models/user-models`,
+  "/api/pricing": `${partnerApiPrefix}/models/pricing`,
+  "/api/user/self/groups": `${partnerApiPrefix}/models/groups`,
+};
 const pricingPluginVariantSchema = z.object({
   plugin_key: z.string().max(256).nullish(),
   plugin_name: z.string().max(256).nullish(),
@@ -382,8 +398,10 @@ function resolveUpstreamCaptchaOptions(settings: Record<string, unknown>): {
   return {};
 }
 
-export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/login/2fa", fetchRequest = fetch }: {
+export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/login/2fa", fetchRequest = fetch, partnerSigner }: {
   baseUrl: string; verifyPath?: NewApiVerifyPath; fetchRequest?: typeof fetch;
+  // 站点实现 Coda 合作站点协议时的伙伴客户端；`pts_` 会话凭据经它签名调用，未配置时这类凭据一律 503。
+  partnerSigner?: PartnerSigner;
 }): SiteModelProvider {
   if (!(newApiVerifyPaths as readonly string[]).includes(verifyPath)) throw new Error("站点双重验证路径必须是 /api/user/login/2fa 或 /api/user/login/verify");
   const url = new URL(baseUrl);
@@ -547,12 +565,32 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
   }
 
   // 并行读取站点 `/api/pricing` 与 `/api/user/self/groups`；两者参与模型过滤，属于授权输入，不缓存。仅上游返回 404（旧站未实现）时为 null。
+  // 伙伴会话另读分组级端点声明（只决定用哪个端点调，不是授权输入，可短缓存）。
   async function fetchModelMetadataSources(credentials: IdentityCredentials) {
-    const [pricingResult, groupsResult] = await Promise.all([
+    const [pricingResult, groupsResult, groupEndpoints] = await Promise.all([
       readOptionalMetadataEndpoint("/api/pricing", credentials),
       readOptionalMetadataEndpoint("/api/user/self/groups", credentials),
+      isPartnerSession(credentials.accessToken) ? readGroupEndpoints(credentials) : Promise.resolve(undefined),
     ]);
-    return { pricingResult, groupsResult };
+    return { pricingResult, groupsResult, ...(groupEndpoints ? { groupEndpoints } : {}) };
+  }
+
+  // ACT: 按会话值摘要在进程内缓存 60 秒、最多 512 项；会话轮换后自然换键。多进程各自缓存，水平扩展时可改共享缓存。
+  // 站点未实现（404）或读取失败时静默回退到模型级声明，不影响登录与权益。
+  const groupEndpointsCache = new Map<string, { at: number; value: GroupEndpoints | null }>();
+  async function readGroupEndpoints(credentials: IdentityCredentials): Promise<GroupEndpoints | undefined> {
+    const key = createHash("sha256").update(credentials.accessToken).digest("hex");
+    const cached = groupEndpointsCache.get(key);
+    if (cached && Date.now() - cached.at < 60_000) return cached.value ?? undefined;
+    let value: GroupEndpoints | null = null;
+    try {
+      const result = await send(`${partnerApiPrefix}/models/endpoints`, { credentials });
+      const parsed = result.ok && result.success ? groupEndpointsSchema.safeParse(result.data) : undefined;
+      if (parsed?.success) value = parsed.data.groups;
+    } catch { value = null; }
+    if (groupEndpointsCache.size >= 512) groupEndpointsCache.delete(groupEndpointsCache.keys().next().value!);
+    groupEndpointsCache.set(key, { at: Date.now(), value });
+    return value ?? undefined;
   }
 
   // 解析站点 `/api/pricing` 与 `/api/user/self/groups` 的分类、分组和价格倍率；上游未实现时静默降级。
@@ -575,6 +613,9 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     const savedCategoryGroups = options?.categoryGroups ?? {};
     try {
       const { pricingResult, groupsResult } = sources;
+      // 分组级声明优先（只含该分组背后渠道的端点），缺失时用 `/api/pricing` 的模型级并集。
+      const endpointsFor = (item: PricingItem, group: string | undefined) =>
+        parseEndpointMetadata((group ? sources.groupEndpoints?.[group]?.[item.model_name] : undefined) ?? item.supported_endpoint_types);
       const parsedPricing = pricingResult?.ok && pricingResult.parsed && pricingResult.success
         ? pricingEnvelopeSchema.safeParse(pricingResult.raw) : undefined;
       const parsedGroupsEnvelope = groupsResult?.ok && groupsResult.parsed && groupsResult.success
@@ -690,7 +731,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           const nonSubNonAuto = enableGroups.filter(group => !isAutoGroup(group) && !isSubscription(group));
           const primaryGroup = nonSubNonAuto[0] ?? enableGroups[0] ?? "base";
           const vendor = vendorOf(item);
-          const endpointMetadata = parseEndpointMetadata(item.supported_endpoint_types);
+          const endpointMetadata = endpointsFor(item, primaryGroup);
           const category = primaryGroup !== "base" ? primaryGroup : uncategorizedCategoryName;
           const categoryOrder = primaryGroup !== "base" ? resolveGroupCategoryOrder(primaryGroup) : undefined;
           result[modelId] = {
@@ -847,7 +888,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
           const ratio = readGroupRatio(group)!;
           const categoryOrder = resolveGroupCategoryOrder(group);
           const vendor = vendorOf(item);
-          const endpointMetadata = parseEndpointMetadata(item.supported_endpoint_types);
+          const endpointMetadata = endpointsFor(item, group);
           filteredModelIds.push(modelId);
           result[modelId] = {
             category: group,
@@ -940,7 +981,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
 
         filteredModelIds.push(modelId);
         const vendor = vendorOf(item);
-        const endpointMetadata = parseEndpointMetadata(item.supported_endpoint_types);
+        const endpointMetadata = endpointsFor(item, primaryGroup);
         // 统一按条目实际所属小分组分类，避免 group_hierarchy 大分组把组内多个小分组混在同一标题下；大分组仅提供排序权重。
         const variantGroups = primaryGroup && !subscriptionOnly ? Object.keys(groupRatios).filter(group => group !== primaryGroup) : [];
         const primaryCategory = primaryGroup?.trim() || undefined;
@@ -973,7 +1014,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
             groups: [group],
             groupRatios: { [group]: groupRatios[group]! },
             ...(vendor ? { vendor } : {}),
-            ...endpointMetadata,
+            ...endpointsFor(item, group),
             pricing: toPricing(item, groupRatios[group]),
             upstreamModelId: modelId,
           };
@@ -1411,26 +1452,46 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     });
   }
 
+  const partnerClient = partnerSigner ? createPartnerClient({ origin: issuer, signer: partnerSigner, fetchRequest }) : undefined;
+
+  // 伙伴会话只能读权益类接口：四个读取路径映射到合作站点协议的 `/models/*`（响应结构与原接口相同），
+  // 伙伴前缀下的路径原样使用；令牌管理等其他站点接口一律拒绝。
+  function partnerPath(path: string) {
+    if (!partnerSigner) throw Object.assign(new Error("站点伙伴客户端尚未配置"), { status: 503 });
+    if (path.startsWith(`${partnerApiPrefix}/`)) return path;
+    const mapped = partnerReadPaths[path];
+    if (!mapped) throw Object.assign(new Error("站点伙伴会话不支持此操作"), { status: 501 });
+    return mapped;
+  }
+
   // 上游单次请求：返回原始状态与业务结果，不把业务失败折叠成统一语义；调用方自行决定是否可幂等处理。
   // 只有 2xx 才要求约定 envelope；非 2xx 一律保留真实 HTTP 状态，空 body 或非 JSON 不得覆盖。
   async function send(path: string, { body, credentials, turnstileToken, method }: {
     body?: unknown; credentials?: IdentityCredentials; turnstileToken?: string; method?: "GET" | "POST" | "PUT" | "DELETE";
   } = {}) {
     const httpMethod = method ?? (body === undefined ? "GET" : "POST");
-    const target = new URL(path, issuer);
+    const partnerSession = credentials && isPartnerSession(credentials.accessToken) ? credentials.accessToken : undefined;
+    const target = new URL(partnerSession ? partnerPath(path) : path, issuer);
     if (turnstileToken) target.searchParams.set("turnstile", turnstileToken);
-    const headers: Record<string, string> = { Accept: "application/json", Origin: issuer };
+    const bodyBytes = body === undefined ? undefined : new TextEncoder().encode(JSON.stringify(body));
+    const headers: Record<string, string> = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (credentials) {
-      headers.Authorization = `Bearer ${credentials.accessToken}`;
-      if (credentials.sessionId) headers["X-Auth-Session"] = credentials.sessionId;
-      if (credentials.siteUserId) headers["New-Api-User"] = String(credentials.siteUserId);
-      if (credentials.refreshToken && path.startsWith("/api/user/auth/")) headers.Cookie = `new_api_refresh=${credentials.refreshToken}`;
+    if (partnerSession) {
+      // 伙伴会话只发签名头与会话，不发 Authorization、Cookie 或 New-Api-User；签名覆盖实际发送的同一份字节。
+      Object.assign(headers, partnerSigner!.headers(httpMethod, target.pathname + target.search, bodyBytes), { "X-Partner-Session": partnerSession });
+    } else {
+      headers.Origin = issuer;
+      if (credentials) {
+        headers.Authorization = `Bearer ${credentials.accessToken}`;
+        if (credentials.sessionId) headers["X-Auth-Session"] = credentials.sessionId;
+        if (credentials.siteUserId) headers["New-Api-User"] = String(credentials.siteUserId);
+        if (credentials.refreshToken && path.startsWith("/api/user/auth/")) headers.Cookie = `new_api_refresh=${credentials.refreshToken}`;
+      }
     }
     let response: Response;
     try {
       response = await fetchRequest(target, { method: httpMethod, headers,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: "error", signal: AbortSignal.timeout(15000) });
+        ...(bodyBytes === undefined ? {} : { body: bodyBytes }), redirect: "error", signal: AbortSignal.timeout(15000) });
     } catch { throw Object.assign(new Error("账号服务暂时不可用"), { status: 503 }); }
     let text = "";
     try { text = await response.text(); }
@@ -1454,6 +1515,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         const result = envelopeSchema.safeParse(parsed);
         if (result.success) envelope = result.data;
       }
+    }
+    if (partnerSession && response.status === 401 && partnerErrorCode(rawBody) === "invalid_signature") {
+      // 签名、时间窗或 nonce 不通过是本端配置或时钟问题：按上游异常返回，不当作会话失效。
+      reportPartnerSignatureFailure(issuer, partnerSigner!.clientId);
+      throw Object.assign(new Error("账号服务暂时不可用"), { status: 502, httpStatus: response.status, code: "partner_invalid_signature" });
     }
     if (response.ok && !envelope) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: response.status });
     return {
@@ -1516,6 +1582,25 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       throw Object.assign(new Error("账号服务暂时不可用"), { status: 502, httpStatus: result.status });
     }
     return { data: result.data, headers: result.headers };
+  }
+
+  // 轮换伙伴会话：旧值立即失效。刷新结果未知（网络中断、响应丢失）时由宿主按重新登录处理。
+  async function refreshPartnerSession(credentials: IdentityCredentials): Promise<IdentityCredentials> {
+    if (!partnerClient) throw Object.assign(new Error("站点伙伴客户端尚未配置"), { status: 503 });
+    const reply = await partnerClient.call("POST", `${partnerApiPrefix}/sessions/refresh`, { session: credentials.accessToken });
+    if (reply.status === 401) throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
+    if (reply.status !== 200) throw Object.assign(new Error("账号服务暂时不可用"), { status: reply.status === 429 ? 429 : 503 });
+    const parsed = partnerSessionSchema.safeParse(reply.data);
+    if (!parsed.success) throw Object.assign(new Error("账号服务响应无效"), { status: 502 });
+    return { ...credentials, accessToken: parsed.data.session, expiresAt: parsed.data.session_expires_at * 1000 };
+  }
+
+  // 只退出当前会话；不得调用 `DELETE /sessions`，那会同时踢掉同一客户端的音乐连接。
+  async function logoutPartnerSession(credentials: IdentityCredentials) {
+    if (!partnerClient) throw Object.assign(new Error("站点伙伴客户端尚未配置"), { status: 503 });
+    const reply = await partnerClient.call("DELETE", `${partnerApiPrefix}/sessions/current`, { session: credentials.accessToken });
+    if (reply.status === 204 || reply.status === 200 || (reply.status === 401 && partnerErrorCode(reply.data) === "invalid_session")) return;
+    throw Object.assign(new Error("账号服务暂时不可用"), { status: 503 });
   }
 
   function loginResult(result: { data: unknown; headers: Headers }): IdentityLoginResult {
@@ -1591,12 +1676,16 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     },
     async profile(credentials) { return profile((await requestWithSessionCredentials("/api/user/self", { credentials })).data); },
     async refresh(credentials) {
+      if (isPartnerSession(credentials.accessToken)) return refreshPartnerSession(credentials);
       if (!credentials.refreshToken) throw Object.assign(new Error("登录已过期，请重新登录"), { status: 401 });
       const result = loginResult(await requestWithSessionCredentials("/api/user/auth/refresh", { body: {}, credentials }));
       if (result.kind !== "authenticated") throw Object.assign(new Error("登录刷新失败，请重新登录"), { status: 401 });
       return result.credentials;
     },
-    async logout(credentials) { if (credentials.sessionId) await request("/api/user/auth/logout", { body: {}, credentials }); },
+    async logout(credentials) {
+      if (isPartnerSession(credentials.accessToken)) return logoutPartnerSession(credentials);
+      if (credentials.sessionId) await request("/api/user/auth/logout", { body: {}, credentials });
+    },
     async register(input) {
       await request("/api/user/register", { body: { username: input.username, password: input.password, email: input.email, verification_code: input.verificationCode },
         turnstileToken: input.turnstileToken, failureStatus: 400 });

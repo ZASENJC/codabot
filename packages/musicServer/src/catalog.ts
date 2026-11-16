@@ -80,8 +80,8 @@ function candidates(catalog: Catalog, settings: Settings, modelId: string, op: M
 export function createMusicCatalog(partner: Partner) {
   async function upstream(session: IdentitySession) {
     const [catalog, settings] = await Promise.all([
-      readPublic(partner, session, "/api/partner/tone/v1/catalog", catalogSchema),
-      readPublic(partner, session, "/api/partner/tone/v1/settings/public", settingsSchema),
+      readPublic(partner, session, "/api/partner/coda/v1/catalog", catalogSchema),
+      readPublic(partner, session, "/api/partner/coda/v1/settings/public", settingsSchema),
     ]);
     return { catalog, settings };
   }

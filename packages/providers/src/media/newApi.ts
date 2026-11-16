@@ -111,13 +111,13 @@ export function createNewApiMediaProvider({ origin, model, authorize, reportTask
     signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(queryOnly ? 30000 : 120000);
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const partner = auth.mode === "site" && !!musicRequest && (path.startsWith("/music/v1/") || path.startsWith("/api/partner/tone/v1/tasks?"));
+    const partner = auth.mode === "site" && !!musicRequest && (path.startsWith("/music/v1/") || path.startsWith("/api/partner/coda/v1/tasks?"));
     const useGatewayMusic = auth.mode === "site" && gateway && !partner;
     let targetPath = path;
     if (useGatewayMusic) {
       if (path === "/music/v1/tasks" || path.startsWith("/music/v1/tasks/")) {
         targetPath = path.replace("/music/v1/tasks", "/v1/music/tasks");
-      } else if (path.startsWith("/api/partner/tone/v1/tasks?")) {
+      } else if (path.startsWith("/api/partner/coda/v1/tasks?")) {
         const queryIndex = path.indexOf("?");
         const params = new URLSearchParams(queryIndex >= 0 ? path.slice(queryIndex + 1) : "");
         const key = params.get("idempotency_key") ?? "";
@@ -152,7 +152,7 @@ export function createNewApiMediaProvider({ origin, model, authorize, reportTask
       const rejected = response.status >= 400 && response.status < 500 && response.status !== 429 && !taskChanged;
       const status = taskChanged ? 503 : rejected ? ([401, 402, 403, 404].includes(response.status) || (partner && response.status === 410) ? response.status : 400) : response.status === 429 ? 429 : response.status >= 500 ? 503 : 502;
       const musicSubmission = !queryOnly && path === "/music/v1/tasks";
-      const voided = (partner || useGatewayMusic) && path.startsWith("/api/partner/tone/v1/tasks?") && response.status === 404 && noCharge;
+      const voided = (partner || useGatewayMusic) && path.startsWith("/api/partner/coda/v1/tasks?") && response.status === 404 && noCharge;
       throw failure(`站点媒体请求被拒绝（HTTP ${response.status}）${!partner && reason ? `：${reason}` : ""}`, status, {
         httpStatus: response.status, upstreamAuth: response.status === 401,
         ...(voided ? { code: "E_NO_TASK", noCharge: true, upstreamTerminal: true } : musicSubmission ? { noCharge, submissionOutcome: noCharge ? "rejected" : "unknown", ...(noCharge ? { upstreamRejected: true } : {}) } : rejected && !queryOnly ? { upstreamRejected: true } : {}),

@@ -248,7 +248,7 @@ type SiteEntitlement = {
 
 伙伴音乐的 S2S 配置只放在私有 cloud 环境：每站分别设置 `CODA_SITE_A_MUSIC_CLIENT_ID`、`CODA_SITE_A_MUSIC_CLIENT_SECRET`、`CODA_SITE_A_MUSIC_REDIRECT_URI`，B 站使用对应的 `CODA_SITE_B_MUSIC_*`。回调固定为宿主 `/api/cloud/music/connection/callback`，须在对应站点注册精确地址。授权使用宿主同一 issuer 和 subject，不是旧独立 OAuth 账号；binding、flow 和撤销记录密封保存，关闭会话阻止迟到结果。disconnect 异步撤销，设备退出不踢共享 binding；音乐连接失效返回 409 `MUSIC_CONNECTION_REQUIRED`，不清除宿主登录。上游刷新响应丢失时无法恢复新伙伴会话，需重新连接，不能声称立即撤销。
 
-音乐提交使用当前登录凭证请求 `POST /music/v1/tasks`，携带 `Idempotency-Key` 和持久化的 `requestId`；未知状态不自动重发。已取得上游 task ID 时可继续只查；当前登录凭证没有按 requestId 查询的伙伴接口，提交响应丢失且没有 task ID 时保留 unknown 和原请求标识，提示联系管理员。历史伙伴任务仍可在伙伴会话有效时使用 `GET /api/partner/tone/v1/tasks?idempotency_key=<requestId>` 只查。本地明确未创建任务的响应携带匹配的 `requestId` 和 `taskNotCreated: true`。
+音乐提交使用当前登录凭证请求 `POST /music/v1/tasks`，携带 `Idempotency-Key` 和持久化的 `requestId`；未知状态不自动重发。已取得上游 task ID 时可继续只查；当前登录凭证没有按 requestId 查询的伙伴接口，提交响应丢失且没有 task ID 时保留 unknown 和原请求标识，提示联系管理员。历史伙伴任务仍可在伙伴会话有效时使用 `GET /api/partner/coda/v1/tasks?idempotency_key=<requestId>` 只查。本地明确未创建任务的响应携带匹配的 `requestId` 和 `taskNotCreated: true`。
 
 现有上游的 `sourceUploads`、作品引用和按请求 ID 查询需要伙伴会话；登录凭证链路不能直接使用这些接口。因此新音乐任务暂不开放上传音频、作品来源和 B站来源，也不会删除已保存的来源收据。伙伴来源实现保留工程权限、素材、大小、有效期和幂等校验，以供原任务维护或后续上游提供用户态接口时接入。
 

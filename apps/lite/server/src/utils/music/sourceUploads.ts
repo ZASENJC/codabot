@@ -17,7 +17,7 @@ export type MusicUpload = { name?: string; requestId: string; uploadId?: string;
 type Receipt = MusicUpload & { issuer: string; subject: string; assetId: string; sha256: string; contentType: string; putAttempted: boolean };
 type Row = { sealed: string };
 type Limits = { maxBytes: number; maxDuration: number; mimes: string[] };
-const base = "/api/partner/tone/v1/source-uploads";
+const base = "/api/partner/coda/v1/source-uploads";
 const maxBytes = 20 * 1024 * 1024;
 const fail = (message: string, status: number) => Object.assign(new Error(message), { status });
 const states = new Set<MusicUploadState>(["awaiting_content", "processing", "ready", "failed", "deleted", "expired"]);
@@ -59,7 +59,7 @@ export function createMusicSourceUploads(database: CloudDatabase, projects: Retu
     return { requestId: r.requestId, state: r.state, bytes: r.bytes, ...(r.name ? { name: r.name } : {}), ...(r.uploadId ? { uploadId: r.uploadId } : {}), ...(r.mimeType ? { mimeType: r.mimeType } : {}), ...(r.durationMs !== undefined ? { durationMs: r.durationMs } : {}), ...(r.expiresAt !== undefined ? { expiresAt: r.expiresAt } : {}), ...(r.error ? { error: r.error } : {}) };
   }
   async function limits(session: IdentitySession): Promise<Limits> {
-    const [catalog, settings] = await Promise.all([partner.publicRequest(session, "/api/partner/tone/v1/catalog"), partner.publicRequest(session, "/api/partner/tone/v1/settings/public")]);
+    const [catalog, settings] = await Promise.all([partner.publicRequest(session, "/api/partner/coda/v1/catalog"), partner.publicRequest(session, "/api/partner/coda/v1/settings/public")]);
     if (!catalog.ok || !settings.ok) throw fail("音乐来源配置不可用", 503);
     let c: any, s: any;
     try { [c, s] = await Promise.all([catalog.json(), settings.json()]); } catch { throw fail("音乐来源配置无效", 502); }

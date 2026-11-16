@@ -1,9 +1,10 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { createPartnerSigner } from "@coda/identity/partnerSignature";
 import type { TransactionSQL } from "bun";
 import type { IdentityCredentials, IdentityProfile, IdentitySession, SiteId, TenantId } from "@coda/identity/types";
 import { createSafeOutboundFetch, isPrivateOrReservedIp, type SsoDatabase } from "@/utils/sso/database";
 import type { SsoIdentity } from "@/utils/sso/identity";
-import type { SsoSites } from "@coda/sso-data/sites";
+import { readSitePartnerConfig, type SsoSites } from "@coda/sso-data/sites";
 
 type SendOptions = { method?: "GET" | "POST" | "DELETE"; body?: unknown; signal?: AbortSignal };
 type Flow = {
@@ -61,7 +62,7 @@ type InternalReply = {
   data: unknown;
 };
 
-const accountPrefix = "/api/partner/tone/v1";
+const accountPrefix = "/api/partner/coda/v1";
 const maxResponseBytes = 2 * 1024 * 1024;
 const requestTimeoutMs = 15000;
 const defaultRevocationTtlMs = 7 * 24 * 3600 * 1000;
@@ -350,15 +351,14 @@ export function createSsoMusicPartner({
   function configBySiteId(siteId: SiteId) {
     const site = sites.sites.find(item => item.id === siteId);
     if (!site) return undefined;
-    const prefix = site.id === "siteA" ? "CODA_SITE_A_MUSIC_" : "CODA_SITE_B_MUSIC_";
-    const clientId = env[`${prefix}CLIENT_ID`]?.trim();
-    const secret = env[`${prefix}CLIENT_SECRET`];
-    if (!clientId || !secret || !secret.trim()) return undefined;
+    // 与站点登录共用同一伙伴客户端解析（PARTNER 优先、回退 MUSIC）。
+    const partner = readSitePartnerConfig(site.id, env).config;
+    if (!partner) return undefined;
     return {
       siteId: site.id,
       origin: site.origin,
-      clientId,
-      secret,
+      clientId: partner.clientId,
+      secret: partner.secret,
       redirect: redirectUri,
     };
   }
@@ -668,19 +668,9 @@ export function createSsoMusicPartner({
     const method = (options.method ?? "GET").toUpperCase();
     const bodyBytes =
       options.body === undefined ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(options.body));
-    const ts = String(Math.floor(Date.now() / 1000));
-    const nonce = randomToken();
-    const bodyHash = sha256Hex(bodyBytes);
-    const signature = createHmac("sha256", cfg.secret)
-      .update([method, path, ts, nonce, bodyHash].join("\n"))
-      .digest("hex");
-
     const headers = new Headers({
       Accept: "application/json",
-      "X-Tone-Client": cfg.clientId,
-      "X-Tone-Timestamp": ts,
-      "X-Tone-Nonce": nonce,
-      "X-Tone-Signature": `v1=${signature}`,
+      ...createPartnerSigner({ clientId: cfg.clientId, secret: cfg.secret }).headers(method, path, bodyBytes),
     });
     if (token) headers.set("X-Partner-Session", token);
     if (options.body !== undefined) headers.set("Content-Type", "application/json");
@@ -1242,12 +1232,12 @@ export function createSsoMusicPartner({
         `;
       });
 
-      const authorizationUrl = new URL("/oauth/tone/authorize", cfg.origin);
+      const authorizationUrl = new URL("/oauth/coda/authorize", cfg.origin);
       authorizationUrl.search = new URLSearchParams({
         response_type: "code",
         client_id: cfg.clientId,
         redirect_uri: cfg.redirect,
-        scope: "tone.music",
+        scope: "coda.music",
         state,
         code_challenge: createHash("sha256").update(verifier).digest("base64url"),
         code_challenge_method: "S256",
