@@ -179,6 +179,18 @@ export const endpointTypes = [
 ] as const;
 export type EndpointType = (typeof endpointTypes)[number];
 
+// 文本族可选的首选端点（设计文档 §8.2、§9.1）。
+export const preferredEndpoints = [
+  "openai",
+  "openai-response",
+  "openai-completion",
+  "anthropic",
+  "gemini",
+] as const;
+export type PreferredEndpoint = (typeof preferredEndpoints)[number];
+
+export type RouteEntryMediaType = "text" | "image" | "video" | "audio" | "music" | "embedding";
+
 export type SiteModelMetadata = {
   category?: string;
   categoryOrder?: number;
@@ -190,10 +202,15 @@ export type SiteModelMetadata = {
   pricing?: SiteModelPricing;
   modelSpec?: unknown;
   supportedProtocols?: OpenAiWireProtocol[];
-  // 站点声明的完整端点类型（已规范化、去重、按词表顺序）；supportedProtocols 由其中 openai / openai-response 派生。
+  // 条目生效的端点类型（已规范化、去重、按词表顺序）；supportedProtocols 由其中 openai / openai-response 派生。
   supportedEndpoints?: EndpointType[];
-  // SSO 管理员为 coda 租户文本模型设置的首选协议；缺省时客户端按官方目录自适应，仍受 supportedProtocols 约束并可回退。
+  // 条目生效的文本族首选端点；preferredProtocol 由其中 openai / openai-response 派生。
+  preferredEndpoint?: PreferredEndpoint;
+  // SSO 管理员或分组策略设置的 OpenAI 文本首选协议；缺省时客户端按官方目录自适应，仍受 supportedProtocols 约束并可回退。
   preferredProtocol?: OpenAiWireProtocol;
+  // 内部路由元数据：分组策略为 restrict / override 时按精确集合校验端点，不再按缺省族放宽。
+  endpointConstrained?: boolean;
+  entryMediaType?: RouteEntryMediaType;
   // 站点分组条目：同一模型在多个可用分组时，主分组沿用原模型 ID，其余分组各列一条独立 ID，这里记录站点真实模型 ID，`group` 为该条目固定使用的分组。
   upstreamModelId?: string;
 };

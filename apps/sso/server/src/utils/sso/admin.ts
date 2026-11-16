@@ -15,6 +15,7 @@ import { createAdminSaveChannels } from "@/utils/sso/adminSaveChannels";
 import { createAdminSaveSettings } from "@/utils/sso/adminSaveSettings";
 import { createAdminSavePayments } from "@/utils/sso/adminSavePayments";
 import { lockAdminWrite } from "@/utils/sso/adminSyncShared";
+import { saveGroupPolicy } from "@/utils/sso/adminGroupPolicies";
 import { saveSiteGroup } from "@/utils/sso/adminSiteGroups";
 import { readPendingModels } from "@/utils/sso/adminModelRegistration";
 
@@ -119,6 +120,7 @@ export function createSsoAdmin({
           ...input,
           requestCatalogSync: (channelId, id) => { pendingCatalogSync = { channelId, actorId: id }; },
         });
+        case "groupPolicies": return saveGroupPolicy(tx, input);
         case "siteGroups": return saveSiteGroup(tx, input);
         case "mail": return saveMail(tx, input);
         case "turnstile": return saveTurnstile(tx, input);

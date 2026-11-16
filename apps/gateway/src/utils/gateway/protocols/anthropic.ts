@@ -1,12 +1,11 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { z } from "zod";
 import { readResponseTextLimited, type OidcAccessTokenClaims } from "@coda/identity/oidc";
-import { declaredEndpointsOf } from "@coda/identity/endpoints";
 import { maxSafeInt32 } from "../schemas";
 import { computeRequestHash, estimatePromptTokens, normalizeRequestId, parseBodyOrThrow, upstreamResponseError } from "../helpers";
 import type { GatewayAuth } from "../auth";
 import type { GatewayUpstream } from "../upstream";
-import { assertEndpointSupported } from "./registry";
+import { assertMetadataEndpointSupported } from "./registry";
 import { approximateTokens, parseJsonObject, tokenCount, type GatewayRelay, type StreamTracker, type TokenUsage } from "./relay";
 
 // Anthropic Messages：/v1/messages 与 /v1/messages/count_tokens（设计文档 §7.1、§7.2）。请求按白名单字段转发，响应与事件流原样透传。
@@ -190,7 +189,7 @@ export function createAnthropic({ authenticateRequest, resolveSiteTarget, readEn
     if (claims.tenant === "coda") {
       const ent = await readEntitlement(claims);
       if (!ent.modelIds.includes(modelId)) throw Object.assign(new Error("当前账号无权调用该模型"), { status: 403, code: "model_not_entitled" });
-      assertEndpointSupported(declaredEndpointsOf(ent.modelMetadata?.[modelId]), "anthropic");
+      assertMetadataEndpointSupported(ent.modelMetadata?.[modelId], "anthropic");
       respondEstimate();
       return;
     }

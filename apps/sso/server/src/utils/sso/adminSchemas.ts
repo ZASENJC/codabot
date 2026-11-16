@@ -3,6 +3,7 @@ import { z } from "zod";
 import { musicModelCapabilitiesSchema } from "@coda/music";
 import { reasoningLevelsSchema } from "@coda/providers/compat";
 import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
+import { endpointTypes, preferredEndpoints } from "@coda/identity/types";
 import { parsePointsToQuota, specPricingSchema } from "@coda/billing";
 import { assertHttpsOrLoopbackOrigin, isPrivateOrReservedIp } from "@/utils/sso/database";
 
@@ -13,6 +14,7 @@ export const ssoAdminSections = [
   "models",
   "channels",
   "groups",
+  "groupPolicies",
   "siteGroups",
   "mail",
   "turnstile",
@@ -314,6 +316,28 @@ export const billingGroupDeleteSchema = z.strictObject({
   id: uuidSchema,
 });
 
+export const groupPolicySaveSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("save"),
+    tenant: z.enum(["coda", "siteA", "siteB"]),
+    groupKey: z.string().trim().min(1, "分组标识不能为空").max(256, "分组标识过长"),
+    hidden: z.boolean(),
+    endpointMode: z.enum(["inherit", "restrict", "override"]),
+    endpoints: z.array(z.enum(endpointTypes)).max(32),
+    preferredEndpoint: z.enum(preferredEndpoints).nullable().optional(),
+    modelFilterMode: z.enum(["all", "allow", "deny"]),
+    modelFilter: z.array(modelIdSchema).max(2048),
+    note: z.string().trim().max(512, "备注长度不能超过 512 字符").nullable().optional(),
+    expectedRevision: nonNegBigIntStrSchema.optional(),
+  }),
+  z.strictObject({
+    action: z.literal("reset"),
+    tenant: z.enum(["coda", "siteA", "siteB"]),
+    groupKey: z.string().trim().min(1, "分组标识不能为空").max(256, "分组标识过长"),
+    expectedRevision: nonNegBigIntStrSchema.optional(),
+  }),
+]);
+
 export function billingGroupKeyAad(groupId: string, sourceChannelId: string, upstreamGroupId: string): string {
   return `billingGroup:${groupId.toLowerCase()}:${sourceChannelId.toLowerCase()}:${upstreamGroupId.trim()}`;
 }
@@ -421,7 +445,7 @@ export function sha256Hex(value: string): string {
 }
 
 // specs 中由价格同步（specPricing、supportedProtocols）或独立字段（preferredProtocol）维护的保留键，不进入能力规格编辑。
-const reservedSpecKeys = new Set(["specPricing", "supportedProtocols", "preferredProtocol"]);
+const reservedSpecKeys = new Set(["specPricing", "supportedProtocols", "supportedEndpoints", "preferredProtocol", "preferredEndpoint"]);
 
 export function capabilitySpecs(specs: Record<string, unknown> | null | undefined): Record<string, unknown> {
   return Object.fromEntries(Object.entries(specs ?? {}).filter(([key]) => !reservedSpecKeys.has(key)));

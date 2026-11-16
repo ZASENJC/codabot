@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { ssoAdminSections } from "./adminApi";
-import type { SsoAdminApiSection, SsoAdminSection } from "./adminApi";
+import type { SsoAdminApiSection, SsoAdminSection, SsoAdminTenantId } from "./adminApi";
 
 export type AccountView = "overview" | "wallet" | "usage" | "security";
 export type PageRoute =
@@ -15,11 +15,20 @@ export const adminMergedSections: Partial<Record<SsoAdminSection, SsoAdminApiSec
   packages: ["points", "rechargeOptions", "payment", "payAlipay", "payWechat", "payStripe"],
   clients: ["mail", "turnstile", "relay"],
 };
-const adminSectionHost = new Map<SsoAdminSection, SsoAdminSection>(
-  Object.entries(adminMergedSections).flatMap(([host, items]) => items.map(item => [item, host as SsoAdminSection] as const)),
-);
+const legacyUpstreamTenants: Partial<Record<SsoAdminSection, SsoAdminTenantId>> = {
+  channels: "coda",
+  groups: "coda",
+  groupPolicies: "coda",
+  siteAGroups: "siteA",
+  siteGroups: "siteB",
+};
+const adminSectionHost = new Map<SsoAdminSection, SsoAdminSection>([
+  ...Object.entries(adminMergedSections).flatMap(([host, items]) => items.map(item => [item, host as SsoAdminSection] as const)),
+  ...(Object.keys(legacyUpstreamTenants) as SsoAdminSection[]).map(item => [item, "upstreams" as SsoAdminSection] as const),
+]);
 
 const currentPath = ref(window.location.pathname);
+const currentSearch = ref(window.location.search);
 let currentLocation = `${window.location.pathname}${window.location.search}${window.location.hash}`;
 let navigationBlocked = false;
 
@@ -44,6 +53,15 @@ function readRoute(pathname = window.location.pathname): PageRoute {
 
 export const route = computed(() => readRoute(currentPath.value));
 
+export const upstreamRouteTenant = computed<SsoAdminTenantId>(() => {
+  const admin = currentPath.value.match(/^\/sso\/admin\/([^/]+)\/?$/)?.[1] as SsoAdminSection | undefined;
+  const legacy = admin ? legacyUpstreamTenants[admin] : undefined;
+  if (legacy) return legacy;
+  const param = new URLSearchParams(currentSearch.value).get("tenant");
+  if (param === "siteA" || param === "siteB" || param === "coda") return param;
+  return "coda";
+});
+
 export function currentRoute() {
   return readRoute();
 }
@@ -56,6 +74,7 @@ export function navigate(path: string, replace = false) {
   else window.history.pushState({}, "", target);
   currentLocation = `${target.pathname}${target.search}${target.hash}`;
   currentPath.value = target.pathname;
+  currentSearch.value = target.search;
 }
 
 export function setNavigationBlocked(blocked: boolean) {
@@ -73,6 +92,7 @@ const onPopState = () => {
   }
   currentLocation = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   currentPath.value = window.location.pathname;
+  currentSearch.value = window.location.search;
 };
 window.addEventListener("popstate", onPopState);
 if (import.meta.hot) import.meta.hot.dispose(() => window.removeEventListener("popstate", onPopState));

@@ -1,0 +1,988 @@
+<template>
+  <div
+    v-if="open"
+    class="dialogScrim"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="groupPolicyHeading"
+    @click.self="requestClose"
+    @keydown="handleKeydown"
+  >
+    <div ref="dialogRef" class="dialogSurface policyDialogSurface" tabindex="-1">
+      <header class="dialogHeader">
+        <span class="dialogBadge" :data-tone="isCreating ? 'brand' : undefined" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M4 6h16M7 12h10M10 18h4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+          </svg>
+        </span>
+        <h3 id="groupPolicyHeading">{{ headingText }}</h3>
+        <p class="dialogSubtitle">{{ subtitleText }}</p>
+        <button type="button" class="iconCloseButton" :disabled="saving" aria-label="关闭分组策略窗口" @click="requestClose">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </header>
+
+      <div v-if="localError" class="policyInlineError" role="alert">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+          <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <span>{{ localError }}</span>
+      </div>
+
+      <form class="policyForm" @submit.prevent="submitSave">
+        <section class="policyBlock" aria-labelledby="policyBasicTitle">
+          <h4 id="policyBasicTitle" class="policyBlockTitle">基本</h4>
+          <label v-if="isCreating">
+            <span>分组标识（站点上游分组名）</span>
+            <input
+              v-model.trim="draftGroupKey"
+              required
+              maxlength="256"
+              placeholder="例如 Codex-Only"
+              :disabled="saving"
+            />
+          </label>
+          <switchField v-model="draftVisible" label="向用户显示此分组" :disabled="saving" />
+          <label>
+            <span>备注（选填）</span>
+            <input
+              v-model.trim="draftNote"
+              maxlength="512"
+              placeholder="仅供管理员备忘，最多 512 字"
+              :disabled="saving"
+            />
+          </label>
+        </section>
+
+        <section class="policyBlock" aria-labelledby="policyEndpointTitle">
+          <h4 id="policyEndpointTitle" class="policyBlockTitle">端点</h4>
+          <div class="fieldGroup">
+            <span class="fieldCaption">端点模式</span>
+            <div class="segmentedBar" role="group" aria-label="端点模式">
+              <button
+                v-for="item in endpointModeOptions"
+                :key="item.value"
+                type="button"
+                :class="{ activeSegment: draftEndpointMode === item.value }"
+                :aria-pressed="draftEndpointMode === item.value"
+                :disabled="saving"
+                @click="selectEndpointMode(item.value)"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+            <span class="mutedText modeHintText">{{ endpointModeHint }}</span>
+          </div>
+
+          <div class="endpointGroupsWrap">
+            <div v-for="group in endpointGroups" :key="group.key" class="endpointFamilyGroup">
+              <span class="familyGroupLabel">{{ group.label }}</span>
+              <div class="endpointOptionList">
+                <label
+                  v-for="ep in group.items"
+                  :key="ep.type"
+                  :class="['endpointCheckRow', { disabledCheckRow: draftEndpointMode === 'inherit' || saving }]"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="draftEndpointSet.has(ep.type)"
+                    :disabled="draftEndpointMode === 'inherit' || saving"
+                    @change="toggleEndpoint(ep.type, ($event.target as HTMLInputElement).checked)"
+                  />
+                  <span class="endpointTitleText">{{ ep.label }}</span>
+                  <span class="endpointCodeTag">{{ ep.type }}</span>
+                  <span :class="['upstreamSourceTag', upstreamBadgeOf(ep.type).active ? 'upstreamDeclared' : '']">
+                    {{ upstreamBadgeOf(ep.type).text }}
+                  </span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <label>
+            <span>文本族首选端点</span>
+            <select v-model="draftPreferredEndpoint" :disabled="saving">
+              <option value="">自动（不指定）</option>
+              <option
+                v-for="opt in preferredEndpointOptions"
+                :key="opt.value"
+                :value="opt.value"
+                :disabled="isPreferredOptionDisabled(opt.value)"
+              >
+                {{ opt.label }}{{ isPreferredOptionDisabled(opt.value) ? "（未在当前勾选端点内）" : "" }}
+              </option>
+            </select>
+          </label>
+        </section>
+
+        <section class="policyBlock" aria-labelledby="policyModelTitle">
+          <h4 id="policyModelTitle" class="policyBlockTitle">模型</h4>
+          <div class="fieldGroup">
+            <span class="fieldCaption">模型筛选模式</span>
+            <div class="segmentedBar" role="group" aria-label="模型筛选模式">
+              <button
+                v-for="item in modelFilterOptions"
+                :key="item.value"
+                type="button"
+                :class="{ activeSegment: draftModelFilterMode === item.value }"
+                :aria-pressed="draftModelFilterMode === item.value"
+                :disabled="saving"
+                @click="draftModelFilterMode = item.value"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+
+          <template v-if="draftModelFilterMode !== 'all'">
+            <div class="inlineModelAddRow">
+              <input
+                v-model.trim="modelSearchOrAdd"
+                type="search"
+                maxlength="256"
+                :placeholder="knownModels.length ? '搜索分组内模型或输入模型 ID 添加' : '输入真实模型 ID 后回车或点添加'"
+                :disabled="saving"
+                @keydown.enter.prevent="addManualModelId"
+              />
+              <button
+                v-if="canAddManualModel"
+                type="button"
+                :disabled="saving"
+                @click="addManualModelId"
+              >
+                添加模型
+              </button>
+            </div>
+
+            <div v-if="extraSelectedModels.length" class="manualModelsWrap">
+              <span class="fieldCaption">手动指定模型（{{ extraSelectedModels.length }}）</span>
+              <div class="chipRow">
+                <button
+                  v-for="modelId in extraSelectedModels"
+                  :key="modelId"
+                  type="button"
+                  class="modelChipButton"
+                  :disabled="saving"
+                  :aria-label="`移除 ${modelId}`"
+                  @click="toggleModelFilter(modelId, false)"
+                >
+                  <span>{{ modelId }}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              </div>
+            </div>
+
+            <div v-if="filteredKnownModels.length" class="knownModelList">
+              <label
+                v-for="item in filteredKnownModels"
+                :key="item.modelId"
+                class="endpointCheckRow"
+              >
+                <input
+                  type="checkbox"
+                  :checked="draftModelFilterSet.has(item.modelId)"
+                  :disabled="saving"
+                  @change="toggleModelFilter(item.modelId, ($event.target as HTMLInputElement).checked)"
+                />
+                <span class="endpointTitleText">{{ item.modelId }}</span>
+                <span class="upstreamSourceTag">{{ mediaTypeLabels[item.mediaType] ?? item.mediaType }}</span>
+              </label>
+            </div>
+            <p v-else-if="!knownModels.length" class="mutedText">
+              当前暂无上游分组模型清单，可直接输入真实模型 ID 添加。
+            </p>
+          </template>
+        </section>
+
+        <section class="policyBlock" aria-labelledby="policyPreviewTitle">
+          <h4 id="policyPreviewTitle" class="policyBlockTitle">预览</h4>
+          <template v-if="knownModels.length">
+            <div class="previewSummaryRow" role="status">
+              <span :class="['statusBadge', previewDiff.removed.length ? 'toneWarning' : 'toneNeutral']">
+                将不再列出 {{ previewDiff.removed.length }} 个条目
+              </span>
+              <span v-if="previewDiff.added.length" class="statusBadge toneSuccess">
+                将恢复列出 {{ previewDiff.added.length }} 个条目
+              </span>
+              <span :class="['statusBadge', previewDiff.endpointChanged.length ? 'toneInfo' : 'toneNeutral']">
+                {{ previewDiff.endpointChanged.length }} 个条目端点变化
+              </span>
+            </div>
+
+            <div v-if="previewDiff.excluded.length" class="previewListWrap">
+              <span class="fieldCaption">不列出的条目及原因（{{ previewDiff.excluded.length }}）</span>
+              <div class="previewRows">
+                <div v-for="item in previewDiff.excluded.slice(0, 24)" :key="item.entryId" class="previewRowItem">
+                  <span class="previewEntryId">{{ item.modelId }}</span>
+                  <span class="previewReasonText">{{ item.reasonText }}</span>
+                </div>
+                <span v-if="previewDiff.excluded.length > 24" class="mutedText">
+                  其余 {{ previewDiff.excluded.length - 24 }} 条原因相同，已折叠显示
+                </span>
+              </div>
+            </div>
+
+            <div v-if="previewDiff.endpointChanged.length" class="previewListWrap">
+              <span class="fieldCaption">端点或首选变化（{{ previewDiff.endpointChanged.length }}）</span>
+              <div class="previewRows">
+                <div v-for="item in previewDiff.endpointChanged.slice(0, 16)" :key="item.entryId" class="previewRowItem">
+                  <span class="previewEntryId">{{ item.modelId }}</span>
+                  <span class="previewChangeText">{{ item.summary }}</span>
+                </div>
+                <span v-if="previewDiff.endpointChanged.length > 16" class="mutedText">
+                  其余 {{ previewDiff.endpointChanged.length - 16 }} 条已折叠显示
+                </span>
+              </div>
+            </div>
+          </template>
+          <p v-else class="mutedText">
+            暂无该分组模型明细用于逐条预览；保存后网关与权益读取将立即按此分组策略实时生效。
+          </p>
+        </section>
+
+        <div class="buttonRow">
+          <button type="button" class="ghostButton" :disabled="saving" @click="requestClose">取消</button>
+          <button
+            v-if="canResetToDefault"
+            type="button"
+            class="ghostButton"
+            :disabled="saving"
+            :aria-busy="saving"
+            @click="submitReset"
+          >
+            恢复默认（继承）
+          </button>
+          <button
+            type="submit"
+            class="primaryButton"
+            :disabled="saving || Boolean(validationError)"
+            :aria-busy="saving"
+          >
+            保存策略
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from "vue";
+import { orderEndpointTypes, synthesizeEntryEndpoints, type EndpointPolicyMode, type ModelFilterMode } from "@coda/identity/endpoints";
+import { preferredEndpoints, tenantLabels, type EndpointType, type PreferredEndpoint } from "@coda/identity/types";
+import switchField from "./switchField.vue";
+import { focusFirstAction, trapDialogKeydown } from "./dialogFocus";
+import type { SsoAdminGroupModelItem, SsoAdminGroupPolicyRow, SsoAdminGroupPolicyView, SsoAdminTenantId } from "./adminApi";
+
+const props = defineProps<{
+  open: boolean;
+  groupItem: SsoAdminGroupPolicyRow | null;
+  createTenant: SsoAdminTenantId | null;
+  saving: boolean;
+  errorText: string;
+}>();
+
+const emit = defineEmits<{
+  close: [];
+  save: [payload: Record<string, unknown>];
+}>();
+
+const dialogRef = ref<HTMLElement>();
+const draftGroupKey = ref("");
+const draftVisible = ref(true);
+const draftEndpointMode = ref<EndpointPolicyMode>("inherit");
+const draftEndpoints = ref<EndpointType[]>([]);
+const draftPreferredEndpoint = ref<"" | PreferredEndpoint>("");
+const draftModelFilterMode = ref<ModelFilterMode>("all");
+const draftModelFilter = ref<string[]>([]);
+const draftNote = ref("");
+const modelSearchOrAdd = ref("");
+const clientError = ref("");
+
+const isCreating = computed(() => props.open && !props.groupItem && Boolean(props.createTenant));
+const activeTenant = computed<SsoAdminTenantId>(() => props.groupItem?.tenant ?? props.createTenant ?? "coda");
+
+const endpointModeOptions: { value: EndpointPolicyMode; label: string }[] = [
+  { value: "inherit", label: "继承上游" },
+  { value: "restrict", label: "收窄" },
+  { value: "override", label: "覆盖" },
+];
+
+const modelFilterOptions: { value: ModelFilterMode; label: string }[] = [
+  { value: "all", label: "全部模型" },
+  { value: "allow", label: "仅允许" },
+  { value: "deny", label: "排除" },
+];
+
+const endpointLabels: Readonly<Record<EndpointType, string>> = {
+  openai: "Chat Completions",
+  "openai-response": "Responses",
+  "openai-response-compact": "Responses Compact",
+  "openai-completion": "Completions",
+  anthropic: "Anthropic Messages",
+  gemini: "Gemini Generate",
+  embeddings: "Embeddings",
+  "gemini-embedding": "Gemini Embedding",
+  "jina-rerank": "Rerank",
+  "image-generation": "图片生成",
+  "image-edit": "图片编辑",
+  "audio-speech": "语音合成",
+  "audio-transcription": "语音识别",
+  "audio-translation": "语音翻译",
+  "audio-generation": "音频生成",
+  "openai-video": "OpenAI 视频",
+  "video-generation": "视频生成",
+  music: "音乐生成",
+  moderation: "内容审核",
+};
+
+const mediaTypeLabels: Record<string, string> = {
+  text: "文本",
+  embedding: "向量",
+  image: "图片",
+  video: "视频",
+  audio: "语音",
+  music: "音乐",
+};
+
+const endpointGroups: { key: string; label: string; items: { type: EndpointType; label: string }[] }[] = [
+  {
+    key: "text",
+    label: "文本",
+    items: [
+      { type: "openai", label: endpointLabels.openai },
+      { type: "openai-response", label: endpointLabels["openai-response"] },
+      { type: "openai-response-compact", label: endpointLabels["openai-response-compact"] },
+      { type: "openai-completion", label: endpointLabels["openai-completion"] },
+      { type: "anthropic", label: endpointLabels.anthropic },
+      { type: "gemini", label: endpointLabels.gemini },
+    ],
+  },
+  {
+    key: "embedding",
+    label: "向量",
+    items: [
+      { type: "embeddings", label: endpointLabels.embeddings },
+      { type: "gemini-embedding", label: endpointLabels["gemini-embedding"] },
+    ],
+  },
+  {
+    key: "rerank",
+    label: "重排",
+    items: [{ type: "jina-rerank", label: endpointLabels["jina-rerank"] }],
+  },
+  {
+    key: "image",
+    label: "图片",
+    items: [
+      { type: "image-generation", label: endpointLabels["image-generation"] },
+      { type: "image-edit", label: endpointLabels["image-edit"] },
+    ],
+  },
+  {
+    key: "audio",
+    label: "语音",
+    items: [
+      { type: "audio-speech", label: endpointLabels["audio-speech"] },
+      { type: "audio-transcription", label: endpointLabels["audio-transcription"] },
+      { type: "audio-translation", label: endpointLabels["audio-translation"] },
+      { type: "audio-generation", label: endpointLabels["audio-generation"] },
+    ],
+  },
+  {
+    key: "video",
+    label: "视频",
+    items: [
+      { type: "openai-video", label: endpointLabels["openai-video"] },
+      { type: "video-generation", label: endpointLabels["video-generation"] },
+    ],
+  },
+  {
+    key: "music",
+    label: "音乐",
+    items: [{ type: "music", label: endpointLabels.music }],
+  },
+  {
+    key: "moderation",
+    label: "审核",
+    items: [{ type: "moderation", label: endpointLabels.moderation }],
+  },
+];
+
+const preferredEndpointOptions = preferredEndpoints.map(value => ({
+  value,
+  label: endpointLabels[value],
+}));
+
+const headingText = computed(() => {
+  if (isCreating.value) return "新增站点分组策略";
+  const name = props.groupItem?.label || props.groupItem?.groupKey || "";
+  return `分组策略 · ${name}`;
+});
+
+const subtitleText = computed(() => {
+  const tenantName = activeTenant.value === "coda" ? "Coda 渠道" : tenantLabels[activeTenant.value];
+  if (isCreating.value) return `${tenantName} · 预先设置分组可见性、端点与模型筛选`;
+  const parts = [tenantName];
+  if (props.groupItem?.tenant === "coda" && props.groupItem.upstreamGroupId) {
+    parts.push(`上游 ${props.groupItem.channelName || props.groupItem.sourceChannelId || ""} · ${props.groupItem.upstreamGroupId}`);
+  }
+  if (typeof props.groupItem?.ratio === "number") parts.push(`×${props.groupItem.ratio}`);
+  else if (props.groupItem?.subscriptionOnly) parts.push("订阅分组");
+  if (props.groupItem?.siteCeiling === "allowed") parts.push("站点上限内");
+  else if (props.groupItem?.siteCeiling === "blocked") parts.push("不在站点开放名单");
+  const rev = props.groupItem?.policy.revision ?? "0";
+  if (rev !== "0") parts.push(`策略 v${rev}`);
+  return parts.join(" · ");
+});
+
+const endpointModeHint = computed(() => {
+  if (draftEndpointMode.value === "inherit") return "直接使用上游渠道或站点的端点声明，不做增删。";
+  if (draftEndpointMode.value === "restrict") return "在上游声明范围内收窄为交集；例如只保留 Responses。";
+  return "用勾选的端点集合替换上游声明（用于上游漏报或误报端点时修正）。";
+});
+
+const draftEndpointSet = computed(() => new Set<EndpointType>(draftEndpoints.value));
+const draftModelFilterSet = computed(() => new Set<string>(draftModelFilter.value));
+
+const knownModels = computed<SsoAdminGroupModelItem[]>(() => props.groupItem?.models ?? []);
+const knownModelIdSet = computed(() => new Set(knownModels.value.map(item => item.modelId)));
+
+const filteredKnownModels = computed(() => {
+  const q = modelSearchOrAdd.value.trim().toLowerCase();
+  if (!q) return knownModels.value;
+  return knownModels.value.filter(item =>
+    item.modelId.toLowerCase().includes(q) || item.label.toLowerCase().includes(q));
+});
+
+const extraSelectedModels = computed(() =>
+  draftModelFilter.value.filter(id => !knownModelIdSet.value.has(id)));
+
+const canAddManualModel = computed(() => {
+  const raw = modelSearchOrAdd.value.trim();
+  return Boolean(raw) && !/[\s,]/.test(raw) && !draftModelFilterSet.value.has(raw);
+});
+
+const canResetToDefault = computed(() => Boolean(props.groupItem && !props.groupItem.policy.isDefault));
+
+const validationError = computed(() => {
+  if (isCreating.value && !draftGroupKey.value.trim()) return "请填写分组标识";
+  if (draftEndpointMode.value !== "inherit" && draftEndpoints.value.length === 0) {
+    return "收窄或覆盖模式下至少需要勾选一个端点类型";
+  }
+  if (
+    draftEndpointMode.value !== "inherit" &&
+    draftPreferredEndpoint.value &&
+    !draftEndpointSet.value.has(draftPreferredEndpoint.value)
+  ) {
+    return "首选端点必须包含在当前勾选的端点集合内";
+  }
+  return "";
+});
+
+const localError = computed(() => clientError.value || props.errorText);
+
+const sourceTextMap = {
+  channel: "渠道目录",
+  pricing: "定价来源",
+  model: "模型级",
+} as const;
+
+function upstreamBadgeOf(type: EndpointType): { active: boolean; text: string } {
+  const stat = props.groupItem?.upstreamEndpoints.byEndpoint[type];
+  if (!stat) return { active: false, text: "无声明" };
+  return { active: true, text: `${sourceTextMap[stat.source]} · ${stat.count}` };
+}
+
+function isPreferredOptionDisabled(value: PreferredEndpoint): boolean {
+  return draftEndpointMode.value !== "inherit" && !draftEndpointSet.value.has(value);
+}
+
+function selectEndpointMode(mode: EndpointPolicyMode) {
+  if (draftEndpointMode.value === mode) return;
+  draftEndpointMode.value = mode;
+  clientError.value = "";
+  if (mode !== "inherit" && draftEndpoints.value.length === 0) {
+    const upstream = props.groupItem?.upstreamEndpoints.endpoints ?? [];
+    if (upstream.length) {
+      draftEndpoints.value = orderEndpointTypes(upstream);
+    }
+  }
+  if (mode !== "inherit" && draftPreferredEndpoint.value && !draftEndpoints.value.includes(draftPreferredEndpoint.value)) {
+    draftPreferredEndpoint.value = "";
+  }
+}
+
+function toggleEndpoint(type: EndpointType, checked: boolean) {
+  clientError.value = "";
+  const next = new Set<EndpointType>(draftEndpoints.value);
+  if (checked) next.add(type);
+  else next.delete(type);
+  draftEndpoints.value = orderEndpointTypes(next);
+  if (draftEndpointMode.value !== "inherit" && draftPreferredEndpoint.value && !next.has(draftPreferredEndpoint.value)) {
+    draftPreferredEndpoint.value = "";
+  }
+}
+
+function toggleModelFilter(modelId: string, checked: boolean) {
+  clientError.value = "";
+  const next = new Set<string>(draftModelFilter.value);
+  if (checked) next.add(modelId);
+  else next.delete(modelId);
+  draftModelFilter.value = [...next];
+}
+
+function addManualModelId() {
+  const raw = modelSearchOrAdd.value.trim();
+  if (!raw || /[\s,]/.test(raw)) return;
+  toggleModelFilter(raw, true);
+  modelSearchOrAdd.value = "";
+}
+
+type EvalPreview =
+  | { listed: false; reasonText: string }
+  | { listed: true; endpoints: EndpointType[]; preferred?: PreferredEndpoint };
+
+function evalEntryWithPolicy(
+  model: SsoAdminGroupModelItem,
+  policy: Pick<SsoAdminGroupPolicyView, "hidden" | "endpointMode" | "endpoints" | "preferredEndpoint" | "modelFilterMode" | "modelFilter">,
+  blockedBySiteCeiling: boolean,
+): EvalPreview {
+  if (blockedBySiteCeiling) {
+    return { listed: false, reasonText: "不在站点开放分组上限内" };
+  }
+  if (policy.hidden) {
+    return { listed: false, reasonText: "分组已设为隐藏" };
+  }
+  if (policy.modelFilterMode === "allow" && !policy.modelFilter.includes(model.modelId)) {
+    return { listed: false, reasonText: "不在分组允许模型名单内" };
+  }
+  if (policy.modelFilterMode === "deny" && policy.modelFilter.includes(model.modelId)) {
+    return { listed: false, reasonText: "在分组排除模型名单内" };
+  }
+  const syn = synthesizeEntryEndpoints({
+    mediaType: model.mediaType,
+    ...(model.declaredEndpoints.length ? { declaredEndpoints: model.declaredEndpoints } : {}),
+    endpointMode: policy.endpointMode,
+    policyEndpoints: policy.endpoints,
+    preferredEndpoint: policy.preferredEndpoint,
+    modelPreferredEndpoint: model.modelPreferredEndpoint,
+  });
+  if (!syn.listed) {
+    return { listed: false, reasonText: "端点约束无交集" };
+  }
+  return {
+    listed: true,
+    endpoints: syn.effectiveEndpoints,
+    ...(syn.preferredEndpoint ? { preferred: syn.preferredEndpoint } : {}),
+  };
+}
+
+const previewDiff = computed(() => {
+  const models = knownModels.value;
+  if (!models.length) {
+    return {
+      removed: [] as { entryId: string; modelId: string; reasonText: string }[],
+      added: [] as { entryId: string; modelId: string }[],
+      excluded: [] as { entryId: string; modelId: string; reasonText: string }[],
+      endpointChanged: [] as { entryId: string; modelId: string; summary: string }[],
+    };
+  }
+  const blocked = props.groupItem?.siteCeiling === "blocked";
+  const baseline: Pick<SsoAdminGroupPolicyView, "hidden" | "endpointMode" | "endpoints" | "preferredEndpoint" | "modelFilterMode" | "modelFilter"> =
+    props.groupItem?.policy ?? {
+      hidden: false,
+      endpointMode: "inherit",
+      endpoints: [],
+      preferredEndpoint: null,
+      modelFilterMode: "all",
+      modelFilter: [],
+    };
+  const draft: Pick<SsoAdminGroupPolicyView, "hidden" | "endpointMode" | "endpoints" | "preferredEndpoint" | "modelFilterMode" | "modelFilter"> = {
+    hidden: !draftVisible.value,
+    endpointMode: draftEndpointMode.value,
+    endpoints: draftEndpointMode.value === "inherit" ? [] : draftEndpoints.value,
+    preferredEndpoint: draftPreferredEndpoint.value || null,
+    modelFilterMode: draftModelFilterMode.value,
+    modelFilter: draftModelFilterMode.value === "all" ? [] : draftModelFilter.value,
+  };
+
+  const removed: { entryId: string; modelId: string; reasonText: string }[] = [];
+  const added: { entryId: string; modelId: string }[] = [];
+  const excluded: { entryId: string; modelId: string; reasonText: string }[] = [];
+  const endpointChanged: { entryId: string; modelId: string; summary: string }[] = [];
+
+  const formatEpSet = (eps: EndpointType[], pref?: PreferredEndpoint) => {
+    const baseText = eps.length ? eps.map(e => endpointLabels[e] ?? e).join(" / ") : "按类型默认";
+    return pref ? `${baseText}（首选 ${endpointLabels[pref] ?? pref}）` : baseText;
+  };
+
+  for (const model of models) {
+    const before = evalEntryWithPolicy(model, baseline, blocked);
+    const after = evalEntryWithPolicy(model, draft, blocked);
+    if (!after.listed) {
+      excluded.push({ entryId: model.entryId, modelId: model.modelId, reasonText: after.reasonText });
+      if (before.listed) {
+        removed.push({ entryId: model.entryId, modelId: model.modelId, reasonText: after.reasonText });
+      }
+      continue;
+    }
+    if (!before.listed) {
+      added.push({ entryId: model.entryId, modelId: model.modelId });
+      continue;
+    }
+    const sameEps = before.endpoints.length === after.endpoints.length
+      && before.endpoints.every((ep, idx) => ep === after.endpoints[idx]);
+    if (!sameEps || before.preferred !== after.preferred) {
+      endpointChanged.push({
+        entryId: model.entryId,
+        modelId: model.modelId,
+        summary: `${formatEpSet(before.endpoints, before.preferred)} → ${formatEpSet(after.endpoints, after.preferred)}`,
+      });
+    }
+  }
+
+  return { removed, added, excluded, endpointChanged };
+});
+
+function populateFromProps() {
+  clientError.value = "";
+  modelSearchOrAdd.value = "";
+  const p = props.groupItem?.policy;
+  draftGroupKey.value = props.groupItem?.groupKey ?? "";
+  draftVisible.value = p ? !p.hidden : true;
+  draftEndpointMode.value = p?.endpointMode ?? "inherit";
+  draftEndpoints.value = p?.endpoints ? [...p.endpoints] : [];
+  draftPreferredEndpoint.value = p?.preferredEndpoint ?? "";
+  draftModelFilterMode.value = p?.modelFilterMode ?? "all";
+  draftModelFilter.value = p?.modelFilter ? [...p.modelFilter] : [];
+  draftNote.value = p?.note ?? "";
+}
+
+watch(() => [props.open, props.groupItem, props.createTenant] as const, async ([isOpen]) => {
+  if (!isOpen) return;
+  populateFromProps();
+  await nextTick();
+  focusFirstAction(dialogRef.value);
+});
+
+function requestClose() {
+  if (props.saving) return;
+  emit("close");
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  trapDialogKeydown(event, dialogRef.value, requestClose);
+}
+
+function submitSave() {
+  if (props.saving) return;
+  if (validationError.value) {
+    clientError.value = validationError.value;
+    return;
+  }
+  clientError.value = "";
+  const groupKey = isCreating.value ? draftGroupKey.value.trim() : (props.groupItem?.groupKey ?? "");
+  emit("save", {
+    action: "save",
+    tenant: activeTenant.value,
+    groupKey,
+    hidden: !draftVisible.value,
+    endpointMode: draftEndpointMode.value,
+    endpoints: draftEndpointMode.value === "inherit" ? [] : draftEndpoints.value,
+    preferredEndpoint: draftPreferredEndpoint.value || null,
+    modelFilterMode: draftModelFilterMode.value,
+    modelFilter: draftModelFilterMode.value === "all" ? [] : draftModelFilter.value,
+    note: draftNote.value.trim() || null,
+    expectedRevision: props.groupItem ? props.groupItem.policy.revision : "0",
+  });
+}
+
+function submitReset() {
+  if (props.saving || !props.groupItem) return;
+  clientError.value = "";
+  emit("save", {
+    action: "reset",
+    tenant: props.groupItem.tenant,
+    groupKey: props.groupItem.groupKey,
+    expectedRevision: props.groupItem.policy.revision,
+  });
+}
+</script>
+
+<style lang="scss" scoped>
+.policyDialogSurface {
+  max-width: 600px;
+}
+
+@media (max-width: 640px) {
+  .policyDialogSurface {
+    max-width: 100%;
+  }
+}
+
+.policyInlineError {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+
+  svg {
+    color: var(--uiDangerIcon);
+    flex-shrink: 0;
+    margin-top: var(--uiSpace2);
+  }
+}
+
+.policyForm {
+  gap: var(--uiSpace20);
+}
+
+.policyBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  padding-top: var(--uiSpace16);
+  border-top: 1px solid var(--uiBorderSubtle);
+}
+
+.policyBlock:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.policyBlockTitle {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontTitleSm);
+  font-weight: 600;
+  line-height: var(--uiLineTitleSm);
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+}
+
+.fieldCaption {
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  font-weight: 500;
+  line-height: var(--uiLineLabel);
+}
+
+.modeHintText {
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+}
+
+.endpointGroupsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.endpointFamilyGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.familyGroupLabel {
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+  font-weight: 600;
+  line-height: var(--uiLineCaption);
+}
+
+.endpointOptionList,
+.knownModelList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+.endpointCheckRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+  min-height: 34px;
+  padding: var(--uiSpace4) var(--uiSpace8);
+  border-radius: var(--uiRadiusSm);
+  color: var(--uiTextPrimary);
+  cursor: pointer;
+  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+}
+
+.endpointCheckRow:hover:not(.disabledCheckRow) {
+  background: var(--uiFillSubtle);
+}
+
+.disabledCheckRow {
+  cursor: default;
+}
+
+.endpointTitleText {
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+  color: var(--uiTextPrimary);
+}
+
+.endpointCodeTag {
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  color: var(--uiTextTertiary);
+}
+
+.upstreamSourceTag {
+  margin-left: auto;
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  color: var(--uiTextTertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.upstreamDeclared {
+  color: var(--uiInfoText);
+}
+
+.inlineModelAddRow {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+
+  input {
+    flex: 1 1 auto;
+  }
+
+  button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+.manualModelsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+}
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace6);
+}
+
+.modelChipButton {
+  min-height: 28px;
+  padding: var(--uiSpace4) var(--uiSpace12);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+}
+
+.previewSummaryRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+}
+
+.previewListWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+}
+
+.previewRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.previewRowItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace6) var(--uiSpace12);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+}
+
+.previewEntryId {
+  font-family: var(--uiFontMono);
+  color: var(--uiTextPrimary);
+  overflow-wrap: anywhere;
+}
+
+.previewReasonText {
+  color: var(--uiWarningText);
+}
+
+.previewChangeText {
+  color: var(--uiTextSecondary);
+  overflow-wrap: anywhere;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  padding: var(--uiSpace2) var(--uiSpace8);
+  border-radius: var(--uiRadiusFull);
+  font-size: var(--uiFontLabel);
+  font-weight: 600;
+  line-height: var(--uiLineBodySm);
+  white-space: nowrap;
+}
+
+.toneSuccess {
+  background: var(--uiSuccessTint);
+  color: var(--uiSuccessText);
+}
+
+.toneWarning {
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+}
+
+.toneInfo {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.toneNeutral {
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+}
+
+.policyDialogSurface form > .buttonRow {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: var(--uiSpace8);
+  margin-top: var(--uiSpace4);
+}
+
+.policyDialogSurface form > .buttonRow > button {
+  width: 100%;
+  min-height: 40px;
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
+}
+</style>

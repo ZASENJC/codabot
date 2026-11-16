@@ -1,3 +1,5 @@
+import type { EndpointType, PreferredEndpoint, RouteEntryMediaType } from "@coda/identity/types";
+
 export const ssoAdminApiSections = [
   "users",
   "points",
@@ -5,6 +7,7 @@ export const ssoAdminApiSections = [
   "models",
   "channels",
   "groups",
+  "groupPolicies",
   "siteGroups",
   "mail",
   "turnstile",
@@ -25,7 +28,8 @@ export const ssoAdminApiSections = [
 
 export const ssoAdminSections = [
   ...ssoAdminApiSections,
-  // 只在前端作为独立页面存在：siteAGroups 复用 section="siteGroups" 并按 tenant="siteA" 读写，telemetry 经独立接口 /admin/telemetry 读取。
+  // 只在前端作为聚合页面存在：upstreams 为「上游与分组」页，telemetry 经独立接口 /admin/telemetry 读取。
+  "upstreams",
   "siteAGroups",
   "telemetry",
 ] as const;
@@ -125,6 +129,57 @@ export type SsoAdminLocalGroupOption = {
   id: string;
   label: string;
   ratio: number | null;
+};
+
+export type SsoAdminGroupPolicyView = {
+  hidden: boolean;
+  endpointMode: "inherit" | "restrict" | "override";
+  endpoints: EndpointType[];
+  preferredEndpoint: PreferredEndpoint | null;
+  modelFilterMode: "all" | "allow" | "deny";
+  modelFilter: string[];
+  note: string | null;
+  revision: string;
+  updatedAt: string | null;
+  isDefault: boolean;
+};
+
+export type SsoAdminGroupModelItem = {
+  entryId: string;
+  modelId: string;
+  label: string;
+  mediaType: RouteEntryMediaType;
+  isPrimary: boolean;
+  declaredEndpoints: EndpointType[];
+  declarationSource: "channel" | "pricing" | "model" | "none";
+  modelPreferredEndpoint: PreferredEndpoint | null;
+};
+
+export type SsoAdminGroupPolicyRow = {
+  id: string;
+  tenant: SsoAdminTenantId;
+  groupKey: string;
+  label?: string;
+  ratio: number | null;
+  discountBps?: number;
+  subscriptionOnly?: boolean;
+  siteCeiling?: "allowed" | "blocked" | "unrestricted" | "unknown";
+  sourceChannelId?: string | null;
+  channelName?: string | null;
+  upstreamGroupId?: string | null;
+  modelCount: number | null;
+  syncStatus?: SsoAdminChannelCatalogSyncStatus;
+  syncError?: string | null;
+  firstSeenAt?: string | null;
+  lastSeenAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  policy: SsoAdminGroupPolicyView;
+  upstreamEndpoints: {
+    endpoints: EndpointType[];
+    byEndpoint: Record<string, { count: number; source: "channel" | "pricing" | "model" }>;
+  };
+  models: SsoAdminGroupModelItem[];
 };
 
 export type SsoAdminWireProtocol = "openai-completions" | "openai-responses";

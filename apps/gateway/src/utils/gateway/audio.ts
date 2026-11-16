@@ -9,7 +9,7 @@ import type { GatewayUpstream } from "./upstream";
 import type { GatewayAsyncMedia } from "./asyncMedia";
 
 // 音频：同步语音合成与 Seed 音频任务。
-export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveSiteTarget, validateDownloadUrl, validateMediaUrlsInPayload, settleSyncUnknown, dispatchUpstream, respondDuplicateUsage, queryAsyncMediaTask }: GatewayAuth & GatewayUpstream & GatewayAsyncMedia) {
+export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveSiteTarget, validateDownloadUrl, validateMediaUrlsInPayload, settleSyncUnknown, dispatchUpstream, precheckEndpoint, respondDuplicateUsage, queryAsyncMediaTask }: GatewayAuth & GatewayUpstream & GatewayAsyncMedia) {
   const { database, billing } = ctx;
 
   async function handleAudioSpeech(req: Request, res: ExpressResponse) {
@@ -19,6 +19,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
     const durationSeconds = body.duration !== undefined ? Math.ceil(body.duration) : undefined;
     const requestId = normalizeRequestId(req, body.request_id ?? body.requestId);
     const requestHash = computeRequestHash(req, modelId, body as Record<string, unknown>);
+    const resolvedSiteTarget = await precheckEndpoint(claims, modelId, "audio-speech");
     const hold = await billing.holdForRequest({
       userId: claims.sub,
       tenant: claims.tenant,
@@ -56,6 +57,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
         requestId,
         usageId: hold.usageId,
         priceSnapshot: hold.priceSnapshot,
+        ...(resolvedSiteTarget ? { resolvedSiteTarget } : {}),
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;
@@ -223,6 +225,7 @@ export function createAudio(ctx: GatewayContext, { authenticateRequest, resolveS
     if (claims.tenant !== "coda") {
       resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
     }
+    await precheckEndpoint(claims, modelId, "audio-speech", resolvedSiteTarget);
 
     const hold = await billing.holdForRequest({
       userId: claims.sub,

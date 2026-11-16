@@ -1,6 +1,7 @@
 import type { Request } from "express";
-import type { EndpointType } from "@coda/identity/types";
-import { endpointFamilyOf, supportsEndpoint, type EndpointFamily } from "@coda/identity/endpoints";
+import type { ModelPriceRecord } from "@coda/billing";
+import type { EndpointType, RouteEntryMediaType, SiteModelMetadata } from "@coda/identity/types";
+import { declaredEndpointsOf, endpointFamilyOf, supportsEndpoint, type EndpointFamily } from "@coda/identity/endpoints";
 
 export type CredentialSource = "bearer" | "x-api-key" | "x-goog-api-key" | "query-key";
 export type ErrorFormat = "openai" | "anthropic" | "gemini";
@@ -88,6 +89,26 @@ export function endpointNotSupported() {
   });
 }
 
-export function assertEndpointSupported(declared: readonly EndpointType[], endpoint: EndpointType): void {
-  if (!supportsEndpoint(declared, endpoint)) throw endpointNotSupported();
+export function assertEndpointSupported(
+  declared: readonly EndpointType[],
+  endpoint: EndpointType,
+  options?: { constrained?: boolean; mediaType?: RouteEntryMediaType },
+): void {
+  if (!supportsEndpoint(declared, endpoint, options)) throw endpointNotSupported();
+}
+
+export function assertMetadataEndpointSupported(metadata: SiteModelMetadata | undefined, endpoint: EndpointType): void {
+  assertEndpointSupported(declaredEndpointsOf(metadata), endpoint, {
+    constrained: metadata?.endpointConstrained === true,
+    ...(metadata?.entryMediaType ? { mediaType: metadata.entryMediaType } : {}),
+  });
+}
+
+export function assertPriceEndpointSupported(price: ModelPriceRecord | undefined, endpoint: EndpointType): void {
+  if (!price) return;
+  const declared = price.effectiveEndpoints ?? declaredEndpointsOf(price.specs as Parameters<typeof declaredEndpointsOf>[0]);
+  assertEndpointSupported(declared, endpoint, {
+    constrained: price.endpointConstrained === true,
+    ...(price.entryMediaType ? { mediaType: price.entryMediaType } : {}),
+  });
 }

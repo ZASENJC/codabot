@@ -11,7 +11,7 @@ import type { GatewayUpstream } from "./upstream";
 import type { GatewayTaskQuery } from "./taskQuery";
 
 // 异步媒体任务（视频、音频生成）：提交、预扣与状态查询。
-export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, resolveSiteTarget, dispatchUpstream, resolveTaskCredential, readBoundTask }: GatewayAuth & GatewayUpstream & GatewayTaskQuery) {
+export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, resolveSiteTarget, dispatchUpstream, precheckEndpoint, resolveTaskCredential, readBoundTask }: GatewayAuth & GatewayUpstream & GatewayTaskQuery) {
   const { database, billing } = ctx;
 
   async function submitAsyncMediaTask(
@@ -40,7 +40,14 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
         if (claims.tenant === "coda") {
           const price = await billing.getModelPrice(modelId);
           if (!price || price.mediaType !== "video") throw Object.assign(new Error("当前视频模型未开放或未配置价格"), { status: 403 });
-          const { specPricing: _pricing, supportedProtocols: _protocols, ...specs } = price.specs;
+          const {
+            specPricing: _pricing,
+            supportedProtocols: _protocols,
+            supportedEndpoints: _endpoints,
+            preferredProtocol: _prefProto,
+            preferredEndpoint: _prefEp,
+            ...specs
+          } = price.specs;
           declared = { ...resolveUpstreamCompatModel(upstreamModelId), ...specs, id: modelId, type: "video", protocol: "newApiVideoAsync" };
         } else {
           resolvedSiteTarget ??= await resolveSiteTarget(claims, modelId);
@@ -71,6 +78,8 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
     }
     const requestHash = computeRequestHash(req, modelId, hashInputBody);
 
+    const endpoint = upstreamSubmitPath === "/v1/videos" ? "openai-video" : mediaType === "video" ? "video-generation" : "audio-generation";
+    resolvedSiteTarget = await precheckEndpoint(claims, modelId, endpoint, resolvedSiteTarget);
     const hold = await billing.holdForRequest({
       userId: claims.sub,
       tenant: claims.tenant,

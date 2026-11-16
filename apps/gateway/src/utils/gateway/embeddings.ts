@@ -29,7 +29,7 @@ function readEmbeddings(parsed: unknown, count: number) {
 
 // 向量：/v1/embeddings 按输入 token 计费（与文本模型同一套上游定价，输出恒为 0），同步预扣、转发、结算。
 // 回执只记条数、维度与用量，不存向量本身；重复的 request_id 返回请求状态，不重放结果。
-export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, settleSyncUnknown, dispatchUpstream, respondDuplicateUsage }: GatewayAuth & GatewayUpstream) {
+export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, settleSyncUnknown, dispatchUpstream, precheckEndpoint, respondDuplicateUsage }: GatewayAuth & GatewayUpstream) {
   const { billing } = ctx;
 
   async function handleEmbeddings(req: Request, res: ExpressResponse) {
@@ -39,6 +39,7 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
     const inputs = typeof body.input === "string" ? [body.input] : body.input;
     const requestId = normalizeRequestId(req, body.request_id ?? body.requestId);
     const requestHash = computeRequestHash(req, modelId, body as Record<string, unknown>);
+    const resolvedSiteTarget = await precheckEndpoint(claims, modelId, "embeddings");
     // 字节数不小于 token 数，按字节预扣，结算时按上游的 prompt_tokens 退回多扣的部分。
     const estimatedInput = Math.min(maxSafeInt32, Math.max(1, inputs.reduce((total, text) => total + Buffer.byteLength(text, "utf8"), 0)));
 
@@ -75,6 +76,7 @@ export function createEmbeddings(ctx: GatewayContext, { authenticateRequest, set
         requestId,
         usageId: hold.usageId,
         priceSnapshot: hold.priceSnapshot,
+        ...(resolvedSiteTarget ? { resolvedSiteTarget } : {}),
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;

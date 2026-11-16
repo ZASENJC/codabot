@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { TenantId } from "@coda/identity/oidc";
+import type { EndpointType, RouteEntryMediaType } from "@coda/identity/types";
 import { buildBillingTokens, compileBillingExpr, evaluateBillingExpr, evaluateTaskUsageCost, type CompiledBillingExpr, type TaskUsageKey } from "@coda/identity/billingExpr";
 
 const maxPostgresBigInt = 9223372036854775807n;
@@ -87,6 +88,10 @@ export type ModelPriceRecord = {
   upstreamGroupId?: string | null;
   credentialRevision?: string | null;
   bindingRevision?: string | null;
+  policyRevision?: string | null;
+  effectiveEndpoints?: EndpointType[];
+  endpointConstrained?: boolean;
+  entryMediaType?: RouteEntryMediaType;
 };
 
 // Coda 分组条目：同一模型可归属多个本地分组，主分组（最早创建的那个）沿用模型 ID，其余分组列为 `<模型 ID>@<分组 UUID>`。
@@ -108,6 +113,11 @@ export type PriceRoutingSnapshot = {
   upstreamGroupId: string;
   credentialRevision: string;
   bindingRevision: string;
+  // 预扣时刻的分组策略修订号（无策略行为 "0"）与按条目合成的端点约束，派发前与当前策略核对（设计文档 §8.5）。
+  policyRevision?: string;
+  effectiveEndpoints?: EndpointType[];
+  endpointConstrained?: boolean;
+  entryMediaType?: RouteEntryMediaType;
   baseUrl?: string;
   downloadOrigins?: string[];
   sealedApiKey?: string;
@@ -191,6 +201,9 @@ export type UsageTelemetry = {
   evaluatedAtMs?: number;
   cacheCreation1hTokens?: number;
   groupId?: string;
+  groupKey?: string;
+  policyRevision?: string;
+  endpointType?: EndpointType;
   billingGroupLabel?: string;
   groupRatio?: number;
   pricing?: UsageTelemetryPricing;

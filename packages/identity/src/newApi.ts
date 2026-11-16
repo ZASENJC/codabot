@@ -2,9 +2,9 @@ import { constants, createCipheriv, createHash, publicEncrypt, randomBytes } fro
 import { isIP } from "node:net";
 import { z } from "zod";
 import { BillingExprUnsupportedError, billingExprUsesFixed, billingExprUsesTaskUsage, buildRatioBillingExpr, resolveFixedPrice, resolveTaskUsagePricing, resolveTokenPricing } from "./billingExpr";
+import { deriveSupportedProtocols, parseSupportedEndpoints } from "./endpoints";
 import { createPartnerClient, isPartnerSession, partnerApiPrefix, partnerErrorCode, reportPartnerSignatureFailure, type PartnerSigner } from "./partnerSignature";
-import { endpointTypes } from "./types";
-import type { EndpointType, IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, OpenAiWireProtocol, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
+import type { EndpointType, IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
 
 const userSchema = z.object({ id: z.number().int().positive(), username: z.string().min(1).max(256), display_name: z.string().max(256).optional(), status: z.number().int().optional() });
 const selfSchema = z.object({ id: z.number().int().positive(), status: z.number().int().optional(), group: z.string().max(256).optional(), quota: z.number().int().optional() });
@@ -52,40 +52,6 @@ const pricingModelSchema = z.object({
   billing_plugin_variants: z.array(pricingPluginVariantSchema).nullish(),
 });
 type PricingItem = z.infer<typeof pricingModelSchema>;
-
-const endpointTypeSet: ReadonlySet<string> = new Set(endpointTypes);
-// 历史写法与 NewAPI 二开站点常见别名，规范化后映射到标准端点类型。
-const endpointTypeAliases: Readonly<Record<string, EndpointType>> = {
-  "openai-chat": "openai",
-  "openai-completions": "openai",
-  chat: "openai",
-  "chat/completions": "openai",
-  "openai-responses": "openai-response",
-  responses: "openai-response",
-  response: "openai-response",
-};
-
-function parseSupportedEndpoints(raw: readonly string[] | null | undefined): EndpointType[] | undefined {
-  if (!raw?.length) return undefined;
-  const found = new Set<EndpointType>();
-  for (const entry of raw) {
-    // NewAPI 端点类型同时存在短横线与下划线写法（如 openai-response、openai_responses），统一成短横线再匹配；未知值丢弃。
-    const token = entry.trim().toLowerCase().replaceAll("_", "-");
-    const endpoint = endpointTypeSet.has(token) ? (token as EndpointType) : endpointTypeAliases[token];
-    if (endpoint) found.add(endpoint);
-  }
-  if (!found.size) return undefined;
-  return endpointTypes.filter(endpoint => found.has(endpoint));
-}
-
-// 文本协议由端点类型派生，输出顺序固定为 [completions, responses]，与改造前一致。
-function deriveSupportedProtocols(endpoints: readonly EndpointType[] | undefined): OpenAiWireProtocol[] | undefined {
-  if (!endpoints?.length) return undefined;
-  const protocols: OpenAiWireProtocol[] = [];
-  if (endpoints.includes("openai")) protocols.push("openai-completions");
-  if (endpoints.includes("openai-response")) protocols.push("openai-responses");
-  return protocols.length ? protocols : undefined;
-}
 
 function parseEndpointMetadata(raw: readonly string[] | null | undefined): Pick<SiteModelMetadata, "supportedEndpoints" | "supportedProtocols"> {
   const supportedEndpoints = parseSupportedEndpoints(raw);
@@ -178,6 +144,7 @@ const pricingCategorySchema = z.object({
 });
 const pricingEnvelopeSchema = z.object({
   data: z.array(pricingModelSchema).nullish(),
+  auto_groups: z.array(z.string().min(1).max(256)).nullish(),
   group_hierarchy: z.object({
     categories: z.array(pricingCategorySchema).nullish(),
     assignments: z.record(z.string(), z.string()).nullish(),
@@ -189,6 +156,80 @@ const pricingEnvelopeSchema = z.object({
   coda_usable_groups: z.array(z.string().min(1).max(256)).nullish(),
   vendors: z.array(z.object({ id: z.number().int(), name: z.string().min(1).max(256) })).nullish(),
 });
+
+export type PublicSitePricingSnapshot = {
+  codaUsableGroups: string[] | null;
+  groups: {
+    groupId: string;
+    ratio: number | null;
+    subscriptionOnly: boolean;
+    modelIds: string[];
+  }[];
+  modelEndpoints: Record<string, EndpointType[]>;
+};
+
+// 解析站点公开 `/api/pricing` 的分组倍率、coda_usable_groups 与模型级端点声明，供 SSO 后台展示与策略预览（不作为授权依据）。
+export function parsePublicSitePricing(raw: unknown): PublicSitePricingSnapshot | null {
+  const parsed = pricingEnvelopeSchema.safeParse(raw);
+  const data = parsed.success ? parsed.data.data : null;
+  if (!parsed.success || !data) return null;
+  const envelope = parsed.data;
+  const autoGroups = new Set(["auto", ...(envelope.auto_groups ?? []).map(item => item.trim()).filter(Boolean)]);
+  const subscriptionSet = new Set((envelope.subscription_groups ?? []).map(item => item.trim()).filter(Boolean));
+  const groupRatio = envelope.group_ratio ?? {};
+  const knownGroups = new Set<string>();
+  for (const rawGroup of [
+    ...Object.keys(groupRatio),
+    ...Object.keys(envelope.usable_group ?? {}),
+    ...(envelope.subscription_groups ?? []),
+    ...(envelope.coda_usable_groups ?? []),
+  ]) {
+    const group = rawGroup.trim();
+    if (group && group !== "all" && !autoGroups.has(group)) knownGroups.add(group);
+  }
+  for (const item of data) {
+    for (const rawGroup of item.enable_groups ?? []) {
+      const group = rawGroup.trim();
+      if (group && group !== "all" && !autoGroups.has(group)) knownGroups.add(group);
+    }
+  }
+  const allNonAuto = [...knownGroups];
+  const groupModelMap = new Map<string, Set<string>>();
+  for (const group of allNonAuto) groupModelMap.set(group, new Set());
+  const modelEndpoints: Record<string, EndpointType[]> = {};
+  for (const item of data) {
+    const modelId = item.model_name.trim();
+    if (!modelId) continue;
+    const endpoints = parseSupportedEndpoints(item.supported_endpoint_types);
+    if (endpoints?.length) modelEndpoints[modelId] = endpoints;
+    const rawEnable = (item.enable_groups ?? []).map(group => group.trim()).filter(Boolean);
+    const expanded = rawEnable.includes("all")
+      ? [...new Set([...rawEnable.filter(group => group !== "all"), ...allNonAuto])]
+      : rawEnable;
+    for (const group of expanded) {
+      if (autoGroups.has(group)) continue;
+      if (!groupModelMap.has(group)) groupModelMap.set(group, new Set());
+      groupModelMap.get(group)!.add(modelId);
+    }
+  }
+  const codaUsableGroups = envelope.coda_usable_groups != null
+    ? [...new Set(envelope.coda_usable_groups.map(group => group.trim()).filter(Boolean))]
+    : null;
+  const groups = [...groupModelMap.entries()]
+    .map(([groupId, models]) => {
+      const subscriptionOnly = subscriptionSet.has(groupId);
+      const rawRatio = groupRatio[groupId];
+      const ratio = !subscriptionOnly && typeof rawRatio === "number" && Number.isFinite(rawRatio) ? rawRatio : null;
+      return {
+        groupId,
+        ratio,
+        subscriptionOnly,
+        modelIds: [...models].sort((a, b) => a.localeCompare(b)),
+      };
+    })
+    .sort((a, b) => a.groupId.localeCompare(b.groupId));
+  return { codaUsableGroups, groups, modelEndpoints };
+}
 const userGroupEntrySchema = z.object({
   ratio: z.union([z.number(), z.string()]).nullish(),
   subscription_only: z.boolean().nullish(),

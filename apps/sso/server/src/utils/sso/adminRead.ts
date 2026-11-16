@@ -15,6 +15,7 @@ import {
 } from "@/utils/sso/adminCatalog";
 import { verifyAdminActor } from "@/utils/sso/adminActor";
 import { readRelayRoute } from "@/utils/sso/relayRoute";
+import { readAdminGroupPolicies } from "@/utils/sso/adminGroupPolicies";
 import { readSiteGroups } from "@/utils/sso/adminSiteGroups";
 import { readAdminUsage } from "@/utils/sso/adminUsageView";
 import { providerViewOf, readRechargeOptions, readStoredProviderConfig } from "@/utils/sso/payConfig";
@@ -247,6 +248,7 @@ export function createAdminRead(ctx: AdminContext) {
                        JOIN "billingGroups" rbg ON rbg."id" = mbg."billingGroupId"
                        JOIN "channels" c ON c."id" = rbg."sourceChannelId"
                        JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
+                       LEFT JOIN "routeGroupPolicies" rgp ON rgp."tenant" = 'coda' AND rgp."billingGroupId" = rbg."id"
                        WHERE mbg."modelId" = mp."modelId"
                          AND rbg."upstreamGroupId" IS NOT NULL
                          AND rbg."ratio" > 0 AND rbg."ratio" <= 1000
@@ -257,6 +259,12 @@ export function createAdminRead(ctx: AdminContext) {
                          AND c."enabled" = true
                          AND cc."lastSuccessAt" IS NOT NULL
                          AND cc."syncStatus" IN ('synced', 'stale')
+                         AND COALESCE(rgp."hidden", false) = false
+                         AND (
+                           COALESCE(rgp."modelFilterMode", 'all') = 'all'
+                           OR (rgp."modelFilterMode" = 'allow' AND mp."modelId" = ANY(rgp."modelFilter"))
+                           OR (rgp."modelFilterMode" = 'deny' AND NOT (mp."modelId" = ANY(rgp."modelFilter")))
+                         )
                      )
                    ) AS "canRoute"
             FROM "modelPrices" mp
@@ -441,6 +449,9 @@ export function createAdminRead(ctx: AdminContext) {
           pricingSync,
         };
       }
+
+      case "groupPolicies":
+        return readAdminGroupPolicies(ctx, query.tenant);
 
       case "siteGroups":
         return readSiteGroups(sql, query.tenant);

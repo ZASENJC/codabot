@@ -157,7 +157,7 @@ export function createRelay(ctx: GatewayContext, { settleSyncUnknown, dispatchUp
   async function relay(input: RelayInput): Promise<void> {
     const { res, claims, requestId, modelId } = input;
     res.locals.gatewayRequestId = requestId;
-    await precheckEndpoint(claims, modelId, input.endpoint, input.resolvedSiteTarget);
+    const resolvedSiteTarget = await precheckEndpoint(claims, modelId, input.endpoint, input.resolvedSiteTarget);
     const hold = await billing.holdForRequest({
       userId: claims.sub,
       tenant: claims.tenant,
@@ -191,7 +191,7 @@ export function createRelay(ctx: GatewayContext, { settleSyncUnknown, dispatchUp
         requestId,
         usageId: hold.usageId,
         priceSnapshot: hold.priceSnapshot,
-        ...(input.resolvedSiteTarget ? { resolvedSiteTarget: input.resolvedSiteTarget } : {}),
+        ...(resolvedSiteTarget ? { resolvedSiteTarget } : {}),
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;

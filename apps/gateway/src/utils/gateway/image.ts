@@ -83,7 +83,7 @@ function parseImageEditMultipart(raw: Buffer, boundary: string): {
 }
 
 // 图片：/v1/images/generations 与 /v1/images/edits 的预扣、转发与结算。
-export function createImage(ctx: GatewayContext, { authenticateRequest, validateDownloadUrl, settleSyncUnknown, dispatchUpstream, respondDuplicateUsage }: GatewayAuth & GatewayUpstream) {
+export function createImage(ctx: GatewayContext, { authenticateRequest, validateDownloadUrl, settleSyncUnknown, dispatchUpstream, precheckEndpoint, respondDuplicateUsage }: GatewayAuth & GatewayUpstream) {
   const { billing } = ctx;
 
   async function executeImageDispatchAndSettle(input: {
@@ -100,6 +100,8 @@ export function createImage(ctx: GatewayContext, { authenticateRequest, validate
     rawBody?: (upstreamModelId: string) => { bytes: Uint8Array; contentType: string };
   }) {
     const { res, claims, requestId, requestHash, requestPath, modelId, count, size, quality } = input;
+    const endpoint = requestPath === "/v1/images/edits" ? "image-edit" : "image-generation";
+    const resolvedSiteTarget = await precheckEndpoint(claims, modelId, endpoint);
     const hold = await billing.holdForRequest({
       userId: claims.sub,
       tenant: claims.tenant,
@@ -135,6 +137,7 @@ export function createImage(ctx: GatewayContext, { authenticateRequest, validate
         requestId,
         usageId: hold.usageId,
         priceSnapshot: hold.priceSnapshot,
+        ...(resolvedSiteTarget ? { resolvedSiteTarget } : {}),
       });
     } catch (error) {
       const notAccepted = (error as { upstreamNotAccepted?: boolean })?.upstreamNotAccepted === true;

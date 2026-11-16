@@ -4,6 +4,7 @@ import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
 import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
 import { getDirectMusicCapabilities, type MusicModelCapabilities } from "@coda/music";
 import { resolveUpstreamCompatModel } from "@coda/providers/compat";
+import { declaredEndpointsOf, preferredEndpointFromProtocol } from "@coda/identity/endpoints";
 import type {
   IdentityProfile,
   IdentitySession,
@@ -16,7 +17,9 @@ import { codaGroupModelId, formatQuotaToPoints, parseCodaModelRef, resolveCodaGr
 import type { SsoDatabase } from "./database";
 import type { SsoSites } from "./sites";
 import { resolveGroupEndpointDeclaration } from "./endpointDeclaration";
-import { createSiteGroups, hideSiteGroups } from "./siteGroups";
+import { applyGroupPolicies, readTenantGroupPolicies, type RouteGroupPolicy } from "./groupPolicies";
+import { inferRouteEntryMediaType, normalizeSiteRouteEntries, type RouteEntryFact } from "./routeEntries";
+import { createSiteGroups } from "./siteGroups";
 
 // 工作台展示价：与 AITREEZ 一致的 积分/百万 Token（= 美元价 × 积分换算比例），未乘分组倍率；实际扣费同样以计费表达式为准。
 function scaleRates<T extends Record<string, number | undefined>>(rates: T, scale: number): T {
@@ -239,7 +242,7 @@ export function createSessionAccess({
   async function entitlement(session: IdentitySession & { tenant?: TenantId }): Promise<SiteEntitlement> {
     const tenant = session.tenant ?? resolveTenantByIssuer(session.profile.issuer);
     if (tenant === "coda") {
-      const [walletRows, priceRows, userRows] = await Promise.all([
+      const [walletRows, priceRows, userRows, codaPolicies] = await Promise.all([
         database.sql`
           SELECT GREATEST(0, w."balance" - COALESCE((
             SELECT SUM(pl."available") FROM "pointLots" pl
@@ -330,6 +333,7 @@ export function createSessionAccess({
           groupSupportedEndpoints: unknown;
         }[]>,
         database.sql`SELECT "status" FROM "users" WHERE "id" = ${session.userId}::uuid` as Promise<{ status: string }[]>,
+        readTenantGroupPolicies(database.sql, "coda"),
       ]);
       const validGroupCache = new Map<string, boolean>();
       const routableRows = priceRows.filter(row => {
@@ -390,18 +394,24 @@ export function createSessionAccess({
       // 主分组条目沿用模型 ID，其他分组条目为 `<模型 ID>@<分组 UUID>` 并登记真实模型 ID；列表按分组名称聚合，名称同真实模型。
       const entryIdOf = (row: (typeof routableRows)[number]) =>
         row.isPrimaryGroup ? row.modelId : codaGroupModelId(row.modelId, row.billingGroupId);
-      const modelMetadata: Record<string, SiteModelMetadata> = Object.fromEntries(routableRows.map(row => {
+      const facts: RouteEntryFact[] = routableRows.map(row => {
         const entryId = entryIdOf(row);
-        const { specPricing: _specPricing, supportedProtocols: rawProtocols, preferredProtocol: rawPreferred, ...publicSpecs } = row.specs;
-        // 端点声明优先取条目所属分组来源渠道的目录，缺失时回落到定价来源（§8.4）；文本协议只对文本模型生效。
+        const groupKey = row.billingGroupId.toLowerCase();
+        const {
+          specPricing: _specPricing,
+          supportedProtocols: rawProtocols,
+          supportedEndpoints: _rawEndpoints,
+          preferredProtocol: rawPreferred,
+          preferredEndpoint: _rawPreferredEndpoint,
+          ...publicSpecs
+        } = row.specs;
+        // 端点声明优先取条目所属分组来源渠道的目录，缺失时回落到定价来源（§8.4），随后交给分组策略合成（§8.2）。
         const declaration = resolveGroupEndpointDeclaration(row.groupSupportedProtocols, row.groupSupportedEndpoints, rawProtocols);
-        const supportedProtocols = row.mediaType === "text" ? declaration.supportedProtocols : [];
-        const { supportedEndpoints } = declaration;
-        const preferredProtocol = row.mediaType === "text" && (rawPreferred === "openai-completions" || rawPreferred === "openai-responses")
-          ? rawPreferred
-          : undefined;
+        const declared = declaredEndpointsOf(declaration);
         const type = row.mediaType === "music" ? "audio" : row.mediaType;
         const protocol = protocolByMediaType[row.mediaType];
+        const mediaType = inferRouteEntryMediaType(row.modelId, row.mediaType, protocol, declared);
+        const modelPreferredEndpoint = row.mediaType === "text" ? preferredEndpointFromProtocol(rawPreferred) : undefined;
         // 类型与计费以后台配置为准；同类型的兼容目录只补未声明的能力，显式 specs 优先。
         const { id: _id, label: compatLabel, ...compat } = resolveUpstreamCompatModel(row.modelId);
         const defaults = row.mediaType === "text"
@@ -417,68 +427,102 @@ export function createSessionAccess({
             ? { ...declaredMusic, sources: { ...declaredMusic.sources, upload: false, work: false } }
             : getDirectMusicCapabilities(row.modelId)
           : undefined;
-        return [entryId, {
-          // 客户端按 category 聚合列表；Coda 的展示分类与计费分组使用同一本地名称。
-          category: row.billingGroupLabel,
-          group: row.billingGroupLabel,
-          groups: [row.billingGroupLabel],
-          ...(entryId !== row.modelId ? { upstreamModelId: row.modelId } : {}),
-          ...(supportedProtocols.length ? { supportedProtocols } : {}),
-          ...(supportedEndpoints.length ? { supportedEndpoints } : {}),
-          ...(preferredProtocol ? { preferredProtocol } : {}),
-          pricing: codaPricing({ ...row, billingGroupRatio: discounted?.ratio ?? null, originalGroupRatio: discounted?.originalGroupRatio }),
-          modelSpec: {
-            ...defaults,
-            ...publicSpecs,
-            ...(row.mediaType === "text" ? { maxOutputTokens: row.defaultMaxTokens } : {}),
-            ...(music ? { music: entryId !== row.modelId ? { ...music, modelId: entryId } : music } : {}),
-            id: entryId,
-            label: row.label === row.modelId && compatLabel ? compatLabel : row.label,
-            type,
-            protocol,
+        const pricing = codaPricing({ ...row, billingGroupRatio: discounted?.ratio ?? null, originalGroupRatio: discounted?.originalGroupRatio });
+        const modelSpec = {
+          ...defaults,
+          ...publicSpecs,
+          ...(row.mediaType === "text" ? { maxOutputTokens: row.defaultMaxTokens } : {}),
+          ...(music ? { music: entryId !== row.modelId ? { ...music, modelId: entryId } : music } : {}),
+          id: entryId,
+          label: row.label === row.modelId && compatLabel ? compatLabel : row.label,
+          type,
+          protocol,
+        };
+        return {
+          tenant: "coda" as const,
+          entryId,
+          upstreamModelId: row.modelId,
+          groupKey,
+          groupLabel: row.billingGroupLabel,
+          isPrimary: row.isPrimaryGroup,
+          ...(discounted ? { ratio: discounted.ratio } : {}),
+          mediaType,
+          ...(declared.length ? { declaredEndpoints: declared } : {}),
+          ...(modelPreferredEndpoint ? { modelPreferredEndpoint } : {}),
+          modelSpec,
+          pricing,
+          metadata: {
+            // 客户端按 category 聚合列表；Coda 的展示分类与计费分组使用同一本地名称。
+            category: row.billingGroupLabel,
+            group: row.billingGroupLabel,
+            groups: [row.billingGroupLabel],
+            ...(entryId !== row.modelId ? { upstreamModelId: row.modelId } : {}),
+            pricing,
+            modelSpec,
           },
-        }];
-      }));
+        };
+      });
       const balance = walletRows[0]?.balance ?? "0";
       const active = userRows[0]?.status === "active";
-      return {
-        status: active ? "active" : "disabled",
-        plan: { code: "codaPoints", name: "Coda Bot 积分账户" },
-        modelIds: routableRows.map(entryIdOf),
-        modelMetadata,
-        quota: { unit: "积分", remaining: formatQuotaToPoints(balance), resetAt: null },
-        manageUrl: `${sites.ssoOrigin}/sso/`,
-        rechargeUrl: `${sites.ssoOrigin}/sso/wallet`,
-      };
+      return applyGroupPolicies(
+        {
+          status: active ? "active" : "disabled",
+          plan: { code: "codaPoints", name: "Coda Bot 积分账户" },
+          modelIds: [],
+          modelMetadata: {},
+          quota: { unit: "积分", remaining: formatQuotaToPoints(balance), resetAt: null },
+          manageUrl: `${sites.ssoOrigin}/sso/`,
+          rechargeUrl: `${sites.ssoOrigin}/sso/wallet`,
+        },
+        facts,
+        codaPolicies,
+      ).entitlement;
     }
     const entry = sites.sites.find(item => item.id === tenant);
     if (!entry) throw Object.assign(new Error("登录站点未配置，请重新登录"), { status: 401 });
     if (!entry.identityProvider.entitlement) throw Object.assign(new Error("此站点暂不提供权益信息"), { status: 501 });
-    const [raw, hidden] = await Promise.all([entry.identityProvider.entitlement(session.credentials), siteGroups.hiddenGroups(tenant)]);
-    return siteEntitlementView(entry, raw, hidden);
+    const [raw, policies] = await Promise.all([
+      entry.identityProvider.entitlement(session.credentials),
+      readTenantGroupPolicies(database.sql, tenant),
+    ]);
+    return siteEntitlementView(entry, raw, policies).entitlement;
   }
 
-  // 站点权益对外视图：先记下用户可用的分组供后台选择，再整形，最后去掉管理员隐藏的分组。
-  function siteEntitlementView(entry: SsoSites["sites"][number], raw: SiteEntitlement, hidden: ReadonlySet<string>) {
+  // 站点权益对外视图：先记下用户可用的分组供后台观察，再归一并按分组策略合成（可见性、模型筛选、端点与首选）。
+  function siteEntitlementView(entry: SsoSites["sites"][number], raw: SiteEntitlement, policies: ReadonlyMap<string, RouteGroupPolicy>) {
     siteGroups.record(entry.id, raw);
-    return hideSiteGroups(shapeSiteEntitlement(entry, raw), hidden);
+    const shaped = shapeSiteEntitlement(entry, raw);
+    return applyGroupPolicies(shaped, normalizeSiteRouteEntries(shaped, entry.id), policies);
   }
 
-  async function authorizeSiteAccess(claims: OidcAccessTokenClaims): Promise<{ session: IdentitySession & { tenant: TenantId }; entitlement: SiteEntitlement }> {
+  async function authorizeSiteAccess(claims: OidcAccessTokenClaims): Promise<{
+    session: IdentitySession & { tenant: TenantId };
+    entitlement: SiteEntitlement;
+    policyRevisions: Map<string, string>;
+  }> {
     const entry = sites.sites.find(item => item.id === claims.tenant);
     if (!entry) throw Object.assign(new Error("登录站点未配置，请重新登录"), { status: 401 });
     if (!entry.identityProvider.entitlementWithProfile) {
       const session = await authenticateAccessSession(claims);
-      return { session, entitlement: await entitlement(session) };
+      if (!entry.identityProvider.entitlement) throw Object.assign(new Error("此站点暂不提供权益信息"), { status: 501 });
+      const [raw, policies] = await Promise.all([
+        entry.identityProvider.entitlement(session.credentials),
+        readTenantGroupPolicies(database.sql, claims.tenant),
+      ]);
+      const applied = siteEntitlementView(entry, raw, policies);
+      return { session, entitlement: applied.entitlement, policyRevisions: applied.policyRevisions };
     }
     const stored = await siteServiceByIssuer(entry.origin).authenticateStoredSession(claims.sid, { verifyProfile: false });
     if (stored.userId !== claims.sub || resolveTenantByIssuer(stored.profile.issuer) !== claims.tenant) {
       throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
     }
     let live: { profile: IdentityProfile; entitlement: SiteEntitlement };
-    let hidden: Set<string>;
+    let policies: Map<string, RouteGroupPolicy>;
     try {
-      [live, hidden] = await Promise.all([entry.identityProvider.entitlementWithProfile(stored.credentials), siteGroups.hiddenGroups(claims.tenant)]);
+      [live, policies] = await Promise.all([
+        entry.identityProvider.entitlementWithProfile(stored.credentials),
+        readTenantGroupPolicies(database.sql, claims.tenant),
+      ]);
     } catch (error) {
       if ((error as { status?: number })?.status === 401) await store.deleteSession(claims.sid);
       throw error;
@@ -487,7 +531,12 @@ export function createSessionAccess({
       await store.deleteSession(claims.sid);
       throw Object.assign(new Error("登录身份不一致，请重新登录"), { status: 401 });
     }
-    return { session: { ...stored, profile: live.profile, tenant: claims.tenant }, entitlement: siteEntitlementView(entry, live.entitlement, hidden) };
+    const applied = siteEntitlementView(entry, live.entitlement, policies);
+    return {
+      session: { ...stored, profile: live.profile, tenant: claims.tenant },
+      entitlement: applied.entitlement,
+      policyRevisions: applied.policyRevisions,
+    };
   }
 
   async function resolveSiteApiKey(

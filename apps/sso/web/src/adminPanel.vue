@@ -192,6 +192,227 @@
 
         <telemetryPanel v-if="activeSection === 'telemetry'" ref="telemetryPanelRef" />
 
+        <template v-else-if="activeSection === 'upstreams'">
+          <section class="panelCard upstreamSwitchCard" aria-labelledby="upstreamsHeading">
+            <header class="panelHeader">
+              <div>
+                <h2 id="upstreamsHeading" tabindex="-1">上游与分组</h2>
+              </div>
+              <div class="segmentedBar upstreamTenantBar" role="group" aria-label="选择上游租户">
+                <button
+                  v-for="tab in upstreamTenantTabs"
+                  :key="tab.id"
+                  type="button"
+                  :aria-pressed="upstreamTenant === tab.id"
+                  :class="{ activeSegment: upstreamTenant === tab.id }"
+                  :disabled="loading || saving"
+                  @click="selectUpstreamTenant(tab.id)"
+                >
+                  {{ tab.label }}
+                </button>
+              </div>
+            </header>
+          </section>
+
+          <section
+            v-if="upstreamTenant === 'coda'"
+            class="panelCard adminMainPane"
+            aria-labelledby="upstreamChannelsHeading"
+          >
+            <header class="panelHeader">
+              <div>
+                <h2 id="upstreamChannelsHeading">上游模型渠道</h2>
+              </div>
+              <div class="buttonRow">
+                <button
+                  type="button"
+                  class="primaryButton"
+                  :disabled="loading || saving"
+                  @click="startCreateForSection('channels')"
+                >
+                  新建渠道
+                </button>
+              </div>
+            </header>
+
+            <div class="tableWrap">
+              <table class="adminTable">
+                <thead>
+                  <tr>
+                    <th v-for="col in channelTableColumns" :key="col.key" scope="col">{{ col.label }}</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-if="loading && channelOptions.length === 0">
+                    <td :colspan="channelTableColumns.length + 1" class="emptyCell">正在加载数据…</td>
+                  </tr>
+                  <tr v-else-if="channelOptions.length === 0">
+                    <td :colspan="channelTableColumns.length + 1" class="emptyCell">暂无记录</td>
+                  </tr>
+                  <tr
+                    v-for="row in channelTableRows"
+                    :key="rowKey(row)"
+                    class="editableRow"
+                    @click="selectRowForSection('channels', row)"
+                  >
+                    <td v-for="col in channelTableColumns" :key="col.key">
+                      <div v-if="col.key === 'channelCatalogSummary'" class="stackedCell" :title="formatChannelCatalogTooltip(row)">
+                        <span>{{ formatChannelCatalogCounts(row) }}</span>
+                        <span class="mutedText">{{ formatChannelCatalogTime(row) }}</span>
+                      </div>
+                      <div v-else-if="col.key === 'channelCatalogStatus'" class="stackedCell" :title="channelCatalogBadge(row).title">
+                        <div>
+                          <span :class="['statusBadge', channelCatalogBadge(row).tone]">{{ channelCatalogBadge(row).label }}</span>
+                        </div>
+                        <span v-if="channelCatalogBadge(row).error" class="mutedText catalogErrorText">{{ channelCatalogBadge(row).error }}</span>
+                      </div>
+                      <span v-else :class="col.mono ? 'codeBadge' : undefined">{{ formatCell(row, col.key) }}</span>
+                    </td>
+                    <td>
+                      <div class="tableActionButtons">
+                        <button type="button" :disabled="saving" @click.stop="selectRowForSection('channels', row)">编辑</button>
+                        <button
+                          type="button"
+                          :disabled="saving || Boolean(syncingChannelId)"
+                          :aria-busy="syncingChannelId === String(row.id)"
+                          @click.stop="refreshChannelCatalog(row)"
+                        >
+                          刷新目录
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panelCard adminMainPane" aria-labelledby="upstreamGroupsHeading">
+            <header class="panelHeader">
+              <div>
+                <h2 id="upstreamGroupsHeading">
+                  {{ upstreamTenant === "coda" ? "计费分组与路由策略" : `${tenantLabels[upstreamTenant]} 分组与路由策略` }}
+                </h2>
+              </div>
+              <div class="buttonRow">
+                <label class="modelSearchFilter">
+                  <span>搜索分组</span>
+                  <input
+                    v-model.trim="upstreamGroupSearch"
+                    type="search"
+                    placeholder="分组名称或标识"
+                    :disabled="loading"
+                  />
+                </label>
+                <button
+                  v-if="upstreamTenant === 'coda'"
+                  type="button"
+                  class="primaryButton"
+                  :disabled="loading || saving"
+                  @click="startCreateForSection('groups')"
+                >
+                  新建分组
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="primaryButton"
+                  :disabled="loading || saving"
+                  @click="openCreateSitePolicyModal"
+                >
+                  新增分组策略
+                </button>
+              </div>
+            </header>
+
+            <div class="tableWrap">
+              <table class="adminTable">
+                <thead>
+                  <tr>
+                    <th v-for="col in upstreamGroupColumns" :key="col.key" scope="col">{{ col.label }}</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-if="loading && filteredGroupPolicyRows.length === 0">
+                    <td :colspan="upstreamGroupColumns.length + 1" class="emptyCell">正在加载数据…</td>
+                  </tr>
+                  <tr v-else-if="filteredGroupPolicyRows.length === 0">
+                    <td :colspan="upstreamGroupColumns.length + 1" class="emptyCell">暂无记录</td>
+                  </tr>
+                  <tr
+                    v-for="item in filteredGroupPolicyRows"
+                    :key="item.id"
+                    class="editableRow"
+                    @click="openPolicyModal(item)"
+                  >
+                    <td v-for="col in upstreamGroupColumns" :key="col.key">
+                      <div v-if="col.key === 'codaGroupName'" class="stackedCell" :title="item.groupKey">
+                        <span>{{ item.label || item.groupKey }}</span>
+                        <span class="mutedText">{{ item.groupKey.slice(0, 8) }}…</span>
+                      </div>
+                      <span v-else-if="col.key === 'groupKey'" class="codeBadge">{{ item.groupKey }}</span>
+                      <span v-else-if="col.key === 'groupRatio'" class="codeBadge">{{ formatCell(asRecord(item), "groupRatio") }}</span>
+                      <span v-else-if="col.key === 'siteRatio'" class="codeBadge">{{ formatSiteGroupRatio(item) }}</span>
+                      <span v-else-if="col.key === 'siteCeiling'" :class="['statusBadge', siteCeilingMeta(item).tone]">
+                        {{ siteCeilingMeta(item).label }}
+                      </span>
+                      <div v-else-if="col.key === 'assignmentSummary'" class="stackedCell" :title="formatGroupAssignmentDetail(asRecord(item))">
+                        <span>{{ formatCell(asRecord(item), "assignmentSummary") }}</span>
+                        <span class="mutedText">{{ formatGroupAssignmentDetail(asRecord(item)) }}</span>
+                      </div>
+                      <switchField
+                        v-else-if="col.key === 'policyVisible'"
+                        class="tableSwitch"
+                        :label="`向用户显示 ${item.label || item.groupKey}`"
+                        :modelValue="!item.policy.hidden"
+                        :disabled="loading || saving"
+                        @click.stop
+                        @update:modelValue="togglePolicyVisibility(item, $event)"
+                      />
+                      <div v-else-if="col.key === 'policyEndpoints'" class="stackedCell" :title="formatPolicyEndpointDetail(item)">
+                        <span>{{ formatPolicyEndpointSummary(item) }}</span>
+                        <span v-if="formatPolicyEndpointSubtext(item)" class="mutedText">{{ formatPolicyEndpointSubtext(item) }}</span>
+                      </div>
+                      <span v-else-if="col.key === 'policyPreferred'">{{ formatPolicyPreferred(item) }}</span>
+                      <div v-else-if="col.key === 'policyModelCount'" class="stackedCell">
+                        <span class="codeBadge">{{ item.modelCount === null ? "-" : item.modelCount }}</span>
+                        <span v-if="item.policy.modelFilterMode !== 'all'" class="mutedText">
+                          {{ item.policy.modelFilterMode === "allow" ? `仅允许 ${item.policy.modelFilter.length}` : `排除 ${item.policy.modelFilter.length}` }}
+                        </span>
+                      </div>
+                      <span v-else-if="col.key === 'lastSeenAt'">{{ item.lastSeenAt ? formatDateTimeText(item.lastSeenAt) : "未出现" }}</span>
+                      <span v-else-if="col.key === 'policyRevision'" class="codeBadge">
+                        {{ item.policy.revision === "0" ? "-" : `v${item.policy.revision}` }}
+                      </span>
+                      <div v-else-if="col.key === 'groupStatus'" class="stackedCell" :title="billingGroupStatus(asRecord(item)).title">
+                        <div>
+                          <span :class="['statusBadge', billingGroupStatus(asRecord(item)).tone]">{{ billingGroupStatus(asRecord(item)).label }}</span>
+                        </div>
+                        <span v-if="billingGroupStatus(asRecord(item)).detail" class="mutedText catalogErrorText">{{ billingGroupStatus(asRecord(item)).detail }}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <div class="tableActionButtons">
+                        <button type="button" :disabled="saving" @click.stop="openPolicyModal(item)">策略</button>
+                        <button
+                          v-if="upstreamTenant === 'coda'"
+                          type="button"
+                          :disabled="saving"
+                          @click.stop="selectRowForSection('groups', asRecord(item))"
+                        >
+                          编辑
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </template>
+
         <section v-else class="panelCard adminMainPane" aria-labelledby="sectionMainHeading">
           <header class="panelHeader">
             <div>
@@ -1116,6 +1337,16 @@
       @acknowledge="closeModelReminder(true)"
     />
 
+    <groupPolicyModal
+      :open="policyModalOpen"
+      :groupItem="policyModalTarget"
+      :createTenant="policyCreateTenant"
+      :saving="saving"
+      :errorText="policyModalError"
+      @close="closePolicyModal"
+      @save="submitPolicySave"
+    />
+
     <div
       v-if="issuedSecretModal"
       class="dialogScrim"
@@ -1153,7 +1384,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { tenantLabels } from "@coda/identity/types";
+import { tenantLabels, type EndpointType } from "@coda/identity/types";
 import { ssoAdminApi } from "./adminApi";
 import type {
   SsoAdminApiSection,
@@ -1161,6 +1392,7 @@ import type {
   SsoAdminChannelCatalogSummary,
   SsoAdminChannelItem,
   SsoAdminClientId,
+  SsoAdminGroupPolicyRow,
   SsoAdminLocalGroupOption,
   SsoAdminPricingSyncSummary,
   SsoAdminSection,
@@ -1171,10 +1403,11 @@ import type {
   SsoAdminUsageItem,
   SsoAdminUsageRate,
 } from "./adminApi";
-import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked } from "./router";
+import { adminMergedSections, navigate, setNavigationBlocked as setRouterNavigationBlocked, upstreamRouteTenant } from "./router";
 import switchField from "./switchField.vue";
 import usageDetailModal from "./usageDetailModal.vue";
 import modelRegistrationReminder from "./modelRegistrationReminder.vue";
+import groupPolicyModal from "./groupPolicyModal.vue";
 import { formatUsageRates } from "./usageFormat";
 import telemetryPanel from "./telemetryPanel.vue";
 import { formatBpsDiscount, formatBpsPercent } from "./discountFormat";
@@ -1207,8 +1440,10 @@ const sectionMetaMap: Record<SsoAdminSection, SectionMeta> = {
   points: { id: "points", label: "积分规则", shortLabel: "积分" },
   packages: { id: "packages", label: "充值套餐", shortLabel: "套餐" },
   models: { id: "models", label: "模型定价管理", shortLabel: "模型" },
+  upstreams: { id: "upstreams", label: "上游与分组", shortLabel: "分组" },
   channels: { id: "channels", label: "上游模型渠道", shortLabel: "渠道" },
   groups: { id: "groups", label: "分组定价管理", shortLabel: "分组" },
+  groupPolicies: { id: "groupPolicies", label: "分组路由策略", shortLabel: "策略" },
   siteAGroups: { id: "siteAGroups", label: `${tenantLabels.siteA} 分组显示`, shortLabel: "分组显示" },
   siteGroups: { id: "siteGroups", label: `${tenantLabels.siteB} 分组显示`, shortLabel: "分组显示" },
   mail: { id: "mail", label: "邮件服务", shortLabel: "邮件" },
@@ -1250,7 +1485,7 @@ const navGroups: { title: string; items: { id: SsoAdminSection; label: string }[
   },
   {
     title: "模型与渠道",
-    items: [navItem("models"), navItem("channels"), navItem("groups"), navItem("siteAGroups"), navItem("siteGroups")],
+    items: [navItem("upstreams"), navItem("models")],
   },
   {
     title: "审计与流水",
@@ -1266,8 +1501,14 @@ const siteGroupSectionTenant: Partial<Record<SsoAdminSection, "siteA" | "siteB">
 };
 
 function isApiSection(section: SsoAdminSection): section is SsoAdminApiSection {
-  return section !== "siteAGroups" && section !== "telemetry";
+  return section !== "upstreams" && section !== "siteAGroups" && section !== "telemetry";
 }
+
+const upstreamTenantTabs: { id: SsoAdminTenantId; label: string }[] = [
+  { id: "coda", label: "Coda 渠道" },
+  { id: "siteA", label: tenantLabels.siteA },
+  { id: "siteB", label: tenantLabels.siteB },
+];
 
 const allTenantOptions: { id: SsoAdminTenantId; label: string }[] = [
   { id: "coda", label: tenantLabels.coda },
@@ -1296,6 +1537,15 @@ const filterOrderId = ref("");
 const filterState = ref("");
 
 const tableRows = ref<Record<string, unknown>[]>([]);
+const groupPolicyRows = ref<SsoAdminGroupPolicyRow[]>([]);
+const upstreamTenant = ref<SsoAdminTenantId>(upstreamRouteTenant.value);
+const upstreamGroupSearch = ref("");
+const policyModalOpen = ref(false);
+const policyModalTarget = ref<SsoAdminGroupPolicyRow | null>(null);
+const policyCreateTenant = ref<SsoAdminTenantId | null>(null);
+const policyModalError = ref("");
+useAutoClear(policyModalError, "");
+let lastPolicyTrigger: HTMLElement | null = null;
 const modelGroupFilter = ref("");
 const modelSearchQuery = ref("");
 const localBillingGroups = ref<SsoAdminLocalGroupOption[]>([]);
@@ -1439,6 +1689,7 @@ const confirmedGenericCount = computed(() => pendingModels.value.length - listed
 
 const anyDialogOpen = computed(() =>
   editorModalOpen.value ||
+  policyModalOpen.value ||
   usageResolveModalOpen.value ||
   Boolean(usageDetail.value) ||
   Boolean(issuedSecretModal.value) ||
@@ -1590,12 +1841,12 @@ function findUpstreamCatalogGroup(sourceChannelId: string, upstreamGroupId: stri
 }
 
 const groupFormChannelNotice = computed(() => {
-  if (activeSection.value !== "groups") return "";
+  if (editorSection.value !== "groups") return "";
   const ch = selectedGroupChannel.value;
   if (!ch) return "";
   const catalog = ch.catalog;
   if (!catalog || catalog.syncStatus === "idle") {
-    return "所选渠道目录尚未完成首次同步，可前往「上游模型渠道」点击「刷新目录」。";
+    return "所选渠道目录尚未完成首次同步，可在上方「上游模型渠道」点击「刷新目录」。";
   }
   if (catalog.syncStatus === "stale") {
     return `所选渠道最近一次刷新异常，当前使用已缓存的目录快照${catalog.lastError ? `（${catalog.lastError}）` : ""}。`;
@@ -1604,7 +1855,7 @@ const groupFormChannelNotice = computed(() => {
 });
 
 const groupFormMappingWarning = computed(() => {
-  if (activeSection.value !== "groups") return "";
+  if (editorSection.value !== "groups") return "";
   const cid = String(formState.sourceChannelId ?? "").trim().toLowerCase();
   const gid = String(formState.upstreamGroupId ?? "").trim();
   if (!cid) return "";
@@ -1635,17 +1886,20 @@ const groupFormMappingWarning = computed(() => {
 
 // 分组之间允许包含相同模型，唯一约束是名称不重复（不区分大小写，与服务端一致）。
 const groupFormLabelConflictText = computed(() => {
-  if (activeSection.value !== "groups") return "";
+  if (editorSection.value !== "groups") return "";
   const label = String(formState.label ?? "").trim().toLowerCase();
   const currentId = String(formState.id ?? "").trim().toLowerCase();
   if (!label) return "";
-  const same = tableRows.value.find(row =>
+  const sourceRows = activeSection.value === "upstreams"
+    ? groupPolicyRows.value.map(item => asRecord(item))
+    : tableRows.value;
+  const same = sourceRows.find(row =>
     String(row.id ?? "").toLowerCase() !== currentId && String(row.label ?? "").trim().toLowerCase() === label);
   return same ? `分组名称「${String(same.label)}」已存在，请换一个名称。` : "";
 });
 
 const groupFormStatusWarning = computed(() => {
-  if (activeSection.value !== "groups") return "";
+  if (editorSection.value !== "groups") return "";
   if (groupFormLabelConflictText.value) return groupFormLabelConflictText.value;
   const savedError = typeof formState.syncError === "string" && formState.syncError ? formState.syncError : "";
   const unchangedBinding =
@@ -1714,6 +1968,129 @@ const editorHeadingText = computed(() => {
 });
 
 const editorSubtext = computed(() => "");
+
+const channelTableColumns: ColumnDef[] = [
+  { key: "name", label: "渠道名称" },
+  { key: "baseUrl", label: "上游地址", mono: true },
+  { key: "isPricingSource", label: "定价来源" },
+  { key: "accessTokenLast4", label: "访问令牌尾号", mono: true },
+  { key: "channelCatalogSummary", label: "同步目录" },
+  { key: "channelCatalogStatus", label: "目录状态" },
+  { key: "enabled", label: "状态" },
+];
+
+const channelTableRows = computed(() =>
+  channelOptions.value as unknown as Record<string, unknown>[]);
+
+const upstreamGroupColumns = computed<ColumnDef[]>(() => {
+  if (upstreamTenant.value === "coda") {
+    return [
+      { key: "codaGroupName", label: "分组" },
+      { key: "groupRatio", label: "计费倍率", mono: true },
+      { key: "assignmentSummary", label: "上游渠道与分组" },
+      { key: "policyVisible", label: "可见" },
+      { key: "policyEndpoints", label: "端点" },
+      { key: "policyPreferred", label: "首选" },
+      { key: "policyModelCount", label: "模型数", mono: true },
+      { key: "groupStatus", label: "状态" },
+    ];
+  }
+  return [
+    { key: "groupKey", label: "分组", mono: true },
+    { key: "siteRatio", label: "倍率", mono: true },
+    { key: "siteCeiling", label: "站点上限" },
+    { key: "policyVisible", label: "可见" },
+    { key: "policyEndpoints", label: "端点" },
+    { key: "policyPreferred", label: "首选" },
+    { key: "policyModelCount", label: "模型数", mono: true },
+    { key: "lastSeenAt", label: "最近出现" },
+    { key: "policyRevision", label: "策略版本", mono: true },
+  ];
+});
+
+const filteredGroupPolicyRows = computed(() => {
+  const q = upstreamGroupSearch.value.trim().toLowerCase();
+  if (!q) return groupPolicyRows.value;
+  return groupPolicyRows.value.filter(item =>
+    item.groupKey.toLowerCase().includes(q) || (item.label ?? "").toLowerCase().includes(q));
+});
+
+const endpointShortLabels: Readonly<Record<EndpointType, string>> = {
+  openai: "Chat",
+  "openai-response": "Responses",
+  "openai-response-compact": "Compact",
+  "openai-completion": "Completions",
+  anthropic: "Messages",
+  gemini: "Gemini",
+  embeddings: "Embeddings",
+  "gemini-embedding": "Gemini Emb",
+  "jina-rerank": "Rerank",
+  "image-generation": "生图",
+  "image-edit": "改图",
+  "audio-speech": "语音合成",
+  "audio-transcription": "语音识别",
+  "audio-translation": "语音翻译",
+  "audio-generation": "音频生成",
+  "openai-video": "OpenAI 视频",
+  "video-generation": "视频生成",
+  music: "音乐",
+  moderation: "审核",
+};
+
+function asRecord(row: SsoAdminGroupPolicyRow): Record<string, unknown> {
+  return row as unknown as Record<string, unknown>;
+}
+
+function formatSiteGroupRatio(item: SsoAdminGroupPolicyRow): string {
+  if (item.subscriptionOnly) return "订阅";
+  if (typeof item.ratio === "number" && Number.isFinite(item.ratio)) return `×${item.ratio}`;
+  return "-";
+}
+
+function siteCeilingMeta(item: SsoAdminGroupPolicyRow): { label: string; tone: string } {
+  switch (item.siteCeiling) {
+    case "allowed": return { label: "允许", tone: "toneSuccess" };
+    case "blocked": return { label: "站点未开放", tone: "toneWarning" };
+    case "unrestricted": return { label: "未限制", tone: "toneNeutral" };
+    default: return { label: "未知", tone: "toneNeutral" };
+  }
+}
+
+function formatEndpointListShort(list: readonly EndpointType[], max = 3): string {
+  if (!list.length) return "无";
+  const shown = list.slice(0, max).map(ep => endpointShortLabels[ep] ?? ep);
+  return list.length > max ? `${shown.join(" / ")} 等 ${list.length} 项` : shown.join(" / ");
+}
+
+function formatPolicyEndpointSummary(item: SsoAdminGroupPolicyRow): string {
+  const p = item.policy;
+  if (p.endpointMode === "inherit") return "继承上游";
+  const modeLabel = p.endpointMode === "restrict" ? "收窄" : "覆盖";
+  return `${modeLabel} · ${formatEndpointListShort(p.endpoints, 2)}`;
+}
+
+function formatPolicyEndpointSubtext(item: SsoAdminGroupPolicyRow): string {
+  const upstream = item.upstreamEndpoints.endpoints;
+  if (!upstream.length) return "";
+  return `上游：${formatEndpointListShort(upstream, 3)}`;
+}
+
+function formatPolicyEndpointDetail(item: SsoAdminGroupPolicyRow): string {
+  const p = item.policy;
+  const policyPart = p.endpointMode === "inherit"
+    ? "当前策略：继承上游声明"
+    : `当前策略（${p.endpointMode === "restrict" ? "收窄" : "覆盖"}）：${p.endpoints.map(ep => endpointShortLabels[ep] ?? ep).join("、")}`;
+  const upstreamPart = item.upstreamEndpoints.endpoints.length
+    ? `上游声明：${item.upstreamEndpoints.endpoints.map(ep => endpointShortLabels[ep] ?? ep).join("、")}`
+    : "上游未显式声明端点";
+  return `${policyPart} · ${upstreamPart}`;
+}
+
+function formatPolicyPreferred(item: SsoAdminGroupPolicyRow): string {
+  const pref = item.policy.preferredEndpoint;
+  if (!pref) return "自动";
+  return endpointShortLabels[pref] ?? pref;
+}
 
 const currentColumns = computed<ColumnDef[]>(() => {
   switch (activeSection.value) {
@@ -2501,7 +2878,7 @@ function populateSingletonForm(section: SsoAdminSection, data: Record<string, un
 function applyRowToForm(row: Record<string, unknown>) {
   const key = rowKey(row);
   selectedRowKey.value = key;
-  const sec = activeSection.value;
+  const sec = editorSection.value;
   if (sec === "users") {
     replaceFormState({
       userId: String(row.id),
@@ -2784,19 +3161,121 @@ function handleUsageResolveKeydown(event: KeyboardEvent) {
   trapDialogKeydown(event, usageResolveDialogRef.value, () => void closeUsageResolveModal());
 }
 
-function selectRowForEdit(row: Record<string, unknown>) {
+function selectRowForSection(section: SsoAdminSection, row: Record<string, unknown>) {
+  if (saving.value) return;
   clearBanners();
-  editorSection.value = activeSection.value;
+  editorSection.value = section;
   applyRowToForm(row);
   void openEditorModal();
 }
 
-function startCreateNew() {
-  if (!supportsCreateNew.value || loading.value || saving.value) return;
+function startCreateForSection(section: SsoAdminSection) {
+  if (loading.value || saving.value) return;
   clearBanners();
-  editorSection.value = activeSection.value;
-  initDefaultFormForSection(activeSection.value);
+  editorSection.value = section;
+  initDefaultFormForSection(section);
   void openEditorModal();
+}
+
+function selectRowForEdit(row: Record<string, unknown>) {
+  selectRowForSection(activeSection.value, row);
+}
+
+function startCreateNew() {
+  if (!supportsCreateNew.value) return;
+  startCreateForSection(activeSection.value);
+}
+
+function selectUpstreamTenant(tenant: SsoAdminTenantId) {
+  if (saving.value || upstreamTenant.value === tenant) return;
+  clearBanners();
+  upstreamTenant.value = tenant;
+  upstreamGroupSearch.value = "";
+  navigate(tenant === "coda" ? "/sso/admin/upstreams" : `/sso/admin/upstreams?tenant=${tenant}`, true);
+  void loadSection(false);
+}
+
+function openPolicyModal(item: SsoAdminGroupPolicyRow) {
+  if (saving.value) return;
+  clearBanners();
+  policyModalError.value = "";
+  lastPolicyTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  policyCreateTenant.value = null;
+  policyModalTarget.value = item;
+  policyModalOpen.value = true;
+}
+
+function openCreateSitePolicyModal() {
+  if (saving.value || upstreamTenant.value === "coda") return;
+  clearBanners();
+  policyModalError.value = "";
+  lastPolicyTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  policyModalTarget.value = null;
+  policyCreateTenant.value = upstreamTenant.value;
+  policyModalOpen.value = true;
+}
+
+async function closePolicyModal() {
+  if (saving.value) return;
+  policyModalOpen.value = false;
+  policyModalError.value = "";
+  await nextTick();
+  if (lastPolicyTrigger?.isConnected) lastPolicyTrigger.focus();
+  else focusPageHeading();
+}
+
+async function submitPolicySave(payload: Record<string, unknown>) {
+  if (saving.value) return;
+  clearBanners();
+  policyModalError.value = "";
+  saving.value = true;
+  setNavigationBlocked(true);
+  try {
+    await ssoAdminApi.save("groupPolicies", payload);
+    policyModalOpen.value = false;
+    await loadSection(true);
+    if (upstreamTenant.value === "coda") void refreshPendingModels();
+    noticeMessage.value = payload.action === "reset" ? "已恢复为默认继承策略。" : "分组策略已保存。";
+    await nextTick();
+    if (lastPolicyTrigger?.isConnected) lastPolicyTrigger.focus();
+    else focusPageHeading();
+  } catch (err) {
+    policyModalError.value = err instanceof Error ? err.message : "保存分组策略失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
+}
+
+async function togglePolicyVisibility(item: SsoAdminGroupPolicyRow, visible: boolean) {
+  if (saving.value) return;
+  clearBanners();
+  saving.value = true;
+  setNavigationBlocked(true);
+  const p = item.policy;
+  try {
+    await ssoAdminApi.save("groupPolicies", {
+      action: "save",
+      tenant: item.tenant,
+      groupKey: item.groupKey,
+      hidden: !visible,
+      endpointMode: p.endpointMode,
+      endpoints: p.endpointMode === "inherit" ? [] : p.endpoints,
+      preferredEndpoint: p.preferredEndpoint,
+      modelFilterMode: p.modelFilterMode,
+      modelFilter: p.modelFilterMode === "all" ? [] : p.modelFilter,
+      note: p.note,
+      expectedRevision: p.revision,
+    });
+    await loadSection(true);
+    const title = item.label || item.groupKey;
+    noticeMessage.value = `已${visible ? "向用户显示" : "对用户隐藏"}「${title}」。`;
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : "更新分组显示状态失败";
+  } finally {
+    saving.value = false;
+    setNavigationBlocked(false);
+  }
 }
 
 function openSingletonEditor(section: SsoAdminSection) {
@@ -3109,6 +3588,34 @@ async function loadSection(preserveSelection = false) {
     loading.value = false;
     return;
   }
+  if (sec === "upstreams") {
+    const tenant = upstreamTenant.value;
+    loading.value = true;
+    try {
+      const [policyData, chData] = await Promise.all([
+        ssoAdminApi.read<{ items?: SsoAdminGroupPolicyRow[] }>("groupPolicies", { tenant }),
+        tenant === "coda"
+          ? ssoAdminApi.read<{ items?: SsoAdminChannelItem[]; pricingSync?: SsoAdminPricingSyncSummary }>("channels")
+          : Promise.resolve(null),
+      ]);
+      if (revision !== sectionLoadRevision || sec !== activeSection.value || tenant !== upstreamTenant.value) return;
+      groupPolicyRows.value = Array.isArray(policyData.items) ? policyData.items : [];
+      if (chData && Array.isArray(chData.items)) {
+        channelOptions.value = chData.items;
+        if (chData.pricingSync) pricingSyncState.value = chData.pricingSync;
+      }
+      if (tenant === "coda") {
+        localBillingGroups.value = normalizeLocalGroupsList(groupPolicyRows.value);
+      }
+    } catch (err) {
+      if (revision === sectionLoadRevision && sec === activeSection.value) {
+        errorMessage.value = err instanceof Error ? err.message : "加载上游与分组失败";
+      }
+    } finally {
+      if (revision === sectionLoadRevision) loading.value = false;
+    }
+    return;
+  }
   const siteTenant = siteGroupSectionTenant[sec];
   let readSection: SsoAdminApiSection;
   if (siteTenant) {
@@ -3410,13 +3917,26 @@ async function closeSecretModal() {
   lastFocusedElement?.focus();
 }
 
+watch(upstreamRouteTenant, tenant => {
+  if (activeSection.value === "upstreams" && upstreamTenant.value !== tenant) {
+    upstreamTenant.value = tenant;
+    upstreamGroupSearch.value = "";
+    void loadSection(false);
+  }
+});
+
 watch(() => props.section, section => {
   if (activeSection.value === section) return;
   editorModalOpen.value = false;
+  policyModalOpen.value = false;
   usageResolveModalOpen.value = false;
   usageDetail.value = null;
   clearBanners();
   activeSection.value = section;
+  if (section === "upstreams") {
+    upstreamTenant.value = upstreamRouteTenant.value;
+    upstreamGroupSearch.value = "";
+  }
   if (mobileNav.matches) navOpen.value = false;
   pageOffset.value = 0;
   filterTenant.value = "";
@@ -3588,6 +4108,23 @@ watch(pageLabel, label => {
 
 .adminMainPane {
   min-width: 0;
+}
+
+.upstreamSwitchCard {
+  padding: var(--uiSpace16) var(--uiSpace24);
+
+  .panelHeader {
+    align-items: center;
+  }
+}
+
+.upstreamTenantBar {
+  flex: 0 1 auto;
+
+  button {
+    flex: 0 0 auto;
+    min-width: 96px;
+  }
 }
 
 .dialogSubtitle {

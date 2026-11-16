@@ -57,8 +57,9 @@ export function createAuth(ctx: GatewayContext) {
   async function resolveSiteTarget(claims: OidcAccessTokenClaims, modelId: string) {
     let session: Awaited<ReturnType<typeof identity.authorizeSiteAccess>>["session"];
     let ent: Awaited<ReturnType<typeof identity.authorizeSiteAccess>>["entitlement"];
+    let policyRevisions: Map<string, string> | undefined;
     try {
-      ({ session, entitlement: ent } = await identity.authorizeSiteAccess(claims));
+      ({ session, entitlement: ent, policyRevisions } = await identity.authorizeSiteAccess(claims));
     } catch (error) {
       const status = (error as { status?: number })?.status ?? 500;
       if (status === 401) {
@@ -90,6 +91,7 @@ export function createAuth(ctx: GatewayContext) {
       downloadOrigins: globalDownloadOrigins,
       subject: session.profile.subject,
       modelMetadata,
+      policyRevision: policyRevisions?.get(modelId) ?? "0",
       credentials: {
         accessToken: apiKey,
         ...(session.credentials.expiresAt ? { expiresAt: session.credentials.expiresAt } : {}),
@@ -150,15 +152,20 @@ export function createAuth(ctx: GatewayContext) {
     }
     return {
       object: "list" as const,
-      data: models.map(model => ({
-        id: model.id,
-        object: "model" as const,
-        created: 0,
-        owned_by: claims.tenant,
-        label: model.label,
-        ...(model.modelSpec !== undefined ? { modelSpec: model.modelSpec } : {}),
-        ...(model.metadata !== undefined ? { metadata: model.metadata } : {}),
-      })),
+      data: models.map(model => {
+        const publicMetadata = model.metadata
+          ? (({ endpointConstrained: _c, entryMediaType: _m, ...rest }) => rest)(model.metadata)
+          : undefined;
+        return {
+          id: model.id,
+          object: "model" as const,
+          created: 0,
+          owned_by: claims.tenant,
+          label: model.label,
+          ...(model.modelSpec !== undefined ? { modelSpec: model.modelSpec } : {}),
+          ...(publicMetadata !== undefined ? { metadata: publicMetadata } : {}),
+        };
+      }),
     };
   }
 

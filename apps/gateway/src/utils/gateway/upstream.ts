@@ -11,9 +11,11 @@ import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 import { createSiteAuth } from "./siteAuth";
 import type { EndpointType } from "@coda/identity/types";
-import { declaredEndpointsOf } from "@coda/identity/endpoints";
+import { declaredEndpointsOf, preferredEndpointFromProtocol } from "@coda/identity/endpoints";
 import { resolveGroupEndpointDeclaration } from "@coda/sso-data/endpointDeclaration";
-import { assertEndpointSupported } from "./protocols/registry";
+import { evaluateRouteEntry, parseRouteGroupPolicyRow } from "@coda/sso-data/groupPolicies";
+import { inferRouteEntryMediaType } from "@coda/sso-data/routeEntries";
+import { assertEndpointSupported, assertMetadataEndpointSupported, assertPriceEndpointSupported } from "./protocols/registry";
 
 // 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
@@ -94,9 +96,11 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
 
   function buildDispatchTelemetry(
     path: string,
+    endpoint: EndpointType,
     rawBody: unknown,
     upstreamOrigin: string,
     siteTarget?: Awaited<ReturnType<typeof resolveSiteTarget>>,
+    codaRouting?: { groupKey: string; policyRevision?: string },
   ): UsageTelemetry {
     const bodyObj = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? (rawBody as Record<string, unknown>) : undefined;
     const nestedEffort = bodyObj?.reasoning && typeof bodyObj.reasoning === "object" && !Array.isArray(bodyObj.reasoning)
@@ -108,8 +112,10 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         ? nestedEffort.trim().slice(0, 32)
         : "";
     const sitePricing = siteTarget?.modelMetadata?.pricing;
+    const siteGroupKey = siteTarget?.modelMetadata?.group?.trim() || "";
     return {
       requestPath: path,
+      endpointType: endpoint,
       // Gemini 流式由查询串 alt=sse 表示，请求体里没有 stream 字段。
       stream: bodyObj?.stream === true || /[?&]alt=sse(?:&|$)/.test(path),
       ...(rawEffort ? { reasoningEffort: rawEffort } : {}),
@@ -119,7 +125,12 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         ? { subscriptionOnly: siteTarget.modelMetadata.subscriptionOnly === true }
         : {}),
       ...(siteTarget ? { evaluatedAtMs: Date.now() } : {}),
-      ...(siteTarget?.modelMetadata?.group ? { groupId: siteTarget.modelMetadata.group } : {}),
+      ...(siteGroupKey ? { groupId: siteGroupKey, groupKey: siteGroupKey } : {}),
+      ...(siteTarget?.policyRevision !== undefined ? { policyRevision: siteTarget.policyRevision } : {}),
+      ...(codaRouting ? {
+        groupKey: codaRouting.groupKey,
+        ...(codaRouting.policyRevision !== undefined ? { policyRevision: codaRouting.policyRevision } : {}),
+      } : {}),
       ...(typeof sitePricing?.groupRatio === "number" && Number.isFinite(sitePricing.groupRatio) ? { groupRatio: sitePricing.groupRatio } : {}),
       ...(sitePricing ? {
         pricing: {
@@ -176,7 +187,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
 
     if (input.claims.tenant !== "coda") {
       const target = input.resolvedSiteTarget ?? await resolveSiteTarget(input.claims, input.modelId);
-      assertEndpointSupported(declaredEndpointsOf(target.modelMetadata), input.endpoint);
+      assertMetadataEndpointSupported(target.modelMetadata, input.endpoint);
       const path = input.pathFor ? input.pathFor(target.upstreamModelId) : input.path;
       // 分组条目提交给站点时换回真实模型 ID，分组由下方分组头与按分组取得的令牌决定。
       const body = target.upstreamModelId !== input.modelId && input.body && typeof input.body === "object" && !Array.isArray(input.body)
@@ -219,7 +230,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         ...(input.bodyIdleTimeoutMs !== undefined ? { bodyIdleTimeoutMs: input.bodyIdleTimeoutMs } : {}),
       });
       const startedAt = performance.now();
-      const telemetry = buildDispatchTelemetry(path, body, target.origin, target);
+      const telemetry = buildDispatchTelemetry(path, input.endpoint, body, target.origin, target);
       let response: Response;
       try {
         // 站点自带渠道调度、重试与自动禁用，返回的 5xx 已是站点重试后的结果；网关不再按站点 + 用户熔断，以免一个分组故障连带拦下其他分组。
@@ -284,6 +295,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     }
     const routeRows = await database.sql`
       SELECT mp."enabled" AS "modelEnabled",
+             mp."mediaType",
              mp."pricingSyncStatus",
              mp."pricingSourceChannelId",
              mp."pricingSyncedAt",
@@ -312,7 +324,17 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
              cc."lastSuccessAt",
              cme."supportedProtocols" AS "groupSupportedProtocols",
              cme."supportedEndpoints" AS "groupSupportedEndpoints",
-             mp."specs"->'supportedProtocols' AS "specSupportedProtocols"
+             mp."specs"->'supportedProtocols' AS "specSupportedProtocols",
+             mp."specs"->>'preferredProtocol' AS "specPreferredProtocol",
+             rgp."hidden" AS "policyHidden",
+             rgp."endpointMode" AS "policyEndpointMode",
+             to_jsonb(rgp."endpoints") AS "policyEndpoints",
+             rgp."preferredEndpoint" AS "policyPreferredEndpoint",
+             rgp."modelFilterMode" AS "policyModelFilterMode",
+             to_jsonb(rgp."modelFilter") AS "policyModelFilter",
+             rgp."note" AS "policyNote",
+             rgp."revision"::text AS "rawPolicyRevision",
+             COALESCE(rgp."revision", 0)::text AS "policyRevision"
       FROM "modelPrices" mp
       JOIN "pricingSyncState" ps ON ps."id" = 1
       JOIN "channels" pc ON pc."id" = ps."sourceChannelId"
@@ -322,10 +344,12 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       JOIN "channels" c ON c."id" = bg."sourceChannelId"
       JOIN "channelCatalogs" cc ON cc."channelId" = c."id"
       LEFT JOIN "channelModelEndpoints" cme ON cme."channelId" = c."id" AND cme."modelId" = mp."modelId"
+      LEFT JOIN "routeGroupPolicies" rgp ON rgp."tenant" = 'coda' AND rgp."billingGroupId" = bg."id"
       WHERE mp."modelId" = ${upstreamModelId}
         AND c."id" = ${routing.sourceChannelId}::uuid
     ` as {
       modelEnabled: boolean;
+      mediaType: "text" | "image" | "video" | "audio" | "music";
       pricingSyncStatus: string;
       pricingSourceChannelId: string | null;
       pricingSyncedAt: Date | null;
@@ -355,12 +379,58 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       groupSupportedProtocols: unknown;
       groupSupportedEndpoints: unknown;
       specSupportedProtocols: unknown;
+      specPreferredProtocol: string | null;
+      policyHidden: boolean | null;
+      policyEndpointMode: string | null;
+      policyEndpoints: unknown;
+      policyPreferredEndpoint: string | null;
+      policyModelFilterMode: string | null;
+      policyModelFilter: unknown;
+      policyNote: string | null;
+      rawPolicyRevision: string | null;
+      policyRevision: string;
     }[];
 
     const route = routeRows[0];
     const groupRatio = Number(route?.billingGroupRatio);
+    const currentDeclaration = route
+      ? declaredEndpointsOf(resolveGroupEndpointDeclaration(route.groupSupportedProtocols, route.groupSupportedEndpoints, route.specSupportedProtocols))
+      : [];
+    const currentMediaType = route
+      ? inferRouteEntryMediaType(upstreamModelId, route.mediaType, undefined, currentDeclaration)
+      : "text";
+    const currentGroupPolicy = route?.rawPolicyRevision !== null && route?.rawPolicyRevision !== undefined
+      ? parseRouteGroupPolicyRow({
+          tenant: "coda",
+          groupKey: route.billingGroupId.toLowerCase(),
+          billingGroupId: route.billingGroupId.toLowerCase(),
+          hidden: route.policyHidden === true,
+          endpointMode: route.policyEndpointMode ?? "inherit",
+          endpoints: route.policyEndpoints,
+          preferredEndpoint: route.policyPreferredEndpoint,
+          modelFilterMode: route.policyModelFilterMode ?? "all",
+          modelFilter: route.policyModelFilter,
+          note: route.policyNote,
+          revision: route.rawPolicyRevision,
+        })
+      : undefined;
+    const currentEvaluated = route
+      ? evaluateRouteEntry(
+          {
+            upstreamModelId,
+            groupKey: route.billingGroupId.toLowerCase(),
+            mediaType: currentMediaType,
+            ...(currentDeclaration.length ? { declaredEndpoints: currentDeclaration } : {}),
+            ...(route.mediaType === "text" && preferredEndpointFromProtocol(route.specPreferredProtocol)
+              ? { modelPreferredEndpoint: preferredEndpointFromProtocol(route.specPreferredProtocol) }
+              : {}),
+          },
+          currentGroupPolicy,
+        )
+      : { listed: false as const };
     if (
       !route ||
+      !currentEvaluated.listed ||
       !route.modelEnabled ||
       (route.pricingSyncStatus !== "synced" && route.pricingSyncStatus !== "stale") ||
       !route.pricingSyncedAt ||
@@ -383,6 +453,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       (routing.sealedApiKey !== undefined && route.sealedApiKey !== routing.sealedApiKey) ||
       route.credentialRevision !== String(routing.credentialRevision) ||
       route.bindingRevision !== String(routing.bindingRevision) ||
+      (routing.policyRevision !== undefined && route.policyRevision !== String(routing.policyRevision)) ||
       route.catalogRevision !== String(routing.credentialRevision) ||
       (route.groupSyncStatus !== "synced" && route.groupSyncStatus !== "stale") ||
       (route.catalogSyncStatus !== "synced" && route.catalogSyncStatus !== "stale") ||
@@ -397,10 +468,14 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
       });
     }
 
-    // 端点声明按条目所属分组的来源渠道目录取，缺失时回落定价来源（与 SSO 展示同一合成，§8.4）。
+    // 端点按预扣快照冻结的条目有效集合校验（未带快照字段的旧在途预扣退回当前合成结果，§8.5）。
     assertEndpointSupported(
-      declaredEndpointsOf(resolveGroupEndpointDeclaration(route.groupSupportedProtocols, route.groupSupportedEndpoints, route.specSupportedProtocols)),
+      routing.effectiveEndpoints ?? currentEvaluated.effectiveEndpoints,
       input.endpoint,
+      {
+        constrained: routing.endpointConstrained ?? currentEvaluated.endpointConstrained,
+        mediaType: routing.entryMediaType ?? currentMediaType,
+      },
     );
     const path = input.pathFor ? input.pathFor(upstreamModelId) : input.path;
 
@@ -451,6 +526,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           upstreamGroupId: route.upstreamGroupId,
           credentialRevision: route.credentialRevision,
           bindingRevision: route.bindingRevision,
+          ...(routing.policyRevision !== undefined ? { policyRevision: String(routing.policyRevision) } : {}),
           sealedApiKey: route.sealedApiKey,
         },
       });
@@ -468,7 +544,10 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     const rawPayload = input.rawBody ? input.rawBody(upstreamModelId) : undefined;
     const rawPayloadBuffer = rawPayload ? Buffer.from(rawPayload.bytes.buffer, rawPayload.bytes.byteOffset, rawPayload.bytes.byteLength) : undefined;
     const startedAt = performance.now();
-    const telemetry = buildDispatchTelemetry(path, body, originUrl.origin);
+    const telemetry = buildDispatchTelemetry(path, input.endpoint, body, originUrl.origin, undefined, {
+      groupKey: route.billingGroupId.toLowerCase(),
+      policyRevision: routing.policyRevision ?? route.policyRevision,
+    });
     let response: Response;
     try {
       response = await fetchWithBreaker(breakerKey, () => safeFetch(`${originUrl.origin}${path}`, {
@@ -509,13 +588,14 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     modelId: string,
     endpoint: EndpointType,
     siteTarget?: Awaited<ReturnType<typeof resolveSiteTarget>>,
-  ): Promise<void> {
+  ): Promise<Awaited<ReturnType<typeof resolveSiteTarget>> | undefined> {
     if (claims.tenant !== "coda") {
-      assertEndpointSupported(declaredEndpointsOf((siteTarget ?? await resolveSiteTarget(claims, modelId)).modelMetadata), endpoint);
-      return;
+      const target = siteTarget ?? await resolveSiteTarget(claims, modelId);
+      assertMetadataEndpointSupported(target.modelMetadata, endpoint);
+      return target;
     }
-    const specs = (await billing.getModelPrice(modelId))?.specs;
-    if (specs) assertEndpointSupported(declaredEndpointsOf(specs as Parameters<typeof declaredEndpointsOf>[0]), endpoint);
+    assertPriceEndpointSupported(await billing.getModelPrice(modelId), endpoint);
+    return undefined;
   }
 
   function respondDuplicateUsage(res: ExpressResponse, usage: Awaited<ReturnType<typeof billing.getUsageByRequest>> & {}, isStream = false) {

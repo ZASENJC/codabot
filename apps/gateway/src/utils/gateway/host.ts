@@ -21,7 +21,11 @@ export interface GatewaySites {
 
 export interface GatewayIdentity {
   authenticateAccessSession(claims: OidcAccessTokenClaims): Promise<GatewaySession>;
-  authorizeSiteAccess(claims: OidcAccessTokenClaims): Promise<{ session: GatewaySession; entitlement: SiteEntitlement }>;
+  authorizeSiteAccess(claims: OidcAccessTokenClaims): Promise<{
+    session: GatewaySession;
+    entitlement: SiteEntitlement;
+    policyRevisions?: Map<string, string>;
+  }>;
   entitlement(session: IdentitySession & { tenant?: TenantId }): Promise<SiteEntitlement>;
   resolveSiteApiKey?(session: IdentitySession & { tenant?: TenantId }, input: { modelId: string; group?: string }): Promise<string>;
 }
@@ -73,6 +77,7 @@ export interface GatewayBilling {
       upstreamGroupId: string;
       credentialRevision: string;
       bindingRevision: string;
+      policyRevision?: string;
       sealedApiKey: string;
     };
   }): Promise<void>;

@@ -8,6 +8,8 @@
     "./sites": "./src/sites.ts",
     "./identity": "./src/identity.ts",
     "./siteGroups": "./src/siteGroups.ts",
+    "./routeEntries": "./src/routeEntries.ts",
+    "./groupPolicies": "./src/groupPolicies.ts",
     "./accessToken": "./src/accessToken.ts",
     "./billing": "./src/billing.ts",
     "./endpointDeclaration": "./src/endpointDeclaration.ts"

@@ -1,13 +1,12 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { z } from "zod";
 import { readResponseTextLimited, type OidcAccessTokenClaims } from "@coda/identity/oidc";
-import { declaredEndpointsOf } from "@coda/identity/endpoints";
 import type { EndpointType } from "@coda/identity/types";
 import { maxSafeInt32 } from "../schemas";
 import { computeRequestHash, estimatePromptTokens, normalizeRequestId, parseBodyOrThrow, upstreamResponseError } from "../helpers";
 import type { GatewayAuth } from "../auth";
 import type { GatewayUpstream } from "../upstream";
-import { assertEndpointSupported } from "./registry";
+import { assertMetadataEndpointSupported } from "./registry";
 import { approximateTokens, parseJsonObject, tokenCount, type GatewayRelay, type StreamTracker, type TokenUsage } from "./relay";
 
 // Gemini：/v1beta/models/{model}:generateContent | streamGenerateContent | countTokens | embedContent | batchEmbedContents（设计文档 §7.1）。
@@ -257,7 +256,7 @@ export function createGemini({ authenticateRequest, resolveSiteTarget, readEntit
     if (claims.tenant === "coda") {
       const ent = await readEntitlement(claims);
       if (!ent.modelIds.includes(modelId)) throw Object.assign(new Error("当前账号无权调用该模型"), { status: 403, code: "model_not_entitled" });
-      assertEndpointSupported(declaredEndpointsOf(ent.modelMetadata?.[modelId]), endpoint);
+      assertMetadataEndpointSupported(ent.modelMetadata?.[modelId], endpoint);
       respondEstimate();
       return;
     }
