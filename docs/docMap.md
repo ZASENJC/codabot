@@ -25,7 +25,7 @@
 | 桌面 Server 接口 | [`apps/desktop/server/readme.md`](../apps/desktop/server/readme.md) → `AGENTS.md`“Server” | 路由生成（`bun run routes`）、响应格式 |
 | 前端界面 | [`apps/desktop/web/readme.md`](../apps/desktop/web/readme.md) → [`docs/designSystem.md`](./designSystem.md) | 组件位置、设计 token 与交互规范 |
 | 生产机 生产部署与 旧开发机 迁移 | [`docs/productionDeployment.md`](./productionDeployment.md) → [`docs/cloudSso.md`](./cloudSso.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 生产机 生产现状、蓝绿热更新入口、备份恢复、旧开发机 退役及切流边界 |
-| 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则与上游协议；`docs/archive/` 只作历史参考 |
+| 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/codaSsoGatewayUnifiedDesign.md`](./codaSsoGatewayUnifiedDesign.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则、合作站点协议（`coda.models` 与 S2S 签名）、19 种端点全协议网关、分组×模型两级路由策略与站点模型声明；`docs/archive/` 只作历史参考 |
 | 媒体生成与兼容层 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) → [`packages/providers/readme.md`](../packages/providers/readme.md)；Video 03 上游错误与定价另看 [`docs/video03Pricing.md`](./video03Pricing.md) | 固定通用端口、上游映射与未恢复型号、未实测的付费调用不写成已通过 |
 | 新模型能力登记与核对 | [`docs/modelRegistration.md`](./modelRegistration.md) → 视频另看 [`docs/videoChannelRegistration.md`](./videoChannelRegistration.md) | 各类型模型的登记点、SSO 后台待登记与待核对提醒、视频适配器的步骤与检查清单 |
 | 自定义供应商、Magpie 桥接 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) 第 1 节的离线自定义 Provider 与 Magpie 段落、第 4 节 → `apps/desktop/server/src/utils/desktop/providers.ts`、`magpieBridge.ts` → 设置面板 `apps/desktop/web/src/components/settings/panels/providers.vue` | 供应商的存放与按 `customProviderId` 路由；`~/.coda/magpie.json` 的格式、校验与断开后的模型回退；配套 Magpie 插件不在本仓库，改 UA、文件格式或回环地址校验要同步改插件 |
@@ -57,5 +57,5 @@
 | 级别 | 文档 | 用法 |
 | --- | --- | --- |
 | 现行规则 | `AGENTS.md`、`docs/pluginSpecification.md`、`docs/cloudSso.md`、各脚手架 README | 按规则执行 |
-| 现状说明 | `docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、各包 README | 描述当前实现，与源码不符时以源码为准并更正 |
+| 现状说明 | `docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、`docs/codaSsoGatewayUnifiedDesign.md`、各包 README | 描述当前实现，与源码不符时以源码为准并更正 |
 | 历史记录 | `docs/versionCheckpoints.md`、`docs/windowsFixLog.md`、`docs/archive/`（含 `legacyRecords.md` 中移出的逐项实测记录） | 只用来判断来龙去脉与回退位置，不作为现行规则 |
