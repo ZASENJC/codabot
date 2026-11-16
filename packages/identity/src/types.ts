@@ -154,6 +154,31 @@ export type SiteModelPricing = {
 
 export type OpenAiWireProtocol = "openai-completions" | "openai-responses";
 
+// NewAPI 系站点 `supported_endpoint_types` 的规范化端点词表（与 NewAPI constant.EndpointType 对齐，统一短横线小写）。
+// 阶段 0 只做只读解析与透传，网关路由仍只按 supportedProtocols 校验文本协议。
+export const endpointTypes = [
+  "openai",
+  "openai-response",
+  "openai-response-compact",
+  "openai-completion",
+  "anthropic",
+  "gemini",
+  "embeddings",
+  "gemini-embedding",
+  "jina-rerank",
+  "image-generation",
+  "image-edit",
+  "audio-speech",
+  "audio-transcription",
+  "audio-translation",
+  "audio-generation",
+  "openai-video",
+  "video-generation",
+  "music",
+  "moderation",
+] as const;
+export type EndpointType = (typeof endpointTypes)[number];
+
 export type SiteModelMetadata = {
   category?: string;
   categoryOrder?: number;
@@ -165,6 +190,8 @@ export type SiteModelMetadata = {
   pricing?: SiteModelPricing;
   modelSpec?: unknown;
   supportedProtocols?: OpenAiWireProtocol[];
+  // 站点声明的完整端点类型（已规范化、去重、按词表顺序）；supportedProtocols 由其中 openai / openai-response 派生。
+  supportedEndpoints?: EndpointType[];
   // SSO 管理员为 coda 租户文本模型设置的首选协议；缺省时客户端按官方目录自适应，仍受 supportedProtocols 约束并可回退。
   preferredProtocol?: OpenAiWireProtocol;
   // 站点分组条目：同一模型在多个可用分组时，主分组沿用原模型 ID，其余分组各列一条独立 ID，这里记录站点真实模型 ID，`group` 为该条目固定使用的分组。
