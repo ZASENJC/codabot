@@ -1,4 +1,5 @@
-import { InMemoryCredentialStore, type Provider, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore, type Context, type Provider, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { AiRequestPurpose } from "@/utils/ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { desktopAiModel, findDesktopAiModel, readDesktopProject, streamDesktopAi } from "@/utils/desktop/ai";
@@ -44,6 +45,8 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
   return {
     provider: { apiUrl: "", apiKey: "", protocol: selected.protocol },
     runtime,
+    // 会话之外的辅助请求（如压缩摘要）走同一模型与档位，并标明请求用途。
+    stream: (context: Context, options: SimpleStreamOptions, purpose: AiRequestPurpose) => streamDesktopAi(cwd, model, context, options, thinkingLevel, purpose),
     // SDK 只认到 max；请求里实际发送的档位由上面的 stream 显式传入，不受这里影响。
     effectiveThinkingLevel: sdkThinkingLevel(thinkingLevel ?? "off"),
   };

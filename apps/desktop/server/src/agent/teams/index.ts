@@ -80,9 +80,9 @@ export async function createTeamRunner(options: SubAgentModel & {
         const allowed = (path: string) => roots.some(root => path === root || path.startsWith(`${root}/`));
         const resourceTool: ToolDefinition = {
           name: "teamResources", label: "团队资料",
-          description: "按需读取或维护当前成员获准的私有资料。list 返回路径，read 读取正文，write 新建或完整修改文本。内容只属于此团队，不会注册到全局技能。修改成员指令在下一团队任务生效；新增经验应真实、通用且避免写入项目私密内容。",
-          promptSnippet: "使用 teamResources 按需读取本成员的私有 Skill、知识与参考资料。",
-          promptGuidelines: [`本成员私有资源范围：${JSON.stringify(roots)}。首次处理任务先 list，按需 read 相关 SKILL.md 及 references，不能只看路径就声称使用技能。`],
+          description: "Read or maintain the private resources this member is allowed to use. list returns paths, read returns content, write creates or fully rewrites a text file. Content belongs to this team only and is never registered as a global skill. Changes to member instructions take effect from the next team task. New lessons must be real and general, with no private project content.",
+          promptSnippet: "Use teamResources to read this member's private skills, knowledge and references when needed.",
+          promptGuidelines: [`This member's private resource scope: ${JSON.stringify(roots)}. On the first task, list first, then read the relevant SKILL.md and references as needed. Never claim to use a skill from its path alone.`],
           parameters: z.toJSONSchema(resourceSchema), executionMode: "sequential",
           async execute(_id, params, resourceSignal) {
             resourceSignal?.throwIfAborted();
@@ -108,7 +108,7 @@ export async function createTeamRunner(options: SubAgentModel & {
         const selected = [...(restricted ? restrictAgentTools(wrapped) : wrapped)];
         if (member.delegates?.length) selected.push({
           name: "delegate", label: "团队委派",
-          description: `将独立任务交给获准成员。可用成员：${JSON.stringify(member.delegates.map(name => ({ name, description: manifest.members[name]!.description })))}。不得并行修改同一文件或工作台，结果返回后由你核验汇总。`,
+          description: `Hand independent tasks to permitted members. Available members: ${JSON.stringify(member.delegates.map(name => ({ name, description: manifest.members[name]!.description })))}. Parallel tasks must not modify the same file or workbench; verify and consolidate the results yourself.`,
           parameters: z.toJSONSchema(delegationSchema), executionMode: "sequential",
           async execute(_id, params, childSignal, onUpdate) {
             const { tasks } = delegationSchema.parse(params);
@@ -126,7 +126,7 @@ export async function createTeamRunner(options: SubAgentModel & {
         });
         if (depth === 0 && allowInput) selected.push({
           name: "requestInput", label: "等待补充",
-          description: "需要调用方补充信息或明确授权时提出问题。调用后任务暂停，等待调用方继续当前 A2A task。不得把未回答或沉默当作同意。",
+          description: "Ask the caller a question when you need more information or explicit authorization. The task pauses until the caller continues the current A2A task. Never treat no answer or silence as consent.",
           parameters: z.toJSONSchema(z.strictObject({ question: z.string().trim().min(1).max(8000) })),
           executionMode: "sequential",
           async execute(_id, params) {

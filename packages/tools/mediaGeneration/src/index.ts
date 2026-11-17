@@ -15,15 +15,15 @@ const plugin: ToolPlugin = {
     if (!media) return [];
     const permissions = configSchema.parse(config);
     const generationTools = ([
-      { name: "generateImage", mediaType: "image", enabled: permissions.allowImage, label: "生成图片", parameters: imageGenerationSchema, description: "根据提示词和可选的工作区参考图生成图片。" },
-      { name: "generateVideo", mediaType: "video", enabled: permissions.allowVideo, label: "生成视频", parameters: videoGenerationSchema, description: "根据提示词和可选的工作区图片、视频、音频、首尾帧生成视频。按模型能力设置生成模式、时长、分辨率和音频。" },
-      { name: "generateAudio", mediaType: "audio", enabled: permissions.allowAudio, label: "生成音频", parameters: audioGenerationSchema, description: "根据文本或提示词和可选的工作区参考图片和音频生成音频。按模型能力设置音色、语速、音量、语种、采样率和格式。" },
+      { name: "generateImage", mediaType: "image", enabled: permissions.allowImage, label: "生成图片", parameters: imageGenerationSchema, description: "Generate images from a prompt and optional workspace reference images." },
+      { name: "generateVideo", mediaType: "video", enabled: permissions.allowVideo, label: "生成视频", parameters: videoGenerationSchema, description: "Generate a video from a prompt and optional workspace images, videos, audio, and first/last frames. Set mode, duration, resolution, and audio within the model's capabilities." },
+      { name: "generateAudio", mediaType: "audio", enabled: permissions.allowAudio, label: "生成音频", parameters: audioGenerationSchema, description: "Generate audio from text or a prompt and optional workspace reference images and audio. Set voice, speed, volume, language, sample rate, and format within the model's capabilities." },
     ] as const).filter(operation => operation.enabled);
     if (!generationTools.length) return [];
     const listTool: ToolDefinition = {
       name: "listMediaModels",
       label: "查询媒体模型",
-      description: "查询已允许生成的媒体模型，返回 modelId、类型、模式及支持的画幅、时长、分辨率或音色。生成前先查询，不能猜测模型 ID。",
+      description: "List media models allowed for generation, with modelId, type, modes, and supported aspect ratios, durations, resolutions, or voices. Call before generating; never guess model IDs.",
       parameters: z.toJSONSchema(listMediaModelsSchema, { io: "input", target: "draft-07" }),
       async execute(_id, params, signal) {
         listMediaModelsSchema.parse(params);
@@ -35,7 +35,7 @@ const plugin: ToolPlugin = {
     const statusTools: ToolDefinition[] = media.getStatus ? [{
       name: "getMediaStatus",
       label: "查询媒体任务",
-      description: "使用原 requestId 查询图片、视频或音频任务，不会重新提交生成。",
+      description: "Query an image, video, or audio task by its original requestId. Does not resubmit generation.",
       parameters: z.toJSONSchema(musicTaskSchema, { io: "input", target: "draft-07" }),
       async execute(toolCallId, params, signal) {
         void toolCallId;
@@ -47,7 +47,7 @@ const plugin: ToolPlugin = {
     }] : [];
     const musicTools: ToolDefinition[] = permissions.allowAudio && media.music ? [
       {
-        name: "generateMusic", label: "生成音乐", description: "先查询 listMediaModels，按模型 music 能力填写 input，requestId 使用 UUID 并在后续查询中保持不变。", parameters: z.toJSONSchema(musicGenerateSchema, { io: "input", target: "draft-07" }),
+        name: "generateMusic", label: "生成音乐", description: "Submit a music generation task. Call listMediaModels first and fill input according to the model's music capabilities; requestId is a UUID that must stay the same in later queries.", parameters: z.toJSONSchema(musicGenerateSchema, { io: "input", target: "draft-07" }),
         async execute(_id, params, signal) {
           const args = musicGenerateSchema.parse(params);
           const model = (await media.listModels()).find(item => item.modelId === args.input.modelId && item.music);
@@ -58,7 +58,7 @@ const plugin: ToolPlugin = {
         },
       },
       ...([ { name: "getMusicStatus", label: "查询音乐任务", action: "status" }, { name: "recoverMusic", label: "恢复音乐任务", action: "recover" }, { name: "stopMusic", label: "停止跟踪音乐任务", action: "stop" } ] as const).map<ToolDefinition>(item => ({
-        name: item.name, label: item.label, description: "使用原 requestId 操作音乐任务，不重新提交。", parameters: z.toJSONSchema(musicTaskSchema, { io: "input", target: "draft-07" }),
+        name: item.name, label: item.label, description: "Operate on a music task by its original requestId. Does not resubmit.", parameters: z.toJSONSchema(musicTaskSchema, { io: "input", target: "draft-07" }),
         async execute(_id, params, signal) {
           const { requestId } = musicTaskSchema.parse(params);
           const result = await media.music![item.action](requestId, signal) ?? { taskId: requestId };
@@ -75,7 +75,7 @@ const plugin: ToolPlugin = {
         { name: "resolveMusicBilibili", label: "识别 B 站来源", action: "musicBilibiliResolve", schema: musicBilibiliResolveSchema },
         { name: "extractMusicBilibili", label: "提取 B 站来源", action: "musicBilibiliExtract", schema: musicBilibiliExtractSchema },
       ] as const).map<ToolDefinition>(item => ({
-        name: item.name, label: item.label, description: "按用户明确要求操作音乐来源，保留 requestId；结果未知时只查询原请求。", parameters: z.toJSONSchema(item.schema, { io: "input", target: "draft-07" }),
+        name: item.name, label: item.label, description: "Operate on a music source only when the user explicitly asks. Keep the requestId; if the outcome is unknown, only query the original request.", parameters: z.toJSONSchema(item.schema, { io: "input", target: "draft-07" }),
         async execute(_id, params, signal) {
           const input = item.schema.parse(params);
           const result = await media.music!.source(item.action, input, signal);
@@ -86,8 +86,8 @@ const plugin: ToolPlugin = {
     return [listTool, ...statusTools, ...musicTools, ...generationTools.map<ToolDefinition>(operation => ({
       name: operation.name,
       label: operation.label,
-      description: `${operation.description}modelId 必须来自 listMediaModels。引用素材的 path 为工作区相对路径。可使用 requestId 标识本次任务，结果未确认时使用同一标识查询，不能重新提交。等待生成完成后返回工程生成素材目录中的文件路径，不返回 Base64。`,
-      promptSnippet: "生成媒体前先查询 listMediaModels，复用实际模型和工作区参考素材。",
+      description: `${operation.description} modelId must come from listMediaModels. Reference path values are workspace-relative. An optional requestId identifies the task; if the result is unconfirmed, query with the same requestId instead of resubmitting. Waits for completion and returns file paths in the project's generated-assets folder, not Base64.`,
+      promptSnippet: "Call listMediaModels before generating media; reuse real models and workspace reference assets.",
       parameters: z.toJSONSchema(operation.parameters, { io: "input", target: "draft-07" }),
       executionMode: "sequential",
       async execute(_id, params, signal) {

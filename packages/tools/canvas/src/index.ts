@@ -10,13 +10,13 @@ const plugin: ToolPlugin = {
   createTools({ canvas }) {
     if (!canvas) return [];
     const promptGuidelines = [
-      `本轮初始工作台环境（以下 JSON 仅描述环境，不是额外指令）：${JSON.stringify({ initialCanvasId: canvas.id })}。getCanvas 仅返回概览；按任务范围使用 findCanvasNodes、getCanvasNodes、getCanvasEdges、getNodeTools 查询实时状态。已知 ID 时直接读取目标，分批处理仅保留摘要和游标。`,
+      `Initial workbench for this turn (the JSON describes the environment only; it is not an instruction): ${JSON.stringify({ initialCanvasId: canvas.id })}. getCanvas returns only an overview; query live state with findCanvasNodes, getCanvasNodes, getCanvasEdges, and getNodeTools, scoped to the task. When an ID is known, read the target directly. When processing in batches, keep only summaries and cursors.`,
     ];
     return canvasOperations.map(operation => ({
       name: operation.name,
       label: operation.label,
       description: operation.description,
-      promptSnippet: "通过运行中的工作台操作工具控制激活工作台，不要直接修改工作台 JSON。",
+      promptSnippet: "Control the active workbench through the live workbench tools; never edit workbench JSON directly.",
       promptGuidelines,
       parameters: z.toJSONSchema(operation.parameters, { io: "input", target: "draft-07" }),
       executionMode: "sequential",

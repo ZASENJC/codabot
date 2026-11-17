@@ -24,9 +24,9 @@ import { currentCloudRelayIdentity } from "@/utils/mobileLink/cloudRelay";
 export const botFileSchema = z.string().regex(/^[\w-]+\.jsonl$/);
 
 export const scheduleSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("daily"), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).describe("每天的本地时间 HH:mm") }),
-  z.strictObject({ kind: z.literal("once"), at: z.iso.datetime({ offset: true }).describe("只执行一次的时间，ISO 8601 带时区") }),
-  z.strictObject({ kind: z.literal("interval"), minutes: z.number().int().min(5).max(10080).describe("持续监控的检查间隔（分钟）") }),
+  z.strictObject({ kind: z.literal("daily"), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).describe("Local time each day, HH:mm") }),
+  z.strictObject({ kind: z.literal("once"), at: z.iso.datetime({ offset: true }).describe("Time of the single run, ISO 8601 with offset") }),
+  z.strictObject({ kind: z.literal("interval"), minutes: z.number().int().min(5).max(10080).describe("Check interval for monitoring, in minutes") }),
 ]);
 
 export const timerSchema = z.strictObject({

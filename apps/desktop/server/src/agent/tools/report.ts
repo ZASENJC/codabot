@@ -4,11 +4,11 @@ import { reportToParent } from "@/agent/runtime/sessions";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 
 export function createReportTool(cwd: string, parentFile: string, file: string, name: string, send: (event: AgentEvent) => void): ToolDefinition {
-  const parameters = z.strictObject({ content: z.string().trim().min(1).max(16000).describe("向父 Agent 上报的结论、进展或需要协调的问题") });
+  const parameters = z.strictObject({ content: z.string().trim().min(1).max(16000).describe("Conclusion, progress or issue needing coordination to report to the parent Agent") });
   return {
     name: "report", label: "上报父 Agent",
-    description: "把当前子任务的重要进展或最终结论提交给父 Agent。报告进入父 Agent 的上下文；不替代当前与用户的直接对话，也不会自动启动空闲父 Agent。",
-    promptGuidelines: ["完成委派任务或发现需要父 Agent 协调的问题时，使用 report 上报实际结论、修改、验证情况及未完成项。"],
+    description: "Send important progress or the final conclusion of the current subtask to the parent Agent. The report enters the parent's context; it does not replace direct conversation with the user and does not wake an idle parent Agent.",
+    promptGuidelines: ["When the delegated task is done or something needs the parent Agent's coordination, use report to send the actual conclusion, changes, verification status and unfinished items."],
     parameters: z.toJSONSchema(parameters), executionMode: "sequential",
     async execute(_id, params, signal) {
       signal?.throwIfAborted();

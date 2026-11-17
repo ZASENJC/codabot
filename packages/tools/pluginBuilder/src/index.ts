@@ -14,11 +14,11 @@ const plugin: ToolPlugin = {
     return [{
       name: "pluginBuilder",
       label: "插件构建器",
-      description: `按 Coda 插件规范构建并交付专属插件：支持工具插件（kind="tool"，编译单文件 .tool.js）与流程化技能包（kind="skill"，生成合规 SKILL.md 与 .skill.zip）。inspect 查看工作区已有插件与本机已安装工具/技能；build 在工作区 plugins/<name>/ 生成完整源码目录、严格校验清单/7章节文档/配置脱敏并打包产物${allowInstall ? "（传 install=true 可一并安装启用到本机 Coda）" : "（当前配置已关闭直接安装，仅输出工作区源码与安装包）"}；install 安装工作区已构建的产物。`,
-      promptSnippet: "当用户想创建插件、封装专属工具能力或将某套操作流程化复用时，按 Coda 规范构建工具插件（.tool.js）或技能包（.skill.zip）并可选安装。",
+      description: `Build and deliver Coda plugins: tool plugins (kind="tool", single-file .tool.js) or workflow skill packages (kind="skill", compliant SKILL.md and .skill.zip). inspect lists workspace plugins and locally installed tools/skills. build writes the full source to plugins/<name>/ in the workspace, strictly validates manifest, 7-chapter readme and config redaction, and packages the artifact${allowInstall ? " (install=true also installs and enables it in local Coda)" : " (direct install is disabled by config; only workspace source and package are produced)"}. install installs a built workspace artifact.`,
+      promptSnippet: "Build a Coda tool plugin (.tool.js) or skill package (.skill.zip), optionally installing it, when the user wants a new plugin, tool or reusable workflow.",
       promptGuidelines: allowInstall
         ? []
-        : ["插件构建器当前关闭了直接安装权限（allowInstall=false）：调用 build 时请保持 install=false，构建完成后将工作区生成的安装包路径交给用户手动安装。"],
+        : ["Direct install is disabled (allowInstall=false): keep install=false on build, then give the user the generated package path in the workspace to install manually."],
       parameters: z.toJSONSchema(pluginBuilderRequestSchema, { io: "input", target: "draft-07" }),
       executionMode: "sequential",
       async execute(id, params, signal, onUpdate, executionContext) {

@@ -67,10 +67,10 @@ const uiSchemas = {
   updateSettings: z.strictObject({ patch: z.record(z.string(), z.json()).refine(patch => !["mcp", "stores"].some(key => Object.hasOwn(patch, key)), "不能通过 MCP 修改连接凭证或项目列表") }),
 };
 const uiDescriptions: Record<keyof typeof uiSchemas, string> = {
-  openProject: "在目标 Coda Bot 页面打开已有工作目录，并等待工作区就绪；操作前获取 getAppState 的 connectionId。",
+  openProject: "Open an existing working directory in the target Coda Bot page and wait until the workspace is ready. Get the connectionId from getAppState first.",
   ...documentToolDescriptions,
-  getSettings: "读取页面当前设置，访问凭证脱敏。",
-  updateSettings: "合并保存指定顶层设置项，同时更新页面；不修改 mcp 凭证与 stores 项目列表，嵌套设置应先读取再合并。",
+  getSettings: "Read the page's current settings with credentials redacted.",
+  updateSettings: "Merge and save the given top-level settings and update the page. Cannot change mcp credentials or the stores project list; read nested settings first, then merge.",
 };
 
 export async function getMcpTools(options: { independent?: boolean } = {}): Promise<McpTool[]> {
@@ -82,7 +82,7 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
     tools.push(tool);
   };
   register({
-    name: "getAppState", description: "列出连接的 Coda Bot 页面及其 connectionId、工作目录、工作台、项目列表和节点能力。多个页面时必须用 target.connectionId 明确操作对象；无页面连接时只有显式 target.directory 的服务端工具可用。",
+    name: "getAppState", description: "List connected Coda Bot pages with connectionId, working directory, workbench, project list and node capabilities. With several pages, set target.connectionId explicitly; with no page connected, only server-side tools with an explicit target.directory work.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     async execute() {
       const workspaceRoot = resolve(dirname(conf.path), "workspaces");
@@ -144,7 +144,7 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
     prompt: z.string().trim().min(1), modelId: z.string().min(1),
     sessionFile: z.string().regex(/^[\w-]+\.jsonl$/).optional(), thinkingLevel: z.enum(thinkingLevels).optional(),
   });
-  register(wrapTool("runAgent", "按用户请求调用 Coda Bot 内置 Agent，等待本轮完成并返回对话文件与回复；会使用配置的模型。外部 Agent 可直接操作其他工具，仅需要委托内置 Agent 时调用。支持 MCP 取消，历史保存到工作区。", z.toJSONSchema(runAgentSchema), async (input, target, signal) => {
+  register(wrapTool("runAgent", "Run the Coda Bot built-in Agent on the user's request, wait for the turn to finish, and return the session file and reply. Uses the configured model. External agents can call the other tools directly; call this only to delegate to the built-in Agent. Supports MCP cancellation; history is saved to the workspace.", z.toJSONSchema(runAgentSchema), async (input, target, signal) => {
     const args = runAgentSchema.parse(input);
     const { directory, connection } = await resolveTarget(target);
     const canvas: CanvasContext | undefined = connection ? {

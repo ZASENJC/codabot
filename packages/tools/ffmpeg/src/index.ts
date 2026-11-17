@@ -24,9 +24,9 @@ function isProbeOptions(options: string[]) {
   return true;
 }
 const probeSchema = z.strictObject({
-  path: z.string().min(1).describe("工作区媒体文件，相对路径或工作区内的绝对路径"),
+  path: z.string().min(1).describe("Workspace media file: relative path or absolute path inside the workspace."),
   options: z.array(z.string()).optional().refine(options => !options || isProbeOptions(options), "ffprobe 只支持只读探测选项，写文件请使用 ffmpeg")
-    .describe("只读探测选项，按参数数组传递，如 -show_entries、-select_streams、-count_frames；输出格式只支持 json，不支持写文件或另指输入"),
+    .describe("Read-only probe options as an argument array, e.g. -show_entries, -select_streams, -count_frames. Output format must be json; no file writes or extra inputs."),
 });
 const processSchema = z.strictObject({
   options: z.strictObject({
@@ -36,17 +36,17 @@ const processSchema = z.strictObject({
     priority: z.number().optional(),
     stdoutLines: z.number().optional(),
     timeout: z.number().optional(),
-  }).optional().describe("原生 fluent 构造选项；不设置固定超时"),
+  }).optional().describe("Native fluent-ffmpeg constructor options; no fixed timeout is applied."),
   steps: z.array(z.strictObject({
     method: z.enum(chainMethods),
     args: z.array(z.json()),
-    undefinedArgs: z.array(z.number().int().nonnegative()).optional().describe("需要传 undefined 的参数位置，其他参数保持原值"),
-  })).default([]).describe("按 fluent-ffmpeg 顺序配置；选项、滤镜及其文件参数统一接受宿主工作区安全校验"),
+    undefinedArgs: z.array(z.number().int().nonnegative()).optional().describe("Argument indexes to pass as undefined; other args are passed as-is."),
+  })).default([]).describe("Chained fluent-ffmpeg calls in order. Options, filters and their file arguments are checked against the host workspace rules."),
   operation: z.strictObject({
     method: z.enum([...runMethods, ...queryMethods]),
     args: z.array(z.json()),
     undefinedArgs: z.array(z.number().int().nonnegative()).optional(),
-  }).default({ method: "run", args: [] }).describe("最后执行的方法，默认 run；也可 save、screenshots、concat 或查询编码器、格式、滤镜等"),
+  }).default({ method: "run", args: [] }).describe("Final method. Default run; also save, screenshots, concat, or capability queries (encoders, formats, filters, etc.)."),
 });
 
 const plugin: ToolPlugin = {
@@ -80,7 +80,7 @@ const plugin: ToolPlugin = {
     return [{
       name: "ffprobe",
       label: "查询媒体信息",
-      description: "使用本机 FFprobe 读取工作区媒体的格式、时长、尺寸、帧率和音轨等信息，支持原生探测选项。",
+      description: "Read format, duration, dimensions, frame rate, audio tracks and other info of a workspace media file with the local FFprobe. Supports native probe options.",
       parameters: z.toJSONSchema(probeSchema, { io: "input", target: "draft-07" }),
       execute(_id, params, signal) {
         const { path, options } = probeSchema.parse(params);
@@ -89,12 +89,12 @@ const plugin: ToolPlugin = {
     }, {
       name: "ffmpeg",
       label: "处理媒体",
-      description: "通过宿主 fluent-ffmpeg 处理工作区媒体。steps 配置链式方法，最终参数统一接受宿主白名单校验；支持常用转码选项、多输入输出、带标签的复杂滤镜、数字文件序列及 segment 分片。拒绝间接文件清单、代码或网络滤镜、未登记选项。operation 默认 run，也支持 save、screenshots、concat 和能力查询。不自动重命名输出、不限制执行时长；输出目录需已存在，文件覆盖遵循原生规则。",
-      promptSnippet: "使用 ffmpeg 处理本地媒体，ffprobe 查询媒体信息；按用户要求选择输出位置。",
+      description: "Process workspace media with the host fluent-ffmpeg. steps lists chained methods; final arguments must pass the host allowlist. Supports common transcode options, multiple inputs/outputs, labeled complex filters, numbered file sequences and segment output. Rejects indirect file lists, code or network filters, and unregistered options. operation defaults to run; also save, screenshots, concat and capability queries. Outputs are not renamed and runtime is not limited; output directories must exist; overwriting follows native rules.",
+      promptSnippet: "Process local media with ffmpeg and inspect it with ffprobe; output location per user request.",
       promptGuidelines: [
-        '截帧示例：{"steps":[{"method":"input","args":["assets/input.mp4"]},{"method":"seekInput","args":[1]},{"method":"frames","args":[1]},{"method":"output","args":["assets/frame.png"]}]}。',
-        'inputOptions/outputOptions 按 fluent 原生语法传参，不额外拆分空格。含空格的元数据使用 args:["-metadata","title=a b"]，不要再嵌套数组。先用 operation={"method":"availableEncoders","args":[]} 等查询实际能力，不猜测本机编码器。',
-        "除非用户要求覆盖，否则使用新文件名；文件参数须位于工作区。subtitles 仅接收工作区内有效字幕，drawtext 用 font= 系统字体名称；不支持 fontfile、滤镜图引号或转义。拼接使用 concat 方法或滤镜，不使用清单输入。",
+        'Frame capture example: {"steps":[{"method":"input","args":["assets/input.mp4"]},{"method":"seekInput","args":[1]},{"method":"frames","args":[1]},{"method":"output","args":["assets/frame.png"]}]}。',
+        'Pass inputOptions/outputOptions in native fluent syntax without extra space splitting. For metadata containing spaces use args:["-metadata","title=a b"], not a nested array. Query real capabilities first, e.g. operation={"method":"availableEncoders","args":[]}; never guess local encoders.',
+        "Use a new file name unless the user asks to overwrite; file arguments must be inside the workspace. subtitles accepts only valid subtitle files in the workspace; drawtext uses font= with a system font name; fontfile and quotes or escapes in filtergraphs are unsupported. Join media with the concat method or filter, not list inputs.",
       ],
       parameters: z.toJSONSchema(processSchema, { io: "input", target: "draft-07" }),
       executionMode: "sequential",
@@ -104,8 +104,8 @@ const plugin: ToolPlugin = {
     }, {
       name: "transcribeAudio",
       label: "音频转文字",
-      description: "将工作区内的音频文件（wav、mp3、m4a、aac、aif、aiff、caf、flac、ogg、opus、webm，不超过 100 MB）识别为文本，优先使用执行设备本机系统转写或 Whisper 引擎。",
-      promptSnippet: "使用 transcribeAudio 将工作区音频文件转写为文字。",
+      description: "Transcribe a workspace audio file (wav, mp3, m4a, aac, aif, aiff, caf, flac, ogg, opus, webm; max 100 MB) to text, preferring the executing device's system speech recognition or a Whisper engine.",
+      promptSnippet: "Transcribe a workspace audio file to text.",
       parameters: z.toJSONSchema(asrRequestSchema, { io: "input", target: "draft-07" }),
       executionMode: "sequential",
       async execute(toolCallId, params, signal) {

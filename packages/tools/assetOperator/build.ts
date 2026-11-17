@@ -4,9 +4,9 @@ await createToolConfig({
   name: "assetOperator",
   displayName: "全局资产管理",
   description: "查询、读取和维护全局素材库，将素材导入工作区或将生成结果归档入库。",
-  prompt: `全局素材库通过 assetOperator 查询和管理，与当前工作区的 assets 文件夹不同。
-先查询和读取相关素材，再按用户要求维护；沿用当前会话已有授权，只有删除或覆盖不在授权范围内时才询问。
-将工作区生成结果入库时使用 sourcePath；全局素材用于工作台或生成参考前先 import 到当前工作区，使用返回的真实路径。`,
+  prompt: `Query and manage the global asset library with assetOperator; it is separate from the current workspace assets folder.
+Query and read relevant assets before maintaining them as requested. Reuse authorization already given in this session; ask only when a delete or overwrite is outside it.
+Use sourcePath to archive workspace results into the library. Before using a global asset in the workbench or as a generation reference, import it into the current workspace and use the returned real path.`,
   author: "Coda Bot",
   repository: "https://github.com/ZASENJC/codabot",
   configRules: [

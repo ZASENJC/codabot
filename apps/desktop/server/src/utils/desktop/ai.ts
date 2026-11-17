@@ -10,6 +10,7 @@ import {
   resolveOpenAiProtocolOrder,
   streamAi,
   streamAnthropicAi,
+  type AiRequestPurpose,
   type OpenAiProtocolMode,
   type OpenAiWireProtocol,
   type readAiReferences,
@@ -397,7 +398,7 @@ export async function findDesktopAiModel(project: Awaited<ReturnType<typeof read
 export async function fetchDesktopAi(input: {
   directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
-  onPayload?: SimpleStreamOptions["onPayload"];
+  onPayload?: SimpleStreamOptions["onPayload"]; sessionId?: string; purpose?: AiRequestPurpose;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
   const context = normalizeContext(sanitize(input.context, input.directory));
@@ -507,6 +508,8 @@ export async function fetchDesktopAi(input: {
     scopeKey: target.scopeKey,
     viaGateway: target.viaGateway,
     ...(target.headers ? { headers: target.headers } : {}),
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    ...(input.purpose ? { purpose: input.purpose } : {}),
     onPayload: input.onPayload,
     onFallback: () => {
       upstreamStatus = undefined;
@@ -599,6 +602,7 @@ export function streamDesktopAi(
   context: Context | TranscriptContext,
   options?: SimpleStreamOptions,
   reasoning: ThinkingLevel | undefined = options?.reasoning,
+  purpose?: AiRequestPurpose,
 ) {
   const output = createAssistantMessageEventStream();
   void (async () => {
@@ -642,7 +646,7 @@ export function streamDesktopAi(
       const response = await fetchDesktopAi({
         directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, signal: options?.signal,
         reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
-        onPayload: options?.onPayload,
+        onPayload: options?.onPayload, sessionId: options?.sessionId, purpose,
       });
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";

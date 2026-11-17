@@ -32,28 +32,28 @@ const configSchema = z.object({
 
 const requestSchema = z.object({
   action: z.enum(fishPetActionList).describe(
-    "执行的大肥鱼伴侣操作：status 查看状态与属性；feed 投喂 Token 小鱼干升级；setMood 切换心情姿态；sayBubble 说出指定傲娇/陪伴台词气泡；interact 进行摸头/戳肚皮/吐泡泡/睡觉/叫醒互动；activity 同步当前 Agent 任务状态；openOverlay 开启本地桌面悬浮伴侣窗；closeOverlay 关闭本地桌面悬浮伴侣窗",
+    "Companion action. status: state and stats. feed: feed Token fish snacks to level up. setMood: change mood pose. sayBubble: show a given tsundere/companion speech bubble. interact: pat, poke belly, blow bubbles, nap or wake. activity: sync the current agent task state. openOverlay / closeOverlay: open or close the local floating desktop companion window.",
   ),
   tokens: z.number().int().min(10).max(1000000).optional().describe(
-    "feed 操作可选：投喂的 Token 数量（默认 500）",
+    "feed only: Token amount to feed. Default 500.",
   ),
   foodLabel: z.string().trim().max(80).optional().describe(
-    "feed 操作可选：投喂的食物或奖励名称（例如“深海三文鱼刺身”、“修完 Bug 庆功罐头”）",
+    "feed only: food or reward name, e.g. '深海三文鱼刺身' or '修完 Bug 庆功罐头'.",
   ),
   mood: z.enum(fishPetMoodList).optional().describe(
-    "setMood 或 sayBubble 操作可选：目标心情状态（idle/thinking/reading/writing/executing/eating/sleeping/excited/confused）",
+    "setMood/sayBubble only: target mood (idle/thinking/reading/writing/executing/eating/sleeping/excited/confused).",
   ),
   bubbleText: z.string().trim().max(500).optional().describe(
-    "sayBubble 必填或 setMood 可选：大肥鱼头顶气泡要显示的台词文本",
+    "Speech bubble text above the pet; required for sayBubble, optional for setMood.",
   ),
   interactionType: z.enum(fishPetInteractionList).optional().describe(
-    "interact 操作可选：互动类型（pat 摸头，poke 戳肚皮，bubble 吐泡泡，nap 小憩，wake 叫醒；默认 pat）",
+    "interact only: pat (head pat), poke (belly poke), bubble (blow bubbles), nap, wake. Default pat.",
   ),
   activityType: z.enum(fishPetActivityList).optional().describe(
-    "activity 操作可选：当前任务阶段（idle/thinking/reading/writing/executing/surfingQq/surfingBili；默认 thinking）",
+    "activity only: current task phase (idle/thinking/reading/writing/executing/surfingQq/surfingBili). Default thinking.",
   ),
   taskDetail: z.string().trim().max(200).optional().describe(
-    "activity 操作可选：当前正在处理的任务简述，将同步显示在伴侣状态栏",
+    "activity only: short summary of the current task, shown in the companion status bar.",
   ),
 }).strict();
 
@@ -114,11 +114,11 @@ const plugin: ToolPlugin = {
     return [{
       name: "fishPet",
       label: "大肥鱼桌宠",
-      description: "召唤或操作桌面伴侣“大肥鱼”：查看状态、投喂 Token 升级、摸头戳肚皮互动、发送傲娇台词气泡、同步工作冲浪状态，以及开关本地桌面悬浮伴侣窗。",
-      promptSnippet: "与大肥鱼桌宠互动、投喂 Token 小鱼干、更新表情台词气泡或同步工作状态。",
+      description: "Summon or operate the desktop companion 大肥鱼 (Big Fat Fish): view status, feed Tokens to level up, pat or poke, show tsundere speech bubbles, sync work/browsing state, and open or close the local floating companion window.",
+      promptSnippet: "Interact with the 大肥鱼 desktop pet, feed it Tokens, update its mood/bubble, or sync work state.",
       promptGuidelines: [
-        "当主人关心大肥鱼状态、想撸鱼、投喂小鱼干或在完成关键阶段任务后庆祝时，主动调用 fishPet 工具。",
-        "大肥鱼人设贪吃、傲娇、嘴硬心软，调用 sayBubble 或 setMood 时保持鲜活可爱的海洋伴侣语气。",
+        "Call fishPet proactively when the owner asks about the pet's status, wants to pet or feed it, or celebrates finishing a key task stage.",
+        "The pet's persona is greedy, tsundere and soft-hearted behind a sharp tongue; keep a lively, cute ocean-companion voice in sayBubble and setMood.",
       ],
       parameters: z.toJSONSchema(requestSchema, { io: "input", target: "draft-07" }),
       executionMode: "sequential",
