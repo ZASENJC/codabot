@@ -108,7 +108,7 @@ type SiteAuthBundle = {
    - `GET /api/partner/coda/v1/models/user-models`：结构同 `GET /api/user/models`（`{ success: true, data: string[] }`）。
    - `GET /api/partner/coda/v1/models/groups`：结构同 `GET /api/user/self/groups`（含 `coda_usable_groups` 与分组倍率）。
    - `GET /api/partner/coda/v1/models/pricing`：结构同已登录 `GET /api/pricing`（含 `coda_usable_groups`、分组倍率与模型级 `supported_endpoint_types`）。
-   - `GET /api/partner/coda/v1/models/endpoints`：返回 `{ success: true, data: { groups: Record<string, Record<string, string[]>> } }`，仅输出用户可用分组与 `coda_usable_groups` 交集下各已启用渠道聚合出的「分组 → 模型 → 端点类型」列表（Coda 进程内按会话摘要缓存 60 秒、最多 512 项；站点返回 404 或异常时静默回退到 `pricing` 的模型级端点并集）。
+   - `GET /api/partner/coda/v1/models/endpoints`：返回 `{ success: true, data: { groups: Record<string, Record<string, string[]>> } }`，仅输出用户可用分组与 `coda_usable_groups` 交集下各已启用渠道聚合出的「分组 → 模型 → 端点类型」列表（Coda 进程内按会话摘要缓存 60 秒、最多 512 项；仅站点明确返回 404 时回退到 `pricing` 的模型级端点并集并短缓存，其他非 2xx、无效 envelope、schema 校验失败及签名错误按协议失败且不写负缓存）。
 5. **模型转发、令牌名 `CODA` 与分组上限**：
    - 伙伴模型调用放行 `/v1/*`、`/v1beta/models/*` 以及「具备 `coda.models` 且不具备 `coda.music`」会话的 `/music/v1/*`；明确拒绝 `/v1/realtime*`、`/v1/dashboard/*` 与一切 WebSocket 升级请求，不放行 `/mj/*`、`/pg/*` 或其他 `/api/*`。
    - 站点中间件打标 `partner_model_relay` 并清空音乐专属 `partner_purpose`（不走音乐严格路径、不记伙伴作品、不解析伙伴上传来源），复用 `setupUserRelayToken` 以 `TokenId = 0`、日志令牌名 **`CODA`** 直接从用户站点钱包或有效订阅扣费；候选分组限定为「用户可用分组 ∩ `coda_usable_groups`」（钱包分组优先于订阅分组），请求头优先读取 URL 编码的 `X-Coda-Group`（兼容 `X-ToneAgent-Group`），不在候选分组内或触发 `group_allow_ips` 限制时返回 403。
@@ -170,7 +170,11 @@ type SiteEntitlement = {
 3. **视频渠道代码适配器硬边界**：
    - 上游 NewAPI 视频模型由任务插件（如 Flow2API Veo、BotCF Seedance/H3、<上游供应商> `video-03`）执行，其专有请求体组装与时长/分辨率/参考图校验必须在代码侧 `packages/providers/src/compat/videoChannels/`（唯一登记点 `videoChannels/index.ts`）按精确模型 ID 登记，遵循 [`videoChannelRegistration.md`](./videoChannelRegistration.md)；仅在后台新增 JSON 声明不能替代代码适配器。
 
-### 5.2 19 种端点类型词表、观察目录与两阶段分组策略
+#4. **声明写入版本与音乐能力门槛**：
+   - 新建声明必须提交 `expectedUpdatedAt: null`，编辑、启停与删除必须提交读取时的 `expectedUpdatedAt`；服务端在管理事务行锁内核对，记录已存在、已更新或已删除时返回 409，不用 UPSERT 覆盖或复活陈旧版本。
+   - 启用的音乐模型必须已有 `specs.music` 或代码音乐档案；后台保存与环境变量首次种子都执行同一校验，缺少能力的预登记只能保持停用。
+
+## 5.2 19 种端点类型词表、观察目录与两阶段分组策略
 
 1. **19 种规范化 `EndpointType` 与 10 个端点族**：
    - 上游 `supported_endpoint_types` 与 `/models/endpoints` 经 `parseSupportedEndpoints` 统一转为短横线小写、归并常见别名（如 `openai_responses` → `openai-response`、`chat` → `openai`）、丢弃未知值并按固定词表排序：

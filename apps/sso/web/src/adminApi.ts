@@ -336,11 +336,13 @@ export type SsoAdminSiteModelSaveInput =
       defaultMaxTokens?: number | null;
       enabled: boolean;
       specs: Record<string, unknown>;
+      expectedUpdatedAt: string | null;
     }
   | {
       action: "delete";
       tenant: SsoAdminSiteTenantId;
       modelId: string;
+      expectedUpdatedAt: string;
     };
 
 export type SsoAdminSiteModelSaveResult =

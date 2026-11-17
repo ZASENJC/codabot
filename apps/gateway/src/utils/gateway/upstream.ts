@@ -26,7 +26,7 @@ import { assertEndpointSupported, assertMetadataEndpointSupported, assertPriceEn
 // 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
   const { database, billing, globalDownloadOrigins } = ctx;
-  const siteRequestHeaders = createSiteAuth(ctx.sites);
+  const { siteRequestHeaders, assertSiteResponse } = createSiteAuth(ctx.sites);
   const breaker = createUpstreamBreaker();
 
   // 发送并按结果更新熔断状态；连接失败与超时计入失败，响应过大（502）不计入。
@@ -266,6 +266,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         if ((error as { status?: number })?.status === 502) throw error;
         throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
       }
+      await assertSiteResponse(target.origin, target.apiKey, response);
       return {
         response,
         channelId: null,

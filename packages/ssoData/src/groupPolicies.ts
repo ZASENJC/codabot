@@ -19,6 +19,7 @@ import {
   type TenantId,
 } from "@coda/identity/types";
 import { modelCatalogEntrySchema, type ModelCatalogEntry } from "@coda/providers/compat";
+import { getDirectMusicCapabilities } from "@coda/music";
 import type { SsoDatabase } from "./database";
 import type { RouteEntryFact } from "./routeEntries";
 import type { SsoSites } from "./sites";
@@ -494,6 +495,9 @@ export async function seedUpstreamSiteDeclarations(sql: SsoDatabase["sql"], site
       `;
       if (site.models?.length) {
         for (const model of site.models) {
+          if (model.type === "audio" && model.protocol === "newApiMusicAsync" && !("music" in model && model.music) && !getDirectMusicCapabilities(model.id)) {
+            throw new Error(`音乐模型 ${model.id} 缺少 music 能力声明或代码音乐档案`);
+          }
           await tx`
             INSERT INTO "siteModelDeclarations" ("tenant", "modelId", "spec", "enabled")
             VALUES (${site.id}, ${model.id}, ${model}::jsonb, true)

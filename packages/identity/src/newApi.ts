@@ -544,9 +544,9 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     return explicitSessionAuthFailureMessagePattern.test(message.trim());
   }
 
-  async function readOptionalMetadataEndpoint(path: string, credentials: IdentityCredentials) {
+  async function readOptionalMetadataEndpoint(path: string, credentials: IdentityCredentials, allowMissingForPartner = false) {
     const result = await send(path, { credentials });
-    if (result.status === 404) return null;
+    if (result.status === 404 && (!isPartnerSession(credentials.accessToken) || allowMissingForPartner)) return null;
     if (!result.ok) {
       const status = result.status >= 500 ? 503 : result.status === 429 ? 429 : result.status === 401 ? 401 : 502;
       throw Object.assign(
@@ -617,18 +617,19 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
   }
 
   // ACT: 按会话值摘要在进程内缓存 60 秒、最多 512 项；会话轮换后自然换键。多进程各自缓存，水平扩展时可改共享缓存。
-  // 站点未实现（404）或读取失败时静默回退到模型级声明，不影响登录与权益。
+  // 仅站点明确未实现（404）时回退模型级声明并短缓存；其他错误按协议失败且不写负缓存。
   const groupEndpointsCache = new Map<string, { at: number; value: GroupEndpoints | null }>();
   async function readGroupEndpoints(credentials: IdentityCredentials): Promise<GroupEndpoints | undefined> {
     const key = createHash("sha256").update(credentials.accessToken).digest("hex");
     const cached = groupEndpointsCache.get(key);
     if (cached && Date.now() - cached.at < 60_000) return cached.value ?? undefined;
+    const result = await readOptionalMetadataEndpoint(`${partnerApiPrefix}/models/endpoints`, credentials, true);
     let value: GroupEndpoints | null = null;
-    try {
-      const result = await send(`${partnerApiPrefix}/models/endpoints`, { credentials });
-      const parsed = result.ok && result.success ? groupEndpointsSchema.safeParse(result.data) : undefined;
-      if (parsed?.success) value = parsed.data.groups;
-    } catch { value = null; }
+    if (result !== null) {
+      const parsed = groupEndpointsSchema.safeParse(result.data);
+      if (!parsed.success) throw Object.assign(new Error("账号服务响应无效"), { status: 502, httpStatus: result.status });
+      value = parsed.data.groups;
+    }
     if (groupEndpointsCache.size >= 512) groupEndpointsCache.delete(groupEndpointsCache.keys().next().value!);
     groupEndpointsCache.set(key, { at: Date.now(), value });
     return value ?? undefined;

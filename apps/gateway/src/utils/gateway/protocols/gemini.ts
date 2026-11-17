@@ -37,6 +37,30 @@ function badRequest(message: string): never {
   throw Object.assign(new Error(message), { status: 400, code: "invalid_request", noCharge: true });
 }
 
+// Files / 服务端缓存属于有状态资源，网关无法核验共享渠道中的资源归属；只接受文本、内联数据与函数调用结构。
+function assertNoServerFileReferences(value: unknown): void {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoServerFileReferences(item);
+    return;
+  }
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    const normalized = key.replaceAll("_", "").toLowerCase();
+    // 函数参数与函数返回是客户端工具数据，不是 Gemini Files / 缓存资源引用。
+    if (["functioncall", "functionresponse"].includes(normalized)) continue;
+    if (["filedata", "fileuri", "fileid", "cachedcontent"].includes(normalized)) {
+      badRequest("网关不支持 Gemini 服务端文件或缓存资源引用，请改用内联数据");
+    }
+    assertNoServerFileReferences(nested);
+  }
+}
+
+function assertContentHasNoServerFileReferences(body: Record<string, unknown>): void {
+  assertNoServerFileReferences(body.contents);
+  assertNoServerFileReferences(body.systemInstruction);
+  assertNoServerFileReferences(body.system_instruction);
+}
+
 // 路径参数已由 Express 解码，动作取最后一个冒号之后。
 function readModelAction(req: Request): { modelId: string; action: string } {
   const raw = String(req.params.model ?? "");
@@ -141,6 +165,7 @@ export function createGemini({ authenticateRequest, resolveSiteTarget, readEntit
     const isStream = action === "streamGenerateContent";
     if (isStream && req.query.alt !== "sse") badRequest("streamGenerateContent 只支持 alt=sse");
     const body = parseBodyOrThrow(generateBodySchema, req.body, "缺少或无效的 generateContent 请求参数") as z.infer<typeof generateBodySchema> & Record<string, unknown>;
+    assertContentHasNoServerFileReferences(body);
     assertPricedTools(claims, body.tools);
     const { config, maxTokens } = readGenerationConfig(body, claims);
     const requestId = normalizeRequestId(req);
@@ -201,6 +226,7 @@ export function createGemini({ authenticateRequest, resolveSiteTarget, readEntit
       ? parseBodyOrThrow(batchEmbedBodySchema, req.body, "缺少或无效的 batchEmbedContents 请求参数")
       : parseBodyOrThrow(embedBodySchema, req.body, "缺少或无效的 embedContent 请求参数")) as Record<string, unknown>;
     const items = isBatch ? (body.requests as Record<string, unknown>[]).map(item => pick(item, embedForwardKeys)) : [pick(body, embedForwardKeys)];
+    for (const item of items) assertNoServerFileReferences(item.content);
     const inputBytes = items.reduce((total, item) => total + Buffer.byteLength(JSON.stringify(item.content ?? ""), "utf8"), 0);
     const resolvedSiteTarget = claims.tenant === "coda" ? undefined : await resolveSiteTarget(claims, modelId);
 
@@ -247,6 +273,7 @@ export function createGemini({ authenticateRequest, resolveSiteTarget, readEntit
     const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
     const inner = body.generateContentRequest && typeof body.generateContentRequest === "object" ? body.generateContentRequest as Record<string, unknown> : body;
     if (!Array.isArray(inner.contents) || !inner.contents.length || inner.contents.length > 4000) badRequest("缺少或无效的 countTokens 请求参数");
+    assertContentHasNoServerFileReferences(inner);
     const forwarded = pick(inner, generateForwardKeys);
     const respondEstimate = () => {
       res.set("X-Coda-Token-Estimate", "true");

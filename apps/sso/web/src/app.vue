@@ -60,7 +60,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { tenantLabels, type SiteEntitlement, type TenantId } from "@coda/identity/types";
 import { ssoApi } from "./api";
 import type { SsoMe, SsoTenantEntry } from "./api";
-import { currentRoute, navigate, route } from "./router";
+import { currentRoute, modelsRouteTenant, navigate, route, upstreamRouteTenant } from "./router";
 import type { AccountView } from "./router";
 import authPanel from "./authPanel.vue";
 import consentPanel from "./consentPanel.vue";
@@ -223,7 +223,14 @@ if (searchParams.get("tab") === "wallet" && initialRoute.name === "account" && !
   if (order) returnUrl.searchParams.set("order", order);
   navigate(`${returnUrl.pathname}${returnUrl.search}`, true);
 } else if (window.location.pathname !== initialPath) {
-  navigate(`${initialPath}${window.location.search}${window.location.hash}`, true);
+  const target = new URL(`${initialPath}${window.location.search}${window.location.hash}`, window.location.origin);
+  if (initialRoute.name === "admin" && initialRoute.section === "upstreams" && !target.searchParams.has("tenant")) {
+    target.searchParams.set("tenant", upstreamRouteTenant.value);
+  }
+  if (initialRoute.name === "admin" && initialRoute.section === "models" && !target.searchParams.has("tenant")) {
+    target.searchParams.set("tenant", modelsRouteTenant.value);
+  }
+  navigate(`${target.pathname}${target.search}${target.hash}`, true);
 }
 
 onMounted(async () => {

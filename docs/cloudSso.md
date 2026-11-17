@@ -160,7 +160,7 @@ SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web �
 ### 5.4 实时校验（计费安全底线）
 
 - **所有模型调用只能经过模型网关（`/v1/*`、`/v1beta/*`）**。网关对每个请求实时查库，确认 `sid` 有效、用户状态正常、模型与路由策略均在授权范围内，并完成积分预扣；不使用缓存结果放行计费请求。退出、改密、封禁、令牌族撤销后，下一请求立即被拒绝。
-- 站点租户每个网关请求实时并行读取用户资料、可用模型、定价与分组上限（非伙伴凭据读 `/api/user/{self,models}`、`/api/pricing`、`/api/user/self/groups`；`pts_` 伙伴会话经 S2S 签名读 `/api/partner/coda/v1/models/{self,user-models,pricing,groups}`，4 项授权输入绝不缓存；仅非授权输入的分组级端点声明 `/models/endpoints` 按会话摘要进程内缓存 60 秒、上限 512 项，404 或失败回退模型级声明；分组开放上限统一读取 `coda_usable_groups`，AITREEZ 已移除旧字段 `toneagent_usable_groups`）。
+- 站点租户每个网关请求实时并行读取用户资料、可用模型、定价与分组上限（非伙伴凭据读 `/api/user/{self,models}`、`/api/pricing`、`/api/user/self/groups`；`pts_` 伙伴会话经 S2S 签名读 `/api/partner/coda/v1/models/{self,user-models,pricing,groups}`，4 项授权输入绝不缓存；仅非授权输入的分组级端点声明 `/models/endpoints` 按会话摘要进程内缓存 60 秒、上限 512 项，仅明确 404 时回退模型级声明并短缓存；401、429、5xx、无效响应及签名错误按协议失败且不写负缓存；分组开放上限统一读取 `coda_usable_groups`，AITREEZ 已移除旧字段 `toneagent_usable_groups`）。
 - 工作台：只读请求可本地验证 JWT 签名、`aud`、`exp`（最长 5 分钟滞后）；写请求必须调用 `/oidc/introspect` 实时核验。
 - 桌面不持有任何上游 Key 或站点会话，也就不存在绕过 SSO 计费的直连路径。
 - ACT：首期不做 DPoP 发送方绑定，靠 5 分钟访问令牌加刷新令牌轮换与重用检测控制泄露窗口；以后升级为桌面客户端 DPoP（RFC 9449）。
@@ -627,7 +627,7 @@ ACT：网关仍持有主密钥以解封数据库存储密钥，签名私钥等 S
   - 合作站点协议登录与签名转发：`coda.models` 授权页同意/拒绝、同用户锚点衔接、12 小时会话轮换、解除授权立即 401、退出保留 `coda.music` 连接；网关 `pts_` S2S 签名转发 Chat（流式/非流式）、向量、生图与 multipart 修图全部 200（AITREEZ 日志令牌名 `CODA`、`TokenId = 0`、分组 `Coda-E2E`），错误密钥返 502 不删会话，关闭 `models_scope_enabled` 立即 401。
   - 全协议入口与两阶段路由策略：`m040`–`m042` 迁移与 `codaGateway` 最小权限自检通过；Anthropic `/v1/messages`（含缓存分项结算与 `count_tokens` 估算）、Gemini `/v1beta/models/*`（`alt=sse` 流式与向量）、`/v1/completions`、`/v1/responses/compact`、`/v1/rerank`、`/v1/moderations`、`/v1/audio/{transcriptions,translations}` 及三种格式模型列表全部通过；「仅 Responses」分组首次直连 `/v1/responses`、直调 Chat 返 400 `endpoint_not_supported`（0 扣费、`requestId` 可复用）；分组 `restrict` 下单模型 `override: ["anthropic"]` 放行 `/v1/messages`、单模型 `hidden` 返 403；子表 `resetModel` 无 `DELETE` 单调递增修订号并触发在途未派发预扣 `409 channel_changed` 全额退回积分。
   - 站点声明与运行参数：`CODA_SITE_*_MODELS` 首次启动幂等种入并在管理员修改/删除后重启不回写；`siteGroupModels` 后台观察落库与后台未声明候选模态/视频适配器缺口推导准确；5 种模态声明无损往返、停用屏蔽、`declaredModelsOnly` 白名单过滤生效；`upstreamSiteSettings.groupHeaders` 切为单头 `["X-Coda-Group"]` 后上游不再收到 `X-ToneAgent-Group`。
-  - 未验证边界（如实记录）：尚未执行 §17.7 生产 `生产机` 与生产 AITREEZ 上线切换（AITREEZ `codaPartnerV1` 分支尚未合入 `上游合作站点` 主线，其 scope 迁移在 MySQL 下未实测）；语音生成（E8）与视频/音频/音乐异步任务的 `pts_` 签名轮询及 12 小时临期自动刷新未端到端跑通；未用真实 Claude Code、Gemini CLI、Codex CLI 客户端及真实付费上游核验 Anthropic/Gemini 用量字段与站点原生 `count_tokens` 转发分支；阶段 6–7 新增后台界面因本机缺 Playwright 浏览器二进制未做无头页面点测（已通过 `vue-tsc`、生产构建、SPA 路由与真实后端 API 核验）；本机桌面客户端尚未重新打包安装。
+  - 未验证边界（如实记录）：尚未执行 §17.7 生产 `生产机` 与生产 AITREEZ 上线切换（AITREEZ `codaPartnerV1` 分支尚未合入 `上游合作站点` 主线，其 scope 迁移在 MySQL 下未实测）；语音生成（E8）与视频/音频/音乐异步任务的 `pts_` 签名轮询及 12 小时临期自动刷新未端到端跑通；未用真实 Claude Code、Gemini CLI、Codex CLI 客户端及真实付费上游核验 Anthropic/Gemini 用量字段与站点原生 `count_tokens` 转发分支；阶段 6–7 新增后台界面因本机缺 Playwright 浏览器二进制未做无头页面点测（已通过 `vue-tsc`、生产构建、SPA 路由与真实后端 API 核验）；按秒计价的语音识别/翻译仍未实现，现行 `perCall + u("seconds")` 需要上传音频真实时长，不能以文件大小估算；AITREEZ 同一用户同一客户端首次并行授权存在唯一键竞争，一方可能返回 503，需顺序重试；本机桌面客户端尚未重新打包安装。
 - 已验证范围：OIDC 生命周期、计价与账务锁、媒体恢复、音乐伙伴、支付、管理配置与独立部署已完成静态审查、类型检查、生产构建，以及隔离 PostgreSQL 16 上的本机 HTTP 与浏览器实测；逐项记录见[归档](./archive/legacyRecords.md#cloud-sso-实测记录)。
 - 未验证边界（不宣称为已通过）：
   - 桌面构建首次因 Homebrew Rust 缺少 `wasm32-unknown-unknown` 报 `E0463`，后经用户授权指定已安装该目标的 Rustup 工具链构建成功。已验证隔离数据目录下的进程启动和本机首页响应；最终安装、页面显示、交互及登录后的功能仍需验证。

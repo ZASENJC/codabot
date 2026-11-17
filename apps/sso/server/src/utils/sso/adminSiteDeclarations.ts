@@ -328,6 +328,11 @@ export async function saveSiteModel(
     FOR UPDATE
   ` as { modelId: string; spec: unknown; enabled: boolean; updatedAt: Date }[];
   const existing = existingRows[0];
+  if (input.expectedUpdatedAt === null) {
+    if (existing) throw Object.assign(new Error("该模型声明已存在，请刷新后改用编辑"), { status: 409 });
+  } else if (!existing || existing.updatedAt.toISOString() !== new Date(input.expectedUpdatedAt).toISOString()) {
+    throw Object.assign(new Error("该站点模型声明已被其他操作更新或删除，请刷新后重试"), { status: 409 });
+  }
   const prevParsed = existing && existing.spec && typeof existing.spec === "object" && !Array.isArray(existing.spec)
     ? modelCatalogEntrySchema.safeParse({ ...(existing.spec as Record<string, unknown>), id: existing.modelId })
     : undefined;
@@ -372,6 +377,9 @@ export async function saveSiteModel(
     defaultMaxTokens: input.defaultMaxTokens,
     specs: input.specs,
   });
+  if (input.enabled && input.mediaType === "music" && !("music" in spec && spec.music) && !getDirectMusicCapabilities(input.modelId)) {
+    throw Object.assign(new Error("启用音乐模型前，必须在能力规格 music 或代码音乐档案中按精确模型 ID 登记能力"), { status: 400 });
+  }
   const savedRows = await tx`
     INSERT INTO "siteModelDeclarations" ("tenant", "modelId", "spec", "enabled", "updatedAt")
     VALUES (${input.tenant}, ${input.modelId}, ${spec}::jsonb, ${input.enabled}, now())

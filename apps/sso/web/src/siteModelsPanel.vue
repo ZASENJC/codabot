@@ -489,6 +489,7 @@ const draftMediaType = ref<SsoAdminMediaType>("text");
 const draftDefaultMaxTokens = ref("");
 const draftSpecsJson = ref("{}");
 const draftEnabled = ref(true);
+const draftExpectedUpdatedAt = ref<string | null>(null);
 
 const dialogRef = ref<HTMLElement>();
 let lastTriggerEl: HTMLElement | null = null;
@@ -801,6 +802,7 @@ function openCreateModal(event?: Event) {
   draftDefaultMaxTokens.value = "";
   draftSpecsJson.value = "{}";
   draftEnabled.value = true;
+  draftExpectedUpdatedAt.value = null;
   void openDialogWithFocus();
 }
 
@@ -819,6 +821,7 @@ function openEditModal(item: SsoAdminSiteModelItem, event?: Event) {
     : "";
   draftSpecsJson.value = JSON.stringify(item.specs ?? {}, null, 2);
   draftEnabled.value = item.enabled;
+  draftExpectedUpdatedAt.value = item.updatedAt;
   void openDialogWithFocus();
 }
 
@@ -837,6 +840,7 @@ function openDeleteConfirm(item: SsoAdminSiteModelItem, event?: Event) {
     : "";
   draftSpecsJson.value = JSON.stringify(item.specs ?? {}, null, 2);
   draftEnabled.value = item.enabled;
+  draftExpectedUpdatedAt.value = item.updatedAt;
   void openDialogWithFocus();
 }
 
@@ -855,7 +859,8 @@ function openPrefillModal(cand: SsoAdminSiteModelCandidate, event?: Event) {
       ? String(cand.suggested.defaultMaxTokens)
       : "";
   draftSpecsJson.value = JSON.stringify(cand.suggested.specs ?? {}, null, 2);
-  draftEnabled.value = cand.registrationGap !== "videoAdapter";
+  draftEnabled.value = cand.registrationGap === "genericSpecs";
+  draftExpectedUpdatedAt.value = null;
   void openDialogWithFocus();
 }
 
@@ -984,6 +989,7 @@ async function submitSave() {
       defaultMaxTokens: validated.defaultMaxTokens,
       enabled: draftEnabled.value,
       specs: validated.specs,
+      expectedUpdatedAt: draftExpectedUpdatedAt.value,
     });
     modalOpen.value = false;
     await loadSiteModels();
@@ -1009,6 +1015,7 @@ async function submitDelete() {
       action: "delete",
       tenant: props.tenant,
       modelId: targetModelId,
+      expectedUpdatedAt: draftExpectedUpdatedAt.value!,
     });
     modalOpen.value = false;
     deleteConfirming.value = false;
@@ -1037,6 +1044,7 @@ async function toggleDeclaredModel(item: SsoAdminSiteModelItem, nextEnabled: boo
       defaultMaxTokens: item.mediaType === "text" ? item.defaultMaxTokens : null,
       enabled: nextEnabled,
       specs: item.specs,
+      expectedUpdatedAt: item.updatedAt,
     });
     await loadSiteModels();
     emit("notice", nextEnabled ? `已启用模型「${item.modelId}」。` : `已停用并在目录中屏蔽模型「${item.modelId}」。`);

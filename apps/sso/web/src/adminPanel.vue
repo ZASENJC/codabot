@@ -2118,7 +2118,7 @@ const pricingSyncStatusTone = computed(() => {
 });
 
 function setNavigationBlocked(blocked: boolean) {
-  setRouterNavigationBlocked(blocked || hasUnsavedPricingSourceChanges.value);
+  setRouterNavigationBlocked(blocked || hasUnsavedPricingSourceChanges.value || hasUnsavedSiteSettingsChanges.value);
 }
 
 watch(hasUnsavedPricingSourceChanges, () => {
@@ -3379,6 +3379,10 @@ const hasUnsavedSiteSettingsChanges = computed(() => {
   return !sameHeaders || siteSettingsDraftDeclaredOnly.value !== baseline.declaredModelsOnly;
 });
 
+watch(hasUnsavedSiteSettingsChanges, () => {
+  setNavigationBlocked(saving.value || Boolean(syncingChannelId.value) || syncingPricingSource.value || Boolean(issuedSecretModal.value));
+}, { flush: "sync" });
+
 function syncSiteSettingsDraft(settings: SsoAdminSiteSettingsView) {
   siteSettingsDraftHeaders.value = siteGroupHeaderNames.filter(name => settings.groupHeaders.includes(name));
   siteSettingsDraftDeclaredOnly.value = settings.declaredModelsOnly;
@@ -3438,6 +3442,10 @@ function selectModelTenant(tenant: SsoAdminTenantId) {
 
 function selectUpstreamTenant(tenant: SsoAdminTenantId) {
   if (saving.value || upstreamTenant.value === tenant) return;
+  if (hasUnsavedSiteSettingsChanges.value) {
+    errorMessage.value = "请先保存或放弃「站点运行参数」的未保存修改后再切换租户。";
+    return;
+  }
   clearBanners();
   currentSiteSettings.value = null;
   upstreamTenant.value = tenant;
@@ -3854,7 +3862,7 @@ async function loadSection(preserveSelection = false) {
       if (policyData.tenant !== "coda") {
         currentSiteSettings.value = policyData.siteSettings;
         currentSiteLoginMode.value = policyData.loginMode;
-        syncSiteSettingsDraft(policyData.siteSettings);
+        if (!hasUnsavedSiteSettingsChanges.value || savingSiteSettings.value) syncSiteSettingsDraft(policyData.siteSettings);
       } else {
         currentSiteSettings.value = null;
       }

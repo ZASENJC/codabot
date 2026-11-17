@@ -106,25 +106,8 @@ const compatibleEndpointsByMediaType: Readonly<Record<RouteEntryMediaType, reado
   music: ["music"],
 };
 
-const defaultEndpointsByMediaType: Readonly<Record<RouteEntryMediaType, readonly EndpointType[]>> = {
-  text: [
-    "openai",
-    "openai-response",
-    "openai-response-compact",
-    "openai-completion",
-    "anthropic",
-    "gemini",
-    "jina-rerank",
-    "audio-transcription",
-    "audio-translation",
-    "moderation",
-  ],
-  embedding: ["embeddings", "gemini-embedding"],
-  image: ["image-generation", "image-edit"],
-  video: ["openai-video", "video-generation"],
-  audio: ["audio-speech", "audio-transcription", "audio-translation", "audio-generation"],
-  music: ["music"],
-};
+// 无任何声明时的回退集合与未约束时的族级能力判定使用同一份候选词表。
+const defaultEndpointsByMediaType = compatibleEndpointsByMediaType;
 
 export function orderEndpointTypes(items: Iterable<EndpointType>): EndpointType[] {
   const found = new Set(items);
@@ -247,15 +230,10 @@ export function synthesizeEntryEndpoints(input: {
       };
     }
     if (!state.constrained) {
-      const expanded = expandImpliedEndpoints(state.endpoints, mediaType);
-      // NewAPI 的 OpenAI 类型渠道会对图片/视频/音乐/向量模型也只输出 ["openai"]；所属媒体类型内无声明时回退该类型的默认集合再收窄。
-      const inMediaType = expanded.filter(item => compatibleSet.has(item));
-      const hasOwnDeclaration = mediaType === "image"
-        ? inMediaType.some(item => endpointFamilyOf[item] === "image")
-        : inMediaType.length > 0;
-      const base = hasOwnDeclaration ? inMediaType : [...inMediaType, ...defaultEndpointsForMediaType(mediaType)];
+      // 收窄只能从未约束时实际支持的集合中选择；supportsEndpoint 已包含各族回退与隐式端点规则，不能预先展开声明。
+      const base = compatible.filter(item => supportsEndpoint(state.endpoints, item, { mediaType }));
       return {
-        endpoints: orderEndpointTypes(base.filter(item => policySet.has(item) && compatibleSet.has(item))),
+        endpoints: orderEndpointTypes(base.filter(item => policySet.has(item))),
         constrained: true,
       };
     }

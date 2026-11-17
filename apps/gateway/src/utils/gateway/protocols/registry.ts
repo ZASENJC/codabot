@@ -55,7 +55,8 @@ export function findAdapter(method: string, path: string): EndpointAdapter | und
 
 // 挂载子路由内的 req.path 是相对路径，查表一律用原始请求路径。
 function requestPath(req: Request): string {
-  return (req.originalUrl || req.url).split("?")[0] ?? "";
+  const raw = (req.originalUrl || req.url).split("?")[0] ?? "";
+  return raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
 }
 
 // 模型列表不属于某个端点：`/v1/models` 带 anthropic-version 时按 Anthropic 客户端处理，`/v1beta/models` 按 Gemini 客户端处理。

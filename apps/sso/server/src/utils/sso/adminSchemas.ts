@@ -379,11 +379,13 @@ export const siteModelSaveSchema = z.discriminatedUnion("action", [
     defaultMaxTokens: z.number().int().min(1).max(1048576).nullable().optional(),
     enabled: z.boolean(),
     specs: z.record(z.string(), z.unknown()),
+    expectedUpdatedAt: z.iso.datetime().nullable(),
   }),
   z.strictObject({
     action: z.literal("delete"),
     tenant: siteTenantSchema,
     modelId: modelIdSchema,
+    expectedUpdatedAt: z.iso.datetime(),
   }),
 ]);
 

@@ -305,7 +305,7 @@ export function createOpenAiExtra(ctx: GatewayContext, { authenticateRequest, re
     await relay({
       req, res, claims, endpoint, modelId,
       requestId: normalizeRequestId(req, requestIdField ?? requestIdAlias),
-      requestHash: computeRequestHash(req, modelId, { ...forwardFields, fileDigest }),
+      requestHash: computeRequestHash(req, modelId, { ...forwardFields, fileDigest, filename: audio.filename, contentType: audio.contentType }),
       // 音频输入 token 无法预知：按约 1KB 一个 token 预扣（常见编码下偏多），结算时按上游用量退回。
       hold: {
         mediaType: price?.mediaType === "text" ? "text" : "audio",
@@ -353,4 +353,3 @@ export function createOpenAiExtra(ctx: GatewayContext, { authenticateRequest, re
     handleAudioTranslations: (req: Request, res: ExpressResponse) => relaySpeech(req, res, "audio-translation", "/v1/audio/translations"),
   };
 }
-

@@ -10,7 +10,7 @@ import { createSiteAuth } from "./siteAuth";
 // 任务查询：解封任务凭据、读取上游任务状态与产物并校验下载来源。
 export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, validateMediaUrlsInPayload }: GatewayUpstream) {
   const { database, sites, identity, billing } = ctx;
-  const siteRequestHeaders = createSiteAuth(sites);
+  const { siteRequestHeaders, assertSiteResponse } = createSiteAuth(sites);
 
   async function resolveTaskCredential(
     usage: Awaited<ReturnType<typeof billing.getUsageById>> & {},
@@ -159,6 +159,7 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
       if ((error as { status?: number })?.status === 502) throw error;
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, transient: true });
     }
+    await assertSiteResponse(originUrl.origin, apiKey, response);
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       throw Object.assign(new Error("上游任务产物查询失败"), {
@@ -319,6 +320,7 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, transient: true });
     }
 
+    await assertSiteResponse(originUrl.origin, apiKey, response);
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       throw Object.assign(new Error("上游任务查询失败"), {
