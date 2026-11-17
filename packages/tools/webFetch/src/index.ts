@@ -8,7 +8,7 @@ const configSchema = z.object({
   maxChars: z.number().int().min(1000).max(100000).default(40000),
   allowPrivateNetwork: z.boolean().default(false),
 }).strict();
-const fetchSchema = z.object({ url: z.string().trim().min(1).max(8192).describe("公开 HTTP(S) 网页地址") }).strict();
+const fetchSchema = z.object({ url: z.string().trim().min(1).max(8192).describe("Public HTTP(S) URL.") }).strict();
 const privateNetworkMessage = "已拦截访问本机、内网或保留网络地址；如需访问局域网服务，请在「读取网页」插件设置中开启「允许访问局域网与本机地址」（allowPrivateNetwork）";
 
 function parseUrl(value: string, base?: URL) {
@@ -100,8 +100,8 @@ const plugin: ToolPlugin = {
     const tool: ToolDefinition = {
       name: "web_fetch",
       label: "读取网页",
-      description: "读取指定 HTTP(S) 网页的静态正文，也支持文本和 JSON。不执行网页脚本。",
-      promptSnippet: "读取公开网页、文本或 JSON 内容。",
+      description: "Fetch the static main text of an HTTP(S) page; also plain text and JSON. Page scripts are not executed.",
+      promptSnippet: "Read a public web page, text or JSON.",
       parameters: z.toJSONSchema(fetchSchema, { io: "input", target: "draft-07" }),
       async execute(_id, params, signal) {
         const { url } = fetchSchema.parse(params);

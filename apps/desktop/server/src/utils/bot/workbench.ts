@@ -60,9 +60,9 @@ export function finishWorkbenchCall(callId: string, response: WorkbenchResult) {
 
 const operationNames = canvasOperations.map(item => item.name) as [CanvasOperationName, ...CanvasOperationName[]];
 const workbenchSchema = z.strictObject({
-  directory: z.string().min(1).max(4096).describe("目标工程的绝对路径，取自 listProjects 的 directory"),
-  operation: z.enum(operationNames).describe("工作台操作名称"),
-  args: z.record(z.string(), z.unknown()).default({}).describe("该操作的参数，按下方说明填写"),
+  directory: z.string().min(1).max(4096).describe("Absolute path of the target project, from listProjects directory"),
+  operation: z.enum(operationNames).describe("Workbench operation name"),
+  args: z.record(z.string(), z.unknown()).default({}).describe("Arguments for the operation, per the schemas below"),
 });
 
 type WorkbenchOptions = { resolveDirectory(directory: string): Promise<string>; bridge: WorkbenchBridge };
@@ -76,12 +76,12 @@ export async function callWorkbench(options: WorkbenchOptions, requested: string
 
 // 在后台的 Work 工作台里操作最近工程；参数按工作台操作的 schema 校验。
 export function createWorkbenchTool(options: WorkbenchOptions): ToolDefinition {
-  const operations = canvasOperations.map(item => `- ${item.name}（${item.label}）：${item.description}\n  args schema：${JSON.stringify(z.toJSONSchema(item.parameters, { io: "input", target: "draft-07" }))}`).join("\n");
+  const operations = canvasOperations.map(item => `- ${item.name} (${item.label}): ${item.description}\n  args schema: ${JSON.stringify(z.toJSONSchema(item.parameters, { io: "input", target: "draft-07" }))}`).join("\n");
   return {
     name: harnessTools.workbench,
     label: "Work 工作台",
-    description: `在后台打开 Work 的最近工程，操作它当前激活的工作台。可用操作：\n${operations}`,
-    promptSnippet: "在 Work 工程的工作台里创作。",
+    description: `Open a recent Work project in the background and operate its active workbench. Operations:\n${operations}`,
+    promptSnippet: "Create in a Work project's workbench.",
     parameters: z.toJSONSchema(workbenchSchema, { io: "input", target: "draft-07" }),
     async execute(_id, params, signal) {
       const { directory, operation, args } = workbenchSchema.parse(params);

@@ -7,6 +7,8 @@ import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import { createAgentToolContext } from "@/agent/tools";
 import { createAgentModel } from "@/agent/runtime/model";
 import { configureAgentRequests } from "@/agent/runtime/requests";
+import { createCodaExtension } from "@/agent/runtime/codaExtension";
+import { withToolRules } from "@/agent/runtime/prompt";
 import { getToolResultText } from "@/agent/runtime/sessions";
 import { createQuestionContext, answerQuestion } from "@/agent/bridge/question";
 import { listTools, loadTool, validateToolConfig } from "@/utils/plugins/tools";
@@ -207,18 +209,20 @@ export async function run(options: {
     active.controller.signal.throwIfAborted();
     const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } } });
     const agentDir = join(state.cwd, ".agent");
-    const systemPrompt = [...new Set([state.systemPrompt || "请根据用户要求完成当前任务，按需使用提供的工具。", ...tools.flatMap(tool => tool.promptGuidelines ?? [])])].filter(Boolean).join("\n\n");
+    // 工具规则写进各工具定义；系统提示词只用调用方给的或 Coda 的默认说明，经 Coda 会话扩展整段替换 SDK 拼装的提示词。
+    const systemPrompt = state.systemPrompt || "You are Coda. Complete the user's task, using the provided tools as needed.";
     const resourceLoader = new DefaultResourceLoader({
       cwd: state.cwd, agentDir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       systemPrompt: "", systemPromptOverride: () => systemPrompt, appendSystemPrompt: [],
+      extensionFactories: [createCodaExtension({ systemPrompt: () => systemPrompt, runtimeContext: () => [`Working directory: ${JSON.stringify(state.cwd)}.`] })],
     });
     await resourceLoader.reload();
     active.controller.signal.throwIfAborted();
     const { session } = await createAgentSession({
       cwd: state.cwd, agentDir, modelRuntime: runtime, model: runtime.getModel("newApi", options.modelId),
       thinkingLevel: effectiveThinkingLevel, sessionManager: state.history, settingsManager, resourceLoader,
-      tools: tools.map(tool => tool.name), customTools: tools,
+      tools: tools.map(tool => tool.name), customTools: tools.map(withToolRules),
     });
     configureAgentRequests(session);
     active.session = session;

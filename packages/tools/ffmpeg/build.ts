@@ -6,10 +6,10 @@ await createToolConfig({
   description: "使用本机 FFmpeg 处理工作区音视频、图片，并通过 FFprobe 查询媒体信息。",
   author: "Coda Bot",
   repository: "https://github.com/ZASENJC/codabot",
-  prompt: `处理前按需使用 ffprobe 查询实际媒体信息，再通过 ffmpeg 的 steps 顺序调用 fluent 方法，operation 选择执行或能力查询。
-FFmpeg 选项与滤镜沿用原生语法并接受宿主白名单与工作区校验；未登记选项、代码或网络滤镜、脚本格式、播放列表和 concat 清单会被拒绝，拼接请用 concat 方法或滤镜。drawtext 的系统字体用 font= 名称，不传 fontfile；滤镜图不支持引号和转义。工具不重写输出位置，不设置固定处理超时。根据用户要求选择输出位置，除非用户要求覆盖，否则使用新文件名。
-定长音视频合成前先用 ffprobe 确认实际流信息，按用户要求及裁剪、变速后的时间轴确定每段和最终输出的有限正数时长 T（秒），不能猜测时长。为每个定长输出设置 duration(T) 或 outputOptions 的 -t T；这是媒体时长，不是处理超时。循环图片、循环音频和静音源也必须有明确的结束条件。
-定长补静音使用 apad=whole_dur=T,atrim=duration=T,asetpts=PTS-STARTPTS，T 替换为该段实际目标秒数；whole_dur 只补齐短音频，atrim 负责裁掉超长音频。送入 concat 前，每段音视频均须有限并对齐时长、重置时间戳，不能让不限时长的 apad 阻塞后续片段；不能仅依赖 -shortest 终止。
-显式路径和滤镜、参数、媒体清单中的文件均使用当前工作区内的路径。等待执行成功后再交付，不把声明的输出路径当成已生成文件。FFmpeg 未就绪时提示用户在插件管理配置。`,
+  prompt: `Before processing, use ffprobe as needed to get real media info, then call fluent methods in order via ffmpeg steps; use operation to run or query capabilities.
+FFmpeg options and filters use native syntax and must pass the host allowlist and workspace checks. Unregistered options, code or network filters, script formats, playlists and concat list files are rejected; join with the concat method or filter. For drawtext use font= with a system font name, not fontfile; filtergraphs do not support quotes or escapes. The tool does not rewrite output locations and sets no processing timeout. Choose the output location per the user's request and use a new file name unless the user asks to overwrite.
+Before composing fixed-length audio/video, confirm real stream info with ffprobe and derive a finite positive duration T (seconds) for each segment and the final output from the user's request and the timeline after trimming and speed changes; never guess durations. Set duration(T) or outputOptions -t T on every fixed-length output; this is media duration, not a processing timeout. Looped images, looped audio and silence sources also need an explicit end condition.
+To pad with silence to a fixed length, use apad=whole_dur=T,atrim=duration=T,asetpts=PTS-STARTPTS with T replaced by that segment's target seconds; whole_dur only pads short audio, atrim cuts long audio. Before concat, every audio and video segment must have a finite, aligned duration and reset timestamps; never let an unbounded apad block later segments, and never rely on -shortest alone to terminate.
+Explicit paths and files referenced in filters, arguments and media lists must be inside the current workspace. Wait for successful execution before delivering; a declared output path is not a generated file. If FFmpeg is not ready, tell the user to configure it in plugin management.`,
   configRules: [],
 }, import.meta.url);

@@ -35,33 +35,33 @@ export const appOperations: {
   refresh?: { type: "node" | "tool" | "skill"; nameField?: string };
 }[] = [
   {
-    name: "listNodes", description: "列出已安装节点的元数据、说明和启用状态。", method: "GET", path: "/api/nodes/get", readOnly: true, parameters: z.strictObject({}),
+    name: "listNodes", description: "List installed nodes with metadata, descriptions and enabled state.", method: "GET", path: "/api/nodes/get", readOnly: true, parameters: z.strictObject({}),
   },
   {
-    name: "setNodeEnabled", description: "启用或禁用已安装节点。", method: "PUT", path: "/api/nodes/setEnabled", readOnly: false,
+    name: "setNodeEnabled", description: "Enable or disable an installed node.", method: "PUT", path: "/api/nodes/setEnabled", readOnly: false,
     parameters: z.strictObject({ name: pluginName, enabled: z.boolean() }), refresh: { type: "node", nameField: "name" },
   },
   {
-    name: "installNode", description: "通过 fileName/source 安装节点 UMD，或使用 url 下载；force 显式允许覆盖。下载和版本检查沿用现有安装接口。", method: "POST", path: "/api/nodes/install", readOnly: false,
+    name: "installNode", description: "Install a node UMD from fileName/source, or download it from url; force explicitly allows overwriting. Download and version checks use the existing install endpoint.", method: "POST", path: "/api/nodes/install", readOnly: false,
     parameters: z.strictObject({ ...sourceFields, fileName: z.string().max(128).optional() }).refine(sourceRequired, "提供 url 或 fileName/source，不能同时提供 url 和 source"), refresh: { type: "node" },
   },
   {
-    name: "uninstallNode", description: "卸载指定节点插件，不删除工作区的工作台和节点输出。", method: "DELETE", path: "/api/nodes/uninstall", readOnly: false,
+    name: "uninstallNode", description: "Uninstall a node plugin. Workspace workbenches and node outputs are kept.", method: "DELETE", path: "/api/nodes/uninstall", readOnly: false,
     parameters: z.strictObject({ name: pluginName }), refresh: { type: "node", nameField: "name" },
   },
   {
-    name: "listTools", description: "列出插件列表中的工具（含已安装状态 installed、启用状态 enabled、说明和配置）。访问凭证由输出统一脱敏。", method: "GET", path: "/api/tools/get", readOnly: true, parameters: z.strictObject({}),
+    name: "listTools", description: "List tools in the plugin list with installed, enabled, description and config. Credentials are redacted in the output.", method: "GET", path: "/api/tools/get", readOnly: true, parameters: z.strictObject({}),
   },
   {
-    name: "setToolEnabled", description: "启用或禁用工具；启用时沿用工具配置校验。", method: "PUT", path: "/api/tools/setEnabled", readOnly: false,
+    name: "setToolEnabled", description: "Enable or disable a tool; enabling runs the tool's config validation.", method: "PUT", path: "/api/tools/setEnabled", readOnly: false,
     parameters: z.strictObject({ name: toolNameSchema, enabled: z.boolean() }), refresh: { type: "tool", nameField: "name" },
   },
   {
-    name: "saveToolConfig", description: "保存指定工具的完整 config，按该工具的配置规则校验。不要回写脱敏占位符。", method: "PUT", path: "/api/tools/save", readOnly: false,
+    name: "saveToolConfig", description: "Save a tool's complete config, validated against that tool's config rules. Never write back redaction placeholders.", method: "PUT", path: "/api/tools/save", readOnly: false,
     parameters: z.strictObject({ name: toolNameSchema, config: z.record(z.string(), z.json()) }), refresh: { type: "tool", nameField: "name" },
   },
   {
-    name: "installTool", description: "通过 name 安装插件列表中的内置可选工具，或通过 fileName/source 安装 .tool.js，或使用 url 下载；force 显式允许覆盖。", method: "POST", path: "/api/tools/install", readOnly: false,
+    name: "installTool", description: "Install a built-in optional tool from the plugin list by name, a .tool.js from fileName/source, or download from url; force explicitly allows overwriting.", method: "POST", path: "/api/tools/install", readOnly: false,
     parameters: z.strictObject({
       ...sourceFields,
       name: toolNameSchema.optional(),
@@ -75,66 +75,66 @@ export const appOperations: {
     refresh: { type: "tool" },
   },
   {
-    name: "uninstallTool", description: "卸载指定工具并删除其配置。", method: "DELETE", path: "/api/tools/uninstall", readOnly: false,
+    name: "uninstallTool", description: "Uninstall a tool and delete its config.", method: "DELETE", path: "/api/tools/uninstall", readOnly: false,
     parameters: z.strictObject({ name: toolNameSchema }), refresh: { type: "tool", nameField: "name" },
   },
   {
-    name: "listSkills", description: "列出全局已安装技能的元数据；工作区技能复用 skillOperator 工具。", method: "GET", path: "/api/skills/get", readOnly: true, parameters: z.strictObject({}),
+    name: "listSkills", description: "List metadata of globally installed skills. For workspace skills use skillOperator.", method: "GET", path: "/api/skills/get", readOnly: true, parameters: z.strictObject({}),
   },
   {
-    name: "listSkillFiles", description: "列出指定全局技能的文件及主文件路径。", method: "GET", path: "/api/skills/list", readOnly: true, parameters: z.strictObject({ name: skillName }),
+    name: "listSkillFiles", description: "List the files and main file path of a global skill.", method: "GET", path: "/api/skills/list", readOnly: true, parameters: z.strictObject({ name: skillName }),
   },
   {
-    name: "readSkillFile", description: "读取指定全局技能的 UTF-8 文件；省略 path 时读取主 SKILL.md。", method: "GET", path: "/api/skills/read", readOnly: true,
+    name: "readSkillFile", description: "Read a UTF-8 file of a global skill; omit path to read the main SKILL.md.", method: "GET", path: "/api/skills/read", readOnly: true,
     parameters: z.strictObject({ name: skillName, path: skillPath.optional() }),
   },
   {
-    name: "createSkillFile", description: "在已安装技能内新建空白文件，不覆盖已有文件；新技能请使用 installSkill 或 skillOperator。", method: "POST", path: "/api/skills/create", readOnly: false,
+    name: "createSkillFile", description: "Create an empty file inside an installed skill without overwriting existing files. For a new skill use installSkill or skillOperator.", method: "POST", path: "/api/skills/create", readOnly: false,
     parameters: z.strictObject({ name: skillName, path: skillPath }), refresh: { type: "skill", nameField: "name" },
   },
   {
-    name: "saveSkillFile", description: "保存已有技能文件；主 SKILL.md 必须保留相同的 frontmatter name 和有效 description。", method: "PUT", path: "/api/skills/save", readOnly: false,
+    name: "saveSkillFile", description: "Save an existing skill file. The main SKILL.md must keep the same frontmatter name and a valid description.", method: "PUT", path: "/api/skills/save", readOnly: false,
     parameters: z.strictObject({ name: skillName, path: skillPath.optional(), content: z.string().max(maxBytes) }), refresh: { type: "skill", nameField: "name" },
   },
   {
-    name: "moveSkillFile", description: "在指定技能内移动或重命名文件，不覆盖已有目标。", method: "PUT", path: "/api/skills/move", readOnly: false,
+    name: "moveSkillFile", description: "Move or rename a file inside a skill without overwriting an existing target.", method: "PUT", path: "/api/skills/move", readOnly: false,
     parameters: z.strictObject({ name: skillName, path: skillPath, target: skillPath }), refresh: { type: "skill", nameField: "name" },
   },
   {
-    name: "installSkill", description: "使用 fileName/base64 安装技能文件或压缩包，或使用 url 下载；force 显式允许覆盖。", method: "POST", path: "/api/skills/install", readOnly: false,
+    name: "installSkill", description: "Install a skill file or archive from fileName/base64, or download from url; force explicitly allows overwriting.", method: "POST", path: "/api/skills/install", readOnly: false,
     parameters: z.strictObject({ fileName: z.string().max(128).optional(), base64: base64.min(1).optional(), url: z.url().max(4096).optional(), force: z.boolean().optional() })
       .refine(value => value.url ? value.base64 === undefined : value.fileName !== undefined && value.base64 !== undefined, "提供 url 或 fileName/base64，不能同时提供 url 和 base64"), refresh: { type: "skill" },
   },
   {
-    name: "uninstallSkill", description: "卸载全局技能及其文件，不影响工作区内的同名技能。", method: "DELETE", path: "/api/skills/uninstall", readOnly: false,
+    name: "uninstallSkill", description: "Uninstall a global skill and its files. Workspace skills with the same name are unaffected.", method: "DELETE", path: "/api/skills/uninstall", readOnly: false,
     parameters: z.strictObject({ name: skillName }), refresh: { type: "skill", nameField: "name" },
   },
   {
-    name: "listTeams", description: "列出已安装本地团队和远端 A2A 团队的说明及启用状态。", method: "GET", path: "/api/agents/get", readOnly: true, parameters: z.strictObject({}),
+    name: "listTeams", description: "List installed local teams and remote A2A teams with descriptions and enabled state.", method: "GET", path: "/api/agents/get", readOnly: true, parameters: z.strictObject({}),
   },
   {
-    name: "readTeam", description: "读取指定本地团队的成员指令与私有资源文件。", method: "GET", path: "/api/agents/read", readOnly: true,
+    name: "readTeam", description: "Read a local team's member instructions and private resource files.", method: "GET", path: "/api/agents/read", readOnly: true,
     parameters: z.strictObject({ name: pluginName }),
   },
   {
-    name: "setTeamEnabled", description: "启用或禁用本地团队或远端 A2A 团队。", method: "PUT", path: "/api/agents/setEnabled", readOnly: false,
+    name: "setTeamEnabled", description: "Enable or disable a local team or remote A2A team.", method: "PUT", path: "/api/agents/setEnabled", readOnly: false,
     parameters: z.strictObject({ name: pluginName, enabled: z.boolean() }),
   },
   {
-    name: "saveTeamFile", description: "保存指定本地团队的可编辑指令、技能或知识文件。", method: "PUT", path: "/api/agents/save", readOnly: false,
+    name: "saveTeamFile", description: "Save an editable instruction, skill or knowledge file of a local team.", method: "PUT", path: "/api/agents/save", readOnly: false,
     parameters: z.strictObject({ name: pluginName, path: skillPath, content: z.string().max(maxBytes) }),
   },
   {
-    name: "installTeam", description: "使用 fileName/base64 安装团队包，或使用 url 下载；force 显式允许覆盖。", method: "POST", path: "/api/agents/install", readOnly: false,
+    name: "installTeam", description: "Install a team package from fileName/base64, or download from url; force explicitly allows overwriting.", method: "POST", path: "/api/agents/install", readOnly: false,
     parameters: z.strictObject({ fileName: z.string().max(128).optional(), base64: base64.min(1).optional(), url: z.url().max(4096).optional(), force: z.boolean().optional() })
       .refine(value => value.url ? value.base64 === undefined : value.fileName !== undefined && value.base64 !== undefined, "提供 url 或 fileName/base64，不能同时提供 url 和 base64"),
   },
   {
-    name: "uninstallTeam", description: "卸载本地团队或移除远端 A2A 团队连接。", method: "DELETE", path: "/api/agents/uninstall", readOnly: false,
+    name: "uninstallTeam", description: "Uninstall a local team or remove a remote A2A team connection.", method: "DELETE", path: "/api/agents/uninstall", readOnly: false,
     parameters: z.strictObject({ name: pluginName }),
   },
   {
-    name: "connectRemoteTeam", description: "连接远端 A2A 团队并登记其 AgentCard。", method: "POST", path: "/api/agents/connect", readOnly: false,
+    name: "connectRemoteTeam", description: "Connect a remote A2A team and register its AgentCard.", method: "POST", path: "/api/agents/connect", readOnly: false,
     parameters: z.strictObject({
       name: pluginName,
       cardUrl: z.url().max(4096).refine(value => {
@@ -145,49 +145,49 @@ export const appOperations: {
     }),
   },
   {
-    name: "listAssets", description: "列出全局素材库的文件和文件夹树；与工作区 assets 目录不同。", method: "GET", path: "/api/assets/list", readOnly: true, parameters: z.strictObject({}),
+    name: "listAssets", description: "List the file and folder tree of the global asset library (not the workspace assets directory).", method: "GET", path: "/api/assets/list", readOnly: true, parameters: z.strictObject({}),
   },
   {
-    name: "createAssetDirectory", description: "在全局素材库创建文件夹，path 为素材库内相对路径。", method: "POST", path: "/api/assets/mkdir", readOnly: false, parameters: z.strictObject({ path }),
+    name: "createAssetDirectory", description: "Create a folder in the global asset library; path is relative to the library.", method: "POST", path: "/api/assets/mkdir", readOnly: false, parameters: z.strictObject({ path }),
   },
   {
-    name: "renameAsset", description: "在全局素材库移动或重命名文件、文件夹，不覆盖已有目标。", method: "POST", path: "/api/assets/rename", readOnly: false, parameters: z.strictObject({ path, target: path }),
+    name: "renameAsset", description: "Move or rename a file or folder in the global asset library without overwriting an existing target.", method: "POST", path: "/api/assets/rename", readOnly: false, parameters: z.strictObject({ path, target: path }),
   },
   {
-    name: "removeAsset", description: "从全局素材库删除文件或空文件夹，不递归删除内容。", method: "DELETE", path: "/api/assets/remove", readOnly: false, parameters: z.strictObject({ path }),
+    name: "removeAsset", description: "Delete a file or empty folder from the global asset library. Never deletes recursively.", method: "DELETE", path: "/api/assets/remove", readOnly: false, parameters: z.strictObject({ path }),
   },
   {
-    name: "readAsset", description: "读取不超过 20 MB 的全局素材文件，返回 base64 和 MIME 类型。", method: "GET", path: "/api/assets/read", readOnly: true, parameters: z.strictObject({ path }),
+    name: "readAsset", description: "Read a global asset file up to 20 MB; returns base64 and MIME type.", method: "GET", path: "/api/assets/read", readOnly: true, parameters: z.strictObject({ path }),
   },
   {
-    name: "saveAsset", description: "以 base64 上传不超过 20 MB 的文件到全局素材库；不覆盖已有文件，父文件夹须存在。", method: "PUT", path: "/api/assets/save", readOnly: false, parameters: z.strictObject({ path, base64 }),
+    name: "saveAsset", description: "Upload a file up to 20 MB as base64 to the global asset library. Never overwrites; the parent folder must exist.", method: "PUT", path: "/api/assets/save", readOnly: false, parameters: z.strictObject({ path, base64 }),
   },
   {
     name: "readDailyUsage",
-    description: "读取某天（本机日期 YYYY-MM-DD）经本机发起的文本模型用量：按厂商与模型汇总请求次数、Token，并按目录单价估算美元金额 usd（标准汇率 1 积分 = 1 美元；不含媒体生成；自定义供应商不计价，计入 unpricedTokens）。只限本机主人，共享设备与接力会话返回 403。",
+    description: "Read text-model usage initiated from this machine on one day (local date YYYY-MM-DD): requests and tokens per vendor and model, with estimated usd from catalog prices (1 credit = 1 USD; excludes media generation; custom providers are unpriced and counted in unpricedTokens). Local owner only; shared devices and relay sessions get 403.",
     method: "GET", path: "/api/usage/daily", readOnly: true, parameters: z.strictObject({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
   },
   {
-    name: "listAgentSessions", description: "列出目标工作区的内置 Agent 历史对话。directory 由当前工作区或 target.directory 注入。", method: "GET", path: "/api/agent/list", readOnly: true, parameters: z.strictObject({ directory }),
+    name: "listAgentSessions", description: "List built-in Agent conversations in the target workspace. directory is injected from the current workspace or target.directory.", method: "GET", path: "/api/agent/list", readOnly: true, parameters: z.strictObject({ directory }),
   },
   {
-    name: "createAgentSession", description: "在目标工作区创建新的内置 Agent 对话，不启动生成。directory 由当前工作区或 target.directory 注入。", method: "POST", path: "/api/agent/create", readOnly: false, parameters: z.strictObject({ directory }),
+    name: "createAgentSession", description: "Create a new built-in Agent conversation in the target workspace without starting generation. directory is injected from the current workspace or target.directory.", method: "POST", path: "/api/agent/create", readOnly: false, parameters: z.strictObject({ directory }),
   },
   {
-    name: "getAgentSession", description: "读取内置 Agent 对话历史，sessionFile 来自 listAgentSessions。directory 由当前工作区或 target.directory 注入。", method: "GET", path: "/api/agent/get", readOnly: true, parameters: z.strictObject({ directory, sessionFile }),
+    name: "getAgentSession", description: "Read a built-in Agent conversation history; sessionFile comes from listAgentSessions. directory is injected from the current workspace or target.directory.", method: "GET", path: "/api/agent/get", readOnly: true, parameters: z.strictObject({ directory, sessionFile }),
   },
   {
-    name: "renameAgentSession", description: "修改内置 Agent 对话名称；directory 由当前工作区或 target.directory 注入。", method: "PATCH", path: "/api/agent/rename", readOnly: false, parameters: z.strictObject({ directory, sessionFile, name: z.string().trim().min(1).max(80) }),
+    name: "renameAgentSession", description: "Rename a built-in Agent conversation. directory is injected from the current workspace or target.directory.", method: "PATCH", path: "/api/agent/rename", readOnly: false, parameters: z.strictObject({ directory, sessionFile, name: z.string().trim().min(1).max(80) }),
   },
   {
     name: "saveBotModel",
-    description: "立即保存指定 Coda 卡片的模型、思考档位和上下文及输出上限，后续单聊与群聊交接共用；省略可选参数即恢复默认。正在回复时返回冲突，不启动生成。",
+    description: "Immediately save a Coda card's model, thinking level, and context and output limits, shared by later direct chats and group handoffs; omitted optional fields reset to defaults. Returns a conflict while the card is replying; never starts generation.",
     method: "POST", path: "/api/bot/model/save", readOnly: false,
     parameters: botModelConfigSchema.extend({ file: sessionFile }).strict(),
   },
   {
     name: "saveBotPersona",
-    description: "设置、从角色卡文件（PNG/JSON/MD/TXT）导入或重置指定 Coda 会话的专属角色人设，可选同步修改会话名称。",
+    description: "Set, import from a character card file (PNG/JSON/MD/TXT), or reset a Coda session's persona; optionally rename the session to match.",
     method: "POST",
     path: "/api/bot/persona/save",
     readOnly: false,
@@ -202,7 +202,7 @@ export const appOperations: {
   },
   {
     name: "saveBotAvatar",
-    description: "设置或重置指定单个 Coda 会话的头像（支持内置动态形象 avatar、本地图片路径 path 或 PNG/JPEG/WebP/GIF 图片 base64 数据 dataBase64；action 为 reset 时恢复默认头像）。",
+    description: "Set or reset a single Coda session's avatar: a built-in animated avatar, a local image path, or PNG/JPEG/WebP/GIF data in dataBase64. action reset restores the default avatar.",
     method: "POST",
     path: "/api/bot/avatar/save",
     readOnly: false,
@@ -216,7 +216,7 @@ export const appOperations: {
   },
   {
     name: "saveBotWorkspace",
-    description: "设定绑定或解除指定单个 Coda 会话的默认文件夹工作区（directory 为 null 或空字符串时解除绑定，恢复默认 ~/.coda/cd-<uuid>）。",
+    description: "Bind or unbind a single Coda session's default folder workspace. directory null or empty string unbinds and restores the default ~/.coda/cd-<uuid>.",
     method: "POST",
     path: "/api/bot/workspace/save",
     readOnly: false,
@@ -227,7 +227,7 @@ export const appOperations: {
   },
   {
     name: "addBotGroupMembers",
-    description: "向已创建的 Coda 群聊新增成员（members 传入要加入的单个 Coda 会话 file 列表，群成员总数最多 12 位）。",
+    description: "Add members to an existing Coda group chat. members lists the single Coda session files to add; a group holds at most 12 members.",
     method: "POST",
     path: "/api/bot/members/save",
     readOnly: false,
@@ -394,7 +394,7 @@ export function createAppOperationTools(resolveAgentDirectory: () => string | Pr
     {
       name: "listAppOperations",
       label: "查询应用操作",
-      description: "按需查询节点、工具、技能、团队、素材库、Agent 历史管理与每日模型用量操作及其参数。先查询 schema，再调用 appOperation。",
+      description: "Look up app operations and their parameters for nodes, tools, skills, teams, the asset library, Agent history and daily model usage. Query the schema before calling appOperation.",
       parameters: z.toJSONSchema(listAppOperationsSchema),
       async execute(toolCallId, params) {
         void toolCallId;
@@ -406,7 +406,7 @@ export function createAppOperationTools(resolveAgentDirectory: () => string | Pr
     {
       name: "appOperation",
       label: "执行应用操作",
-      description: "执行 listAppOperations 公布的应用管理操作，parameters 必须符合对应 schema。文件与节点操作使用专门工具；安装来源、覆盖和卸载须符合用户请求。",
+      description: "Run an app management operation published by listAppOperations; parameters must match its schema. Use the dedicated tools for file and node work. Install sources, overwrites and uninstalls must match what the user asked for.",
       parameters: z.toJSONSchema(appOperationSchema),
       executionMode: "sequential",
       async execute(toolCallId, params, signal) {

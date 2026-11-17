@@ -29,6 +29,7 @@ import { createRunTeamTool } from "@/agent/tools/subAgent";
 import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
 import { isRestrictedToolPlugin, restrictAgentTools } from "@/agent/tools/restricted";
+import { getRuntimePlatform } from "@/lib/platform";
 
 export const documentToolSchemas = {
   switchPanel: z.strictObject({ panel: z.enum(["canvas", "document"]) }),
@@ -38,10 +39,10 @@ export const documentToolSchemas = {
 };
 
 export const documentToolDescriptions: Record<keyof typeof documentToolSchemas, string> = {
-  switchPanel: "切换工作区的 canvas 工作台或 document 文档面板，先保存当前编辑。",
-  getDocument: "读取当前文档内容和选择状态。writeDocument 必须携带本次读取的 text 作为 expectedText。",
-  openDocument: "打开工作区中的文档文件(path)，或工作台中的文本节点(canvasPath、nodeId，可选handleId)。",
-  writeDocument: "通过文档编辑器保存当前文档；expectedText 必须匹配当前内容，防止覆盖用户新输入。",
+  switchPanel: "Switch the workspace between the canvas workbench and the document panel, saving current edits first.",
+  getDocument: "Read the current document text and selection. Pass the text returned here as expectedText to writeDocument.",
+  openDocument: "Open a document file in the workspace (path), or a text node in a workbench (canvasPath, nodeId, optional handleId).",
+  writeDocument: "Save the current document through the document editor. expectedText must match the current content so new user input is not overwritten.",
 };
 
 export const workspaceFilesSchema = z.strictObject({
@@ -393,7 +394,7 @@ export function createAgentToolContext(
             ...operations,
             readFile: async path => readDocument(path, await operations.readFile(path)),
           } });
-          return { ...tool, description: `${tool.description}\nHTML、Markdown、JSON、XML、配置和代码文件读取原文；Office、OpenDocument、RTF、EPUB、CSV、PDF 在本地解析为 Markdown。offset/limit 对应读取后的行。扫描 PDF 需要先做 OCR。` };
+          return { ...tool, description: `${tool.description}\nHTML, Markdown, JSON, XML, config and code files are read as-is; Office, OpenDocument, RTF, EPUB, CSV and PDF are converted to Markdown locally. offset/limit apply to the converted lines. Scanned PDFs need OCR first.` };
         };
         return dynamicRootTool(directory, buildRead);
       },
@@ -450,7 +451,7 @@ export async function createAgentTools(
       const lifecycleSignal = getToolLifecycleSignal(item.name);
       const config = validateToolConfig(plugin, getToolConfig(metadata));
       const definitions = await plugin.createTools({ ...context, config, dataDirectory: await toolDataDirectory(item.name) });
-      for (const tool of definitions) {
+      for (const [index, tool] of definitions.entries()) {
         if (!tool.name || typeof tool.execute !== "function") throw new Error(t`${item.displayName} 返回了无效的工具`);
         register({
           ...tool,
@@ -460,8 +461,9 @@ export async function createAgentTools(
             const combinedSignal = signal ? AbortSignal.any([signal, lifecycleSignal]) : lifecycleSignal;
             return tool.execute(toolCallId, params, combinedSignal, onUpdate, ctx);
           },
+          // 插件级说明随工具规则写进工具定义，只挂在插件的第一个工具上，避免每个工具重复一遍。
           promptGuidelines: [
-            ...(metadata.prompt ? [metadata.prompt] : []),
+            ...(index === 0 && metadata.prompt ? [metadata.prompt] : []),
             ...(tool.promptGuidelines ?? []),
           ],
         });
@@ -469,9 +471,29 @@ export async function createAgentTools(
     } finally { release(); }
   }
   register({
+    name: "runtimeInfo",
+    label: "当前时间与运行环境",
+    description: "Return the current local date and time, weekday, time zone, UTC offset and operating system. Call it whenever an answer depends on today's date, the current time or the platform.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    executionMode: "parallel",
+    async execute() {
+      const now = new Date();
+      const offset = -now.getTimezoneOffset();
+      const info = {
+        localTime: now.toLocaleString("sv-SE"),
+        weekday: now.toLocaleDateString("en-US", { weekday: "long" }),
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        utcOffset: `${offset >= 0 ? "+" : "-"}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0")}:${String(Math.abs(offset) % 60).padStart(2, "0")}`,
+        utc: now.toISOString(),
+        platform: getRuntimePlatform().os,
+      };
+      return { content: [{ type: "text", text: JSON.stringify(info) }], details: info };
+    },
+  });
+  register({
     name: "workspaceFiles",
     label: "工作区文件与二进制传输",
-    description: "列出、创建目录、重命名或删除工作区文件；readBinary/writeBinary通过base64传输不超过20MB的媒体，写入默认不覆盖。文本读写复用已启用的文件工具；打开中的工作台或文档必须通过专门工具修改。",
+    description: "List, create directories in, rename or delete workspace files. readBinary/writeBinary transfer media up to 20 MB as base64; writes do not overwrite by default. Use the enabled file tools for text reads and writes; change open workbenches or documents only through their dedicated tools.",
     parameters: z.toJSONSchema(workspaceFilesSchema, { io: "input", target: "draft-07" }),
     executionMode: "sequential",
     async execute(toolCallId, params, signal) {
@@ -482,7 +504,7 @@ export async function createAgentTools(
   });
   for (const [name, schema] of Object.entries(documentToolSchemas)) {
     if (botStoreId && !agentOptions.callDocument) continue;
-    const botSchema = schema.extend({ directory: z.string().min(1).max(4096).describe("目标工程的绝对路径，取自 listProjects 的 directory") });
+    const botSchema = schema.extend({ directory: z.string().min(1).max(4096).describe("Absolute path of the target project, from listProjects directory") });
     register({
       name,
       label: name === "getDocument" ? "读取当前文档" : name === "openDocument" ? "打开文档" : name === "writeDocument" ? "保存当前文档" : "切换工作区面板",

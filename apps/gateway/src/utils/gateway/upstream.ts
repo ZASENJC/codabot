@@ -23,6 +23,9 @@ import {
 import { inferRouteEntryMediaType } from "@coda/sso-data/routeEntries";
 import { assertEndpointSupported, assertMetadataEndpointSupported, assertPriceEndpointSupported } from "./protocols/registry";
 
+// 网关转发到上游站点的请求统一以 Coda 网关身份发出，不带运行时默认的 Bun 标识。
+const gatewayUserAgent = "coda-gateway (+https://codabot.app)";
+
 // 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
   const { database, billing, globalDownloadOrigins } = ctx;
@@ -245,6 +248,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
           headers: {
             ...input.extraHeaders,
             ...authHeaders,
+            "User-Agent": gatewayUserAgent,
             Accept: "application/json, text/event-stream",
             ...idempotencyHeaders,
             ...(rawPayload ? { "Content-Type": rawPayload.contentType } : body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -589,6 +593,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
         headers: {
           ...input.extraHeaders,
           Authorization: `Bearer ${apiKey}`,
+          "User-Agent": gatewayUserAgent,
           Accept: "application/json, text/event-stream",
           ...idempotencyHeaders,
           ...(rawPayload ? { "Content-Type": rawPayload.contentType } : body !== undefined ? { "Content-Type": "application/json" } : {}),

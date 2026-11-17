@@ -19,14 +19,14 @@ export function saveToolGroups(history: SessionManager, groups: string[]) {
 
 export function createLoadToolsTool(groups: ToolGroup[], load: (names: string[]) => Promise<void>): ToolDefinition {
   const parameters = z.strictObject({
-    groups: z.array(z.enum(groups.map(group => group.name) as [string, ...string[]])).min(1).describe("要展开的组"),
+    groups: z.array(z.enum(groups.map(group => group.name) as [string, ...string[]])).min(1).describe("Groups to expand"),
   });
   return {
     name: "loadTools",
     label: "展开工具",
-    description: `部分工具默认折叠，不在本轮可用工具里；需要时展开对应的组，展开后本会话一直可用。可展开的组：\n${groups.map(group => `- ${group.name}：${group.description}（${group.tools.join("、")}）`).join("\n")}`,
-    promptSnippet: `展开默认折叠的工具组：${groups.map(group => group.label).join("、")}。`,
-    promptGuidelines: ["要做的事需要折叠的工具时，先用 loadTools 展开对应的组，下一步再调用；已经展开的组不用再展开，也不为了试试而展开。"],
+    description: `Some tools are collapsed by default and not in this turn's tool list. Expand a group when needed; it stays available for the rest of the session. Expandable groups:\n${groups.map(group => `- ${group.name}: ${group.description} (${group.tools.join(", ")})`).join("\n")}`,
+    promptSnippet: `Expand collapsed tool groups: ${groups.map(group => group.name).join(", ")}.`,
+    promptGuidelines: ["When the work needs a collapsed tool, expand its group with loadTools first and call the tool in the next step. Do not re-expand loaded groups or expand groups just to try them."],
     parameters: z.toJSONSchema(parameters, { io: "input", target: "draft-07" }),
     executionMode: "sequential",
     async execute(_id, params, signal) {

@@ -9,7 +9,7 @@ import type { AgentEvent } from "@coda/contracts/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { parseProjectManifest } from "@coda/contracts/projectManifest";
-import { appOwner, botSharedDirectory, botStoreId, botTmpDirectory, botToolGroups, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, stripThinkingChain, toolsForSender, type BotPlugins, type BotSender, type MemoryScope } from "@coda/bot";
+import { appOwner, botSharedDirectory, botStoreId, botTmpDirectory, botToolGroups, buildBotRuntimeContext, buildBotSystemPrompt, builtinToolPlugins, coreBotToolPlugins, createProgressTracker, exclusiveBotToolPlugins, formatRelayMessage, memoryAccess, stripThinkingChain, toolsForSender, type BotPlugins, type BotSender, type MemoryScope } from "@coda/bot";
 import { getActiveAgentSession, runAgentForReply, type AgentProfile, type AgentRelay } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
 import { isMemoryEnabled } from "@/utils/personalization";
@@ -186,6 +186,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     const [{ bot }, persona] = await Promise.all([findBot(home, file), readDocument("persona"), ensureBotDirectory(home, file)]);
     return {
       systemPrompt: buildBotSystemPrompt({ persona: persona.content, sender: appOwner, identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona }, chatOnly: true }),
+      runtimeContext: () => [],
       tools: [],
       enableLongTurnStatusReplies: true,
     };
@@ -372,6 +373,10 @@ export async function createBotProfile(home: string, file: string, options: BotR
         currentQqGroup: options.qqGroup,
       }).catch(() => undefined)
     : undefined;
+  const promptOptions = () => ({
+    persona: persona.content, sender, pinned, qqGroupMemorySection,
+    identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members: currentMembers, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins },
+  });
   const toolGroups = botToolGroups
     .map(group => ({ ...group, tools: group.tools.filter(name => isToolAllowed({ name })) }))
     .filter(group => group.tools.length);
@@ -389,7 +394,8 @@ export async function createBotProfile(home: string, file: string, options: BotR
           extractMemories(home, options.modelId, summary, memory).catch(error => console.error("压缩时整理记忆失败", error));
         }
       : undefined,
-    systemPrompt: () => buildBotSystemPrompt({ persona: persona.content, sender, identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members: currentMembers, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins }, pinned, qqGroupMemorySection, enableTodoPlan: !options.relay && !options.room && !options.externalConnector }),
+    systemPrompt: () => buildBotSystemPrompt(promptOptions()),
+    runtimeContext: () => buildBotRuntimeContext(promptOptions()),
     tools: wrapTools(tools),
     buildProgressNote: createProgressTracker(),
     enableLongTurnStatusReplies: options.relay?.kind !== "timer",
@@ -413,13 +419,15 @@ async function createGuestProfile(home: string, file: string, options: BotRunOpt
   const qqGroupMemorySection = memoryEnabled && qqGroup
     ? await matchQqGroupMemoryForPrompt({ home, queryText: options.queryText ?? "", currentQqGroup: qqGroup }).catch(() => undefined)
     : undefined;
+  const guestPrompt = {
+    persona: persona.content, sender, qqGroupMemorySection,
+    identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona },
+  };
   return {
     ownerContext: false,
     allowedSkills: () => new Set<string>(),
-    systemPrompt: buildBotSystemPrompt({
-      persona: persona.content, sender, qqGroupMemorySection,
-      identity: { name: bot.name, isDefault: bot.isDefault, preset: bot.preset, persona: bot.persona },
-    }),
+    systemPrompt: buildBotSystemPrompt(guestPrompt),
+    runtimeContext: () => buildBotRuntimeContext(guestPrompt),
     tools: [],
     enableLongTurnStatusReplies: true,
     onCompaction: memoryEnabled && qqGroup
@@ -443,7 +451,8 @@ async function createRestrictedProfile(home: string, file: string, options: BotR
   return {
     ownerContext: false,
     allowedSkills: () => new Set<string>(),
-    systemPrompt: `${base}\n\n## 受限设备\n这一轮来自本地配对的受限设备，是主人的设备，但设备本身只能聊天：没有文件、终端、工作台、插件、外部 MCP、记忆或 QQ 能力，也不能修改电脑上的设置与授权。需要这些能力时，请主人在电脑本机页面上操作；不要声称已经执行过这些操作。`,
+    systemPrompt: `${base}\n\n# Restricted device\nThis turn comes from a locally paired restricted device. It belongs to the owner, but the device can only chat: there are no files, terminal, workbench, plugins, external MCP, memory or QQ capabilities, and it cannot change settings or authorization on the computer. If those are needed, ask the owner to do it on the computer itself; never claim you have done them.`,
+    runtimeContext: () => [],
     tools: [],
     enableLongTurnStatusReplies: true,
   };

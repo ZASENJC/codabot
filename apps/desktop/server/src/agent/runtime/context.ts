@@ -25,7 +25,7 @@ function textLength(message: ContextMessage) {
 function prune(message: ContextMessage): ContextMessage {
   if (message.role !== "toolResult") return message;
   const text = message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
-  const note = `${text.slice(0, pruneKeepLength)}\n[较早的工具输出已省略约 ${text.length - pruneKeepLength} 字以节省上下文，需要时重新调用工具获取]`;
+  const note = `${text.slice(0, pruneKeepLength)}\n[Earlier tool output: about ${text.length - pruneKeepLength} characters omitted to save context; call the tool again if you need it]`;
   return { ...message, content: [{ type: "text", text: note }, ...message.content.filter(part => part.type !== "text")] };
 }
 

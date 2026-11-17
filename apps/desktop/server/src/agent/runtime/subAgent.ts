@@ -3,6 +3,7 @@ import { createAgentSession, SessionManager, SettingsManager } from "@earendil-w
 import type { AgentSession, CreateAgentSessionOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ToolCall } from "@coda/tools-scaffold/runtime";
 import { createAgentResources } from "@/agent/runtime/resources";
+import { withToolRules } from "@/agent/runtime/prompt";
 import { configureAgentRequests } from "@/agent/runtime/requests";
 
 export type SubAgentModel = Pick<CreateAgentSessionOptions, "modelRuntime" | "model" | "thinkingLevel">;
@@ -67,15 +68,15 @@ export async function runSubAgent(options: SubAgentModel & {
         }
       },
     }));
-    const resources = await createAgentResources(cwd, activeTools, SettingsManager.inMemory({
-      compaction: { enabled: false },
-      retry: { enabled: false, provider: { maxRetries: 0 } },
-    }), instructions, undefined, undefined, undefined, ownerContext);
+    const resources = await createAgentResources(cwd, activeTools, {
+      settings: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } } }),
+      instructions, ownerContext,
+    });
     signal.throwIfAborted();
     ({ session } = await createAgentSession({
       ...modelOptions, ...resources, cwd,
       sessionManager: history ?? SessionManager.inMemory(cwd),
-      customTools: activeTools,
+      customTools: activeTools.map(withToolRules),
       tools: activeTools.map(tool => tool.name),
     }));
     configureAgentRequests(session);
@@ -90,7 +91,7 @@ export async function runSubAgent(options: SubAgentModel & {
       if (event.type === "message_start" && event.message.role === "assistant") onProgress?.("正在处理");
       if (event.type === "tool_execution_start") onProgress?.(`正在调用 ${event.toolName}`);
     });
-    await session.prompt(`你正在执行委派的独立子任务。仅处理下述任务，遵守系统中的授权与工作区规则。缺少信息或授权时，说明阻碍并交回调用方；若提供 requestInput 则使用它等待补充。最终返回简明结论、实际修改的文件相对路径、验证情况与未完成项；长篇产物写入已授权的工作区文件。\n\n${JSON.stringify({ name, task })}`, { expandPromptTemplates: false });
+    await session.prompt(`You are running an independent delegated sub-task. Handle only the task below and follow the authorization and workspace rules. If information or authorization is missing, explain the blocker and hand back to the caller; if requestInput is provided, use it to wait for more input. Finish with a concise conclusion, the workspace-relative paths of files you actually changed, what you verified, and what is unfinished; write long outputs to authorized workspace files.\n\n${JSON.stringify({ name, task })}`, { expandPromptTemplates: false });
     signal.throwIfAborted();
     const question = inputRequired?.();
     const reply = session.messages.findLast(message => message.role === "assistant");

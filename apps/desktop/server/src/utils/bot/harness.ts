@@ -10,8 +10,8 @@ export type HarnessToolOptions = {
 
 const maxProjects = 50;
 const openSchema = z.strictObject({
-  directory: z.string().min(1).max(4096).describe("目标工程的绝对路径，取自 listProjects 的 directory"),
-  sessionFile: z.string().regex(/^[\w-]+\.jsonl$/).optional().describe("要打开的 Work 会话文件名，主人指定时才传"),
+  directory: z.string().min(1).max(4096).describe("Absolute path of the target project, from listProjects directory"),
+  sessionFile: z.string().regex(/^[\w-]+\.jsonl$/).optional().describe("Work session file name to open; pass only when the owner specifies one"),
 });
 
 function result<T extends object>(details: T) {
@@ -24,8 +24,8 @@ export function createHarnessTools(options: HarnessToolOptions): ToolDefinition[
     {
       name: harnessTools.list,
       label: "最近工程",
-      description: "列出用户最近在 Work 中打开过、当前设备可访问的工程（按最近打开排序）。只在主人要求去 Work 打开工程时使用。",
-      promptSnippet: "列出 Work 的最近工程。",
+      description: "List projects recently opened in Work that this device can access, most recent first. Use only when the owner asks to open a project in Work.",
+      promptSnippet: "List recent Work projects.",
       parameters: z.toJSONSchema(z.strictObject({}), { io: "input", target: "draft-07" }),
       async execute(_id, _params, signal) {
         const projects = [];
@@ -41,8 +41,8 @@ export function createHarnessTools(options: HarnessToolOptions): ToolDefinition[
     {
       name: harnessTools.open,
       label: "打开 Work",
-      description: "让界面切换到 Work 模式并打开目标工程，可打开指定的 Work 会话。只在主人明确要求在 Work 中打开时使用。",
-      promptSnippet: "按主人要求在 Work 中打开工程。",
+      description: "Switch the UI to Work mode and open the target project, optionally a specific Work session. Use only when the owner explicitly asks to open it in Work.",
+      promptSnippet: "Open a project in Work at the owner's request.",
       parameters: z.toJSONSchema(openSchema, { io: "input", target: "draft-07" }),
       async execute(_id, params) {
         const args = openSchema.parse(params);

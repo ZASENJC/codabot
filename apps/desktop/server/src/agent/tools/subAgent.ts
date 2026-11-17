@@ -12,31 +12,31 @@ import u from "@/utils";
 
 const parameters = z.strictObject({
   tasks: z.array(z.strictObject({
-    name: z.string().trim().min(1).max(80).describe("本次任务名称"),
-    task: z.string().trim().min(1).max(24000).describe("完整任务、必要背景、相对路径、已获授权和预期交付；不继承主对话历史"),
-    team: teamNameSchema.optional().describe("已安装团队或远端 A2A 连接名；省略则创建临时子 Agent"),
-    taskId: z.string().min(1).max(512).optional().describe("继续远端等待补充的 A2A task 时原样传回"),
-    contextId: z.string().min(1).max(512).optional().describe("继续远端 A2A 会话时原样传回"),
+    name: z.string().trim().min(1).max(80).describe("Task name"),
+    task: z.string().trim().min(1).max(24000).describe("Full task, needed context, relative paths, granted authorizations and expected deliverables; the main conversation history is not inherited"),
+    team: teamNameSchema.optional().describe("Installed team or remote A2A connection name; omit to create a temporary sub-agent"),
+    taskId: z.string().min(1).max(512).optional().describe("Pass back unchanged to continue a remote A2A task awaiting input"),
+    contextId: z.string().min(1).max(512).optional().describe("Pass back unchanged to continue a remote A2A conversation"),
   })).min(1),
 });
 
 const runTeamTaskSchema = z.strictObject({
-  name: z.string().trim().min(1).max(80).optional().describe("本次任务名称，省略时使用团队名"),
-  team: teamNameSchema.describe("已安装本地团队或远端 A2A 团队名称"),
-  task: z.string().trim().min(1).max(24000).describe("完整任务、必要背景、相对路径、已获授权和预期交付；不继承主对话历史"),
-  taskId: z.string().min(1).max(512).optional().describe("继续远端等待补充的 A2A task 时原样传回"),
-  contextId: z.string().min(1).max(512).optional().describe("继续远端 A2A 会话时原样传回"),
+  name: z.string().trim().min(1).max(80).optional().describe("Task name; defaults to the team name"),
+  team: teamNameSchema.describe("Installed local team or remote A2A team name"),
+  task: z.string().trim().min(1).max(24000).describe("Full task, needed context, relative paths, granted authorizations and expected deliverables; the main conversation history is not inherited"),
+  taskId: z.string().min(1).max(512).optional().describe("Pass back unchanged to continue a remote A2A task awaiting input"),
+  contextId: z.string().min(1).max(512).optional().describe("Pass back unchanged to continue a remote A2A conversation"),
 });
 
 const runTeamParameters = z.strictObject({
-  team: teamNameSchema.optional().describe("单个团队任务时填写已安装本地团队或远端 A2A 团队名称"),
-  task: z.string().trim().min(1).max(24000).optional().describe("单个团队任务时填写完整任务描述"),
-  name: z.string().trim().min(1).max(80).optional().describe("单个团队任务的名称，省略时使用团队名"),
-  taskId: z.string().min(1).max(512).optional().describe("单个远端 A2A 任务继续时传回的 taskId"),
-  contextId: z.string().min(1).max(512).optional().describe("单个远端 A2A 会话继续时传回的 contextId"),
-  tasks: z.array(runTeamTaskSchema).min(1).optional().describe("并行执行多个团队任务时提供；与顶层 team/task 二选一"),
-  modelId: z.string().min(1).optional().describe("本地团队使用的文本模型 ID；省略时沿用当前对话模型"),
-  thinkingLevel: z.enum(thinkingLevels).optional().describe("本地团队思考强度"),
+  team: teamNameSchema.optional().describe("For a single team task: installed local team or remote A2A team name"),
+  task: z.string().trim().min(1).max(24000).optional().describe("For a single team task: full task description"),
+  name: z.string().trim().min(1).max(80).optional().describe("Single team task name; defaults to the team name"),
+  taskId: z.string().min(1).max(512).optional().describe("taskId to pass back when continuing a single remote A2A task"),
+  contextId: z.string().min(1).max(512).optional().describe("contextId to pass back when continuing a single remote A2A conversation"),
+  tasks: z.array(runTeamTaskSchema).min(1).optional().describe("Multiple team tasks to run in parallel; use either this or top-level team/task"),
+  modelId: z.string().min(1).optional().describe("Text model ID for local teams; defaults to the current conversation model"),
+  thinkingLevel: z.enum(thinkingLevels).optional().describe("Thinking level for local teams"),
 }).refine(value => value.tasks ? !value.team && !value.task : Boolean(value.team && value.task), "请提供 team 与 task，或提供 tasks 数组");
 
 async function executeTeamTask(options: {
@@ -92,11 +92,11 @@ export async function createRunTeamTool(options: {
   return {
     name: "runTeam",
     label: "调用团队",
-    description: `调用已安装的多成员协作团队或远端 A2A 团队执行任务。可用团队：${JSON.stringify(teams.map(({ name, description, kind }) => ({ name, description, kind })))}。支持单任务（提供 team 与 task）或多任务并行（提供 tasks）。`,
-    promptSnippet: "按需使用 runTeam 调用已安装的本地协作团队或远端 A2A 团队。",
+    description: `Run a task with an installed multi-member team or a remote A2A team. Available teams: ${JSON.stringify(teams.map(({ name, description, kind }) => ({ name, description, kind })))}. Pass team and task for one task, or tasks to run several in parallel.`,
+    promptSnippet: "Use runTeam to call an installed local team or remote A2A team when needed.",
     promptGuidelines: [
-      "提供完整背景、相对路径和预期交付；并行任务不得修改同一文件或工作台。远端团队仅收到 task 文本，不能访问本机工具或未发送的文件。",
-      "核验返回状态；inputRequired 表示远端团队等待补充信息，应向用户确认后带原 taskId/contextId 继续调用。",
+      "Give full context, relative paths and expected deliverables. Parallel tasks must not modify the same file or workbench. Remote teams receive only the task text and cannot access local tools or unsent files.",
+      "Check the returned status. inputRequired means the remote team needs more input: confirm with the user, then call again with the original taskId/contextId.",
     ],
     parameters: z.toJSONSchema(runTeamParameters, { io: "input", target: "draft-07" }),
     executionMode: "sequential",
@@ -142,12 +142,12 @@ export async function createSubAgentTool({ cwd, tools, canvas, runTask, ...model
   const teams = (await listTeams()).filter(team => team.enabled && !team.loadError);
   const subAgentTool: ToolDefinition = {
     name: "subAgent", label: "子任务与团队",
-    description: `并行执行委派的独立任务。省略 team 创建可继续对话的子 Agent，继承宿主工具，包括提问、继续委派和 report 上报；指定 team 调用已安装团队或外部 A2A。宿主工具：${[...tools.map(tool => tool.name), "subAgent"].join("、")}。团队目录：${JSON.stringify(teams.map(({ name, description, kind }) => ({ name, description, kind })))}。本地团队按清单分工。任务数量、并发数、执行轮次和总时长不设固定上限，可由用户停止。`,
-    promptSnippet: "按需使用 subAgent 委派独立工作，或指定已安装 team 调用专用团队。",
+    description: `Run delegated independent tasks in parallel. Omit team to create a sub-agent that can continue the conversation and inherits the host tools, including asking questions, further delegation and report; set team to call an installed team or external A2A. Host tools: ${[...tools.map(tool => tool.name), "subAgent"].join(", ")}. Teams: ${JSON.stringify(teams.map(({ name, description, kind }) => ({ name, description, kind })))}. Local teams split work per their manifest. No fixed limit on task count, concurrency, turns or total duration; the user can stop them.`,
+    promptSnippet: "Use subAgent to delegate independent work, or set team to call an installed team.",
     promptGuidelines: [
-      "简单任务直接完成；只委派相互独立的工作，提供必要背景和真实授权。并行任务不得修改同一文件或工作台，依赖任务分次处理。",
-      "委派不扩大权限或消耗算力授权。远端团队会收到 task 文本，仅发送完成任务所需且获准分享的内容；不能访问本机工具或未发送的文件。",
-      "核验结果和 status；inputRequired 表示等待补充，应向用户确认后带原 taskId/contextId 继续该远端团队。错误、取消、达到限制均不等于完成，不自动重试可能已经产生副作用的任务。",
+      "Do simple tasks yourself. Delegate only independent work, with the needed context and the actual authorizations granted. Parallel tasks must not modify the same file or workbench; run dependent tasks in separate calls.",
+      "Delegation never widens permissions or compute-spending authorization. Remote teams receive the task text: send only what the task needs and what may be shared. They cannot access local tools or unsent files.",
+      "Check results and status. inputRequired means more input is needed: confirm with the user, then continue that remote team with the original taskId/contextId. Errors, cancellation and hitting limits do not mean done; never auto-retry a task that may already have had side effects.",
     ],
     parameters: z.toJSONSchema(parameters, { io: "input", target: "draft-07" }),
     executionMode: "sequential",

@@ -30,56 +30,56 @@ const skillFileLeafPattern = /^[a-z][a-zA-Z0-9]{0,63}\.(?:md|txt|json|csv)$/;
 
 export const pluginBuilderRequestSchema = z.strictObject({
   action: z.enum(["inspect", "build", "install"]).describe(
-    "inspect 查看当前工作区已有插件与本机已安装工具/技能；build 按 Coda 插件规范生成源码目录、严格校验清单与 7 章节文档并打包产物（可同时 install）；install 将工作区已构建的产物安装启用到本机 Coda",
+    "inspect: list plugins in the current workspace and tools/skills installed locally. build: generate the source directory per the Coda plugin spec, strictly validate the manifest and 7-chapter readme, and package the artifact (optionally install). install: install and enable a built workspace artifact in local Coda.",
   ),
   kind: pluginBuilderKindSchema.optional().describe(
-    "插件类型：tool 为可执行能力工具插件（.tool.js），skill 为多步编排与领域规范技能包（SKILL.md + .skill.zip）；build 与 install 必填",
+    "Plugin type: tool = executable capability (.tool.js); skill = multi-step workflow and domain rules (SKILL.md + .skill.zip). Required for build and install.",
   ),
   name: z.string().trim().min(1).max(pluginLimits.name).regex(pluginNamePattern, "插件 name 必须使用小驼峰命名（如 weatherLookup、dailyReportFlow）").optional().describe(
-    "小驼峰插件标识：build 与 install 必填，inspect 可选传入以读取工作区已有同名插件源码；tool 最长 96 字符，skill 最长 64 字符",
+    "camelCase plugin id. Required for build and install; optional for inspect to read an existing workspace plugin's source. Max 96 chars for tool, 64 for skill.",
   ),
   displayName: z.string().trim().min(1).max(pluginLimits.displayName).optional().describe(
-    "插件显示名称（build 必填，1–100 字符，如“汇率换算”“周报整理工作流”）",
+    "Display name, 1–100 chars, e.g. '汇率换算', '周报整理工作流'. Required for build.",
   ),
   description: z.string().trim().min(1).max(pluginLimits.description).optional().describe(
-    "功能简介（build 必填；tool 最长 4000 字符，skill 最长 1024 字符且写明触发场景与不触发边界）",
+    "Description. Required for build; max 4000 chars for tool, 1024 for skill (must state when to trigger and when not to).",
   ),
   version: z.string().trim().min(1).max(pluginLimits.version).optional().describe(
-    "严格 SemVer 2.0.0 版本号（默认 0.1.0）；更新已安装的同名插件时必须高于当前已安装版本（如 0.1.1）",
+    "Strict SemVer 2.0.0 version (default 0.1.0); must exceed the installed version when updating, e.g. 0.1.1.",
   ),
-  author: z.string().trim().max(pluginLimits.author).optional().describe("作者名称，可选，最长 100 字符"),
-  repository: z.string().trim().max(pluginLimits.url).optional().describe("代码仓库地址，可选，必须是不含账号密码的 https:// 地址"),
-  license: z.string().trim().min(1).max(pluginLimits.license).optional().describe("许可证标识，默认 MIT"),
+  author: z.string().trim().max(pluginLimits.author).optional().describe("Author name, optional, max 100 chars."),
+  repository: z.string().trim().max(pluginLimits.url).optional().describe("Repository URL, optional; https:// without credentials."),
+  license: z.string().trim().min(1).max(pluginLimits.license).optional().describe("License identifier. Default MIT."),
   code: z.string().min(1).max(200_000).optional().describe(
-    "kind=tool 且 action=build 时必填：src/index.ts 的完整 TypeScript 源码，默认导出 ToolPlugin（实现 validateConfig 与 createTools）",
+    "Required for kind=tool with action=build: full TypeScript source of src/index.ts, default-exporting a ToolPlugin (validateConfig and createTools).",
   ),
   files: z.record(z.string().min(1).max(256), z.string().max(200_000)).optional().describe(
-    "kind=tool 可选：src/ 目录下的附加模块文件映射（键如 src/parser.ts，路径段与文件名必须使用小驼峰）",
+    "kind=tool only: extra module files under src/ (keys like src/parser.ts; path segments and file names must be camelCase).",
   ),
-  prompt: z.string().max(20_000).optional().describe("kind=tool 可选：嵌入工具包清单的静态使用规则提示词"),
+  prompt: z.string().max(20_000).optional().describe("kind=tool only: static usage-rule prompt embedded in the tool manifest."),
   configRules: z.array(z.record(z.string(), z.json())).max(100).optional().describe(
-    "kind=tool 可选：form-create 纯 JSON 配置规则数组；敏感字段（apiKey/token/secret/password/cookie）必须设置 sensitive: true 或 props.type = 'password'",
+    "kind=tool only: form-create config rules as plain JSON. Sensitive fields (apiKey/token/secret/password/cookie) must set sensitive: true or props.type = 'password'.",
   ),
   readme: z.string().max(pluginLimits.readme).optional().describe(
-    "kind=tool 可选：完整 7 章节 readme.md（含 清单与标识、功能职责、接口与能力、配置规则、运行环境与边界、构建与开发、仓库与许可）；省略时按插件定义自动生成合规文档",
+    "kind=tool only: full readme.md with the 7 chapters 清单与标识, 功能职责, 接口与能力, 配置规则, 运行环境与边界, 构建与开发, 仓库与许可 (headings verbatim). Omit to auto-generate a compliant readme.",
   ),
   instructions: z.string().min(1).max(pluginLimits.readme).optional().describe(
-    "kind=skill 且 action=build 时必填：SKILL.md 的多步流程与领域规范正文（直接传 Markdown 正文即可，工具会自动生成合规 YAML frontmatter）",
+    "Required for kind=skill with action=build: SKILL.md body with the workflow and domain rules, as Markdown; YAML frontmatter is generated automatically.",
   ),
   references: z.record(z.string().min(1).max(256), z.string().max(200_000)).optional().describe(
-    "kind=skill 可选：references/ 目录下的附加参考资料映射（键如 references/checklist.md，路径段与文件名必须使用小驼峰）",
+    "kind=skill only: extra reference files under references/ (keys like references/checklist.md; path segments and file names must be camelCase).",
   ),
   install: z.boolean().optional().describe(
-    "action=build 时是否同时安装并启用到本机 Coda（默认 false；主人希望做好即可用时传 true）",
+    "For action=build: also install and enable in local Coda. Default false; set true when the owner wants it ready to use.",
   ),
   skillScope: pluginBuilderSkillScopeSchema.optional().describe(
-    "kind=skill 安装范围：global 安装到本机全局技能（默认，Coda、Work 与 MCP 共用），workspace 仅写入当前工作区 skill/ 目录",
+    "Install scope for kind=skill: global (default; local global skills shared by Coda, Work and MCP) or workspace (current workspace skill/ only).",
   ),
   force: z.boolean().optional().describe(
-    "安装时是否强制覆盖同版本、更高版本或存在本地修改的同名插件（默认 false，仅在主人明确要求覆盖时传 true）",
+    "Force-overwrite a same-name plugin with the same or higher version or local edits. Default false; true only when the owner explicitly asks to overwrite.",
   ),
   config: z.record(z.string(), z.json()).optional().describe(
-    "kind=tool 安装时可选：一并校验并保存的初始工具配置对象（禁止传入 [REDACTED] 占位符）",
+    "kind=tool install only: initial tool config to validate and save. Never pass [REDACTED] placeholders.",
   ),
 });
 
