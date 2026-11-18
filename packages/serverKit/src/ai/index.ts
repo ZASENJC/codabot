@@ -64,7 +64,7 @@ export const openAiCompat: Parameters<typeof convertMessages>[2] = {
   zaiToolStream: false,
   supportsThinkingTokenBudget: false,
   thinkingTokenBudgetField: undefined,
-  supportsStrictMode: true,
+  supportsStrictMode: false,
   supportsOpenAIGrammarTools: false,
   cacheControlFormat: undefined,
   sendSessionAffinityHeaders: false,
@@ -78,7 +78,7 @@ export const openAiResponsesCompat: OpenAIResponsesCompat = {
   supportsMidConvoSystemMessages: false,
   sessionAffinityFormat: "openai",
   supportsLongCacheRetention: false,
-  supportsStrictMode: true,
+  supportsStrictMode: false,
   supportsOpenAIGrammarTools: false,
   supportsAdditionalTools: false,
   supportsToolSearch: false,
@@ -175,17 +175,19 @@ export function resolveOpenAiProtocolOrder(input: {
     (item): item is OpenAiWireProtocol => item === "openai-completions" || item === "openai-responses",
   );
   const preferred = input.preferredProtocol ?? preferredOpenAiProtocol(input.modelId);
-  const basePrimary: OpenAiWireProtocol = declared?.length === 1
-    ? declared[0]!
-    : declared?.length
-      ? (declared.includes(preferred) ? preferred : declared[0]!)
-      : preferred;
-  const baseSecondary: OpenAiWireProtocol = basePrimary === "openai-responses" ? "openai-completions" : "openai-responses";
+  const declaredPrimary = declared?.length
+    ? (declared.includes(preferred) ? preferred : declared[0]!)
+    : undefined;
+  const basePrimary: OpenAiWireProtocol = declaredPrimary ?? preferred;
+  const baseCandidates: OpenAiWireProtocol[] = declared?.length
+    ? [basePrimary, ...declared.filter(item => item !== basePrimary)]
+    : [basePrimary, basePrimary === "openai-responses" ? "openai-completions" : "openai-responses"];
   const cached = input.scopeKey && input.modelId ? readProtocolProbe(`${input.scopeKey}\0${input.modelId}`) : undefined;
-  if (cached?.unsupported.has(basePrimary) && !cached.unsupported.has(baseSecondary)) {
-    return [baseSecondary, basePrimary];
+  if (cached?.unsupported.has(basePrimary)) {
+    const fallback = baseCandidates.slice(1).find(item => !cached.unsupported.has(item));
+    if (fallback) return [fallback, ...baseCandidates.filter(item => item !== fallback)];
   }
-  return [basePrimary, baseSecondary];
+  return baseCandidates;
 }
 export const aiReferenceSchema = z.discriminatedUnion("dataType", [
   z.object({ dataType: z.literal("STRING"), value: z.string().max(1000000) }),
@@ -633,6 +635,8 @@ export function streamResponsesAi(
   return openAIResponsesApi().streamSimple(model, normalizeContext(context), {
     apiKey: provider.apiKey || keylessApiKey,
     ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
+    // 会话 ID 交给 SDK 生成 prompt_cache_key：上游据此固定缓存路由，部分上游也以它作为必需的会话跟踪。
+    ...(options.sessionId ? { sessionId: options.sessionId } : {}),
     signal,
     fetch: files.fetch,
     maxRetries: 0,
