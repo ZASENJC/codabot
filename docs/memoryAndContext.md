@@ -24,10 +24,10 @@
 
 - **系统提示词稳定**：Work 用 `agent/runtime/prompt.ts` 的英文提示词（合并原 pi 规则与 Coda 规则），bot 用 `packages/bot` 的 `buildBotSystemPrompt()`；两者都不含工具列表、日期、工作目录等可变内容，会话内保持不变。`agent/runtime/codaExtension.ts` 作为 pi 内联扩展，在 `before_agent_start` 返回整段提示词，替换 pi 自己拼装的提示词（不再发送 pi 的身份句、`<cwd>`、`<skills>`、`<project_context>` 等区块）。主人保存过的自定义提示词沿用，旧模板的 `{{tools}}`、`{{environment}}` 等占位符只替换成固定说明。
 - **工具规则进工具定义**：各工具的 `promptGuidelines` 由 `withToolRules()` 写进工具描述末尾的 `Rules:`，插件清单的 `prompt` 只挂在该插件的第一个工具上；系统提示词不再重复列出工具。
-- **会话信息放进消息**：工作目录、工作区 `AGENTS.md`、全局 `AGENTS.md`、全局长期记忆、技能目录（没有 `skillOperator` 时），以及 bot 的工作区绑定、插件绑定、群成员与群协作说明、置顶记忆、QQ 群记忆（`buildBotRuntimeContext()`），拼成一条 `<system-reminder>` 快照，以不显示的自定义消息（`codaRuntimeContext`）存进会话。只在内容与上下文里最近一条快照不同时追加新快照，并注明替代旧版；快照被压缩掉后下一轮重新注入。非主人与受限设备回合不带主人的指令文件与记忆，规则与原来一致。
+- **会话信息放进消息**：工作目录、工作区 `AGENTS.md`、全局 `AGENTS.md`、全局长期记忆、技能目录（没有 `skillOperator` 时），以及 bot 的工作区绑定、插件绑定、群成员与群协作说明、置顶记忆、QQ 群记忆（`buildBotRuntimeContext()`），拼成一条 `<system-reminder>` 快照，以不显示的自定义消息（`codaRuntimeContext`）存进会话。只在内容与上下文里最近一条快照不同时追加新快照，并注明替代旧版；快照被压缩掉后重新注入；同轮工具改变工作区、群成员或插件绑定后，下一次模型请求即投影最新快照。非主人与受限设备回合不带主人的指令文件与记忆，规则与原来一致。
 - **按需取时间**：日期、时区与平台不再写进提示词，由 `runtimeInfo` 工具按需返回。
 - **请求头**：`@coda/server-kit/ai` 的模型请求统一带 `User-Agent: coda (+https://codabot.app)`（Anthropic OAuth 令牌 `sk-ant-oat` 例外，上游强制校验 claude-cli 标识），同一会话带 `x-coda-session-id`，压缩请求带 `x-coda-compact: 1`。网关转发上游时带 `User-Agent: coda-gateway (+https://codabot.app)`。
-- **压缩提示词**：第 2 层压缩经 `session_before_compact` 改用 Coda 的英文压缩提示词（检查点格式参照 DSH）；Coda 的生成失败时 pi 回退到它自己的默认压缩，不丢上下文。
+- **压缩提示词**：第 2 层压缩经 `session_before_compact` 改用 Coda 的英文压缩提示词（检查点格式参照 DSH）；摘要生成失败、截断或为空时显式取消压缩，保留原历史；压缩只发送剔除主人会话快照的内容。
 
 ## 记忆分层与作用域
 
