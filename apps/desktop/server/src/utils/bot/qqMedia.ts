@@ -3,7 +3,7 @@ import { extname, join, posix, resolve } from "node:path";
 import { lstat, mkdir, readdir, realpath, rmdir, stat, unlink, writeAtomic } from "@coda/file";
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { botStickerDirectory, botStoreId, botTmpDirectory, isBotStoreId } from "@coda/bot";
-import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
+import { runDesktopHelperAi } from "@/utils/desktop/helperAi";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
 // tmp 缓存文件保留时长：24 小时滚动清理。
@@ -222,9 +222,9 @@ export async function confirmGroupImageIsSticker(
       ...(hint?.subType !== undefined ? [`subType: ${hint.subType}`] : []),
     ].join("，");
 
-    const message = await streamDesktopAi(
+    const message = await runDesktopHelperAi(
       home,
-      desktopAiModel({ modelId, label: modelId, contextWindow: 0, maxOutputTokens: 0 }),
+      modelId,
       {
         systemPrompt: stickerClassifierSystemPrompt,
         messages: [
@@ -239,7 +239,7 @@ export async function confirmGroupImageIsSticker(
         ],
       },
       { signal: limitSignal, maxTokens: 120 },
-    ).result();
+    );
 
     if (message.stopReason === "error" || message.stopReason === "aborted") return false;
     const output = message.content
