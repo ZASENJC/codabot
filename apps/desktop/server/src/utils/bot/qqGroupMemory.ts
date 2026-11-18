@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, readFile, readdir, writeAtomic } from "@coda/file";
 import { buildQqGroupMemoryExtraction, parseMemoryExtraction, stripThinkingChain, type MemoryCandidate } from "@coda/bot";
-import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
+import { runDesktopHelperAi } from "@/utils/desktop/helperAi";
 import { isMemoryEnabled } from "@/utils/personalization";
 
 const qqMemoriesDirName = "qqMemories";
@@ -124,15 +124,15 @@ export async function extractQqGroupMemory(
 
     const { systemPrompt, prompt } = buildQqGroupMemoryExtraction(summaryText, label, existing);
 
-    const message = await streamDesktopAi(
+    const message = await runDesktopHelperAi(
       home,
-      desktopAiModel({ modelId, label: modelId, contextWindow: 0, maxOutputTokens: 0 }),
+      modelId,
       {
         systemPrompt,
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       },
       { signal: AbortSignal.timeout(extractTimeoutMs), maxTokens: 1200 },
-    ).result();
+    );
 
     if (message.stopReason === "error" || message.stopReason === "aborted") return;
     if (!isMemoryEnabled()) return;
