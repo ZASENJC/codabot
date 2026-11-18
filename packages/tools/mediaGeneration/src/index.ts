@@ -47,7 +47,7 @@ const plugin: ToolPlugin = {
     }] : [];
     const musicTools: ToolDefinition[] = permissions.allowAudio && media.music ? [
       {
-        name: "generateMusic", label: "生成音乐", description: "Submit a music generation task. Call listMediaModels first and fill input according to the model's music capabilities; requestId is a UUID that must stay the same in later queries.", parameters: z.toJSONSchema(musicGenerateSchema, { io: "input", target: "draft-07" }),
+        name: "generateMusic", label: "生成音乐", description: "Submit a music generation task. Call listMediaModels first and fill input according to the model's music capabilities: op must be one of its operations, and only fields in its supportedParams are allowed. For op \"generate\", mode is required: \"simple\" takes prompt (plus instrumental, vocalGender, duration); \"custom\" takes title plus style or lyrics, needs lyrics unless instrumental is true, and must not include prompt. requestId is a UUID that must stay the same in later queries.", parameters: z.toJSONSchema(musicGenerateSchema, { io: "input", target: "draft-07" }),
         async execute(_id, params, signal) {
           const args = musicGenerateSchema.parse(params);
           const model = (await media.listModels()).find(item => item.modelId === args.input.modelId && item.music);
@@ -97,6 +97,11 @@ const plugin: ToolPlugin = {
         try { result = await media[operation.name](request, signal, requestId); }
         catch (error) {
           if (!requestId || signal?.aborted) throw error;
+          // 提交前被拒（如参数不符合模型能力）时任务未创建，原标识已记为失败，改参数后须换新标识重新提交。
+          const evidence = (error as { data?: { requestId?: unknown; taskNotCreated?: unknown } } | undefined)?.data;
+          if (evidence?.taskNotCreated === true && evidence.requestId === requestId) {
+            throw new Error(`${error instanceof Error ? error.message : "媒体请求未完成"}；任务未创建。按模型能力调整参数后，用新的 requestId 重新提交。`, { cause: error });
+          }
           throw new Error(`${error instanceof Error ? error.message : "媒体请求未完成"}；原请求标识：${requestId}，请使用同一标识查询，不要重复提交。`, { cause: error });
         }
         const text = result.map(asset => {
