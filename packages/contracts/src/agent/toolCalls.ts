@@ -33,6 +33,8 @@ export interface QuestionRequest {
   permission?: boolean;
   // 宿主发起的模型选择（如 Coda 生成媒体前），页面显示为模型选择卡，options 为模型名称，第一项是 Agent 原本选的；插件提问不设置。
   modelChoice?: boolean;
+  // 模型选择卡上各模型可调的生成参数：键为 options 中的模型名称，defaultValue 已换成该模型支持的值；回答经 values 回传。
+  modelParams?: Record<string, QuestionField[]>;
   // 宿主发起的目标 Coda 选择（如 messageBot 名称未匹配或重名时），页面显示为带头像的 Coda 选择卡；插件提问不设置。
   botChoice?: BotChoiceOption[];
 }

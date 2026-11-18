@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { QuestionAnswer, QuestionContext, QuestionRequest } from "@coda/tools-scaffold/runtime";
+import type { QuestionAnswer, QuestionContext, QuestionField, QuestionRequest } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
@@ -69,21 +69,16 @@ export function answerQuestion(cwd: string, callId: string, response: { answer?:
   }
   const fields = pending.request.fields;
   let result: QuestionAnswer;
-  if (fields?.length) {
-    const shape = Object.fromEntries(fields.map(field => {
-      let schema: z.ZodType = z.string().trim().max(8000);
-      if (field.type === "inputNumber") schema = z.number();
-      else if (field.type === "switch") schema = z.boolean();
-      else if (["radio", "select"].includes(field.type)) schema = z.enum(field.options!);
-      else if (field.type === "checkbox") schema = z.array(z.enum(field.options!)).max(field.options!.length)
-        .refine(value => new Set(value).size === value.length, "选项不能重复");
-      if (field.required) schema = schema.refine(value => value !== "" && (!Array.isArray(value) || value.length > 0), `${field.title}不能为空`);
-      else schema = z.preprocess(value => value === "" || value === null ? undefined : value, schema.optional());
-      return [field.field, schema];
-    }));
-    const parsed = z.strictObject(shape).safeParse(response.values);
-    if (!parsed.success) throw Object.assign(new Error("请按要求填写表单"), { status: 400 });
-    const values = parsed.data as NonNullable<QuestionAnswer["values"]>;
+  const modelParams = pending.request.modelChoice ? pending.request.modelParams : undefined;
+  if (modelParams) {
+    // 模型选择卡：answer 是所选模型名称，values 只能是该模型的参数选项。
+    const parsed = z.enum(pending.request.options as [string, ...string[]]).safeParse(response.answer);
+    if (!parsed.success) throw Object.assign(new Error("请选择模型"), { status: 400 });
+    const params = modelParams[parsed.data] ?? [];
+    const values = params.length ? parseFieldValues(params, response.values ?? {}) : {};
+    result = { answer: parsed.data, ...(Object.keys(values).length ? { values } : {}) };
+  } else if (fields?.length) {
+    const values = parseFieldValues(fields, response.values);
     const answer = fields.filter(field => values[field.field] !== undefined).map(field => {
       const value = values[field.field];
       return `${field.title}：${Array.isArray(value) ? value.join("、") : typeof value === "boolean" ? value ? "是" : "否" : value}`;
@@ -96,4 +91,22 @@ export function answerQuestion(cwd: string, callId: string, response: { answer?:
   }
   pending.finish(result);
   return result;
+}
+
+// 按提问字段校验表单值：选择类只接受声明的选项，多余字段一律拒绝。
+function parseFieldValues(fields: QuestionField[], input: unknown) {
+  const shape = Object.fromEntries(fields.map(field => {
+    let schema: z.ZodType = z.string().trim().max(8000);
+    if (field.type === "inputNumber") schema = z.number();
+    else if (field.type === "switch") schema = z.boolean();
+    else if (["radio", "select"].includes(field.type)) schema = z.enum(field.options!);
+    else if (field.type === "checkbox") schema = z.array(z.enum(field.options!)).max(field.options!.length)
+      .refine(value => new Set(value).size === value.length, "选项不能重复");
+    if (field.required) schema = schema.refine(value => value !== "" && (!Array.isArray(value) || value.length > 0), `${field.title}不能为空`);
+    else schema = z.preprocess(value => value === "" || value === null ? undefined : value, schema.optional());
+    return [field.field, schema];
+  }));
+  const parsed = z.strictObject(shape).safeParse(input);
+  if (!parsed.success) throw Object.assign(new Error("请按要求填写表单"), { status: 400 });
+  return parsed.data as NonNullable<QuestionAnswer["values"]>;
 }

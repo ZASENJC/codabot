@@ -17,6 +17,13 @@
         @visibleChange="onSelectVisibleChange">
         <el-option v-for="option in options" :key="option" :label="option" :value="option" />
       </el-select>
+      <!-- 所选模型目录声明的生成参数；换模型时换成新模型的选项与默认值。 -->
+      <div v-for="field in paramFields" :key="`${selected}:${field.field}`" class="paramItem">
+        <span class="paramTitle">{{ field.title }}</span>
+        <el-select v-model="paramValues[field.field]" class="paramSelect" popperClass="modelChoicePopper" :disabled="submitting" :aria-label="field.title">
+          <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
+        </el-select>
+      </div>
       <el-button type="primary" :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">生成</el-button>
       <el-button text :loading="cancelling" :disabled="submitting" @click="answer(true)">取消</el-button>
     </div>
@@ -46,6 +53,12 @@ const choiceSelect = ref<InstanceType<typeof ElSelect>>();
 const options = computed(() => tool.question?.options ?? []);
 const selected = ref(options.value[0] ?? "");
 const submitting = ref(false);
+// 当前所选模型的参数字段与取值；换模型时重置为该模型的默认值（宿主已按 Coda 原参数换成新模型支持的值）。
+const paramFields = computed(() => tool.question?.modelParams?.[selected.value] ?? []);
+const paramValues = ref<Record<string, string>>({});
+watch(paramFields, fields => {
+  paramValues.value = Object.fromEntries(fields.map(field => [field.field, String(field.defaultValue ?? field.options?.[0] ?? "")]));
+}, { immediate: true });
 const cancelling = ref(false);
 let popperFrame = 0;
 let stopPopperTrack: (() => void) | undefined;
@@ -84,6 +97,8 @@ function onSelectVisibleChange(visible: boolean) {
 onBeforeUnmount(() => stopPopperTrack?.());
 // decided：选中的模型名称；空字符串表示主人取消了。
 const decided = ref<string>();
+// 选定时不是“默认”的参数，显示在状态里。
+const decidedParams = ref("");
 const waiting = computed(() => tool.status === "running" && decided.value === undefined);
 watch(waiting, value => { if (!value) onSelectVisibleChange(false); });
 const details = computed(() => {
@@ -97,7 +112,8 @@ const stateText = computed(() => {
   if (decided.value === "") return "已取消";
   // 重新打开对话时不知道当时选了哪个，只显示结果。
   if (decided.value === undefined) return tool.status === "success" ? "已生成" : "未生成";
-  const picked = `已选「${decided.value}」`;
+  const params = decidedParams.value ? ` · ${decidedParams.value}` : "";
+  const picked = `已选「${decided.value}」${params}`;
   return { running: `${picked}，正在生成…`, error: `${picked}，生成失败`, success: picked }[tool.status];
 });
 
@@ -109,8 +125,9 @@ async function answer(cancel: boolean) {
   try {
     await botRequest("post", "/api/agent/answer", cancel
       ? { directory: scope.directory(), callId, skipped: true }
-      : { directory: scope.directory(), callId, answer: selected.value });
+      : { directory: scope.directory(), callId, answer: selected.value, ...(paramFields.value.length ? { values: { ...paramValues.value } } : {}) });
     decided.value = cancel ? "" : selected.value;
+    decidedParams.value = cancel ? "" : Object.values(paramValues.value).filter(value => value && value !== "默认").join(" · ");
     // 选好后生成还要一阵，此时不再算等主人答卡，主人可以追加消息。
     if (tool.question?.callId === callId) tool.question.answered = true;
   } catch (error) {
@@ -194,6 +211,22 @@ async function answer(cancel: boolean) {
     }
 
     .el-button { margin: 0; }
+
+    .paramItem {
+      display: inline-flex;
+      flex: 0 1 auto;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+
+      .paramTitle {
+        flex-shrink: 0;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
+      }
+
+      .paramSelect { width: 140px; }
+    }
   }
 
   .choiceState {
