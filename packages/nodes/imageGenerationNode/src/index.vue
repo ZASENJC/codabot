@@ -23,7 +23,7 @@
     <template #topRightActions>
       <el-button :icon="IconPencil" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="标记" aria-label="标记" @click.stop="startEditor('mark')" />
     </template>
-    <div v-loading="generating || uploading" class="imageContent nopan" :aria-busy="generating || uploading">
+    <div v-loading="generating || uploading" class="imageContent nopan" :class="{ fitted: typeof node.style === 'object' && Boolean(node.style?.height) }" :aria-busy="generating || uploading">
       <imageEditor
         v-if="previewUrl"
         ref="editor"
@@ -522,10 +522,22 @@ nodeTools.register({
   position: relative;
   flex: 1;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   min-height: calc(144px * var(--nodeCardScale, 1));
   overflow: hidden;
   border-radius: var(--el-border-radius-base);
+
+  // 手动调整过尺寸的卡片：预览铺满卡片内的可用区域并按比例完整显示，空态图标随卡片大小缩放。
+  &.fitted {
+    container-type: size;
+    place-items: stretch;
+
+    :deep(.imageEditor), .inpaintGuide { width: 100%; height: 100%; }
+    :deep(.imageEditor img), .inpaintGuide img { width: 100%; height: 100%; max-height: none; }
+    .imageEmpty { min-height: 0; }
+    .imageEmpty svg { width: clamp(var(--uiSpace32), 30cqmin, 96px); height: auto; }
+  }
 
   .inpaintGuide {
     position: relative;

@@ -178,6 +178,9 @@ html:root {
   --uiDurationSpring: 560ms;
   --uiEaseSpring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --uiEaseOutExpo: cubic-bezier(0.16, 1, 0.3, 1);
+  // Coda 分组展开/收起：两个方向同一时长，收起用对称缓入缓出，不回弹。
+  --uiDurationFold: 400ms;
+  --uiEaseInOut: cubic-bezier(0.65, 0, 0.35, 1);
 
   /* 15. Element Plus 变量映射 */
   --el-font-family: var(--uiFontSans);
@@ -414,6 +417,7 @@ html.dark {
     --uiDurationBase: 0ms;
     --uiDurationSlow: 0ms;
     --uiDurationSpring: 0ms;
+    --uiDurationFold: 0ms;
   }
 }
 
@@ -465,6 +469,13 @@ html {
       top: max(40px, calc(var(--windowInsetTop) + 16px));
     }
   }
+}
+
+// 所有拖动区域按下即移动窗口：固定箭头光标且不开始文本选择，避免拖动时变成输入符。
+.electrobun-webkit-app-region-drag {
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 // 拖动带只在页面背景之上、各页顶部控件与对话框之下，不承载任何内容。
