@@ -70,9 +70,8 @@ export function createReplyStream(reply: AgentMessage) {
     if (event.type === "question") {
       const part = parts.find(part => part.type === "tool" && part.tool.id === event.toolCallId);
       if (part?.type !== "tool") throw new Error("提问缺少对应的工具调用");
-      part.tool.question = {
-        callId: event.callId, title: event.title, question: event.question, options: event.options, multiple: event.multiple, defaultValue: event.defaultValue, fields: event.fields, permission: event.permission, modelChoice: event.modelChoice, modelParams: event.modelParams, botChoice: event.botChoice, toolArgs: event.toolArgs,
-      };
+      const { type, toolCallId, ...question } = event;
+      part.tool.question = question;
       return;
     }
     if (event.type === "tool") {

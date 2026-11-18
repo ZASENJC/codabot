@@ -210,7 +210,7 @@ export async function run(
     send = event => {
       if (event.type === "tool") {
         const tool = { ...liveTools.get(event.tool.id), ...event.tool };
-        if (tool.status !== "running") delete tool.question;
+        if (tool.status !== "running" && !tool.question?.permission) delete tool.question;
         liveTools.set(tool.id, tool);
       }
       publish(event);

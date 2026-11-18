@@ -1,5 +1,6 @@
 <template>
-  <component v-if="renderer" :is="renderer" :key="tool.question?.callId ?? tool.id" :tool="tool" :todoPlan="todoPlan" :messageStreaming="messageStreaming" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
+  <permissionCard v-if="tool.question?.permission" :key="tool.question.callId" :tool="tool" />
+  <component v-if="renderer" :is="renderer" :key="resultTool.question?.callId ?? tool.id" :tool="resultTool" :todoPlan="todoPlan" :messageStreaming="messageStreaming" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
   <el-text v-if="rendererError" type="danger">工具界面加载失败，请停止后重试：{{ rendererError }}</el-text>
   <div v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)" class="messageReasoning toolCall">
     <button
@@ -58,22 +59,22 @@ const rendererError = ref("");
 const hasValidTodoPlan = computed(() =>
   tool.name === botTools.plan && Boolean(todoPlan ?? readToolTodoPlan(tool)),
 );
-watch(() => [tool.name, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped), hasValidTodoPlan.value] as const, async ([name], _previous, onCleanup) => {
+const waitingPermission = computed(() => Boolean(tool.question?.permission && !tool.question.answered && tool.status === "running"));
+const resultTool = computed(() => tool.question?.permission ? { ...tool, question: undefined } : tool);
+watch(() => [tool.name, waitingPermission.value, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped), hasValidTodoPlan.value] as const, async ([name], _previous, onCleanup) => {
   let active = true;
   onCleanup(() => { active = false; });
   renderer.value = undefined;
   rendererError.value = "";
-  if (name === "subAgent") return;
+  if (name === "subAgent" || waitingPermission.value) return;
   if (name === "codaNotice") { renderer.value = botToolLine; return; }
-  // 自动审查拦下的操作先显示授权卡，由主人允许或拒绝。
-  if (tool.question?.permission) { renderer.value = permissionCard; return; }
   // Coda 生成媒体前先显示模型选择卡，由主人选用哪个模型。
   if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
   // messageBot 名称未匹配或重名时显示目标 Coda 选择卡；主人选定发送后切回协作状态行或成员消息，取消则留在卡片展示状态文字。
   if (tool.question?.botChoice && (!tool.question.answered || tool.question.skipped)) { renderer.value = botChoiceCard; return; }
   // 超长/难任务的 TODO 规划卡片（桌面与移动端均内嵌展示）。
   if (scope.kind === "bot" && hasValidTodoPlan.value) { renderer.value = botTodoCard; return; }
-  const hasPluginQuestion = Boolean(tool.question && !tool.question.botChoice);
+  const hasPluginQuestion = Boolean(resultTool.value.question && !resultTool.value.question.botChoice);
   if (isMobile) { renderer.value = hasPluginQuestion ? questionCard : botToolLine; return; }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
   if (botLineTools.has(name) || (scope.kind === "bot" && hostLineTools.has(name))) { renderer.value = botToolLine; return; }
@@ -83,7 +84,7 @@ watch(() => [tool.name, tool.question?.callId, Boolean(tool.question?.botChoice 
     const component = await loadToolComponent(name);
     if (active) {
       renderer.value = component ?? (scope.kind === "bot" ? botToolLine : undefined);
-      if (!component && tool.status === "running" && tool.question?.callId) rendererError.value = "该工具未提供可用的交互组件";
+      if (!component && tool.status === "running" && resultTool.value.question?.callId) rendererError.value = "该工具未提供可用的交互组件";
     }
   } catch (error) {
     if (active) rendererError.value = error instanceof Error ? error.message : String(error);

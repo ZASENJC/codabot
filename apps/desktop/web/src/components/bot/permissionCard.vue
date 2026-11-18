@@ -10,7 +10,7 @@
     </details>
     <div v-if="waiting" class="permissionActions">
       <el-button
-        v-for="choice in choices"
+        v-for="choice in tool.question?.options"
         :key="choice"
         :type="choice === permissionChoices.allow ? 'primary' : undefined"
         size="small"
@@ -37,12 +37,8 @@ import { botRequest, errorMessage } from "./botState";
 const { tool } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
 const scope = useAgentScope();
-type Choice = (typeof permissionChoices)[keyof typeof permissionChoices];
-// “本轮都允许”：这次回复里同一工具的同类操作不再弹卡。
-const choices = Object.values(permissionChoices);
-const submitting = ref<Choice>();
-const decided = ref<Choice>();
-const waiting = computed(() => tool.status === "running" && !decided.value);
+const submitting = ref<string>();
+const waiting = computed(() => tool.status === "running" && !tool.question?.answered);
 const details = computed(() => {
   const args = tool.question?.toolArgs ?? tool.args;
   if (args === undefined) return "";
@@ -50,21 +46,22 @@ const details = computed(() => {
   catch { return String(args); }
 });
 const stateText = computed(() => {
-  if (tool.status === "interrupted") return "已停止";
-  if (decided.value === permissionChoices.deny || (tool.status === "error" && !decided.value)) return "未授权";
-  const granted = decided.value === permissionChoices.allowTurn ? "本轮都允许" : "已允许";
+  const answer = tool.question?.permissionAnswer;
+  if (answer === null || tool.status === "interrupted") return "已停止";
+  if (answer === permissionChoices.deny) return "已拒绝";
+  if (!answer) return "授权等待已结束";
+  const granted = answer === permissionChoices.allowTurn ? "本轮都允许" : "已允许";
   return { running: `${granted}，正在执行…`, error: `${granted}，执行失败`, success: granted }[tool.status];
 });
 
-async function answer(choice: Choice) {
+async function answer(choice: string) {
   const callId = tool.question?.callId;
   if (!callId || submitting.value || !waiting.value) return;
   submitting.value = choice;
   try {
     await botRequest("post", "/api/agent/answer", { directory: scope.directory(), callId, answer: choice });
-    decided.value = choice;
     // 授权后工具可能还要执行一阵，此时不再算等主人答卡，主人可以追加消息。
-    if (tool.question?.callId === callId) tool.question.answered = true;
+    if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: choice });
   } catch (error) {
     ElMessage.error(errorMessage(error, "提交授权失败，请重试"));
   } finally {

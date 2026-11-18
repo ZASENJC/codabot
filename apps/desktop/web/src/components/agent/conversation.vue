@@ -194,6 +194,7 @@ function samePart(left: AgentMessagePart, right: AgentMessagePart) {
     && left.tool.result === right.tool.result
     && JSON.stringify(left.tool.args) === JSON.stringify(right.tool.args)
     && left.tool.question?.callId === right.tool.question?.callId
+    && left.tool.question?.permissionAnswer === right.tool.question?.permissionAnswer
     && left.tool.question?.answered === right.tool.question?.answered
     && left.tool.question?.skipped === right.tool.question?.skipped;
 }
