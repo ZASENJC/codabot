@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { posix } from "node:path";
 import { z } from "zod";
 import type { ToolDefinition, ToolFiles } from "@coda/tools-scaffold/runtime";
@@ -67,6 +69,28 @@ async function collectFiles(files: ToolFiles, root: string, signal?: AbortSignal
 
 const scanNote = (truncated: boolean) => truncated ? `\n[Stopped after scanning ${maxScannedEntries} entries; narrow path or pattern.]` : "";
 
+// 保留 JavaScript 正则语义；文件授权、读取都留在宿主，worker 只接收已授权的文本。
+const grepWorkerSource = String.raw`
+  const { parentPort, workerData } = require("node:worker_threads");
+  const regex = new RegExp(workerData.pattern, workerData.flags);
+  parentPort.postMessage("ready");
+  parentPort.on("message", ({ text, remaining }) => {
+    const lines = text.split(/\r?\n/);
+    const matches = [];
+    let total = 0;
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
+      if (!regex.test(line.slice(0, workerData.maxTestedLineLength))) continue;
+      total++;
+      if (matches.length < remaining) {
+        const shown = line.length > workerData.maxLineLength ? line.slice(0, workerData.maxLineLength) + "…" : line;
+        matches.push((index + 1) + ": " + shown);
+      }
+    }
+    parentPort.postMessage({ total, matches });
+  });
+`;
+
 export function createSearchTools(files: ToolFiles): ToolDefinition[] {
   return [
     {
@@ -100,27 +124,39 @@ export function createSearchTools(files: ToolFiles): ToolDefinition[] {
       executionMode: "parallel",
       async execute(_toolCallId, params, signal) {
         const { pattern, path = ".", include, ignoreCase } = grepSchema.parse(params);
-        let regex: RegExp;
-        try { regex = new RegExp(pattern, ignoreCase ? "i" : ""); }
-        catch (error) { throw new Error(`正则表达式无效：${(error as Error).message}`, { cause: error }); }
         const included = include ? matcher(include) : undefined;
-        const { found, truncated } = await collectFiles(files, path, signal);
+        let truncated = false;
+        signal?.throwIfAborted();
         const lines: string[] = [];
         let total = 0;
-        for (const file of found) {
-          signal?.throwIfAborted();
-          if (file.size > maxGrepFileBytes || (included && !included(path === "." ? file.path : posix.relative(path, file.path) || posix.basename(file.path)))) continue;
-          const bytes = await files.readFile(file.path, true).catch(error => { if (isSkippable(error)) return undefined; throw error; });
-          if (!bytes || bytes.subarray(0, 8192).includes(0)) continue;
-          const text = bytes.toString("utf8").split(/\r?\n/);
-          for (let index = 0; index < text.length; index++) {
-            const line = text[index]!;
-            if (!regex.test(line.length > maxTestedLineLength ? line.slice(0, maxTestedLineLength) : line)) continue;
-            total++;
-            if (lines.length < maxGrepMatches) {
-              lines.push(`${file.path}:${index + 1}: ${line.length > maxLineLength ? `${line.slice(0, maxLineLength)}…` : line}`);
-            }
+        const worker = new Worker(grepWorkerSource, {
+          eval: true, workerData: { pattern, flags: ignoreCase ? "i" : "", maxTestedLineLength, maxLineLength },
+        });
+        // 每个文件有独立的匹配预算，目录遍历和文件读取不占用它。
+        const nextResult = () => once(worker, "message", {
+          signal: AbortSignal.any([AbortSignal.timeout(3000), ...(signal ? [signal] : [])]),
+        });
+        try {
+          await nextResult();
+          const scan = await collectFiles(files, path, signal);
+          truncated = scan.truncated;
+          for (const file of scan.found) {
+            signal?.throwIfAborted();
+            if (file.size > maxGrepFileBytes || (included && !included(path === "." ? file.path : posix.relative(path, file.path) || posix.basename(file.path)))) continue;
+            const bytes = await files.readFile(file.path, true).catch(error => { if (isSkippable(error)) return undefined; throw error; });
+            if (!bytes || bytes.subarray(0, 8192).includes(0)) continue;
+            signal?.throwIfAborted();
+            worker.postMessage({ text: bytes.toString("utf8"), remaining: maxGrepMatches - lines.length });
+            const [result] = await nextResult() as [{ total: number; matches: string[] }];
+            total += result.total;
+            for (const match of result.matches) lines.push(file.path + ":" + match);
           }
+        } catch (error) {
+          signal?.throwIfAborted();
+          if ((error as Error).name === "AbortError") throw new Error("正则匹配超时，请简化表达式或缩小搜索范围", { cause: error });
+          throw error;
+        } finally {
+          void worker.terminate();
         }
         const body = lines.length
           ? `${lines.join("\n")}${total > lines.length ? `\n[Showing ${lines.length} of ${total} matches; narrow the pattern, path or include.]` : ""}`

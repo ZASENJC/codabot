@@ -28,6 +28,7 @@
 - **始终注册的只读工具（`readOnly` 参数为 `true`，允许额外读取全局技能目录）**：
   - `read`：通过 `sdk.createReadToolDefinition` 读取文本或受支持图片文件。
   - `ls`：通过 `sdk.createLsToolDefinition` 列出目录内容。
+  - `glob` 与 `grep` 在遍历时跳过符号链接；显式指定符号链接为起点会报错。`grep` 在独立线程里运行 JavaScript 正则，单文件匹配预算为 3 秒，主人可中止等待。
 - **非只读模式（`readOnly: false`）额外注册的写入工具**：
   - `write`：通过 `sdk.createWriteToolDefinition` 在当前工作区新建或覆盖写入文件（自动创建父目录）。
   - `edit`：通过 `sdk.createEditToolDefinition` 编辑当前工作区已有文件。
