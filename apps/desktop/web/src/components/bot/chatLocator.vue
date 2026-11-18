@@ -3,7 +3,7 @@
     ref="nav"
     class="chatLocator"
     :class="{ expanded, ready }"
-    :style="{ '--tickPitch': `${tickPitch}px` }"
+    :style="{ '--tickPitch': `${tickPitch}px`, '--peekSpan': `${peekCount * tickPitch}px` }"
     aria-label="对话定位"
     @focusin="onFocusIn"
     @focusout="onFocusOut"
@@ -11,7 +11,6 @@
     <ol
       ref="track"
       class="locatorTrack"
-      :style="{ '--clipTop': `${clip.top}px`, '--clipBottom': `${clip.bottom}px` }"
       @pointerover="onPointerOver"
       @pointerleave="onPointerLeave"
       @scroll.passive="placeCard">
@@ -69,7 +68,6 @@ const focusId = ref<string>();
 const expanded = computed(() => pointerInside.value || keyboardInside.value);
 // 只有一个刻度可 Tab 进入，其余用方向键移动。
 const rovingId = computed(() => items.some(item => item.id === focusId.value) ? focusId.value : activeId ?? items[0]?.id);
-const clip = reactive({ top: 0, bottom: 0 });
 const card = reactive({ id: "", text: "", y: 0, tailY: 0, visible: false, gliding: false });
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let collapseTimer = 0;
@@ -79,18 +77,12 @@ let resizeObserver: ResizeObserver | undefined;
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 const tickOf = (id: string) => track.value?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`) ?? undefined;
 
-// 收起态：当前项滚到轨道中间，只露出以它为中心的 peekCount 条；靠近两端时窗口贴边。展开时不动滚动位置。
+// 收起态：轨道上下各留半个视口的空白，当前项总能滚到正中，露出的窗口固定在定位条垂直中央。展开时不动滚动位置。
 function syncWindow(smooth: boolean) {
   const element = track.value;
   if (!element || expanded.value) return;
-  const view = element.clientHeight;
-  const span = Math.min(peekCount * tickPitch, view);
   const index = Math.max(items.findIndex(item => item.id === activeId), 0);
-  const center = index * tickPitch + tickPitch / 2;
-  const scrollTop = clamp(center - view / 2, 0, element.scrollHeight - view);
-  const top = clamp(center - scrollTop - span / 2, 0, view - span);
-  clip.top = top;
-  clip.bottom = view - span - top;
+  const scrollTop = index * tickPitch;
   if (Math.abs(element.scrollTop - scrollTop) >= 1) element.scrollTo({ top: scrollTop, behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
 }
 
@@ -197,29 +189,35 @@ onBeforeUnmount(() => {
   transition: right var(--uiDurationSlow) var(--uiEaseOutExpo);
 
   .locatorTrack {
-    max-height: 100%;
+    box-sizing: border-box;
+    height: 100%;
     margin: 0;
     padding: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
     list-style: none;
-    border-radius: var(--uiRadiusMd);
-    // 收起：只露出以当前项为中心的一段；被裁掉的部分同时不响应指针。
-    clip-path: inset(var(--clipTop, 0px) 0 var(--clipBottom, 0px) 0 round var(--uiRadiusMd));
+    // 收起：只露出定位条正中的一段，当前项由脚本滚到正中；被裁掉的部分同时不响应指针。
+    clip-path: inset(calc(50% - var(--peekSpan) / 2) 0 calc(50% - var(--peekSpan) / 2) 0);
     pointer-events: auto;
     scrollbar-width: none;
 
     &::-webkit-scrollbar { display: none; }
+
+    // 首尾各留半个视口减半个刻度的空白，首末刻度也能滚到正中。
+    &::before, &::after {
+      content: "";
+      display: block;
+      height: calc(50% - var(--tickPitch) / 2);
+    }
   }
 
-  // 收起用对称缓入缓出，展开用指数减速跟手；时长取 token，减弱动效时归零。
+  // 收起用对称缓入缓出，展开用指数减速跟手；时长取 token，减弱动效时归零。展开时不加底板，只放开裁切。
   &.ready .locatorTrack {
-    transition: clip-path var(--uiDurationFold) var(--uiEaseInOut), background-color var(--uiDurationBase) var(--uiEaseStandard);
+    transition: clip-path var(--uiDurationFold) var(--uiEaseInOut);
   }
 
   &.expanded .locatorTrack {
-    clip-path: inset(0 0 0 0 round var(--uiRadiusMd));
-    background: var(--uiFillSubtle);
+    clip-path: inset(0 0 0 0);
     transition-duration: var(--uiDurationSlow);
     transition-timing-function: var(--uiEaseOutExpo);
   }
