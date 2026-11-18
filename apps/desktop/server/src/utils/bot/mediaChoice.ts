@@ -1,4 +1,5 @@
 import type { MediaModel } from "@coda/media/types";
+import { resolveModelVendor, type MediaVendorFamily } from "@coda/providers/compat";
 import type { QuestionField } from "@coda/tools-scaffold/runtime";
 
 // 模型选择卡上的生成参数：按所选模型目录声明列出可选值，默认值取 Agent 原参数中该模型支持的那个，不支持时换成最接近的声明值或“默认”。
@@ -67,6 +68,10 @@ function videoSpecs(model: MediaModel, params: Params): Spec[] {
   return specs;
 }
 
+function supportsAdvancedAudio(model: MediaModel) {
+  return resolveModelVendor(model.upstreamModelId ?? model.modelId, "audio", model.protocol, model.vendor as MediaVendorFamily | undefined) === "seedAudio";
+}
+
 function specsFor(tool: string, model: MediaModel, params: Params): Spec[] {
   if (tool === "generateVideo") return videoSpecs(model, params);
   if (tool === "generateImage") {
@@ -76,7 +81,7 @@ function specsFor(tool: string, model: MediaModel, params: Params): Spec[] {
   if (tool === "generateAudio") {
     const voices = model.voices ?? [];
     return [listSpec("voice", "音色", params, voices.map(voice => voice.voice), value => voices.find(voice => voice.voice === value)?.title || String(value)),
-      listSpec("format", "格式", params, model.formats), listSpec("sampleRate", "采样率", params, model.sampleRates, value => `${value} Hz`)].filter(spec => !!spec);
+      listSpec("format", "格式", params, model.formats), listSpec("sampleRate", "采样率", params, supportsAdvancedAudio(model) ? model.sampleRates : undefined, value => `${value} Hz`)].filter(spec => !!spec);
   }
   if (tool === "generateMusic") {
     const input = (params.input && typeof params.input === "object" ? params.input : {}) as Params;
@@ -110,6 +115,9 @@ export function applyMediaParams(tool: string, model: MediaModel, params: Params
   if (tool === "generateVideo") {
     if (!model.durationResolutionMap?.length) { drop("duration"); drop("resolution"); }
     if (model.audio !== "optional" && !(model.audio === true && target.generateAudio === true)) drop("generateAudio");
+  }
+  if (tool === "generateAudio" && !supportsAdvancedAudio(model)) {
+    for (const key of ["sampleRate", "pitch", "volume", "language"]) drop(key);
   }
   if (music && model.music) {
     const supported = model.music.supportedParams as readonly string[];
