@@ -1,6 +1,6 @@
 import { buildIntentReview, parseIntentReview, type IntentCall } from "@coda/bot";
 import { getToolResultText } from "@/agent";
-import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
+import { runDesktopHelperAi } from "@/utils/desktop/helperAi";
 
 // 意图复核最多等这么久，超时按需要授权处理。
 const timeout = 20000;
@@ -11,9 +11,9 @@ export async function judgeOwnerIntent(home: string, modelId: string, owner: rea
   try {
     // 模型是否存在、能否流式由 fetchDesktopAi 统一校验，校验失败按 error 结束，同样退回授权卡；这里不先查一遍目录。
     const { systemPrompt, prompt } = buildIntentReview(owner, call);
-    const message = await streamDesktopAi(home, desktopAiModel({ modelId, label: modelId, contextWindow: 0, maxOutputTokens: 0 }), {
+    const message = await runDesktopHelperAi(home, modelId, {
       systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-    }, { signal: limit, maxTokens: 200 }).result();
+    }, { signal: limit, maxTokens: 200 });
     if (message.stopReason === "error" || message.stopReason === "aborted") return false;
     return parseIntentReview(getToolResultText(message.content.filter(part => part.type === "text")));
   } catch {
