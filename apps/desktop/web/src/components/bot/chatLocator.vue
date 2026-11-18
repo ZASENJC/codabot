@@ -49,9 +49,9 @@ export type LocatorItem = { id: string; text: string };
 const { items, activeId } = defineProps<{ items: LocatorItem[]; activeId?: string }>();
 const emit = defineEmits<{ select: [id: string] }>();
 
-// 刻度行高与收起时露出的条数：12 × 18 = 216px；CSS 经 --tickPitch 读同一个值。
-const tickPitch = 18;
-const peekCount = 12;
+// 刻度行高与收起时最多露出的条数：8 × 12 = 96px；CSS 经 --tickPitch 读同一个值。
+const tickPitch = 12;
+const peekCount = 8;
 // 气泡只取前 120 字，其余交给三行省略；指针离开后稍等再收起，掠过边缘时不来回开合。
 const previewLength = 120;
 const collapseDelay = 160;
