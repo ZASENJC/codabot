@@ -7,13 +7,15 @@
     aria-label="对话定位"
     @focusin="onFocusIn"
     @focusout="onFocusOut"
-    @keydown="onKeydown">
+    @keydown="onKeydown"
+    @pointermove="onPointerMove"
+    @pointerleave="onPointerLeave">
+    <!-- 鼠标感应区：比刻度宽、比露出的窗口高，按高度对应同一行的刻度；键盘仍用刻度按钮。 -->
+    <div class="locatorHotspot" aria-hidden="true" @click="selectAt" @wheel.passive="scrollBy" />
     <ol
       ref="track"
       class="locatorTrack"
       :style="{ '--lift': `${lift}px`, '--rise': `${rise}px` }"
-      @pointerover="onPointerOver"
-      @pointerleave="onPointerLeave"
       @scroll.passive="placeCard">
       <li v-for="(item, index) in items" :key="item.id">
         <button
@@ -137,12 +139,29 @@ function measureGap() {
   inputGap.value = Math.round(host.getBoundingClientRect().bottom - input.getBoundingClientRect().top);
 }
 
-// 悬停委托在轨道上：刻度之间移动时气泡不卸载，直接滑到新位置。
-function onPointerOver(event: PointerEvent) {
+// 指针所在高度上的刻度：取轨道中线与该高度交点处的刻度；收起时被裁掉的刻度不参与命中。
+function tickAt(clientY: number) {
+  const rect = track.value?.getBoundingClientRect();
+  if (!rect) return undefined;
+  return document.elementsFromPoint(rect.left + rect.width / 2, clientY).find((element): element is HTMLElement => element instanceof HTMLElement && element.classList.contains("locatorTick"));
+}
+
+// 悬停委托在整个定位条上（刻度与感应区）：在同一行任意位置都对应那条刻度，换行时气泡直接滑到新位置。
+function onPointerMove(event: PointerEvent) {
   clearTimeout(collapseTimer);
   pointerInside.value = true;
-  const id = (event.target as HTMLElement).closest<HTMLElement>(".locatorTick")?.dataset.id;
-  if (id) void show(id);
+  const id = tickAt(event.clientY)?.dataset.id;
+  if (id && (id !== card.id || !card.visible)) void show(id);
+}
+
+function selectAt(event: MouseEvent) {
+  const id = tickAt(event.clientY)?.dataset.id;
+  if (id) emit("select", id);
+}
+
+// 感应区不是滚动容器，滚轮转给轨道。
+function scrollBy(event: WheelEvent) {
+  track.value?.scrollBy({ top: event.deltaY });
 }
 
 function onPointerLeave() {
@@ -251,7 +270,22 @@ onBeforeUnmount(() => {
   pointer-events: none;
   transition: right var(--uiDurationSlow) var(--uiEaseOutExpo);
 
+  // 感应区：收起时比露出的刻度段左宽 32、上高 32，展开后覆盖整列；压在刻度下面，刻度按钮仍可直接点。
+  .locatorHotspot {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: calc(100% + var(--uiSpace32));
+    height: calc(var(--peekSpan) + var(--uiSpace32));
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  &.expanded .locatorHotspot { height: 100%; }
+
   .locatorTrack {
+    position: relative;
+    z-index: 1;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
@@ -325,7 +359,8 @@ onBeforeUnmount(() => {
   .locatorCard {
     position: absolute;
     top: var(--cardY, 0px);
-    right: calc(100% + var(--uiSpace8));
+    // 放在感应区左侧，不压住指针。
+    right: calc(100% + var(--uiSpace32) + var(--uiSpace4));
     z-index: 2;
     box-sizing: border-box;
     width: 240px;
