@@ -2,7 +2,9 @@ import { homedir } from "node:os";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
 import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices, requestedModelId, reviewToolCall, withModelId, type IntentCall } from "@coda/bot";
+import type { MediaModel } from "@coda/media/types";
 import u from "@/utils";
+import { applyMediaParams, mediaParamFields, videoModeSupported } from "./mediaChoice";
 
 // 权限模式由主人在 Coda 输入框里切换，存在应用设置 botPermissionMode，所有 Coda 共用；每次调用时读取，切换后下一次调用即生效。
 function botPermissionMode() {
@@ -35,14 +37,16 @@ function taskNotCreated(error: unknown) {
   return (error as { name?: unknown } | undefined)?.name === "ZodError" || data(error) || data((error as { cause?: unknown } | undefined)?.cause);
 }
 
-type ChoiceModel = { modelId: string; label: string; providerLabel?: string; type: string; music?: unknown };
-type ModelPick = { modelId: string; label: string };
+type ChoiceModel = MediaModel;
+type ModelPick = { modelId: string; label: string; model: ChoiceModel; values?: QuestionAnswer["values"] };
 const mediaTypes: Record<string, string> = { generateImage: "image", generateVideo: "video", generateAudio: "audio" };
 
-// 这类生成能用的模型：音乐看 music 能力，其他按媒体类型（配音音效不列音乐模型）；Agent 原本选的排第一，卡上默认选中它。
-function modelOptions(name: string, models: ChoiceModel[], requested?: string) {
+// 这类生成能用的模型：音乐看 music 能力，其他按媒体类型（配音音效不列音乐模型），视频还要声明这次的生成方式；Agent 原本选的排第一，卡上默认选中它。
+function modelOptions(name: string, models: ChoiceModel[], params: unknown, requested?: string) {
+  const args = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
   const candidates = models.filter(model => name === "generateMusic" ? !!model.music
-    : model.type === mediaTypes[name] && (!model.music || model.modelId === requested));
+    : model.type === mediaTypes[name] && (!model.music || model.modelId === requested)
+      && (name !== "generateVideo" || model.modelId === requested || videoModeSupported(model, args)));
   candidates.sort((left, right) => Number(right.modelId === requested) - Number(left.modelId === requested));
   // 选项只写模型名；重名时才补供应商，再重名补模型 ID（回答按名称对回模型，必须唯一）。
   const count = (label: string) => candidates.filter(model => model.label === label).length;
@@ -51,7 +55,7 @@ function modelOptions(name: string, models: ChoiceModel[], requested?: string) {
     let label = count(model.label) > 1 && model.providerLabel ? `${model.label} · ${model.providerLabel}` : model.label;
     if (labels.has(label)) label = `${label}（${model.modelId}）`;
     labels.add(label);
-    return { modelId: model.modelId, label };
+    return { modelId: model.modelId, label, model };
   });
 }
 
@@ -62,14 +66,18 @@ async function chooseModel(
 ): Promise<ModelPick | undefined> {
   const requested = requestedModelId(name, params);
   const listed = await listModels.execute(id, {}, signal, undefined, ctx);
-  const options = modelOptions(name, Array.isArray(listed.details) ? listed.details as ChoiceModel[] : [], requested);
+  const options = modelOptions(name, Array.isArray(listed.details) ? listed.details as ChoiceModel[] : [], params, requested);
   if (!options.length) return;
+  // 每个模型的参数选项按换上该模型后的参数计算，卡上切换模型时直接显示新模型可用的参数。
+  const modelParams = Object.fromEntries(options.map(option => [option.label, mediaParamFields(name, option.model, withModelId(name, params, option.modelId))])
+    .filter(([, fields]) => fields.length));
   const answer = await question.ask(id, {
     title: "选择模型", question: `用哪个模型${modelChoiceTools[name]}？`, options: options.map(option => option.label), modelChoice: true,
+    ...(Object.keys(modelParams).length ? { modelParams } : {}),
   }, signal);
   const pick = answer.skipped ? undefined : options.find(option => option.label === answer.answer);
   if (!pick) throw new Error(`主人取消了这次${modelChoiceTools[name]}。不要换别的模型或工具重试，先问主人想怎么做。`);
-  return pick;
+  return { ...pick, values: answer.values };
 }
 
 // 自动审查：每次工具调用先按核心规则与当前权限模式判定；硬性禁止的直接拒绝。
@@ -102,12 +110,15 @@ export function reviewTools(
         if (pick) {
           chosenModels.set(tool.name, pick.modelId);
           words.push(`主人在模型选择卡上选了用「${pick.label}」${modelChoiceTools[tool.name]}`);
-          if (pick.modelId === requested) {
+          // 按主人在卡上选的参数（换模型时已默认换成新模型支持的值）改写请求；模型与参数都没变时原样执行。
+          const chosen = applyMediaParams(tool.name, pick.model, withModelId(tool.name, params, pick.modelId), pick.values);
+          if (pick.modelId === requested && JSON.stringify(chosen.params) === JSON.stringify(params)) {
             return u.mcpOperations.redactToolOutput(await tool.execute(id, params, signal, onUpdate, ctx));
           }
-          const note = `主人在模型选择卡上改选了「${pick.label}」（modelId：${pick.modelId}），本次按这个模型${modelChoiceTools[tool.name]}`;
+          const picked = pick.modelId === requested ? `主人在模型选择卡上调整了参数` : `主人在模型选择卡上改选了「${pick.label}」（modelId：${pick.modelId}）`;
+          const note = `${picked}${chosen.summary ? `，参数为「${chosen.summary}」` : ""}，本次按所选模型和参数${modelChoiceTools[tool.name]}`;
           try {
-            const result = u.mcpOperations.redactToolOutput(await tool.execute(id, withModelId(tool.name, params, pick.modelId), signal, onUpdate, ctx));
+            const result = u.mcpOperations.redactToolOutput(await tool.execute(id, chosen.params, signal, onUpdate, ctx));
             return { ...result, content: [{ type: "text" as const, text: `${note}。` }, ...result.content] };
           } catch (error) {
             if (signal?.aborted) throw error;
