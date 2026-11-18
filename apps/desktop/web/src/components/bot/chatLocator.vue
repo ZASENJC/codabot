@@ -3,7 +3,7 @@
     ref="nav"
     class="chatLocator"
     :class="{ expanded, ready }"
-    :style="{ '--tickPitch': `${tickPitch}px`, '--peekSpan': `${peekCount * tickPitch}px` }"
+    :style="{ '--tickPitch': `${tickPitch}px`, '--peekSpan': `${peekCount * tickPitch}px`, bottom: inputGap === undefined ? undefined : `${inputGap}px` }"
     aria-label="对话定位"
     @focusin="onFocusIn"
     @focusout="onFocusOut"
@@ -56,6 +56,8 @@ const previewLength = 120;
 const collapseDelay = 160;
 const edgeGap = 4;
 const tailInset = 12;
+// 进入对话时刻度从下往上滑入一个窗口的高度，用时同 --uiDurationSpring。
+const enterDuration = 560;
 
 const cardId = useId();
 const nav = ref<HTMLElement>();
@@ -73,17 +75,70 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let collapseTimer = 0;
 let cardToken = 0;
 let resizeObserver: ResizeObserver | undefined;
+let glideFrame = 0;
+let lastHeight = -1;
+const inputGap = ref<number>();
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 const tickOf = (id: string) => track.value?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`) ?? undefined;
 
-// 收起态：轨道上下各留半个视口的空白，当前项总能滚到正中，露出的窗口固定在定位条垂直中央。展开时不动滚动位置。
+// 收起态露出的窗口贴在定位条底部；轨道顶部留出一屏空白，刻度少时也落在窗口里。
+// 当前项尽量落在窗口中间，靠近最新消息时末条刻度贴底。
+function windowTarget(element: HTMLElement) {
+  const view = element.clientHeight;
+  const span = Math.min(peekCount * tickPitch, view);
+  const index = Math.max(items.findIndex(item => item.id === activeId), 0);
+  const center = view - tickPitch + index * tickPitch + tickPitch / 2;
+  return clamp(center - (view - span / 2), 0, element.scrollHeight - view);
+}
+
 function syncWindow(smooth: boolean) {
   const element = track.value;
-  if (!element || expanded.value) return;
-  const index = Math.max(items.findIndex(item => item.id === activeId), 0);
-  const scrollTop = index * tickPitch;
-  if (Math.abs(element.scrollTop - scrollTop) >= 1) element.scrollTo({ top: scrollTop, behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
+  if (!element || !element.clientHeight || expanded.value || glideFrame) return;
+  const top = windowTarget(element);
+  if (Math.abs(element.scrollTop - top) >= 1) element.scrollTo({ top, behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
+}
+
+function stopGlide() {
+  cancelAnimationFrame(glideFrame);
+  glideFrame = 0;
+}
+
+// 进入对话（定位条首次显示或对话页从隐藏切回）：刻度固定从一个窗口高度以下往上滑到位，减速收尾。
+function enter() {
+  const element = track.value;
+  if (!element) return;
+  stopGlide();
+  const to = windowTarget(element);
+  if (reducedMotion.matches) {
+    element.scrollTop = to;
+    return;
+  }
+  const from = Math.max(to - peekCount * tickPitch, 0);
+  element.scrollTop = from;
+  const start = performance.now();
+  const step = (now: number) => {
+    const progress = Math.min((now - start) / enterDuration, 1);
+    element.scrollTop = from + (to - from) * (1 - (1 - progress) ** 4);
+    if (progress < 1) glideFrame = requestAnimationFrame(step);
+    else {
+      glideFrame = 0;
+      syncWindow(true);
+    }
+  };
+  glideFrame = requestAnimationFrame(step);
+}
+
+// ACT: 输入框属于对话组件，这里在挂载点内按类名找到它量出顶边；找不到时沿用样式里的默认底边。
+function inputOf() {
+  return nav.value?.parentElement?.querySelector<HTMLElement>(".composerDock .messageInput") ?? undefined;
+}
+
+function measureGap() {
+  const host = nav.value?.parentElement;
+  const input = inputOf();
+  if (!host || !input?.offsetHeight) return;
+  inputGap.value = Math.round(host.getBoundingClientRect().bottom - input.getBoundingClientRect().top);
 }
 
 // 悬停委托在轨道上：刻度之间移动时气泡不卸载，直接滑到新位置。
@@ -158,19 +213,34 @@ function placeCard() {
 }
 
 watch(() => activeId, () => syncWindow(true));
-watch(expanded, value => { if (!value) syncWindow(true); });
-watch(() => items.length, () => nextTick(() => syncWindow(false)));
+// 展开时停下进入动画，刻度不在指针下移动；收起时把当前项滑回窗口。
+watch(expanded, value => {
+  if (value) stopGlide();
+  else syncWindow(true);
+});
+watch(() => items.length, () => nextTick(() => syncWindow(true)));
 
 onMounted(() => {
-  syncWindow(false);
   // 首帧定好窗口后再开过渡，避免挂载时从全量收拢一次。
   requestAnimationFrame(() => { ready.value = true; });
-  resizeObserver = new ResizeObserver(() => { syncWindow(false); placeCard(); });
+  // 对话页用 v-show 切换：轨道高度从 0 变为可见时算一次进入，播放上滑动画；其余尺寸变化只校正位置。
+  resizeObserver = new ResizeObserver(() => {
+    measureGap();
+    const height = track.value?.clientHeight ?? 0;
+    const appeared = lastHeight <= 0 && height > 0;
+    lastHeight = height;
+    if (appeared) enter();
+    else syncWindow(false);
+    placeCard();
+  });
   if (track.value) resizeObserver.observe(track.value);
+  const input = inputOf();
+  if (input) resizeObserver.observe(input);
 });
 
 onBeforeUnmount(() => {
   clearTimeout(collapseTimer);
+  stopGlide();
   resizeObserver?.disconnect();
 });
 </script>
@@ -196,18 +266,18 @@ onBeforeUnmount(() => {
     overflow-y: auto;
     overscroll-behavior: contain;
     list-style: none;
-    // 收起：只露出定位条正中的一段，当前项由脚本滚到正中；被裁掉的部分同时不响应指针。
-    clip-path: inset(calc(50% - var(--peekSpan) / 2) 0 calc(50% - var(--peekSpan) / 2) 0);
+    // 收起：只露出定位条底部的一段（底边与输入框顶部齐平）；被裁掉的部分同时不响应指针。
+    clip-path: inset(calc(100% - var(--peekSpan)) 0 0 0);
     pointer-events: auto;
     scrollbar-width: none;
 
     &::-webkit-scrollbar { display: none; }
 
-    // 首尾各留半个视口减半个刻度的空白，首末刻度也能滚到正中。
-    &::before, &::after {
+    // 顶部留出一屏减一个刻度的空白：第一条刻度也能滚到底部窗口里。
+    &::before {
       content: "";
       display: block;
-      height: calc(50% - var(--tickPitch) / 2);
+      height: calc(100% - var(--tickPitch));
     }
   }
 
