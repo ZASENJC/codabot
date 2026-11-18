@@ -21,7 +21,7 @@
         <button
           type="button"
           class="locatorTick"
-          :class="{ active: item.id === activeId }"
+          :class="{ active: item.id === activeId, hovered: index === hoverIndex, near: hoverIndex >= 0 && Math.abs(index - hoverIndex) === 1 }"
           :data-id="item.id"
           :tabindex="item.id === rovingId ? 0 : -1"
           :aria-label="`跳到第 ${index + 1} 条消息：${item.text.slice(0, 40)}`"
@@ -72,6 +72,8 @@ const expanded = computed(() => pointerInside.value || keyboardInside.value);
 // 只有一个刻度可 Tab 进入，其余用方向键移动。
 const rovingId = computed(() => items.some(item => item.id === focusId.value) ? focusId.value : activeId ?? items[0]?.id);
 const card = reactive({ id: "", text: "", y: 0, tailY: 0, visible: false, gliding: false });
+// 正在预览的刻度序号：它伸到最长，上下相邻的稍长一点；没有预览时为 -1。
+const hoverIndex = computed(() => card.visible ? items.findIndex(item => item.id === card.id) : -1);
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let collapseTimer = 0;
 let cardToken = 0;
@@ -270,12 +272,12 @@ onBeforeUnmount(() => {
   pointer-events: none;
   transition: right var(--uiDurationSlow) var(--uiEaseOutExpo);
 
-  // 感应区：收起时比露出的刻度段左宽 32、上高 32，展开后覆盖整列；压在刻度下面，刻度按钮仍可直接点。
+  // 感应区：刻度本身已加宽到 56，这里只在收起时往上多出 32，展开后覆盖整列；压在刻度下面，刻度按钮仍可直接点。
   .locatorHotspot {
     position: absolute;
     right: 0;
     bottom: 0;
-    width: calc(100% + var(--uiSpace32));
+    width: 100%;
     height: calc(var(--peekSpan) + var(--uiSpace32));
     cursor: pointer;
     pointer-events: auto;
@@ -333,7 +335,8 @@ onBeforeUnmount(() => {
     justify-content: flex-end;
     align-items: center;
     box-sizing: border-box;
-    width: 24px;
+    // 整行都是触发区：刻度靠右，悬停的那条向左伸长到接近气泡。
+    width: 56px;
     height: var(--tickPitch);
     padding: 0 var(--uiSpace4);
     border: 0;
@@ -341,16 +344,20 @@ onBeforeUnmount(() => {
     background: transparent;
     cursor: pointer;
 
+    // 刻度按最长 40px 画，平时缩到 10px；只动 transform，自右端伸缩。
     i {
-      width: 10px;
+      width: 40px;
       height: 2px;
       border-radius: var(--uiRadiusFull);
       background: var(--uiTextTertiary);
-      transition: width var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard);
+      transform: scaleX(0.25);
+      transform-origin: right center;
+      transition: transform var(--uiDurationBase) var(--uiEaseOutExpo), background-color var(--uiDurationFast) var(--uiEaseStandard);
     }
 
-    &:hover i { width: 14px; background: var(--uiTextSecondary); }
-    &.active i { width: 16px; background: var(--uiTextPrimary); }
+    &.active i { transform: scaleX(0.4); background: var(--uiTextPrimary); }
+    &.near i { transform: scaleX(0.5); background: var(--uiTextSecondary); }
+    &.hovered i { transform: scaleX(1); background: var(--uiTextPrimary); }
     &:focus { outline: none; }
     &:focus-visible { background: var(--uiBrandTintStrong); }
   }
@@ -359,8 +366,8 @@ onBeforeUnmount(() => {
   .locatorCard {
     position: absolute;
     top: var(--cardY, 0px);
-    // 放在感应区左侧，不压住指针。
-    right: calc(100% + var(--uiSpace32) + var(--uiSpace4));
+    // 贴在伸长后的刻度左端：刻度左端距定位条左缘 12px，尾巴尖留 4px 空隙；气泡不响应指针，不挡感应区。
+    right: calc(100% - var(--uiSpace4));
     z-index: 2;
     box-sizing: border-box;
     width: 240px;
