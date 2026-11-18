@@ -2,7 +2,9 @@ import type { CanvasToolCall, QuestionRequest, ToolCall } from "./toolCalls";
 import type { ThinkingLevel } from "../modelReasoning";
 
 // answered：提问已提交回答或已结束等待（如选人/授权后工具仍在执行）；skipped：页面本次取消了选择。
-export type AgentToolCall = ToolCall & { question?: QuestionRequest & { callId: string; answered?: boolean; skipped?: boolean } };
+// permissionAnswer 保存服务端接受的权限选项，null 表示等待被中止。
+export type AgentQuestion = QuestionRequest & { callId: string; answered?: boolean; skipped?: boolean; permissionAnswer?: string | null };
+export type AgentToolCall = ToolCall & { question?: AgentQuestion };
 
 export type AgentMention = {
   id: string;
@@ -40,7 +42,7 @@ export type AgentEvent =
   | ({ type: "canvasCall"; callId: string } & CanvasToolCall)
   // Coda 操作 Work 工作台：由发起这轮对话的页面在后台工作台执行，directory 为目标工程。
   | ({ type: "workbenchCall"; callId: string; directory: string } & CanvasToolCall)
-  | ({ type: "question"; callId: string; toolCallId: string } & QuestionRequest)
+  | ({ type: "question"; toolCallId: string } & AgentQuestion)
   | { type: "error"; message: string; code?: string }
   | { type: "session"; file: string }
   | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[] }

@@ -112,9 +112,13 @@ export function trackAgentEvent(cwd: string, file: string | undefined, event: Ag
   if (!file || event.type !== "question") return;
   const active = getActiveAgentSession(resolve(cwd, ".agent/sessions", file));
   const tool = active?.tools.get(event.toolCallId);
-  if (tool) tool.question = {
-    callId: event.callId, title: event.title, question: event.question, options: event.options, multiple: event.multiple, defaultValue: event.defaultValue, fields: event.fields, permission: event.permission, modelChoice: event.modelChoice, modelParams: event.modelParams, botChoice: event.botChoice, toolArgs: event.toolArgs,
-  };
+  if (!active || !tool) return;
+  const { type, toolCallId, ...question } = event;
+  tool.question = question;
+  if (question.permission && question.answered) {
+    const { callId, title, question: prompt, permissionAnswer } = question;
+    active.history.appendCustomEntry("codaPermissionAnswer", { toolCallId, callId, title, question: prompt, permissionAnswer });
+  }
 }
 
 export function registerAgentSession(path: string, active: ActiveAgentSession) {
@@ -240,6 +244,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
         (entry.type === "custom" &&
           ["codaAttachments", "codaUserMessage", "codaRelay", "codaDirectTalk"].includes(entry.customType) &&
           removedIds.has((entry.data as { messageId?: string } | undefined)?.messageId ?? "")) ||
+        (entry.type === "custom" && entry.customType === "codaPermissionAnswer" && toolCallIds.has((entry.data as { toolCallId?: string })?.toolCallId ?? "")) ||
         (entry.type === "custom" && entry.customType === "codaTiming" && timingChanged) ||
         ((entry.type === "compaction" || entry.type === "branch_summary") && affectedIds.has(entry.id)) ||
         (entry.type === "label" && removedIds.has(entry.targetId))
@@ -356,6 +361,11 @@ export async function getAgentSession(cwd: string, path: string) {
       return parsed.success ? [[parsed.data.messageId, parsed.data] as const] : [];
     })
   );
+  const permissions = new Map(branch.flatMap(entry => {
+    if (entry.type !== "custom" || entry.customType !== "codaPermissionAnswer") return [];
+    const parsed = z.object({ toolCallId: z.string(), callId: z.string(), title: z.string(), question: z.string(), permissionAnswer: z.string().nullable() }).safeParse(entry.data);
+    return parsed.success ? [[parsed.data.toolCallId, { ...parsed.data, permission: true, answered: true }] as const] : [];
+  }));
   const toolResults = new Map(
     branch.flatMap((entry) =>
       entry.type === "message" && entry.message.role === "toolResult" ? [[entry.message.toolCallId, entry.message] as const] : []
@@ -475,6 +485,7 @@ export async function getAgentSession(cwd: string, path: string) {
                     id: part.id,
                     name: part.name,
                     args: part.arguments,
+                    question: permissions.get(part.id),
                     status: result ? (result.isError ? "error" as const : "success" as const) : "interrupted" as const,
                     result: result ? getToolResultText(result.content) : undefined,
                   },

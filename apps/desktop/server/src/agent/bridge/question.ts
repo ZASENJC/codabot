@@ -25,6 +25,16 @@ export function createQuestionContext(cwd: string, send: (event: Extract<AgentEv
           if (!pendingQuestions.delete(callId)) return;
           activeQuestions.delete(callId);
           signal?.removeEventListener("abort", abort);
+          if (request.permission) {
+            try {
+              send({ ...request, type: "question", toolCallId, callId, answered: true,
+                permissionAnswer: result instanceof Error || result.skipped ? null : result.answer });
+            } catch (error) {
+              reject(error);
+              if (!(result instanceof Error)) throw error;
+              return;
+            }
+          }
           if (result instanceof Error) reject(result);
           else resolve(result);
         };
@@ -70,7 +80,12 @@ export function answerQuestion(cwd: string, callId: string, response: { answer?:
   const fields = pending.request.fields;
   let result: QuestionAnswer;
   const modelParams = pending.request.modelChoice ? pending.request.modelParams : undefined;
-  if (modelParams) {
+  if (pending.request.permission) {
+    if (!response.answer || !pending.request.options?.includes(response.answer)) {
+      throw Object.assign(new Error("请选择当前授权卡上的选项"), { status: 400 });
+    }
+    result = { answer: response.answer };
+  } else if (modelParams) {
     // 模型选择卡：answer 是所选模型名称，values 只能是该模型的参数选项。
     const parsed = z.enum(pending.request.options as [string, ...string[]]).safeParse(response.answer);
     if (!parsed.success) throw Object.assign(new Error("请选择模型"), { status: 400 });
