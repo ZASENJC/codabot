@@ -191,7 +191,7 @@ export type PreferredEndpoint = (typeof preferredEndpoints)[number];
 
 export type RouteEntryMediaType = "text" | "image" | "video" | "audio" | "music" | "embedding";
 
-export const siteGroupHeaderNames = ["X-Coda-Group", "X-ToneAgent-Group"] as const;
+export const siteGroupHeaderNames = ["X-Coda-Group"] as const;
 export type SiteGroupHeaderName = (typeof siteGroupHeaderNames)[number];
 
 export type SiteModelMetadata = {
@@ -211,7 +211,7 @@ export type SiteModelMetadata = {
   supportedEndpoints?: EndpointType[];
   // 条目生效的文本族首选端点；preferredProtocol 由其中 openai / openai-response 派生。
   preferredEndpoint?: PreferredEndpoint;
-  // SSO 管理员或分组策略设置的 OpenAI 文本首选协议；缺省时客户端按官方目录自适应，仍受 supportedProtocols 约束并可回退。
+  // SSO 管理员或分组策略设置的 OpenAI 文本首选协议；缺省时客户端按官方目录自适应，回退不超出 supportedProtocols。
   preferredProtocol?: OpenAiWireProtocol;
   // 内部路由元数据：分组策略为 restrict / override 时按精确集合校验端点，不再按缺省族放宽。
   endpointConstrained?: boolean;

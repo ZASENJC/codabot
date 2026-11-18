@@ -16,7 +16,7 @@
    - `packages/identity/src/federation.ts`：站点自有外部 OIDC 身份源跳转登录与凭据桥（如 `siteB` XPeach SSO `peachcode:credentials`）。
    - `packages/identity/src/endpoints.ts` 与 `types.ts`：19 种 `EndpointType` 词表、10 个端点族、两阶段策略合成（`synthesizeEntryEndpoints`）与分组请求头解析。
    - `packages/ssoData/src/{sites.ts,identity.ts,groupPolicies.ts,routeEntries.ts,siteGroups.ts}`：站点登录模式装配、权益合成、分组×模型两阶段策略、站点观察目录（`siteGroups`、`siteGroupModels`）、站点模型声明首次种子与运行时合并读取。
-   - `apps/gateway/src/utils/gateway/{siteAuth.ts,upstream.ts,taskQuery.ts,protocols/}`：网关站点派发鉴权分流（`pts_` S2S 签名 vs `Bearer`）、可配分组请求头发送及多协议入口注册表。
+   - `apps/gateway/src/utils/gateway/{siteAuth.ts,upstream.ts,taskQuery.ts,protocols/}`：网关站点派发鉴权分流（`pts_` S2S 签名 vs `Bearer`）、标准分组请求头发送及多协议入口注册表。
    - `packages/providers/src/media/newApi.ts` 与 `packages/providers/src/compat/`：NewAPI 图片、视频、语音、音乐协议适配及视频渠道插件精确适配器（`videoChannels/`）。
 
 如果官方接口与旧有兼容分支不同，以官方或站点已部署协议为基准，项目实现只作字段校验、密封与错误映射补充。
@@ -111,7 +111,7 @@ type SiteAuthBundle = {
    - `GET /api/partner/coda/v1/models/endpoints`：返回 `{ success: true, data: { groups: Record<string, Record<string, string[]>> } }`，仅输出用户可用分组与 `coda_usable_groups` 交集下各已启用渠道聚合出的「分组 → 模型 → 端点类型」列表（Coda 进程内按会话摘要缓存 60 秒、最多 512 项；仅站点明确返回 404 时回退到 `pricing` 的模型级端点并集并短缓存，其他非 2xx、无效 envelope、schema 校验失败及签名错误按协议失败且不写负缓存）。
 5. **模型转发、令牌名 `CODA` 与分组上限**：
    - 伙伴模型调用放行 `/v1/*`、`/v1beta/models/*` 以及「具备 `coda.models` 且不具备 `coda.music`」会话的 `/music/v1/*`；明确拒绝 `/v1/realtime*`、`/v1/dashboard/*` 与一切 WebSocket 升级请求，不放行 `/mj/*`、`/pg/*` 或其他 `/api/*`。
-   - 站点中间件打标 `partner_model_relay` 并清空音乐专属 `partner_purpose`（不走音乐严格路径、不记伙伴作品、不解析伙伴上传来源），复用 `setupUserRelayToken` 以 `TokenId = 0`、日志令牌名 **`CODA`** 直接从用户站点钱包或有效订阅扣费；候选分组限定为「用户可用分组 ∩ `coda_usable_groups`」（钱包分组优先于订阅分组），请求头优先读取 URL 编码的 `X-Coda-Group`（兼容 `X-ToneAgent-Group`），不在候选分组内或触发 `group_allow_ips` 限制时返回 403。
+   - 站点中间件打标 `partner_model_relay` 并清空音乐专属 `partner_purpose`（不走音乐严格路径、不记伙伴作品、不解析伙伴上传来源），复用 `setupUserRelayToken` 以 `TokenId = 0`、日志令牌名 **`CODA`** 直接从用户站点钱包或有效订阅扣费；候选分组限定为「用户可用分组 ∩ `coda_usable_groups`」（钱包分组优先于订阅分组），请求头使用 URL 编码的 `X-Coda-Group`，不在候选分组内或触发 `group_allow_ips` 限制时返回 403。
 
 ## 4. 用户资料到权益的映射
 
@@ -192,15 +192,13 @@ type SiteEntitlement = {
 2. **站点分组与模型观察目录（`siteGroups` + `siteGroupModels`）**：
    - `@coda/sso-data/siteGroups` 在读取站点权益时按同进程 1 小时节流（或端点声明变化时立即刷新）将分组与 `(tenant, groupId, modelId, declaredEndpoints, lastSeenAt)` 异步批量写入 PostgreSQL（`codaGateway` 仅拥有观察列读写权限，不含任何用户信息），供后台分组策略预览与未声明候选展示使用。
 3. **两阶段分组路由策略（`routeGroupPolicies` → `routeGroupModelPolicies`）**：
-   - 三租户统一按 `evaluateRouteEntry` 顺序求值：① 站点 `coda_usable_groups` 硬上限 → ② 分组 `hidden` → ③ 分组模型筛选（`all` / `allow` / `deny`） → ④ 分组×模型 `hidden` → ⑤ 两阶段端点模式（组级 `inherit` / `restrict` / `override` 后再叠模型级 `inherit` / `restrict` / `override`） → ⑥ 三级文本首选端点（`groupModel > group > model`）。
+   - 三租户统一按 `evaluateRouteEntry` 顺序求值：① 站点 `coda_usable_groups` 硬上限 → ② 分组 `hidden` → ③ 分组模型筛选（`all` / `allow` / `deny`） → ④ 分组×模型 `hidden` → ⑤ 两阶段端点模式（组级 `inherit` / `restrict` / `override` 后再叠模型级 `inherit` / `restrict` / `override`） → ⑥ 三级文本首选端点（`groupModel > group > model`）。唯一文本端点自动成为首选，客户端协议回退不超出 `supportedProtocols`；仅 Responses 的条目只尝试 Responses，直接 Chat 请求由网关返回 `400 endpoint_not_supported`，网关不做跨协议请求体转换。
    - 策略修订号采用 `<groupRev>:<modelRev>` 双段单调递增格式（后台重置原地 `UPDATE` 递增修订号，严禁 `DELETE`），派发前发现修订号变化立即返回 `409 channel_changed`。
 
-### 5.3 站点派发鉴权与可配分组请求头
+### 5.3 站点派发鉴权与标准分组请求头
 
 - **派发鉴权分流**：网关 `createSiteAuth` 对 `pts_` 伙伴会话固定发送 `X-Coda-*` 签名头 + `X-Partner-Session`（不发 `Authorization`，缺签名器返回 503）；对 `password` 模式原生会话发送 `Authorization: Bearer <DashboardAccessToken>`；对 `siteB` OIDC 凭据桥按所选分组查找或创建 `coda:<group>` 令牌并发送 `Authorization: Bearer sk-...`。
-- **可配置分组请求头（`upstreamSiteSettings.groupHeaders`）**：
-  - 数据库约束限定为 `['X-Coda-Group', 'X-ToneAgent-Group']` 的非空无重复子集（1–2 项），发送值统一经 `encodeURIComponent(group)` 编码（任务状态查询不附带分组头）。
-  - 过渡期默认双发 `['X-Coda-Group', 'X-ToneAgent-Group']` 以兼容尚未升级识别 `X-Coda-Group` 的旧版站点 Dashboard Relay；当目标站点已上线识别并 URL 解码 `X-Coda-Group` 的版本且验证分组路由正常后，管理员可在 SSO 后台「上游与分组 → 对应站点 → 站点运行参数」取消勾选 `X-ToneAgent-Group`，切换为单头 `['X-Coda-Group']`（生产切换与彻底下线步骤见 [Cloud SSO 规则](./cloudSso.md) §17.7）。
+- **标准分组请求头（`upstreamSiteSettings.groupHeaders`）**：迁移 `m043StandardSiteGroupHeader` 将存量双头或旧头配置统一归一为 `['X-Coda-Group']`，数据库约束、首次种子、管理保存与网关发送均只接受这一标准头，不再提供 `X-ToneAgent-Group` 兼容选项。发送值统一经 `encodeURIComponent(group)` 编码，任务状态查询不附带分组头。
 
 ### 5.4 当前模型调用边界
 

@@ -41,8 +41,8 @@ const endpointTypeSet: ReadonlySet<string> = new Set(endpointTypes);
 const preferredEndpointSet: ReadonlySet<string> = new Set(preferredEndpoints);
 const siteGroupHeaderSet: ReadonlySet<string> = new Set(siteGroupHeaderNames);
 
-// 过渡期默认双发 X-Coda-Group 与 X-ToneAgent-Group，待 AITREEZ 生产完成切换后可在后台或阶段 8 收窄为单头。
-export const defaultSiteGroupHeaders: readonly SiteGroupHeaderName[] = ["X-Coda-Group", "X-ToneAgent-Group"];
+// 网关分组路由只使用合作站点协议标准头。
+export const defaultSiteGroupHeaders: readonly SiteGroupHeaderName[] = ["X-Coda-Group"];
 
 export function parseSiteGroupHeaders(
   raw: unknown,
@@ -53,6 +53,56 @@ export function parseSiteGroupHeaders(
     raw.filter((item): item is SiteGroupHeaderName => typeof item === "string" && siteGroupHeaderSet.has(item)),
   );
   return siteGroupHeaderNames.filter(name => found.has(name));
+}
+
+const conversationHeaderNames = [
+  "session_id",
+  "session-id",
+  "x-session-id",
+  "x-conversation-id",
+  "thread-id",
+  "thread_id",
+  "x-thread-id",
+  "x-client-request-id",
+] as const;
+
+function conversationHeaderValue(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  if (value.length > 256 || !/^[\x21-\x7e]+$/.test(value)) {
+    throw Object.assign(new Error("会话跟踪请求头无效"), { status: 400, code: "invalid_request" });
+  }
+  return value;
+}
+
+// 只转发上游明确支持的会话跟踪头；Coda 自有头映射为 X-Session-ID，不透传其他客户端头。
+// 不映射为 session_id：站点入口的 Nginx 默认丢弃带下划线的请求头，上游会因缺少会话跟踪而拒绝请求。
+export function readConversationHeaders(read: (name: string) => string | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const name of conversationHeaderNames) {
+    const value = conversationHeaderValue(read(name));
+    if (value) headers[name] = value;
+  }
+  const codaSessionId = conversationHeaderValue(read("x-coda-session-id"));
+  if (codaSessionId && !headers.session_id && !headers["session-id"] && !headers["x-session-id"]) {
+    headers["x-session-id"] = codaSessionId;
+  }
+  return headers;
+}
+
+// 没有任何会话跟踪头的单次请求（开场白、意图判断等）以本次请求 ID 作为会话 ID，满足要求会话跟踪的上游。
+export function withConversationFallback(headers: Record<string, string>, requestId: string): Record<string, string> {
+  if (Object.keys(headers).length) return headers;
+  const value = requestId.trim();
+  return value && value.length <= 256 && /^[\x21-\x7e]+$/.test(value) ? { "x-session-id": value } : headers;
+}
+
+// 会话跟踪头里能代表本次会话的 ID，按优先级取第一个；用于补齐 Responses 的 prompt_cache_key。
+export function conversationTrackingId(headers: Record<string, string>): string | undefined {
+  for (const name of ["x-session-id", "session-id", "session_id", "x-conversation-id", "x-thread-id", "thread-id", "thread_id"]) {
+    if (headers[name]) return headers[name];
+  }
+  return undefined;
 }
 
 // 历史写法与 NewAPI 二开站点常见别名，规范化后映射到标准端点类型。
@@ -252,8 +302,12 @@ export function synthesizeEntryEndpoints(input: {
   if (!finalState.constrained) {
     const expanded = expandImpliedEndpoints(rawDeclared, mediaType);
     const hasTextDeclaration = expanded.some(item => endpointFamilyOf[item] === "text");
-    const preferred = mediaType === "text" && candidatePreferred && (!hasTextDeclaration || expanded.includes(candidatePreferred))
-      ? candidatePreferred
+    const declaredPreferred = expanded.filter(isPreferredEndpoint);
+    const automaticPreferred = declaredPreferred.length === 1 ? declaredPreferred[0] : undefined;
+    const preferred = mediaType === "text"
+      ? candidatePreferred && (!hasTextDeclaration || expanded.includes(candidatePreferred))
+        ? candidatePreferred
+        : automaticPreferred
       : undefined;
     const supportedProtocols = mediaType === "text" ? deriveSupportedProtocols(rawDeclared) : undefined;
     const preferredProtocol = derivePreferredProtocol(preferred);
@@ -271,8 +325,12 @@ export function synthesizeEntryEndpoints(input: {
     return { listed: false };
   }
 
-  const preferred = mediaType === "text" && candidatePreferred && finalState.endpoints.includes(candidatePreferred)
-    ? candidatePreferred
+  const finalPreferred = finalState.endpoints.filter(isPreferredEndpoint);
+  const automaticPreferred = finalPreferred.length === 1 ? finalPreferred[0] : undefined;
+  const preferred = mediaType === "text"
+    ? candidatePreferred && finalState.endpoints.includes(candidatePreferred)
+      ? candidatePreferred
+      : automaticPreferred
     : undefined;
   const supportedProtocols = mediaType === "text" ? deriveSupportedProtocols(finalState.endpoints) : undefined;
   const preferredProtocol = derivePreferredProtocol(preferred);

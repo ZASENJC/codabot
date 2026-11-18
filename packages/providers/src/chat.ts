@@ -42,15 +42,20 @@ function resolveOrder(
   supportedProtocols?: readonly ChatWireProtocol[],
 ): ChatWireProtocol[] {
   if (protocol !== "auto") return [protocol];
-  const basePrimary: ChatWireProtocol = supportedProtocols?.length === 1
-    ? supportedProtocols[0]!
-    : preferredProtocol ?? "openai-completions";
-  const baseSecondary: ChatWireProtocol = basePrimary === "openai-responses" ? "openai-completions" : "openai-responses";
+  const preferred = preferredProtocol ?? "openai-completions";
+  const declaredPrimary = supportedProtocols?.length
+    ? (supportedProtocols.includes(preferred) ? preferred : supportedProtocols[0]!)
+    : undefined;
+  const basePrimary: ChatWireProtocol = declaredPrimary ?? preferred;
+  const baseCandidates: ChatWireProtocol[] = supportedProtocols?.length
+    ? [basePrimary, ...supportedProtocols.filter(item => item !== basePrimary)]
+    : [basePrimary, basePrimary === "openai-responses" ? "openai-completions" : "openai-responses"];
   const cached = readProbeEntry(key);
-  if (cached?.unsupported.has(basePrimary) && !cached.unsupported.has(baseSecondary)) {
-    return [baseSecondary, basePrimary];
+  if (cached?.unsupported.has(basePrimary)) {
+    const fallback = baseCandidates.slice(1).find(item => !cached.unsupported.has(item));
+    if (fallback) return [fallback, ...baseCandidates.filter(item => item !== fallback)];
   }
-  return [basePrimary, baseSecondary];
+  return baseCandidates;
 }
 
 async function readBoundedBytes(response: Response, limitBytes: number): Promise<Uint8Array> {

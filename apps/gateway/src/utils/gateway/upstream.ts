@@ -252,7 +252,7 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
             Accept: "application/json, text/event-stream",
             ...idempotencyHeaders,
             ...(rawPayload ? { "Content-Type": rawPayload.contentType } : body !== undefined ? { "Content-Type": "application/json" } : {}),
-            // 站点按所选条目的分组与该站点 upstreamSiteSettings.groupHeaders 配置的白名单请求头发送（URL 编码传递）。
+            // 站点按所选条目的分组发送标准 X-Coda-Group（URL 编码传递）。
             ...(target.modelMetadata?.group
               ? Object.fromEntries(
                   parseSiteGroupHeaders(target.groupHeaders).map(name => [

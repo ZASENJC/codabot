@@ -1,6 +1,8 @@
 import type { Request, Response as ExpressResponse } from "express";
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import { isValidTokenCount } from "@coda/billing";
+import { createHash } from "node:crypto";
+import { conversationTrackingId, readConversationHeaders, withConversationFallback } from "@coda/identity/endpoints";
 import { requestConcurrencySignal } from "@coda/server-kit/rateLimit";
 import { assertSafeResponsesBody, chatCompletionBodySchema, chatForwardKeys, maxSafeInt32, readCacheUsage, responsesBodySchema, responsesForwardKeys } from "./schemas";
 import { computeRequestHash, estimatePromptTokens, isUpstreamEndpointUnsupported, normalizeRequestId, parseBodyOrThrow, readUpstreamRejection, sanitizeChatCompletionReceipt, sanitizeResponsesReceipt, upstreamResponseError } from "./helpers";
@@ -9,6 +11,12 @@ import type { GatewayAuth } from "./auth";
 import type { GatewayUpstream } from "./upstream";
 import { assertMetadataEndpointSupported, assertPriceEndpointSupported } from "./protocols/registry";
 
+// OpenAI 的 prompt_cache_key 上限 64 字符；更长的会话 ID 取摘要，保证同一会话始终得到同一个键。
+const promptCacheKeyMaxLength = 64;
+function promptCacheKeyFor(trackingId: string) {
+  return trackingId.length <= promptCacheKeyMaxLength ? trackingId : createHash("sha256").update(trackingId).digest("hex");
+}
+
 // 文本：/v1/chat/completions 与 /v1/responses 的预扣、转发（含流式）与结算；端点声明预扣前先查一次，派发时按快照再核对（upstream.dispatchUpstream）。
 export function createText(ctx: GatewayContext, { authenticateRequest, resolveSiteTarget, settleSyncUnknown, dispatchUpstream, respondDuplicateUsage }: GatewayAuth & GatewayUpstream) {
   const { billing } = ctx;
@@ -16,6 +24,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
   async function handleChatCompletions(req: Request, res: ExpressResponse) {
     const claims = await authenticateRequest(req);
     const body = parseBodyOrThrow(chatCompletionBodySchema, req.body, "缺少或无效的聊天请求参数");
+    const conversationHeaders = readConversationHeaders(name => req.get(name));
     const modelId = body.model;
     const requestId = normalizeRequestId(req, body.request_id ?? body.requestId);
     const requestHash = computeRequestHash(req, modelId, body as Record<string, unknown>);
@@ -85,6 +94,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
         modelId,
         endpoint: "openai",
         path: "/v1/chat/completions",
+        extraHeaders: withConversationFallback(conversationHeaders, requestId),
         method: "POST",
         body: upstreamBody,
         timeoutMs: isStream ? 600_000 : 120_000,
@@ -365,6 +375,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
   async function handleResponses(req: Request, res: ExpressResponse) {
     const claims = await authenticateRequest(req);
     const body = parseBodyOrThrow(responsesBodySchema, req.body, "缺少或无效的 Responses 请求参数");
+    const conversationHeaders = readConversationHeaders(name => req.get(name));
     assertSafeResponsesBody(body as Record<string, unknown>);
     const modelId = body.model;
     const requestId = normalizeRequestId(req, body.request_id ?? body.requestId);
@@ -443,6 +454,12 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
     upstreamBody.store = false;
     upstreamBody.stream = isStream;
     upstreamBody.max_output_tokens = hold.effectiveMaxTokens;
+    const trackingHeaders = withConversationFallback(conversationHeaders, requestId);
+    // 客户端未带 prompt_cache_key 时按会话 ID 补齐：上游据此固定缓存路由，也满足要求会话跟踪的上游。
+    if (typeof upstreamBody.prompt_cache_key !== "string" || !upstreamBody.prompt_cache_key.trim()) {
+      const trackingId = conversationTrackingId(trackingHeaders);
+      if (trackingId) upstreamBody.prompt_cache_key = promptCacheKeyFor(trackingId);
+    }
 
     let dispatched: Awaited<ReturnType<typeof dispatchUpstream>>;
     try {
@@ -451,10 +468,11 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
         modelId,
         endpoint: "openai-response",
         path: "/v1/responses",
+        extraHeaders: trackingHeaders,
         method: "POST",
         body: upstreamBody,
         timeoutMs: isStream ? 600_000 : 120_000,
-        ...(isStream ? { headersTimeoutMs: 120_000, bodyIdleTimeoutMs: 120_000 } : {}),
+        ...(isStream ? { headersTimeoutMs: 360_000, bodyIdleTimeoutMs: 120_000 } : {}),
         maxResponseBytes: isStream ? 16 * 1024 * 1024 : 2 * 1024 * 1024,
         requestId,
         usageId: hold.usageId,

@@ -347,36 +347,10 @@
               <fieldset class="siteHeaderFieldset">
                 <legend class="siteFieldLegend">网关分组请求头</legend>
                 <div class="siteHeaderCheckList">
-                  <label
-                    v-for="opt in siteGroupHeaderOptions"
-                    :key="opt.name"
-                    class="siteHeaderCheckRow"
-                  >
-                    <input
-                      type="checkbox"
-                      :checked="siteSettingsDraftHeaders.includes(opt.name)"
-                      :disabled="loading || saving || savingSiteSettings"
-                      @change="toggleSiteGroupHeader(opt.name, ($event.target as HTMLInputElement).checked)"
-                    />
-                    <span class="codeBadge">{{ opt.name }}</span>
-                    <span class="mutedText">{{ opt.desc }}</span>
-                  </label>
-                </div>
-
-                <p v-if="siteSettingsValidationError" class="siteFieldErrorRow" role="alert">
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                    <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                  </svg>
-                  <span>{{ siteSettingsValidationError }}</span>
-                </p>
-
-                <div v-else-if="siteHeaderTransitionHint" class="siteTransitionNotice" role="status">
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M8 1.5L14.5 13H1.5L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                    <path d="M8 6V9.2M8 11.2H8.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                  </svg>
-                  <span>{{ siteHeaderTransitionHint }}</span>
+                  <div class="siteHeaderCheckRow">
+                    <span class="codeBadge">X-Coda-Group</span>
+                    <span class="mutedText">固定使用合作站点协议标准请求头</span>
+                  </div>
                 </div>
               </fieldset>
 
@@ -414,7 +388,7 @@
                 <button
                   type="submit"
                   class="primaryButton"
-                  :disabled="loading || saving || savingSiteSettings || Boolean(siteSettingsValidationError)"
+                  :disabled="loading || saving || savingSiteSettings"
                   :aria-busy="savingSiteSettings"
                 >
                   保存参数
@@ -1523,7 +1497,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { siteGroupHeaderNames, tenantLabels, type EndpointType, type SiteGroupHeaderName } from "@coda/identity/types";
+import { preferredEndpoints, tenantLabels, type EndpointType } from "@coda/identity/types";
 import { ssoAdminApi } from "./adminApi";
 import type {
   SsoAdminApiSection,
@@ -1696,13 +1670,8 @@ const tableRows = ref<Record<string, unknown>[]>([]);
 const groupPolicyRows = ref<SsoAdminGroupPolicyRow[]>([]);
 const upstreamTenant = ref<SsoAdminTenantId>(upstreamRouteTenant.value);
 const upstreamGroupSearch = ref("");
-const siteGroupHeaderOptions: { name: SiteGroupHeaderName; desc: string }[] = [
-  { name: "X-Coda-Group", desc: "标准请求头（合作站点协议与新版 Relay 优先读取）" },
-  { name: "X-ToneAgent-Group", desc: "过渡期兼容旧头（待站点切换完成后下线）" },
-];
 const currentSiteSettings = ref<SsoAdminSiteSettingsView | null>(null);
 const currentSiteLoginMode = ref<SsoAdminSiteLoginMode>("password");
-const siteSettingsDraftHeaders = ref<SiteGroupHeaderName[]>([]);
 const siteSettingsDraftDeclaredOnly = ref(false);
 const savingSiteSettings = ref(false);
 const policyModalOpen = ref(false);
@@ -2253,9 +2222,10 @@ function formatPolicyEndpointDetail(item: SsoAdminGroupPolicyRow): string {
 }
 
 function formatPolicyPreferred(item: SsoAdminGroupPolicyRow): string {
-  const pref = item.policy.preferredEndpoint;
-  if (!pref) return "自动";
-  return endpointShortLabels[pref] ?? pref;
+  const p = item.policy;
+  if (p.preferredEndpoint) return endpointShortLabels[p.preferredEndpoint] ?? p.preferredEndpoint;
+  const candidates = p.endpoints.filter(ep => (preferredEndpoints as readonly string[]).includes(ep));
+  return candidates.length === 1 ? endpointShortLabels[candidates[0]!] ?? candidates[0]! : "自动";
 }
 
 const currentColumns = computed<ColumnDef[]>(() => {
@@ -3352,31 +3322,9 @@ function startCreateNew() {
   startCreateForSection(activeSection.value);
 }
 
-const siteSettingsValidationError = computed(() => {
-  if (!currentSiteSettings.value) return "";
-  if (siteSettingsDraftHeaders.value.length === 0) {
-    return "至少需要保留一个网关分组请求头";
-  }
-  return "";
-});
-
-const siteHeaderTransitionHint = computed(() => {
-  if (!currentSiteSettings.value || siteSettingsDraftHeaders.value.length !== 1) return "";
-  const only = siteSettingsDraftHeaders.value[0];
-  if (only === "X-Coda-Group") {
-    return "取消 X-ToneAgent-Group 后，尚未升级识别 X-Coda-Group 的旧版站点 Dashboard Relay 将无法按指定分组路由，请确认目标站点已上线新请求头。";
-  }
-  return "X-Coda-Group 为合作站点协议标准请求头，取消后仅发送旧兼容头，仅建议在排障回退时临时使用。";
-});
-
 const hasUnsavedSiteSettingsChanges = computed(() => {
   const baseline = currentSiteSettings.value;
-  if (!baseline) return false;
-  const normalizedDraft = siteGroupHeaderNames.filter(name => siteSettingsDraftHeaders.value.includes(name));
-  const normalizedBase = siteGroupHeaderNames.filter(name => baseline.groupHeaders.includes(name));
-  const sameHeaders = normalizedDraft.length === normalizedBase.length
-    && normalizedDraft.every((item, idx) => item === normalizedBase[idx]);
-  return !sameHeaders || siteSettingsDraftDeclaredOnly.value !== baseline.declaredModelsOnly;
+  return Boolean(baseline && siteSettingsDraftDeclaredOnly.value !== baseline.declaredModelsOnly);
 });
 
 watch(hasUnsavedSiteSettingsChanges, () => {
@@ -3384,7 +3332,6 @@ watch(hasUnsavedSiteSettingsChanges, () => {
 }, { flush: "sync" });
 
 function syncSiteSettingsDraft(settings: SsoAdminSiteSettingsView) {
-  siteSettingsDraftHeaders.value = siteGroupHeaderNames.filter(name => settings.groupHeaders.includes(name));
   siteSettingsDraftDeclaredOnly.value = settings.declaredModelsOnly;
 }
 
@@ -3393,25 +3340,16 @@ function resetSiteSettingsDraft() {
   syncSiteSettingsDraft(currentSiteSettings.value);
 }
 
-function toggleSiteGroupHeader(name: SiteGroupHeaderName, checked: boolean) {
-  const set = new Set<SiteGroupHeaderName>(siteSettingsDraftHeaders.value);
-  if (checked) set.add(name);
-  else set.delete(name);
-  siteSettingsDraftHeaders.value = siteGroupHeaderNames.filter(item => set.has(item));
-}
-
 async function submitSiteSettingsSave() {
   if (saving.value || savingSiteSettings.value || !currentSiteSettings.value) return;
-  if (siteSettingsValidationError.value) return;
   clearBanners();
   savingSiteSettings.value = true;
   saving.value = true;
   setNavigationBlocked(true);
   try {
-    const normalizedHeaders = siteGroupHeaderNames.filter(name => siteSettingsDraftHeaders.value.includes(name));
     await ssoAdminApi.saveSiteSettings({
       tenant: currentSiteSettings.value.tenant,
-      groupHeaders: normalizedHeaders,
+      groupHeaders: ["X-Coda-Group"],
       declaredModelsOnly: siteSettingsDraftDeclaredOnly.value,
       expectedRevision: currentSiteSettings.value.revision,
     });
@@ -3860,9 +3798,10 @@ async function loadSection(preserveSelection = false) {
       if (revision !== sectionLoadRevision || sec !== activeSection.value || tenant !== upstreamTenant.value) return;
       groupPolicyRows.value = Array.isArray(policyData.items) ? policyData.items : [];
       if (policyData.tenant !== "coda") {
+        const shouldSyncSiteSettingsDraft = !hasUnsavedSiteSettingsChanges.value || savingSiteSettings.value;
         currentSiteSettings.value = policyData.siteSettings;
         currentSiteLoginMode.value = policyData.loginMode;
-        if (!hasUnsavedSiteSettingsChanges.value || savingSiteSettings.value) syncSiteSettingsDraft(policyData.siteSettings);
+        if (shouldSyncSiteSettingsDraft) syncSiteSettingsDraft(policyData.siteSettings);
       } else {
         currentSiteSettings.value = null;
       }

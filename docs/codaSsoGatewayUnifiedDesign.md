@@ -54,7 +54,7 @@
 - 权益合成：`packages/ssoData/src/identity.ts`（coda 大 JOIN；站点 `shapeSiteEntitlement` + `hideSiteGroups`）
 - 站点条目生成：`packages/identity/src/newApi.ts` `resolveModelMetadata`、`parseSupportedProtocols`（L39，只识别 Chat 与 Responses）
 - 网关协议校验：`apps/gateway/src/utils/gateway/text.ts` `assertDeclaredProtocolSupport`
-- 网关派发：`apps/gateway/src/utils/gateway/upstream.ts`（站点分支 L163–230，`${site.origin}${path}`，同时发 `X-Coda-Group` 与 `X-ToneAgent-Group`）
+- 网关派发：`apps/gateway/src/utils/gateway/upstream.ts`（站点分支，`${site.origin}${path}`，只发标准 `X-Coda-Group`）
 - 网关鉴权：`apps/gateway/src/utils/gateway/auth.ts` L15，只认 `Authorization: Bearer`
 - AITREEZ 侧：`middleware/auth.go` `authenticateDashboardRelay`（L433–565）；伙伴协议 `router/partner-router.go`、`controller/partner_oauth.go`、`middleware/partner_key.go`
 
@@ -272,7 +272,6 @@ X-Coda-Nonce: <随机>
 X-Coda-Signature: v1=<hex(HMAC-SHA256(secret, StringToSign))>
 X-Partner-Session: pts_…
 X-Coda-Group: <URL 编码的分组名>
-X-ToneAgent-Group: <同上，AITREEZ 上线新头后删除>
 Idempotency-Key: <usageId>
 X-Request-Id: <requestId>
 Content-Type: <原样>
@@ -370,7 +369,7 @@ X-Coda-Signature = "v1=" + hex(HMAC-SHA256(client_secret, StringToSign))
 
 ### 6.5 分组选择
 
-- `X-Coda-Group`（URL 编码）优先，兼容 `X-ToneAgent-Group`。
+- `X-Coda-Group`（URL 编码）是 Coda 唯一发送的分组头。
 - 候选分组 = 用户可用分组 ∩ `coda_usable_groups`（配置时）；钱包分组在前，订阅分组在后。
 - 指定分组不在候选内返回 403；分组 IP 限制照常生效。
 - 不指定时：一个候选直接用，多个候选走 `auto` 加跨组重试，与 Dashboard Relay 相同。音乐固定调用组不作用于 `coda.models`。
@@ -442,7 +441,7 @@ Coda 涉及位置：
 | 注册来源 `tone`、Turnstile action `tone_oauth_consent` | `controller/partner_tone.go`、`partner_oauth.go` | 已写入 grant 记录 / 与验证码配置绑定 |
 | 环境变量 `<合作方密钥变量>(_PREVIOUS)` | `service/partner/secrets.go` | 部署配置；可在后续运维窗口单独改 |
 | Go 文件名、设置名 `partner_tone_setting` | 源码与 options 表 | 不影响对外契约 |
-| `X-ToneAgent-Group` | Dashboard Relay | 不属于伙伴协议，按阶段 8 单独处理（分组白名单已在阶段 0 改名为 `coda_usable_groups`，见 §8.3） |
+| `X-ToneAgent-Group` | Dashboard Relay | Coda 已不再发送；`m043StandardSiteGroupHeader` 固化仅使用 `X-Coda-Group` |
 
 存量数据：
 
@@ -753,7 +752,7 @@ CREATE TABLE IF NOT EXISTS "upstreamSiteSettings" (
 GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 ```
 
-`groupHeaders` 只能从固定白名单选（`X-Coda-Group`、`X-ToneAgent-Group`）。站点 Origin、登录模式、伙伴客户端、OIDC 仍在环境变量。
+`groupHeaders` 由 `m043StandardSiteGroupHeader` 约束为固定 `['X-Coda-Group']`，不再提供旧头选择。站点 Origin、登录模式、伙伴客户端、OIDC 仍在环境变量。
 
 ---
 
@@ -856,7 +855,7 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 | 5 端点全支持 | G4–G9 | §14.3 协议矩阵 E17–E24 通过 |
 | 6 分组策略 | S1–S5（分组级），后台合并两个「分组显示」页 | 「仅 Responses」分组首次即走 `/v1/responses`；Chat 直调返回 400 不扣费 |
 | 7 分组 × 模型与站点声明 | `routeGroupModelPolicies`、`siteGroupModels`、`siteModelDeclarations`、`upstreamSiteSettings`；环境变量降级为种子 | 后台按分组看模型并覆盖 |
-| 8 文档与发布 | C6；版本检查点；生产配置清单；删除 `X-ToneAgent-Group` 计划 | 用户确认后安排生产发布 |
+| 8 文档与发布 | C6；版本检查点；生产配置清单；`m043StandardSiteGroupHeader` 移除 `X-ToneAgent-Group` | 标准头迁移与协议候选验证后安排生产发布 |
 | 后续 | 协议桥接、分组级 API Origin 覆盖、coda 多来源故障转移、XPeach 接入契约、刷新幂等重放 | 单独评审 |
 
 阶段 1–4 与阶段 5–7 互不依赖，可以并行排期；每个阶段验证完成后停下确认。
