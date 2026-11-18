@@ -85,6 +85,8 @@ export async function createAgentResources(cwd: string, tools: ToolDefinition[],
       !names.has("skillOperator") && names.has("read") ? skillCatalog(currentSkills().filtered) : "",
     ];
   };
+  let cachedSections: string[] | undefined;
+  const refreshRuntimeContext = () => { cachedSections = undefined; };
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -101,8 +103,8 @@ export async function createAgentResources(cwd: string, tools: ToolDefinition[],
     systemPrompt: "",
     systemPromptOverride: systemPrompt,
     appendSystemPrompt: [],
-    extensionFactories: [createCodaExtension({ systemPrompt, runtimeContext: sessionContext, summarize })],
+    extensionFactories: [createCodaExtension({ systemPrompt, runtimeContext: () => cachedSections ??= sessionContext(), summarize })],
   });
   await resourceLoader.reload();
-  return { agentDir, settingsManager: settings, resourceLoader };
+  return { agentDir, settingsManager: settings, resourceLoader, refreshRuntimeContext };
 }

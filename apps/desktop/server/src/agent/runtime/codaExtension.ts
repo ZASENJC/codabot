@@ -92,15 +92,16 @@ function compactionPrompt(preparation: Preparation, customInstructions?: string)
 
 export function createCodaExtension(options: CodaExtensionOptions): ExtensionFactory {
   return pi => {
+    function currentSections() {
+      try { return options.runtimeContext().map(text => text.trim()).filter(Boolean); }
+      catch (error) {
+        console.error("生成会话信息失败，已清空本次请求的快照", error);
+        return [];
+      }
+    }
     pi.on("before_agent_start", async (_event, ctx) => {
       const systemPrompt = options.systemPrompt();
-      // 会话信息读取失败时仍替换系统提示词（否则 SDK 会发出自己拼装的提示词），本轮沿用上一条快照。
-      let sections: string[];
-      try { sections = options.runtimeContext().map(text => text.trim()).filter(Boolean); }
-      catch (error) {
-        console.error("生成会话信息失败，本轮沿用已有快照", error);
-        return { systemPrompt };
-      }
+      const sections = currentSections();
       const body = sections.join("\n\n");
       const previous = lastSnapshot(ctx.sessionManager.buildSessionProjection().messages as ContextMessage[]);
       if (previous ? previous.body === body : !body) return { systemPrompt };
@@ -109,34 +110,44 @@ export function createCodaExtension(options: CodaExtensionOptions): ExtensionFac
         message: { customType: runtimeContextType, content: formatRuntimeContext(sections, Boolean(previous)), display: false, details: { body } satisfies SnapshotDetails },
       };
     });
-    // 只把最近一条会话快照发给模型：快照随会话持久化，主人回合的快照不能留给之后同一会话里的受限设备或非主人回合。
-    // 后一轮的快照内容不同时会追加新快照，旧的从此不再发送。
+    // 运行中的工具可切换工作区、群成员或插件。下一次请求投影最新快照，下一轮开始时再写入会话。
     pi.on("context", async event => {
-      const messages = event.messages as unknown as ContextMessage[];
+      const messages = event.messages;
+      const sections = currentSections();
+      const body = sections.join("\n\n");
       const last = messages.findLastIndex(isSnapshot);
-      if (last < 0 || messages.findIndex(isSnapshot) === last) return undefined;
-      return { messages: event.messages.filter((message, index) => index === last || !isSnapshot(message as unknown as ContextMessage)) };
+      const previous = lastSnapshot(messages);
+      const changed = previous ? previous.body !== body : Boolean(body);
+      if (!changed && messages.findIndex(isSnapshot) === last) return;
+      const snapshot = {
+        role: "custom" as const, customType: runtimeContextType, display: false, timestamp: Date.now(),
+        content: formatRuntimeContext(sections, Boolean(previous)), details: { body },
+      };
+      if (last < 0) return { messages: [...messages, snapshot] };
+      return { messages: messages.flatMap((item, index) =>
+        index === last ? [changed ? snapshot : item] : isSnapshot(item) ? [] : [item]) };
     });
     const summarize = options.summarize;
     if (!summarize) return;
-    // 失败时抛出：SDK 记录错误后回退到默认压缩，不会丢上下文。
     pi.on("session_before_compact", async event => {
-      const preparation = event.preparation as Preparation;
-      const { text, usage } = await summarize({
-        systemPrompt: compactionSystemPrompt,
-        prompt: compactionPrompt(preparation, event.customInstructions),
-        signal: event.signal,
-      });
-      const summary = text.trim();
-      if (!summary) throw new Error("压缩摘要为空");
-      return {
-        compaction: {
-          summary,
-          firstKeptEntryId: preparation.firstKeptEntryId,
-          tokensBefore: preparation.tokensBefore,
+      try {
+        const preparation = event.preparation as Preparation;
+        const { text, usage } = await summarize({
+          systemPrompt: compactionSystemPrompt,
+          prompt: compactionPrompt(preparation, event.customInstructions),
+          signal: event.signal,
+        });
+        const summary = text.trim();
+        if (!summary) throw new Error("压缩摘要为空");
+        return { compaction: {
+          summary, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore,
           ...(usage ? { usage } : {}),
-        },
-      };
+        } };
+      } catch (error) {
+        // SDK 会吞掉钩子的异常并用未经脱敏的原历史重试。显式取消才能保留原历史且不派发第二次。
+        console.warn("会话摘要未完成，保留原历史", error instanceof Error ? error.name : "error");
+        return { cancel: true };
+      }
     });
   };
 }

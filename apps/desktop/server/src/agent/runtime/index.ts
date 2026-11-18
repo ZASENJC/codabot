@@ -340,6 +340,7 @@ export async function run(
           saveToolGroups(history, [...loadedGroups]);
         }
       }
+      resources.refreshRuntimeContext();
       await resources.resourceLoader.reload();
       session.setActiveToolsByName(activeTools().map(tool => tool.name));
     };
