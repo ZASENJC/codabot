@@ -198,6 +198,7 @@ export function createRelay(ctx: GatewayContext, { settleSyncUnknown, dispatchUp
       await (notAccepted
         ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed" })
         : settleSyncUnknown(claims, requestId, null, "sync_dispatch_unknown"));
+      if (notAccepted) res.set("X-Coda-Retry-Safe", "true");
       throw error;
     }
 
@@ -214,6 +215,7 @@ export function createRelay(ctx: GatewayContext, { settleSyncUnknown, dispatchUp
       if (rejected && isUpstreamEndpointUnsupported(response.status, rejection)) {
         throw Object.assign(new Error("当前模型不支持该请求端点"), { status: 400, code: "endpoint_not_supported", noCharge: true });
       }
+      if (rejected) res.set("X-Coda-Retry-Safe", "true");
       throw upstreamResponseError(response.status, `上游拒绝了本次${input.label}`, response.headers.get("retry-after"));
     }
 

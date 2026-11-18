@@ -30,7 +30,7 @@ export type ActiveAgentSession = {
   restricted?: boolean;
   // 这一轮是否由同账号接力发起（只用账号模型）；接力与电脑本机的回合互不接入或追加，避免消息进入另一套模型限制下的执行。
   cloudRelay?: boolean;
-  appendable?: boolean; ending?: boolean;
+  appendable?: boolean; ending?: boolean; modelRetry?: number;
   steer?(prompt: string): Promise<void>;
   // 主人在回复中追加、还没送到模型的文字（按到达顺序）：读取会话时排在末尾，页面刷新时不会看不见。
   queuedOwnerMessages?(): readonly string[];
@@ -242,7 +242,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
       if (
         (entry.type === "message" && entry.message.role === "toolResult" && toolCallIds.has(entry.message.toolCallId)) ||
         (entry.type === "custom" &&
-          ["codaAttachments", "codaUserMessage", "codaRelay", "codaDirectTalk"].includes(entry.customType) &&
+          ["codaAttachments", "codaUserMessage", "codaRelay", "codaDirectTalk", "codaRequestReceipt"].includes(entry.customType) &&
           removedIds.has((entry.data as { messageId?: string } | undefined)?.messageId ?? "")) ||
         (entry.type === "custom" && entry.customType === "codaPermissionAnswer" && toolCallIds.has((entry.data as { toolCallId?: string })?.toolCallId ?? "")) ||
         (entry.type === "custom" && entry.customType === "codaTiming" && timingChanged) ||
@@ -579,6 +579,12 @@ export async function getAgentSession(cwd: string, path: string) {
     file: basename(path),
     name: history.getSessionName() || (firstUserMessage?.content.trim() || firstUserMessage?.attachments?.[0]?.name)?.slice(0, 60) || "新对话",
     messages: [...messages, ...queuedOwnerMessages(active)],
+    modelRetry: active?.modelRetry,
+    historyId: history.getSessionId(),
+    requestReceipts: branch.flatMap(entry => {
+      const id = entry.type === "custom" && entry.customType === "codaRequestReceipt" ? (entry.data as { requestId?: unknown } | undefined)?.requestId : undefined;
+      return typeof id === "string" ? [id] : [];
+    }),
     stats: getAgentStats(history),
     contextUsage: getAgentContext(history, active?.session?.model?.contextWindow ?? 262144),
     providerId: model?.provider,

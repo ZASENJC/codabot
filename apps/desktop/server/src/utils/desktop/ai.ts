@@ -5,6 +5,8 @@ import { isEmbeddingModelId } from "@coda/providers/compat";
 import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { SiteModelPricing, TenantId } from "@coda/identity/types";
 import {
+  createModelRetry,
+  type ModelRetryUpdate,
   openAiCompat,
   openAiResponsesCompat,
   resolveOpenAiProtocolOrder,
@@ -398,6 +400,7 @@ export async function findDesktopAiModel(project: Awaited<ReturnType<typeof read
 export async function fetchDesktopAi(input: {
   directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
+  onRetry?: ModelRetryUpdate;
   onPayload?: SimpleStreamOptions["onPayload"]; sessionId?: string; purpose?: AiRequestPurpose;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
@@ -500,6 +503,7 @@ export async function fetchDesktopAi(input: {
     baseUrl: target.baseUrl,
   };
   const streamOptions = {
+    modelRetry: input.onRetry ? createModelRetry(input.onRetry) : undefined,
     requestId: input.requestId,
     messages,
     protocol: target.protocolMode,
@@ -603,6 +607,7 @@ export function streamDesktopAi(
   options?: SimpleStreamOptions,
   reasoning: ThinkingLevel | undefined = options?.reasoning,
   purpose?: AiRequestPurpose,
+  onRetry?: ModelRetryUpdate,
 ) {
   const output = createAssistantMessageEventStream();
   void (async () => {
@@ -646,7 +651,7 @@ export function streamDesktopAi(
       const response = await fetchDesktopAi({
         directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, signal: options?.signal,
         reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
-        onPayload: options?.onPayload, sessionId: options?.sessionId, purpose,
+        onPayload: options?.onPayload, sessionId: options?.sessionId, purpose, onRetry,
       });
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";

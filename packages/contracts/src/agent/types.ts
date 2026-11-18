@@ -37,6 +37,7 @@ export type AgentSubAgent = {
 
 export type AgentEvent =
   | { type: "text" | "thinking"; blockId: string; delta?: string; content?: string; done?: boolean }
+  | { type: "modelRetry"; attempt: number; code: string }
   | { type: "compaction"; active: boolean }
   | { type: "tool"; blockId: string; tool: AgentToolCall }
   | ({ type: "canvasCall"; callId: string } & CanvasToolCall)

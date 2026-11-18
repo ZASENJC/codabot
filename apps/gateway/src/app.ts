@@ -109,8 +109,10 @@ export async function createApp(env = process.env) {
 
     app.use((cause: unknown, req: Request, res: Response, next: NextFunction) => {
       if (res.headersSent) return next(cause);
+      // 路由前的 IP、账号或并发限流尚未向模型派发。
+      if (!req.route && (cause as { status?: number })?.status === 429) res.set("X-Coda-Retry-Safe", "true");
       const retryAfter = (cause as { retryAfterSeconds?: unknown })?.retryAfterSeconds;
-      if (typeof retryAfter === "number" && Number.isSafeInteger(retryAfter) && retryAfter > 0) {
+      if (typeof retryAfter === "number" && Number.isSafeInteger(retryAfter) && retryAfter >= 0) {
         res.set("Retry-After", String(retryAfter));
       } else if ((cause as { status?: unknown })?.status === 429) {
         res.set("Retry-After", "60");

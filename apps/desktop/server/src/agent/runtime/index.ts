@@ -233,7 +233,12 @@ export async function run(
       settled: finished.promise,
     };
     unregister = registerAgentSession(history.getSessionFile()!, active);
-    const { provider, runtime, effectiveThinkingLevel, stream: streamModel } = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens });
+    const retryUpdate = profile && !relay ? (attempt: number, code: string) => {
+      active.modelRetry = attempt || undefined;
+      if (attempt) console.warn("模型请求重连", { file, code, attempt });
+      send({ type: "modelRetry", attempt, code });
+    } : undefined;
+    const { provider, runtime, effectiveThinkingLevel, stream: streamModel } = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens }, retryUpdate);
     const mobile = getRuntimePlatform().mobile;
     // 受限设备不是主人上下文：不注册记忆工具，提示词不带主人的长期记忆、全局 AGENTS.md 与保存的系统提示词。
     const ownerContext = profile?.ownerContext !== false && !restricted;

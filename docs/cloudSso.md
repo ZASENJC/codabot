@@ -283,7 +283,7 @@ SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web �
 - 状态码：会话失效 401；权限不足或跨租户操作 403；跨用户或跨租户访问资源 404；积分不足 402；真实状态冲突 409；请求过频 429；上游不可达 503；上游响应无法解析 502。5xx 的对外文案统一为「服务暂时不可用，请稍后再试」，cause 只写入服务端日志。
 - 安全头：所有 SSO 页面设置 `frame-ancestors 'none'` 与 `X-Content-Type-Options: nosniff`；API 响应 `Cache-Control: no-store`。
 - 写请求校验 Host 与 Origin；公开端点（注册、发码、登录、token、支付通知）按 IP 与账号限流。
-- 429 响应带 `Retry-After`。`/v1` 错误码只透传小写蛇形网关错误码，其他一律使用兜底码。管理、TOTP 与 `/api/sso/oidc/*` 授权页面接口只接受 SSO 页面 Cookie 会话，Bearer 令牌返回 403 `cookie_session_required`。
+- 429 响应带 `Retry-After`。模型请求在路由前被限流，或同步派发已确认未送达／被上游明确拒绝且已释放预扣时，网关以 `X-Coda-Retry-Safe: true` 指示客户端可安全重试；结果未知时不提供此标记。`/v1` 错误码只透传小写蛇形网关错误码，其他一律使用兜底码。管理、TOTP 与 `/api/sso/oidc/*` 授权页面接口只接受 SSO 页面 Cookie 会话，Bearer 令牌返回 403 `cookie_session_required`。
 - 日志中不得出现密码、验证码、令牌、上游凭据、渠道 Key、商户密钥或完整支付通知签名。
 
 ## 11. 管理面板

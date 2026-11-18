@@ -110,6 +110,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       await (notAccepted
         ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed" })
         : settleSyncUnknown(claims, requestId, null, "sync_dispatch_unknown"));
+      if (notAccepted) res.set("X-Coda-Retry-Safe", "true");
       throw error;
     }
 
@@ -130,6 +131,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
           noCharge: true,
         });
       }
+      if (rejected) res.set("X-Coda-Retry-Safe", "true");
       throw upstreamResponseError(response.status, "上游拒绝了本次模型请求", response.headers.get("retry-after"));
     }
 
@@ -484,6 +486,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       await (notAccepted
         ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed" })
         : settleSyncUnknown(claims, requestId, null, "sync_dispatch_unknown"));
+      if (notAccepted) res.set("X-Coda-Retry-Safe", "true");
       throw error;
     }
 
@@ -504,6 +507,7 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
           noCharge: true,
         });
       }
+      if (rejected) res.set("X-Coda-Retry-Safe", "true");
       throw upstreamResponseError(response.status, "上游拒绝了本次模型请求", response.headers.get("retry-after"));
     }
 

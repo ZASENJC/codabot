@@ -1,5 +1,5 @@
 import { InMemoryCredentialStore, type Context, type Provider, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import type { AiRequestPurpose } from "@/utils/ai";
+import type { AiRequestPurpose, ModelRetryUpdate } from "@/utils/ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { desktopAiModel, findDesktopAiModel, readDesktopProject, streamDesktopAi } from "@/utils/desktop/ai";
@@ -12,7 +12,7 @@ export function getAgentModelConfiguration(providerId: string, modelId: string) 
   if (providerId !== "newApi" || !modelId) throw Object.assign(new Error("请选择当前站点开放的文本模型"), { status: 400 });
 }
 
-export async function createAgentModel(cwd: string, providerId: string, modelId: string, thinkingLevel?: ThinkingLevel, limits: AgentModelLimits = {}) {
+export async function createAgentModel(cwd: string, providerId: string, modelId: string, thinkingLevel?: ThinkingLevel, limits: AgentModelLimits = {}, onRetry?: ModelRetryUpdate) {
   getAgentModelConfiguration(providerId, modelId);
   const project = await readDesktopProject(cwd);
   const selected = await findDesktopAiModel(project, modelId);
@@ -37,8 +37,8 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
     } },
     getModels: () => [model],
     // ACT: 档位按主人本轮所选显式传入（SDK 不会把“关闭”传过来）；子 Agent 等沿用同一模型对象时也带同一档位。
-    stream: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options as SimpleStreamOptions, thinkingLevel),
-    streamSimple: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options, thinkingLevel),
+    stream: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options as SimpleStreamOptions, thinkingLevel, undefined, onRetry),
+    streamSimple: (_requestModel, context, options) => streamDesktopAi(cwd, model, context, options, thinkingLevel, undefined, onRetry),
   };
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   runtime.registerNativeProvider(provider);

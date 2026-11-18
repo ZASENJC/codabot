@@ -53,11 +53,9 @@ export async function readUpstreamRejection(response: Response) {
 
 export function parseRetryAfterHeader(raw?: string | null): number {
   const trimmed = raw?.trim() ?? "";
-  if (/^\d+$/.test(trimmed)) {
-    const parsed = Number(trimmed);
-    if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 3600) return parsed;
-  }
-  return 5;
+  if (/^\d+$/.test(trimmed)) return Math.min(Number(trimmed), Number.MAX_SAFE_INTEGER);
+  const date = Date.parse(trimmed);
+  return Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : 5;
 }
 
 export function upstreamUnavailable(status = 503, retryAfterHeader?: string | null) {
@@ -65,7 +63,7 @@ export function upstreamUnavailable(status = 503, retryAfterHeader?: string | nu
     status,
     code: status === 429 ? "rate_limited" : "upstream_unavailable",
     upstreamNotAccepted: true,
-    ...(status === 429 ? { retryAfterSeconds: parseRetryAfterHeader(retryAfterHeader) } : {}),
+    ...(status === 429 || retryAfterHeader ? { retryAfterSeconds: parseRetryAfterHeader(retryAfterHeader) } : {}),
   });
 }
 
@@ -81,7 +79,7 @@ export function upstreamResponseError(status: number, rejectedMessage: string, r
   }
   if (status >= 400 && status < 500) return Object.assign(new Error(rejectedMessage), { status: 400, code: "upstream_rejected" });
   // 上游明确返回 5xx 属于上游不可用，用 503；502 只留给上游响应无法解析，且 Cloudflare 会把源站 502/504 换成自己的错误页。
-  return Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "upstream_error" });
+  return Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "upstream_error", ...(retryAfterHeader ? { retryAfterSeconds: parseRetryAfterHeader(retryAfterHeader) } : {}) });
 }
 
 export function parseBodyOrThrow<T>(schema: z.ZodType<T>, rawBody: unknown, message = "请求参数格式无效"): T {

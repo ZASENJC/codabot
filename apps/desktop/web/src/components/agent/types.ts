@@ -28,6 +28,7 @@ export type AgentMessage = {
   directTo?: { file: string; name: string };
   // bot：主人在回复中追加、还在排队等送达的消息（服务端读取会话时附在末尾，还没有会话条目）。
   queued?: boolean;
+  unconfirmed?: true;
   at?: string;
 };
 
@@ -37,6 +38,9 @@ export type AgentIntro = { greeting?: string; suggestions?: string[]; loading?: 
 export type AgentHistory = { file: string; name: string; modified: string; messageCount: number };
 
 export type AgentConversation = {
+  modelRetry?: number;
+  historyId?: string;
+  requestReceipts?: string[];
   file: string;
   name: string;
   messages: AgentMessage[];

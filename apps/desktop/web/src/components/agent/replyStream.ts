@@ -23,7 +23,11 @@ export async function* readAgentEvents<T extends { type: string; message?: strin
       pending += value ?? "";
       const lines = pending.split("\n");
       pending = lines.pop() ?? "";
-      if (done) lines.push(pending);
+      if (done && pending.trim()) {
+        try { JSON.parse(pending); }
+        catch { throw Object.assign(new Error("连接在事件传输中断开"), { detached: true }); }
+        lines.push(pending);
+      }
       for (const line of lines) {
         if (!line.trim()) continue;
         const event = JSON.parse(line) as T | Extract<AgentEvent, { type: "done" }>;
