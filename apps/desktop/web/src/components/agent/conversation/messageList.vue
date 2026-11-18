@@ -577,7 +577,11 @@ const locatorItems = computed(() => scope.kind !== "bot" ? [] : displayedMessage
   item.role === "user" && !item.relay && !item.report
     ? [{ id: item.id, text: mentionPlainText(item.content, item.mentions).trim() || item.attachments?.[0]?.name || "附件" }]
     : []));
-const showLocator = computed(() => locatorItems.value.length > 3 && !narrowScreen.value && !touchInput.value);
+// 你和 Coda 的对话合计超过四句时显示（Coda 的回复只算带最终文字的那几条，提醒与纯工具卡不算）。
+const dialogueCount = computed(() => displayedMessages.value.filter(item => item.role === "user"
+  ? !item.relay && !item.report
+  : item.role === "assistant" && !isNoticeMessage(item) && (item.parts?.length ? finalTexts(item).length > 0 : Boolean(item.content.trim()))).length);
+const showLocator = computed(() => dialogueCount.value > 4 && locatorItems.value.length > 0 && !narrowScreen.value && !touchInput.value);
 // Coda 页把定位条挂到满宽的对话页根节点上，贴近窗口右缘；没有挂载点时留在消息列表内。
 const locatorHost = computed(() => scope.locatorHost?.());
 // 虚拟列表只挂载可见行，当前项按各行的已测量或估算位置计算：视口上方 30% 之前的最后一条用户消息。
