@@ -1,5 +1,5 @@
 <template>
-  <main ref="root" class="botMode" tabindex="-1" aria-label="Coda" :style="{ '--detailWidth': `${detailWidth}px` }">
+  <main ref="root" class="botMode" tabindex="-1" aria-label="Coda" :style="{ '--detailWidth': `${detailWidth}px`, '--chatLocatorRight': detailTarget && roomForDetail ? 'calc(var(--detailWidth) + var(--uiSpace20))' : undefined }">
     <div v-if="hasInsetTitlebar" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
     <section ref="stage" class="botStage">
       <template v-if="directory">

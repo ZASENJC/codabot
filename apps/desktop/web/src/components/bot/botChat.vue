@@ -123,6 +123,7 @@ const menuFile = shallowRef<ResolvedDialogFile>();
 const parentScope = useAgentScope();
 provide(agentScopeKey, {
   kind: "bot",
+  locatorHost: () => root.value,
   directory: () => parentScope.directory(),
   workspace: () => bot.workspace,
   storeId: () => bot.storeId,
@@ -473,6 +474,8 @@ defineExpose({ canEvict });
 
 <style scoped lang="scss">
 .botChat {
+  // 对话定位条顶端让开右上角的用量胶囊（top 为 insetTop + 16、高 40）。
+  --chatLocatorTop: calc(var(--windowInsetTop, 0px) + var(--uiSpace16) + 40px + var(--uiSpace12));
   display: flex;
   flex-direction: column;
   box-sizing: border-box;

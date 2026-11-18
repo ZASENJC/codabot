@@ -2,23 +2,23 @@
   <nav class="botDock" aria-label="Coda、群聊与分组">
     <div ref="scroller" class="dockScroll" :class="{ dropOut: dropKey === 'out' }" @wheel="scrollSideways" @pointermove="pan">
       <transition-group tag="ul" name="card" class="dockTrack" @beforeLeave="pinLeaving">
-        <li v-for="entry in entries" :key="entry.key" class="dockItem" :class="{ isFolder: Boolean(entry.folder), folderGroup: Boolean(entry.folder) && entry.folder?.id === openFolder }" data-rise>
+        <li v-for="entry in entries" :key="entry.key" class="dockItem" :class="{ isFolder: Boolean(entry.folder), folderGroup: entry.folder ? isOpen(entry.folder.id) : false }" :data-folder-group="entry.folder?.id" data-rise>
           <template v-if="entry.folder">
             <botCard
               kind="folder"
               :folder="entry.folder"
               :members="entry.bots"
-              :open="entry.folder.id === openFolder"
+              :open="isOpen(entry.folder.id)"
               :dropTarget="dropKey === `folder:${entry.folder.id}`"
               :dropBefore="dropKey === `before:folder:${entry.folder.id}`"
               :dropAfter="dropKey === `after:folder:${entry.folder.id}`"
               :dragging="draggingFolderId === entry.folder.id"
               :data-folder-card="entry.folder.id"
               @pointerdown="pressFolder($event, entry.folder.id)"
-              @click="!wasDragging() && (openFolder = openFolder === entry.folder.id ? undefined : entry.folder.id)"
+              @click="!wasDragging() && toggleFolder(entry.folder.id)"
               @contextmenu.prevent="menuAt($event, { kind: 'folder', folder: entry.folder })" />
-            <transition-group tag="ul" name="spread" class="folderMembers" @beforeLeave="pinLeaving">
-              <li v-for="(bot, index) in entry.folder.id === openFolder ? entry.bots : []" :key="bot.file" :style="{ '--index': index }">
+            <transition-group tag="ul" name="spread" class="folderMembers" @afterEnter="revealActive">
+              <li v-for="(bot, index) in isOpen(entry.folder.id) ? entry.bots : []" :key="bot.file" :style="{ '--index': index }">
                 <botCard
                   kind="bot"
                   :bot="bot"
@@ -79,7 +79,20 @@ const emit = defineEmits<{
   menu: [anchor: DOMRect, target: DockMenuTarget];
 }>();
 const scroller = ref<HTMLElement>();
-const openFolder = ref<string>();
+// 可以同时展开多个分组，只在本次打开期间记住。
+const openFolders = ref<string[]>([]);
+const isOpen = (id: string) => openFolders.value.includes(id);
+function expandFolder(id: string) {
+  if (!isOpen(id)) openFolders.value = [...openFolders.value, id];
+}
+function toggleFolder(id: string) {
+  openFolders.value = isOpen(id) ? openFolders.value.filter(item => item !== id) : [...openFolders.value, id];
+}
+// 分组被解散后去掉失效的 id。
+watch(folders, list => {
+  const ids = new Set(list.map(folder => folder.id));
+  if (openFolders.value.some(id => !ids.has(id))) openFolders.value = openFolders.value.filter(id => ids.has(id));
+});
 
 type Entry = { key: string; bot?: BotSummary; folder?: BotFolder; bots: BotSummary[] };
 // 默认按创建先后排（分组排在最早成员的位置），拖动排列后按保存的 dockOrder 顺序渲染，分组内按 folder.items 顺序渲染。
@@ -122,7 +135,7 @@ const { press, pressFolder, draggingFiles, draggingFolderId, dropKey, wasDraggin
     selectedCards.value = [];
     try {
       const folder = await target.apply(drag);
-      if (folder) openFolder.value = folder;
+      if (folder) expandFolder(folder);
     } catch (error) {
       ElMessage.error(errorMessage(error, "调整卡片失败，请重试"));
     }
@@ -130,7 +143,7 @@ const { press, pressFolder, draggingFiles, draggingFolderId, dropKey, wasDraggin
 });
 
 // 正在对话的 bot 在分组里时展开那个分组，并把它滚到可见处；只在它所在分组变化时展开，手动收起后不再反复打开。
-watch(() => active && folderOf(active)?.id, id => { if (id) openFolder.value = id; }, { immediate: true });
+watch(() => active && folderOf(active)?.id, id => { if (id) expandFolder(id); }, { immediate: true });
 watch(() => active, async file => {
   await nextTick();
   scroller.value?.querySelector(`[data-file="${file}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
@@ -202,10 +215,15 @@ function pan(event: PointerEvent) {
 }
 onBeforeUnmount(panFollow.stop);
 
-// 离场的牌先固定在原位再脱离排版，其余的牌平滑补位。
+// 外层离场的牌先固定在原位再脱离排版，其余的牌平滑补位。
 function pinLeaving(element: Element) {
   const item = element as HTMLElement;
   Object.assign(item.style, { left: `${item.offsetLeft}px`, top: `${item.offsetTop}px`, width: `${item.offsetWidth}px`, height: `${item.offsetHeight}px` });
+}
+
+// 分组展开时成员从 0 宽逐渐撑开，nextTick 时滚动位置还不准；展开结束后再把正在对话的牌滚到可见处。
+function revealActive(element: Element) {
+  if (active && element.querySelector(`[data-file="${CSS.escape(active)}"]`)) element.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
 }
 </script>
 
@@ -252,11 +270,8 @@ function pinLeaving(element: Element) {
     display: flex;
     align-items: flex-end;
     border-radius: var(--uiRadiusLg);
-    // 收起：底色先快速退掉；分组的内边距常驻，展开与收起时容器尺寸不跳变。
-    transition: background-color var(--uiDurationFast) var(--uiEaseExit);
-
-    // 分组牌与成员的间距放在首个成员上：收起后成员脱离排版，不会留下空列表的间隔。
-    .folderMembers > li:first-child:not(.spread-leave-active) { margin-left: var(--uiSpace12); }
+    // 分组的内边距常驻；收起时底色与成员收拢同步退去。
+    transition: background-color var(--uiDurationFold) var(--uiEaseInOut);
 
     &.isFolder {
       margin: calc(var(--uiSpace8) * -1) 0;
@@ -273,27 +288,53 @@ function pinLeaving(element: Element) {
     --sidePad: 68px;
 
     .dockScroll { padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace20) var(--sidePad); }
-    .dockTrack, .folderMembers { gap: var(--uiSpace8); }
-    .dockItem .folderMembers > li:first-child:not(.spread-leave-active) { margin-left: var(--uiSpace8); }
+    .dockTrack { gap: var(--uiSpace8); }
   }
 }
 
 // 键盘打开时卡牌仍保留挂载与会话状态，把竖向空间让给当前对话。
 :global(html.keyboardOpen) .botDock { display: none; }
 
-// 牌进出：从下方浮起，离场时缩小淡出，其余的牌弹性补位。
-.card-enter-active, .card-leave-active, .card-move { transition: opacity 280ms var(--uiEaseStandard), transform 460ms var(--uiEaseSpring); }
-.card-leave-active { position: absolute; }
-.card-enter-from { opacity: 0; transform: translateY(28px) scale(0.9); }
-.card-leave-to { opacity: 0; transform: scale(0.8); }
+// 牌进出：从下方浮起，离场时缩小淡出，其余的牌弹性补位。写在 .botDock .dockItem 下才能盖过 .dockItem 的底色过渡，
+// 否则 Vue 判定 card-move 没有 transform 过渡而跳过补位。
+.botDock .dockItem {
+  &.card-enter-active, &.card-leave-active, &.card-move { transition: opacity 280ms var(--uiEaseStandard), transform 460ms var(--uiEaseSpring), background-color var(--uiDurationFold) var(--uiEaseInOut); }
+  &.card-leave-active { position: absolute; }
+  &.card-enter-from { opacity: 0; transform: translateY(28px) scale(0.9); }
+  &.card-leave-to { opacity: 0; transform: scale(0.8); }
+}
 
-// 分组展开：成员从这叠牌后面依次滑出，减速到位不回弹；收起时对称缓入缓出地收回去。
-.spread-enter-active { transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationFold) var(--uiEaseOutExpo); transition-delay: calc(var(--index) * 40ms); }
-.spread-leave-active { position: absolute; transition: opacity var(--uiDurationFold) var(--uiEaseInOut), transform var(--uiDurationFold) var(--uiEaseInOut); }
-.spread-move { transition: transform var(--uiDurationFold) var(--uiEaseInOut); }
-.spread-enter-from, .spread-leave-to { opacity: 0; transform: translateX(-56px) scale(0.86) rotate(-6deg); }
+// 分组成员始终留在排版里：展开与收起时列宽和左间距在 0 与整张牌之间过渡，分组容器随之伸缩，右侧的牌顺着排版平滑补位。
+// 列模板必须是 minmax(0, …)，否则牌的固定宽度会撑住 0fr。
+.botDock .folderMembers {
+  gap: 0;
+
+  > li {
+    --memberGap: var(--uiSpace12);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin-left: var(--memberGap);
+
+    &.spread-enter-active {
+      transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationFold) var(--uiEaseOutExpo), grid-template-columns var(--uiDurationFold) var(--uiEaseOutExpo), margin-left var(--uiDurationFold) var(--uiEaseOutExpo);
+      transition-delay: calc(var(--index) * 40ms);
+    }
+    // 收拢时成员牌仍以整张宽度溢出绘制，先较快淡出，避免半透明的牌压在补位过来的牌上。
+    &.spread-leave-active {
+      pointer-events: none;
+      transition: opacity var(--uiDurationBase) var(--uiEaseExit), transform var(--uiDurationFold) var(--uiEaseInOut), grid-template-columns var(--uiDurationFold) var(--uiEaseInOut), margin-left var(--uiDurationFold) var(--uiEaseInOut);
+    }
+    &.spread-move { transition: transform var(--uiDurationFold) var(--uiEaseInOut); }
+    &.spread-enter-from, &.spread-leave-to { opacity: 0; transform: translateX(-56px) scale(0.86) rotate(-6deg); grid-template-columns: minmax(0, 0fr); margin-left: 0; }
+  }
+}
+
+@media (max-width: 760px) {
+  .botDock .folderMembers > li { --memberGap: var(--uiSpace8); }
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .card-enter-active, .card-leave-active, .card-move, .spread-enter-active, .spread-leave-active, .spread-move { transition: none; }
+  .botDock .dockItem { &.card-enter-active, &.card-leave-active, &.card-move { transition: none; } }
+  .botDock .folderMembers > li { &.spread-enter-active, &.spread-leave-active, &.spread-move { transition: none; } }
 }
 </style>

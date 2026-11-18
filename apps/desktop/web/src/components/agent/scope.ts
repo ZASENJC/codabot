@@ -13,6 +13,8 @@ export type AgentScope = {
   groupMembers?(): GroupMentionMember[];
   // 页面本地口令（如 Coda 页的「打印我今天的用量小票」）：返回 true 表示已在页面处理，这条消息不再发给模型。
   command?(prompt: string): boolean;
+  // Coda 页对话定位条的挂载点（满宽的对话页根节点），让定位条贴近窗口右缘。
+  locatorHost?(): HTMLElement | undefined;
 };
 
 export const agentScopeKey: InjectionKey<AgentScope> = Symbol("agentScope");

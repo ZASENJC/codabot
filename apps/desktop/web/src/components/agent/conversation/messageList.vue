@@ -1,5 +1,5 @@
 <template>
-  <div class="messageViewport" :class="{ hasLocator: showLocator }" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
+  <div class="messageViewport" :class="{ hasLocator: showLocator, locatorAside: showLocator && Boolean(locatorHost) }" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
     <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
@@ -150,7 +150,9 @@
     <transition name="scrollBottomPop">
       <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="scrollToBottom()"><icon-arrow-down :size="18" /></el-button>
     </transition>
-    <chatLocator v-if="showLocator" :items="locatorItems" :activeId="activeLocatorId" @select="scrollToMessage" />
+    <teleport v-if="showLocator && (locatorHost || !scope.locatorHost)" :to="locatorHost" :disabled="!locatorHost">
+      <chatLocator :items="locatorItems" :activeId="activeLocatorId" :style="{ '--bottomInset': `${bottomInset ?? 0}px` }" @select="scrollToMessage" />
+    </teleport>
   </div>
 </template>
 
@@ -576,6 +578,8 @@ const locatorItems = computed(() => scope.kind !== "bot" ? [] : displayedMessage
     ? [{ id: item.id, text: mentionPlainText(item.content, item.mentions).trim() || item.attachments?.[0]?.name || "附件" }]
     : []));
 const showLocator = computed(() => locatorItems.value.length > 3 && !narrowScreen.value && !touchInput.value);
+// Coda 页把定位条挂到满宽的对话页根节点上，贴近窗口右缘；没有挂载点时留在消息列表内。
+const locatorHost = computed(() => scope.locatorHost?.());
 // 虚拟列表只挂载可见行，当前项按各行的已测量或估算位置计算：视口上方 30% 之前的最后一条用户消息。
 const messageIndexes = computed(() => new Map(messageKeys.value.map((key, index) => [key, index])));
 const activeLocatorId = computed(() => {
@@ -734,8 +738,9 @@ const welcomeSuggestions = [
     .scrollBottomPop-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationFast) var(--uiEaseExit); }
     .scrollBottomPop-enter-from, .scrollBottomPop-leave-to { opacity: 0; transform: translateY(10px) scale(0.7); }
 
-    // 右缘留出定位条的位置，刻度不压住用户气泡。
+    // 定位条在列内时右缘让位；挂到窗口右缘后，窗口够宽（两侧留白不少于 40px）就不再让位。
     &.hasLocator .messageRow { padding-right: 28px; }
+    @media (min-width: 900px) { &.hasLocator.locatorAside .messageRow { padding-right: 12px; } }
 
     .welcomeMessage {
       display: flex;

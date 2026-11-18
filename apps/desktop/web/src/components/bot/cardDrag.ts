@@ -226,9 +226,9 @@ function hitTest(x: number, y: number, drag: CardDrag, scrollerEl: HTMLElement |
     return nextOrder ? makeDockReorderTarget(targetKey, side, nextOrder, []) : undefined;
   }
 
-  // 在同一展开分组内部拖动成员：在成员之间调整顺序。
-  if (drag.folder && allIn(drag.folder) && element?.closest(".folderGroup") && scrollerEl) {
-    const hit = nearestCard(scrollerEl.querySelectorAll<HTMLElement>(`.folderMembers [data-folder="${CSS.escape(drag.folder)}"]`), x);
+  // 在同一展开分组内部拖动成员：在成员之间调整顺序。可同时展开多个分组，只认成员自己所在的那一组；收起中的成员不参与命中。
+  if (drag.folder && allIn(drag.folder) && element?.closest(`.folderGroup[data-folder-group="${CSS.escape(drag.folder)}"]`) && scrollerEl) {
+    const hit = nearestCard(scrollerEl.querySelectorAll<HTMLElement>(`.folderMembers > li:not(.spread-leave-active) > [data-folder="${CSS.escape(drag.folder)}"]`), x);
     const targetFile = hit?.card.dataset.file;
     if (hit && targetFile) {
       const side = x < hit.rect.left + hit.rect.width / 2 ? "before" : "after";
