@@ -84,17 +84,16 @@ export function readConversationHeaders(read: (name: string) => string | undefin
     if (value) headers[name] = value;
   }
   const codaSessionId = conversationHeaderValue(read("x-coda-session-id"));
-  if (codaSessionId && !headers.session_id && !headers["session-id"] && !headers["x-session-id"]) {
-    headers["x-session-id"] = codaSessionId;
-  }
+  const sessionId = headers["x-session-id"] ?? headers["session-id"] ?? headers.session_id ?? codaSessionId ?? conversationTrackingId(headers);
+  if (sessionId) headers["x-session-id"] = sessionId;
   return headers;
 }
 
 // 没有任何会话跟踪头的单次请求（开场白、意图判断等）以本次请求 ID 作为会话 ID，满足要求会话跟踪的上游。
 export function withConversationFallback(headers: Record<string, string>, requestId: string): Record<string, string> {
-  if (Object.keys(headers).length) return headers;
+  if (conversationTrackingId(headers)) return headers;
   const value = requestId.trim();
-  return value && value.length <= 256 && /^[\x21-\x7e]+$/.test(value) ? { "x-session-id": value } : headers;
+  return value && value.length <= 256 && /^[\x21-\x7e]+$/.test(value) ? { ...headers, "x-session-id": value } : headers;
 }
 
 // 会话跟踪头里能代表本次会话的 ID，按优先级取第一个；用于补齐 Responses 的 prompt_cache_key。

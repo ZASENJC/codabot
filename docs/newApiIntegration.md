@@ -200,6 +200,8 @@ type SiteEntitlement = {
 - **派发鉴权分流**：网关 `createSiteAuth` 对 `pts_` 伙伴会话固定发送 `X-Coda-*` 签名头 + `X-Partner-Session`（不发 `Authorization`，缺签名器返回 503）；对 `password` 模式原生会话发送 `Authorization: Bearer <DashboardAccessToken>`；对 `siteB` OIDC 凭据桥按所选分组查找或创建 `coda:<group>` 令牌并发送 `Authorization: Bearer sk-...`。
 - **标准分组请求头（`upstreamSiteSettings.groupHeaders`）**：迁移 `m043StandardSiteGroupHeader` 将存量双头或旧头配置统一归一为 `['X-Coda-Group']`，数据库约束、首次种子、管理保存与网关发送均只接受这一标准头，不再提供 `X-ToneAgent-Group` 兼容选项。发送值统一经 `encodeURIComponent(group)` 编码，任务状态查询不附带分组头。
 
+文本端点对会话别名统一补发 `X-Session-ID`，使使用 `session_id` 或 `thread_id` 的客户端也能经过过滤下划线头的代理。只有请求跟踪号时保留该头，并用本次请求 ID 补齐会话头。
+
 ### 5.4 当前模型调用边界
 
 - **全客户端经网关统一接入**：桌面端、移动端、DSH 与线上 Web 工作台一律凭 SSO Access Token（`aud="codaGateway"`）经 `apps/gateway`（`/v1/*`、`/v1beta/models/*`）调用文本、向量、重排、审核、图片、语音、视频与音乐接口，不存在客户端直连上游站点的路径；客户端可使用 Bearer、`x-api-key`（Anthropic）或 `x-goog-api-key` / `?key=`（Gemini）向网关鉴权，网关向站点出站时统一替换为 §5.3 的服务端派发鉴权头。
