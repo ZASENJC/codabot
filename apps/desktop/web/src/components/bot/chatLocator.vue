@@ -107,10 +107,16 @@ function syncWindow(smooth: boolean) {
 }
 
 // 进入对话（定位条首次显示或对话页从隐藏切回）：先就位，再让刻度从一个窗口高度以下往上滑入，减速收尾。
+// 刚进入时消息行高还在测量，当前项会变；这段时间内变化就从头重放上滑，不长距离滚动。
+const enterWindow = 600;
+let enterUntil = 0;
+
 function enter() {
+  enterUntil = performance.now() + enterWindow;
+  // 先关掉位移过渡再就位，下移量的变化不带动画。
+  settled.value = false;
   syncWindow(false);
   if (reducedMotion.matches) return;
-  settled.value = false;
   rise.value = peekCount * tickPitch;
   // 等无过渡的起点画出来后再打开过渡、归零，否则浏览器会直接跳到终点。
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -202,10 +208,11 @@ function placeCard() {
   card.tailY = clamp(tickY - card.y + half, tailInset, half * 2 - tailInset);
 }
 
-watch(() => activeId, () => syncWindow(true));
+const follow = () => performance.now() < enterUntil ? enter() : syncWindow(true);
+watch(() => activeId, follow);
 // 展开时下移与上滑都由样式归零；收起时把当前项滑回窗口。
 watch(expanded, value => { if (!value) syncWindow(true); });
-watch(() => items.length, () => nextTick(() => syncWindow(true)));
+watch(() => items.length, () => nextTick(follow));
 
 onMounted(() => {
   // 首帧定好窗口后再开过渡，避免挂载时从全量收拢一次。
