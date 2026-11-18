@@ -364,7 +364,7 @@ async function deleteMessage(item: AgentMessage) {
       stats.value = data.data.stats;
       contextUsage.value = data.data.contextUsage;
     }
-    pendingSends.forget(item.id);
+    pendingSends.settle(item.id);
     messages.value = messages.value.filter(message => message.id !== item.id &&
       !(item.replyTo && message.role === "assistant" && !message.report && message.replyTo === item.replyTo));
   } catch (error) {
@@ -528,7 +528,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       workspaceStore.updateManifest(directory, prepared.manifest);
     }
     requestController.signal.throwIfAborted();
-    if (scope.kind === "bot") pendingSends.remember(clientRequestId, userMessage);
+    if (scope.kind === "bot") pendingSends.remember(clientRequestId, userMessage, source?.unconfirmed ? source.id : undefined);
     posted = true;
     const response = await fetch(scope.kind === "bot" ? "/api/bot" : "/api/agent", {
       method: "POST",
@@ -570,10 +570,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
         await sendWorkbenchResult(toolEvent, requestController.signal);
         continue;
       }
-      if (event.type === "accepted" || event.type === "userMessage") pendingSends.forget(clientRequestId);
+      if (event.type === "accepted" || event.type === "userMessage") pendingSends.settle(clientRequestId);
       switch (event.type) {
         case "accepted":
           forwarded = true;
+          if (source?.unconfirmed) {
+            messages.value.splice(resendIndex, 1, userMessage);
+            await instance.restoreEditingDraft();
+          }
           if (ownsStream) {
             stream.finish();
             messages.value = messages.value.filter(message => message !== reply);
@@ -593,7 +597,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
           userMessage.entryId = event.id;
           reply.replyTo = event.id;
           if (source && !accepted) {
-            pendingSends.forget(source.id);
             if (source.unconfirmed) {
               messages.value.splice(resendIndex, 1);
               messages.value.push(userMessage, reply);
@@ -613,7 +616,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
         default: applyEvent(event);
       }
     }
-    if (source && !accepted) throw new Error("服务端未确认重发，请重新打开对话后重试");
+    if (source && !accepted && !forwarded) throw new Error("服务端未确认重发，请重新打开对话后重试");
     finishStats("success");
     emit("sent", mentionPlainText(prompt, mentions) || attachments[0]?.name || "新对话");
   } catch (error) {
@@ -622,9 +625,10 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     if (scope.kind === "bot" && posted && !stopRequested && (requestController.signal.aborted || isStreamDetached(error))) {
       if (!accepted && !forwarded && !requestController.signal.aborted) {
         if (resend) resend.uncertain = true;
-        reconcileSend(clientRequestId, userMessage);
+        reconcileSend(clientRequestId, source?.unconfirmed ? source : userMessage);
       } else emit("reconnect");
       detached = true;
+      if (editing && !accepted && !forwarded && input.value === instance) await instance.restoreEditingDraft();
       stream.detach();
       remoteRunning.value = accepted || forwarded || remoteRunning.value;
       return;
