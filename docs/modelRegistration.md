@@ -54,7 +54,7 @@ SSO 后台通过只读接口 `GET /api/sso/admin/pendingModels`（校验管理�
 同一接口还返回 `drifts`：上游声明的视频分辨率（`billing_usage_schema.resolution.enum`）与 Coda 当前生效声明不一致的模型（实现见 `apps/sso/server/src/utils/sso/adminCapabilityDrift.ts`）。
 
 - **来源**：Coda 渠道取各模型定价来源渠道的目录（目录刷新时带出，旧目录要等下次刷新）；站点取站点公开 `/api/pricing`（进程内缓存 30 秒，读取失败时跳过该站点）。站点只比对当前会向用户列出的模型。
-- **弹窗**：待登记提醒关闭后弹出「上游能力有变化」，可直接同步所选模型，或「手动同步」复制 Agent 任务。直接同步经 `POST /api/sso/admin/save`（`section="models"`，`action="syncCapabilityDrift"`）提交，服务端在事务内按数据库重新比对，只写仍有差异且可无歧义替换的模型，并记审计。
+- **弹窗**：待登记提醒关闭后弹出「上游能力有变化」，可直接同步所选模型，或「手动同步」复制 Agent 任务。直接同步经 `POST /api/sso/admin/save`（`section="models"`，`action="syncCapabilityDrift"`）提交，请求携带管理员看到的当前和目标分辨率集合。服务端重新读取站点公开定价，在事务内按数据库重新比对；两端与确认内容一致、且可无歧义替换时才写入并记审计。发生变化的条目跳过，管理员刷新后重新确认。
 - **确认**：「手动同步」后按 `<租户>:<模型 ID>|<上游分辨率>` 记在本浏览器（`localStorage` 的 `codaSsoAdminDriftAck`），上游再变会重新弹窗；「稍后提醒」只在本次打开后台期间生效。模型价格页同时显示「能力变化」数量。
 - 不会自动改声明，必须由管理员确认。手动同步的执行规范见 [`manualModelRegistration.md`](./manualModelRegistration.md) 第 8 节。
 

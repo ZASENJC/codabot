@@ -86,14 +86,15 @@ export function createSsoAdmin({
     }
 
     // 上游能力变化的直接同步：站点公开定价在事务外读取，事务内按数据库重新比对后写入后台声明。
-    if (section === "models" && capabilityDriftSyncSchema.safeParse(rawInput).success) {
+    const driftSync = section === "models" ? capabilityDriftSyncSchema.safeParse(rawInput) : undefined;
+    if (driftSync?.success) {
       // 先核验管理员再访问外部站点，非管理员请求不触发出站读取。
       await verifyAdminActor(sql, session, false);
-      const applyDriftSync = await prepareCapabilityDriftSync(ctx);
+      const applyDriftSync = await prepareCapabilityDriftSync(ctx, driftSync.data);
       return sql.begin(async tx => {
         await lockAdminWrite(tx);
         const { actorId } = await verifyAdminActor(tx, session, true);
-        return applyDriftSync(tx, actorId, rawInput, ip);
+        return applyDriftSync(tx, actorId, ip);
       });
     }
 

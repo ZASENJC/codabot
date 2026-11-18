@@ -37,7 +37,11 @@ type DriftCandidate = CapabilityDrift & { nextMap: DurationResolutionMap | null 
 
 export const capabilityDriftSyncSchema = z.strictObject({
   action: z.literal("syncCapabilityDrift"),
-  keys: z.array(z.string().trim().min(3).max(300)).min(1).max(256),
+  changes: z.array(z.strictObject({
+    key: z.string().trim().min(3).max(300),
+    current: z.array(z.string().max(32)).max(512),
+    upstream: z.array(z.string().max(32)).min(1).max(32),
+  })).min(1).max(256),
 });
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(item => b.includes(item));
@@ -150,15 +154,15 @@ function siteDrifts(
   });
 }
 
-async function fetchSiteSnapshots(ctx: AdminContext) {
-  return Promise.all(ctx.sites.sites.map(async site => ({ site, snapshot: await fetchSitePublicPricing(site) })));
+async function fetchSiteSnapshots(sites: AdminContext["sites"]["sites"], fresh = false) {
+  return Promise.all(sites.map(async site => ({ site, snapshot: await fetchSitePublicPricing(site, fresh) })));
 }
 
 const stripInternal = ({ nextMap: _nextMap, ...drift }: DriftCandidate): CapabilityDrift => drift;
 
 // 只读：后台打开、刷新与同步后读取。站点公开定价读取失败时跳过该站点（进程内缓存 30 秒），不影响其他来源。
 export async function readCapabilityDrifts(ctx: AdminContext): Promise<CapabilityDrift[]> {
-  const [coda, sites] = await Promise.all([readCodaDrifts(ctx.sql, false), fetchSiteSnapshots(ctx)]);
+  const [coda, sites] = await Promise.all([readCodaDrifts(ctx.sql, false), fetchSiteSnapshots(ctx.sites.sites)]);
   const siteItems = await Promise.all(sites.map(async ({ site, snapshot }) => {
     if (!snapshot) return [];
     const { state } = await readSiteState(ctx.sql, site);
@@ -168,18 +172,26 @@ export async function readCapabilityDrifts(ctx: AdminContext): Promise<Capabilit
 }
 
 // 外部读取在事务外完成；事务内按当前数据库重新比对，只同步仍有差异且可无歧义替换的模型。
-export async function prepareCapabilityDriftSync(ctx: AdminContext) {
-  const sites = await fetchSiteSnapshots(ctx);
-  return async (tx: SsoDatabase["sql"], actorId: string, rawInput: unknown, ip: string) => {
-    const input = capabilityDriftSyncSchema.parse(rawInput);
-    const wanted = new Set(input.keys);
+export async function prepareCapabilityDriftSync(ctx: AdminContext, input: z.infer<typeof capabilityDriftSyncSchema>) {
+  const selectedSites = ctx.sites.sites.filter(site => input.changes.some(change => change.key.startsWith(site.id + ":")));
+  const sites = await fetchSiteSnapshots(selectedSites, true);
+  return async (tx: SsoDatabase["sql"], actorId: string, ip: string) => {
+    const wanted = new Map(input.changes.map(change => [change.key, change]));
     const synced: string[] = [];
     const skipped: { key: string; reason: string }[] = [];
 
-    const codaDrifts = await readCodaDrifts(tx, true);
-    for (const drift of codaDrifts) {
-      if (!wanted.has(drift.key)) continue;
+    function approved(drift: DriftCandidate) {
+      const expected = wanted.get(drift.key);
+      if (!expected) return false;
       wanted.delete(drift.key);
+      if (sameSet(drift.current, expected.current) && sameSet(drift.upstream, expected.upstream)) return true;
+      skipped.push({ key: drift.key, reason: "能力声明已变化，请刷新后重新确认" });
+      return false;
+    }
+
+    const codaDrifts = input.changes.some(change => change.key.startsWith("coda:")) ? await readCodaDrifts(tx, true) : [];
+    for (const drift of codaDrifts) {
+      if (!approved(drift)) continue;
       if (!drift.nextMap) {
         skipped.push({ key: drift.key, reason: drift.syncBlockedReason ?? "无法直接同步" });
         continue;
@@ -212,7 +224,7 @@ export async function prepareCapabilityDriftSync(ctx: AdminContext) {
     }
 
     for (const { site, snapshot } of sites) {
-      const siteKeys = [...wanted].filter(key => key.startsWith(`${site.id}:`));
+      const siteKeys = [...wanted.keys()].filter(key => key.startsWith(`${site.id}:`));
       if (!siteKeys.length) continue;
       if (!snapshot) {
         for (const key of siteKeys) {
@@ -228,8 +240,7 @@ export async function prepareCapabilityDriftSync(ctx: AdminContext) {
       `;
       const { declarations, state } = await readSiteState(tx, site);
       for (const drift of siteDrifts(site.id, snapshot, state)) {
-        if (!wanted.has(drift.key)) continue;
-        wanted.delete(drift.key);
+        if (!approved(drift)) continue;
         if (!drift.nextMap) {
           skipped.push({ key: drift.key, reason: drift.syncBlockedReason ?? "无法直接同步" });
           continue;
@@ -267,7 +278,7 @@ export async function prepareCapabilityDriftSync(ctx: AdminContext) {
       }
     }
 
-    for (const key of wanted) skipped.push({ key, reason: "当前已与上游一致或模型不在比对范围内" });
+    for (const key of wanted.keys()) skipped.push({ key, reason: "当前已与上游一致或模型不在比对范围内" });
     return { synced, skipped };
   };
 }

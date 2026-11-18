@@ -136,7 +136,8 @@ async function syncSelected() {
   try {
     const result = await ssoAdminApi.save<{ synced: string[]; skipped: { key: string; reason: string }[] }>(
       "models",
-      { action: "syncCapabilityDrift", keys: [...selected.value] },
+      { action: "syncCapabilityDrift", changes: props.drifts.filter(drift => selected.value.has(drift.key))
+        .map(({ key, current, upstream }) => ({ key, current, upstream })) },
     );
     const skippedText = result.skipped.map(item => `${item.key}（${item.reason}）`).join("；");
     message.value = `已同步 ${result.synced.length} 个模型${skippedText ? `；跳过：${skippedText}` : ""}。`;
