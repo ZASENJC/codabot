@@ -2,7 +2,7 @@
   <nav
     ref="nav"
     class="chatLocator"
-    :class="{ expanded, ready }"
+    :class="{ expanded, ready, settled }"
     :style="{ '--tickPitch': `${tickPitch}px`, '--peekSpan': `${peekCount * tickPitch}px`, bottom: inputGap === undefined ? undefined : `${inputGap}px` }"
     aria-label="对话定位"
     @focusin="onFocusIn"
@@ -11,6 +11,7 @@
     <ol
       ref="track"
       class="locatorTrack"
+      :style="{ '--lift': `${lift}px`, '--rise': `${rise}px` }"
       @pointerover="onPointerOver"
       @pointerleave="onPointerLeave"
       @scroll.passive="placeCard">
@@ -56,8 +57,6 @@ const previewLength = 120;
 const collapseDelay = 160;
 const edgeGap = 4;
 const tailInset = 12;
-// 进入对话时刻度从下往上滑入一个窗口的高度，用时同 --uiDurationSpring。
-const enterDuration = 560;
 
 const cardId = useId();
 const nav = ref<HTMLElement>();
@@ -75,58 +74,49 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let collapseTimer = 0;
 let cardToken = 0;
 let resizeObserver: ResizeObserver | undefined;
-let glideFrame = 0;
 let lastHeight = -1;
 const inputGap = ref<number>();
+// 收起时刻度整体下移的距离（当前项太靠前、滚到顶也进不了底部窗口时）与进入动画的上滑距离；settled 为真时位移带过渡。
+const lift = ref(0);
+const rise = ref(0);
+const settled = ref(false);
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 const tickOf = (id: string) => track.value?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`) ?? undefined;
 
-// 收起态露出的窗口贴在定位条底部；轨道顶部留出一屏空白，刻度少时也落在窗口里。
-// 当前项尽量落在窗口中间，靠近最新消息时末条刻度贴底。
-function windowTarget(element: HTMLElement) {
+// 轨道没有额外空白：刻度少时贴底排列，刻度多时正常滚动，滚到顶就停，展开时铺满右侧。
+// 收起态露出的窗口贴在定位条底部，当前项尽量落在窗口中间、靠近最新消息时末条贴底；
+// 当前项太靠前时先滚到顶，剩下的距离用整体下移补上，展开时下移归零，刻度上滑铺满。
+function layoutWindow(element: HTMLElement) {
   const view = element.clientHeight;
   const span = Math.min(peekCount * tickPitch, view);
+  const content = items.length * tickPitch;
   const index = Math.max(items.findIndex(item => item.id === activeId), 0);
-  const center = view - tickPitch + index * tickPitch + tickPitch / 2;
-  return clamp(center - (view - span / 2), 0, element.scrollHeight - view);
+  const center = Math.max(view - content, 0) + index * tickPitch + tickPitch / 2;
+  const want = view - span / 2;
+  const scrollTop = clamp(center - want, 0, content - view);
+  return { scrollTop, lift: Math.max(want - (center - scrollTop), 0) };
 }
 
 function syncWindow(smooth: boolean) {
   const element = track.value;
-  if (!element || !element.clientHeight || expanded.value || glideFrame) return;
-  const top = windowTarget(element);
-  if (Math.abs(element.scrollTop - top) >= 1) element.scrollTo({ top, behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
+  if (!element || !element.clientHeight || expanded.value) return;
+  const next = layoutWindow(element);
+  lift.value = next.lift;
+  if (Math.abs(element.scrollTop - next.scrollTop) >= 1) element.scrollTo({ top: next.scrollTop, behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
 }
 
-function stopGlide() {
-  cancelAnimationFrame(glideFrame);
-  glideFrame = 0;
-}
-
-// 进入对话（定位条首次显示或对话页从隐藏切回）：刻度固定从一个窗口高度以下往上滑到位，减速收尾。
-// 刚进入时消息行高还在测量，当前项会变；每帧按最新目标减去剩余距离计算，滑动距离始终是一个窗口。
+// 进入对话（定位条首次显示或对话页从隐藏切回）：先就位，再让刻度从一个窗口高度以下往上滑入，减速收尾。
 function enter() {
-  const element = track.value;
-  if (!element) return;
-  stopGlide();
-  if (reducedMotion.matches) {
-    element.scrollTop = windowTarget(element);
-    return;
-  }
-  const distance = peekCount * tickPitch;
-  element.scrollTop = Math.max(windowTarget(element) - distance, 0);
-  const start = performance.now();
-  const step = (now: number) => {
-    const progress = Math.min((now - start) / enterDuration, 1);
-    element.scrollTop = Math.max(windowTarget(element) - distance * (1 - progress) ** 4, 0);
-    if (progress < 1) glideFrame = requestAnimationFrame(step);
-    else {
-      glideFrame = 0;
-      syncWindow(true);
-    }
-  };
-  glideFrame = requestAnimationFrame(step);
+  syncWindow(false);
+  if (reducedMotion.matches) return;
+  settled.value = false;
+  rise.value = peekCount * tickPitch;
+  // 等无过渡的起点画出来后再打开过渡、归零，否则浏览器会直接跳到终点。
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    settled.value = true;
+    rise.value = 0;
+  }));
 }
 
 // ACT: 输入框属于对话组件，这里在挂载点内按类名找到它量出顶边；找不到时沿用样式里的默认底边。
@@ -213,11 +203,8 @@ function placeCard() {
 }
 
 watch(() => activeId, () => syncWindow(true));
-// 展开时停下进入动画，刻度不在指针下移动；收起时把当前项滑回窗口。
-watch(expanded, value => {
-  if (value) stopGlide();
-  else syncWindow(true);
-});
+// 展开时下移与上滑都由样式归零；收起时把当前项滑回窗口。
+watch(expanded, value => { if (!value) syncWindow(true); });
 watch(() => items.length, () => nextTick(() => syncWindow(true)));
 
 onMounted(() => {
@@ -240,7 +227,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearTimeout(collapseTimer);
-  stopGlide();
   resizeObserver?.disconnect();
 });
 </script>
@@ -260,6 +246,8 @@ onBeforeUnmount(() => {
 
   .locatorTrack {
     box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
     height: 100%;
     margin: 0;
     padding: 0;
@@ -273,12 +261,12 @@ onBeforeUnmount(() => {
 
     &::-webkit-scrollbar { display: none; }
 
-    // 顶部留出一屏减一个刻度的空白：第一条刻度也能滚到底部窗口里。
-    &::before {
-      content: "";
-      display: block;
-      height: calc(100% - var(--tickPitch));
+    // 刻度少时贴底排列；用自动外边距而不是 flex-end，刻度多时仍能滚到第一条。
+    > li {
+      flex-shrink: 0;
+      translate: 0 calc(var(--lift, 0px) + var(--rise, 0px));
     }
+    > li:first-child { margin-top: auto; }
   }
 
   // 收起用对称缓入缓出，展开用指数减速跟手；时长取 token，减弱动效时归零。展开时不加底板，只放开裁切。
@@ -286,10 +274,17 @@ onBeforeUnmount(() => {
     transition: clip-path var(--uiDurationFold) var(--uiEaseInOut);
   }
 
+  // 刻度整体位移（进入时上滑、展开时补满）只动 translate。
+  &.settled .locatorTrack > li {
+    transition: translate var(--uiDurationSpring) var(--uiEaseOutExpo);
+  }
+
   &.expanded .locatorTrack {
     clip-path: inset(0 0 0 0);
     transition-duration: var(--uiDurationSlow);
     transition-timing-function: var(--uiEaseOutExpo);
+
+    > li { translate: 0 0; }
   }
 
   .locatorTick {
