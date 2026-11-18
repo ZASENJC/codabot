@@ -1,5 +1,5 @@
 <template>
-  <div class="messageViewport" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
+  <div class="messageViewport" :class="{ hasLocator: showLocator }" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
     <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
@@ -150,6 +150,7 @@
     <transition name="scrollBottomPop">
       <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="scrollToBottom()"><icon-arrow-down :size="18" /></el-button>
     </transition>
+    <chatLocator v-if="showLocator" :items="locatorItems" :activeId="activeLocatorId" @select="scrollToMessage" />
   </div>
 </template>
 
@@ -171,6 +172,8 @@ import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
 import botAvatar from "@/components/bot/botAvatar.vue";
+import chatLocator from "@/components/bot/chatLocator.vue";
+import { narrowScreen, touchInput } from "@/lib/viewport";
 import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
@@ -502,6 +505,8 @@ const messageList = ref<HTMLDivElement>();
 const atLatestMessage = ref(true);
 const messageListInitialized = ref(false);
 let messageScrollOffset = 0;
+// 定位条高亮需要响应滚动，单独保留一份响应式偏移。
+const locatorOffset = ref(0);
 let syncBottomScroll: ((rectHeight?: number) => boolean) | undefined;
 const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
 // ACT: 只常驻当前轮的实时画面，历史浏览器消息仍按需挂载，避免长对话累积连接和 DOM。
@@ -547,6 +552,7 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
       if (!props.active || !messageList.value?.clientHeight) return;
       if (!atLatestMessage.value && instance.isAtEnd()) atLatestMessage.value = true;
       messageScrollOffset = instance.scrollOffset ?? 0;
+      locatorOffset.value = messageScrollOffset;
     },
   };
 }));
@@ -563,6 +569,35 @@ const { enteringIds, flyingIds, adaptBubble, syncBottom, restoreOffset, scrollTo
 });
 syncBottomScroll = syncBottom;
 defineExpose({ scrollToBottom });
+
+// bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
+const locatorItems = computed(() => scope.kind !== "bot" ? [] : displayedMessages.value.flatMap(item =>
+  item.role === "user" && !item.relay && !item.report
+    ? [{ id: item.id, text: mentionPlainText(item.content, item.mentions).trim() || item.attachments?.[0]?.name || "附件" }]
+    : []));
+const showLocator = computed(() => locatorItems.value.length > 3 && !narrowScreen.value && !touchInput.value);
+// 虚拟列表只挂载可见行，当前项按各行的已测量或估算位置计算：视口上方 30% 之前的最后一条用户消息。
+const messageIndexes = computed(() => new Map(messageKeys.value.map((key, index) => [key, index])));
+const activeLocatorId = computed(() => {
+  if (!showLocator.value) return undefined;
+  const instance = messageVirtualizer.value;
+  const line = locatorOffset.value + (instance.scrollRect?.height ?? 0) * 0.3;
+  const cache = instance.measurementsCache;
+  let current = locatorItems.value[0]?.id;
+  for (const item of locatorItems.value) {
+    if ((cache[messageIndexes.value.get(item.id) ?? -1]?.start ?? Infinity) <= line) current = item.id;
+  }
+  return current;
+});
+
+function scrollToMessage(id: string) {
+  const index = messageKeys.value.indexOf(id);
+  if (index < 0 || !messageListInitialized.value) return;
+  // 先解除跟随，避免行高测量时被拉回底部；目标已在底部时不会产生滚动事件，下一帧补判一次以恢复跟随。
+  atLatestMessage.value = false;
+  messageVirtualizer.value.scrollToIndex(index, { align: "start" });
+  requestAnimationFrame(() => { if (messageVirtualizer.value.isAtEnd()) atLatestMessage.value = true; });
+}
 
 function measureMessage(element: Element | ComponentPublicInstance | null) {
   const instance = messageVirtualizer.value;
@@ -698,6 +733,9 @@ const welcomeSuggestions = [
     .scrollBottomPop-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpring) var(--uiEaseSpring); }
     .scrollBottomPop-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationFast) var(--uiEaseExit); }
     .scrollBottomPop-enter-from, .scrollBottomPop-leave-to { opacity: 0; transform: translateY(10px) scale(0.7); }
+
+    // 右缘留出定位条的位置，刻度不压住用户气泡。
+    &.hasLocator .messageRow { padding-right: 28px; }
 
     .welcomeMessage {
       display: flex;

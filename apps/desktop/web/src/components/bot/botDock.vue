@@ -2,7 +2,7 @@
   <nav class="botDock" aria-label="Coda、群聊与分组">
     <div ref="scroller" class="dockScroll" :class="{ dropOut: dropKey === 'out' }" @wheel="scrollSideways" @pointermove="pan">
       <transition-group tag="ul" name="card" class="dockTrack" @beforeLeave="pinLeaving">
-        <li v-for="entry in entries" :key="entry.key" class="dockItem" :class="{ folderGroup: Boolean(entry.folder) && entry.folder?.id === openFolder }" data-rise>
+        <li v-for="entry in entries" :key="entry.key" class="dockItem" :class="{ isFolder: Boolean(entry.folder), folderGroup: Boolean(entry.folder) && entry.folder?.id === openFolder }" data-rise>
           <template v-if="entry.folder">
             <botCard
               kind="folder"
@@ -252,13 +252,20 @@ function pinLeaving(element: Element) {
     display: flex;
     align-items: flex-end;
     border-radius: var(--uiRadiusLg);
-    transition: background-color var(--uiDurationSlow) var(--uiEaseStandard);
+    // 收起：底色先快速退掉；分组的内边距常驻，展开与收起时容器尺寸不跳变。
+    transition: background-color var(--uiDurationFast) var(--uiEaseExit);
 
-    &.folderGroup {
-      gap: var(--uiSpace12);
+    // 分组牌与成员的间距放在首个成员上：收起后成员脱离排版，不会留下空列表的间隔。
+    .folderMembers > li:first-child:not(.spread-leave-active) { margin-left: var(--uiSpace12); }
+
+    &.isFolder {
       margin: calc(var(--uiSpace8) * -1) 0;
       padding: var(--uiSpace8);
-      background: var(--uiFillSubtle);
+    }
+
+    &.folderGroup {
+      background: color-mix(in srgb, var(--uiBrandTint) 80%, transparent);
+      transition: background-color var(--uiDurationFold) var(--uiEaseOutExpo);
     }
   }
 
@@ -266,7 +273,8 @@ function pinLeaving(element: Element) {
     --sidePad: 68px;
 
     .dockScroll { padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace20) var(--sidePad); }
-    .dockTrack, .folderMembers, .dockItem.folderGroup { gap: var(--uiSpace8); }
+    .dockTrack, .folderMembers { gap: var(--uiSpace8); }
+    .dockItem .folderMembers > li:first-child:not(.spread-leave-active) { margin-left: var(--uiSpace8); }
   }
 }
 
@@ -279,10 +287,10 @@ function pinLeaving(element: Element) {
 .card-enter-from { opacity: 0; transform: translateY(28px) scale(0.9); }
 .card-leave-to { opacity: 0; transform: scale(0.8); }
 
-// 分组展开：成员从这叠牌后面依次滑出；收起时收回去。
-.spread-enter-active, .spread-leave-active, .spread-move { transition: opacity 260ms var(--uiEaseStandard), transform 480ms var(--uiEaseSpring); }
-.spread-enter-active { transition-delay: calc(var(--index) * 40ms); }
-.spread-leave-active { position: absolute; }
+// 分组展开：成员从这叠牌后面依次滑出，减速到位不回弹；收起时对称缓入缓出地收回去。
+.spread-enter-active { transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationFold) var(--uiEaseOutExpo); transition-delay: calc(var(--index) * 40ms); }
+.spread-leave-active { position: absolute; transition: opacity var(--uiDurationFold) var(--uiEaseInOut), transform var(--uiDurationFold) var(--uiEaseInOut); }
+.spread-move { transition: transform var(--uiDurationFold) var(--uiEaseInOut); }
 .spread-enter-from, .spread-leave-to { opacity: 0; transform: translateX(-56px) scale(0.86) rotate(-6deg); }
 
 @media (prefers-reduced-motion: reduce) {

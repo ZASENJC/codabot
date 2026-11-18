@@ -16,6 +16,8 @@ export type SelectableModelItem = {
   mode?: readonly (string | string[])[] | unknown;
   imageSizes?: readonly string[];
   imageRatios?: readonly string[];
+  maxReferences?: number;
+  supportsMask?: boolean;
   durationResolutionMap?: readonly { duration: readonly number[]; resolution: readonly string[] }[];
   audio?: boolean | "optional";
   voices?: readonly { title: string; voice: string }[];
@@ -33,8 +35,41 @@ export type ModelTooltipDetail = {
   typeLabel: string;
   badges: string[];
   specs: { label: string; value: string }[];
+  summary: string[];
   pricingRows: { label: string; value: string }[];
 };
+
+const referenceLabels: Record<string, { name: string; unit: string }> = {
+  image: { name: "参考图", unit: "张" },
+  video: { name: "参考视频", unit: "段" },
+  audio: { name: "参考音频", unit: "段" },
+};
+
+// 图片、视频模型的简要说明：只写模型显式登记过的素材上限与编辑能力，字段缺失时不显示；模式、音频、时长与分辨率已在徽标和规格里。
+export function buildModelCapabilityLines(model: SelectableModelItem): string[] {
+  if (model.type === "image") {
+    const lines: string[] = [];
+    if (typeof model.maxReferences === "number") lines.push(model.maxReferences > 0 ? `支持最多 ${model.maxReferences} 张参考图` : "不支持参考图");
+    if (model.supportsMask === true) lines.push("支持局部重绘");
+    return lines;
+  }
+  if (model.type !== "video" || !Array.isArray(model.mode)) return [];
+  // 混合参考模式形如 ["imageReference:9", "audioReference:3"]，冒号后是该类素材上限。
+  const limits = new Map<string, number>();
+  for (const item of model.mode as readonly unknown[]) {
+    if (!Array.isArray(item)) continue;
+    for (const token of item) {
+      const [kind = "", count] = String(token).split("Reference:");
+      const value = Number(count);
+      if (referenceLabels[kind] && Number.isInteger(value) && value > 0) limits.set(kind, Math.max(limits.get(kind) ?? 0, value));
+    }
+  }
+  return ["image", "video", "audio"].flatMap(kind => {
+    const value = limits.get(kind);
+    const label = referenceLabels[kind]!;
+    return value ? [`支持最多 ${value} ${label.unit}${label.name}`] : [];
+  });
+}
 
 const videoModeLabels: Record<string, string> = {
   text: "文生视频",
@@ -99,6 +134,7 @@ export function buildModelTooltipDetail(model: SelectableModelItem): ModelToolti
     typeLabel,
     badges,
     specs,
+    summary: buildModelCapabilityLines(model),
     pricingRows,
   };
 }

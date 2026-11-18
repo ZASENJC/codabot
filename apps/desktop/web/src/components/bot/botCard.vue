@@ -243,10 +243,16 @@ const label = computed(() => {
     }
   }
 
+  // 分组牌用品牌淡底；bot 牌的头像色跳过了品牌色相，两者不会撞色。
+  &.folder {
+    .surface { background: var(--uiBrandTintStrong); }
+    .deck i { background: var(--uiBrandTint); }
+  }
+
   &.open {
     color: var(--uiTextPrimary);
     .deck i { opacity: 0; }
-    .surface { background: var(--uiFillDefault); box-shadow: none; }
+    .surface { background: var(--uiBrandTintStrong); box-shadow: none; }
   }
 
   &.dropTarget {

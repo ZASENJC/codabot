@@ -58,6 +58,9 @@
         <div v-if="hoveredDetail.badges.length" class="modelBadgeList">
           <span v-for="badge in hoveredDetail.badges" :key="badge" class="modelCapabilityBadge">{{ badge }}</span>
         </div>
+        <ul v-if="hoveredDetail.summary.length" class="modelSummaryList" aria-label="模型说明">
+          <li v-for="line in hoveredDetail.summary" :key="line" class="modelSummaryItem">{{ line }}</li>
+        </ul>
         <div v-if="hoveredDetail.specs.length" class="modelDetailSection">
           <div v-for="spec in hoveredDetail.specs" :key="spec.label" class="modelDetailRow">
             <span class="detailLabel">{{ spec.label }}</span>
@@ -426,6 +429,23 @@ onBeforeUnmount(() => {
         background: var(--el-fill-color);
         color: var(--el-text-color-secondary);
         font-size: 11px;
+      }
+    }
+
+    // 模型说明：参考素材上限等简短能力，一行一项。
+    .modelSummaryList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+
+      .modelSummaryItem {
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        font-variant-numeric: tabular-nums;
       }
     }
 

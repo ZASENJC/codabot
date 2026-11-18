@@ -296,6 +296,8 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | `--uiDurationSpring` | 560ms | 弹簧动效的总时长 |
 | `--uiEaseSpring` | `cubic-bezier(0.34, 1.56, 0.64, 1)`，峰值约 1.098（D28） | 带初速度、回弹约 10% 的出现、飞入与 Coda 实体（卡牌、悬浮按钮）的位移 |
 | `--uiEaseOutExpo` | `cubic-bezier(0.16, 1, 0.3, 1)` | 不回弹的整体顶起、展开、淡入 |
+| `--uiDurationFold` | 400ms | Coda 卡牌栏分组展开与收起（两个方向同一时长） |
+| `--uiEaseInOut` | `cubic-bezier(0.65, 0, 0.35, 1)` | 对称缓入缓出，用于分组收起与组内补位，不回弹 |
 
 - **弹簧只用于“新内容到达”和 Coda 实体**：对话消息与消息分段的出现、工具调用行图标弹出、“回到底部”按钮飞入、进度条切换；Coda 卡牌、悬浮按钮、模式选择页的位移。菜单、对话框、普通控件的悬停与选中不用弹簧。弹簧只有 `--uiEaseSpring` 一条，组件和 JS 不另写回弹曲线。
 - **回弹只作用于 `transform`**，opacity 同时用 `--uiEaseOutExpo` 走 Base 或 Slow，避免透明度过冲。
@@ -415,7 +417,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 部位 | 规格 |
 |---|---|
 | 模式层 | 全屏 bgCanvas；对话区宽 `min(100%, 820px)` 居中，正文 body 14/22 |
-| 卡牌栏（底部） | 横向滚动，左右两端用 `mask-image` 渐隐；卡牌间距 12（窄屏 8）；展开的分组为 fillSubtle 底、圆角 lg 18、内边距 8；适配 `env(safe-area-inset-bottom)` |
+| 卡牌栏（底部） | 横向滚动，左右两端用 `mask-image` 渐隐；卡牌间距 12（窄屏 8）；分组牌卡面为 brandTintStrong 底、牌背为 brandTint 底，与 Coda 牌的头像色区分；分组项常驻内边距 8，展开后整组为 brandTint（80% 不透明）底、圆角 lg 18；分组展开用 `--uiEaseOutExpo`、收起用 `--uiEaseInOut`，时长均为 `--uiDurationFold`；适配 `env(safe-area-inset-bottom)` |
 | 卡牌 | 76×96（≤ 760px 为 62×80），圆角 md 12；卡面 bgElevated + eNode；头像 40（窄屏 32），名称 label 12/16 textSecondary |
 | 悬浮按钮（模式开关、用户菜单、版本更新） | 左下角 44 圆形，glass 材质 + e1；图标 20；距视口 16 并适配安全区；检测到有更新时在用户按钮上方显示云下载图标（`--uiBrand` 重点色）的更新按钮，点击直接弹出「下载并更新」胶囊按钮 |
 | 用户菜单 | 按 §11.3 菜单规格，行最小高 40；从上到下是积分、互联、支持、反馈、设置、账号 |
@@ -675,7 +677,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 偏差 | 位置 | 规范 |
 |---|---|---|
 | `modeMotion.ts` 的收拢曲线 `exit` 为 `cubic-bezier(0.4, 0, 0.9, 0.3)`，与 `--uiEaseExit` 不同 | `components/bot/modeMotion.ts` | 读取 `--uiEaseExit`（§9.4） |
-| Coda 界面写死的时长：卡牌 420–480ms、分组展开错峰 40ms、模式选择页 620–720ms、`dockMotion.ts` 弹窗 720 / 520ms、扫光 2s、呼吸 1.2s | `components/bot/`、`pages/home/dockMotion.ts` | 收敛为 `--uiDuration*`；循环动效（扫光、呼吸）可加专用 token |
+| Coda 界面写死的时长：卡牌 420–480ms、分组展开错峰 40ms（分组展开与收起本身已改用 `--uiDurationFold`）、模式选择页 620–720ms、`dockMotion.ts` 弹窗 720 / 520ms、扫光 2s、呼吸 1.2s | `components/bot/`、`pages/home/dockMotion.ts` | 收敛为 `--uiDuration*`；循环动效（扫光、呼吸）可加专用 token |
 | 全屏层级写死：模式层 1000、模式开关 1001、模式选择页 1500、页面展开遮罩 3000，输入区内部 12 / 13 | `components/bot/`、`messageInput.vue`、`dockMotion.ts` | 在 §8 增加模式层档位后替换；组件内部只用 0 / 1 / 2 |
 | `modeSwitch.vue` 未单独处理减弱动效（依赖时长 token 归零，但其中一条曲线时长写死） | `components/bot/modeSwitch.vue` | §9.5 |
 | 组件内裸圆角约 110 处（6 / 5 / 4 / 3 / 10 / 14px 等），以及 `calc(var(--uiRadiusSm) * 1.25)` 一类派生值 | 主要在 `packages/nodes`、`packages/nodeShared` 与桌面端设置面板 | 只用四档 token（§6） |
