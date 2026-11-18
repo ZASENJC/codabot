@@ -30,6 +30,7 @@
 - [插件清单与运行规范](./pluginSpecification.md)：四类插件的公共清单契约、文件头格式、运行环境过滤、安装覆盖、内置同步、配置脱敏规则、本次改动摘要与后续模型开发流程。
 - [Cloud SSO 规则](./cloudSso.md)：三租户身份、OIDC、模型网关与计费的硬性规则（已批准生效）。
 - [SSO / Gateway 上游统一管理架构设计](./codaSsoGatewayUnifiedDesign.md)：合作站点协议、19 种端点协议入口、分组×模型两级路由策略与站点模型声明设计说明。
+- [PeachCode 接入合作站点协议（交付 XPeach）](./xpeachPartner/readme.md)：PeachCode 侧可插拔的 `coda.models` 实现（独立 Go 包、适配层、授权确认页）与 Coda 侧的环境变量切换。
 - [多用户后端](./cloudRuntime.md)：线上 Web 工作台的部署、对象存储、任务与会话；身份与计费见 Cloud SSO 规则。
 - [双端模块边界](./moduleBoundaries.md)：共享核心与轻量在线版、完整客户端的组装边界。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)：固定通用端口与独立兼容层 `@coda/providers/compat`。

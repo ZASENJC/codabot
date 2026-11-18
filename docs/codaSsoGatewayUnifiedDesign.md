@@ -1000,6 +1000,7 @@ sequenceDiagram
    - 方案 C：`/v1` 接受 XPeach SSO 签发的窄 scope 访问令牌（OAuth 资源服务器），并为受信客户端签发免重复同意的刷新令牌；
    - 完整契约：伙伴 OAuth + S2S 签名 + 会话 + 5 个只读接口 + `/v1*` 放行。同为 NewAPI 二开的站点，改动量与 AITREEZ 相当。
 3. 需先向 XPeach 确认：凭据桥是否会重新生成系统令牌；`sk-` 是否支持多分组；能否签发免重复同意的刷新令牌。
+4. 完整契约的 PeachCode 侧参考实现（只含 `coda.models`，可插拔）与 Coda 侧切换步骤见 [`xpeachPartner/readme.md`](./xpeachPartner/readme.md)。
 
 ---
 
