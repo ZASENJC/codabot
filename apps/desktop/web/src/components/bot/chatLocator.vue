@@ -105,21 +105,21 @@ function stopGlide() {
 }
 
 // 进入对话（定位条首次显示或对话页从隐藏切回）：刻度固定从一个窗口高度以下往上滑到位，减速收尾。
+// 刚进入时消息行高还在测量，当前项会变；每帧按最新目标减去剩余距离计算，滑动距离始终是一个窗口。
 function enter() {
   const element = track.value;
   if (!element) return;
   stopGlide();
-  const to = windowTarget(element);
   if (reducedMotion.matches) {
-    element.scrollTop = to;
+    element.scrollTop = windowTarget(element);
     return;
   }
-  const from = Math.max(to - peekCount * tickPitch, 0);
-  element.scrollTop = from;
+  const distance = peekCount * tickPitch;
+  element.scrollTop = Math.max(windowTarget(element) - distance, 0);
   const start = performance.now();
   const step = (now: number) => {
     const progress = Math.min((now - start) / enterDuration, 1);
-    element.scrollTop = from + (to - from) * (1 - (1 - progress) ** 4);
+    element.scrollTop = Math.max(windowTarget(element) - distance * (1 - progress) ** 4, 0);
     if (progress < 1) glideFrame = requestAnimationFrame(step);
     else {
       glideFrame = 0;
