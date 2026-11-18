@@ -321,9 +321,10 @@ export const billingGroupDeleteSchema = z.strictObject({
 export const groupModelOverrideInputSchema = z.strictObject({
   modelId: modelIdSchema,
   hidden: z.boolean(),
-  endpointMode: z.enum(["inherit", "restrict", "override"]),
-  endpoints: z.array(z.enum(endpointTypes)).max(32),
-  preferredEndpoint: z.enum(preferredEndpoints).nullable().optional(),
+  // 端点只按分组配置；单模型只允许继承，字段保留以兼容现有请求结构。
+  endpointMode: z.literal("inherit"),
+  endpoints: z.array(z.enum(endpointTypes)).max(0, "端点只能按分组配置"),
+  preferredEndpoint: z.null().optional(),
 });
 
 export const groupPolicySaveSchema = z.discriminatedUnion("action", [
@@ -332,7 +333,8 @@ export const groupPolicySaveSchema = z.discriminatedUnion("action", [
     tenant: z.enum(["coda", "siteA", "siteB"]),
     groupKey: z.string().trim().min(1, "分组标识不能为空").max(256, "分组标识过长"),
     hidden: z.boolean(),
-    endpointMode: z.enum(["inherit", "restrict", "override"]),
+    // 后台只提供「继承 / 自定义（override）」；restrict 仅为库内旧策略保留，不再接受写入。
+    endpointMode: z.enum(["inherit", "override"]),
     endpoints: z.array(z.enum(endpointTypes)).max(32),
     preferredEndpoint: z.enum(preferredEndpoints).nullable().optional(),
     modelFilterMode: z.enum(["all", "allow", "deny"]),
@@ -353,9 +355,9 @@ export const groupPolicySaveSchema = z.discriminatedUnion("action", [
     groupKey: z.string().trim().min(1, "分组标识不能为空").max(256, "分组标识过长"),
     modelId: modelIdSchema,
     hidden: z.boolean(),
-    endpointMode: z.enum(["inherit", "restrict", "override"]),
-    endpoints: z.array(z.enum(endpointTypes)).max(32),
-    preferredEndpoint: z.enum(preferredEndpoints).nullable().optional(),
+    endpointMode: z.literal("inherit"),
+    endpoints: z.array(z.enum(endpointTypes)).max(0, "端点只能按分组配置"),
+    preferredEndpoint: z.null().optional(),
     expectedRevision: nonNegBigIntStrSchema.optional(),
   }),
   z.strictObject({

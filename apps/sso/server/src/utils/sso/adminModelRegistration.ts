@@ -5,8 +5,11 @@
 // - 文本、图片、语音：后台模型编辑里填写的能力字段（语音另认代码里声明了音色或采样率的模型），都没有时使用通用声明。
 import { getDirectMusicCapabilities } from "@coda/music";
 import { findVideoChannelAdapter, resolveUpstreamCompatModel } from "@coda/providers/compat";
+import type { TenantId } from "@coda/identity/types";
+import type { AdminContext } from "@/utils/sso/adminContext";
 import type { SsoDatabase } from "@/utils/sso/database";
 import { capabilitySpecs, describeTaskUsageExpr } from "@/utils/sso/adminSchemas";
+import { readAdminSiteModels } from "@/utils/sso/adminSiteDeclarations";
 
 type MediaType = "text" | "image" | "video" | "audio" | "music";
 
@@ -14,6 +17,9 @@ type MediaType = "text" | "image" | "video" | "audio" | "music";
 export type ModelRegistrationGap = "videoAdapter" | "musicCapability" | "genericSpecs";
 
 export type PendingModel = {
+  // 提醒确认记录的键：coda 为模型 ID（沿用旧记录），站点为 `<租户>:<模型 ID>`。
+  key: string;
+  tenant: TenantId;
   modelId: string;
   label: string;
   mediaType: MediaType;
@@ -97,6 +103,8 @@ export async function readPendingModels(sql: SsoDatabase["sql"]): Promise<Pendin
     const gap = registrationGap(row);
     if (!gap) return [];
     return [{
+      key: row.modelId,
+      tenant: "coda" as const,
       modelId: row.modelId,
       label: row.label,
       mediaType: row.mediaType,
@@ -109,4 +117,53 @@ export async function readPendingModels(sql: SsoDatabase["sql"]): Promise<Pendin
       outputPer1mText: row.pricingOutputPer1mText,
     }];
   });
+}
+
+// 站点租户（AITREEZ、🍑Code）只提醒必须登记的视频与音乐：分组模型来自 siteGroupModels 观察目录，与后台「模型与能力」站点页签同一判定。
+// 文本、图片、语音的通用声明核对留在站点页签，不进弹窗。账单由站点负责，这里不带价格。
+export async function readSitePendingModels(ctx: AdminContext): Promise<PendingModel[]> {
+  const perSite = await Promise.all(ctx.sites.sites.map(async site => {
+    const { items, candidates } = await readAdminSiteModels(ctx, site.id);
+    const pending: PendingModel[] = [];
+    const push = (modelId: string, label: string, mediaType: "video" | "music", enabled: boolean, callable: boolean, state: string) => {
+      const gap: ModelRegistrationGap = mediaType === "video" ? "videoAdapter" : "musicCapability";
+      const missing = gap === "videoAdapter" ? "未登记视频渠道适配器，按通用视频参数提交" : "未登记音乐能力，客户端拿不到可用的音乐操作";
+      pending.push({
+        key: `${site.id}:${modelId}`,
+        tenant: site.id,
+        modelId,
+        label,
+        mediaType,
+        gap,
+        note: `${state}：${missing}`,
+        enabled,
+        callable,
+        usageRates: null,
+        perCallText: null,
+        inputPer1mText: null,
+        outputPer1mText: null,
+      });
+    };
+    for (const item of items) {
+      if (!item.enabled) continue;
+      if (item.mediaType === "video" && !findVideoChannelAdapter(item.modelId)) {
+        push(item.modelId, item.label, "video", true, item.observedGroups.length > 0, "后台已声明");
+      } else if (item.mediaType === "music" && !item.specs.music && !getDirectMusicCapabilities(item.modelId)) {
+        push(item.modelId, item.label, "music", true, item.observedGroups.length > 0, "后台已声明");
+      }
+    }
+    for (const candidate of candidates) {
+      if (candidate.registrationGap === "genericSpecs") continue;
+      push(
+        candidate.modelId,
+        candidate.suggested.label,
+        candidate.registrationGap === "videoAdapter" ? "video" : "music",
+        true,
+        candidate.currentlyListed,
+        "未声明",
+      );
+    }
+    return pending;
+  }));
+  return perSite.flat();
 }

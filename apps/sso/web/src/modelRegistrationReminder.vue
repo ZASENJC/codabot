@@ -25,7 +25,10 @@
       </header>
 
       <p class="dialogMessage">
-        定价同步收录了这些模型，但它们的能力声明还没有显式登记。视频和音乐必须先登记，才能按正确参数调用；其余模型在用通用声明，请逐个核对。完整流程见 <code>docs/modelRegistration.md</code>。
+        这些模型来自 Coda 渠道的定价同步或站点（AITREEZ、🍑Code）的分组观察，能力声明还没有显式登记。视频和音乐必须先登记，才能按正确参数调用；其余模型在用通用声明，请逐个核对。
+      </p>
+      <p class="mutedText specPathText">
+        视频与音乐登记规范：<code>{{ manualSpecPath }}</code>；全部类型的判定规则：<code>{{ generalSpecPath }}</code>。「复制给 Agent」会把规范路径和需登记清单一起复制，可直接发给 Agent 执行。
       </p>
 
       <div class="reminderGroups">
@@ -33,9 +36,10 @@
           <h4 :id="`modelReminderGroup-${group.gap}`">{{ group.title }}（{{ group.items.length }}）</h4>
           <p class="mutedText">{{ group.hint }}</p>
           <ul class="reminderList">
-            <li v-for="model in group.items" :key="model.modelId" class="reminderItem">
+            <li v-for="model in group.items" :key="model.key" class="reminderItem">
               <div class="reminderItemHead">
                 <span class="reminderModelId">{{ model.modelId }}</span>
+                <span class="reminderType">{{ tenantName(model) }}</span>
                 <span class="reminderType">{{ mediaTypeLabels[model.mediaType] ?? model.mediaType }}</span>
                 <span :class="['reminderState', model.callable ? 'reminderStateLive' : 'reminderStateIdle']">{{ stateLabel(model) }}</span>
               </div>
@@ -53,6 +57,7 @@
       <div class="buttonRow">
         <button type="button" class="ghostButton" @click="emit('close')">稍后提醒</button>
         <button type="button" class="ghostButton" @click="copyChecklist">复制登记清单</button>
+        <button v-if="requiredCount" type="button" class="ghostButton" @click="copyAgentTask">复制给 Agent</button>
         <button type="button" class="primaryButton" @click="emit('acknowledge')">知道了</button>
       </div>
     </div>
@@ -61,6 +66,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { tenantLabels } from "@coda/identity/types";
 import type { SsoAdminModelRegistrationGap, SsoAdminPendingModel } from "./adminApi";
 import { focusFirstAction, trapDialogKeydown } from "./dialogFocus";
 import { formatUsageRates, mediaTypeLabels } from "./usageFormat";
@@ -80,10 +86,13 @@ const emit = defineEmits<{
 
 const dialogRef = ref<HTMLElement | null>(null);
 const copyMessage = ref("");
+// 仓库内相对路径，Agent 在仓库根目录打开即可。
+const manualSpecPath = "docs/manualModelRegistration.md";
+const generalSpecPath = "docs/modelRegistration.md";
 
 const groupMeta: { gap: SsoAdminModelRegistrationGap; title: string; hint: string }[] = [
-  { gap: "videoAdapter", title: "视频：需登记渠道适配器", hint: "按 docs/videoChannelRegistration.md 在代码里逐个登记，登记前建议先停用。" },
-  { gap: "musicCapability", title: "音乐：需登记音乐能力", hint: "在 packages/music 的音乐档案里登记，或在模型编辑的「能力规格（JSON）」里填写 music。" },
+  { gap: "videoAdapter", title: "视频：需登记渠道适配器", hint: `按 ${manualSpecPath} 第 4 节在代码里逐个登记，登记前建议先停用。` },
+  { gap: "musicCapability", title: "音乐：需登记音乐能力", hint: `按 ${manualSpecPath} 第 5 节在音乐档案或后台「能力规格（JSON）」里登记 music。` },
   { gap: "genericSpecs", title: "使用通用声明：需核对", hint: "在「模型价格」里编辑该模型，在「能力规格（JSON）」填写能力；确认通用声明可用时选「知道了」。" },
 ];
 
@@ -101,12 +110,20 @@ watch(
   },
 );
 
+const requiredCount = computed(() => props.models.filter(model => model.gap !== "genericSpecs").length);
+
+function tenantName(model: SsoAdminPendingModel): string {
+  return model.tenant === "coda" ? "Coda 渠道" : tenantLabels[model.tenant];
+}
+
 function stateLabel(model: SsoAdminPendingModel): string {
   if (model.callable) return "当前可调用";
+  if (model.tenant !== "coda") return "未向用户列出";
   return model.enabled ? "暂无可用分组" : "已停用";
 }
 
 function priceText(model: SsoAdminPendingModel): string {
+  if (model.tenant !== "coda") return "价格与账单由站点负责";
   if (model.usageRates?.length) return `上游按用量计价：${formatUsageRates(model.usageRates, "美元")}`;
   if (model.perCallText) return `按次：${model.perCallText} 积分/次`;
   if (model.inputPer1mText && model.outputPer1mText) return `输入 ${model.inputPer1mText} · 输出 ${model.outputPer1mText} 积分/1M Token`;
@@ -116,12 +133,32 @@ function priceText(model: SsoAdminPendingModel): string {
 async function copyChecklist() {
   const sections = groups.value.map(group => [
     `${group.title}（${group.items.length}）：${group.hint}`,
-    ...group.items.map(model => `- ${model.modelId}｜${mediaTypeLabels[model.mediaType] ?? model.mediaType}｜${stateLabel(model)}｜${model.note}｜${priceText(model)}`),
+    ...group.items.map(checklistLine),
   ].join("\n"));
-  const text = [`待登记或核对的模型（共 ${props.models.length} 个），流程见 docs/modelRegistration.md：`, ...sections].join("\n\n");
+  await writeClipboard(
+    [`待登记或核对的模型（共 ${props.models.length} 个），视频与音乐按 ${manualSpecPath}，其余按 ${generalSpecPath}：`, ...sections].join("\n\n"),
+    "登记清单已复制。",
+  );
+}
+
+// 只带必须登记的视频与音乐；通用声明的核对需要管理员判断，不交给 Agent。
+async function copyAgentTask() {
+  const required = props.models.filter(model => model.gap !== "genericSpecs");
+  await writeClipboard([
+    `请在 Coda 仓库中按 ${manualSpecPath} 登记以下 ${required.length} 个视频与音乐模型。先读 AGENTS.md 与该规范，按规范第 6 节验证、提交并汇报；不要自行发布生产，后台写入只给出 JSON。`,
+    "清单（模型 ID｜租户｜类型｜状态｜缺口｜价格）：",
+    ...required.map(checklistLine),
+  ].join("\n"), "Agent 任务已复制，可直接发给 Agent。");
+}
+
+function checklistLine(model: SsoAdminPendingModel): string {
+  return `- ${model.modelId}｜${tenantName(model)}｜${mediaTypeLabels[model.mediaType] ?? model.mediaType}｜${stateLabel(model)}｜${model.note}｜${priceText(model)}`;
+}
+
+async function writeClipboard(text: string, done: string) {
   try {
     await navigator.clipboard.writeText(text);
-    copyMessage.value = "登记清单已复制。";
+    copyMessage.value = done;
   } catch {
     copyMessage.value = "浏览器不允许写入剪贴板，请手动选中上方列表复制。";
   }
@@ -133,6 +170,14 @@ function handleKeydown(event: KeyboardEvent) {
 </script>
 
 <style lang="scss" scoped>
+.specPathText {
+  margin: 0;
+
+  code {
+    overflow-wrap: anywhere;
+  }
+}
+
 .reminderGroups {
   max-height: min(50vh, 420px);
   overflow-y: auto;

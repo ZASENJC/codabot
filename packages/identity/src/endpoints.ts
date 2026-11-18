@@ -246,58 +246,32 @@ export type SynthesizedEntryEndpoints =
       preferredProtocol?: OpenAiWireProtocol;
     };
 
-// 设计文档 §8.2 第 5–6 步：合并条目上游声明、分组策略与可选的分组×模型覆盖，计算有效端点、首选端点与派生协议字段。
+// 设计文档 §8.2 第 5–6 步：合并条目上游声明与分组端点策略，计算有效端点、首选端点与派生协议字段（端点只按分组配置，不再按分组×模型覆盖）。
 export function synthesizeEntryEndpoints(input: {
   mediaType: RouteEntryMediaType;
   declaredEndpoints?: readonly EndpointType[];
   endpointMode: EndpointPolicyMode;
   policyEndpoints?: readonly EndpointType[];
   preferredEndpoint?: PreferredEndpoint | null;
-  groupModelEndpointMode?: EndpointPolicyMode;
-  groupModelEndpoints?: readonly EndpointType[];
-  groupModelPreferredEndpoint?: PreferredEndpoint | null;
   modelPreferredEndpoint?: PreferredEndpoint | null;
 }): SynthesizedEntryEndpoints {
   const { mediaType } = input;
   const rawDeclared = orderEndpointTypes(input.declaredEndpoints ?? []);
   const compatible = compatibleEndpointsForMediaType(mediaType);
   const compatibleSet = new Set<EndpointType>(compatible);
-  const candidatePreferred = input.groupModelPreferredEndpoint ?? input.preferredEndpoint ?? input.modelPreferredEndpoint ?? undefined;
+  const candidatePreferred = input.preferredEndpoint ?? input.modelPreferredEndpoint ?? undefined;
 
-  type StageState = { endpoints: EndpointType[]; constrained: boolean };
-
-  const applyStage = (
-    state: StageState,
-    mode: EndpointPolicyMode,
-    stageEndpoints: readonly EndpointType[] | undefined,
-  ): StageState => {
-    if (mode === "inherit") return state;
-    const policySet = new Set<EndpointType>(stageEndpoints ?? []);
-    if (mode === "override") {
-      return {
-        endpoints: orderEndpointTypes([...policySet].filter(item => compatibleSet.has(item))),
-        constrained: true,
-      };
-    }
-    if (!state.constrained) {
+  // 后台只提供「继承 / 自定义（override）」；restrict 仅为库内旧策略保留，管理员重新保存后改为自定义。
+  const policySet = new Set<EndpointType>(input.policyEndpoints ?? []);
+  const finalState: { endpoints: EndpointType[]; constrained: boolean } = input.endpointMode === "inherit"
+    ? { endpoints: rawDeclared, constrained: false }
+    : input.endpointMode === "override"
+      ? { endpoints: orderEndpointTypes([...policySet].filter(item => compatibleSet.has(item))), constrained: true }
       // 收窄只能从未约束时实际支持的集合中选择；supportsEndpoint 已包含各族回退与隐式端点规则，不能预先展开声明。
-      const base = compatible.filter(item => supportsEndpoint(state.endpoints, item, { mediaType }));
-      return {
-        endpoints: orderEndpointTypes(base.filter(item => policySet.has(item))),
-        constrained: true,
-      };
-    }
-    // 前一阶段已被 restrict / override 收窄时，不再回退默认集合或重新展开，只在前一阶段结果上继续求交。
-    return {
-      endpoints: orderEndpointTypes(state.endpoints.filter(item => policySet.has(item) && compatibleSet.has(item))),
-      constrained: true,
-    };
-  };
-
-  const afterGroup = applyStage({ endpoints: rawDeclared, constrained: false }, input.endpointMode, input.policyEndpoints);
-  const finalState = input.groupModelEndpointMode
-    ? applyStage(afterGroup, input.groupModelEndpointMode, input.groupModelEndpoints)
-    : afterGroup;
+      : {
+          endpoints: orderEndpointTypes(compatible.filter(item => policySet.has(item) && supportsEndpoint(rawDeclared, item, { mediaType }))),
+          constrained: true,
+        };
 
   if (!finalState.constrained) {
     const expanded = expandImpliedEndpoints(rawDeclared, mediaType);

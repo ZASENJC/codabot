@@ -192,7 +192,7 @@ type SiteEntitlement = {
 2. **站点分组与模型观察目录（`siteGroups` + `siteGroupModels`）**：
    - `@coda/sso-data/siteGroups` 在读取站点权益时按同进程 1 小时节流（或端点声明变化时立即刷新）将分组与 `(tenant, groupId, modelId, declaredEndpoints, lastSeenAt)` 异步批量写入 PostgreSQL（`codaGateway` 仅拥有观察列读写权限，不含任何用户信息），供后台分组策略预览与未声明候选展示使用。
 3. **两阶段分组路由策略（`routeGroupPolicies` → `routeGroupModelPolicies`）**：
-   - 三租户统一按 `evaluateRouteEntry` 顺序求值：① 站点 `coda_usable_groups` 硬上限 → ② 分组 `hidden` → ③ 分组模型筛选（`all` / `allow` / `deny`） → ④ 分组×模型 `hidden` → ⑤ 两阶段端点模式（组级 `inherit` / `restrict` / `override` 后再叠模型级 `inherit` / `restrict` / `override`） → ⑥ 三级文本首选端点（`groupModel > group > model`）。唯一文本端点自动成为首选，客户端协议回退不超出 `supportedProtocols`；仅 Responses 的条目只尝试 Responses，直接 Chat 请求由网关返回 `400 endpoint_not_supported`，网关不做跨协议请求体转换。
+   - 三租户统一按 `evaluateRouteEntry` 顺序求值：① 站点 `coda_usable_groups` 硬上限 → ② 分组 `hidden` → ③ 分组模型筛选（`all` / `allow` / `deny`） → ④ 分组×模型 `hidden` → ⑤ 分组端点模式（后台「继承上游」`inherit` 或「自定义」`override`；库内旧 `restrict` 保存前仍按收窄求值；端点不再按单模型配置） → ⑥ 两级文本首选端点（`group > model`）。唯一文本端点自动成为首选，客户端协议回退不超出 `supportedProtocols`；仅 Responses 的条目只尝试 Responses，直接 Chat 请求由网关返回 `400 endpoint_not_supported`，网关不做跨协议请求体转换。
    - 策略修订号采用 `<groupRev>:<modelRev>` 双段单调递增格式（后台重置原地 `UPDATE` 递增修订号，严禁 `DELETE`），派发前发现修订号变化立即返回 `409 channel_changed`。
 
 ### 5.3 站点派发鉴权与标准分组请求头

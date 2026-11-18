@@ -24,7 +24,7 @@ Coda 账号权益目录里每个模型的 `modelSpec` 由三部分合成（`pack
 
 ## 2. 后台提醒
 
-SSO 后台通过只读接口 `GET /api/sso/admin/pendingModels`（校验管理员，`apps/sso/server/src/utils/sso/adminModelRegistration.ts`）读取清单。范围是定价同步已收录（`pricingSyncStatus` 为 `synced` 或 `stale`）的全部模型，按上表判定为下列三种之一：
+SSO 后台通过只读接口 `GET /api/sso/admin/pendingModels`（校验管理员，`apps/sso/server/src/utils/sso/adminModelRegistration.ts`）读取清单。Coda 渠道的范围是定价同步已收录（`pricingSyncStatus` 为 `synced` 或 `stale`）的全部模型；站点租户（AITREEZ、🍑Code）只列必须登记的视频与音乐，来源是 `siteGroupModels` 观察目录里未声明的候选，以及后台已声明、已启用但仍缺代码适配器或音乐能力的模型（判定与「模型与能力」站点页签相同，文本、图片、语音的核对留在站点页签）。每条带租户，确认记录的键为 Coda 渠道模型 ID 或 `<租户>:<模型 ID>`。按上表判定为下列三种之一：
 
 - `videoAdapter`：视频模型未登记适配器，必须登记。
 - `musicCapability`：音乐模型没有音乐档案，后台也没填音乐能力，必须登记。
@@ -47,7 +47,7 @@ SSO 后台通过只读接口 `GET /api/sso/admin/pendingModels`（校验管理�
 - **缺口说明**，或者通用声明的具体内容；
 - **上游价格**。
 
-「复制登记清单」会按分组复制成文本，可以直接作为登记任务的输入。
+弹窗写明视频与音乐登记规范 [`manualModelRegistration.md`](./manualModelRegistration.md) 的仓库路径。「复制登记清单」按分组复制全部列出的模型；「复制给 Agent」只复制必须登记的视频与音乐，开头带规范路径和执行要求，可直接发给 Agent 按该规范处理。
 
 ## 3. 处理流程
 

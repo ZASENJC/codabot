@@ -509,7 +509,8 @@ export async function seedUpstreamSiteDeclarations(sql: SsoDatabase["sql"], site
   });
 }
 
-// 设计文档 §8.2：按站点上限 → 分组可见性 → 分组模型筛选 → 分组×模型覆盖 → 两级端点约束 → 首选端点依次合成单个条目。
+// 设计文档 §8.2：按站点上限 → 分组可见性 → 分组模型筛选 → 分组×模型隐藏 → 分组端点策略 → 首选端点依次合成单个条目。
+// 分组×模型策略只取 hidden；库内旧的单模型端点字段不再生效，后台重新保存分组时清除。
 export function evaluateRouteEntry(
   fact: Pick<RouteEntryFact, "upstreamModelId" | "groupKey" | "mediaType" | "declaredEndpoints" | "modelPreferredEndpoint">,
   policy: RouteGroupPolicy | undefined,
@@ -546,13 +547,6 @@ export function evaluateRouteEntry(
     endpointMode: policy?.endpointMode ?? "inherit",
     policyEndpoints: policy?.endpoints,
     preferredEndpoint: policy?.preferredEndpoint ?? null,
-    ...(modelPolicy
-      ? {
-          groupModelEndpointMode: modelPolicy.endpointMode,
-          groupModelEndpoints: modelPolicy.endpoints,
-          groupModelPreferredEndpoint: modelPolicy.preferredEndpoint,
-        }
-      : {}),
     modelPreferredEndpoint: fact.modelPreferredEndpoint ?? null,
   });
   if (!synthesized.listed) {

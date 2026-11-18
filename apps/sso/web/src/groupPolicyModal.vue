@@ -75,6 +75,7 @@
               </button>
             </div>
             <span class="mutedText modeHintText">{{ endpointModeHint }}</span>
+            <span v-if="legacyRestrict" class="mutedText modeHintText">该分组保存的是旧版「收窄」策略，这里按自定义显示；保存后改为只开放勾选的端点，变化见下方预览。</span>
           </div>
 
           <div class="endpointGroupsWrap">
@@ -122,7 +123,7 @@
           <div class="policyBlockHeader">
             <h4 id="policyModelTitle" class="policyBlockTitle">模型</h4>
             <span v-if="activeDraftOverrideCount > 0" class="statusBadge toneInfo">
-              单模型覆盖 {{ activeDraftOverrideCount }}
+              已隐藏 {{ activeDraftOverrideCount }} 个模型
             </span>
           </div>
 
@@ -198,7 +199,7 @@
                   />
                   <span class="endpointTitleText modelRowIdText">{{ item.modelId }}</span>
                   <span class="modelMediaTag">
-                    {{ item.isOrphanOverride ? "离表覆盖" : (mediaTypeLabels[item.mediaType] ?? item.mediaType) }}
+                    {{ item.isOrphanOverride ? "已不在分组" : (mediaTypeLabels[item.mediaType] ?? item.mediaType) }}
                   </span>
                   <div class="modelRowBadges">
                     <span
@@ -216,112 +217,13 @@
                     </span>
                     <button
                       type="button"
-                      class="ghostButton modelExpandButton"
-                      :aria-expanded="expandedModelId === item.modelId"
+                      class="ghostButton modelHideButton"
+                      :aria-pressed="modelDraftOf(item.modelId).hidden"
+                      :aria-label="`${modelDraftOf(item.modelId).hidden ? '恢复显示' : '在此分组隐藏'} ${item.modelId}`"
                       :disabled="saving"
-                      @click="toggleExpandModel(item.modelId)"
+                      @click="setModelHidden(item.modelId, !modelDraftOf(item.modelId).hidden)"
                     >
-                      <span>{{ expandedModelId === item.modelId ? "收起" : "覆盖" }}</span>
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                        :class="{ chevronOpen: expandedModelId === item.modelId }"
-                      >
-                        <path
-                          d="M4 6L8 10L12 6"
-                          stroke="currentColor"
-                          stroke-width="1.75"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="expandedModelId === item.modelId" class="modelOverridePanel">
-                  <span class="modelBaselineText">{{ modelBaselineSummary(item) }}</span>
-
-                  <switchField
-                    :modelValue="modelDraftOf(item.modelId).hidden"
-                    label="隐藏该分组下的此模型"
-                    :disabled="saving"
-                    @update:modelValue="setModelHidden(item.modelId, $event)"
-                  />
-
-                  <div class="fieldGroup">
-                    <span class="fieldCaption">单模型端点模式</span>
-                    <div class="segmentedBar" role="group" :aria-label="`${item.modelId} 端点模式`">
-                      <button
-                        v-for="opt in modelEndpointModeOptions"
-                        :key="opt.value"
-                        type="button"
-                        :class="{ activeSegment: modelDraftOf(item.modelId).endpointMode === opt.value }"
-                        :aria-pressed="modelDraftOf(item.modelId).endpointMode === opt.value"
-                        :disabled="saving"
-                        @click="selectModelEndpointMode(item, opt.value)"
-                      >
-                        {{ opt.label }}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div v-if="modelDraftOf(item.modelId).endpointMode !== 'inherit'" class="endpointGroupsWrap">
-                    <div
-                      v-for="group in compatibleEndpointGroupsForItem(item)"
-                      :key="group.key"
-                      class="endpointFamilyGroup"
-                    >
-                      <span class="familyGroupLabel">{{ group.label }}</span>
-                      <div class="endpointOptionList">
-                        <label
-                          v-for="ep in group.items"
-                          :key="ep.type"
-                          :class="['endpointCheckRow', { disabledCheckRow: saving }]"
-                        >
-                          <input
-                            type="checkbox"
-                            :checked="modelDraftOf(item.modelId).endpoints.includes(ep.type)"
-                            :disabled="saving"
-                            @change="toggleModelEndpoint(item.modelId, ep.type, ($event.target as HTMLInputElement).checked)"
-                          />
-                          <span class="endpointTitleText">{{ ep.label }}</span>
-                          <span class="endpointCodeTag">{{ ep.type }}</span>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-
-                  <label v-if="item.isOrphanOverride || item.mediaType === 'text'">
-                    <span>文本族首选端点（单模型）</span>
-                    <select
-                      :value="modelDraftOf(item.modelId).preferredEndpoint"
-                      :disabled="saving"
-                      @change="setModelPreferredEndpoint(item.modelId, ($event.target as HTMLSelectElement).value)"
-                    >
-                      <option value="">自动（继承分组或模型默认）</option>
-                      <option
-                        v-for="opt in preferredEndpointOptions"
-                        :key="opt.value"
-                        :value="opt.value"
-                        :disabled="isModelPreferredOptionDisabled(item.modelId, opt.value)"
-                      >
-                        {{ opt.label }}{{ isModelPreferredOptionDisabled(item.modelId, opt.value) ? "（未在勾选端点内）" : "" }}
-                      </option>
-                    </select>
-                  </label>
-
-                  <div v-if="isActiveModelOverride(modelDraftOf(item.modelId))" class="modelOverrideFooter">
-                    <button
-                      type="button"
-                      class="ghostButton modelResetButton"
-                      :disabled="saving"
-                      @click="resetSingleModelDraft(item.modelId)"
-                    >
-                      恢复继承
+                      {{ modelDraftOf(item.modelId).hidden ? "恢复显示" : "隐藏" }}
                     </button>
                   </div>
                 </div>
@@ -335,7 +237,7 @@
             </p>
           </template>
           <p v-else class="mutedText">
-            暂无该分组模型明细；待上游渠道或站点同步分组模型后，可在此针对单个模型做显隐与端点覆盖。
+            暂无该分组模型明细；待上游渠道或站点同步分组模型后，可在此隐藏单个模型。
           </p>
         </section>
 
@@ -414,8 +316,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import {
-  compatibleEndpointsForMediaType,
-  defaultEndpointsForMediaType,
   orderEndpointTypes,
   synthesizeEntryEndpoints,
   type EndpointPolicyMode,
@@ -434,11 +334,9 @@ import type {
   SsoAdminTenantId,
 } from "./adminApi";
 
+// 端点只按分组配置，单模型只能在该分组隐藏。
 type DraftModelOverride = {
   hidden: boolean;
-  endpointMode: EndpointPolicyMode;
-  endpoints: EndpointType[];
-  preferredEndpoint: "" | PreferredEndpoint;
 };
 
 type DisplayModelItem = SsoAdminGroupModelItem & {
@@ -468,23 +366,16 @@ const draftModelFilterMode = ref<ModelFilterMode>("all");
 const draftModelFilter = ref<string[]>([]);
 const draftNote = ref("");
 const draftModelOverrides = ref<Record<string, DraftModelOverride>>({});
-const expandedModelId = ref<string | null>(null);
 const modelSearchOrAdd = ref("");
 const clientError = ref("");
 
 const isCreating = computed(() => props.open && !props.groupItem && Boolean(props.createTenant));
 const activeTenant = computed<SsoAdminTenantId>(() => props.groupItem?.tenant ?? props.createTenant ?? "coda");
 
+// 后台只提供继承与自定义；库内旧的 restrict 打开后按自定义显示，保存时写为 override。
 const endpointModeOptions: { value: EndpointPolicyMode; label: string }[] = [
   { value: "inherit", label: "继承上游" },
-  { value: "restrict", label: "收窄" },
-  { value: "override", label: "覆盖" },
-];
-
-const modelEndpointModeOptions: { value: EndpointPolicyMode; label: string }[] = [
-  { value: "inherit", label: "继承分组" },
-  { value: "restrict", label: "继续收窄" },
-  { value: "override", label: "覆盖" },
+  { value: "override", label: "自定义" },
 ];
 
 const modelFilterOptions: { value: ModelFilterMode; label: string }[] = [
@@ -615,11 +506,11 @@ const subtitleText = computed(() => {
   return parts.join(" · ");
 });
 
-const endpointModeHint = computed(() => {
-  if (draftEndpointMode.value === "inherit") return "直接使用上游渠道或站点的端点声明，不做增删。";
-  if (draftEndpointMode.value === "restrict") return "在上游声明范围内收窄为交集；例如只保留 Responses。";
-  return "用勾选的端点集合替换上游声明（用于上游漏报或误报端点时修正）。";
-});
+const endpointModeHint = computed(() => draftEndpointMode.value === "inherit"
+  ? "直接使用上游渠道或站点的端点声明，上游变化自动跟随。"
+  : "该分组所有模型只开放勾选的端点，例如只勾 Responses；也用于上游漏报或误报端点时修正。");
+
+const legacyRestrict = computed(() => props.groupItem?.policy.endpointMode === "restrict");
 
 const draftEndpointSet = computed(() => new Set<EndpointType>(draftEndpoints.value));
 const draftModelFilterSet = computed(() => new Set<string>(draftModelFilter.value));
@@ -632,8 +523,7 @@ const persistedActiveModelIds = computed(() =>
 );
 
 function isActiveModelOverride(draft: DraftModelOverride | undefined): draft is DraftModelOverride {
-  if (!draft) return false;
-  return draft.hidden || draft.endpointMode !== "inherit" || Boolean(draft.preferredEndpoint);
+  return draft?.hidden === true;
 }
 
 const activeDraftOverrideCount = computed(() =>
@@ -644,7 +534,7 @@ const displayModels = computed<DisplayModelItem[]>(() => {
   const base: DisplayModelItem[] = knownModels.value.map(item => ({ ...item }));
   const orphanIds = new Set<string>();
   for (const mp of props.groupItem?.modelPolicies ?? []) {
-    if (!mp.isDefault && !knownModelIdSet.value.has(mp.modelId)) {
+    if (mp.hidden && !knownModelIdSet.value.has(mp.modelId)) {
       orphanIds.add(mp.modelId);
     }
   }
@@ -682,7 +572,7 @@ const displayModels = computed<DisplayModelItem[]>(() => {
 });
 
 const modelSearchPlaceholder = computed(() => {
-  if (draftModelFilterMode.value === "all") return "搜索分组内模型（可展开单模型覆盖）";
+  if (draftModelFilterMode.value === "all") return "搜索分组内模型";
   return displayModels.value.length ? "搜索分组内模型或输入模型 ID 添加" : "输入真实模型 ID 后回车或点添加";
 });
 
@@ -710,7 +600,7 @@ const canResetToDefault = computed(() =>
 const validationError = computed(() => {
   if (isCreating.value && !draftGroupKey.value.trim()) return "请填写分组标识";
   if (draftEndpointMode.value !== "inherit" && draftEndpoints.value.length === 0) {
-    return "收窄或覆盖模式下至少需要勾选一个端点类型";
+    return "自定义端点时至少需要勾选一个端点类型";
   }
   if (
     draftEndpointMode.value !== "inherit" &&
@@ -718,19 +608,6 @@ const validationError = computed(() => {
     !draftEndpointSet.value.has(draftPreferredEndpoint.value)
   ) {
     return "首选端点必须包含在当前勾选的端点集合内";
-  }
-  const sortedModelEntries = Object.entries(draftModelOverrides.value).sort(([a], [b]) => a.localeCompare(b));
-  for (const [modelId, draft] of sortedModelEntries) {
-    if (draft.endpointMode !== "inherit" && draft.endpoints.length === 0) {
-      return `模型「${modelId}」在收窄或覆盖模式下至少需要勾选一个端点类型`;
-    }
-    if (
-      draft.endpointMode !== "inherit" &&
-      draft.preferredEndpoint &&
-      !draft.endpoints.includes(draft.preferredEndpoint)
-    ) {
-      return `模型「${modelId}」的首选端点必须包含在当前勾选的端点集合内`;
-    }
   }
   return "";
 });
@@ -796,43 +673,11 @@ function modelBasisBadge(item: SsoAdminGroupModelItem): {
   };
 }
 
-function modelOverrideBadge(modelId: string): { tone: "toneWarning" | "toneInfo"; label: string } | null {
-  const draft = draftModelOverrides.value[modelId];
-  if (!isActiveModelOverride(draft)) return null;
-  if (draft.hidden) {
-    return { tone: "toneWarning", label: "已隐藏" };
-  }
-  if (draft.endpointMode !== "inherit") {
-    if (draft.endpoints.length === 1) {
-      const only = draft.endpoints[0]!;
-      return { tone: "toneInfo", label: `仅 ${endpointLabels[only] ?? only}` };
-    }
-    const modeLabel = draft.endpointMode === "restrict" ? "收窄" : "覆盖";
-    return { tone: "toneInfo", label: `${modeLabel} · ${draft.endpoints.length} 项` };
-  }
-  if (draft.preferredEndpoint) {
-    return { tone: "toneInfo", label: `首选 ${endpointLabels[draft.preferredEndpoint] ?? draft.preferredEndpoint}` };
-  }
-  return null;
+function modelOverrideBadge(modelId: string): { tone: "toneWarning"; label: string } | null {
+  return isActiveModelOverride(draftModelOverrides.value[modelId]) ? { tone: "toneWarning", label: "已隐藏" } : null;
 }
 
-function modelBaselineSummary(item: DisplayModelItem): string {
-  if (item.isOrphanOverride) {
-    return "该模型当前不在上游分组目录中（可能已被过滤或下架），存在已保存的单模型覆盖策略。";
-  }
-  if (!item.declaredEndpoints.length) {
-    return "上游端点基线：无显式声明（继承时按媒体类型默认集合推导）";
-  }
-  const sourceLabel = item.declarationSource === "none" ? "未知来源" : sourceTextMap[item.declarationSource];
-  return `上游端点基线（${sourceLabel}）：${formatEndpointListText(item.declaredEndpoints)}`;
-}
-
-const emptyModelDraft: DraftModelOverride = {
-  hidden: false,
-  endpointMode: "inherit",
-  endpoints: [],
-  preferredEndpoint: "",
-};
+const emptyModelDraft: DraftModelOverride = { hidden: false };
 
 function modelDraftOf(modelId: string): DraftModelOverride {
   return draftModelOverrides.value[modelId] ?? emptyModelDraft;
@@ -849,102 +694,8 @@ function writeModelDraft(modelId: string, next: DraftModelOverride) {
   draftModelOverrides.value = copy;
 }
 
-function toggleExpandModel(modelId: string) {
-  expandedModelId.value = expandedModelId.value === modelId ? null : modelId;
-}
-
 function setModelHidden(modelId: string, hidden: boolean) {
-  const cur = modelDraftOf(modelId);
-  writeModelDraft(modelId, { ...cur, hidden });
-}
-
-function compatibleEndpointGroupsForItem(item: DisplayModelItem) {
-  if (item.isOrphanOverride) return endpointGroups;
-  const compatibleSet = new Set<EndpointType>(compatibleEndpointsForMediaType(item.mediaType));
-  return endpointGroups
-    .map(group => ({
-      key: group.key,
-      label: group.label,
-      items: group.items.filter(ep => compatibleSet.has(ep.type)),
-    }))
-    .filter(group => group.items.length > 0);
-}
-
-function computeInitialModelEndpoints(item: DisplayModelItem): EndpointType[] {
-  if (item.isOrphanOverride) {
-    return draftEndpoints.value.length ? [...draftEndpoints.value] : ["openai"];
-  }
-  const compatibleSet = new Set<EndpointType>(compatibleEndpointsForMediaType(item.mediaType));
-  const stageOne = synthesizeEntryEndpoints({
-    mediaType: item.mediaType,
-    ...(item.declaredEndpoints.length ? { declaredEndpoints: item.declaredEndpoints } : {}),
-    endpointMode: draftEndpointMode.value,
-    policyEndpoints: draftEndpointMode.value === "inherit" ? [] : draftEndpoints.value,
-    preferredEndpoint: draftPreferredEndpoint.value || null,
-    modelPreferredEndpoint: item.modelPreferredEndpoint,
-  });
-  if (stageOne.listed && stageOne.effectiveEndpoints.length > 0) {
-    const filtered = stageOne.effectiveEndpoints.filter(ep => compatibleSet.has(ep));
-    if (filtered.length > 0) return orderEndpointTypes(filtered);
-  }
-  const fromDeclared = item.declaredEndpoints.filter(ep => compatibleSet.has(ep));
-  if (fromDeclared.length > 0) return orderEndpointTypes(fromDeclared);
-  return orderEndpointTypes(defaultEndpointsForMediaType(item.mediaType));
-}
-
-function selectModelEndpointMode(item: DisplayModelItem, mode: EndpointPolicyMode) {
-  const cur = modelDraftOf(item.modelId);
-  if (cur.endpointMode === mode) return;
-  let endpoints = [...cur.endpoints];
-  let preferred = cur.preferredEndpoint;
-  if (mode !== "inherit" && endpoints.length === 0) {
-    endpoints = computeInitialModelEndpoints(item);
-  }
-  if (mode !== "inherit" && preferred && !endpoints.includes(preferred)) {
-    preferred = "";
-  }
-  writeModelDraft(item.modelId, {
-    ...cur,
-    endpointMode: mode,
-    endpoints: mode === "inherit" ? [] : endpoints,
-    preferredEndpoint: preferred,
-  });
-}
-
-function toggleModelEndpoint(modelId: string, type: EndpointType, checked: boolean) {
-  const cur = modelDraftOf(modelId);
-  const nextSet = new Set<EndpointType>(cur.endpoints);
-  if (checked) nextSet.add(type);
-  else nextSet.delete(type);
-  const endpoints = orderEndpointTypes(nextSet);
-  const preferred = cur.endpointMode !== "inherit" && cur.preferredEndpoint && !nextSet.has(cur.preferredEndpoint)
-    ? ""
-    : cur.preferredEndpoint;
-  writeModelDraft(modelId, {
-    ...cur,
-    endpoints,
-    preferredEndpoint: preferred,
-  });
-}
-
-function setModelPreferredEndpoint(modelId: string, rawValue: string) {
-  const cur = modelDraftOf(modelId);
-  const preferred = (preferredEndpoints as readonly string[]).includes(rawValue)
-    ? (rawValue as PreferredEndpoint)
-    : "";
-  writeModelDraft(modelId, {
-    ...cur,
-    preferredEndpoint: preferred,
-  });
-}
-
-function isModelPreferredOptionDisabled(modelId: string, value: PreferredEndpoint): boolean {
-  const cur = modelDraftOf(modelId);
-  return cur.endpointMode !== "inherit" && !cur.endpoints.includes(value);
-}
-
-function resetSingleModelDraft(modelId: string) {
-  writeModelDraft(modelId, { ...emptyModelDraft });
+  writeModelDraft(modelId, { hidden });
 }
 
 function isPreferredOptionDisabled(value: PreferredEndpoint): boolean {
@@ -998,12 +749,7 @@ function addManualModelId() {
   modelSearchOrAdd.value = "";
 }
 
-type EvalModelPolicyInput = {
-  hidden: boolean;
-  endpointMode: EndpointPolicyMode;
-  endpoints: EndpointType[];
-  preferredEndpoint: PreferredEndpoint | null;
-};
+type EvalModelPolicyInput = { hidden: boolean };
 
 type EvalPreview =
   | { listed: false; reasonText: string }
@@ -1036,13 +782,6 @@ function evalEntryWithPolicy(
     endpointMode: policy.endpointMode,
     policyEndpoints: policy.endpoints,
     preferredEndpoint: policy.preferredEndpoint,
-    ...(modelPolicy
-      ? {
-          groupModelEndpointMode: modelPolicy.endpointMode,
-          groupModelEndpoints: modelPolicy.endpointMode === "inherit" ? [] : modelPolicy.endpoints,
-          groupModelPreferredEndpoint: modelPolicy.preferredEndpoint,
-        }
-      : {}),
     modelPreferredEndpoint: model.modelPreferredEndpoint,
   });
   if (!syn.listed) {
@@ -1057,13 +796,7 @@ function evalEntryWithPolicy(
 }
 
 function toEvalModelPolicy(draft: DraftModelOverride | undefined): EvalModelPolicyInput | undefined {
-  if (!isActiveModelOverride(draft)) return undefined;
-  return {
-    hidden: draft.hidden,
-    endpointMode: draft.endpointMode,
-    endpoints: draft.endpointMode === "inherit" ? [] : draft.endpoints,
-    preferredEndpoint: draft.preferredEndpoint || null,
-  };
+  return isActiveModelOverride(draft) ? { hidden: true } : undefined;
 }
 
 const previewDiff = computed(() => {
@@ -1138,11 +871,10 @@ const previewDiff = computed(() => {
 function populateFromProps() {
   clientError.value = "";
   modelSearchOrAdd.value = "";
-  expandedModelId.value = null;
   const p = props.groupItem?.policy;
   draftGroupKey.value = props.groupItem?.groupKey ?? "";
   draftVisible.value = p ? !p.hidden : true;
-  draftEndpointMode.value = p?.endpointMode ?? "inherit";
+  draftEndpointMode.value = p?.endpointMode === "restrict" ? "override" : p?.endpointMode ?? "inherit";
   draftEndpoints.value = p?.endpoints ? [...p.endpoints] : [];
   draftPreferredEndpoint.value = p?.preferredEndpoint ?? "";
   draftModelFilterMode.value = p?.modelFilterMode ?? "all";
@@ -1151,14 +883,7 @@ function populateFromProps() {
 
   const overrides: Record<string, DraftModelOverride> = {};
   for (const mp of props.groupItem?.modelPolicies ?? []) {
-    if (!mp.isDefault) {
-      overrides[mp.modelId] = {
-        hidden: mp.hidden,
-        endpointMode: mp.endpointMode,
-        endpoints: [...mp.endpoints],
-        preferredEndpoint: mp.preferredEndpoint ?? "",
-      };
-    }
+    if (mp.hidden) overrides[mp.modelId] = { hidden: true };
   }
   draftModelOverrides.value = overrides;
 }
@@ -1187,24 +912,10 @@ function buildModelOverridesPayload(): SsoAdminGroupModelOverrideInput[] {
   return [...candidateIds]
     .sort((a, b) => a.localeCompare(b))
     .flatMap(modelId => {
-      const d = draftModelOverrides.value[modelId];
-      const normalized: SsoAdminGroupModelOverrideInput = d
-        ? {
-            modelId,
-            hidden: d.hidden,
-            endpointMode: d.endpointMode,
-            endpoints: d.endpointMode === "inherit" ? [] : orderEndpointTypes(d.endpoints),
-            preferredEndpoint: d.preferredEndpoint || null,
-          }
-        : {
-            modelId,
-            hidden: false,
-            endpointMode: "inherit",
-            endpoints: [],
-            preferredEndpoint: null,
-          };
-      const active = normalized.hidden || normalized.endpointMode !== "inherit" || normalized.preferredEndpoint !== null;
-      return active || persistedActiveModelIds.value.has(modelId) ? [normalized] : [];
+      // 已保存的旧单模型端点覆盖随本次保存一并写回继承。
+      const hidden = draftModelOverrides.value[modelId]?.hidden === true;
+      const normalized: SsoAdminGroupModelOverrideInput = { modelId, hidden, endpointMode: "inherit", endpoints: [], preferredEndpoint: null };
+      return hidden || persistedActiveModelIds.value.has(modelId) ? [normalized] : [];
     });
 }
 
@@ -1434,47 +1145,9 @@ function submitReset() {
   gap: var(--uiSpace6);
 }
 
-.modelExpandButton {
+.modelHideButton {
   min-height: 28px;
   padding: var(--uiSpace4) var(--uiSpace8);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-
-  svg {
-    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
-  }
-
-  .chevronOpen {
-    transform: rotate(180deg);
-  }
-}
-
-.modelOverridePanel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace12);
-  margin: var(--uiSpace4) 0 var(--uiSpace12);
-  padding: var(--uiSpace12);
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
-}
-
-.modelBaselineText {
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
-  color: var(--uiTextTertiary);
-}
-
-.modelOverrideFooter {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--uiSpace8);
-}
-
-.modelResetButton {
-  min-height: 30px;
-  padding: var(--uiSpace4) var(--uiSpace12);
   font-size: var(--uiFontLabel);
   line-height: var(--uiLineLabel);
 }

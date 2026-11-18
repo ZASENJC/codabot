@@ -123,6 +123,9 @@ export type SsoAdminUsageRate = { tier: string; resolution?: string; base?: numb
 export type SsoAdminModelRegistrationGap = "videoAdapter" | "musicCapability" | "genericSpecs";
 
 export type SsoAdminPendingModel = {
+  // 确认记录的键：Coda 渠道为模型 ID，站点为 `<租户>:<模型 ID>`。
+  key: string;
+  tenant: SsoAdminTenantId;
   modelId: string;
   label: string;
   mediaType: "text" | "image" | "video" | "audio" | "music";

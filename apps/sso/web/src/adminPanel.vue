@@ -492,7 +492,7 @@
                           {{ item.policy.modelFilterMode === "allow" ? `仅允许 ${item.policy.modelFilter.length}` : `排除 ${item.policy.modelFilter.length}` }}
                         </span>
                         <span v-if="item.activeModelOverrideCount > 0" class="mutedText">
-                          单模型覆盖 {{ item.activeModelOverrideCount }}
+                          隐藏 {{ item.activeModelOverrideCount }}
                         </span>
                       </div>
                       <span v-else-if="col.key === 'lastSeenAt'">{{ item.lastSeenAt ? formatDateTimeText(item.lastSeenAt) : "未出现" }}</span>
@@ -1816,7 +1816,7 @@ function readModelReminderAck(): Set<string> {
 
 const modelReminderAck = ref(readModelReminderAck());
 const listedPendingModels = computed(() =>
-  pendingModels.value.filter(item => item.gap !== "genericSpecs" || !modelReminderAck.value.has(item.modelId)));
+  pendingModels.value.filter(item => item.gap !== "genericSpecs" || !modelReminderAck.value.has(item.key)));
 const requiredPendingCount = computed(() => pendingModels.value.filter(item => item.gap !== "genericSpecs").length);
 const reviewPendingCount = computed(() => listedPendingModels.value.length - requiredPendingCount.value);
 const confirmedGenericCount = computed(() => pendingModels.value.length - listedPendingModels.value.length);
@@ -1858,17 +1858,17 @@ function openModelReminder() {
 // 有未确认（没选过「知道了」、本页也没关过）的模型，且没有其他弹窗时自动弹出。
 function maybeOpenModelReminder() {
   if (anyDialogOpen.value) return;
-  if (listedPendingModels.value.some(item => !modelReminderAck.value.has(item.modelId) && !modelReminderSeen.has(item.modelId))) {
+  if (listedPendingModels.value.some(item => !modelReminderAck.value.has(item.key) && !modelReminderSeen.has(item.key))) {
     openModelReminder();
   }
 }
 
 function closeModelReminder(acknowledge: boolean) {
-  const ids = listedPendingModels.value.map(item => item.modelId);
+  const ids = listedPendingModels.value.map(item => item.key);
   for (const id of ids) modelReminderSeen.add(id);
   if (acknowledge) {
     // 只保留仍待处理的确认记录，已登记的模型移出，避免存储无限增长。
-    const pendingIds = new Set(pendingModels.value.map(item => item.modelId));
+    const pendingIds = new Set(pendingModels.value.map(item => item.key));
     const next = new Set([...modelReminderAck.value].filter(id => pendingIds.has(id)));
     for (const id of ids) next.add(id);
     modelReminderAck.value = next;
@@ -2200,7 +2200,7 @@ function formatEndpointListShort(list: readonly EndpointType[], max = 3): string
 function formatPolicyEndpointSummary(item: SsoAdminGroupPolicyRow): string {
   const p = item.policy;
   if (p.endpointMode === "inherit") return "继承上游";
-  const modeLabel = p.endpointMode === "restrict" ? "收窄" : "覆盖";
+  const modeLabel = p.endpointMode === "restrict" ? "旧版收窄" : "自定义";
   return `${modeLabel} · ${formatEndpointListShort(p.endpoints, 2)}`;
 }
 
@@ -2214,7 +2214,7 @@ function formatPolicyEndpointDetail(item: SsoAdminGroupPolicyRow): string {
   const p = item.policy;
   const policyPart = p.endpointMode === "inherit"
     ? "当前策略：继承上游声明"
-    : `当前策略（${p.endpointMode === "restrict" ? "收窄" : "覆盖"}）：${p.endpoints.map(ep => endpointShortLabels[ep] ?? ep).join("、")}`;
+    : `当前策略（${p.endpointMode === "restrict" ? "旧版收窄，重新保存后改为自定义" : "自定义"}）：${p.endpoints.map(ep => endpointShortLabels[ep] ?? ep).join("、")}`;
   const upstreamPart = item.upstreamEndpoints.endpoints.length
     ? `上游声明：${item.upstreamEndpoints.endpoints.map(ep => endpointShortLabels[ep] ?? ep).join("、")}`
     : "上游未显式声明端点";

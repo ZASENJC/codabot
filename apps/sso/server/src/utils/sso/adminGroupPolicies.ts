@@ -322,7 +322,7 @@ export async function readAdminGroupPolicies(ctx: AdminContext, rawTenant?: Tena
         updatedAt: row.updatedAt.toISOString(),
         policy: toGroupPolicyView(groupPolicies.get(groupKey)),
         modelPolicies,
-        activeModelOverrideCount: modelPolicies.filter(item => !item.isDefault).length,
+        activeModelOverrideCount: modelPolicies.filter(item => item.hidden).length,
         upstreamEndpoints: summarizeUpstreamEndpoints(models),
         models,
       };
@@ -464,7 +464,7 @@ export async function readAdminGroupPolicies(ctx: AdminContext, rawTenant?: Tena
       lastSeenAt: latestObservedAt ? latestObservedAt.toISOString() : null,
       policy: toGroupPolicyView(policy),
       modelPolicies,
-      activeModelOverrideCount: modelPolicies.filter(item => !item.isDefault).length,
+      activeModelOverrideCount: modelPolicies.filter(item => item.hidden).length,
       upstreamEndpoints: summarizeUpstreamEndpoints(models),
       models,
     };
@@ -486,27 +486,14 @@ export async function readAdminGroupPolicies(ctx: AdminContext, rawTenant?: Tena
   };
 }
 
-function validateModelOverrideItem(raw: {
-  modelId: string;
-  hidden: boolean;
-  endpointMode: "inherit" | "restrict" | "override";
-  endpoints: readonly EndpointType[];
-  preferredEndpoint?: PreferredEndpoint | null;
-}) {
-  const endpoints = raw.endpointMode === "inherit" ? [] : orderEndpointTypes(raw.endpoints);
-  if (raw.endpointMode !== "inherit" && !endpoints.length) {
-    throw Object.assign(new Error(`模型「${raw.modelId}」在收窄或覆盖模式下至少需要勾选一个端点类型`), { status: 400 });
-  }
-  const preferredEndpoint = raw.preferredEndpoint ?? null;
-  if (raw.endpointMode !== "inherit" && preferredEndpoint && !endpoints.includes(preferredEndpoint)) {
-    throw Object.assign(new Error(`模型「${raw.modelId}」的首选端点必须包含在当前勾选的端点集合内`), { status: 400 });
-  }
+// 端点只按分组配置：单模型策略只保存 hidden，端点字段一律写回继承，顺带清除库内旧的单模型端点覆盖。
+function validateModelOverrideItem(raw: { modelId: string; hidden: boolean }) {
   return {
     modelId: raw.modelId.trim(),
     hidden: raw.hidden === true,
-    endpointMode: raw.endpointMode,
-    endpoints,
-    preferredEndpoint,
+    endpointMode: "inherit" as const,
+    endpoints: [] as EndpointType[],
+    preferredEndpoint: null,
   };
 }
 
@@ -755,7 +742,7 @@ export async function saveGroupPolicy(tx: SsoDatabase["sql"], { actorId, rawInpu
 
   const endpoints = input.endpointMode === "inherit" ? [] : orderEndpointTypes(input.endpoints);
   if (input.endpointMode !== "inherit" && !endpoints.length) {
-    throw Object.assign(new Error("收窄或覆盖模式下至少需要勾选一个端点类型"), { status: 400 });
+    throw Object.assign(new Error("自定义端点时至少需要勾选一个端点类型"), { status: 400 });
   }
   const preferredEndpoint = input.preferredEndpoint ?? null;
   if (input.endpointMode !== "inherit" && preferredEndpoint && !endpoints.includes(preferredEndpoint)) {

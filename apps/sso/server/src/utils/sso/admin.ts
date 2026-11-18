@@ -18,7 +18,7 @@ import { lockAdminWrite } from "@/utils/sso/adminSyncShared";
 import { saveGroupPolicy } from "@/utils/sso/adminGroupPolicies";
 import { saveSiteModel, saveSiteSettings } from "@/utils/sso/adminSiteDeclarations";
 import { saveSiteGroup } from "@/utils/sso/adminSiteGroups";
-import { readPendingModels } from "@/utils/sso/adminModelRegistration";
+import { readPendingModels, readSitePendingModels } from "@/utils/sso/adminModelRegistration";
 
 export { ssoAdminSections, type SsoAdminSection };
 
@@ -174,7 +174,8 @@ export function createSsoAdmin({
   // 能力声明尚未显式登记的模型（全部类型），供后台打开时与同步后弹窗提醒。
   async function readPendingModelsForAdmin(session: SsoAuthenticatedSession) {
     await verifyAdminActor(sql, session, false);
-    return { items: await readPendingModels(sql) };
+    const [codaItems, siteItems] = await Promise.all([readPendingModels(sql), readSitePendingModels(ctx)]);
+    return { items: [...codaItems, ...siteItems] };
   }
 
   return {
