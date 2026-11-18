@@ -16,8 +16,12 @@ export type VideoChannelAdapter = {
   /** 对应上游插件 key，用于审计与文档定位。 */
   id: string;
   models: Readonly<Record<string, VideoChannelModel>>;
-  /** 在声明能力校验通过后，拦截上游插件必然拒绝的组合。 */
-  assertRequest(request: VideoRequest): void;
+  /**
+   * 在声明能力校验通过后，拦截上游插件必然拒绝的组合。
+   * declaredResolution：分辨率已按模型声明（后台能力规格优先于代码）校验过，适配器不再用代码里的分辨率清单复核，
+   * 这样上游新增分辨率后，管理员在后台同步声明即可生效，不必等代码发版。
+   */
+  assertRequest(request: VideoRequest, options?: { declaredResolution?: boolean }): void;
   buildPayload(request: VideoRequest): Record<string, unknown>;
   /** SSO 预扣前校验转发体，拒绝上游会静默忽略的字段（例如旧客户端的 first_frame_image），避免扣费却丢失参考图。 */
   assertUpstreamBody(body: Record<string, unknown>): VideoRequest;

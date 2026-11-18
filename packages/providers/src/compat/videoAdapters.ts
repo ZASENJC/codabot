@@ -50,8 +50,8 @@ export function assertCompatVideoRequest(model: CompatModelSpec, request: VideoR
   const adapterModelId = resolveAdapterModelId(model);
   const adapter = findVideoChannelAdapter(adapterModelId);
   assertDeclaredVideoRequest(model, request, Boolean(adapter));
-  // 后台 specs 决定可选能力；所属渠道适配器再拦截上游插件必然拒绝的组合，避免预扣后才被上游 400。
-  adapter?.assertRequest({ ...request, model: adapterModelId });
+  // 后台 specs 决定可选能力（分辨率已在上面按声明校验）；所属渠道适配器再拦截上游插件必然拒绝的其他组合，避免预扣后才被上游 400。
+  adapter?.assertRequest({ ...request, model: adapterModelId }, { declaredResolution: true });
 }
 
 function assertDeclaredVideoRequest(model: CompatModelSpec, request: VideoRequest, hasChannelAdapter = false): void {
