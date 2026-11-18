@@ -124,6 +124,9 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       await (rejected
         ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId, telemetry: failTelemetry })
         : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx", failTelemetry));
+      if (rejected && rejection.reasoningRejected) {
+        throw Object.assign(new Error("所选思考档位被上游拒绝"), { status: 400, code: "unsupported_reasoning_effort", noCharge: true });
+      }
       if (rejected && isUpstreamEndpointUnsupported(response.status, rejection)) {
         throw Object.assign(new Error("当前模型不支持该请求协议"), {
           status: response.status >= 400 && response.status < 500 ? response.status : 400,
@@ -500,6 +503,9 @@ export function createText(ctx: GatewayContext, { authenticateRequest, resolveSi
       await (rejected
         ? billing.settleRequest({ userId: claims.sub, requestId, state: "failed", channelId, telemetry: failTelemetry })
         : settleSyncUnknown(claims, requestId, channelId, "sync_upstream_5xx", failTelemetry));
+      if (rejected && rejection.reasoningRejected) {
+        throw Object.assign(new Error("所选思考档位被上游拒绝"), { status: 400, code: "unsupported_reasoning_effort", noCharge: true });
+      }
       if (rejected && isUpstreamEndpointUnsupported(response.status, rejection)) {
         throw Object.assign(new Error("当前模型不支持该请求协议"), {
           status: response.status >= 400 && response.status < 500 ? response.status : 400,

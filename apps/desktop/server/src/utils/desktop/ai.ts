@@ -7,6 +7,7 @@ import type { SiteModelPricing, TenantId } from "@coda/identity/types";
 import {
   createModelRetry,
   type ModelRetryUpdate,
+  type StreamAiResponseDetail,
   openAiCompat,
   openAiResponsesCompat,
   resolveOpenAiProtocolOrder,
@@ -401,6 +402,7 @@ export async function fetchDesktopAi(input: {
   directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
   onRetry?: ModelRetryUpdate;
+  onReasoningRejected?: () => void;
   onPayload?: SimpleStreamOptions["onPayload"]; sessionId?: string; purpose?: AiRequestPurpose;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
@@ -493,6 +495,7 @@ export async function fetchDesktopAi(input: {
 
   let upstreamStatus: number | undefined;
   let upstreamReason: string | undefined;
+  let reasoningRejected = false;
   let hasOutput = false;
   const configured = {
     provider: { apiKey: target.apiKey },
@@ -518,8 +521,13 @@ export async function fetchDesktopAi(input: {
     onFallback: () => {
       upstreamStatus = undefined;
       upstreamReason = undefined;
+      reasoningRejected = false;
     },
-    onResponse: ({ status, reason }: { status: number; reason?: string }) => { upstreamStatus = status; upstreamReason = reason; },
+    onResponse: ({ status, reason, code, noCharge }: StreamAiResponseDetail) => {
+      upstreamStatus = status;
+      upstreamReason = reason;
+      reasoningRejected = (status === 400 || status === 422) && noCharge === true && code === "unsupported_reasoning_effort";
+    },
   };
   const signal = input.signal ?? new AbortController().signal;
   const upstreamContext = sanitizeUpstreamContext(context, target.anthropic);
@@ -552,6 +560,7 @@ export async function fetchDesktopAi(input: {
           const errorMessage = rejected
             ? (upstreamReason ? `上游拒绝（HTTP ${upstreamStatus}）：${upstreamReason}` : `上游拒绝（HTTP ${upstreamStatus}）`)
             : rawMessage.errorMessage || "模型请求未完成";
+          if (reasoningRejected && !hasOutput && rawMessage.stopReason === "error") input.onReasoningRejected?.();
           send({ type: "error", message: errorMessage });
         } else {
           thoughtFilter.finish();
@@ -604,7 +613,7 @@ export function streamDesktopAi(
   directory: string,
   model: Model<"openai-completions" | "openai-responses" | "anthropic-messages">,
   context: Context | TranscriptContext,
-  options?: SimpleStreamOptions,
+  options?: SimpleStreamOptions & { onReasoningRejected?: () => void },
   reasoning: ThinkingLevel | undefined = options?.reasoning,
   purpose?: AiRequestPurpose,
   onRetry?: ModelRetryUpdate,
@@ -651,7 +660,7 @@ export function streamDesktopAi(
       const response = await fetchDesktopAi({
         directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, signal: options?.signal,
         reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
-        onPayload: options?.onPayload, sessionId: options?.sessionId, purpose, onRetry,
+        onPayload: options?.onPayload, sessionId: options?.sessionId, purpose, onRetry, onReasoningRejected: options?.onReasoningRejected,
       });
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";

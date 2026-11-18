@@ -41,7 +41,11 @@ export async function readUpstreamRejection(response: Response) {
   const noCharge = typeof error.no_charge === "boolean" ? error.no_charge
     : response.headers.get("x-partner-no-charge") === "true" ? true : undefined;
   const headerId = response.headers.get("x-oneapi-request-id")?.trim();
+  const reasoningParameter = error.param === "reasoning_effort" || error.param === "reasoning.effort";
+  const reasoningRejected = [400, 422].includes(response.status) && (code === "unsupported_reasoning_effort"
+    || (reasoningParameter && ["unsupported_value", "unsupported_parameter", "invalid_value", "invalid_request_error"].includes(code ?? "")));
   return {
+    ...(reasoningRejected ? { reasoningRejected: true } : {}),
     upstreamStatus: response.status,
     ...(noCharge !== undefined ? { noCharge } : {}),
     ...(code ? { code } : {}),
