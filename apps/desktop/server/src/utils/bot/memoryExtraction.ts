@@ -1,7 +1,7 @@
 import { buildMemoryExtraction, parseMemoryExtraction, stripThinkingChain, type MemoryScope } from "@coda/bot";
 import { getToolResultText } from "@/agent";
 import type { MemoryContext } from "@/agent/tools/memory";
-import { desktopAiModel, streamDesktopAi } from "@/utils/desktop/ai";
+import { runDesktopHelperAi } from "@/utils/desktop/helperAi";
 import { addMemory, invalidateMemory, memoryGeneration, searchMemories, updateMemory } from "@/utils/memoryStore";
 import { isMemoryEnabled } from "@/utils/personalization";
 import { indexMemories } from "@/utils/memoryVector";
@@ -23,9 +23,9 @@ export async function extractMemories(home: string, modelId: string, summary: st
   const existing = new Map([...searchMemories(keys, summary), ...searchMemories(keys)].map(item => [item.id, { id: item.id, scope: scopeOf.get(item.scope)!, content: item.content }]));
   const { systemPrompt, prompt } = buildMemoryExtraction(summary, Object.fromEntries(writable.map(([scope]) => [scope, meanings[scope]])), [...existing.values()]);
   const startedAt = memoryGeneration();
-  const message = await streamDesktopAi(home, desktopAiModel({ modelId, label: modelId, contextWindow: 0, maxOutputTokens: 0 }), {
+  const message = await runDesktopHelperAi(home, modelId, {
     systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-  }, { signal: AbortSignal.timeout(timeout), maxTokens: 1200 }).result();
+  }, { signal: AbortSignal.timeout(timeout), maxTokens: 1200 });
   if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage || "整理记忆的模型请求失败");
   // 等回复期间主人关了记忆、清空了记忆或删了这个 Coda：放弃这次整理。下面的写入都是同步的，检查之后不会再被插队。
   if (!isMemoryEnabled() || memoryGeneration() !== startedAt) return;
