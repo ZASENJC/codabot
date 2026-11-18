@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { Router } from "express";
 import { withBackgroundActivity } from "@/utils/backgroundActivity";
 import { assertDeviceBotFile } from "@/lib/restrictedDevice";
@@ -20,6 +21,7 @@ const inputSchema = z.object({
   contextWindow: z.number().int().positive().max(10485760).optional(),
   maxOutputTokens: z.number().int().positive().max(1048576).optional(),
   sessionFile: u.bot.botFileSchema,
+  clientRequestId: z.uuid().optional(),
   resendFrom: z.string().min(1).max(128).optional(),
   append: z.boolean().optional(),
   stop: z.boolean().optional(),
@@ -96,11 +98,17 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
   res.flushHeaders();
   // 受限设备的活跃会话在 devices/ 下，事件跟踪必须用内部路径；对外的 session 事件仍只带 botFile。
   let trackFile = threadFile ?? botFile;
+  let receiptId = options.clientRequestId;
   const send = (event: AgentEvent) => {
     if (event.type === "error") event = { ...event, message: translateMessage(event.message) };
     if (event.type === "session") {
       options.sessionFile = event.file;
       if (!threadFile) trackFile = event.file;
+    }
+    if (receiptId && (event.type === "userMessage" || event.type === "accepted")) {
+      const active = u.agent.getActiveAgentSession(resolve(cwd, ".agent/sessions", trackFile));
+      active?.history.appendCustomEntry("codaRequestReceipt", { requestId: receiptId, ...(event.type === "userMessage" ? { messageId: event.id } : {}) });
+      receiptId = undefined;
     }
     u.agent.trackAgentEvent(cwd, trackFile, event);
     if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`);

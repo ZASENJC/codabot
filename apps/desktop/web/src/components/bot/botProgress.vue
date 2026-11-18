@@ -16,7 +16,7 @@ import type { AgentMessage } from "@/components/agent/types";
 import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
 
 // 输入框上方的一行纯文字进度：回复进行中显示当前这一步的摘要，正文开始流出后消失；长任务达阈值后附带步数与已耗时。
-const { messages, running, compacting } = defineProps<{ messages: AgentMessage[]; running: boolean; compacting: boolean }>();
+const { messages, running, compacting, retryAttempt } = defineProps<{ retryAttempt?: number; messages: AgentMessage[]; running: boolean; compacting: boolean }>();
 const thinking = "正在思考";
 const startedAt = ref(0);
 const now = ref(0);
@@ -122,6 +122,7 @@ function toolSummary(tool: AgentToolCall) {
 }
 
 const summary = computed(() => {
+  if (running && retryAttempt) return `正在重连，第 ${retryAttempt}/3 次`;
   if (compacting) return "正在压缩上下文";
   if (!running) return "";
   const current = reply.value;

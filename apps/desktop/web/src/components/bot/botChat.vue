@@ -11,6 +11,7 @@
         :placeholder="inputPlaceholder"
         :intro="intro"
         @settled="onSettled"
+        @reconnect="recoveryReads = 3"
         @retryIntro="generateIntro" />
       <div v-else-if="error" class="chatNotice" role="alert">
         <p>{{ error }}</p>
@@ -303,10 +304,15 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
 });
 
 // 回复在后台运行（本页连接断开后续上，或由其他页面发起）时，打开的对话每 2 秒读取一次会话，进度接近实时；页面在后台时跳过。
+const recoveryReads = ref(0);
 let runningPoll: ReturnType<typeof setInterval> | undefined;
-watch(() => active && session.value?.running === true, polling => {
+watch(() => active && (session.value?.running === true || recoveryReads.value > 0), polling => {
   clearInterval(runningPoll);
-  runningPoll = polling ? setInterval(() => { if (!document.hidden) void sync(); }, 2000) : undefined;
+  runningPoll = polling ? setInterval(() => {
+    if (document.hidden || refreshing || view.value?.isBusy()) return;
+    if (recoveryReads.value > 0) recoveryReads.value--;
+    void sync();
+  }, 2000) : undefined;
 }, { immediate: true });
 onBeforeUnmount(() => clearInterval(runningPoll));
 

@@ -24,7 +24,7 @@
       @cancelEdit="input?.cancelEdit()" />
     <!-- Coda 里消息流延伸到这块下面，由它的顶边（进度行）直接盖住内容，不另加遮罩。 -->
     <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
-      <botProgress v-if="scope.kind === 'bot'" :messages="messages" :running="busy || remoteRunning" :compacting="compacting" />
+      <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
       <div v-else-if="compacting" class="compactionStatus" role="status">
         <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
         <span>正在压缩上下文…</span>
@@ -77,6 +77,7 @@ import useConversationModel from "./conversation/useConversationModel";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart } from "./types";
 import type { AgentEvent } from "@coda/contracts/agent/types";
+import { pendingBotMessages } from "./pendingBotMessages";
 import { createConversationStream, isStreamDetached, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
@@ -89,7 +90,7 @@ import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; event: [event: AgentEvent]; retryIntro: [] }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: [] }>();
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
@@ -99,13 +100,27 @@ function normalizeSessionMessage(message: AgentMessage): AgentMessage {
   return { ...message, id: message.id === "streaming" || message.queued ? crypto.randomUUID() : message.id };
 }
 
-const messages = ref<AgentMessage[]>((props.initialSession?.messages ?? []).map(normalizeSessionMessage));
+const pendingSends = pendingBotMessages(scope.kind === "bot" ? props.initialSession?.historyId : undefined);
+const recovered = pendingSends.recover(props.initialSession?.requestReceipts);
+const messages = ref<AgentMessage[]>([...(props.initialSession?.messages ?? []).map(normalizeSessionMessage), ...recovered]);
+if (recovered.length) emit("reconnect");
 const stream = createConversationStream(messages);
 const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);
 const busy = ref(false);
 const compacting = ref(false);
+const retryAttempt = ref(props.initialSession?.modelRetry);
+function reconcileSend(id: string, optimistic: AgentMessage) {
+  const message = pendingSends.get(id);
+  if (message) {
+    const index = messages.value.indexOf(optimistic);
+    if (index >= 0) messages.value.splice(index, 1, message);
+    else messages.value.push(message);
+  }
+  console.warn("页面连接在收到消息回执前断开", props.sessionFile, id);
+  emit("reconnect");
+}
 const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const list = ref<InstanceType<typeof messageList>>();
@@ -163,6 +178,10 @@ function applyEvent(event: AgentEvent) {
         id: event.id, role: "assistant", content: event.content,
         parts: [{ id: event.id, type: "text", content: event.content }], report: { file: event.file, name: event.name },
       });
+      break;
+    case "modelRetry":
+      retryAttempt.value = event.attempt || undefined;
+      if (event.attempt) console.warn("模型请求重连", props.sessionFile, event.code, event.attempt);
       break;
     case "compaction": compacting.value = event.active; break;
     case "session": emit("session", event.file); break;
@@ -240,6 +259,7 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
 // 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，对齐服务端最新内容，复用已有消息与分段 ID 避免整行重建闪屏。
 function refresh(session: AgentConversation) {
   if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined) return false;
+  const unresolved = pendingSends.recover(session.requestReceipts);
   const used = new Set<AgentMessage>();
   const next = session.messages.map(item => {
     const matched = messages.value.find(old => !used.has(old) && old.role === item.role && Boolean(old.report) === Boolean(item.report) && (
@@ -256,11 +276,13 @@ function refresh(session: AgentConversation) {
     return mergeMessage(matched, item);
   });
   // 本页发送或追加失败、没写进会话的主人消息（标着失败）留在末尾，刷新不把文字刷掉。
-  next.push(...messages.value.filter(old => !used.has(old) && old.role === "user" && !old.entryId && old.error));
+  next.push(...messages.value.filter(old => !used.has(old) && old.role === "user" && !old.entryId && old.error && !old.unconfirmed));
+  next.push(...unresolved);
   if (next.length !== messages.value.length || next.some((item, index) => item !== messages.value[index])) {
     messages.value = next;
   }
   remoteRunning.value = session.running ?? false;
+  retryAttempt.value = session.modelRetry;
   stats.value = session.stats;
   contextUsage.value = session.contextUsage;
   return true;
@@ -342,6 +364,7 @@ async function deleteMessage(item: AgentMessage) {
       stats.value = data.data.stats;
       contextUsage.value = data.data.contextUsage;
     }
+    pendingSends.forget(item.id);
     messages.value = messages.value.filter(message => message.id !== item.id &&
       !(item.replyTo && message.role === "assistant" && !message.report && message.replyTo === item.replyTo));
   } catch (error) {
@@ -442,7 +465,7 @@ async function sendWorkbenchResult(event: Extract<AgentEvent, { type: "workbench
 // 追加到达时回复刚结束，改作新消息发出：message 是列表里已有的那条追加；accepted 表示新一轮已在服务端登记
 // （收到 session、accepted 或 userMessage），同时调用 started，之后排着的追加就能排进这一轮。
 // 登记前失败或被停止时 sendMessage 不提示，把错误写进 failure 交回追加调用方，由它退回文字与发送对象。
-type AppendResend = { message: AgentMessage; accepted: boolean; failure?: string; started: () => void };
+type AppendResend = { message: AgentMessage; accepted: boolean; uncertain?: boolean; failure?: string; started: () => void };
 
 async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   const instance = input.value;
@@ -458,7 +481,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   if (!source && !resend && editingId.value !== undefined) return;
   const resendIndex = source ? messages.value.findIndex(item => item.id === source.id) : -1;
   if (source && (source.role !== "user" || resendIndex < 0)) return;
-  const resendFrom = source ? source.entryId ?? messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId : undefined;
+  const resendFrom = source ? source.entryId ?? (source.unconfirmed ? undefined : messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId) : undefined;
   if (locked.value || !instance || (!prompt && !attachments.length)) return;
   const model = selectedModelChoice.value;
   if (!directory) return ElMessage.warning("请先打开项目");
@@ -486,6 +509,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     if (!messages.value.includes(userMessage)) messages.value.push(userMessage);
     if (ownsStream) messages.value.push(reply);
   }
+  const clientRequestId = crypto.randomUUID();
+  let posted = false;
   let accepted = false;
   let currentReply = reply;
   if (ownsStream) stream.begin(reply);
@@ -503,12 +528,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       workspaceStore.updateManifest(directory, prepared.manifest);
     }
     requestController.signal.throwIfAborted();
+    if (scope.kind === "bot") pendingSends.remember(clientRequestId, userMessage);
+    posted = true;
     const response = await fetch(scope.kind === "bot" ? "/api/bot" : "/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
-        ...(scope.kind === "bot" ? { directTo: directTo?.file } : { directory }),
+        ...(scope.kind === "bot" ? { directTo: directTo?.file, clientRequestId } : { directory }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
@@ -543,6 +570,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
         await sendWorkbenchResult(toolEvent, requestController.signal);
         continue;
       }
+      if (event.type === "accepted" || event.type === "userMessage") pendingSends.forget(clientRequestId);
       switch (event.type) {
         case "accepted":
           forwarded = true;
@@ -565,7 +593,11 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
           userMessage.entryId = event.id;
           reply.replyTo = event.id;
           if (source && !accepted) {
-            messages.value.splice(resendIndex, messages.value.length - resendIndex, userMessage, reply);
+            pendingSends.forget(source.id);
+            if (source.unconfirmed) {
+              messages.value.splice(resendIndex, 1);
+              messages.value.push(userMessage, reply);
+            } else messages.value.splice(resendIndex, messages.value.length - resendIndex, userMessage, reply);
             stats.value = undefined;
             contextUsage.value = undefined;
             await instance.restoreEditingDraft();
@@ -587,10 +619,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   } catch (error) {
     // 后台生成：服务端已接下这轮 Coda 回复，连接断开或页面卸载时不报错也不算取消，改由读取会话续上进度。
     // ACT: 断开后本轮结果未知，不上报匿名统计。
-    if (scope.kind === "bot" && (accepted || forwarded) && !stopRequested && (requestController.signal.aborted || isStreamDetached(error))) {
+    if (scope.kind === "bot" && posted && !stopRequested && (requestController.signal.aborted || isStreamDetached(error))) {
+      if (!accepted && !forwarded && !requestController.signal.aborted) {
+        if (resend) resend.uncertain = true;
+        reconcileSend(clientRequestId, userMessage);
+      } else emit("reconnect");
       detached = true;
       stream.detach();
-      remoteRunning.value = true;
+      remoteRunning.value = accepted || forwarded || remoteRunning.value;
       return;
     }
     finishStats(requestController.signal.aborted ? "cancelled" : "failed");
@@ -615,6 +651,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "error", message } });
     }
   } finally {
+    if (!detached || accepted || forwarded || stopRequested) pendingSends.forget(clientRequestId);
     if (!detached) for (const file of activeChildFiles) emit("event", { type: "subAgentEvent", file, event: { type: "error", message: "委派连接已结束，请重新打开子会话查看结果" } });
     // ACT: Bun 的流断开事件可能不触发；Work 主动结束仍在等待的提问，不依赖断开通知。
     // Coda 的提问随回复留在服务端，回到对话后照常作答，只在主人点停止时结束。
@@ -629,6 +666,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     if (ownsStream && !forwarded && !detached) stream.finish();
     compacting.value = false;
     busy.value = false;
+    retryAttempt.value = undefined;
     controller = undefined;
     emit("settled");
   }
@@ -677,15 +715,17 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
   await instance.clearDraft();
   const task = appendQueue.then(async () => {
     let failure: unknown;
+    let accepted = false;
+    const clientRequestId = crypto.randomUUID();
+    pendingSends.remember(clientRequestId, userMessage);
     try {
       const response = await fetch("/api/bot", {
         method: "POST",
         headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
-        body: JSON.stringify({ prompt, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true, ...(directTo ? { directTo: directTo.file } : {}) }),
+        body: JSON.stringify({ prompt, clientRequestId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true, ...(directTo ? { directTo: directTo.file } : {}) }),
         signal: requestController.signal,
       });
       // 追加只排进当前回复，服务端不为追加另起一轮：回复已结束时页面改为发新消息，正等答卡等其他拒绝时文字退回输入框。
-      let accepted = false;
       for await (const event of readAgentEvents(response, requestController.signal)) if (event.type === "accepted") accepted = true;
       if (!accepted) throw new Error("服务端未确认追加，请重试");
     } catch (error) {
@@ -693,12 +733,18 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
     }
     // 追加的取消通道与计数覆盖到改发与退回结束：等待改发时主人点停止也能取消，期间页面刷新不会把这条气泡刷掉。
     try {
+      if (!failure || accepted || stopRequested || (!requestController.signal.aborted && !isStreamDetached(failure))) pendingSends.forget(clientRequestId);
       if (!failure || requestController.signal.aborted) return;
+      if (isStreamDetached(failure)) {
+        if (!accepted) reconcileSend(clientRequestId, userMessage);
+        else emit("reconnect");
+        return;
+      }
       let message = failure instanceof Error ? failure.message : "追加失败，请重试";
       // 回复在追加到达前刚结束（服务端已等它彻底收尾）：直接作为新消息发出，后面排着的追加接着排进这条新回复，不用主人重发。
       if ((failure as { code?: unknown }).code === "ENDED") {
         const resend = await resendAsNew(userMessage, requestController.signal);
-        if (resend.accepted) return;
+        if (resend.accepted || resend.uncertain) return;
         if (resend.failure) message = resend.failure;
       }
       if (!requestController.signal.aborted) ElMessage.error(message);

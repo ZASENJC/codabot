@@ -25,6 +25,8 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { z } from "zod";
+import { createModelRetry } from "./modelRetry";
+export { createModelRetry, type ModelRetryUpdate } from "./modelRetry";
 import { Readable } from "node:stream";
 import type { Dispatcher } from "undici/index.js";
 import { createFileTransport, FileRequestLimitError, getUnsupportedFileText, type FileProvider } from "./files";
@@ -307,6 +309,7 @@ export type StreamAiResponseDetail = {
 };
 
 export type StreamAiOptions = {
+  modelRetry?: ReturnType<typeof createModelRetry>;
   requestId?: string;
   messages?: unknown[];
   protocol?: OpenAiProtocolMode;
@@ -434,7 +437,13 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
       headers.set("accept-encoding", "identity");
     }
     if (!isFileUpload && options.requestId) headers.set("Idempotency-Key", options.requestId);
-    const response = await fetchModel(input, { ...init, headers }, isStreamingCall);
+    const dispatch = (renewKey: boolean) => {
+      if (renewKey && options.requestId) headers.set("Idempotency-Key", crypto.randomUUID());
+      return fetchModel(input, { ...init, headers }, isStreamingCall);
+    };
+    const response = isStreamingCall && options.modelRetry && typeof init?.body === "string"
+      ? await options.modelRetry(dispatch, init.signal ?? (input instanceof Request ? input.signal : undefined))
+      : await dispatch(false);
     let reason = "";
     let code: string | undefined;
     let noCharge = response.headers.get("x-coda-no-charge") === "true" || response.headers.get("x-partner-no-charge") === "true";
