@@ -29,6 +29,12 @@ function answerText(params: unknown, answer: QuestionAnswer) {
   return [`主人在提问卡上回答「${question ?? ""}」`, ...(filled.length ? filled : [answer.answer])].join("\n");
 }
 
+// 生成在提交前就被拒（参数校验失败，或服务端标记 taskNotCreated），换参数重提不会重复计费。
+function taskNotCreated(error: unknown) {
+  const data = (value: unknown) => (value as { data?: { taskNotCreated?: unknown } } | undefined)?.data?.taskNotCreated === true;
+  return (error as { name?: unknown } | undefined)?.name === "ZodError" || data(error) || data((error as { cause?: unknown } | undefined)?.cause);
+}
+
 type ChoiceModel = { modelId: string; label: string; providerLabel?: string; type: string; music?: unknown };
 type ModelPick = { modelId: string; label: string };
 const mediaTypes: Record<string, string> = { generateImage: "image", generateVideo: "video", generateAudio: "audio" };
@@ -105,7 +111,9 @@ export function reviewTools(
             return { ...result, content: [{ type: "text" as const, text: `${note}。` }, ...result.content] };
           } catch (error) {
             if (signal?.aborted) throw error;
-            throw new Error(`${note}，但${error instanceof Error ? error.message : "生成失败"}。按这个模型的能力调整参数后，用同一 modelId 重新调用。`, { cause: error });
+            // 只有任务确未创建时才让 Agent 改参数重提；结果未知时按生成工具原提示查询原任务。
+            const retry = taskNotCreated(error) ? `按这个模型的能力调整参数后重新提交，继续用 modelId ${pick.modelId}。` : "";
+            throw new Error(`${note}，但${error instanceof Error ? error.message : "生成失败"}${retry}`, { cause: error });
           }
         }
       }
