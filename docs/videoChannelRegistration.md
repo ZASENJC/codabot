@@ -32,6 +32,7 @@
    - 分辨率与上游 `resolution.enum` 逐字一致，包括大小写，如 `768P`、`2K`。插件不接受分辨率时写 `resolution: []`。
    - 按秒计价（`u("seconds")`）的模型必须声明可选时长。
    - 同一适配器内各模型限制不同时（如固定分辨率、素材上限），在 `assertRequest` 与 `assertUpstreamBody` 中按模型 ID 区分。
+   - 分辨率以模型声明为准：`assertCompatVideoRequest` 先按声明（后台能力规格优先于代码）校验分辨率，再以 `declaredResolution: true` 调用 `assertRequest`，适配器此时不再用代码里的分辨率清单复核，只核对时长、素材等其他限制。`assertUpstreamBody` 不单独校验分辨率。这样后台直接同步上游新增的分辨率即可生效（见 [`manualModelRegistration.md`](./manualModelRegistration.md) 第 8 节）。
 4. **登记 ID**：在 `index.ts` 的 `registrations` 对应项的 `modelIds` 中追加新 ID。改名时新 ID 照常登记，旧 ID 原样保留。
 5. **自查**：
    - 运行 `packages/providers`、`apps/gateway`、`apps/sso/server`、`apps/desktop/server`、`apps/lite/server` 的类型检查。

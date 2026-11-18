@@ -181,6 +181,12 @@
             <span>模型能力声明尚未显式登记</span>
             <button type="button" class="ghostButton" @click="openModelReminder">查看清单</button>
           </div>
+
+          <div v-if="capabilityDrifts.length" class="pendingModelNotice" role="status">
+            <span class="statusBadge toneWarning">能力变化 {{ capabilityDrifts.length }}</span>
+            <span>上游声明的视频分辨率与当前声明不一致</span>
+            <button type="button" class="ghostButton" @click="openDriftDialog">查看并同步</button>
+          </div>
         </section>
 
         <section
@@ -1450,6 +1456,14 @@
       @acknowledge="closeModelReminder(true)"
     />
 
+    <capabilityDriftDialog
+      :drifts="capabilityDrifts"
+      :open="driftDialogOpen"
+      @close="closeDriftDialog(false)"
+      @manual="closeDriftDialog(true)"
+      @synced="refreshPendingModels"
+    />
+
     <groupPolicyModal
       :open="policyModalOpen"
       :groupItem="policyModalTarget"
@@ -1516,6 +1530,7 @@ import type {
   SsoAdminTokenRates,
   SsoAdminTenantId,
   SsoAdminPendingModel,
+  SsoAdminCapabilityDrift,
   SsoAdminUsageItem,
   SsoAdminUsageRate,
 } from "./adminApi";
@@ -1529,6 +1544,7 @@ import {
 import switchField from "./switchField.vue";
 import usageDetailModal from "./usageDetailModal.vue";
 import modelRegistrationReminder from "./modelRegistrationReminder.vue";
+import capabilityDriftDialog from "./capabilityDriftDialog.vue";
 import groupPolicyModal from "./groupPolicyModal.vue";
 import siteModelsPanel from "./siteModelsPanel.vue";
 import { formatUsageRates } from "./usageFormat";
@@ -1799,6 +1815,12 @@ let lastEditorTrigger: HTMLElement | null = null;
 // 能力声明未显式登记的模型（全部类型）：打开后台、刷新与每次手动同步后重新读取，出现未确认过的模型时弹窗提醒。
 // 必须登记的（视频适配器、音乐能力）一直列出并在模型价格页计数；使用通用声明的在「知道了」后不再列出。
 const pendingModels = ref<SsoAdminPendingModel[]>([]);
+// 上游能力变化：确认记录按 `<键>|<上游值>` 记在本浏览器，上游再变时重新弹窗；「稍后提醒」只在本次打开后台期间生效。
+const capabilityDrifts = ref<SsoAdminCapabilityDrift[]>([]);
+const driftDialogOpen = ref(false);
+const driftAckKey = "codaSsoAdminDriftAck";
+const driftSeen = new Set<string>();
+const driftSignature = (drift: SsoAdminCapabilityDrift) => `${drift.key}|${drift.upstream.join(",")}`;
 const modelReminderOpen = ref(false);
 const modelReminderAckKey = "codaSsoAdminModelAck";
 // 本页已关闭过提醒的模型（「稍后提醒」只在本次打开后台期间生效）。
@@ -1828,23 +1850,28 @@ const anyDialogOpen = computed(() =>
   usageResolveModalOpen.value ||
   Boolean(usageDetail.value) ||
   Boolean(issuedSecretModal.value) ||
-  (modelReminderOpen.value && listedPendingModels.value.length > 0),
+  (modelReminderOpen.value && listedPendingModels.value.length > 0) ||
+  (driftDialogOpen.value && capabilityDrifts.value.length > 0),
 );
 
 async function refreshPendingModels() {
   let items: SsoAdminPendingModel[];
+  let drifts: SsoAdminCapabilityDrift[];
   try {
-    items = (await ssoAdminApi.pendingModels()).items;
+    ({ items, drifts } = await ssoAdminApi.pendingModels());
   } catch {
     // ACT: 提醒只是辅助信息，读取失败不打断后台操作，保留上次结果，下次刷新或同步后再读。
     return;
   }
   pendingModels.value = items;
+  capabilityDrifts.value = drifts ?? [];
+  if (!capabilityDrifts.value.length && driftDialogOpen.value) closeDriftDialog(false);
   if (!listedPendingModels.value.length) {
     if (modelReminderOpen.value) closeModelReminder(false);
-    return;
+  } else {
+    maybeOpenModelReminder();
   }
-  maybeOpenModelReminder();
+  maybeOpenDriftDialog();
 }
 
 // 打开前记下焦点，关闭后还给原来的按钮；原元素已不在页面时落到页面标题。
@@ -1888,9 +1915,58 @@ function closeModelReminder(acknowledge: boolean) {
   });
 }
 
+function readDriftAck(): Set<string> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(driftAckKey) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+let driftReturnFocus: HTMLElement | null = null;
+
+function openDriftDialog() {
+  driftReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  driftDialogOpen.value = true;
+}
+
+// 有本页没看过、也没选过「手动同步」的变化，且没有其他弹窗时自动弹出。
+function maybeOpenDriftDialog() {
+  if (anyDialogOpen.value) return;
+  const acked = readDriftAck();
+  if (capabilityDrifts.value.some(drift => !acked.has(driftSignature(drift)) && !driftSeen.has(driftSignature(drift)))) {
+    openDriftDialog();
+  }
+}
+
+function closeDriftDialog(manual: boolean) {
+  const signatures = capabilityDrifts.value.map(driftSignature);
+  for (const signature of signatures) driftSeen.add(signature);
+  if (manual) {
+    // 只保留仍存在的变化记录，避免存储无限增长。
+    const current = new Set(signatures);
+    const next = [...readDriftAck()].filter(signature => current.has(signature));
+    try {
+      localStorage.setItem(driftAckKey, JSON.stringify([...new Set([...next, ...signatures])]));
+    } catch {
+      // 存储不可用时只在本次打开期间不再弹出。
+    }
+  }
+  driftDialogOpen.value = false;
+  const target = driftReturnFocus;
+  driftReturnFocus = null;
+  void nextTick(() => {
+    if (target?.isConnected && target !== document.body) target.focus();
+    else focusPageHeading();
+  });
+}
+
 // 自动提醒被其他弹窗挡住时，其他弹窗关闭后补弹（提醒自身关闭时模型已记为看过，不会重复弹出）。
+// 待登记提醒优先，关闭后再弹能力变化。
 watch(anyDialogOpen, open => {
   if (!open) maybeOpenModelReminder();
+  if (!anyDialogOpen.value) maybeOpenDriftDialog();
 });
 
 const currentSectionMeta = computed(() => sectionMetaMap[activeSection.value]);

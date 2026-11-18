@@ -139,6 +139,22 @@ export type SsoAdminPendingModel = {
   outputPer1mText: string | null;
 };
 
+// 上游能力变化（目前只有视频分辨率）：直接同步写入后台声明，手动同步交给 Agent 改代码登记。
+export type SsoAdminCapabilityDrift = {
+  key: string;
+  tenant: SsoAdminTenantId;
+  modelId: string;
+  label: string;
+  field: "resolution";
+  current: string[];
+  upstream: string[];
+  added: string[];
+  removed: string[];
+  declarationSource: "backend" | "code";
+  canSync: boolean;
+  syncBlockedReason: string | null;
+};
+
 export type SsoAdminLocalGroupOption = {
   id: string;
   label: string;
@@ -739,8 +755,8 @@ export const ssoAdminApi = {
       body: JSON.stringify({ section, input }),
     });
   },
-  pendingModels: (): Promise<{ items: SsoAdminPendingModel[] }> => {
-    return request<{ items: SsoAdminPendingModel[] }>("/admin/pendingModels");
+  pendingModels: (): Promise<{ items: SsoAdminPendingModel[]; drifts: SsoAdminCapabilityDrift[] }> => {
+    return request<{ items: SsoAdminPendingModel[]; drifts: SsoAdminCapabilityDrift[] }>("/admin/pendingModels");
   },
   syncChannelCatalog: (id: string): Promise<Record<string, unknown>> => {
     return request<Record<string, unknown>>("/admin/save", {

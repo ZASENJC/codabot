@@ -67,11 +67,11 @@ function assertPromptReferences(prompt: string, images: number) {
 export const video03Adapter: VideoChannelAdapter = {
   id: "video-03",
   models,
-  assertRequest(request) {
+  assertRequest(request, options) {
     const spec = specs[request.model]!;
     const { duration, resolution } = request;
     if (duration === undefined || resolution === undefined) invalid("请选择视频时长与分辨率");
-    if (!Number.isInteger(duration) || duration < spec.min || duration > spec.max || !spec.resolution.includes(resolution)) {
+    if (!Number.isInteger(duration) || duration < spec.min || duration > spec.max || (!options?.declaredResolution && !spec.resolution.includes(resolution))) {
       invalid(`该模型支持 ${spec.min}-${spec.max} 秒，分辨率 ${spec.resolution.join("、")}`);
     }
     if (request.firstFrame || request.lastFrame) invalid("该渠道不区分首尾帧，请改用参考图");

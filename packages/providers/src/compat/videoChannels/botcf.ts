@@ -42,10 +42,13 @@ const upstreamSchema = z.strictObject({
 export const botcfAdapter: VideoChannelAdapter = {
   id: "video-botcf01",
   models,
-  assertRequest(request) {
+  assertRequest(request, options) {
     const entries = models[request.model]!.durationResolutionMap;
     if (request.duration === undefined || request.resolution === undefined) invalid("请选择视频时长与分辨率");
-    if (!entries.some(entry => entry.duration.includes(request.duration!) && entry.resolution.includes(request.resolution!))) invalid("所选视频时长与分辨率不受该模型支持");
+    // 分辨率已按模型声明校验时只复核时长，代码清单不再覆盖后台同步的分辨率。
+    const matches = (entry: (typeof entries)[number]) => entry.duration.includes(request.duration!)
+      && (options?.declaredResolution || entry.resolution.includes(request.resolution!));
+    if (!entries.some(matches)) invalid("所选视频时长与分辨率不受该模型支持");
     const hasFrames = Boolean(request.firstFrame || request.lastFrame);
     const hasReferences = Boolean(request.images?.length || request.videos?.length || request.audios?.length);
     if (hasFrames && hasReferences) invalid("BotCF 视频参考素材数量或模式冲突");
@@ -69,7 +72,8 @@ export const botcfAdapter: VideoChannelAdapter = {
     const model = models[value.model];
     if (!model || (value.modelId !== undefined && value.modelId !== value.model)
       || (value.duration !== undefined && value.duration !== value.seconds)) invalid("BotCF 视频模型或时长参数不一致");
-    if (!model.durationResolutionMap.some(entry => entry.duration.includes(value.seconds) && entry.resolution.includes(value.resolution))) invalid("BotCF 视频时长与分辨率不受该模型支持");
+    // 分辨率由随后的 assertCompatVideoRequest 按模型声明校验（后台可同步上游新增的分辨率），这里只核对时长。
+    if (!model.durationResolutionMap.some(entry => entry.duration.includes(value.seconds))) invalid("BotCF 视频时长不受该模型支持");
     const content = value.content ?? [];
     const count = (role: string) => content.filter(item => item.role === role).length;
     const first = count("first_frame"), last = count("last_frame");

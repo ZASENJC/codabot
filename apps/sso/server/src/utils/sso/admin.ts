@@ -19,6 +19,7 @@ import { saveGroupPolicy } from "@/utils/sso/adminGroupPolicies";
 import { saveSiteModel, saveSiteSettings } from "@/utils/sso/adminSiteDeclarations";
 import { saveSiteGroup } from "@/utils/sso/adminSiteGroups";
 import { readPendingModels, readSitePendingModels } from "@/utils/sso/adminModelRegistration";
+import { capabilityDriftSyncSchema, prepareCapabilityDriftSync, readCapabilityDrifts } from "@/utils/sso/adminCapabilityDrift";
 
 export { ssoAdminSections, type SsoAdminSection };
 
@@ -82,6 +83,18 @@ export function createSsoAdmin({
     const pricingAction = parsedPricingAction?.success ? parsedPricingAction.data : null;
     if (pricingAction) {
       return savePricingAction(session, pricingAction, ip);
+    }
+
+    // 上游能力变化的直接同步：站点公开定价在事务外读取，事务内按数据库重新比对后写入后台声明。
+    if (section === "models" && capabilityDriftSyncSchema.safeParse(rawInput).success) {
+      // 先核验管理员再访问外部站点，非管理员请求不触发出站读取。
+      await verifyAdminActor(sql, session, false);
+      const applyDriftSync = await prepareCapabilityDriftSync(ctx);
+      return sql.begin(async tx => {
+        await lockAdminWrite(tx);
+        const { actorId } = await verifyAdminActor(tx, session, true);
+        return applyDriftSync(tx, actorId, rawInput, ip);
+      });
     }
 
     const parsedChannelSync = section === "channels" ? channelSyncSchema.safeParse(rawInput) : undefined;
@@ -174,8 +187,8 @@ export function createSsoAdmin({
   // 能力声明尚未显式登记的模型（全部类型），供后台打开时与同步后弹窗提醒。
   async function readPendingModelsForAdmin(session: SsoAuthenticatedSession) {
     await verifyAdminActor(sql, session, false);
-    const [codaItems, siteItems] = await Promise.all([readPendingModels(sql), readSitePendingModels(ctx)]);
-    return { items: [...codaItems, ...siteItems] };
+    const [codaItems, siteItems, drifts] = await Promise.all([readPendingModels(sql), readSitePendingModels(ctx), readCapabilityDrifts(ctx)]);
+    return { items: [...codaItems, ...siteItems], drifts };
   }
 
   return {

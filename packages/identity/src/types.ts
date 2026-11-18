@@ -150,6 +150,8 @@ export type SiteModelPricing = {
   billingExpr?: string;
   pluginVariantsCount?: number;
   hasUsageSchema?: boolean;
+  // 上游 `billing_usage_schema.resolution.enum` 声明的可选分辨率（原样保留大小写），只用于后台比对能力变化，不参与授权或计费。
+  usageResolutions?: string[];
 };
 
 export type OpenAiWireProtocol = "openai-completions" | "openai-responses";

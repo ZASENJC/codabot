@@ -124,7 +124,7 @@ export function toGroupModelPolicyView(modelId: string, policy: RouteGroupModelP
 // ACT: 站点公开 `/api/pricing` 只用于后台展示倍率、coda_usable_groups 与补充未观察模型，进程内缓存 30 秒；失败静默降级至 siteGroupModels。
 const sitePricingCache = new Map<SiteId, { at: number; value: PublicSitePricingSnapshot | null }>();
 
-async function fetchSitePublicPricing(site: SsoSites["sites"][number]): Promise<PublicSitePricingSnapshot | null> {
+export async function fetchSitePublicPricing(site: SsoSites["sites"][number]): Promise<PublicSitePricingSnapshot | null> {
   const cached = sitePricingCache.get(site.id);
   if (cached && Date.now() - cached.at < 30_000) return cached.value;
   let value: PublicSitePricingSnapshot | null = null;

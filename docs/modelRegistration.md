@@ -49,6 +49,15 @@ SSO 后台通过只读接口 `GET /api/sso/admin/pendingModels`（校验管理�
 
 弹窗写明视频与音乐登记规范 [`manualModelRegistration.md`](./manualModelRegistration.md) 的仓库路径。「复制登记清单」按分组复制全部列出的模型；「复制给 Agent」只复制必须登记的视频与音乐，开头带规范路径和执行要求，可直接发给 Agent 按该规范处理。
 
+### 上游能力变化
+
+同一接口还返回 `drifts`：上游声明的视频分辨率（`billing_usage_schema.resolution.enum`）与 Coda 当前生效声明不一致的模型（实现见 `apps/sso/server/src/utils/sso/adminCapabilityDrift.ts`）。
+
+- **来源**：Coda 渠道取各模型定价来源渠道的目录（目录刷新时带出，旧目录要等下次刷新）；站点取站点公开 `/api/pricing`（进程内缓存 30 秒，读取失败时跳过该站点）。站点只比对当前会向用户列出的模型。
+- **弹窗**：待登记提醒关闭后弹出「上游能力有变化」，可直接同步所选模型，或「手动同步」复制 Agent 任务。直接同步经 `POST /api/sso/admin/save`（`section="models"`，`action="syncCapabilityDrift"`）提交，服务端在事务内按数据库重新比对，只写仍有差异且可无歧义替换的模型，并记审计。
+- **确认**：「手动同步」后按 `<租户>:<模型 ID>|<上游分辨率>` 记在本浏览器（`localStorage` 的 `codaSsoAdminDriftAck`），上游再变会重新弹窗；「稍后提醒」只在本次打开后台期间生效。模型价格页同时显示「能力变化」数量。
+- 不会自动改声明，必须由管理员确认。手动同步的执行规范见 [`manualModelRegistration.md`](./manualModelRegistration.md) 第 8 节。
+
 ## 3. 处理流程
 
 1. **核对上游**：在 `/api/pricing` 中找到该模型，必要时到 NewAPI 后台查看渠道绑定的插件。本机 DNS 可能被代理劫持，可以改用 `ssh Linux 构建机 'curl -s https://aitreez.com/api/pricing'`。能力以上游说明或实测为准，不猜测。

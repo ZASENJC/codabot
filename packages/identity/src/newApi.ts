@@ -111,7 +111,17 @@ function resolveSitePrice(item: PricingItem): ResolvedSitePrice {
   }
 }
 
+// 上游用量结构里唯一可机读的能力字段：视频分辨率枚举。其他能力（时长、参考素材数量）上游不公开。
+export function parseUsageResolutions(schema: Record<string, unknown> | null | undefined): string[] | undefined {
+  const resolution = schema?.resolution;
+  const values = resolution && typeof resolution === "object" && !Array.isArray(resolution) ? (resolution as { enum?: unknown }).enum : undefined;
+  if (!Array.isArray(values)) return undefined;
+  const list = [...new Set(values.filter((value): value is string => typeof value === "string").map(value => value.trim()).filter(value => value && value.length <= 32))];
+  return list.length && list.length <= 32 ? list : undefined;
+}
+
 function toPricing(item: PricingItem, groupRatio?: number): SiteModelPricing {
+  const usageResolutions = parseUsageResolutions(item.billing_usage_schema);
   const finite = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
   const resolved = resolveSitePrice(item);
   return {
@@ -134,6 +144,7 @@ function toPricing(item: PricingItem, groupRatio?: number): SiteModelPricing {
     ...(item.billing_expr?.trim() ? { billingExpr: item.billing_expr.trim() } : {}),
     ...(item.billing_plugin_variants?.length ? { pluginVariantsCount: item.billing_plugin_variants.length } : {}),
     ...(item.billing_usage_schema && Object.keys(item.billing_usage_schema).length > 0 ? { hasUsageSchema: true } : {}),
+    ...(usageResolutions ? { usageResolutions } : {}),
   };
 }
 
@@ -166,6 +177,8 @@ export type PublicSitePricingSnapshot = {
     modelIds: string[];
   }[];
   modelEndpoints: Record<string, EndpointType[]>;
+  // 模型 → 上游用量结构声明的视频分辨率，供后台比对能力变化。
+  modelResolutions: Record<string, string[]>;
 };
 
 // 解析站点公开 `/api/pricing` 的分组倍率、coda_usable_groups 与模型级端点声明，供 SSO 后台展示与策略预览（不作为授权依据）。
@@ -197,11 +210,14 @@ export function parsePublicSitePricing(raw: unknown): PublicSitePricingSnapshot 
   const groupModelMap = new Map<string, Set<string>>();
   for (const group of allNonAuto) groupModelMap.set(group, new Set());
   const modelEndpoints: Record<string, EndpointType[]> = {};
+  const modelResolutions: Record<string, string[]> = {};
   for (const item of data) {
     const modelId = item.model_name.trim();
     if (!modelId) continue;
     const endpoints = parseSupportedEndpoints(item.supported_endpoint_types);
     if (endpoints?.length) modelEndpoints[modelId] = endpoints;
+    const resolutions = parseUsageResolutions(item.billing_usage_schema);
+    if (resolutions) modelResolutions[modelId] = resolutions;
     const rawEnable = (item.enable_groups ?? []).map(group => group.trim()).filter(Boolean);
     const expanded = rawEnable.includes("all")
       ? [...new Set([...rawEnable.filter(group => group !== "all"), ...allNonAuto])]
@@ -228,7 +244,7 @@ export function parsePublicSitePricing(raw: unknown): PublicSitePricingSnapshot 
       };
     })
     .sort((a, b) => a.groupId.localeCompare(b.groupId));
-  return { codaUsableGroups, groups, modelEndpoints };
+  return { codaUsableGroups, groups, modelEndpoints, modelResolutions };
 }
 const userGroupEntrySchema = z.object({
   ratio: z.union([z.number(), z.string()]).nullish(),
