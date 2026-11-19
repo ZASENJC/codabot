@@ -258,6 +258,15 @@ export function botTint(file: string): string {
   return color ?? `var(--uiNode${botLook(file).color}Mid)`;
 }
 
+// 分组的淡色渐变色标：取前四个成员的头像色（与卡面上的头像一致），去重后各自按 --uiFolderTintMix 淡入卡面底色；
+// 只有一种颜色时重复一次，保证能组成渐变。没有成员时返回空串，由样式退回品牌淡底。
+export function folderWashStops(files: readonly string[]): string {
+  const colors = [...new Set(files.slice(0, 4).map(botTint))];
+  if (!colors.length) return "";
+  const stops = colors.map(color => `color-mix(in srgb, ${color} var(--uiFolderTintMix), var(--uiBgElevated))`);
+  return (stops.length === 1 ? [stops[0], stops[0]] : stops).join(", ");
+}
+
 // 实时追踪当前页面已打开会话与群聊/跨 Coda 调用中正在运行的成员，不等待 4 秒列表轮询即可点亮对应卡牌状态。
 const liveBotSessions = reactive(new Map<string, { running: boolean; members: Map<string, string> }>());
 

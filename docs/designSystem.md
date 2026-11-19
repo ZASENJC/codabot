@@ -417,7 +417,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 部位 | 规格 |
 |---|---|
 | 模式层 | 全屏 bgCanvas；对话区宽 `min(100%, 820px)` 居中，正文 body 14/22 |
-| 卡牌栏（底部） | 横向滚动，左右两端用 `mask-image` 渐隐；卡牌间距 12（窄屏 8）；分组牌卡面为 brandTintStrong 底、牌背为 brandTint 底，与 Coda 牌的头像色区分；分组项常驻内边距 8，展开后整组为 brandTint（80% 不透明）底、圆角 lg 18；分组展开用 `--uiEaseOutExpo`、收起用 `--uiEaseInOut`，时长均为 `--uiDurationFold`；适配 `env(safe-area-inset-bottom)` |
+| 卡牌栏（底部） | 横向滚动，左右两端用 `mask-image` 渐隐；卡牌间距 12（窄屏 8）；分组牌卡面与牌背取组内前四个成员的头像色，按 `--uiFolderTintMix`（浅色 10%、深色 5%）淡入 bgElevated 后以 135° 渐变融合，没有成员时退回 brandTint；分组项常驻内边距 8，展开后整组铺同一组色标的 90° 淡渐变、圆角 lg 18（渐变放在伪元素上，只过渡透明度）；分组展开用 `--uiEaseOutExpo`、收起用 `--uiEaseInOut`，时长均为 `--uiDurationFold`；适配 `env(safe-area-inset-bottom)` |
 | 卡牌 | 76×96（≤ 760px 为 62×80），圆角 md 12；卡面 bgElevated + eNode；头像 40（窄屏 32），名称 label 12/16 textSecondary |
 | 悬浮按钮（模式开关、用户菜单、版本更新） | 左下角 44 圆形，glass 材质 + e1；图标 20；距视口 16 并适配安全区；检测到有更新时在用户按钮上方显示云下载图标（`--uiBrand` 重点色）的更新按钮，点击直接弹出「下载并更新」胶囊按钮 |
 | 用户菜单 | 按 §11.3 菜单规格，行最小高 40；从上到下是积分、互联、支持、反馈、设置、账号 |
