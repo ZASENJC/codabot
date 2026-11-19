@@ -432,7 +432,7 @@ app.use((request, response, next) => {
     return;
   }
   if (connection.remote) return next();
-  const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|avatar\/save|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|usage\/daily|ai\/media\/(?:models|generate|tasks\/(?:status|list|cancel|recover))|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
+  const supported = /^\/api\/(?:bot(?:\/(?:state|list|create|remove|intro|avatar\/save|dock\/order|folder\/(?:save|remove|move)|timer\/(?:save|remove)))?|agent\/(?:get|rename|message|answer)|ai\/models|usage\/daily|ai\/media\/(?:models|generate|tasks\/(?:status|list|cancel|recover))|assets\/read|settings\/(?:get|save|personalization\/(?:get|save|clearMemories|embeddingModels))|desktop\/(?:account|providers)\/[^/]+|workspaces\/files\/[^/]+)\/?$/.test(path);
   if (path.startsWith("/api/") && !supported) {
     response.status(403).json({ code: 403, data: null, message: "手机首版仅提供 Coda 聊天" });
     return;
