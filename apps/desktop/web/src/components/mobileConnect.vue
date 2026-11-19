@@ -88,7 +88,9 @@
             </span>
             <div class="accountSummary">
               <strong>{{ accountState.user?.displayName || accountState.user?.username || '已登录账号' }}</strong>
-              <span>{{ accountState.user?.email || '账号接力仅限使用站点模型；若同时配置配对连接则默认优先走配对连接' }}</span>
+              <span ref="accountNote" class="accountNote" :class="{ sliding: accountNoteShift > 0 }" :style="accountNoteStyle">
+                <span>{{ accountState.user?.email || '账号接力仅限使用站点模型；若同时配置配对连接则默认优先走配对连接' }}</span>
+              </span>
             </div>
             <el-button text :icon="IconRefresh" :loading="loadingDevices" :disabled="submitting" aria-label="刷新已登录设备" @click="loadAccountDevices" />
           </div>
@@ -258,6 +260,26 @@ const loadingDevices = ref(false);
 const connectingDeviceId = ref("");
 const canOpenAccount = computed(() => hostCapabilities.desktopAccount);
 const avatarUrl = useAccountAvatar();
+
+// 账号行说明超出宽度时左右往返滑动，两端停顿后再折返，保证完整可读。
+const accountNote = ref<HTMLElement>();
+const accountNoteShift = ref(0);
+const accountNoteStyle = computed(() => accountNoteShift.value > 0
+  ? { "--noteShift": `-${accountNoteShift.value}px`, "--noteDuration": `${(2.4 + accountNoteShift.value / 32).toFixed(2)}s` }
+  : undefined);
+watch(accountNote, (element, _previous, onCleanup) => {
+  const inner = element?.firstElementChild;
+  if (!element || !(inner instanceof HTMLElement)) {
+    accountNoteShift.value = 0;
+    return;
+  }
+  const measure = () => { accountNoteShift.value = Math.max(0, Math.ceil(inner.scrollWidth - element.clientWidth)); };
+  const observer = new ResizeObserver(measure);
+  observer.observe(element);
+  observer.observe(inner);
+  measure();
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
 const accountInitial = computed(() => [...(accountState.value.user?.displayName || accountState.value.user?.username || "C")][0]);
 const manualUrl = ref("");
 const manualCode = ref("");
@@ -691,7 +713,24 @@ onBeforeUnmount(() => {
           gap: 2px;
           min-width: 0;
           strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontBody); font-weight: 600; }
-          span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
+          .accountNote {
+            overflow: hidden;
+            white-space: nowrap;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontLabel);
+
+            > span { display: inline-block; }
+
+            &.sliding > span {
+              animation: accountNoteSlide var(--noteDuration) var(--uiEaseStandard) infinite alternate;
+              will-change: transform;
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+              white-space: normal;
+              &.sliding > span { animation: none; }
+            }
+          }
         }
       }
 
@@ -826,5 +865,10 @@ onBeforeUnmount(() => {
       }
     }
   }
+}
+
+@keyframes accountNoteSlide {
+  0%, 18% { transform: translateX(0); }
+  82%, 100% { transform: translateX(var(--noteShift)); }
 }
 </style>
