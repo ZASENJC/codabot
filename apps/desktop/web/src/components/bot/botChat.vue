@@ -94,6 +94,7 @@ function runIntroSerial<T>(signal: AbortSignal, task: () => Promise<T>): Promise
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from "vue";
 import { ElMessage, type ElDropdown } from "element-plus";
 import { IconAt, IconCopy, IconFish, IconFolderOpen, IconInfoCircle } from "@tabler/icons-vue";
+import { isBrowserAsrSupported } from "@coda/asr";
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
@@ -136,8 +137,10 @@ provide(agentScopeKey, {
 });
 const scope = parentScope;
 const session = ref<AgentConversation>();
+// 输入框没有麦克风按钮，支持原生语音识别时提示按住输入框转文字。
+const holdHint = isBrowserAsrSupported() ? "，按住转文字" : "";
 const inputPlaceholder = computed(() =>
-  bot.workspace ? `给 ${bot.name} 发消息 · ${workspaceDisplayName(bot.workspace)}` : `给 ${bot.name} 发消息`,
+  bot.workspace ? `给 ${bot.name} 发消息${holdHint} · ${workspaceDisplayName(bot.workspace)}` : `给 ${bot.name} 发消息${holdHint}`,
 );
 const knownFiles = computed(() =>
   session.value ? libraryOf(session.value.messages, scope.directory(), bot.storeId, bot.workspace) : [],
