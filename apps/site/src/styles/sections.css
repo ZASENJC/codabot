@@ -486,6 +486,7 @@
 
     &:hover { color: var(--uiTextPrimary); text-decoration: underline; }
     &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &[aria-disabled="true"] { opacity: 0.4; pointer-events: none; }
   }
 }
 
