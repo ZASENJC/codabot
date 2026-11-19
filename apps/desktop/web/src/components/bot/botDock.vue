@@ -2,7 +2,7 @@
   <nav class="botDock" aria-label="Coda、群聊与分组">
     <div ref="scroller" class="dockScroll" :class="{ dropOut: dropKey === 'out' }" @wheel="scrollSideways" @pointermove="pan">
       <transition-group tag="ul" name="card" class="dockTrack" @beforeLeave="pinLeaving">
-        <li v-for="entry in entries" :key="entry.key" class="dockItem" :class="{ isFolder: Boolean(entry.folder), folderGroup: entry.folder ? isOpen(entry.folder.id) : false }" :data-folder-group="entry.folder?.id" data-rise>
+        <li v-for="entry in entries" :key="entry.key" class="dockItem" :class="{ isFolder: Boolean(entry.folder), folderGroup: entry.folder ? isOpen(entry.folder.id) : false }" :data-folder-group="entry.folder?.id" :style="entry.folder ? { '--folderStops': folderWashStops(entry.bots.map(item => item.file)) || undefined } : undefined" data-rise>
           <template v-if="entry.folder">
             <botCard
               kind="folder"
@@ -65,7 +65,7 @@ import { ElMessage } from "element-plus";
 import { createEasedFollow } from "@/lib/easedFollow";
 import botCard from "./botCard.vue";
 import { useCardDrag } from "./cardDrag";
-import { bots, byCreation, dockOrder, errorMessage, folderOf, folders, selectedCards, toggleCardSelection, type BotFolder, type BotSummary } from "./botState";
+import { bots, byCreation, dockOrder, errorMessage, folderOf, folderWashStops, folders, selectedCards, toggleCardSelection, type BotFolder, type BotSummary } from "./botState";
 
 export type DockMenuTarget = { kind: "bot"; file: string } | { kind: "bots"; files: string[] } | { kind: "folder"; folder: BotFolder };
 
@@ -270,17 +270,29 @@ function revealActive(element: Element) {
     display: flex;
     align-items: flex-end;
     border-radius: var(--uiRadiusLg);
-    // 分组的内边距常驻；收起时底色与成员收拢同步退去。
-    transition: background-color var(--uiDurationFold) var(--uiEaseInOut);
 
+    // 分组的内边距常驻；展开后整组铺成员头像色的淡渐变（与分组牌同一组色标），收起时与成员收拢同步淡出。
+    // 渐变无法过渡，底色放在伪元素上只过渡透明度；它排在牌与成员列表之前，自然垫在下面。
     &.isFolder {
+      position: relative;
       margin: calc(var(--uiSpace8) * -1) 0;
       padding: var(--uiSpace8);
+
+      &::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        background: linear-gradient(90deg, var(--folderStops, var(--uiBrandTint), var(--uiBrandTint)));
+        opacity: 0;
+        transition: opacity var(--uiDurationFold) var(--uiEaseInOut);
+        pointer-events: none;
+      }
     }
 
-    &.folderGroup {
-      background: color-mix(in srgb, var(--uiBrandTint) 80%, transparent);
-      transition: background-color var(--uiDurationFold) var(--uiEaseOutExpo);
+    &.folderGroup::before {
+      opacity: 1;
+      transition-timing-function: var(--uiEaseOutExpo);
     }
   }
 

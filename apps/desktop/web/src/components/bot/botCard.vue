@@ -12,7 +12,7 @@
     :data-drop="kind === 'add' ? undefined : ''"
     @pointerenter="hovered = true"
     @pointerleave="hovered = false"
-    :style="bot ? { '--cardTint': botTint(bot.file) } : undefined">
+    :style="bot ? { '--cardTint': botTint(bot.file) } : kind === 'folder' && folderStops ? { '--folderStops': folderStops } : undefined">
     <span v-if="kind === 'folder'" class="deck" aria-hidden="true"><i /><i /></span>
     <span class="surface" aria-hidden="true" />
     <span class="cardFace">
@@ -47,7 +47,7 @@ import { ElMessage } from "element-plus";
 import { IconCheck, IconClock, IconPlus } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import botAvatar from "./botAvatar.vue";
-import { botMood, botTint, errorMessage, hasPendingTimer, isBotRunning, liveBotActivityLabel, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
+import { botMood, botTint, errorMessage, folderWashStops, hasPendingTimer, isBotRunning, liveBotActivityLabel, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
 
 // 底部卡牌栏里的一张牌：bot 或群聊、一叠分组，或者新建。卡面背景放在 surface 上，分组的牌背叠在它后面。
 // 改名时整张牌换成非按钮容器（按钮里不能放输入框），名称处就地输入：回车或失焦保存，Esc 放弃。
@@ -62,6 +62,7 @@ const draft = ref("");
 const renaming = ref(false);
 // 卡牌上的头像只在对话运行中、指针停在牌上或这张牌正打开时才动，其余时候只显示当前表情。
 const hovered = ref(false);
+const folderStops = computed(() => kind === "folder" ? folderWashStops(members.map(item => item.file)) : "");
 const name = computed(() => bot?.name ?? folder?.name ?? "");
 const editing = computed(() => Boolean(renamingCard.value) && renamingCard.value === (folder ? `folder:${folder.id}` : bot && `bot:${bot.file}`));
 
@@ -243,16 +244,15 @@ const label = computed(() => {
     }
   }
 
-  // 分组牌用品牌淡底；bot 牌的头像色跳过了品牌色相，两者不会撞色。
+  // 分组牌：组内成员头像色的淡渐变融成一片；没有成员时退回品牌淡底。牌背同色，展开后与整组底色连成一片。
   &.folder {
-    .surface { background: var(--uiBrandTintStrong); }
-    .deck i { background: var(--uiBrandTint); }
+    .surface, .deck i { background: linear-gradient(135deg, var(--folderStops, var(--uiBrandTint), var(--uiBrandTint))); }
   }
 
   &.open {
     color: var(--uiTextPrimary);
     .deck i { opacity: 0; }
-    .surface { background: var(--uiBrandTintStrong); box-shadow: none; }
+    .surface { box-shadow: none; }
   }
 
   &.dropTarget {

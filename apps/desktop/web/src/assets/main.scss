@@ -147,6 +147,8 @@ html:root {
 
   /* 7. 阴影与表面材质 */
   --uiCardTintMix: 16%;
+  // 分组牌与展开分组的成员头像色渐变：比单张牌更淡。
+  --uiFolderTintMix: 10%;
   --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.05), 0 6px 16px rgba(24, 24, 27, 0.05);
   --uiShadowFloat: 0 2px 6px rgba(24, 24, 27, 0.06), 0 8px 20px rgba(24, 24, 27, 0.06);
   --uiShadowMenu: 0 4px 12px rgba(24, 24, 27, 0.08), 0 16px 36px rgba(24, 24, 27, 0.10);
@@ -366,6 +368,7 @@ html.dark {
 
   /* 7. 阴影与表面材质（深色） */
   --uiCardTintMix: 7%;
+  --uiFolderTintMix: 5%;
   --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
   --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
   --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
