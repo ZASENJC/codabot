@@ -1,0 +1,173 @@
+<template>
+  <main class="mobileStartupError" :aria-busy="busy">
+    <section class="errorCard" aria-labelledby="mobileStartupErrorTitle">
+      <span class="errorBadge" :data-tone="busy ? 'brand' : 'danger'" aria-hidden="true">
+        <icon-loader-2 v-if="busy" class="spinning" />
+        <icon-alert-triangle v-else />
+      </span>
+      <h1 id="mobileStartupErrorTitle">{{ title }}</h1>
+      <p class="errorMessage" role="alert">{{ message }}</p>
+      <p v-if="hint" class="errorHint">{{ hint }}</p>
+      <details v-if="logs" class="errorLogs">
+        <summary>查看错误日志</summary>
+        <pre tabindex="0" aria-label="错误日志">{{ logs }}</pre>
+        <el-button size="small" text @click="copyLogs">{{ copied ? "已复制" : "复制日志" }}</el-button>
+      </details>
+      <p v-if="actionError" class="actionError" role="alert">{{ actionError }}</p>
+      <div v-if="!busy" class="errorActions">
+        <el-button type="primary" @click="emit('retry')">重试</el-button>
+        <el-button v-if="remote" @click="emit('disconnect')">断开并独立运行</el-button>
+        <el-button v-if="reinstall" tag="a" :href="downloadUrl" target="_blank" rel="noopener noreferrer">下载最新版</el-button>
+      </div>
+    </section>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { ref } from "vue";
+import { ElButton } from "element-plus";
+import { IconAlertTriangle, IconLoader2 } from "@tabler/icons-vue";
+import { writeClipboardText } from "@/lib/clipboard";
+
+const props = defineProps<{
+  title: string;
+  message: string;
+  hint?: string;
+  logs?: string;
+  busy?: boolean;
+  remote?: boolean;
+  reinstall?: boolean;
+  actionError?: string;
+}>();
+const emit = defineEmits<{ retry: []; disconnect: [] }>();
+
+// ACT: 与桌面「下载桌面版」入口一致使用官网下载区，换域名时同步修改。
+const downloadUrl = "https://codabot.app/#download";
+const copied = ref(false);
+
+async function copyLogs() {
+  try {
+    await writeClipboardText(props.logs ?? "");
+    copied.value = true;
+    setTimeout(() => { copied.value = false; }, 1600);
+  } catch (error) {
+    console.error("复制错误日志失败：", error);
+  }
+}
+</script>
+
+<style lang="scss">
+.mobileStartupError {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--appHeight, 100vh);
+  padding: calc(env(safe-area-inset-top) + var(--uiSpace24)) var(--uiSpace20) calc(env(safe-area-inset-bottom) + var(--uiSpace24));
+  background: var(--uiBgCanvas);
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontSans);
+
+  .errorCard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    max-width: 420px;
+    text-align: center;
+  }
+
+  .errorBadge {
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    margin-bottom: var(--uiSpace16);
+    border-radius: var(--uiRadiusFull);
+    font-size: 28px;
+
+    &[data-tone="danger"] { background: var(--uiDangerTint); color: var(--uiDangerIcon); }
+    &[data-tone="brand"] { background: var(--uiBrandTint); color: var(--uiBrandText); }
+    svg { width: 28px; height: 28px; }
+    .spinning { animation: mobileStartupSpin 0.9s linear infinite; }
+  }
+
+  h1 {
+    margin: 0 0 var(--uiSpace8);
+    font-size: var(--uiFontHeading);
+    font-weight: 600;
+  }
+
+  .errorMessage {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBody);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .errorHint {
+    margin: var(--uiSpace16) 0 0;
+    padding: var(--uiSpace12) var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+    font-size: var(--uiFontBodySm);
+    line-height: 1.6;
+    text-align: left;
+  }
+
+  .errorLogs {
+    width: 100%;
+    margin-top: var(--uiSpace16);
+    text-align: left;
+
+    summary {
+      padding: var(--uiSpace8) 0;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      cursor: pointer;
+      &:focus-visible { outline: none; border-radius: var(--uiRadiusSm); box-shadow: 0 0 0 2px var(--uiBrandTintStrong); }
+    }
+
+    pre {
+      max-height: min(280px, calc(var(--appHeight, 100vh) * 0.36));
+      margin: 0 0 var(--uiSpace8);
+      padding: var(--uiSpace12);
+      overflow: auto;
+      overscroll-behavior: contain;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontCaption);
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-all;
+      &:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--uiBrandTintStrong); }
+    }
+  }
+
+  .actionError {
+    margin: var(--uiSpace12) 0 0;
+    color: var(--uiDangerText);
+    font-size: var(--uiFontBodySm);
+  }
+
+  .errorActions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+    width: 100%;
+    margin-top: var(--uiSpace24);
+
+    .el-button { width: 100%; height: 44px; margin: 0; }
+    a.el-button { text-decoration: none; }
+  }
+}
+
+@keyframes mobileStartupSpin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .mobileStartupError .errorBadge .spinning { animation: none; }
+}
+</style>

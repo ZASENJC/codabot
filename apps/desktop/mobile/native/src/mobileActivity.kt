@@ -15,7 +15,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.DocumentsContract
-import android.text.method.ScrollingMovementMethod
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -79,7 +86,7 @@ class mobileActivity : Activity() {
 
   private val browserTimeout = Runnable {
     val suffix = if (systemMissing.isEmpty()) "" else "\n系统 WebView 缺少：$systemMissing"
-    showError("浏览器启动超时。请前往应用商店更新「Android System WebView」或 Chrome 浏览器后重新打开 Coda Bot。$suffix", null)
+    showError("浏览器启动超时。请前往应用商店更新「Android System WebView」或 Chrome 浏览器后重新打开 Coda Bot。$suffix", null, false)
   }
 
   private val bunListener = object : mobileService.listener {
@@ -284,6 +291,7 @@ class mobileActivity : Activity() {
     showError(
       "请前往应用商店更新「Android System WebView」或 Chrome 浏览器后重新打开 Coda Bot。\n系统 WebView 不可用：$reason",
       error,
+      false,
     )
   }
 
@@ -662,7 +670,8 @@ class mobileActivity : Activity() {
     }
   }
 
-  private fun showError(message: String, error: Exception?) {
+  // reinstall：本机服务自身启动失败时附带重装建议；系统 WebView 问题只提示更新内核。
+  private fun showError(message: String, error: Exception?, reinstall: Boolean = true) {
     mainHandler.removeCallbacks(browserTimeout)
     mainHandler.post {
       if (isDestroyed || failed) return@post
@@ -670,13 +679,45 @@ class mobileActivity : Activity() {
       browserStage = "error"
       Log.e("CODAMobile", message, error)
       progressView.visibility = View.GONE
+      val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+      applySystemBars(night)
+      statusView.setBackgroundColor(if (night) Color.rgb(24, 24, 27) else Color.WHITE)
+      statusView.setTextColor(if (night) Color.rgb(228, 228, 231) else Color.rgb(30, 41, 59))
       statusView.gravity = Gravity.TOP or Gravity.START
       val padding = (24 * resources.displayMetrics.density).toInt()
-      statusView.setPadding(padding, padding, padding, padding)
-      statusView.movementMethod = ScrollingMovementMethod()
-      statusView.text = message
+      statusView.setPadding(padding, padding * 2, padding, padding)
+      statusView.setLineSpacing(0f, 1.25f)
+      // 可选中文本自带滚动，长按即可复制日志反馈。
+      statusView.setTextIsSelectable(true)
+      statusView.text = errorText(message, reinstall, night)
       statusView.visibility = View.VISIBLE
     }
+  }
+
+  private fun errorText(message: String, reinstall: Boolean, night: Boolean): CharSequence {
+    val summary = message.substringBefore("\n\n").trim()
+    val detail = message.substringAfter("\n\n", "").trim()
+    val muted = if (night) Color.rgb(161, 161, 170) else Color.rgb(100, 116, 139)
+    val text = SpannableStringBuilder()
+    fun append(value: String, vararg spans: Any) {
+      val start = text.length
+      text.append(value)
+      for (span in spans) text.setSpan(span, start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    append("Coda Bot 无法启动", StyleSpan(Typeface.BOLD), RelativeSizeSpan(1.4f))
+    append("\n\n$summary")
+    if (reinstall) {
+      append(
+        "\n\n请完全退出后重新打开。多次失败时，建议从官网下载最新版覆盖安装（保留本机数据）；仍无法启动再卸载重装，卸载会清除手机本机的会话、账号登录与创作记录。",
+        ForegroundColorSpan(muted),
+        RelativeSizeSpan(0.9f),
+      )
+    }
+    if (detail.isNotEmpty()) {
+      append("\n\n错误日志（长按可复制）", StyleSpan(Typeface.BOLD), RelativeSizeSpan(0.85f), ForegroundColorSpan(muted))
+      append("\n$detail", TypefaceSpan("monospace"), RelativeSizeSpan(0.75f), ForegroundColorSpan(muted))
+    }
+    return text
   }
 
   // 系统栏透明后图标颜色跟随页面主题，避免浅色页面上出现白色图标。

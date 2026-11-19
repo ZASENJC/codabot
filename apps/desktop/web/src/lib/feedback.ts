@@ -51,6 +51,11 @@ function record(level: LogLevel, message: string) {
   if (logs.length > maxLogs) logs.shift();
 }
 
+// 启动错误页展示的最近日志（已脱敏、已截断）。
+export function recentFeedbackLogs(): readonly FeedbackLog[] {
+  return logs.slice();
+}
+
 // 通知或弹窗已经打开时只记日志；真正弹出过的错误才记为已通知，同一会话不再重复弹。
 function raise(error: FeedbackError) {
   record("error", [`${error.name}: ${error.message}`, error.stack].filter(Boolean).join("\n"));
