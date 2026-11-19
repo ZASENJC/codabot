@@ -72,7 +72,7 @@ export type DockMenuTarget = { kind: "bot"; file: string } | { kind: "bots"; fil
 // 底部卡牌栏：bot、群聊与分组按创建先后排成一手牌，分组是一叠，点开后成员在它旁边展开。
 // active 为正在对话的 bot；再点它打开操作菜单。鼠标把一张牌拖到另一张上即合成分组，拖到分组外即移出。
 // 按住 Shift 点牌逐张多选，选中的牌一起拖动或用右键菜单一起整理；不按 Shift 点牌、点到牌以外或按 Esc 取消。
-const { active, creating = false } = defineProps<{ active?: string; creating?: boolean }>();
+const { active, creating = false, menuOpen = false } = defineProps<{ active?: string; creating?: boolean; menuOpen?: boolean }>();
 const emit = defineEmits<{
   select: [file: string];
   create: [];
@@ -171,10 +171,9 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", clearOnEscape);
 });
 
-// 右键或安卓长按：在指针处打开；键盘触发（坐标为 0）时对齐卡牌。
+// 右键、安卓长按或键盘触发：菜单固定在卡牌顶部弹出，不跟随指针位置。
 function menuAt(event: MouseEvent, target: DockMenuTarget) {
-  const card = event.currentTarget as HTMLElement;
-  emit("menu", event.clientX || event.clientY ? new DOMRect(event.clientX, event.clientY, 0, 0) : card.getBoundingClientRect(), target);
+  emit("menu", (event.currentTarget as HTMLElement).getBoundingClientRect(), target);
 }
 
 // 在多选中的牌上打开时操作全部选中的牌；在其他牌上打开时只操作这一张。
@@ -195,16 +194,17 @@ function scrollSideways(event: WheelEvent) {
 }
 
 // 鼠标在卡牌栏上左右滑动即平移整排牌：指针在左右留白处对应首尾两端，中间按比例换算，每张牌都够得到，也不会滑出两端。
-// 拖动卡牌时由 cardDrag 在两端滚动；触屏照常手指横滑。
+// 拖动卡牌时由 cardDrag 在两端滚动；触屏照常手指横滑。操作菜单打开期间停住，菜单始终贴在卡牌顶部。
 const panFollow = createEasedFollow({
   read: () => scroller.value?.scrollLeft ?? 0,
   apply: value => { if (scroller.value) scroller.value.scrollLeft = value; },
   settle: 0.5,
 });
+watch(() => menuOpen, open => { if (open) panFollow.stop(); });
 
 function pan(event: PointerEvent) {
   const element = scroller.value;
-  if (!element || event.pointerType !== "mouse" || draggingFiles.value.length || draggingFolderId.value) return;
+  if (!element || menuOpen || event.pointerType !== "mouse" || draggingFiles.value.length || draggingFolderId.value) return;
   const overflow = element.scrollWidth - element.clientWidth;
   if (overflow <= 0) return;
   const rect = element.getBoundingClientRect();
