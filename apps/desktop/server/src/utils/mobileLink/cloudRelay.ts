@@ -17,10 +17,10 @@ import { ensureDeviceLanTls, isLanCertificateExpiringSoon } from "@/utils/mobile
 import { getKnownProjects, saveKnownProjects } from "@/utils/workspace/projects";
 import { errorFromCause } from "@/lib/responseFormat";
 
-// 云端接力与同账号内网接力：工程文件始终留在本机。桌面或服务器后端登录账号后保持一条到 Web 工作台中继的 WebSocket
-// （控制链接：在线状态、开关、主工作区、内网地址、链路与票据），同时在本机启动内网接力直连监听。
-// 同一账号下的桌面端、移动端或服务器后端连接时，仅允许使用该登录账号有权限的模型（严禁调用本机离线自定义供应商），
-// 并在同一内网下自动走内网接力直连，外出时无缝切换到云端中继。
+// 云端接力与同账号内网接力：工程文件始终留在本机。桌面或服务器后端登录账号后保持一条到接力中继服务（apps/relay）的 WebSocket，
+// 注册、在线状态、开关、主工作区、内网地址与证书和所有接力请求都在这一条连接上，鉴权直接用 SSO 工作台访问令牌，不经线上 Web；
+// 同时在本机启动内网接力直连监听。同一账号下的桌面端、移动端或服务器后端连接时，仅允许使用该登录账号有权限的模型
+// （严禁调用本机离线自定义供应商），并在同一内网下自动走内网接力直连，外出时无缝切换到云端中继。
 
 export type CloudRelayConfig = {
   autoStart: boolean;
@@ -30,7 +30,6 @@ export type CloudRelayConfig = {
   deviceId: string;
   lanPort: number;
 };
-type RelayRoute = { mode: "server" | "worker"; workerOrigin: string };
 type RelayRequest = { id: string; method: string; url: string; headers: Record<string, string>; body: boolean };
 type LocalJob = { abort: AbortController; queue: Uint8Array[]; ended: boolean; unacked: number; wake?: () => void };
 type Link = {
@@ -54,13 +53,11 @@ type State = {
   running: boolean;
   enabled: boolean;
   error: string;
-  workerError: string;
-  route: RelayRoute;
+  // 当前连接的中继服务地址：接力请求的页面来源只有它可信。
+  origin: string;
   lastReportedSignature: string;
   control?: Link;
-  worker?: Link;
   wake?: () => void;
-  tickets: Map<string, (result: { ticket?: string; error?: string }) => void>;
 };
 
 const relayContext = new AsyncLocalStorage<{ userId: string; tenant: TenantId }>();
@@ -103,15 +100,11 @@ const socketBufferBytes = 8 * 1024 * 1024;
 const pingMs = 25_000;
 const readyTimeoutMs = 15_000;
 const pongTimeoutMs = 65_000;
-// Worker 票据有效期 5 分钟，维持 2 分钟续签与 15 秒重试；控制连接窗口 10 分钟，按 4 分钟续期并对瞬时故障指数退避。
-const workerTicketMs = 2 * 60_000;
-const workerTicketRetryMs = 15_000;
+// 中继核验窗口 10 分钟：按 4 分钟带新令牌续期，并对瞬时故障指数退避。
 const controlAuthMs = 4 * 60_000;
 const controlAuthRetryBaseMs = 20_000;
 const controlAuthRetryMaxMs = 80_000;
 const accountCheckMs = 30_000;
-const ticketWaitMs = 10_000;
-const workerWaitMs = 8_000;
 let state: State | undefined;
 let authBlockedSnapshotKey = "";
 
@@ -188,34 +181,6 @@ function stateSignature(
   return JSON.stringify([enabled, primary, primaryDirectory, lanAddresses, lanCertificate]);
 }
 
-function syncDeviceMetadata(current?: State) {
-  const config = getCloudRelayConfig();
-  const activeState = current ?? state;
-  const appVersion = String(activeState?.app.locals.appVersion ?? "");
-  void (async () => {
-    let lanCertificate = currentLanCertificate(activeState);
-    let lanAddresses = currentLanAddresses(activeState);
-    if (!activeState && !lanCertificate) {
-      const tls = await ensureDeviceLanTls(config.deviceId).catch(() => null);
-      if (tls?.cert) {
-        lanCertificate = tls.cert;
-        lanAddresses = getLanAddresses(config.lanPort);
-      }
-    }
-    await desktopAccount.publishRelayDeviceMetadata({
-      deviceId: config.deviceId,
-      name: hostname().slice(0, 100) || "Coda Bot",
-      appVersion: /^[\w.+-]{0,64}$/.test(appVersion) ? appVersion : "",
-      enabled: Boolean(activeState ? (activeState.enabled || config.primaryWorkspace) : (config.autoStart || config.primaryWorkspace)),
-      primary: config.primaryWorkspace,
-      primaryDirectory: config.primaryDirectory,
-      lanAddresses,
-      ...(lanCertificate ? { lanCertificate } : {}),
-      platform: process.platform,
-    });
-  })();
-}
-
 export function getCloudRelayConfig(): CloudRelayConfig {
   // 有账号登录态时默认开启接力，仅当用户显式关闭时记录 userDisabledRelay；设备 ID 固定使用本机唯一标识符并直接替换旧随机记录。
   const saved = conf.get("cloudRelay", {}) as Partial<CloudRelayConfig>;
@@ -244,7 +209,6 @@ export function getCloudRelayConfig(): CloudRelayConfig {
 export function getCloudRelayStatus() {
   const config = getCloudRelayConfig();
   const connected = Boolean(state?.running && state.control?.ready);
-  const viaWorker = connected && state!.route.mode === "worker";
   const lanCertificate = currentLanCertificate(state);
   return {
     autoStart: config.autoStart,
@@ -254,17 +218,14 @@ export function getCloudRelayStatus() {
     ...(lanCertificate ? { lanCertificate } : {}),
     enabled: Boolean(state?.running && state.enabled),
     connected,
-    mode: viaWorker ? "worker" as const : "server" as const,
-    workerConnected: Boolean(viaWorker && state!.worker?.ready),
     deviceId: config.deviceId,
     deviceName: hostname(),
-    error: state?.running ? (viaWorker && state.enabled && !state.worker?.ready ? state.workerError : "") || state.error : "",
-    latencyMs: !connected ? null : viaWorker ? state!.worker?.ready ? state!.worker.latencyMs : null : state!.control!.latencyMs,
+    error: state?.running ? state.error : "",
+    latencyMs: connected ? state!.control!.latencyMs : null,
     clients: listConnectedClients(),
   };
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const isCurrent = (current: State) => current.running && state === current;
 
 // 本机回环入口：只接受带本进程密钥的中继请求，实时校验本机登录态并进入接力上下文（仅限账号模型），标记为共享设备后交给应用。
@@ -424,11 +385,10 @@ function closeLink(link: Link | undefined, code = 1000) {
   for (const job of link.jobs.values()) { job.abort.abort(); job.wake?.(); }
   try { link.socket.close(code); } catch { /* 忽略关闭异常 */ }
   link.closeNow?.(code);
-  if (state?.worker === link) state.worker = undefined;
   if (state?.control === link) state.control = undefined;
 }
 
-// 向 Web 工作台报告接力状态；Worker 链路下同时报告数据链接是否已连上，线上 Web 据此判断能否进入。
+// 向中继服务报告接力状态（开关、主工作区、内网地址与证书），中继据此判断能否转发并展示设备列表。
 function reportState(current: State, id?: string) {
   const config = getCloudRelayConfig();
   const enabled = current.enabled || config.primaryWorkspace;
@@ -442,11 +402,9 @@ function reportState(current: State, id?: string) {
     lanCertificate,
   );
   if (current.control?.ready) {
-    // ACT: register/state 帧的 lanAddresses 置空并通过可选 lanTls 携带 HTTPS 地址与证书，兼容旧中继服务（不触发 4400 且不向旧客户端暴露 HTTP 地址）。
     sendJson(current.control, {
       t: "state",
       enabled,
-      worker: Boolean(current.worker?.ready),
       primary: config.primaryWorkspace,
       primaryDirectory: config.primaryDirectory,
       lanAddresses: [],
@@ -454,15 +412,11 @@ function reportState(current: State, id?: string) {
       ...(id ? { id } : {}),
     });
   }
-  syncDeviceMetadata(current);
 }
 
-async function setEnabled(current: State, enabled: boolean, id?: string) {
+function setEnabled(current: State, enabled: boolean, id?: string) {
   const config = getCloudRelayConfig();
   current.enabled = enabled || config.primaryWorkspace;
-  syncWorker(current);
-  // 线上 Web 打开接力后会立即进入：Worker 链路下先等数据链接连上再回报。
-  for (let waited = 0; current.enabled && current.route.mode === "worker" && !current.worker?.ready && waited < workerWaitMs; waited += 200) await sleep(200);
   reportState(current, id);
 }
 
@@ -490,13 +444,12 @@ async function handle(current: State, link: Link, request: RelayRequest) {
     headers.set(relayHeader, current.secret);
     // 回环请求不压缩，响应头里的长度与回传字节一致。
     headers.set("accept-encoding", "identity");
-    // 浏览器来源是 Web 工作台或当前 Worker 中继时改写为本机回环地址，桌面接口按同源页面处理；其他来源一律去掉。
-    const trusted = [desktopAccount.workbenchOrigin(), ...(current.route.workerOrigin ? [current.route.workerOrigin] : [])];
+    // 来源是当前中继服务（浏览器接力页面或 App 数据通道）时改写为本机回环地址，桌面接口按同源页面处理；其他来源一律去掉。
+    const trusted = current.origin;
     const localOrigin = `http://127.0.0.1:${current.port}`;
     for (const name of ["origin", "referer"]) {
       const value = headers.get(name);
-      const source = value ? trusted.find(origin => value === origin || value.startsWith(`${origin}/`)) : undefined;
-      if (value && source) headers.set(name, `${localOrigin}${value.slice(source.length)}`);
+      if (value && trusted && (value === trusted || value.startsWith(`${trusted}/`))) headers.set(name, `${localOrigin}${value.slice(trusted.length)}`);
       else headers.delete(name);
     }
     // 上传内容按本机读取进度向中继确认，中继据此控制浏览器上传速度。
@@ -545,21 +498,7 @@ async function handle(current: State, link: Link, request: RelayRequest) {
   }
 }
 
-function readRoute(value: unknown): RelayRoute {
-  const route = (value ?? {}) as Partial<RelayRoute>;
-  const workerOrigin = typeof route.workerOrigin === "string" && /^https:\/\/[^/?#]+$/.test(route.workerOrigin) ? route.workerOrigin : "";
-  return { mode: route.mode === "worker" && workerOrigin ? "worker" : "server", workerOrigin };
-}
-
-function applyRoute(current: State, route: RelayRoute) {
-  const changed = route.mode !== current.route.mode || route.workerOrigin !== current.route.workerOrigin;
-  current.route = route;
-  if (!changed) return;
-  closeLink(current.worker);
-  syncWorker(current);
-}
-
-// 两条链接共用：请求帧、上传数据、取消与确认；控制链接另有注册、链路、开关与票据帧。
+// 请求帧、上传数据、取消与确认，以及注册结果、开关与主工作区让位帧。
 function onMessage(current: State, link: Link, data: string | ArrayBuffer) {
   if (link.closed) return;
   link.heardAt = Date.now();
@@ -594,131 +533,17 @@ function onMessage(current: State, link: Link, data: string | ArrayBuffer) {
   } else if (frame.t === "registered") {
     link.ready = true;
     current.error = "";
-    // 注册完成后立即测一次往返，中继在注册核验期间不处理其他帧。
     ping(link);
-    applyRoute(current, readRoute(frame.route));
-    syncWorker(current);
-    syncDeviceMetadata(current);
-  } else if (frame.t === "route") {
-    applyRoute(current, readRoute(frame.route));
   } else if (frame.t === "error") {
     current.error = typeof frame.message === "string" ? frame.message.slice(0, 200) : "接力服务拒绝了连接";
   } else if (frame.t === "config" && typeof frame.enabled === "boolean" && typeof frame.id === "string") {
-    void setEnabled(current, frame.enabled, frame.id);
+    setEnabled(current, frame.enabled, frame.id);
   } else if (frame.t === "primaryReplaced") {
     void updateCloudRelayConfig({ primaryWorkspace: false }).catch(() => {});
-  } else if (frame.t === "ticket" && typeof frame.id === "string") {
-    current.tickets.get(frame.id)?.({ ...(typeof frame.ticket === "string" ? { ticket: frame.ticket } : {}), error: typeof frame.error === "string" ? frame.error : undefined });
   }
 }
 
-// Worker 链路的票据由控制链接签发：Web 工作台只在本机开启接力时签发，有效 5 分钟。
-function requestTicket(current: State) {
-  const id = crypto.randomUUID();
-  return new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => finish({ error: "接力服务没有响应" }), ticketWaitMs);
-    function finish(result: { ticket?: string; error?: string }) {
-      clearTimeout(timer);
-      current.tickets.delete(id);
-      if (result.ticket) resolve(result.ticket);
-      else reject(new Error(result.error || "接力票据签发失败"));
-    }
-    current.tickets.set(id, finish);
-    if (current.control?.ready) sendJson(current.control, { t: "ticket", id });
-    else finish({ error: "接力服务未连接" });
-  });
-}
-
-// Worker 数据链接只在“控制链接已注册、接力开启且链路为 Worker”时保持；条件变化时连接或断开。
-function syncWorker(current: State) {
-  const wanted = isCurrent(current) && current.enabled && Boolean(current.control?.ready) && current.route.mode === "worker";
-  if (!wanted) {
-    closeLink(current.worker);
-    return;
-  }
-  if (!current.worker) void connectWorker(current);
-}
-
-async function connectWorker(current: State) {
-  const origin = current.route.workerOrigin;
-  let ticket: string;
-  try { ticket = await requestTicket(current); }
-  catch (cause) {
-    current.workerError = cause instanceof Error ? cause.message : "接力票据签发失败";
-    setTimeout(() => syncWorker(current), 5_000);
-    return;
-  }
-  if (!isCurrent(current) || !current.enabled || !current.control?.ready || current.worker || origin !== current.route.workerOrigin) {
-    return syncWorker(current);
-  }
-  const url = new URL("/__relay/agent", origin);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  // Bun 的 WebSocket 支持自定义请求头：票据放在升级请求的 Authorization 头里，不进地址。
-  const link = createLink(new WebSocket(url, { headers: { Authorization: `Bearer ${ticket}` } } as unknown as string[]));
-  current.worker = link;
-  let retryAuthTimer: ReturnType<typeof setTimeout> | undefined;
-  let renewingTicket = false;
-  const renewWorkerTicket = () => {
-    clearTimeout(retryAuthTimer);
-    if (renewingTicket || link.closed || current.worker !== link) return;
-    renewingTicket = true;
-    void requestTicket(current)
-      .then(fresh => {
-        if (!link.closed && current.worker === link) {
-          current.workerError = "";
-          sendJson(link, { t: "auth", ticket: fresh });
-        }
-      })
-      .catch(cause => {
-        if (link.closed || current.worker !== link) return;
-        current.workerError = cause instanceof Error ? cause.message : "接力票据续期失败";
-        retryAuthTimer = setTimeout(renewWorkerTicket, workerTicketRetryMs);
-      })
-      .finally(() => {
-        renewingTicket = false;
-      });
-  };
-  const timers = [
-    setInterval(() => {
-      const now = Date.now();
-      if ((!link.ready && now - link.heardAt > readyTimeoutMs) || now - link.heardAt > pongTimeoutMs) {
-        closeLink(link, 4008);
-        return;
-      }
-      ping(link);
-    }, pingMs),
-    setInterval(renewWorkerTicket, workerTicketMs),
-  ];
-  const handleClose = (code: number) => {
-    if (link.closed) return;
-    link.closed = true;
-    link.ready = false;
-    clearTimeout(retryAuthTimer);
-    timers.forEach(clearInterval);
-    for (const job of link.jobs.values()) { job.abort.abort(); job.wake?.(); }
-    if (current.worker === link) {
-      current.worker = undefined;
-      if (code === 4401) current.workerError = "Worker 中继拒绝了接力凭据";
-      reportState(current);
-      // 仍需要 Worker 链路时（非主动断开）稍后重连。
-      setTimeout(() => syncWorker(current), 2000);
-    }
-  };
-  link.closeNow = (code = 1000) => handleClose(code);
-  link.socket.onopen = () => {
-    if (link.closed || current.worker !== link) return;
-    link.heardAt = Date.now();
-    link.ready = true;
-    current.workerError = "";
-    ping(link);
-    reportState(current);
-  };
-  link.socket.onmessage = event => onMessage(current, link, event.data as string | ArrayBuffer);
-  link.socket.onerror = () => { if (!link.ready) current.workerError = "无法连接 Worker 接力中继"; };
-  link.socket.onclose = event => handleClose(event.code);
-}
-
-// 一次控制连接：注册后保持心跳，定期用最新令牌核验；账号变化、心跳超时或断开时立即返回，由外层重连。
+// 一次中继连接：升级请求带工作台访问令牌，注册后保持心跳，定期用最新令牌核验；账号变化、心跳超时或断开时立即返回，由外层重连。
 async function connect(current: State, tenant: TenantId, userId: string): Promise<{
   code: number;
   token: string;
@@ -729,10 +554,13 @@ async function connect(current: State, tenant: TenantId, userId: string): Promis
     return { code: 1000, token, snapshot };
   }
   await desktopAccount.assertAccountSnapshot(snapshot);
+  const origin = await desktopAccount.relayOrigin();
   if (!isCurrent(current)) return { code: 1000, token, snapshot };
-  const url = new URL("/api/cloud/relay/agent", desktopAccount.workbenchOrigin());
+  current.origin = origin;
+  const url = new URL("/__relay/agent", origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  const link = createLink(new WebSocket(url));
+  // Bun 的 WebSocket 支持自定义请求头：令牌放在升级请求的 Authorization 头里，不进地址。
+  const link = createLink(new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } } as unknown as string[]));
   current.control = link;
   let activeToken = token;
   return new Promise(resolve => {
@@ -813,8 +641,6 @@ async function connect(current: State, tenant: TenantId, userId: string): Promis
         if (code === 4008) current.error = "接力注册或心跳超时，正在重新连接";
         else if (code !== 1000 && !current.error) current.error = `接力连接已断开（${code}），正在重新连接`;
         current.control = undefined;
-        // 控制链接是票据与开关的来源，断开后 Worker 数据链接一并断开，重连后再按链路恢复。
-        closeLink(current.worker);
       }
       resolve({ code, token: activeToken, snapshot });
     };
@@ -837,9 +663,9 @@ async function connect(current: State, tenant: TenantId, userId: string): Promis
       sendJson(link, {
         t: "register",
         idScheme: 2,
-        token,
         deviceId: config.deviceId,
         name: hostname().slice(0, 100) || "Coda Bot",
+        platform: process.platform.slice(0, 40),
         appVersion: /^[\w.+-]{0,64}$/.test(appVersion) ? appVersion : "",
         enabled,
         primary: config.primaryWorkspace,
@@ -975,10 +801,8 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
     running: true,
     enabled: config.autoStart || config.primaryWorkspace,
     error: "",
-    workerError: "",
-    route: { mode: "server", workerOrigin: "" },
+    origin: "",
     lastReportedSignature: "",
-    tickets: new Map(),
   };
   state = current;
   void Promise.all([
@@ -997,7 +821,6 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
     current.port = (server.address() as AddressInfo).port;
     current.lanServer = lanServer;
     current.lanPort = lanServer ? (lanServer.address() as AddressInfo).port : 0;
-    syncDeviceMetadata(current);
     void connectLoop(current);
   }).catch(cause => {
     current.running = false;
@@ -1008,7 +831,6 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
 export function stopCloudRelay() {
   if (!state) return;
   state.running = false;
-  closeLink(state.worker);
   closeLink(state.control);
   state.server?.close();
   state.lanServer?.close();
@@ -1058,11 +880,7 @@ export async function updateCloudRelayConfig(input: {
     primaryDirectory,
   };
   conf.set("cloudRelay", next);
-  if (state?.running) {
-    await setEnabled(state, autoStart);
-  } else {
-    syncDeviceMetadata();
-  }
+  if (state?.running) setEnabled(state, autoStart);
   return getCloudRelayStatus();
 }
 
@@ -1072,7 +890,6 @@ export function setCloudRelayAutoStart(autoStart: boolean) {
   const userDisabledRelay = prev.primaryWorkspace ? false : !autoStart;
   const nextAutoStart = prev.primaryWorkspace || !userDisabledRelay;
   conf.set("cloudRelay", { ...prev, autoStart: nextAutoStart, userDisabledRelay });
-  if (state?.running) void setEnabled(state, nextAutoStart);
-  else syncDeviceMetadata();
+  if (state?.running) setEnabled(state, nextAutoStart);
   return getCloudRelayStatus();
 }

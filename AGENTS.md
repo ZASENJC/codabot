@@ -13,7 +13,7 @@
 
 ## 模块边界
 
-- **四大核心**：应用按 `apps/desktop/{shell,server,web,mobile,updateServer}`（桌面端与统一前端）、`apps/sso/{server,web}`（统一身份与计费）、`apps/gateway`（模型网关，独立进程与容器）、`apps/lite/{server,relayWorker}`（线上 Web 工作台后端与接力中继）组织。四大核心互不直接穿透源码；路由生成、响应格式、校验中间件与多语言统一复用 `@coda/server-kit`；前后端共享契约与工程清单统一放 `@coda/contracts`；计费规则放 `@coda/billing`；SSO 与网关共用的数据库连接、会话与访问令牌核验、积分账本放 `@coda/sso-data`；跨端音乐目录与歌词服务放 `@coda/music-server`。
+- **四大核心**：应用按 `apps/desktop/{shell,server,web,mobile,updateServer}`（桌面端与统一前端）、`apps/sso/{server,web}`（统一身份与计费）、`apps/gateway`（模型网关，独立进程与容器）、`apps/lite/server`（线上 Web 工作台后端）组织；跨端接力中继 `apps/relay`（Cloudflare Worker，只依赖 SSO）独立部署，不属于任何一个核心。各应用互不直接穿透源码；路由生成、响应格式、校验中间件与多语言统一复用 `@coda/server-kit`；前后端共享契约与工程清单统一放 `@coda/contracts`；计费规则放 `@coda/billing`；SSO 与网关共用的数据库连接、会话与访问令牌核验、积分账本放 `@coda/sso-data`；跨端音乐目录与歌词服务放 `@coda/music-server`。
 - **插件**：插件专属的组件、交互、提示词、预设和业务逻辑放在所属插件内，其他地方经该插件的公开导出复用；跨插件共享的放 `packages/nodeShared`（`@coda/node-shared`），按公开子路径导入。`packages/nodeScaffold` 只放通用节点能力、构建配置和宿主接口。
 - **文件操作**：自有代码读写磁盘统一用 `@coda/file`（Bun 文件对象用 `@coda/file/bun`）。只有 `packages/file` 内部可以直接调用 `fs`、`Bun.file`、`Bun.write`；例外是尚未安装依赖的 CI 准备步骤，以及不含源码和依赖的发布步骤。`file` 子包只提供文件原语、原子写入和按路径排队；路径授权、工作区边界和业务锁由各业务模块负责；HTTP 传输适配、SDK 持久化、安装回滚也留在所属模块。覆盖保存完整快照用 `writeAtomic` / `writeAtomicSync`；只允许新建时用 `exclusive` 或 `flag: "wx"`，不能用“先检查是否存在再覆盖”代替。
 
@@ -59,7 +59,7 @@
 ## 工程清单与工程位置（详见 `docs/crossDeviceHandoff.md`）
 
 - `.coda.json` 是工程的身份，目录只是存放位置。解析统一用 `@coda/contracts/projectManifest`，前端读写经 `apps/desktop/web/src/lib/projectManifest.ts`；账号状态、租户选择与联网生产前的清单校验经 `apps/desktop/web/src/lib/cloudClient.ts`。不另建同步服务、第二份 schema，也不弱化校验。
-- **跨端接力是核心能力，不得下线**：工程文件夹始终留在桌面本机，不上传、不在云端保存副本。桌面登录后经 `apps/desktop/server/src/utils/mobileLink/cloudRelay.ts` 与 Web 工作台中继（`apps/lite/server/src/utils/cloud/relay.ts`，或管理员切换的 `apps/lite/relayWorker`）保持 WebSocket，只在内存中转发；票据由 Web 工作台签发，写请求回 Web 工作台实时核验。接力默认关闭，开启后线上 Web 与手机的页面与接口都交给桌面执行：同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作（`lib/restrictedDevice.ts` 的 `relayLocalOnlyPrefixes`：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`）除外；离线自定义模型仍不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。同一项目同一时刻只在一个客户端编辑（占用记录在桌面 `utils/workspace/lease.ts`，他端接管须用户确认）。不得恢复云端工程副本、R2 工作区或另建云端工程存储。
+- **跨端接力是核心能力，不得下线**：工程文件夹始终留在桌面本机，不上传、不在云端保存副本。接力由独立的中继服务 `apps/relay` 承担，只依赖 SSO、不依赖线上 Web，Web 可随时独立下线：桌面登录后经 `apps/desktop/server/src/utils/mobileLink/cloudRelay.ts` 带 SSO 工作台访问令牌与中继保持一条 WebSocket（注册、状态与请求都在这条连接上），只在内存中转发；中继直接向 SSO 核验令牌（本地验 ES256，注册、续验与每个写请求调 SSO 实时核验），按令牌里的 SSO 用户 ID 隔离账号，设备列表、开关与设备元数据都在中继。中继地址取自 SSO `/api/sso/account/relay` 的 `workerOrigin`。浏览器接力是线上 Web 的可选入口：只有它用 Web 签发的票据，写请求回 Web 实时核验；Web 下线时只有浏览器入口不可用。接力默认关闭，开启后线上 Web 与手机的页面与接口都交给桌面执行：同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作（`lib/restrictedDevice.ts` 的 `relayLocalOnlyPrefixes`：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`）除外；离线自定义模型仍不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。同一项目同一时刻只在一个客户端编辑（占用记录在桌面 `utils/workspace/lease.ts`，他端接管须用户确认）。不得恢复云端工程副本、R2 工作区或另建云端工程存储。
 - 清单严格校验，不做静默修正。`siteId` 与 `userId` 必须同时为空或同时有效，只用于提示租户或账号不匹配，不作为授权依据。生成素材的本地路径为 `assets/generated/<assetId>.<ext>`，其他素材为 `assets/<assetId>.<ext>`。
 - 新建工程或首次导入旧目录时，分配新的本地 UUID 和 `origin:"desktop"`，不继承已有绑定，本地生成不绑定账号，支持切换账号或离线使用自定义供应商。已知工程缺少清单时报错；目录移动前后的 `projectId` 必须一致。下线前接手到本地的 `origin:"cloud"` 工程照常作为本地工程打开，清单不改写，联网生产仍核对清单绑定，换站或换用户只给提示，不静默改绑或新建。
 - 模型请求只使用 `modelId`；旧的 `[providerId, modelId]` 只读第二项，`providerId` 与 `newApi` 仅作审计。在线任务统一以 SSO Access Token 调用 `/v1`，后台任务以刷新令牌续期；离线或自定义供应商模型由 `apps/desktop/server/src/utils/desktop/providers.ts` 按显式 `customProviderId` 路由。历史伙伴音乐任务只查不重发；伙伴专用的来源上传与作品引用不能用登录凭证冒充，暂不对新任务开放。

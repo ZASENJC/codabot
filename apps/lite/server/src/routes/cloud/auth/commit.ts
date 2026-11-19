@@ -13,6 +13,5 @@ export default Router().post("/", validateFields(schema.shape), async (req, res)
   const runtime = u.cloud.runtime(req);
   const { ticket, loginNonce } = schema.parse(req.body);
   const result = await runtime.identity.commitCallback(ticket, loginNonce);
-  res.clearCookie(runtime.relayCookie, { httpOnly: true, secure: runtime.relayCookie.startsWith("__Host-"), sameSite: "lax", path: "/" });
   res.json(success(runtime.http.replyLogin(res, result)));
 });

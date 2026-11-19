@@ -2377,10 +2377,6 @@ export async function siteEntitlement(tenant?: TenantId): Promise<{ session: Des
 // 本机页面只经这组受限动作访问云端：动作决定方法和路径，调用方不能传任意 URL。
 const cloudRoutes = {
   assetUpload: { method: "PUT", path: "/api/cloud/assets/upload" },
-  relayDevices: { method: "GET", path: "/api/cloud/relay/devices" },
-  relayToggle: { method: "POST", path: "/api/cloud/relay/toggle" },
-  workbenchSettingsGet: { method: "GET", path: "/api/settings/get" },
-  workbenchSettingsSave: { method: "PUT", path: "/api/settings/save" },
   musicConnectionStart: { method: "POST", path: "/api/cloud/music/connection/start" },
   musicConnectionDisconnect: { method: "POST", path: "/api/cloud/music/connection/disconnect" },
   musicUploadCreate: { method: "POST", path: "/api/cloud/music/uploads/create" },
@@ -2712,22 +2708,7 @@ export async function verifySameAccountToken(
   return { userId: account.userId, tenant: account.tenant };
 }
 
-const relayDeviceMetaSchema = z.object({
-  idScheme: z.literal(2),
-  deviceId: z.uuid(),
-  name: z.string().min(1).max(120),
-  platform: z.string().max(40).optional(),
-  appVersion: z.string().max(64).optional(),
-  enabled: z.boolean().optional(),
-  primary: z.boolean().optional(),
-  primaryDirectory: z.string().max(4096).optional(),
-  lanAddresses: z.array(z.string().max(128)).max(16).optional(),
-  lanCertificate: z.string().max(8192).optional(),
-  updatedAt: z.number(),
-});
-
-const relayClientMetaSchema = z.object({
-  idScheme: z.literal(2),
+const relayClientItemSchema = z.object({
   clientId: z.uuid(),
   name: z.string().min(1).max(120),
   platform: z.string().max(40).optional(),
@@ -2735,7 +2716,13 @@ const relayClientMetaSchema = z.object({
   connectedDeviceId: z.string().max(64).optional(),
   connectedDeviceName: z.string().max(120).optional(),
   transport: z.enum(["lan", "relay", "none"]).optional(),
+  online: z.boolean(),
   updatedAt: z.number(),
+});
+
+const relayDevicesSchema = z.object({
+  devices: z.array(rawRelayDeviceItemSchema).max(32),
+  clients: z.array(relayClientItemSchema).max(32),
 });
 
 export type RelayClientItem = {
@@ -2751,99 +2738,95 @@ export type RelayClientItem = {
   lastSeenAt: number;
 };
 
-let relayMetaQueue: Promise<unknown> = Promise.resolve();
+const relayRouteSchema = z.object({ code: z.literal(200), data: z.object({ workerOrigin: z.string().max(2048) }) });
+const relayOriginTtlMs = 10 * 60_000;
+let relayOriginCache: { issuer: string; origin: string; checkedAt: number } | undefined;
 
-function enqueueRelayMeta<T>(task: () => Promise<T>): Promise<T> {
-  const next = relayMetaQueue.then(task, task);
-  relayMetaQueue = next.catch(() => {});
-  return next;
+// 接力中继服务（apps/relay）的地址取自 SSO 后台配置（/api/sso/account/relay 的 workerOrigin），只对已登录用户可读；
+// 读取失败时沿用本进程上次读到的地址。
+export async function relayOrigin(): Promise<string> {
+  const cached = relayOriginCache?.issuer === oidcIssuer() ? relayOriginCache : undefined;
+  if (cached && Date.now() - cached.checkedAt < relayOriginTtlMs) return cached.origin;
+  const current = await currentAccount();
+  if (!current.signedIn || !current.tenant) throw unauthorized("尚未登录账号");
+  const credentials = await cloudCredentials(current.tenant);
+  try {
+    const response = await outboundFetch(credentials.origin)(`${credentials.origin}/api/sso/account/relay`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${credentials.token}`, Accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    });
+    const parsed = relayRouteSchema.safeParse(JSON.parse(await readResponseTextLimited(response)));
+    if (!response.ok || !parsed.success || !parsed.data.data.workerOrigin) throw serviceUnavailable();
+    const origin = readRootOrigin(parsed.data.data.workerOrigin);
+    relayOriginCache = { issuer: credentials.issuer, origin, checkedAt: Date.now() };
+    return origin;
+  } catch (error) {
+    if (cached) return cached.origin;
+    throw serviceUnavailable(error);
+  }
 }
 
-export async function publishRelayDeviceMetadata(input: {
-  deviceId: string;
-  name: string;
-  platform?: string;
-  appVersion: string;
-  enabled: boolean;
-  primary: boolean;
-  primaryDirectory: string;
-  lanAddresses: string[];
-  lanCertificate?: string;
-}): Promise<void> {
-  return enqueueRelayMeta(async () => {
-    const capturedEpoch = authEpoch;
-    const current = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
-    if (!current.signedIn || !current.tenant || !current.user?.id) return;
-    const account = await currentWorkbenchCredentials().catch(() => null);
-    if (!account || account.epoch !== capturedEpoch || account.userId !== current.user.id || account.tenant !== current.tenant) return;
-    let rawSettings: Record<string, unknown>;
-    try {
-      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet", { account });
-    } catch {
-      return;
-    }
-    const latest = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
-    if (
-      authEpoch !== capturedEpoch ||
-      !latest.signedIn ||
-      latest.tenant !== current.tenant ||
-      latest.user?.id !== current.user.id
-    ) {
-      return;
-    }
-    const settings: Record<string, unknown> = rawSettings && typeof rawSettings === "object" && !Array.isArray(rawSettings)
-      ? { ...rawSettings }
-      : {};
-    const existingRaw = settings.relayDevicesMeta;
-    const metaMap: Record<string, z.infer<typeof relayDeviceMetaSchema>> = {};
-    const now = Date.now();
-    const normalizedSelfId = input.deviceId.toLowerCase();
-    if (existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)) {
-      for (const val of Object.values(existingRaw)) {
-        const parsed = relayDeviceMetaSchema.safeParse(val);
-        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
-        const itemDeviceId = parsed.data.deviceId.toLowerCase();
-        metaMap[itemDeviceId] = input.primary && itemDeviceId !== normalizedSelfId
-          ? { ...parsed.data, deviceId: itemDeviceId, primary: false }
-          : { ...parsed.data, deviceId: itemDeviceId };
-      }
-    }
-    const existingClientsRaw = settings.relayClientsMeta;
-    if (existingClientsRaw && typeof existingClientsRaw === "object" && !Array.isArray(existingClientsRaw)) {
-      const cleanedClients: Record<string, z.infer<typeof relayClientMetaSchema>> = {};
-      for (const val of Object.values(existingClientsRaw)) {
-        const parsed = relayClientMetaSchema.safeParse(val);
-        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
-        const cid = parsed.data.clientId.toLowerCase();
-        cleanedClients[cid] = { ...parsed.data, clientId: cid };
-      }
-      settings.relayClientsMeta = cleanedClients;
-    }
-    const validCert = normalizeLanCertificatePem(input.lanCertificate, normalizedSelfId);
-    metaMap[normalizedSelfId] = {
-      idScheme: 2,
-      deviceId: normalizedSelfId,
-      name: input.name.slice(0, 120) || "Coda Bot",
-      platform: input.platform?.slice(0, 40) || "Coda Bot",
-      appVersion: input.appVersion.slice(0, 64),
-      enabled: input.enabled,
-      primary: input.primary,
-      primaryDirectory: input.primaryDirectory.slice(0, 4096),
-      lanAddresses: validCert ? filterHttpsLanAddresses(input.lanAddresses) : [],
-      ...(validCert ? { lanCertificate: validCert } : {}),
-      updatedAt: now,
-    };
-    const entries = Object.entries(metaMap)
-      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-      .slice(0, 16);
-    settings.relayDevicesMeta = Object.fromEntries(entries);
-    await cloudJson(current.tenant, "workbenchSettingsSave", { account, body: { settings } }).catch(() => {});
-  });
+// 中继服务只开放这组接口：设备列表（只读，本地验签）、开关与客户端登记（写，实时核验）。
+const relayRoutes = {
+  devices: { method: "GET", path: "/__relay/devices" },
+  toggle: { method: "POST", path: "/__relay/toggle" },
+  client: { method: "POST", path: "/__relay/client" },
+} as const;
+
+async function relayJson(route: keyof typeof relayRoutes, account: DesktopAccountSnapshot, body?: unknown): Promise<unknown> {
+  const definition = relayRoutes[route];
+  const credentials = await cloudCredentials(account.tenant);
+  if (!sameAccountSnapshot(account, credentials)) {
+    throw Object.assign(new Error("登录账号已变化，请重新操作"), { status: 409 });
+  }
+  await assertAccountSnapshot(account);
+  const target = await relayOrigin();
+  const write = definition.method === "POST";
+  let response: Response;
+  let text: string;
+  try {
+    response = await outboundFetch(target)(`${target}${definition.path}`, {
+      method: definition.method,
+      headers: {
+        Authorization: `Bearer ${credentials.token}`,
+        Accept: "application/json",
+        ...(write ? { "Content-Type": "application/json", Origin: target } : {}),
+      },
+      ...(write ? { body: JSON.stringify(body ?? {}) } : {}),
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+    });
+    text = await readResponseTextLimited(response);
+  } catch (error) {
+    throw serviceUnavailable(error);
+  }
+  if (response.status === 401) await invalidateWorkbenchAccessToken(credentials.token);
+  let result: { code?: number; data?: unknown; message?: string } | null = null;
+  try {
+    result = text ? (JSON.parse(text) as { code?: number; data?: unknown; message?: string }) : null;
+  } catch {
+    result = null;
+  }
+  if (!response.ok || !result || result.code !== 200) {
+    if (response.status >= 500 || !result) throw Object.assign(new Error(serviceUnavailableMessage), { status: response.ok ? 502 : 503 });
+    throw Object.assign(new Error(result.message || "接力服务请求未完成"), { status: response.status });
+  }
+  return result.data;
+}
+
+function sortRelayDevices(devices: RelayDeviceItem[]) {
+  return devices.sort(
+    (left, right) => Number(right.primary) - Number(left.primary) || Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt,
+  );
 }
 
 let lastClientPublishAt = 0;
 let lastClientPublishKey = "";
 
+// 作为客户端连接其他电脑时，向中继服务登记本机名称与连接对象，供同账号设备列表展示。
 export async function publishRelayClientMetadata(
   input: {
     clientId: string;
@@ -2861,75 +2844,23 @@ export async function publishRelayClientMetadata(
   if (!force && key === lastClientPublishKey && now - lastClientPublishAt < 25_000) return;
   lastClientPublishAt = now;
   lastClientPublishKey = key;
-  return enqueueRelayMeta(async () => {
-    const capturedEpoch = authEpoch;
-    const current = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
-    if (!current.signedIn || !current.tenant || !current.user?.id) return;
-    const account = await currentWorkbenchCredentials().catch(() => null);
-    if (!account || account.epoch !== capturedEpoch || account.userId !== current.user.id || account.tenant !== current.tenant) return;
-    let rawSettings: Record<string, unknown>;
-    try {
-      rawSettings = await cloudJson<Record<string, unknown>>(current.tenant, "workbenchSettingsGet", { account });
-    } catch {
-      lastClientPublishAt = 0;
-      return;
-    }
-    const latest = await currentAccount().catch(() => ({ signedIn: false, tenant: null, user: undefined }));
-    if (
-      authEpoch !== capturedEpoch ||
-      !latest.signedIn ||
-      latest.tenant !== current.tenant ||
-      latest.user?.id !== current.user.id
-    ) {
-      lastClientPublishAt = 0;
-      return;
-    }
-    const settings: Record<string, unknown> = rawSettings && typeof rawSettings === "object" && !Array.isArray(rawSettings)
-      ? { ...rawSettings }
-      : {};
-    const existingRaw = settings.relayClientsMeta;
-    const clientMap: Record<string, z.infer<typeof relayClientMetaSchema>> = {};
-    const normalizedClientId = input.clientId.toLowerCase();
-    if (existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)) {
-      for (const val of Object.values(existingRaw)) {
-        const parsed = relayClientMetaSchema.safeParse(val);
-        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
-        const cid = parsed.data.clientId.toLowerCase();
-        clientMap[cid] = { ...parsed.data, clientId: cid };
-      }
-    }
-    const existingDevicesRaw = settings.relayDevicesMeta;
-    if (existingDevicesRaw && typeof existingDevicesRaw === "object" && !Array.isArray(existingDevicesRaw)) {
-      const cleanedDevices: Record<string, z.infer<typeof relayDeviceMetaSchema>> = {};
-      for (const val of Object.values(existingDevicesRaw)) {
-        const parsed = relayDeviceMetaSchema.safeParse(val);
-        if (!parsed.success || now - parsed.data.updatedAt >= 7 * 24 * 3600_000) continue;
-        const did = parsed.data.deviceId.toLowerCase();
-        cleanedDevices[did] = { ...parsed.data, deviceId: did };
-      }
-      settings.relayDevicesMeta = cleanedDevices;
-    }
-    clientMap[normalizedClientId] = {
-      idScheme: 2,
-      clientId: normalizedClientId,
+  try {
+    const account = await currentWorkbenchCredentials();
+    await relayJson("client", account, {
+      clientId: input.clientId.toLowerCase(),
       name: input.name.slice(0, 120) || "Coda Bot",
       platform: input.platform?.slice(0, 40) || "mobile",
       appVersion: (input.appVersion ?? "").slice(0, 64),
-      connectedDeviceId: (input.connectedDeviceId ?? "").toLowerCase().slice(0, 64),
+      connectedDeviceId: (input.connectedDeviceId ?? "").toLowerCase(),
       connectedDeviceName: (input.connectedDeviceName ?? "").slice(0, 120),
       transport: input.transport ?? "none",
-      updatedAt: now,
-    };
-    const entries = Object.entries(clientMap)
-      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-      .slice(0, 16);
-    settings.relayClientsMeta = Object.fromEntries(entries);
-    await cloudJson(current.tenant, "workbenchSettingsSave", { account, body: { settings } }).catch(() => {
-      lastClientPublishAt = 0;
     });
-  });
+  } catch {
+    lastClientPublishAt = 0;
+  }
 }
 
+// 同账号的电脑与客户端列表，直接读中继服务（不经线上 Web）；离线电脑保留最后上报的内网地址与证书，供内网直连建立信任。
 export async function listRelayDevices(
   excludeDeviceId?: string,
   expected?: DesktopAccountSnapshot,
@@ -2956,168 +2887,26 @@ export async function listRelayDevices(
     issuer: credentials.issuer, userId: credentials.userId, tenant: credentials.tenant,
     sid: credentials.sid, epoch: credentials.epoch,
   };
-  const [devicesSettled, settingsSettled] = await Promise.allSettled([
-    cloudJson<unknown>(account.tenant, "relayDevices", { account }),
-    cloudJson<Record<string, unknown>>(account.tenant, "workbenchSettingsGet", { account }),
-  ]);
+  const parsed = relayDevicesSchema.safeParse(await relayJson("devices", account));
+  if (!parsed.success) throw serviceUnavailable();
   await assertAccountSnapshot(account);
-  const metaMap = new Map<string, z.infer<typeof relayDeviceMetaSchema>>();
-  const clientsMap = new Map<string, RelayClientItem>();
-  const now = Date.now();
-  let staleMetaFound = false;
-
-  if (settingsSettled.status === "fulfilled" && settingsSettled.value && typeof settingsSettled.value === "object") {
-    const rawMeta = settingsSettled.value.relayDevicesMeta;
-    if (rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)) {
-      for (const [rawKey, val] of Object.entries(rawMeta)) {
-        const parsedMeta = relayDeviceMetaSchema.safeParse(val);
-        if (!parsedMeta.success || now - parsedMeta.data.updatedAt >= 7 * 24 * 3600_000) {
-          staleMetaFound = true;
-          continue;
-        }
-        const did = parsedMeta.data.deviceId.toLowerCase();
-        if (rawKey !== did) staleMetaFound = true;
-        metaMap.set(did, { ...parsedMeta.data, deviceId: did });
-      }
-    }
-    const rawClients = settingsSettled.value.relayClientsMeta;
-    if (rawClients && typeof rawClients === "object" && !Array.isArray(rawClients)) {
-      for (const [rawKey, val] of Object.entries(rawClients)) {
-        const parsedClient = relayClientMetaSchema.safeParse(val);
-        if (!parsedClient.success || now - parsedClient.data.updatedAt >= 7 * 24 * 3600_000) {
-          staleMetaFound = true;
-          continue;
-        }
-        const cid = parsedClient.data.clientId.toLowerCase();
-        if (rawKey !== cid) staleMetaFound = true;
-        const clientOnline = now - parsedClient.data.updatedAt < 120_000;
-        if (cid !== normalizedExcludeId) {
-          clientsMap.set(cid, {
-            id: cid,
-            clientId: cid,
-            name: parsedClient.data.name,
-            platform: parsedClient.data.platform?.trim() || "mobile",
-            appVersion: parsedClient.data.appVersion ?? "",
-            connectedDeviceId: (parsedClient.data.connectedDeviceId ?? "").toLowerCase(),
-            connectedDeviceName: parsedClient.data.connectedDeviceName || undefined,
-            transport: parsedClient.data.transport ?? "none",
-            online: clientOnline,
-            lastSeenAt: parsedClient.data.updatedAt,
-          });
-        }
-      }
-    }
-  }
-  const clients = [...clientsMap.values()].sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt);
-
-  let parsedDevices: z.infer<typeof rawRelayDeviceItemSchema>[] = [];
-  if (devicesSettled.status === "fulfilled") {
-    const result = devicesSettled.value;
-    const rawList = Array.isArray(result)
-      ? result
-      : result && typeof result === "object" && Array.isArray((result as { devices?: unknown }).devices)
-        ? (result as { devices: unknown[] }).devices
-        : null;
-    const parsed = z.array(rawRelayDeviceItemSchema).safeParse(rawList);
-    if (!parsed.success) {
-      throw serviceUnavailable();
-    }
-    parsedDevices = parsed.data;
-  } else if (metaMap.size === 0) {
-    throw devicesSettled.reason;
-  }
-
-  const byId = new Map<string, RelayDeviceItem>();
-  for (const rawItem of parsedDevices) {
-    const item = normalizeRelayDeviceItem(rawItem);
-    if (!item) continue;
-    const did = item.deviceId.toLowerCase();
-    const meta = metaMap.get(did);
-    if (!item.online && !meta) continue;
-    const lanCertificate = item.lanCertificate ?? normalizeLanCertificatePem(meta?.lanCertificate, did);
-    const lanAddresses = lanCertificate
-      ? (item.lanAddresses.length ? item.lanAddresses : filterHttpsLanAddresses(meta?.lanAddresses))
-      : [];
-    const primary = item.online ? (item.primary || meta?.primary === true) : (meta?.primary === true || item.primary);
-    const primaryDirectory = item.primaryDirectory || meta?.primaryDirectory || "";
-    byId.set(did, {
-      ...item,
-      deviceId: did,
-      name: item.name || meta?.name || "Coda Bot",
-      platform: meta?.platform?.trim() || item.platform,
-      appVersion: item.appVersion || meta?.appVersion || "",
-      primary,
-      primaryDirectory,
-      lanAddresses,
-      ...(lanCertificate ? { lanCertificate } : {}),
-      lastSeenAt: Math.max(item.lastSeenAt, meta?.updatedAt ?? 0),
-    });
-  }
-  for (const [deviceId, meta] of metaMap.entries()) {
-    if (!byId.has(deviceId)) {
-      const lanCertificate = normalizeLanCertificatePem(meta.lanCertificate, deviceId);
-      byId.set(deviceId, {
-        deviceId,
-        name: meta.name,
-        platform: meta.platform?.trim() || "Coda Bot",
-        appVersion: meta.appVersion ?? "",
-        enabled: meta.enabled ?? true,
-        online: false,
-        primary: meta.primary === true,
-        primaryDirectory: meta.primaryDirectory ?? "",
-        lanAddresses: lanCertificate ? filterHttpsLanAddresses(meta.lanAddresses) : [],
-        ...(lanCertificate ? { lanCertificate } : {}),
-        connectedAt: meta.updatedAt,
-        lastSeenAt: meta.updatedAt,
-      });
-    }
-  }
-
-  if (staleMetaFound) {
-    void enqueueRelayMeta(async () => {
-      if (authEpoch !== account.epoch) return;
-      const freshCreds = await currentWorkbenchCredentials().catch(() => null);
-      if (!freshCreds || !sameAccountSnapshot(account, freshCreds)) return;
-      let latestRaw: Record<string, unknown>;
-      try {
-        latestRaw = await cloudJson<Record<string, unknown>>(account.tenant, "workbenchSettingsGet", { account: freshCreds });
-      } catch {
-        return;
-      }
-      if (!latestRaw || typeof latestRaw !== "object" || Array.isArray(latestRaw) || authEpoch !== account.epoch) return;
-      const checkTime = Date.now();
-      let dirty = false;
-      const nextDevicesMeta: Record<string, z.infer<typeof relayDeviceMetaSchema>> = {};
-      if (latestRaw.relayDevicesMeta && typeof latestRaw.relayDevicesMeta === "object" && !Array.isArray(latestRaw.relayDevicesMeta)) {
-        for (const [k, v] of Object.entries(latestRaw.relayDevicesMeta)) {
-          const p = relayDeviceMetaSchema.safeParse(v);
-          if (!p.success || checkTime - p.data.updatedAt >= 7 * 24 * 3600_000) { dirty = true; continue; }
-          const did = p.data.deviceId.toLowerCase();
-          if (k !== did) dirty = true;
-          nextDevicesMeta[did] = { ...p.data, deviceId: did };
-        }
-      }
-      const nextClientsMeta: Record<string, z.infer<typeof relayClientMetaSchema>> = {};
-      if (latestRaw.relayClientsMeta && typeof latestRaw.relayClientsMeta === "object" && !Array.isArray(latestRaw.relayClientsMeta)) {
-        for (const [k, v] of Object.entries(latestRaw.relayClientsMeta)) {
-          const p = relayClientMetaSchema.safeParse(v);
-          if (!p.success || checkTime - p.data.updatedAt >= 7 * 24 * 3600_000) { dirty = true; continue; }
-          const cid = p.data.clientId.toLowerCase();
-          if (k !== cid) dirty = true;
-          nextClientsMeta[cid] = { ...p.data, clientId: cid };
-        }
-      }
-      if (!dirty) return;
-      await cloudJson(account.tenant, "workbenchSettingsSave", {
-        account: freshCreds,
-        body: { settings: { ...latestRaw, relayDevicesMeta: nextDevicesMeta, relayClientsMeta: nextClientsMeta } },
-      }).catch(() => {});
-    });
-  }
-
-  const normalized = [...byId.values()].sort(
-    (left, right) => Number(right.primary) - Number(left.primary) || Number(right.online) - Number(left.online) || right.lastSeenAt - left.lastSeenAt,
-  );
+  const normalized = sortRelayDevices(parsed.data.devices.map(normalizeRelayDeviceItem).filter((item): item is RelayDeviceItem => item !== null)
+    .map(item => ({ ...item, deviceId: item.deviceId.toLowerCase(), lanAddresses: item.lanCertificate ? item.lanAddresses : [] })));
+  const clients: RelayClientItem[] = parsed.data.clients
+    .filter(item => item.clientId.toLowerCase() !== normalizedExcludeId)
+    .map(item => ({
+      id: item.clientId.toLowerCase(),
+      clientId: item.clientId.toLowerCase(),
+      name: item.name,
+      platform: item.platform?.trim() || "mobile",
+      appVersion: item.appVersion ?? "",
+      connectedDeviceId: (item.connectedDeviceId ?? "").toLowerCase(),
+      connectedDeviceName: item.connectedDeviceName || undefined,
+      transport: item.transport ?? "none",
+      online: item.online,
+      lastSeenAt: item.updatedAt,
+    }))
+    .sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt);
   const selfDevice = normalizedExcludeId ? (normalized.find(item => item.deviceId === normalizedExcludeId) ?? null) : null;
   const devices = normalizedExcludeId
     ? normalized.filter(item => item.deviceId !== normalizedExcludeId)
@@ -3143,16 +2932,9 @@ export async function enableRelayDevice(deviceId: string, expected?: DesktopAcco
   if (account.userId !== current.user?.id || account.tenant !== current.tenant) {
     throw Object.assign(new Error("登录账号已变化，请重新操作"), { status: 409 });
   }
+  const result = await relayJson("toggle", account, { deviceId: validDeviceId, enabled: true });
   await assertAccountSnapshot(account);
-  const result = await cloudJson<unknown>(account.tenant, "relayToggle", {
-    account,
-    body: { deviceId: validDeviceId, enabled: true },
-  });
-  await assertAccountSnapshot(account);
-  const rawDevice = result && typeof result === "object" && "device" in (result as Record<string, unknown>)
-    ? (result as { device?: unknown }).device
-    : result;
-  const parsed = rawRelayDeviceItemSchema.safeParse(rawDevice);
+  const parsed = rawRelayDeviceItemSchema.safeParse(result);
   const normalized = parsed.success ? normalizeRelayDeviceItem(parsed.data) : null;
   if (!normalized) {
     throw serviceUnavailable();

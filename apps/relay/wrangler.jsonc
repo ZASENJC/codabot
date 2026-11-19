@@ -1,0 +1,22 @@
+// 跨端接力中继服务（只依赖 SSO）。部署：在本目录执行 `bunx wrangler@4 deploy`；
+// 浏览器票据密钥与线上 Web 的 CODA_RELAY_TICKET_SECRET 相同，用 `bunx wrangler@4 secret put RELAY_TICKET_SECRET` 写入。
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "coda-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["enable_request_signal", "request_signal_passthrough"],
+  "workers_dev": false,
+  "routes": [{ "pattern": "relay.codabot.app", "custom_domain": true }],
+  "durable_objects": {
+    "bindings": [{ "name": "RELAY", "class_name": "RelayAccount" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RelayTunnel"] },
+    { "tag": "v2", "renamed_classes": [{ "from": "RelayTunnel", "to": "RelayAccount" }] }
+  ],
+  "vars": {
+    "SSO_ORIGIN": "https://auth.codabot.app",
+    "WORKBENCH_ORIGIN": "https://web.codabot.app"
+  }
+}

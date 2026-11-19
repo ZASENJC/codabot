@@ -32,6 +32,5 @@ export default Router().post("/", async (req, res) => {
     throw cause;
   }
   runtime.http.clearSession(res);
-  res.clearCookie(runtime.relayCookie, { httpOnly: true, secure: runtime.relayCookie.startsWith("__Host-"), sameSite: "lax", path: "/" });
   res.json(success({ ...result, musicDisconnected }));
 });

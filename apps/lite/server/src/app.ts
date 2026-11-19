@@ -33,8 +33,6 @@ export async function createApp({
   const { initialize } = await import("./utils/cloud");
   const runtime = await initialize(app, { dataDirectory });
   app.use(languageRequest);
-  // 接力模式下页面与接口转给所选桌面，必须在请求体解析与静态资源之前，保留原始请求体。
-  app.use(runtime.relayProxy);
   // 上传成功、失败和鉴权错误都关闭连接，避免未消费的尾随字节被当成同一连接的下一请求。
   app.use("/api/cloud/assets/upload", (_req, res, next) => {
     res.set("Connection", "close");

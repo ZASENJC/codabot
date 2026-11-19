@@ -64,7 +64,7 @@ export async function initialize(app: Application, { dataDirectory }: {
     const objects = createCloudObjects();
     await retireCloudWorkspace(database, objects);
     await retireCloudSync(database, objects);
-    const relay = createCloudRelay(identity, origin, process.env.CODA_RELAY_TICKET_SECRET ?? "");
+    const relay = createCloudRelay(identity, process.env.CODA_RELAY_TICKET_SECRET ?? "");
     let tasks: ReturnType<typeof createCloudTasks> | undefined;
     const assets = await createCloudAssets(database, projects, objects, quotaBytes, projectId => tasks?.isBusy(projectId) ?? false);
     stopAssets = assets.stop;
@@ -78,8 +78,8 @@ export async function initialize(app: Application, { dataDirectory }: {
     tasks = createCloudTasks(database, projects, identity, musicRuntime, musicSources, media, generationEnabled, musicPartner);
     stopTasks = tasks.stop;
 
-    // 接力续签由 Worker 服务端调用，凭密封票据与其中的工作台会话实时核验，不带浏览器 Cookie。
-    const publicPaths = new Set(["GET /status", "GET /auth/login", "GET /auth/callback", "POST /auth/commit", "GET /relay/exit", "POST /relay/renew"]);
+    // 接力续签由中继服务（apps/relay）服务端调用，凭密封票据与其中的工作台会话实时核验，不带浏览器 Cookie。
+    const publicPaths = new Set(["GET /status", "GET /auth/login", "GET /auth/callback", "POST /auth/commit", "POST /relay/renew"]);
     const identityHeader = "x-coda-user";
     const expectedIdentity = (req: Request, res: Response, session: IdentitySession) => {
       const expected = req.get(identityHeader);
@@ -94,9 +94,6 @@ export async function initialize(app: Application, { dataDirectory }: {
         res.set({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) http.assertOrigin(req);
         const publicPath = publicPaths.has(`${req.method} ${req.path}`);
-        if (req.path === "/relay/exit" && req.get("sec-fetch-site") === "cross-site") {
-          throw Object.assign(new Error("页面来源无效"), { status: 403 });
-        }
         // ACT: 接力回传分段只应答桌面已领取、且同账号同设备的请求，不改变云端状态，按读请求本地验签；领取请求（poll）仍实时核验。
         const isRead = ["GET", "HEAD", "OPTIONS"].includes(req.method) || (req.method === "POST" && req.path === "/tasks/status");
         const requireIntrospect = !isRead;
@@ -129,67 +126,9 @@ export async function initialize(app: Application, { dataDirectory }: {
       } catch (error) { next(error); }
     };
 
-    // 接力模式：浏览器带接力 Cookie 或客户端带 Bearer + x-coda-relay-device 时，除 /api/cloud 外的页面与接口都转给所选桌面执行。
-    const relayCookie = origin.startsWith("https:") ? "__Host-codaRelay" : "codaRelay";
-    const relayProxy: RequestHandler = (req, res, next) => {
-      if (req.path === "/api/cloud" || req.path.startsWith("/api/cloud/")) return next();
-      const headerDeviceId = req.get("x-coda-relay-device");
-      if (headerDeviceId !== undefined) {
-        try {
-          http.assertHost(req);
-          if (!/^[0-9a-f-]{36}$/.test(headerDeviceId)) throw Object.assign(new Error("接力设备无效"), { status: 400 });
-          if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) http.assertOrigin(req);
-          const match = /^Bearer ([A-Za-z0-9._~-]+)$/.exec(req.get("authorization") ?? "");
-          if (!match || req.get("cookie") || req.get("sec-fetch-site") === "cross-site") {
-            throw Object.assign(new Error("客户端登录凭据无效"), { status: 401 });
-          }
-          void identity.authenticateBearer(match[1]!, { requireIntrospect: !["GET", "HEAD", "OPTIONS"].includes(req.method) })
-            .then(session => relay.forward(session.userId, headerDeviceId, req, res))
-            .catch(next);
-        } catch (error) { next(error); }
-        return;
-      }
-      const deviceId = (req.get("cookie") ?? "").split(";").map(item => item.trim().split("="))
-        .find(([name]) => name === relayCookie)?.[1];
-      if (!deviceId) return next();
-      try {
-        http.assertHost(req);
-        if (!/^[0-9a-f-]{36}$/.test(deviceId)) throw Object.assign(new Error("接力设备无效"), { status: 400 });
-        if (req.get("sec-fetch-site") === "cross-site") throw Object.assign(new Error("页面来源无效"), { status: 403 });
-        if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) http.assertOrigin(req);
-        // 打开页面时电脑已离线、关闭接力或登录失效：清掉接力 Cookie，回到普通线上 Web，不卡在错误页。
-        const page = req.method === "GET" && req.path === "/";
-        const cookieOptions = { httpOnly: true, secure: relayCookie.startsWith("__Host-"), sameSite: "lax" as const, path: "/" };
-        if (page && (req.query.auth_ticket !== undefined || req.query.auth_error !== undefined)) {
-          res.clearCookie(relayCookie, cookieOptions);
-          return next();
-        }
-        const leave = () => {
-          res.clearCookie(relayCookie, cookieOptions);
-          res.redirect(302, "/");
-        };
-        let token: string;
-        try { token = http.readToken(req); }
-        catch (error) { if (page) return leave(); throw error; }
-        void identity.authenticate(token, { requireIntrospect: !["GET", "HEAD", "OPTIONS"].includes(req.method) })
-          .then(async session => {
-            expectedIdentity(req, res, session);
-            // 管理员已把链路切到 Worker：本服务不再转发，页面回到线上 Web 后经“接力”重新进入。
-            if ((await relay.route(session.credentials.accessToken)).mode === "worker") {
-              if (page) return leave();
-              throw Object.assign(new Error("接力链路已切换，请回到线上 Web 重新进入"), { status: 409 });
-            }
-            if (page && !relay.isAvailable(session.userId, deviceId, "server")) return leave();
-            if (page && req.query.relay !== "1") return void res.redirect(302, "/?relay=1");
-            return relay.forward(session.userId, deviceId, req, res);
-          })
-          .catch(error => { if (page) leave(); else next(error); });
-      } catch (error) { next(error); }
-    };
-
     const runtime = {
       identity, http, projects, settings, workbenchSettings, assets, tasks, media, chat, ai, relay,
-      relayCookie, relayProxy, generationEnabled, modelCatalog, musicPartner, musicCatalog, musicUploads, musicSources, musicRuntime, musicBilibili, middleware,
+      generationEnabled, modelCatalog, musicPartner, musicCatalog, musicUploads, musicSources, musicRuntime, musicBilibili, middleware,
       entitlement: (session: IdentitySession) => identity.entitlement(session),
       logoutSession: async (token: string) => {
         const current = await identity.storedSession(token);
@@ -214,7 +153,7 @@ export async function initialize(app: Application, { dataDirectory }: {
         await Promise.all([ai.logoutDevice(session.userId, deviceId), chat.logoutDevice(session.userId, deviceId), tasks.logoutDevice(session, deviceId)]);
         return true;
       },
-      close: async () => { relay.stop(); await tasks.stop(); await assets.stop(); chat.stop(); ai.stop(); database.close(); },
+      close: async () => { await tasks.stop(); await assets.stop(); chat.stop(); ai.stop(); database.close(); },
     };
     app.locals.cloudRuntime = runtime;
     return runtime;
