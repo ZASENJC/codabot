@@ -284,9 +284,13 @@ export type SiteCatalogReadOptions = {
   fullCatalog?: boolean;
 };
 
+// 站点提供方读出的原始权益。codaUsableGroups 是登录态下站点返回的站点上限：数组为上限分组，null 为站点未配置上限，
+// 缺省为本次未读到。只供 SSO 后台观察记录，由 @coda/sso-data 剥离后再合成对外权益，不作授权或计费输入。
+export type SiteEntitlementSource = SiteEntitlement & { codaUsableGroups?: string[] | null };
+
 export type SiteEntitlementProvider = IdentityProvider & {
-  entitlement?(credentials: IdentityCredentials): Promise<SiteEntitlement>;
-  entitlementWithProfile?(credentials: IdentityCredentials): Promise<{ profile: IdentityProfile; entitlement: SiteEntitlement }>;
+  entitlement?(credentials: IdentityCredentials): Promise<SiteEntitlementSource>;
+  entitlementWithProfile?(credentials: IdentityCredentials): Promise<{ profile: IdentityProfile; entitlement: SiteEntitlementSource }>;
 };
 
 // 内部短期凭据只供服务端按任务调用站点模型 API；完整 key 不得进入页面、响应或日志。
