@@ -156,8 +156,22 @@
   </div>
 </template>
 
+<script lang="ts">
+import { ref, shallowRef } from "vue";
+
+// 自定义卡片工具名决定哪些工具调用合并成居中提醒；各会话共用一份，避免每次打开会话先按默认值分组、读到后再重排行高。
+const customCardTools = shallowRef<ReadonlySet<string>>(new Set(["qqOfficial"]));
+const customCardToolsReady = ref(false);
+// 首次打开：行高测量就绪后再连续这么多帧不变才显示；异步内容迟迟不就位时最多隐藏这么久。
+const revealFrames = 3;
+const revealLimitMs = 600;
+// 显示后行高这么久不再变化才开启顶起等动效，此前的变化直接贴底，不播放位移；最多等这么久。
+const motionQuietMs = 500;
+const motionLimitMs = 3000;
+</script>
+
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
@@ -266,14 +280,18 @@ type VisibleMessageBlock =
 
 const centeredNoticeCollapseLimit = 3;
 const expandedNoticeGroups = reactive(new Set<string>());
-const customCardTools = shallowRef<ReadonlySet<string>>(new Set(["qqOfficial"]));
 
 onMounted(() => {
   if (scope.kind !== "bot" || isMobile) return;
   void import("@coda/tools-scaffold/client")
     .then(({ getCustomRendererToolNames }) => getCustomRendererToolNames())
-    .then(names => { customCardTools.value = new Set(["qqOfficial", ...names]); })
-    .catch(() => {});
+    .then(names => {
+      const next = new Set(["qqOfficial", ...names]);
+      const current = customCardTools.value;
+      if (next.size !== current.size || [...next].some(name => !current.has(name))) customCardTools.value = next;
+    })
+    .catch(() => {})
+    .finally(() => { customCardToolsReady.value = true; });
 });
 
 function parseMessageToolDetails(tool: AgentToolCall) {
@@ -622,6 +640,16 @@ function measureMessage(element: Element | ComponentPublicInstance | null) {
   adaptBubble(element);
 }
 
+// 可见区内仍在读取的工作区媒体或尚未加载完的图片（还不知道尺寸，读完会改变行高）。
+function mediaPending(element: HTMLElement) {
+  const { top, bottom } = element.getBoundingClientRect();
+  return [...element.querySelectorAll<HTMLElement>(".messageRow .workspaceMedia [aria-busy='true'], .messageRow img")].some(item => {
+    if (item instanceof HTMLImageElement && item.complete) return false;
+    const rect = item.getBoundingClientRect();
+    return rect.bottom > top && rect.top < bottom;
+  });
+}
+
 watch([() => props.active, messageList], async ([active, element], _previous, onCleanup) => {
   let cancelled = false;
   onCleanup(() => { cancelled = true; });
@@ -645,36 +673,76 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
   syncScroll();
   await nextTick();
   if (cancelled || !props.active || messageList.value !== element) return;
+  let revealStart = 0;
+  let layoutSignature = "";
+  let stableFrames = 0;
+  let quietStart = 0;
+  let quietSize = -1;
+  let quietSince = 0;
+  // 显示后等行高静止再开动效：期间的增高由贴底逻辑直接校正，不播放顶起位移；主人往上滚时也不干预滚动位置。
+  const awaitQuiet = () => {
+    motionFrame = 0;
+    if (cancelled || !props.active || messageList.value !== element) return;
+    const now = performance.now();
+    const size = messageVirtualizer.value.getTotalSize();
+    quietStart ||= now;
+    if (size !== quietSize) {
+      quietSize = size;
+      quietSince = now;
+    }
+    if (now - quietSince < motionQuietMs && now - quietStart < motionLimitMs) {
+      motionFrame = requestAnimationFrame(awaitQuiet);
+      return;
+    }
+    motionReady = true;
+  };
   const position = async () => {
     motionFrame = 0;
     if (cancelled || !props.active || messageList.value !== element) return;
     const instance = messageVirtualizer.value;
-    if (!messageListInitialized.value) {
-      for (const row of element.querySelectorAll<HTMLDivElement>(".messageRow")) {
-        instance.resizeItem(instance.indexFromElement(row), row.offsetHeight);
-      }
+    for (const row of element.querySelectorAll<HTMLDivElement>(".messageRow")) {
+      instance.resizeItem(instance.indexFromElement(row), row.offsetHeight);
     }
     syncScroll();
     await nextTick();
     if (cancelled || !props.active || messageList.value !== element) return;
-    if (!messageListInitialized.value) {
-      const items = instance.getVirtualItems();
-      const measured = items.every(item => {
-        const row = element.querySelector<HTMLDivElement>(`.messageRow[data-index="${item.index}"]`);
-        const height = instance.itemSizeCache.get(item.key);
-        return row && height !== undefined && Math.abs(row.offsetHeight - height) < 1;
-      });
-      const atLastRow = !displayedMessages.value.length || items.at(-1)?.index === displayedMessages.value.length - 1;
-      if (!element.clientHeight || !atLastRow || !measured || !instance.isAtEnd(1)) {
-        motionFrame = requestAnimationFrame(() => { void position(); });
-        return;
-      }
-      messageListInitialized.value = true;
-      instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+    const items = instance.getVirtualItems();
+    const measured = items.every(item => {
+      const row = element.querySelector<HTMLDivElement>(`.messageRow[data-index="${item.index}"]`);
+      const height = instance.itemSizeCache.get(item.key);
+      return row && height !== undefined && Math.abs(row.offsetHeight - height) < 1;
+    });
+    const atLastRow = !displayedMessages.value.length || items.at(-1)?.index === displayedMessages.value.length - 1;
+    if (!element.clientHeight || !atLastRow || !measured || !instance.isAtEnd(1)) {
+      motionFrame = requestAnimationFrame(() => { void position(); });
+      return;
     }
-    motionReady = true;
+    // 图片读取、自定义卡片列表等异步内容会在测量后继续改变行高：等行高连续几帧不变且可见区的媒体读完再显示，超时也显示。
+    const now = performance.now();
+    revealStart ||= now;
+    const signature = `${instance.getTotalSize()}|${items.map(item => instance.itemSizeCache.get(item.key)).join(",")}`;
+    stableFrames = signature === layoutSignature ? stableFrames + 1 : 0;
+    layoutSignature = signature;
+    const settled = stableFrames >= revealFrames && (scope.kind !== "bot" || isMobile || customCardToolsReady.value) && !mediaPending(element);
+    if (!settled && now - revealStart < revealLimitMs) {
+      motionFrame = requestAnimationFrame(() => { void position(); });
+      return;
+    }
+    messageListInitialized.value = true;
+    instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+    motionFrame = requestAnimationFrame(awaitQuiet);
   };
-  motionFrame = requestAnimationFrame(() => { void position(); });
+  motionFrame = requestAnimationFrame(() => {
+    motionFrame = 0;
+    if (messageListInitialized.value) {
+      // 切回已打开过的会话：行高已缓存，校正一次位置即可开启动效。
+      if (cancelled || !props.active || messageList.value !== element) return;
+      syncScroll();
+      motionReady = true;
+      return;
+    }
+    void position();
+  });
 }, { immediate: true, flush: "post" });
 const welcomeSuggestions = [
   { label: "搭建创作工作台", description: "把创意串成清晰的节点流程", icon: IconVector, prompt: "帮我搭建一个创作工作台，先和我确认需要的节点与流程。" },
