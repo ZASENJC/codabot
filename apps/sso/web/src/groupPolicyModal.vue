@@ -500,10 +500,12 @@ const subtitleText = computed(() => {
   }
   if (typeof props.groupItem?.ratio === "number") parts.push(`×${props.groupItem.ratio}`);
   else if (props.groupItem?.subscriptionOnly) parts.push("订阅分组");
-  if (props.groupItem?.siteCeiling === "allowed") parts.push("站点上限内");
-  else if (props.groupItem?.siteCeiling === "blocked") parts.push("不在站点开放名单");
-  else if (props.groupItem?.siteCeiling === "observed") {
-    parts.push(`站点上限内（来自用户实时权益，观察于 ${formatDateTime(props.groupItem.siteCeilingObservedAt)}）`);
+  const ceilingText = props.groupItem?.siteCeiling === "allowed" ? "站点上限内"
+    : props.groupItem?.siteCeiling === "blocked" ? "不在站点开放名单"
+      : "";
+  if (ceilingText) {
+    const observedAt = props.groupItem?.siteCeilingObservedAt;
+    parts.push(observedAt ? `${ceilingText}（来自用户实时权益，观察于 ${formatDateTime(observedAt)}）` : ceilingText);
   }
   const rev = props.groupItem?.policy.revision ?? "0";
   if (rev !== "0") parts.push(`策略 v${rev}`);

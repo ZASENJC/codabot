@@ -208,8 +208,8 @@ export type SsoAdminGroupPolicyRow = {
   ratio: number | null;
   discountBps?: number;
   subscriptionOnly?: boolean;
-  // observed：站点公开 /api/pricing 不可用，按用户实时权益中观察到的分组回退展示（仅展示，不作授权依据）。
-  siteCeiling?: "allowed" | "blocked" | "unrestricted" | "observed" | "unknown";
+  siteCeiling?: "allowed" | "blocked" | "unrestricted" | "unknown";
+  // 非空表示站点公开 /api/pricing 不可用，站点上限取自用户实时权益里站点返回的 coda_usable_groups 及其观察时间（仅展示，不作授权依据）。
   siteCeilingObservedAt?: string | null;
   sourceChannelId?: string | null;
   channelName?: string | null;

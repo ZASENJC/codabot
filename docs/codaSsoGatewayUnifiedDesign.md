@@ -723,6 +723,21 @@ GRANT SELECT ("tenant", "groupId", "modelId", "declaredEndpoints", "lastSeenAt")
 
 写入方式与 `siteGroups.record` 相同：从实时权益与 `/models/endpoints` 汇总，同进程每小时最多刷新一次，后台写入，失败只记日志。只存分组、模型与端点，不存用户信息。
 
+站点上限观察记录（`m044SiteUsableGroups`）：
+
+```sql
+CREATE TABLE IF NOT EXISTS "siteUsableGroups" (
+  "tenant" TEXT PRIMARY KEY CHECK ("tenant" IN ('siteA', 'siteB')),
+  "codaUsableGroups" TEXT[] CHECK ("codaUsableGroups" IS NULL OR cardinality("codaUsableGroups") <= 1024),
+  "observedAt" TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+GRANT SELECT ("tenant", "codaUsableGroups", "observedAt"),
+      INSERT ("tenant", "codaUsableGroups", "observedAt"),
+      UPDATE ("codaUsableGroups", "observedAt") ON "siteUsableGroups" TO "codaGateway";
+```
+
+`@coda/identity` 的站点提供方在实时权益里带出登录态读到的 `coda_usable_groups`（`/api/pricing` 优先，缺失回退 `/api/user/self/groups`；NULL 表示站点未配置上限，本次未读到定价则不带），`@coda/sso-data` 的 `siteEntitlementView` 先剥离该字段再合成对外权益，由 `siteGroups.record` 按租户写入：内容变化立即写，否则同进程每小时最多刷新一次，超过 1024 个分组不写。站点上限是站点全局配置，不随用户变化；记录只供后台展示（§10.1），不作授权或计费输入。
+
 ### 9.4 站点模型能力声明
 
 ```sql
@@ -763,7 +778,7 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 - **上游与分组**（新）：顶部切换 `Coda 渠道` / `AITREEZ` / `PeachCode`
   - Coda 渠道：沿用「渠道」「分组」两张表，分组表增加「端点」「首选」两列与策略抽屉
   - 站点：一张分组表，列为：分组、倍率（只读）、站点上限（是否在 `coda_usable_groups` 内，只读）、可见、端点、首选、模型数、最近出现、策略版本
-  - 站点上限优先取站点匿名公开 `/api/pricing`（进程内缓存 30 秒）。站点把定价页设为需要登录（如 siteB 返回 401）等读取失败时，改用 `siteGroups` 观察记录：出现过的分组标「允许」并注明「来自用户实时权益，观察于 `lastSeenAt`」，从未观察到的仍为「未知」。网关与 SSO 只把站点原始权益里的分组写入 `siteGroups`，而站点配置 `coda_usable_groups` 时原始权益只含其内分组，所以观察到即在上限内；但「站点未开放」无法从观察推出，倍率列也没有回退来源，显示「-」。观察记录每进程每小时最多刷新一次，站点之后收回的分组仍会按旧观察时间显示。回退只用于后台展示，不作授权或计费输入，不涉及数据库迁移
+  - 站点上限优先取站点匿名公开 `/api/pricing`（进程内缓存 30 秒）。站点把定价页设为需要登录（如 siteB 返回 401）等读取失败时，改用 §9.3 的 `siteUsableGroups` 观察记录：在记录的 `coda_usable_groups` 内标「允许」，不在其内标「站点未开放」，记录为 NULL（站点未配置上限）标「未限制」，并注明「来自用户实时权益，观察于 `observedAt`」；从未观察到时仍为「未知」。倍率列没有回退来源，显示「-」。不用 `siteGroups` 推断上限：它记的是权益里出现过的分组，可能含上限之外的分组（例如模型的上限内分组都是订阅分组时，主分组会回退到上限外分组），生产 siteB 也确有 6 个这样的分组。回退只用于后台展示，不作授权或计费输入
 - **模型价格**：保持，仅服务 coda
 - **模型能力**：新增站点 Tab，编辑 `siteModelDeclarations`
 

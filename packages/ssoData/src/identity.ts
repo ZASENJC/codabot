@@ -9,6 +9,7 @@ import type {
   IdentityProfile,
   IdentitySession,
   SiteEntitlement,
+  SiteEntitlementSource,
   SiteGroupHeaderName,
   SiteModelMetadata,
   SiteModelPricing,
@@ -505,9 +506,11 @@ export function createSessionAccess({
     return siteEntitlementView(entry, raw, bundle).entitlement;
   }
 
-  // 站点权益对外视图：先后台记录分组与模型观察目录，再结合站点模型声明与两级分组策略合成。
-  function siteEntitlementView(entry: SsoSites["sites"][number], raw: SiteEntitlement, bundle: SiteRoutingBundle) {
-    siteGroups.record(entry.id, raw);
+  // 站点权益对外视图：先后台记录分组、模型与站点上限观察目录，再结合站点模型声明与两级分组策略合成。
+  // 站点上限只进观察记录，在此剥离，不进入对外权益。
+  function siteEntitlementView(entry: SsoSites["sites"][number], source: SiteEntitlementSource, bundle: SiteRoutingBundle) {
+    const { codaUsableGroups, ...raw } = source;
+    siteGroups.record(entry.id, raw, codaUsableGroups);
     const declarationState = resolveSiteDeclarationState(entry, bundle);
     const shaped = shapeSiteEntitlement(raw, declarationState);
     const applied = applyGroupPolicies(shaped, normalizeSiteRouteEntries(shaped, entry.id), bundle.groupPolicies, {
@@ -547,7 +550,7 @@ export function createSessionAccess({
     if (stored.userId !== claims.sub || resolveTenantByIssuer(stored.profile.issuer) !== claims.tenant) {
       throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
     }
-    let live: { profile: IdentityProfile; entitlement: SiteEntitlement };
+    let live: { profile: IdentityProfile; entitlement: SiteEntitlementSource };
     let bundle: SiteRoutingBundle;
     try {
       [live, bundle] = await Promise.all([

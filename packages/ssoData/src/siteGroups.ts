@@ -10,6 +10,8 @@ const recordIntervalMs = 60 * 60 * 1000;
 const maxRecordedKeys = 4096;
 const maxRecordedModelKeys = 32768;
 const maxBatchModels = 4096;
+// 与迁移 m044 的 CHECK 一致；超出时不记录，后台按「未知」显示，不截断成错误的上限。
+const maxUsableGroups = 1024;
 
 export type ObservedSiteGroupModel = {
   groupId: string;
@@ -91,6 +93,7 @@ export function hideSiteGroups(entitlement: SiteEntitlement, hidden: ReadonlySet
 export function createSiteGroups(database: SsoDatabase) {
   const recorded = new Map<string, number>();
   const recordedModels = new Map<string, { at: number; sig: string }>();
+  const recordedCeilings = new Map<TenantId, { at: number; sig: string }>();
 
   // 每次读取权益都实时查库，隐藏设置保存后下一请求即生效；查询失败按服务故障处理，不放行被隐藏的分组。
   async function hiddenGroups(tenant: TenantId): Promise<Set<string>> {
@@ -101,8 +104,10 @@ export function createSiteGroups(database: SsoDatabase) {
     return new Set(rows.map(row => row.groupId));
   }
 
-  // 后台的分组与分组×模型观察目录：只写新出现、端点声明变化或超过刷新间隔的记录。后台异步写入，失败只记日志，不影响本次权益。
-  function record(tenant: TenantId, raw: SiteEntitlement) {
+  // 后台的分组、分组×模型与站点上限观察目录：只写新出现、内容变化或超过刷新间隔的记录。后台异步写入，失败只记日志，不影响本次权益。
+  // siteGroups 记的是权益里出现过的分组，可能含站点上限之外的分组（如订阅分组回退出的主分组），不能当作站点上限；
+  // 站点上限只记站点登录态返回的 coda_usable_groups（undefined 为本次未读到，不写）。
+  function record(tenant: TenantId, raw: SiteEntitlement, codaUsableGroups?: string[] | null) {
     if (!siteGroupVisibilityTenants.includes(tenant)) return;
     const now = Date.now();
     const pending = collectSiteGroups(raw).filter(groupId => {
@@ -165,6 +170,28 @@ export function createSiteGroups(database: SsoDatabase) {
         console.warn("站点分组模型观察目录写入失败", { tenant, count: pendingModels.length, message: error instanceof Error ? error.message : String(error) });
       });
     }
+
+    if (codaUsableGroups === undefined) return;
+    const groups = codaUsableGroups === null ? null : [...new Set(codaUsableGroups)].sort();
+    if (groups && groups.length > maxUsableGroups) return;
+    const sig = JSON.stringify(groups);
+    const knownCeiling = recordedCeilings.get(tenant);
+    if (knownCeiling && knownCeiling.sig === sig && now - knownCeiling.at < recordIntervalMs) return;
+    recordedCeilings.set(tenant, { at: now, sig });
+    void database.sql`
+      INSERT INTO "siteUsableGroups" ("tenant", "codaUsableGroups", "observedAt")
+      VALUES (
+        ${tenant},
+        CASE WHEN ${groups === null} THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(${groups ?? []}::jsonb)) END,
+        now()
+      )
+      ON CONFLICT ("tenant") DO UPDATE SET
+        "codaUsableGroups" = EXCLUDED."codaUsableGroups",
+        "observedAt" = EXCLUDED."observedAt"
+    `.catch(error => {
+      if (recordedCeilings.get(tenant)?.at === now) recordedCeilings.delete(tenant);
+      console.warn("站点上限观察记录写入失败", { tenant, message: error instanceof Error ? error.message : String(error) });
+    });
   }
 
   return { hiddenGroups, record };

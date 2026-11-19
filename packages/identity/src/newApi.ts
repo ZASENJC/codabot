@@ -4,7 +4,7 @@ import { z } from "zod";
 import { BillingExprUnsupportedError, billingExprUsesFixed, billingExprUsesTaskUsage, buildRatioBillingExpr, resolveFixedPrice, resolveTaskUsagePricing, resolveTokenPricing } from "./billingExpr";
 import { deriveSupportedProtocols, parseSupportedEndpoints } from "./endpoints";
 import { createPartnerClient, isPartnerSession, partnerApiPrefix, partnerErrorCode, reportPartnerSignatureFailure, type PartnerSigner } from "./partnerSignature";
-import type { EndpointType, IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlement, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
+import type { EndpointType, IdentityCredentials, IdentityLoginResult, IdentityProfile, IdentityPublicCaptcha, RelayToken, RelayTokenInput, SiteCatalogCategoryGroup, SiteEntitlementSource, SiteModelCatalog, SiteModelMetadata, SiteModelPricing, SiteModelProvider } from "./types";
 
 const userSchema = z.object({ id: z.number().int().positive(), username: z.string().min(1).max(256), display_name: z.string().max(256).optional(), status: z.number().int().optional() });
 const selfSchema = z.object({ id: z.number().int().positive(), status: z.number().int().optional(), group: z.string().max(256).optional(), quota: z.number().int().optional() });
@@ -665,6 +665,8 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     modelIds: string[];
     modelMetadata?: Record<string, SiteModelMetadata>;
     catalog?: Pick<SiteModelCatalog, "groups" | "categories" | "categoryGroups" | "unresolvedModels">;
+    // 仅站点租户实时权益路径填写：站点返回的 coda_usable_groups（null 为未配置上限），供后台观察记录。
+    codaUsableGroups?: string[] | null;
   }> {
     const strictCatalogMode = options?.strictCatalogMode === true;
     const fullCatalogMode = options?.fullCatalog === true;
@@ -1088,6 +1090,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       return {
         modelIds: filteredModelIds,
         ...(Object.keys(result).length ? { modelMetadata: result } : {}),
+        codaUsableGroups: codaGroups ? [...new Set(codaGroups)] : null,
       };
     } catch { return { modelIds: strictCatalogMode || fullCatalogMode ? [] : [...modelIds] }; }
   }
@@ -1105,7 +1108,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
     self: z.infer<typeof selfSchema>,
     models: z.infer<typeof userModelsSchema>,
     sources: Awaited<ReturnType<typeof fetchModelMetadataSources>>,
-  ): Promise<SiteEntitlement> {
+  ): Promise<SiteEntitlementSource> {
     const modelIds = [...new Set(models)];
     const group = self.group || "default";
     const resolved = await resolveModelMetadata(sources, self.group, modelIds);
@@ -1114,10 +1117,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
       plan: { code: group, name: group },
       modelIds: resolved.modelIds,
       ...(resolved.modelMetadata ? { modelMetadata: resolved.modelMetadata } : {}),
+      ...(resolved.codaUsableGroups !== undefined ? { codaUsableGroups: resolved.codaUsableGroups } : {}),
       quota: self.quota === undefined ? null : { unit: "积分", remaining: formatQuotaFromNewApi(self.quota), resetAt: null },
       manageUrl: `${issuer}/console`,
       rechargeUrl: `${issuer}/console/topup`,
-    } satisfies SiteEntitlement;
+    } satisfies SiteEntitlementSource;
   }
 
   // 先按 HTTP 状态判定：真实 404 或 2xx 且明确 record not found 才算已撤销；
