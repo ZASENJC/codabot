@@ -1041,6 +1041,9 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         white-space: nowrap;
 
         .voiceFeedback { flex-shrink: 0; min-height: 0; }
+        // 还没有识别文字时提示可收窄：声纹保持完整，放不下的提示以省略号结尾。
+        &:not(.hasTranscript) .voiceFeedback { flex-shrink: 1; min-width: 0; }
+        .voiceHint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
         &.hasTranscript .voiceHint { display: none; }
         .voiceTranscript {
           display: flex;
