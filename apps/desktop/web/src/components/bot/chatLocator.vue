@@ -21,9 +21,9 @@
         <button
           type="button"
           class="locatorTick"
-          :class="{ active: item.id === activeId, hovered: index === hoverIndex, near: hoverIndex >= 0 && Math.abs(index - hoverIndex) === 1 }"
+          :class="{ active: item.id === activeId, hovered: index === hoverIndex }"
           :data-id="item.id"
-          :style="{ '--pulse': `var(--pulse${index % 8}, 0)` }"
+          :style="{ '--pulse': `var(--pulse${index % 8}, 0)`, '--hump': humpOf(index) }"
           :tabindex="item.id === rovingId ? 0 : -1"
           :aria-label="`跳到第 ${index + 1} 条消息：${item.text.slice(0, 40)}`"
           :aria-current="item.id === activeId ? 'location' : undefined"
@@ -77,8 +77,11 @@ const expanded = computed(() => pointerInside.value || keyboardInside.value);
 // 只有一个刻度可 Tab 进入，其余用方向键移动。
 const rovingId = computed(() => items.some(item => item.id === focusId.value) ? focusId.value : activeId ?? items[0]?.id);
 const card = reactive({ id: "", text: "", reply: "", y: 0, visible: false, gliding: false });
-// 正在预览的刻度序号：它伸到最长，上下相邻的稍长一点；没有预览时为 -1。
+// 正在预览的刻度序号；没有预览时为 -1。
 const hoverIndex = computed(() => card.visible ? items.findIndex(item => item.id === card.id) : -1);
+// 悬停驼峰：正在预览的刻度伸到最长（1），上下各 3 条按距离逐渐变短，再往外与平时一样（0）。
+const humpRadius = 4;
+const humpOf = (index: number) => hoverIndex.value < 0 ? 0 : Math.max(0, 1 - Math.abs(index - hoverIndex.value) / humpRadius) ** 1.3;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let collapseTimer = 0;
 let cardToken = 0;
@@ -362,20 +365,19 @@ onBeforeUnmount(() => {
     background: transparent;
     cursor: pointer;
 
-    // 刻度按最长 40px 画，平时缩到 10px；只动 transform，自右端伸缩。
+    // 刻度按最长 40px 画，平时一律缩到 10px，当前项只靠颜色区分（--uiTickIdle / --uiTickActive）；悬停时按驼峰（--hump，0–1）伸长。只动 transform，自右端伸缩。
     i {
       width: 40px;
       height: 2px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiTextTertiary);
-      transform: scaleX(0.25);
+      background: var(--uiTickIdle);
+      transform: scaleX(calc(0.25 + 0.75 * var(--hump, 0)));
       transform-origin: right center;
       transition: transform var(--uiDurationBase) var(--uiEaseOutExpo), background-color var(--uiDurationFast) var(--uiEaseStandard);
     }
 
-    &.active i { transform: scaleX(0.4); background: var(--uiTextPrimary); }
-    &.near i { transform: scaleX(0.5); background: var(--uiTextSecondary); }
-    &.hovered i { transform: scaleX(1); background: var(--uiTextPrimary); }
+    &.active i { background: var(--uiTickActive); }
+    &.hovered i { background: var(--uiTextPrimary); }
     &:focus { outline: none; }
     &:focus-visible { background: var(--uiBrandTintStrong); }
   }
@@ -386,14 +388,11 @@ onBeforeUnmount(() => {
     &.pulsing .locatorTick {
       i {
         transform: scaleX(calc(0.25 + var(--pulse, 0) * 0.6));
-        background: color-mix(in srgb, var(--uiTextPrimary) calc(var(--pulseGlow, 0) * 100%), var(--uiTextTertiary));
+        background: color-mix(in srgb, var(--uiTextPrimary) calc(var(--pulseGlow, 0) * 100%), var(--uiTickIdle));
         transition: transform var(--uiDurationInstant) linear, background-color var(--uiDurationInstant) linear;
       }
 
-      &.active i {
-        transform: scaleX(calc(0.4 + var(--pulse, 0) * 0.6));
-        background: var(--uiTextPrimary);
-      }
+      &.active i { background: var(--uiTickActive); }
     }
   }
 

@@ -56,30 +56,32 @@ D1–D20 全部定稿：品牌固定为 `#FF3D24` 体系，取消用户自定义
 
 | Token | 浅色 | 深色 | 用途 |
 |---|---|---|---|
-| `--uiBgCanvas` | `#F7F7F8` | `#0D0D0F` | 应用底色、画布底色 |
-| `--uiBgSurface` | `#FFFFFF` | `#161618` | 停靠面板、侧栏 |
-| `--uiBgNode` | `#FFFFFF` | `#1E1E21` | 节点卡片、卡片。浅色对 canvas 1.071，靠阴影分层；深色对 canvas 1.168，直接用更亮的面 |
-| `--uiBgElevated` | `#FFFFFF` | `#1E1E21` | 菜单、下拉、弹出层、对话框 |
+| `--uiBgCanvas` | `#F7F7F8` | `#181818` | 应用底色、画布底色 |
+| `--uiBgSurface` | `#FFFFFF` | `#1F1F21` | 停靠面板、侧栏 |
+| `--uiBgNode` | `#FFFFFF` | `#27272A` | 节点卡片、卡片。浅色对 canvas 1.071，靠阴影分层；深色对 canvas 1.19，直接用更亮的面 |
+| `--uiBgElevated` | `#FFFFFF` | `#27272A` | 菜单、下拉、弹出层、对话框 |
 | `--uiBgFixedWhite` | `#FFFFFF` | `#FFFFFF` | 不随主题变化的白底：付款码与二维码卡片（深色主题也要能扫）、品牌标志的圆形底板 |
-| `--uiFillSubtle` | `rgba(24,24,27,0.035)` → 白底 `#F7F7F7` | `rgba(255,255,255,0.05)` → elevated 上 `#29292C` | ghost 悬停、选中的菜单项、列表选中 |
-| `--uiFillDefault` | `rgba(24,24,27,0.06)` → `#F1F1F1` | `rgba(255,255,255,0.08)` → `#303033` | 次要按钮、输入框底板、菜单项悬停 |
-| `--uiFillStrong` | `rgba(24,24,27,0.09)` → `#EAEAEA` | `rgba(255,255,255,0.12)` → `#39393C` | 次要按钮悬停、当前工具、输入框悬停 |
+| `--uiFillSubtle` | `rgba(24,24,27,0.035)` → 白底 `#F7F7F7` | `rgba(255,255,255,0.05)` → elevated 上 `#323235` | ghost 悬停、选中的菜单项、列表选中 |
+| `--uiFillDefault` | `rgba(24,24,27,0.06)` → `#F1F1F1` | `rgba(255,255,255,0.08)` → `#38383B` | 次要按钮、输入框底板、菜单项悬停 |
+| `--uiFillStrong` | `rgba(24,24,27,0.09)` → `#EAEAEA` | `rgba(255,255,255,0.12)` → `#414144` | 次要按钮悬停、当前工具、输入框悬停 |
 
-三档填充对白底分别是 1.071 / 1.129 / 1.203（浅），对 bgElevated 是 1.146 / 1.264 / 1.445（深）。`fillStrong` 上只放 textPrimary、textSecondary 和图标，不放 textTertiary。
+三档填充对白底分别是 1.071 / 1.129 / 1.203（浅），对 bgElevated 是 1.17 / 1.27 / 1.46（深）。`fillStrong` 上只放 textPrimary、textSecondary 和图标，不放 textTertiary。
 
 ### 2.2 中性色：文字与线
 
 | Token | 浅色 | 对 canvas / surface / 悬停底 `#F1F1F1` | 深色 | 对 canvas / surface / elevated |
 |---|---|---|---|---|
-| `--uiTextPrimary` | `#18181B` | 16.55 / 17.72 / — | `#F4F4F5` | 17.66 / 16.44 / 15.13 |
-| `--uiTextSecondary` | `#52525B` | 7.22 / 7.73 / 6.84 | `#B4B4BC` | 9.43 / 8.77 / 8.07 |
-| `--uiTextTertiary` | `#6B6B74` | 4.93 / 5.28 / 4.67 | `#9A9AA3` | 6.96 / 6.48 / 5.96 |
-| `--uiTextDisabled` | `#A1A1AA` | 2.39 / 2.56 / — | `#5C5C64` | 2.93 / 2.73 / 2.51 |
-| `--uiBorderControl` | `#85858E` | 3.42 / 3.66 / — | `#6E6E77` | 3.85 / 3.58 / 3.29 |
-| `--uiBorderDefault` | `#E0E0E4` | 1.23 / 1.32 / — | `#2E2E33` | 1.44 / 1.34 / 1.23 |
-| `--uiBorderSubtle` | `#ECECEF` | 装饰 | `#222225` | 装饰 |
+| `--uiTextPrimary` | `#18181B` | 16.55 / 17.72 / — | `#F4F4F5` | 16.15 / 14.97 / 13.55 |
+| `--uiTextSecondary` | `#52525B` | 7.22 / 7.73 / 6.84 | `#B4B4BC` | 8.62 / 7.99 / 7.23 |
+| `--uiTextTertiary` | `#6B6B74` | 4.93 / 5.28 / 4.67 | `#A3A3AC` | 7.10 / 6.58 / 5.95 |
+| `--uiTextDisabled` | `#A1A1AA` | 2.39 / 2.56 / — | `#5C5C64` | 2.68 / 2.48 / 2.25 |
+| `--uiBorderControl` | `#85858E` | 3.42 / 3.66 / — | `#73737C` | 3.78 / 3.50 / 3.17 |
+| `--uiBorderDefault` | `#E0E0E4` | 1.23 / 1.32 / — | `#38383D` | 1.52 / 1.41 / 1.28 |
+| `--uiBorderSubtle` | `#ECECEF` | 装饰 | `#2C2C30` | 装饰 |
+| `--uiTickIdle` | `#B8B8B8` | 1.85 / — / — | `#464646` | 1.88 / — / — |
+| `--uiTickActive` | `#545454` | 7.07 / — / — | `#A3A3A3` | 7.04 / — / — |
 
-文字目标 ≥ 4.5，表达状态的图形目标 ≥ 3。深色 textTertiary 在菜单悬停底上为 4.71。`borderStrong` 已废弃：输入框不描边，悬停也不换边框。
+文字目标 ≥ 4.5，表达状态的图形目标 ≥ 3。深色 textTertiary 在菜单悬停底上为 4.67。`--uiTickIdle` / `--uiTickActive` 只用于 Coda 对话定位条的刻度：未选中刻度贴近底色不抢视线，当前项中灰，悬停项用 textPrimary（D41）。`borderStrong` 已废弃：输入框不描边，悬停也不换边框。
 
 ### 2.3 品牌色 `#FF3D24`（D1）
 
@@ -251,7 +253,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | `--uiScrim` | `rgba(15,15,18,0.36)` | `rgba(0,0,0,0.56)` | 对话框背后，不加模糊 |
 | `--uiScrimStrong` | `rgba(10,10,12,0.72)` | `rgba(0,0,0,0.82)` | Coda 原生图片灯箱预览背景，独立遮罩层叠加 `backdrop-filter: blur(12px)`（减弱透明度偏好时取消） |
 
-所有浮层不加 1px 描边。深色下菜单与节点同为 `#1E1E21`，菜单叠在节点上时只靠 e2 阴影分开（D19）。
+所有浮层不加 1px 描边。深色下菜单与节点同为 `#27272A`，菜单叠在节点上时只靠 e2 阴影分开（D19）。
 
 ## 8. 层级 z-index
 
@@ -653,6 +655,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | D38 | 固定白纸 | 小票是实物纸张，深色主题下也保持白纸黑字；用全局类 `.uiPaperSurface` 在纸上重设浅色语义 token，而不是让组件写死颜色（§2.5） |
 | D39 | 界面音效 | 只用于有实物隐喻的一次性动作（小票走纸、撕纸），由 Web Audio 现场合成、不带音频文件，跟随系统音量，暂无开关；不给普通点击、悬停加音效 |
 | D40 | 字符潮汐调参滑杆 | 删除「设置 → 通用 → 界面」中的 8 个字符潮汐滑杆与恢复按钮，背景固定使用内置默认参数 |
+| D41 | 深色底色与定位条刻度 | 深色 canvas 由近黑 `#0D0D0F` 改为深灰 `#181818`，surface、node、elevated 与分割线同步上调一档；textTertiary 调到 `#A3A3AC`、borderControl 调到 `#73737C` 守住 4.5 / 3 的下限。定位条刻度新增 `--uiTickIdle`、`--uiTickActive` |
 
 ## 17. 实施现状
 
