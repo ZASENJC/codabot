@@ -59,13 +59,14 @@
       :inert="usagePrinting"
       :active="showCreate ? undefined : current"
       :creating="creating"
+      :menuOpen="menuOpen"
       @select="select"
       @create="creating = true"
       @menu="openMenu" />
     <dailyUsage v-if="directory" ref="dailyUsageRef" v-model:printing="usagePrinting" />
     <workspacePicker v-if="hostCapabilities.agentTools" ref="workspacePickerRef" hideTrigger />
     <userMenu coda />
-    <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand">
+    <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand" @visibleChange="menuOpen = $event">
       <template #dropdown>
         <el-dropdown-menu v-if="menuBot" :aria-label="menuBot.name">
           <el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item>
@@ -255,6 +256,7 @@ async function selectCreated(bot: BotSummary) {
 const menu = ref<InstanceType<typeof ElDropdown>>();
 const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuTarget = shallowRef<DockMenuTarget>();
+const menuOpen = ref(false);
 const menuBot = computed(() => menuTarget.value?.kind === "bot" ? findBot(menuTarget.value.file) : undefined);
 const menuFolder = computed(() => menuBot.value && folderOf(menuBot.value.file));
 const otherFolders = computed(() => folders.value.filter(folder => folder !== menuFolder.value));
