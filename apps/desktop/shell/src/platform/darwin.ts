@@ -46,3 +46,9 @@ export function handleDarwinTitlebarDoubleClick(mainWindow: BrowserWindow, resou
     lib.symbols.performMacTitlebarDoubleClick(ptr);
   }
 }
+
+// 系统混音抓取（macOS 14.2+ Process Tap）：辅助程序先输出采样率头，再输出单声道 float32。
+export function darwinMusicCapture(resourcesFolder: string) {
+  const command = resolve(resourcesFolder, "app/systemAudioTap");
+  return existsSync(command) ? { command, args: [] } : undefined;
+}

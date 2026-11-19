@@ -361,3 +361,9 @@ export function handleWin32WindowMessage(mainWindow: BrowserWindow, payload: unk
       return false;
   }
 }
+
+// 系统混音抓取（WASAPI 回环）：辅助程序先输出采样率头，再输出单声道 float32。
+export function win32MusicCapture(resourcesFolder: string) {
+  const command = resolve(resourcesFolder, "app/systemAudioLoopback.exe");
+  return existsSync(command) ? { command, args: [] } : undefined;
+}

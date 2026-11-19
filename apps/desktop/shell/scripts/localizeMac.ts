@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeAtomicSync, writeFileSync } from "@coda/file";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeAtomicSync, writeFileSync } from "@coda/file";
 import { basename, join } from "node:path";
 
 if (process.env.ELECTROBUN_OS === "macos") {
@@ -34,6 +34,7 @@ if (process.env.ELECTROBUN_OS === "macos") {
     ["CFBundleLocalizations", "<array><string>zh-Hans</string><string>en</string></array>"],
     ["NSMicrophoneUsageDescription", "<string>用于语音输入和显示麦克风音量。</string>"],
     ["NSSpeechRecognitionUsageDescription", "<string>用于将语音转换为输入文字。</string>"],
+    ["NSAudioCaptureUsageDescription", "<string>用于让对话定位条随正在播放的音乐律动，只计算节奏，不录音、不上传。</string>"],
   ] as const) {
     const existing = new RegExp(`<key>${key}</key>\\s*(?:<(string|array)>[\\s\\S]*?</\\1>|<(?:true|false)\\s*/>)`);
     if (existing.test(plist)) {
@@ -51,4 +52,23 @@ if (process.env.ELECTROBUN_OS === "macos") {
       `CFBundleName = "Coda Bot";\nCFBundleDisplayName = "Coda Bot";\n`);
   }
   console.log(`已设置 macOS 简体中文本地化：${bundlePath}`);
+
+  // 没有 Developer ID 证书时，主程序只有链接器生成的临时签名，签名标识是文件名 launcher，系统隐私授权弹窗因此显示“launcher”。
+  // 在包外单独给主程序重签临时签名、标识改为 CFBundleIdentifier，再写回包内。不封存整包资源：Electrobun 在 postBuild 之后
+  // 还会写入 version.json，整包封存会被破坏，下载后可能被系统判定为已损坏；单签主程序与原来的链接器签名同样不封存资源。
+  // ACT: 临时签名按代码摘要识别，每个新版本都会重新请求一次授权；配置 Developer ID 证书（macCodesign=1）后由 Electrobun 正式签名，这里跳过。
+  const bundleIdentifier = plist.match(/<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/)?.[1];
+  if (!process.env.ELECTROBUN_WRAPPER_BUNDLE_PATH && process.env.macCodesign !== "1" && bundleIdentifier) {
+    const launcher = join(bundlePath, "Contents/MacOS/launcher");
+    const staging = join(buildDir, ".launcherSigning");
+    writeAtomicSync(staging, readFileSync(launcher), { mode: 0o755 });
+    const signed = Bun.spawnSync(["codesign", "--force", "--sign", "-", "--identifier", bundleIdentifier, staging], { stdout: "inherit", stderr: "inherit" });
+    if (signed.exitCode !== 0) {
+      rmSync(staging, { force: true });
+      throw new Error(`macOS 主程序临时签名失败：${launcher}`);
+    }
+    writeAtomicSync(launcher, readFileSync(staging), { mode: 0o755 });
+    rmSync(staging, { force: true });
+    console.log(`已将 macOS 主程序签名标识设为 ${bundleIdentifier}`);
+  }
 }

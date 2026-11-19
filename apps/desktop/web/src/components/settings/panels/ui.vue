@@ -53,6 +53,19 @@
       </div>
     </div>
 
+    <div v-if="hostCapabilities.musicPulse" class="settingRow">
+      <div class="settingRowText">
+        <span id="musicPulseTitle" class="settingRowTitle">定位条随音乐律动</span>
+        <span class="settingRowDesc">本机正在播放声音时，Coda 对话右侧的定位条跟着节奏跳动。只计算节奏数值，不录音、不上传；macOS 需 14.2 及以上，首次开始时系统会请求「系统音频录制」权限。</span>
+      </div>
+      <div class="settingRowControl">
+        <el-switch
+          :modelValue="uiSettings.musicPulse"
+          aria-labelledby="musicPulseTitle"
+          @change="value => updateUiSettings({ musicPulse: value === true })" />
+      </div>
+    </div>
+
     <div class="sectionFooter">
       <el-button text :icon="IconRestore" @click="updateUiSettings({ ...defaultUiSettings, language: uiSettings.language })">
         恢复界面默认设置
@@ -76,6 +89,7 @@ import {
   updateUiSettings,
 } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
+import { hostCapabilities } from "@/lib/host";
 import languageSelect from "@/components/languageSelect.vue";
 
 const mobileScale = ref(uiSettings.value.mobileScale);

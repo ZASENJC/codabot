@@ -16,6 +16,7 @@ import createMacArchiveVerifier from "./update/macArchive";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
 import createAudioTranscription from "./audioTranscription";
+import createMusicPulse from "./musicPulse";
 import {
   configureMainWindow,
   configureOverlayWindow,
@@ -240,6 +241,7 @@ async function start() {
     });
     app.locals.desktop = {
       audioTranscription: createAudioTranscription(PATHS.RESOURCES_FOLDER),
+      musicPulse: createMusicPulse(PATHS.RESOURCES_FOLDER),
       openUrl,
       activateWindow,
       showItemInFolder: Utils.showItemInFolder,

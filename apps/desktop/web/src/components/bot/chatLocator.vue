@@ -2,7 +2,7 @@
   <nav
     ref="nav"
     class="chatLocator"
-    :class="{ expanded, ready, settled }"
+    :class="{ expanded, ready, settled, pulsing: pulsing && !expanded }"
     :style="{ '--tickPitch': `${tickPitch}px`, '--peekSpan': `${peekCount * tickPitch}px`, bottom: inputGap === undefined ? undefined : `${inputGap}px` }"
     aria-label="对话定位"
     @focusin="onFocusIn"
@@ -23,6 +23,7 @@
           class="locatorTick"
           :class="{ active: item.id === activeId, hovered: index === hoverIndex, near: hoverIndex >= 0 && Math.abs(index - hoverIndex) === 1 }"
           :data-id="item.id"
+          :style="{ '--pulse': `var(--pulse${index % 8}, 0)` }"
           :tabindex="item.id === rovingId ? 0 : -1"
           :aria-label="`跳到第 ${index + 1} 条消息：${item.text.slice(0, 40)}`"
           :aria-current="item.id === activeId ? 'location' : undefined"
@@ -46,6 +47,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from "vue";
+import { hostCapabilities } from "@/lib/host";
+import { uiSettings } from "@/stores/settings";
+import { useMusicPulse } from "./musicPulse";
 
 // text 是主人的消息，作气泡标题；reply 是 Coda 随后的回复摘要，作气泡正文，还没有回复时省略。
 export type LocatorItem = { id: string; text: string; reply?: string };
@@ -81,6 +85,16 @@ let cardToken = 0;
 let resizeObserver: ResizeObserver | undefined;
 let lastHeight = -1;
 const inputGap = ref<number>();
+// 定位条可见（Coda 页切走时高度为 0）且页面在前台时才连接律动流；减弱动效时不连接。
+const shown = ref(false);
+const pageVisible = ref(document.visibilityState === "visible");
+const syncPageVisible = () => { pageVisible.value = document.visibilityState === "visible"; };
+document.addEventListener("visibilitychange", syncPageVisible);
+const motionReduced = ref(reducedMotion.matches);
+const syncMotion = () => { motionReduced.value = reducedMotion.matches; };
+reducedMotion.addEventListener("change", syncMotion);
+// 收起时 8 条刻度按序号轮流对应 8 段频带；展开预览时停住律动，不干扰阅读。
+const { playing: pulsing } = useMusicPulse(nav, () => hostCapabilities.musicPulse && uiSettings.value.musicPulse && shown.value && pageVisible.value && !motionReduced.value);
 // 收起时刻度整体下移的距离（当前项太靠前、滚到顶也进不了底部窗口时）与进入动画的上滑距离；settled 为真时位移带过渡。
 const lift = ref(0);
 const rise = ref(0);
@@ -245,6 +259,7 @@ onMounted(() => {
     const height = track.value?.clientHeight ?? 0;
     const appeared = lastHeight <= 0 && height > 0;
     lastHeight = height;
+    shown.value = height > 0;
     if (appeared) enter();
     else syncWindow(false);
     placeCard();
@@ -255,6 +270,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  document.removeEventListener("visibilitychange", syncPageVisible);
+  reducedMotion.removeEventListener("change", syncMotion);
   clearTimeout(collapseTimer);
   resizeObserver?.disconnect();
 });
@@ -361,6 +378,23 @@ onBeforeUnmount(() => {
     &.hovered i { transform: scaleX(1); background: var(--uiTextPrimary); }
     &:focus { outline: none; }
     &:focus-visible { background: var(--uiBrandTintStrong); }
+  }
+
+  // 音乐律动：刻度按所对应频段的强度（--pulse，0–1）在平时长度上向左伸长，节拍到来时整体提亮一下；
+  // 逐帧数值约 30 帧/秒，用短线性过渡衔接。只在收起时生效，减弱动效时不律动。
+  @media (prefers-reduced-motion: no-preference) {
+    &.pulsing .locatorTick {
+      i {
+        transform: scaleX(calc(0.25 + var(--pulse, 0) * 0.6));
+        background: color-mix(in srgb, var(--uiTextPrimary) calc(var(--pulseGlow, 0) * 100%), var(--uiTextTertiary));
+        transition: transform var(--uiDurationInstant) linear, background-color var(--uiDurationInstant) linear;
+      }
+
+      &.active i {
+        transform: scaleX(calc(0.4 + var(--pulse, 0) * 0.6));
+        background: var(--uiTextPrimary);
+      }
+    }
   }
 
   // 预览气泡：按 §11.3 浮层规格（bgElevated 实色、无描边、圆角 lg 18、阴影 e2、宽 320）；标题一行是主人的消息，正文最多三行是 Coda 的回复。

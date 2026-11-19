@@ -35,7 +35,7 @@ export const settingsStorage = {
   },
 };
 
-export const defaultUiSettings = { theme: "dark", language: "system", fontScale: 100, mobileScale: 100 };
+export const defaultUiSettings = { theme: "dark", language: "system", fontScale: 100, mobileScale: 100, musicPulse: true };
 export const uiSettings = computed(() => {
   const raw = settings.value.ui;
   const ui = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
@@ -44,6 +44,8 @@ export const uiSettings = computed(() => {
     theme: ui.theme === "light" || ui.theme === "dark" || ui.theme === "system" ? ui.theme : isMobile ? "light" : defaultUiSettings.theme,
     fontScale: typeof ui.fontScale === "number" && Number.isFinite(ui.fontScale) ? Math.min(125, Math.max(85, ui.fontScale)) : defaultUiSettings.fontScale,
     mobileScale: typeof ui.mobileScale === "number" && Number.isFinite(ui.mobileScale) ? Math.min(100, Math.max(50, ui.mobileScale)) : defaultUiSettings.mobileScale,
+    // 默认开启，只有主人手动关闭（false）时不律动。
+    musicPulse: ui.musicPulse !== false,
   };
 });
 
