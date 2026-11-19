@@ -54,8 +54,8 @@
         <mentionMenu v-if="scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
         <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
         <skillMenu v-if="scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
-        <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
+        <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
         <el-button v-if="scope.kind !== 'bot'" class="voiceButton" :class="{ voiceActive }" text circle :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" /></el-button>
         <el-button v-if="running && appendReady" class="sendButton stopButton" type="primary" circle :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
