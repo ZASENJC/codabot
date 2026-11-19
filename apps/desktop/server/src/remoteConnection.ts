@@ -577,6 +577,10 @@ export async function createRemoteConnection(directory: string, options: {
           if (Date.now() - lastSuccess > 30_000) online = false;
           return;
         }
+        // 接力地址始终是 SSO 当前配置的中继服务；已保存的旧地址在这里改正。
+        const relayUrl = await desktopAccount.relayOrigin().catch(() => undefined);
+        if (controller.signal.aborted || active !== current) return;
+        if (relayUrl && relayUrl !== current.url) current.url = relayServerUrl(relayUrl);
         let trustedCert = getTrustedLanCertificate(current, creds);
         if (!trustedCert) {
           activeLanUrl = undefined;
@@ -915,7 +919,7 @@ export async function createRemoteConnection(directory: string, options: {
     next();
   });
   async function connectToRelayDevice(deviceId: string, expectedGeneration: number) {
-    const origin = relayServerUrl(desktopAccount.workbenchOrigin());
+    const origin = relayServerUrl(await desktopAccount.relayOrigin());
     options.validateTarget?.(origin);
     const creds = await desktopAccount.currentWorkbenchCredentials();
     const [enabledDevice, listed] = await Promise.all([
@@ -1459,6 +1463,8 @@ function remoteProxy(
           showConnectionError(response, msg, request.path === "/");
           return;
         }
+        const relayUrl = await desktopAccount.relayOrigin().catch(() => undefined);
+        if (relayUrl && relayUrl !== connection.url) connection.url = relayUrl;
         trustedLanCert = getTrustedLanCertificate(connection, creds);
         if (!trustedLanCert) {
           setActiveLanUrl(undefined);

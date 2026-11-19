@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { createApp } from "./app";
-import type { CloudRuntime } from "./utils/cloud";
 import config from "../../../../electrobun.config";
 
 const startTime = Date.now();
@@ -24,7 +23,5 @@ const server = app.listen(port, process.env.CODA_SERVER_HOST || "0.0.0.0", (erro
   console.log(`[轻量端服务启动成功]: http://localhost:${port}`);
   console.log(`[启动耗时]: ${(Date.now() - startTime).toFixed(2)}ms`);
 });
-// 桌面接力长连接（WebSocket）挂在同一监听端口上。
-(app.locals.cloudRuntime as CloudRuntime).relay.attach(server);
 // 反向代理复用上游长连接；Bun 默认 5 秒关闭空闲连接，代理恰好复用时会得到 EOF（POST/PUT 无法重试）。空闲保持须长于代理侧。
 server.keepAliveTimeout = 120_000;

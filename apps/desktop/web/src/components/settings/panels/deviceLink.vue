@@ -489,8 +489,6 @@ type RelayStatus = {
   lanAddresses: string[];
   enabled: boolean;
   connected: boolean;
-  mode: "server" | "worker";
-  workerConnected: boolean;
   deviceId: string;
   deviceName: string;
   error: string;
@@ -511,7 +509,6 @@ const relayStateText = computed(() => {
   if (!value.connected) return value.error ? `未连接接力服务：${value.error}${lanHint}` : `正在连接接力服务…${lanHint}`;
   const latency = value.latencyMs === null ? "" : ` · 往返 ${value.latencyMs} 毫秒`;
   if (!value.enabled) return `已连接，接力未开启（${value.deviceName}）${latency}${lanHint}`;
-  if (value.mode === "worker") return value.workerConnected ? `接力已开启，经 Cloudflare 中继（${value.deviceName}）${latency}${lanHint}` : `接力已开启，正在连接 Cloudflare 中继…${value.error ? ` ${value.error}` : ""}${lanHint}`;
   return `接力已开启（${value.deviceName}）${latency}${lanHint}`;
 });
 let relayTimer: ReturnType<typeof setInterval> | undefined;

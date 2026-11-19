@@ -617,7 +617,7 @@ apps/
   gateway/             独立的 /v1 模型与计费网关
   lite/
     server/            线上 Web 工作台后端（OIDC BFF）
-    relayWorker/       Cloudflare Workers 接力中继
+  relay/               跨端接力中继服务（Cloudflare Worker，只依赖 SSO）
   site/                官网 Worker
 packages/              共享包、插件、脚手架与 Bot 本体（见 docs/readme.md）
 docs/                  开发文档，历史记录在 docs/archive/
