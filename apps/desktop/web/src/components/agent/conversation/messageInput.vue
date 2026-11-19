@@ -37,12 +37,12 @@
       <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
         <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
-        <div v-if="voiceActive" class="voiceOverlay" role="status" aria-live="polite">
+        <div v-if="voiceActive" class="voiceOverlay" :class="{ hasTranscript: !!voiceText }" role="status" aria-live="polite">
           <div class="voiceFeedback">
-            <span class="voiceWave" aria-hidden="true"><span v-for="(level, index) in voiceBars" :key="index" :style="{ height: `${3 + level * 21}px` }" /></span>
-            <span>{{ voiceState === 'starting' ? '正在启动语音识别…' : voiceState === 'listening' ? '开始说话，松开结束' : '正在识别…' }}</span>
+            <span class="voiceWave" aria-hidden="true"><span v-for="(level, index) in voiceWave" :key="index" :style="{ transform: `scaleY(${level})` }" /></span>
+            <span class="voiceHint">{{ voiceState === 'starting' ? '正在启动语音识别…' : voiceState === 'listening' ? '开始说话，松开结束' : '正在识别…' }}</span>
           </div>
-          <div v-if="voiceText" class="voiceTranscript">{{ voiceText }}</div>
+          <div v-if="voiceText" class="voiceTranscript"><span>{{ voiceText }}</span></div>
         </div>
       </div>
       <div class="senderActions">
@@ -74,7 +74,7 @@
 
 <script setup lang="ts">
 import { locale, t, translate } from "@coda/i18n/vue";
-import { computed, inject, ref, shallowRef, watch } from "vue";
+import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { IconArrowUp, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
@@ -183,7 +183,22 @@ const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, vo
     contextMenuVisible.value = false;
   },
 });
-const voiceBars = computed(() => [0.35, 0.65, 0.85, 1, 0.85, 0.65, 0.35].map(weight => voiceLevel.value * weight));
+// 声纹：录音时定时取一次音量推入历史，波形从右向左流动；中间的柱子略高，两端收窄。
+const voiceWaveSize = 24;
+const voiceWaveInterval = 70;
+const voiceHistory = ref<number[]>(Array(voiceWaveSize).fill(0));
+const voiceWave = computed(() => voiceHistory.value.map((level, index) => {
+  const taper = 0.55 + 0.45 * Math.sin(Math.PI * (index + 0.5) / voiceWaveSize);
+  return Math.max(0.12, Math.min(1, level * taper * 1.15));
+}));
+let voiceWaveTimer: ReturnType<typeof setInterval> | undefined;
+watch(voiceActive, active => {
+  clearInterval(voiceWaveTimer);
+  voiceWaveTimer = undefined;
+  voiceHistory.value = Array(voiceWaveSize).fill(0);
+  if (active) voiceWaveTimer = setInterval(() => { voiceHistory.value = [...voiceHistory.value.slice(1), voiceLevel.value]; }, voiceWaveInterval);
+});
+onBeforeUnmount(() => clearInterval(voiceWaveTimer));
 function inputPlaceholder() {
   if (props.placeholder) return props.placeholder;
   if (scope.kind === "bot") return translate(voiceSupported ? "输入消息，长按语音输入…" : "输入消息…");
@@ -737,10 +752,11 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
 
             > span {
               width: 3px;
-              min-height: 3px;
+              height: 22px;
               border-radius: 3px;
               background: currentColor;
-              transition: height 60ms var(--uiEaseStandard);
+              transform-origin: center;
+              transition: transform 70ms linear;
             }
           }
         }
@@ -1010,6 +1026,30 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
 
       &.voiceActive .senderBody {
         background: var(--uiBrandTint);
+      }
+
+      // 语音模式与输入框同高：编辑器保持原高度只隐藏文字，声纹与识别文字单行叠在上面，最新文字靠右可见。
+      &.voiceActive .senderInput { min-height: 0; }
+      .senderInput .voiceOverlay {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace8);
+        overflow: hidden;
+        padding: 0 var(--uiSpace8);
+        border-radius: var(--uiRadiusMd);
+        background: transparent;
+        white-space: nowrap;
+
+        .voiceFeedback { flex-shrink: 0; min-height: 0; }
+        &.hasTranscript .voiceHint { display: none; }
+        .voiceTranscript {
+          display: flex;
+          flex: 1;
+          justify-content: flex-end;
+          min-width: 0;
+          overflow: hidden;
+          > span { flex-shrink: 0; }
+        }
       }
 
       .mobileAddButton {
