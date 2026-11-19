@@ -29,9 +29,14 @@ export function tenantLabelOf(tenant: SsoAdminTenantId | string): string {
   return tenant || "-";
 }
 
+// 接口时间为 UTC ISO 字符串，按浏览器本地时区显示为 YYYY-MM-DD HH:mm:ss。
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "-";
-  return String(iso).replace("T", " ").slice(0, 19);
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 export function formatInt(value: number | null | undefined): string {

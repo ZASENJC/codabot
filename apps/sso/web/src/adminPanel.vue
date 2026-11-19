@@ -1547,7 +1547,7 @@ import modelRegistrationReminder from "./modelRegistrationReminder.vue";
 import capabilityDriftDialog from "./capabilityDriftDialog.vue";
 import groupPolicyModal from "./groupPolicyModal.vue";
 import siteModelsPanel from "./siteModelsPanel.vue";
-import { formatUsageRates } from "./usageFormat";
+import { formatDateTime, formatUsageRates } from "./usageFormat";
 import telemetryPanel from "./telemetryPanel.vue";
 import { formatBpsDiscount, formatBpsPercent } from "./discountFormat";
 import usageTableCell from "./usageTableCell.vue";
@@ -2549,8 +2549,7 @@ function summarizeObject(obj: unknown): string {
 }
 
 function formatDateTimeText(raw: string | null | undefined): string {
-  if (!raw) return "从未";
-  return String(raw).replace("T", " ").slice(0, 19);
+  return raw ? formatDateTime(raw) : "从未";
 }
 
 // 上游基础单价，积分/1M Token（1 积分 = 1 美元），与 AITREEZ 定价页一致（未乘分组倍率）。
@@ -2911,8 +2910,7 @@ function formatCell(row: Record<string, unknown>, key: string): string {
     return val.join(", ") || "-";
   }
   if (key === "createdAt" || key === "updatedAt" || key === "lastSeenAt") {
-    const str = String(val);
-    return str.replace("T", " ").slice(0, 19);
+    return formatDateTime(String(val));
   }
   return String(val);
 }
