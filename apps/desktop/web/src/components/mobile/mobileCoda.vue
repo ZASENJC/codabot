@@ -15,7 +15,7 @@
           <button class="mobileIconButton" type="button" aria-label="新建 Coda" @click="openCreate"><icon-plus :size="26" /></button>
         </div>
       </header>
-      <div class="listScroll" :aria-busy="loading">
+      <div ref="listScroll" class="listScroll" :aria-busy="loading">
         <div v-if="mobileConnection.mode === 'local' && onlineAccountDevices.length" class="syncBanner" role="region" aria-label="同账号在线电脑">
           <icon-device-desktop :size="20" aria-hidden="true" />
           <div class="syncBannerText">
@@ -27,8 +27,21 @@
           </el-button>
         </div>
         <p v-if="error" class="mobileError" role="alert">{{ error }}<el-button text @click="load">重试</el-button></p>
-        <section v-for="group in visibleGroups" :key="group.id" class="conversationGroup" :class="{ isCollapsed: collapsed.has(group.id) && !search }">
-          <button class="groupHeading" type="button" :aria-expanded="!collapsed.has(group.id) || !!search" @click="toggleGroup(group.id)">
+        <section
+          v-for="group in visibleGroups" :key="group.id" class="conversationGroup" :data-sort-id="canReorder && group.id !== 'ungrouped' ? group.id : undefined"
+          :class="{
+            isCollapsed: collapsed.has(group.id) && !search,
+            isDragging: reorder.draggingId.value === group.id,
+            isDropBefore: reorder.dropBefore.value === group.id,
+            isDropAfter: reorder.dropBefore.value === 'end' && group.id === lastSortableId,
+          }"
+          :style="reorder.draggingId.value === group.id ? { transform: `translateY(${reorder.dragOffset.value}px)` } : undefined">
+          <button
+            class="groupHeading" type="button" :aria-expanded="!collapsed.has(group.id) || !!search"
+            :aria-description="canReorder && group.id !== 'ungrouped' ? '长按后上下拖动可调整分组顺序' : undefined"
+            @pointerdown="event => canReorder && group.id !== 'ungrouped' && reorder.press(event, group.id)"
+            @contextmenu.prevent
+            @click="!reorder.consumeClick() && toggleGroup(group.id)">
             <span>{{ group.name }}</span><small>{{ group.bots.length }}</small><icon-chevron-down class="groupChevron" :size="17" />
           </button>
           <div class="groupCollapse" :inert="collapsed.has(group.id) && !search">
@@ -164,12 +177,13 @@ import botChat from "@/components/bot/botChat.vue";
 import dailyUsage from "@/components/bot/dailyUsage.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import {
-  botDirectory, botLastModel, botMood, botRequest, bots, createFolder, errorMessage, folders, isBotRunning, liveBotActivityLabel, loadBots, moveToFolder, nextFolderName,
-  rememberBotModel, renameBot, type BotSummary,
+  botDirectory, botLastModel, botMood, botRequest, bots, createFolder, effectiveDockKeys, errorMessage, folders, isBotRunning, liveBotActivityLabel, loadBots, moveToFolder, nextFolderName,
+  rememberBotModel, renameBot, reorderFolders, type BotSummary,
 } from "@/components/bot/botState";
 import mobileSettings from "./mobileSettings.vue";
 import mobileStudio from "./mobileStudio.vue";
 import { useStudioMonitor } from "./studioMonitor";
+import { useGroupReorder } from "./groupReorder";
 
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const mobileUpdateDialog = defineAsyncComponent(() => import("./mobileUpdate.vue"));
@@ -212,7 +226,11 @@ const openedBots = computed(() => directory.value ? opened.value.flatMap(file =>
 const loading = ref(false);
 const error = ref("");
 const search = ref("");
-const collapsed = ref(new Set<string>());
+// 折叠的分组保存在执行后端的设置里（手机本机端口每次启动都会变，不能用 localStorage），重新打开后保持折叠。
+const collapsed = computed(() => {
+  const saved = settings.value.mobileCollapsedGroups;
+  return new Set(Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : []);
+});
 const connectVisible = ref(false);
 const membersVisible = ref(false);
 const libraryVisible = ref(false);
@@ -254,14 +272,30 @@ const computerLabel = computed(() => {
   const prefix = connection.kind === "relay" ? (connection.transport === "lan" ? "内网接力" : "云端接力") : "本地直连";
   return `${prefix} · ${connection.name || "已连接"}`;
 });
+// 分组按卡牌栏顶层顺序排列（与桌面一致），长按拖动后写回同一份顺序；「未分组」固定在最后。
+const orderedFolders = computed(() => effectiveDockKeys().flatMap(key => folders.value.filter(folder => `folder:${folder.id}` === key)));
 const visibleGroups = computed(() => {
   const assigned = new Set(folders.value.flatMap(folder => folder.items));
-  const entries = [...folders.value.map(folder => ({ id: folder.id, name: folder.name, bots: bots.value.filter(bot => folder.items.includes(bot.file)) })),
+  const entries = [...orderedFolders.value.map(folder => ({ id: folder.id, name: folder.name, bots: bots.value.filter(bot => folder.items.includes(bot.file)) })),
     { id: "ungrouped", name: folders.value.length ? "未分组" : "Coda", bots: bots.value.filter(bot => !assigned.has(bot.file)) }];
   const query = search.value.trim().toLocaleLowerCase();
   return entries.map(group => ({ ...group, bots: group.bots.filter(bot => !query || `${bot.name} ${bot.preview}`.toLocaleLowerCase().includes(query))
     .sort((left, right) => Number(Boolean(right.isDefault)) - Number(Boolean(left.isDefault)) || right.modified.localeCompare(left.modified)) }))
     .filter(group => group.bots.length);
+});
+const listScroll = ref<HTMLElement>();
+const reordering = ref(false);
+const canReorder = computed(() => !search.value.trim() && !reordering.value && visibleGroups.value.filter(group => group.id !== "ungrouped").length > 1);
+const lastSortableId = computed(() => visibleGroups.value.filter(group => group.id !== "ungrouped").at(-1)?.id);
+const reorder = useGroupReorder({
+  scroller: listScroll,
+  enabled: () => canReorder.value,
+  onDrop: async ids => {
+    reordering.value = true;
+    try { await reorderFolders(ids); }
+    catch (cause) { ElMessage.error(errorMessage(cause, "调整分组顺序失败，请重试")); }
+    finally { reordering.value = false; }
+  },
 });
 function pruneOpenedBots() {
   if (chatLeaving.value) return;
@@ -348,7 +382,12 @@ function openSettingsPanel(panel: string) {
 }
 function openCreate() { newName.value = ""; newModel.value = ""; newThinking.value = ""; newAvatarDraft.value = undefined; void navigate("create"); }
 function removed() { current.value = undefined; void router.replace("/coda"); }
-function toggleGroup(id: string) { const next = new Set(collapsed.value); if (next.has(id)) next.delete(id); else next.add(id); collapsed.value = next; }
+function toggleGroup(id: string) {
+  const known = new Set(["ungrouped", ...folders.value.map(folder => folder.id)]);
+  const next = new Set([...collapsed.value].filter(item => known.has(item)));
+  if (next.has(id)) next.delete(id); else next.add(id);
+  settings.value = { ...settings.value, mobileCollapsedGroups: [...next] };
+}
 function timeLabel(value: string) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
@@ -752,6 +791,18 @@ onBeforeUnmount(() => {
       .groupHeading .groupChevron { transform: rotate(-90deg); }
       .groupCollapse { grid-template-rows: 0fr; }
     }
+    &[data-sort-id] .groupHeading { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    // 拖动中的分组浮起跟随手指，插入位置用品牌色细线标出。
+    &.isDragging {
+      position: relative; z-index: 2; border-radius: var(--uiRadiusLg); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat);
+      .groupHeading { color: var(--uiTextPrimary); }
+    }
+    &.isDropBefore, &.isDropAfter { position: relative; }
+    &.isDropBefore::before, &.isDropAfter::after {
+      content: ""; position: absolute; right: var(--uiSpace4); left: var(--uiSpace4); height: 3px; border-radius: var(--uiRadiusFull); background: var(--uiBrand);
+    }
+    &.isDropBefore::before { top: -2px; }
+    &.isDropAfter::after { bottom: -2px; }
   }
   .conversationRow {
     display: flex; align-items: center; gap: var(--uiSpace12); width: 100%; min-height: 88px; padding: var(--uiSpace12) 0;

@@ -65,7 +65,7 @@ import { ElMessage } from "element-plus";
 import { createEasedFollow } from "@/lib/easedFollow";
 import botCard from "./botCard.vue";
 import { useCardDrag } from "./cardDrag";
-import { bots, byCreation, dockOrder, errorMessage, folderOf, folderWashStops, folders, selectedCards, toggleCardSelection, type BotFolder, type BotSummary } from "./botState";
+import { bots, effectiveDockKeys, errorMessage, folderOf, folderWashStops, folders, selectedCards, toggleCardSelection, type BotFolder, type BotSummary } from "./botState";
 
 export type DockMenuTarget = { kind: "bot"; file: string } | { kind: "bots"; files: string[] } | { kind: "folder"; folder: BotFolder };
 
@@ -97,35 +97,15 @@ watch(folders, list => {
 type Entry = { key: string; bot?: BotSummary; folder?: BotFolder; bots: BotSummary[] };
 // 默认按创建先后排（分组排在最早成员的位置），拖动排列后按保存的 dockOrder 顺序渲染，分组内按 folder.items 顺序渲染。
 const entries = computed(() => {
-  const ordered = [...bots.value].sort(byCreation);
-  const byFile = new Map(ordered.map(bot => [bot.file, bot]));
-  const placed = new Set<string>();
-  const defaults: Entry[] = [];
-  for (const bot of ordered) {
-    if (placed.has(bot.file)) continue;
-    const folder = folders.value.find(item => item.items.includes(bot.file));
-    if (!folder) {
-      defaults.push({ key: bot.file, bot, bots: [] });
-      continue;
+  const byFile = new Map(bots.value.map(bot => [bot.file, bot]));
+  return effectiveDockKeys().flatMap((key): Entry[] => {
+    if (!key.startsWith("folder:")) {
+      const bot = byFile.get(key);
+      return bot ? [{ key, bot, bots: [] }] : [];
     }
-    const members = folder.items.flatMap(file => {
-      const matched = byFile.get(file);
-      return matched ? [matched] : [];
-    });
-    members.forEach(item => placed.add(item.file));
-    defaults.push({ key: `folder:${folder.id}`, folder, bots: members });
-  }
-  if (!dockOrder.value.length) return defaults;
-  const map = new Map(defaults.map(entry => [entry.key, entry]));
-  const result: Entry[] = [];
-  for (const key of dockOrder.value) {
-    const entry = map.get(key);
-    if (!entry) continue;
-    map.delete(key);
-    result.push(entry);
-  }
-  for (const entry of map.values()) result.push(entry);
-  return result;
+    const folder = folders.value.find(item => `folder:${item.id}` === key);
+    return folder ? [{ key, folder, bots: folder.items.flatMap(file => byFile.get(file) ?? []) }] : [];
+  });
 });
 
 const { press, pressFolder, draggingFiles, draggingFolderId, dropKey, wasDragging } = useCardDrag({
