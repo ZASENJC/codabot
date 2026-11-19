@@ -37,8 +37,9 @@
       class="locatorCard"
       :class="{ visible: card.visible, gliding: card.gliding }"
       role="tooltip"
-      :style="{ '--cardY': `${card.y}px`, '--tailY': `${card.tailY}px` }">
-      <p class="cardText">{{ card.text }}</p>
+      :style="{ '--cardY': `${card.y}px` }">
+      <p class="cardTitle" :class="{ alone: !card.reply }">{{ card.text }}</p>
+      <p v-if="card.reply" class="cardReply">{{ card.reply }}</p>
     </div>
   </nav>
 </template>
@@ -46,7 +47,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from "vue";
 
-export type LocatorItem = { id: string; text: string };
+// text 是主人的消息，作气泡标题；reply 是 Coda 随后的回复摘要，作气泡正文，还没有回复时省略。
+export type LocatorItem = { id: string; text: string; reply?: string };
 
 const { items, activeId } = defineProps<{ items: LocatorItem[]; activeId?: string }>();
 const emit = defineEmits<{ select: [id: string] }>();
@@ -54,11 +56,10 @@ const emit = defineEmits<{ select: [id: string] }>();
 // 刻度行高与收起时最多露出的条数：8 × 12 = 96px；CSS 经 --tickPitch 读同一个值。
 const tickPitch = 12;
 const peekCount = 8;
-// 气泡只取前 120 字，其余交给三行省略；指针离开后稍等再收起，掠过边缘时不来回开合。
+// 标题与正文各只取前 120 字，其余交给行数省略；指针离开后稍等再收起，掠过边缘时不来回开合。
 const previewLength = 120;
 const collapseDelay = 160;
 const edgeGap = 4;
-const tailInset = 12;
 
 const cardId = useId();
 const nav = ref<HTMLElement>();
@@ -71,7 +72,7 @@ const focusId = ref<string>();
 const expanded = computed(() => pointerInside.value || keyboardInside.value);
 // 只有一个刻度可 Tab 进入，其余用方向键移动。
 const rovingId = computed(() => items.some(item => item.id === focusId.value) ? focusId.value : activeId ?? items[0]?.id);
-const card = reactive({ id: "", text: "", y: 0, tailY: 0, visible: false, gliding: false });
+const card = reactive({ id: "", text: "", reply: "", y: 0, visible: false, gliding: false });
 // 正在预览的刻度序号：它伸到最长，上下相邻的稍长一点；没有预览时为 -1。
 const hoverIndex = computed(() => card.visible ? items.findIndex(item => item.id === card.id) : -1);
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -203,6 +204,7 @@ async function show(id: string) {
   card.gliding = card.visible;
   card.id = id;
   card.text = item.text.replace(/\s+/g, " ").slice(0, previewLength);
+  card.reply = item.reply?.slice(0, previewLength) ?? "";
   // 等新文字排版后再量高度；气泡始终在 DOM 里（visibility 隐藏），可以直接测量。
   await nextTick();
   if (token !== cardToken) return;
@@ -216,7 +218,7 @@ function hide() {
   card.gliding = false;
 }
 
-// 气泡中心对齐刻度；靠近定位条上下端时收在定位条内，尾巴仍指向刻度。
+// 气泡中心对齐刻度；靠近定位条上下端时收在定位条内。
 function placeCard() {
   if (!card.visible) return;
   const tick = tickOf(card.id);
@@ -226,7 +228,6 @@ function placeCard() {
   const tickY = rect.top + rect.height / 2 - box.top;
   const half = cardEl.value.offsetHeight / 2;
   card.y = clamp(tickY, half + edgeGap, box.height - half - edgeGap);
-  card.tailY = clamp(tickY - card.y + half, tailInset, half * 2 - tailInset);
 }
 
 const follow = () => performance.now() < enterUntil ? enter() : syncWindow(true);
@@ -362,20 +363,23 @@ onBeforeUnmount(() => {
     &:focus-visible { background: var(--uiBrandTintStrong); }
   }
 
-  // 预览气泡：固定宽度、最多三行；在刻度左侧，垂直中心对齐刻度，尾巴指向刻度。
+  // 预览气泡：按 §11.3 浮层规格（bgElevated 实色、无描边、圆角 lg 18、阴影 e2、宽 320）；标题一行是主人的消息，正文最多三行是 Coda 的回复。
+  // 在刻度左侧，垂直中心对齐刻度；不响应指针，不挡感应区。
   .locatorCard {
     position: absolute;
     top: var(--cardY, 0px);
-    // 贴在伸长后的刻度左端：刻度左端距定位条左缘 12px，尾巴尖留 4px 空隙；气泡不响应指针，不挡感应区。
-    right: calc(100% - var(--uiSpace4));
+    // 贴在伸长后的刻度左端：刻度左端距定位条左缘 12px，留 6px 与触发器间距。
+    right: calc(100% - var(--uiSpace6));
     z-index: 2;
     box-sizing: border-box;
-    width: 240px;
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    width: 320px;
+    padding: var(--uiSpace12) var(--uiSpace16);
+    border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
     box-shadow: var(--uiShadowMenu);
-    color: var(--uiTextPrimary);
     opacity: 0;
     visibility: hidden;
     translate: var(--uiSpace4) -50%;
@@ -394,26 +398,29 @@ onBeforeUnmount(() => {
       transition: opacity var(--uiDurationFast) var(--uiEaseStandard), translate var(--uiDurationBase) var(--uiEaseOutExpo), top var(--uiDurationFast) var(--uiEaseStandard);
     }
 
-    &::after {
-      content: "";
-      position: absolute;
-      top: var(--tailY, 50%);
-      right: calc(var(--uiSpace4) * -1);
-      width: var(--uiSpace8);
-      height: var(--uiSpace8);
-      background: inherit;
-      translate: 0 -50%;
-      rotate: 45deg;
-    }
-
-    .cardText {
+    p {
       display: -webkit-box;
       margin: 0;
       overflow: hidden;
-      font-size: var(--uiFontBodySm);
-      line-height: var(--uiLineBodySm);
       overflow-wrap: anywhere;
       -webkit-box-orient: vertical;
+    }
+
+    // 标题单行省略；还没有回复时只有标题，放宽到三行。
+    .cardTitle {
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontTitleSm);
+      font-weight: 600;
+      line-height: var(--uiLineTitleSm);
+      -webkit-line-clamp: 1;
+
+      &.alone { -webkit-line-clamp: 3; }
+    }
+
+    .cardReply {
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
       -webkit-line-clamp: 3;
     }
   }

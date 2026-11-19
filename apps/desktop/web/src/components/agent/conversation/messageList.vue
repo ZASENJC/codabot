@@ -188,7 +188,7 @@ import toolMessage from "../toolMessage.vue";
 import type { AgentIntro, AgentMessage, AgentMessagePart } from "../types";
 import { useAgentScope } from "../scope";
 import botAvatar from "@/components/bot/botAvatar.vue";
-import chatLocator from "@/components/bot/chatLocator.vue";
+import chatLocator, { type LocatorItem } from "@/components/bot/chatLocator.vue";
 import { narrowScreen, touchInput } from "@/lib/viewport";
 import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
@@ -591,10 +591,23 @@ syncBottomScroll = syncBottom;
 defineExpose({ scrollToBottom });
 
 // bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
-const locatorItems = computed(() => scope.kind !== "bot" ? [] : displayedMessages.value.flatMap(item =>
-  item.role === "user" && !item.relay && !item.report
-    ? [{ id: item.id, text: mentionPlainText(item.content, item.mentions).trim() || item.attachments?.[0]?.name || "附件" }]
-    : []));
+// 每条用户消息一条刻度；预览气泡的正文取它之后、下一条用户消息之前 Coda 第一段最终回复（去掉 Markdown 标记）。
+const locatorItems = computed(() => {
+  if (scope.kind !== "bot") return [];
+  const result: LocatorItem[] = [];
+  for (const item of displayedMessages.value) {
+    if (item.role === "user" && !item.relay && !item.report) {
+      result.push({ id: item.id, text: mentionPlainText(item.content, item.mentions).trim() || item.attachments?.[0]?.name || "附件" });
+      continue;
+    }
+    const last = result.at(-1);
+    if (!last || last.reply || item.role !== "assistant" || isNoticeMessage(item)) continue;
+    const reply = plainReply(item.parts?.length ? finalTexts(item).map(part => part.content).join(" ") : item.content);
+    if (reply) result[result.length - 1] = { ...last, reply };
+  }
+  return result;
+});
+const plainReply = (text: string) => text.replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[#>*_`~|]+/g, "").replace(/\s+/g, " ").trim();
 // 你和 Coda 的对话合计超过四句时显示（Coda 的回复只算带最终文字的那几条，提醒与纯工具卡不算）。
 const dialogueCount = computed(() => displayedMessages.value.filter(item => item.role === "user"
   ? !item.relay && !item.report
