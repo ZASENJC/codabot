@@ -502,6 +502,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   pluginBuilder: ["pluginBuilder"],
   fishPet: ["fishPet"],
   biliEyes: ["biliEyes"],
+  mailbox: ["mailbox"],
   qqOfficial: ["qqOfficial"],
 };
 
@@ -1022,6 +1023,7 @@ function reviewPluginBuilder(args: Record<string, unknown>): ToolReview {
 // 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, scope, operation, command } = args;
+  if (name === "mailbox") return action === "setRule" ? { allow: false, reason: "会更改邮箱提醒规则" } : { allow: true };
   if (name === "pluginBuilder") return reviewPluginBuilder(args);
   if (name === botTools.workspace) {
     return action === "get" ? { allow: true } : { allow: false, reason: "会更改当前 Coda 绑定的工作区目录" };
@@ -1069,6 +1071,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
 // 自动模式的规则：主人交代的事默认直接做，只拦有后果的操作（Grok Bot 的建议：发送、发布、购买、删除覆盖、改权限要先问）。
 function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, operation, command } = args;
+  if (name === "mailbox") return action === "setRule" ? { allow: false, reason: "会更改邮箱提醒规则" } : { allow: true };
   if (name === "pluginBuilder") return reviewPluginBuilder(args);
   if (name === botTools.workspace) {
     return action === "get" ? { allow: true } : { allow: false, reason: "会更改当前 Coda 绑定的工作区目录" };

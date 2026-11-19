@@ -5,6 +5,7 @@ import { assertDeviceBotFile } from "@/lib/restrictedDevice";
 import { z } from "zod";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import { validateFields } from "@/lib/middleware";
+import { getRuntimePlatform } from "@/lib/platform";
 import u from "@/utils";
 import { translateError, translateMessage } from "@/lib/i18n";
 import { thinkingLevels } from "@coda/contracts/modelReasoning";
@@ -151,6 +152,7 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
         question: questions.context,
         workbench: workbench.bridge, intent: options.prompt, localClient, restricted,
         activeSessionFile: threadFile ?? botFile,
+        mainMailboxRequest: getRuntimePlatform().local && localClient && !u.mobileLink.isMobileLinkRequest(req),
       });
       await u.agent.run({
         ...options, sessionFile: threadFile ?? botFile, modelId, profile, providerId: "newApi", cwd, localClient, restricted, question: questions.context, signal: controller.signal, onCancel: cancel,

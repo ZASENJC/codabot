@@ -406,6 +406,7 @@ export function createAgentToolContext(
 export type AgentToolDefinition = ToolDefinition & { pluginName?: string };
 
 export type AgentToolsOptions = {
+  mainMailbox?: ToolContext["mainMailbox"];
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
   localClient?: boolean;
@@ -450,7 +451,8 @@ export async function createAgentTools(
       const { plugin, metadata } = await loadTool(item.name);
       const lifecycleSignal = getToolLifecycleSignal(item.name);
       const config = validateToolConfig(plugin, getToolConfig(metadata));
-      const definitions = await plugin.createTools({ ...context, config, dataDirectory: await toolDataDirectory(item.name) });
+      const definitions = await plugin.createTools({ ...context, config, dataDirectory: await toolDataDirectory(item.name),
+        ...(item.name === "mailbox" && agentOptions.mainMailbox ? { mainMailbox: agentOptions.mainMailbox } : {}) });
       for (const [index, tool] of definitions.entries()) {
         if (!tool.name || typeof tool.execute !== "function") throw new Error(t`${item.displayName} 返回了无效的工具`);
         register({
@@ -533,7 +535,7 @@ export async function createAgentTools(
   }
   const defaultModel = agentOptions.modelId ? { modelId: agentOptions.modelId, thinkingLevel: agentOptions.thinkingLevel } : undefined;
   register(await createRunTeamTool({
-    cwd, getTools: () => tools, canvas, protectedPaths, botStoreId, defaultModel, wrapTools: agentOptions.wrapTeamTools,
+    cwd, getTools: () => tools.filter(tool => tool.name !== "mailbox"), canvas, protectedPaths, botStoreId, defaultModel, wrapTools: agentOptions.wrapTeamTools,
   }));
   return tools;
 }

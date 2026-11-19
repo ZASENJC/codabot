@@ -40,6 +40,7 @@ export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, 
       ? { ...config, appSecret: prevConfig.appSecret }
       : config;
     const parsed = u.plugins.validateToolConfig(plugin, mergedInput) as Record<string, unknown>;
+    if (name === "mailbox") return res.json(success(parsed, "邮箱连接设置已生效"));
     const saveConfig = async (next: Record<string, unknown>) => {
       const validated = u.plugins.validateToolConfig(plugin, next);
       u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), [name]: validated });

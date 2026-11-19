@@ -102,7 +102,7 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
   }
   const canvasStub: CanvasContext = { id: "mcp", tools: [], async call() { throw new Error("尚未绑定工作台"); } };
   // ACT: 插件损坏时仍保留应用管理工具，允许读取错误并修复插件。
-  const definitions = await createAgentTools(dirname(conf.path), canvasStub, undefined, false).catch(error => {
+  const definitions = await createAgentTools(dirname(conf.path), canvasStub, undefined, false, [], undefined, { mainMailbox: "mcp" }).catch(error => {
     pluginError = error instanceof Error ? error.message : String(error);
     return [];
   });
@@ -119,7 +119,7 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
         id: connection.state.canvasId ?? "mcp", tools: connection.state.tools,
         call: (request, callSignal) => callControl(connection.id, request.name, request.args, callSignal ?? signal, directory),
       } : undefined;
-      const current = (await createAgentTools(directory!, canvas, undefined, false, [], undefined, { connectionId: connection?.id })).find(tool => tool.name === definition.name);
+      const current = (await createAgentTools(directory!, canvas, undefined, false, [], undefined, { connectionId: connection?.id, mainMailbox: "mcp" })).find(tool => tool.name === definition.name);
       if (!current) throw new Error("工具已禁用，或所需 Coda Bot 页面未连接，请重新读取工具列表");
       const browserSessionId = sessionId ? `mcp:${sessionId}` : "mcp";
       // ACT: 现有插件依赖 createTools 注入的宿主能力；MCP 没有 Pi 对话，访问会话能力时明确报错。

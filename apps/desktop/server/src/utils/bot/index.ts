@@ -69,6 +69,7 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 // sender 是这一轮消息的发送者，不传时为本机主人；连接器按插件里绑定的主人账号判定，不是主人时这一轮只能聊天（见 createGuestProfile）。
 // restricted 表示请求来自设备互联或 Web 接力的受限设备：这一轮只能聊天（见 createRestrictedProfile），不能由客户端参数指定。
 export type BotRunOptions = HarnessToolOptions & {
+  mainMailboxRequest?: boolean;
   modelId: string; thinkingLevel?: ThinkingLevel; contextWindow?: number; maxOutputTokens?: number;
   question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
   room?: { file: string; name: string; direct?: boolean }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean; restricted?: boolean;
@@ -232,6 +233,9 @@ export async function createBotProfile(home: string, file: string, options: BotR
     });
   const workbench = !options.relay && options.workbench ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
   const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
+    mainMailbox: options.mainMailboxRequest && options.localClient && bot.isDefault && !bot.members && !options.relay && !options.room &&
+      !options.externalConnector && !options.depth && !options.sessionFileOverride && options.activeSessionFile === file
+      ? { file, modelId: options.modelId } : undefined,
     modelId: options.modelId,
     thinkingLevel: options.thinkingLevel,
     localClient: options.localClient,
@@ -240,7 +244,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     callDocument: workbench ? (directory, name, args, signal) => callWorkbench(workbench, directory, name, args, signal) : undefined,
     wrapTeamTools: (items, ctx) => wrapTools(items.filter(isToolAllowed), ctx?.isBuiltinTeam),
     onPluginInstalled: async installed => {
-      if (!bot.members && !options.room && !options.externalConnector && boundPlugins) {
+      if (!bot.members && !options.room && !options.externalConnector && boundPlugins && !(installed.kind === "tool" && installed.name === "mailbox")) {
         const next: BotPlugins = installed.kind === "tool"
           ? { tools: [...new Set([...boundPlugins.tools, installed.name])], skills: boundPlugins.skills }
           : { tools: boundPlugins.tools, skills: [...new Set([...boundPlugins.skills, installed.name])] };
@@ -279,6 +283,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
   let currentMembers = members;
   let reloadSession: ((expandTools?: readonly string[]) => Promise<void>) | undefined;
   const isToolAllowed = (tool: { name: string }) => {
+    if (tool.name === "mailbox") return plugins.some(item => item.pluginName === "mailbox" && item.name === tool.name);
     const pluginName = pluginByToolName.get(tool.name);
     if (pluginName && exclusiveSet.has(pluginName)) {
       if (boundPlugins) return boundPlugins.tools.includes(pluginName);

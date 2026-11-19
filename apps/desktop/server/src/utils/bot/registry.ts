@@ -207,6 +207,7 @@ export function saveBotPlugins(home: string, file: string, plugins: BotPlugins |
       tools: [...new Set(plugins.tools.map(item => item.trim()).filter(Boolean))],
       skills: [...new Set(plugins.skills.map(item => item.trim()).filter(Boolean))],
     };
+    if (saved.tools.includes("mailbox")) throw Object.assign(new Error("请在「设置 → 扩展 → 插件 → 邮箱」中管理绑定"), { status: 403 });
     releaseExclusivePluginsFromOthers(registry, file, saved.tools);
     meta.plugins = saved;
     return saved;

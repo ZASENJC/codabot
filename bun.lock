@@ -960,6 +960,23 @@
         "@coda/tools-scaffold": "workspace:*",
       },
     },
+    "packages/tools/mailbox": {
+      "name": "@coda/tool-mailbox",
+      "version": "0.0.1",
+      "dependencies": {
+        "@coda/file": "workspace:*",
+        "zod": "^4.6.6",
+      },
+      "devDependencies": {
+        "@coda/tools-scaffold": "workspace:*",
+        "typescript": "~6.0.3",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
     "packages/tools/mediaGeneration": {
       "name": "@coda/tool-media-generation",
       "version": "0.0.1",
@@ -1225,6 +1242,8 @@
     "@coda/tool-ffmpeg": ["@coda/tool-ffmpeg@workspace:packages/tools/ffmpeg"],
 
     "@coda/tool-fish-pet": ["@coda/tool-fish-pet@workspace:packages/tools/fishPet"],
+
+    "@coda/tool-mailbox": ["@coda/tool-mailbox@workspace:packages/tools/mailbox"],
 
     "@coda/tool-media-generation": ["@coda/tool-media-generation@workspace:packages/tools/mediaGeneration"],
 
@@ -2879,6 +2898,8 @@
     "@coda/tool-browser/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/tool-canvas/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@coda/tool-mailbox/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
