@@ -140,6 +140,9 @@ em {
   }
 
   &:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  /* Web 版暂时下线：入口置灰，无链接 */
+  &[aria-disabled="true"] { opacity: 0.4; pointer-events: none; }
 }
 
 /* 顶部导航：一组功能一块胶囊，下载是唯一的实心按钮 */
