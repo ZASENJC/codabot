@@ -1016,10 +1016,11 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
 
         const nonSubscriptionCandidates = candidateGroups.filter(group => !isSubscription(group));
         const subscriptionOnly = candidateGroups.length > 0 && nonSubscriptionCandidates.length === 0;
+        // 倍率 0 是站点的免费分组，同样要列出「模型@分组」条目；倍率 ≥ 999 仍按原规则不列。
         const groupRatios: Record<string, number> = {};
         for (const group of nonSubscriptionCandidates) {
           const r = readGroupRatio(group);
-          if (typeof r === "number" && Number.isFinite(r) && r > 0 && r < 999) {
+          if (typeof r === "number" && Number.isFinite(r) && r >= 0 && r < 999) {
             groupRatios[group] = r;
           }
         }
@@ -1047,7 +1048,7 @@ export function createNewApiIdentityProvider({ baseUrl, verifyPath = "/api/user/
         const rawGroupRatio = !subscriptionOnly && primaryGroup
           ? readGroupRatio(primaryGroup)
           : undefined;
-        const groupRatio = typeof rawGroupRatio === "number" && Number.isFinite(rawGroupRatio) && rawGroupRatio > 0 && rawGroupRatio < 999 ? rawGroupRatio : undefined;
+        const groupRatio = typeof rawGroupRatio === "number" && Number.isFinite(rawGroupRatio) && rawGroupRatio >= 0 && rawGroupRatio < 999 ? rawGroupRatio : undefined;
         const uniqueGroups = [...new Set(candidateGroups)];
         const groupEndpoints: Record<string, EndpointType[]> = {};
         for (const group of uniqueGroups) {
