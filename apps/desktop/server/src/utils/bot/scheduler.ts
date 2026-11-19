@@ -37,6 +37,7 @@ import {
   type QqImageHint,
 } from "@/utils/bot";
 import u from "@/utils";
+import { pollMailbox, stopMailboxPolling } from "./mailbox";
 
 // 例行任务调度：由启动入口在数据目录就绪后调用，不在 createApp() 中启动。
 // ACT: 30 秒检查一次、串行执行，同一时刻只跑一个例行任务；需要并发时再按 bot 分队列。
@@ -56,6 +57,7 @@ export function startBotScheduler() {
 }
 
 export function stopBotScheduler() {
+  stopMailboxPolling();
   clearInterval(handle);
   handle = undefined;
 }
@@ -661,6 +663,7 @@ async function check() {
     }
     const registry = await readBotRegistry(home);
     const due = Object.entries(registry.bots).flatMap(([file, meta]) => meta.timers.filter(isDue).map(timer => ({ file, id: timer.id })));
+    if (handle) pollMailbox(home, Object.entries(registry.bots).find(([, meta]) => meta.isDefault)?.[0]);
     for (const { file, id } of due) await fire(file, id);
   } catch (error) {
     console.error("例行任务调度失败：", error);

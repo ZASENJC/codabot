@@ -846,7 +846,7 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
           findBot(options, self.file),
           listTools(),
         ]);
-        const bindableTools = allTools.filter(item => item.enabled && !item.loadError && !coreSet.has(item.name));
+        const bindableTools = allTools.filter(item => item.enabled && !item.loadError && !coreSet.has(item.name) && item.name !== "mailbox");
         const bindableSkills = loadAgentSkills(options.home).skills;
         const current = bot.plugins;
         if (args.action === "list") {

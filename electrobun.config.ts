@@ -21,6 +21,9 @@ export default {
       entrypoint: "apps/desktop/shell/src/index.ts", minify: true,
       external: ["@silvia-odwyer/photon-node", "@firecrawl/anydoc", "@firecrawl/anydoc-wasm"],
       define: {
+        "process.env.codaMailOutlookClientId": JSON.stringify(process.env.CODA_MAIL_OUTLOOK_CLIENT_ID ?? ""),
+        "process.env.codaMailGmailClientId": JSON.stringify(process.env.CODA_MAIL_GMAIL_CLIENT_ID ?? ""),
+        "process.env.codaMailGmailClientSecret": JSON.stringify(process.env.CODA_MAIL_GMAIL_CLIENT_SECRET ?? ""),
         "process.env.codaAccountOrigin": JSON.stringify(process.env.CODA_DESKTOP_ACCOUNT_ORIGIN ?? ""),
         "process.env.codaGatewayOrigin": JSON.stringify(process.env.CODA_DESKTOP_GATEWAY_ORIGIN ?? ""),
         "process.env.codaWorkbenchOrigin": JSON.stringify(process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? ""),

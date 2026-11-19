@@ -104,6 +104,7 @@ export interface ToolFiles {
 }
 
 export interface ToolContext {
+  mainMailbox?: { file: string; modelId: string } | "mcp";
   asr: {
     transcribe(path: string, options?: { lang?: string; signal?: AbortSignal }): Promise<string>;
   };
@@ -132,6 +133,7 @@ export interface ToolContext {
 }
 
 export interface ToolManagementContext {
+  mainMailbox?: { file: string; deliver?: (id: string, label: string, suffix: string) => Promise<void> };
   config: Record<string, unknown>;
   dataDirectory: string;
   signal?: AbortSignal;

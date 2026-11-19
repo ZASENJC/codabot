@@ -89,6 +89,9 @@ async function start() {
       ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
     if (process.platform === "darwin") setMacMenu();
     setRuntimeHost("desktop");
+    process.env.CODA_MAIL_OUTLOOK_CLIENT_ID ??= process.env.codaMailOutlookClientId ?? "";
+    process.env.CODA_MAIL_GMAIL_CLIENT_ID ??= process.env.codaMailGmailClientId ?? "";
+    process.env.CODA_MAIL_GMAIL_CLIENT_SECRET ??= process.env.codaMailGmailClientSecret ?? "";
     process.env.CODA_LYRICS_ROOT = resolve(PATHS.VIEWS_FOLDER, "../lyrics");
     process.env.CODA_SIFENG_ENABLED ??= "1";
     const { createApp } = await import("@coda/server/app");
