@@ -987,9 +987,10 @@ onBeforeUnmount(() => {
 .mobileModelSplitPanel {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   width: 100%;
-  height: min(440px, calc(var(--appHeight) - max(48px, env(safe-area-inset-top))));
+  // 弹层占到接近状态栏下方，右侧思考强度、上下文滑块与价格不用再滚很久才看到。
+  height: min(640px, calc(var(--appHeight) - max(64px, env(safe-area-inset-top) + 40px)));
   padding: 24px 0 env(safe-area-inset-bottom);
   border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
   background: var(--uiBgElevated);
@@ -1168,12 +1169,23 @@ onBeforeUnmount(() => {
     }
   }
 
+  // 右栏较窄：标签与数值放不下时换行，滑块两端留出拇指半径，内容完整显示不被右边裁切。
   .mobileModelSidePane {
     height: 100%;
     min-height: 0;
+    overflow-x: hidden;
     overflow-y: auto;
-    padding: var(--uiSpace12);
+    padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace24) var(--uiSpace12);
+    border-left: 1px solid var(--uiBorderSubtle);
     overscroll-behavior: contain;
+
+    .modelDetailCard .modelDetailSection .modelDetailRow {
+      flex-wrap: wrap;
+      gap: 0 var(--uiSpace8);
+      .detailLabel { flex-shrink: 1; min-width: 0; }
+      .detailValue { margin-left: auto; }
+    }
+    .modelDetailCard .limitSlider .el-slider { padding-inline: 10px; }
   }
 
   .mobileModelEmpty {
