@@ -11,7 +11,7 @@
     popperClass="agentContextPopover">
     <template #reference>
       <el-button class="contextButton" text circle :disabled="disabled" :aria-label="usage?.tokens == null ? '查看上下文用量，暂无数据' : `查看上下文用量，已使用 ${contextPercent.toFixed(1)}%`" title="查看上下文用量" @pointerdown="touchInput && $event.preventDefault()">
-        <el-progress type="circle" :width="14" :strokeWidth="2" :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" />
+        <el-progress type="circle" :width="15" :strokeWidth="1.5" :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" />
       </el-button>
     </template>
     <div class="contextUsage">

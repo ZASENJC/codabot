@@ -2,7 +2,8 @@
   <el-popover v-model:visible="open" trigger="click" placement="top-end" :width="264" :offset="10" :showArrow="false" popperClass="botPermissionPopper">
     <template #reference>
       <el-button class="permissionButton" :class="mode" text circle :disabled="disabled" :aria-label="`权限：${permissionModeLabels[mode].label}`" :title="`权限：${permissionModeLabels[mode].label}`" :aria-busy="saving">
-        <component :is="icons[mode]" :size="16" aria-hidden="true" />
+        <!-- 18px 时盾牌外沿约 15px、线宽 1.5px，与旁边的上下文用量圆环一致。 -->
+        <component :is="icons[mode]" :size="18" aria-hidden="true" />
       </el-button>
     </template>
     <div class="permissionMenu" role="radiogroup" aria-label="权限模式">
