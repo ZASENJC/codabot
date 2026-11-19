@@ -651,17 +651,24 @@ function scrollToMessage(id: string) {
 
 function measureMessage(element: Element | ComponentPublicInstance | null) {
   const instance = messageVirtualizer.value;
-  if (!(element instanceof HTMLDivElement) || !props.active || !element.dataset.liveMessage) {
+  if (!(element instanceof HTMLDivElement) || !props.active) {
     instance.measureElement(element instanceof HTMLDivElement ? element : null);
     return;
   }
   const index = instance.indexFromElement(element);
+  const key = instance.options.getItemKey(index);
+  const live = Boolean(element.dataset.liveMessage);
+  // 实时行与首次挂载、还没量过的行都在本次 DOM 提交内量真实高度：滚动中库会跳过同步测量，留给下一帧的 ResizeObserver，
+  // 快速滚动时新行先按估算高度排一帧再跳到真实位置（行间重叠或空出一截），看起来是闪烁；实时行则会随换行先下移再被拉回。
+  if (!live && instance.itemSizeCache.has(key)) {
+    instance.measureElement(element);
+    return;
+  }
   const height = element.offsetHeight;
-  const changed = instance.itemSizeCache.get(instance.options.getItemKey(index)) !== height;
+  const changed = instance.itemSizeCache.get(key) !== height;
   instance.measureElement(element);
-  // 自动滚动时库会跳过同步测量；在本次 DOM 提交内校正，避免画面随换行先下移再被拉回。
   if (changed) instance.resizeItem(index, height);
-  adaptBubble(element);
+  if (live) adaptBubble(element);
 }
 
 // 可见区内仍在读取的工作区媒体或尚未加载完的图片（还不知道尺寸，读完会改变行高）。
