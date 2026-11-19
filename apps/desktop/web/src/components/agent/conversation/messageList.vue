@@ -37,7 +37,7 @@
           </div>
         </section>
       </div>
-      <div class="messageSpace" :style="{ height: `${messageVirtualizer.getTotalSize()}px`, visibility: messageListInitialized ? undefined : 'hidden' }">
+      <div class="messageSpace" :style="{ height: `${messageTotalSize}px`, visibility: messageListInitialized ? undefined : 'hidden' }">
         <!-- 行放在轨道里：顶起与飞入的位移动画作用在轨道上，外层裁剪，位移不会撑大滚动高度。 -->
         <div ref="messageTrack" class="messageTrack">
           <div
@@ -172,7 +172,7 @@ const motionLimitMs = 3000;
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
-import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
+import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import browserPanel from "@coda/tool-browser/panel";
@@ -576,7 +576,18 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     },
   };
 }));
-const visibleMessages = computed(() => messageVirtualizer.value.getVirtualItems().map(row => ({ row, item: displayedMessages.value[row.index]! })));
+// 虚拟列表每个滚动事件都会触发一次更新，且每次都返回新的可见行数组；只有可见行的序号、位置或高度真的变了才换新数组、总高度变了才更新，
+// 否则滚动时整张列表逐帧重新渲染（逐行重算内容块、重新测量行高并强制布局），滚轮会掉帧。
+const virtualRows = computed<VirtualItem[]>(previous => {
+  const rows = messageVirtualizer.value.getVirtualItems();
+  const same = previous?.length === rows.length && rows.every((row, index) => {
+    const before = previous[index]!;
+    return row.key === before.key && row.index === before.index && row.start === before.start && row.size === before.size;
+  });
+  return same ? previous : rows;
+});
+const messageTotalSize = computed(() => messageVirtualizer.value.getTotalSize());
+const visibleMessages = computed(() => virtualRows.value.map(row => ({ row, item: displayedMessages.value[row.index]! })));
 const messageTrack = ref<HTMLDivElement>();
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let motionReady = false;
