@@ -324,6 +324,7 @@ import {
 import { preferredEndpoints, tenantLabels, type EndpointType, type PreferredEndpoint } from "@coda/identity/types";
 import switchField from "./switchField.vue";
 import { focusFirstAction, trapDialogKeydown } from "./dialogFocus";
+import { formatDateTime } from "./usageFormat";
 import type {
   SsoAdminEndpointDeclarationSource,
   SsoAdminGroupModelItem,
@@ -501,6 +502,9 @@ const subtitleText = computed(() => {
   else if (props.groupItem?.subscriptionOnly) parts.push("订阅分组");
   if (props.groupItem?.siteCeiling === "allowed") parts.push("站点上限内");
   else if (props.groupItem?.siteCeiling === "blocked") parts.push("不在站点开放名单");
+  else if (props.groupItem?.siteCeiling === "observed") {
+    parts.push(`站点上限内（来自用户实时权益，观察于 ${formatDateTime(props.groupItem.siteCeilingObservedAt)}）`);
+  }
   const rev = props.groupItem?.policy.revision ?? "0";
   if (rev !== "0") parts.push(`策略 v${rev}`);
   return parts.join(" · ");

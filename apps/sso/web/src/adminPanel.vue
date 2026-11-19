@@ -471,6 +471,10 @@
                       <span v-else-if="col.key === 'groupKey'" class="codeBadge">{{ item.groupKey }}</span>
                       <span v-else-if="col.key === 'groupRatio'" class="codeBadge">{{ formatCell(asRecord(item), "groupRatio") }}</span>
                       <span v-else-if="col.key === 'siteRatio'" class="codeBadge">{{ formatSiteGroupRatio(item) }}</span>
+                      <div v-else-if="col.key === 'siteCeiling' && item.siteCeiling === 'observed'" class="stackedCell">
+                        <span :class="['statusBadge', siteCeilingMeta(item).tone]">{{ siteCeilingMeta(item).label }}</span>
+                        <span class="mutedText">来自用户实时权益，观察于 {{ formatDateTimeText(item.siteCeilingObservedAt) }}</span>
+                      </div>
                       <span v-else-if="col.key === 'siteCeiling'" :class="['statusBadge', siteCeilingMeta(item).tone]">
                         {{ siteCeilingMeta(item).label }}
                       </span>
@@ -2263,6 +2267,7 @@ function siteCeilingMeta(item: SsoAdminGroupPolicyRow): { label: string; tone: s
     case "allowed": return { label: "允许", tone: "toneSuccess" };
     case "blocked": return { label: "站点未开放", tone: "toneWarning" };
     case "unrestricted": return { label: "未限制", tone: "toneNeutral" };
+    case "observed": return { label: "允许", tone: "toneSuccess" };
     default: return { label: "未知", tone: "toneNeutral" };
   }
 }

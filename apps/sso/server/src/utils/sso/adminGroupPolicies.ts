@@ -121,7 +121,7 @@ export function toGroupModelPolicyView(modelId: string, policy: RouteGroupModelP
   };
 }
 
-// ACT: 站点公开 `/api/pricing` 只用于后台展示倍率、coda_usable_groups 与补充未观察模型，进程内缓存 30 秒；失败静默降级至 siteGroupModels。
+// ACT: 站点公开 `/api/pricing` 只用于后台展示倍率、coda_usable_groups 与补充未观察模型，进程内缓存 30 秒；失败静默降级至 siteGroupModels，站点上限降级为 siteGroups 观察记录。
 const sitePricingCache = new Map<SiteId, { at: number; value: PublicSitePricingSnapshot | null }>();
 
 export async function fetchSitePublicPricing(site: SsoSites["sites"][number], fresh = false): Promise<PublicSitePricingSnapshot | null> {
@@ -381,14 +381,12 @@ export async function readAdminGroupPolicies(ctx: AdminContext, rawTenant?: Tena
     ...routingBundle.groupPolicies.keys(),
   ]);
 
-  const sortedKeys = [...allKeys].sort((left, right) => {
-    if (usableSet) {
-      const leftAllowed = usableSet.has(left) ? 0 : 1;
-      const rightAllowed = usableSet.has(right) ? 0 : 1;
-      if (leftAllowed !== rightAllowed) return leftAllowed - rightAllowed;
-    }
-    return left.localeCompare(right);
-  });
+  // 公开价格不可用时，站点上限回退为 siteGroups 观察记录：网关与 SSO 只把站点原始权益里出现的分组写入该表，
+  // 站点配置了 coda_usable_groups 时这些分组必在其内。只用于后台展示，不作授权或计费输入；观察不到的分组仍为 unknown。
+  const ceilingRank = (key: string) => usableSet
+    ? (usableSet.has(key) ? 0 : 1)
+    : !pricing && seenMap.has(key) ? 0 : 1;
+  const sortedKeys = [...allKeys].sort((left, right) => ceilingRank(left) - ceilingRank(right) || left.localeCompare(right));
 
   const items = sortedKeys.map(groupKey => {
     const pricingGroup = pricingMap.get(groupKey);
@@ -396,8 +394,8 @@ export async function readAdminGroupPolicies(ctx: AdminContext, rawTenant?: Tena
     const obsMap = observedByGroup.get(groupKey);
     const groupModelMap = routingBundle.groupModelPolicies.get(groupKey);
     const policy = routingBundle.groupPolicies.get(groupKey);
-    const siteCeiling: "allowed" | "blocked" | "unrestricted" | "unknown" = !pricing
-      ? "unknown"
+    const siteCeiling: "allowed" | "blocked" | "unrestricted" | "observed" | "unknown" = !pricing
+      ? (seen ? "observed" : "unknown")
       : !usableSet
         ? "unrestricted"
         : usableSet.has(groupKey)
@@ -459,6 +457,7 @@ export async function readAdminGroupPolicies(ctx: AdminContext, rawTenant?: Tena
       ratio: pricingGroup?.ratio ?? null,
       subscriptionOnly: pricingGroup?.subscriptionOnly ?? false,
       siteCeiling,
+      siteCeilingObservedAt: siteCeiling === "observed" && seen ? seen.lastSeenAt.toISOString() : null,
       modelCount: pricingGroup || (obsMap && obsMap.size > 0) ? models.length : null,
       firstSeenAt: seen ? seen.firstSeenAt.toISOString() : null,
       lastSeenAt: latestObservedAt ? latestObservedAt.toISOString() : null,
