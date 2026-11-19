@@ -105,3 +105,13 @@ export function configureLinuxMainWindow(mainWindow: BrowserWindow, minWidth: nu
     // 非 GTK 渲染回退到通用 resize 钳制。
   }
 }
+
+// 系统混音抓取：PulseAudio / PipeWire 的默认输出 monitor 源，固定 48k 单声道 float32，没有采样率头。两者都没有时不提供律动。
+export function linuxMusicCapture() {
+  const sampleRate = 48000;
+  const parec = Bun.which("parec");
+  if (parec) return { command: parec, args: ["--device=@DEFAULT_MONITOR@", "--format=float32le", "--channels=1", `--rate=${sampleRate}`, "--raw", "--latency-msec=30"], sampleRate };
+  const pwRecord = Bun.which("pw-record");
+  if (pwRecord) return { command: pwRecord, args: ["-P", "{ stream.capture.sink=true }", "--format", "f32", "--channels", "1", "--rate", String(sampleRate), "-"], sampleRate };
+  return undefined;
+}

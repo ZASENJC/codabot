@@ -30,4 +30,6 @@ export const hostCapabilities = {
   agent: local,
   assetLibrary: toolHost,
   deviceConnection: local && !isCloudRelay,
+  // 定位条随本机播放的音乐律动：只有电脑本机的桌面客户端能抓取系统混音。
+  musicPulse: ownDevice,
 } as const;

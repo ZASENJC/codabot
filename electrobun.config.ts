@@ -32,6 +32,7 @@ export default {
     copy: {
       ...(process.platform === "darwin" ? {
         "build/desktop/native/audioTranscriber": "audioTranscriber",
+        "build/desktop/native/systemAudioTap": "systemAudioTap",
         "build/desktop/native/libmacWindow.dylib": "libmacWindow.dylib",
       } : {}),
       "build/desktop/photon": "bun/node_modules/@silvia-odwyer/photon-node",
@@ -39,6 +40,7 @@ export default {
       ...(process.platform === "win32" ? {
         "build/desktop/protocol/startupLauncher.exe": "startupLauncher.exe",
         "build/desktop/protocol/shellJob.exe": "shellJob.exe",
+        "build/desktop/protocol/systemAudioLoopback.exe": "systemAudioLoopback.exe",
         "build/desktop/overlay": "overlay",
         "build/desktop/protocol/protocolLauncher.exe": "protocolLauncher.exe",
         "build/desktop/protocol/saveFileDialog.exe": "saveFileDialog.exe",

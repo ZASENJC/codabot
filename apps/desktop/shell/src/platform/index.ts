@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import type { BrowserWindow, Rectangle } from "electrobun/main";
-import { configureDarwinMainWindow, configureDarwinOverlayWindow, handleDarwinTitlebarDoubleClick } from "./darwin";
-import { canLinuxUpdateInPlace, configureLinuxMainWindow, createLinuxUpdater, linuxInstallerUrl, resolveLinuxAppDataDir, restoreLinuxInstallRegistration } from "./linux";
-import { configureWin32MainWindow, handleWin32WindowMessage, restoreWin32InstallRegistration } from "./win32";
+import { configureDarwinMainWindow, configureDarwinOverlayWindow, darwinMusicCapture, handleDarwinTitlebarDoubleClick } from "./darwin";
+import { canLinuxUpdateInPlace, configureLinuxMainWindow, createLinuxUpdater, linuxInstallerUrl, linuxMusicCapture, resolveLinuxAppDataDir, restoreLinuxInstallRegistration } from "./linux";
+import { configureWin32MainWindow, handleWin32WindowMessage, restoreWin32InstallRegistration, win32MusicCapture } from "./win32";
 
 export { canLinuxUpdateInPlace, createLinuxUpdater, linuxInstallerUrl, resolveLinuxAppDataDir, restoreLinuxInstallRegistration };
 
@@ -101,4 +101,13 @@ export function handleMainWindowHostMessage(mainWindow: BrowserWindow, resources
     return true;
   }
   return false;
+}
+
+// 定位条音乐律动的系统混音来源：sampleRate 缺省时输出以 4 字节小端采样率开头；当前系统不支持时为 undefined。
+export type MusicCapture = { command: string; args: string[]; sampleRate?: number };
+export function resolveMusicCapture(resourcesFolder: string): MusicCapture | undefined {
+  if (process.platform === "darwin") return darwinMusicCapture(resourcesFolder);
+  if (process.platform === "win32") return win32MusicCapture(resourcesFolder);
+  if (process.platform === "linux") return linuxMusicCapture();
+  return undefined;
 }

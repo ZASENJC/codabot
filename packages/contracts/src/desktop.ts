@@ -72,10 +72,17 @@ export type updateSnapshot = {
   };
 };
 
+// 本机系统声音的律动：8 段频带强度 0–1（低频在前）、本帧是否落在节拍上、是否判定为正在播放。只有数值，不含音频。
+export type MusicPulseFrame = { bands: number[]; beat: boolean; playing: boolean };
+
 export interface DesktopRuntime {
   audioTranscription?: {
     status(lang?: string): Promise<{ supported: boolean; reason?: string }>;
     transcribe(path: string, lang?: string, signal?: AbortSignal): Promise<string>;
+  };
+  // 有订阅者时抓取系统混音并计算律动，全部退订后停止；当前系统不支持时为 undefined。
+  musicPulse?: {
+    subscribe(listener: (frame: MusicPulseFrame) => void): () => void;
   };
   openUrl(url: string): void;
   activateWindow?(): void;
