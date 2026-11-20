@@ -2,7 +2,7 @@ import { join, sep } from "node:path";
 import { readFile, readdir, stat, type Stats } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { botStoreId, defaultCodaIntroFor, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
-import { isWorkbenchEnabled } from "@/utils/conf";
+import { isWorkbenchAvailable } from "@/utils/workbench";
 import { getActiveAgentSession, getToolResultText, hasActiveGroupThreadSession } from "@/agent";
 import { isMemberInGroupRun } from "@/utils/bot/groupBus";
 import { botFileSchema, readBotRegistry, type BotIntro, type BotMeta, type BotPlugins, type BotRegistry, type BotTimer } from "@/utils/bot/registry";
@@ -63,6 +63,7 @@ function buildBotSummary(
   summary: SessionSummary,
   meta: BotMeta | undefined,
   members: string[] | undefined,
+  workbench: boolean,
 ): BotSummary {
   const preset = getBotPreset(meta?.preset);
   const active = getActiveAgentSession(path);
@@ -75,7 +76,7 @@ function buildBotSummary(
     preview: summary.preview,
     modified: info.mtime.toISOString(),
     running: Boolean(active) || runningInGroup,
-    intro: meta?.isDefault ? defaultCodaIntroFor(isWorkbenchEnabled()) : meta?.intro ?? preset?.intro,
+    intro: meta?.isDefault ? defaultCodaIntroFor(workbench) : meta?.intro ?? preset?.intro,
     members,
     timers: meta?.timers ?? [],
     isDefault: meta?.isDefault,
@@ -108,15 +109,16 @@ export async function readBot(home: string, file: string, registry?: BotRegistry
       })
     ))).filter((member): member is string => Boolean(member))
     : undefined;
-  return buildBotSummary(home, path, file, info, summary, meta, members);
+  return buildBotSummary(home, path, file, info, summary, meta, members, await isWorkbenchAvailable());
 }
 
 // bot 列表：家目录中的顶层会话（委派子会话除外），按最近活动排序；群聊只保留仍存在的成员。
 export async function listBots(home: string): Promise<BotSummary[]> {
   const directory = join(home, ".agent", "sessions");
-  const [files, registry] = await Promise.all([
+  const [files, registry, workbench] = await Promise.all([
     readdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return [] as string[]; throw error; }),
     readBotRegistry(home),
+    isWorkbenchAvailable(),
   ]);
   const validFiles = files.filter(file => botFileSchema.safeParse(file).success);
   const fileSet = new Set(files);
@@ -134,7 +136,7 @@ export async function listBots(home: string): Promise<BotSummary[]> {
     if (!info || !summary || summary.child) return undefined;
     const meta = registry.bots[file];
     const members = meta?.members?.filter(member => fileSet.has(member));
-    return buildBotSummary(home, path, file, info, summary, meta, members);
+    return buildBotSummary(home, path, file, info, summary, meta, members, workbench);
   }));
   return items
     .filter((item): item is BotSummary => Boolean(item))

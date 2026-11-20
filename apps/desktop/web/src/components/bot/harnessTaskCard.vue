@@ -5,7 +5,7 @@
       <span class="taskTitle">{{ title }}</span>
       <span class="taskState" role="status">{{ stateText }}</span>
     </div>
-    <el-button v-if="target && workbenchEnabled" class="taskOpen" size="small" :loading="opening" :disabled="tool.status === 'running'" @click="open">
+    <el-button v-if="target && workbenchAvailable" class="taskOpen" size="small" :loading="opening" :disabled="tool.status === 'running'" @click="open">
       <icon-external-link :size="14" aria-hidden="true" />
       <span>在 Work 中打开</span>
     </el-button>
@@ -16,7 +16,7 @@
 import { computed, ref, watch } from "vue";
 import { IconBriefcase, IconExternalLink } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
-import { workbenchEnabled } from "@/lib/appMode";
+import { workbenchAvailable } from "@/lib/appMode";
 import { openHarness } from "./openHarness";
 
 // 主人明确要求在 Work 中打开工程时，bot 调用 openInHarness 后显示这张卡；本轮刚打开时直接跳转。

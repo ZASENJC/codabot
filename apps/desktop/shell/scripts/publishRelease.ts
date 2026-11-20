@@ -1,4 +1,4 @@
-// 发布：校验产物 → 版本闸门 → 签名清单 → 草稿 Release（安装包 + SHA256SUMS）→ 上传 R2 → 公开 Release
+// 发布：校验产物 → 版本闸门 → 签名清单与工作台包 → 草稿 Release（安装包 + SHA256SUMS）→ 上传 R2 → 公开 Release
 // → 核对 latest → GitHub 备源 → 说明缺中英文时写提醒 issue。CI 与自构建两条链路都只经这里发布。
 // 用法：bun apps/desktop/shell/scripts/publishRelease.ts <版本号> [平台,...] [--source ci|selfBuild] [--artifacts <目录>] [--commit <提交>]
 //   产物默认读 build/desktop/releases/<平台>/<版本号>/；CI 用 --artifacts 指向下载目录（<目录>/coda-<版本号>-<平台>/）。
@@ -14,7 +14,7 @@ import { parseArgs } from "node:util";
 import { reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
   assertRemoteNotNewer, gh, git, keepLatestOnNewest, parseTargets, parseVersion, projectDir, publishConfig,
-  sha256File, shouldBeLatest, targetNames, targets, type TargetName,
+  remoteFileExists, sha256File, shouldBeLatest, targetNames, targets, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -68,6 +68,17 @@ for (const p of platforms.filter(p => p.manifest)) {
   p.files = readdirSync(p.dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
 }
 
+// 工作台包与平台无关：每个版本只构建签名一次，客户端按自己的版本号下载。补发平台时线上已有该版本的签名就跳过，不覆盖已发布的工作台。
+const workbenchName = `workbench-${version}`;
+const workbenchDir = join(projectDir, "build/desktop/publish", version, "workbench");
+const workbenchFiles = await remoteFileExists(`${workbenchName}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(workbenchDir, `${workbenchName}${suffix}`));
+if (workbenchFiles.length) {
+  await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packWorkbench.ts")} ${workbenchDir}`
+    .env({ ...process.env, CODA_UPDATE_SIGNING_KEY: signingKey });
+} else {
+  console.log(`线上已有 ${workbenchName}，本次不重新上传工作台。`);
+}
+
 // SHA256SUMS 覆盖 Release 里的全部安装包，格式与 sha256sum -c 兼容；补发平台时保留已有条目。
 const staging = join(projectDir, "build/desktop/publish", version);
 mkdirSync(staging, { recursive: true });
@@ -110,7 +121,8 @@ if (existing) {
     "--notes-file", notesPath, ...(version.includes("-") ? ["--prerelease"] : [])], { repo });
 }
 
-// 主更新源：先安装包、完整包与补丁，再签名，最后切换清单；旧补丁保留供多跳升级。
+// 主更新源：先安装包、完整包、补丁与工作台包，再签名，最后切换清单；旧补丁保留供多跳升级。
+// 工作台签名先于平台清单就位，升级到这个版本的客户端总能下载到对应的工作台；GitHub 备源不含工作台。
 function upload(path: string, cacheControl: string) {
   execFileSync("rclone", ["copyto", path, `:s3:${bucket}/${prefix}${basename(path)}`,
     "--s3-provider", "Cloudflare", "--s3-access-key-id", accessKeyId, "--s3-secret-access-key", secretAccessKey,
@@ -123,8 +135,8 @@ const isManifest = (path: string) => path.endsWith("-update.json");
 const isSignature = (path: string) => path.endsWith("-update.sig.json");
 // 官网按 APK 文件名发现安卓新版，说明须先于 APK 就位。
 if (androidNotesPath) upload(androidNotesPath, "no-cache");
-for (const path of all.filter(path => !isManifest(path) && !isSignature(path))) upload(path, "no-cache");
-for (const path of all.filter(isSignature)) upload(path, "no-store");
+for (const path of [...all.filter(path => !isManifest(path) && !isSignature(path)), ...workbenchFiles.filter(path => !path.endsWith(".sig.json"))]) upload(path, "no-cache");
+for (const path of [...workbenchFiles.filter(path => path.endsWith(".sig.json")), ...all.filter(isSignature)]) upload(path, "no-store");
 // 上传前最后核对一次，防止另一路发布在构建期间已推上更高版本。
 await assertRemoteNotNewer(version, manifests);
 for (const path of all.filter(isManifest)) upload(path, "no-store");

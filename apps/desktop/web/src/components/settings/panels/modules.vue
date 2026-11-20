@@ -3,15 +3,39 @@
     <div class="settingRow">
       <div class="settingRowText">
         <span id="workbenchSwitchTitle" class="settingRowTitle">工作台</span>
-        <span class="settingRowDesc">Work 首页、画布与文件面板、内置 Agent 与 DSH。关闭后只保留 Coda，Coda 也不再操作工作台；工程与会话保留。</span>
+        <span class="settingRowDesc">{{ workbenchInstalled
+          ? "Work 首页、画布与文件面板、内置 Agent 与 DSH。关闭后只保留 Coda，Coda 也不再操作工作台；工程与会话保留。"
+          : "Work 首页、画布与文件面板、内置 Agent 与 DSH，下载后使用；未下载时只有 Coda。" }}</span>
+        <span v-if="workbenchState?.error && !workbenchState.downloading" class="settingRowDesc workbenchError" role="alert">{{ workbenchState.error }}</span>
       </div>
       <div class="settingRowControl">
-        <el-switch
-          :modelValue="workbenchEnabled"
-          :loading="switchingWorkbench"
-          :disabled="switchingWorkbench"
-          aria-labelledby="workbenchSwitchTitle"
-          @change="value => toggleWorkbench(value === true)" />
+        <template v-if="workbenchInstalled">
+          <span v-if="workbenchDownloadable" class="settingTag">v{{ workbenchState?.version }}</span>
+          <el-switch
+            :modelValue="workbenchEnabled"
+            :loading="switchingWorkbench"
+            :disabled="workbenchBusy"
+            aria-labelledby="workbenchSwitchTitle"
+            @change="value => toggleWorkbench(value === true)" />
+          <el-button
+            v-if="workbenchDownloadable"
+            type="danger"
+            circle
+            :icon="IconTrash"
+            :loading="removingWorkbench"
+            :disabled="workbenchBusy"
+            aria-label="删除工作台"
+            @click="removeInstalledWorkbench" />
+        </template>
+        <el-button
+          v-else
+          type="primary"
+          :loading="workbenchState?.downloading"
+          :disabled="workbenchBusy"
+          :aria-busy="workbenchState?.downloading"
+          @click="startWorkbenchDownload">
+          {{ workbenchState?.downloading ? "正在下载" : workbenchState?.error ? "重新下载" : "下载" }}
+        </el-button>
       </div>
     </div>
     <div class="settingRow">
@@ -31,7 +55,7 @@
         <div class="settingRowControl">
           <span class="settingTag">{{ item.enabled ? "已启用" : "已停用" }}</span>
           <el-button
-            v-if="item.enabled && workbenchEnabled"
+            v-if="item.enabled && workbenchAvailable"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`打开 ${item.label}`"
             @click="openModule(item.id)">
@@ -72,10 +96,11 @@
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconRefresh, IconTrash } from "@tabler/icons-vue";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { workbenchEnabled } from "@/lib/appMode";
-import { setWorkbenchEnabled } from "@/lib/modeRoute";
+import { workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
+import { removeWorkbench, setWorkbenchEnabled } from "@/lib/modeRoute";
+import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
 
 type HostModule = { id: string; label: string; enabled: boolean };
 
@@ -145,6 +170,38 @@ async function runModuleAction(item: HostModule, action: "enable" | "disable" | 
 }
 
 const switchingWorkbench = ref(false);
+const removingWorkbench = ref(false);
+const workbenchBusy = computed(() => switchingWorkbench.value || removingWorkbench.value || Boolean(workbenchState.value?.downloading));
+
+// 下载在服务端后台进行，页面轮询状态；结束时成功给出提示，失败原因显示在这一行。
+async function startWorkbenchDownload() {
+  try {
+    await downloadWorkbench();
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : "下载工作台失败，请重试");
+  }
+}
+watch(() => workbenchState.value?.downloading, (downloading, previous) => {
+  if (previous && !downloading && workbenchInstalled.value) ElMessage.success("工作台已下载");
+});
+
+async function removeInstalledWorkbench() {
+  if (workbenchBusy.value) return;
+  const confirmed = await ElMessageBox.confirm(
+    "删除后 Work 首页、工作台、素材库界面、内置 Agent 与 DSH 都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
+    "删除工作台",
+    { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" },
+  ).then(() => true, () => false);
+  if (!confirmed) return;
+  removingWorkbench.value = true;
+  try {
+    await removeWorkbench();
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : "删除工作台失败，请重试");
+  } finally {
+    removingWorkbench.value = false;
+  }
+}
 
 // 关闭前确认：会离开 Work 回到 Coda。前台工作台另有离开确认（含运行中的任务）；后台工作台只保存、释放占用后关闭，不再逐项确认任务。
 async function toggleWorkbench(enabled: boolean) {
@@ -171,7 +228,11 @@ function refreshModules() {
   if (props.visible) void loadModules();
 }
 
-watch(() => props.visible, visible => { if (visible) void loadModules(); }, { immediate: true });
+watch(() => props.visible, visible => {
+  if (!visible) return;
+  void loadModules();
+  void refreshWorkbenchState().catch(() => {});
+}, { immediate: true });
 onMounted(() => {
   window.addEventListener("coda:modules-updated", refreshModules);
   window.addEventListener("coda:plugin-installed", refreshModules);
@@ -198,6 +259,10 @@ onBeforeUnmount(() => {
     .settingRowControl .el-button {
       margin: 0;
     }
+  }
+
+  .workbenchError {
+    color: var(--uiDangerText);
   }
 
   .moduleHint {

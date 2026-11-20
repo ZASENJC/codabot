@@ -28,7 +28,8 @@ const localOnlyPrefixes = [
   "/api/workspaces/files/open", "/api/workspaces/files/reveal", // 本机目录选择、登记与系统打开能力。
   "/api/usage", // 整台电脑的模型用量账本。
 ];
-const pluginPrefixes = ["/api/agents", "/api/skills", "/api/tools", "/api/nodes", "/api/ext"];
+// 工作台的下载与删除同样只在电脑本机或同账号接力中进行；已安装的脚本与样式可读。
+const pluginPrefixes = ["/api/agents", "/api/skills", "/api/tools", "/api/nodes", "/api/ext", "/api/workbench"];
 // Coda 的登记、人设、插件绑定、工作区与例行任务属于主人的持久化配置；设备只能聊天与查看，修改一律回到电脑本机。
 const botConfigPrefixes = [
   "/api/bot/avatar", "/api/bot/create", "/api/bot/dock", "/api/bot/folder", "/api/bot/intro", "/api/bot/members", "/api/bot/persona",

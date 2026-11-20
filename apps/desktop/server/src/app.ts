@@ -64,6 +64,8 @@ export async function createApp({
   }
   const app = express();
   app.locals.appVersion = appVersion;
+  const [{ configureWorkbench }, { reloadMcpRuntime }] = await Promise.all([import("@/utils/workbench"), import("@/utils/mcp/runtime")]);
+  configureWorkbench({ appVersion, onChange: reloadMcpRuntime });
   app.locals.toolsRoot = toolsRoot;
   app.locals.pluginRevision = pluginRevision;
   const { setDesktopRuntime } = await import("@/utils/audioTranscription");

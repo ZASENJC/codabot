@@ -38,11 +38,24 @@
 
 ## 构建与检查
 
-本包以源码形式由 `apps/desktop/web` 的 Vite 构建打包（元素与图标标签由宿主的自动导入解析）。在本目录执行 `bun run typecheck` 做独立类型检查；宿主侧执行 `bun run --cwd apps/desktop/web typecheck`、`build` 与 `build:web`。
+有两种取用方式，由宿主构建决定（`apps/desktop/web/vite.config.ts`）：
+
+- **打包**：线上 Web（`build:web`）、独立 Server（`build:server`）、开发模式与 shell 的 dev 模式直接以源码打包本包，宿主 `lib/workbenchSource.ts` 动态导入 `@coda/workbench`。
+- **按需下载**：桌面客户端构建（shell 构建脚本设置 `CODA_WEB_WORKBENCH=installed`）不打包本包，`lib/workbenchSource.ts` 换成 `lib/workbenchInstalled.ts`，从本机 `/api/workbench/files` 加载已下载的 `workbench.js` 与 `workbench.css`。
+
+`bun run build` 把本包打成一个 IIFE 脚本（全局名 `codaWorkbench`）和一份样式，输出到 `build/workbench/`。`vite.config.ts` 的 `sharedModules`（`vue`、`vue-router`、`element-plus`、`axios`、`@coda/i18n/vue`、`@coda/model-icons` 等）不打进包，运行时从宿主设置的 `window.codaWorkbenchHost` 取用，名单改动时两边同改。宿主注入接口（`WorkbenchHost`）有不兼容变化时，把 `@coda/contracts/desktop` 的 `workbenchHostVersion` 加一，旧包不会被新客户端加载。
+
+在本目录执行 `bun run typecheck` 做独立类型检查；宿主侧执行 `bun run --cwd apps/desktop/web typecheck`、`build`、`build:web`，以及 `CODA_WEB_WORKBENCH=installed bun run --cwd apps/desktop/web build` 确认桌面产物不含工作台。
+
+## 签名包、下载与删除
+
+- **发布**：`apps/desktop/shell/scripts/publishRelease.ts` 调用 `packWorkbench.ts` 构建本包，用桌面更新的同一把 Ed25519 私钥签名，生成 `workbench-<版本>.js`、`.css` 与 `.sig.json`。签名 payload 是 `workbenchReleasePayload`（`kind: "workbench"`、版本、宿主接口版本、两个文件的 SHA-256 与大小），带 `kind` 字段，不能与平台更新签名互相冒用。三个文件先于平台清单上传到主源 `dl.codabot.app/desktop`；同一版本线上已有签名时不再重传。GitHub 备源不含工作台。
+- **下载**（`apps/desktop/server/src/utils/workbench`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。
+- **自动下载**：已安装但版本不一致时（应用升级后）在后台更新；没装过时，只有用过 Work（有最近工程或首次选了 Work）且没删除过、开关开着才自动下载，新装用户需在「设置 → 独立模块」手动下载。
+- **删除**：先按离开守卫离开 Work，再删除安装目录并留下 `removed` 标记，之后不再自动下载；工程、会话与设置保留。工作台未下载或已删除时与关闭相同：只剩 Coda，Coda 与对外 MCP 的工作台工具停用（服务端 `isWorkbenchAvailable()`、前端 `workbenchAvailable`）。
 
 ## 现状与后续
 
-- 当前仍随宿主一起构建，Work 首页与独立模块页留在宿主。
+- Work 首页与独立模块页留在宿主，随工作台可用与否显示。
 - 启用/关闭开关在「设置 → 独立模块」（`settings.workbench.enabled`，缺省开启）：关闭后宿主路由只放行 `/coda`，不加载本包页面，Coda 的工作台、文档与在 Work 中打开工程的工具及对外 MCP 的工作台工具同时停用；关闭前宿主经 `lib/modeRoute.ts` 的 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
-- 在线下载、删除按后续阶段实现。
 - 宿主设置里的画布快捷键、节点菜单与插件管理仍在宿主，只经公开入口取用本包。

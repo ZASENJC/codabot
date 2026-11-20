@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import type { RouteLocationNormalizedLoaded } from "vue-router";
 import { saveSettings, settings } from "@/stores/settings";
+import { workbenchInstalled } from "@/lib/workbenchState";
 
 // bot 模式（Coda，路由 /coda）：与个人 Agent 对话；harness 模式（Work）：首页、工作台与内置 Agent。两者按路由切换，当前模式由路由决定。
 export type AppMode = "bot" | "harness";
@@ -31,6 +32,8 @@ const chosenMode = computed<AppMode | undefined>(() => {
 });
 // 工作台开关（设置 → 独立模块）：关闭后界面只剩 Coda，Work 首页、工作台、内置 Agent 与 DSH 都不再进入，也不再分屏选模式。缺省为开启。
 export const workbenchEnabled = computed(() => (settings.value.workbench as { enabled?: unknown } | undefined)?.enabled !== false);
+// 工作台可用：开关开启且本机有工作台（桌面客户端须已下载与本版本一致的工作台）。界面与路由的门控都看这里。
+export const workbenchAvailable = computed(() => workbenchEnabled.value && workbenchInstalled.value);
 // 没选过模式时先停在 harness（首页在下层），由首页上的左右分屏让用户选；线上 Web 同样分屏，Coda 一侧引导连接电脑。
 export const modeChosen = computed(() => Boolean(chosenMode.value));
 export const appMode = ref<AppMode>(savedMode() ?? "harness");

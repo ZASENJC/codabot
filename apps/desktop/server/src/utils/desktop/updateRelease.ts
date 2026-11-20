@@ -19,7 +19,7 @@ function getPublicKeys() {
   return publicKeys;
 }
 
-async function readSignature(url: URL): Promise<desktopReleaseSignature> {
+export async function readSignature(url: URL): Promise<desktopReleaseSignature> {
   let response: Response;
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(30000) });
@@ -55,17 +55,27 @@ async function readSignature(url: URL): Promise<desktopReleaseSignature> {
   return document;
 }
 
-// 签名声明是唯一可信的发布信息；清单只用于驱动 SDK，必须与声明逐项一致。
-export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
+// 用构建时写入的公钥核对签名，返回已验证的 payload 原文；桌面更新与工作台共用。
+export function verifySignedPayload(document: unknown) {
+  const { schemaVersion, payload, signature } = (document ?? {}) as Partial<desktopReleaseSignature>;
+  if (schemaVersion !== 1 || typeof payload !== "string" || typeof signature !== "string") {
+    throw Object.assign(new Error("更新签名格式无效"), { status: 502 });
+  }
   const keys = getPublicKeys();
-  const platform = process.platform === "win32" ? "win" : process.platform === "darwin" ? "macos" : "linux";
-  const url = new URL(`${local.channel}-${platform}-${process.arch}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
-  url.searchParams.set("transaction", crypto.randomUUID());
-  const { payload, signature } = await readSignature(url);
   const signatureBytes = Buffer.from(signature, "base64");
   if (!keys.some(key => verify(null, Buffer.from(payload), key, signatureBytes))) {
     throw Object.assign(new Error("更新签名校验失败，已拒绝该更新源"), { status: 409 });
   }
+  return payload;
+}
+
+// 签名声明是唯一可信的发布信息；清单只用于驱动 SDK，必须与声明逐项一致。
+export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
+  getPublicKeys();
+  const platform = process.platform === "win32" ? "win" : process.platform === "darwin" ? "macos" : "linux";
+  const url = new URL(`${local.channel}-${platform}-${process.arch}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  url.searchParams.set("transaction", crypto.randomUUID());
+  const payload = verifySignedPayload(await readSignature(url));
   let release: desktopReleasePayload;
   try {
     release = JSON.parse(payload) as desktopReleasePayload;

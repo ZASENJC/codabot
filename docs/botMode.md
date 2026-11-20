@@ -142,7 +142,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 ### 操作 Work 工作台
 
-- 工作台可在「设置 → 独立模块」关闭（`settings.workbench.enabled`，缺省开启，配对设备不能修改）。关闭后每轮都不提供 `workbench`、`getDocument`/`openDocument`/`writeDocument`/`switchPanel`、`listProjects`、`openInHarness`，系统提示词、默认 Coda 指南与开场推荐不提 Work；页面的 `runWorkbenchCall` 与「在 Work 中打开」也直接拒绝，拦下关闭前已开始的回合。关闭时页面先离开 Work：前台工作台按离开守卫保存并释放占用（主人可取消，此时不关闭），后台工作台保存后释放占用并关闭，然后才保存开关；开关在别处被关闭时同样离开。
+- 工作台可在「设置 → 独立模块」关闭（`settings.workbench.enabled`，缺省开启，配对设备不能修改）；桌面客户端还须已下载与本版本一致的工作台。关闭、未下载或删除后每轮都不提供 `workbench`、`getDocument`/`openDocument`/`writeDocument`/`switchPanel`、`listProjects`、`openInHarness`，系统提示词、默认 Coda 指南与开场推荐不提 Work；页面的 `runWorkbenchCall` 与「在 Work 中打开」也直接拒绝，拦下关闭前已开始的回合。关闭时页面先离开 Work：前台工作台按离开守卫保存并释放占用（主人可取消，此时不关闭），后台工作台保存后释放占用并关闭，然后才保存开关；开关在别处被关闭时同样离开。
 - `workbench` 的调用不经 MCP 设置，而是随本轮对话流以 `workbenchCall` 事件下发给发起这轮对话的页面（`utils/bot/workbench.ts`），页面在工作台执行后经 `POST /api/bot/workbenchResult` 回传。调用逐条执行，每条 120 秒超时；本轮结束、取消或页面断开时停止。转达、群聊交接与例行任务没有发起对话的页面，不提供该工具。
 - `getDocument`、`openDocument`、`writeDocument`、`switchPanel` 在 Coda 对话中同样使用本轮页面通道，每次必须传入 `listProjects` 返回的工程 `directory`，通过当前请求的工作区授权与最近工程校验后才执行；不自动选择其他 MCP 连接的页面。没有本轮页面通道时不注册这些工具，非主人消息也不能调用。Work 与对外 MCP 的文档工具仍绑定各自的目标工作区，写入继续核对 `expectedText`。
 - Work 子任务递归委派时必须继承原请求的 `localClient` 与受限设备标记，设备互联与 Web 接力的请求不能在子任务、团队或例行任务中升级为本机管理权限。例行任务保存时由服务端记录最后一次创建或修改请求的 `localClient` 与 `restricted`，调度执行和继续委派沿用该值；客户端与工具参数不能指定它们。旧任务缺少记录时按非本机处理；缺少 `restricted` 记录的非本机任务按受限处理，需要完整能力的任务须在本机重新保存。

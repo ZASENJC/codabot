@@ -130,6 +130,9 @@ if (existsSync(resolve(projectDir, "packages/dshHarness/package.json"))) {
 } else {
   rmSync(resolve(modulesOutput, "deepseekHarness.module.js"), { force: true });
 }
+// 桌面前端不打包工作台，运行时加载本机下载的签名包；dev 模式照旧打包（未发布的版本在更新源上没有工作台包）。
+// 前端构建与 electrobun.config.ts 的 codaWorkbenchSource 读同一个变量，两边一致。
+process.env.CODA_WEB_WORKBENCH = mode === "dev" ? "bundled" : "installed";
 await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir);
 await $`${process.execPath} run --cwd packages/mcp build`.cwd(projectDir);
 const agentDirectory = dirname(realpathSync(Bun.resolveSync("@earendil-works/pi-coding-agent", resolve(projectDir, "apps/desktop/server"))));

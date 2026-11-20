@@ -47,6 +47,36 @@ export type desktopReleasePayload = {
   tarSha256: string;
 };
 
+// 工作台签名声明 `workbench-<版本>.sig.json`：与桌面更新同格式、同一把密钥签名；payload 带 kind，
+// 桌面更新与工作台的声明不能互相冒用。文件按 `workbench-<版本>.js` / `.css` 发布在同一更新源目录。
+// workbenchHostVersion 是宿主注入接口（packages/workbench/src/host.ts 的 WorkbenchHost）的版本，接口变化时加一。
+export const workbenchHostVersion = 1;
+export const workbenchFileNames = ["workbench.js", "workbench.css"] as const;
+export type workbenchFileName = typeof workbenchFileNames[number];
+export const workbenchFileLimits: Record<workbenchFileName, number> = { "workbench.js": 32 * 1024 * 1024, "workbench.css": 8 * 1024 * 1024 };
+export type workbenchReleasePayload = {
+  kind: "workbench";
+  version: string;
+  hostVersion: number;
+  files: Record<workbenchFileName, { sha256: string; size: number }>;
+};
+
+// 严格解析已验签的 payload 原文；格式不符时抛错，不做修正。
+export function parseWorkbenchReleasePayload(text: string): workbenchReleasePayload {
+  const value = JSON.parse(text) as Partial<workbenchReleasePayload> | null;
+  const files = value?.files as Record<string, { sha256?: unknown; size?: unknown }> | undefined;
+  const valid = value?.kind === "workbench" && typeof value.version === "string" && /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/.test(value.version)
+    && Number.isSafeInteger(value.hostVersion) && !!files && typeof files === "object"
+    && Object.keys(files).length === workbenchFileNames.length
+    && workbenchFileNames.every(name => {
+      const file = files[name];
+      return typeof file?.sha256 === "string" && /^[a-f0-9]{64}$/.test(file.sha256)
+        && Number.isSafeInteger(file.size) && (file.size as number) > 0 && (file.size as number) <= workbenchFileLimits[name];
+    });
+  if (!valid) throw new Error("工作台签名声明格式无效");
+  return value as workbenchReleasePayload;
+}
+
 export type updateSnapshot = {
   version: string;
   channel: string;

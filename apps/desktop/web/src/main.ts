@@ -25,6 +25,7 @@ import { startDesktopUpdateAutoCheck } from "@/stores/desktopUpdate";
 import { registerLanguage } from "@/lib/i18n";
 import { locale, translate } from "@coda/i18n/vue";
 import { isWeb } from "@/lib/host";
+import { refreshWorkbenchState } from "@/lib/workbenchState";
 import { bootSession, saveFailureNotice, sessionUser, setIdentityMismatchHandler, setSignedOutHandler } from "@/lib/webSession";
 import windowControls from "@/components/windowControls.vue";
 import mobileStartupError from "@/components/mobile/mobileStartupError.vue";
@@ -174,6 +175,8 @@ function mountMobileStartupError(error: unknown) {
   : requiresMobileWebViewUpdate
   ? Promise.reject(new Error("当前移动端浏览器内核缺少 Coda Bot 所需能力。请更新 Coda Bot 和系统浏览器内核；部分系统需要通过系统更新升级。更新完成后，请完全退出并重新打开 Coda Bot。"))
   : bootSettings()).then(async () => {
+  // 路由首次导航前读取本机工作台状态；读取失败按未下载处理，界面只有 Coda。
+  await refreshWorkbenchState().catch(error => console.error("读取工作台状态失败", error));
   app.use(createPinia().use(createPersistedState({ storage: settingsStorage })));
   void refreshAiModels().catch(() => {});
   app.use(router);

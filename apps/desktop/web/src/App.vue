@@ -14,7 +14,7 @@
     <transition :css="false" @enter="revealBotLayer" @leave="concealBotLayer">
       <botMode v-if="botMounted" v-show="botActive" />
     </transition>
-    <modeSwitch v-if="modeReady" v-show="!choosing && workbenchEnabled" />
+    <modeSwitch v-if="modeReady" v-show="!choosing && workbenchAvailable" />
     <transition name="chooserFade">
       <modeChooser v-if="choosing" />
     </transition>
@@ -73,8 +73,8 @@ import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
-import { modeChosen, workbenchEnabled, workRoute } from "@/lib/appMode";
-import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { workbenchAvailable, workRoute } from "@/lib/appMode";
+import { modeChoosing, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
@@ -96,9 +96,9 @@ if (hostCapabilities.mcp) useMcpControl();
 const route = useRoute();
 // 首次导航完成前路由停在 "/"，此时不显示分屏和切换按钮。
 const modeReady = computed(() => route.path !== "/");
-// 关闭工作台时只有 Coda：不分屏选模式，也不显示模式开关。
-const choosing = computed(() => modeReady.value && !modeChosen.value && workbenchEnabled.value);
-const botActive = computed(() => onCoda.value && (modeChosen.value || !workbenchEnabled.value));
+// 工作台关闭或未下载时只有 Coda：不分屏选模式，也不显示模式开关（见 lib/modeRoute.ts 的 modeChoosing）。
+const choosing = modeChoosing;
+const botActive = computed(() => onCoda.value && !choosing.value);
 const botMounted = ref(false);
 watch(botActive, active => { if (active) botMounted.value = true; }, { immediate: true });
 
