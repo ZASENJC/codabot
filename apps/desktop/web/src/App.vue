@@ -3,7 +3,7 @@
     <mobileCoda v-if="isMobile" />
     <template v-else>
     <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染。 -->
-    <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || choosing">
+    <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || choosing || setupGuidePending">
       <router-view v-if="!onCoda || workspaceInBackground" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
         <transition name="el-fade-in" mode="out-in">
           <component :is="currentComponent" />
@@ -12,16 +12,20 @@
     </div>
     <!-- Coda 页首次进入时挂载，之后在 Work 中隐藏保留，进行中的回复和工作台调用不中断。 -->
     <transition :css="false" @enter="revealBotLayer" @leave="concealBotLayer">
-      <botMode v-if="botMounted" v-show="botActive" />
+      <botMode v-if="botMounted" v-show="botActive" :inert="setupGuidePending" />
     </transition>
-    <modeSwitch v-if="modeReady" v-show="!choosing && workbenchAvailable" />
+    <modeSwitch v-if="modeReady" v-show="!choosing && !setupGuidePending && workbenchAvailable" />
+    <!-- 首次启动先看设置引导，看完或跳过后再分屏选模式（工作台可用时）。 -->
     <transition name="chooserFade">
-      <modeChooser v-if="choosing" />
+      <modeChooser v-if="choosing && !setupGuidePending" />
+    </transition>
+    <transition name="chooserFade">
+      <setupGuide v-if="setupGuidePending" />
     </transition>
     <ffmpegRequired v-if="hostCapabilities.ffmpeg" />
     <webLogin v-if="isWeb" />
     <updateBox
-      v-if="updateBoxBuild && !installFailure"
+      v-if="updateBoxBuild && !installFailure && !setupGuidePending"
       v-model="updateBoxVisible"
       :version="updateBoxBuild.version"
       :buildCode="updateBoxBuild.hash"
@@ -75,6 +79,7 @@ import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObs
 import { useMcpControl } from "@/lib/mcpControl";
 import { workbenchAvailable, workRoute } from "@/lib/appMode";
 import { modeChoosing, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { setupGuidePending } from "@/lib/setupGuide";
 import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
@@ -85,6 +90,7 @@ const mobileCoda = defineAsyncComponent(() => import("@/components/mobile/mobile
 const botMode = defineAsyncComponent(() => import("@/components/bot/botMode.vue"));
 const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitch.vue"));
 const modeChooser = defineAsyncComponent(() => import("@/components/bot/modeChooser.vue"));
+const setupGuide = defineAsyncComponent(() => import("@/components/setupGuide/setupGuide.vue"));
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
 const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desktopUpdateDialog.vue"));

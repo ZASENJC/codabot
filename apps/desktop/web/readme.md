@@ -9,9 +9,9 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/assets/` | 全局样式（`main.scss`）、角色头像（`avatars/`）与静态图标图片资源 |
-| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 模式界面与授权卡）、`settings/`（设置侧栏与各配置面板），以及登录、模型选择、设备互联、更新提示等组件 |
+| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 模式界面与授权卡）、`settings/`（设置侧栏与各配置面板）、`setupGuide/`（本机首次启动的启动字标页与设置引导），以及登录、模型选择、设备互联、更新提示等组件 |
 | `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、浏览器本地目录适配（`localDirectory.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与素材中继（`webSession.ts`、`webRelay.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、模式路由（`appMode.ts`、`modeRoute.ts`）、工作台宿主与加载（`workbench.ts`；打包或按需下载两种取用方式见 `workbenchSource.ts` / `workbenchInstalled.ts`，下载状态在 `workbenchState.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
-| `src/pages/` | 路由页面：`hello/`（首次配置引导）、`home/`（项目列表首页）、`module/`（独立模块页）；Work 画布工作台页在 [`@coda/workbench`](../../../packages/workbench/readme.md)，由路由 `/workspace` 经 `lib/workbench.ts` 加载 |
+| `src/pages/` | 路由页面：`hello/`（字符潮汐背景，分屏选模式、首页与设置引导共用）、`home/`（项目列表首页）、`module/`（独立模块页）；Work 画布工作台页在 [`@coda/workbench`](../../../packages/workbench/readme.md)，由路由 `/workspace` 经 `lib/workbench.ts` 加载 |
 | `src/router/` | Vue Router 路由表（`index.ts`），管理 `/coda`、`/home`、`/workspace`、`/module/:name?` 与模式状态同步 |
 | `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（当前项目与编辑状态）、`desktopUpdate.ts`（桌面更新状态）、`developer.ts`（开发者选项） |
 | `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
