@@ -51,7 +51,7 @@ export function handleDarwinTitlebarDoubleClick(mainWindow: BrowserWindow, resou
   }
 }
 
-// 屏幕级启动字标：原生毛玻璃窗口铺满主屏（native/macWindow.m）。appearance 为 1 深色、0 浅色、-1 跟随系统；返回淡出函数。
+// 屏幕级启动字标：屏幕正中一块四周渐隐的原生毛玻璃窗口（native/macWindow.m）。appearance 为 1 深色、0 浅色、-1 跟随系统；返回淡出函数。
 export function showDarwinLaunchSplash(resourcesFolder: string, appearance: number) {
   const lib = loadMacWindowLib(resourcesFolder);
   if (!lib) return () => {};

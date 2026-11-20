@@ -186,11 +186,15 @@ void configureMacOverlayWindow(void *windowPtr) {
   });
 }
 
-// 首次启动的屏幕级启动字标（设置引导第一屏）：无边框窗口铺满主屏，毛玻璃透出后面的桌面与窗口，
-// 叠三团品牌色、青色与紫色的径向光晕（与引导窗用同一组 token 色值），正中「Coda.」字样，只有句点用品牌红。
-// 页面就绪后由宿主调用 hideMacLaunchSplash 淡出；点击启动窗也会提前淡出。减弱动效时只做淡入淡出。
+// 首次启动的启动字标（设置引导第一屏）：屏幕正中一块无边框窗口，毛玻璃透出后面模糊的桌面与窗口，
+// 四周由径向遮罩渐隐到透明，不铺满整屏，窗口以外照常可见可点。块内叠三团品牌色、青色与紫色的光晕
+//（与引导窗用同一组 token 色值），正中「Coda.」字样，只有句点用品牌红。
+// 页面就绪后由宿主调用 hideMacLaunchSplash 淡出；点击这块也会提前淡出。减弱动效时只做淡入淡出。
 static NSWindow *launchSplashWindow = nil;
 static id launchSplashClickMonitor = nil;
+
+// 渐隐范围：遮罩从中心到这个比例保持不透明，再向外渐隐到边缘。
+static const CGFloat launchSplashSolidStop = 0.5;
 
 static NSColor *codaColor(unsigned int hex, CGFloat alpha) {
   return [NSColor colorWithSRGBRed:((hex >> 16) & 0xFF) / 255.0 green:((hex >> 8) & 0xFF) / 255.0 blue:(hex & 0xFF) / 255.0 alpha:alpha];
@@ -215,6 +219,42 @@ static void driftLaunchSplashGlow(CALayer *glow, CGFloat dx, CGFloat dy, CFTimeI
   drift.timeOffset = offset;
   drift.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.65 :0 :0.35 :1];
   [glow addAnimation:drift forKey:@"drift"];
+}
+
+// 毛玻璃用图片遮罩渐隐；光晕层用同一形状的径向渐变图层作遮罩，两者边缘一致：都是内切于这块的椭圆，
+// 到四条边的中点刚好透明，椭圆外（四角）不画，同样透明。
+// 不用 drawInRect:relativeCenterPosition:，它画的是包住整个矩形的外接圆，边的中点还没透明完，会留下直边。
+static NSImage *launchSplashMaskImage(NSSize size) {
+  return [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect) {
+    CGFloat locations[] = { 0, launchSplashSolidStop, 1 };
+    NSGradient *gradient = [[NSGradient alloc] initWithColors:@[
+      [NSColor colorWithWhite:1 alpha:1],
+      [NSColor colorWithWhite:1 alpha:1],
+      [NSColor colorWithWhite:1 alpha:0],
+    ] atLocations:locations colorSpace:[NSColorSpace genericRGBColorSpace]];
+    // 以中心为原点把纵向压到 h/w，半径 w/2 的圆就成了半轴 w/2、h/2 的内切椭圆。
+    NSAffineTransform *squash = [NSAffineTransform transform];
+    [squash translateXBy:NSMidX(rect) yBy:NSMidY(rect)];
+    [squash scaleXBy:1 yBy:NSHeight(rect) / NSWidth(rect)];
+    [squash concat];
+    [gradient drawFromCenter:NSZeroPoint radius:0 toCenter:NSZeroPoint radius:NSWidth(rect) / 2 options:0];
+    return YES;
+  }];
+}
+
+static CAGradientLayer *launchSplashMaskLayer(CGRect bounds) {
+  CAGradientLayer *mask = [CAGradientLayer layer];
+  mask.type = kCAGradientLayerRadial;
+  mask.frame = bounds;
+  mask.colors = @[
+    (__bridge id)[NSColor colorWithWhite:1 alpha:1].CGColor,
+    (__bridge id)[NSColor colorWithWhite:1 alpha:1].CGColor,
+    (__bridge id)[NSColor colorWithWhite:1 alpha:0].CGColor,
+  ];
+  mask.locations = @[@0, @(launchSplashSolidStop), @1];
+  mask.startPoint = CGPointMake(0.5, 0.5);
+  mask.endPoint = CGPointMake(1, 1);
+  return mask;
 }
 
 void hideMacLaunchSplash(void) {
@@ -242,9 +282,16 @@ void hideMacLaunchSplash(void) {
 void showMacLaunchSplash(int appearance) {
   dispatch_async(dispatch_get_main_queue(), ^{
     if (launchSplashWindow) return;
-    NSScreen *screen = [NSScreen screens].firstObject ?: [NSScreen mainScreen];
+    NSScreen *screen = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
     if (!screen) return;
-    NSRect frame = screen.frame;
+    // 正中一块，随屏幕大小伸缩并留上限，四周留出未遮挡的桌面。
+    NSRect screenFrame = screen.frame;
+    CGFloat w = round(MIN(NSWidth(screenFrame) * 0.66, 1520));
+    CGFloat h = round(MIN(NSHeight(screenFrame) * 0.6, 960));
+    NSRect frame = NSMakeRect(
+      NSMinX(screenFrame) + round((NSWidth(screenFrame) - w) / 2),
+      NSMinY(screenFrame) + round((NSHeight(screenFrame) - h) / 2),
+      w, h);
     NSWindow *window = [[NSWindow alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
     window.opaque = NO;
@@ -257,27 +304,28 @@ void showMacLaunchSplash(int appearance) {
     BOOL dark = [[window.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
     window.alphaValue = 0;
 
-    NSVisualEffectView *blur = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame))];
+    NSRect bounds = NSMakeRect(0, 0, w, h);
+    NSVisualEffectView *blur = [[NSVisualEffectView alloc] initWithFrame:bounds];
     blur.material = NSVisualEffectMaterialFullScreenUI;
     blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     blur.state = NSVisualEffectStateActive;
-    blur.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    blur.maskImage = launchSplashMaskImage(NSMakeSize(w, h));
     window.contentView = blur;
 
-    NSView *art = [[NSView alloc] initWithFrame:blur.bounds];
-    art.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    NSView *art = [[NSView alloc] initWithFrame:bounds];
     art.wantsLayer = YES;
+    art.layer.mask = launchSplashMaskLayer(bounds);
     [blur addSubview:art];
     CALayer *root = art.layer;
     BOOL reduceMotion = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
 
     // 光晕色值对应 --uiBrand、--uiNode6Mid、--uiNode9Mid；图层原点在左下角。
-    CGFloat w = NSWidth(frame), h = NSHeight(frame), m = MAX(w, h);
-    CGFloat strength = dark ? 0.34 : 0.28;
-    CALayer *warm = launchSplashGlow(codaColor(0xFF3D24, strength), CGRectMake(-0.42 * m, -0.55 * m, 1.05 * m, 1.05 * m));
-    CALayer *cool = launchSplashGlow(codaColor(0x0197AC, strength), CGRectMake(w - 0.6 * m, h - 0.5 * m, m, m));
-    CALayer *deep = launchSplashGlow(codaColor(0x817CC5, strength * 0.85), CGRectMake(w - 0.5 * m, -0.62 * m, 0.95 * m, 0.95 * m));
-    CALayer *light = launchSplashGlow(codaColor(0xFFFFFF, dark ? 0.07 : 0.5), CGRectMake(w / 2 - 0.36 * m, h / 2 - 0.36 * m, 0.72 * m, 0.72 * m));
+    CGFloat m = MAX(w, h);
+    CGFloat strength = dark ? 0.38 : 0.3;
+    CALayer *warm = launchSplashGlow(codaColor(0xFF3D24, strength), CGRectMake(-0.3 * m, -0.34 * m, 0.92 * m, 0.92 * m));
+    CALayer *cool = launchSplashGlow(codaColor(0x0197AC, strength), CGRectMake(w - 0.58 * m, h - 0.5 * m, 0.88 * m, 0.88 * m));
+    CALayer *deep = launchSplashGlow(codaColor(0x817CC5, strength * 0.85), CGRectMake(w - 0.5 * m, -0.42 * m, 0.82 * m, 0.82 * m));
+    CALayer *light = launchSplashGlow(codaColor(0xFFFFFF, dark ? 0.08 : 0.55), CGRectMake(w / 2 - 0.34 * m, h / 2 - 0.34 * m, 0.68 * m, 0.68 * m));
     for (CALayer *glow in @[warm, cool, deep, light]) [root addSublayer:glow];
     if (!reduceMotion) {
       driftLaunchSplashGlow(warm, 0.05 * m, 0.04 * m, 0);
@@ -285,8 +333,9 @@ void showMacLaunchSplash(int appearance) {
       driftLaunchSplashGlow(deep, -0.04 * m, 0.05 * m, 5.5);
     }
 
-    // 字样画成图片放进图层，字号随屏宽在 64–120pt 之间；字距、字重与引导窗标题一致。
-    CGFloat size = MIN(MAX(w * 0.055, 64), 120);
+    // 字样画成图片放进图层，字号随这块的宽度在 52–104pt 之间；字距、字重与引导窗标题一致。
+    // 它放在不受遮罩的一层里，始终清晰。
+    CGFloat size = MIN(MAX(w * 0.1, 52), 104);
     NSFont *font = [NSFont systemFontOfSize:size weight:NSFontWeightSemibold];
     NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@"Coda." attributes:@{
       NSFontAttributeName: font,
@@ -300,11 +349,14 @@ void showMacLaunchSplash(int appearance) {
       [text drawAtPoint:NSMakePoint(4, 0)];
       return YES;
     }];
+    NSView *label = [[NSView alloc] initWithFrame:bounds];
+    label.wantsLayer = YES;
+    [blur addSubview:label];
     CALayer *wordmark = [CALayer layer];
     wordmark.frame = CGRectMake(round((w - imageSize.width) / 2), round((h - imageSize.height) / 2), imageSize.width, imageSize.height);
     wordmark.contentsScale = [image recommendedLayerContentsScale:screen.backingScaleFactor];
     wordmark.contents = [image layerContentsForContentsScale:wordmark.contentsScale];
-    [root addSublayer:wordmark];
+    [label.layer addSublayer:wordmark];
 
     launchSplashWindow = window;
     launchSplashClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
