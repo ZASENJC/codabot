@@ -76,7 +76,7 @@ if (isMac) {
   await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`.env(compileEnv);
   // 系统音频律动用 Process Tap（macOS 14.2+），运行时按 @available 判断，较早系统退出码 2。
   await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/systemAudioTap.swift")} -o ${resolve(nativeDirectory, "systemAudioTap")}`.env(compileEnv);
-  await $`xcrun clang -dynamiclib -fobjc-arc -O2 -target arm64-apple-macos13.0 -framework Cocoa ${resolve(projectDir, "apps/desktop/shell/native/macWindow.m")} -o ${resolve(nativeDirectory, "libmacWindow.dylib")}`.env(compileEnv);
+  await $`xcrun clang -dynamiclib -fobjc-arc -O2 -target arm64-apple-macos13.0 -framework Cocoa -framework QuartzCore ${resolve(projectDir, "apps/desktop/shell/native/macWindow.m")} -o ${resolve(nativeDirectory, "libmacWindow.dylib")}`.env(compileEnv);
 }
 if (isMac && mode !== "dev") {
   const extractor = resolve(projectDir, ".cottontail-tmp/macExtractor/extractor");

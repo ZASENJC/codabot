@@ -12,11 +12,15 @@ import {
 } from "@tabler/icons-vue";
 
 // 设置引导的内容：每页一个顶部场景（guideHero.vue）、眉标、大标题与导语，正文按页给出功能条目、示例或专属组件。
+// 引导窗叠在真实界面上：mode 是这一页下面要显示的模式（缺省停在当前模式；Work 不可用时留在 Coda），
+// spotlight 是真实界面里要高亮的元素（找不到或不可见时整层只铺遮罩）。
 export type GuideStepId = "overview" | "bot" | "cards" | "work" | "permission";
 export type GuideTone = "brand" | "info" | "success";
 export type GuideItem = { icon: Component; title?: string; text: string };
 export type GuideStep = {
   id: GuideStepId;
+  mode?: "bot" | "harness";
+  spotlight?: string;
   eyebrow: string;
   title: string;
   lead: string;
@@ -29,6 +33,7 @@ export type GuideStep = {
 export const guideSteps: GuideStep[] = [
   {
     id: "overview",
+    spotlight: ".modeSwitch",
     eyebrow: "欢迎使用 Coda",
     title: "一个 Coda，两种工作方式",
     lead: "Coda Bot 是全天候的私人助理，Coda Work 是沉浸式的个人工作台。两边共用账号、模型与素材，左下角一键切换。",
@@ -36,6 +41,8 @@ export const guideSteps: GuideStep[] = [
   },
   {
     id: "bot",
+    mode: "bot",
+    spotlight: ".botMode .messageInput",
     eyebrow: "Coda Bot",
     title: "在对话里完成一切",
     lead: "说出你想要的结果，Coda 自己读写文件、执行命令、搜索网页，再调用工具把图片、视频和音乐直接生成在对话里。",
@@ -50,6 +57,8 @@ export const guideSteps: GuideStep[] = [
   },
   {
     id: "cards",
+    mode: "bot",
+    spotlight: ".botMode .botDock .dockTrack",
     eyebrow: "Coda Bot",
     title: "一手卡牌，一群助手",
     lead: "每位 Coda 都是一张卡牌，各有专属文件夹、记忆与模型，可以同时各忙各的。",
@@ -62,6 +71,7 @@ export const guideSteps: GuideStep[] = [
   },
   {
     id: "work",
+    mode: "harness",
     eyebrow: "Coda Work",
     title: "强大而直观的节点工作台",
     lead: "用节点和连线把文本、图片、视频与音频串成流程，每一步都看得见、改得动。",
@@ -73,6 +83,8 @@ export const guideSteps: GuideStep[] = [
   },
   {
     id: "permission",
+    mode: "bot",
+    spotlight: ".botMode .permissionButton",
     eyebrow: "电脑权限",
     title: "由你决定 Coda 能做多少",
     lead: "Coda 运行在你的电脑上，每一次工具调用都先经过审查。之后可以随时用输入框旁的盾牌按钮切换。",

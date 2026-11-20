@@ -25,7 +25,20 @@ import {
   resolveMainWindowFrame,
   resolveMainWindowTitleBarStyle,
   restoreInstallRegistration,
+  showLaunchSplash,
 } from "./platform";
+
+// 启动字标至少停留到字样浮现完（约 1.8 秒）；页面一直没有就绪时最长 20 秒后也淡出。
+const launchSplashMinimum = 1800;
+const launchSplashMaximum = 20_000;
+function holdLaunchSplash(hide: () => void) {
+  const shownAt = Date.now();
+  const fallback = setTimeout(hide, launchSplashMaximum);
+  return (immediately = false) => {
+    clearTimeout(fallback);
+    setTimeout(hide, immediately ? 0 : Math.max(0, launchSplashMinimum - (Date.now() - shownAt)));
+  };
+}
 
 const pendingProtocols: DesktopProtocolRequest[] = [];
 let deliverProtocol: ((request: DesktopProtocolRequest) => void) | undefined;
@@ -64,6 +77,7 @@ function resolveDefaultDataDirectory(installDirectory: string) {
 async function start() {
   let desktopConnection: Awaited<ReturnType<typeof import("./connection").default>> | undefined;
   let isClosing = false;
+  let hideLaunchSplash = (_immediately?: boolean) => {};
 
   try {
     // Windows 与便携式 Linux 的 data 与 app 同级；系统级只读安装时回退到 XDG_DATA_HOME；macOS 的 data 与 .app 同级。
@@ -88,6 +102,11 @@ async function start() {
     setLocaleFallback(() => normalizeLocale(startupSettings?.settings?.ui?.language)
       ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
     if (process.platform === "darwin") setMacMenu();
+    // 首次启动（设置引导还没看完）先在屏幕上显示启动字标，页面就绪后淡出，引导接在主窗口里；已保存为连接其他电脑时没有引导，也不显示。
+    const savedConnection = await file(resolve(dataDirectory, "mobileConnection.json")).json().catch(() => null);
+    if (startupSettings?.settings?.setupGuideDone !== true && savedConnection?.mode !== "remote") {
+      hideLaunchSplash = holdLaunchSplash(showLaunchSplash(PATHS.RESOURCES_FOLDER, startupSettings?.settings?.ui?.theme));
+    }
     setRuntimeHost("desktop");
     process.env.CODA_MAIL_OUTLOOK_CLIENT_ID ??= process.env.codaMailOutlookClientId ?? "";
     process.env.CODA_MAIL_GMAIL_CLIENT_ID ??= process.env.codaMailGmailClientId ?? "";
@@ -271,6 +290,7 @@ async function start() {
       },
       async ready(failed = false) {
         if (isClosing) return;
+        hideLaunchSplash();
         if (!isShowing) {
           isShowing = true;
           // ACT: 安装器已完成注册；更新后的修复仅首次展示时执行，不阻塞主窗口。
@@ -405,6 +425,7 @@ async function start() {
   } catch (error) {
     await desktopConnection?.close().catch(error => console.error("设备连接关闭失败：", error));
     console.error("桌面启动失败：", error);
+    hideLaunchSplash(true);
     if (process.platform === "win32") {
       try { confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER, true); }
       catch (resultError) { console.error("更新启动结果写入失败：", resultError); }

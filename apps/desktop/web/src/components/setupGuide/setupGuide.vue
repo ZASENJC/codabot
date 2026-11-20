@@ -1,119 +1,133 @@
 <template>
+  <!-- 引导窗直接叠在真实界面上：每一页切到对应的模式，高亮真实界面里讲到的那一块，其余地方铺遮罩；整层拦住点击，下层同时设为 inert。 -->
   <div
     ref="root"
     class="setupGuide"
-    :class="phase"
     role="dialog"
     aria-modal="true"
     aria-label="Coda 设置引导"
     tabindex="-1"
-    @keydown="onKeydown"
-    @pointerdown="phase === 'splash' && openGuide()">
-    <div v-if="hasInsetTitlebar" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
-    <bg class="tide" />
-    <div class="aura" aria-hidden="true"><span class="glow warm" /><span class="glow cool" /><span class="glow deep" /></div>
-    <div class="mist" aria-hidden="true" />
-    <p class="wordmark artBrand" aria-hidden="true">
-      <span v-for="(letter, letterIndex) in wordmark" :key="letterIndex" class="letter" :style="{ '--index': letterIndex }">{{ letter }}</span><span class="letter period" :style="{ '--index': wordmark.length }">.</span>
-    </p>
-    <transition name="cardRise">
-      <section v-if="phase === 'guide'" class="guideCard" aria-labelledby="setupGuideTitle">
-        <guideHero class="hero" :step="current.id" />
-        <button type="button" class="skipButton" :disabled="finishing" @click="finish">跳过</button>
-        <div class="guideBody">
-          <transition :name="direction" mode="out-in" @afterLeave="keepFocus">
-            <div :key="current.id" class="page" :data-tone="current.tone">
-              <header class="pageHead">
-                <span class="eyebrow">{{ current.eyebrow }}</span>
-                <h1 id="setupGuideTitle" class="pageTitle">{{ current.title }}<span class="period" aria-hidden="true">。</span></h1>
-                <p class="pageLead">{{ current.lead }}</p>
-              </header>
-              <guideFlow v-if="current.id === 'overview'" />
-              <div v-if="current.examples" class="exampleBox">
-                <span id="setupGuideExamples" class="exampleTitle">试着对 Coda 说：</span>
-                <ul aria-labelledby="setupGuideExamples">
-                  <li v-for="(item, itemIndex) in current.examples" :key="item.text" :style="{ '--order': itemIndex }">
-                    <component :is="item.icon" :size="18" aria-hidden="true" /><span>{{ item.text }}</span>
+    @keydown="onKeydown">
+    <div v-if="hasInsetTitlebar" ref="dragStrip" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div class="scrim" :class="{ shown: !spot }" aria-hidden="true" />
+    <transition name="spotFade">
+      <div v-if="spot" :key="current.id" class="spotlight" :style="spotStyle" aria-hidden="true" />
+    </transition>
+    <div class="cardRegion" :style="{ height: `${region.height}px`, transform: `translateY(${region.top}px)` }">
+      <transition name="cardRise" appear>
+        <section class="guideCard" aria-labelledby="setupGuideTitle">
+          <guideHero class="hero" :step="current.id" :compact="compact" />
+          <button type="button" class="skipButton" :disabled="finishing" @click="finish">跳过</button>
+          <div class="guideBody">
+            <transition :name="direction" mode="out-in" @afterLeave="keepFocus">
+              <div :key="current.id" class="page" :data-tone="current.tone">
+                <header class="pageHead">
+                  <span class="eyebrow">{{ current.eyebrow }}</span>
+                  <h1 id="setupGuideTitle" class="pageTitle">{{ current.title }}<span class="period" aria-hidden="true">。</span></h1>
+                  <p class="pageLead">{{ current.lead }}</p>
+                </header>
+                <guideFlow v-if="current.id === 'overview'" />
+                <div v-if="current.examples" class="exampleBox">
+                  <span id="setupGuideExamples" class="exampleTitle">试着对 Coda 说：</span>
+                  <ul aria-labelledby="setupGuideExamples">
+                    <li v-for="(item, itemIndex) in current.examples" :key="item.text" :style="{ '--order': itemIndex }">
+                      <component :is="item.icon" :size="18" aria-hidden="true" /><span>{{ item.text }}</span>
+                    </li>
+                  </ul>
+                </div>
+                <ul v-if="current.features" class="featureList">
+                  <li v-for="(item, itemIndex) in current.features" :key="item.text" class="featureItem" :style="{ '--order': itemIndex }">
+                    <span class="featureIcon"><component :is="item.icon" :size="22" aria-hidden="true" /></span>
+                    <span class="featureText"><strong>{{ item.title }}</strong><span>{{ item.text }}</span></span>
                   </li>
                 </ul>
+                <guideWorkbench v-if="current.id === 'work'" />
+                <guidePermission v-if="current.id === 'permission'" />
+                <p v-if="current.note" class="guideNote"><icon-shield-check :size="18" aria-hidden="true" /><span>{{ current.note }}</span></p>
               </div>
-              <ul v-if="current.features" class="featureList">
-                <li v-for="(item, itemIndex) in current.features" :key="item.text" class="featureItem" :style="{ '--order': itemIndex }">
-                  <span class="featureIcon"><component :is="item.icon" :size="22" aria-hidden="true" /></span>
-                  <span class="featureText"><strong>{{ item.title }}</strong><span>{{ item.text }}</span></span>
-                </li>
-              </ul>
-              <guideWorkbench v-if="current.id === 'work'" />
-              <guidePermission v-if="current.id === 'permission'" />
-              <p v-if="current.note" class="guideNote"><icon-shield-check :size="18" aria-hidden="true" /><span>{{ current.note }}</span></p>
-            </div>
-          </transition>
-        </div>
-        <footer class="guideFooter">
-          <button v-if="index > 0" type="button" class="footerButton backButton" @click="go(index - 1)">返回</button>
-          <div class="dots">
-            <button
-              v-for="(item, dotIndex) in guideSteps"
-              :key="item.id"
-              type="button"
-              class="dot"
-              :class="{ active: dotIndex === index }"
-              :aria-label="`第 ${dotIndex + 1} 步：${item.title}`"
-              :aria-current="dotIndex === index ? 'step' : undefined"
-              @click="go(dotIndex)" />
+            </transition>
           </div>
-          <button ref="nextButton" type="button" class="footerButton nextButton" :disabled="finishing" @click="next">{{ last ? "开始使用" : "继续" }}</button>
-        </footer>
-        <p class="visuallyHidden" aria-live="polite">第 {{ index + 1 }} 步，共 {{ guideSteps.length }} 步</p>
-      </section>
-    </transition>
+          <footer class="guideFooter">
+            <button v-if="index > 0" type="button" class="footerButton backButton" @click="go(index - 1)">返回</button>
+            <div class="dots">
+              <button
+                v-for="(item, dotIndex) in guideSteps"
+                :key="item.id"
+                type="button"
+                class="dot"
+                :class="{ active: dotIndex === index }"
+                :aria-label="`第 ${dotIndex + 1} 步：${item.title}`"
+                :aria-current="dotIndex === index ? 'step' : undefined"
+                @click="go(dotIndex)" />
+            </div>
+            <button ref="nextButton" type="button" class="footerButton nextButton" :disabled="finishing" @click="next">{{ last ? "开始使用" : "继续" }}</button>
+          </footer>
+          <p class="visuallyHidden" aria-live="polite">第 {{ index + 1 }} 步，共 {{ guideSteps.length }} 步</p>
+        </section>
+      </transition>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { IconShieldCheck } from "@tabler/icons-vue";
-import bg from "@/pages/hello/bg.vue";
-import { reducedMotion } from "@/pages/home/dockMotion";
+import router from "@/router";
+import { appMode, workbenchAvailable, type AppMode } from "@/lib/appMode";
+import { enterMode } from "@/lib/modeRoute";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { finishSetupGuide } from "@/lib/setupGuide";
+import { setModeOrigin } from "@/components/bot/modeMotion";
 import guideFlow from "./guideFlow.vue";
 import guideHero from "./guideHero.vue";
 import guidePermission from "./guidePermission.vue";
+import { useGuideSpotlight } from "./guideSpotlight";
 import guideWorkbench from "./guideWorkbench.vue";
 import { guideSteps } from "./guideSteps";
 
-// 设置引导：先是启动字标页（字符潮汐起雾后浮出「Coda.」字样，不显示标志），约 2.4 秒或任意点击、按键后进入引导窗。
-// 引导窗依次介绍 Coda 与 Work、Coda 的对话能力、卡牌与群聊、Work 工作台（可一键下载启用）与电脑权限；看完、跳过或按 Esc 后不再出现。
-const wordmark = "Coda";
-const splashDuration = 2400;
-const reducedSplashDuration = 900;
-
+// 设置引导：桌面客户端首次启动时外壳先在屏幕上显示启动字标（apps/desktop/shell 的 showLaunchSplash），页面就绪后淡出，露出这里的引导窗。
+// 引导窗依次介绍 Coda 与 Work、Coda 的对话能力、卡牌与群聊、Work 工作台（可一键下载启用）与电脑权限；每页切到对应模式并高亮真实界面里的那一块。
+// 看完、跳过或按 Esc 后回到进入引导时的模式，之后不再出现。
 const root = ref<HTMLDivElement>();
+const dragStrip = ref<HTMLDivElement>();
 const nextButton = ref<HTMLButtonElement>();
-const phase = ref<"splash" | "guide">("splash");
 const index = ref(0);
 const direction = ref<"forward" | "backward">("forward");
 const finishing = ref(false);
 const current = computed(() => guideSteps[index.value]);
 const last = computed(() => index.value === guideSteps.length - 1);
-let splashTimer: ReturnType<typeof setTimeout> | undefined;
-
-onMounted(() => {
-  root.value?.focus();
-  splashTimer = setTimeout(openGuide, reducedMotion() ? reducedSplashDuration : splashDuration);
+const { spot, region, compact, spotPadding } = useGuideSpotlight(() => current.value.spotlight, () => dragStrip.value?.offsetHeight ?? 0);
+const spotStyle = computed(() => spot.value && {
+  width: `${spot.value.width}px`,
+  height: `${spot.value.height}px`,
+  transform: `translate(${spot.value.left}px, ${spot.value.top}px)`,
+  borderRadius: `max(calc(${spot.value.radius} + ${spotPadding}px), var(--uiRadiusMd))`,
 });
 
-onBeforeUnmount(() => clearTimeout(splashTimer));
-
-async function openGuide() {
-  if (phase.value !== "splash") return;
-  clearTimeout(splashTimer);
-  phase.value = "guide";
-  await nextTick();
-  nextButton.value?.focus();
+// 进入引导时的模式，看完后回到这里。模式切换与主人点左下角按钮相同：从按钮处圆形揭开或收拢。
+// 切换排队执行：快速翻页或导航途中跳过时，每次都等上一次导航完成、appMode 更新后再判断，最后停在最后一次要的模式。
+let startMode: AppMode | undefined;
+let modeQueue = Promise.resolve();
+// "start" 表示回到进入引导时的模式，在队列里轮到时才取值。
+function showMode(mode: AppMode | "start" | undefined) {
+  const run = modeQueue.then(async () => {
+    await router.isReady();
+    startMode ??= appMode.value;
+    const wanted = mode === "start" ? startMode : mode;
+    const target = wanted === "harness" && !workbenchAvailable.value ? "bot" : wanted;
+    if (!target || target === appMode.value) return;
+    const switcher = document.querySelector(".modeSwitch");
+    setModeOrigin(switcher && switcher.getBoundingClientRect().width > 0 ? switcher : undefined);
+    await enterMode(target);
+  });
+  modeQueue = run.catch(() => {});
+  return run;
 }
+// 在 Work 这一页下载完工作台时，下面随即换成 Work。
+watch([() => current.value.mode, workbenchAvailable], ([mode]) => void showMode(mode).catch(() => {}), { immediate: true });
+
+onMounted(() => void nextTick(() => nextButton.value?.focus()));
 
 function go(target: number) {
   if (target < 0 || target >= guideSteps.length || target === index.value) return;
@@ -136,6 +150,7 @@ function next() {
 async function finish() {
   if (finishing.value) return;
   finishing.value = true;
+  await showMode("start").catch(() => {});
   try {
     await finishSetupGuide();
   } catch {
@@ -146,10 +161,6 @@ async function finish() {
 function onKeydown(event: KeyboardEvent) {
   // 带修饰键的组合留给系统与应用快捷键。
   if (event.altKey || event.ctrlKey || event.metaKey) return;
-  if (phase.value === "splash") {
-    void openGuide();
-    return;
-  }
   if (event.key === "Escape") {
     event.preventDefault();
     void finish();
@@ -164,20 +175,14 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <style scoped lang="scss">
-// 与首次分屏选模式同层（1500）：压住两种模式与模式开关，留在 Element Plus 的提示与对话框之下。
+// 与首次分屏选模式同层（1500）：压住两种模式与模式开关，留在 Element Plus 的提示与对话框之下。整层透明，下面就是真实界面。
 .setupGuide {
   position: fixed;
   inset: 0;
   z-index: 1500;
   isolation: isolate;
-  // 单格网格铺满内容区，引导窗的 height: min(760px, 100%) 才能按窗口高度收住，矮窗口里只滚正文。
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  place-items: center;
-  padding: calc(var(--windowInsetTop) + var(--uiSpace16)) var(--uiSpace24) var(--uiSpace24);
-  // clip 而非 hidden：hidden 的容器仍可被聚焦与点击滚动，伸出视口的光晕会让整层上移。
+  // clip 而非 hidden：hidden 的容器仍可被聚焦与点击滚动。
   overflow: clip;
-  background: var(--uiBgCanvas);
   outline: none;
 
   .dragStrip {
@@ -185,90 +190,71 @@ function onKeydown(event: KeyboardEvent) {
     top: 0;
     right: 0;
     left: 0;
-    z-index: 2;
+    z-index: 3;
     height: var(--windowInsetTop);
   }
 
-  // 参考图首屏“磨砂玻璃后面有景”：字符潮汐垫底，几团品牌色与冷色光晕缓慢漂移，再盖一层磨砂雾，中间留一团更亮的光。
-  .aura {
+  // 没有高亮目标（或目标还没出现）时整层铺遮罩；有目标时遮罩由高亮框的外阴影铺出，两者交叉淡入淡出。
+  // 整层遮罩比高亮时淡一半，让下面切过去的 Work 首页等真实界面看得清。
+  .scrim {
     position: absolute;
     inset: 0;
-    overflow: clip;
+    background: color-mix(in srgb, var(--uiScrim) 55%, transparent);
     opacity: 0;
-    animation: mistIn 1800ms 120ms var(--uiEaseOutExpo) forwards;
+    transition: opacity var(--uiDurationSlow) var(--uiEaseStandard);
 
-    .glow {
-      position: absolute;
-      width: 80vmax;
-      height: 80vmax;
-      border-radius: var(--uiRadiusFull);
-      background: radial-gradient(circle, color-mix(in srgb, var(--glowTone) 34%, transparent), transparent 64%);
-      animation: auraDrift 16s var(--uiEaseInOut) infinite alternate;
-    }
-
-    .warm { --glowTone: var(--uiBrand); bottom: -46vmax; left: -30vmax; }
-    .cool { --glowTone: var(--uiNode6Mid); top: -48vmax; right: -28vmax; animation-delay: -6s; }
-    .deep { --glowTone: var(--uiNode9Mid); right: -40vmax; bottom: -52vmax; width: 70vmax; height: 70vmax; animation-delay: -11s; }
+    &.shown { opacity: 1; }
   }
 
-  .mist {
+  // 高亮框：外阴影铺满其余区域作遮罩，框内透出真实界面；品牌色细环与光晕缓慢呼吸，指出讲到的是哪一块。
+  .spotlight {
     position: absolute;
-    inset: 0;
-    background:
-      radial-gradient(46% 42% at 50% 50%, color-mix(in srgb, var(--uiBgElevated) 78%, transparent), transparent 76%),
-      color-mix(in srgb, var(--uiBgCanvas) 44%, transparent);
-    -webkit-backdrop-filter: blur(14px) saturate(130%);
-    backdrop-filter: blur(14px) saturate(130%);
-    opacity: 0;
-    animation: mistIn 1400ms 240ms var(--uiEaseOutExpo) forwards;
-  }
-
-  // 只有句点用品牌色（与官网大标题一致）。
-  .wordmark {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    margin: 0;
-    color: var(--uiTextPrimary);
-    font-size: calc(var(--uiFontDisplay) * 3);
-    font-weight: 600;
-    line-height: 1;
-    letter-spacing: -0.045em;
-    white-space: nowrap;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    box-shadow: 0 0 0 200vmax var(--uiScrim);
     pointer-events: none;
-    transform: translate(-50%, -50%);
-    transition: opacity 420ms var(--uiEaseExit), transform 620ms var(--uiEaseOutExpo);
 
-    .letter {
-      display: inline-block;
-      animation: letterIn 900ms calc(420ms + var(--index) * 70ms) var(--uiEaseOutExpo) backwards;
-    }
-
-    .period {
-      color: var(--uiBrand);
-      animation: periodIn var(--uiDurationSpring) calc(520ms + var(--index) * 70ms) var(--uiEaseSpring) backwards;
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow:
+        0 0 0 2px color-mix(in srgb, var(--uiBrand) 64%, transparent),
+        0 0 28px 4px color-mix(in srgb, var(--uiBrand) 30%, transparent);
+      animation: spotBreath 1.8s var(--uiEaseInOut) infinite alternate;
     }
   }
 
-  &.guide .wordmark {
-    opacity: 0;
-    transform: translate(-50%, calc(-50% - 28px)) scale(0.96);
+  // 引导窗放在高亮目标上方或下方空间更大的一侧，换页时整块平移过去。
+  .cardRegion {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 2;
+    // 单格网格铺满区域，引导窗的 max-height: 100% 才能按区域高度收住。
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    place-items: center;
+    padding: 0 var(--uiSpace24);
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
   }
 
   .guideCard {
     position: relative;
-    z-index: 1;
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    display: flex;
+    flex-direction: column;
     width: min(620px, 100%);
-    height: min(760px, 100%);
+    max-height: min(100%, 720px);
     overflow: clip;
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
     box-shadow: var(--uiShadowDialog);
   }
 
-  .hero { height: clamp(150px, 30vh, 244px); }
+  .hero { flex-shrink: 0; }
 
   .skipButton {
     position: absolute;
@@ -295,6 +281,7 @@ function onKeydown(event: KeyboardEvent) {
   }
 
   .guideBody {
+    flex: 1 1 auto;
     min-height: 0;
     padding: 0 var(--uiSpace40) var(--uiSpace8);
     overflow-x: hidden;
@@ -435,6 +422,7 @@ function onKeydown(event: KeyboardEvent) {
   }
 
   .guideFooter {
+    flex-shrink: 0;
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
@@ -517,9 +505,7 @@ function onKeydown(event: KeyboardEvent) {
   }
 
   @media (max-width: 560px) {
-    padding-right: var(--uiSpace12);
-    padding-left: var(--uiSpace12);
-
+    .cardRegion { padding: 0 var(--uiSpace12); }
     .guideBody { padding: 0 var(--uiSpace24) var(--uiSpace8); }
     .pageTitle { font-size: calc(var(--uiFontDisplay) * 1.05); }
     .guideFooter { padding: var(--uiSpace12) var(--uiSpace20) var(--uiSpace20); }
@@ -536,6 +522,9 @@ function onKeydown(event: KeyboardEvent) {
   transform: translateY(28px) scale(0.96);
 }
 
+.spotFade-enter-active, .spotFade-leave-active { transition: opacity var(--uiDurationSlow) var(--uiEaseStandard); }
+.spotFade-enter-from, .spotFade-leave-to { opacity: 0; }
+
 // 翻页：新页沿翻页方向滑入，旧页快速淡出。
 .forward-enter-active, .backward-enter-active { transition: opacity 320ms var(--uiEaseOutExpo), transform 480ms var(--uiEaseOutExpo); }
 .forward-leave-active, .backward-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationFast) var(--uiEaseExit); }
@@ -544,20 +533,9 @@ function onKeydown(event: KeyboardEvent) {
 .backward-enter-from { opacity: 0; transform: translateX(-28px); }
 .backward-leave-to { opacity: 0; transform: translateX(12px); }
 
-@keyframes mistIn {
+@keyframes spotBreath {
+  from { opacity: 0.55; }
   to { opacity: 1; }
-}
-
-@keyframes auraDrift {
-  to { transform: translate(6vmax, -4vmax) scale(1.08); }
-}
-
-@keyframes letterIn {
-  from { opacity: 0; transform: translateY(0.28em) scale(0.94); }
-}
-
-@keyframes periodIn {
-  from { opacity: 0; transform: scale(0.2); }
 }
 
 @keyframes itemIn {
@@ -565,28 +543,19 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .setupGuide {
-    .mist {
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-      background: var(--uiBgCanvas);
-    }
-
-    .skipButton {
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-      background: color-mix(in srgb, var(--uiBgFixedWhite) 16%, var(--uiOnNodeSolid));
-    }
+  .setupGuide .skipButton {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: color-mix(in srgb, var(--uiBgFixedWhite) 16%, var(--uiOnNodeSolid));
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .setupGuide {
-    .aura, .mist { animation: none; opacity: 1; }
-    .aura .glow { animation: none; }
-    .wordmark, .wordmark .letter, .exampleBox li, .featureItem { transition: none; animation: none; }
+    .cardRegion, .scrim { transition: none; }
+    .spotlight::after, .exampleBox li, .featureItem { animation: none; }
   }
 
-  .cardRise-enter-active, .forward-enter-active, .backward-enter-active, .forward-leave-active, .backward-leave-active { transition: none; }
+  .cardRise-enter-active, .spotFade-enter-active, .spotFade-leave-active, .forward-enter-active, .backward-enter-active, .forward-leave-active, .backward-leave-active { transition: none; }
 }
 </style>

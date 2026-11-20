@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import type { BrowserWindow, Rectangle } from "electrobun/main";
-import { configureDarwinMainWindow, configureDarwinOverlayWindow, darwinMusicCapture, handleDarwinTitlebarDoubleClick } from "./darwin";
+import { configureDarwinMainWindow, configureDarwinOverlayWindow, darwinMusicCapture, handleDarwinTitlebarDoubleClick, showDarwinLaunchSplash } from "./darwin";
 import { canLinuxUpdateInPlace, configureLinuxMainWindow, createLinuxUpdater, linuxInstallerUrl, linuxMusicCapture, resolveLinuxAppDataDir, restoreLinuxInstallRegistration } from "./linux";
 import { configureWin32MainWindow, handleWin32WindowMessage, restoreWin32InstallRegistration, win32MusicCapture } from "./win32";
 
@@ -101,6 +101,13 @@ export function handleMainWindowHostMessage(mainWindow: BrowserWindow, resources
     return true;
   }
   return false;
+}
+
+// 首次启动的屏幕级启动字标（设置引导第一屏），theme 取应用设置 ui.theme（缺省深色）；返回淡出函数。
+// ACT: 只有 macOS 用原生毛玻璃实现；Windows（Acrylic）与 Linux（取决于合成器）暂不显示，首次启动直接进入窗口里的引导，需要时在各自平台文件里补。
+export function showLaunchSplash(resourcesFolder: string, theme: unknown): () => void {
+  if (process.platform === "darwin") return showDarwinLaunchSplash(resourcesFolder, theme === "light" ? 0 : theme === "system" ? -1 : 1);
+  return () => {};
 }
 
 // 定位条音乐律动的系统混音来源：sampleRate 缺省时输出以 4 字节小端采样率开头；当前系统不支持时为 undefined。
