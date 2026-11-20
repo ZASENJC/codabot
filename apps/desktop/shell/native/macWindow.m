@@ -187,14 +187,27 @@ void configureMacOverlayWindow(void *windowPtr) {
 }
 
 // 首次启动的启动字标（设置引导第一屏）：屏幕正中一块无边框窗口，毛玻璃透出后面模糊的桌面与窗口，
-// 四周由径向遮罩渐隐到透明，不铺满整屏，窗口以外照常可见可点。块内叠三团品牌色、青色与紫色的光晕
+// 四周由径向遮罩缓缓渐隐到透明，四角与边缘外透出原样的桌面与窗口。块内叠三团品牌色、青色与紫色的光晕
 //（与引导窗用同一组 token 色值），正中「Coda.」字样，只有句点用品牌红。
 // 页面就绪后由宿主调用 hideMacLaunchSplash 淡出；点击这块也会提前淡出。减弱动效时只做淡入淡出。
 static NSWindow *launchSplashWindow = nil;
 static id launchSplashClickMonitor = nil;
 
-// 渐隐范围：遮罩从中心到这个比例保持不透明，再向外渐隐到边缘。
-static const CGFloat launchSplashSolidStop = 0.5;
+// 渐隐曲线：从中心到 launchSplashSolidStop 保持不透明，之后按余弦缓入缓出一路降到边缘的 0。
+// 起止两端斜率都是 0，看不出渐隐从哪里开始、在哪里结束；用多个节点分段近似，毛玻璃与光晕两层遮罩共用。
+static const CGFloat launchSplashSolidStop = 0.18;
+enum { launchSplashFadeSteps = 16, launchSplashFadeStops = launchSplashFadeSteps + 2 };
+
+// 第 0 个节点在中心，第 1 个在 solidStop，其余在 solidStop 到 1 之间均分。
+static CGFloat launchSplashFadeLocation(NSUInteger index) {
+  return index == 0 ? 0 : launchSplashSolidStop + (1 - launchSplashSolidStop) * (CGFloat)(index - 1) / launchSplashFadeSteps;
+}
+
+static CGFloat launchSplashFadeAlpha(CGFloat location) {
+  if (location <= launchSplashSolidStop) return 1;
+  CGFloat progress = MIN((location - launchSplashSolidStop) / (1 - launchSplashSolidStop), 1);
+  return 0.5 * (1 + cos(M_PI * progress));
+}
 
 static NSColor *codaColor(unsigned int hex, CGFloat alpha) {
   return [NSColor colorWithSRGBRed:((hex >> 16) & 0xFF) / 255.0 green:((hex >> 8) & 0xFF) / 255.0 blue:(hex & 0xFF) / 255.0 alpha:alpha];
@@ -226,12 +239,13 @@ static void driftLaunchSplashGlow(CALayer *glow, CGFloat dx, CGFloat dy, CFTimeI
 // 不用 drawInRect:relativeCenterPosition:，它画的是包住整个矩形的外接圆，边的中点还没透明完，会留下直边。
 static NSImage *launchSplashMaskImage(NSSize size) {
   return [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect) {
-    CGFloat locations[] = { 0, launchSplashSolidStop, 1 };
-    NSGradient *gradient = [[NSGradient alloc] initWithColors:@[
-      [NSColor colorWithWhite:1 alpha:1],
-      [NSColor colorWithWhite:1 alpha:1],
-      [NSColor colorWithWhite:1 alpha:0],
-    ] atLocations:locations colorSpace:[NSColorSpace genericRGBColorSpace]];
+    CGFloat locations[launchSplashFadeStops];
+    NSMutableArray<NSColor *> *colors = [NSMutableArray arrayWithCapacity:launchSplashFadeStops];
+    for (NSUInteger index = 0; index < launchSplashFadeStops; index++) {
+      locations[index] = launchSplashFadeLocation(index);
+      [colors addObject:[NSColor colorWithWhite:1 alpha:launchSplashFadeAlpha(locations[index])]];
+    }
+    NSGradient *gradient = [[NSGradient alloc] initWithColors:colors atLocations:locations colorSpace:[NSColorSpace genericRGBColorSpace]];
     // 以中心为原点把纵向压到 h/w，半径 w/2 的圆就成了半轴 w/2、h/2 的内切椭圆。
     NSAffineTransform *squash = [NSAffineTransform transform];
     [squash translateXBy:NSMidX(rect) yBy:NSMidY(rect)];
@@ -246,12 +260,15 @@ static CAGradientLayer *launchSplashMaskLayer(CGRect bounds) {
   CAGradientLayer *mask = [CAGradientLayer layer];
   mask.type = kCAGradientLayerRadial;
   mask.frame = bounds;
-  mask.colors = @[
-    (__bridge id)[NSColor colorWithWhite:1 alpha:1].CGColor,
-    (__bridge id)[NSColor colorWithWhite:1 alpha:1].CGColor,
-    (__bridge id)[NSColor colorWithWhite:1 alpha:0].CGColor,
-  ];
-  mask.locations = @[@0, @(launchSplashSolidStop), @1];
+  NSMutableArray *colors = [NSMutableArray arrayWithCapacity:launchSplashFadeStops];
+  NSMutableArray<NSNumber *> *locations = [NSMutableArray arrayWithCapacity:launchSplashFadeStops];
+  for (NSUInteger index = 0; index < launchSplashFadeStops; index++) {
+    CGFloat location = launchSplashFadeLocation(index);
+    [locations addObject:@(location)];
+    [colors addObject:(__bridge id)[NSColor colorWithWhite:1 alpha:launchSplashFadeAlpha(location)].CGColor];
+  }
+  mask.colors = colors;
+  mask.locations = locations;
   mask.startPoint = CGPointMake(0.5, 0.5);
   mask.endPoint = CGPointMake(1, 1);
   return mask;
@@ -284,10 +301,10 @@ void showMacLaunchSplash(int appearance) {
     if (launchSplashWindow) return;
     NSScreen *screen = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
     if (!screen) return;
-    // 正中一块，随屏幕大小伸缩并留上限，四周留出未遮挡的桌面。
+    // 正中一大块，随屏幕大小伸缩并留上限；内切椭圆渐隐到四条边的中点，四角与边缘外的桌面不受遮挡。
     NSRect screenFrame = screen.frame;
-    CGFloat w = round(MIN(NSWidth(screenFrame) * 0.66, 1520));
-    CGFloat h = round(MIN(NSHeight(screenFrame) * 0.6, 960));
+    CGFloat w = round(MIN(NSWidth(screenFrame) * 0.94, 2400));
+    CGFloat h = round(MIN(NSHeight(screenFrame) * 0.92, 1500));
     NSRect frame = NSMakeRect(
       NSMinX(screenFrame) + round((NSWidth(screenFrame) - w) / 2),
       NSMinY(screenFrame) + round((NSHeight(screenFrame) - h) / 2),
