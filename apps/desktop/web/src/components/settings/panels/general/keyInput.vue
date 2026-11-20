@@ -62,7 +62,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { IconX, IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
-import { getShortcutBindings, isModifierShortcut, shortcutFromEvent, shortcutLabel } from "@/lib/canvasShortcuts";
+import { getShortcutBindings, isModifierShortcut, shortcutFromEvent, shortcutLabel } from "@coda/workbench/canvasShortcuts";
 
 const { code, mode, label, hold = false, disabled = false, allowNone = false } = defineProps<{
   code: string; mode: "listen" | "input"; label: string; hold?: boolean; disabled?: boolean; allowNone?: boolean;

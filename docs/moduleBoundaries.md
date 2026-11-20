@@ -16,6 +16,7 @@
 | 媒体兼容层 | `@coda/providers/compat` | 图片/视频/音频固定通用端口契约、双站点与离线自定义 BaseURL/Key 路由，以及五大核心模型家族（Seedance、海螺、Suno、MiniMax Music、Lyria）、图片与语音官方端口适配转换；详见 [兼容层规范](./mediaCompatibilityLayer.md) |
 | 本地引用读取 | `apps/desktop/server/src/utils/media/storage.ts` | 在已授权工作区内读取并校验媒体引用，不承担旧供应商生成落盘 |
 | 持久任务 | `apps/lite/server/src/utils/cloud/tasks.ts` | 云端任务幂等、状态、取消、只查恢复与旧内部令牌冲突阻断，不使用旧内存队列 |
+| Work 工作台 | `@coda/workbench` | 画布、文件面板与素材库；不导入 `apps/*`，宿主经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()` 注入 `WorkbenchHost` 后按需加载，Coda 只经页面控制接口调用工作台。详见 [工作台包说明](../packages/workbench/readme.md) |
 | 跨端接力 | `apps/relay`（Worker）、`apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`、`remoteConnection.ts` | 独立中继服务只依赖 SSO：直接核验工作台访问令牌，按账号保管电脑连接、设备与客户端元数据并转发接力请求；线上 Web 只作浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`），下线不影响桌面与 App 接力。详见 [跨端接力](./crossDeviceHandoff.md) 第 4 节 |
 
 核心模块不从 `apps/*`、节点脚手架或工具插件反向导入。宿主通过公开子路径使用核心，节点和工具再通过现有宿主接口调用业务。音频工作台由 `@coda/node-shared/musicAudioWorkbench` 提供，依赖 `@coda/music-audio`；公共音频操作组件将 Worker 与 WASM 内联在节点插件中，并通过工作区接口写入新素材和创建普通音频节点。

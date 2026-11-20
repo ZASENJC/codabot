@@ -664,7 +664,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 完整 token、Element Plus 映射与全局无外框覆盖 | `apps/desktop/web/src/assets/main.scss` |
 | 轻量前端 token 与原生控件样式 | `apps/sso/web/src/style.scss` |
 | 节点颜色变量写入 | `packages/nodeScaffold/src/nodeSkeleton.vue`（`--uiNode*` 四个变量） |
-| 节点编号与 `nextNodeSerial` | `apps/desktop/web/src/pages/workspace/panels/canvas/index.vue`、`components/canvasMenu.vue` |
+| 节点编号与 `nextNodeSerial` | `packages/workbench/src/workspace/panels/canvas/index.vue`、`components/canvasMenu.vue` |
 | 动效工具 | `apps/desktop/web/src/pages/home/dockMotion.ts`（`reducedMotion()`）、`apps/desktop/web/src/components/bot/modeMotion.ts`、`apps/desktop/web/src/lib/easedFollow.ts`（指针跟随） |
 | 悬浮按钮 | `apps/desktop/web/src/assets/main.scss` 的 `.floatButton`，位置由各组件决定 |
 | Work 首页 | `apps/desktop/web/src/pages/home/`：`homeHero`、`projectCarousel`、`projectGrid`、`projectCard`、`homeRail`；Work 标记 `components/bot/workMark.vue` |

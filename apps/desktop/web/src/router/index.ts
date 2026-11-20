@@ -36,7 +36,7 @@ const router = createRouter({
       path: "/workspace",
       // 线上 Web：项目文件夹未授权（如刷新后）时回到首页，由用户点击项目重新授权。
       beforeEnter: async () => !isWeb || await isLocalDirectoryAuthorized(useWorkspaceStore().project?.directory) || { path: "/home", replace: true },
-      component: () => import("@/pages/workspace/index.vue"),
+      component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadWorkspacePage()),
     },
   ],
 });

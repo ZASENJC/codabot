@@ -2,15 +2,9 @@ import { locale } from "@coda/i18n/vue";
 import { onScopeDispose, shallowRef, watch, type WatchSource } from "vue";
 import { useRouter } from "vue-router";
 import type { NodeToolInfo } from "@coda/tools-scaffold/runtime";
+import type { WorkbenchControl as WorkspaceControl, WorkbenchControlCall as ControlCall } from "@coda/workbench";
 import { saveSettings, settings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
-
-type ControlCall = { type: "call"; callId: string; name: string; args: Record<string, unknown>; directory?: string };
-type WorkspaceControl = {
-  getState(): { directory: string | null; canvasId: string | null; panel: string; tools: NodeToolInfo[]; document?: unknown };
-  call(request: ControlCall, signal: AbortSignal): Promise<unknown>;
-  flushSave(): Promise<void>;
-};
 const workspaceControl = shallowRef<WorkspaceControl>();
 
 export function mcpEnabled() {

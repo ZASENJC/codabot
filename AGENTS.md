@@ -14,6 +14,7 @@
 ## 模块边界
 
 - **四大核心**：应用按 `apps/desktop/{shell,server,web,mobile,updateServer}`（桌面端与统一前端）、`apps/sso/{server,web}`（统一身份与计费）、`apps/gateway`（模型网关，独立进程与容器）、`apps/lite/server`（线上 Web 工作台后端）组织；跨端接力中继 `apps/relay`（Cloudflare Worker，只依赖 SSO）独立部署，不属于任何一个核心。各应用互不直接穿透源码；路由生成、响应格式、校验中间件与多语言统一复用 `@coda/server-kit`；前后端共享契约与工程清单统一放 `@coda/contracts`；计费规则放 `@coda/billing`；SSO 与网关共用的数据库连接、会话与访问令牌核验、积分账本放 `@coda/sso-data`；跨端音乐目录与歌词服务放 `@coda/music-server`。
+- **工作台**：Work 的画布、文件面板与素材库在 `packages/workbench`（`@coda/workbench`）。宿主只经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()` 加载其公开入口（`.` 与 `./canvasShortcuts`），不导入内部文件；工作台不导入 `apps/*`，共享能力只经加载前注入的 `WorkbenchHost`（`src/host.ts`）取用，契约变化两边同改。Coda 不依赖工作台内部实现，只经页面控制接口调用。
 - **插件**：插件专属的组件、交互、提示词、预设和业务逻辑放在所属插件内，其他地方经该插件的公开导出复用；跨插件共享的放 `packages/nodeShared`（`@coda/node-shared`），按公开子路径导入。`packages/nodeScaffold` 只放通用节点能力、构建配置和宿主接口。
 - **文件操作**：自有代码读写磁盘统一用 `@coda/file`（Bun 文件对象用 `@coda/file/bun`）。只有 `packages/file` 内部可以直接调用 `fs`、`Bun.file`、`Bun.write`；例外是尚未安装依赖的 CI 准备步骤，以及不含源码和依赖的发布步骤。`file` 子包只提供文件原语、原子写入和按路径排队；路径授权、工作区边界和业务锁由各业务模块负责；HTTP 传输适配、SDK 持久化、安装回滚也留在所属模块。覆盖保存完整快照用 `writeAtomic` / `writeAtomicSync`；只允许新建时用 `exclusive` 或 `flag: "wx"`，不能用“先检查是否存在再覆盖”代替。
 
@@ -50,7 +51,7 @@
 
 ## 前端工作区文件
 
-- 组件与前端工具统一使用 `apps/desktop/web/src/lib/workspaceFiles.ts` 默认导出的 `useWorkspaceFiles`，不另封装 Axios，也不手拼 `/api/workspaces/files/*` 请求；方法与参数以该源码为准。`path`、`target` 是工作区内的相对路径，目录参数是绝对路径。
+- 组件与前端工具统一使用 `apps/desktop/web/src/lib/workspaceFiles.ts` 默认导出的 `useWorkspaceFiles`（工作台包经 `WorkbenchHost.useWorkspaceFiles` 取用同一实现），不另封装 Axios，也不手拼 `/api/workspaces/files/*` 请求；方法与参数以该源码为准。`path`、`target` 是工作区内的相对路径，目录参数是绝对路径。
 - 线上 Web（`isWeb`）的工程是用户在桌面版 Chrome/Edge 中用 File System Access API 选择的本地文件夹：目录参数是 `local:<uuid>` 句柄键（句柄存于本浏览器 IndexedDB），`useWorkspaceFiles` 的 axios 实例改用 `apps/desktop/web/src/lib/localDirectory.ts` 的适配器在浏览器内读写，接口路径、参数、状态码与 `EEXIST`/`ENOENT`/`ESTALE` 等错误码与桌面 `/api/workspaces/files/*` 保持一致，调用方不另写分支。权限只在用户点击打开项目时申请；其他浏览器在登录前拦下。
 - 不传目录时，每次操作读取 Pinia 中当前项目的目录，此时须在 Pinia 初始化后的 `setup` 中创建实例。传入字符串则固定目录；传入 ref 或 getter 则每次读取最新值，值为空时报错，不回退到当前项目。新建项目尚未写入 Pinia 时，显式传入目录，之后统一使用 `list()` 返回的规范化 `directory`。
 - 防抖、保存队列和跨 `await` 的多步操作，必须在开始时取得目录快照，后续步骤都用这个固定目录的实例。自动保存由所属页面管理。

@@ -60,7 +60,7 @@
     "apps/desktop/web/src/components/settings/panels/pluginMarket/mcpServers.vue",
     "apps/desktop/web/src/components/settings/panels/personalization.vue",
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue",
+    "packages/workbench/src/workspace/panels/document/components/extView.vue",
     "apps/desktop/server/src/remoteConnection.ts"
   ],
   "需要更新 WebView2": [
@@ -102,7 +102,7 @@
   "设置": [
     "apps/desktop/web/src/components/settings/index.vue",
     "apps/desktop/web/src/pages/home/index.vue",
-    "apps/desktop/web/src/pages/workspace/components/workspaceMenu.vue"
+    "packages/workbench/src/workspace/components/workspaceMenu.vue"
   ],
   "设置分类": [
     "apps/desktop/web/src/components/settings/index.vue"
@@ -217,11 +217,11 @@
     "apps/desktop/web/src/components/agent/menu.vue",
     "apps/desktop/web/src/pages/home/index.vue",
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/document/components/extView.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "手动安装插件": [
     "apps/desktop/web/src/components/settings/panels/developer/index.vue"
@@ -282,11 +282,11 @@
     "apps/desktop/web/src/components/settings/panels/developer/index.vue",
     "apps/desktop/web/src/components/settings/panels/pluginMarket/mcpServers.vue",
     "apps/desktop/web/src/components/settings/panels/personalization.vue",
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
+    "packages/workbench/src/canvasShortcuts.ts",
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "取消": [
     "apps/desktop/web/src/components/settings/panels/developer/index.vue",
@@ -306,15 +306,15 @@
     "apps/desktop/web/src/lib/i18n.ts",
     "apps/desktop/web/src/pages/home/index.vue",
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/openWithDialog.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue",
-    "apps/desktop/web/src/pages/workspace/components/workspaceMenu.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/document/components/openWithDialog.vue",
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue",
+    "packages/workbench/src/workspace/panels/document/components/extView.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue",
+    "packages/workbench/src/workspace/components/workspaceMenu.vue"
   ],
   "删除 {0}": [
     "apps/desktop/web/src/components/settings/panels/developer/index.vue",
@@ -370,7 +370,7 @@
     "apps/desktop/web/src/components/settings/panels/developer/index.vue",
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue",
     "apps/desktop/web/src/lib/desktopProtocol.ts",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/openWithDialog.vue",
+    "packages/workbench/src/workspace/panels/document/components/openWithDialog.vue",
     "apps/desktop/server/src/utils/plugins/install.ts"
   ],
   "选择扩展脚手架打包的 ext-*.umd.js 文件。": [
@@ -508,7 +508,7 @@
     "apps/desktop/web/src/components/settings/panels/deviceLink.vue",
     "apps/desktop/web/src/components/settings/panels/mcp/index.vue",
     "apps/desktop/web/src/lib/i18n.ts",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
     "apps/desktop/shell/src/index.ts"
   ],
   "12 位配对码": [
@@ -536,8 +536,8 @@
   ],
   "撤销": [
     "apps/desktop/web/src/components/settings/panels/deviceLink.vue",
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue",
+    "packages/workbench/src/canvasShortcuts.ts",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue",
     "apps/desktop/shell/src/index.ts"
   ],
   "等待设备连接": [
@@ -728,7 +728,7 @@
   ],
   "分组名称": [
     "apps/desktop/web/src/components/settings/panels/general/nodeMenuSettings.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "节点别名": [
     "apps/desktop/web/src/components/settings/panels/general/nodeMenuSettings.vue"
@@ -759,15 +759,15 @@
   ],
   "添加节点": [
     "apps/desktop/web/src/components/settings/panels/general/nodeMenuSettings.vue",
-    "apps/desktop/web/src/pages/workspace/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "分组名称不能为空": [
     "apps/desktop/web/src/components/settings/panels/general/nodeMenuSettings.vue"
   ],
   "节点列表格式错误": [
     "apps/desktop/web/src/components/settings/panels/general/nodeMenuSettings.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "节点列表读取失败，请重试。已保存的菜单配置仍会保留。": [
     "apps/desktop/web/src/components/settings/panels/general/nodeMenuSettings.vue"
@@ -801,7 +801,7 @@
   ],
   "无需按键": [
     "apps/desktop/web/src/components/settings/panels/general/keyInput.vue",
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "工作台快捷键": [
     "apps/desktop/web/src/components/settings/panels/general/canvasShortcuts.vue"
@@ -934,7 +934,7 @@
   ],
   "默认打开方式": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue",
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "安装本地插件": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue"
@@ -965,7 +965,7 @@
   ],
   "搜索": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "{0}列表": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue"
@@ -1058,8 +1058,8 @@
     "apps/desktop/web/src/components/languageSelect.vue",
     "apps/desktop/web/src/components/agent/menu.vue",
     "apps/desktop/web/src/components/modelPopover.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue",
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "安装插件失败": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/index.vue",
@@ -1205,8 +1205,8 @@
   "名称": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/mcpServers.vue",
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "MCP 连接方式": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/mcpServers.vue"
@@ -1338,38 +1338,38 @@
     "apps/desktop/web/src/components/settings/panels/pluginMarket/mcpServers.vue"
   ],
   "按文件类型选择默认扩展。清除后，有多个可用扩展时会再次询问打开方式。": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "暂无已安装的文件扩展或默认关联": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "文件类型": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "工作台节点": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeSearch.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeSearch.vue"
   ],
   "默认扩展": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "自动选择 / 每次询问": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "{0} 默认扩展": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "{0}（不可用）": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "完成": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "读取文件扩展失败": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "保存默认打开方式失败": [
-    "apps/desktop/web/src/components/settings/panels/pluginMarket/extensionAssociationsDialog.vue"
+    "packages/workbench/src/extensionAssociationsDialog.vue"
   ],
   "允许外部 Agent 调用本地团队": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/a2aSettingsDialog.vue"
@@ -1555,7 +1555,7 @@
   ],
   "操作失败": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/ffmpeg.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "Agent 文件": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/agentEditorDialog.vue"
@@ -1617,7 +1617,7 @@
   ],
   "新建文件": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "name 为技能标识，不可修改": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue"
@@ -1660,18 +1660,18 @@
   ],
   "名称不能包含斜杠": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "创建": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue",
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "创建文件失败": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "创建文件失败，请重试": [
     "apps/desktop/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue"
@@ -1707,12 +1707,12 @@
   ],
   "文档": [
     "apps/desktop/web/src/components/settings/panels/mcp/index.vue",
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "工作台": [
     "apps/desktop/web/src/components/settings/panels/mcp/index.vue",
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "工作台与节点操作需要 Coda Bot 界面保持打开。": [
     "apps/desktop/web/src/components/settings/panels/mcp/index.vue"
@@ -1967,7 +1967,7 @@
   ],
   "Coda Bot 是为爱发电的开源项目。欢迎文明交流、友善反馈；回复可能需要一些时间，请避免责问或命令式沟通，感谢你的理解与尊重。": [
     "apps/desktop/web/src/components/settings/panels/about.vue",
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "赞助商": [
     "apps/desktop/web/src/components/settings/panels/about.vue"
@@ -2262,10 +2262,10 @@
   "请先选择工作目录": [
     "apps/desktop/web/src/components/singleAgentDialog.vue",
     "apps/desktop/web/src/lib/workspaceFiles.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "已停止": [
     "apps/desktop/web/src/components/singleAgentDialog.vue"
@@ -2282,7 +2282,7 @@
     "apps/desktop/web/src/components/agent/index.vue",
     "apps/desktop/web/src/components/agent/textAttachments.ts",
     "apps/desktop/web/src/components/agent/conversation.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/nodeClipboard.ts"
+    "packages/workbench/src/workspace/panels/canvas/nodeClipboard.ts"
   ],
   "新建对话失败": [
     "apps/desktop/web/src/components/agent/index.vue"
@@ -2346,7 +2346,7 @@
     "apps/desktop/web/src/components/agent/attachmentPreview.vue",
     "apps/desktop/web/src/components/agent/mentionContent.vue",
     "apps/desktop/web/src/components/agent/conversation/messageInput.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "还原到输入框": [
     "apps/desktop/web/src/components/agent/attachmentPreview.vue"
@@ -2392,8 +2392,8 @@
   "请先打开工作区": [
     "apps/desktop/web/src/components/agent/mentionSources.ts",
     "apps/desktop/web/src/lib/mcpControl.ts",
-    "apps/desktop/web/src/pages/workspace/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "工作区已切换，请重新选择": [
     "apps/desktop/web/src/components/agent/mentionSources.ts"
@@ -2415,7 +2415,7 @@
   ],
   "工作台操作失败": [
     "apps/desktop/web/src/components/agent/conversation.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "工作台操作已取消": [
     "apps/desktop/web/src/components/agent/conversation.vue"
@@ -2562,7 +2562,7 @@
   ],
   "已选 {0} 项": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "↑ ↓ 选择 · Enter 确认 · Esc 关闭": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue"
@@ -2608,15 +2608,15 @@
   ],
   "文件": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "数据": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue"
   ],
   "文件夹": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "搜索该节点的输出": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue"
@@ -2626,8 +2626,8 @@
   ],
   "搜索素材": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "搜索节点名称或 ID": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue"
@@ -2646,7 +2646,7 @@
   ],
   "暂无素材": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "当前工作台暂无节点": [
     "apps/desktop/web/src/components/agent/mentionMenu.vue"
@@ -3047,99 +3047,99 @@
     "apps/desktop/web/src/pages/hello/index.vue"
   ],
   "成组": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "合并分组": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "解组": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue"
+    "packages/workbench/src/canvasShortcuts.ts",
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue"
   ],
   "新建节点": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "节点复制": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "创建副本": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/canvasShortcuts.ts",
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "放大": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
+    "packages/workbench/src/canvasShortcuts.ts",
     "apps/desktop/web/src/lib/i18n.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "缩小": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
+    "packages/workbench/src/canvasShortcuts.ts",
     "apps/desktop/web/src/lib/i18n.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "适应工作台": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "滚轮缩放": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "工作台平移": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "框选节点": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "追加选择": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "移动": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "抓手工具": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "整理工作台": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/canvasShortcuts.ts",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "重做": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue",
+    "packages/workbench/src/canvasShortcuts.ts",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue",
     "apps/desktop/shell/src/index.ts"
   ],
   "工作台节点搜索": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeSearch.vue"
+    "packages/workbench/src/canvasShortcuts.ts",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeSearch.vue"
   ],
   "复制到剪贴板": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "粘贴": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue",
+    "packages/workbench/src/canvasShortcuts.ts",
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue",
     "apps/desktop/shell/src/index.ts"
   ],
   "小键盘 +": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "小键盘 -": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "小键盘 *": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "小键盘 /": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "小键盘 .": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "小键盘 Enter": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "小键盘 =": [
-    "apps/desktop/web/src/lib/canvasShortcuts.ts"
+    "packages/workbench/src/canvasShortcuts.ts"
   ],
   "本地工程已绑定其他站点或账号，请切换到原站点账号后再继续": [
     "apps/desktop/web/src/lib/cloudClient.ts"
@@ -3298,7 +3298,7 @@
   ],
   "下载": [
     "apps/desktop/web/src/lib/i18n.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "最小化": [
     "apps/desktop/web/src/lib/i18n.ts"
@@ -3462,7 +3462,7 @@
   ],
   "工作区已切换，本次调用已停止": [
     "apps/desktop/web/src/lib/mcpControl.ts",
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "MCP 连接已关闭": [
     "apps/desktop/web/src/lib/mcpControl.ts"
@@ -3514,14 +3514,14 @@
   ],
   "素材库": [
     "apps/desktop/web/src/pages/home/index.vue",
-    "apps/desktop/web/src/pages/home/assetLibraryDialog.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/assetLibraryDialog.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "设置，有新版本可用": [
     "apps/desktop/web/src/pages/home/index.vue",
-    "apps/desktop/web/src/pages/workspace/components/workspaceMenu.vue"
+    "packages/workbench/src/workspace/components/workspaceMenu.vue"
   ],
   "创建项目": [
     "apps/desktop/web/src/pages/home/index.vue"
@@ -3576,9 +3576,9 @@
   "重命名": [
     "apps/desktop/web/src/pages/home/index.vue",
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "移除项目 {0}": [
     "apps/desktop/web/src/pages/home/index.vue"
@@ -3684,11 +3684,11 @@
   ],
   "新建文件夹": [
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "当前目录为空": [
     "apps/desktop/web/src/pages/home/workspacePicker.vue"
@@ -3719,7 +3719,7 @@
   ],
   "请输入名称": [
     "apps/desktop/web/src/pages/home/workspacePicker.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "操作失败，请重试": [
     "apps/desktop/web/src/pages/home/workspacePicker.vue"
@@ -3727,1319 +3727,1319 @@
   "正文": [],
   "提示词": [],
   "切换面板": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "工作台工具": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "移动工具，点击切换为抓手": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "抓手工具，点击切换为移动": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "切换抓手/移动工具": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "搜索节点": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "帮助": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "使用教程": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "Coda Bot 需求/BUG反馈表": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "汇报 BUG": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "加入交流群": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "商务合作": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "{0}二维码": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "此联系方式仅用于商务合作接洽，不提供问题答疑。使用问题欢迎在交流群交流，需求与 BUG 可通过反馈表提交。感谢理解。": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "工作区已关闭": [
-    "apps/desktop/web/src/pages/workspace/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "未知面板": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "面板切换失败，请检查文档是否保存成功": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "文档面板无法打开": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "工作台面板无法打开": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "工作台操作尚未完成，请稍后退出": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "无法保存项目：{0}。文件或目录可能已被移动或删除。仍然退出将丢弃尚未保存的修改。": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "项目未保存": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "仍然退出": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "留在项目": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "文本保存失败": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "工作台尚未就绪": [
-    "apps/desktop/web/src/pages/workspace/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasHistory.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/index.vue",
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/useCanvasHistory.ts",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "工作目录已切换，请重新选择节点": [
-    "apps/desktop/web/src/pages/workspace/index.vue"
+    "packages/workbench/src/workspace/index.vue"
   ],
   "文档工作区": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "工作区": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue",
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "标签已打开，请重新选择": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "尚未启用支持此文件的扩展，请到插件市场安装或启用：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/extensions.ts"
+    "packages/workbench/src/workspace/panels/document/index.vue",
+    "packages/workbench/src/workspace/panels/document/extensions.ts"
   ],
   "请选择工作区内的文件或目录": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "文件操作尚未完成，请稍后再打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "工作目录已切换": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue",
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "工作台文件请展开后打开节点，不能作为普通文本编辑": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文件或工作目录已变更，请重新打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文件已变更，请重新打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文档正在关闭，请稍后再试": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "工作台节点只有一个视图，请先打开另一标签再移动到分屏": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文档已切换，请重新读取": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "请指定文件 path，或工作台 canvasPath 和 nodeId": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "已取消选择打开方式": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文本输出不存在": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "请先打开需要编辑的文档": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "需要 text 和读取时的 expectedText": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文档正在关闭或加载，请稍后再试": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文档内容已变化，请重新读取后编辑": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "当前节点没有可编辑的文本输出": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "当前文件扩展不支持文本编辑": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "工作区或文件正在变更，请重新搜索": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "工作台 JSON 不支持全文替换，请编辑节点内容": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "节点内容已变化，请重新搜索": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "打开的文档内容已变化或不可编辑，请重新搜索": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "磁盘内容已变化，请重新搜索": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文件操作尚未完成，请稍后再试": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "不能修改这个文件树条目": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "工作台文件须保留 .json 后缀": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文档工作区已关闭": [
-    "apps/desktop/web/src/pages/workspace/panels/document/index.vue"
+    "packages/workbench/src/workspace/panels/document/index.vue"
   ],
   "文档操作失败": [
-    "apps/desktop/web/src/pages/workspace/panels/document/documentSession.ts"
+    "packages/workbench/src/workspace/panels/document/documentSession.ts"
   ],
   "当前宿主不支持打开链接文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/documentSession.ts"
+    "packages/workbench/src/workspace/panels/document/documentSession.ts"
   ],
   "文件尚未读取，不能保存": [
-    "apps/desktop/web/src/pages/workspace/panels/document/documentSession.ts"
+    "packages/workbench/src/workspace/panels/document/documentSession.ts"
   ],
   "所选扩展未启用或不支持此文件类型": [
-    "apps/desktop/web/src/pages/workspace/panels/document/extensions.ts"
+    "packages/workbench/src/workspace/panels/document/extensions.ts"
   ],
   "文件扩展已更新，请重新打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/extensions.ts"
+    "packages/workbench/src/workspace/panels/document/extensions.ts"
   ],
   "扩展脚本地址无效": [
-    "apps/desktop/web/src/pages/workspace/panels/document/extensions.ts"
+    "packages/workbench/src/workspace/panels/document/extensions.ts"
   ],
   "扩展加载失败：{0}（HTTP {1}）": [
-    "apps/desktop/web/src/pages/workspace/panels/document/extensions.ts"
+    "packages/workbench/src/workspace/panels/document/extensions.ts"
   ],
   "扩展没有导出对应组件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/extensions.ts"
+    "packages/workbench/src/workspace/panels/document/extensions.ts"
   ],
   "扩展加载失败：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/extensions.ts"
+    "packages/workbench/src/workspace/panels/document/extensions.ts"
   ],
   "尚未保存": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "关闭 {0}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "保留打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "关闭其他标签": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "关闭右侧标签": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "关闭全部标签": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "重新打开已关闭标签": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "向右拆分": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "向下拆分": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorTab.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorTab.vue"
   ],
   "工作区文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "在当前目录新建文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "在当前目录新建文件夹": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "刷新文件树": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "搜索文件与节点": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "搜索工作区文件与节点": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "快速打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "全文搜索": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "定位当前标签": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "勾选多个文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "多选": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "剪切": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
     "apps/desktop/shell/src/index.ts"
   ],
   "工作区文件树": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "没有匹配的文件或节点": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "暂无文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "选择 {0}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "在工作台上聚焦": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "打开方式…": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "上传到工程": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "新建文件…": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "新建文件夹…": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "以资源管理器打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "复制工作台相对路径": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "复制路径（相对）": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "复制工作台绝对路径": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "复制绝对路径": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "无法保存文件树展开状态": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "文件操作宿主尚未就绪": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "文件操作失败": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasFiles.ts"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasFiles.ts"
   ],
   "云端上传响应与显式导出契约不一致": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "“{0}”已上传到工程": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "已上传 {0} 个素材到工程": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "不能将文件夹粘贴到自身或其子目录": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "请输入有效名称，不能包含斜杠": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "该节点会从工作台中删除。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "所选文件夹的全部内容、工作台的全部节点会一并删除。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "这 {0} 项": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "删除{0}？{1}此操作不可恢复。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "删除节点": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "删除文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "已完成 {0} / {1} 项": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "已完成 {0} / {1} 项，剩余未执行：{2}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "工作区根目录": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue",
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "在“{0}”中新建{1}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "不是有效的工作台文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "请检查文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "无法读取“{0}”的节点，其余文件仍可使用：{1}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "请刷新重试": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "节点名称读取失败，暂时显示原目录名：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "无法识别“{0}”，其余文件仍可使用：{1}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "请检查权限": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "跳过无法读取的目录“{0}”：{1}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "跳过无法读取的工作台“{0}”：{1}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "搜索文件失败": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "请重试": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "读取{0}失败：{1}。可重新展开目录或刷新重试。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/fileTree.vue"
+    "packages/workbench/src/workspace/panels/document/components/fileTree.vue"
   ],
   "输入文件路径或节点名称": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "快速打开文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "正在读取工作区…": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "已找到 {0} 个文件与节点": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "，仅展示前 100 个匹配，请缩小范围": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "快速打开结果": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "工作区超过 10000 个条目，仅搜索已读取部分；其余文件可从文件树打开。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/quickOpen.vue"
+    "packages/workbench/src/workspace/panels/document/components/quickOpen.vue"
   ],
   "选择打开方式": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/openWithDialog.vue"
+    "packages/workbench/src/workspace/panels/document/components/openWithDialog.vue"
   ],
   "对此类文件设为默认": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/openWithDialog.vue"
+    "packages/workbench/src/workspace/panels/document/components/openWithDialog.vue"
   ],
   "打开": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/openWithDialog.vue"
+    "packages/workbench/src/workspace/panels/document/components/openWithDialog.vue"
   ],
   "文档空状态": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorEmpty.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorEmpty.vue"
   ],
   "尚未打开文档": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorEmpty.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorEmpty.vue"
   ],
   "从左侧文件树选择文件或工作台节点": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/editorEmpty.vue"
+    "packages/workbench/src/workspace/panels/document/components/editorEmpty.vue"
   ],
   "工作区全文搜索": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "查找文本（字面匹配）": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "查找文本": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "区分大小写": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "替换为（留空表示删除）": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "替换文本": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "预览替换": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "搜索磁盘内容；跳过回收目录、二进制和工作台 JSON。单文件最多 2 MiB，本次最多检查 1000 个文件、1000 个目录、20 MiB 文本，展示 500 处匹配。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "输入文本后搜索当前工作区及其子目录。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "已读取 {0} 个文本文件，{1} 个文件命中 {2} 处。 跳过：二进制或不支持的编码 {3}，过大文件 {4}，工作台 {5}，读取失败 {6}。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "替换预览：{0} 个文件，{1} 处": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "返回结果": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "仅替换勾选文件中已完整搜索的匹配。逐文件保存；冲突文件会保留原文，已完成的文件不会因其他文件失败而回滚。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "选择替换 {0}": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "{0} 处": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "已替换": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "此文件的匹配超过本次展示限制，暂不参与替换。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "原内容": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "替换后": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "停止后续替换": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "确认替换勾选文件": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "搜索已取消；以下为已找到的部分结果。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "正在搜索磁盘文件…": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "已达到 1000 个目录的检查上限，已停止。以下为部分结果，可缩小查找文本后重试。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "已达到 1000 个文件的检查上限，已停止。以下为部分结果，可缩小查找文本后重试。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "已达到 20 MiB 文本的搜索上限，已停止。以下为部分结果，可缩小查找文本后重试。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "已达到 500 处匹配的展示上限，已停止。以下为部分结果，可缩小查找文本后重试。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "搜索结束，部分文件读取失败；上方显示前 5 项失败原因。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "搜索完成。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "搜索未完成：{0}。以下为已找到的部分结果。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "替换已停止：成功 {0} 个文件，失败 {1} 个，未处理 {2} 个。请重新搜索以刷新结果。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "替换结束：成功 {0} 个文件，失败 {1} 个，未处理 {2} 个。请重新搜索以刷新结果。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "packages/workbench/src/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "载入磁盘版本": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "另存副本": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "扩展已更新，关闭该扩展的所有标签后重新打开，以应用新版本。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "扩展已停用。未保存内容仍保留，请重试保存、另存副本或重新启用扩展。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "将用磁盘内容替换当前未保存修改。需要保留当前内容时，请先另存副本。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "载入": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "输入工作区内的相对路径，不会覆盖同名文件。": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "请输入文件路径": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "副本已保存": [
-    "apps/desktop/web/src/pages/workspace/panels/document/components/extView.vue"
+    "packages/workbench/src/workspace/panels/document/components/extView.vue"
   ],
   "断开连接": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作台菜单尚未就绪": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作区或工作台已切换，请重新删除": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作台节点已变化，请重新删除": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作目录已切换，请重新打开节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "节点不存在，请刷新文件树": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "节点已删除，请刷新文件树": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "工作台已切换，请重新打开节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "当前节点未提供文档视图，请确认节点正常加载并更新节点插件": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "节点文档视图加载失败，请重新打开节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "文件不是有效工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/index.vue",
     "apps/desktop/server/src/agent/mentionFiles.ts"
   ],
   "节点数据无效": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "文本文件路径必须位于工作区内": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "文本输出已删除，请重新打开节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "文件导入失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasDrop.ts"
+    "packages/workbench/src/workspace/panels/canvas/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasDrop.ts"
   ],
   "恢复工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作台保存失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作区已切换，本轮工作台操作已停止": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作台已重新加载，本次工作台调用已停止": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作台保存已取消": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "已复制图片": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "节点已变化，请重新复制": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "节点复制失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "剪贴板内容导入失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "请先安装并启用对应的节点插件": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "剪贴板中没有可粘贴的节点、文本、图片、视频或音频": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "剪贴板内容粘贴失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "节点删除失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "工作台已关闭": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "节点类型无效": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/nodeClipboard.ts"
+    "packages/workbench/src/workspace/panels/canvas/index.vue",
+    "packages/workbench/src/workspace/panels/canvas/nodeClipboard.ts"
   ],
   "{0}已安装，但当前节点无法刷新。请等待任务结束后，点击节点右上角的刷新按钮。": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/index.vue"
+    "packages/workbench/src/workspace/panels/canvas/index.vue"
   ],
   "文件或目录不存在": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasFiles.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasFiles.ts"
   ],
   "工作台文件格式无效：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasFiles.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasFiles.ts"
   ],
   "工作台节点或连线无效：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasFiles.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasFiles.ts"
   ],
   "复制失败且部分副本未能清理，请检查“{0}”：{1}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasFiles.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasFiles.ts"
   ],
   "节点不存在：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts",
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "未知工作台查询": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "目标工作台已切换，请重新查询工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "分页游标无效，请重新查询": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "工作台结构或查询参数已变化，分页游标失效，请重新查询": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "单项结果超过读取预算，请缩小 fields、dataKeys、names 或 textLimit；函数参数定义不会截断": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "读取结果超过 64 KiB，请缩小查询范围": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "节点 {0} 不存在路径 {1}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "textOffset 仅用于字符串路径": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "valueOffset 仅用于数组或对象路径": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasQueries.ts"
   ],
   "节点已变化，请重新选择后整理": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeSelection.ts"
+    "packages/workbench/src/workspace/panels/canvas/arrangeSelection.ts"
   ],
   "节点 {0} 不允许移动": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeSelection.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts"
+    "packages/workbench/src/workspace/panels/canvas/arrangeSelection.ts",
+    "packages/workbench/src/workspace/panels/canvas/arrangeCanvas.ts"
   ],
   "节点 {0} 尚未完成尺寸测量，请等待节点显示后重试": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeSelection.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts"
+    "packages/workbench/src/workspace/panels/canvas/arrangeSelection.ts",
+    "packages/workbench/src/workspace/panels/canvas/arrangeCanvas.ts"
   ],
   "节点 {0} 的分组关系无效": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeSelection.ts"
+    "packages/workbench/src/workspace/panels/canvas/arrangeSelection.ts"
   ],
   "节点 {0} 的位置无效": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeSelection.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts"
+    "packages/workbench/src/workspace/panels/canvas/arrangeSelection.ts",
+    "packages/workbench/src/workspace/panels/canvas/arrangeCanvas.ts"
   ],
   "节点 {0} 的排列位置无效": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeSelection.ts",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts"
+    "packages/workbench/src/workspace/panels/canvas/arrangeSelection.ts",
+    "packages/workbench/src/workspace/panels/canvas/arrangeCanvas.ts"
   ],
   "移动到": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "移动到目录": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "请先删除文件夹内的素材": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "素材库根目录": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "新文件夹将创建在素材库根目录": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "请输入文件夹名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "创建并移动": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "确定删除“{0}”？": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "删除素材": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetMenu.vue"
   ],
   "关闭素材库": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "打开素材库": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "撤销整理": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "隐藏地图": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "显示地图": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "显示或隐藏地图": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "关闭网格吸附": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "开启网格吸附": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "网格吸附": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "隐藏连线": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "显示连线": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "显示或隐藏连线": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "适应视图": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "缩放菜单（滚轮调整缩放）": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "缩放菜单": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "缩放百分比": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "适合屏幕": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "整理工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "撤销整理失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasControls.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasControls.vue"
   ],
   "连接分组节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionHandle.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionHandle.vue"
   ],
   "连接选中节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionHandle.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionHandle.vue"
   ],
   "素材目录": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "全部素材": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "当前目录": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "更多 {0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "目录操作": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "{0} 个素材": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "· {0} 个文件夹": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "搜索全部素材": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "搜索当前文件夹": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "素材类型": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "新文件夹名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "素材列表": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "打开文件夹 {0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "预览素材 {0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "{0} 个项目": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "更多操作": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "没有找到匹配的素材": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetBrowser.vue"
   ],
   "项目名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "切换工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "搜索工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "新建工作台文件夹": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "新增工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "文件夹名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "新工作台名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "更多": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "请先移出或删除文件夹内的内容": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "选择工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台根目录": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "读取文件夹失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "搜索工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "读取移动目录失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "读取工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台正在加载或编辑，请稍后重试": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "工作目录已切换，本次工作台操作已停止": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台不存在，请重新获取工作台列表": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台文件格式无效": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "切换工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "确定删除“{0}”？对应的 {1} 文件及独占的节点素材也会被删除，其他工作台共用的素材会保留。此操作不可撤销。": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "删除工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "无法确认 {0} 的素材引用": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台已变更，请重新选择": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台已删除，但 {0} 个素材目录清理失败：{1}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台已删除": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "删除工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "新增工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "assets 是节点素材目录，请使用其他文件夹名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   ".agent 是 Agent 数据目录，请使用其他文件夹名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "创建文件夹失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作区文件管理尚未就绪": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "移动失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "新文件夹将创建在工作台根目录": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "确定删除文件夹“{0}”？": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "删除文件夹": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "文件夹操作失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "文件夹名称不是有效文件名": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "工作台名称不是有效文件名": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "重命名工作台失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasMenu.vue"
   ],
   "分组": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeSearch.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeSearch.vue"
   ],
   "{0}（双击编辑名称）": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "调整分组{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "左上角": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "右上角": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "左下角": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "右下角": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "分组缩放失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/groupNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/groupNode.vue"
   ],
   "上传": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenuItems.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenuItems.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "搜索节点名称或类型": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeSearch.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeSearch.vue"
   ],
   "搜索工作台节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeSearch.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeSearch.vue"
   ],
   "没有匹配的节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeSearch.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeSearch.vue"
   ],
   "预览（也可双击素材）": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "关闭音频预览": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "保存到素材库": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "素材名称": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "输入完整文件名": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "节点输出": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "保存位置": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "素材库 / {0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "文件夹名称不能包含斜杠": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "已保存到素材库": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/assetLibrary.vue"
   ],
   "重新加载节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/remoteNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/remoteNode.vue"
   ],
   "移除节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/remoteNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/remoteNode.vue"
   ],
   "远程节点未加载，请确认插件已安装并启用": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/remoteNode.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/remoteNode.vue"
   ],
   "打组": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue"
   ],
   "水平排列": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "垂直排列": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "宫格排列": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue",
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue",
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "节点已变化，请重新创建副本": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue"
   ],
   "请至少选择两个分组": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue"
   ],
   "拖动复制失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue"
   ],
   "选区操作失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/selectionToolbar.vue"
   ],
   "选区操作": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "整理选中节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "操作菜单": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "删除中…": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "删除选中节点（{0}）": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "返回选区操作": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "粘贴中…": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "返回操作菜单": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "没有可连接的节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "没有可显示的节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "该节点的接收规则不允许整组选中节点连接": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "节点已创建，但没有兼容的端口可连接": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "分组中存在不可删除的节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "节点存在不可删除的连接": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "分组内容已变化，请重新删除": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "删除选中节点失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/nodeMenu.vue"
   ],
   "双击工作台 自由生成节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasEmpty.vue"
   ],
   "图片生成": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasEmpty.vue"
   ],
   "视频生成": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasEmpty.vue"
   ],
   "音频生成": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue"
+    "packages/workbench/src/workspace/panels/canvas/components/canvasEmpty.vue"
   ],
   "节点剪贴数据读写失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/nodeClipboard.ts"
+    "packages/workbench/src/workspace/panels/canvas/nodeClipboard.ts"
   ],
   "节点剪贴数据已失效，请重新复制": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/nodeClipboard.ts"
+    "packages/workbench/src/workspace/panels/canvas/nodeClipboard.ts"
   ],
   "节点剪贴数据格式错误，请重新复制": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/nodeClipboard.ts"
+    "packages/workbench/src/workspace/panels/canvas/nodeClipboard.ts"
   ],
   "此节点引用工作区文件，不能跨项目粘贴": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/nodeClipboard.ts"
+    "packages/workbench/src/workspace/panels/canvas/nodeClipboard.ts"
   ],
   "节点剪贴数据缺少工作目录，请重新复制": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/nodeClipboard.ts"
+    "packages/workbench/src/workspace/panels/canvas/nodeClipboard.ts"
   ],
   "工作台已发生变化，请重新撤销或重做": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasHistory.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasHistory.ts"
   ],
   "{0}：该文件类型暂不支持导入工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasDrop.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasDrop.ts"
   ],
   "{0}：请先安装并启用对应的基础节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasDrop.ts"
+    "packages/workbench/src/workspace/panels/canvas/canvasDrop.ts"
   ],
   "节点脚本加载失败（HTTP {0}）": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/loadNodeComponent.ts"
+    "packages/workbench/src/workspace/panels/canvas/loadNodeComponent.ts"
   ],
   "节点脚本未导出 {0} 组件": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/loadNodeComponent.ts"
+    "packages/workbench/src/workspace/panels/canvas/loadNodeComponent.ts"
   ],
   "节点脚本加载失败": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/loadNodeComponent.ts"
+    "packages/workbench/src/workspace/panels/canvas/loadNodeComponent.ts"
   ],
   "工作台已再次切换，请重新发送消息": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "请先选择工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "当前浏览器或 WebView 不支持音频文件语音识别": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "音频不能为空且不能超过 100 MB": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "节点类型未启用或尚未加载，请先查询 getCanvas": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "节点不允许删除：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "请先删除此节点的子节点：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "节点存在不可删除的连接：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "节点已被替换，请重新查询工作台": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "节点不允许移动：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "节点不允许连接：{0} -> {1}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "连接无效：{0} -> {1}，请检查端口方向、数据类型以及目标节点的连接规则": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "连线不存在：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "连线不允许删除：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "节点不允许选择": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "未知工作台操作：{0}": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+    "packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts"
   ],
   "工作区文件正在操作，请稍后重试": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "节点已隐藏，无法在工作台上聚焦": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "节点尚未完成尺寸测量，请稍后重试": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "多个工作台共用此节点正文，请先创建独立工作台副本，再从对应节点编辑": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "工作目录已切换，本次文件操作已停止": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "“{0}”仍被工作台“{1}”中的节点使用，无法重命名或移动": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "不支持的文件操作": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "此操作不支持工作台节点": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "请提供目标文件名": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue"
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue"
   ],
   "节点已删除，请重新选择": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue",
     "apps/desktop/server/src/agent/mentionFiles.ts"
   ],
   "文本引用最多支持 100000 个字符，请缩小内容后重试": [
-    "apps/desktop/web/src/pages/workspace/panels/canvas/canvasHost.vue",
+    "packages/workbench/src/workspace/panels/canvas/canvasHost.vue",
     "apps/desktop/server/src/agent/mentionSources.ts",
     "apps/desktop/server/src/agent/mentionFiles.ts"
   ],
   "AI 对话": [
-    "apps/desktop/web/src/pages/workspace/components/floatingAgent.vue"
+    "packages/workbench/src/workspace/components/floatingAgent.vue"
   ],
   "切换为悬浮": [
-    "apps/desktop/web/src/pages/workspace/components/floatingAgent.vue"
+    "packages/workbench/src/workspace/components/floatingAgent.vue"
   ],
   "停靠到右侧": [
-    "apps/desktop/web/src/pages/workspace/components/floatingAgent.vue"
+    "packages/workbench/src/workspace/components/floatingAgent.vue"
   ],
   "从左侧调整对话宽度": [
-    "apps/desktop/web/src/pages/workspace/components/floatingAgent.vue"
+    "packages/workbench/src/workspace/components/floatingAgent.vue"
   ],
   "从右侧调整对话宽度": [
-    "apps/desktop/web/src/pages/workspace/components/floatingAgent.vue"
+    "packages/workbench/src/workspace/components/floatingAgent.vue"
   ],
   "从下方调整对话高度": [
-    "apps/desktop/web/src/pages/workspace/components/floatingAgent.vue"
+    "packages/workbench/src/workspace/components/floatingAgent.vue"
   ],
   "退出项目": [
-    "apps/desktop/web/src/pages/workspace/components/workspaceMenu.vue"
+    "packages/workbench/src/workspace/components/workspaceMenu.vue"
   ],
   "是否退出当前项目并返回首页？": [
-    "apps/desktop/web/src/pages/workspace/components/workspaceMenu.vue"
+    "packages/workbench/src/workspace/components/workspaceMenu.vue"
   ],
   "快速开始": [
     "apps/desktop/web/src/pages/hello/index.vue"

@@ -94,7 +94,7 @@
     <p v-if="loading" class="listStatus" role="status">正在加载插件…</p>
     <p v-else-if="!visiblePlugins.length && !visibleLoadErrors.length" class="listStatus">暂无符合条件的插件</p>
 
-    <extensionAssociationsDialog v-model="associationsVisible" />
+    <extensionAssociationsDialog v-if="associationsMounted" v-model="associationsVisible" />
     <agentEditorDialog v-if="selectedAgent" :key="selectedAgent.key" :agent="selectedAgent" :canManage="canManageAgents" @saved="refreshInstalled" @closed="selectedAgent = undefined" />
     <agentConnectDialog v-if="agentConnectVisible" @saved="refreshInstalled" @closed="agentConnectVisible = false" />
     <a2aSettingsDialog v-if="a2aSettingsVisible" @saved="refreshInstalled" @closed="a2aSettingsVisible = false" />
@@ -264,7 +264,6 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import pluginConfigForm from "./pluginConfigForm.vue";
-import extensionAssociationsDialog from "./extensionAssociationsDialog.vue";
 import skillEditorDialog from "./skillEditorDialog.vue";
 import agentEditorDialog from "./agentEditorDialog.vue";
 import agentConnectDialog from "./agentConnectDialog.vue";
@@ -273,7 +272,11 @@ import type { Plugin, PluginType } from "./types";
 import { installPluginFile } from "../../installPluginFile";
 
 const { visible = true } = defineProps<{ visible?: boolean }>();
+// 默认打开方式属于工作台的文件扩展，首次打开时才加载工作台。
+const extensionAssociationsDialog = defineAsyncComponent(() => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadExtensionAssociationsDialog()));
 const associationsVisible = ref(false);
+const associationsMounted = ref(false);
+watch(associationsVisible, open => { if (open) associationsMounted.value = true; });
 // ACT: Agent 插件仍在测试，暂时关闭入口。
 const agentMarketEnabled = false;
 const pluginTypes = {
