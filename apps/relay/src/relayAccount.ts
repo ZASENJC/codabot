@@ -178,13 +178,19 @@ export class RelayAccount extends DurableObject<Env> {
       if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
       const attachment = this.attachment(ws);
       const heardAt = Math.max(attachment.heardAt, this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0);
-      if (!attachment.device && now - attachment.openedAt > registerMs) tryClose(ws, 4408, "register timeout");
+      if (!attachment.device && now - attachment.openedAt > registerMs) this.closeSocket(ws, 4408, "register timeout");
       // 核验窗口过期多因 SSO 暂时不可达：用 4503 让电脑按暂时故障重连，只有令牌被拒才用 4401。
-      else if (attachment.device && attachment.authUntil <= now) tryClose(ws, 4503, "auth expired");
-      else if (now - heardAt >= silenceMs) tryClose(ws, 4408, "silent");
+      else if (attachment.device && attachment.authUntil <= now) this.closeSocket(ws, 4503, "auth expired");
+      else if (now - heardAt >= silenceMs) this.closeSocket(ws, 4408, "silent");
       else if (deviceId && attachment.device === deviceId) found = ws;
     }
     return found;
+  }
+
+  // 主动断开电脑连接时先结束其上的请求，不依赖关闭事件回调。
+  private closeSocket(ws: WebSocket, code: number, reason: string) {
+    this.dropJobs(ws);
+    tryClose(ws, code, reason);
   }
 
   private view(record: DeviceRecord, now = Date.now()) {
@@ -290,8 +296,7 @@ export class RelayAccount extends DurableObject<Env> {
     // 同一台电脑重连时旧连接让位（关闭码 4000），之后的请求只走新连接。
     for (const other of this.ctx.getWebSockets()) {
       if (other === ws || this.attachment(other).device !== id) continue;
-      this.dropJobs(other);
-      tryClose(other, 4000, "replaced");
+      this.closeSocket(other, 4000, "replaced");
     }
     const primaryReplaced = frame.primary === true && existing?.primaryReplaced === true;
     const primary = frame.primary === undefined ? existing?.primary ?? false : frame.primary === true && !primaryReplaced;
@@ -328,8 +333,7 @@ export class RelayAccount extends DurableObject<Env> {
       if (status !== 401 && status !== 403 && Date.now() < this.attachment(ws).authUntil) return;
       const rejected = status === 401 || status === 403;
       trySend(ws, JSON.stringify({ t: "error", message: rejected && error instanceof Error ? error.message : "服务暂时不可用，请稍后再试" }));
-      this.dropJobs(ws);
-      tryClose(ws, rejected ? 4401 : 4503, "auth failed");
+      this.closeSocket(ws, rejected ? 4401 : 4503, "auth failed");
     }
   }
 

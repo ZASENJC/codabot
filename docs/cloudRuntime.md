@@ -167,7 +167,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 | 公共状态 | `GET /status` |
 | 登录（OIDC BFF） | `GET /auth/login`、`GET /auth/callback`、`POST /auth/commit`、`GET /auth/me`、`POST /auth/logout` |
 | 权益 | `GET /account/entitlement`，返回 SSO 给出的当前租户权益 |
-| 跨端接力 | `GET /relay/devices`、`GET /relay/open`、`POST /relay/renew`、`GET /relay/exit`、`POST /relay/toggle`（详见[跨端接力](./crossDeviceHandoff.md)） |
+| 跨端接力 | `GET /relay/devices`、`GET /relay/open`、`POST /relay/renew`、`POST /relay/toggle`；断开接力的 `/api/cloud/relay/exit` 由中继服务 `apps/relay` 处理（详见[跨端接力](./crossDeviceHandoff.md)） |
 | 用户偏好 | `GET /settings/get`、`PUT /settings/save`；旧 `credentials` 接口与存储已删除 |
 | 项目 | `GET /projects/list`、`GET /projects/get`、`POST /projects/create`、`PUT /projects/rename`、`DELETE /projects/remove` |
 | 素材 | `GET /assets/list`、`PUT /assets/upload`、`GET /assets/read`、`DELETE /assets/remove` |
