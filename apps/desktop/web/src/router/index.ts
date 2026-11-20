@@ -1,6 +1,6 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { appMode, modeChosen, workbenchEnabled, workRoute } from "@/lib/appMode";
+import { appMode, modeChosen, workbenchAvailable, workRoute } from "@/lib/appMode";
 import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
@@ -10,7 +10,7 @@ const router = createRouter({
     {
       // 启动时回到上次的模式；还没选过模式时进入首页，由分屏选择。
       path: "/",
-      redirect: () => isMobile || !workbenchEnabled.value || modeChosen.value && appMode.value === "bot" ? "/coda" : "/home",
+      redirect: () => isMobile || !workbenchAvailable.value || modeChosen.value && appMode.value === "bot" ? "/coda" : "/home",
     },
     {
       // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个模式；线上 Web 显示连接电脑引导。
@@ -42,7 +42,7 @@ const router = createRouter({
 });
 // 在 Coda 时工作台可能留在后台，编辑状态保持不变。手机与关闭工作台时只有 Coda。
 router.beforeEach(to => {
-  if ((isMobile || !workbenchEnabled.value) && to.path !== "/coda") return { path: "/coda", replace: true };
+  if ((isMobile || !workbenchAvailable.value) && to.path !== "/coda") return { path: "/coda", replace: true };
   if (to.path !== "/coda") useWorkspaceStore().setEditing(to.path === "/workspace");
 });
 router.afterEach((to, _from, failure) => {

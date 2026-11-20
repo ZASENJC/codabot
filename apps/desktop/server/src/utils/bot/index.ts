@@ -19,7 +19,8 @@ import { createAgentTools } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { readDocument } from "@/utils/personalization";
-import conf, { isWorkbenchEnabled } from "@/utils/conf";
+import conf from "@/utils/conf";
+import { isWorkbenchAvailable } from "@/utils/workbench";
 import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
@@ -231,8 +232,8 @@ export async function createBotProfile(home: string, file: string, options: BotR
       protectedPluginPaths: builtinProtectedPaths,
       isBuiltinTeamContext,
     });
-  // 工作台关闭时 Coda 不得到工作台、文档与在 Work 中打开工程的工具，提示词里也不提 Work；其他工具不受影响。
-  const workbenchEnabled = isWorkbenchEnabled();
+  // 工作台关闭或未下载时 Coda 不得到工作台、文档与在 Work 中打开工程的工具，提示词里也不提 Work；其他工具不受影响。
+  const workbenchEnabled = await isWorkbenchAvailable();
   const workbench = !options.relay && options.workbench && workbenchEnabled ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
   const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
     mainMailbox: options.mainMailboxRequest && options.localClient && bot.isDefault && !bot.members && !options.relay && !options.room &&

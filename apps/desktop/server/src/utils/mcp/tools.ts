@@ -7,7 +7,8 @@ import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import type { McpTool } from "@coda/mcp";
 import { assertWorkspaceFileNotOpen, createAgentTools, documentToolDescriptions, documentToolSchemas } from "@/agent/tools";
 import { runAgentForReply } from "@/agent";
-import conf, { isWorkbenchEnabled } from "@/utils/conf";
+import conf from "@/utils/conf";
+import { isWorkbenchAvailable } from "@/utils/workbench";
 import { callControl, getConnection, listConnections } from "@/utils/mcp/control";
 import { appOperationSchema, createAppOperationTools, executeAppOperation, listAppOperationsResult, listAppOperationsSchema, redactSecrets, redactToolOutput } from "@/utils/mcp/operations";
 import { isWithin } from "@/utils/workspace/files";
@@ -90,8 +91,8 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
       return { connections: listConnections(), workspaceRoot, ...(pluginError ? { pluginError } : {}) };
     },
   });
-  // 工作台关闭时不暴露打开工程、文档与画布工具；页面控制、设置与其他工具照常。
-  const workbenchEnabled = isWorkbenchEnabled();
+  // 工作台关闭或未下载时不暴露打开工程、文档与画布工具；页面控制、设置与其他工具照常。
+  const workbenchEnabled = await isWorkbenchAvailable();
   const workbenchUiTools = new Set(["openProject", ...Object.keys(documentToolSchemas)]);
   for (const [name, schema] of Object.entries(uiSchemas)) {
     if (!workbenchEnabled && workbenchUiTools.has(name)) continue;

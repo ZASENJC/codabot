@@ -64,6 +64,20 @@ export async function assertRemoteNotNewer(version: string, manifests: string[])
   }
 }
 
+// 线上更新源是否已有该文件；只认 200 与 404，其他状态停止发布。
+export async function remoteFileExists(name: string) {
+  const baseUrl = (process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop").replace(/\/+$/, "");
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/${name}?t=${Date.now()}`, { method: "HEAD", signal: AbortSignal.timeout(30_000) });
+  } catch (error) {
+    throw new Error(`读取线上文件失败：${name}；已停止发布。`, { cause: error });
+  }
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error(`读取线上文件失败（HTTP ${response.status}）：${name}；已停止发布。`);
+  return true;
+}
+
 export async function sha256File(path: string) {
   const hash = createHash("sha256");
   for await (const chunk of file(path).stream()) hash.update(chunk);

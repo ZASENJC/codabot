@@ -4,13 +4,13 @@ import { isNavigationFailure } from "vue-router";
 import router from "@/router";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { acquireLease } from "@/lib/projectLease";
-import { harnessSession, workbenchEnabled } from "@/lib/appMode";
+import { harnessSession, workbenchAvailable } from "@/lib/appMode";
 import { enterMode, workspaceInBackground } from "@/lib/modeRoute";
 
 // 从 Coda 切到 Work：按首页同样的规则打开工程（单端占用由用户决定），再交给工程的 Agent 面板打开会话。
 export async function openHarness(target: { directory: string; sessionFile?: string }) {
-  if (!workbenchEnabled.value) {
-    ElMessage.warning("工作台已关闭，可在「设置 → 独立模块」中开启");
+  if (!workbenchAvailable.value) {
+    ElMessage.warning("工作台已关闭或尚未下载，可在「设置 → 独立模块」中开启或下载");
     return;
   }
   const workspaceStore = useWorkspaceStore();

@@ -103,6 +103,12 @@ function getUpdateSource(): { key: string; urls: string[] } {
   return { key: "auto", urls: [...new Set([official, github].filter(Boolean))] };
 }
 
+// 工作台包只发布到主源与自定义源；GitHub 备源只同步安装包，不含工作台。
+export function getWorkbenchSourceUrls() {
+  const github = githubUpdateUrl();
+  return getUpdateSource().urls.filter(url => url !== github);
+}
+
 function sourceError(url: string, error: unknown) {
   return `${new URL(url).host}：${error instanceof Error ? error.message : String(error)}`;
 }

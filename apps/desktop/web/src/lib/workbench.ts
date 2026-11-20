@@ -13,7 +13,7 @@ import { prepareCloudProject } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isDesktop, isMobile, isWindowsWindow } from "@/lib/platform";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode, workbenchEnabled } from "@/lib/appMode";
+import { appMode, workbenchAvailable } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText } from "@/lib/clipboard";
@@ -22,6 +22,7 @@ import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue } from "@/lib/mcpControl";
 import { isBuiltinHarness, selectedHarness } from "@/lib/codaWork";
 import { leaveWorkspace } from "@/lib/modeRoute";
+import { loadWorkbenchModule } from "@/lib/workbenchSource";
 
 // 工作台（@coda/workbench）只经这里接入：宿主把共享能力交给它，路由、首页与设置只经 loadWorkbench() 取用它的公开入口。
 function createWorkbenchHost(): WorkbenchHost {
@@ -33,7 +34,7 @@ function createWorkbenchHost(): WorkbenchHost {
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
     acquireLease, releaseLease, mcpEnabled, setMcpEnabled, registerWorkspaceControl, waitForControlValue, isBuiltinHarness, selectedHarness,
     // 关闭工作台时离开工作台照常保存并释放占用，不留在后台。
-    staysInBackground: to => to.path === "/coda" && hostCapabilities.agent && workbenchEnabled.value,
+    staysInBackground: to => to.path === "/coda" && hostCapabilities.agent && workbenchAvailable.value,
     leaveWorkspace,
     exitProject: () => router.push("/home"),
     components: {
@@ -46,7 +47,7 @@ function createWorkbenchHost(): WorkbenchHost {
 let host: WorkbenchHost | undefined;
 
 export async function loadWorkbench() {
-  const workbench = await import("@coda/workbench");
+  const workbench = await loadWorkbenchModule();
   workbench.installWorkbench(host ??= createWorkbenchHost());
   return workbench;
 }

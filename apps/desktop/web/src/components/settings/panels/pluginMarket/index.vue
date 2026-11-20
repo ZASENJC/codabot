@@ -3,7 +3,7 @@
     <div class="marketToolbar">
       <div class="marketActions">
         <div class="marketPrimaryActions">
-          <el-button v-if="selectedType === 'ext' || selectedType === 'all'" :icon="IconSettings" @click="associationsVisible = true">默认打开方式</el-button>
+          <el-button v-if="(selectedType === 'ext' || selectedType === 'all') && workbenchInstalled" :icon="IconSettings" @click="associationsVisible = true">默认打开方式</el-button>
           <template v-if="agentMarketEnabled && selectedType === 'agent'">
             <el-button :icon="IconLink" :disabled="loading || !canManageAgents" @click="agentConnectVisible = true">连接远程 Agent</el-button>
             <el-button :icon="IconSettings" :disabled="loading || !canManageAgents" @click="a2aSettingsVisible = true">A2A 服务</el-button>
@@ -269,6 +269,7 @@ import agentEditorDialog from "./agentEditorDialog.vue";
 import agentConnectDialog from "./agentConnectDialog.vue";
 import a2aSettingsDialog from "./a2aSettingsDialog.vue";
 import type { Plugin, PluginType } from "./types";
+import { workbenchInstalled } from "@/lib/workbenchState";
 import { installPluginFile } from "../../installPluginFile";
 
 const { visible = true } = defineProps<{ visible?: boolean }>();
