@@ -7,7 +7,7 @@ import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import type { McpTool } from "@coda/mcp";
 import { assertWorkspaceFileNotOpen, createAgentTools, documentToolDescriptions, documentToolSchemas } from "@/agent/tools";
 import { runAgentForReply } from "@/agent";
-import conf from "@/utils/conf";
+import conf, { isWorkbenchEnabled } from "@/utils/conf";
 import { callControl, getConnection, listConnections } from "@/utils/mcp/control";
 import { appOperationSchema, createAppOperationTools, executeAppOperation, listAppOperationsResult, listAppOperationsSchema, redactSecrets, redactToolOutput } from "@/utils/mcp/operations";
 import { isWithin } from "@/utils/workspace/files";
@@ -90,7 +90,11 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
       return { connections: listConnections(), workspaceRoot, ...(pluginError ? { pluginError } : {}) };
     },
   });
+  // 工作台关闭时不暴露打开工程、文档与画布工具；页面控制、设置与其他工具照常。
+  const workbenchEnabled = isWorkbenchEnabled();
+  const workbenchUiTools = new Set(["openProject", ...Object.keys(documentToolSchemas)]);
   for (const [name, schema] of Object.entries(uiSchemas)) {
+    if (!workbenchEnabled && workbenchUiTools.has(name)) continue;
     register(wrapTool(name, uiDescriptions[name as keyof typeof uiSchemas], z.toJSONSchema(schema), async (input, target, signal) => {
       const args = schema.parse(input);
       const { connection, directory } = await resolveTarget(target, !["openProject", "getSettings", "updateSettings"].includes(name));
@@ -102,7 +106,7 @@ export async function getMcpTools(options: { independent?: boolean } = {}): Prom
   }
   const canvasStub: CanvasContext = { id: "mcp", tools: [], async call() { throw new Error("尚未绑定工作台"); } };
   // ACT: 插件损坏时仍保留应用管理工具，允许读取错误并修复插件。
-  const definitions = await createAgentTools(dirname(conf.path), canvasStub, undefined, false, [], undefined, { mainMailbox: "mcp" }).catch(error => {
+  const definitions = await createAgentTools(dirname(conf.path), workbenchEnabled ? canvasStub : undefined, undefined, false, [], undefined, { mainMailbox: "mcp" }).catch(error => {
     pluginError = error instanceof Error ? error.message : String(error);
     return [];
   });

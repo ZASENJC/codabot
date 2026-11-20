@@ -1,7 +1,9 @@
-import { computed, ref } from "vue";
-import { loadRouteLocation } from "vue-router";
+import { computed, ref, watch } from "vue";
+import { isNavigationFailure, loadRouteLocation } from "vue-router";
+import { ElMessage } from "element-plus";
 import router from "@/router";
-import { workRoute, type AppMode } from "@/lib/appMode";
+import { workbenchEnabled, workRoute, type AppMode } from "@/lib/appMode";
+import { saveSettings } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
 import { currentWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
@@ -33,8 +35,46 @@ export function leaveWorkspace() {
   useWorkspaceStore().setEditing(false);
 }
 
+// 关闭工作台前离开 Work：前台工作台按它的离开守卫保存并释放占用（主人可在确认里取消），再回到 Coda；
+// 后台工作台先保存再释放占用后关闭，保存失败原样抛出。返回 false 表示主人留在了 Work。
+export async function leaveWork() {
+  // 首次导航前（设置刚加载）不导航，由路由守卫直接进入 Coda。
+  if (router.currentRoute.value.path === "/") return true;
+  if (router.currentRoute.value.path === "/workspace" && isNavigationFailure(await router.push("/home"))) return false;
+  if (router.currentRoute.value.path !== "/coda" && isNavigationFailure(await router.push("/coda"))) return false;
+  if (workspaceInBackground.value) {
+    await currentWorkspaceControl()?.flushSave();
+    await releaseLease();
+    leaveWorkspace();
+  }
+  return true;
+}
+
+// 设置里的工作台开关。关闭时先离开 Work，离开成功后才保存；保存失败原样抛出。
+export async function setWorkbenchEnabled(enabled: boolean) {
+  if (!enabled && !await leaveWork()) return false;
+  await saveSettings(current => {
+    const raw = current.workbench;
+    const workbench = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    return { workbench: { ...workbench, enabled } };
+  });
+  return true;
+}
+
+// 关闭工作台后从工作台回到 Coda 时不留在后台：离开守卫已保存并释放占用，这里关掉它。
+router.afterEach((to, _from, failure) => {
+  if (!failure && to.path === "/coda" && !workbenchEnabled.value && workRoute.value?.path === "/workspace") leaveWorkspace();
+});
+
+// 开关在其他页面或设备上被关闭时，本页同样离开 Work；离开失败时留在原处，之后的导航都只能回到 Coda。
+watch(workbenchEnabled, enabled => {
+  if (!enabled) void leaveWork().catch(error => ElMessage.error(error instanceof Error ? `工作台未能关闭：${error.message}` : "工作台未能关闭，请重试"));
+});
+
 // 取得目标工程的工作台：Work 正开着它就直接用；没开工程，或开着的是 Coda 自己打开的工程，就在后台打开；主人正在编辑别的工程时拒绝。
 async function workbenchFor(directory: string, signal: AbortSignal) {
+  // 服务端在工作台关闭时不提供工具；这里拦下关闭前已开始的回合。
+  if (!workbenchEnabled.value) throw new Error("工作台已关闭，请主人在「设置 → 独立模块」开启后再操作");
   const workspaceStore = useWorkspaceStore();
   const current = workspaceStore.project?.directory;
   const mounted = router.currentRoute.value.path === "/workspace" || workspaceInBackground.value;

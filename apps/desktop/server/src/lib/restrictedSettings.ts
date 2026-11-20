@@ -10,6 +10,7 @@ const protectedSettings = {
   desktopUpdateCustomUrl: "更新源只能在电脑本机上修改",
   personalization: "全局个性化配置只能在电脑本机上修改",
   ffmpeg: "FFmpeg 运行环境只能在电脑本机上修改",
+  workbench: "工作台开关只能在电脑本机上修改",
 };
 const secretKey = /(?:api.?key|access.?token|refresh.?token|password|secret|authorization|cookie)$|^token$/i;
 const recordValue = (value: unknown): Record<string, unknown> | undefined =>

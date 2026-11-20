@@ -14,7 +14,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { appMode, modeChosen } from "@/lib/appMode";
+import { appMode, modeChosen, workbenchEnabled } from "@/lib/appMode";
 import { enterMode } from "@/lib/modeRoute";
 import { useMenuCommand } from "@/lib/menuCommand";
 import botAvatar from "./botAvatar.vue";
@@ -34,7 +34,7 @@ function toggle() {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.altKey || !event.shiftKey || event.code !== "KeyB" || !modeChosen.value) return;
+  if (event.defaultPrevented || event.isComposing || event.altKey || !event.shiftKey || event.code !== "KeyB" || !modeChosen.value || !workbenchEnabled.value) return;
   if (!(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
   event.preventDefault();
   toggle();
@@ -43,8 +43,9 @@ window.addEventListener("keydown", onKeydown);
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 // 新建 Coda 在 Work 里也能用：先回到 Coda，再打开新建页。
+// 关闭工作台时按钮隐藏但组件保留，菜单的新建 Coda 照常可用。
 useMenuCommand("newCoda", () => {
-  if (!modeChosen.value) return;
+  if (!modeChosen.value && workbenchEnabled.value) return;
   creatingBot.value = true;
   void enterMode("bot");
 });

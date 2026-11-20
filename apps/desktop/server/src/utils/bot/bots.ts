@@ -1,7 +1,8 @@
 import { join, sep } from "node:path";
 import { readFile, readdir, stat, type Stats } from "@coda/file";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
-import { botStoreId, defaultCodaIntro, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
+import { botStoreId, defaultCodaIntroFor, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
+import { isWorkbenchEnabled } from "@/utils/conf";
 import { getActiveAgentSession, getToolResultText, hasActiveGroupThreadSession } from "@/agent";
 import { isMemberInGroupRun } from "@/utils/bot/groupBus";
 import { botFileSchema, readBotRegistry, type BotIntro, type BotMeta, type BotPlugins, type BotRegistry, type BotTimer } from "@/utils/bot/registry";
@@ -74,7 +75,7 @@ function buildBotSummary(
     preview: summary.preview,
     modified: info.mtime.toISOString(),
     running: Boolean(active) || runningInGroup,
-    intro: meta?.isDefault ? defaultCodaIntro : meta?.intro ?? preset?.intro,
+    intro: meta?.isDefault ? defaultCodaIntroFor(isWorkbenchEnabled()) : meta?.intro ?? preset?.intro,
     members,
     timers: meta?.timers ?? [],
     isDefault: meta?.isDefault,

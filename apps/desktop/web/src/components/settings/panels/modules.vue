@@ -2,6 +2,20 @@
   <div class="modules" :aria-busy="loading">
     <div class="settingRow">
       <div class="settingRowText">
+        <span id="workbenchSwitchTitle" class="settingRowTitle">工作台</span>
+        <span class="settingRowDesc">Work 首页、画布与文件面板、内置 Agent 与 DSH。关闭后只保留 Coda，Coda 也不再操作工作台；工程与会话保留。</span>
+      </div>
+      <div class="settingRowControl">
+        <el-switch
+          :modelValue="workbenchEnabled"
+          :loading="switchingWorkbench"
+          :disabled="switchingWorkbench"
+          aria-labelledby="workbenchSwitchTitle"
+          @change="value => toggleWorkbench(value === true)" />
+      </div>
+    </div>
+    <div class="settingRow">
+      <div class="settingRowText">
         <span class="settingRowDesc">本机安装的独立模块</span>
       </div>
       <div class="settingRowControl">
@@ -17,7 +31,7 @@
         <div class="settingRowControl">
           <span class="settingTag">{{ item.enabled ? "已启用" : "已停用" }}</span>
           <el-button
-            v-if="item.enabled"
+            v-if="item.enabled && workbenchEnabled"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`打开 ${item.label}`"
             @click="openModule(item.id)">
@@ -60,6 +74,8 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import { workbenchEnabled } from "@/lib/appMode";
+import { setWorkbenchEnabled } from "@/lib/modeRoute";
 
 type HostModule = { id: string; label: string; enabled: boolean };
 
@@ -125,6 +141,29 @@ async function runModuleAction(item: HostModule, action: "enable" | "disable" | 
     }
   } finally {
     pendingModules.value.delete(item.id);
+  }
+}
+
+const switchingWorkbench = ref(false);
+
+// 关闭前确认：会离开 Work 回到 Coda。前台工作台另有离开确认（含运行中的任务）；后台工作台只保存、释放占用后关闭，不再逐项确认任务。
+async function toggleWorkbench(enabled: boolean) {
+  if (switchingWorkbench.value) return;
+  if (!enabled) {
+    const confirmed = await ElMessageBox.confirm(
+      "关闭后 Work 首页、工作台、内置 Agent 与 DSH 都会隐藏，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新开启。",
+      "关闭工作台",
+      { confirmButtonText: "关闭", cancelButtonText: "取消", type: "warning" },
+    ).then(() => true, () => false);
+    if (!confirmed) return;
+  }
+  switchingWorkbench.value = true;
+  try {
+    await setWorkbenchEnabled(enabled);
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : "保存工作台开关失败，请重试");
+  } finally {
+    switchingWorkbench.value = false;
   }
 }
 
