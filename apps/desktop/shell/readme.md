@@ -8,7 +8,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/platform/` | 桌面平台适配层（`darwin.ts`、`win32.ts`、`linux.ts`）：负责窗口最小尺寸钳制、融合无标题栏样式与安装注册修复；macOS 与 Windows 使用 `hiddenInset` 隐藏原生标题栏（Windows 补齐窗口控制样式位、按 DPI 加载 `app.ico` 图标并由宿主消息联动前端右上角窗口控制按钮）；`linux.ts` 判断是否位于 SDK 受管更新目录，DEB/RPM/Flatpak 安装使用手动更新，按启动器记录的格式提供官网安装包下载地址；Linux 桌面协议注册也在此收口，Flatpak 使用安装器导出的入口 |
+| `src/platform/` | 桌面平台适配层（`darwin.ts`、`win32.ts`、`linux.ts`）：负责窗口最小尺寸钳制、融合无标题栏样式与安装注册修复；macOS 与 Windows 使用 `hiddenInset` 隐藏原生标题栏（Windows 补齐窗口控制样式位、按 DPI 加载 `app.ico` 图标并由宿主消息联动前端右上角窗口控制按钮）；`linux.ts` 判断是否位于 SDK 受管更新目录，DEB/RPM/Flatpak 安装使用手动更新，按启动器记录的格式提供官网安装包下载地址；Linux 桌面协议注册也在此收口，Flatpak 使用安装器导出的入口；首次启动的屏幕级启动字标（设置引导第一屏）经 `showLaunchSplash` 收口，macOS 由 `native/macWindow.m` 的原生毛玻璃窗口实现，Windows 与 Linux 暂不显示 |
 | `src/update/` | 桌面自动更新实现：`macArchive.ts` 负责 macOS 与受管 Linux 更新归档校验，`windowsUpdater.ts` 负责 Windows 两阶段更新与启动确认 |
 | `src/index.ts` | Electrobun 主进程入口，初始化数据目录、macOS 应用菜单、内嵌后端服务、主窗口 `BrowserWindow` 并挂载 `app.locals.desktop` |
 | `src/appMenu.ts` | macOS 原生菜单与快捷键：应用、文件、编辑、显示、窗口；编辑和窗口类用系统角色，设置（⌘,）、新建 Coda（⌘N）、重新载入（⌘R）由宿主转给页面（`coda:menu-command`） |

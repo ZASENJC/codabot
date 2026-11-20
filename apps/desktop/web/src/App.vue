@@ -14,10 +14,10 @@
     <transition :css="false" @enter="revealBotLayer" @leave="concealBotLayer">
       <botMode v-if="botMounted" v-show="botActive" :inert="setupGuidePending" />
     </transition>
-    <modeSwitch v-if="modeReady" v-show="!choosing && !setupGuidePending && workbenchAvailable" />
-    <!-- 首次启动先看设置引导，看完或跳过后再分屏选模式（工作台可用时）。 -->
+    <modeSwitch v-if="modeReady" v-show="!choosing && workbenchAvailable" :inert="setupGuidePending" />
+    <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式），看完或跳过后再分屏选模式（工作台可用时）。 -->
     <transition name="chooserFade">
-      <modeChooser v-if="choosing && !setupGuidePending" />
+      <modeChooser v-if="choosing" />
     </transition>
     <transition name="chooserFade">
       <setupGuide v-if="setupGuidePending" />
@@ -103,7 +103,8 @@ const route = useRoute();
 // 首次导航完成前路由停在 "/"，此时不显示分屏和切换按钮。
 const modeReady = computed(() => route.path !== "/");
 // 工作台关闭或未下载时只有 Coda：不分屏选模式，也不显示模式开关（见 lib/modeRoute.ts 的 modeChoosing）。
-const choosing = modeChoosing;
+// 设置引导期间先不分屏：引导要在下面切换并显示真实的 Coda 与 Work。
+const choosing = computed(() => modeChoosing.value && !setupGuidePending.value);
 const botActive = computed(() => onCoda.value && !choosing.value);
 const botMounted = ref(false);
 watch(botActive, active => { if (active) botMounted.value = true; }, { immediate: true });

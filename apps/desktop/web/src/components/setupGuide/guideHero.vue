@@ -1,5 +1,5 @@
 <template>
-  <div class="guideHero" aria-hidden="true">
+  <div class="guideHero" :class="{ compact }" aria-hidden="true">
     <div v-for="item in skyIds" :key="item" class="sky" :class="[item, { active: item === step }]" />
     <div ref="tideHost" class="heroTide" />
     <transition name="scene">
@@ -59,7 +59,8 @@ import type { GuideStepId } from "./guideSteps";
 
 // 引导窗顶部的场景：深色天幕 + 白色字符潮汐作底（替代参考图中的风景插画），每页换一种天幕色调与一块示意的玻璃小卡片。
 // 只是插画，不承载交互，整体对读屏隐藏；下沿用椭圆遮罩淡入窗体底色。
-defineProps<{ step: GuideStepId }>();
+// compact：引导窗所在区域偏矮时场景降到 112 高，示意卡片按比例缩小。
+defineProps<{ step: GuideStepId; compact?: boolean }>();
 
 const skyIds: GuideStepId[] = ["overview", "bot", "cards", "work", "permission"];
 const thumbTones = [0, 7, 10, 4];
@@ -88,7 +89,14 @@ onUnmounted(() => tide?.destroy());
   isolation: isolate;
   overflow: clip;
   background: var(--uiOnNodeSolid);
+  height: 200px;
   mask-image: radial-gradient(ellipse 125% 100% at 50% 0%, black 72%, transparent 100%);
+
+  &.compact {
+    height: 112px;
+
+    .scene { scale: 0.56; }
+  }
 
   .sky {
     position: absolute;
