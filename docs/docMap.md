@@ -23,7 +23,7 @@
 | Bot、Coda 对话、权限审查 | [`docs/botMode.md`](./botMode.md) → [`docs/memoryAndContext.md`](./memoryAndContext.md) → [`docs/corePluginBotArchitecture.md`](./corePluginBotArchitecture.md) | 工具注册与审查链路、上下文折叠、会话与例行任务 |
 | MCP 或对外工具暴露 | [`packages/mcp/readme.md`](../packages/mcp/readme.md) → `AGENTS.md`“工具化与 MCP” | 一份实现同时对接 Coda、Agent 与 MCP |
 | 桌面 Server 接口 | [`apps/desktop/server/readme.md`](../apps/desktop/server/readme.md) → `AGENTS.md`“Server” | 路由生成（`bun run routes`）、响应格式 |
-| 前端界面 | [`apps/desktop/web/readme.md`](../apps/desktop/web/readme.md) → [`docs/designSystem.md`](./designSystem.md) | 组件位置、设计 token 与交互规范 |
+| 前端界面 | [`apps/desktop/web/readme.md`](../apps/desktop/web/readme.md) → [`docs/designSystem.md`](./designSystem.md)；Work 工作台另看 [`packages/workbench/readme.md`](../packages/workbench/readme.md) | 组件位置、设计 token 与交互规范；工作台的宿主契约与加载方式 |
 | 生产机 生产部署与 旧开发机 迁移 | [`docs/productionDeployment.md`](./productionDeployment.md) → [`docs/cloudSso.md`](./cloudSso.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 生产机 生产现状、蓝绿热更新入口、备份恢复、旧开发机 退役及切流边界 |
 | 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/codaSsoGatewayUnifiedDesign.md`](./codaSsoGatewayUnifiedDesign.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则、合作站点协议（`coda.models` 与 S2S 签名）、19 种端点全协议网关、分组路由策略（端点按分组继承或自定义）与站点模型声明；`docs/archive/` 只作历史参考 |
 | 媒体生成与兼容层 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) → [`packages/providers/readme.md`](../packages/providers/readme.md)；Video 03 上游错误与定价另看 [`docs/video03Pricing.md`](./video03Pricing.md) | 固定通用端口、上游映射与未恢复型号、未实测的付费调用不写成已通过 |

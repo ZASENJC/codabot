@@ -29,7 +29,7 @@
     </template>
     <userMenu ref="accountMenu" />
     <homeRail :items="railItems" @select="selectRailItem" />
-    <assetLibraryDialog v-model="assetsVisible" />
+    <assetLibraryDialog v-if="assetsMounted" v-model="assetsVisible" />
     <harnessPicker v-model="harnessPickerVisible" @select="openHarness" />
     <workspacePicker ref="relocationPicker" hideTrigger />
     <el-dropdown ref="projectMenu" trigger="contextmenu" virtualTriggering :virtualRef="projectMenuAnchor" placement="bottom-start" :showArrow="false" @command="handleProjectCommand">
@@ -47,7 +47,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { storeToRefs } from "pinia";
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Component } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Component } from "vue";
 import type { ElDropdown } from "element-plus";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -65,7 +65,6 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { blankCanvas } from "@/lib/projectManifest";
 import { settingsStorage } from "@/stores/settings";
 import userMenu from "@/components/bot/userMenu.vue";
-import assetLibraryDialog from "./assetLibraryDialog.vue";
 import workspacePicker from "./workspacePicker.vue";
 import homeHero from "./homeHero.vue";
 import homeRail, { type RailItem } from "./homeRail.vue";
@@ -82,7 +81,11 @@ type HostModule = {
   enabled: boolean;
 };
 
+// 素材库由工作台提供，首次打开时才加载。
+const assetLibraryDialog = defineAsyncComponent(() => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadAssetLibraryDialog()));
 const assetsVisible = ref(false);
+const assetsMounted = ref(false);
+watch(assetsVisible, open => { if (open) assetsMounted.value = true; });
 const canUseModules = hostCapabilities.modules;
 const moduleHeaders = { "x-coda-workspace": "1" };
 const moduleList = ref<HostModule[]>([]);

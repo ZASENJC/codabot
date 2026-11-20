@@ -10,8 +10,8 @@
 | --- | --- |
 | `src/assets/` | 全局样式（`main.scss`）、角色头像（`avatars/`）与静态图标图片资源 |
 | `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 模式界面与授权卡）、`settings/`（设置侧栏与各配置面板），以及登录、模型选择、设备互联、更新提示等组件 |
-| `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、浏览器本地目录适配（`localDirectory.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与素材中继（`webSession.ts`、`webRelay.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、模式路由（`appMode.ts`、`modeRoute.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
-| `src/pages/` | 路由页面：`hello/`（首次配置引导）、`home/`（项目列表首页）、`module/`（独立模块页）、`workspace/`（Work 画布工作台页） |
+| `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、浏览器本地目录适配（`localDirectory.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与素材中继（`webSession.ts`、`webRelay.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、模式路由（`appMode.ts`、`modeRoute.ts`）、工作台宿主与加载（`workbench.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
+| `src/pages/` | 路由页面：`hello/`（首次配置引导）、`home/`（项目列表首页）、`module/`（独立模块页）；Work 画布工作台页在 [`@coda/workbench`](../../../packages/workbench/readme.md)，由路由 `/workspace` 经 `lib/workbench.ts` 加载 |
 | `src/router/` | Vue Router 路由表（`index.ts`），管理 `/coda`、`/home`、`/workspace`、`/module/:name?` 与模式状态同步 |
 | `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（当前项目与编辑状态）、`desktopUpdate.ts`（桌面更新状态）、`developer.ts`（开发者选项） |
 | `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
@@ -23,7 +23,7 @@
 ## 模块边界
 
 - **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/server](../server/readme.md)、[apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 工作台前端运行；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主做内核预检。
-- **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/ext-scaffold`、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/node-text`、`@coda/node-video`、`@coda/nodes-scaffold`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。
+- **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/node-text`、`@coda/node-video`、`@coda/nodes-scaffold`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`、`@coda/workbench`（工作台只经 `src/lib/workbench.ts` 的 `loadWorkbench()` 加载公开入口，宿主在加载前注入 `WorkbenchHost`）。
 - **明确不做**：不直接接触 S3 或持有上游站点 Key；桌面端 OIDC 令牌与离线自定义供应商明文 Key 不进入页面或 `localStorage`；不为单端维护分裂的前端代码分支。
 
 ## 开发与构建命令

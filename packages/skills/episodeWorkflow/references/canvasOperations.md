@@ -76,7 +76,7 @@
 以下为当前仓库的工具与节点实现位置，执行时仍以本轮工具实时 schema 为准：
 
 - `packages/tools/canvas/src/runtime.ts`：工作台、节点、连线工具参数。
-- `apps/desktop/web/src/pages/workspace/panels/canvas/useCanvasTools.ts`、`canvasHost.vue`、`components/canvasMenu.vue`：本轮上下文、工作台切换与文件树操作协调。
+- `packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts`、`canvasHost.vue`、`components/canvasMenu.vue`：本轮上下文、工作台切换与文件树操作协调。
 - `packages/tools/workspace/src/index.ts`：内置工作区文件工具范围。
 - `packages/tools/mediaGeneration/src/index.ts`：生成节点创建前可用的只读模型能力查询。
 - `packages/nodes/textNode/src/index.vue`、`imageNode/src/index.vue`、`imageGenerationNode/src/index.vue`、`videoGenerationNode/src/index.vue`：节点公开函数和输出。
