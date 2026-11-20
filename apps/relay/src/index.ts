@@ -37,11 +37,23 @@ function assertBearerRequest(request: Request, url: URL, write: boolean) {
   return undefined;
 }
 
+// 控制接口在鉴权前读请求体：边读边计数，超过 8 KiB 立即放弃，不把分块上传的大请求体整包读进内存。
 async function readControlBody(request: Request) {
-  if (Number(request.headers.get("content-length") ?? 0) > maxControlBodyBytes) return undefined;
-  const text = await request.text().catch(() => "");
-  if (!text || text.length > maxControlBodyBytes) return undefined;
-  try { return JSON.parse(text) as Record<string, unknown>; } catch { return undefined; }
+  if (Number(request.headers.get("content-length") ?? 0) > maxControlBodyBytes || !request.body) return undefined;
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(maxControlBodyBytes);
+  let size = 0;
+  try {
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      if (size + chunk.value.byteLength > maxControlBodyBytes) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      bytes.set(chunk.value, size);
+      size += chunk.value.byteLength;
+    }
+  } catch { return undefined; }
+  try { return JSON.parse(decoder.decode(bytes.subarray(0, size))) as Record<string, unknown>; } catch { return undefined; }
 }
 
 // 电脑连接：升级请求带工作台访问令牌，本地验签并经 SSO 实时核验后交给该账号的实例。
