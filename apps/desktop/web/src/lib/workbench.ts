@@ -13,7 +13,7 @@ import { prepareCloudProject } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isDesktop, isMobile, isWindowsWindow } from "@/lib/platform";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode } from "@/lib/appMode";
+import { appMode, workbenchEnabled } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText } from "@/lib/clipboard";
@@ -32,7 +32,8 @@ function createWorkbenchHost(): WorkbenchHost {
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, narrowScreen, touchInput, appMode, useMenuCommand, anonymousData,
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
     acquireLease, releaseLease, mcpEnabled, setMcpEnabled, registerWorkspaceControl, waitForControlValue, isBuiltinHarness, selectedHarness,
-    staysInBackground: to => to.path === "/coda" && hostCapabilities.agent,
+    // 关闭工作台时离开工作台照常保存并释放占用，不留在后台。
+    staysInBackground: to => to.path === "/coda" && hostCapabilities.agent && workbenchEnabled.value,
     leaveWorkspace,
     exitProject: () => router.push("/home"),
     components: {

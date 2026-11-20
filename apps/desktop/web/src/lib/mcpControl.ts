@@ -5,6 +5,7 @@ import type { NodeToolInfo } from "@coda/tools-scaffold/runtime";
 import type { WorkbenchControl as WorkspaceControl, WorkbenchControlCall as ControlCall } from "@coda/workbench";
 import { saveSettings, settings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { workbenchEnabled } from "@/lib/appMode";
 const workspaceControl = shallowRef<WorkspaceControl>();
 
 export function mcpEnabled() {
@@ -126,6 +127,7 @@ export function useMcpControl() {
             window.dispatchEvent(new CustomEvent("coda:plugin-installed", { detail: { type, name: typeof name === "string" ? name : "" } }));
             result = { refreshed: true };
           } else if (request.name === "openProject") {
+            if (!workbenchEnabled.value) throw new Error("工作台已关闭，不能打开工程");
             const directory = request.args.directory;
             if (typeof directory !== "string" || !directory.trim()) throw new Error("缺少工作目录");
             await workspaceControl.value?.flushSave();

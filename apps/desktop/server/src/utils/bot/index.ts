@@ -19,7 +19,7 @@ import { createAgentTools } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { readDocument } from "@/utils/personalization";
-import conf from "@/utils/conf";
+import conf, { isWorkbenchEnabled } from "@/utils/conf";
 import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
@@ -231,7 +231,9 @@ export async function createBotProfile(home: string, file: string, options: BotR
       protectedPluginPaths: builtinProtectedPaths,
       isBuiltinTeamContext,
     });
-  const workbench = !options.relay && options.workbench ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
+  // 工作台关闭时 Coda 不得到工作台、文档与在 Work 中打开工程的工具，提示词里也不提 Work；其他工具不受影响。
+  const workbenchEnabled = isWorkbenchEnabled();
+  const workbench = !options.relay && options.workbench && workbenchEnabled ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
   const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
     mainMailbox: options.mainMailboxRequest && options.localClient && bot.isDefault && !bot.members && !options.relay && !options.room &&
       !options.externalConnector && !options.depth && !options.sessionFileOverride && options.activeSessionFile === file
@@ -298,7 +300,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     ...plugins,
     createShellTool(() => currentWorkspace ?? botDirectory),
     createOtherMemoryTool(),
-    ...createHarnessTools(options),
+    ...(workbenchEnabled ? createHarnessTools(options) : []),
     ...(workbench ? [createWorkbenchTool(workbench)] : []),
     ...createCollabTools({
       home, self: bot, modelId: options.modelId, localClient: options.localClient, restricted,
@@ -379,7 +381,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
       }).catch(() => undefined)
     : undefined;
   const promptOptions = () => ({
-    persona: persona.content, sender, pinned, qqGroupMemorySection,
+    persona: persona.content, sender, pinned, qqGroupMemorySection, workbench: workbenchEnabled,
     identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members: currentMembers, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins },
   });
   const toolGroups = botToolGroups
