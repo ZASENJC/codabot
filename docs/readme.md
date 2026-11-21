@@ -35,6 +35,7 @@
 - [双端模块边界](./moduleBoundaries.md)：共享核心与轻量在线版、完整客户端的组装边界。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)：固定通用端口与独立兼容层 `@coda/providers/compat`。
 - [Coda Bot 设计规范 v1.1](./designSystem.md)：三个前端（桌面、SSO、工作台）共用的设计规范；v1.0 定稿 PDF 已归档。
+- [客户端重构地图](./clientRefactorMap.md)：Tauri 外壳 + Rust 核心 + TS 生态的目标架构、契约、工作流分派与阶段（规划，未实施）。
 
 ## 归档（`archive/`）
 
@@ -98,6 +99,7 @@ docs/
   moduleBoundaries.md        双端模块边界
   mediaCompatibilityLayer.md 视频与音频兼容层规范
   designSystem.md            前端设计规范 v1.1
+  clientRefactorMap.md       客户端重构地图（规划）
   versionCheckpoints.md      版本 checkpoint 说明
   windowsFixLog.md           Windows 修复日志
   archive/                   历史设计与分阶段计划

@@ -31,6 +31,7 @@
 | 自定义供应商、Magpie 桥接 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) 第 1 节的离线自定义 Provider 与 Magpie 段落、第 4 节 → `apps/desktop/server/src/utils/desktop/providers.ts`、`magpieBridge.ts` → 设置面板 `apps/desktop/web/src/components/settings/panels/providers.vue` | 供应商的存放与按 `customProviderId` 路由；`~/.coda/magpie.json` 的格式、校验与断开后的模型回退；配套 Magpie 插件不在本仓库，改 UA、文件格式或回环地址校验要同步改插件 |
 | 线上 Web、跨端接力 | [`docs/moduleBoundaries.md`](./moduleBoundaries.md) → [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 双端组装边界、工程清单、对象存储 |
 | 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” → Windows 另看 [`docs/windowsFixLog.md`](./windowsFixLog.md) | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
+| 客户端架构重构（Tauri 外壳、Rust 核心、pi 解耦、去 Bun） | [`docs/clientRefactorMap.md`](./clientRefactorMap.md) → `AGENTS.md`“跨平台与桌面发布”“Server”“Bot 本体” | 终态与过渡架构、先冻结的四份契约、九条工作流的范围与开工条件、阶段里程碑、实施时须同步修改的规范条目 |
 | 合并上游或发布版本 | `docs/versionCheckpoints.md` 全文 → `AGENTS.md`“输出要求” | 标签命名、版本说明格式、推送前检查 |
 | 首个公测安全修复验收 | [`docs/betaReleaseValidation.md`](./betaReleaseValidation.md) → `docs/versionCheckpoints.md` 的 `betaP0P1Hardening` 记录 | P0/P1 修复的编译检查、实机步骤、预期结果与未验证限制 |
 | 多语言 | [`packages/i18n/readme.md`](../packages/i18n/readme.md) | 只有用户明确要求时才做 |
@@ -58,4 +59,5 @@
 | --- | --- | --- |
 | 现行规则 | `AGENTS.md`、`docs/pluginSpecification.md`、`docs/cloudSso.md`、各脚手架 README | 按规则执行 |
 | 现状说明 | `docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、`docs/codaSsoGatewayUnifiedDesign.md`、各包 README | 描述当前实现，与源码不符时以源码为准并更正 |
+| 规划（未实施） | `docs/clientRefactorMap.md` | 作为重构方向与分工依据；与 `AGENTS.md` 或源码冲突时以它们为准，进入对应阶段时再改规范 |
 | 历史记录 | `docs/versionCheckpoints.md`、`docs/windowsFixLog.md`、`docs/archive/`（含 `legacyRecords.md` 中移出的逐项实测记录） | 只用来判断来龙去脉与回退位置，不作为现行规则 |
