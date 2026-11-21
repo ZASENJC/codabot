@@ -3,6 +3,44 @@ import { calculateContextTokens, type AgentSession, type SessionEntry, type Sess
 type ContextMessages = Parameters<NonNullable<AgentSession["agent"]["transformContext"]>>[0];
 type ContextMessage = ContextMessages[number];
 
+const progressNoteEntry = "codaToolProgressNote";
+
+function progressResultKey(toolCallId: string, timestamp: number) {
+  return `${timestamp}:${toolCallId}`;
+}
+
+export function projectToolProgressNotes(history: SessionManager, messages: ContextMessages, nextNote: () => string | undefined): ContextMessages {
+  const notes = new Map<string, string>();
+  for (const entry of history.getBranch()) {
+    if (entry.type !== "custom" || entry.customType !== progressNoteEntry) continue;
+    const data = entry.data as { toolCallId?: unknown; timestamp?: unknown; note?: unknown } | undefined;
+    if (typeof data?.toolCallId === "string" && typeof data.timestamp === "number" && typeof data.note === "string") {
+      notes.set(progressResultKey(data.toolCallId, data.timestamp), data.note);
+    }
+  }
+  const last = messages.at(-1);
+  if (last?.role === "toolResult") {
+    const key = progressResultKey(last.toolCallId, last.timestamp);
+    if (!notes.has(key)) {
+      const note = nextNote();
+      if (note) {
+        history.appendCustomEntry(progressNoteEntry, { toolCallId: last.toolCallId, timestamp: last.timestamp, note });
+        notes.set(key, note);
+      }
+    }
+  }
+  if (!notes.size) return messages;
+  return messages.map(message => {
+    if (message.role !== "toolResult") return message;
+    const note = notes.get(progressResultKey(message.toolCallId, message.timestamp));
+    if (!note) return message;
+    const text = `\n\n${note}`;
+    const tail = message.content.at(-1);
+    if (tail?.type === "text" && tail.text === text) return message;
+    return { ...message, content: [...message.content, { type: "text", text }] };
+  });
+}
+
 // 第 1 层：发给模型前裁剪较早的工具输出，会话文件里仍是全文。长度按字符计，约 4 字符一个 token。
 // ACT: 阈值是常量；以后需要按模型区分时改成按窗口比例计算。
 const pruneMinLength = 1200;

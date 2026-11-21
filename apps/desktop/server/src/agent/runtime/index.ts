@@ -24,7 +24,7 @@ import { createAgentResources } from "@/agent/runtime/resources";
 import { withToolRules } from "@/agent/runtime/prompt";
 import { createAgentModel, getAgentModelConfiguration } from "@/agent/runtime/model";
 import { configureAgentRequests } from "@/agent/runtime/requests";
-import { compactionPolicy, createToolResultPruner, shouldCompactEarly } from "@/agent/runtime/context";
+import { compactionPolicy, createToolResultPruner, projectToolProgressNotes, shouldCompactEarly } from "@/agent/runtime/context";
 import { getAgentImageReference, getOffloadedImageText, readAgentImage } from "@/agent/runtime/imageAttachments";
 import { createSubAgentTool } from "@/agent/tools/subAgent";
 import { createMemoryTool, type MemoryContext } from "@/agent/tools/memory";
@@ -366,23 +366,19 @@ export async function run(
     }
     session.agent.transformContext = async (messages, contextSignal) => {
       const pruned = pruneToolResults(transformContext ? await transformContext(messages, contextSignal) : messages);
-      if (!profile?.buildProgressNote) return pruned;
-      const lastUser = pruned.findLastIndex(item => item.role === "user");
-      const turnItems = pruned.slice(lastUser + 1);
-      const steps = turnItems.filter(item => item.role === "toolResult").length;
-      const hasTodoPlan = turnItems.some(item => item.role === "toolResult" && item.toolName === botTools.plan && !item.isError);
-      const canPlan = activeTools().some(tool => tool.name === botTools.plan);
-      const allowStatusReply = Boolean(profile.enableLongTurnStatusReplies) && canEmitStatusNow();
-      const note = steps > 0 ? profile.buildProgressNote(steps, Date.now() - turnStartedAt, allowStatusReply, { canPlan, hasTodoPlan }) : undefined;
-      const last = pruned.at(-1);
-      if (!note || last?.role !== "toolResult") return pruned;
-      if (allowStatusReply && statusTimer !== undefined) {
-        scheduleNextStatusFlush(30_000);
-      }
-      return [
-        ...pruned.slice(0, -1),
-        { ...last, content: [...last.content, { type: "text", text: `\n\n${note}` }] },
-      ];
+      const buildProgressNote = profile?.buildProgressNote;
+      if (!buildProgressNote) return pruned;
+      return projectToolProgressNotes(history, pruned, () => {
+        const lastUser = pruned.findLastIndex(item => item.role === "user");
+        const turnItems = pruned.slice(lastUser + 1);
+        const steps = turnItems.filter(item => item.role === "toolResult").length;
+        const hasTodoPlan = turnItems.some(item => item.role === "toolResult" && item.toolName === botTools.plan && !item.isError);
+        const canPlan = activeTools().some(tool => tool.name === botTools.plan);
+        const allowStatusReply = Boolean(profile?.enableLongTurnStatusReplies) && canEmitStatusNow();
+        const note = buildProgressNote(steps, Date.now() - turnStartedAt, allowStatusReply, { canPlan, hasTodoPlan });
+        if (note && allowStatusReply && statusTimer !== undefined) scheduleNextStatusFlush(30_000);
+        return note;
+      });
     };
 
     const streamFunction = session.agent.streamFunction;
