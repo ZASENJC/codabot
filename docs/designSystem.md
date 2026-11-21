@@ -348,7 +348,7 @@ Coda 与 Work 两种模式切换时，新层以触发按钮中心为圆心用 `c
 | danger | dangerTint 底、dangerText 字、dangerIcon 图标 | dangerTintHover | dangerTintHover |
 | link | brandText 文字 | 加下划线 | — |
 
-所有按钮都是胶囊，纯图标按钮是圆形。没有任何变体使用 `border` 或 `outline`。移动端按钮的点击区域至少 44×44；现有 Element Plus 按钮通过 `::before` 扩大，消息操作栏则让每个按钮实际占位，避免相邻热区重叠。禁用态 `opacity: 0.4; cursor: not-allowed`，无悬停变色。
+所有按钮都是胶囊，纯图标按钮是圆形。没有任何变体使用 `border` 或 `outline`。移动端按钮的点击区域至少 44×44。消息操作栏让每个按钮实际占位，避免相邻热区重叠；对话输入栏维持原有紧凑排版，40px 按钮通过 `::before` 扩大点击区域，原本 44px 的按钮不再放大。禁用态 `opacity: 0.4; cursor: not-allowed`，无悬停变色。
 
 ### 11.2 独立式工具条
 
