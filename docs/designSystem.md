@@ -348,7 +348,7 @@ Coda 与 Work 两种模式切换时，新层以触发按钮中心为圆心用 `c
 | danger | dangerTint 底、dangerText 字、dangerIcon 图标 | dangerTintHover | dangerTintHover |
 | link | brandText 文字 | 加下划线 | — |
 
-所有按钮都是胶囊，纯图标按钮是圆形。没有任何变体使用 `border` 或 `outline`。移动端通过 `::before` 把点击区域扩到 44×44。禁用态 `opacity: 0.4; cursor: not-allowed`，无悬停变色。
+所有按钮都是胶囊，纯图标按钮是圆形。没有任何变体使用 `border` 或 `outline`。移动端按钮的点击区域至少 44×44；现有 Element Plus 按钮通过 `::before` 扩大，消息操作栏则让每个按钮实际占位，避免相邻热区重叠。禁用态 `opacity: 0.4; cursor: not-allowed`，无悬停变色。
 
 ### 11.2 独立式工具条
 
@@ -438,7 +438,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | Coda 回复正文 | 左对齐；气泡 fillSubtle，圆角 lg 18，内边距 10 14，最大宽 85% |
 | 群聊成员回复 | 左侧 28 头像 + fillSubtle 气泡（md 12，8 12，最大宽 85%） |
 | 时间分隔 | label 12/16 textTertiary，上 12 下 16 |
-| 消息操作 | 24 ghost 图标按钮，图标 14，在主体出现后 160ms 淡入 |
+| 消息操作 | 桌面使用 24 ghost 图标按钮；视口不宽于 640px 或主指针为粗指针时，复制、编辑、删除与取消各自占至少 44×44，图标保持 14。在主体出现后 160ms 淡入 |
 | 代码块工具栏 | 在代码块顶部正常占位；共享 `messageMarkdown` 禁用工具栏的 sticky 定位，避免虚拟消息行的 transform 与外层滚动使工具栏遮住代码。复制、折叠、下载和全屏功能保留；折叠按钮随当前状态显示「展开」或「折叠」，并同步 `aria-expanded`。通过 vue-stream-markdown 1.1.0 的公开控件定制接口读取箭头状态，升级依赖时复核该约定。 |
 | 思考中 | 三个 5px textSecondary 圆点依次明暗 |
 | 错误块 | dangerTint 底、dangerText 字、label 12/16、圆角 sm 8、内边距 6 10 |
