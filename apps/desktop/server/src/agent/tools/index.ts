@@ -13,7 +13,7 @@ import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
   defineTool, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
-  detectSupportedImageMimeTypeFromFile, parseFrontmatter, type ToolDefinition,
+  detectSupportedImageMimeTypeFromFile, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@coda/tools-scaffold/runtime";
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
@@ -21,6 +21,7 @@ import u from "@/utils";
 import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot } from "@/utils/workspace/files";
 import { assertToolActive, getToolConfig, getToolLifecycleSignal, listTools, loadTool, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
+import { parseFrontmatter } from "@/utils/skills/catalog";
 import { createAssetContext } from "@/agent/assets";
 import { createPluginBuilderContext } from "@/agent/pluginBuilder";
 import { isKnownBuiltinPlugin } from "@/utils/plugins/builtins";

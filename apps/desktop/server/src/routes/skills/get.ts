@@ -1,5 +1,3 @@
-import { loadSkillsFromDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { readFile } from "@coda/file";
 import { dirname, relative, resolve, sep } from "node:path";
 import { Router } from "express";
 import { success } from "@/lib/responseFormat";
@@ -9,9 +7,8 @@ const router = Router();
 
 export default router.get("/", async (req, res) => {
   const skillsDirectory = resolve(dirname(u.conf.path), "skills");
-  const { skills } = loadSkillsFromDir({ dir: skillsDirectory, source: "user" });
-  const items = await Promise.all(skills.map(async (skill) => {
-    const { frontmatter } = parseFrontmatter(await readFile(skill.filePath, "utf8"));
+  const items = (await u.skillFile.loadSkillsFromDir(skillsDirectory)).map(skill => {
+    const { frontmatter } = skill;
     const metadata = frontmatter.metadata && typeof frontmatter.metadata === "object" && !Array.isArray(frontmatter.metadata)
       ? frontmatter.metadata as Record<string, unknown> : {};
     let repository = "";
@@ -30,6 +27,6 @@ export default router.get("/", async (req, res) => {
       license: typeof metadata.license === "string" ? metadata.license : "",
       enabled: u.skillFile.isEnabled(skill.name),
     };
-  }));
+  });
   res.json(success(items.sort((left, right) => left.name.localeCompare(right.name))));
 });
