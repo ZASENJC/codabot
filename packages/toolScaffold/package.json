@@ -12,6 +12,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
+    "@coda/agent-kernel": "workspace:*",
     "@coda/asr": "workspace:*",
     "@coda/contracts": "workspace:*",
     "@coda/file": "workspace:*",
