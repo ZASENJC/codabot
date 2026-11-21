@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { basename, dirname, resolve } from "node:path";
 import { readFile, readdir } from "@coda/file";
-import { calculateContextTokens, estimateTokens, getLastAssistantUsage, parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, getLastAssistantUsage, SessionManager } from "@earendil-works/pi-coding-agent";
+import { parseSessionEntries } from "@/agent/kernel/pi/sessionEntries";
+import { calculateContextTokens } from "@/agent/runtime/context";
 import type { AgentSession, FileEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent, AgentMention, AgentSubAgent, AgentToolCall } from "@coda/contracts/agent/types";
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
