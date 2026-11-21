@@ -6,6 +6,8 @@
     "dev": "bun scripts/build.ts dev",
     "build": "bun scripts/build.ts build",
     "package": "bun scripts/build.ts package",
+    "stage:tauri": "bun scripts/build.ts tauri",
+    "package:tauri": "bun scripts/packageTauri.ts",
     "typecheck": "bun scripts/build.ts typecheck"
   },
   "dependencies": {
@@ -17,6 +19,7 @@
     "express": "^5.2.1"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2",
     "@types/express": "^5.0.6",
     "electrobun": "2.0.1"
   }
