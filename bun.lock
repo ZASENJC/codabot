@@ -214,6 +214,13 @@
         "vue-tsc": "^3.3.11",
       },
     },
+    "packages/agentKernel": {
+      "name": "@coda/agent-kernel",
+      "version": "0.0.0",
+      "dependencies": {
+        "@coda/contracts": "workspace:*",
+      },
+    },
     "packages/asr": {
       "name": "@coda/asr",
       "version": "0.0.0",
@@ -236,6 +243,9 @@
       "dependencies": {
         "@coda/identity": "workspace:*",
         "zod": "^4.6.6",
+      },
+      "devDependencies": {
+        "@coda/file": "workspace:*",
       },
     },
     "packages/dshHarness": {
@@ -379,6 +389,13 @@
       "dependencies": {
         "async-mutex": "0.5.0",
         "stubborn-fs": "2.0.0",
+      },
+    },
+    "packages/host": {
+      "name": "@coda/host",
+      "version": "0.0.0",
+      "dependencies": {
+        "@coda/contracts": "workspace:*",
       },
     },
     "packages/i18n": {
@@ -810,6 +827,7 @@
       "name": "@coda/tools-scaffold",
       "version": "0.0.0",
       "dependencies": {
+        "@coda/agent-kernel": "workspace:*",
         "@coda/asr": "workspace:*",
         "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
@@ -1174,6 +1192,8 @@
 
     "@chevrotain/types": ["@chevrotain/types@11.1.2", "https://registry.npmmirror.com/@chevrotain/types/-/types-11.1.2.tgz", {}, "sha512-U+HFai5+zmJCkK86QsaJtoITlboZHBqrVketcO2ROv865xfCMSFpELQoz1GkX5GzME8pTa+3kbKrZHQtI0gdbw=="],
 
+    "@coda/agent-kernel": ["@coda/agent-kernel@workspace:packages/agentKernel"],
+
     "@coda/asr": ["@coda/asr@workspace:packages/asr"],
 
     "@coda/billing": ["@coda/billing@workspace:packages/billing"],
@@ -1207,6 +1227,8 @@
     "@coda/file": ["@coda/file@workspace:packages/file"],
 
     "@coda/gateway": ["@coda/gateway@workspace:apps/gateway"],
+
+    "@coda/host": ["@coda/host@workspace:packages/host"],
 
     "@coda/i18n": ["@coda/i18n@workspace:packages/i18n"],
 

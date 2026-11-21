@@ -20,7 +20,8 @@
 
 ## 职责与边界
 
-- 仅依赖 `@coda/identity`，不依赖 `@coda/tools-scaffold` 或任何插件实现包；四个插件脚手架（`@coda/tools-scaffold`、`@coda/nodes-scaffold`、`@coda/ext-scaffold`、`@coda/teams-scaffold`）和 [`@coda/server-kit`](../serverKit) 反向依赖本包。
+- P0 新入口：`./hostApi`、`./kernelEvent`、`./sessionFile`、`./apiInventory`；`./pluginManifest` 新增 v2 讀取入口，v1 安裝器不變。見[產生流程](../../docs/clientContracts.md)。
+- 執行時僅依賴 `@coda/identity` 與 Zod，不依賴 `@coda/tools-scaffold` 或任何插件實作包；四個插件腳手架和 [`@coda/server-kit`](../serverKit) 反向依賴本包。
 - [桌面服务](../../apps/desktop/server)、[桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
 - 工程清单入口只定义结构、解析和路径规则；清单文件的读写由宿主负责。清单中的站点和用户标识只用于提示，不是授权依据。
 - 本包不提供 Agent 运行时或桌面宿主的具体实现；宿主按契约装配相应能力。

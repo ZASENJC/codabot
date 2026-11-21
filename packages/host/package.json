@@ -1,0 +1,9 @@
+{
+  "name": "@coda/host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.d.ts" } },
+  "scripts": { "typecheck": "tsc" },
+  "dependencies": { "@coda/contracts": "workspace:*" }
+}
