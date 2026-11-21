@@ -10,6 +10,8 @@
 
 每個受管 Bun 有獨立的 `coda_host::control::Supervisor`。父端驗證該代私有前綴才處理 `type:"pluginHost"`，回覆只走原 stdin，世代結束即撤銷。Bun 僅在 boot 帶 `pluginHost:1` 時接上 `@coda/host/control`，不經頁面、HTTP 或更新助手。這是插件宿主的連線，不代表 webFetch、Coda 及 MCP 已完成產品驗收。
 
+Windows 的 Tauri 主窗不顯示系統標題列。頁內按鈕可最小化、最大化／還原及關窗隱藏；只允許當前 loopback 主頁操作自己的視窗，不開通用 invoke。拖帶交給 WebView2 的 `app-region`，邊緣縮放交給 Tauri，未提供滑過最大化鈕的 Win11 貼齊選單。沿用原頁面不透明的 Coda 背景及 36px 高拖帶、46px 寬按鈕，深／淺主題不依賴 Mica；保留藍色系統外框及陰影，不指定強調色。使用者在 Windows 测试机 的 Win11 互動桌面開啟 `wTheme572361fa`，口頭確認「頂欄已經正常了」，無截圖存檔；DWM 回報 `HRESULT=0`、`DWMWA_SYSTEMBACKDROP_TYPE=0`（AUTO），Mica 未確認。此批未逐項驗收所有視窗操作；macOS 舊版 40px 拖帶與系統偏好雙擊差異留待 Mac 批處理。隔離驗證先在新資料目錄的 `settings.json` 寫 `{"settings":{"setupGuideDone":true}}`，不改使用者設定。
+
 - 開發：按下方設定 Origin，`bun run --cwd apps/desktop/shell stage:tauri`，再從倉庫根執行 `cargo run --locked -p coda-desktop`。要測未發布的工作台版本，可在 stage 時傳 `CODA_WEB_WORKBENCH=bundled`。debug 預設將資料與 Coda 工作區分開放在此工作樹的 `.tauriDev/{data,bots}`，不與已安裝的程式共寫，`cargo clean` 或重新打包也不會清除。可用絕對路徑 `CODA_DATA_DIR` 和 `CODA_BOT_HOME` 分別覆寫。
 - 發布樹介面：`bun run --cwd apps/desktop/shell package:tauri`。呼叫方提供 `appVersion`、每次唯一的英數 `CODA_DESKTOP_BUILD_HASH`（最長 64 字元），以及 `CODA_DESKTOP_UPDATE_HELPER`（stage 以外、同平台的 `codaUpdate[.exe]` 絕對路徑）。助手隨包置於 `Resources/app/`，與 Bun 一起在封包前簽名；開發用 `stage:tauri` 可不帶助手。工作台固定使用已安裝的簽名包。產物在 `build/desktop/tauri/<macArm64|windowsX64|linuxX64>/`，Mac 為 `Coda Bot.app` 與 `macos-arm64-CodaBot.dmg`，其他平台是 `CodaBot/`。版本檔在 bundle 的 `Resources/version.json`。
 - 內測直接安裝 Tauri，不從 Electrobun 跨引擎換裝。已安裝 Tauri 的自身更新仍使用原有信任公鑰與獨立 `tauri-update` 清單。`src/{update,handoff,page}.rs` 只以當次可信主文件確認就緒及保存批准；原 apply 回應 flush、舊服務退出後才可提交。已有批准在同一頁再進入 Work 或開啟背景工作區也會失效。遠端離線錯誤頁不代表本地啟動失敗。

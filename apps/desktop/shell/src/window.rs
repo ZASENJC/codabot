@@ -13,6 +13,10 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg(windows)]
+#[path = "winChrome.rs"]
+mod chrome;
+
 #[derive(Default)]
 pub struct Navigation {
     port: Mutex<u16>,
@@ -168,7 +172,9 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                     use tauri::window::{Effect, EffectsBuilder};
                     let install = crate::layout::Layout::load()?.install;
                     builder = builder
+                        .decorations(false)
                         .transparent(true)
+                        .initialization_script(include_str!("winChrome.js"))
                         .data_directory(install.join("WebView2"))
                         .effects(EffectsBuilder::new().effect(Effect::Mica).build());
                 }
@@ -195,6 +201,8 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                         let _ = window.hide();
                     }
                 });
+                #[cfg(windows)]
+                chrome::attach(&main)?;
             }
             for url in state.queue.lock().unwrap().drain(..) {
                 let _ = app

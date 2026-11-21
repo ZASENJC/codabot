@@ -38,4 +38,5 @@ libc = "0.2"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
