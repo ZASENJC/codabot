@@ -30,6 +30,7 @@
       "name": "@coda/server",
       "dependencies": {
         "@breezystack/lamejs": "^1.2.7",
+        "@coda/agent-kernel": "workspace:*",
         "@coda/bot": "workspace:*",
         "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
