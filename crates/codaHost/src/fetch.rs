@@ -107,10 +107,11 @@ fn upstream() -> HostFailure {
 pub(super) async fn read(
     input: HttpRequest,
     origins: &HashSet<String>,
+    extra: Option<&String>,
 ) -> Result<Value, HostFailure> {
     let url = Url::parse(&input.url).map_err(|_| forbidden())?;
     let origin = url.origin().ascii_serialization();
-    if !origins.contains(&origin)
+    if (!origins.contains(&origin) && extra != Some(&origin))
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
