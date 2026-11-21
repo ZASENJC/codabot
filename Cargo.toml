@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = []
+exclude = ["packages/musicAudio"]
+
+[workspace.package]
+edition = "2024"
+publish = false

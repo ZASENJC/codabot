@@ -9,6 +9,7 @@
 - **模板标签禁止大驼峰**：自有组件的本地绑定名与标签用小驼峰（`import showBox from "./showBox.vue"` → `<showBox />`）；第三方组件优先用短横线标签（`<el-button />`、`<vue-flow />`）。
 - **组件属性一律小驼峰**（含第三方组件、静态属性、动态绑定和具名 `v-model` 参数）：`showArrow`、`:nodeTypes`、`v-model:snapEnabled`，不写 `:node-types`。只有 Vue 语法与 HTML 标准强制的名称保留原写法：`v-if`、`v-model`、`aria-label`、`data-*` 等。
 - 第三方导入保留原始导出名（`import { ElButton } from "element-plus"`），不为改大小写加 `as` 别名，名称冲突时才用别名。类型名按 TS 习惯命名；自动生成的声明文件不手改。
+- Rust 源文件优先用单个小写单词，如 `window.rs`；需要多个词时仍用小驼峰。目录用小驼峰（如 `crates/codaCore`），Cargo 包名按 Cargo 惯例（如 `coda-core`）。`Cargo.toml`、`Cargo.lock` 等工具约定的文件名保留原名。客户端 crate 在根 Cargo workspace 显式登记，共用根锁文件；已有 `packages/musicAudio` WASM 包继续独立构建和锁定依赖。
 - `.vue` 顶层区块顺序固定为 `<template>` → `<script>` → `<style>`。
 
 ## 模块边界
