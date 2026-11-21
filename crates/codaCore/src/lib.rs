@@ -4,6 +4,8 @@ pub mod credentials;
 pub mod gateway;
 #[cfg(feature = "storage")]
 pub mod lease;
+#[cfg(feature = "model")]
+pub mod model;
 #[cfg(feature = "credentials")]
 mod origin;
 #[cfg(feature = "storage")]

@@ -44,3 +44,28 @@ cargo run --locked -p coda-core --features gateway --bin codaGateway -- 3000
 - `FetchResult { status: u16, body: Vec<u8> }` 不含上游標頭；非 2xx 和 HEAD 不返回內容，2xx 限 2 MiB，正文若含原始秘密則拒絕。不能據此推論不受信的上游無法自行另傳或重新編碼它收到的資料。授權時不快取令牌，每次實際送出前重新取用；移除不會收回已傳出的請求。對外只交 `VaultError::{status(),code()}`，不記錄 C1 入參、憑證、Authorization 或原始上游錯誤。
 
 macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service；不支援的平台／無法使用的儲存回報錯誤。沒有舊項目枚舉或搬遷，未接產品登入、插件路由或模型。
+
+## B4：受信模型串流
+
+`coda-core` 的 `model` feature 只提供 OpenAI 相容的 `POST …/v1/chat/completions` 串流。沒有新 HTTP 入口，不啟用產品模型或工具。C3 的 `KernelModel`、`KernelContent`、`ToolDescriptor`、`RunOptionsThinkingLevel` 皆取自 `coda-contracts`。
+
+- **帳號：**可信的登入適配器從已核驗的當次身分建立 `model::ModelRoute::online(OnlineIdentity { profile, issuer, tenant, subject, session }, configuredGatewayOrigin)?`，只綁定該會話的 `aud=codaGateway`、含 `coda.gateway` 的 access token。issuer 為精確 HTTPS `…/oidc`；網關為單一設定的公網 HTTPS 根，兩者都不是頁面、插件、模型或模型清單提供的值。由正式網關核驗令牌、即時權益及計費；本 feature 不實作登入、刷新或代驗 JWT。
+- **離線：**可信的本機宿主從主人設定取明確 provider 的 `profile, principal, providerId, base`，呼叫 `ModelRoute::custom(DeviceAccess::LocalOwner, profile, principal, providerId, base)?`。`DeviceAccess::Remote` 一律拒絕。Base 不含帳密、query 或 fragment，保留 OpenAI 相容的基底路徑。公網限 HTTPS 並固定核准 IP；明確的本機供應商另支援 HTTP(S) 的 `127.0.0.1`、`[::1]`、`localhost`（固定回環，不查 DNS）。不支援 LAN、系統代理、轉址、重試、清文公網或其他協定。修改 base 要重新綁 key。
+- **保管：**上述兩類 route 各有自己的 OS 鑰匙串命名空間，與插件 `Vault` 不通用。受信 Rust 適配器在 blocking worker 呼叫 `route.bindCredential(secret)?`，只保存 opaque handle；`route.removeCredential(&handle)?` 撤銷。綁定及發送皆不回傳秘密，無明文 fallback。使用者設定為無 key 的本機供應商可用 `None`；不得以 keyring 錯誤當作無 key。宿主在當代身份與授權有效時建立 `route.context(handle.as_ref(), &grantedModelIds)?`，只將 `TrustedModelContext` 交給 E，不把 route 建構權映射成 IPC。撤銷、換帳號或換設備時，撤回 context、取消該代在途請求並移除舊 handle。
+
+```rust
+ModelGateway::preflight(&context, &model, &request)?; // 第一次 CAS 前先預檢。
+let cancel = Cancellation::new(); // 每個 (sessionId, runId) 各一個；保留 clone 給 abort。
+let mut response = ModelGateway::send(&context, &model, request, cancel.clone()).await?;
+while let Some(chunk) = response.next().await? {
+    // E 按 choice/index 合併 text、reasoning、tool 片段與 usage；這裡不派工。
+}
+```
+
+`ModelGateway::preflight(&context, &model, &request) -> Result<(), ModelError>` 與 `send` 共用同一段 route、模型授權、payload 與 16 MiB 驗證，完全在本機執行，不開網路連線、不讀取憑證或鑰匙串。E 必須在第一次 CAS／memory leaf 前呼叫，讓 SVG 等不支援的 C3 輸入先回 `Invalid`；通過後仍以上述同一個 `request` 呼叫 `send`，後者會重做相同預檢，行為不變。
+
+`ModelRequest { messages, tools, maxOutputTokens, thinkingLevel }` 不接受 URL、標頭或任意 JSON 根。`Message::{System(String),User(Vec<KernelContent>),Assistant{text,calls},Tool{callId,text}}` 可送系統提示、文字／內嵌 PNG/JPEG/GIF/WebP、工具呼叫歷史與**已核准**的結果。`model.custom_provider_id` 與 context 必須精確相等，`model_id` 必須在核准清單；無同名回退。`send` 不自動重送。`cancel.cancel()` 同時中斷等待回應與無人在讀的串流；丟棄 response 也會關閉讀取，不代表遠端已取消產生或退費。
+
+`response.status` 只含數字；`next()` 回 `Result<Option<ModelChunk>, ModelError>`。只交文字、思考、工具索引/ID/函式名/參數片段、結束原因與整數用量（`input/output` 是原始 prompt/completion；`cacheRead()/cacheWrite()` 為 cache 子項）。須同時有結束原因與 `[DONE]` 才正常結束，提早 EOF、含 `error` 的資料幀或無效格式不是成功。工具片段僅為不可信資料：E 聚合、驗 C3、核對已宣告的工具與權限，再由 D/E 做既有審查，**不要依 `finish` 或單一 delta 直接執行**。錯誤只用 `ModelError::status()/code()`，不含原始上游標頭、正文或令牌。相同文字／思考／個別工具欄位的原樣秘密回顯會拒絕，即使分成多幀；不能把上游服務對已收取秘密的任何重編碼或故意拆入不同欄位視為安全。
+
+共用 8 個出站槽位。序列化請求與整段 SSE 各最多 16 MiB；單行和單事件合併的 `data` 各限 1 MiB，註解與其他欄位計入整段總量。回應頭及空閒讀取各 120 秒，串流 600 秒。不做 Responses、Anthropic、Gemini、媒體代理、SSO 遷移或收費驗證。
