@@ -111,6 +111,12 @@ impl Vault {
             scope: scopeId(scope)?,
         })
     }
+    #[cfg(feature = "oidc")]
+    pub(crate) fn oidc(scope: &[&str]) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(scope)?,
+        })
+    }
     pub fn plugin(
         profile: &str,
         principal: &str,
@@ -260,6 +266,40 @@ impl Vault {
         })
         .await
         .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn bindAsync(
+        &self,
+        binding: &str,
+        secret: Zeroizing<String>,
+    ) -> Result<CredentialHandle, VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, b) = (self.clone(), binding.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.bindRecord(&b, &secret)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn removeAsync(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, h) = (self.clone(), handle.clone());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.remove(&h)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn authorizeRecordAsync(
+        &self,
+        handle: &CredentialHandle,
+        binding: &str,
+    ) -> Result<(), VaultError> {
+        self.loadAsync(handle, binding).await.map(drop)
     }
 }
 

@@ -6,6 +6,8 @@ pub mod gateway;
 pub mod lease;
 #[cfg(feature = "model")]
 pub mod model;
+#[cfg(feature = "oidc")]
+pub mod oidc;
 #[cfg(feature = "credentials")]
 mod origin;
 #[cfg(feature = "storage")]
