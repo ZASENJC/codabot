@@ -91,6 +91,11 @@ impl SessionFile {
         self.version
     }
 
+    pub(crate) fn truncate(&mut self, length: usize) {
+        self.indices.retain(|_, index| *index < length);
+        self.entries.truncate(length);
+    }
+
     fn writable(&self) -> io::Result<()> {
         if self.version == 1 {
             return Err(io::Error::new(

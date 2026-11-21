@@ -92,6 +92,16 @@ fn unicode(raw: &str, frames: &[Frame], key: bool) -> &'static str {
 // container is message.content[].args (depth 4). Keep a bounded validation tree;
 // inspect every scalar below it too, but persist only the original UTF-8 row.
 pub(crate) fn parse(line: &str) -> Result<Value, &'static str> {
+    parseValue(line, 8, true)
+}
+
+pub(crate) fn args(line: &str) -> Result<Value, &'static str> {
+    // Executing arguments is not archive validation: reject oversized depth rather
+    // than substituting the bounded projection delivered to the archive validator.
+    parseValue(line, 64, false)
+}
+
+fn parseValue(line: &str, limit: usize, project: bool) -> Result<Value, &'static str> {
     let raw = serde_json::from_str::<&RawValue>(line)
         .map_err(|_| "C3_INVALID_JSON")?
         .get();
@@ -105,7 +115,10 @@ pub(crate) fn parse(line: &str) -> Result<Value, &'static str> {
         let value = match byte {
             b'{' | b'[' => {
                 depth += 1;
-                if depth <= 8 {
+                if !project && depth > limit {
+                    return Err("TOOL_ARGUMENTS_TOO_DEEP");
+                }
+                if depth <= limit {
                     frames.push(Frame {
                         value: if byte == b'{' {
                             Value::Object(Default::default())
@@ -119,7 +132,7 @@ pub(crate) fn parse(line: &str) -> Result<Value, &'static str> {
             }
             b'}' | b']' => {
                 depth -= 1;
-                if depth >= 8 {
+                if depth >= limit {
                     continue;
                 }
                 frames.pop().unwrap().value
@@ -144,7 +157,7 @@ pub(crate) fn parse(line: &str) -> Result<Value, &'static str> {
                         "C3_INVALID_JSON"
                     }
                 })?;
-                if depth > 8 {
+                if depth > limit {
                     continue;
                 }
                 if key {
@@ -160,6 +173,9 @@ pub(crate) fn parse(line: &str) -> Result<Value, &'static str> {
         if let Some(frame) = frames.last_mut() {
             match &mut frame.value {
                 Value::Object(map) => {
+                    if !project && map.contains_key(&frame.key) {
+                        return Err("DUPLICATE_TOOL_ARGUMENT");
+                    }
                     map.insert(std::mem::take(&mut frame.key), value);
                 }
                 Value::Array(items) => items.push(value),
