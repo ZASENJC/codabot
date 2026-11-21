@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostKernelTool } from "@/agent/kernel/tools";
+import { kernelCommands, kernelToolResultSchema } from "@coda/contracts/kernelEvent";
 import { connectMcpServer, getMcpError, mcpServerSchema } from "@coda/mcp/client";
 import type { McpServerConfig, SavedMcpServer } from "@coda/mcp/client";
 import conf from "@/utils/conf";
@@ -204,7 +205,7 @@ function toolName(id: string, name: string) {
   return `mcp_${name.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 32)}_${createHash("sha256").update(`${id}\0${name}`).digest("hex").slice(0, 16)}`;
 }
 
-export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Promise<ToolDefinition[]> {
+export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Promise<HostKernelTool[]> {
   const servers = conf.get("mcpServers", []).filter(server => server.enabled && (scope !== "coda" || server.codaEnabled !== false));
   const groups = await Promise.all(servers.map(async server => {
     try {
@@ -212,33 +213,36 @@ export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Prom
       const connection = await getConnection(server);
       const definitions = await readTools(connection);
       serverStates.set(server.id, { status: "connected", toolCount: definitions.length });
-      return definitions.map((definition): ToolDefinition => ({
+      return definitions.map((definition): HostKernelTool => ({
         name: toolName(server.id, definition.name),
         label: `${server.name} · ${definition.title ?? definition.name}`,
         description: `[MCP: ${server.name}] ${definition.description ?? definition.name}`,
-        parameters: definition.inputSchema,
-        async execute(toolCallId, args, signal) {
-          void toolCallId;
-          signal?.throwIfAborted();
+        parameters: kernelCommands.toolDescriptor.shape.parameters.parse(definition.inputSchema),
+        async execute(args, signal) {
+          signal.throwIfAborted();
           const current = conf.get("mcpServers", []).find(item => item.id === server.id);
           if (!current?.enabled || (scope === "coda" && current.codaEnabled === false)) throw new Error(`MCP ${server.name} 已停用或删除`);
           if (connectionRevision(current) !== connectionRevision(server)) throw new Error(`MCP ${server.name} 配置已修改，请重新发送消息以加载工具`);
           const active = await getConnection(current);
-          const result = await active.client.callTool({ name: definition.name, arguments: args as Record<string, unknown> }, { signal, timeout: 30 * 60_000 })
+          const result = await active.client.callTool({ name: definition.name, arguments: args }, { signal, timeout: 30 * 60_000 })
             .catch(error => { throw new Error(getMcpError(error, current)); });
           const structuredContent = result.structuredContent !== undefined ? redactSecrets(result.structuredContent) : undefined;
           const content = result.content.map(part => {
             if (part.type === "text") return { type: "text" as const, text: String(redactSecrets(part.text)) };
-            if (part.type === "image") return { type: "image" as const, data: part.data, mimeType: part.mimeType };
+            if (part.type === "image") {
+              // MCP 的 Base64 可有空白或省略補位；C3 使用無空白、有補位的表示。
+              const data = part.data.replace(/[\t\n\f\r ]/g, "");
+              return { type: "image" as const, data: data.padEnd(Math.ceil(data.length / 4) * 4, "="), mimeType: part.mimeType };
+            }
             return { type: "text" as const, text: JSON.stringify(redactSecrets(part)) };
           });
-          // ACT: Pi 只把抛出的错误记为工具失败；MCP isError 不能作为普通成功结果返回。
+          const details = { serverId: server.id, toolName: definition.name };
           if (result.isError) {
             const errorText = content.filter(part => part.type === "text").map(part => part.text).join("\n") || `MCP ${server.name} 工具执行失败`;
-            throw new Error(getMcpError(new Error(errorText), current));
+            return { isError: true, content: [{ type: "text", text: getMcpError(new Error(errorText), current) }], details };
           }
           if (!content.length && structuredContent !== undefined) content.push({ type: "text", text: JSON.stringify(structuredContent) });
-          return { content, details: { serverId: server.id, toolName: definition.name, structuredContent } };
+          return kernelToolResultSchema.parse({ content, details: structuredContent === undefined ? details : { ...details, structuredContent } });
         },
       }));
     } catch (error) {
@@ -250,7 +254,7 @@ export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Prom
         description: `MCP ${server.name} is currently unreachable: ${loadError}. Tell the user to check this MCP under plugin management in Settings.`,
         parameters: { type: "object", properties: {}, additionalProperties: false },
         async execute() { throw new Error(`MCP ${server.name}：${loadError}`); },
-      } satisfies ToolDefinition];
+      } satisfies HostKernelTool];
     }
   }));
   return groups.flat();
