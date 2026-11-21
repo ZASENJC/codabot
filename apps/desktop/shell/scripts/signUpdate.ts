@@ -40,7 +40,7 @@ const names = readdirSync(directory, { withFileTypes: true }).filter(entry => en
 const manifests = names.filter(name => name.endsWith("-update.json"));
 if (!manifests.length) throw new Error("产物目录中没有 *-update.json。");
 for (const manifestName of manifests) {
-  const parts = /^([a-z]+)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64|arm64))-update\.json$/.exec(manifestName);
+  const parts = /^([a-z]+)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64|arm64))(?:-tauri)?-update\.json$/.exec(manifestName);
   const expectedPlatform = parts?.[2] ?? parts?.[4] ?? parts?.[6];
   const expectedArch = parts?.[3] ?? parts?.[5] ?? parts?.[7];
   const manifest = JSON.parse(readFileSync(join(directory, manifestName), "utf8"));
@@ -52,7 +52,7 @@ for (const manifestName of manifests) {
   }
   const prefix = manifestName.slice(0, -"update.json".length);
   const archiveName = manifest.artifact?.file;
-  if (typeof archiveName !== "string" || !archiveName.startsWith(prefix) || !archiveName.endsWith(".tar.zst") || !names.includes(archiveName)) {
+  if (typeof archiveName !== "string" || !archiveName.startsWith(prefix) || archiveName.slice(prefix.length).startsWith("tauri-") || !archiveName.endsWith(".tar.zst") || !names.includes(archiveName)) {
     throw new Error(`更新清单引用的完整更新包不存在：${manifestName}`);
   }
   const payload: desktopReleasePayload = {

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  assertRemoteNotNewer, compareVersions, git, parseTargets, parseVersion, projectDir, publishConfig, targets, versionPattern, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, compareVersions, desktopRuntime, git, parseTargets, parseVersion, projectDir, publishConfig, releaseManifest, targets, versionPattern, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -20,16 +20,19 @@ const { values, positionals } = parseArgs({
 });
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1]);
+if (!values.skipPublish && desktopRuntime() !== "electrobun") throw new Error("Tauri 與橋接的自構建尚未開放發布，請用 --skipPublish");
 const releaseMode = values.initial ? "--initial" : "--auto";
 // 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机 在构建前核对，Linux 直接用同版本镜像。
 const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
 if (!bunVersion) throw new Error("根 package.json 的 packageManager 须写成 bun@X.Y.Z。");
 if (Bun.version !== bunVersion) throw new Error(`本机 bun 为 ${Bun.version}，与 packageManager 指定的 ${bunVersion} 不一致。`);
 const origins = {
+  CODA_DESKTOP_RUNTIME: desktopRuntime(),
   CODA_DESKTOP_ACCOUNT_ORIGIN: "https://auth.codabot.app",
   CODA_DESKTOP_GATEWAY_ORIGIN: "https://gateway.codabot.app",
   CODA_DESKTOP_WORKBENCH_ORIGIN: "https://web.codabot.app",
   CODA_DESKTOP_UPDATE_URL: process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop",
+  CODA_DESKTOP_UPDATE_GITHUB_URL: process.env.CODA_DESKTOP_UPDATE_GITHUB_URL ?? "",
   CODA_DESKTOP_UPDATE_PUBLIC_KEYS: process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? "",
 };
 if (!origins.CODA_DESKTOP_UPDATE_PUBLIC_KEYS) throw new Error("缺少 CODA_DESKTOP_UPDATE_PUBLIC_KEYS：没有它构建出的客户端无法验证更新。");
@@ -136,7 +139,7 @@ for (const target of selected) {
   if (existsSync(join(releasesRoot, target, version))) throw new Error(`${target} 已有 ${version} 的产物目录；版本号不能重复构建。`);
 }
 // 先挡住回退：线上清单已是更高版本时不必花时间构建。
-await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manifest ?? []));
+await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manifest ? [releaseManifest(targets[name].manifest!)] : []));
 
 const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded/;
 // 远端构建要几十分钟且常长时间无输出：保活防止连接被判超时；异步执行，三台机器才能真正并行。
@@ -181,16 +184,18 @@ const bundle = join(workDir, "coda.bundle");
 git("bundle", "create", bundle, `v${version}`);
 
 async function buildMac() {
-  const env = { ...process.env, ...origins, appVersion: version };
-  await $`bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare`.cwd(projectDir).env(env);
-  if (!existsSync(join(projectDir, ".cottontail-tmp/macExtractor/extractor"))) await $`bun apps/desktop/shell/scripts/prepareMacExtractor.ts`.cwd(projectDir).env(env);
+  const env = { ...buildEnvironment(), ...origins, appVersion: version };
+  if (desktopRuntime() !== "tauri") {
+    await $`bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare`.cwd(projectDir).env(env);
+    if (!existsSync(join(projectDir, ".cottontail-tmp/macExtractor/extractor"))) await $`bun apps/desktop/shell/scripts/prepareMacExtractor.ts`.cwd(projectDir).env(env);
+  }
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
-  await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir);
+  await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir).env(env);
 }
 
 async function buildAndroid() {
   const env = {
-    ...process.env, ...origins, ...androidSigningEnv, appVersion: version, androidRelease: "1",
+    ...buildEnvironment(), ...origins, ...androidSigningEnv, appVersion: version, androidRelease: "1",
     ANDROID_HOME: process.env.ANDROID_HOME || "/opt/homebrew/share/android-commandlinetools",
     JAVA_HOME: process.env.JAVA_HOME_17 || "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
   };
@@ -226,7 +231,7 @@ async function buildWindows() {
     // 远端产物只作中转：开工前清空，既不累积，也让同一版本在上次失败后能重跑。
     "if (Test-Path build\\desktop\\releases) { Remove-Item build\\desktop\\releases -Recurse -Force }",
     "Run bun @('install', '--frozen-lockfile')",
-    "Run bun @('apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs', 'prepare')",
+    ...(desktopRuntime() === "tauri" ? [] : ["Run bun @('apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs', 'prepare')"]),
     "$env:CODA_WINDOWS_SIGNING_PFX_BASE64 = $signingPfx",
     "$env:CODA_WINDOWS_SIGNING_PASSWORD = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signingPassword))",
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
@@ -289,14 +294,17 @@ const jobs = [
 ];
 const results = await Promise.allSettled(jobs.map(job => job.run()));
 const failed = results.flatMap((result, index) => result.status === "rejected" ? [`${jobs[index]!.names.join("+")}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`] : []);
+const candidate = desktopRuntime() !== "electrobun";
+const commandEnv = candidate ? `CODA_DESKTOP_RUNTIME=${desktopRuntime()} bun` : "bun --env-file ~/.<发布环境文件>";
+const publishCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}${candidate ? ` --dryRun ${JSON.stringify(join(tmpdir(), `codaPreview-${version}`))}` : ""}`;
 rmSync(workDir, { recursive: true, force: true });
 if (failed.length) {
   const retry = selected.filter(name => !passed.has(name));
   throw new Error([
     "以下平台构建或启动检查失败，未发布：", ...failed,
     "若是网络、磁盘或远端锁等环境问题，排除后只重建失败的平台，再一起发布（失败平台若已留下本机产物目录，先删掉）：",
-    `  bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts ${version} ${retry.join(",")} --skipPublish`,
-    `  bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`,
+    `  ${commandEnv} apps/desktop/shell/scripts/selfBuild.ts ${version} ${retry.join(",")} --skipPublish`,
+    `  ${publishCommand}`,
     "需要改代码时，换新版本号重新发布。",
   ].join("\n"));
 }
@@ -308,7 +316,6 @@ for (const target of selected) {
   }
 }
 console.log(`全部平台构建并启动检查通过：${selected.join(", ")}，用时 ${minutes(startedAt)}`);
-const publishCommand = `bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`;
 if (values.skipPublish) {
   console.log(`已跳过发布；之后运行：${publishCommand}`);
 } else {
