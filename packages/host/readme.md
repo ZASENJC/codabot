@@ -10,6 +10,20 @@ const items = await call("fs.list", { path: { root: "workspace", relative: "" } 
 
 `@coda/contracts/hostApi` 的 `hostOperations` 是名稱、輸入及成功結果的唯一登記。`HostCall`（`version:1, id, method, input`）與 `HostReply`（相同 id、`state: "ok" | "error"`）以 id 關聯；接收端對照原方法校驗 output。錯誤保留 `status/code/message`。`HostCancel` 由 `AbortSignal` 產生，只取消該插件該 id 的請求並釋放資源，不是能取消別人工作的插件工具。`events(signal)` 僅送該實例的事件；卸載或 signal 中止即關閉訂閱。FS、HTTP 本文和 WS 二進位幀以標準 base64 表示，WS 文字幀保留 UTF-8 文字；fetch 大回應用 `fetch.stream/read/close` 按需讀取。
 
+### D1a：已提供給可信宿主的資料通道，未啟用產品路徑
+
+Rust 父程序每次工具呼叫用 `coda_host::Invocation::new(&declared, &granted)` 取交集。`granted` 必須由受信任宿主按插件實例、主人、裝置及本次呼叫選出，不是插件傳入的 JSON。`PendingSocket::open()` 回傳一次性 IPv4 loopback listener 與可序列化的票據；父程序持有 `serve(invocation)` 的 future，撤銷時直接丟棄它（不可讓 spawned task 脫離監管）。票據只走繼承的私有控制管線，不放入請求、日誌、命令列、檔案、環境變數或 WebView。
+
+可信 Bun 端用 `import { connectHost } from "@coda/host/bun"`，將 `await connectHost(ticket, lifetimeSignal)` 的 `call/events` 綁進**未來的**虛擬模組。該子路徑不屬插件契約。Rust 與 Bun 用雙隨機數及方向分離的 HMAC-SHA256 雙向驗證；通過後即關閉 listener，連線內以 UTF-8 JSON 每行一幀。連線握手限時 10 秒、已建立的呼叫通道最長 120 秒；每通道最多 256 筆、同時 4 筆、單幀輸入 128 KiB；取消、斷線或撤銷會丟棄在途請求，不會再從 DNS 結果發起 HTTP。已進入作業系統的同步 DNS 可能稍後才返回，期間持續占用同一個程序名額。
+
+| 本階段能力 | 範圍 |
+|---|---|
+| `fetch` | 僅對雙方精確列名的公網 HTTPS origin 發無憑證、無本文的 GET/HEAD。DNS 驗證所有結果並固定連線位址，按域名驗 TLS，再核對實際對端；無代理、無重新導向、無解壓。只允許傳 `Accept`／`Accept-Language`，回應 header 只交出 `Content-Type`。全程序 8 筆、每筆含 DNS 共 20 秒、本文上限 2 MiB。 |
+| `log` | 僅記錄列舉的層級，不保留可能含機密的自由文字與額外欄位。 |
+| `events.publish`／`events` | 只送到該次連線；每個訂閱最多緩衝 8 筆、每個適配器最多 8 個訂閱。 |
+
+其他方法、憑證、`requestOrigin` 一律不放行，這版沒有主人授權卡、v2 loader 或 dev supervisor，也未遷移 `webFetch` 或更動 Coda/MCP。不能把這條通道本身當作 JS 沙箱。以下是完整契約的要求，不代表 D1a 已實作其他能力。
+
 ### 宿主必須強制的邊界（不是設定建議）
 
 - 請求身分、工作區、Coda、帳號、裝置、工具呼叫、當次授權取自可信綁定，不能信任插件所傳資料或僅憑持有字串 handle。每個請求重新核對「清單要求 ∩ 已授權 ∩ 本次呼叫上下文 ∩ 裝置限制」。缺欄位及 `false` 一律不授權。取消、關閉及回覆也核對資源所屬插件、帳號及會話。

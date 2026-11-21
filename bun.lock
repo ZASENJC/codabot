@@ -397,6 +397,9 @@
       "dependencies": {
         "@coda/contracts": "workspace:*",
       },
+      "devDependencies": {
+        "@types/node": "26.5.0",
+      },
     },
     "packages/i18n": {
       "name": "@coda/i18n",
