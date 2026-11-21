@@ -1,10 +1,11 @@
 import { $ } from "bun";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "@coda/file";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
+import { randomUUID } from "node:crypto";
 import { file } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import desktopConfig, { updatePublicKeys } from "../../../../electrobun.config";
-import { linuxInstallers } from "./releaseShared";
+import { buildEnvironment, desktopRuntime, linuxInstallers, releaseManifest, tauriStage } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -33,9 +34,11 @@ const platform = isMac ? "macos" : isWin ? "win" : "linux";
 const targetFolder = isMac ? "macArm64" : isLinux ? (process.arch === "arm64" ? "linuxArm64" : "linuxX64") : "";
 const releasesDir = join(projectDir, "build/desktop/releases", targetFolder);
 const releaseDir = join(releasesDir, version);
-const artifactDir = resolve(projectDir, desktopConfig.build.artifactFolder);
-const prefix = `stable-${platform}-${process.arch}`;
-const manifestName = `${prefix}-update.json`;
+const runtime = desktopRuntime();
+const tauri = runtime === "tauri";
+const artifactDir = tauri ? join(tauriStage(), "artifacts") : resolve(projectDir, desktopConfig.build.artifactFolder);
+const manifestName = releaseManifest(`stable-${platform}-${process.arch}-update.json`);
+const prefix = manifestName.slice(0, -"-update.json".length);
 const expectedArchive = `${prefix}-${desktopConfig.app.name.replace(/\s+/g, "")}${isMac ? ".app" : ""}.tar.zst`;
 const releaseBaseUrl = desktopConfig.release.baseUrl.replace(/\/+$/, "");
 const manifestUrl = releaseBaseUrl ? `${releaseBaseUrl}/${manifestName}` : "";
@@ -57,6 +60,7 @@ if (!values.initial) {
 }
 let initial = values.initial || (values.auto && previousResponse?.status === 404);
 let previousHash: string | undefined;
+let previousVersion: string | undefined;
 if (!initial) {
   if (!previousResponse?.ok) {
     throw new Error(previousResponse?.status === 404
@@ -89,15 +93,51 @@ if (!initial) {
     console.log(`远程基线归档（${archive}）与当前应用（${expectedArchive}）不一致，改按首次完整版本构建：${version}`);
   } else {
     previousHash = previous.hash;
+    previousVersion = previous.version;
     console.log(`构建增量更新：${previous.version} → ${version}`);
   }
 } else {
   console.log(`构建首次完整版本：${version}，不生成增量补丁。`);
 }
 
-await $`${process.execPath} run package:desktop`
+const buildEnv: NodeJS.ProcessEnv = { ...buildEnvironment(), appVersion: version };
+if (runtime !== "electrobun") {
+  // 讓 Cargo 本身回報實際執行檔，不猜 target、profile 或 CARGO_TARGET_DIR。
+  const output = await $`cargo build --locked --release -p coda-core --bin codaUpdate --message-format=json`.cwd(projectDir).env(buildEnv).quiet().text();
+  const executable = output.trim().split("\n").map(line => JSON.parse(line))
+    .find(entry => entry.reason === "compiler-artifact" && entry.target.name === "codaUpdate" && entry.executable)?.executable;
+  if (typeof executable !== "string") throw new Error("找不到本平台更新助手，未建立安裝包");
+  buildEnv.CODA_DESKTOP_UPDATE_HELPER = realpathSync(executable);
+}
+if (tauri) {
+  const hash = randomUUID().replaceAll("-", "");
+  const env = { ...buildEnv, CODA_DESKTOP_BUILD_HASH: hash };
+  const stage = tauriStage();
+  await $`${process.execPath} run --cwd apps/desktop/shell package:tauri`.cwd(projectDir).env(env);
+  const name = isMac ? "Coda Bot.app" : "CodaBot";
+  const resources = join(stage, name, isMac ? "Contents/Resources" : "Resources");
+  const built = await file(join(resources, "version.json")).json();
+  if (built.updateTrack !== "tauri" || built.identifier !== desktopConfig.app.identifier || built.channel !== "stable" || built.hash !== hash || built.version !== version ||
+    !existsSync(join(resources, "app/sidecar.js")) || !existsSync(join(resources, "app", isWin ? "codaUpdate.exe" : "codaUpdate"))) {
+    throw new Error("Tauri 產物缺少助手、sidecar，或簽名前內嵌的版本資訊不符");
+  }
+  mkdirSync(artifactDir, { recursive: true });
+  const scratch = mkdtempSync(join(stage, "archive"));
+  try {
+    const tar = isWin ? join(process.env.SystemRoot ?? "C:\\Windows", "System32/tar.exe") : "tar";
+    await $`${tar} -cf ${join(scratch, "app.tar")} -C ${stage} ${name}`.cwd(projectDir).env({ ...env, COPYFILE_DISABLE: "1" });
+    const delta = previousHash ? [releaseBaseUrl, previousVersion!, previousHash, join(scratch, `${prefix}-${previousHash}.patch`)] : [];
+    await $`cargo run --locked --release -p coda-core --bin pack -- ${join(scratch, "app.tar")} ${join(scratch, expectedArchive)} ${delta}`.cwd(projectDir).env(env);
+    for (const artifact of [expectedArchive, ...(previousHash ? [`${prefix}-${previousHash}.patch`] : [])]) copyFileSync(join(scratch, artifact), join(artifactDir, artifact));
+    writeAtomicSync(join(artifactDir, manifestName), JSON.stringify({ schemaVersion: 1, identifier: built.identifier, channel: "stable", version, hash, platform, arch: process.arch, artifact: { file: expectedArchive } }));
+    if (isMac) copyFileSync(join(stage, "macos-arm64-CodaBot.dmg"), join(artifactDir, "macos-arm64-CodaBot.dmg"));
+    else await $`${process.execPath} ${isWin ? "apps/desktop/shell/scripts/packageWindows.ts" : "apps/desktop/shell/scripts/packageLinux.ts"}`.cwd(projectDir).env(env);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+} else await $`${process.execPath} run package:desktop`
   .cwd(projectDir)
-  .env({ ...process.env, appVersion: version, generateUpdatePatch: initial ? "0" : "1" });
+  .env({ ...buildEnv, generateUpdatePatch: initial ? "0" : "1" });
 
 // ACT: 本机 SDK 产物直接读取，完整清单校验仅用于远程基线。
 const manifest = await file(join(artifactDir, manifestName)).json();

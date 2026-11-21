@@ -11,7 +11,7 @@ if (manifests.length !== 1) throw new Error("产物目录必须恰好包含一�
 const manifestName = manifests[0]!;
 const manifest = JSON.parse(readFileSync(join(artifactDir, manifestName), "utf8"));
 const version = manifest.version;
-const manifestParts = /^([a-zA-Z0-9][a-zA-Z0-9._-]*)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64|arm64))-update\.json$/.exec(manifestName);
+const manifestParts = /^([a-zA-Z0-9][a-zA-Z0-9._-]*)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64|arm64))(?:-tauri)?-update\.json$/.exec(manifestName);
 const expectedPlatform = manifestParts?.[2] ?? manifestParts?.[4] ?? manifestParts?.[6];
 const expectedArch = manifestParts?.[3] ?? manifestParts?.[5] ?? manifestParts?.[7];
 if (!manifestParts || manifest.platform !== expectedPlatform || manifest.arch !== expectedArch) {
@@ -23,13 +23,13 @@ if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-z
   throw new Error("更新清单缺少有效 version");
 }
 if (typeof manifest.hash !== "string" || !manifest.hash) throw new Error("更新清单缺少 hash");
-if (typeof archiveName !== "string" || !archiveName.startsWith(prefix) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.zst$/.test(archiveName) || !names.includes(archiveName)) {
+if (typeof archiveName !== "string" || !archiveName.startsWith(prefix) || archiveName.slice(prefix.length).startsWith("tauri-") || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.zst$/.test(archiveName) || !names.includes(archiveName)) {
   throw new Error("更新清单引用的同前缀 .tar.zst 归档不存在或文件名无效");
 }
 const signatureName = `${prefix}update.sig.json`;
 if (!names.includes(signatureName)) throw new Error(`缺少更新签名 ${signatureName}，请先执行 bun run sign:update <产物目录>`);
 // 签名紧挨清单之前替换，缩短新旧清单与签名不一致的窗口。
-const files = [archiveName, ...names.filter((name) => name.startsWith(prefix) && name.endsWith(".patch")), signatureName, manifestName];
+const files = [archiveName, ...names.filter((name) => name.startsWith(prefix) && /^[a-zA-Z0-9]{1,64}\.patch$/.test(name.slice(prefix.length))), signatureName, manifestName];
 if (files.some((name) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name))) throw new Error("补丁文件名无效");
 const publicDir = join(serverDir, "public");
 const releasesDir = manifest.platform === "macos"
