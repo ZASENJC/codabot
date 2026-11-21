@@ -13,6 +13,9 @@ export CODA_DESKTOP_WORKBENCH_ORIGIN="${CODA_DESKTOP_WORKBENCH_ORIGIN:-https://w
 export CODA_DESKTOP_UPDATE_URL="${CODA_DESKTOP_UPDATE_URL:-https://dl.codabot.app/desktop}"
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends dpkg-dev rpm flatpak libayatana-appindicator3-1 zstd ca-certificates curl build-essential pkg-config libssl-dev > /dev/null
+if [ "${CODA_DESKTOP_RUNTIME:-electrobun}" = tauri ]; then
+  apt-get install -y -qq --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev > /dev/null
+fi
 # musicAudio 的 wasm 构建需要 Rust wasm32 目标与 wasm-bindgen 0.2.105（用官方预编译包，不现编）。
 export CARGO_HOME=/opt/cargo RUSTUP_HOME=/opt/rustup PATH="/opt/cargo/bin:$PATH"
 command -v rustup > /dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable -q
@@ -24,5 +27,7 @@ if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen 0.2.105" ]; then
 fi
 cd /app
 bun install --frozen-lockfile
-bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
+if [ "${CODA_DESKTOP_RUNTIME:-electrobun}" != tauri ]; then
+  bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
+fi
 bun run release:desktop "$version" "$mode"

@@ -4,6 +4,7 @@ import { file, write } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
 import desktopConfig from "../../../../electrobun.config";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
+import { desktopRuntime, releaseManifest, tauriStage } from "./releaseShared";
 
 if (process.platform !== "win32" || process.arch !== "x64") {
   throw new Error("NSIS 打包需要 Windows x64 环境。");
@@ -12,7 +13,8 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 const projectDir = realpathSync(resolve(import.meta.dirname, "../../../.."));
 process.chdir(projectDir);
 const nsisDir = resolve("build/desktop/nsis");
-const artifactDir = resolve(desktopConfig.build.artifactFolder);
+const tauri = desktopRuntime() === "tauri";
+const artifactDir = tauri ? join(tauriStage(), "artifacts") : resolve(desktopConfig.build.artifactFolder);
 const outputFile = join(artifactDir, `coda-${desktopConfig.app.version}-Setup.exe`);
 const installerDir = resolve("apps/desktop/shell/installer");
 const appIcon = resolve("apps/desktop/shell/assets/icon.ico");
@@ -84,7 +86,7 @@ foreach ($file in @(${quotePowerShell(loader)}, ${quotePowerShell(webViewCore)},
 const stagingDir = mkdtempSync(join(nsisDir, "payload"));
 const tarFile = join(stagingDir, "app.tar");
 try {
-  const manifest = await file(join(artifactDir, "stable-win-x64-update.json")).json();
+  const manifest = await file(join(artifactDir, releaseManifest("stable-win-x64-update.json"))).json();
   // ACT: 平台、通道和 Hash 由本机 SDK 生成，只检查独立打包时容易遗留的旧版本。
   if (manifest.version !== desktopConfig.app.version) throw new Error("构建产物版本不一致，请重新构建。");
   // ACT: NSIS 仅打包原始 tar，安装时释放应用并保留它作为增量更新基线。
@@ -96,7 +98,7 @@ try {
     await $`${join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")} -xf app.tar ${launcher}`.cwd(stagingDir);
     assertWindowsSigned(join(stagingDir, launcher));
   }
-  await $`${makensis} /INPUTCHARSET UTF8 /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
+  await $`${makensis} /INPUTCHARSET UTF8 ${tauri ? ["/DtauriRuntime"] : []} /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
     desktopConfig.app.version
   } /DappIdentifier=${desktopConfig.app.identifier} /DappTar=${tarFile} /DappHash=${manifest.hash} /DoutputFile=${outputFile} /DinitializeInstallScript=${initializeInstallScript} ${join(installerDir, "installer.nsi")}`;
   signWindowsFiles([outputFile]);
