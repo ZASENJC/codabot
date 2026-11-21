@@ -1,5 +1,5 @@
 import { readFile } from "@coda/file";
-import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { parseSessionEntries } from "@/agent/kernel/pi/sessionEntries";
 import { stripThinkingChain } from "@coda/bot";
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";

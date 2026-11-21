@@ -127,6 +127,7 @@ await cp(join(projectRoot, "build/web"), join(payload, "web"), { recursive: true
 // ACT: Photon 与 anydoc 按自身目录读取 WASM，沿用 server 的 external 包布局；
 // 构建机上的 anydoc 原生平台包（如 anydoc-darwin-arm64）在 Android 上无法加载，只保留 WASM 回退包。
 await cp(join(projectRoot, "build/server/node_modules"), join(payload, "node_modules"), { recursive: true });
+await cp(join(projectRoot, "build/server/imageWorker.cjs"), join(payload, "imageWorker.cjs"));
 const documentPackages = join(payload, "node_modules/@firecrawl");
 for (const entry of existsSync(documentPackages) ? await readdir(documentPackages) : []) {
   if (entry.startsWith("anydoc-") && entry !== "anydoc-wasm") await rm(join(documentPackages, entry), { recursive: true });
