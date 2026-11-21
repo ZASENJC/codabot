@@ -25,19 +25,30 @@ import {
   resolveMainWindowFrame,
   resolveMainWindowTitleBarStyle,
   restoreInstallRegistration,
+  revealMainWindow,
   showLaunchSplash,
 } from "./platform";
 
-// 启动字标至少停留到字样浮现完（约 1.8 秒）；页面一直没有就绪时最长 20 秒后也淡出。
-const launchSplashMinimum = 1800;
+// 启动字标至少停留 0.5 秒（入场动画在这之内走完），页面没就绪时一直等到就绪，最长 20 秒后也淡出。
+// 字标期间主窗口已经建好但不显示（页面照常在后台加载），等字标淡完（原生 0.3 秒，留一点余量）再亮出来。
+const launchSplashMinimum = 500;
 const launchSplashMaximum = 20_000;
-function holdLaunchSplash(hide: () => void) {
+const launchSplashFade = 320;
+// 页面可能多次报告就绪（如重新载入），只按第一次淡出并亮出窗口；20 秒兜底走同一条路径，之后不再重复。
+function holdLaunchSplash(hide: () => void, reveal: () => void) {
   const shownAt = Date.now();
-  const fallback = setTimeout(hide, launchSplashMaximum);
-  return (immediately = false) => {
+  let dismissed = false;
+  const dismiss = (delay: number) => {
+    if (dismissed) return;
+    dismissed = true;
     clearTimeout(fallback);
-    setTimeout(hide, immediately ? 0 : Math.max(0, launchSplashMinimum - (Date.now() - shownAt)));
+    setTimeout(() => {
+      hide();
+      setTimeout(reveal, launchSplashFade);
+    }, delay);
   };
+  const fallback = setTimeout(() => dismiss(0), launchSplashMaximum);
+  return (immediately = false) => dismiss(immediately ? 0 : Math.max(0, launchSplashMinimum - (Date.now() - shownAt)));
 }
 
 const pendingProtocols: DesktopProtocolRequest[] = [];
@@ -78,6 +89,9 @@ async function start() {
   let desktopConnection: Awaited<ReturnType<typeof import("./connection").default>> | undefined;
   let isClosing = false;
   let hideLaunchSplash = (_immediately?: boolean) => {};
+  // 启动字标淡完后亮出主窗口；主窗口建好后换成真正的亮出动作，没有字标时一直是空操作。
+  let revealAfterSplash = () => {};
+  let launchSplashVisible = false;
 
   try {
     // Windows 与便携式 Linux 的 data 与 app 同级；系统级只读安装时回退到 XDG_DATA_HOME；macOS 的 data 与 .app 同级。
@@ -102,10 +116,13 @@ async function start() {
     setLocaleFallback(() => normalizeLocale(startupSettings?.settings?.ui?.language)
       ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
     if (process.platform === "darwin") setMacMenu();
-    // 首次启动（设置引导还没看完）先在屏幕上显示启动字标，页面就绪后淡出，引导接在主窗口里；已保存为连接其他电脑时没有引导，也不显示。
-    const savedConnection = await file(resolve(dataDirectory, "mobileConnection.json")).json().catch(() => null);
-    if (startupSettings?.settings?.setupGuideDone !== true && savedConnection?.mode !== "remote") {
-      hideLaunchSplash = holdLaunchSplash(showLaunchSplash(PATHS.RESOURCES_FOLDER, startupSettings?.settings?.ui?.theme));
+    // 每次启动应用都先在屏幕上显示启动字标，页面就绪后淡出，再亮出主窗口（首次启动时引导接在主窗口里）。
+    const hideSplash = showLaunchSplash(PATHS.RESOURCES_FOLDER, startupSettings?.settings?.ui?.theme);
+    // 没有显示字标的平台（Windows、Linux）不压住主窗口，照常直接显示。
+    if (hideSplash) {
+      // 开始淡出时就放开主窗口：字标已经在消失，这之后才建好的窗口（启动很慢时）直接显示，不再等 reveal。
+      hideLaunchSplash = holdLaunchSplash(() => { launchSplashVisible = false; hideSplash(); }, () => revealAfterSplash());
+      launchSplashVisible = true;
     }
     setRuntimeHost("desktop");
     process.env.CODA_MAIL_OUTLOOK_CLIENT_ID ??= process.env.codaMailOutlookClientId ?? "";
@@ -188,6 +205,8 @@ async function start() {
         })();
       `,
       frame,
+      // 启动字标期间主窗口一开始就隐藏着创建（先建再隐藏会闪一下）：页面照常加载并报告就绪，等字标淡完再亮出来。
+      hidden: launchSplashVisible,
     });
     configureMainWindow(mainWindow, PATHS.RESOURCES_FOLDER, minWidth, minHeight);
     let isControlHeld = () => false;
@@ -245,6 +264,7 @@ async function start() {
       mainWindow.show();
       mainWindow.activate();
     }
+    if (launchSplashVisible) revealAfterSplash = () => { if (!isClosing) revealMainWindow(mainWindow, PATHS.RESOURCES_FOLDER); };
     // 关窗只隐藏窗口：页面留在后台，进行中的回复、例行任务和接力都不中断；退出走状态栏菜单、⌘Q 或系统关机。
     // ACT: Windows 更新取消退出后这里不复位，之后关窗按退出处理；需要时改为监听取消结果。
     let isQuitting = false;

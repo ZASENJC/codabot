@@ -9,6 +9,7 @@ type MacWindowLib = ReturnType<typeof dlopen<{
   configureMacOverlayWindow: { args: [typeof FFIType.ptr]; returns: typeof FFIType.void };
   showMacLaunchSplash: { args: [typeof FFIType.i32]; returns: typeof FFIType.void };
   hideMacLaunchSplash: { args: []; returns: typeof FFIType.void };
+  revealMacWindow: { args: [typeof FFIType.ptr]; returns: typeof FFIType.void };
 }>>;
 
 let macWindowLib: MacWindowLib | undefined;
@@ -23,6 +24,7 @@ function loadMacWindowLib(resourcesFolder: string) {
     configureMacOverlayWindow: { args: [FFIType.ptr], returns: FFIType.void },
     showMacLaunchSplash: { args: [FFIType.i32], returns: FFIType.void },
     hideMacLaunchSplash: { args: [], returns: FFIType.void },
+    revealMacWindow: { args: [FFIType.ptr], returns: FFIType.void },
   });
   return macWindowLib;
 }
@@ -51,12 +53,22 @@ export function handleDarwinTitlebarDoubleClick(mainWindow: BrowserWindow, resou
   }
 }
 
-// 屏幕级启动字标：屏幕正中一块四周渐隐的原生毛玻璃窗口（native/macWindow.m）。appearance 为 1 深色、0 浅色、-1 跟随系统；返回淡出函数。
+// 屏幕级启动字标：屏幕正中一块四周渐隐的原生毛玻璃窗口（native/macWindow.m）。appearance 为 1 深色、0 浅色、-1 跟随系统。
+// 返回淡出函数；没有原生库（如开发模式）时返回 undefined，表示这次没有显示字标。
 export function showDarwinLaunchSplash(resourcesFolder: string, appearance: number) {
   const lib = loadMacWindowLib(resourcesFolder);
-  if (!lib) return () => {};
+  if (!lib) return undefined;
   lib.symbols.showMacLaunchSplash(appearance);
   return () => lib.symbols.hideMacLaunchSplash();
+}
+
+// 启动字标淡完后由原生淡入并上浮亮出主窗口；拿不到窗口指针时退回普通显示。
+export function revealDarwinWindow(mainWindow: BrowserWindow, resourcesFolder: string) {
+  const ptr = mainWindow.ptr;
+  const lib = loadMacWindowLib(resourcesFolder);
+  if (!ptr || !lib) return false;
+  lib.symbols.revealMacWindow(ptr);
+  return true;
 }
 
 // 系统混音抓取（macOS 14.2+ Process Tap）：辅助程序先输出采样率头，再输出单声道 float32。
