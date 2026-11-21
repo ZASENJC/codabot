@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { accessSync, constants, existsSync } from "@coda/file";
 import { file } from "@coda/file/bun";
+import { attachHostControl } from "@coda/host/control";
 import { setRuntimeHost } from "@coda/server/platform";
 import { t } from "@coda/server-kit/i18n";
 import { parseProtocolUrl } from "./protocol";
@@ -36,9 +37,10 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const messages = input[Symbol.asyncIterator]();
 const boot = await messages.next();
 if (boot.done) process.exit(1);
-const { type, key } = JSON.parse(boot.value);
+const { type, key, pluginHost } = JSON.parse(boot.value);
 if (type !== "boot" || typeof key !== "string" || !/^[0-9a-f-]{36}$/.test(key)) throw new Error("桌面啟動握手無效");
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
+const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 
 let closing = false;
 let reportingReady = false;
@@ -60,6 +62,10 @@ void (async () => {
   try {
     for await (const line of messages) {
       const command = JSON.parse(line);
+      if (command.type === "pluginHost") {
+        control?.receive(command);
+        continue;
+      }
       if (command.type === "loading") reportingReady = false;
       if (command.type === "protocol" && typeof command.url === "string") {
         try { openUrl(command.url); } catch { console.error("無效的 Coda 協議連結"); }
@@ -67,6 +73,7 @@ void (async () => {
     }
   } finally {
     closing = true;
+    control?.close();
     try { await cleanup?.(); } finally { process.exit(); }
   }
 })();

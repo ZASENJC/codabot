@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -11,7 +11,7 @@ use tauri::AppHandle;
 
 pub struct Backend {
     child: Mutex<Option<Child>>,
-    input: Mutex<Option<ChildStdin>>,
+    input: Mutex<Option<Arc<Mutex<ChildStdin>>>>,
 }
 
 impl Backend {
@@ -45,16 +45,20 @@ impl Backend {
         }
         let mut child = command.spawn()?;
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        *self.input.lock().unwrap() = child.stdin.take();
+        let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        // 弱參照只屬於這一代 Bun，不把晚到的回覆寫入下一代，也不阻止 stop 關閉 stdin。
+        let reply = Arc::downgrade(&input);
+        *self.input.lock().unwrap() = Some(input);
         *self.child.lock().unwrap() = Some(child);
         let key = uuid::Uuid::new_v4().to_string();
-        self.send(json!({"type":"boot", "key":key}))?;
+        self.send(json!({"type":"boot", "key":key, "pluginHost":1}))?;
         let handle = app.clone();
         thread::spawn(move || {
             // 子程序的 stdout 也可能收到套件輸出。只有帶啟動時經私管道交付的隨機前綴才是控制幀。
             let prefix = format!("{key} ");
             let mut line = Vec::new();
             let result = (|| -> io::Result<()> {
+                let mut supervisor = coda_host::control::Supervisor::default();
                 loop {
                     line.clear();
                     let count = (&mut stdout).take(65537).read_until(b'\n', &mut line)?;
@@ -66,7 +70,15 @@ impl Backend {
                         continue;
                     }
                     if let Some(frame) = line.strip_prefix(prefix.as_bytes()) {
-                        let event = serde_json::from_slice(frame)?;
+                        let frame: Value = serde_json::from_slice(frame)?;
+                        if frame["type"] == "pluginHost" {
+                            let answer = tauri::async_runtime::block_on(supervisor.handle(&frame));
+                            if let Some(input) = reply.upgrade() {
+                                Self::write(&input, &answer)?;
+                            }
+                            continue;
+                        }
+                        let event = serde_json::from_value(frame)?;
                         window::event(&handle, event).map_err(io::Error::other)?;
                     }
                 }
@@ -81,11 +93,16 @@ impl Backend {
     }
 
     pub fn send(&self, message: Value) -> io::Result<()> {
-        let mut lock = self.input.lock().unwrap();
+        let lock = self.input.lock().unwrap();
         let stdin = lock
-            .as_mut()
+            .as_ref()
             .ok_or_else(|| io::Error::other("桌面子程序尚未啟動"))?;
-        serde_json::to_writer(&mut *stdin, &message)?;
+        Self::write(stdin, &message)
+    }
+
+    fn write(input: &Mutex<ChildStdin>, message: &Value) -> io::Result<()> {
+        let mut stdin = input.lock().unwrap();
+        serde_json::to_writer(&mut *stdin, message)?;
         stdin.write_all(b"\n")?;
         stdin.flush()
     }
