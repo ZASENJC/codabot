@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./apiInventory": "./src/apiInventory.ts",
     "./agent/types": "./src/agent/types.ts",
     "./agent/mentionSources": "./src/agent/mentionSources.ts",
     "./singleAgent/types": "./src/singleAgent/types.ts",
@@ -18,6 +19,7 @@
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {
-    "@coda/identity": "workspace:*"
+    "@coda/identity": "workspace:*",
+    "zod": "^4.6.6"
   }
 }
