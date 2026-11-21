@@ -1,6 +1,6 @@
 import { join, sep } from "node:path";
 import { readFile, readdir, stat, type Stats } from "@coda/file";
-import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { parseSessionEntries } from "@/agent/kernel/pi/sessionEntries";
 import { botStoreId, defaultCodaIntroFor, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
 import { isWorkbenchAvailable } from "@/utils/workbench";
 import { getActiveAgentSession, getToolResultText, hasActiveGroupThreadSession } from "@/agent";
