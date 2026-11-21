@@ -182,6 +182,7 @@ for (const directory of ["web", "nodes", "tools", "ext", "skills"]) {
   await cp(join(projectRoot, "build", directory), join(payload, directory), { recursive: true });
 }
 await cp(join(projectRoot, "build/server/node_modules"), join(payload, "node_modules"), { recursive: true });
+await cp(join(projectRoot, "build/server/imageWorker.cjs"), join(payload, "imageWorker.cjs"));
 const revision = new Bun.CryptoHasher("sha256").update(runtime);
 async function hashPayload(directory: string) {
   const entries = await readdir(directory, { withFileTypes: true });
