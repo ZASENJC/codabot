@@ -105,6 +105,12 @@ fn scopeId(parts: &[&str]) -> Result<[u8; 32], VaultError> {
 }
 
 impl Vault {
+    #[cfg(feature = "model")]
+    pub(crate) fn model(scope: &[&str]) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(scope)?,
+        })
+    }
     pub fn plugin(
         profile: &str,
         principal: &str,
@@ -129,6 +135,13 @@ impl Vault {
         if !origin::publicOrigin(origin) {
             return Err(VaultError::Forbidden);
         }
+        self.bindRecord(origin, secret)
+    }
+    pub(crate) fn bindRecord(
+        &self,
+        origin: &str,
+        secret: &str,
+    ) -> Result<CredentialHandle, VaultError> {
         if secret.is_empty() {
             return Err(VaultError::Invalid);
         }
@@ -153,9 +166,6 @@ impl Vault {
         handle: &CredentialHandle,
         origin: &str,
     ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-        if !origin::publicOrigin(origin) {
-            return Err(VaultError::Forbidden);
-        }
         let data = Zeroizing::new(self.entry(handle)?.get_secret()?);
         if data.len() <= 32 || data.len() > 32 + secretLimit {
             return Err(VaultError::Unavailable);
@@ -167,6 +177,9 @@ impl Vault {
     }
     /// Validate stored scope and exact origin, without releasing or caching the secret.
     pub fn authorize(&self, handle: &CredentialHandle, origin: &str) -> Result<(), VaultError> {
+        if !origin::publicOrigin(origin) {
+            return Err(VaultError::Forbidden);
+        }
         self.load(handle, origin).map(drop)
     }
     /// For a *trusted, approved* plugin-account GET/HEAD endpoint only. No caller
@@ -234,7 +247,7 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Timeout)?
     }
-    async fn loadAsync(
+    pub(crate) async fn loadAsync(
         &self,
         handle: &CredentialHandle,
         origin: &str,
@@ -251,7 +264,10 @@ impl Vault {
 }
 
 pub(crate) fn bearer(secret: &[u8]) -> Result<HeaderValue, VaultError> {
-    if !secret.iter().all(|b| b.is_ascii_graphic()) {
+    if secret.len() > secretLimit {
+        return Err(VaultError::TooLarge);
+    }
+    if secret.is_empty() || !secret.iter().all(|b| b.is_ascii_graphic()) {
         return Err(VaultError::Invalid);
     }
     let mut bytes = Zeroizing::new(Vec::with_capacity(7 + secret.len()));
