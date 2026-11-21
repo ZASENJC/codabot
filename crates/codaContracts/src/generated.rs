@@ -514,6 +514,8 @@ pub struct ClientContracts {
     pub host_sqlite_transaction_output: HostSqliteTransactionOutput,
     #[serde(rename = "kernelEvent")]
     pub kernel_event: KernelEvent,
+    #[serde(rename = "kernelVersion")]
+    pub kernel_version: KernelVersion,
     #[serde(rename = "pluginManifestV2")]
     pub plugin_manifest_v2: PluginManifestV2,
     #[serde(rename = "resumeSession")]
@@ -821,7 +823,7 @@ impl<'de> ::serde::Deserialize<'de> for CreateSessionWorkspace {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct CustomValue {
-    pub value: JsonValue,
+    pub value: KernelJson,
 }
 #[doc = "`FileEntry`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -3265,7 +3267,7 @@ pub enum KernelEvent {
     },
     #[serde(rename = "toolCall")]
     ToolCall {
-        args: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        args: KernelRecord,
         #[serde(rename = "callId")]
         call_id: KernelEventCallId,
         name: KernelEventName,
@@ -3573,6 +3575,26 @@ pub struct KernelEventUsage {
     pub input: i64,
     pub output: i64,
 }
+#[doc = "`KernelJson`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct KernelJson(pub ::serde_json::Value);
+impl ::std::ops::Deref for KernelJson {
+    type Target = ::serde_json::Value;
+    fn deref(&self) -> &::serde_json::Value {
+        &self.0
+    }
+}
+impl ::std::convert::From<KernelJson> for ::serde_json::Value {
+    fn from(value: KernelJson) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::serde_json::Value> for KernelJson {
+    fn from(value: ::serde_json::Value) -> Self {
+        Self(value)
+    }
+}
 #[doc = "`KernelModel`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -3689,17 +3711,75 @@ impl<'de> ::serde::Deserialize<'de> for KernelModelModelId {
             })
     }
 }
+#[doc = "`KernelRecord`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct KernelRecord(pub ::std::collections::HashMap<::std::string::String, KernelJson>);
+impl ::std::ops::Deref for KernelRecord {
+    type Target = ::std::collections::HashMap<::std::string::String, KernelJson>;
+    fn deref(&self) -> &::std::collections::HashMap<::std::string::String, KernelJson> {
+        &self.0
+    }
+}
+impl ::std::convert::From<KernelRecord>
+    for ::std::collections::HashMap<::std::string::String, KernelJson>
+{
+    fn from(value: KernelRecord) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::std::collections::HashMap<::std::string::String, KernelJson>>
+    for KernelRecord
+{
+    fn from(value: ::std::collections::HashMap<::std::string::String, KernelJson>) -> Self {
+        Self(value)
+    }
+}
 #[doc = "`KernelToolResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct KernelToolResult {
     pub content: ::std::vec::Vec<KernelContent>,
-    pub details: JsonValue,
+    pub details: KernelJson,
     #[serde(
         rename = "isError",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub is_error: ::std::option::Option<bool>,
+}
+#[doc = "`KernelVersion`"]
+#[derive(:: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct KernelVersion(i64);
+impl ::std::ops::Deref for KernelVersion {
+    type Target = i64;
+    fn deref(&self) -> &i64 {
+        &self.0
+    }
+}
+impl ::std::convert::From<KernelVersion> for i64 {
+    fn from(value: KernelVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<i64> for KernelVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: i64) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if ![2_i64].contains(&value) {
+            Err("invalid value".into())
+        } else {
+            Ok(Self(value))
+        }
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for KernelVersion {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        Self::try_from(<i64>::deserialize(deserializer)?)
+            .map_err(|e| <D::Error as ::serde::de::Error>::custom(e.to_string()))
+    }
 }
 #[doc = "`PluginManifestV2`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -4749,7 +4829,7 @@ pub enum SessionBlock {
         type_: ::std::string::String,
     },
     Variant2 {
-        args: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        args: KernelRecord,
         #[serde(rename = "callId")]
         call_id: SessionBlockVariant2CallId,
         name: SessionBlockVariant2Name,
@@ -4874,8 +4954,9 @@ pub enum SessionEntry {
     Message {
         content: ::std::vec::Vec<SessionBlock>,
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         #[serde(
             rename = "parentId",
             deserialize_with = "::std::option::Option::deserialize"
@@ -4892,8 +4973,9 @@ pub enum SessionEntry {
         id: SessionEntryId,
         #[serde(rename = "isError")]
         is_error: bool,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         name: SessionEntryName,
         #[serde(
             rename = "parentId",
@@ -4905,8 +4987,9 @@ pub enum SessionEntry {
     #[serde(rename = "model")]
     Model {
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         model: KernelModel,
         #[serde(
             rename = "parentId",
@@ -4919,8 +5002,9 @@ pub enum SessionEntry {
     ThinkingLevel {
         id: SessionEntryId,
         level: SessionEntryLevel,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         #[serde(
             rename = "parentId",
             deserialize_with = "::std::option::Option::deserialize"
@@ -4932,8 +5016,9 @@ pub enum SessionEntry {
     Usage {
         category: SessionEntryCategory,
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         model: KernelModel,
         #[serde(
             rename = "parentId",
@@ -4941,15 +5026,16 @@ pub enum SessionEntry {
         )]
         parent_id: ::std::option::Option<SessionEntryParentId>,
         timestamp: ::chrono::DateTime<::chrono::offset::Utc>,
-        usage: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        usage: KernelRecord,
     },
     #[serde(rename = "compaction")]
     Compaction {
         #[serde(rename = "firstKeptEntryId")]
         first_kept_entry_id: SessionEntryFirstKeptEntryId,
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         #[serde(
             rename = "parentId",
             deserialize_with = "::std::option::Option::deserialize"
@@ -4965,8 +5051,9 @@ pub enum SessionEntry {
         #[serde(rename = "fromId")]
         from_id: SessionEntryFromId,
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         #[serde(
             rename = "parentId",
             deserialize_with = "::std::option::Option::deserialize"
@@ -4978,8 +5065,9 @@ pub enum SessionEntry {
     #[serde(rename = "contextEdit")]
     ContextEdit {
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         #[serde(
             rename = "parentId",
             deserialize_with = "::std::option::Option::deserialize"
@@ -4996,8 +5084,9 @@ pub enum SessionEntry {
         id: SessionEntryId,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         label: ::std::option::Option<::std::string::String>,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         #[serde(
             rename = "parentId",
             deserialize_with = "::std::option::Option::deserialize"
@@ -5010,8 +5099,9 @@ pub enum SessionEntry {
     #[serde(rename = "sessionInfo")]
     SessionInfo {
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
         #[serde(
@@ -5026,8 +5116,9 @@ pub enum SessionEntry {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         data: ::std::option::Option<CustomValue>,
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         name: SessionEntryName,
         #[serde(
             rename = "parentId",
@@ -5043,8 +5134,9 @@ pub enum SessionEntry {
         details: ::std::option::Option<CustomValue>,
         display: bool,
         id: SessionEntryId,
-        #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
-        metadata: ::std::collections::HashMap<::std::string::String, JsonValue>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(default, deserialize_with = "crate::metadata")]
+        metadata: ::std::option::Option<KernelRecord>,
         name: SessionEntryName,
         #[serde(
             rename = "parentId",
@@ -5703,7 +5795,7 @@ pub struct SessionHeader {
     pub timestamp: ::chrono::DateTime<::chrono::offset::Utc>,
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
-    pub version: i64,
+    pub version: SessionHeaderVersion,
     pub workspace: ::std::string::String,
 }
 #[doc = "`SessionHeaderId`"]
@@ -5758,6 +5850,40 @@ impl<'de> ::serde::Deserialize<'de> for SessionHeaderId {
             })
     }
 }
+#[doc = "`SessionHeaderVersion`"]
+#[derive(:: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct SessionHeaderVersion(i64);
+impl ::std::ops::Deref for SessionHeaderVersion {
+    type Target = i64;
+    fn deref(&self) -> &i64 {
+        &self.0
+    }
+}
+impl ::std::convert::From<SessionHeaderVersion> for i64 {
+    fn from(value: SessionHeaderVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<i64> for SessionHeaderVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: i64) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if ![2_i64].contains(&value) {
+            Err("invalid value".into())
+        } else {
+            Ok(Self(value))
+        }
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SessionHeaderVersion {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        Self::try_from(<i64>::deserialize(deserializer)?)
+            .map_err(|e| <D::Error as ::serde::de::Error>::custom(e.to_string()))
+    }
+}
 #[doc = "`SocketFrame`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -5773,7 +5899,7 @@ pub enum SocketFrame {
 pub struct ToolDescriptor {
     pub description: ::std::string::String,
     pub name: ToolDescriptorName,
-    pub parameters: ::std::collections::HashMap<::std::string::String, JsonValue>,
+    pub parameters: KernelRecord,
 }
 #[doc = "`ToolDescriptorName`"]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

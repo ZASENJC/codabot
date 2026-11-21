@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { extname, join, posix, resolve } from "node:path";
 import { lstat, mkdir, readdir, realpath, rmdir, stat, unlink, writeAtomic } from "@coda/file";
-import { resizeImage } from "@earendil-works/pi-coding-agent";
+import { resizeImage } from "@/utils/image/resize";
 import { botStickerDirectory, botStoreId, botTmpDirectory, isBotStoreId } from "@coda/bot";
 import { runDesktopHelperAi } from "@/utils/desktop/helperAi";
 import { resolveWorkspacePath } from "@/utils/workspace/files";

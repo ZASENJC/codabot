@@ -19,6 +19,8 @@
 - **插件**：插件专属的组件、交互、提示词、预设和业务逻辑放在所属插件内，其他地方经该插件的公开导出复用；跨插件共享的放 `packages/nodeShared`（`@coda/node-shared`），按公开子路径导入。`packages/nodeScaffold` 只放通用节点能力、构建配置和宿主接口。
 - **文件操作**：自有代码读写磁盘统一用 `@coda/file`（Bun 文件对象用 `@coda/file/bun`）。只有 `packages/file` 内部可以直接调用 `fs`、`Bun.file`、`Bun.write`；例外是尚未安装依赖的 CI 准备步骤，以及不含源码和依赖的发布步骤。`file` 子包只提供文件原语、原子写入和按路径排队；路径授权、工作区边界和业务锁由各业务模块负责；HTTP 传输适配、SDK 持久化、安装回滚也留在所属模块。覆盖保存完整快照用 `writeAtomic` / `writeAtomicSync`；只允许新建时用 `exclusive` 或 `flag: "wx"`，不能用“先检查是否存在再覆盖”代替。
 
+- **Rust 限定檔案**：`@coda/file` 仍為 TS 唯一檔案原語；Rust 的 D/E 工作區儲存只用 `coda_core::{storage,lease}`。同一工程不可同時啟用 Bun 與 Rust 的獨立寫入佇列。B2 僅提供原語，未切換產品路徑。
+
 ## 多语言（后续执行，详见 `packages/i18n/readme.md`）
 
 - 只有用户主动明确要求多语言适配时才实施；处理其他需求时，不自行翻译文案、调整语言范围或推进多语言模块改造。本节是后续规则，不代表现有功能已经改造。

@@ -17,6 +17,9 @@
     "pluginManifestV2": {
       "$ref": "#/definitions/PluginManifestV2"
     },
+    "kernelVersion": {
+      "$ref": "#/definitions/KernelVersion"
+    },
     "kernelEvent": {
       "$ref": "#/definitions/KernelEvent"
     },
@@ -288,6 +291,7 @@
     "hostCancel",
     "hostReply",
     "pluginManifestV2",
+    "kernelVersion",
     "kernelEvent",
     "sessionHeader",
     "sessionEntry",
@@ -2848,6 +2852,12 @@
       },
       "additionalProperties": false
     },
+    "KernelVersion": {
+      "type": "integer",
+      "enum": [
+        2
+      ]
+    },
     "KernelEvent": {
       "oneOf": [
         {
@@ -2877,10 +2887,16 @@
             "blockId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "delta": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -2900,10 +2916,16 @@
             "blockId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "delta": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -2923,21 +2945,21 @@
             "callId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "name": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "args": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "$ref": "#/definitions/KernelRecord"
             }
           },
           "required": [
@@ -2958,7 +2980,10 @@
             "callId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "result": {
               "$ref": "#/definitions/KernelToolResult"
@@ -2981,7 +3006,10 @@
             "callId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "result": {
               "$ref": "#/definitions/KernelToolResult"
@@ -3026,7 +3054,10 @@
             "code": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3092,10 +3123,16 @@
             "code": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "message": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3135,18 +3172,36 @@
         "modelId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "customProviderId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
         "modelId"
       ],
       "additionalProperties": false
+    },
+    "KernelRecord": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "not": {
+          "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/KernelJson"
+      }
     },
     "KernelToolResult": {
       "type": "object",
@@ -3158,7 +3213,7 @@
           }
         },
         "details": {
-          "$ref": "#/definitions/JsonValue"
+          "$ref": "#/definitions/KernelJson"
         },
         "isError": {
           "type": "boolean"
@@ -3180,7 +3235,10 @@
               "const": "text"
             },
             "text": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3203,7 +3261,10 @@
               "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
             },
             "mimeType": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3214,6 +3275,29 @@
           "additionalProperties": false
         }
       ]
+    },
+    "KernelJson": {
+      "not": {
+        "type": "string",
+        "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+      },
+      "items": {
+        "$ref": "#/definitions/KernelJson"
+      },
+      "propertyNames": {
+        "type": "string",
+        "not": {
+          "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/KernelJson"
+      },
+      "x-rust-type": {
+        "crate": "serde_json",
+        "version": "1",
+        "path": "serde_json::Value"
+      }
     },
     "SessionHeader": {
       "type": "object",
@@ -3228,12 +3312,17 @@
         },
         "version": {
           "type": "integer",
-          "const": 1
+          "enum": [
+            2
+          ]
         },
         "id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "timestamp": {
           "type": "string",
@@ -3241,10 +3330,16 @@
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
         },
         "workspace": {
-          "type": "string"
+          "type": "string",
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "parentSession": {
-          "type": "string"
+          "type": "string",
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
@@ -3265,14 +3360,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3285,13 +3386,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3328,14 +3427,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3348,13 +3453,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3363,12 +3466,18 @@
             "callId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "name": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "content": {
               "type": "array",
@@ -3398,14 +3507,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3418,13 +3533,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3449,14 +3562,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3469,13 +3588,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3484,7 +3601,10 @@
             "level": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3502,14 +3622,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3522,13 +3648,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3537,19 +3661,16 @@
             "category": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "model": {
               "$ref": "#/definitions/KernelModel"
             },
             "usage": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "$ref": "#/definitions/KernelRecord"
             }
           },
           "required": [
@@ -3569,14 +3690,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3589,25 +3716,29 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
               "const": "compaction"
             },
             "summary": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "firstKeptEntryId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "tokensBefore": {
               "type": "integer",
@@ -3632,14 +3763,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3652,13 +3789,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3667,10 +3802,16 @@
             "fromId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "summary": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3689,14 +3830,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3709,13 +3856,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3724,7 +3869,10 @@
             "targetId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "replacement": {
               "anyOf": [
@@ -3756,14 +3904,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3776,13 +3930,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3791,10 +3943,16 @@
             "targetId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "label": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3812,14 +3970,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3832,20 +3996,21 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
               "const": "sessionInfo"
             },
             "name": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -3862,14 +4027,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3882,13 +4053,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3897,7 +4066,10 @@
             "name": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "data": {
               "allOf": [
@@ -3922,14 +4094,20 @@
             "id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "parentId": {
               "anyOf": [
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 1024
+                  "maxLength": 1024,
+                  "not": {
+                    "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+                  }
                 },
                 {
                   "type": "null"
@@ -3942,13 +4120,11 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             },
             "metadata": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KernelRecord"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -3957,7 +4133,10 @@
             "name": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "content": {
               "type": "array",
@@ -4002,7 +4181,10 @@
               "const": "thinking"
             },
             "text": {
-              "type": "string"
+              "type": "string",
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             }
           },
           "required": [
@@ -4021,21 +4203,21 @@
             "callId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "name": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1024
+              "maxLength": 1024,
+              "not": {
+                "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+              }
             },
             "args": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "$ref": "#/definitions/JsonValue"
-              }
+              "$ref": "#/definitions/KernelRecord"
             }
           },
           "required": [
@@ -4052,7 +4234,7 @@
       "type": "object",
       "properties": {
         "value": {
-          "$ref": "#/definitions/JsonValue"
+          "$ref": "#/definitions/KernelJson"
         }
       },
       "required": [
@@ -4222,7 +4404,10 @@
         "workspace": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "storage": {
           "type": "string",
@@ -4234,7 +4419,10 @@
         "parentSession": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
@@ -4249,17 +4437,26 @@
         "workspace": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "file": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "leafId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
@@ -4274,12 +4471,18 @@
         "id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "file": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
@@ -4293,13 +4496,19 @@
         "runId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "model": {
           "$ref": "#/definitions/KernelModel"
         },
         "systemPrompt": {
-          "type": "string"
+          "type": "string",
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "content": {
           "type": "array",
@@ -4345,19 +4554,19 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "description": {
-          "type": "string"
+          "type": "string",
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "parameters": {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {
-            "$ref": "#/definitions/JsonValue"
-          }
+          "$ref": "#/definitions/KernelRecord"
         }
       },
       "required": [
@@ -4373,12 +4582,18 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "runId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
@@ -4393,13 +4608,19 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         },
         "model": {
           "$ref": "#/definitions/KernelModel"
         },
         "instructions": {
-          "type": "string"
+          "type": "string",
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
@@ -4414,7 +4635,10 @@
         "entryId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?:^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]"
+          }
         }
       },
       "required": [
