@@ -59,8 +59,57 @@ fn main() -> std::io::Result<()> {
     process::exit(child.wait()?.code().unwrap_or(1))
 }
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("coda-job 只支援 Windows");
-    std::process::exit(1);
+#[cfg(unix)]
+fn main() -> std::io::Result<()> {
+    use std::{
+        env, fs, io, os::unix::process::ExitStatusExt, path::PathBuf, process, thread,
+        time::Duration,
+    };
+    let mut args = env::args_os().skip(1);
+    let (Some(flag), Some(command), None) = (args.next(), args.next(), args.next()) else {
+        return Err(io::Error::other("Expected -c and a shell command"));
+    };
+    let pid = process::id();
+    if flag != "-c" || unsafe { libc::getpgrp() } != pid as i32 {
+        return Err(io::Error::other("Shell must own its pi process group"));
+    }
+    let parent = unsafe { libc::getppid() };
+    let gate = PathBuf::from(
+        env::var_os("CODA_TAURI_SHELL_GROUPS")
+            .ok_or_else(|| io::Error::other("Missing shell scope"))?,
+    );
+    let bash =
+        env::var_os("CODA_JOB_BASH").ok_or_else(|| io::Error::other("Missing shell path"))?;
+    // 建立項目本身就是登記；與宿主封存整個目錄的 rename 互斥。登記失敗絕不啟動實際命令。
+    let marker = gate.join(pid.to_string());
+    match fs::create_dir(&marker) {
+        Ok(()) => (),
+        // 同代中 PID 重用時，先前的記錄同樣涵蓋這個群。記錄由父宿主清理。
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && marker.is_dir() => (),
+        Err(e) => return Err(e),
+    }
+    let mut child = process::Command::new(bash)
+        .arg("-c")
+        .arg(command)
+        .env_remove("CODA_TAURI_SHELL_GROUPS")
+        .env_remove("CODA_SHELL_JOB")
+        .env_remove("CODA_JOB_BASH")
+        .spawn()?;
+    loop {
+        if unsafe { libc::getppid() } != parent || !gate.is_dir() {
+            // 只終止自己擔任群組長的這一群，不以檔案聲稱的 PID 殺任何程序。
+            unsafe {
+                libc::kill(0, libc::SIGKILL);
+            }
+            return Err(io::Error::last_os_error());
+        }
+        if let Some(status) = child.try_wait()? {
+            process::exit(
+                status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)),
+            );
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
 }

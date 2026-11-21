@@ -8,6 +8,8 @@ import type { DesktopRuntime } from "@coda/contracts/desktop";
 import type { BrowserWindow, Updater } from "electrobun/main";
 import { resolveInstalledChannelRootForPlatform, type LocalUpdateInfo } from "../../../../../.hutch/devkit/api/sdks/main/core/Updater";
 import createMacArchiveVerifier from "../update/macArchive";
+import { linuxInstallerUrl } from "../update/linuxInstaller";
+export { linuxInstallerUrl };
 
 const execFileAsync = promisify(execFile);
 const isFlatpak = process.env.FLATPAK_ID === "app.codabot.Coda";
@@ -19,13 +21,6 @@ const defaultLinuxUpdateInfo: LocalUpdateInfo = {
   baseUrl: "",
   name: "CodaBot",
 };
-
-// 官网当前只提供 Linux x64 安装包；其他架构转到发行页自行选择匹配包，不能误下 x64。
-export const linuxInstallerUrl = process.arch === "x64"
-  ? `https://codabot.app/download/linuxX64${isFlatpak || process.env.CODA_LINUX_PACKAGE_FORMAT === "flatpak"
-    ? "?format=flatpak"
-    : process.env.CODA_LINUX_PACKAGE_FORMAT === "rpm" ? "?format=rpm" : ""}`
-  : "https://github.com/ZASENJC/codabot/releases";
 
 export async function restoreLinuxInstallRegistration(launcherPath: string, iconPath: string) {
   if (isFlatpak) return;
