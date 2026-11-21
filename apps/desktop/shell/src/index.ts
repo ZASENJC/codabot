@@ -13,6 +13,7 @@ import createAppTray from "./appTray";
 import { parseProtocolUrl } from "./protocol";
 import saveFile, { selectSaveFile } from "./saveFile";
 import createMacArchiveVerifier from "./update/macArchive";
+import createBridge from "./update/bridge";
 import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import prepareWebviewRuntime from "./webviewRuntime";
 import createAudioTranscription from "./audioTranscription";
@@ -21,6 +22,7 @@ import {
   configureMainWindow,
   configureOverlayWindow,
   createLinuxUpdater,
+  linuxInstallerUrl,
   handleMainWindowHostMessage,
   resolveMainWindowFrame,
   resolveMainWindowTitleBarStyle,
@@ -346,7 +348,19 @@ async function start() {
       },
       openDevTools() { mainWindow.webview.openDevTools(); },
       // ACT: Windows 使用两阶段退出；macOS 与受管目录内的 Linux 使用内置更新器并校验待安装包，Linux 系统级安装改为手动下载安装包。
-      updater: process.platform === "win32" ? createWindowsUpdater(PATHS.RESOURCES_FOLDER, Utils as unknown as Parameters<typeof createWindowsUpdater>[1])
+      updater: process.env.codaBridgeUpdate === "1" ? await createBridge(PATHS.RESOURCES_FOLDER, Utils as unknown as Parameters<typeof createBridge>[1], async () => {
+        stopBotScheduler();
+        const results = await Promise.allSettled([connection.close(), closeBrowsers()]);
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+      }, async () => {
+        if (isClosing) return;
+        try {
+          await connection.resume();
+          if (!isClosing) startBotScheduler();
+        } catch (error) {
+          void Utils.showMessageBox({ type: "error", title: t`设备连接失败`, message: error instanceof Error ? error.message : String(error) });
+        }
+      }, linuxInstallerUrl) : process.platform === "win32" ? createWindowsUpdater(PATHS.RESOURCES_FOLDER, Utils as unknown as Parameters<typeof createWindowsUpdater>[1])
         : process.platform === "linux" ? createLinuxUpdater(Updater, versionInfo)
         : { ...Updater, verifyPrepared: createMacArchiveVerifier(Updater) },
     } satisfies DesktopRuntime;

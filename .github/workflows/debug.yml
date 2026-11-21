@@ -4,6 +4,11 @@ name: Debug build
 on:
   workflow_dispatch:
     inputs:
+      desktopRuntime:
+        description: 桌面外殼
+        type: choice
+        options: [electrobun, bridge, tauri]
+        default: electrobun
       target:
         description: 构建平台
         type: choice
@@ -25,6 +30,9 @@ on:
         default: false
   workflow_call:
     inputs:
+      desktopRuntime:
+        type: string
+        default: electrobun
       target:
         description: 平台名或英文逗号分隔的多个平台，all 为全部
         type: string
@@ -161,6 +169,7 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       appVersion: ${{ needs.prepare.outputs.version }}
+      CODA_DESKTOP_RUNTIME: ${{ inputs.desktopRuntime || 'electrobun' }}
       releaseMode: ${{ inputs.generatePatch && '--auto' || '--initial' }}
       macCodesign: ${{ matrix.target == 'macArm64' && secrets.MACOS_CERTIFICATE_BASE64 != '' && '1' || '0' }}
       windowsCodesign: ${{ matrix.target == 'windowsX64' && secrets.CODA_WINDOWS_SIGNING_PFX_BASE64 != '' && '1' || '0' }}
@@ -211,10 +220,10 @@ jobs:
       - name: 安装依赖
         run: bun install --frozen-lockfile
       - name: 准备 Electrobun SDK
-        if: matrix.target != 'androidArm64'
+        if: matrix.target != 'androidArm64' && env.CODA_DESKTOP_RUNTIME != 'tauri'
         run: bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
       - name: 准备 macOS ARM 安装器
-        if: matrix.target == 'macArm64'
+        if: matrix.target == 'macArm64' && env.CODA_DESKTOP_RUNTIME != 'tauri'
         run: bun apps/desktop/shell/scripts/prepareMacExtractor.ts
       - name: 准备 NSIS
         if: matrix.target == 'windowsX64'
@@ -378,8 +387,15 @@ jobs:
           '
           tar -xf "$inspectionDirectory/app.tar" -C "$inspectionDirectory"
           app="$inspectionDirectory/Coda Bot.app"
-          test -s "$app/Contents/Resources/app/bun/index.js"
-          test -x "$app/Contents/MacOS/bun"
+          if [[ "$CODA_DESKTOP_RUNTIME" == tauri ]]; then
+            launcher=coda-desktop
+            test -s "$app/Contents/Resources/app/sidecar.js"
+            test -x "$app/Contents/Resources/bin/bun"
+          else
+            launcher=launcher
+            test -s "$app/Contents/Resources/app/bun/index.js"
+            test -x "$app/Contents/MacOS/bun"
+          fi
           verifyMacArtifact "$app"
           mountDirectory="$inspectionDirectory/dmg"
           mkdir -p "$mountDirectory"
@@ -388,7 +404,7 @@ jobs:
             verifyMacArtifact "$dmg"
             hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mountDirectory"
             trap 'hdiutil detach "$mountDirectory"' EXIT
-            test -x "$mountDirectory/Coda Bot.app/Contents/MacOS/launcher"
+            test -x "$mountDirectory/Coda Bot.app/Contents/MacOS/$launcher"
             verifyMacArtifact "$mountDirectory/Coda Bot.app"
             hdiutil detach "$mountDirectory"
             trap - EXIT
