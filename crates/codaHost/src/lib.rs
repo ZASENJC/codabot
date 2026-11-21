@@ -1,14 +1,17 @@
 //! One instance per trusted invocation. Dropping the invocation drops its work.
 #![allow(non_snake_case, non_upper_case_globals)] // Coda 自有名稱統一使用小駝峰。
+pub mod control;
 mod fetch;
 pub mod socket;
 
 use coda_contracts::{HostCall, HostCapabilities, HostEvent, HostFailure, JsonValue};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 pub struct Invocation {
     origins: HashSet<String>,
+    extra: Arc<OnceLock<String>>,
     log: bool,
     events: bool,
 }
@@ -48,6 +51,7 @@ impl Invocation {
         }
         Self {
             origins,
+            extra: Arc::default(),
             log: declared.log == Some(true) && granted.log == Some(true),
             events: declared.events == Some(true) && granted.events == Some(true),
         }
@@ -58,7 +62,7 @@ impl Invocation {
         let value = match call {
             HostCall::Fetch {
                 version: 1, input, ..
-            } => fetch::read(input, &self.origins).await?,
+            } => fetch::read(input, &self.origins, self.extra.get()).await?,
             HostCall::Log {
                 version: 1, input, ..
             } if self.log => {
