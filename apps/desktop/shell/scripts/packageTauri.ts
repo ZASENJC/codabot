@@ -37,7 +37,7 @@ try {
   if (mac) {
     // 嵌在 Resources 的 Mach-O 不是 Tauri 的 sidecar 清單；須在 .app、DMG 簽章／公證前簽好。
     const timestamp = identity === "-" ? [] : ["--timestamp"];
-    const native = ["app/codaUpdate", "app/audioTranscriber", "app/systemAudioTap",
+    const native = ["app/codaUpdate", "app/shellJob", "app/audioTranscriber", "app/systemAudioTap",
       ...(await readdir(join(stage, "app"), { recursive: true })).filter(path => /\.(node|dylib)$/.test(path)).map(path => `app/${path}`),
     ];
     for (const name of native) {

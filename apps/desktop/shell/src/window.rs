@@ -1,7 +1,10 @@
 use crate::child::Backend;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -10,10 +13,26 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg(windows)]
+#[path = "winChrome.rs"]
+mod chrome;
+
 #[derive(Default)]
 pub struct Navigation {
     port: Mutex<u16>,
+    remote: AtomicBool,
     queue: Mutex<Vec<String>>,
+}
+impl Navigation {
+    pub fn clear_port(&self) {
+        *self.port.lock().unwrap() = 0;
+    }
+    pub fn port(&self) -> u16 {
+        *self.port.lock().unwrap()
+    }
+    pub fn remote(&self) -> bool {
+        self.remote.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Deserialize)]
@@ -29,6 +48,16 @@ pub enum Event {
         failed: bool,
     },
     Activate,
+    Update {
+        id: String,
+        op: crate::update::Op,
+        base: String,
+        sha: String,
+    },
+    ApplyResponse {
+        id: String,
+        ok: bool,
+    },
     Dispatch {
         action: String,
         detail: Value,
@@ -90,6 +119,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 "http://127.0.0.1:{port}/?desktop=1{}",
                 if remote { "&remote=1" } else { "" }
             );
+            state.remote.store(remote, Ordering::Release);
             *state.port.lock().unwrap() = port;
             println!("桌面服务：http://127.0.0.1:{port}");
             let url = tauri::Url::parse(&address).map_err(std::io::Error::other)?;
@@ -142,7 +172,9 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                     use tauri::window::{Effect, EffectsBuilder};
                     let install = crate::layout::Layout::load()?.install;
                     builder = builder
+                        .decorations(false)
                         .transparent(true)
+                        .initialization_script(include_str!("winChrome.js"))
                         .data_directory(install.join("WebView2"))
                         .effects(EffectsBuilder::new().effect(Effect::Mica).build());
                 }
@@ -169,6 +201,8 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                         let _ = window.hide();
                     }
                 });
+                #[cfg(windows)]
+                chrome::attach(&main)?;
             }
             for url in state.queue.lock().unwrap().drain(..) {
                 let _ = app
@@ -177,6 +211,13 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             }
         }
         Event::Ready { failed } => {
+            let updater = app.state::<crate::update::Updater>();
+            if (updater.has_transaction() || updater.is_recovering())
+                && let Ok(ok) = crate::page::startup(app, failed)
+            {
+                updater.recovered(app, ok);
+                updater.confirm(ok);
+            }
             if failed {
                 eprintln!("桌面頁面回報啟動失敗");
             } else {
@@ -184,6 +225,13 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             }
         }
         Event::Activate => activate(app),
+        Event::Update { id, op, base, sha } => {
+            crate::update::Updater::request(app, id, op, base, sha)
+        }
+        Event::ApplyResponse { id, ok } => {
+            let app = app.clone();
+            std::thread::spawn(move || crate::update::Updater::responded(&app, &id, ok));
+        }
         Event::Dispatch { action, detail } => {
             let event = match action.as_str() {
                 "login" => "coda:account-login",

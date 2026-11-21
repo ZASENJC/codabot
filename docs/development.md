@@ -161,7 +161,7 @@ bun run build:desktop
 
 需要验证安装包时再运行 `bun run package:desktop`。编译与打包通过不等于安装、启动和更新已验证；结果按实际情况报告。
 
-**Tauri P1 並行入口**：舊的 `dev:desktop`、`build:desktop` 和橋接路徑保持不變。新外殼的開發、打包與版本輸入見 [桌面外殼說明](../apps/desktop/shell/readme.md#p1-tauri-入口與預設橋接入口並存)。Tauri 工具鏈不經 Electrobun 的 extractor；兩者共用相同的更新公鑰、Origin 與工作台來源政策。未通過三平台啟動和舊端升級驗收前，不切換預設入口。
+**Tauri P1 並行入口**：`dev:desktop`、`build:desktop` 仍使用 Electrobun。內測直接安裝 Tauri，不發布 Electrobun 橋接版。新外殼的開發、打包、自身更新及已驗證範圍見 [桌面外殼說明](../apps/desktop/shell/readme.md#p1-tauri-入口)。Tauri 不依賴 Electrobun extractor；兩者共用更新公鑰、Origin 與工作台來源政策。未通過三平台驗收前，不切換預設入口。
 
 ### 常用命令
 
@@ -368,7 +368,7 @@ bun run typecheck
 
 **两条发布链路**
 
-最後的 Electrobun 橋接版才啟用 Rust 安裝助手。助手由安裝位置辨識平臺，核對來源、簽名、版本及原始 tar，再於同卷準備新版。套用只交換 `.app`（macOS）或受管安裝根下的 `app`（Windows、Linux）；不換 `data`、使用者目錄或 WebView 資料。Linux 系統套件只給原格式手動覆蓋。私有管線的 `ready` 僅表示準備就緒，並非換包授權：先回應 apply、停止本機服務，再送 `commit`，收到 `armed` 才真正退出；助手還要等待該進程退出。若停服後交接失敗，橋接版取消並在原進程恢復本機服務。只有新版首次可信主視窗的 `confirm ready` 成功後才清備份；新版早退或未確認時，先等待它真正退出，再換回並啟動舊版。Windows 使用同卷暫存備份，不提供斷電自動復原。
+Tauri 安裝後更新自己時，Rust 安裝助手由安裝位置辨識平臺，核對來源、簽名、版本及原始 tar，再於同卷準備新版。套用只交換 `.app`（macOS）或受管安裝根下的 `app`（Windows、Linux）；不換 `data`、使用者目錄或 WebView 資料。Linux 系統套件只給原格式手動覆蓋。私有管線的 `ready` 並非換包授權：先回應 apply、停妥本機服務，再送 `commit`，收到 `armed` 並核對同次批准才真正退出。若交接失敗，取消並在原進程恢復原服務；無法確認後代退出時不重啟第二份。只有新版首次可信主視窗的 `confirm ready` 成功後才清備份；新版早退或未確認時，先等待真正退出，再換回並啟動舊版。Windows 使用同卷暫存備份，不提供斷電自動復原。以下舊橋接預演介面保留供參考，不是內測安裝或驗收步驟。
 
 Tauri 候選版與最後 Electrobun 橋接版共用原有信任公鑰與平面目錄，但不共用可變清單：舊端固定讀 `stable-<平台>-<架構>-update.json`；橋接／Tauri 讀 `stable-<平台>-<架構>-tauri-update.json`、同前綴的簽名、完整包與補丁。Rust 下載器逐項驗 Ed25519 宣告與本機身分，核對未壓縮 tar 摘要、內部 version.json 及 sidecar。Tauri 完整包的壓縮、未壓縮大小均不得超過 1 GiB；差分只用同平台原始 tar，最多八跳，舊檔超過 384 MiB 或差分無法還原時改取同一已簽目標的完整包。一般來源的轉址不得跨 origin，唯一例外是建置時明列的 GitHub `releases/latest/download` 備源交給 `https://release-assets.githubusercontent.com`。工作台不走 GitHub，舊 Electrobun 的 TRDIFF10 不改。這些原語不代表舊安裝換裝或正式發行已驗收。
 

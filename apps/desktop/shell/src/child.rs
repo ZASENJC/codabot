@@ -1,28 +1,41 @@
-use crate::{layout::Layout, window};
+use crate::{group::Group, layout::Layout, window};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub struct Backend {
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<(Child, Group)>>,
     input: Mutex<Option<Arc<Mutex<ChildStdin>>>>,
+    active_pid: AtomicU32,
 }
 
 impl Backend {
+    pub fn pid(&self) -> u32 {
+        self.active_pid.load(Ordering::Acquire)
+    }
+
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
             input: Mutex::new(None),
+            active_pid: AtomicU32::new(0),
         }
     }
 
     pub fn start(&self, app: &AppHandle, layout: Layout) -> io::Result<()> {
+        let mut generation = self.child.lock().unwrap();
+        if generation.is_some() {
+            return Err(io::Error::other("先前的桌面服務尚未退出"));
+        }
         let mut command = Command::new(&layout.bun);
         command
             .arg(layout.assets.join("sidecar.js"))
@@ -38,20 +51,21 @@ impl Backend {
                 command.env(key, layout.install.join(".tauriDev").join(name));
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command.spawn()?;
+        let (mut child, group) = Group::spawn(&mut command)?;
+        let pid = child.id();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         // 弱參照只屬於這一代 Bun，不把晚到的回覆寫入下一代，也不阻止 stop 關閉 stdin。
         let reply = Arc::downgrade(&input);
         *self.input.lock().unwrap() = Some(input);
-        *self.child.lock().unwrap() = Some(child);
+        *generation = Some((child, group));
+        self.active_pid.store(pid, Ordering::Release);
+        drop(generation);
         let key = uuid::Uuid::new_v4().to_string();
-        self.send(json!({"type":"boot", "key":key, "pluginHost":1}))?;
+        if let Err(error) = self.send(json!({"type":"boot", "key":key, "pluginHost":1})) {
+            self.stop()?;
+            return Err(error);
+        }
         let handle = app.clone();
         thread::spawn(move || {
             // 子程序的 stdout 也可能收到套件輸出。只有帶啟動時經私管道交付的隨機前綴才是控制幀。
@@ -87,7 +101,11 @@ impl Backend {
             if let Err(error) = result {
                 eprintln!("桌面子程序連線失敗：{error}");
             }
-            handle.exit(1);
+            if handle.state::<Backend>().pid() == pid {
+                let updater = handle.state::<crate::update::Updater>();
+                updater.confirm(false);
+                updater.backend_failed(&handle);
+            }
         });
         Ok(())
     }
@@ -107,19 +125,51 @@ impl Backend {
         stdin.flush()
     }
 
-    pub fn stop(&self) {
+    // Ok(true) 才可授權換包；Ok(false) 是已清妥但未正常退出，只可重啟原服務。
+    // Err 保留該代，不能啟動第二份服務或讓等待 GUI 退出的助手回滾。
+    pub fn stop(&self) -> io::Result<bool> {
+        let mut generation = self.child.lock().unwrap();
+        let Some((child, group)) = generation.as_mut() else {
+            return Ok(false);
+        };
+        #[cfg(unix)]
+        group.seal()?;
+        self.active_pid.store(0, Ordering::Release);
         self.input.lock().unwrap().take(); // EOF 也處理父程序異常退出。
-        if let Some(mut child) = self.child.lock().unwrap().take() {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                match child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Err(_) => break,
-                    _ => thread::sleep(Duration::from_millis(40)),
-                }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(status) = child.try_wait()?
+                && !group.active()?
+            {
+                generation.take();
+                return Ok(status.success());
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
         }
+        group.terminate()?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            if child.try_wait()?.is_some() && !group.active()? {
+                generation.take();
+                return Ok(false);
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::other("未能確認受管程序已全部退出"));
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    pub fn resume_live(&self) -> bool {
+        #[cfg(unix)]
+        if self.pid() != 0
+            && let Some((child, group)) = self.child.lock().unwrap().as_mut()
+        {
+            return matches!(child.try_wait(), Ok(None)) && group.reopen().is_ok();
+        }
+        false
     }
 }

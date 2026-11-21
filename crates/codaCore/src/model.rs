@@ -281,7 +281,7 @@ impl io::Write for Bounded {
         Ok(())
     }
 }
-fn payload(model: &str, request: ModelRequest) -> Result<Vec<u8>, ModelError> {
+fn payload(model: &str, request: &ModelRequest) -> Result<Vec<u8>, ModelError> {
     if request.messages.is_empty()
         || request.messages.len() > 4000
         || request.tools.len() > 256
@@ -373,8 +373,32 @@ fn payload(model: &str, request: ModelRequest) -> Result<Vec<u8>, ModelError> {
     Ok(out.0)
 }
 
+fn prepare(
+    context: &TrustedModelContext,
+    model: &KernelModel,
+    request: &ModelRequest,
+) -> Result<Vec<u8>, ModelError> {
+    let route = &context.route;
+    if model.custom_provider_id.as_ref().map(|s| s.as_str()) != route.customId.as_deref()
+        || !context.models.contains(model.model_id.as_str())
+        || model.model_id.trim() != model.model_id.as_str()
+    {
+        return Err(ModelError::Denied);
+    }
+    payload(&model.model_id, request)
+}
+
 pub struct ModelGateway;
 impl ModelGateway {
+    /// Local route, grant and payload validation. Never opens a connection or reads a credential.
+    pub fn preflight(
+        context: &TrustedModelContext,
+        model: &KernelModel,
+        request: &ModelRequest,
+    ) -> Result<(), ModelError> {
+        prepare(context, model, request).map(|_| ())
+    }
+
     pub async fn send(
         context: &TrustedModelContext,
         model: &KernelModel,
@@ -385,13 +409,8 @@ impl ModelGateway {
         if cancel.is_cancelled() {
             return Err(ModelError::Cancelled);
         }
-        if model.custom_provider_id.as_ref().map(|s| s.as_str()) != route.customId.as_deref()
-            || !context.models.contains(model.model_id.as_str())
-            || model.model_id.trim() != model.model_id.as_str()
-        {
-            return Err(ModelError::Denied);
-        }
-        let bytes = payload(&model.model_id, request)?;
+        let bytes = prepare(context, model, &request)?;
+        drop(request);
         let open = async {
             let dest = if route.local {
                 origin::local(&route.endpoint)?
