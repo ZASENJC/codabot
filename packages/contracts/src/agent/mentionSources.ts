@@ -1,5 +1,5 @@
 import type { AgentMention } from "./types";
-import { getDocumentMimeType, getTextMimeType } from "../documentFormats";
+import { getDocumentMimeType, getTextMimeType } from "../documentFormats.ts";
 
 export type MentionNode = { id: string; name: string; outputCount: number; available: boolean; dataType?: string; thumbnail?: { url: string; mimeType: string } };
 export type MentionOutput = { id: string; name: string; dataType: string; preview: string; available: boolean; thumbnail?: { url: string; mimeType: string } };

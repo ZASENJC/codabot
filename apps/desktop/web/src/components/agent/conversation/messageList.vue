@@ -131,15 +131,15 @@
             </div>
             <div v-if="!item.streaming" class="messageActions">
               <template v-if="editingId === item.id">
-                <el-button text size="small" :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" />取消</el-button>
+                <actionButton :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" aria-hidden="true" />取消</actionButton>
                 <span class="editingHint">正在下方编辑</span>
               </template>
               <template v-else>
-                <el-button v-if="copyText(item)" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" /></el-button>
+                <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
                 <template v-if="item.role === 'user' && !item.relay && !item.directTo">
-                  <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
+                  <actionButton iconOnly :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
                 </template>
-                <el-button v-if="!item.report && !isNoticeMessage(item)" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
+                <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
               </template>
             </div>
             <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
@@ -180,6 +180,7 @@ import { isBrowserTool } from "@coda/tool-browser/client";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { isMobile } from "@/lib/platform";
 import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
@@ -1012,18 +1013,6 @@ const welcomeSuggestions = [
         align-items: center;
         gap: 4px;
         margin-top: 4px;
-
-        .el-button {
-          margin: 0;
-          .tabler-icon { flex-shrink: 0; }
-        }
-
-        .messageAction {
-          width: 24px;
-          height: 24px;
-          padding: 0;
-          color: var(--uiTextSecondary);
-        }
       }
 
       .browserPreview { margin-top: 6px; }
