@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { wireJsonSchema } from "./wire";
-import { kernelContentSchema, kernelModelSchema } from "./kernelEvent";
+import { wireJsonSchema } from "./wire.ts";
+import { kernelContentSchema, kernelModelSchema } from "./kernelEvent.ts";
 
 const obj = z.strictObject;
 const id = z.string().min(1).max(1024);
