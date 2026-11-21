@@ -1,8 +1,8 @@
 // 插件清单的公共规则：四类插件（工具、节点、文件扩展、团队）共用。
 // 只做结构与取值校验，不读文件、不执行插件代码；浏览器与服务端都可以直接引用。
 import { z } from "zod";
-import { wireJsonSchema } from "./wire";
-import { hostCapabilitiesSchema } from "./hostApi";
+import { wireJsonSchema } from "./wire.ts";
+import { hostCapabilitiesSchema } from "./hostApi.ts";
 
 export type PluginType = "tool" | "node" | "ext" | "team";
 export type PluginEnvironment = "desktop" | "web";
