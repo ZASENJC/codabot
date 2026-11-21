@@ -94,6 +94,8 @@
 
 ## 跨平台与桌面发布（详见 `docs/development.md`）
 
+- **外壳迁移阶段**：默认构建、旧用户桥接与对应的 `src/platform/*.ts`、`electrobun.config.ts` 保留到旧端升级实测通过。Tauri 2 外壳位于 `apps/desktop/shell`（`tauri.conf.json`、Rust 主程序），P1 通过受监管的 Bun 子进程调用同一 `@coda/server/app`；不对 WebView 授予原始系统命令、更新安装或任意路径访问。应用名、bundle ID、安装位置、数据、工作台及更新验签不变。
+
 - **单仓单主线**：Windows、macOS、Linux、Android 共用 `dev` 一条主线，不建长期平台分支或平台专属仓库；平台改动用几天内合回的短期功能分支。依赖不兼容时换跨平台依赖、用 `optionalDependencies` + `os` 字段按平台安装，或打补丁（`patchedDependencies`），不为单个平台维护另一份锁文件。
 - **差异收口**：桌面外壳的平台差异按 `apps/desktop/shell/src/platform/<win32|darwin|linux>.ts` 组织，入口按 `process.platform` 选一次，业务只调用平台接口。Server 与 packages 只在系统交互处判断平台，并收在所属模块的单个函数里（能共用的放 `@coda/file` 或 `@coda/server-kit`）；前端只经 `@/lib/platform` 判断。已有散落分支改到该模块时顺带迁移。
 - **默认跨平台写法**：路径一律用 `node:path` 拼接与比较，不手拼分隔符，不假设大小写敏感；子进程用参数数组，不拼 shell 字符串；新依赖须能在 Windows x64、macOS arm64、Linux x64 上安装。

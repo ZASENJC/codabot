@@ -4,6 +4,14 @@
 
 ## 目录结构
 
+### P1 Tauri 入口（與預設橋接入口並存）
+
+`src/main.rs` 建立 Tauri 2 宿主；`src/layout.rs` 從執行檔推算資源與安裝根，`src/child.rs` 啟動包內的 Bun（不找 PATH），`src/sidecar.ts` 使用同一個 `@coda/server/app` 和 `connection.ts`。頁面只連動態 loopback 業務端口，父子透過繼承的管道交接導航、ready 與協議；不向本機網路開設額外指令介面。`src/window.rs` 負責主視窗、托盤、關窗隱藏及深鏈轉送。
+
+- 開發：按下方設定 Origin，`bun run --cwd apps/desktop/shell stage:tauri`，再從倉庫根執行 `cargo run --locked -p coda-desktop`。要測未發布的工作台版本，可在 stage 時傳 `CODA_WEB_WORKBENCH=bundled`。debug 預設將資料與 Coda 工作區分開放在此工作樹的 `.tauriDev/{data,bots}`，不與已安裝的程式共寫，`cargo clean` 或重新打包也不會清除。可用絕對路徑 `CODA_DATA_DIR` 和 `CODA_BOT_HOME` 分別覆寫。
+- 發布樹介面：`bun run --cwd apps/desktop/shell package:tauri`。呼叫方提供 `appVersion`、每次唯一的英數 `CODA_DESKTOP_BUILD_HASH`（最長 64 字元），以及 `CODA_DESKTOP_UPDATE_HELPER`（stage 以外、同平台的 `codaUpdate[.exe]` 絕對路徑）。助手隨包置於 `Resources/app/`，與 Bun 一起在封包前簽名；開發用 `stage:tauri` 可不帶助手。工作台固定使用已安裝的簽名包。產物在 `build/desktop/tauri/<macArm64|windowsX64|linuxX64>/`，Mac 為 `Coda Bot.app` 與 `macos-arm64-CodaBot.dmg`，其他平台是 `CodaBot/`。版本檔在 bundle 的 `Resources/version.json`。
+- 本入口分批接入。橋接更新、原生對話框、剪貼簿、浮窗、音訊、平台視覺與老用戶資料尚須分別驗收；不可據此切換正式發行。
+
 `src/` 下的一级目录与文件：
 
 | 路径 | 职责 |

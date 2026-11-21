@@ -1,0 +1,17 @@
+{
+  "productName": "Coda Bot",
+  "mainBinaryName": "coda-desktop",
+  "version": "../../../package.json",
+  "identifier": "local.coda.desktop",
+  "app": {
+    "windows": [],
+    "macOSPrivateApi": true,
+    "security": { "capabilities": [] }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["assets/iconWhiteSquare.png", "assets/icon.ico", "../../../brand/logo/macos/icon.icns"],
+    "macOS": { "minimumSystemVersion": "13.0", "infoPlist": "assets/macos.plist", "entitlements": "assets/entitlements.plist" }
+  },
+  "plugins": { "deep-link": { "desktop": { "schemes": ["coda"] } } }
+}
