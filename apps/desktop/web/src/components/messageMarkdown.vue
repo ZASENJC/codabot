@@ -39,6 +39,7 @@ import { useAgentScope } from "@/components/agent/scope";
 import { fileDataset, openDialogFile, parseMarkdownLink, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import { markdownLocale } from "@/lib/i18n";
 import { isMediaFile } from "@/lib/workspaceFiles";
+import { createMarkdownBlocks } from "./markdownBlocks";
 
 const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage } = defineProps<{
   content: string;
@@ -78,7 +79,8 @@ const markdownControls: ControlsConfig = {
     }),
   },
 };
-const blocks = computed(() => parseMarkdownIntoBlocks(content));
+const splitContent = createMarkdownBlocks();
+const blocks = computed(() => splitContent(content, streaming));
 const definitionParser = new MarkdownAstParser({ mode: "static" });
 function collectDefinitions(nodes: ParsedNode[], target: Map<string, DefinitionNode>) {
   for (const node of nodes) {
@@ -88,12 +90,21 @@ function collectDefinitions(nodes: ParsedNode[], target: Map<string, DefinitionN
 }
 const isDefinition = (block: string) => /^ {0,3}\[(?!\^)[^\]\n]+\]:/.test(block)
   && definitionParser.markdownToAst(block).children.every(node => node.type === "definition");
-const definitionState = computed(() => {
+// 引用定義可跨行，但不能跨空行。保留完整前文給 AST 判斷巢狀作用域；最後一項定義後新增正文時，沿用同一份定義表。
+const definitionSource = computed(() => {
+  const last = content.lastIndexOf("]:");
+  if (last < 0) return "";
+  const boundary = content.indexOf("\n\n", last + 2);
+  return boundary < 0 ? content : content.slice(0, boundary + 2);
+});
+const parsedDefinitions = computed(() => {
   const map = new Map<string, DefinitionNode>();
-  if (!content.includes("]:")) return { map, header: "", signature: "" };
-  collectDefinitions(definitionParser.markdownToAst(content).children, map);
-  if (!map.size) return { map, header: "", signature: "" };
-  if (streaming && !/\n\s*$/.test(content)) {
+  if (definitionSource.value) collectDefinitions(definitionParser.markdownToAst(definitionSource.value).children, map);
+  return map;
+});
+const definitionState = computed(() => {
+  const map = new Map(parsedDefinitions.value);
+  if (map.size && streaming && definitionSource.value === content && !/\n\s*$/.test(content)) {
     const tailBlock = blocks.value.at(-1) ?? "";
     if (tailBlock.includes("]:")) {
       const tailDefinitions = new Map<string, DefinitionNode>();
@@ -114,6 +125,7 @@ const definitionState = computed(() => {
   return { map, header: lines.join("\n\n"), signature: sigParts.join("|") };
 });
 const definitions = computed(() => definitionState.value.header);
+// 帶定義的組保留完整 Markdown 語法上下文（包括區塊公式）；不能用外層分塊器代替 AST。
 const splitMarkdownBlocks = (value: string) => definitions.value ? [value] : parseMarkdownIntoBlocks(value);
 
 function renderLinkChildren(link: LinkNodeRendererProps) {
