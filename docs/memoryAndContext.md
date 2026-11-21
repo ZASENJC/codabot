@@ -17,6 +17,7 @@
 | 2 模型摘要 | 沿用 pi 的压缩：较早的历史总结成一条摘要，保留最近一段原文 | 每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送；保留的原文 `min(2 万, 阈值 / 4)` token。最近两次压缩都省不到 10% 时停止主动压缩，交给 pi 在接近窗口上限时处理 | 是 |
 
 - 不能靠调大 pi 的 `reserveTokens` 来提前压缩：它同时决定摘要最多写多长（`0.8 × reserveTokens`），所以触发时机由宿主自己判断，调用 `session.compact()`。
+- 提前壓縮與會話用量顯示共用宿主的 `calculateContextTokens`：優先使用上游非零的 `totalTokens`，為零或缺省時加總 input、output、cacheRead、cacheWrite。不改計費與缺少實際用量時的估算。
 - 裁剪边界只在省得够多时推进，大多数请求的前缀不变，缓存照常命中；第 1 层负责工具多的会话瘦身，第 2 层很少触发。
 - 实现：`apps/desktop/server/src/agent/runtime/context.ts`，在 `run()` 里接入，Coda、Work 与子 Agent 共用。
 

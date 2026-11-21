@@ -30,12 +30,16 @@ export default {
         "process.env.codaUpdateUrl": JSON.stringify(updateUrl),
         "process.env.codaUpdateGithubUrl": JSON.stringify(process.env.CODA_DESKTOP_UPDATE_GITHUB_URL ?? ""),
         "process.env.codaUpdatePublicKeys": JSON.stringify(updatePublicKeys),
+        "process.env.codaBridgeUpdate": JSON.stringify(process.env.CODA_DESKTOP_RUNTIME === "bridge" ? "1" : ""),
         // 桌面客户端不随包带工作台，按需从更新源下载签名包（apps/desktop/server/src/utils/workbench）；
         // 只有 shell 的 dev 模式（CODA_WEB_WORKBENCH=bundled）照旧打包，未发布的开发版本也能用 Work。
         "process.env.codaWorkbenchSource": JSON.stringify(process.env.CODA_WEB_WORKBENCH === "bundled" ? "bundled" : "installed"),
       },
     },
     copy: {
+      ...(process.env.CODA_DESKTOP_RUNTIME === "bridge" ? {
+        [`build/desktop/native/codaUpdate${process.platform === "win32" ? ".exe" : ""}`]: process.platform === "win32" ? "codaUpdate.exe" : "codaUpdate",
+      } : {}),
       ...(process.platform === "darwin" ? {
         "build/desktop/native/audioTranscriber": "audioTranscriber",
         "build/desktop/native/systemAudioTap": "systemAudioTap",

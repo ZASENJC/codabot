@@ -1,4 +1,3 @@
-import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import type { McpOptions } from "@coda/mcp";
 import { readFile } from "@coda/file";
 import { file } from "@coda/file/bun";
@@ -7,7 +6,7 @@ import * as skillFile from "@/utils/skills/files";
 
 export const skillResources: NonNullable<McpOptions["resources"]> = {
   async list(signal) {
-    const { skills } = loadSkillsFromDir({ dir: skillFile.directory(), source: "user" });
+    const skills = await skillFile.loadSkillsFromDir(skillFile.directory());
     const resources = [];
     for (const skill of skills) {
       signal.throwIfAborted();

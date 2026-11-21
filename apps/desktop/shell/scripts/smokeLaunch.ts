@@ -55,7 +55,8 @@ async function extract(releaseDir: string) {
 
 function layout() {
   if (process.platform === "darwin") {
-    return { launcher: join(appRoot, "Contents/MacOS/launcher"), resources: join(appRoot, "Contents/Resources") };
+    const resources = join(appRoot, "Contents/Resources");
+    return { launcher: join(appRoot, "Contents/MacOS", existsSync(join(resources, "app/sidecar.js")) ? "coda-desktop" : "launcher"), resources };
   }
   const exe = process.platform === "win32" ? "launcher.exe" : "launcher";
   return { launcher: join(appRoot, "bin", exe), resources: join(appRoot, "Resources") };

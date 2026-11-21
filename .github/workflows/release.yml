@@ -14,6 +14,11 @@ on:
         description: 发布平台，all 或英文逗号分隔的 windowsX64、macArm64、linuxX64、androidArm64；各平台更新互不影响
         type: string
         default: all
+      desktopRuntime:
+        description: 桌面外殼。橋接與 Tauri 尚未開放上傳，只產生本機預演
+        type: choice
+        options: [electrobun, bridge, tauri]
+        default: electrobun
       ref:
         description: 留空使用当前选择的版本；签名构建要求与所选工作流版本为同一提交
         type: string
@@ -38,6 +43,7 @@ jobs:
       version: ${{ inputs.version || github.ref_name }}
       generatePatch: true
       androidRelease: true
+      desktopRuntime: ${{ inputs.desktopRuntime || 'electrobun' }}
     secrets:
       MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -72,6 +78,7 @@ jobs:
         # ACT: 发布脚本除签名上传外还会构建平台无关的工作台包（Vite），依赖照常安装，只跳过依赖安装脚本。
         run: bun install --frozen-lockfile --ignore-scripts
       - name: 安装 rclone
+        if: (inputs.desktopRuntime || 'electrobun') == 'electrobun'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends rclone
@@ -81,6 +88,7 @@ jobs:
           pattern: coda-${{ needs.build.outputs.version }}-*
           path: artifacts
       - name: 签名、上传并发布
+        if: (inputs.desktopRuntime || 'electrobun') == 'electrobun'
         env:
           GH_TOKEN: ${{ github.token }}
           CODA_UPDATE_SIGNING_KEY: ${{ secrets.CODA_UPDATE_SIGNING_KEY }}
@@ -97,3 +105,11 @@ jobs:
           bun apps/desktop/shell/scripts/publishRelease.ts
           "${{ needs.build.outputs.version }}" "${{ needs.build.outputs.targets }}"
           --source ci --artifacts artifacts --commit "${{ needs.build.outputs.commit }}"
+      - name: 隔離預演（無發布憑據）
+        if: inputs.desktopRuntime == 'bridge' || inputs.desktopRuntime == 'tauri'
+        env:
+          CODA_DESKTOP_RUNTIME: ${{ inputs.desktopRuntime }}
+        run: >-
+          bun apps/desktop/shell/scripts/publishRelease.ts
+          "${{ needs.build.outputs.version }}" "${{ needs.build.outputs.targets }}"
+          --source ci --artifacts artifacts --dryRun "$RUNNER_TEMP/codaPreview"
