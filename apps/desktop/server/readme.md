@@ -21,6 +21,8 @@
 
 其他目录：`scripts/` 包含 `build.ts`（服务端构建）、`buildStandalone.ts`（连同插件、前端与 MCP 的独立完整构建）与 `copyDocumentPackages.ts`（复制文档解析运行时依赖）。
 
+圖片縮放供附件、Coda 頭像與 QQ 群圖共用。`copyImageRuntime.ts` 將 `imageWorker.cjs` 放在打包的服務入口旁，並複製 Photon 原包與 WASM；不能只攜帶主 JS 或依賴啟動目錄尋找 worker。舊附件的原圖、雜湊、快取格式與座標說明不變。
+
 ## 模块边界
 
 - `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中 Agent 的資源載入器仍由 pi 管理。

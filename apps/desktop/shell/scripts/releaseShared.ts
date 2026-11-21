@@ -6,6 +6,26 @@ import { file } from "@coda/file/bun";
 import { resolve } from "node:path";
 
 export const projectDir = resolve(import.meta.dirname, "../../../..");
+// Bun shell 合併父環境；不能靠「從 env 物件刪除」來阻止私鑰傳給編譯器、smoke 或被啟動的應用。
+export function buildEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of ["CODA_UPDATE_SIGNING_KEY", "CODA_UPDATE_SIGNING_KEY_FILE", "CODA_UPDATE_S3_ACCESS_KEY_ID",
+    "CODA_UPDATE_S3_SECRET_ACCESS_KEY", "CODA_UPDATE_GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN", "DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"]) env[name] = "";
+  return env;
+}
+export function desktopRuntime() {
+  const value = process.env.CODA_DESKTOP_RUNTIME ?? "electrobun";
+  if (value !== "electrobun" && value !== "bridge" && value !== "tauri") throw new Error("CODA_DESKTOP_RUNTIME 只接受 electrobun、bridge 或 tauri");
+  return value;
+}
+export const releaseManifest = (legacy: string) => desktopRuntime() === "tauri" ? legacy.replace(/-update\.json$/, "-tauri-update.json") : legacy;
+export function tauriStage() {
+  const target = process.platform === "darwin" && process.arch === "arm64" ? "macArm64"
+    : process.platform === "win32" && process.arch === "x64" ? "windowsX64" : process.platform === "linux" && process.arch === "x64" ? "linuxX64" : undefined;
+  if (!target) throw new Error("Tauri 只支援 macOS arm64、Windows x64 與 Linux x64 正式目標");
+  return resolve(projectDir, "build/desktop/tauri", target);
+}
 export const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
 
 export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"] as const;

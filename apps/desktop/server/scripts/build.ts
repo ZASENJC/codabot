@@ -1,12 +1,11 @@
 import { $ } from "bun";
-import { cp, mkdir, realpath, rm } from "@coda/file";
-import { dirname, resolve } from "node:path";
+import { cp, mkdir, rm } from "@coda/file";
+import { resolve } from "node:path";
 import config from "../../../../electrobun.config";
 import copyDocumentPackages from "./copyDocumentPackages";
+import copyImageRuntime from "./copyImageRuntime";
 
 const projectDir = resolve(import.meta.dirname, "../../../..");
-const agentDirectory = dirname(await realpath(Bun.resolveSync("@earendil-works/pi-coding-agent", resolve(projectDir, "apps/desktop/server"))));
-const photonDirectory = dirname(Bun.resolveSync("@silvia-odwyer/photon-node", agentDirectory));
 // ACT: 团队暂不打包，恢复时取消注释。
 // await $`${process.execPath} run build:teams`.cwd(projectDir);
 await $`${process.execPath} run build`.cwd(resolve(projectDir, "packages/mcp"));
@@ -22,9 +21,7 @@ await rm(resolve(projectDir, "build/server"), { recursive: true, force: true });
 await mkdir(resolve(projectDir, "build/server"), { recursive: true });
 await $`${process.execPath} build src/index.ts --target=bun --minify --external @silvia-odwyer/photon-node --external @firecrawl/anydoc --external @firecrawl/anydoc-wasm ${defineFlags} --outdir ../../../build/server`.cwd(resolve(projectDir, "apps/desktop/server"));
 await $`${process.execPath} build scripts/remotePair.ts --target=bun --minify --outdir ../../../build/server`.cwd(resolve(projectDir, "apps/desktop/server"));
-const photonOutput = resolve(projectDir, "build/server/node_modules/@silvia-odwyer/photon-node");
-await rm(photonOutput, { recursive: true, force: true });
-await cp(photonDirectory, photonOutput, { recursive: true });
+await copyImageRuntime(resolve(projectDir, "build/server"), resolve(projectDir, "build/server/node_modules/@silvia-odwyer/photon-node"));
 await copyDocumentPackages(resolve(projectDir, "build/server/node_modules"));
 const lyricsOutput = resolve(projectDir, "build/server/lyrics");
 await rm(lyricsOutput, { recursive: true, force: true });

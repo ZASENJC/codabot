@@ -1,7 +1,8 @@
 import { $ } from "bun";
 import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "@coda/file";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import copyDocumentPackages from "../../server/scripts/copyDocumentPackages";
+import copyImageRuntime from "../../server/scripts/copyImageRuntime";
 import prepareMacDmg from "./macDmg";
 
 const projectDir = resolve(import.meta.dir, "../../../..");
@@ -26,6 +27,13 @@ if (
   throw new Error("桌面构建需要 Windows x64、macOS arm64 或 Linux x64/arm64 环境。");
 }
 if (mode === "dev") process.env.CODA_DATA_DIR ??= resolve(projectDir, "data");
+if (process.env.CODA_DESKTOP_RUNTIME === "bridge") {
+  const helper = process.env.CODA_DESKTOP_UPDATE_HELPER;
+  if (!helper || !existsSync(helper)) throw new Error("橋接建置缺少原生更新助手");
+  const directory = resolve(projectDir, "build/desktop/native");
+  mkdirSync(directory, { recursive: true });
+  cpSync(helper, resolve(directory, isWin ? "codaUpdate.exe" : "codaUpdate"));
+}
 // 在 /Applications 下找一个带 macOS 26 SDK 的 Xcode，返回它的 Developer 目录；找不到返回 undefined。
 // audioTranscriber.swift 使用 macOS 26 SDK 的 SpeechTranscriber 等 API：deployment target 保持 13.0
 //（运行时经 @available 降级），但必须用含 macOS 26 SDK 的工具链编译；CI 的 macos-15 镜像默认选中
@@ -137,11 +145,7 @@ if (existsSync(resolve(projectDir, "packages/dshHarness/package.json"))) {
 process.env.CODA_WEB_WORKBENCH = mode === "dev" || (mode === "tauri" && process.env.CODA_WEB_WORKBENCH === "bundled") ? "bundled" : "installed";
 await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir);
 await $`${process.execPath} run --cwd packages/mcp build`.cwd(projectDir);
-const agentDirectory = dirname(realpathSync(Bun.resolveSync("@earendil-works/pi-coding-agent", resolve(projectDir, "apps/desktop/server"))));
-const photonDirectory = dirname(Bun.resolveSync("@silvia-odwyer/photon-node", agentDirectory));
-const photonOutput = resolve(projectDir, "build/desktop/photon");
-rmSync(photonOutput, { recursive: true, force: true });
-cpSync(photonDirectory, photonOutput, { recursive: true });
+await copyImageRuntime(resolve(projectDir, "build/desktop"), resolve(projectDir, "build/desktop/photon"));
 await copyDocumentPackages(resolve(projectDir, "build/desktop/node_modules"));
 if (mode === "tauri") {
   const { default: stage } = await import("./stage");

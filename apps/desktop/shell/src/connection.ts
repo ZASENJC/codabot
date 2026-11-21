@@ -43,10 +43,7 @@ export default async function createDesktopConnection(app: express.Express, dire
         void (async () => {
           await stopGateway();
           if (closed) return;
-          current = await start();
-          if (closed) { await stopGateway(); stopMobileLinkRuntime(app); await stopMcpRuntime(); return; }
-          switching = false;
-          onNavigate(current.port, current.connection.remote);
+          await startAndNavigate();
         })().catch(onError);
       },
     });
@@ -116,6 +113,13 @@ export default async function createDesktopConnection(app: express.Express, dire
     });
   }
 
+  async function startAndNavigate() {
+    current = await start();
+    if (closed) { await stopGateway(); stopMobileLinkRuntime(app); await stopMcpRuntime(); return; }
+    switching = false;
+    onNavigate(current.port, current.connection.remote);
+  }
+
   current = await start();
   return {
     get port() { return current.port; },
@@ -123,7 +127,13 @@ export default async function createDesktopConnection(app: express.Express, dire
     async close() {
       closed = true;
       stopMobileLinkRuntime(app);
-      await Promise.all([stopGateway(), stopMcpRuntime(), closeModules()]);
+      const results = await Promise.allSettled([stopGateway(), stopMcpRuntime(), closeModules()]);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+    },
+    async resume() {
+      if (!closed) return;
+      closed = false;
+      await startAndNavigate();
     },
   };
 }

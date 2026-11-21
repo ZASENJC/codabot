@@ -1,13 +1,14 @@
 import { $ } from "bun";
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from "@coda/file";
 import { join, resolve } from "node:path";
-import { signWindowsFiles } from "./windowsSigning";
+import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
 import { versionPattern } from "./releaseShared";
 
 const shell = resolve(import.meta.dir, "..");
 const repo = resolve(shell, "../../..");
 const version = process.env.appVersion;
 const hash = process.env.CODA_DESKTOP_BUILD_HASH;
+if (!process.env.CODA_DESKTOP_UPDATE_HELPER) throw new Error("package:tauri 須提供 I 編譯完成的 CODA_DESKTOP_UPDATE_HELPER");
 if (!version || !versionPattern.test(version) || !hash || !/^[a-zA-Z0-9]{1,64}$/.test(hash)) {
   throw new Error("package:tauri 須提供合法的 appVersion 和本次唯一的 CODA_DESKTOP_BUILD_HASH");
 }
@@ -34,12 +35,24 @@ await mkdir(resolve(output, ".."), { recursive: true });
 const work = await mkdtemp(`${output}.`);
 try {
   if (mac) {
+    // 嵌在 Resources 的 Mach-O 不是 Tauri 的 sidecar 清單；須在 .app、DMG 簽章／公證前簽好。
+    const timestamp = identity === "-" ? [] : ["--timestamp"];
+    const native = ["app/codaUpdate", "app/audioTranscriber", "app/systemAudioTap",
+      ...(await readdir(join(stage, "app"), { recursive: true })).filter(path => /\.(node|dylib)$/.test(path)).map(path => `app/${path}`),
+    ];
+    for (const name of native) {
+      await $`codesign --force --options runtime ${timestamp} --sign ${identity} ${join(stage, name)}`;
+    }
+    await $`codesign --force --options runtime ${timestamp} --preserve-metadata=entitlements --sign ${identity} ${join(stage, "bin/bun")}`;
     const settings = { version, bundle: { macOS: { signingIdentity: identity }, resources: {
       "../../../build/tauri/app/": "app/", "../../../build/tauri/bin/": "bin/", "../../../build/tauri/version.json": "version.json",
     } } };
     await $`${process.execPath} run tauri build --ci --bundles app,dmg --config ${JSON.stringify(settings)} -- --locked`.cwd(shell).env(env);
     const bundle = join(target, "release/bundle");
     await cp(join(bundle, "macos/Coda Bot.app"), join(work, "Coda Bot.app"), { recursive: true, verbatimSymlinks: true });
+    for (const name of [...native, "bin/bun"]) {
+      await $`codesign --verify --strict ${join(work, "Coda Bot.app/Contents/Resources", name)}`;
+    }
     await $`codesign --verify --deep --strict ${join(work, "Coda Bot.app")}`;
     const names = (await readdir(join(bundle, "dmg"))).filter(name => name.endsWith(`_${version}_aarch64.dmg`));
     if (names.length !== 1) throw new Error("未找到本次 Coda Bot DMG");
@@ -59,7 +72,11 @@ try {
         await cp(join(target, "release/coda-forward.exe"), join(resources, `app/${name}.exe`));
       }
       await cp(join(shell, "assets/icon.ico"), join(resources, "app.ico"));
-      signWindowsFiles([app]);
+      // Tauri 複製未修改 PE 的 Bun，不能沿用舊 Electrobun 對遞迴 bun.exe 的例外。
+      signWindowsFiles([app, join(app, "bin/bun.exe")]);
+      if (windowsSigningConfigured()) {
+        for (const name of ["bin/launcher.exe", "bin/bun.exe", "Resources/app/codaUpdate.exe"]) assertWindowsSigned(join(app, name));
+      }
     }
   }
   await rm(output, { recursive: true, force: true });
