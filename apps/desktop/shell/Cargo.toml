@@ -1,0 +1,35 @@
+[package]
+name = "coda-desktop"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+default-run = "coda-desktop"
+
+[[bin]]
+name = "coda-forward"
+path = "src/launcher.rs"
+required-features = ["forwarder"]
+
+[[bin]]
+name = "coda-job"
+path = "src/job.rs"
+required-features = ["forwarder"]
+
+[features]
+forwarder = []
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-opener = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
