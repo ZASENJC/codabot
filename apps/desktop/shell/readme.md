@@ -4,15 +4,19 @@
 
 ## 目录结构
 
-### P1 Tauri 入口（與預設橋接入口並存）
+### P1 Tauri 入口
 
 `src/main.rs` 建立 Tauri 2 宿主；`src/layout.rs` 從執行檔推算資源與安裝根，`src/child.rs` 啟動包內的 Bun（不找 PATH），`src/sidecar.ts` 使用同一個 `@coda/server/app` 和 `connection.ts`。頁面只連動態 loopback 業務端口，父子透過繼承的管道交接導航、ready 與協議；不向本機網路開設額外指令介面。`src/window.rs` 負責主視窗、托盤、關窗隱藏及深鏈轉送。
 
 每個受管 Bun 有獨立的 `coda_host::control::Supervisor`。父端驗證該代私有前綴才處理 `type:"pluginHost"`，回覆只走原 stdin，世代結束即撤銷。Bun 僅在 boot 帶 `pluginHost:1` 時接上 `@coda/host/control`，不經頁面、HTTP 或更新助手。這是插件宿主的連線，不代表 webFetch、Coda 及 MCP 已完成產品驗收。
 
+Windows 的 Tauri 主窗不顯示系統標題列。頁內按鈕可最小化、最大化／還原及關窗隱藏；只允許當前 loopback 主頁操作自己的視窗，不開通用 invoke。拖帶交給 WebView2 的 `app-region`，邊緣縮放交給 Tauri，未提供滑過最大化鈕的 Win11 貼齊選單。沿用原頁面不透明的 Coda 背景及 36px 高拖帶、46px 寬按鈕，深／淺主題不依賴 Mica；保留藍色系統外框及陰影，不指定強調色。使用者在 Windows 测试机 的 Win11 互動桌面開啟 `wTheme572361fa`，口頭確認「頂欄已經正常了」，無截圖存檔；DWM 回報 `HRESULT=0`、`DWMWA_SYSTEMBACKDROP_TYPE=0`（AUTO），Mica 未確認。此批未逐項驗收所有視窗操作；macOS 舊版 40px 拖帶與系統偏好雙擊差異留待 Mac 批處理。隔離驗證先在新資料目錄的 `settings.json` 寫 `{"settings":{"setupGuideDone":true}}`，不改使用者設定。
+
 - 開發：按下方設定 Origin，`bun run --cwd apps/desktop/shell stage:tauri`，再從倉庫根執行 `cargo run --locked -p coda-desktop`。要測未發布的工作台版本，可在 stage 時傳 `CODA_WEB_WORKBENCH=bundled`。debug 預設將資料與 Coda 工作區分開放在此工作樹的 `.tauriDev/{data,bots}`，不與已安裝的程式共寫，`cargo clean` 或重新打包也不會清除。可用絕對路徑 `CODA_DATA_DIR` 和 `CODA_BOT_HOME` 分別覆寫。
 - 發布樹介面：`bun run --cwd apps/desktop/shell package:tauri`。呼叫方提供 `appVersion`、每次唯一的英數 `CODA_DESKTOP_BUILD_HASH`（最長 64 字元），以及 `CODA_DESKTOP_UPDATE_HELPER`（stage 以外、同平台的 `codaUpdate[.exe]` 絕對路徑）。助手隨包置於 `Resources/app/`，與 Bun 一起在封包前簽名；開發用 `stage:tauri` 可不帶助手。工作台固定使用已安裝的簽名包。產物在 `build/desktop/tauri/<macArm64|windowsX64|linuxX64>/`，Mac 為 `Coda Bot.app` 與 `macos-arm64-CodaBot.dmg`，其他平台是 `CodaBot/`。版本檔在 bundle 的 `Resources/version.json`。
-- 本入口分批接入。橋接更新、原生對話框、剪貼簿、浮窗、音訊、平台視覺與老用戶資料尚須分別驗收；不可據此切換正式發行。
+- 內測直接安裝 Tauri，不從 Electrobun 跨引擎換裝。已安裝 Tauri 的自身更新仍使用原有信任公鑰與獨立 `tauri-update` 清單。`src/{update,handoff,page}.rs` 只以當次可信主文件確認就緒及保存批准；原 apply 回應 flush、舊服務退出後才可提交。已有批准在同一頁再進入 Work 或開啟背景工作區也會失效。遠端離線錯誤頁不代表本地啟動失敗。
+- 每代 Bun 使用 Windows Job 或 Unix 私有程序群；只有 Tauri 在 Unix 讓受管 Chrome 留在同群。pi 的每次 Bash 仍有獨立程序群及現有取消／逾時。執行命令前，隨包 `shellJob` 在該代私有目錄登記；宿主封存目錄阻止新命令，只探測登記的群，不依檔內 PID 殺程序。背景後代未退出即取消交接，原 Bun 尚在則恢復接單；新版回滾必須等候，不能同時啟動舊版。所有可攔截退出也在 `ExitRequested` 等 Bun 與後代停妥才放行，失敗保留原代且可再試，`Exit` 只記錄未停妥狀態。舊 PGID 若由無關程序群重用，可能保守誤擋交接，不會據記錄終止該群。
+- macOS Tauri→Tauri 實機換裝未驗證（檢查到 v0.0.2-dev.18，未下載／套用）。原生對話框、剪貼簿、浮窗、音訊、平台視覺及既有資料仍須分別驗收，不切換預設發行。
 
 `src/` 下的一级目录与文件：
 

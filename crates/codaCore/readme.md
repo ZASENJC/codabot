@@ -54,12 +54,15 @@ macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service�
 - **保管：**上述兩類 route 各有自己的 OS 鑰匙串命名空間，與插件 `Vault` 不通用。受信 Rust 適配器在 blocking worker 呼叫 `route.bindCredential(secret)?`，只保存 opaque handle；`route.removeCredential(&handle)?` 撤銷。綁定及發送皆不回傳秘密，無明文 fallback。使用者設定為無 key 的本機供應商可用 `None`；不得以 keyring 錯誤當作無 key。宿主在當代身份與授權有效時建立 `route.context(handle.as_ref(), &grantedModelIds)?`，只將 `TrustedModelContext` 交給 E，不把 route 建構權映射成 IPC。撤銷、換帳號或換設備時，撤回 context、取消該代在途請求並移除舊 handle。
 
 ```rust
+ModelGateway::preflight(&context, &model, &request)?; // 第一次 CAS 前先預檢。
 let cancel = Cancellation::new(); // 每個 (sessionId, runId) 各一個；保留 clone 給 abort。
 let mut response = ModelGateway::send(&context, &model, request, cancel.clone()).await?;
 while let Some(chunk) = response.next().await? {
     // E 按 choice/index 合併 text、reasoning、tool 片段與 usage；這裡不派工。
 }
 ```
+
+`ModelGateway::preflight(&context, &model, &request) -> Result<(), ModelError>` 與 `send` 共用同一段 route、模型授權、payload 與 16 MiB 驗證，完全在本機執行，不開網路連線、不讀取憑證或鑰匙串。E 必須在第一次 CAS／memory leaf 前呼叫，讓 SVG 等不支援的 C3 輸入先回 `Invalid`；通過後仍以上述同一個 `request` 呼叫 `send`，後者會重做相同預檢，行為不變。
 
 `ModelRequest { messages, tools, maxOutputTokens, thinkingLevel }` 不接受 URL、標頭或任意 JSON 根。`Message::{System(String),User(Vec<KernelContent>),Assistant{text,calls},Tool{callId,text}}` 可送系統提示、文字／內嵌 PNG/JPEG/GIF/WebP、工具呼叫歷史與**已核准**的結果。`model.custom_provider_id` 與 context 必須精確相等，`model_id` 必須在核准清單；無同名回退。`send` 不自動重送。`cancel.cancel()` 同時中斷等待回應與無人在讀的串流；丟棄 response 也會關閉讀取，不代表遠端已取消產生或退費。
 
