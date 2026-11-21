@@ -1,5 +1,8 @@
 // 插件清单的公共规则：四类插件（工具、节点、文件扩展、团队）共用。
 // 只做结构与取值校验，不读文件、不执行插件代码；浏览器与服务端都可以直接引用。
+import { z } from "zod";
+import { wireJsonSchema } from "./wire";
+import { hostCapabilitiesSchema } from "./hostApi";
 
 export type PluginType = "tool" | "node" | "ext" | "team";
 export type PluginEnvironment = "desktop" | "web";
@@ -202,4 +205,35 @@ export function pluginHeader(type: Exclude<PluginType, "team">, metadata: object
 // 取出类型专属字段，交给各类型自己的 schema 校验。
 export function pluginSpecificFields(value: Record<string, unknown>) {
   return Object.fromEntries(Object.entries(value).filter(([key]) => !(pluginCommonKeys as readonly string[]).includes(key)));
+}
+
+// Opt-in contract only. Old installers must still reject v2 before importing any code.
+const httpsRepository = z.string().max(pluginLimits.url).regex(/^https:\/\/[^/@\s]+(?:\/[^\s]*)?$/).refine(value => {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && !url.username && !url.password;
+});
+export const pluginManifestV2Schema = z.strictObject({
+  schemaVersion: z.literal(2), apiVersion: z.literal(2), type: z.enum(["tool", "module"]),
+  name: z.string().max(pluginLimits.name).regex(pluginNamePattern),
+  displayName: z.string().trim().min(1).max(pluginLimits.displayName),
+  description: z.string().trim().min(1).max(pluginLimits.description),
+  version: z.string().max(pluginLimits.version).regex(semverPattern).refine(value => !!parseSemver(value)),
+  author: z.string().max(pluginLimits.author).optional(), repository: httpsRepository.optional(),
+  license: z.string().max(pluginLimits.license).optional(), readme: z.string().max(pluginLimits.readme).optional(),
+  backend: z.literal("esm"), capabilities: hostCapabilitiesSchema,
+  prompt: z.string().max(20000).optional(), components: z.array(z.string().max(96).regex(pluginNamePattern)).max(100).optional(),
+  configComponent: z.boolean().optional(), configRules: z.array(z.record(z.string(), wireJsonSchema)).max(100).optional(),
+}).meta({ id: "PluginManifestV2" });
+export type PluginManifestV2 = z.infer<typeof pluginManifestV2Schema>;
+
+/** For inventory and the future v2 loader. Never use a successful parse as permission to execute. */
+export function parseVersionedPluginManifest(value: Record<string, unknown>, type: PluginType | "module") {
+  if (value.schemaVersion === 2) {
+    const result = pluginManifestV2Schema.safeParse(value);
+    if (!result.success || result.data.type !== type) corrupt("v2 插件清单无效或类型不符");
+    return result.data;
+  }
+  if (type === "module") corrupt("独立模块需要 v2 插件清单");
+  return parsePluginManifest(value, type);
 }

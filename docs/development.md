@@ -368,6 +368,8 @@ bun run typecheck
 
 **两条发布链路**
 
+不上傳的發布預演：先用 `selfBuild.ts <版本> <平台> --skipPublish`（只建置）或使用已保留的快照，再執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取，`release/` 只有選定安裝包及 `SHA256SUMS`，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。 舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
+
 | 链路 | 构建位置 | 怎么触发 |
 | --- | --- | --- |
 | CI 链路 | 全部在 GitHub 托管运行器：Windows/Android `windows-2025`、macOS `macos-15`、Linux `ubuntu-24.04` | 推送 `v*` 标签，或 **Actions → Release Coda Bot → Run workflow** |
@@ -454,6 +456,8 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 各平台包含完整更新包 `.tar.zst`、更新清单 `*-update.json`、更新签名 `*-update.sig.json`，以及**主更新源上一版 → 当前版本**的 `<平台前缀>-<旧 hash>.patch`。首次发布找不到该平台清单（HTTP 404）时只生成安装包和完整更新包；其他网络错误、无效清单或缺失 patch 会中止构建。版本号必须高于更新源中的上一版。
 
 **更新源与签名**
+
+Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與 `verifyWorkbench`，使用與 Electrobun 相同的建置期公鑰（官方預設只存一份，在 `apps/desktop/shell/updateKeys.json`）。前者與本機平台、架構、渠道與版本比對，再由 `verifyTar` 驗未壓縮 tar；後者要求 `kind:"workbench"`、相同版本與宿主介面，兩檔均通過 `verifyFiles` 才能啟用。這是驗證原語，不會自行下載或啟動安裝器；現行正式客戶端仍走原有更新路徑。
 
 更新源是平铺的静态文件目录，客户端按 `<渠道>-<平台>-<架构>-update.json` 及其引用的文件名读取。为了能从任意源或镜像下载，只有签名声明 `*-update.sig.json` 决定装什么：它记录应用标识、渠道、平台、架构、版本、构建 hash 和未压缩 tar 的 SHA-256（完整包解压与补丁链得到同一个 tar），由 Ed25519 私钥签名。客户端检查更新时，先由 SDK 读取清单，再用构建时写入的公钥验签并逐项核对清单；下载完成后、重启安装前都核对待安装 tar 的 SHA-256，不一致时丢弃该包。验签或核对失败都不会安装。
 
