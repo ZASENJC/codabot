@@ -368,9 +368,13 @@ bun run typecheck
 
 **两条发布链路**
 
+最後的 Electrobun 橋接版才啟用 Rust 安裝助手。助手由安裝位置辨識平臺，核對來源、簽名、版本及原始 tar，再於同卷準備新版。套用只交換 `.app`（macOS）或受管安裝根下的 `app`（Windows、Linux）；不換 `data`、使用者目錄或 WebView 資料。Linux 系統套件只給原格式手動覆蓋。私有管線的 `ready` 僅表示準備就緒，並非換包授權：先回應 apply、停止本機服務，再送 `commit`，收到 `armed` 才真正退出；助手還要等待該進程退出。若停服後交接失敗，橋接版取消並在原進程恢復本機服務。只有新版首次可信主視窗的 `confirm ready` 成功後才清備份；新版早退或未確認時，先等待它真正退出，再換回並啟動舊版。Windows 使用同卷暫存備份，不提供斷電自動復原。
+
 Tauri 候選版與最後 Electrobun 橋接版共用原有信任公鑰與平面目錄，但不共用可變清單：舊端固定讀 `stable-<平台>-<架構>-update.json`；橋接／Tauri 讀 `stable-<平台>-<架構>-tauri-update.json`、同前綴的簽名、完整包與補丁。Rust 下載器逐項驗 Ed25519 宣告與本機身分，核對未壓縮 tar 摘要、內部 version.json 及 sidecar。Tauri 完整包的壓縮、未壓縮大小均不得超過 1 GiB；差分只用同平台原始 tar，最多八跳，舊檔超過 384 MiB 或差分無法還原時改取同一已簽目標的完整包。一般來源的轉址不得跨 origin，唯一例外是建置時明列的 GitHub `releases/latest/download` 備源交給 `https://release-assets.githubusercontent.com`。工作台不走 GitHub，舊 Electrobun 的 TRDIFF10 不改。這些原語不代表舊安裝換裝或正式發行已驗收。
 
 不上傳的發布預演：先用 `selfBuild.ts <版本> <平台> --skipPublish`（只建置）或使用已保留的快照，再執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取，`release/` 只有選定安裝包及 `SHA256SUMS`，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。 舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
+
+候選打包須在建置與預演命令中都顯式設定 `CODA_DESKTOP_RUNTIME=bridge` 或 `tauri`，否則仍使用 Electrobun。兩種候選都禁止實發；自構建用 `--skipPublish`，預演用 `--dryRun`。新終端重建時須重新提供可信的建置公鑰與設定；測試不用正式私鑰。Tauri 預演的 `--bridgeAssets <已簽平面目錄> --bridgeVersion <最後橋接版>` 先凍結所選平台的橋接清單、簽名、歸檔與補丁，再核對測試簽名、原始 tar SHA 與助手。舊檔原樣保留在預演 `desktop/`，不放入安裝包 Release、不重簽；工作台仍僅在主／自訂源提供。正式 GitHub latest 不能先切到只有 Tauri 的備源。
 
 | 链路 | 构建位置 | 怎么触发 |
 | --- | --- | --- |

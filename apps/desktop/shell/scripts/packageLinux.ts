@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, r
 import { file, write } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
 import desktopConfig from "../../../../electrobun.config";
-import { linuxInstallers, parseVersion } from "./releaseShared";
+import { desktopRuntime, linuxInstallers, parseVersion, releaseManifest, tauriStage } from "./releaseShared";
 
 if (process.platform !== "linux" || (process.arch !== "x64" && process.arch !== "arm64")) {
   throw new Error("Linux 桌面打包需要 Linux x64 或 arm64 环境。");
@@ -12,7 +12,7 @@ if (process.platform !== "linux" || (process.arch !== "x64" && process.arch !== 
 const projectDir = realpathSync(resolve(import.meta.dirname, "../../../.."));
 process.chdir(projectDir);
 
-const artifactDir = resolve(desktopConfig.build.artifactFolder);
+const artifactDir = desktopRuntime() === "tauri" ? join(tauriStage(), "artifacts") : resolve(desktopConfig.build.artifactFolder);
 const version = parseVersion(desktopConfig.app.version);
 const packageArch = process.arch === "arm64" ? "aarch64" : "x86_64";
 const workRoot = resolve("build/desktop/linuxPackages");
@@ -24,7 +24,7 @@ const stagingDir = mkdtempSync(join(workRoot, "pkg-"));
 const outputFiles = linuxInstallers(version, process.arch);
 
 try {
-  const manifestName = `stable-linux-${process.arch}-update.json`;
+  const manifestName = releaseManifest(`stable-linux-${process.arch}-update.json`);
   const manifest = await file(join(artifactDir, manifestName)).json();
   if (manifest.version !== desktopConfig.app.version) {
     throw new Error("构建产物版本不一致，请重新构建。");
@@ -92,7 +92,7 @@ try {
     "Priority: optional",
     `Architecture: ${debArch}`,
     // ACT: 托盘与图标渲染库是 Electrobun 原生层的硬依赖，缺任一项应用启动即退出（干净 Debian 容器实测）。
-    "Depends: libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libayatana-appindicator3-1, librsvg2-2, xdg-utils",
+    `Depends: libgtk-3-0, ${desktopRuntime() === "tauri" ? "libwebkit2gtk-4.1-0" : "libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37"}, libayatana-appindicator3-1, librsvg2-2, xdg-utils`,
     "Recommends: ffmpeg, zenity",
     "Maintainer: Coda Bot <support@codabot.app>",
     "Description: Coda Bot AI 创作助手桌面客户端",

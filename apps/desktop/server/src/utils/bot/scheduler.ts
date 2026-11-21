@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 import { readFile, realpath, stat } from "@coda/file";
-import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { parseSessionEntries } from "@/agent/kernel/pi/sessionEntries";
 import { stripThinkingChain, type BotSender } from "@coda/bot";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { isWithin, normalizeWorkspacePath, resolveWorkspacePath } from "@coda/server-kit/files";

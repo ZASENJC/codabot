@@ -3,7 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": { "types": "./src/index.d.ts" } },
+  "exports": {
+    ".": { "types": "./src/index.d.ts" },
+    "./bun": { "types": "./src/bun.ts", "bun": "./src/bun.ts" }
+  },
   "scripts": { "typecheck": "tsc" },
-  "dependencies": { "@coda/contracts": "workspace:*" }
+  "dependencies": { "@coda/contracts": "workspace:*" },
+  "devDependencies": { "@types/node": "26.5.0" }
 }

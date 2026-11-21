@@ -1,4 +1,5 @@
-import { calculateContextTokens, type AgentSession, type SessionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { TokenUsage } from "@/utils/usage";
 
 type ContextMessages = Parameters<NonNullable<AgentSession["agent"]["transformContext"]>>[0];
 type ContextMessage = ContextMessages[number];
@@ -110,6 +111,10 @@ export function createToolResultPruner(history: SessionManager) {
 export function compactionPolicy(contextWindow: number) {
   const threshold = Math.floor(contextWindow * compactRatio);
   return { threshold, keepRecentTokens: Math.min(keepRecentCap, Math.floor(threshold / 4)) };
+}
+
+export function calculateContextTokens(usage: TokenUsage & { totalTokens?: number }) {
+  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 
 // 按上一次请求的实际上下文判断：超过阈值才压缩，刚压缩过、还没有新请求时不压缩。

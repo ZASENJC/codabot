@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { dirname, join, relative, resolve } from "node:path";
 import { lstat, mkdir, readFile, readdir, realpath, unlink, writeAtomic } from "@coda/file";
-import { resizeImage } from "@earendil-works/pi-coding-agent";
+import { resizeImage } from "@/utils/image/resize";
 import { isWithin, resolveWorkspacePath } from "@coda/server-kit/files";
 import {
   botAvatarIds,
