@@ -23,6 +23,12 @@
 
 圖片縮放供附件、Coda 頭像與 QQ 群圖共用。`copyImageRuntime.ts` 將 `imageWorker.cjs` 放在打包的服務入口旁，並複製 Photon 原包與 WASM；不能只攜帶主 JS 或依賴啟動目錄尋找 worker。舊附件的原圖、雜湊、快取格式與座標說明不變。
 
+## 舊 pi 會話副本轉為 C3 v2
+
+從倉庫根執行 `bun apps/desktop/server/scripts/migratePiCopy.ts <隔離根的絕對路徑> <原檔名.jsonl>`。先建立隔離根內的 `piSource/` 與 `codaOutput/`，前者放入已停止寫入的 **pi v3 普通檔副本**，不使用符號／硬連結。只轉指定的一檔，輸出仍用相同檔名。不要對產品目錄執行，不會載入設定、掃描舊會話或改變目前使用的 pi。
+
+轉換在既有 TS 工作區鎖內檢查完整 UTF-8 JSONL、所有分支／引用、審計與 Unicode 純量，從最終位元組逐列反投影比對後，才排他地原子新建目的檔。成功列出來源及輸出 SHA-256，來源保留供回退；失敗不覆寫任何一方。這把鎖只管同一服務程序，不能取代操作者停止外部寫入。此工具不處理 pi v1/v2、Coda v1 或不支援的角色，不修復損壞資料；歷史 provider、工具宣告與 metadata 不能用於授權或決定執行路由。
+
 ## 模块边界
 
 - `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中 Agent 的資源載入器仍由 pi 管理。
