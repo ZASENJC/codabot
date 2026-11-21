@@ -12,7 +12,7 @@
 
 ## 最小可运行模板
 
-P0 增加 `@coda/tools-scaffold/runtime` 的 `ToolPluginV2`、`ToolManifestV2` 型別。v2 後端只能使用 `@coda/host` 與內聯純 JS，不能使用 v1 的 `ToolContext`、pi SDK、Node 或 Bun API。本包現行建置及安裝仍只支援 v1；詳見[插件契約 v2](../../docs/clientContracts.md)。
+`@coda/tools-scaffold/runtime` 提供 `ToolPluginV2`、`ToolManifestV2` 型別。v2 後端只能使用 `@coda/host` 與內聯純 JS，不能使用 v1 的 `ToolContext`、pi SDK、Node 或 Bun API。開發端可顯式呼叫 `@coda/tools-scaffold/backend` 的 `await bundleBackend(entry)`：掃描所有靜態值依賴、用已讀的來源打包，最後再檢查單一 ESM，只有 `@coda/host` 可保留為外部模組。不產生首行清單，不安裝、不註冊工具。既有 `createToolConfig`、產品安裝與所有內建工具仍僅支援 v1；詳見[插件契約 v2](../../docs/clientContracts.md)。
 
 以脚手架源码（`packages/toolScaffold/index.ts` 与 `src/runtime.ts`）和现有工具（纯服务端参考 `packages/tools/webFetch`，带 Vue 组件参考 `packages/tools/askUser`）为准。旧 `github` 字段已移除、不兼容。
 

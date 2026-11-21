@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
+    "./backend": { "types": "./src/backend.ts", "bun": "./src/backend.ts" },
     "./runtime": "./src/runtime.ts",
     "./client": "./src/client.ts"
   },
@@ -16,6 +17,7 @@
     "@coda/asr": "workspace:*",
     "@coda/contracts": "workspace:*",
     "@coda/file": "workspace:*",
+    "@coda/host": "workspace:*",
     "@coda/ffmpeg": "workspace:*",
     "@coda/providers": "workspace:*",
     "@vitejs/plugin-vue": "^6.0.8",
