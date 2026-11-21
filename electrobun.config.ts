@@ -1,8 +1,8 @@
 import type { ElectrobunConfig } from "./.hutch/devkit/api/config/ElectrobunConfig";
 import packageJson from "./package.json";
+import defaultUpdatePublicKeys from "./apps/desktop/shell/updateKeys.json";
 
 const defaultUpdateUrl = "https://dl.codabot.app/desktop";
-const defaultUpdatePublicKeys = "arXgO6L44BWVEjNyzYgFUDIVGi62oW14F6tIN7Xt_VQ";
 // 更新源与官方验签公钥默认对齐线上发布版，确保本地构建安装后可直接应用内升级；显式空字符串或自定义源不自动带入官方公钥。
 const updateUrl = process.env.CODA_DESKTOP_UPDATE_URL ?? defaultUpdateUrl;
 export const updatePublicKeys = process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? (updateUrl === defaultUpdateUrl ? defaultUpdatePublicKeys : "");
