@@ -37,6 +37,8 @@
 
 ## 模块边界
 
+- AI 傳輸共用 `@coda/contracts/ai` 自有型別與 `@coda/server-kit/ai` 的 `createAiStreams(drivers)`；serverKit 不依賴 pi。桌面 `src/agent/kernel/pi/http.ts` 與 lite 自有 `cloud/piAi.ts` 各提供薄 pi driver，保留 Anthropic、OpenAI 兩協定、附件、payload、fallback 與取消。lite 不匯入桌面源码。產品仍使用 pi，沒有新增內核切換、會話雙寫或新服務。
+
 - `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中 Agent 的資源載入器仍由 pi 管理。
 - 外部 MCP 工具及應用管理工具以 `@coda/agent-kernel` 的 `KernelTool` 定義。`src/agent/kernel/pi/tools.ts` 在舊執行器邊界轉接參數、更新、取消及失敗；宿主保留展示名與順序執行策略。MCP 呼叫舊插件時只給原有的受限 RPC 上下文。這不是完整的 C3 會話內核，沒有切換會話檔或設定。
 

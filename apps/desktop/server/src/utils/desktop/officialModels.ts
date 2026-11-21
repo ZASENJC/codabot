@@ -12,7 +12,8 @@ import { XAI_MODELS } from "@earendil-works/pi-ai/providers/xai.models";
 import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
 import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import { preferredOpenAiProtocol, type OpenAiWireProtocol } from "@coda/server-kit/ai";
+import type { OpenAiWireProtocol } from "@coda/server-kit/ai";
+import { preferredOpenAiProtocol } from "@/agent/kernel/pi/http";
 
 // “上上游”：pi-ai 随包的官方供应商模型目录。同一模型在各聚合平台的档位与上下文常不一致，只取官方供应商，排在前面的优先。
 // ACT: 按模型 ID（不区分大小写，或去掉 vendor/ 前缀后）精确匹配，不做模糊匹配；目录随 pi-ai 升级更新。

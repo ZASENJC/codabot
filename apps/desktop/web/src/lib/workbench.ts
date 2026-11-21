@@ -23,13 +23,15 @@ import { mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValu
 import { isBuiltinHarness, selectedHarness } from "@/lib/codaWork";
 import { leaveWorkspace } from "@/lib/modeRoute";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
+import { legacyNodeAi, workbenchAi } from "@/lib/workbenchAi";
 
 // 工作台（@coda/workbench）只经这里接入：宿主把共享能力交给它，路由、首页与设置只经 loadWorkbench() 取用它的公开入口。
 function createWorkbenchHost(): WorkbenchHost {
   return {
     useWorkspaceFiles,
     workspace: useWorkspaceStore(),
-    settings, saveSettings, settingsStorage, generalSettings, modelChoices, effectiveCloudSite, prepareCloudProject, darkTheme, changeTheme,
+    settings, saveSettings, settingsStorage, generalSettings, modelChoices, effectiveCloudSite, prepareCloudProject,
+    ai: workbenchAi, legacyNodeAi, darkTheme, changeTheme,
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, narrowScreen, touchInput, appMode, useMenuCommand, anonymousData,
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
     acquireLease, releaseLease, mcpEnabled, setMcpEnabled, registerWorkspaceControl, waitForControlValue, isBuiltinHarness, selectedHarness,

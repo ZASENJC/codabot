@@ -7,6 +7,7 @@ import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { readDocument } from "@/utils/documents";
 
 export * from "@coda/server-kit/ai";
+export * from "@/agent/kernel/pi/http";
 
 export async function readAiReferences(
   directory: string | undefined,
