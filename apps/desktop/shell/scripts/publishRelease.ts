@@ -8,9 +8,11 @@
 //   gh 已登录或 GH_TOKEN；rclone。
 import { $ } from "bun";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeAtomicSync } from "@coda/file";
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeAtomicSync } from "@coda/file";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import officialKeys from "../updateKeys.json";
 import { reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
   assertRemoteNotNewer, gh, git, keepLatestOnNewest, parseTargets, parseVersion, projectDir, publishConfig,
@@ -19,8 +21,9 @@ import {
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { source: { type: "string", default: "selfBuild" }, artifacts: { type: "string" }, commit: { type: "string" } },
+  options: { source: { type: "string", default: "selfBuild" }, artifacts: { type: "string" }, commit: { type: "string" }, dryRun: { type: "string" }, previewKey: { type: "string" } },
 });
+if (positionals.length < 1 || positionals.length > 2) throw new Error("用法：publishRelease.ts <版本> [平台,...] [--dryRun <新目錄> [--previewKey <測試私鑰>]]");
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1]);
 const source = values.source!;
@@ -29,12 +32,25 @@ const tag = `v${version}`;
 const commit = values.commit ?? git("rev-parse", "HEAD");
 const complete = targetNames.every(name => selected.includes(name));
 
-// 配置一次检查完，避免发出一半。
-const { repo, signingKey, accessKeyId, secretAccessKey, s3Endpoint, bucket, prefix, mirrorRepo } = publishConfig(commit);
+// 預演一律停在新的本機目錄；不讀正式發布設定、不呼叫 gh/rclone，也不把測試簽名寫回原快照。
+const preview = values.dryRun === undefined ? undefined : resolve(values.dryRun);
+if (values.previewKey !== undefined && !preview) throw new Error("--previewKey 只能用於 --dryRun");
+const config = preview ? undefined : publishConfig(commit);
+const repo = config?.repo;
+const signingEnv = (() => {
+  if (config) return { CODA_UPDATE_SIGNING_KEY: config.signingKey, CODA_DESKTOP_UPDATE_PUBLIC_KEYS: process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS };
+  const key = values.previewKey ? createPrivateKey(readFileSync(resolve(values.previewKey))) : generateKeyPairSync("ed25519").privateKey;
+  const publicKey = createPublicKey(key).export({ format: "jwk" }).x!;
+  const productionKeys = `${officialKeys},${process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? ""}`.split(",").map(value => value.trim());
+  if (key.asymmetricKeyType !== "ed25519" || productionKeys.includes(publicKey)) throw new Error("預演只允許隔離用 Ed25519 密鑰");
+  mkdirSync(preview!, { mode: 0o700 }); // EEXIST：不碰已有資料。
+  writeAtomicSync(join(preview!, "publicKey.txt"), `${publicKey}\n`, { exclusive: true });
+  return { CODA_UPDATE_SIGNING_KEY: key.export({ type: "pkcs8", format: "pem" }).toString(), CODA_DESKTOP_UPDATE_PUBLIC_KEYS: publicKey };
+})();
 
 // 标签已存在时必须指向本次构建的提交。
 let tagCommit = "";
-try {
+if (repo) try {
   tagCommit = gh(["api", `repos/${repo}/commits/${tag}`, "-q", ".sha"]);
 } catch {
   // 远端还没有标签，建 Release 时按提交创建。
@@ -43,9 +59,9 @@ if (tagCommit && tagCommit !== commit) throw new Error(`${tag} 指向 ${tagCommi
 
 const dirOf = (target: TargetName) => values.artifacts ? resolve(values.artifacts, `coda-${version}-${target}`) : join(projectDir, "build/desktop/releases", target, version);
 const platforms = selected.map(target => {
-  const dir = dirOf(target);
+  let dir = dirOf(target);
   if (!existsSync(dir)) throw new Error(`${target} 的产物目录不存在：${dir}`);
-  const files = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
+  let files = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
   const installers = targets[target].installers(version);
   for (const installer of installers) {
     if (!files.includes(installer)) throw new Error(`${targets[target].label} 缺少安装包 ${installer}：${dir}`);
@@ -55,37 +71,50 @@ const platforms = selected.map(target => {
   if (manifest) {
     const built = JSON.parse(readFileSync(join(dir, manifest), "utf8"));
     if (built.version !== version) throw new Error(`${manifest} 的版本是 ${built.version}，不是 ${version}`);
+    const prefix = manifest.slice(0, -"update.json".length);
+    if (typeof built.artifact?.file !== "string" || !built.artifact.file.startsWith(prefix)
+      || !/^[\w.-]+\.tar\.zst$/.test(built.artifact.file) || !files.includes(built.artifact.file)) throw new Error(`${manifest} 的完整包無效`);
+    files = [...installers, manifest, built.artifact.file, ...files.filter(name =>
+      name.startsWith(prefix) && /^[a-zA-Z0-9]{1,64}\.patch$/.test(name.slice(prefix.length)))];
+  } else {
+    files = installers;
+  }
+  if (preview) {
+    const copy = join(preview, target);
+    mkdirSync(copy);
+    for (const name of files) copyFileSync(join(dir, name), join(copy, name), constants.COPYFILE_EXCL);
+    dir = copy;
   }
   return { target, dir, files, installers, manifest };
 });
 const manifests = platforms.flatMap(p => p.manifest ?? []);
-await assertRemoteNotNewer(version, manifests);
+if (!preview) await assertRemoteNotNewer(version, manifests);
 console.log(`发布 ${tag}（${source}）：${selected.join(", ")}${complete ? "" : "（部分平台）"}`);
 
 for (const p of platforms.filter(p => p.manifest)) {
   await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/signUpdate.ts")} ${p.dir}`
-    .env({ ...process.env, CODA_UPDATE_SIGNING_KEY: signingKey });
-  p.files = readdirSync(p.dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
+    .env({ ...process.env, ...signingEnv });
+  p.files.push(p.manifest!.replace(/\.json$/, ".sig.json"));
 }
 
 // 工作台包与平台无关：每个版本只构建签名一次，客户端按自己的版本号下载。补发平台时线上已有该版本的签名就跳过，不覆盖已发布的工作台。
 const workbenchName = `workbench-${version}`;
-const workbenchDir = join(projectDir, "build/desktop/publish", version, "workbench");
-const workbenchFiles = await remoteFileExists(`${workbenchName}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(workbenchDir, `${workbenchName}${suffix}`));
+const staging = preview ? join(preview, "release") : join(projectDir, "build/desktop/publish", version);
+const workbenchDir = join(preview ?? staging, "workbench");
+const workbenchFiles = !preview && await remoteFileExists(`${workbenchName}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(workbenchDir, `${workbenchName}${suffix}`));
 if (workbenchFiles.length) {
   await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packWorkbench.ts")} ${workbenchDir}`
-    .env({ ...process.env, CODA_UPDATE_SIGNING_KEY: signingKey });
+    .env({ ...process.env, ...signingEnv, appVersion: version });
 } else {
   console.log(`线上已有 ${workbenchName}，本次不重新上传工作台。`);
 }
 
 // SHA256SUMS 覆盖 Release 里的全部安装包，格式与 sha256sum -c 兼容；补发平台时保留已有条目。
-const staging = join(projectDir, "build/desktop/publish", version);
 mkdirSync(staging, { recursive: true });
 const sumsPath = join(staging, "SHA256SUMS");
 const installers = platforms.flatMap(platform => platform.installers.map(installer => join(platform.dir, installer)));
 const sums = new Map<string, string>();
-try {
+if (repo) try {
   const previous = execFileSync("gh", ["release", "download", tag, "--pattern", "SHA256SUMS", "--output", "-", "--repo", repo], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   for (const line of previous.split("\n")) {
     const match = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
@@ -97,6 +126,23 @@ try {
 for (const path of installers) sums.set(basename(path), await sha256File(path));
 writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).join("\n") + "\n");
 
+const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
+const isManifest = (path: string) => path.endsWith("-update.json");
+const isSignature = (path: string) => path.endsWith("-update.sig.json");
+const beforeManifest = [
+  ...all.filter(path => !isManifest(path) && !isSignature(path)), ...workbenchFiles.filter(path => !path.endsWith(".sig.json")),
+  ...workbenchFiles.filter(path => path.endsWith(".sig.json")), ...all.filter(isSignature),
+];
+if (preview) {
+  const desktop = join(preview, "desktop");
+  mkdirSync(desktop);
+  for (const path of [...beforeManifest, ...all.filter(isManifest)]) copyFileSync(path, join(desktop, basename(path)), constants.COPYFILE_EXCL);
+  for (const path of installers) copyFileSync(path, join(staging, basename(path)), constants.COPYFILE_EXCL);
+  console.log(`本機預演完成：更新源 ${desktop}，安裝包及 SHA256SUMS 在 ${staging}；未發布。`);
+  process.exit(0);
+}
+if (!config || !repo) throw new Error("缺少發布設定");
+const { accessKeyId, secretAccessKey, s3Endpoint, bucket, prefix, mirrorRepo } = config;
 const notes = await writeNotes({ repo, version, commit, selected, buildMarker: `<!-- build:${source} -->` });
 const notesPath = join(staging, "releaseNotes.md");
 writeAtomicSync(notesPath, notes.body);
@@ -130,13 +176,9 @@ function upload(path: string, cacheControl: string) {
     "--retries", "3", "--low-level-retries", "10", "--quiet"], { stdio: "inherit" });
   console.log(`已上传 ${basename(path)}`);
 }
-const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
-const isManifest = (path: string) => path.endsWith("-update.json");
-const isSignature = (path: string) => path.endsWith("-update.sig.json");
 // 官网按 APK 文件名发现安卓新版，说明须先于 APK 就位。
 if (androidNotesPath) upload(androidNotesPath, "no-cache");
-for (const path of [...all.filter(path => !isManifest(path) && !isSignature(path)), ...workbenchFiles.filter(path => !path.endsWith(".sig.json"))]) upload(path, "no-cache");
-for (const path of [...workbenchFiles.filter(path => path.endsWith(".sig.json")), ...all.filter(isSignature)]) upload(path, "no-store");
+for (const path of beforeManifest) upload(path, path.endsWith(".sig.json") ? "no-store" : "no-cache");
 // 上传前最后核对一次，防止另一路发布在构建期间已推上更高版本。
 await assertRemoteNotNewer(version, manifests);
 for (const path of all.filter(isManifest)) upload(path, "no-store");
