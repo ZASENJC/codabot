@@ -91,6 +91,31 @@ pub(crate) struct Destination {
     _slot: SemaphorePermit<'static>,
 }
 
+#[cfg(feature = "model")]
+pub(crate) fn localAddresses(url: &Url) -> Option<Vec<SocketAddr>> {
+    // Only owner-configured offline providers call this. No DNS, localhost
+    // suffixes, LAN, proxy, arbitrary 127/8 or HTTP online gateway.
+    let port = url.port_or_known_default()?;
+    if !matches!(url.scheme(), "https" | "http") || port == 0 {
+        return None;
+    }
+    let local4 = SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), port);
+    let local6 = SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), port);
+    Some(match url.host()? {
+        Host::Ipv4(ip) if ip == std::net::Ipv4Addr::LOCALHOST => vec![local4],
+        Host::Ipv6(ip) if ip == std::net::Ipv6Addr::LOCALHOST => vec![local6],
+        Host::Domain("localhost") => vec![local4, local6],
+        _ => return None,
+    })
+}
+
+#[cfg(feature = "model")]
+pub(crate) fn local(url: &Url) -> Result<Destination, VaultError> {
+    let addresses = localAddresses(url).ok_or(VaultError::Forbidden)?;
+    let slot = slots.try_acquire().map_err(|_| VaultError::Busy)?;
+    destination(url, addresses, slot, false)
+}
+
 pub(crate) async fn connect(url: &Url) -> Result<Destination, VaultError> {
     if !publicOrigin(&url.origin().ascii_serialization())
         || !url.username().is_empty()
@@ -126,10 +151,19 @@ pub(crate) async fn connect(url: &Url) -> Result<Destination, VaultError> {
     if addresses.is_empty() || !addresses.iter().all(|a| publicIp(a.ip())) {
         return Err(VaultError::Forbidden);
     }
+    destination(url, addresses, slot, true)
+}
+
+fn destination(
+    url: &Url,
+    addresses: Vec<SocketAddr>,
+    slot: SemaphorePermit<'static>,
+    https: bool,
+) -> Result<Destination, VaultError> {
     let host = url.host_str().ok_or(VaultError::Forbidden)?;
     let client = Client::builder()
         .no_proxy()
-        .https_only(true)
+        .https_only(https)
         .redirect(redirect::Policy::none())
         .retry(reqwest::retry::never())
         .no_gzip()
