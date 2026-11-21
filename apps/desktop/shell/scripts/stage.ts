@@ -38,6 +38,7 @@ export default async function stage(repo: string) {
     ...["web", "mcp", "nodes", "tools", "agents", "ext", "modules"].map(name => copy(`build/${name}`, name)),
     copy("packages/skills", "skills"), copy("packages/music/assets/lyrics", "lyrics"),
     copy("build/desktop/photon", "node_modules/@silvia-odwyer/photon-node"),
+    copy("build/desktop/imageWorker.cjs", "imageWorker.cjs"),
     copy("build/desktop/node_modules/@firecrawl", "node_modules/@firecrawl"),
     ...(process.platform === "darwin" ? ["audioTranscriber", "systemAudioTap"].map(name => copy(`build/desktop/native/${name}`, name)) : []),
   ]);

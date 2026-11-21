@@ -1,7 +1,8 @@
 import { $ } from "bun";
 import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "@coda/file";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import copyDocumentPackages from "../../server/scripts/copyDocumentPackages";
+import copyImageRuntime from "../../server/scripts/copyImageRuntime";
 import prepareMacDmg from "./macDmg";
 
 const projectDir = resolve(import.meta.dir, "../../../..");
@@ -144,11 +145,7 @@ if (existsSync(resolve(projectDir, "packages/dshHarness/package.json"))) {
 process.env.CODA_WEB_WORKBENCH = mode === "dev" || (mode === "tauri" && process.env.CODA_WEB_WORKBENCH === "bundled") ? "bundled" : "installed";
 await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir);
 await $`${process.execPath} run --cwd packages/mcp build`.cwd(projectDir);
-const agentDirectory = dirname(realpathSync(Bun.resolveSync("@earendil-works/pi-coding-agent", resolve(projectDir, "apps/desktop/server"))));
-const photonDirectory = dirname(Bun.resolveSync("@silvia-odwyer/photon-node", agentDirectory));
-const photonOutput = resolve(projectDir, "build/desktop/photon");
-rmSync(photonOutput, { recursive: true, force: true });
-cpSync(photonDirectory, photonOutput, { recursive: true });
+await copyImageRuntime(resolve(projectDir, "build/desktop"), resolve(projectDir, "build/desktop/photon"));
 await copyDocumentPackages(resolve(projectDir, "build/desktop/node_modules"));
 if (mode === "tauri") {
   const { default: stage } = await import("./stage");
