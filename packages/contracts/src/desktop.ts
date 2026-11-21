@@ -36,6 +36,10 @@ export type desktopUpdateAttempt = {
 
 // 更新签名声明 `<渠道>-<平台>-<架构>-update.sig.json`：payload 为 JSON 原文，signature 为 Ed25519 对其 UTF-8 字节签名的 Base64。
 export type desktopReleaseSignature = { schemaVersion: 1; payload: string; signature: string };
+// 舊安裝程式永遠從原檔名取得最後一個 Electrobun 橋接版；橋接與 Tauri 在同一平台前綴下讀新版。
+export type DesktopUpdateTrack = "tauri";
+export const desktopUpdatePrefix = (channel: string, platform: string, arch: string, track?: DesktopUpdateTrack) =>
+  `${channel}-${platform}-${arch}${track === "tauri" ? "-tauri" : ""}`;
 export type desktopReleasePayload = {
   identifier: string;
   channel: string;
@@ -129,7 +133,7 @@ export interface DesktopRuntime {
   ready(failed?: boolean): Promise<void>;
   openDevTools(): void;
   updater: {
-    getLocalInfo(): Promise<{ identifier: string; version: string; channel: string; hash: string; baseUrl: string }>;
+    getLocalInfo(): Promise<{ identifier: string; version: string; channel: string; hash: string; baseUrl: string; updateTrack?: DesktopUpdateTrack }>;
     updateInfo(): { version?: string; hash?: string; error?: string; installError?: string; updateAvailable?: boolean; updateReady?: boolean; updateProgress?: updateSnapshot["updateProgress"] } | undefined;
     checkForUpdate(): Promise<{ error?: string }>;
     onStatusChange?(callback: ((entry: { status: string; details?: { bytesDownloaded?: number; totalBytes?: number } }) => void) | null): void;

@@ -6,8 +6,8 @@ import prepareMacDmg from "./macDmg";
 
 const projectDir = resolve(import.meta.dir, "../../../..");
 const mode = process.argv[2];
-if (process.argv.length !== 3 || !["build", "dev", "typecheck", "package"].includes(mode!)) {
-  throw new Error("用法：bun apps/desktop/shell/scripts/build.ts <build|dev|typecheck|package>");
+if (process.argv.length !== 3 || !["build", "dev", "typecheck", "package", "tauri"].includes(mode!)) {
+  throw new Error("用法：bun apps/desktop/shell/scripts/build.ts <build|dev|typecheck|package|tauri>");
 }
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -76,13 +76,15 @@ if (isMac) {
   await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`.env(compileEnv);
   // 系统音频律动用 Process Tap（macOS 14.2+），运行时按 @available 判断，较早系统退出码 2。
   await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/systemAudioTap.swift")} -o ${resolve(nativeDirectory, "systemAudioTap")}`.env(compileEnv);
-  await $`xcrun clang -dynamiclib -fobjc-arc -O2 -target arm64-apple-macos13.0 -framework Cocoa -framework QuartzCore ${resolve(projectDir, "apps/desktop/shell/native/macWindow.m")} -o ${resolve(nativeDirectory, "libmacWindow.dylib")}`.env(compileEnv);
+  if (mode !== "tauri") {
+    await $`xcrun clang -dynamiclib -fobjc-arc -O2 -target arm64-apple-macos13.0 -framework Cocoa -framework QuartzCore ${resolve(projectDir, "apps/desktop/shell/native/macWindow.m")} -o ${resolve(nativeDirectory, "libmacWindow.dylib")}`.env(compileEnv);
+  }
 }
-if (isMac && mode !== "dev") {
+if (isMac && mode !== "dev" && mode !== "tauri") {
   const extractor = resolve(projectDir, ".cottontail-tmp/macExtractor/extractor");
   if (!existsSync(extractor)) throw new Error("请先运行 bun apps/desktop/shell/scripts/prepareMacExtractor.ts 准备 macOS 安装器。");
 }
-if (isWin) {
+if (isWin && mode !== "tauri") {
   const protocolDir = resolve(projectDir, "build/desktop/protocol");
   const csc = resolve(process.env.WINDIR!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
   const winIcon = resolve(projectDir, "apps/desktop/shell/assets/icon.ico");
@@ -132,7 +134,7 @@ if (existsSync(resolve(projectDir, "packages/dshHarness/package.json"))) {
 }
 // 桌面前端不打包工作台，运行时加载本机下载的签名包；dev 模式照旧打包（未发布的版本在更新源上没有工作台包）。
 // 前端构建与 electrobun.config.ts 的 codaWorkbenchSource 读同一个变量，两边一致。
-process.env.CODA_WEB_WORKBENCH = mode === "dev" ? "bundled" : "installed";
+process.env.CODA_WEB_WORKBENCH = mode === "dev" || (mode === "tauri" && process.env.CODA_WEB_WORKBENCH === "bundled") ? "bundled" : "installed";
 await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir);
 await $`${process.execPath} run --cwd packages/mcp build`.cwd(projectDir);
 const agentDirectory = dirname(realpathSync(Bun.resolveSync("@earendil-works/pi-coding-agent", resolve(projectDir, "apps/desktop/server"))));
@@ -141,6 +143,11 @@ const photonOutput = resolve(projectDir, "build/desktop/photon");
 rmSync(photonOutput, { recursive: true, force: true });
 cpSync(photonDirectory, photonOutput, { recursive: true });
 await copyDocumentPackages(resolve(projectDir, "build/desktop/node_modules"));
+if (mode === "tauri") {
+  const { default: stage } = await import("./stage");
+  await stage(projectDir);
+  process.exit(0);
+}
 const cli = resolve(projectDir, "apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs");
 if (isMac && mode !== "dev") await prepareMacDmg();
 await $`${process.execPath} ${cli} ${mode === "dev" ? "dev" : "build"} ${mode === "dev" ? [] : ["--env=stable"]}`.cwd(projectDir);
