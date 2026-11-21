@@ -748,6 +748,7 @@ dependencies = [
 name = "coda-desktop"
 version = "0.1.0"
 dependencies = [
+ "coda-host",
  "serde",
  "serde_json",
  "tauri",
