@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, lstat, readFile, readdir, rename, rm, unlink, writeFile
 import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { crc32, inflateRawSync } from "node:zlib";
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { parseFrontmatter } from "@/utils/skills/catalog";
 import type { PluginInstallType } from "@coda/contracts/desktop";
 import { compareSemver, parseSemver } from "@coda/contracts/pluginManifest";
 import { parseNodeMetadata } from "@coda/server-kit/plugins";
