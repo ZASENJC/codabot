@@ -26,6 +26,13 @@ if (
   throw new Error("桌面构建需要 Windows x64、macOS arm64 或 Linux x64/arm64 环境。");
 }
 if (mode === "dev") process.env.CODA_DATA_DIR ??= resolve(projectDir, "data");
+if (process.env.CODA_DESKTOP_RUNTIME === "bridge") {
+  const helper = process.env.CODA_DESKTOP_UPDATE_HELPER;
+  if (!helper || !existsSync(helper)) throw new Error("橋接建置缺少原生更新助手");
+  const directory = resolve(projectDir, "build/desktop/native");
+  mkdirSync(directory, { recursive: true });
+  cpSync(helper, resolve(directory, isWin ? "codaUpdate.exe" : "codaUpdate"));
+}
 // 在 /Applications 下找一个带 macOS 26 SDK 的 Xcode，返回它的 Developer 目录；找不到返回 undefined。
 // audioTranscriber.swift 使用 macOS 26 SDK 的 SpeechTranscriber 等 API：deployment target 保持 13.0
 //（运行时经 @available 降级），但必须用含 macOS 26 SDK 的工具链编译；CI 的 macos-15 镜像默认选中
