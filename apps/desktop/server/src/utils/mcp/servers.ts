@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { HostKernelTool } from "@/agent/kernel/tools";
-import { kernelCommands, kernelToolResultSchema } from "@coda/contracts/kernelEvent";
+import { kernelCommands, prepareKernelToolResult } from "@coda/contracts/kernelEvent";
 import { connectMcpServer, getMcpError, mcpServerSchema } from "@coda/mcp/client";
 import type { McpServerConfig, SavedMcpServer } from "@coda/mcp/client";
 import conf from "@/utils/conf";
@@ -239,10 +239,10 @@ export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Prom
           const details = { serverId: server.id, toolName: definition.name };
           if (result.isError) {
             const errorText = content.filter(part => part.type === "text").map(part => part.text).join("\n") || `MCP ${server.name} 工具执行失败`;
-            return { isError: true, content: [{ type: "text", text: getMcpError(new Error(errorText), current) }], details };
+            return prepareKernelToolResult({ isError: true, content: [{ type: "text", text: getMcpError(new Error(errorText), current) }], details });
           }
           if (!content.length && structuredContent !== undefined) content.push({ type: "text", text: JSON.stringify(structuredContent) });
-          return kernelToolResultSchema.parse({ content, details: structuredContent === undefined ? details : { ...details, structuredContent } });
+          return prepareKernelToolResult({ content, details: structuredContent === undefined ? details : { ...details, structuredContent } });
         },
       }));
     } catch (error) {
