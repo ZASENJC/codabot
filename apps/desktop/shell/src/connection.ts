@@ -11,7 +11,7 @@ import { closeModules } from "@coda/server/modules";
 import { languageRequest, translateError, translateMessage } from "@coda/server-kit/i18n";
 
 export default async function createDesktopConnection(app: express.Express, directory: string, mcpEntry: string,
-  onNavigate: (port: number, remote: boolean) => void, onError: (error: unknown) => void) {
+  onNavigate: (port: number, remote: boolean) => void, onError: (error: unknown) => void, onLocalApply?: express.RequestHandler) {
   let current: { connection: Awaited<ReturnType<typeof createRemoteConnection>>; server: Server; sockets: Set<Socket>; port: number };
   let switching = false;
   let closed = false;
@@ -75,6 +75,7 @@ export default async function createDesktopConnection(app: express.Express, dire
       next();
     });
     gateway.use("/api/connection", connection.router);
+    if (!connection.remote && onLocalApply) gateway.post("/api/desktop/update/apply", onLocalApply);
     gateway.use((req, res, next) => {
       if (!connection.remote) return app(req, res, next);
       if (req.method === "GET" && req.path === "/api/desktop/update" || req.method === "POST" && nativePosts.has(req.path)) {
