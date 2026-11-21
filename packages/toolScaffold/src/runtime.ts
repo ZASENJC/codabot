@@ -1,4 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { KernelTool } from "@coda/agent-kernel";
+import type { PluginManifestV2 } from "@coda/contracts/pluginManifest";
 import type { Rule } from "@form-create/element-ui";
 import type { FfmpegFactory } from "@coda/ffmpeg/types";
 import type { Stats } from "@coda/file";
@@ -146,3 +148,12 @@ export interface ToolPlugin {
   manage?(action: string, input: Record<string, unknown>, context: ToolManagementContext): Promise<unknown>;
   dispose?(): void | Promise<void>;
 }
+
+// Distinct from the v1 ToolContext: only the virtual @coda/host module provides I/O.
+export interface ToolPluginV2 {
+  createTools(context: { config: Record<string, unknown> }): KernelTool[] | Promise<KernelTool[]>;
+  validateConfig?(config: Record<string, unknown>): Record<string, unknown>;
+  manage?(action: string, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+  dispose?(): void | Promise<void>;
+}
+export type ToolManifestV2 = PluginManifestV2 & { type: "tool" };
