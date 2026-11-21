@@ -1,6 +1,7 @@
 import { getLocale, t, validationOptions } from "@/lib/i18n";
 import { z } from "zod";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostKernelTool } from "@/agent/kernel/tools";
+import { kernelCommands } from "@coda/contracts/kernelEvent";
 import { allBotAvatarIds } from "@coda/bot";
 import { toolNameSchema } from "@coda/tools-scaffold/runtime";
 import { callControl, listConnections } from "@/utils/mcp/control";
@@ -356,7 +357,7 @@ export function listAppOperationsResult(name?: string) {
     const schema = z.toJSONSchema(parameters);
     if (operationPath.startsWith("/api/agent/")) {
       delete schema.properties?.directory;
-      schema.required = schema.required?.filter(key => key !== "directory");
+      if (schema.required) schema.required = schema.required.filter(key => key !== "directory");
     }
     return { name: operationName, description, readOnly, parameters: schema };
   });
@@ -389,31 +390,29 @@ export async function executeAppOperation(
   return { result: redactSecrets(result), ...(refreshErrors.length ? { refreshErrors } : {}) };
 }
 
-export function createAppOperationTools(resolveAgentDirectory: () => string | Promise<string>, localClient = true, restricted = false): ToolDefinition[] {
+export function createAppOperationTools(resolveAgentDirectory: () => string | Promise<string>, localClient = true, restricted = false): HostKernelTool[] {
   return [
     {
       name: "listAppOperations",
       label: "查询应用操作",
       description: "Look up app operations and their parameters for nodes, tools, skills, teams, the asset library, Agent history and daily model usage. Query the schema before calling appOperation.",
-      parameters: z.toJSONSchema(listAppOperationsSchema),
-      async execute(toolCallId, params) {
-        void toolCallId;
+      parameters: kernelCommands.toolDescriptor.shape.parameters.parse(z.toJSONSchema(listAppOperationsSchema)),
+      async execute(params) {
         const { name } = listAppOperationsSchema.parse(params);
         const result = listAppOperationsResult(name);
-        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: z.json().parse(result) };
       },
     },
     {
       name: "appOperation",
       label: "执行应用操作",
       description: "Run an app management operation published by listAppOperations; parameters must match its schema. Use the dedicated tools for file and node work. Install sources, overwrites and uninstalls must match what the user asked for.",
-      parameters: z.toJSONSchema(appOperationSchema),
-      executionMode: "sequential",
-      async execute(toolCallId, params, signal) {
-        void toolCallId;
+      parameters: kernelCommands.toolDescriptor.shape.parameters.parse(z.toJSONSchema(appOperationSchema)),
+      sequential: true,
+      async execute(params, signal) {
         const { name, parameters } = appOperationSchema.parse(params);
-        const result = await executeAppOperation(name, parameters as Record<string, unknown>, signal ?? new AbortController().signal, resolveAgentDirectory, localClient, restricted);
-        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+        const result = await executeAppOperation(name, parameters, signal, resolveAgentDirectory, localClient, restricted);
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: z.json().parse(result) };
       },
     },
   ];
