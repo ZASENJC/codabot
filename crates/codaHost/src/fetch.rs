@@ -72,6 +72,21 @@ fn publicName(host: &str) -> bool {
         })
 }
 
+fn publicCandidates(mut answers: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, HostFailure> {
+    if answers.len() > 64 {
+        return Err(forbidden());
+    }
+    // ACT: a TUN's synthetic address cannot prove the final upstream peer is public.
+    // Discard that mapping; do not discard real private answers from a mixed DNS set.
+    answers.retain(
+        |addr| !matches!(addr.ip(), IpAddr::V4(v4) if matches!(v4.octets(), [198, 18..=19, _, _])),
+    );
+    if answers.is_empty() || !answers.iter().all(|addr| publicIp(addr.ip())) {
+        return Err(forbidden());
+    }
+    Ok(answers)
+}
+
 pub(super) fn validOrigin(value: &str) -> bool {
     Url::parse(value).is_ok_and(|url| {
         url.scheme() == "https"
@@ -128,9 +143,7 @@ pub(super) async fn read(
                     .map(|ips| (slot, ips.take(65).collect::<Vec<_>>()))
             }).await.map_err(|_| upstream())?.map_err(|_| upstream())?
         };
-        if addresses.is_empty() || addresses.len() > 64 || !addresses.iter().all(|addr| publicIp(addr.ip())) {
-            return Err(forbidden());
-        }
+        let addresses = publicCandidates(addresses)?;
         // One fresh client: all candidate connections use these addresses; TLS/SNI still verify the hostname.
         let client = Client::builder().no_proxy().https_only(true).redirect(redirect::Policy::none())
             .no_gzip().no_brotli().no_deflate().no_zstd().http1_only().resolve_to_addrs(host, &addresses)
