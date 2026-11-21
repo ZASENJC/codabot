@@ -1,5 +1,5 @@
 <template>
-  <button type="button" class="actionButton" :class="{ iconOnly }" :disabled="disabled || loading" :aria-busy="loading || undefined">
+  <button type="button" class="actionButton" :class="{ iconOnly, primary, compactTouch }" :disabled="disabled || loading" :aria-busy="loading || undefined">
     <icon-loader-2 v-if="loading" class="loadingIcon" :size="14" aria-hidden="true" />
     <slot v-else />
   </button>
@@ -8,7 +8,7 @@
 <script setup lang="ts">
 import { IconLoader2 } from "@tabler/icons-vue";
 
-defineProps<{ iconOnly?: boolean; disabled?: boolean; loading?: boolean }>();
+defineProps<{ iconOnly?: boolean; primary?: boolean; compactTouch?: boolean; disabled?: boolean; loading?: boolean }>();
 </script>
 
 <style scoped lang="scss">
@@ -37,12 +37,29 @@ defineProps<{ iconOnly?: boolean; disabled?: boolean; loading?: boolean }>();
   &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
   &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   &:active:not(:disabled) { background: var(--uiFillStrong); transform: scale(0.97); }
+  &.primary {
+    background: var(--uiBrandFill);
+    color: var(--uiTextOnBrand);
+    &:hover:not(:disabled), &:focus-visible { background: var(--uiBrandFillHover); color: var(--uiTextOnBrand); }
+    &:active:not(:disabled) { background: var(--uiBrandFillPressed); }
+  }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
   .loadingIcon { animation: actionSpin 1s linear infinite; }
 
   @media (max-width: 640px), (pointer: coarse) {
-    min-width: 44px;
-    min-height: 44px;
+    &:not(.compactTouch) { min-width: 44px; min-height: 44px; }
+    &.compactTouch {
+      position: relative;
+      &::before {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: max(100%, 44px);
+        height: max(100%, 44px);
+        transform: translate(-50%, -50%);
+        content: "";
+      }
+    }
     &:active:not(:disabled) { transform: none; }
   }
   @media (prefers-reduced-motion: reduce) {

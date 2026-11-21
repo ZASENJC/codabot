@@ -5,8 +5,8 @@
       <span>松开添加附件</span>
       <small>图片、视频、文档或代码文件</small>
     </div>
-    <div v-if="editingId" class="editingBanner"><span>编辑消息</span><el-button text size="small" :disabled="busy || voiceActive" @click="cancelEdit">取消</el-button></div>
-    <div v-if="directName" class="editingBanner"><span>只对 @{{ directName }} 说，其他成员不回应</span><el-button text size="small" :disabled="busy || voiceActive" @click="emit('clearDirect')">取消</el-button></div>
+    <div v-if="editingId" class="editingBanner"><span>编辑消息</span><actionButton compactTouch :disabled="busy || voiceActive" @click="cancelEdit">取消</actionButton></div>
+    <div v-if="directName" class="editingBanner"><span>只对 @{{ directName }} 说，其他成员不回应</span><actionButton compactTouch :disabled="busy || voiceActive" @click="emit('clearDirect')">取消</actionButton></div>
     <div
       v-if="!compact"
       class="senderResizeHandle"
@@ -31,9 +31,9 @@
     </div>
     <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderBody">
-      <el-button v-if="mobileChat" class="mobileAddButton" text circle aria-label="添加附件" :disabled="attachmentLocked" @pointerdown.prevent @click="attachmentInput?.click()">
-        <icon-plus :size="23" />
-      </el-button>
+      <actionButton v-if="mobileChat" class="mobileAddButton" iconOnly compactTouch aria-label="添加附件" :disabled="attachmentLocked" @pointerdown.prevent @click="attachmentInput?.click()">
+        <icon-plus :size="23" aria-hidden="true" />
+      </actionButton>
       <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
         <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
@@ -50,21 +50,21 @@
           <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits :active="active" :disabled="disabled || voiceActive" />
         </template>
         <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
-        <el-button v-if="!mobileChat && (!compact || touchInput || narrowScreen)" text circle :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
+        <actionButton v-if="!mobileChat && (!compact || touchInput || narrowScreen)" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" aria-hidden="true" /></actionButton>
         <mentionMenu v-if="scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
         <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
         <skillMenu v-if="scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
         <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
-        <el-button v-if="scope.kind !== 'bot'" class="voiceButton" :class="{ voiceActive }" text circle :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" /></el-button>
-        <el-button v-if="running && appendReady" class="sendButton stopButton" type="primary" circle :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
-          <icon-player-stop-filled :size="14" />
-        </el-button>
-        <el-button class="sendButton" type="primary" circle :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : emit('submit')">
-          <icon-player-stop-filled v-if="running && !appendReady" :size="14" />
-          <icon-arrow-up v-else :size="16" />
-        </el-button>
+        <actionButton v-if="scope.kind !== 'bot'" class="voiceButton" :class="{ voiceActive }" iconOnly compactTouch :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" aria-hidden="true" /></actionButton>
+        <actionButton v-if="running && appendReady" class="sendButton stopButton" primary iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
+          <icon-player-stop-filled :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton class="sendButton" primary iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : emit('submit')">
+          <icon-player-stop-filled v-if="running && !appendReady" :size="14" aria-hidden="true" />
+          <icon-arrow-up v-else :size="16" aria-hidden="true" />
+        </actionButton>
       </div>
     </div>
     <teleport v-for="target in draftMentionTargets" :key="target.key" :to="target.element"><mentionThumbnail v-bind="mentionThumbnailProps(target.mention)" :directory="directory"><icon-photo :size="14" /></mentionThumbnail></teleport>
@@ -81,6 +81,7 @@ import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/doc
 import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
 import modelPopover from "@/components/modelPopover.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import skillMenu from "../skillMenu.vue";
 import mentionMenu from "../mentionMenu.vue";
 import mentionContent from "../mentionContent.vue";
@@ -866,7 +867,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       gap: 4px;
       padding: 4px 8px 8px;
 
-      > .el-button:not(.sendButton) {
+      > :is(.el-button, .actionButton):not(.sendButton) {
         width: 28px;
         height: 28px;
         margin-left: 0;
@@ -904,25 +905,14 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
 
         &.voiceActive {
           background-color: var(--uiBrandFill);
-          color: #ffffff;
+          color: var(--uiTextOnBrand);
         }
       }
 
       .sendButton {
         width: 32px;
         height: 32px;
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background-color: var(--uiBrandFill);
-        color: #ffffff;
-
-        &:hover:not(:disabled) {
-          background-color: var(--uiBrandFillHover);
-        }
-
-        &:active:not(:disabled) {
-          background-color: var(--uiBrandFillPressed);
-        }
+        margin-left: var(--uiSpace12);
       }
     }
 
@@ -966,13 +956,16 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       }
     }
 
+    @media (min-width: 641px) and (pointer: coarse) {
+      &.compact:not(.mobileChat) .senderActions .stopButton + .sendButton { margin-left: var(--uiSpace8); }
+    }
     @media (max-width: 640px) {
       .senderResizeHandle { display: none; }
       .senderEditor .chat-rich-text, .senderEditor .chat-placeholder-wrap { font-size: 16px; }
       .senderActions {
         flex-wrap: wrap;
         gap: 4px;
-        > .el-button:not(.sendButton), .contextButton, .voiceButton, .sendButton {
+        > :is(.el-button, .actionButton):not(.sendButton), .contextButton, .voiceButton, .sendButton {
           width: 40px;
           height: 40px;
           flex-shrink: 0;
@@ -1063,12 +1056,8 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         padding: 0;
         background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
-
-        &:active:not(:disabled) {
-          transform: scale(0.92);
-          transition-duration: var(--uiDurationInstant);
-        }
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+        &:focus-visible { background: var(--uiBrandTintStrong); }
       }
 
       .senderInput { flex: 1; min-width: 0; }
@@ -1084,16 +1073,21 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
           height: 40px;
         }
       }
-      .senderActions > .el-button {
+      .senderActions > :is(.el-button, .actionButton) {
         width: 44px;
         height: 44px;
         margin: 0;
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
 
-        &:active:not(:disabled) {
+        &.el-button:active:not(:disabled) {
           transform: scale(0.92);
           transition-duration: var(--uiDurationInstant);
         }
+      }
+      // 只缩放图标；紧凑输入栏的按钮在按住时仍有完整的触控区。
+      .mobileAddButton, .senderActions > .actionButton {
+        > svg { transition: transform var(--uiDurationSlow) var(--uiEaseSpring); }
+        &:active:not(:disabled) > svg { transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
       }
       .senderEditor .chat-placeholder-wrap { font-size: 16px; }
     }
