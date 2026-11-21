@@ -783,8 +783,16 @@ dependencies = [
 name = "coda-kernel"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "coda-contracts",
+ "coda-core",
  "jsonschema",
+ "parking_lot",
+ "ring",
+ "serde",
  "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
