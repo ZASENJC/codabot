@@ -7,6 +7,9 @@ use base64::{
 use ring::{digest, signature};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::io::{self, Read};
+#[path = "download.rs"]
+mod download;
+pub use download::{Feed, Prepared, archiveLimit, writePatch};
 
 const identifier: &str = "local.coda.desktop";
 const officialUrl: &str = "https://dl.codabot.app/desktop";
@@ -17,19 +20,28 @@ pub enum Error {
     Configuration(&'static str),
     InvalidDocument(&'static str),
     Conflict(&'static str),
+    Unavailable(&'static str),
     Io(io::Error),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Configuration(s) | Self::InvalidDocument(s) | Self::Conflict(s) => f.write_str(s),
+            Self::Configuration(s)
+            | Self::InvalidDocument(s)
+            | Self::Conflict(s)
+            | Self::Unavailable(s) => f.write_str(s),
             Self::Io(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for Error {}
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Deserialize)]
@@ -192,14 +204,7 @@ fn validSha(sha: &str) -> bool {
 }
 
 /// channel 與 installedVersion 由宿主讀自自己的安裝資訊，非由清單提供。
-pub fn verifyRelease(
-    document: &[u8],
-    signature: &[u8],
-    channel: &str,
-    installedVersion: &str,
-) -> Result<VerifiedRelease> {
-    let manifest: Manifest = json(document, 64 * 1024)?;
-    let release: Release = signed(signature)?;
+fn platformArch() -> Result<(&'static str, &'static str)> {
     let platform = match std::env::consts::OS {
         "macos" => "macos",
         "windows" => "win",
@@ -211,6 +216,18 @@ pub fn verifyRelease(
         "x86_64" => "x64",
         _ => return Err(Error::Configuration("不支援的更新架構")),
     };
+    Ok((platform, arch))
+}
+
+pub fn verifyRelease(
+    document: &[u8],
+    signature: &[u8],
+    channel: &str,
+    installedVersion: &str,
+) -> Result<VerifiedRelease> {
+    let manifest: Manifest = json(document, 64 * 1024)?;
+    let release: Release = signed(signature)?;
+    let (platform, arch) = platformArch()?;
     let prefix = format!("{channel}-{platform}-{arch}-");
     let archive = manifest.artifact.file;
     let current = version(installedVersion).ok_or(Error::Configuration("已安裝版本無效"))?;
