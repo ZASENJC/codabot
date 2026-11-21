@@ -6,6 +6,7 @@ publish.workspace = true
 
 [features]
 gateway = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:tokio"]
+storage = ["dep:cap-std", "dep:cap-fs-ext", "dep:parking_lot", "dep:rustix", "dep:uuid", "dep:winx"]
 
 [[bin]]
 name = "codaGateway"
@@ -15,6 +16,10 @@ required-features = ["gateway"]
 [dependencies]
 axum = { version = "0.8", default-features = false, optional = true }
 base64 = "0.22"
+cap-std = { version = "4.0.3", optional = true }
+cap-fs-ext = { version = "4.0.3", optional = true }
+parking_lot = { version = "0.12", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
 hyper = { version = "1", features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "service", "tokio"], optional = true }
 ring = "0.17"
@@ -29,6 +34,8 @@ zstd = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+winx = { version = "0.36.4", optional = true }
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Threading"] }
