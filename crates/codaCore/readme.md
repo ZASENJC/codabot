@@ -34,3 +34,13 @@ cargo run --locked -p coda-core --features gateway --bin codaGateway -- 3000
 只接受相對檔案，拒絕 `..`、特殊裝置名、反斜線、符號連結與 Windows reparse 點；不以未受限的 pathname 重新開檔，不建父目錄。讀取／追加拒絕多硬連結檔案。Unix 新檔權限上限 `0600`；Windows 繼承目錄 ACL。以實際父目錄身分公平排隊、等待最多 30 秒（`EBUSY`），涵蓋重疊的授權根、大小寫與檔名別名；比 TS 每檔排隊保守，同一目錄的不同檔案及讀者也串行，不同父目錄可並行。
 
 `Atomic` 與 `Exclusive` 在同目錄完成暫存才重新命名發布；排他模式不覆蓋既有檔，也沒有發布後再解開硬連結的窗口。不保證斷電持久化，也不協調繞過原語的外部進程。強制終止可能留下未發布的 `.codaTxn…`。`Append` 不重寫舊檔：正常回傳時整筆已寫入；寫入錯誤嘗試截回原長度並保留原錯誤，崩潰或截斷失敗仍可能有部分尾行。它不是多檔交易。
+
+## B3：插件帳號 Vault
+
+啟用 `credentials` feature。在可信 Rust 以 `credentials::Vault::plugin(profile, principal, instance, account)?` 重建相同命名空間。四個 `&str` 分別是宿主資料設定檔、經核驗的主人身分（含 issuer／租戶）、已核准的插件實例與它的帳號。不能僅憑線上輸入的帳號字串選擇別人的範圍。D 先核對 C1 清單∩授權：`secretStore`、精確 origin 與 `pluginAccount` 憑證許可；不得以本 API 發送 SSO 憑證。
+
+- `vault.bind(grantedOrigin, secret)?.toWire()` 建立系統鑰匙串項目，只把 43 字元的隨機 handle 回給插件。`CredentialHandle::fromWire(wire)?` 解析 handle；`vault.authorize(&handle, grantedOrigin)?` 可核對，不回傳明文；`vault.remove(&handle)?` 撤銷。這三個鑰匙串操作是 blocking，非同步宿主用 blocking worker。不同 profile、主人、實例、帳號，或同網域不同埠，都不通用。非空秘密上限 2500 UTF-8 位元組；平台拒絕時不寫明文檔或改用記憶體憑證。 `bind`／`authorize` 也支援非 Bearer 的秘密；`fetch` 只接受不含空白的可見 ASCII，其他格式回 400 `INVALID_INPUT`。
+- `vault.fetch(&handle, grantedOrigin, approvedUrl, ReadMethod::Get /* 或 Head */).await?` 只在 Rust 內加 Bearer。`approvedUrl` 必須經受信宿主核准，本 API **不是授權決策者**，不能批准回顯、任意轉送或由不受信者控制的端點。目的服務必然會收到憑證，故須信任它對該用途的處理。禁止重導向、代理、私網及僅 Fake-IP 的解析結果；混合公網與 Fake-IP 只固定真公網，若混入其他保留地址則整筆拒絕。沒有自訂標頭、body、明文讀取或任意傳輸 callback。
+- `FetchResult { status: u16, body: Vec<u8> }` 不含上游標頭；非 2xx 和 HEAD 不返回內容，2xx 限 2 MiB，正文若含原始秘密則拒絕。不能據此推論不受信的上游無法自行另傳或重新編碼它收到的資料。授權時不快取令牌，每次實際送出前重新取用；移除不會收回已傳出的請求。對外只交 `VaultError::{status(),code()}`，不記錄 C1 入參、憑證、Authorization 或原始上游錯誤。
+
+macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service；不支援的平台／無法使用的儲存回報錯誤。沒有舊項目枚舉或搬遷，未接產品登入、插件路由或模型。
