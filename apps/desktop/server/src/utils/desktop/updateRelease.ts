@@ -1,6 +1,7 @@
 import { createPublicKey, verify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import type { desktopReleasePayload, desktopReleaseSignature } from "@coda/contracts/desktop";
+import { desktopUpdatePrefix, type DesktopUpdateTrack } from "@coda/contracts/desktop";
 
 export type verifiedRelease = { baseUrl: string; version: string; hash: string; tarSha256: string };
 
@@ -19,11 +20,27 @@ function getPublicKeys() {
   return publicKeys;
 }
 
-export async function readSignature(url: URL): Promise<desktopReleaseSignature> {
+export async function readSignature(url: URL, source?: string): Promise<desktopReleaseSignature> {
   let response: Response;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    const signal = AbortSignal.timeout(30000);
+    const initial = url;
+    for (let hops = 0; ; hops++) {
+      response = await fetch(url, { signal, redirect: source === undefined ? "follow" : "manual" });
+      if (!source || ![301, 302, 303, 307, 308].includes(response.status)) break;
+      await response.body?.cancel();
+      const location = response.headers.get("location");
+      const next = location && URL.canParse(location, url.href) ? new URL(location, url) : undefined;
+      const github = source.replace(/\/+$/, "") === process.env.codaUpdateGithubUrl?.replace(/\/+$/, "") &&
+        initial.origin === "https://github.com" && new URL(source).pathname.replace(/\/+$/, "").endsWith("/releases/latest/download") &&
+        next?.origin === "https://release-assets.githubusercontent.com";
+      if (hops === 5 || !next || next.username || next.password || next.hash || (next.origin !== initial.origin && !github)) {
+        throw Object.assign(new Error("不接受跨更新來源轉址"), { status: 409 });
+      }
+      url = next;
+    }
   } catch (cause) {
+    if ((cause as { status?: number })?.status === 409) throw cause;
     throw Object.assign(new Error("读取更新签名失败，请检查网络后重试"), { status: 503, cause });
   }
   if (!response.ok) {
@@ -70,12 +87,12 @@ export function verifySignedPayload(document: unknown) {
 }
 
 // 签名声明是唯一可信的发布信息；清单只用于驱动 SDK，必须与声明逐项一致。
-export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
+export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string; updateTrack?: DesktopUpdateTrack }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
   getPublicKeys();
   const platform = process.platform === "win32" ? "win" : process.platform === "darwin" ? "macos" : "linux";
-  const url = new URL(`${local.channel}-${platform}-${process.arch}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  const url = new URL(`${desktopUpdatePrefix(local.channel, platform, process.arch, local.updateTrack)}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
   url.searchParams.set("transaction", crypto.randomUUID());
-  const payload = verifySignedPayload(await readSignature(url));
+  const payload = verifySignedPayload(await readSignature(url, local.updateTrack === "tauri" ? baseUrl : undefined));
   let release: desktopReleasePayload;
   try {
     release = JSON.parse(payload) as desktopReleasePayload;
