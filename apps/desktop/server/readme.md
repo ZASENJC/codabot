@@ -29,6 +29,12 @@
 
 轉換在既有 TS 工作區鎖內檢查完整 UTF-8 JSONL、所有分支／引用、審計與 Unicode 純量，從最終位元組逐列反投影比對後，才排他地原子新建目的檔。成功列出來源及輸出 SHA-256，來源保留供回退；失敗不覆寫任何一方。這把鎖只管同一服務程序，不能取代操作者停止外部寫入。此工具不處理 pi v1/v2、Coda v1 或不支援的角色，不修復損壞資料；歷史 provider、工具宣告與 metadata 不能用於授權或決定執行路由。
 
+## pi 記憶體適配器（C3 v2 子集，非產品切換）
+
+受信宿主可從 `src/agent/kernel/pi/memory.ts` 建立 `createPiMemoryAdapter(workspace, cwd, host)`。先核對 `version`，再呼叫 `createSession({workspace,storage:"memory"})`、`run`、`abort(sessionId,runId)` 或 `compact`。每輪僅使用本輪模型、提示詞與工具；依照 C3 的文字／圖片順序送入真正的 pi agent loop，每次工具派發由宿主的 `review(call,signal)` 決定，無審查通道就拒絕。消費者離開不會中止；顯式取消會等待在途工具結束。工具一律串行，包括原產品 Work、Coda、委派及臨時會話。模型由既有桌面路由解析，無自動切換供應商。
+
+此適配器**沒有註冊為完整 kernel**，沒有 UI、HTTP 或設定開關；產品繼續使用原先 pi runtime 與 live 檔。檔案 create 和 resume 明確回 `persistent_session_unavailable`；離線轉檔不能代替 live 恢復。持久化須待受信單一寫入方交付 Coda v2 檔及有效 leaf，再驗證重新開啟、分支、壓縮及續寫。
+
 ## 模块边界
 
 - `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中 Agent 的資源載入器仍由 pi 管理。
