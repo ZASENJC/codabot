@@ -366,6 +366,8 @@ bun run typecheck
 
 **两条发布链路**
 
+不上傳的發布預演：先用 `selfBuild.ts <版本> <平台> --skipPublish`（只建置）或使用已保留的快照，再執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取，`release/` 只有選定安裝包及 `SHA256SUMS`，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。 舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
+
 | 链路 | 构建位置 | 怎么触发 |
 | --- | --- | --- |
 | CI 链路 | 全部在 GitHub 托管运行器：Windows/Android `windows-2025`、macOS `macos-15`、Linux `ubuntu-24.04` | 推送 `v*` 标签，或 **Actions → Release Coda Bot → Run workflow** |
