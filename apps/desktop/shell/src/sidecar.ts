@@ -1,0 +1,121 @@
+import { createInterface } from "node:readline";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+import { accessSync, constants, existsSync } from "@coda/file";
+import { file } from "@coda/file/bun";
+import { setRuntimeHost } from "@coda/server/platform";
+import { t } from "@coda/server-kit/i18n";
+import { parseProtocolUrl } from "./protocol";
+import type { DesktopProtocolRequest, DesktopRuntime } from "@coda/contracts/desktop";
+import type createDesktopConnection from "./connection";
+
+const assets = import.meta.dir;
+const install = process.argv[2];
+if (!install || !isAbsolute(install)) throw new Error("缺少桌面安裝目錄");
+let data = process.env.CODA_DATA_DIR;
+if (!data) {
+  data = resolve(install, "data");
+  if (process.platform === "linux") {
+    try { accessSync(existsSync(data) ? data : install, constants.W_OK); }
+    catch { data = resolve(process.env.XDG_DATA_HOME || resolve(homedir(), ".local/share"), "coda-bot/data"); }
+  }
+}
+process.env.CODA_DATA_DIR = data;
+if (process.platform === "win32") {
+  process.env.CODA_BOT_HOME ??= resolve(data, "coda");
+  process.env.CODA_SHELL_JOB = resolve(assets, "shellJob.exe");
+}
+process.env.CODA_LYRICS_ROOT = resolve(assets, "lyrics");
+process.env.CODA_SIFENG_ENABLED ??= "1";
+process.env.CODA_MAIL_OUTLOOK_CLIENT_ID ??= process.env.codaMailOutlookClientId ?? "";
+process.env.CODA_MAIL_GMAIL_CLIENT_ID ??= process.env.codaMailGmailClientId ?? "";
+process.env.CODA_MAIL_GMAIL_CLIENT_SECRET ??= process.env.codaMailGmailClientSecret ?? "";
+setRuntimeHost("desktop");
+
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const messages = input[Symbol.asyncIterator]();
+const boot = await messages.next();
+if (boot.done) process.exit(1);
+const { type, key } = JSON.parse(boot.value);
+if (type !== "boot" || typeof key !== "string" || !/^[0-9a-f-]{36}$/.test(key)) throw new Error("桌面啟動握手無效");
+const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
+
+let closing = false;
+let reportingReady = false;
+let connection: Awaited<ReturnType<typeof createDesktopConnection>> | undefined;
+let cleanup: (() => Promise<void>) | undefined;
+const pending = new Map<string, DesktopProtocolRequest>();
+function dispatch(request: DesktopProtocolRequest) {
+  const { action, ...detail } = request;
+  send({ type: "dispatch", action, detail });
+}
+function openUrl(url: string) {
+  const request = parseProtocolUrl(url);
+  if (reportingReady) { dispatch(request); return; }
+  const identity = JSON.stringify(request);
+  if (!pending.has(identity) && pending.size >= 20) throw new Error("待處理的桌面連結過多");
+  pending.set(identity, request);
+}
+void (async () => {
+  try {
+    for await (const line of messages) {
+      const command = JSON.parse(line);
+      if (command.type === "loading") reportingReady = false;
+      if (command.type === "protocol" && typeof command.url === "string") {
+        try { openUrl(command.url); } catch { console.error("無效的 Coda 協議連結"); }
+      }
+    }
+  } finally {
+    closing = true;
+    try { await cleanup?.(); } finally { process.exit(); }
+  }
+})();
+
+const info = await file(resolve(assets, "../version.json")).json();
+if (typeof info.hash !== "string" || !info.hash || typeof info.version !== "string" || !info.version) {
+  throw new Error("缺少桌面建置識別");
+}
+const { createApp } = await import("@coda/server/app");
+const app = await createApp({
+  dataDirectory: data, appVersion: info.version, pluginRevision: info.hash, webRoot: resolve(assets, "web"),
+  toolsRoot: resolve(assets, "tools"), nodesRoot: resolve(assets, "nodes"), extRoot: resolve(assets, "ext"),
+  skillsRoot: resolve(assets, "skills"), agentsRoot: resolve(assets, "agents"), modulesRoot: resolve(assets, "modules"),
+});
+const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
+const { closeBrowsers } = await import("@coda/server/browser");
+const { default: connect } = await import("./connection");
+const navigate = (port: number, remote: boolean) => {
+  reportingReady = false;
+  send({ type: "navigate", port, remote, open: t`打开 Coda Bot`, quit: t`退出 Coda Bot` });
+};
+connection = await connect(app, data, resolve(assets, "mcp/stdio.js"), navigate, error => {
+  console.error("設備連線切換失敗", error);
+  process.exit(1);
+});
+cleanup = async () => {
+  stopBotScheduler();
+  await Promise.all([connection?.close(), closeBrowsers()]);
+};
+if (closing) { await cleanup(); process.exit(); }
+const runtime = {
+  openUrl,
+  // 橋接驗收前不接管更新；如實回報無法檢查，不把缺少更新器當成已是最新版。
+  updater: {
+    manualUpdate: true,
+    async getLocalInfo() { return info; },
+    updateInfo() { return undefined; },
+    async checkForUpdate() { return { error: "此驗證版尚未開放應用內更新" }; },
+  },
+  activateWindow() { send({ type: "activate" }); },
+  async ready(failed = false) {
+    reportingReady = !failed && !connection!.remote;
+    send({ type: "ready", failed: failed && !connection!.remote });
+    if (reportingReady) {
+      for (const request of pending.values()) dispatch(request);
+      pending.clear();
+    }
+  },
+} satisfies Partial<DesktopRuntime>;
+app.locals.desktop = runtime;
+startBotScheduler();
+navigate(connection.port, connection.remote);

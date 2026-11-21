@@ -161,6 +161,8 @@ bun run build:desktop
 
 需要验证安装包时再运行 `bun run package:desktop`。编译与打包通过不等于安装、启动和更新已验证；结果按实际情况报告。
 
+**Tauri P1 並行入口**：舊的 `dev:desktop`、`build:desktop` 和橋接路徑保持不變。新外殼的開發、打包與版本輸入見 [桌面外殼說明](../apps/desktop/shell/readme.md#p1-tauri-入口與預設橋接入口並存)。Tauri 工具鏈不經 Electrobun 的 extractor；兩者共用相同的更新公鑰、Origin 與工作台來源政策。未通過三平台啟動和舊端升級驗收前，不切換預設入口。
+
 ### 常用命令
 
 以下命令在仓库根目录执行：

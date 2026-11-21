@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key><string>Coda Bot</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+  <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>
+  <key>NSMicrophoneUsageDescription</key><string>用于语音输入和显示麦克风音量。</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>用于将语音转换为输入文字。</string>
+  <key>NSAudioCaptureUsageDescription</key><string>用于让对话定位条随正在播放的音乐律动，只计算节奏，不录音、不上传。</string>
+</dict></plist>
