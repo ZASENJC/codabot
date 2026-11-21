@@ -3,6 +3,7 @@ dist/
 target/
 /build/
 /data/
+/.tauriDev/
 /work/
 /backup/
 .playwright-mcp/
@@ -24,6 +25,7 @@ Thumbs.db
 .env.*
 !.env.example
 /apps/desktop/updateServer/build/
+/apps/desktop/shell/gen/schemas/
 .vscode
 *.p12
 *.pfx
