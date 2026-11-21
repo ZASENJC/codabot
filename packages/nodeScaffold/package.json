@@ -33,13 +33,10 @@
     "@coda/contracts": "workspace:*",
     "@coda/file": "workspace:*",
     "@coda/ffmpeg": "workspace:*",
-    "@earendil-works/pi-agent-core": "1.5.0",
-    "@earendil-works/pi-ai": "1.5.0",
     "@tabler/icons-vue": "^3.46.0",
     "@vitejs/plugin-vue": "^6.0.8",
     "sass": "^1.104.0",
     "vite": "^8.2.4",
-    "eventsource-parser": "3.1.1",
     "zod": "^4.6.6",
     "@coda/media": "workspace:*"
   },

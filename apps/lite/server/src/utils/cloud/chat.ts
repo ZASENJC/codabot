@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { completeChat, type ChatMessage } from "@coda/providers/chat";
-import { preferredOpenAiProtocol } from "@coda/server-kit/ai";
+import { preferredOpenAiProtocol } from "./piAi";
 import type { IdentitySession } from "@coda/identity/types";
 import type { CloudDatabase } from "@/utils/cloud/database";
 import type { CloudIdentity } from "@/utils/cloud/identity";

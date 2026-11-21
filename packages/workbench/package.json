@@ -27,8 +27,6 @@
     "@coda/tool-canvas": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
     "@dagrejs/dagre": "^3.1.1",
-    "@earendil-works/pi-agent-core": "1.5.0",
-    "@earendil-works/pi-ai": "1.5.0",
     "@tabler/icons-vue": "^3.46.0",
     "@tanstack/vue-virtual": "3.13.39",
     "@tiptap/core": "3.31.3",

@@ -57,7 +57,7 @@ export function createAssetContext(cwd: string, assertWritable?: (path: string) 
           readFile: async candidate => { allowSnapshot(candidate); return readDocument(file.path, file.content, mimeType); },
           detectImageMimeType: async candidate => { allowSnapshot(candidate); return isImage ? mimeType : null; },
         } });
-        const read = await reader.execute(id, { path: absolutePath, offset: request.offset, limit: request.limit }, signal, onUpdate, executionContext);
+        const read = await reader.execute(id, { path: absolutePath, offset: request.offset, limit: request.limit }, signal, onUpdate, executionContext as Parameters<typeof reader.execute>[4]);
         return { content: [{ type: "text", text: JSON.stringify(details) }, ...read.content], details: { ...read.details, ...details } };
       } else if (action === "create" || action === "update") {
         const content = request.content ?? await readWorkspaceSource(cwd, request.sourcePath!, signal);
