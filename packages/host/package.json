@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": { "types": "./src/index.d.ts" },
+    "./control": { "types": "./src/control.ts", "bun": "./src/control.ts" },
     "./bun": { "types": "./src/bun.ts", "bun": "./src/bun.ts" }
   },
   "scripts": { "typecheck": "tsc" },
