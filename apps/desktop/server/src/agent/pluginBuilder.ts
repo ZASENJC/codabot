@@ -9,9 +9,8 @@ import {
   createWriteToolDefinition,
   defineTool,
   detectSupportedImageMimeTypeFromFile,
-  loadSkillsFromDir,
-  parseFrontmatter,
 } from "@earendil-works/pi-coding-agent";
+import { loadSkillsFromDir, parseFrontmatter } from "@/utils/skills/catalog";
 import { botTools, builtinToolPlugins, harnessTools, hostTools } from "@coda/bot";
 import { createPluginManifest, parsePluginManifest, parseSemver, pluginHeader } from "@coda/contracts/pluginManifest";
 import { toolSpecificSchema, type SkillContext, type ToolContext, type ToolFiles, type ToolMetadata } from "@coda/tools-scaffold/runtime";
@@ -1055,12 +1054,11 @@ async function inspectWorkspaceAndInstalled(options: {
 
   const globalSkillRoot = globalSkillsDirectory();
   const globalLoaded = await lstat(globalSkillRoot).then(
-    info => (info.isDirectory() ? loadSkillsFromDir({ dir: globalSkillRoot, source: "user" }).skills : []),
+    info => (info.isDirectory() ? loadSkillsFromDir(globalSkillRoot) : []),
     () => [],
   );
-  const globalSkills = await Promise.all(globalLoaded.map(async skill => {
-    const raw = await readFile(skill.filePath, "utf8").catch(() => "");
-    const meta = raw ? (parseFrontmatter(raw).frontmatter.metadata as Record<string, unknown> | undefined) : undefined;
+  const globalSkills = globalLoaded.map(skill => {
+    const meta = skill.frontmatter.metadata as Record<string, unknown> | undefined;
     return {
       name: skill.name,
       displayName: typeof meta?.displayName === "string" && meta.displayName.trim() ? meta.displayName.trim() : skill.name,
@@ -1069,7 +1067,7 @@ async function inspectWorkspaceAndInstalled(options: {
       builtin: builtinSkillsLower.has(skill.name.toLowerCase()),
       enabled: isSkillEnabled(skill.name),
     };
-  }));
+  });
   const workspaceSkills = (options.skills?.list("workspace") ?? []).map(skill => ({
     name: skill.name,
     displayName: skill.name,
