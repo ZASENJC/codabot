@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./hostApi": "./src/hostApi.ts",
+    "./kernelEvent": "./src/kernelEvent.ts",
+    "./sessionFile": "./src/sessionFile.ts",
+    "./apiInventory": "./src/apiInventory.ts",
     "./agent/types": "./src/agent/types.ts",
     "./agent/mentionSources": "./src/agent/mentionSources.ts",
     "./singleAgent/types": "./src/singleAgent/types.ts",
@@ -18,6 +22,10 @@
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {
-    "@coda/identity": "workspace:*"
+    "@coda/identity": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@coda/file": "workspace:*"
   }
 }

@@ -1,0 +1,4652 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "hostEvent": {
+      "$ref": "#/definitions/HostEvent"
+    },
+    "hostCall": {
+      "$ref": "#/definitions/HostCall"
+    },
+    "hostCancel": {
+      "$ref": "#/definitions/HostCancel"
+    },
+    "hostReply": {
+      "$ref": "#/definitions/HostReply"
+    },
+    "pluginManifestV2": {
+      "$ref": "#/definitions/PluginManifestV2"
+    },
+    "kernelEvent": {
+      "$ref": "#/definitions/KernelEvent"
+    },
+    "sessionHeader": {
+      "$ref": "#/definitions/SessionHeader"
+    },
+    "sessionEntry": {
+      "$ref": "#/definitions/SessionEntry"
+    },
+    "apiInventory": {
+      "$ref": "#/definitions/ApiInventory"
+    },
+    "createSession": {
+      "$ref": "#/definitions/CreateSession"
+    },
+    "resumeSession": {
+      "$ref": "#/definitions/ResumeSession"
+    },
+    "sessionHandle": {
+      "$ref": "#/definitions/SessionHandle"
+    },
+    "runOptions": {
+      "$ref": "#/definitions/RunOptions"
+    },
+    "toolDescriptor": {
+      "$ref": "#/definitions/ToolDescriptor"
+    },
+    "abortRun": {
+      "$ref": "#/definitions/AbortRun"
+    },
+    "compactSession": {
+      "$ref": "#/definitions/CompactSession"
+    },
+    "compactionResult": {
+      "$ref": "#/definitions/CompactionResult"
+    },
+    "hostFsReadInput": {
+      "$ref": "#/definitions/HostFsReadInput"
+    },
+    "hostFsReadOutput": {
+      "$ref": "#/definitions/WireBytes"
+    },
+    "hostFsStatInput": {
+      "$ref": "#/definitions/HostFsStatInput"
+    },
+    "hostFsStatOutput": {
+      "$ref": "#/definitions/FileEntry"
+    },
+    "hostFsListInput": {
+      "$ref": "#/definitions/HostFsListInput"
+    },
+    "hostFsListOutput": {
+      "$ref": "#/definitions/HostFsListOutput"
+    },
+    "hostFsGlobInput": {
+      "$ref": "#/definitions/HostFsGlobInput"
+    },
+    "hostFsGlobOutput": {
+      "$ref": "#/definitions/HostFsGlobOutput"
+    },
+    "hostFsWriteInput": {
+      "$ref": "#/definitions/HostFsWriteInput"
+    },
+    "hostFsWriteOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostFsMkdirInput": {
+      "$ref": "#/definitions/HostFsMkdirInput"
+    },
+    "hostFsMkdirOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostFsMoveInput": {
+      "$ref": "#/definitions/HostFsMoveInput"
+    },
+    "hostFsMoveOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostFsCopyInput": {
+      "$ref": "#/definitions/HostFsCopyInput"
+    },
+    "hostFsCopyOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostFsRemoveInput": {
+      "$ref": "#/definitions/HostFsRemoveInput"
+    },
+    "hostFsRemoveOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostFetchInput": {
+      "$ref": "#/definitions/HttpRequest"
+    },
+    "hostFetchOutput": {
+      "$ref": "#/definitions/HttpResponse"
+    },
+    "hostFetchStreamInput": {
+      "$ref": "#/definitions/HttpRequest"
+    },
+    "hostFetchStreamOutput": {
+      "$ref": "#/definitions/HostFetchStreamOutput"
+    },
+    "hostFetchReadInput": {
+      "$ref": "#/definitions/HostFetchReadInput"
+    },
+    "hostFetchReadOutput": {
+      "$ref": "#/definitions/HostFetchReadOutput"
+    },
+    "hostFetchCloseInput": {
+      "$ref": "#/definitions/HostFetchCloseInput"
+    },
+    "hostFetchCloseOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostSocketOpenInput": {
+      "$ref": "#/definitions/HostSocketOpenInput"
+    },
+    "hostSocketOpenOutput": {
+      "$ref": "#/definitions/HostId"
+    },
+    "hostSocketSendInput": {
+      "$ref": "#/definitions/HostSocketSendInput"
+    },
+    "hostSocketSendOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostSocketCloseInput": {
+      "$ref": "#/definitions/HostSocketCloseInput"
+    },
+    "hostSocketCloseOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostSocketAuthenticateInput": {
+      "$ref": "#/definitions/HostSocketAuthenticateInput"
+    },
+    "hostSocketAuthenticateOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostLeaseClaimInput": {
+      "$ref": "#/definitions/HostLeaseClaimInput"
+    },
+    "hostLeaseClaimOutput": {
+      "$ref": "#/definitions/HostLeaseClaimOutput"
+    },
+    "hostLeaseRenewInput": {
+      "$ref": "#/definitions/HostLeaseRenewInput"
+    },
+    "hostLeaseRenewOutput": {
+      "$ref": "#/definitions/HostLeaseClaimOutput"
+    },
+    "hostLeaseReleaseInput": {
+      "$ref": "#/definitions/HostLeaseReleaseInput"
+    },
+    "hostLeaseReleaseOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostKvGetInput": {
+      "$ref": "#/definitions/HostKvGetInput"
+    },
+    "hostKvGetOutput": {
+      "$ref": "#/definitions/HostKvGetOutput"
+    },
+    "hostKvSetInput": {
+      "$ref": "#/definitions/HostKvSetInput"
+    },
+    "hostKvSetOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostKvRemoveInput": {
+      "$ref": "#/definitions/HostKvRemoveInput"
+    },
+    "hostKvRemoveOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostSqliteTransactionInput": {
+      "$ref": "#/definitions/HostSqliteTransactionInput"
+    },
+    "hostSqliteTransactionOutput": {
+      "$ref": "#/definitions/HostSqliteTransactionOutput"
+    },
+    "hostFfmpegInput": {
+      "$ref": "#/definitions/HostFfmpegInput"
+    },
+    "hostFfmpegOutput": {
+      "$ref": "#/definitions/JsonValue"
+    },
+    "hostAsrInput": {
+      "$ref": "#/definitions/HostAsrInput"
+    },
+    "hostAsrOutput": {
+      "$ref": "#/definitions/HostAsrOutput"
+    },
+    "hostProcessInput": {
+      "$ref": "#/definitions/HostProcessInput"
+    },
+    "hostProcessOutput": {
+      "$ref": "#/definitions/HostProcessOutput"
+    },
+    "hostBrowserInput": {
+      "$ref": "#/definitions/HostBrowserInput"
+    },
+    "hostBrowserOutput": {
+      "$ref": "#/definitions/JsonValue"
+    },
+    "hostRoutesRegisterInput": {
+      "$ref": "#/definitions/HostRoutesRegisterInput"
+    },
+    "hostRoutesRegisterOutput": {
+      "$ref": "#/definitions/HostRoutesRegisterOutput"
+    },
+    "hostRoutesReplyInput": {
+      "$ref": "#/definitions/HostRoutesReplyInput"
+    },
+    "hostRoutesReplyOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostRoutesChunkInput": {
+      "$ref": "#/definitions/HostRoutesChunkInput"
+    },
+    "hostRoutesChunkOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostRoutesRemoveInput": {
+      "$ref": "#/definitions/HostRoutesRemoveInput"
+    },
+    "hostRoutesRemoveOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostSecretStoreBindInput": {
+      "$ref": "#/definitions/HostSecretStoreBindInput"
+    },
+    "hostSecretStoreBindOutput": {
+      "$ref": "#/definitions/HostId"
+    },
+    "hostSecretStoreRemoveInput": {
+      "$ref": "#/definitions/HostSecretStoreRemoveInput"
+    },
+    "hostSecretStoreRemoveOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostRandomInput": {
+      "$ref": "#/definitions/HostRandomInput"
+    },
+    "hostRandomOutput": {
+      "$ref": "#/definitions/WireBytes"
+    },
+    "hostServiceInput": {
+      "$ref": "#/definitions/HostServiceInput"
+    },
+    "hostServiceOutput": {
+      "$ref": "#/definitions/JsonValue"
+    },
+    "hostLogInput": {
+      "$ref": "#/definitions/HostLogInput"
+    },
+    "hostLogOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    },
+    "hostEventsPublishInput": {
+      "$ref": "#/definitions/HostEventsPublishInput"
+    },
+    "hostEventsPublishOutput": {
+      "$ref": "#/definitions/HostFsWriteOutput"
+    }
+  },
+  "required": [
+    "hostEvent",
+    "hostCall",
+    "hostCancel",
+    "hostReply",
+    "pluginManifestV2",
+    "kernelEvent",
+    "sessionHeader",
+    "sessionEntry",
+    "apiInventory",
+    "createSession",
+    "resumeSession",
+    "sessionHandle",
+    "runOptions",
+    "toolDescriptor",
+    "abortRun",
+    "compactSession",
+    "compactionResult",
+    "hostFsReadInput",
+    "hostFsReadOutput",
+    "hostFsStatInput",
+    "hostFsStatOutput",
+    "hostFsListInput",
+    "hostFsListOutput",
+    "hostFsGlobInput",
+    "hostFsGlobOutput",
+    "hostFsWriteInput",
+    "hostFsWriteOutput",
+    "hostFsMkdirInput",
+    "hostFsMkdirOutput",
+    "hostFsMoveInput",
+    "hostFsMoveOutput",
+    "hostFsCopyInput",
+    "hostFsCopyOutput",
+    "hostFsRemoveInput",
+    "hostFsRemoveOutput",
+    "hostFetchInput",
+    "hostFetchOutput",
+    "hostFetchStreamInput",
+    "hostFetchStreamOutput",
+    "hostFetchReadInput",
+    "hostFetchReadOutput",
+    "hostFetchCloseInput",
+    "hostFetchCloseOutput",
+    "hostSocketOpenInput",
+    "hostSocketOpenOutput",
+    "hostSocketSendInput",
+    "hostSocketSendOutput",
+    "hostSocketCloseInput",
+    "hostSocketCloseOutput",
+    "hostSocketAuthenticateInput",
+    "hostSocketAuthenticateOutput",
+    "hostLeaseClaimInput",
+    "hostLeaseClaimOutput",
+    "hostLeaseRenewInput",
+    "hostLeaseRenewOutput",
+    "hostLeaseReleaseInput",
+    "hostLeaseReleaseOutput",
+    "hostKvGetInput",
+    "hostKvGetOutput",
+    "hostKvSetInput",
+    "hostKvSetOutput",
+    "hostKvRemoveInput",
+    "hostKvRemoveOutput",
+    "hostSqliteTransactionInput",
+    "hostSqliteTransactionOutput",
+    "hostFfmpegInput",
+    "hostFfmpegOutput",
+    "hostAsrInput",
+    "hostAsrOutput",
+    "hostProcessInput",
+    "hostProcessOutput",
+    "hostBrowserInput",
+    "hostBrowserOutput",
+    "hostRoutesRegisterInput",
+    "hostRoutesRegisterOutput",
+    "hostRoutesReplyInput",
+    "hostRoutesReplyOutput",
+    "hostRoutesChunkInput",
+    "hostRoutesChunkOutput",
+    "hostRoutesRemoveInput",
+    "hostRoutesRemoveOutput",
+    "hostSecretStoreBindInput",
+    "hostSecretStoreBindOutput",
+    "hostSecretStoreRemoveInput",
+    "hostSecretStoreRemoveOutput",
+    "hostRandomInput",
+    "hostRandomOutput",
+    "hostServiceInput",
+    "hostServiceOutput",
+    "hostLogInput",
+    "hostLogOutput",
+    "hostEventsPublishInput",
+    "hostEventsPublishOutput"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "HostEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routeRequest"
+            },
+            "request": {
+              "type": "object",
+              "properties": {
+                "registration": {
+                  "$ref": "#/definitions/HostId"
+                },
+                "requestId": {
+                  "$ref": "#/definitions/HostId"
+                },
+                "method": {
+                  "$ref": "#/definitions/HttpMethod"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "body": {
+                  "$ref": "#/definitions/WireBytes"
+                }
+              },
+              "required": [
+                "registration",
+                "requestId",
+                "method",
+                "path",
+                "query",
+                "headers",
+                "body"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "request"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routeClosed"
+            },
+            "requestId": {
+              "$ref": "#/definitions/HostId"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "socketMessage"
+            },
+            "socket": {
+              "$ref": "#/definitions/HostId"
+            },
+            "frame": {
+              "$ref": "#/definitions/SocketFrame"
+            }
+          },
+          "required": [
+            "type",
+            "socket",
+            "frame"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "socketClosed"
+            },
+            "socket": {
+              "$ref": "#/definitions/HostId"
+            },
+            "code": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "type",
+            "socket",
+            "code"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "event"
+            },
+            "topic": {
+              "$ref": "#/definitions/HostId"
+            },
+            "payload": {
+              "$ref": "#/definitions/JsonValue"
+            }
+          },
+          "required": [
+            "type",
+            "topic",
+            "payload"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HostId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "HttpMethod": {
+      "type": "string",
+      "enum": [
+        "GET",
+        "HEAD",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "OPTIONS"
+      ]
+    },
+    "WireBytes": {
+      "type": "string",
+      "format": "base64",
+      "contentEncoding": "base64",
+      "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
+    },
+    "SocketFrame": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "binary"
+            },
+            "data": {
+              "$ref": "#/definitions/WireBytes"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "JsonValue": {},
+    "__schema0": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/__schema0"
+              }
+            ]
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/__schema0"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "HostCall": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.read"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsReadInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.stat"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsStatInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.list"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsListInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.glob"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsGlobInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.write"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsWriteInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.mkdir"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsMkdirInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.move"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsMoveInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.copy"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsCopyInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fs.remove"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFsRemoveInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fetch"
+            },
+            "input": {
+              "$ref": "#/definitions/HttpRequest"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fetch.stream"
+            },
+            "input": {
+              "$ref": "#/definitions/HttpRequest"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fetch.read"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFetchReadInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "fetch.close"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFetchCloseInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "socket.open"
+            },
+            "input": {
+              "$ref": "#/definitions/HostSocketOpenInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "socket.send"
+            },
+            "input": {
+              "$ref": "#/definitions/HostSocketSendInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "socket.close"
+            },
+            "input": {
+              "$ref": "#/definitions/HostSocketCloseInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "socket.authenticate"
+            },
+            "input": {
+              "$ref": "#/definitions/HostSocketAuthenticateInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "lease.claim"
+            },
+            "input": {
+              "$ref": "#/definitions/HostLeaseClaimInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "lease.renew"
+            },
+            "input": {
+              "$ref": "#/definitions/HostLeaseRenewInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "lease.release"
+            },
+            "input": {
+              "$ref": "#/definitions/HostLeaseReleaseInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "kv.get"
+            },
+            "input": {
+              "$ref": "#/definitions/HostKvGetInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "kv.set"
+            },
+            "input": {
+              "$ref": "#/definitions/HostKvSetInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "kv.remove"
+            },
+            "input": {
+              "$ref": "#/definitions/HostKvRemoveInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "sqlite.transaction"
+            },
+            "input": {
+              "$ref": "#/definitions/HostSqliteTransactionInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "ffmpeg"
+            },
+            "input": {
+              "$ref": "#/definitions/HostFfmpegInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "asr"
+            },
+            "input": {
+              "$ref": "#/definitions/HostAsrInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "process"
+            },
+            "input": {
+              "$ref": "#/definitions/HostProcessInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "browser"
+            },
+            "input": {
+              "$ref": "#/definitions/HostBrowserInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "routes.register"
+            },
+            "input": {
+              "$ref": "#/definitions/HostRoutesRegisterInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "routes.reply"
+            },
+            "input": {
+              "$ref": "#/definitions/HostRoutesReplyInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "routes.chunk"
+            },
+            "input": {
+              "$ref": "#/definitions/HostRoutesChunkInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "routes.remove"
+            },
+            "input": {
+              "$ref": "#/definitions/HostRoutesRemoveInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "secretStore.bind"
+            },
+            "input": {
+              "$ref": "#/definitions/HostSecretStoreBindInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "secretStore.remove"
+            },
+            "input": {
+              "$ref": "#/definitions/HostSecretStoreRemoveInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "random"
+            },
+            "input": {
+              "$ref": "#/definitions/HostRandomInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "service"
+            },
+            "input": {
+              "$ref": "#/definitions/HostServiceInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "log"
+            },
+            "input": {
+              "$ref": "#/definitions/HostLogInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "method": {
+              "type": "string",
+              "const": "events.publish"
+            },
+            "input": {
+              "$ref": "#/definitions/HostEventsPublishInput"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "input"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HostFsReadInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "ScopedPath": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/definitions/FileRoot"
+        },
+        "relative": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^(?!\\/)(?!.*[\\\\:\\x00])(?!.*(?:^|\\/)\\.\\.(?:\\/|$)).*$"
+        }
+      },
+      "required": [
+        "root",
+        "relative"
+      ],
+      "additionalProperties": false
+    },
+    "FileRoot": {
+      "type": "string",
+      "enum": [
+        "workspace",
+        "bot",
+        "shared",
+        "assets",
+        "skills",
+        "pluginData",
+        "temporary"
+      ]
+    },
+    "HostFsStatInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsListInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsGlobInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "path",
+        "pattern",
+        "limit"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsWriteInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "body": {
+          "$ref": "#/definitions/WireBytes"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "atomic",
+            "exclusive",
+            "append"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "body",
+        "mode"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsMkdirInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "recursive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "recursive"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsMoveInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "target": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "exclusive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "target",
+        "exclusive"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsCopyInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "target": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "exclusive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "target",
+        "exclusive"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsRemoveInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "recursive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "recursive"
+      ],
+      "additionalProperties": false
+    },
+    "HttpRequest": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "^https:\\/\\/"
+        },
+        "method": {
+          "$ref": "#/definitions/HttpMethod"
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WireBytes"
+            }
+          ]
+        },
+        "credential": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "gateway"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "pluginAccount"
+                },
+                "handle": {
+                  "$ref": "#/definitions/HostId"
+                }
+              },
+              "required": [
+                "kind",
+                "handle"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "url",
+        "method"
+      ],
+      "additionalProperties": false
+    },
+    "HostFetchReadInput": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "stream"
+      ],
+      "additionalProperties": false
+    },
+    "HostFetchCloseInput": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "stream"
+      ],
+      "additionalProperties": false
+    },
+    "HostSocketOpenInput": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "^wss:\\/\\/"
+        },
+        "credential": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "gateway"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "pluginAccount"
+                },
+                "handle": {
+                  "$ref": "#/definitions/HostId"
+                }
+              },
+              "required": [
+                "kind",
+                "handle"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "HostSocketSendInput": {
+      "type": "object",
+      "properties": {
+        "socket": {
+          "$ref": "#/definitions/HostId"
+        },
+        "frame": {
+          "$ref": "#/definitions/SocketFrame"
+        }
+      },
+      "required": [
+        "socket",
+        "frame"
+      ],
+      "additionalProperties": false
+    },
+    "HostSocketCloseInput": {
+      "type": "object",
+      "properties": {
+        "socket": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "socket"
+      ],
+      "additionalProperties": false
+    },
+    "HostSocketAuthenticateInput": {
+      "type": "object",
+      "properties": {
+        "socket": {
+          "$ref": "#/definitions/HostId"
+        },
+        "accountHandle": {
+          "$ref": "#/definitions/HostId"
+        },
+        "exchange": {
+          "type": "string",
+          "enum": [
+            "identify",
+            "resume"
+          ]
+        },
+        "parameters": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        }
+      },
+      "required": [
+        "socket",
+        "accountHandle",
+        "exchange",
+        "parameters"
+      ],
+      "additionalProperties": false
+    },
+    "HostLeaseClaimInput": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "HostLeaseRenewInput": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "HostLeaseReleaseInput": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "HostKvGetInput": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "HostKvSetInput": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/definitions/HostId"
+        },
+        "value": {
+          "$ref": "#/definitions/JsonValue"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "HostKvRemoveInput": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "HostSqliteTransactionInput": {
+      "type": "object",
+      "properties": {
+        "statements": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sql": {
+                "type": "string"
+              },
+              "bindings": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "base64": {
+                          "$ref": "#/definitions/WireBytes"
+                        }
+                      },
+                      "required": [
+                        "base64"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "sql",
+              "bindings"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "statements"
+      ],
+      "additionalProperties": false
+    },
+    "HostFfmpegInput": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "run",
+            "probe"
+          ]
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopedPath"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopedPath"
+          }
+        },
+        "options": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        }
+      },
+      "required": [
+        "operation",
+        "inputs",
+        "outputs",
+        "options"
+      ],
+      "additionalProperties": false
+    },
+    "HostAsrInput": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/ScopedPath"
+        },
+        "lang": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    "HostProcessInput": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "type": "string",
+          "enum": [
+            "dsh"
+          ]
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "program",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "HostBrowserInput": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "open",
+            "navigate",
+            "snapshot",
+            "read",
+            "click",
+            "hover",
+            "type",
+            "pressKey",
+            "scroll",
+            "screenshot",
+            "tabs",
+            "newTab",
+            "selectTab",
+            "closeTab",
+            "close"
+          ]
+        },
+        "session": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/HostId"
+            }
+          ]
+        },
+        "args": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        }
+      },
+      "required": [
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "HostRoutesRegisterInput": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "app",
+            "loopback",
+            "oauthCallback",
+            "mcp"
+          ]
+        },
+        "routes": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "$ref": "#/definitions/HttpMethod"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/(?:[a-zA-Z0-9_-]+\\/)*[a-zA-Z0-9_-]*$"
+              }
+            },
+            "required": [
+              "method",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "mode",
+        "routes"
+      ],
+      "additionalProperties": false
+    },
+    "HostRoutesReplyInput": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/definitions/HostId"
+        },
+        "response": {
+          "$ref": "#/definitions/HttpResponse"
+        },
+        "stream": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "requestId",
+        "response"
+      ],
+      "additionalProperties": false
+    },
+    "HttpResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "$ref": "#/definitions/WireBytes"
+        }
+      },
+      "required": [
+        "status",
+        "headers",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "HostRoutesChunkInput": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/definitions/HostId"
+        },
+        "data": {
+          "$ref": "#/definitions/WireBytes"
+        },
+        "end": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "requestId",
+        "data",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "HostRoutesRemoveInput": {
+      "type": "object",
+      "properties": {
+        "registration": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "registration"
+      ],
+      "additionalProperties": false
+    },
+    "HostSecretStoreBindInput": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "$ref": "#/definitions/HostId"
+        },
+        "origin": {
+          "$ref": "#/definitions/HttpsOrigin"
+        },
+        "secret": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "account",
+        "origin",
+        "secret"
+      ],
+      "additionalProperties": false
+    },
+    "HttpsOrigin": {
+      "type": "string",
+      "pattern": "^https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$"
+    },
+    "HostSecretStoreRemoveInput": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "handle"
+      ],
+      "additionalProperties": false
+    },
+    "HostRandomInput": {
+      "type": "object",
+      "properties": {
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        }
+      },
+      "required": [
+        "length"
+      ],
+      "additionalProperties": false
+    },
+    "HostServiceInput": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string",
+          "enum": [
+            "assets",
+            "skills",
+            "canvas",
+            "question",
+            "media",
+            "pluginBuilder",
+            "modelCatalog",
+            "mailboxDelivery",
+            "companionWindow",
+            "search"
+          ]
+        },
+        "action": {
+          "$ref": "#/definitions/HostId"
+        },
+        "args": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        }
+      },
+      "required": [
+        "service",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "HostLogInput": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        }
+      },
+      "required": [
+        "level",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "HostEventsPublishInput": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "$ref": "#/definitions/HostId"
+        },
+        "payload": {
+          "$ref": "#/definitions/JsonValue"
+        }
+      },
+      "required": [
+        "topic",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "HostCancel": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "version",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "HostReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "state": {
+              "type": "string",
+              "const": "ok"
+            },
+            "output": {
+              "$ref": "#/definitions/JsonValue"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "state",
+            "output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "id": {
+              "$ref": "#/definitions/HostId"
+            },
+            "state": {
+              "type": "string",
+              "const": "error"
+            },
+            "error": {
+              "$ref": "#/definitions/HostFailure"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "state",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HostFailure": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/HostId"
+        },
+        "message": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "PluginManifestV2": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "const": 2
+        },
+        "apiVersion": {
+          "type": "integer",
+          "const": 2
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool",
+            "module"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 96,
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 100,
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "repository": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https:\\/\\/[^/@\\s]+(?:\\/[^\\s]*)?$"
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "readme": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "backend": {
+          "type": "string",
+          "const": "esm"
+        },
+        "capabilities": {
+          "$ref": "#/definitions/HostCapabilities"
+        },
+        "prompt": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "components": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 96,
+            "pattern": "^[a-z][a-zA-Z0-9]*$"
+          }
+        },
+        "configComponent": {
+          "type": "boolean"
+        },
+        "configRules": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "$ref": "#/definitions/JsonValue"
+            }
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "apiVersion",
+        "type",
+        "name",
+        "displayName",
+        "description",
+        "version",
+        "backend",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "HostCapabilities": {
+      "type": "object",
+      "properties": {
+        "fs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "root": {
+                "$ref": "#/definitions/FileRoot"
+              },
+              "access": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write",
+                    "remove"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "root",
+              "access"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "origins": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/HttpsOrigin"
+              }
+            },
+            "requestOrigin": {
+              "type": "boolean"
+            },
+            "websocket": {
+              "type": "boolean"
+            },
+            "credentials": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "gateway",
+                  "pluginAccount"
+                ]
+              }
+            }
+          },
+          "required": [
+            "origins"
+          ],
+          "additionalProperties": false
+        },
+        "lease": {
+          "type": "boolean"
+        },
+        "kv": {
+          "type": "boolean"
+        },
+        "sqlite": {
+          "type": "boolean"
+        },
+        "ffmpeg": {
+          "type": "boolean"
+        },
+        "asr": {
+          "type": "boolean"
+        },
+        "process": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "dsh"
+            ]
+          }
+        },
+        "browser": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "open",
+              "navigate",
+              "snapshot",
+              "read",
+              "click",
+              "hover",
+              "type",
+              "pressKey",
+              "scroll",
+              "screenshot",
+              "tabs",
+              "newTab",
+              "selectTab",
+              "closeTab",
+              "close"
+            ]
+          }
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "app",
+              "loopback",
+              "oauthCallback",
+              "mcp"
+            ]
+          }
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "assets",
+              "skills",
+              "canvas",
+              "question",
+              "media",
+              "pluginBuilder",
+              "modelCatalog",
+              "mailboxDelivery",
+              "companionWindow",
+              "search"
+            ]
+          }
+        },
+        "log": {
+          "type": "boolean"
+        },
+        "events": {
+          "type": "boolean"
+        },
+        "secretStore": {
+          "type": "boolean"
+        },
+        "random": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "KernelEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "start"
+            },
+            "model": {
+              "$ref": "#/definitions/KernelModel"
+            }
+          },
+          "required": [
+            "type",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            },
+            "blockId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "delta": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "blockId",
+            "delta"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "thinking"
+            },
+            "blockId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "delta": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "blockId",
+            "delta"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "toolCall"
+            },
+            "callId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "args": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "name",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "toolUpdate"
+            },
+            "callId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "result": {
+              "$ref": "#/definitions/KernelToolResult"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "toolResult"
+            },
+            "callId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "result": {
+              "$ref": "#/definitions/KernelToolResult"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "compaction"
+            },
+            "active": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "active"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "retry"
+            },
+            "attempt": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "required": [
+            "type",
+            "attempt",
+            "code"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "usage"
+            },
+            "usage": {
+              "type": "object",
+              "properties": {
+                "input": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "output": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "cacheRead": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "cacheWrite": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "input",
+                "output",
+                "cacheRead",
+                "cacheWrite"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "usage"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "error"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "code",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "done"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "aborted",
+                "failed"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "KernelModel": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "customProviderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "modelId"
+      ],
+      "additionalProperties": false
+    },
+    "KernelToolResult": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KernelContent"
+          }
+        },
+        "details": {
+          "$ref": "#/definitions/JsonValue"
+        },
+        "isError": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "details"
+      ],
+      "additionalProperties": false
+    },
+    "KernelContent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "image"
+            },
+            "data": {
+              "type": "string",
+              "format": "base64",
+              "contentEncoding": "base64",
+              "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
+            },
+            "mimeType": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data",
+            "mimeType"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SessionHeader": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session"
+        },
+        "format": {
+          "type": "string",
+          "const": "codaSession"
+        },
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "parentSession": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "format",
+        "version",
+        "id",
+        "timestamp",
+        "workspace"
+      ],
+      "additionalProperties": false
+    },
+    "SessionEntry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "message"
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "system",
+                "user",
+                "assistant"
+              ]
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SessionBlock"
+              }
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "role",
+            "content"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "toolResult"
+            },
+            "callId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/KernelContent"
+              }
+            },
+            "isError": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "callId",
+            "name",
+            "content",
+            "isError"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "model"
+            },
+            "model": {
+              "$ref": "#/definitions/KernelModel"
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "thinkingLevel"
+            },
+            "level": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "level"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "usage"
+            },
+            "category": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "model": {
+              "$ref": "#/definitions/KernelModel"
+            },
+            "usage": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "category",
+            "model",
+            "usage"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "compaction"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "firstKeptEntryId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "tokensBefore": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "summary",
+            "firstKeptEntryId",
+            "tokensBefore"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "branchSummary"
+            },
+            "fromId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "fromId",
+            "summary"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "contextEdit"
+            },
+            "targetId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "replacement": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/SessionBlock"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "targetId",
+            "replacement"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "label"
+            },
+            "targetId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "targetId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "sessionInfo"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "custom"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "data": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/CustomValue"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "customMessage"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/KernelContent"
+              }
+            },
+            "display": {
+              "type": "boolean"
+            },
+            "details": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/CustomValue"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "parentId",
+            "timestamp",
+            "type",
+            "name",
+            "content",
+            "display"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SessionBlock": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/KernelContent"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "thinking"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "toolCall"
+            },
+            "callId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "args": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "name",
+            "args"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CustomValue": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/definitions/JsonValue"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "ApiInventory": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "shared": {
+          "type": "object",
+          "properties": {
+            "fileErrorStatus": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "fallback": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "fileErrorStatus",
+            "fallback",
+            "sources",
+            "notes"
+          ],
+          "additionalProperties": false
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "GET",
+                  "HEAD",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE",
+                  "OPTIONS"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "app",
+                  "connection",
+                  "mobile"
+                ]
+              },
+              "status": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 599
+                }
+              },
+              "errorCodes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "dynamicStatus": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "stream": {
+                "type": "object",
+                "properties": {
+                  "framing": {
+                    "type": "string",
+                    "enum": [
+                      "sse",
+                      "ndjson"
+                    ]
+                  },
+                  "discriminator": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "source": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "framing",
+                  "discriminator",
+                  "events",
+                  "source"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "method",
+              "path",
+              "source",
+              "scope",
+              "status",
+              "errorCodes",
+              "dynamicStatus"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "version",
+        "shared",
+        "routes"
+      ],
+      "additionalProperties": false
+    },
+    "CreateSession": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "storage": {
+          "type": "string",
+          "enum": [
+            "memory",
+            "file"
+          ]
+        },
+        "parentSession": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "workspace",
+        "storage"
+      ],
+      "additionalProperties": false
+    },
+    "ResumeSession": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "leafId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "workspace",
+        "file"
+      ],
+      "additionalProperties": false
+    },
+    "SessionHandle": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "RunOptions": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "model": {
+          "$ref": "#/definitions/KernelModel"
+        },
+        "systemPrompt": {
+          "type": "string"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KernelContent"
+          }
+        },
+        "thinkingLevel": {
+          "type": "string",
+          "enum": [
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ]
+        },
+        "contextWindow": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10485760
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        }
+      },
+      "required": [
+        "runId",
+        "model",
+        "systemPrompt",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "ToolDescriptor": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "description": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "additionalProperties": false
+    },
+    "AbortRun": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "sessionId",
+        "runId"
+      ],
+      "additionalProperties": false
+    },
+    "CompactSession": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "model": {
+          "$ref": "#/definitions/KernelModel"
+        },
+        "instructions": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "CompactionResult": {
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "entryId"
+      ],
+      "additionalProperties": false
+    },
+    "FileEntry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "file",
+            "directory",
+            "symlink"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "modifiedMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "size",
+        "modifiedMs"
+      ],
+      "additionalProperties": false
+    },
+    "HostFsListOutput": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FileEntry"
+      }
+    },
+    "HostFsGlobOutput": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ScopedPath"
+      }
+    },
+    "HostFsWriteOutput": {
+      "type": "null"
+    },
+    "HostFetchStreamOutput": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "stream": {
+          "$ref": "#/definitions/HostId"
+        }
+      },
+      "required": [
+        "status",
+        "headers",
+        "stream"
+      ],
+      "additionalProperties": false
+    },
+    "HostFetchReadOutput": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/definitions/WireBytes"
+        },
+        "end": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "HostLeaseClaimOutput": {
+      "type": "object",
+      "properties": {
+        "expiresAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "expiresAt"
+      ],
+      "additionalProperties": false
+    },
+    "HostKvGetOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "missing"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "found"
+            },
+            "value": {
+              "$ref": "#/definitions/JsonValue"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HostSqliteTransactionOutput": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "base64": {
+                    "$ref": "#/definitions/WireBytes"
+                  }
+                },
+                "required": [
+                  "base64"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    "HostAsrOutput": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "HostProcessOutput": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "stderr": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "exitCode",
+        "stdout",
+        "stderr"
+      ],
+      "additionalProperties": false
+    },
+    "HostRoutesRegisterOutput": {
+      "type": "object",
+      "properties": {
+        "registration": {
+          "$ref": "#/definitions/HostId"
+        },
+        "baseUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration",
+        "baseUrl"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "title": "ClientContracts"
+}
