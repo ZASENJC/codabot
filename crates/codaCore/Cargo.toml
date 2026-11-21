@@ -8,6 +8,7 @@ publish.workspace = true
 credentials = ["dep:keyring", "dep:memchr", "dep:reqwest", "dep:tokio", "dep:zeroize", "tokio/sync", "tokio/time"]
 gateway = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:tokio"]
 model = ["credentials", "dep:bytes", "dep:coda-contracts", "dep:tokio-util"]
+oidc = ["credentials", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util"]
 storage = ["dep:cap-std", "dep:cap-fs-ext", "dep:parking_lot", "dep:rustix", "dep:uuid", "dep:winx"]
 
 [[bin]]
