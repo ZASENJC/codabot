@@ -1,1 +1,1 @@
-{ "extends": "../../tsconfig.base.json", "compilerOptions": { "skipLibCheck": false, "types": [], "lib": ["ESNext", "DOM"] }, "include": ["src"] }
+{ "extends": "../../tsconfig.base.json", "compilerOptions": { "skipLibCheck": false, "types": ["node"], "lib": ["ESNext", "DOM"], "customConditions": ["bun"] }, "include": ["src"] }
