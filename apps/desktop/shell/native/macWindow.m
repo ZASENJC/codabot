@@ -186,12 +186,12 @@ void configureMacOverlayWindow(void *windowPtr) {
   });
 }
 
-// 首次启动的启动字标（设置引导第一屏）：屏幕正中一块无边框窗口，毛玻璃透出后面模糊的桌面与窗口，
+// 启动字标（每次启动应用都显示）：屏幕正中一块无边框窗口，毛玻璃透出后面模糊的桌面与窗口，
 // 四周由径向遮罩缓缓渐隐到透明，四角与边缘外透出原样的桌面与窗口。块内叠三团品牌色、青色与紫色的光晕
 //（与引导窗用同一组 token 色值），正中「Coda.」字样，只有句点用品牌红。
-// 页面就绪后由宿主调用 hideMacLaunchSplash 淡出；点击这块也会提前淡出。减弱动效时只做淡入淡出。
+// 字标只是一层画面：不接鼠标事件，点击照常落到后面的桌面与窗口上，由宿主在页面就绪后调用
+// hideMacLaunchSplash 淡出（宿主在字标期间不显示主窗口，提前消掉只会露出空桌面）。减弱动效时只做淡入淡出。
 static NSWindow *launchSplashWindow = nil;
-static id launchSplashClickMonitor = nil;
 
 // 渐隐曲线：从中心到 launchSplashSolidStop 保持不透明，之后按余弦缓入缓出一路降到边缘的 0。
 // 起止两端斜率都是 0，看不出渐隐从哪里开始、在哪里结束；用多个节点分段近似，毛玻璃与光晕两层遮罩共用。
@@ -279,18 +279,41 @@ void hideMacLaunchSplash(void) {
     NSWindow *window = launchSplashWindow;
     if (!window) return;
     launchSplashWindow = nil;
-    if (launchSplashClickMonitor) {
-      [NSEvent removeMonitor:launchSplashClickMonitor];
-      launchSplashClickMonitor = nil;
-    }
     BOOL reduceMotion = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-      context.duration = reduceMotion ? 0.15 : 0.45;
+      context.duration = reduceMotion ? 0.15 : 0.3;
       context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.3 :0 :1 :1];
       window.animator.alphaValue = 0;
     } completionHandler:^{
       [window orderOut:nil];
       [window close];
+    }];
+  });
+}
+
+// 启动字标淡完后亮出主窗口：从透明淡入并从略低处浮到原位，只移动不改尺寸，网页不重排。
+// 窗口已经可见（如字标期间点了 Dock 图标）时只置前，不再从透明重来。减弱动效时只淡入。
+void revealMacWindow(void *windowPtr) {
+  if (!windowPtr) return;
+  NSWindow *window = (__bridge NSWindow *)windowPtr;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (@available(macOS 14.0, *)) [NSApp activate];
+    else [NSApp activateIgnoringOtherApps:YES];
+    if (window.isMiniaturized) [window deminiaturize:nil];
+    if (window.isVisible) {
+      [window makeKeyAndOrderFront:nil];
+      return;
+    }
+    BOOL reduceMotion = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    NSRect target = window.frame;
+    window.alphaValue = 0;
+    if (!reduceMotion) [window setFrame:NSOffsetRect(target, 0, -14) display:NO];
+    [window makeKeyAndOrderFront:nil];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+      context.duration = reduceMotion ? 0.15 : 0.35;
+      context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.16 :1 :0.3 :1];
+      window.animator.alphaValue = 1;
+      if (!reduceMotion) [window.animator setFrame:target display:YES];
     }];
   });
 }
@@ -314,6 +337,8 @@ void showMacLaunchSplash(int appearance) {
     window.opaque = NO;
     window.backgroundColor = [NSColor clearColor];
     window.hasShadow = NO;
+    // 不接鼠标事件：这块几乎铺满屏幕，连几乎透明的渐隐区也会挡住点击，这里让点击照常落到后面。
+    window.ignoresMouseEvents = YES;
     window.level = NSStatusWindowLevel;
     window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
       | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
@@ -376,19 +401,14 @@ void showMacLaunchSplash(int appearance) {
     [label.layer addSublayer:wordmark];
 
     launchSplashWindow = window;
-    launchSplashClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
-      if (event.window != launchSplashWindow) return event;
-      hideMacLaunchSplash();
-      return nil;
-    }];
     [window orderFrontRegardless];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-      context.duration = reduceMotion ? 0.2 : 0.6;
+      context.duration = reduceMotion ? 0.15 : 0.25;
       context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.16 :1 :0.3 :1];
       window.animator.alphaValue = 1;
     }];
     if (reduceMotion) return;
-    // 字样在毛玻璃起来后从下方浮起（OutExpo），只动透明度与变换。
+    // 字样随毛玻璃一起从下方浮起（OutExpo），只动透明度与变换；整段在 0.5 秒的最短停留内走完。
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
     fade.fromValue = @0;
     fade.toValue = @1;
@@ -397,8 +417,8 @@ void showMacLaunchSplash(int appearance) {
     rise.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
     CAAnimationGroup *enter = [CAAnimationGroup animation];
     enter.animations = @[fade, rise];
-    enter.duration = 0.9;
-    enter.beginTime = CACurrentMediaTime() + 0.35;
+    enter.duration = 0.45;
+    enter.beginTime = CACurrentMediaTime() + 0.05;
     enter.fillMode = kCAFillModeBackwards;
     enter.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.16 :1 :0.3 :1];
     [wordmark addAnimation:enter forKey:@"enter"];
