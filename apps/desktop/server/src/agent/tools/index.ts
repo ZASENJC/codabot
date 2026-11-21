@@ -13,7 +13,7 @@ import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
   defineTool, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
-  detectSupportedImageMimeTypeFromFile, parseFrontmatter, type ToolDefinition,
+  detectSupportedImageMimeTypeFromFile, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@coda/tools-scaffold/runtime";
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
@@ -21,6 +21,7 @@ import u from "@/utils";
 import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot } from "@/utils/workspace/files";
 import { assertToolActive, getToolConfig, getToolLifecycleSignal, listTools, loadTool, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
+import { parseFrontmatter } from "@/utils/skills/catalog";
 import { createAssetContext } from "@/agent/assets";
 import { createPluginBuilderContext } from "@/agent/pluginBuilder";
 import { isKnownBuiltinPlugin } from "@/utils/plugins/builtins";
@@ -28,6 +29,7 @@ import type { PluginBuilderSkillScope } from "@coda/tool-plugin-builder/runtime"
 import { createRunTeamTool } from "@/agent/tools/subAgent";
 import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
+import { toPiTool } from "@/agent/kernel/pi/tools";
 import { isRestrictedToolPlugin, restrictAgentTools } from "@/agent/tools/restricted";
 import { getRuntimePlatform } from "@/lib/platform";
 
@@ -529,9 +531,9 @@ export async function createAgentTools(
       },
     });
   }
-  for (const tool of u.mcpOperations.createAppOperationTools(() => cwd, restricted ? false : agentOptions.localClient ?? true, restricted)) register(tool);
+  for (const tool of u.mcpOperations.createAppOperationTools(() => cwd, restricted ? false : agentOptions.localClient ?? true, restricted)) register(toPiTool(tool));
   if (includeMcp && !restricted) {
-    for (const tool of await createMcpAgentTools(botStoreId ? "coda" : "work")) register(tool);
+    for (const tool of await createMcpAgentTools(botStoreId ? "coda" : "work")) register(toPiTool(tool));
   }
   const defaultModel = agentOptions.modelId ? { modelId: agentOptions.modelId, thinkingLevel: agentOptions.thinkingLevel } : undefined;
   register(await createRunTeamTool({

@@ -30,6 +30,7 @@
       "name": "@coda/server",
       "dependencies": {
         "@breezystack/lamejs": "^1.2.7",
+        "@coda/agent-kernel": "workspace:*",
         "@coda/bot": "workspace:*",
         "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
@@ -56,9 +57,11 @@
         "cors": "^2.8.6",
         "express": "^5.2.1",
         "fflate": "^0.8.3",
+        "ignore": "7.0.8",
         "morgan": "^1.12.1",
         "selfsigned": "5.5.0",
         "wavefile": "^11.0.0",
+        "yaml": "2.9.0",
         "zod": "^4.6.6",
       },
       "devDependencies": {
@@ -397,6 +400,9 @@
       "version": "0.0.0",
       "dependencies": {
         "@coda/contracts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "26.5.0",
       },
     },
     "packages/i18n": {

@@ -1,4 +1,5 @@
-import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { loadSkillsFromDir } from "@/utils/skills/catalog";
+export { loadSkillsFromDir, parseFrontmatter } from "@/utils/skills/catalog";
 import { lstat, readdir, readFile, realpath, rm } from "@coda/file";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import conf from "@/utils/conf";
@@ -67,7 +68,7 @@ function validatePath(path: string) {
 
 async function resolveSkill(name: string) {
   const { root, actualRoot } = await verifyRoot();
-  const skill = loadSkillsFromDir({ dir: root, source: "user" }).skills.find(skill => skill.name === name);
+  const skill = (await loadSkillsFromDir(root)).find(skill => skill.name === name);
   if (!skill) throw Object.assign(new Error("技能不存在"), { status: 404 });
   const mainTarget = resolve(skill.filePath);
   if (mainTarget === root || !isWithin(root, mainTarget)) throw Object.assign(new Error("技能文件超出目录范围"), { status: 403 });
