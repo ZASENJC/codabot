@@ -43,6 +43,7 @@
     "@coda/tool-canvas": "workspace:*",
     "@coda/tool-plugin-builder": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
+    "@earendil-works/pi-agent-core": "1.5.0",
     "@earendil-works/pi-ai": "1.5.0",
     "@earendil-works/pi-coding-agent": "1.5.0",
     "@firecrawl/anydoc": "0.2.4",

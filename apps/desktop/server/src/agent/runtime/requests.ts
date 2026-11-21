@@ -12,6 +12,8 @@ function contentHash(value: unknown) {
 }
 
 export function configureAgentRequests(session: AgentSession, limits?: { maxRequestImageBytes?: number; maxRequestBytes?: number }) {
+  // Work、Coda、委派及臨時會話共用此處，工具審查與執行逐一完成才派下一項。
+  session.agent.toolExecution = "sequential";
   for (const value of Object.values(limits ?? {})) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) throw new Error("图片请求预算必须为正安全整数");
   }
