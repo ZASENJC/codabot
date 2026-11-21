@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { wireJsonSchema } from "./wire";
+import { wireJsonSchema } from "./wire.ts";
 
 // C1 is a data boundary. No path, credential, socket, database or process handle crosses it.
 const obj = z.strictObject;
