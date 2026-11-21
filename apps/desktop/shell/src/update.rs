@@ -101,6 +101,7 @@ pub struct Updater {
     selected: Mutex<Option<(String, Target)>>,
     handoff: Mutex<Option<(String, Handoff)>>,
     reserved: AtomicBool,
+    exit_ready: AtomicBool,
     unconfirmed: AtomicBool,
     recovering: AtomicBool,
 }
@@ -113,6 +114,7 @@ impl Updater {
             selected: Default::default(),
             handoff: Default::default(),
             reserved: AtomicBool::new(false),
+            exit_ready: AtomicBool::new(false),
             recovering: AtomicBool::new(false),
         }
     }
@@ -133,11 +135,9 @@ impl Updater {
     pub fn has_transaction(&self) -> bool {
         self.transaction.lock().unwrap().is_some()
     }
-    pub fn exit_reserved(&self) -> bool {
-        self.reserved.load(Ordering::SeqCst)
-    }
     pub fn guard_new_exit(&self, app: &AppHandle, code: i32) -> bool {
-        if !self.unconfirmed.load(Ordering::SeqCst) {
+        // app.exit 會再次觸發 ExitRequested；只放行停服工作者確認後的那一次。
+        if self.exit_ready.swap(false, Ordering::SeqCst) {
             return false;
         }
         if !self.reserved.swap(true, Ordering::SeqCst) {
@@ -168,6 +168,7 @@ impl Updater {
             match app.state::<Backend>().stop() {
                 Ok(_) => {
                     self.unconfirmed.store(false, Ordering::SeqCst);
+                    self.exit_ready.store(true, Ordering::SeqCst);
                     self.reserved.store(false, Ordering::SeqCst);
                     app.exit(code);
                     return;
@@ -180,6 +181,7 @@ impl Updater {
                         .title("Coda Bot")
                         .kind(MessageDialogKind::Error)
                         .blocking_show();
+                    self.reserved.store(false, Ordering::SeqCst);
                     return;
                 }
             }

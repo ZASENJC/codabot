@@ -64,16 +64,16 @@ fn main() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => window::activate(app),
         RunEvent::ExitRequested { api, code, .. }
-            if app.state::<update::Updater>().exit_reserved()
-                || app
-                    .state::<update::Updater>()
-                    .guard_new_exit(app, code.unwrap_or(0)) =>
+            if app
+                .state::<update::Updater>()
+                .guard_new_exit(app, code.unwrap_or(0)) =>
         {
             api.prevent_exit()
         }
         RunEvent::Exit => {
-            if let Err(error) = app.state::<child::Backend>().stop() {
-                eprintln!("桌面服務退出：{error}");
+            let pid = app.state::<child::Backend>().pid();
+            if pid != 0 {
+                eprintln!("桌面服務在退出確認前結束：PID {pid}");
             }
         }
         _ => (),
