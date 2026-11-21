@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { wireJsonSchema } from "./wire";
-import { thinkingLevels } from "./modelReasoning";
+import { wireJsonSchema } from "./wire.ts";
+import { thinkingLevels } from "./modelReasoning.ts";
 
 const obj = z.strictObject;
 const id = z.string().min(1).max(1024);
