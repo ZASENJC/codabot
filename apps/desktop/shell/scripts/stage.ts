@@ -1,5 +1,5 @@
-import { cp, mkdir, rm, writeAtomic } from "@coda/file";
-import { resolve } from "node:path";
+import { access, constants, cp, lstat, mkdir, realpath, rm, writeAtomic } from "@coda/file";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { $ } from "bun";
 import config from "../../../../electrobun.config";
 
@@ -7,6 +7,14 @@ import config from "../../../../electrobun.config";
 export default async function stage(repo: string) {
   const root = resolve(repo, "build/tauri");
   const assets = resolve(root, "app");
+  const helper = process.env.CODA_DESKTOP_UPDATE_HELPER;
+  const helperName = process.platform === "win32" ? "codaUpdate.exe" : "codaUpdate";
+  if (helper !== undefined) {
+    if (!isAbsolute(helper) || basename(helper) !== helperName || !(await lstat(helper)).isFile()) throw new Error("更新助手須為本平台已編譯的一般檔案");
+    if (process.platform !== "win32") await access(helper, constants.X_OK);
+    const location = relative(root, await realpath(helper));
+    if (!isAbsolute(location) && location !== ".." && !location.startsWith(`..${sep}`)) throw new Error("請勿將更新助手預放在即將重建的 stage");
+  }
   await rm(root, { recursive: true, force: true });
   await mkdir(resolve(root, "bin"), { recursive: true });
   await mkdir(assets, { recursive: true });
@@ -25,6 +33,7 @@ export default async function stage(repo: string) {
   if (!bundle.success) throw new AggregateError(bundle.logs, "Bun 桌面服務未能打包");
   const copy = (source: string, target: string) => cp(resolve(repo, source), resolve(assets, target), { recursive: true, dereference: true });
   await Promise.all([
+    ...(helper ? [cp(helper, resolve(assets, helperName))] : []),
     cp(process.execPath, resolve(root, "bin", process.platform === "win32" ? "bun.exe" : "bun"), { dereference: true }),
     ...["web", "mcp", "nodes", "tools", "agents", "ext", "modules"].map(name => copy(`build/${name}`, name)),
     copy("packages/skills", "skills"), copy("packages/music/assets/lyrics", "lyrics"),
