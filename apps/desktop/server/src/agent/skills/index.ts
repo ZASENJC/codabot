@@ -1,7 +1,8 @@
 import { t } from "@/lib/i18n";
 import { existsSync, mkdir, readFile, realpath, realpathSync, stat } from "@coda/file";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { loadSkills, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { loadSkills } from "@earendil-works/pi-coding-agent";
+import { parseFrontmatter } from "@/utils/skills/catalog";
 import type { SkillContext, SkillLocation, SkillScope } from "@coda/tools-scaffold/runtime";
 import conf from "@/utils/conf";
 import { assertNotBuiltinPlugin, isKnownBuiltinPlugin } from "@/utils/plugins/builtins";

@@ -23,6 +23,8 @@
 
 ## 模块边界
 
+- `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中 Agent 的資源載入器仍由 pi 管理。
+
 - **调用方**：可由 `src/index.ts` 作为独立服务启动，也可通过 `package.json` 的 `exports`（`./app`、`./remoteConnection`、`./platform`、`./mcp`、`./modules`、`./mobileLink`、`./browser`、`./bot`）被 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 在进程内复用。
 - **依赖的内部包**：`@coda/bot`、`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/mcp`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`、`@coda/teams-scaffold`、`@coda/tool-asset-operator`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。
 - **明确不做**：不直接导入 `apps/sso/server`、`apps/gateway` 或 `apps/lite/server` 的源码，跨核心只经 HTTP 交互；`createApp()` 只装配应用，不启动端口监听、cluster 或后台 worker；不持有上游站点 Key 或直连上游站点，在线模型调用统一经 SSO `/v1` 网关（离线模式自定义供应商由 `src/utils/desktop/providers.ts` 密封管理）。
