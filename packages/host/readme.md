@@ -26,6 +26,12 @@ TUN Fake-IP（`198.18.0.0/15`）只是代理映射，不是上游公網位址。
 
 其他方法、憑證、`requestOrigin` 一律不放行，這版沒有主人授權卡、v2 loader 或 dev supervisor，也未遷移 `webFetch` 或更動 Coda/MCP。不能把這條通道本身當作 JS 沙箱。以下是完整契約的要求，不代表 D1a 已實作其他能力。
 
+### D1b：獨立開發用基礎模組，產品仍是 v1
+
+開發端可用 `@coda/tools-scaffold/backend` 的 `bundleBackend(entry)` 取得一段 ESM，不寫入產品插件目錄。`@coda/host/sandbox` 的 `prepareBackend(code)` 在每次 `validate`、`describe` 或 `execute` 建立新的 QuickJS runtime；只有明確提供的可信 `openInvocation` 實例可以處理非同步宿主請求。外層信號結束後不再回送結果。`@coda/host/source` 的靜態檢查不能代替執行隔離。每個 runtime 限 32 MiB、512 KiB 堆疊、最多 1.5 秒求值預算；8 個 runtime 共用一個 WASM 模組，不是獨立作業系統程序，也不提供搶占式排程。不要用這個開發介面在產品接收未受信任插件。
+
+`bun run --cwd apps/desktop/server dev:supervised` 額外啟動 Rust 開發父程序，監管本工作樹內固定的 Bun Server 入口；普通 `dev`、工具安裝、Coda、對外 MCP 及內建 `webFetch` 均未切換。兩種開發宿主仍使用相同的 v1 工具。v2 的外部 MCP 驗證來自隔離的垂直試作，不代表已交付 v2 產品路徑。Coda 兩次頁面自動化均未進入對話，單次核准、未授權、內網、真 3xx 與取消未驗。D1b 垂直里程碑尚未完成。
+
 ### 宿主必須強制的邊界（不是設定建議）
 
 - 請求身分、工作區、Coda、帳號、裝置、工具呼叫、當次授權取自可信綁定，不能信任插件所傳資料或僅憑持有字串 handle。每個請求重新核對「清單要求 ∩ 已授權 ∩ 本次呼叫上下文 ∩ 裝置限制」。缺欄位及 `false` 一律不授權。取消、關閉及回覆也核對資源所屬插件、帳號及會話。

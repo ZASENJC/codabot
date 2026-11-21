@@ -6,9 +6,20 @@
   "exports": {
     ".": { "types": "./src/index.d.ts" },
     "./control": { "types": "./src/control.ts", "bun": "./src/control.ts" },
+    "./source": "./src/source.ts",
+    "./sandbox": { "types": "./src/sandbox.ts", "bun": "./src/sandbox.ts" },
     "./bun": { "types": "./src/bun.ts", "bun": "./src/bun.ts" }
   },
-  "scripts": { "typecheck": "tsc" },
-  "dependencies": { "@coda/contracts": "workspace:*" },
-  "devDependencies": { "@types/node": "26.5.0" }
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@babel/parser": "7.29.8",
+    "@coda/contracts": "workspace:*",
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.5.0"
+  }
 }
