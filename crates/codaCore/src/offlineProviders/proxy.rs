@@ -74,6 +74,19 @@ pub struct OfflineProviderProxy {
 
 impl OfflineProviderProxy {
     pub async fn start(config: ProxyConfig) -> Result<Self, OfflineProviderError> {
+        Self::startWithExtensions(config, |_, router| router).await
+    }
+
+    /// Start the loopback proxy server and allow mounting additional control/proxy routes
+    /// (such as `desktopAccount` and `relayAgent`) onto the same `127.0.0.1:0` Axum `Router`,
+    /// sharing the same per-launch 256-bit `x-coda-vault-proxy-token` and server lifecycle.
+    pub async fn startWithExtensions<F>(
+        config: ProxyConfig,
+        extend: F,
+    ) -> Result<Self, OfflineProviderError>
+    where
+        F: FnOnce(Arc<Zeroizing<String>>, Router) -> Router,
+    {
         let store = OfflineProviderStore::open(&config.dataDir, config.isolatedProfile)?;
         let profile = store.profile().to_owned();
         let mut tokenBytes = [0u8; 32];
@@ -81,6 +94,7 @@ impl OfflineProviderProxy {
             OfflineProviderError::unavailable("RNG_FAILED", "服务暂时不可用，请稍后再试")
         })?;
         let token = Zeroizing::new(URL_SAFE_NO_PAD.encode(tokenBytes));
+        let sharedToken = Arc::new(token.clone());
 
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -105,16 +119,17 @@ impl OfflineProviderProxy {
 
         let state = ProxyState {
             store,
-            proxyToken: Arc::new(token.clone()),
+            proxyToken: Arc::clone(&sharedToken),
             client,
         };
 
-        let app = Router::new()
+        let baseRouter = Router::new()
             .route("/_control/providers", get(handleList))
             .route("/_control/providers/save", post(handleSave))
             .route("/_control/providers/remove", post(handleRemove))
             .route("/p/{id}/{mode}/{*tail}", any(handleProxy))
             .with_state(state);
+        let app = extend(sharedToken, baseRouter);
 
         let (shutdownTx, mut shutdownRx) = oneshot::channel::<()>();
         let serverTask = tokio::spawn(async move {

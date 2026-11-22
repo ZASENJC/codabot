@@ -1,7 +1,7 @@
 //! Public native OIDC client backed strictly by B3 OS Vault storage. No `getToken`.
 #![allow(non_snake_case, non_upper_case_globals)]
 mod callback;
-mod jwt;
+pub(crate) mod jwt;
 mod workbench;
 
 use crate::{

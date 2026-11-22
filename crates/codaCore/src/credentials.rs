@@ -20,11 +20,13 @@ use zeroize::Zeroizing;
 
 const service: &str = "app.codabot.scopedCredential.v1";
 const secretLimit: usize = 2500; // Fits the Windows 2560-byte credential blob with the binding prefix.
-#[cfg(feature = "offlineProviders")]
-const chunkedSecretLimit: usize = 4096;
-#[cfg(feature = "offlineProviders")]
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+const maxChunkParts: u8 = 8;
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
 const chunkPayloadLimit: usize = 2048;
-#[cfg(feature = "offlineProviders")]
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+const chunkedSecretLimit: usize = 16384; // 8 * 2048 B
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
 const chunkedManifestMagic: &[u8; 16] = b"\x00CODA_CHUNKED_V1";
 const bodyLimit: usize = 2 * 1024 * 1024;
 static lookups: Semaphore = Semaphore::const_new(8);
@@ -165,6 +167,12 @@ impl Vault {
             scope: scopeId(&["offlineProvider", profile, providerId])?,
         })
     }
+    #[cfg(feature = "desktopAccount")]
+    pub(crate) fn desktopAccount(profile: &str, issuerHash: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["desktopAccount", profile, issuerHash])?,
+        })
+    }
     pub fn plugin(
         profile: &str,
         principal: &str,
@@ -261,8 +269,8 @@ impl Vault {
             return Err(VaultError::Forbidden);
         }
         timeout(Duration::from_secs(20), async {
-            let dest = origin::connect(&url).await?;
             let secret = self.loadAsync(handle, grantedOrigin).await?;
+            let dest = origin::connect(&url).await?;
             let request = dest.client.request(
                 match method {
                     ReadMethod::Get => reqwest::Method::GET,
@@ -423,7 +431,7 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     fn entryPart(&self, handle: &CredentialHandle, index: u8) -> Result<Entry, VaultError> {
         let mut hash = Context::new(&SHA256);
         hash.update(&self.scope);
@@ -432,7 +440,7 @@ impl Vault {
         hash.update(&[index]);
         openEntry(&URL_SAFE_NO_PAD.encode(hash.finish().as_ref()))
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) fn bindRecordChunked(
         &self,
         origin: &str,
@@ -454,6 +462,9 @@ impl Vault {
         let originHash = digest::digest(&SHA256, origin.as_bytes());
         let chunks: Vec<&[u8]> = secret.as_bytes().chunks(chunkPayloadLimit).collect();
         let partCount = u8::try_from(chunks.len()).map_err(|_| VaultError::TooLarge)?;
+        if partCount == 0 || partCount > maxChunkParts {
+            return Err(VaultError::TooLarge);
+        }
         let mut written: u8 = 0;
         for (idx, chunk) in chunks.iter().enumerate() {
             let mut data = Zeroizing::new(Vec::with_capacity(32 + chunk.len()));
@@ -491,7 +502,7 @@ impl Vault {
         }
         Ok(handle)
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) fn loadChunked(
         &self,
         handle: &CredentialHandle,
@@ -510,7 +521,7 @@ impl Vault {
             let partCount = payload[16];
             let totalLen = u16::from_be_bytes([payload[17], payload[18]]) as usize;
             if partCount == 0
-                || partCount > 2
+                || partCount > maxChunkParts
                 || totalLen <= secretLimit
                 || totalLen > chunkedSecretLimit
             {
@@ -537,7 +548,7 @@ impl Vault {
         }
         Ok(Zeroizing::new(payload.to_vec()))
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) fn authorizeRecordChunked(
         &self,
         handle: &CredentialHandle,
@@ -545,15 +556,26 @@ impl Vault {
     ) -> Result<(), VaultError> {
         self.loadChunked(handle, origin).map(drop)
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) fn removeChunked(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         let mut firstErr: Option<VaultError> = None;
         let mainEntry = self.entry(handle)?;
+        let partsToClean = match mainEntry.get_secret() {
+            Ok(data)
+                if data.len() == 32 + 19
+                    && &data[32..48] == chunkedManifestMagic
+                    && data[48] > 0
+                    && data[48] <= maxChunkParts =>
+            {
+                data[48]
+            }
+            _ => maxChunkParts,
+        };
         match mainEntry.delete_credential().map_err(VaultError::from) {
             Ok(()) | Err(VaultError::Missing) => {}
             Err(err) => firstErr = Some(err),
         }
-        for idx in 0..2u8 {
+        for idx in 0..partsToClean {
             match self.entryPart(handle, idx) {
                 Ok(entry) => match entry.delete_credential().map_err(VaultError::from) {
                     Ok(()) | Err(VaultError::Missing) => {}
@@ -575,7 +597,7 @@ impl Vault {
         }
         Ok(())
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) async fn bindRecordChunkedAsync(
         &self,
         origin: &str,
@@ -590,7 +612,7 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) async fn loadChunkedAsync(
         &self,
         handle: &CredentialHandle,
@@ -605,7 +627,7 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) async fn authorizeRecordChunkedAsync(
         &self,
         handle: &CredentialHandle,
@@ -620,7 +642,7 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(feature = "offlineProviders")]
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
     pub(crate) async fn removeChunkedAsync(
         &self,
         handle: &CredentialHandle,

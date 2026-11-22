@@ -2,10 +2,13 @@
   <div class="mcpServers" :aria-busy="loading">
     <div class="mcpToolbar">
       <span class="settingTag">{{ localSupported ? "本地或远程 MCP 服务" : "远程 MCP 服务" }}</span>
-      <el-button v-if="canManage" :icon="IconPlus" :disabled="loading" @click="openEditor()">添加 MCP</el-button>
+      <actionButton v-if="canManage" class="addServerButton" variant="secondary" size="medium" :disabled="loading" @click="openEditor()">
+        <icon-plus :size="14" aria-hidden="true" />
+        添加 MCP
+      </actionButton>
     </div>
     <el-alert v-if="listError" class="listError" :title="listError" type="error" :closable="false" showIcon>
-      <el-button @click="refreshKey++">重试</el-button>
+      <actionButton variant="secondary" size="medium" @click="refreshKey++">重试</actionButton>
     </el-alert>
     <div v-loading="loading" class="serverList" role="list" aria-label="MCP 服务列表" :aria-busy="loading">
       <div v-for="server in servers" :key="server.id" class="settingRow" role="listitem">
@@ -39,13 +42,15 @@
               :disabled="loading || pendingServers.has(server.id) || (server.transport === 'stdio' && !localSupported)"
               :aria-label="`启用 ${server.name}`"
               @change="setEnabled(server, $event === true)" />
-            <el-button
-              text
-              circle
-              :icon="IconEdit"
+            <actionButton
+              iconOnly
+              size="medium"
+              compactTouch
               :disabled="loading || pendingServers.has(server.id)"
               :aria-label="`编辑 ${server.name}`"
-              @click="openEditor(server)" />
+              @click="openEditor(server)">
+              <icon-edit :size="16" aria-hidden="true" />
+            </actionButton>
             <el-popconfirm
               :title="`确定删除“${server.name}”吗？`"
               width="240"
@@ -55,13 +60,16 @@
               hideIcon
               @confirm="removeServer(server)">
               <template #reference>
-                <el-button
-                  type="danger"
-                  circle
-                  :icon="IconTrash"
+                <actionButton
+                  variant="danger"
+                  iconOnly
+                  size="medium"
+                  compactTouch
                   :loading="pendingServers.has(server.id)"
                   :disabled="loading || pendingServers.has(server.id)"
-                  :aria-label="`删除 ${server.name}`" />
+                  :aria-label="`删除 ${server.name}`">
+                  <icon-trash :size="16" aria-hidden="true" />
+                </actionButton>
               </template>
             </el-popconfirm>
           </template>
@@ -191,12 +199,12 @@
         </div>
       </div>
       <template #footer>
-        <el-button :disabled="saving" @click="editorVisible = false">取消</el-button>
+        <actionButton variant="secondary" size="medium" :disabled="saving" @click="editorVisible = false">取消</actionButton>
         <template v-if="creationMode === 'quick'">
-          <el-button :loading="testing" :disabled="saving || (form.transport === 'stdio' && !localSupported)" @click="testConnection">{{ testing ? "连接中…" : "测试连接" }}</el-button>
-          <el-button type="primary" :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</el-button>
+          <actionButton variant="secondary" size="medium" :loading="testing" :disabled="saving || (form.transport === 'stdio' && !localSupported)" @click="testConnection">{{ testing ? "连接中…" : "测试连接" }}</actionButton>
+          <actionButton primary size="medium" :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</actionButton>
         </template>
-        <el-button v-else type="primary" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</el-button>
+        <actionButton v-else primary size="medium" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</actionButton>
       </template>
     </el-dialog>
   </div>
@@ -218,6 +226,7 @@ import {
   IconPlus,
   IconTrash,
 } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import mcpImportForm from "./mcpImportForm.vue";
 
 type McpServerConfig = {
@@ -488,7 +497,7 @@ async function removeServer(server: McpServerConfig) {
     gap: var(--uiSpace8) var(--uiSpace12);
     margin-bottom: var(--uiSpace8);
 
-    .el-button {
+    .addServerButton {
       margin-left: auto;
     }
   }
@@ -539,10 +548,6 @@ async function removeServer(server: McpServerConfig) {
         color: var(--uiTextSecondary);
         font-size: var(--uiFontLabel);
         line-height: var(--uiLineLabel);
-      }
-
-      .el-button {
-        margin-left: 0;
       }
     }
   }

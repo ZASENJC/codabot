@@ -172,7 +172,11 @@ export const siteEntitlementSchema: z.ZodType<SiteEntitlement> = z.strictObject(
   rechargeUrl: z.string().max(2048),
 });
 
-export type DesktopStoredSession = z.infer<typeof sessionSchema>;
+export type DesktopStoredSession = z.infer<typeof sessionSchema> & {
+  viaAccountVaultProxy?: boolean;
+  gatewayProxyBaseUrl?: string;
+  accountEpoch?: number;
+};
 export type DesktopAccountUser = {
   id: string;
   username: string;
