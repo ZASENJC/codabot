@@ -751,6 +751,7 @@ name = "coda-desktop"
 version = "0.1.0"
 dependencies = [
  "coda-host",
+ "coda-mobile",
  "libc",
  "serde",
  "serde_json",
