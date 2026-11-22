@@ -227,15 +227,19 @@ export async function uploadChatAttachment(directory, file) {
   };
 }
 
-export async function readWorkspaceBlob(directory, relPath) {
+export async function readWorkspaceBlob(directory, relPath, options = {}) {
   const params = new URLSearchParams({ directory, path: relPath });
+  const fetchInit = {
+    method: "GET",
+    credentials: "same-origin",
+    headers: { "x-coda-workspace": "1" },
+  };
+  if (options && options.signal) {
+    fetchInit.signal = options.signal;
+  }
   let res;
   try {
-    res = await fetch(`/api/workspaces/files/read?${params.toString()}`, {
-      method: "GET",
-      credentials: "same-origin",
-      headers: { "x-coda-workspace": "1" },
-    });
+    res = await fetch(`/api/workspaces/files/read?${params.toString()}`, fetchInit);
   } catch (err) {
     if (err && err.name === "AbortError") throw err;
     throw new ApiError(defaultErrorMessage(0), { status: 0, code: "NETWORK_ERROR", isOffline: true });

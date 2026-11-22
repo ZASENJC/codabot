@@ -116,6 +116,7 @@ const state = {
   offlineMessage: "",
   loginFlowId: null,
   loginPollTimer: null,
+  loginPollInFlight: false,
   botsPollTimer: null,
   botsRefreshing: false,
   workspaceLoading: false,
@@ -139,9 +140,12 @@ function getModelId(model) {
 }
 
 function getModelLabel(model) {
-  const id = getModelId(model);
-  if (model && typeof model.name === "string" && model.name.trim()) return model.name.trim();
-  return id;
+  if (!model || typeof model !== "object") return "";
+  if (typeof model.label === "string" && model.label.trim()) return model.label.trim();
+  if (typeof model.name === "string" && model.name.trim()) return model.name.trim();
+  if (typeof model.modelId === "string" && model.modelId.trim()) return model.modelId.trim();
+  if (typeof model.id === "string" && model.id.trim()) return model.id.trim();
+  return "";
 }
 
 function filterOnlineModels(rawModels) {
@@ -777,8 +781,12 @@ async function openBotChat(bot) {
 }
 
 async function pollLoginOnce() {
+  if (state.loginPollInFlight || !state.loginFlowId) return;
+  const flowId = state.loginFlowId;
+  state.loginPollInFlight = true;
   try {
-    const data = await pollAccountLogin(state.loginFlowId);
+    const data = await pollAccountLogin(flowId);
+    if (state.loginFlowId !== flowId) return;
     const pollState = data && typeof data.state === "string" ? data.state : "";
     if (pollState === "pending") {
       setAccountNotice("请在弹出的登录页完成登录…", false);
@@ -807,8 +815,12 @@ async function pollLoginOnce() {
       setAccountNotice(`${(data && data.message) || "登录失败"}${suffix}`, true);
     }
   } catch (err) {
-    stopLoginPolling();
-    setAccountNotice(err && err.message ? err.message : "轮询登录状态失败", true);
+    if (state.loginFlowId === flowId) {
+      stopLoginPolling();
+      setAccountNotice(err && err.message ? err.message : "轮询登录状态失败", true);
+    }
+  } finally {
+    state.loginPollInFlight = false;
   }
 }
 
@@ -1037,7 +1049,10 @@ async function handleSaveSettings(evt) {
   setButtonBusy(els.saveSettingsBtn, true);
   try {
     const latest = await getSettings();
-    const merged = latest && typeof latest === "object" ? { ...latest } : {};
+    if (!latest || typeof latest !== "object" || Array.isArray(latest)) {
+      throw new Error("无法读取最新设置，已取消保存以防覆盖");
+    }
+    const merged = { ...latest };
     merged.botPermissionMode = selectedMode;
     if (selectedModelId && !isOfflineCustomModelId(selectedModelId)) {
       const prevPick = merged.botLastModel && typeof merged.botLastModel === "object"
