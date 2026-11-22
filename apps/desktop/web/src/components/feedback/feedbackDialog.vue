@@ -56,13 +56,12 @@
           @change="onSelectImageFiles" />
         <div class="feedbackImageRow">
           <div v-for="(img, index) in images" :key="img.id" class="feedbackImageItem">
-            <el-image
+            <imagePreview
               class="feedbackImageThumb"
               :src="img.previewUrl"
               fit="cover"
               :previewSrcList="previewUrls"
               :initialIndex="index"
-              previewTeleported
               :alt="`附图 ${index + 1}`" />
             <button
               type="button"
@@ -125,6 +124,7 @@ import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPl
 import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
 import formField from "@/components/ui/formField.vue";
+import imagePreview from "@/components/ui/imagePreview.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
