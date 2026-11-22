@@ -5,11 +5,11 @@
       <span :id="titleId" :class="titleClass">设备互联</span>
     </template>
     <div v-loading="loading" class="mobileConnect">
-      <el-segmented v-if="choosingConnection" class="inputModes" :modelValue="view" :options="connectionModes" :disabled="loading || submitting" block ariaLabel="连接方式" @change="onModeChange">
-        <template #default="{ item }">
-          <span class="modeOption"><component :is="item.icon" :size="18" aria-hidden="true" />{{ item.label }}</span>
+      <segmentedRadio v-if="choosingConnection" class="inputModes" :modelValue="view" :options="connectionModes" :disabled="loading || submitting" block aria-label="连接方式" @change="onModeChange">
+        <template #option="{ option }">
+          <span class="modeOption"><component :is="option.icon" :size="16" aria-hidden="true" />{{ option.label }}</span>
         </template>
-      </el-segmented>
+      </segmentedRadio>
       <div class="connectionBody">
       <section v-if="!deviceConnectionSupported" class="connectionInfo" aria-label="设备互联说明">
         <icon-device-desktop :size="40" aria-hidden="true" />
@@ -17,7 +17,7 @@
       </section>
       <section v-else-if="view === 'current'" class="connectionInfo" aria-label="当前连接">
         <icon-device-desktop :size="40" aria-hidden="true" />
-        <el-tag :type="mobileConnection.online === true ? mobileConnectionVersionWarning ? 'warning' : 'success' : mobileConnection.online === false ? 'danger' : 'info'">{{ mobileConnectionLabel }}</el-tag>
+        <statusTag :tone="mobileConnection.online === true ? mobileConnectionVersionWarning ? 'warning' : 'success' : mobileConnection.online === false ? 'danger' : 'info'">{{ mobileConnectionLabel }}</statusTag>
         <h3>{{ mobileConnection.name || 'Coda Bot' }}</h3>
         <code>{{ mobileConnection.kind === 'relay' ? (mobileConnection.transport === 'lan' ? `内网接力直连 · ${mobileConnection.url}` : '云端接力中继 · 自动切换') : mobileConnection.url }}</code>
         <p v-if="mobileConnection.kind === 'relay'" class="description">
@@ -56,7 +56,7 @@
       </section>
       <section v-else-if="view === 'confirm' && candidate" class="connectionInfo" aria-label="连接目标">
         <icon-device-desktop :size="40" aria-hidden="true" />
-        <el-tag>已识别设备</el-tag>
+        <statusTag tone="primary">已识别设备</statusTag>
         <h3>{{ candidate.name }}</h3>
         <code>{{ candidate.url }}</code>
         <p v-if="candidate.shortFingerprint" class="description">
@@ -75,7 +75,7 @@
             <div class="deviceTitle">
               <icon-device-desktop :size="20" aria-hidden="true" />
               <strong>{{ savedPairedConnection.name }}</strong>
-              <el-tag size="small" type="success">{{ savedPairedConnection.isPublic ? '公网配对' : '内网配对' }}</el-tag>
+              <statusTag size="small" tone="success">{{ savedPairedConnection.isPublic ? '公网配对' : '内网配对' }}</statusTag>
             </div>
             <span class="deviceMeta" dir="ltr">{{ savedPairedConnection.url }} · 允许自定义模型 + 账号模型</span>
             <span v-if="savedPairedConnection.shortFingerprint" class="deviceMeta" dir="ltr">证书核对码：{{ savedPairedConnection.shortFingerprint }}</span>
@@ -104,24 +104,24 @@
                 <div class="deviceTitle">
                   <icon-device-desktop :size="20" aria-hidden="true" />
                   <strong>{{ accountState.selfDevice.name }}</strong>
-                  <el-tag size="small" type="primary">本机</el-tag>
-                  <el-tag v-if="accountState.selfDevice.primary" size="small" type="warning">主工作区</el-tag>
-                  <el-tag size="small" :type="accountState.selfDevice.online ? 'success' : 'info'">{{ accountState.selfDevice.online ? '接力就绪' : '待连接' }}</el-tag>
+                  <statusTag size="small" tone="primary">本机</statusTag>
+                  <statusTag v-if="accountState.selfDevice.primary" size="small" tone="warning">主工作区</statusTag>
+                  <statusTag size="small" :tone="accountState.selfDevice.online ? 'success' : 'info'">{{ accountState.selfDevice.online ? '接力就绪' : '待连接' }}</statusTag>
                 </div>
                 <span class="deviceMeta">
                   v{{ accountState.selfDevice.appVersion || mobileConnection.appVersion || '未知' }}{{ accountState.selfDevice.lanAddresses?.length ? ` · 内网接力 ${accountState.selfDevice.lanAddresses[0]}` : '' }} · 可供手机与其他电脑接力
                 </span>
                 <span v-if="accountState.selfDevice.primaryDirectory" class="deviceMeta" dir="ltr">主工作区：{{ accountState.selfDevice.primaryDirectory }}</span>
               </div>
-              <el-tag size="default" type="success">当前主机</el-tag>
+              <statusTag size="default" tone="success">当前主机</statusTag>
             </div>
             <div v-for="item in accountState.devices" :key="item.deviceId" class="deviceCard" role="listitem">
               <div class="deviceMain">
                 <div class="deviceTitle">
                   <icon-device-desktop :size="20" aria-hidden="true" />
                   <strong>{{ item.name }}</strong>
-                  <el-tag v-if="item.primary" size="small" type="warning">主工作区</el-tag>
-                  <el-tag size="small" :type="item.online ? 'success' : 'info'">{{ item.online ? '在线' : '离线' }}</el-tag>
+                  <statusTag v-if="item.primary" size="small" tone="warning">主工作区</statusTag>
+                  <statusTag size="small" :tone="item.online ? 'success' : 'info'">{{ item.online ? '在线' : '离线' }}</statusTag>
                 </div>
                 <span class="deviceMeta">
                   {{ item.platform }} · v{{ item.appVersion || '未知' }}{{ item.lanAddresses?.length ? ' · 内网可达' : '' }} · 仅限账号模型
@@ -147,7 +147,7 @@
                 <div class="deviceTitle">
                   <icon-devices :size="20" aria-hidden="true" />
                   <strong>{{ client.name }}</strong>
-                  <el-tag size="small" :type="client.online ? 'success' : 'info'">{{ client.online ? '在线' : '离线' }}</el-tag>
+                  <statusTag size="small" :tone="client.online ? 'success' : 'info'">{{ client.online ? '在线' : '离线' }}</statusTag>
                 </div>
                 <span class="deviceMeta">
                   {{ client.platform === 'mobile' ? '移动端' : client.platform }} · v{{ client.appVersion || '未知' }}
@@ -162,9 +162,9 @@
                   </template>
                 </span>
               </div>
-              <el-tag size="default" :type="client.connectedDeviceId === accountState.localDeviceId ? 'success' : 'info'">
+              <statusTag size="default" :tone="client.connectedDeviceId === accountState.localDeviceId ? 'success' : 'info'">
                 {{ client.connectedDeviceId === accountState.localDeviceId ? '已连接本机' : '同账号设备' }}
-              </el-tag>
+              </statusTag>
             </div>
           </div>
           <div v-else class="emptyDevices">
@@ -255,6 +255,8 @@ import { hostCapabilities } from "@/lib/host";
 import { isDesktop, isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import segmentedRadio from "@/components/ui/segmentedRadio.vue";
+import statusTag from "@/components/ui/statusTag.vue";
 
 type Candidate = { name: string; url: string; qrCode: string; shortFingerprint?: string; appVersion?: string };
 
@@ -265,7 +267,7 @@ const connectionModes = [
   { label: "账号接力", value: "account", icon: IconDeviceDesktop },
   { label: "扫码配对", value: "scan", icon: IconQrcode },
   { label: "配对码连接", value: "manual", icon: IconKeyboard },
-];
+] as const;
 const choosingConnection = computed(() => deviceConnectionSupported.value && (view.value === "account" || view.value === "scan" || view.value === "manual"));
 const accountState = ref<AccountDevicesResponse>({ signedIn: false, tenant: null, devices: [] });
 const savedPairedConnection = computed(() => mobileConnection.value.pairedConnection ?? accountState.value.pairedConnection ?? null);
@@ -653,12 +655,8 @@ onBeforeUnmount(() => {
 
   .inputModes {
     flex-shrink: 0;
-    --el-segmented-bg-color: var(--uiFillDefault);
-    --el-segmented-item-selected-bg-color: var(--uiBgElevated);
-    --el-segmented-item-selected-color: var(--uiTextPrimary);
-    --el-border-radius-base: var(--uiRadiusSm);
 
-    .modeOption { display: flex; align-items: center; justify-content: center; gap: var(--uiSpace8); padding: 6px 0; font-weight: 500; }
+    .modeOption { display: inline-flex; align-items: center; justify-content: center; gap: var(--uiSpace6); min-width: 0; }
   }
 
   .connectionBody {

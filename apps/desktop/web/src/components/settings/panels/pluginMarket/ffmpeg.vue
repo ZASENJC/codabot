@@ -73,38 +73,36 @@
     <inlineAlert v-if="config.mode === 'system'" title="当前使用系统安装版，可在高级设置中切换。" type="info" showIcon />
     <inlineAlert v-if="operationError || download.error" :title="operationError || download.error" type="error" showIcon />
 
-    <el-collapse class="advancedSettings">
-      <el-collapse-item title="高级设置" name="advanced">
-        <div class="settingRow">
+    <disclosureSection class="advancedSettings" title="高级设置" borderless>
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">运行方式</span>
+          <span class="settingRowDesc">{{ modeDescriptions[config.mode] }}</span>
+        </div>
+        <div class="settingRowControl">
+          <el-select class="modeSelect" :modelValue="config.mode" :disabled="loading || saving || busy || submitting" aria-label="FFmpeg 运行方式" @change="(mode) => updateConfig({ mode })">
+            <el-option label="自动选择" value="auto" />
+            <el-option label="使用下载版" value="download" />
+            <el-option label="使用系统安装版" value="system" />
+          </el-select>
+        </div>
+      </div>
+      <template v-if="status">
+        <div v-for="name in toolNames" :key="name" class="settingRow">
           <div class="settingRowText">
-            <span class="settingRowTitle">运行方式</span>
-            <span class="settingRowDesc">{{ modeDescriptions[config.mode] }}</span>
+            <span class="settingRowTitle">{{ name }}</span>
+            <span v-if="status.tools[name].version" class="settingRowDesc">{{ status.tools[name].version }}</span>
+            <code v-if="status.tools[name].path" class="settingRowDesc toolPath">{{ status.tools[name].path }}</code>
+            <span v-if="status.tools[name].error" class="settingRowDesc toolError">{{ status.tools[name].error }}</span>
           </div>
           <div class="settingRowControl">
-            <el-select class="modeSelect" :modelValue="config.mode" :disabled="loading || saving || busy || submitting" aria-label="FFmpeg 运行方式" @change="(mode) => updateConfig({ mode })">
-              <el-option label="自动选择" value="auto" />
-              <el-option label="使用下载版" value="download" />
-              <el-option label="使用系统安装版" value="system" />
-            </el-select>
+            <span class="settingTag">
+              {{ status.tools[name].version ? (status.tools[name].origin === 'download' ? '下载版' : '系统安装版') : '不可用' }}
+            </span>
           </div>
         </div>
-        <template v-if="status">
-          <div v-for="name in toolNames" :key="name" class="settingRow">
-            <div class="settingRowText">
-              <span class="settingRowTitle">{{ name }}</span>
-              <span v-if="status.tools[name].version" class="settingRowDesc">{{ status.tools[name].version }}</span>
-              <code v-if="status.tools[name].path" class="settingRowDesc toolPath">{{ status.tools[name].path }}</code>
-              <span v-if="status.tools[name].error" class="settingRowDesc toolError">{{ status.tools[name].error }}</span>
-            </div>
-            <div class="settingRowControl">
-              <span class="settingTag">
-                {{ status.tools[name].version ? (status.tools[name].origin === 'download' ? '下载版' : '系统安装版') : '不可用' }}
-              </span>
-            </div>
-          </div>
-        </template>
-      </el-collapse-item>
-    </el-collapse>
+      </template>
+    </disclosureSection>
   </div>
 </template>
 
@@ -115,6 +113,7 @@ import { ElMessage } from "element-plus";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
 import { IconDownload, IconExternalLink, IconRefresh } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import disclosureSection from "@/components/ui/disclosureSection.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import progressBar from "@/components/ui/progressBar.vue";
 import { saveSettings, settings } from "@/stores/settings";
@@ -386,12 +385,7 @@ onBeforeUnmount(stopReading);
   }
 
   .advancedSettings {
-    --el-collapse-border-color: transparent;
     margin-top: var(--uiSpace4);
-
-    :deep(.el-collapse-item__content) {
-      padding-bottom: 0;
-    }
   }
 
   .inlineAlert {

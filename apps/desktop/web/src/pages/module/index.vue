@@ -92,7 +92,7 @@
             aria-label="搜索项目文件夹或对话" />
         </div>
 
-        <el-scrollbar class="sidebarScroll">
+        <div class="sidebarScroll">
           <div v-if="startingEngine && !dshState.workspaces.length" class="sidebarLoadingState" role="status">
             <icon-loader-2 class="spinIcon" :size="16" aria-hidden="true" />
             <span>正在连接本地 DSH…</span>
@@ -263,7 +263,7 @@
               </actionButton>
             </div>
           </div>
-        </el-scrollbar>
+        </div>
 
         <div class="sidebarFooter">
           <button
@@ -2434,6 +2434,7 @@ onUnmounted(() => {
       .sidebarScroll {
         flex: 1;
         min-height: 0;
+        overflow-y: auto;
 
         .sidebarLoadingState {
           display: flex;

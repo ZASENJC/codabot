@@ -26,7 +26,7 @@
     <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
       <div v-else-if="compacting" class="compactionStatus" role="status">
-        <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
+        <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
         <span>正在压缩上下文…</span>
       </div>
       <messageInput
@@ -837,7 +837,7 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style lang="scss">
+<style scoped lang="scss">
 .agentConversation {
   display: flex;
   flex: 1;
@@ -866,6 +866,23 @@ onBeforeUnmount(() => {
     margin: 0 12px 8px;
     color: var(--el-text-color-secondary);
     font-size: 12px;
+
+    .spinIcon {
+      flex-shrink: 0;
+      animation: spin 1s linear infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinIcon {
+        animation: none;
+      }
+    }
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 </style>
