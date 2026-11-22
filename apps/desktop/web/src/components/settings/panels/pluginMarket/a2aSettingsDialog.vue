@@ -15,7 +15,7 @@
       <el-form-item v-if="url" label="服务地址"><el-input :modelValue="url" dir="ltr" readonly /></el-form-item>
       <el-form-item v-if="token" label="访问令牌"><el-input :modelValue="token" type="password" dir="ltr" showPassword readonly autocomplete="off" /></el-form-item>
       <p class="a2aHint">外部调用需使用访问令牌，仅可操作已授权的工作区。</p>
-      <el-alert v-if="error" class="settingsError" :title="error" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="error" class="settingsError" :title="error" type="error" showIcon />
     </el-form>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">关闭</actionButton>
@@ -33,6 +33,7 @@ import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { modelChoices } from "@/stores/settings";
 

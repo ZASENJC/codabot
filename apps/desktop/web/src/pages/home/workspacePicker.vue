@@ -20,7 +20,7 @@
           <span>新建文件夹</span>
         </actionButton>
       </div>
-      <el-alert v-if="browseError" :title="browseError" type="error" :closable="false" />
+      <inlineAlert v-if="browseError" :title="browseError" type="error" />
       <el-table v-loading="loading" :data="listing?.entries ?? []" height="300" emptyText="当前目录为空">
         <el-table-column label="名称" minWidth="160">
           <template #default="{ row }">
@@ -54,6 +54,7 @@ import { onBeforeUnmount, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconFolder, IconFolderPlus, IconFile, IconChevronDown, IconChevronUp, IconArrowLeft } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isMobile, isDesktop, isRemoteMobile, isRemoteConnection } from "@/lib/platform";
 import { isWeb } from "@/lib/host";

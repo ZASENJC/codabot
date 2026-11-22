@@ -7,9 +7,9 @@
         添加 MCP
       </actionButton>
     </div>
-    <el-alert v-if="listError" class="listError" :title="listError" type="error" :closable="false" showIcon>
+    <inlineAlert v-if="listError" class="listError" :title="listError" type="error" showIcon>
       <actionButton variant="secondary" size="medium" @click="refreshKey++">重试</actionButton>
-    </el-alert>
+    </inlineAlert>
     <div v-loading="loading" class="serverList" role="list" aria-label="MCP 服务列表" :aria-busy="loading">
       <div v-for="server in servers" :key="server.id" class="settingRow" role="listitem">
         <div class="settingRowText">
@@ -227,6 +227,7 @@ import {
   IconTrash,
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import mcpImportForm from "./mcpImportForm.vue";
 
 type McpServerConfig = {

@@ -4,7 +4,7 @@
       <span class="dialogBadge" data-tone="info"><icon-movie aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">FFmpeg</span>
     </template>
-    <el-alert class="installationHint" title="安装完成后，请重新发起刚才的操作。" type="info" :closable="false" showIcon />
+    <inlineAlert class="installationHint" title="安装完成后，请重新发起刚才的操作。" type="info" showIcon />
     <ffmpeg v-if="visible" :downloadOnOpen="true" />
   </el-dialog>
 </template>
@@ -14,6 +14,7 @@ import { onBeforeUnmount, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconMovie } from "@tabler/icons-vue";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import ffmpeg from "./panels/pluginMarket/ffmpeg.vue";
 
 const visible = ref(false);
