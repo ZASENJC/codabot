@@ -14,7 +14,7 @@
         <p>保存后下一条消息生效，留空使用默认提示词。</p>
         <p v-pre>保留 {{tools}}、{{guidelines}}、{{environment}} 及相关条件块，以自动填入工具规则和运行环境。</p>
       </div>
-      <el-input v-model="draft" class="promptInput" type="textarea" :rows="14" :maxlength="maxLength" showWordLimit resize="none" :disabled="saving" aria-label="Agent 系统提示词" />
+      <textInput v-model="draft" class="promptInput" type="textarea" :rows="14" :maxlength="maxLength" showWordLimit resize="none" :disabled="saving" aria-label="Agent 系统提示词" />
       <p v-if="saveError" class="errorText" role="alert">{{ saveError }}</p>
     </div>
     <template #footer>

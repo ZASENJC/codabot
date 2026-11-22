@@ -4,19 +4,19 @@
       <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">A2A 服务</span>
     </template>
-    <el-form v-loading="loading" labelPosition="top" :disabled="loading || saving" @submit.prevent="save">
-      <el-form-item label="允许外部 Agent 调用本地团队"><toggleSwitch v-model="enabled" :disabled="loading || saving" aria-label="开启 A2A 服务" /></el-form-item>
-      <el-form-item label="授权工作区">
-        <div class="directoryField"><el-input v-model="directory" dir="ltr" placeholder="选择允许团队操作的工作区" /><workspacePicker v-model="directory" :disabled="loading || saving" /></div>
-      </el-form-item>
-      <el-form-item label="文本模型">
+    <form v-loading="loading" @submit.prevent="save">
+      <formField label="允许外部 Agent 调用本地团队"><toggleSwitch v-model="enabled" :disabled="loading || saving" aria-label="开启 A2A 服务" /></formField>
+      <formField label="授权工作区">
+        <div class="directoryField"><textInput v-model="directory" dir="ltr" placeholder="选择允许团队操作的工作区" :disabled="loading || saving" /><workspacePicker v-model="directory" :disabled="loading || saving" /></div>
+      </formField>
+      <formField label="文本模型">
         <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" :active="visible" :disabled="loading || saving" />
-      </el-form-item>
-      <el-form-item v-if="url" label="服务地址"><el-input :modelValue="url" dir="ltr" readonly /></el-form-item>
-      <el-form-item v-if="token" label="访问令牌"><el-input :modelValue="token" type="password" dir="ltr" showPassword readonly autocomplete="off" /></el-form-item>
+      </formField>
+      <formField v-if="url" label="服务地址"><textInput :modelValue="url" dir="ltr" readonly :disabled="loading || saving" /></formField>
+      <formField v-if="token" label="访问令牌"><textInput :modelValue="token" type="password" dir="ltr" showPassword readonly :disabled="loading || saving" autocomplete="off" /></formField>
       <p class="a2aHint">外部调用需使用访问令牌，仅可操作已授权的工作区。</p>
       <inlineAlert v-if="error" class="settingsError" :title="error" type="error" showIcon />
-    </el-form>
+    </form>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">关闭</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !loaded || (enabled && (!directory.trim() || !selectedModel))" @click="save">保存</actionButton>
@@ -33,7 +33,9 @@ import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { modelChoices } from "@/stores/settings";

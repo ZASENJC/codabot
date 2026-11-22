@@ -1,8 +1,8 @@
 <template>
   <div v-click-outside:[editor]="closeMenu" class="skillMenu" @keydown.capture="handleKeydown">
     <el-button class="skillButton" text circle :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : buttonVisible = true"><icon-book :size="16" /></el-button>
-    <el-card v-if="visible" class="skillPopup" shadow="always" :bodyStyle="{ padding: '6px' }">
-      <el-scrollbar maxHeight="260px">
+    <div v-if="visible" class="skillPopup">
+      <div class="skillScroll">
         <div :id="listId" role="listbox" aria-label="技能指令" :aria-busy="loading">
           <div v-if="loading || loadError || !filteredSkills.length" class="skillStatus" role="status">{{ loading ? "正在加载技能…" : loadError || (skills.length ? "没有匹配的技能" : "暂无可用技能") }}</div>
           <button v-for="(skill, index) in filteredSkills" v-else :id="`${listId}-${index}`" :key="skill.name" class="skillItem" :class="{ active: index === activeIndex }" type="button" role="option" :aria-selected="index === activeIndex" @mouseenter="activeIndex = index" @mousedown.prevent @click="selectSkill(skill.name)">
@@ -10,8 +10,8 @@
             <span class="skillDescription">{{ skill.description }}</span>
           </button>
         </div>
-      </el-scrollbar>
-    </el-card>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -112,6 +112,16 @@ defineExpose({ handleKeydown });
     right: 0;
     bottom: calc(100% + 8px);
     left: 0;
+    padding: 6px;
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowMenu);
+
+    .skillScroll {
+      max-height: 260px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
 
     .skillStatus {
       padding: 12px;

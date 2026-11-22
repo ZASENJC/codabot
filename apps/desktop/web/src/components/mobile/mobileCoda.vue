@@ -115,7 +115,7 @@
             <span class="avatarBadge" aria-hidden="true"><icon-camera :size="15" /></span>
           </button>
           <botAvatar v-else neutral :size="88" />
-          <label for="mobileBotName">名称</label><el-input id="mobileBotName" v-model="newName" :maxlength="40" :disabled="creating" aria-label="Coda 名称" />
+          <label for="mobileBotName">名称</label><textInput id="mobileBotName" v-model="newName" :maxlength="40" :disabled="creating" aria-label="Coda 名称" />
           <label>模型</label><modelPopover v-model="newModel" v-model:reasoningEffort="newThinking" :disabled="creating" :fallback="botLastModel" @picked="rememberBotModel" />
           <actionButton variant="primary" size="medium" nativeType="submit" :disabled="!newName.trim()" :loading="creating">创建</actionButton>
         </form>

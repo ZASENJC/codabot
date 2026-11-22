@@ -3,7 +3,7 @@
     <actionButton v-if="parentFile" class="backButton" iconOnly compactTouch aria-label="返回父 Agent" title="返回父 Agent" @click="emit('back')">
       <icon-arrow-left :size="16" aria-hidden="true" />
     </actionButton>
-    <el-input
+    <textInput
       v-if="editingName && !parentFile"
       ref="nameInput"
       v-model="nameDraft"
@@ -90,10 +90,11 @@
 <script setup lang="ts">
 import axios from "axios";
 import { nextTick, ref, shallowRef, watch } from "vue";
-import { ElMessage, ElMessageBox, type InputInstance } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import type { AgentHistory } from "./types";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import actionButton from "@/components/ui/actionButton.vue";
+import textInput from "@/components/ui/textInput.vue";
 import pluginConfigDialog from "@/components/settings/panels/pluginMarket/pluginConfigDialog.vue";
 import type { Plugin } from "@/components/settings/panels/pluginMarket/types";
 import { useAgentScope } from "./scope";
@@ -119,7 +120,7 @@ const historyVisible = ref(false);
 const subAgentsVisible = ref(false);
 const editingName = ref(false);
 const nameDraft = ref("");
-const nameInput = ref<InputInstance>();
+const nameInput = ref<InstanceType<typeof textInput>>();
 const configVisible = ref(false);
 const configLoading = ref(false);
 const canManageTools = ref(false);

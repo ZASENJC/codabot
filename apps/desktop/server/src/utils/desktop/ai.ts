@@ -21,8 +21,20 @@ import {
 } from "@/utils/ai";
 import { createCloudModelCatalog } from "@/utils/modelCatalog";
 import * as desktopAccount from "@/utils/desktop/account";
-import { accountEpochHeader, accountTenantHeader } from "@/utils/desktop/accountVaultAuthority";
+import { accountEpochHeader, accountTenantHeader, accountVaultProxyTokenHeader } from "@/utils/desktop/accountVaultAuthority";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
+import {
+  cancelModelRequest,
+  customModelEndpoint,
+  isOnlineModelGatewayExpected,
+  modelDeviceAccessHeader,
+  modelIdHeader,
+  modelRequestIdHeader,
+  onlineModelEndpoint,
+  preflightCustomModel,
+  preflightOnlineModel,
+  type ModelGatewayProtocol,
+} from "@/utils/desktop/modelGatewayAuthority";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
@@ -399,6 +411,44 @@ export async function findDesktopAiModel(project: Awaited<ReturnType<typeof read
   return catalog.models.find(model => model.modelId === modelId);
 }
 
+function resolveGatewayProtocol(
+  anthropic: boolean,
+  scopeKey: string,
+  modelId: string,
+  protocolMode: OpenAiProtocolMode,
+  preferredProtocol?: OpenAiWireProtocol,
+  supportedProtocols?: readonly OpenAiWireProtocol[],
+): ModelGatewayProtocol {
+  if (anthropic) return "anthropicMessages";
+  const initial = resolveOpenAiProtocolOrder({
+    scopeKey,
+    modelId,
+    protocol: protocolMode,
+    preferredProtocol: preferredProtocol ?? officialWireProtocol(modelId),
+    supportedProtocols,
+  })[0];
+  return initial === "openai-responses" ? "openAiResponses" : "openAiCompletions";
+}
+
+function mergeModelGatewayHeaders(
+  base: Record<string, string> | undefined,
+  internal: Record<string, string>,
+): Record<string, string> {
+  const internalLower = new Set(Object.keys(internal).map(key => key.toLowerCase()));
+  const merged: Record<string, string> = {};
+  if (base) {
+    for (const [key, value] of Object.entries(base)) {
+      if (!internalLower.has(key.toLowerCase())) {
+        merged[key] = value;
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(internal)) {
+    merged[key] = value;
+  }
+  return merged;
+}
+
 // reasoning 为本次选定的思考强度（不传则不带推理参数）；maxOutputTokens 不超过模型声明的输出上限。
 export async function fetchDesktopAi(input: {
   directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
@@ -450,6 +500,7 @@ export async function fetchDesktopAi(input: {
     pricing: "pricing" in selected ? selected.pricing : undefined,
   };
 
+  let modelRequestId: string | undefined;
   let target: {
     apiKey: string;
     baseUrl: string;
@@ -464,44 +515,119 @@ export async function fetchDesktopAi(input: {
   };
   if (custom) {
     const anthropic = custom.model.protocol === "anthropic-messages";
-    target = {
-      apiKey: custom.apiKey,
-      baseUrl: anthropic ? desktopProviders.toAnthropicBaseUrl(custom.baseUrl) : custom.v1BaseUrl,
-      anthropic,
-      modelId: custom.upstreamModelId,
-      protocolMode: custom.model.protocolMode ?? "auto",
-      preferredProtocol: custom.model.preferredProtocol,
-      supportedProtocols: custom.model.supportedProtocols,
-      scopeKey: custom.scopeKey,
-      viaGateway: false,
-      ...(custom.headers ? { headers: custom.headers } : {}),
-    };
+    const protocolMode = custom.model.protocolMode ?? "auto";
+    if (custom.viaVaultProxy === true) {
+      input.signal?.throwIfAborted();
+      // deviceAccess 仅由服务端受信任上下文计算，绝不读取外部请求头。
+      const deviceAccess = isCloudRelayActive() ? "remote" : "localOwner";
+      const initialProtocol = resolveGatewayProtocol(
+        anthropic,
+        custom.scopeKey,
+        custom.upstreamModelId,
+        protocolMode,
+        custom.model.preferredProtocol,
+        custom.model.supportedProtocols,
+      );
+      await preflightCustomModel({
+        providerId: custom.providerId,
+        modelId: custom.upstreamModelId,
+        protocol: initialProtocol,
+        deviceAccess,
+        signal: input.signal,
+      });
+      const endpoint = customModelEndpoint(custom.providerId, anthropic ? "anthropic" : "openai");
+      modelRequestId = crypto.randomUUID();
+      target = {
+        apiKey: endpoint.proxyToken,
+        baseUrl: endpoint.url,
+        anthropic,
+        modelId: custom.upstreamModelId,
+        protocolMode,
+        preferredProtocol: custom.model.preferredProtocol,
+        supportedProtocols: custom.model.supportedProtocols,
+        scopeKey: custom.scopeKey,
+        viaGateway: false,
+        headers: mergeModelGatewayHeaders(custom.headers, {
+          [accountVaultProxyTokenHeader]: endpoint.proxyToken,
+          [modelDeviceAccessHeader]: deviceAccess,
+          [modelIdHeader]: custom.upstreamModelId,
+          [modelRequestIdHeader]: modelRequestId,
+        }),
+      };
+    } else {
+      target = {
+        apiKey: custom.apiKey,
+        baseUrl: anthropic ? desktopProviders.toAnthropicBaseUrl(custom.baseUrl) : custom.v1BaseUrl,
+        anthropic,
+        modelId: custom.upstreamModelId,
+        protocolMode,
+        preferredProtocol: custom.model.preferredProtocol,
+        supportedProtocols: custom.model.supportedProtocols,
+        scopeKey: custom.scopeKey,
+        viaGateway: false,
+        ...(custom.headers ? { headers: custom.headers } : {}),
+      };
+    }
   } else {
     const listed = catalog!.session!;
     const current = await desktopProjectSession(project);
     if (!current || current.userId !== listed.userId || current.tenant !== listed.tenant || current.credentials.sessionId !== listed.credentials.sessionId) {
       throw Object.assign(new Error("登录账号已切换，请重试"), { status: 409 });
     }
-    const useAccountProxy = Boolean(current.viaAccountVaultProxy && current.gatewayProxyBaseUrl);
-    target = {
-      apiKey: current.credentials.accessToken,
-      baseUrl: useAccountProxy ? `${current.gatewayProxyBaseUrl}/v1` : `${desktopAccount.gatewayOrigin()}/v1`,
-      anthropic: false,
-      modelId: selected.modelId,
-      protocolMode: selected.protocolMode ?? "auto",
-      preferredProtocol: selected.preferredProtocol,
-      supportedProtocols: selected.supportedProtocols,
-      scopeKey: gatewayProtocolScopeKey(current.tenant, "group" in selected ? selected.group : undefined),
-      viaGateway: true,
-      ...(useAccountProxy
-        ? {
-            headers: {
-              [accountTenantHeader]: current.tenant,
-              ...(current.accountEpoch !== undefined ? { [accountEpochHeader]: String(current.accountEpoch) } : {}),
-            },
-          }
-        : {}),
-    };
+    const protocolMode = selected.protocolMode ?? "auto";
+    const scopeKey = gatewayProtocolScopeKey(current.tenant, "group" in selected ? selected.group : undefined);
+    const useModelGateway = isOnlineModelGatewayExpected() || Boolean(current.viaAccountVaultProxy);
+    if (useModelGateway) {
+      input.signal?.throwIfAborted();
+      const epoch = current.accountEpoch !== undefined ? String(current.accountEpoch) : "";
+      const initialProtocol = resolveGatewayProtocol(
+        false,
+        scopeKey,
+        selected.modelId,
+        protocolMode,
+        selected.preferredProtocol,
+        selected.supportedProtocols,
+      );
+      await preflightOnlineModel({
+        modelId: selected.modelId,
+        tenant: current.tenant,
+        epoch,
+        protocol: initialProtocol,
+        signal: input.signal,
+      });
+      const endpoint = onlineModelEndpoint();
+      modelRequestId = crypto.randomUUID();
+      target = {
+        apiKey: endpoint.proxyToken,
+        baseUrl: endpoint.url,
+        anthropic: false,
+        modelId: selected.modelId,
+        protocolMode,
+        preferredProtocol: selected.preferredProtocol,
+        supportedProtocols: selected.supportedProtocols,
+        scopeKey,
+        viaGateway: true,
+        headers: {
+          [accountVaultProxyTokenHeader]: endpoint.proxyToken,
+          [accountTenantHeader]: current.tenant,
+          [accountEpochHeader]: epoch,
+          [modelIdHeader]: selected.modelId,
+          [modelRequestIdHeader]: modelRequestId,
+        },
+      };
+    } else {
+      target = {
+        apiKey: current.credentials.accessToken,
+        baseUrl: `${desktopAccount.gatewayOrigin()}/v1`,
+        anthropic: false,
+        modelId: selected.modelId,
+        protocolMode,
+        preferredProtocol: selected.preferredProtocol,
+        supportedProtocols: selected.supportedProtocols,
+        scopeKey,
+        viaGateway: true,
+      };
+    }
   }
 
   let upstreamStatus: number | undefined;
@@ -541,11 +667,34 @@ export async function fetchDesktopAi(input: {
     },
   };
   const signal = input.signal ?? new AbortController().signal;
-  const upstreamContext = sanitizeUpstreamContext(context, target.anthropic);
-  // 由实际执行的底层协议从原始上下文转换并驱动 onPayload，保证 Responses / Completions / Anthropic 签名与工具 ID 原生一致。
-  const stream = target.anthropic
-    ? streamAnthropicAi(configured, upstreamContext, signal, references ?? [], streamOptions)
-    : streamAi(configured, upstreamContext, signal, references ?? [], streamOptions);
+  const activeModelRequestId = modelRequestId;
+  const onAbortCancel = activeModelRequestId
+    ? () => {
+        void cancelModelRequest(activeModelRequestId);
+      }
+    : undefined;
+  const cleanupCancelListener = () => {
+    if (onAbortCancel && input.signal) {
+      input.signal.removeEventListener("abort", onAbortCancel);
+    }
+  };
+  if (onAbortCancel && input.signal) {
+    if (input.signal.aborted) {
+      input.signal.throwIfAborted();
+    }
+    input.signal.addEventListener("abort", onAbortCancel, { once: true });
+  }
+  let stream: ReturnType<typeof streamAi>;
+  try {
+    const upstreamContext = sanitizeUpstreamContext(context, target.anthropic);
+    // 由实际执行的底层协议从原始上下文转换并驱动 onPayload，保证 Responses / Completions / Anthropic 签名与工具 ID 原生一致。
+    stream = target.anthropic
+      ? streamAnthropicAi(configured, upstreamContext, signal, references ?? [], streamOptions)
+      : streamAi(configured, upstreamContext, signal, references ?? [], streamOptions);
+  } catch (error) {
+    cleanupCancelListener();
+    throw error;
+  }
   const encoder = new TextEncoder();
   const readable = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -585,8 +734,13 @@ export async function fetchDesktopAi(input: {
           : error instanceof Error && error.message ? error.message : "文本生成未完成";
         send({ type: "error", message: errorMessage });
       } finally {
+        cleanupCancelListener();
         controller.close();
       }
+    },
+    cancel() {
+      onAbortCancel?.();
+      cleanupCancelListener();
     },
   });
   return new Response(readable, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } });

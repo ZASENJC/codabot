@@ -3,7 +3,7 @@
     <el-button class="mentionButton" text circle :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="提及节点输出或素材" title="提及节点输出或素材" @mousedown.prevent @click="visible ? closeMenu() : openMenu()"><icon-at :size="16" /></el-button>
     <teleport to="body">
       <div v-if="visible" ref="popupElement" class="mentionMenu mentionOverlay" :style="popupStyle" @keydown.capture="handleKeydown">
-        <el-card class="mentionPopup" shadow="always" :bodyStyle="{ padding: '0' }" :style="{ maxHeight: `${popupHeight}px` }">
+        <div class="mentionPopup" :style="{ maxHeight: `${popupHeight}px` }">
           <div class="mentionHeader"><strong>提及输出与素材</strong><actionButton iconOnly compactTouch aria-label="关闭提及" @click="closeMenu"><icon-x :size="14" aria-hidden="true" /></actionButton></div>
           <div class="mentionScopes" aria-label="提及来源">
             <button v-for="item in scopes" :key="item.id" type="button" :class="{ selected: scope === item.id }" :aria-pressed="scope === item.id" @click="changeScope(item.id)">{{ item.name }}</button>
@@ -12,8 +12,8 @@
             <actionButton iconOnly compactTouch aria-label="返回上一级" @click="goBack"><icon-chevron-left :size="15" aria-hidden="true" /></actionButton>
             <span :title="breadcrumb">{{ breadcrumb }}</span>
           </div>
-          <div class="mentionSearch"><el-input v-model="search" clearable :placeholder="searchPlaceholder" aria-label="搜索提及内容"><template #prefix><icon-search :size="15" /></template></el-input></div>
-          <el-scrollbar ref="listScrollbar" class="mentionScroll" :maxHeight="`${Math.max(90, popupHeight - (selectedNode || selectedCanvas || assetPath ? 218 : 188))}px`">
+          <div class="mentionSearch"><textInput v-model="search" clearable :placeholder="searchPlaceholder" aria-label="搜索提及内容"><template #prefix><icon-search :size="15" /></template></textInput></div>
+          <div ref="listScrollbar" class="mentionScroll" :style="{ maxHeight: `${Math.max(90, popupHeight - (selectedNode || selectedCanvas || assetPath ? 218 : 188))}px` }">
             <div :id="listId" class="mentionList" role="listbox" aria-label="可提及内容" :aria-busy="loading || selecting" :aria-multiselectable="!!selectedNode">
               <div v-if="loading && !rows.length" class="mentionStatus" role="status">正在加载…</div>
               <div v-else-if="loadError" class="mentionStatus" role="alert"><span>{{ loadError }}</span><actionButton class="mentionRetry" compactTouch @click="loadList()">重试</actionButton></div>
@@ -29,10 +29,10 @@
               </div>
               <actionButton v-if="hasMore && !loadError" class="mentionMore" size="medium" compactTouch :loading="loading" :disabled="selecting" @click="loadMore">加载更多</actionButton>
             </div>
-          </el-scrollbar>
+          </div>
           <div class="mentionFooter"><span>{{ selectedNode ? `已选 ${selectedOutputs.length} 项` : '↑ ↓ 选择 · Enter 确认 · Esc 关闭' }}</span><actionButton v-if="selectedNode" primary compactTouch :loading="selecting" :disabled="!selectedOutputs.length" @click="confirmOutputs">插入引用</actionButton><span v-else-if="selecting">正在插入…</span></div>
           <div v-if="selectionError" class="mentionError" role="alert">{{ selectionError }}</div>
-        </el-card>
+        </div>
       </div>
     </teleport>
   </div>
@@ -42,7 +42,7 @@
 import { translate } from "@coda/i18n/vue";
 
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from "vue";
-import { ClickOutside as vClickOutside, type ScrollbarInstance } from "element-plus";
+import { ClickOutside as vClickOutside } from "element-plus";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { IconAt, IconBox, IconCheck, IconChevronLeft, IconChevronRight, IconFileText, IconFolder, IconVector, IconVideo, IconMusic, IconPhoto, IconSearch, IconX } from "@tabler/icons-vue";
 import type { AgentMention } from "@coda/contracts/agent/types";
@@ -72,7 +72,7 @@ const selectedNode = ref<MentionNode>();
 const selectedOutputs = ref<string[]>([]);
 const assetPath = ref("");
 const activeIndex = ref(0);
-const listScrollbar = ref<ScrollbarInstance>();
+const listScrollbar = ref<HTMLElement | null>(null);
 const nextCursor = ref<string>();
 const loading = ref(false);
 const loadError = ref("");
@@ -95,9 +95,9 @@ const rows = computed<MentionRow[]>(() => {
     description: item.type === "directory" ? translate("文件夹") : typeLabels[item.dataType ?? ""] ?? translate("文件"), outputCount: 0 }));
   return nodes.value.map(item => ({ ...item, kind: "node", dataType: item.dataType?.toLocaleLowerCase(), description: typeLabels[item.dataType ?? ""] ?? translate("节点"), outputCount: item.outputCount }));
 });
-const listVirtualizer = useVirtualizer<HTMLDivElement, HTMLButtonElement>(computed(() => ({
+const listVirtualizer = useVirtualizer<HTMLElement, HTMLButtonElement>(computed(() => ({
   count: rows.value.length,
-  getScrollElement: () => listScrollbar.value?.wrapRef ?? null,
+  getScrollElement: () => listScrollbar.value,
   getItemKey: (index: number) => `${rows.value[index]!.kind}-${rows.value[index]!.id}`,
   estimateSize: () => 52,
   overscan: 3,
@@ -392,9 +392,18 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
   .mentionPopup {
     min-width: 0;
     box-sizing: border-box;
+    padding: 0;
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowMenu);
     overflow-y: auto;
     overscroll-behavior: contain;
     color: var(--el-text-color-primary);
+
+    .mentionScroll {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
 
     .mentionHeader { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px 0; font-size: 13px; }
     .mentionScopes {

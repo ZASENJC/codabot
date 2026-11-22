@@ -83,8 +83,7 @@
         </div>
 
         <div v-if="searchExpanded || searchQuery" class="sidebarSearchBox">
-          <el-input
-            ref="searchInputRef"
+          <textInput
             v-model="searchQuery"
             size="small"
             clearable
@@ -92,7 +91,7 @@
             aria-label="搜索项目文件夹或对话" />
         </div>
 
-        <el-scrollbar class="sidebarScroll">
+        <div class="sidebarScroll">
           <div v-if="startingEngine && !dshState.workspaces.length" class="sidebarLoadingState" role="status">
             <icon-loader-2 class="spinIcon" :size="16" aria-hidden="true" />
             <span>正在连接本地 DSH…</span>
@@ -263,7 +262,7 @@
               </actionButton>
             </div>
           </div>
-        </el-scrollbar>
+        </div>
 
         <div class="sidebarFooter">
           <button
@@ -759,8 +758,9 @@
           <div class="setupSection">
             <div class="setupSectionTitle">方式二：手动定位本地 DSH 路径</div>
             <div class="locateInputRow">
-              <el-input
+              <textInput
                 v-model="manualPathInput"
+                class="locateInput"
                 placeholder="输入 dsh 可执行文件路径或所在目录，如 /opt/homebrew/bin/dsh"
                 aria-label="DSH 程序路径"
                 @keydown.enter.prevent="submitManualLocate" />
@@ -2434,6 +2434,7 @@ onUnmounted(() => {
       .sidebarScroll {
         flex: 1;
         min-height: 0;
+        overflow-y: auto;
 
         .sidebarLoadingState {
           display: flex;
@@ -3623,7 +3624,7 @@ onUnmounted(() => {
       align-items: center;
       gap: var(--uiSpace8);
 
-      .el-input { flex: 1; min-width: 180px; }
+      .locateInput { flex: 1; min-width: 180px; }
     }
 
     .locateErrorBox {

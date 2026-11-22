@@ -8,6 +8,8 @@ pub mod gateway;
 pub mod lease;
 #[cfg(feature = "model")]
 pub mod model;
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+pub mod modelProxy;
 #[cfg(feature = "offlineProviders")]
 pub mod offlineProviders;
 #[cfg(feature = "oidc")]
