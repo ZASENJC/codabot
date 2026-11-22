@@ -1,8 +1,13 @@
 //! OS-backed credentials. No public API returns a secret, header or request builder.
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::origin;
+#[cfg(target_os = "ios")]
+use apple_native_keyring_store::protected::{AccessPolicy, Cred};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+#[cfg(not(target_os = "ios"))]
 use keyring::Entry;
+#[cfg(target_os = "ios")]
+use keyring_core::Entry;
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use ring::{
     digest::{self, Context, SHA256},
@@ -59,6 +64,7 @@ impl fmt::Display for VaultError {
     }
 }
 impl std::error::Error for VaultError {}
+#[cfg(not(target_os = "ios"))]
 impl From<keyring::Error> for VaultError {
     fn from(e: keyring::Error) -> Self {
         match e {
@@ -67,6 +73,36 @@ impl From<keyring::Error> for VaultError {
             _ => Self::Unavailable,
         }
     }
+}
+
+#[cfg(target_os = "ios")]
+impl From<keyring_core::Error> for VaultError {
+    fn from(e: keyring_core::Error) -> Self {
+        match e {
+            keyring_core::Error::NoEntry => Self::Missing,
+            keyring_core::Error::TooLong(..) => Self::TooLarge,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn openEntry(account: &str) -> Result<Entry, VaultError> {
+    Ok(Entry::new(service, account)?)
+}
+
+/// iOS Data Protection Keychain entry: device-local (`cloud_synchronize = false`) and
+/// accessible only while the device is unlocked (`WhenUnlockedThisDeviceOnly`), matching
+/// the thin-client foreground-only lifecycle without background polling or iCloud sync.
+#[cfg(target_os = "ios")]
+fn openEntry(account: &str) -> Result<Entry, VaultError> {
+    Ok(Cred::build(
+        service,
+        account,
+        AccessPolicy::WhenUnlockedThisDeviceOnly,
+        None,
+        false,
+    )?)
 }
 
 #[derive(Clone)]
@@ -131,10 +167,18 @@ impl Vault {
         let mut hash = Context::new(&SHA256);
         hash.update(&self.scope);
         hash.update(&handle.0);
-        Ok(Entry::new(
-            service,
-            &URL_SAFE_NO_PAD.encode(hash.finish().as_ref()),
-        )?)
+        openEntry(&URL_SAFE_NO_PAD.encode(hash.finish().as_ref()))
+    }
+    #[cfg(feature = "oidc")]
+    fn slotEntry(&self, slotKey: &str) -> Result<Entry, VaultError> {
+        if slotKey.is_empty() || slotKey.len() > 256 {
+            return Err(VaultError::Invalid);
+        }
+        let mut hash = Context::new(&SHA256);
+        hash.update(b"slot\0");
+        hash.update(&self.scope);
+        hash.update(slotKey.as_bytes());
+        openEntry(&URL_SAFE_NO_PAD.encode(hash.finish().as_ref()))
     }
     /// Blocking OS operation. `origin` must also be covered by the trusted caller's grant.
     pub fn bind(&self, origin: &str, secret: &str) -> Result<CredentialHandle, VaultError> {
@@ -300,6 +344,72 @@ impl Vault {
         binding: &str,
     ) -> Result<(), VaultError> {
         self.loadAsync(handle, binding).await.map(drop)
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn storeSlotAsync(
+        &self,
+        slotKey: &str,
+        binding: &str,
+        payload: Vec<u8>,
+    ) -> Result<(), VaultError> {
+        if slotKey.is_empty() || slotKey.len() > 256 || payload.is_empty() {
+            return Err(VaultError::Invalid);
+        }
+        if payload.len() > secretLimit {
+            return Err(VaultError::TooLarge);
+        }
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, k, b) = (self.clone(), slotKey.to_owned(), binding.to_owned());
+        let payload = Zeroizing::new(payload);
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let mut data = Zeroizing::new(Vec::with_capacity(32 + payload.len()));
+            data.extend_from_slice(digest::digest(&SHA256, b.as_bytes()).as_ref());
+            data.extend_from_slice(&payload);
+            vault.slotEntry(&k)?.set_secret(&data)?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn loadSlotAsync(
+        &self,
+        slotKey: &str,
+        binding: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        if slotKey.is_empty() || slotKey.len() > 256 {
+            return Err(VaultError::Invalid);
+        }
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, k, b) = (self.clone(), slotKey.to_owned(), binding.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let data = Zeroizing::new(vault.slotEntry(&k)?.get_secret()?);
+            if data.len() <= 32 || data.len() > 32 + secretLimit {
+                return Err(VaultError::Unavailable);
+            }
+            if &data[..32] != digest::digest(&SHA256, b.as_bytes()).as_ref() {
+                return Err(VaultError::Forbidden);
+            }
+            Ok(Zeroizing::new(data[32..].to_vec()))
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn removeSlotAsync(&self, slotKey: &str) -> Result<(), VaultError> {
+        if slotKey.is_empty() || slotKey.len() > 256 {
+            return Err(VaultError::Invalid);
+        }
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, k) = (self.clone(), slotKey.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            Ok(vault.slotEntry(&k)?.delete_credential()?)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
     }
 }
 

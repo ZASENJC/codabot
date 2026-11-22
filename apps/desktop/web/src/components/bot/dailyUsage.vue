@@ -61,16 +61,17 @@
         </div>
         <transition name="shareRise">
           <div v-if="shareVisible" class="shareActions">
-            <el-button
-              type="primary"
+            <actionButton
+              variant="primary"
+              size="medium"
+              compactTouch
               class="shareButton"
-              :icon="IconShare"
               :loading="sharing"
-              :aria-busy="sharing"
               title="把小票保存为图片"
               @click="share">
-              分享
-            </el-button>
+              <icon-share v-if="!sharing" :size="16" aria-hidden="true" />
+              <span>分享</span>
+            </actionButton>
             <p class="shareHint">在任意 Coda 对话里发送「{{ printTodayCommand }}」，随时打印今天的用量</p>
           </div>
         </transition>
@@ -85,6 +86,7 @@ import { ElMessage } from "element-plus";
 import { IconReceipt, IconShare, IconX } from "@tabler/icons-vue";
 import type { DailyUsage } from "@coda/contracts/desktop";
 import { appMode } from "@/lib/appMode";
+import actionButton from "@/components/ui/actionButton.vue";
 import saveFile from "@/lib/saveFile";
 import { reducedMotion } from "@/pages/home/dockMotion";
 import { botRequest, errorMessage } from "./botState";
@@ -576,7 +578,7 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace8);
   }
 
-  .shareButton {
+  .shareButton.actionButton {
     height: 40px;
     padding: 0 var(--uiSpace20);
     border-radius: var(--uiRadiusFull);

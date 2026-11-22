@@ -1,7 +1,7 @@
 <template>
-  <button type="button" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch }]" :disabled="disabled || loading" :aria-busy="loading || undefined">
+  <button type="button" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch, loading }]" :disabled="disabled || loading" :aria-busy="loading || undefined">
     <icon-loader-2 v-if="loading" class="loadingIcon" :size="14" aria-hidden="true" />
-    <slot v-else />
+    <slot v-if="!loading || !iconOnly" />
   </button>
 </template>
 
@@ -50,6 +50,7 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
   transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
   &.iconOnly { width: var(--uiSpace24); padding: 0; }
+  &.loading:not(.iconOnly):not(.medium) { gap: var(--uiSpace4); }
   &.medium {
     gap: var(--uiSpace6);
     height: 32px;

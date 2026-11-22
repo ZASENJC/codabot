@@ -2,6 +2,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod callback;
 mod jwt;
+mod workbench;
 
 use crate::{
     credentials::{CredentialHandle, Vault, VaultError, bearer},
@@ -14,6 +15,7 @@ use std::{fmt, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 pub use tokio_util::sync::CancellationToken as Cancellation;
 use url::Url;
+pub use workbench::{WorkbenchMethod, WorkbenchRequest, WorkbenchResponse, WorkbenchTarget};
 use zeroize::Zeroizing;
 
 const maxResponseBytes: usize = 256 * 1024;
@@ -207,6 +209,23 @@ impl AuthRequest {
                 "coda.workbench".into(),
             ],
             audience: OidcAudience::CodaGateway,
+            tenantHint,
+            prompt: Some(Prompt::SelectAccount),
+            timeout: None,
+        }
+    }
+
+    /// Minimal workbench/relay thin-client login request (`aud=codaWorkbench`, `coda.workbench` only).
+    pub fn workbench(tenantHint: Option<Tenant>) -> Self {
+        Self {
+            scopes: vec![
+                "openid".into(),
+                "profile".into(),
+                "email".into(),
+                "offline_access".into(),
+                "coda.workbench".into(),
+            ],
+            audience: OidcAudience::CodaWorkbench,
             tenantHint,
             prompt: Some(Prompt::SelectAccount),
             timeout: None,
@@ -748,6 +767,84 @@ impl OidcClient {
         })
     }
 
+    /// Binds a trusted public HTTPS `targetOrigin` (SSO origin or SSO-verified Relay `workerOrigin`)
+    /// for authenticated `aud=codaWorkbench` (`scope=coda.workbench`, `azp=codaDesktop`) requests.
+    /// In debug builds with `OidcClient::localDev`, also accepts `http://127.0.0.1:{>=1024}`.
+    pub fn workbenchTarget(&self, targetOrigin: &str) -> Result<WorkbenchTarget, OidcError> {
+        WorkbenchTarget::bind(self.inner.clone(), targetOrigin)
+    }
+
+    /// Persists the session's non-secret `SessionRecord` (identity + opaque Vault handles) into OS Vault
+    /// under an isolated `(profile, issuer, tenant, clientId, subject)` slot. No plaintext file fallback.
+    pub async fn saveSession(&self, session: &OidcSession) -> Result<(), OidcError> {
+        if session.revoked {
+            return Err(OidcError::SessionRevoked);
+        }
+        if !session.matchesClient(&self.inner) {
+            return Err(OidcError::Forbidden);
+        }
+        let record = session.record()?;
+        let bytes = serde_json::to_vec(&record).map_err(|_| OidcError::Invalid)?;
+        let vault = sessionRecordVaultFor(
+            &self.inner.profile,
+            &self.inner.issuer,
+            session.identity.tenant,
+            &self.inner.clientId,
+            &session.identity.subject,
+        )?;
+        vault
+            .storeSlotAsync("sessionRecord", &self.inner.issuer, bytes)
+            .await?;
+        Ok(())
+    }
+
+    /// Loads and verifies a previously saved session for `(tenant, subject)` from OS Vault.
+    /// Confirms `(profile, issuer, tenant, clientId, subject)` match and all stored token handles exist.
+    pub async fn loadSession(
+        &self,
+        tenant: Tenant,
+        subject: &str,
+    ) -> Result<OidcSession, OidcError> {
+        if !jwt::isSafeStr(subject, 256) {
+            return Err(OidcError::Invalid);
+        }
+        let vault = sessionRecordVaultFor(
+            &self.inner.profile,
+            &self.inner.issuer,
+            tenant,
+            &self.inner.clientId,
+            subject,
+        )?;
+        let bytes = vault
+            .loadSlotAsync("sessionRecord", &self.inner.issuer)
+            .await?;
+        let record: SessionRecord =
+            serde_json::from_slice(&bytes).map_err(|_| OidcError::Protocol)?;
+        if record.identity.tenant != tenant || record.identity.subject != subject {
+            return Err(OidcError::Forbidden);
+        }
+        self.restore(record).await
+    }
+
+    /// Deletes the persisted `SessionRecord` slot for `(tenant, subject)` from OS Vault.
+    /// Idempotent when absent; call `logout(&mut session)` to revoke and wipe stored token handles.
+    pub async fn deleteSession(&self, tenant: Tenant, subject: &str) -> Result<(), OidcError> {
+        if !jwt::isSafeStr(subject, 256) {
+            return Err(OidcError::Invalid);
+        }
+        let vault = sessionRecordVaultFor(
+            &self.inner.profile,
+            &self.inner.issuer,
+            tenant,
+            &self.inner.clientId,
+            subject,
+        )?;
+        match vault.removeSlotAsync("sessionRecord").await {
+            Ok(()) | Err(VaultError::Missing) => Ok(()),
+            Err(e) => Err(OidcError::Vault(e)),
+        }
+    }
+
     async fn wipeLocalVault(&self, session: &mut OidcSession) -> Result<(), OidcError> {
         session.revoked = true;
         let mut firstError = None;
@@ -1189,6 +1286,23 @@ fn accessVaultFor(id: &VerifiedIdentity, audience: OidcAudience) -> Result<Vault
     ])?)
 }
 
+fn sessionRecordVaultFor(
+    profile: &str,
+    issuer: &str,
+    tenant: Tenant,
+    clientId: &str,
+    subject: &str,
+) -> Result<Vault, OidcError> {
+    Ok(Vault::oidc(&[
+        "oidcSessionRecord",
+        profile,
+        issuer,
+        tenant.asStr(),
+        clientId,
+        subject,
+    ])?)
+}
+
 struct TokenResponse {
     accessToken: Zeroizing<String>,
     tokenType: String,
@@ -1287,7 +1401,7 @@ fn isJsonContentType(headers: &reqwest::header::HeaderMap, allowJwkSet: bool) ->
 impl ClientInner {
     async fn connect(&self, url: &Url) -> Result<origin::Destination, OidcError> {
         #[cfg(debug_assertions)]
-        if self.localDev {
+        if self.localDev && url.scheme() == "http" {
             return Ok(origin::loopbackV4(url)?);
         }
         Ok(origin::connect(url).await?)
