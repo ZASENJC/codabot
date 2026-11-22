@@ -19,36 +19,29 @@
             <icon-file-plus v-if="!creating" :size="14" aria-hidden="true" />
             <span>新建文件</span>
           </actionButton>
-          <el-tree
-            :key="treeVersion"
-            class="tree"
-            :data="[treeRoot]"
-            :icon="IconChevronRight"
-            nodeKey="key"
-            :props="{ label: 'label', children: 'children' }"
-            defaultExpandAll
-            highlightCurrent
-            :currentNodeKey="selectedPath"
-            :draggable="isDirectorySkill"
-            :allowDrag="allowDrag"
-            :allowDrop="allowDrop"
-            @nodeClick="handleNodeClick"
-            @nodeDrop="handleNodeDrop">
-            <template #default="{ data, node }">
-              <span class="treeItem">
-                <component v-if="data.type === 'directory'" :is="node.expanded && !node.isLeaf ? IconFolderOpen : IconFolder" :size="18" aria-hidden="true" />
-                <icon-file v-else :size="18" aria-hidden="true" />
-                <span class="treeLabel">{{ data.label }}</span>
-                <span v-if="dirtyPaths.has(data.key)" class="dirtyMark" aria-hidden="true">●</span>
-              </span>
-            </template>
-          </el-tree>
+          <div :key="treeVersion" class="tree" role="tree" aria-label="技能文件树">
+            <skillTreeNode
+              :node="treeRoot"
+              :selectedKey="selectedPath"
+              :dirtyKeys="dirtyPaths"
+              :draggable="isDirectorySkill"
+              :allowDrag="allowDrag"
+              :allowDrop="allowDrop"
+              :draggingNode="draggingNode"
+              :dropTargetKey="dropTargetKey"
+              :dropType="dropType"
+              @select="handleNodeClick"
+              @dragStart="handleDragStart"
+              @dragUpdate="handleDragUpdate"
+              @dragEnd="clearDragState"
+              @nodeDrop="handleNodeDrop" />
+          </div>
         </div>
         <div class="fileEditor">
           <inlineAlert v-if="fileError" :title="fileError" type="error" showIcon />
           <template v-else>
             <p v-if="selectedPath === mainPath" class="mainFileHint">name 为技能标识，不可修改</p>
-            <el-input
+            <textInput
               v-model="draft"
               class="sourceInput"
               type="textarea"
@@ -72,17 +65,12 @@
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconBook, IconChevronRight, IconFile, IconFilePlus, IconFolder, IconFolderOpen } from "@tabler/icons-vue";
+import { IconBook, IconFilePlus } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import textInput from "@/components/ui/textInput.vue";
+import skillTreeNode, { type SkillTreeDropType, type SkillTreeNodeData } from "./skillTreeNode.vue";
 import type { Plugin } from "./types";
-
-interface TreeNode {
-  key: string;
-  label: string;
-  type: "file" | "directory";
-  children?: TreeNode[];
-}
 
 const { skill } = defineProps<{ skill: Plugin }>();
 const emit = defineEmits<{ saved: []; closed: [] }>();
@@ -101,6 +89,9 @@ const saving = ref(false);
 const creating = ref(false);
 const moving = ref(false);
 const confirming = ref(false);
+const draggingNode = ref<SkillTreeNodeData | null>(null);
+const dropTargetKey = ref<string | null>(null);
+const dropType = ref<SkillTreeDropType | null>(null);
 const drafts = new Map<string, string>();
 const dirtyPaths = ref(new Set<string>());
 const headers = { "x-coda-workspace": "1" };
@@ -108,16 +99,16 @@ let controller = new AbortController();
 
 // 单文件技能只有主文件本身，没有可管理的附属文件目录。
 const isDirectorySkill = computed(() => files.value.length > 1 || files.value[0] !== mainPath.value);
-const treeRoot = computed<TreeNode>(() => {
-  const root: TreeNode = { key: "", label: skill.displayName, type: "directory", children: [] };
-  const directories = new Map<string, TreeNode>([["", root]]);
+const treeRoot = computed<SkillTreeNodeData>(() => {
+  const root: SkillTreeNodeData = { key: "", label: skill.displayName, type: "directory", children: [] };
+  const directories = new Map<string, SkillTreeNodeData>([["", root]]);
   for (const path of files.value) {
     const parts = path.split("/");
     let parentKey = "";
     for (let index = 0; index < parts.length - 1; index++) {
       const key = parts.slice(0, index + 1).join("/");
       if (!directories.has(key)) {
-        const node: TreeNode = { key, label: parts[index]!, type: "directory", children: [] };
+        const node: SkillTreeNodeData = { key, label: parts[index]!, type: "directory", children: [] };
         directories.get(parentKey)!.children!.push(node);
         directories.set(key, node);
       }
@@ -141,6 +132,7 @@ async function loadFiles() {
     }
     mainPath.value = data.data.mainPath;
     files.value = data.data.files;
+    clearDragState();
     treeVersion.value++;
     if (!selectedPath.value || !files.value.includes(selectedPath.value)) await selectFile(mainPath.value);
   } catch (error) {
@@ -193,34 +185,49 @@ async function selectFile(path: string) {
   }
 }
 
-function handleNodeClick(data: TreeNode) {
+function handleNodeClick(data: SkillTreeNodeData) {
   if (data.type === "file") selectFile(data.key);
 }
 
-function allowDrag(node: { data: Record<string, unknown> }) {
-  const data = node.data as unknown as TreeNode;
-  return data.type === "file" && data.key !== mainPath.value && !saving.value && !moving.value;
+function handleDragStart(node: SkillTreeNodeData) {
+  draggingNode.value = node;
+  dropTargetKey.value = null;
+  dropType.value = null;
+}
+
+function handleDragUpdate(targetKey: string | null, nextDropType: SkillTreeDropType | null) {
+  dropTargetKey.value = targetKey;
+  dropType.value = nextDropType;
+}
+
+function clearDragState() {
+  draggingNode.value = null;
+  dropTargetKey.value = null;
+  dropType.value = null;
+}
+
+function allowDrag(data: SkillTreeNodeData) {
+  return isDirectorySkill.value && data.type === "file" && data.key !== mainPath.value && !saving.value && !moving.value;
 }
 
 function parentOf(path: string) {
   return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 }
 
-function allowDrop(draggingNode: { data: Record<string, unknown> }, dropNode: { data: Record<string, unknown> }, type: string) {
-  const drop = dropNode.data as unknown as TreeNode;
+function allowDrop(dragging: SkillTreeNodeData, drop: SkillTreeNodeData, type: SkillTreeDropType) {
+  if (!allowDrag(dragging)) return false;
+  if (dragging.key === drop.key) return false;
+  if (dragging.type === "directory" && (dragging.key === "" || drop.key.startsWith(`${dragging.key}/`))) return false;
   if (type === "inner") return drop.type === "directory";
   // 仅允许拖到同目录内的兄弟文件前后调整顺序；跨目录移动统一走拖入目录节点。
   if (drop.type !== "file") return false;
-  const dragging = draggingNode.data as unknown as TreeNode;
   return parentOf(dragging.key) === parentOf(drop.key);
 }
 
-async function handleNodeDrop(draggingNode: { data: Record<string, unknown> }, dropNode: { data: Record<string, unknown> }, dropType: string) {
-  if (moving.value) return;
-  const dragging = draggingNode.data as unknown as TreeNode;
-  const drop = dropNode.data as unknown as TreeNode;
+async function handleNodeDrop(dragging: SkillTreeNodeData, drop: SkillTreeNodeData, nextDropType: SkillTreeDropType) {
+  if (moving.value || !allowDrop(dragging, drop, nextDropType)) return;
   const sourcePath = dragging.key;
-  if (dropType === "inner") {
+  if (nextDropType === "inner") {
     const fileName = sourcePath.split("/").pop()!;
     const targetPath = drop.key ? `${drop.key}/${fileName}` : fileName;
     if (targetPath === sourcePath) { treeVersion.value++; return; }
@@ -243,7 +250,7 @@ async function handleNodeDrop(draggingNode: { data: Record<string, unknown> }, d
   // 同目录内调整顺序（dropType 为 before/after），不改变文件路径。
   const siblings = files.value.filter(path => path !== mainPath.value && path !== sourcePath);
   const dropIndex = siblings.indexOf(drop.key);
-  const insertIndex = dropIndex < 0 ? siblings.length : dropType === "before" ? dropIndex : dropIndex + 1;
+  const insertIndex = dropIndex < 0 ? siblings.length : nextDropType === "before" ? dropIndex : dropIndex + 1;
   siblings.splice(insertIndex, 0, sourcePath);
   moving.value = true;
   try {
@@ -343,31 +350,6 @@ async function save() {
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
       overflow-y: auto;
-    }
-
-    .treeItem {
-      display: flex;
-      align-items: center;
-      gap: var(--uiSpace6);
-      min-width: 0;
-      font-size: var(--uiFontBodySm);
-      overflow-wrap: anywhere;
-
-      svg {
-        flex-shrink: 0;
-        color: var(--uiTextSecondary);
-      }
-
-      .treeLabel {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .dirtyMark {
-        flex-shrink: 0;
-        color: var(--uiWarningIcon);
-      }
     }
   }
 

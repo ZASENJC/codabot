@@ -1,7 +1,9 @@
 //! Private inherited control pipe. One supervisor belongs to exactly one trusted Bun child.
 use crate::{
-    BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge, BunServiceBridge, Invocation,
-    ServiceContext, ServiceWireIn, ServiceWireOut, fetch, socket::PendingSocket,
+    AsrContext, AsrWireIn, AsrWireOut, BrowserContext, BrowserWireIn, BrowserWireOut, BunAsrBridge,
+    BunBrowserBridge, BunFfmpegBridge, BunServiceBridge, FfmpegContext, FfmpegWireIn,
+    FfmpegWireOut, Invocation, ServiceContext, ServiceWireIn, ServiceWireOut, fetch,
+    socket::PendingSocket,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use coda_contracts::{
@@ -22,6 +24,8 @@ pub const controlChannelMaxLineBytes: usize = 3 * 1024 * 1024 + 64 * 1024;
 pub const hostEnvelopeType: &str = "pluginHost";
 pub const serviceEnvelopeType: &str = "pluginService";
 pub const browserEnvelopeType: &str = "pluginBrowser";
+pub const ffmpegEnvelopeType: &str = "pluginFfmpeg";
+pub const asrEnvelopeType: &str = "pluginAsr";
 
 const defaultBridgeQueueCapacity: usize = 128;
 
@@ -34,6 +38,8 @@ fn validId(value: &str) -> bool {
 pub enum BridgeWireOut {
     PluginService(ServiceWireOut),
     PluginBrowser(BrowserWireOut),
+    PluginFfmpeg(FfmpegWireOut),
+    PluginAsr(AsrWireOut),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,38 +47,51 @@ pub enum BridgeWireOut {
 pub enum BridgeWireIn {
     PluginService(ServiceWireIn),
     PluginBrowser(BrowserWireIn),
+    PluginFfmpeg(FfmpegWireIn),
+    PluginAsr(AsrWireIn),
+}
+
+async fn recvOptional<T>(rx: &mut Option<mpsc::Receiver<T>>) -> Option<T> {
+    match rx {
+        Some(channel) => channel.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 pub struct BridgeOutbound {
     serviceRx: Option<mpsc::Receiver<ServiceWireOut>>,
     browserRx: Option<mpsc::Receiver<BrowserWireOut>>,
+    ffmpegRx: Option<mpsc::Receiver<FfmpegWireOut>>,
+    asrRx: Option<mpsc::Receiver<AsrWireOut>>,
 }
 
 impl BridgeOutbound {
     pub async fn recv(&mut self) -> Option<BridgeWireOut> {
         loop {
-            match (&mut self.serviceRx, &mut self.browserRx) {
-                (Some(serviceRx), Some(browserRx)) => {
-                    tokio::select! {
-                        frame = serviceRx.recv() => match frame {
-                            Some(out) => return Some(BridgeWireOut::PluginService(out)),
-                            None => self.serviceRx = None,
-                        },
-                        frame = browserRx.recv() => match frame {
-                            Some(out) => return Some(BridgeWireOut::PluginBrowser(out)),
-                            None => self.browserRx = None,
-                        },
-                    }
-                }
-                (Some(serviceRx), None) => match serviceRx.recv().await {
+            if self.serviceRx.is_none()
+                && self.browserRx.is_none()
+                && self.ffmpegRx.is_none()
+                && self.asrRx.is_none()
+            {
+                return None;
+            }
+            tokio::select! {
+                frame = recvOptional(&mut self.serviceRx) => match frame {
                     Some(out) => return Some(BridgeWireOut::PluginService(out)),
                     None => self.serviceRx = None,
                 },
-                (None, Some(browserRx)) => match browserRx.recv().await {
+                frame = recvOptional(&mut self.browserRx) => match frame {
                     Some(out) => return Some(BridgeWireOut::PluginBrowser(out)),
                     None => self.browserRx = None,
                 },
-                (None, None) => return None,
+                frame = recvOptional(&mut self.ffmpegRx) => match frame {
+                    Some(out) => return Some(BridgeWireOut::PluginFfmpeg(out)),
+                    None => self.ffmpegRx = None,
+                },
+                frame = recvOptional(&mut self.asrRx) => match frame {
+                    Some(out) => return Some(BridgeWireOut::PluginAsr(out)),
+                    None => self.asrRx = None,
+                },
             }
         }
     }
@@ -96,6 +115,8 @@ pub struct Supervisor {
     sessions: HashMap<String, Session>,
     serviceBridge: Option<Arc<BunServiceBridge>>,
     browserBridge: Option<Arc<BunBrowserBridge>>,
+    ffmpegBridge: Option<Arc<BunFfmpegBridge>>,
+    asrBridge: Option<Arc<BunAsrBridge>>,
 }
 
 impl Drop for Supervisor {
@@ -112,14 +133,20 @@ impl Supervisor {
     pub fn withBridgesCapacity(queueCapacity: usize) -> (Self, BridgeOutbound) {
         let (serviceBridge, serviceRx) = BunServiceBridge::channel(queueCapacity);
         let (browserBridge, browserRx) = BunBrowserBridge::channel(queueCapacity);
+        let (ffmpegBridge, ffmpegRx) = BunFfmpegBridge::channel(queueCapacity);
+        let (asrBridge, asrRx) = BunAsrBridge::channel(queueCapacity);
         let supervisor = Self {
             sessions: HashMap::new(),
             serviceBridge: Some(Arc::new(serviceBridge)),
             browserBridge: Some(Arc::new(browserBridge)),
+            ffmpegBridge: Some(Arc::new(ffmpegBridge)),
+            asrBridge: Some(Arc::new(asrBridge)),
         };
         let outbound = BridgeOutbound {
             serviceRx: Some(serviceRx),
             browserRx: Some(browserRx),
+            ffmpegRx: Some(ffmpegRx),
+            asrRx: Some(asrRx),
         };
         (supervisor, outbound)
     }
@@ -132,10 +159,18 @@ impl Supervisor {
         self.browserBridge.clone()
     }
 
+    pub fn ffmpegBridge(&self) -> Option<Arc<BunFfmpegBridge>> {
+        self.ffmpegBridge.clone()
+    }
+
+    pub fn asrBridge(&self) -> Option<Arc<BunAsrBridge>> {
+        self.asrBridge.clone()
+    }
+
     pub fn isBridgeFrame(frame: &Value) -> bool {
         matches!(
             frame.get("type").and_then(Value::as_str),
-            Some(serviceEnvelopeType | browserEnvelopeType)
+            Some(serviceEnvelopeType | browserEnvelopeType | ffmpegEnvelopeType | asrEnvelopeType)
         )
     }
 
@@ -149,6 +184,14 @@ impl Supervisor {
                 .browserBridge
                 .as_ref()
                 .is_some_and(|bridge| bridge.complete(reply)),
+            Ok(BridgeWireIn::PluginFfmpeg(reply)) => self
+                .ffmpegBridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.complete(reply)),
+            Ok(BridgeWireIn::PluginAsr(reply)) => self
+                .asrBridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.complete(reply)),
             Err(_) => false,
         }
     }
@@ -158,6 +201,12 @@ impl Supervisor {
             bridge.close();
         }
         if let Some(bridge) = &self.browserBridge {
+            bridge.close();
+        }
+        if let Some(bridge) = &self.ffmpegBridge {
+            bridge.close();
+        }
+        if let Some(bridge) = &self.asrBridge {
             bridge.close();
         }
     }
@@ -245,15 +294,95 @@ impl Supervisor {
                     _ => return None,
                 };
 
-                if let (Some((serviceCtx, _)), Some((browserCtx, _))) =
-                    (&serviceAttachment, &browserAttachment)
-                    && (serviceCtx.callId != browserCtx.callId
-                        || serviceCtx.pluginId != browserCtx.pluginId
-                        || serviceCtx.instanceId != browserCtx.instanceId
-                        || serviceCtx.workspaceId != browserCtx.workspaceId
-                        || serviceCtx.isOwner != browserCtx.isOwner)
-                {
-                    return None;
+                let ffmpegContextVal = f.get("ffmpegContext").filter(|v| !v.is_null());
+                let grantedFfmpegVal = f.get("grantedFfmpeg").filter(|v| !v.is_null());
+                let ffmpegAttachment = match (ffmpegContextVal, grantedFfmpegVal) {
+                    (None, None) => None,
+                    (Some(ctxVal), Some(grantedVal)) => {
+                        let bridge = self.ffmpegBridge.clone()?;
+                        let context: FfmpegContext = serde_json::from_value(ctxVal.clone()).ok()?;
+                        if context.restricted
+                            || !validId(&context.callId)
+                            || !validId(&context.pluginId)
+                            || !validId(&context.instanceId)
+                        {
+                            return None;
+                        }
+                        let granted: bool = serde_json::from_value(grantedVal.clone()).ok()?;
+                        policy.ffmpeg = Some(granted);
+                        Some((context, bridge))
+                    }
+                    _ => return None,
+                };
+
+                let asrContextVal = f.get("asrContext").filter(|v| !v.is_null());
+                let grantedAsrVal = f.get("grantedAsr").filter(|v| !v.is_null());
+                let asrAttachment = match (asrContextVal, grantedAsrVal) {
+                    (None, None) => None,
+                    (Some(ctxVal), Some(grantedVal)) => {
+                        let bridge = self.asrBridge.clone()?;
+                        let context: AsrContext = serde_json::from_value(ctxVal.clone()).ok()?;
+                        if context.restricted
+                            || !validId(&context.callId)
+                            || !validId(&context.pluginId)
+                            || !validId(&context.instanceId)
+                        {
+                            return None;
+                        }
+                        let granted: bool = serde_json::from_value(grantedVal.clone()).ok()?;
+                        policy.asr = Some(granted);
+                        Some((context, bridge))
+                    }
+                    _ => return None,
+                };
+
+                let identities = [
+                    serviceAttachment.as_ref().map(|(c, _)| {
+                        (
+                            c.callId.as_str(),
+                            c.pluginId.as_str(),
+                            c.instanceId.as_str(),
+                            c.workspaceId.as_deref(),
+                            c.isOwner,
+                        )
+                    }),
+                    browserAttachment.as_ref().map(|(c, _)| {
+                        (
+                            c.callId.as_str(),
+                            c.pluginId.as_str(),
+                            c.instanceId.as_str(),
+                            c.workspaceId.as_deref(),
+                            c.isOwner,
+                        )
+                    }),
+                    ffmpegAttachment.as_ref().map(|(c, _)| {
+                        (
+                            c.callId.as_str(),
+                            c.pluginId.as_str(),
+                            c.instanceId.as_str(),
+                            c.workspaceId.as_deref(),
+                            c.isOwner,
+                        )
+                    }),
+                    asrAttachment.as_ref().map(|(c, _)| {
+                        (
+                            c.callId.as_str(),
+                            c.pluginId.as_str(),
+                            c.instanceId.as_str(),
+                            c.workspaceId.as_deref(),
+                            c.isOwner,
+                        )
+                    }),
+                ];
+                let mut expected = None;
+                for current in identities.into_iter().flatten() {
+                    if let Some(prev) = expected {
+                        if prev != current {
+                            return None;
+                        }
+                    } else {
+                        expected = Some(current);
+                    }
                 }
 
                 let mut invocation = Invocation::new(&declared, &policy);
@@ -264,6 +393,12 @@ impl Supervisor {
                 if let Some((browserContext, bridge)) = browserAttachment {
                     invocation =
                         invocation.attachBrowser(&declared, &policy, browserContext, bridge);
+                }
+                if let Some((ffmpegContext, bridge)) = ffmpegAttachment {
+                    invocation = invocation.attachFfmpeg(&declared, &policy, ffmpegContext, bridge);
+                }
+                if let Some((asrContext, bridge)) = asrAttachment {
+                    invocation = invocation.attachAsr(&declared, &policy, asrContext, bridge);
                 }
                 let extra = invocation.extra.clone();
                 let mayAsk = f["ownerCard"] == true
