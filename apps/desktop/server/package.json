@@ -11,7 +11,8 @@
     "./mobileLink": "./src/utils/mobileLink/index.ts",
     "./browser": "./src/utils/browser/index.ts",
     "./bot": "./src/utils/bot/scheduler.ts",
-    "./activity": "./src/utils/backgroundActivity.ts"
+    "./activity": "./src/utils/backgroundActivity.ts",
+    "./workspaceLease": "./src/utils/workspace/leaseAuthority.ts"
   },
   "scripts": {
     "routes": "bun src/core.ts",

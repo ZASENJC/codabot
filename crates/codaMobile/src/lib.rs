@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(feature = "relay")]
+pub mod iosRelay;
 pub mod protocol;
 #[cfg(feature = "relay")]
 pub mod relay;

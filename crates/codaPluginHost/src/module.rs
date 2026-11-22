@@ -30,7 +30,6 @@ pub const bootstrapScript: &str = r#"
   const PromiseCtor = Promise;
   const ErrorCtor = Error;
   const RangeErrorCtor = RangeError;
-  const MapCtor = Map;
   const DateNow = Date.now;
   const ObjectAssign = Object.assign;
   const ObjectCreate = Object.create;
@@ -143,7 +142,9 @@ pub const bootstrapScript: &str = r#"
   globalThis.TextDecoder = TextDecoder;
   Uint8ArrayCtor.fromBase64 = text => new Uint8ArrayCtor(base64Bytes(StringCtor(text)));
 
-  const waiting = new MapCtor();
+  let waiting = ObjectCreate(null);
+  let activeCalls = 0;
+  let activeEvents = 0;
   let seq = 0;
   let activeRun = 0;
   let hostAllowed = false;
@@ -160,18 +161,28 @@ pub const bootstrapScript: &str = r#"
         return PromiseCtor.reject(e);
       }
     }
-    if (waiting.size >= 4 || seq >= 256) {
-      return PromiseCtor.reject(makeError("Too many host calls", 429, "BUSY"));
+    const isEvent = kind === "subscribe" || kind === "next";
+    const activeSameKind = isEvent ? activeEvents : activeCalls;
+    if (activeSameKind >= 4 || seq >= 256) {
+      return PromiseCtor.reject(makeError(
+        isEvent ? "Too many host event subscriptions" : "Too many host calls",
+        429,
+        "BUSY"
+      ));
     }
     const id = ++seq;
     const runId = activeRun;
     const deadline = signal !== undefined && signal !== null ? signal.deadline : undefined;
     return new PromiseCtor((resolve, reject) => {
-      waiting.set(id, { resolve, reject, runId });
+      waiting[id] = { resolve, reject, runId, isEvent };
+      if (isEvent) activeEvents++;
+      else activeCalls++;
       try {
         enqueue(id, kind, method, payloadJson, deadline);
       } catch (e) {
-        waiting.delete(id);
+        delete waiting[id];
+        if (isEvent) activeEvents--;
+        else activeCalls--;
         reject(e);
       }
     });
@@ -265,6 +276,9 @@ pub const bootstrapScript: &str = r#"
     activeRun++;
     hostAllowed = false;
     seq = 0;
+    activeCalls = 0;
+    activeEvents = 0;
+    waiting = ObjectCreate(null);
     return (async () => {
       try {
         const config = JSONParse(configJson);
@@ -298,6 +312,9 @@ pub const bootstrapScript: &str = r#"
     const runToken = ++activeRun;
     hostAllowed = true;
     seq = 0;
+    activeCalls = 0;
+    activeEvents = 0;
+    waiting = ObjectCreate(null);
     const execSignal = new AbortSignal(runToken);
     const update = value => {
       if (runToken !== activeRun || !hostAllowed) {
@@ -344,9 +361,11 @@ pub const bootstrapScript: &str = r#"
   };
 
   driver.deliver = (id, ok, payloadJson) => {
-    const task = waiting.get(id);
+    const task = waiting[id];
     if (!task) return;
-    waiting.delete(id);
+    delete waiting[id];
+    if (task.isEvent) activeEvents--;
+    else activeCalls--;
     if (task.runId !== activeRun) return;
     const parsed = JSONParse(payloadJson);
     if (ok) {
@@ -361,8 +380,10 @@ pub const bootstrapScript: &str = r#"
     activeRun++;
     hostAllowed = false;
     seq = 0;
-    // Clear waiting map without triggering rejection microtasks from an ended run.
-    waiting.clear();
+    activeCalls = 0;
+    activeEvents = 0;
+    // Clear waiting table without triggering rejection microtasks from an ended run.
+    waiting = ObjectCreate(null);
   };
 
   return driver;
