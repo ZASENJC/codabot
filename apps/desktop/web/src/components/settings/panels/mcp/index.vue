@@ -50,7 +50,7 @@
         </div>
       </div>
       <div class="settingRowControl">
-        <el-input-number id="mcpPort" v-model="portDraft" class="portInput" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="saving" />
+        <numberInput id="mcpPort" v-model="portDraft" class="portInput" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="saving" />
         <actionButton variant="secondary" size="medium" compactTouch :loading="saving" :disabled="portDraft === undefined || portDraft === (status?.preferredPort ?? mcpSettings.port)" @click="savePort">保存</actionButton>
       </div>
     </div>
@@ -124,6 +124,7 @@ import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import numberInput from "@/components/ui/numberInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 

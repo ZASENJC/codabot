@@ -384,7 +384,7 @@
             <div class="settingRowTitle">互联端口</div>
           </div>
           <div class="settingRowControl">
-            <el-input-number v-model="form.port" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="busy || !status" aria-label="互联端口" />
+            <numberInput v-model="form.port" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="busy || !status" aria-label="互联端口" />
           </div>
         </div>
 
@@ -433,6 +433,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import qrCode from "@/components/qrCode.vue";

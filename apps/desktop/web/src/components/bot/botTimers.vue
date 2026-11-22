@@ -15,7 +15,7 @@
       <el-date-picker v-else-if="draft.kind === 'once'" v-model="draft.at" type="datetime" format="YYYY-MM-DD HH:mm" :clearable="false" aria-label="执行时间" :disabled="saving" />
       <div v-else class="intervalField">
         <span>每</span>
-        <el-input-number v-model="draft.minutes" :min="5" :max="10080" :step="5" aria-label="检查间隔（分钟）" :disabled="saving" />
+        <numberInput v-model="draft.minutes" :min="5" :max="10080" :step="5" aria-label="检查间隔（分钟）" :disabled="saving" />
         <span>分钟检查一次，有新变化才汇报</span>
       </div>
       <span class="fieldLabel">执行模型</span>
@@ -56,6 +56,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import type { AgentConversation } from "@/components/agent/types";
