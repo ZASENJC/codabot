@@ -21,23 +21,28 @@
           <span>{{ editor.state.content.length }} / {{ maxLength }}</span>
         </span>
         <div class="settingRowControl">
-          <el-button
-            :icon="IconRefresh"
+          <actionButton
+            variant="secondary"
+            size="medium"
+            compactTouch
             :loading="editor.state.loading"
             :disabled="editor.state.saving"
             :aria-label="`重新加载${editor.title}`"
             @click="reloadDocument(editor.state, editor.name)">
-            {{ editor.state.loaded ? "重新加载" : "重试" }}
-          </el-button>
-          <el-button
-            :type="canSave(editor.state) || editor.state.saving ? 'primary' : undefined"
-            :icon="IconDeviceFloppy"
+            <icon-refresh v-if="!editor.state.loading" :size="16" aria-hidden="true" />
+            <span>{{ editor.state.loaded ? "重新加载" : "重试" }}</span>
+          </actionButton>
+          <actionButton
+            :variant="canSave(editor.state) || editor.state.saving ? 'primary' : 'secondary'"
+            size="medium"
+            compactTouch
             :loading="editor.state.saving"
             :disabled="!canSave(editor.state)"
             :aria-label="`保存${editor.title}`"
             @click="saveDocument(editor.state, editor.name)">
-            保存
-          </el-button>
+            <icon-device-floppy v-if="!editor.state.saving" :size="16" aria-hidden="true" />
+            <span>保存</span>
+          </actionButton>
         </div>
       </div>
     </section>
@@ -83,15 +88,17 @@
         <div class="settingRowTitle">删除本地记忆</div>
       </div>
       <div class="settingRowControl">
-        <el-button
-          type="danger"
-          :icon="IconTrash"
+        <actionButton
+          variant="danger"
+          size="medium"
+          compactTouch
           :loading="memoryAction === 'delete'"
           :disabled="!!memoryAction || memoryDocument.loading || memoryDocument.saving"
           aria-label="删除本地记忆"
           @click="deleteMemory">
-          删除
-        </el-button>
+          <icon-trash v-if="memoryAction !== 'delete'" :size="16" aria-hidden="true" />
+          <span>删除</span>
+        </actionButton>
       </div>
     </div>
 
@@ -100,14 +107,17 @@
         <div class="settingRowTitle">查看本地记忆</div>
       </div>
       <div class="settingRowControl">
-        <el-button
-          :icon="IconEye"
+        <actionButton
+          variant="secondary"
+          size="medium"
+          compactTouch
           :loading="memoryAction === 'view'"
           :disabled="!!memoryAction || memoryDocument.loading || memoryDocument.saving"
           aria-label="查看本地记忆"
           @click="viewMemory">
-          查看
-        </el-button>
+          <icon-eye v-if="memoryAction !== 'view'" :size="16" aria-hidden="true" />
+          <span>查看</span>
+        </actionButton>
       </div>
     </div>
 
@@ -134,27 +144,33 @@
         </span>
       </div>
       <template #footer>
-        <el-button
-          :icon="IconRefresh"
+        <actionButton
+          variant="secondary"
+          size="medium"
+          compactTouch
           :loading="memoryDocument.loading"
           :disabled="memoryDocument.saving"
           aria-label="重新加载本地记忆"
           @click="reloadDocument(memoryDocument, 'memory')">
-          重新加载
-        </el-button>
-        <el-button
+          <icon-refresh v-if="!memoryDocument.loading" :size="16" aria-hidden="true" />
+          <span>重新加载</span>
+        </actionButton>
+        <actionButton
           v-if="memoryEditing"
-          :type="canSave(memoryDocument) || memoryDocument.saving ? 'primary' : undefined"
-          :icon="IconDeviceFloppy"
+          :variant="canSave(memoryDocument) || memoryDocument.saving ? 'primary' : 'secondary'"
+          size="medium"
+          compactTouch
           :loading="memoryDocument.saving"
           :disabled="!canSave(memoryDocument)"
           aria-label="保存本地记忆"
           @click="saveMemory">
-          保存
-        </el-button>
-        <el-button v-else type="primary" :icon="IconEdit" :disabled="memoryDocument.loading" aria-label="编辑本地记忆" @click="memoryEditing = true">
-          编辑
-        </el-button>
+          <icon-device-floppy v-if="!memoryDocument.saving" :size="16" aria-hidden="true" />
+          <span>保存</span>
+        </actionButton>
+        <actionButton v-else variant="primary" size="medium" compactTouch :disabled="memoryDocument.loading" aria-label="编辑本地记忆" @click="memoryEditing = true">
+          <icon-edit :size="16" aria-hidden="true" />
+          <span>编辑</span>
+        </actionButton>
       </template>
     </el-dialog>
   </div>
@@ -168,6 +184,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconDeviceFloppy, IconEdit, IconEye, IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { displayModelId } from "@coda/contracts/customModel";
 import { saveSettings, settings } from "@/stores/settings";
+import actionButton from "@/components/ui/actionButton.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
 // entries：读取记忆时另带的记忆库条目数（Coda 用 memory 工具记下、可检索的部分，含已失效的历史）。
@@ -490,10 +507,6 @@ onActivated(refreshDocument);
         flex-wrap: wrap;
         gap: var(--uiSpace8);
         font-variant-numeric: tabular-nums;
-      }
-
-      .el-button {
-        margin-left: 0;
       }
     }
   }

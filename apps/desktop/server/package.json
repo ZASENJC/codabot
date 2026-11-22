@@ -12,7 +12,8 @@
     "./browser": "./src/utils/browser/index.ts",
     "./bot": "./src/utils/bot/scheduler.ts",
     "./activity": "./src/utils/backgroundActivity.ts",
-    "./workspaceLease": "./src/utils/workspace/leaseAuthority.ts"
+    "./workspaceLease": "./src/utils/workspace/leaseAuthority.ts",
+    "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts"
   },
   "scripts": {
     "routes": "bun src/core.ts",
