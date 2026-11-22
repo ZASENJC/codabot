@@ -24,7 +24,7 @@
       </div>
       <div class="settingRowControl sliderControl">
         <span class="settingTag sliderValue">{{ mobileScale }}%</span>
-        <el-slider
+        <rangeSlider
           v-model="mobileScale"
           class="compactSlider"
           :min="50"
@@ -32,7 +32,7 @@
           :step="5"
           showStops
           aria-labelledby="mobileScaleTitle"
-          @change="value => typeof value === 'number' && updateUiSettings({ mobileScale: value })" />
+          @change="value => updateUiSettings({ mobileScale: value })" />
       </div>
     </div>
 
@@ -42,14 +42,14 @@
       </div>
       <div class="settingRowControl sliderControl">
         <span class="settingTag sliderValue">{{ fontScale }}%</span>
-        <el-slider
+        <rangeSlider
           v-model="fontScale"
           class="compactSlider"
           :min="85"
           :max="125"
           :step="5"
           aria-labelledby="fontTitle"
-          @change="value => typeof value === 'number' && updateUiSettings({ fontScale: value })" />
+          @change="value => updateUiSettings({ fontScale: value })" />
       </div>
     </div>
 
@@ -92,6 +92,7 @@ import {
 import { isMobile } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
 import actionButton from "@/components/ui/actionButton.vue";
+import rangeSlider from "@/components/ui/rangeSlider.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import languageSelect from "@/components/languageSelect.vue";
 
@@ -308,10 +309,6 @@ function selectTheme(event: MouseEvent, value: string) {
     .compactSlider {
       width: 200px;
       margin-inline: var(--uiSpace8);
-
-      :deep(.el-slider__stop) {
-        background-color: var(--uiTextTertiary);
-      }
     }
   }
 

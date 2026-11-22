@@ -7,6 +7,7 @@ import { attachHostControl } from "@coda/host/control";
 import { attachAccountVaultAuthority } from "@coda/server/desktopAccountVault";
 import { attachFileQueueAuthority } from "@coda/server/fileQueue";
 import { setRuntimeHost } from "@coda/server/platform";
+import { attachPluginHostBridges } from "@coda/server/pluginHostBridges";
 import { attachProviderVaultAuthority } from "@coda/server/providerVault";
 import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
 import { t } from "@coda/server-kit/i18n";
@@ -74,6 +75,7 @@ const accountVaultEnabled = accountVault === 1;
 const relayAgentEnabled = relayAgent === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
+const bridges = pluginHost === 1 ? attachPluginHostBridges(send) : undefined;
 const leaseControl = attachWorkspaceLeaseControl(send);
 const fileQueueControl = attachFileQueueAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const providerVaultControl = attachProviderVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
@@ -103,6 +105,9 @@ void (async () => {
     for await (const line of messages) {
       const command = JSON.parse(line);
       updates.receive(command);
+      if (bridges?.receive(command)) {
+        continue;
+      }
       if (command.type === "pluginHost") {
         control?.receive(command);
         continue;
@@ -118,6 +123,7 @@ void (async () => {
     }
   } finally {
     closing = true;
+    bridges?.close();
     control?.close();
     leaseControl.close();
     fileQueueControl.close();

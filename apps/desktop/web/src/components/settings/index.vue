@@ -528,11 +528,6 @@ onBeforeUnmount(() => {
     .el-collapse-item__wrap { border-bottom: 0; }
     .el-collapse-item__content { padding-bottom: 0; }
   }
-
-  // 滑块圆钮宽 36、以轨道端点为中心，轨道两端各让出 10px，与上面的 8px 合起来容纳半个圆钮。
-  .el-slider__runway {
-    margin-inline: 10px;
-  }
 }
 
 // 设置里的内容区照常可滚动，但不显示任何滚动条。
