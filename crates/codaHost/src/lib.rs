@@ -10,6 +10,7 @@ pub mod secret;
 pub mod service;
 pub mod session;
 pub mod socket;
+mod ws;
 
 pub use browser::{
     BrowserBridge, BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge,
@@ -32,7 +33,7 @@ use coda_contracts::{
 use coda_core::{credentials::Vault, lease::Leases};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 struct ServiceAttachment {
     context: ServiceContext,
@@ -47,10 +48,11 @@ struct BrowserAttachment {
 pub struct Invocation {
     origins: HashSet<String>,
     extra: Arc<OnceLock<String>>,
+    websocketAllowed: bool,
     log: bool,
     events: bool,
     leaseAllowed: bool,
-    leases: Option<Leases>,
+    ownedLeases: Arc<StdMutex<lease::OwnedLeases>>,
     secretStoreAllowed: bool,
     allowedCredentials: HashSet<HostCapabilitiesNetworkCredentialsItem>,
     vault: Option<Vault>,
@@ -60,7 +62,18 @@ pub struct Invocation {
     services: Option<ServiceAttachment>,
     allowedBrowserActions: HashSet<HostBrowserInputAction>,
     browser: Option<BrowserAttachment>,
+    session: Option<Arc<InstanceSession>>,
     sessionEmitter: Option<InstanceEventEmitter>,
+    fetchStreams: Arc<fetch::FetchStreams>,
+    managedSockets: Arc<ws::ManagedSockets>,
+}
+
+impl Drop for Invocation {
+    fn drop(&mut self) {
+        self.fetchStreams.closeAll();
+        self.managedSockets.closeAll();
+        lease::releaseAll(&self.ownedLeases, true);
+    }
 }
 
 pub struct Output {
@@ -89,20 +102,24 @@ impl Invocation {
     /// Neither manifest requests nor approval data come from the plugin socket.
     pub fn new(declared: &HostCapabilities, granted: &HostCapabilities) -> Self {
         let mut origins = HashSet::new();
+        let mut websocketAllowed = false;
         if let (Some(requested), Some(approved)) = (&declared.network, &granted.network) {
             for origin in &requested.origins {
                 if approved.origins.contains(origin) && fetch::validOrigin(origin) {
                     origins.insert(origin.to_string());
                 }
             }
+            websocketAllowed =
+                requested.websocket == Some(true) && approved.websocket == Some(true);
         }
         Self {
             origins,
             extra: Arc::default(),
+            websocketAllowed,
             log: declared.log == Some(true) && granted.log == Some(true),
             events: declared.events == Some(true) && granted.events == Some(true),
             leaseAllowed: false,
-            leases: None,
+            ownedLeases: Arc::new(StdMutex::new(lease::OwnedLeases::default())),
             secretStoreAllowed: false,
             allowedCredentials: HashSet::new(),
             vault: None,
@@ -112,7 +129,10 @@ impl Invocation {
             services: None,
             allowedBrowserActions: HashSet::new(),
             browser: None,
+            session: None,
             sessionEmitter: None,
+            fetchStreams: Arc::new(fetch::FetchStreams::new()),
+            managedSockets: Arc::new(ws::ManagedSockets::new()),
         }
     }
 
@@ -134,7 +154,10 @@ impl Invocation {
         leases: Leases,
     ) -> Self {
         self.leaseAllowed = declared.lease == Some(true) && granted.lease == Some(true);
-        self.leases = Some(leases);
+        self.ownedLeases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .attach(Arc::new(leases));
         self
     }
 
@@ -221,6 +244,29 @@ impl Invocation {
         self
     }
 
+    /// Attaches an `InstanceSession` so `events.publish` and managed WSS sockets register
+    /// ownership and push events into the session, and `session.revoke()` immediately closes
+    /// all active fetch streams, managed sockets, and workspace leases.
+    pub fn withSession(mut self, session: Arc<InstanceSession>) -> Self {
+        let streams = Arc::downgrade(&self.fetchStreams);
+        let sockets = Arc::downgrade(&self.managedSockets);
+        let leases = Arc::downgrade(&self.ownedLeases);
+        session.onRevoke(move || {
+            if let Some(streams) = streams.upgrade() {
+                streams.closeAll();
+            }
+            if let Some(sockets) = sockets.upgrade() {
+                sockets.closeAll();
+            }
+            if let Some(leases) = leases.upgrade() {
+                lease::releaseAll(&leases, true);
+            }
+        });
+        self.sessionEmitter = Some(session.emitter());
+        self.session = Some(session);
+        self
+    }
+
     /// Attaches a per-instance event emitter so `events.publish` delivers directly to
     /// the owning `InstanceSession` (single delivery path: `Output.event` is omitted to
     /// avoid duplicate forwarding when `InstanceSession::takeEventReceiver` feeds `EventHub`).
@@ -244,23 +290,66 @@ impl Invocation {
                 )
                 .await?
             }
+            HostCall::FetchStream {
+                version: 1, input, ..
+            } => {
+                self.fetchStreams
+                    .open(
+                        input,
+                        &self.origins,
+                        self.extra.get(),
+                        &self.allowedCredentials,
+                        self.vault.as_ref(),
+                    )
+                    .await?
+            }
+            HostCall::FetchRead {
+                version: 1, input, ..
+            } => self.fetchStreams.read(input).await?,
+            HostCall::FetchClose {
+                version: 1, input, ..
+            } => self.fetchStreams.close(input).await?,
+            HostCall::SocketOpen {
+                version: 1, input, ..
+            } if self.websocketAllowed => {
+                self.managedSockets
+                    .open(
+                        input,
+                        &self.origins,
+                        self.extra.get(),
+                        &self.allowedCredentials,
+                        self.vault.as_ref(),
+                        self.session.as_ref(),
+                        self.sessionEmitter.as_ref(),
+                    )
+                    .await?
+            }
+            HostCall::SocketSend {
+                version: 1, input, ..
+            } if self.websocketAllowed => self.managedSockets.send(input).await?,
+            HostCall::SocketClose {
+                version: 1, input, ..
+            } if self.websocketAllowed => self.managedSockets.close(input).await?,
+            HostCall::SocketAuthenticate {
+                version: 1, input, ..
+            } if self.websocketAllowed => {
+                self.managedSockets
+                    .authenticate(
+                        input,
+                        &self.origins,
+                        &self.allowedCredentials,
+                        self.vault.as_ref(),
+                    )
+                    .await?
+            }
             HostCall::LeaseClaim { version: 1, .. } if self.leaseAllowed => {
-                let Some(leases) = &self.leases else {
-                    return Err(forbidden());
-                };
-                lease::claim(leases)?
+                lease::claim(&self.ownedLeases)?
             }
             HostCall::LeaseRenew { version: 1, .. } if self.leaseAllowed => {
-                let Some(leases) = &self.leases else {
-                    return Err(forbidden());
-                };
-                lease::renew(leases)?
+                lease::renew(&self.ownedLeases)?
             }
             HostCall::LeaseRelease { version: 1, .. } if self.leaseAllowed => {
-                let Some(leases) = &self.leases else {
-                    return Err(forbidden());
-                };
-                lease::release(leases)
+                lease::release(&self.ownedLeases)?
             }
             HostCall::SecretStoreBind {
                 version: 1, input, ..
