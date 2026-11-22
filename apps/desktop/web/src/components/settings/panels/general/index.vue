@@ -6,10 +6,10 @@
         <span class="settingRowDesc">可能增加显存占用并导致模糊。</span>
       </div>
       <div class="settingRowControl">
-        <el-switch
+        <toggleSwitch
           :modelValue="generalSettings.canvasCompositingEnabled"
           aria-labelledby="canvasCompositingTitle"
-          @change="value => updateGeneralSettings({ canvasCompositingEnabled: value === true })" />
+          @change="value => updateGeneralSettings({ canvasCompositingEnabled: value })" />
       </div>
     </div>
 
@@ -18,10 +18,10 @@
         <span id="canvasEdgeAnimationTitle" class="settingRowTitle">节点连线动画</span>
       </div>
       <div class="settingRowControl">
-        <el-switch
+        <toggleSwitch
           :modelValue="generalSettings.canvasEdgeAnimationEnabled"
           aria-labelledby="canvasEdgeAnimationTitle"
-          @change="value => updateGeneralSettings({ canvasEdgeAnimationEnabled: value === true })" />
+          @change="value => updateGeneralSettings({ canvasEdgeAnimationEnabled: value })" />
       </div>
     </div>
 
@@ -55,6 +55,7 @@
 
 <script setup lang="ts">
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import canvasShortcuts from "./canvasShortcuts.vue";
 import nodeMenuSettings from "./nodeMenuSettings.vue";
 </script>

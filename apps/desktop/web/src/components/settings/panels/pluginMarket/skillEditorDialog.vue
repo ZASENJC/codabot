@@ -5,7 +5,7 @@
       <span :id="titleId" :class="titleClass">编辑技能 · {{ skill.displayName }}</span>
     </template>
     <div class="skillEditor" :aria-busy="filesLoading || fileLoading">
-      <el-alert v-if="filesError" :title="filesError" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="filesError" :title="filesError" type="error" showIcon />
       <template v-else>
         <div class="fileTree">
           <actionButton
@@ -45,7 +45,7 @@
           </el-tree>
         </div>
         <div class="fileEditor">
-          <el-alert v-if="fileError" :title="fileError" type="error" :closable="false" showIcon />
+          <inlineAlert v-if="fileError" :title="fileError" type="error" showIcon />
           <template v-else>
             <p v-if="selectedPath === mainPath" class="mainFileHint">name 为技能标识，不可修改</p>
             <el-input
@@ -74,6 +74,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconBook, IconChevronRight, IconFile, IconFilePlus, IconFolder, IconFolderOpen } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import type { Plugin } from "./types";
 
 interface TreeNode {

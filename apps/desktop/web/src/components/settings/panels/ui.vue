@@ -59,7 +59,7 @@
         <span class="settingRowDesc">本机正在播放声音时，Coda 对话右侧的定位条跟着节奏跳动。只计算节奏数值，不录音、不上传；macOS 需 14.2 及以上，首次开始时系统会请求「系统音频录制」权限。</span>
       </div>
       <div class="settingRowControl">
-        <el-switch
+        <toggleSwitch
           :modelValue="uiSettings.musicPulse"
           aria-labelledby="musicPulseTitle"
           @change="value => updateUiSettings({ musicPulse: value === true })" />
@@ -92,6 +92,7 @@ import {
 import { isMobile } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
 import actionButton from "@/components/ui/actionButton.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import languageSelect from "@/components/languageSelect.vue";
 
 const mobileScale = ref(uiSettings.value.mobileScale);

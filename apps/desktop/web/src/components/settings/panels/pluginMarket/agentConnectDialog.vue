@@ -8,7 +8,7 @@
       <el-form-item label="标识"><el-input v-model="name" placeholder="例如 storyAgent" autocomplete="off" :maxlength="96" /></el-form-item>
       <el-form-item label="Agent Card URL"><el-input v-model="cardUrl" placeholder="https://example.com/.well-known/agent-card.json" autocomplete="off" /></el-form-item>
       <el-form-item label="访问令牌（可选）"><el-input v-model="token" type="password" showPassword autocomplete="off" /></el-form-item>
-      <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="error" :title="error" type="error" showIcon />
     </el-form>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
@@ -23,6 +23,7 @@ import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconLink } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 
 const emit = defineEmits<{ saved: []; closed: [] }>();
 const visible = ref(true);

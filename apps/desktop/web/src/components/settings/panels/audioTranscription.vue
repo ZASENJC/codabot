@@ -51,7 +51,7 @@
       </div>
     </div>
 
-    <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+    <inlineAlert v-if="error" :title="error" type="error" showIcon />
   </form>
 </template>
 
@@ -60,6 +60,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import axios from "axios";
 import type { AudioTranscriptionConfig, AudioTranscriptionStatus } from "@coda/contracts/desktop";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 
 const headers = { "x-coda-workspace": "1" };
 const status = ref<AudioTranscriptionStatus>();
@@ -131,7 +132,7 @@ async function save() {
     }
   }
 
-  .el-alert {
+  .inlineAlert {
     margin-top: var(--uiSpace8);
   }
 }
