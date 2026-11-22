@@ -116,6 +116,29 @@ pub(crate) fn local(url: &Url) -> Result<Destination, VaultError> {
     destination(url, addresses, slot, false)
 }
 
+#[cfg(all(feature = "oidc", debug_assertions))]
+pub(crate) fn loopbackV4(url: &Url) -> Result<Destination, VaultError> {
+    let port = url
+        .port()
+        .filter(|&p| p >= 1024)
+        .ok_or(VaultError::Forbidden)?;
+    if url.scheme() != "http"
+        || url.host() != Some(Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(VaultError::Forbidden);
+    }
+    let slot = slots.try_acquire().map_err(|_| VaultError::Busy)?;
+    destination(
+        url,
+        vec![SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), port)],
+        slot,
+        false,
+    )
+}
+
 pub(crate) async fn connect(url: &Url) -> Result<Destination, VaultError> {
     if !publicOrigin(&url.origin().ascii_serialization())
         || !url.username().is_empty()

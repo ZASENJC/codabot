@@ -6,9 +6,11 @@
   "type": "module",
   "scripts": {
     "build": "bun build.ts",
+    "build:v2": "bun buildV2.ts",
     "typecheck": "tsc"
   },
   "dependencies": {
+    "@coda/host": "workspace:*",
     "@coda/server-kit": "workspace:*",
     "zod": "^4.6.6"
   },

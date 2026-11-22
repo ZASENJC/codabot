@@ -1,11 +1,12 @@
 import { constants, copyFile, lstat, mkdir, open, readFile } from "@coda/file";
 import { file, write } from "@coda/file/bun";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import vue from "@vitejs/plugin-vue";
 import type { Rule } from "@form-create/element-ui";
-import { createPluginManifest, pluginHeader } from "@coda/contracts/pluginManifest";
+import { createPluginManifest, pluginHeader, pluginManifestV2Schema, type PluginManifestV2 } from "@coda/contracts/pluginManifest";
+import { bundleBackend } from "./src/backend";
 import postcssConfig from "../../postcss.config.ts";
 import { toolSpecificSchema } from "./src/runtime";
 
@@ -22,18 +23,26 @@ export interface ToolConfig {
   components?: Record<string, string>;
   configComponent?: string;
   defaultInstalled?: boolean;
+  capabilities?: PluginManifestV2["capabilities"];
+  entry?: string;
+  outDir?: string;
 }
 
 // version 与 license 取自插件 package.json，readme 取自 readme.md；构建时按公共清单规则严格校验。
 export async function createToolConfig(config: ToolConfig, configUrl: string) {
-  const { components, configComponent, defaultInstalled, ...toolConfig } = config;
+  const { components, configComponent, defaultInstalled, capabilities, entry, outDir: customOutDir, ...toolConfig } = config;
   if (configComponent !== undefined && (typeof configComponent !== "string" || !configComponent.trim())) throw new Error("工具配置组件入口无效");
   if (components && Object.hasOwn(components, "config")) throw new Error("config 是保留的配置组件名称");
   if (components !== undefined && (!components || Array.isArray(components) || typeof components !== "object" ||
-    Object.entries(components).some(([name, entry]) => !name.trim() || typeof entry !== "string" || !entry.trim()))) {
+    Object.entries(components).some(([name, entryPath]) => !name.trim() || typeof entryPath !== "string" || !entryPath.trim()))) {
     throw new Error("工具组件必须是工具名称到组件入口路径的映射");
   }
   const root = fileURLToPath(new URL(".", configUrl));
+  const entryFile = entry ?? "src/index.ts";
+  if (typeof entryFile !== "string" || !entryFile.trim() || isAbsolute(entryFile)) throw new Error("工具入口路径无效");
+  const entryPath = resolve(root, entryFile);
+  const entryRel = relative(root, entryPath);
+  if (!entryRel || entryRel.startsWith("..") || isAbsolute(entryRel)) throw new Error("工具入口必须位于插件目录内");
   const { version, license } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
   if (typeof version !== "string") throw new Error("工具 package.json 缺少 version");
   const readme = await readFile(resolve(root, "readme.md"), "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -48,7 +57,7 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
     configComponent: !!configComponent,
     configRules: toolConfig.configRules ?? [],
   });
-  const metadata = {
+  const common = {
     ...createPluginManifest({
       type: "tool",
       displayName: config.displayName,
@@ -61,8 +70,28 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
     }),
     ...specific,
   };
+  const metadata = capabilities ? pluginManifestV2Schema.parse({
+    ...common,
+    schemaVersion: 2,
+    apiVersion: 2,
+    backend: "esm",
+    capabilities,
+    repository: common.repository || undefined,
+  }) : common;
   const fileName = `${metadata.name}.tool.js`;
-  const outDir = fileURLToPath(new URL("../../build/tools", import.meta.url));
+  const buildRoot = fileURLToPath(new URL("../../build", import.meta.url));
+  const defaultOutDir = resolve(buildRoot, "tools");
+  let outDir = defaultOutDir;
+  if (customOutDir !== undefined) {
+    if (typeof customOutDir !== "string" || !customOutDir.trim() || isAbsolute(customOutDir)) {
+      throw new Error("工具输出目录无效");
+    }
+    outDir = resolve(root, customOutDir);
+    const outRel = relative(buildRoot, outDir);
+    if (!outRel || outRel.startsWith("..") || isAbsolute(outRel)) {
+      throw new Error("工具输出目录必须位于仓库 build 目录内");
+    }
+  }
   const dataDir = fileURLToPath(new URL("../../data/tools", import.meta.url));
   let clientBanner = "";
   const componentEntries = Object.entries(components ?? {});
@@ -122,6 +151,10 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
     const clientJson = JSON.stringify({ code: chunks[0]!.code, css }).replaceAll("/", "\\u002f");
     clientBanner = `/*! codaToolClient:${clientJson} */\n`;
   }
+  let code: string;
+  if (capabilities) {
+    code = await bundleBackend(entryPath);
+  } else {
   const result = await Bun.build({
     plugins: [{
       name: "toolHost",
@@ -144,7 +177,7 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
         });
       },
     }],
-    entrypoints: [resolve(root, "src/index.ts")],
+    entrypoints: [entryPath],
     outdir: outDir,
     naming: fileName,
     target: "bun",
@@ -154,11 +187,14 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
     minify: true,
   });
   if (!result.success) throw new AggregateError(result.logs, `工具构建失败：${metadata.name}`);
+  code = await result.outputs[0].text();
+  }
   // Bun 会把 @bun 标记放在 banner 前，构建完成后再写入首行元数据。
+  await mkdir(outDir, { recursive: true });
   const builtPath = resolve(outDir, fileName);
-  const bundledSource = `${pluginHeader("tool", metadata)}\n${clientBanner}${await result.outputs[0].text()}`;
+  const bundledSource = `${pluginHeader("tool", metadata)}\n${clientBanner}${code}`;
   await write(builtPath, bundledSource);
-  if (process.env.NODE_ENV === "dev") {
+  if (process.env.NODE_ENV === "dev" && !customOutDir && !capabilities) {
     const targetPath = resolve(dataDir, fileName);
     if (defaultInstalled !== false) {
       await mkdir(dataDir, { recursive: true });
