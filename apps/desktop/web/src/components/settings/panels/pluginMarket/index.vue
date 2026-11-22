@@ -3,14 +3,24 @@
     <div class="marketToolbar">
       <div class="marketActions">
         <div class="marketPrimaryActions">
-          <el-button v-if="(selectedType === 'ext' || selectedType === 'all') && workbenchInstalled" :icon="IconSettings" @click="associationsVisible = true">默认打开方式</el-button>
+          <actionButton v-if="(selectedType === 'ext' || selectedType === 'all') && workbenchInstalled" variant="secondary" size="medium" compactTouch @click="associationsVisible = true">
+            <icon-settings :size="16" aria-hidden="true" />
+            <span>默认打开方式</span>
+          </actionButton>
           <template v-if="agentMarketEnabled && selectedType === 'agent'">
-            <el-button :icon="IconLink" :disabled="loading || !canManageAgents" @click="agentConnectVisible = true">连接远程 Agent</el-button>
-            <el-button :icon="IconSettings" :disabled="loading || !canManageAgents" @click="a2aSettingsVisible = true">A2A 服务</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || !canManageAgents" @click="agentConnectVisible = true">
+              <icon-link :size="16" aria-hidden="true" />
+              <span>连接远程 Agent</span>
+            </actionButton>
+            <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || !canManageAgents" @click="a2aSettingsVisible = true">
+              <icon-settings :size="16" aria-hidden="true" />
+              <span>A2A 服务</span>
+            </actionButton>
           </template>
-          <el-button type="primary" :icon="IconUpload" :loading="installing" aria-label="安装本地插件" @click="pluginFileInput?.click()">
-            安装插件
-          </el-button>
+          <actionButton variant="primary" size="medium" compactTouch :loading="installing" aria-label="安装本地插件" @click="pluginFileInput?.click()">
+            <icon-upload v-if="!installing" :size="16" aria-hidden="true" />
+            <span>安装插件</span>
+          </actionButton>
           <input ref="pluginFileInput" type="file" :accept="agentMarketEnabled ? '.umd.js,.tool.js,.agent.zip,.zip,.md,.tar,.tar.gz,.tgz' : '.umd.js,.tool.js,.zip,.md,.tar,.tar.gz,.tgz'" hidden @change="installFile" />
         </div>
       </div>
@@ -70,17 +80,16 @@
           </div>
         </div>
         <div class="settingRowControl" @click.stop @keydown.stop>
-          <el-button
+          <actionButton
             v-if="!isInstalled(plugin)"
-            size="small"
-            type="primary"
-            plain
+            variant="primary"
+            compactTouch
             :loading="pendingPlugins.has(plugin.key)"
             :disabled="!canEditPlugin(plugin) || loading || pendingPlugins.has(plugin.key)"
             :aria-label="`安装 ${plugin.displayName}`"
             @click="installBuiltinPlugin(plugin)">
             安装
-          </el-button>
+          </actionButton>
           <el-switch
             v-else
             :modelValue="plugin.enabled !== false"
@@ -158,23 +167,25 @@
       </div>
       <template #footer>
         <div class="detailSecondaryActions">
-          <el-button
+          <actionButton
             v-if="isInstalled(selectedPlugin) && (selectedPlugin.type === 'node' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'tool' || selectedPlugin.type === 'ext' || (selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local'))"
-            text
-            :icon="IconShare"
+            size="medium"
+            compactTouch
             :loading="exportingPlugins.has(selectedPlugin.key)"
             :disabled="loading || pendingPlugins.has(selectedPlugin.key) || (selectedPlugin.type === 'tool' && !canManageTools) || (selectedPlugin.type === 'agent' && !canManageAgents) || (selectedPlugin.type === 'ext' && !selectedPlugin.canManage)"
             :aria-label="`导出分享 ${selectedPlugin.displayName}`"
             @click="exportPlugin(selectedPlugin)">
-            导出分享
-          </el-button>
-          <el-button
+            <icon-share v-if="!exportingPlugins.has(selectedPlugin.key)" :size="16" aria-hidden="true" />
+            <span>导出分享</span>
+          </actionButton>
+          <actionButton
             v-if="selectedPlugin.type === 'agent' && selectedPlugin.cardUrl"
-            text
-            :icon="IconCopy"
+            size="medium"
+            compactTouch
             @click="copyCard(selectedPlugin.cardUrl)">
-            复制 Card
-          </el-button>
+            <icon-copy :size="16" aria-hidden="true" />
+            <span>复制 Card</span>
+          </actionButton>
           <el-popconfirm
             v-if="isInstalled(selectedPlugin) && canUninstallPlugin(selectedPlugin)"
             :title="`确定卸载“${selectedPlugin.displayName}”${selectedPlugin.type === 'skill' ? '及其附属文件' : ''}吗？`"
@@ -185,56 +196,65 @@
             hideIcon
             @confirm="updatePlugin(selectedPlugin, 'uninstall')">
             <template #reference>
-              <el-button
-                text
-                type="danger"
-                :icon="IconTrash"
+              <actionButton
+                class="dangerTextButton"
+                size="medium"
+                compactTouch
                 :loading="pendingPlugins.has(selectedPlugin.key)"
                 :disabled="!canEditPlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key) || exportingPlugins.has(selectedPlugin.key)"
                 :aria-label="`卸载 ${selectedPlugin.displayName}`">
-                卸载
-              </el-button>
+                <icon-trash v-if="!pendingPlugins.has(selectedPlugin.key)" :size="16" aria-hidden="true" />
+                <span>卸载</span>
+              </actionButton>
             </template>
           </el-popconfirm>
         </div>
-        <el-button
+        <actionButton
           v-if="!isInstalled(selectedPlugin)"
-          type="primary"
+          variant="primary"
+          size="medium"
+          compactTouch
           :loading="pendingPlugins.has(selectedPlugin.key)"
           :disabled="!canEditPlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key)"
           @click="installBuiltinPlugin(selectedPlugin)">
           安装插件
-        </el-button>
-        <el-button
+        </actionButton>
+        <actionButton
           v-else-if="hasConfig(selectedPlugin)"
-          type="primary"
+          variant="primary"
+          size="medium"
+          compactTouch
           :loading="configForm?.saving"
           :disabled="!canConfigurePlugin(selectedPlugin) || loading || pendingPlugins.has(selectedPlugin.key) || configForm?.busy || !configForm?.ready"
           @click="configForm?.save()">
           保存配置
-        </el-button>
-        <el-button
+        </actionButton>
+        <actionButton
           v-if="selectedPlugin.type === 'skill'"
-          type="primary"
-          :icon="IconEdit"
+          variant="primary"
+          size="medium"
+          compactTouch
           :disabled="loading || pendingPlugins.has(selectedPlugin.key)"
           @click="
             selectedSkill = selectedPlugin;
             detailsVisible = false;
           ">
-          编辑技能
-        </el-button>
-        <el-button
+          <icon-edit :size="16" aria-hidden="true" />
+          <span>编辑技能</span>
+        </actionButton>
+        <actionButton
           v-if="selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local'"
-          type="primary"
-          :icon="IconEdit"
+          variant="primary"
+          size="medium"
+          compactTouch
           :disabled="!canManageAgents || loading || pendingPlugins.has(selectedPlugin.key)"
           @click="
             selectedAgent = selectedPlugin;
             detailsVisible = false;
           ">
-          编辑 Agent
-        </el-button>
+          <icon-edit :size="16" aria-hidden="true" />
+          <span>编辑 Agent</span>
+        </actionButton>
       </template>
     </el-dialog>
   </div>
@@ -263,6 +283,7 @@ import {
 import { ElMessage, ElMessageBox } from "element-plus";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
+import actionButton from "@/components/ui/actionButton.vue";
 import pluginConfigForm from "./pluginConfigForm.vue";
 import skillEditorDialog from "./skillEditorDialog.vue";
 import agentEditorDialog from "./agentEditorDialog.vue";
@@ -630,10 +651,6 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
         gap: var(--uiSpace8);
         margin-left: auto;
       }
-
-      .el-button {
-        margin-left: 0;
-      }
     }
 
     .typeFilters {
@@ -880,8 +897,19 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
     display: none;
   }
 
-  .el-button {
-    margin-left: 0;
+  .dangerTextButton.actionButton {
+    color: var(--uiDangerText);
+
+    &:hover:not(:disabled),
+    &:focus-visible {
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+    }
+
+    &:active:not(:disabled) {
+      background: var(--uiDangerTintHover);
+      color: var(--uiDangerText);
+    }
   }
 }
 </style>
