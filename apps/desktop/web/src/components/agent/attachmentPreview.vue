@@ -7,23 +7,22 @@
       </button>
       <actionButton v-if="restorable" class="restoreAttachment" compactTouch :disabled="disabled" @click="emit('restore')">还原到输入框</actionButton>
     </template>
-    <el-image
+    <imagePreview
       v-else-if="attachment.mimeType.startsWith('image/')"
       ref="imageRef"
       class="thumbnailImage"
       :src="thumbnailUrl"
       :previewSrcList="thumbnailUrl ? [thumbnailUrl] : []"
-      previewTeleported
       fit="cover"
       :alt="attachment.name"
       :title="attachment.name"
       tabindex="0"
       role="button"
       :aria-label="`预览 ${attachment.name}`"
-      @keydown.enter.prevent="imageRef?.showPreview()"
-      @keydown.space.prevent="imageRef?.showPreview()">
+      @keydown.enter.prevent="imageRef?.openPreview()"
+      @keydown.space.prevent="imageRef?.openPreview()">
       <template #error><icon-photo :size="20" /></template>
-    </el-image>
+    </imagePreview>
     <button v-else-if="attachment.mimeType.startsWith('video/')" class="thumbnailButton" type="button" :title="attachment.name" :aria-label="`预览 ${attachment.name}`" :disabled="!thumbnailUrl" @click="videoPreviewVisible = true">
       <video v-if="thumbnailUrl" :src="thumbnailUrl" preload="metadata" muted playsinline aria-hidden="true" />
       <icon-video class="videoIcon" :size="16" />
@@ -51,10 +50,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import type { ImageInstance } from "element-plus";
 import { IconFileText, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
 import { fileDataset, joinNativePath, type ResolvedDialogFile } from "@/lib/codaFiles";
 import actionButton from "@/components/ui/actionButton.vue";
+import imagePreview from "@/components/ui/imagePreview.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { AgentAttachment } from "./types";
 import { readTextAttachment } from "./textAttachments";
@@ -76,11 +75,12 @@ const textPreviewVisible = ref(false);
 const textContent = ref("");
 const textLoading = ref(false);
 const textError = ref("");
-const imageRef = ref<ImageInstance>();
+const imageRef = ref<InstanceType<typeof imagePreview>>();
 const videoPreviewVisible = ref(false);
 const thumbnailUrl = ref("");
 const route = useRoute();
 watch(() => route.fullPath, () => {
+  imageRef.value?.closePreview();
   videoPreviewVisible.value = false;
   textPreviewVisible.value = false;
 });
@@ -182,15 +182,10 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     color: var(--el-text-color-secondary);
     cursor: pointer;
 
-    .el-image,
     video {
       width: 100%;
       height: 100%;
       object-fit: cover;
-    }
-
-    :deep(.el-image__error) {
-      background: transparent;
     }
 
     .videoIcon {

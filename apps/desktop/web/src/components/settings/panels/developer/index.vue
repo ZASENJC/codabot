@@ -175,14 +175,14 @@
             <icon-edit :size="16" aria-hidden="true" />
             <span>修改</span>
           </actionButton>
-          <el-popconfirm title="确定删除这条缓存？" confirmButtonText="删除" cancelButtonText="取消" @confirm="writeStorage(entry, null)">
+          <popConfirm title="确定删除这条缓存？" confirmButtonText="删除" cancelButtonText="取消" @confirm="writeStorage(entry, null)">
             <template #reference>
               <actionButton variant="danger" size="medium" compactTouch :disabled="storageBusy" :aria-label="`删除 ${entry.key}`">
                 <icon-trash :size="16" aria-hidden="true" />
                 <span>删除</span>
               </actionButton>
             </template>
-          </el-popconfirm>
+          </popConfirm>
         </div>
         <div v-if="editingKey === entry.key" class="storageEditor">
           <textInput v-model="storageValue" type="textarea" dir="ltr" :rows="5" :disabled="storageBusy" :aria-label="`${entry.key} 的值`" />
@@ -216,6 +216,7 @@ import axios from "axios";
 import { IconCode, IconTerminal2, IconFileUpload, IconFileText, IconDownload, IconRefresh, IconEdit, IconTrash } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
+import popConfirm from "@/components/ui/popConfirm.vue";
 
 const developerStore = useDeveloperStore();
 const router = useRouter();
