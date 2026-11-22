@@ -35,7 +35,7 @@ struct SessionState {
     subscriptions: HashMap<u64, mpsc::Sender<HostEvent>>,
     routes: HashSet<HostId>,
     sockets: HashSet<HostId>,
-    revokeHooks: Vec<Box<dyn FnOnce() + Send>>,
+    revokeHooks: HashMap<u64, Box<dyn FnOnce() + Send>>,
 }
 
 struct InstanceSessionInner {
@@ -43,6 +43,7 @@ struct InstanceSessionInner {
     pluginId: String,
     revoked: AtomicBool,
     nextSubId: AtomicU64,
+    nextHookId: AtomicU64,
     state: Mutex<SessionState>,
 }
 
@@ -60,7 +61,7 @@ impl InstanceSessionInner {
             guard.sockets.clear();
             std::mem::take(&mut guard.revokeHooks)
         };
-        for hook in hooks {
+        for (_, hook) in hooks {
             hook();
         }
     }
@@ -162,13 +163,14 @@ impl InstanceSession {
             pluginId: pluginId.into(),
             revoked: AtomicBool::new(false),
             nextSubId: AtomicU64::new(1),
+            nextHookId: AtomicU64::new(1),
             state: Mutex::new(SessionState {
                 primaryTx: Some(tx),
                 primaryRx: Some(rx),
                 subscriptions: HashMap::new(),
                 routes: HashSet::new(),
                 sockets: HashSet::new(),
-                revokeHooks: Vec::new(),
+                revokeHooks: HashMap::new(),
             }),
         });
         Self { inner }
@@ -295,18 +297,38 @@ impl InstanceSession {
     /// Registers a cleanup callback invoked once when the instance is revoked or dropped.
     /// If already revoked, runs the callback immediately.
     pub fn onRevoke<F: FnOnce() + Send + 'static>(&self, hook: F) {
+        let _ = self.onRevokeWithId(hook);
+    }
+
+    /// Registers a removable cleanup callback invoked once when the instance is revoked or dropped.
+    /// Returns `Some(id)` when queued, or executes immediately and returns `None` if already revoked.
+    pub fn onRevokeWithId<F: FnOnce() + Send + 'static>(&self, hook: F) -> Option<u64> {
         let mut pending = Some(hook);
+        let mut hookId = None;
         {
             let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if !self.isRevoked()
                 && let Some(cb) = pending.take()
             {
-                guard.revokeHooks.push(Box::new(cb));
+                let id = self.inner.nextHookId.fetch_add(1, Ordering::Relaxed);
+                guard.revokeHooks.insert(id, Box::new(cb));
+                hookId = Some(id);
             }
         }
         if let Some(cb) = pending {
             cb();
+            return None;
         }
+        hookId
+    }
+
+    /// Removes a previously registered cleanup callback without invoking it.
+    pub fn removeRevokeHook(&self, id: u64) -> bool {
+        let removed = {
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.revokeHooks.remove(&id)
+        };
+        removed.is_some()
     }
 
     /// Revokes this instance immediately: closes all event streams (EOF), clears owned
