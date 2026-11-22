@@ -6,7 +6,7 @@
         <span class="settingRowDesc">统计不包含提示词、对话、文件内容、项目名称、路径、账号或密钥。</span>
       </div>
       <div class="settingRowControl">
-        <el-switch
+        <toggleSwitch
           :modelValue="privacySettings.dataCollectionEnabled"
           aria-labelledby="collectionTitle"
           @change="value => settings.privacy = { ...privacySettings, dataCollectionEnabled: value === true }" />
@@ -29,6 +29,7 @@
 <script setup lang="ts">
 import { translate } from "@coda/i18n/vue";
 
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { privacySettings, settings } from "@/stores/settings";
 
 const metrics = [

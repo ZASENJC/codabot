@@ -25,7 +25,7 @@
         <span v-if="packageInfo.description" class="packageDescription">{{ packageInfo.description }}</span>
       </div>
       <el-form-item v-for="field in fields" :key="field.key" :label="field.title" :required="field.required">
-        <el-switch v-if="field.type === 'boolean'" v-model="field.booleanValue" :aria-label="field.title" />
+        <toggleSwitch v-if="field.type === 'boolean'" v-model="field.booleanValue" :disabled="importing" :aria-label="field.title" />
         <el-input-number v-else-if="field.type === 'number'" v-model="field.numberValue" :min="field.min" :max="field.max" controlsPosition="right" :aria-label="field.title" />
         <el-input
           v-else
@@ -50,6 +50,7 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { IconFileCode, IconPackage, IconFolderOpen } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 
 type DxtField = {
   key: string;

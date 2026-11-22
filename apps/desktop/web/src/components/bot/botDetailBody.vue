@@ -12,11 +12,7 @@
       </div>
     </div>
     <workspacePicker v-if="!bot.members && !libraryOnly && !membersOnly && hostCapabilities.agentTools" ref="pickerRef" hideTrigger />
-    <el-radio-group v-if="!libraryOnly && !membersOnly" v-model="tab" aria-label="详情分类">
-      <el-radio-button v-if="bot.members" value="members">成员（{{ groupMembers.length }}）</el-radio-button>
-      <el-radio-button value="timers">例行任务{{ bot.timers.length ? `（${bot.timers.length}）` : "" }}</el-radio-button>
-      <el-radio-button value="library">资料库</el-radio-button>
-    </el-radio-group>
+    <segmentedRadio v-if="!libraryOnly && !membersOnly" v-model="tab" :options="tabOptions" aria-label="详情分类" />
     <template v-if="tab === 'members' && bot.members">
       <ul v-if="groupMembers.length" class="detailList">
         <li v-for="member in groupMembers" :key="member.file" class="detailItem memberItem">
@@ -120,6 +116,7 @@ import { ElMessage, type ElDropdown } from "element-plus";
 import { IconCheck, IconClock, IconCopy, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconRadar } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
@@ -156,6 +153,11 @@ const groupMembers = computed(() =>
     return matched && !matched.members ? [matched] : [];
   }),
 );
+const tabOptions = computed<SegmentedRadioOption<"members" | "timers" | "library">[]>(() => [
+  ...(bot.members ? [{ value: "members" as const, label: `成员（${groupMembers.value.length}）` }] : []),
+  { value: "timers", label: `例行任务${bot.timers.length ? `（${bot.timers.length}）` : ""}` },
+  { value: "library", label: "资料库" },
+]);
 const remainingMemberSlots = computed(() => Math.max(0, maxMembers - groupMembers.value.length));
 const candidateBots = computed(() => {
   const memberSet = new Set(bot.members ?? []);

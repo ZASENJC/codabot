@@ -85,12 +85,12 @@
             <div class="settingRowDesc">没有配对连接时，同账号的其他设备默认接力到本机。</div>
           </div>
           <div class="settingRowControl">
-            <el-switch
+            <toggleSwitch
               :modelValue="relay?.primaryWorkspace ?? false"
               :loading="relaySaving"
               :disabled="!relay"
               aria-label="设为主工作区"
-              @change="value => savePrimaryWorkspace(value === true)"
+              @change="value => savePrimaryWorkspace(value)"
             />
           </div>
         </div>
@@ -125,12 +125,12 @@
             <div v-if="relay" class="settingRowDesc" aria-live="polite">{{ relayStateText }}</div>
           </div>
           <div class="settingRowControl">
-            <el-switch
+            <toggleSwitch
               :modelValue="(relay?.autoStart || relay?.primaryWorkspace) ?? false"
               :loading="relaySaving"
               :disabled="!relay || relay.primaryWorkspace"
               aria-label="默认开启接力"
-              @change="value => saveRelay(value === true)"
+              @change="value => saveRelay(value)"
             />
           </div>
         </div>
@@ -222,7 +222,7 @@
           <div class="settingRowDesc">扫码或输入 12 位配对码，经同一 Wi-Fi 或公网 HTTPS 直连本机。</div>
         </div>
         <div class="settingRowControl">
-          <el-switch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备连接" @change="value => saveConfig(value === true)" />
+          <toggleSwitch :modelValue="form.enabled" :disabled="busy || !status" aria-label="允许其他设备连接" @change="value => saveConfig(value)" />
         </div>
       </div>
 
@@ -234,10 +234,7 @@
             <div class="settingRowDesc">{{ addressMode === 'lan' ? '在局域网内直接配对。' : '经反向代理或公网 HTTPS 地址配对。' }}</div>
           </div>
           <div class="settingRowControl">
-            <el-radio-group v-model="addressMode" class="modeRadioGroup" :disabled="busy || !status" aria-label="连接方式">
-              <el-radio-button value="lan">同一 Wi-Fi</el-radio-button>
-              <el-radio-button value="public">公网连接</el-radio-button>
-            </el-radio-group>
+            <segmentedRadio v-model="addressMode" :options="addressModeOptions" :disabled="busy || !status" aria-label="连接方式" />
           </div>
         </div>
         <div v-if="addressMode === 'public'" class="settingRow">
@@ -356,10 +353,7 @@
             <div class="settingRowTitle">连接方式</div>
           </div>
           <div class="settingRowControl">
-            <el-radio-group v-model="addressMode" class="modeRadioGroup" :disabled="busy || !status" aria-label="连接方式">
-              <el-radio-button value="lan">同一 Wi-Fi</el-radio-button>
-              <el-radio-button value="public">公网连接</el-radio-button>
-            </el-radio-group>
+            <segmentedRadio v-model="addressMode" :options="addressModeOptions" :disabled="busy || !status" aria-label="连接方式" />
           </div>
         </div>
 
@@ -439,6 +433,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import qrCode from "@/components/qrCode.vue";
 import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -468,6 +464,10 @@ const headers = { "x-coda-mobile-link": "1" };
 const status = ref<LinkStatus>();
 const form = reactive({ enabled: false, port: 43123, publicUrl: "", directories: [] as string[] });
 const directoryPicker = ref<InstanceType<typeof workspacePicker>>();
+const addressModeOptions: readonly SegmentedRadioOption<"lan" | "public">[] = [
+  { value: "lan", label: "同一 Wi-Fi" },
+  { value: "public", label: "公网连接" },
+];
 const addressMode = ref<"lan" | "public">("lan");
 const selectedAddress = ref("");
 const advancedOpen = ref(false);
@@ -933,32 +933,6 @@ onBeforeUnmount(() => {
 
     &.expanded {
       transform: rotate(90deg);
-    }
-  }
-
-  .modeRadioGroup {
-    display: inline-flex;
-    gap: var(--uiSpace2);
-    padding: var(--uiSpace2);
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-
-    :deep(.el-radio-button__inner) {
-      height: 28px;
-      padding: 0 var(--uiSpace12);
-      border: 0 !important;
-      border-radius: var(--uiRadiusFull) !important;
-      background: transparent;
-      box-shadow: none !important;
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontBodySm);
-      font-weight: 500;
-      line-height: 28px;
-    }
-
-    :deep(.el-radio-button.is-active .el-radio-button__inner) {
-      background: var(--uiFillStrong);
-      color: var(--uiTextPrimary);
     }
   }
 

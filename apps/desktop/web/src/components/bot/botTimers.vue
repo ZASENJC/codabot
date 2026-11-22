@@ -10,11 +10,7 @@
       <label class="fieldLabel" for="botTimerPrompt">到点后让 {{ bot.name }} 做什么</label>
       <el-input id="botTimerPrompt" v-model="draft.prompt" type="textarea" :rows="4" maxlength="4000" showWordLimit :disabled="saving" />
       <span class="fieldLabel">时间</span>
-      <el-radio-group v-model="draft.kind" :disabled="saving" aria-label="时间安排">
-        <el-radio-button value="daily">每天定时</el-radio-button>
-        <el-radio-button value="once">只执行一次</el-radio-button>
-        <el-radio-button value="interval">持续监控</el-radio-button>
-      </el-radio-group>
+      <segmentedRadio v-model="draft.kind" :options="scheduleKindOptions" :disabled="saving" aria-label="时间安排" />
       <el-time-picker v-if="draft.kind === 'daily'" v-model="draft.time" format="HH:mm" valueFormat="HH:mm" :clearable="false" aria-label="每天的时间" :disabled="saving" />
       <el-date-picker v-else-if="draft.kind === 'once'" v-model="draft.at" type="datetime" format="YYYY-MM-DD HH:mm" :clearable="false" aria-label="执行时间" :disabled="saving" />
       <div v-else class="intervalField">
@@ -35,7 +31,7 @@
           <span>{{ describeTimer(timer) }}</span>
           <span v-if="timer.lastError" class="timerError">上次失败：{{ timer.lastError }}</span>
         </div>
-        <el-switch :modelValue="timer.enabled" :loading="busyId === timer.id" :disabled="busyId !== undefined" :aria-label="`启用 ${timer.title}`" @change="toggle(timer, Boolean($event))" />
+        <toggleSwitch :modelValue="timer.enabled" :loading="busyId === timer.id" :disabled="busyId !== undefined" :aria-label="`启用 ${timer.title}`" @change="toggle(timer, $event)" />
         <actionButton iconOnly size="medium" compactTouch :disabled="busyId !== undefined" :aria-label="`编辑 ${timer.title}`" @click="edit(timer)"><icon-pencil :size="16" aria-hidden="true" /></actionButton>
         <actionButton iconOnly size="medium" compactTouch class="dangerButton" :disabled="busyId !== undefined" :aria-label="`删除 ${timer.title}`" @click="remove(timer)"><icon-trash :size="16" aria-hidden="true" /></actionButton>
       </li>
@@ -60,6 +56,8 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { filterAndRankModels } from "@/lib/modelSearch";
@@ -82,6 +80,11 @@ const modelId = computed(() => activeSessionModelId.value
   || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
   || modelChoices.value[0]?.modelId);
 type Draft = { id?: string; title: string; prompt: string; modelId: string; enabled: boolean; kind: BotSchedule["kind"]; time: string; at: Date; minutes: number };
+const scheduleKindOptions: readonly SegmentedRadioOption<BotSchedule["kind"]>[] = [
+  { value: "daily", label: "每天定时" },
+  { value: "once", label: "只执行一次" },
+  { value: "interval", label: "持续监控" },
+];
 const draft = ref<Draft>();
 const timerModelQuery = ref("");
 const filteredTimerModels = computed(() => {

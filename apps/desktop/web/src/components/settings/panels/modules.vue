@@ -11,12 +11,12 @@
       <div class="settingRowControl">
         <template v-if="workbenchInstalled">
           <span v-if="workbenchDownloadable" class="settingTag">v{{ workbenchState?.version }}</span>
-          <el-switch
+          <toggleSwitch
             :modelValue="workbenchEnabled"
             :loading="switchingWorkbench"
             :disabled="workbenchBusy"
             aria-labelledby="workbenchSwitchTitle"
-            @change="value => toggleWorkbench(value === true)" />
+            @change="value => toggleWorkbench(value)" />
           <actionButton
             v-if="workbenchDownloadable"
             variant="danger"
@@ -118,6 +118,7 @@ import { IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import actionButton from "@/components/ui/actionButton.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
 import { removeWorkbench, setWorkbenchEnabled } from "@/lib/modeRoute";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";

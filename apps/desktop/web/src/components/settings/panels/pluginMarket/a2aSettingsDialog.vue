@@ -5,7 +5,7 @@
       <span :id="titleId" :class="titleClass">A2A 服务</span>
     </template>
     <el-form v-loading="loading" labelPosition="top" :disabled="loading || saving" @submit.prevent="save">
-      <el-form-item label="允许外部 Agent 调用本地团队"><el-switch v-model="enabled" aria-label="开启 A2A 服务" /></el-form-item>
+      <el-form-item label="允许外部 Agent 调用本地团队"><toggleSwitch v-model="enabled" :disabled="loading || saving" aria-label="开启 A2A 服务" /></el-form-item>
       <el-form-item label="授权工作区">
         <div class="directoryField"><el-input v-model="directory" dir="ltr" placeholder="选择允许团队操作的工作区" /><workspacePicker v-model="directory" :disabled="loading || saving" /></div>
       </el-form-item>
@@ -34,6 +34,7 @@ import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { modelChoices } from "@/stores/settings";
 
