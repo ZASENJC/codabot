@@ -32,24 +32,26 @@
         <p v-if="mobileConnection.online !== true" class="description">{{ mobileConnection.online === false ? '无法连接，请检查对方是否运行及网络。' : '正在连接…' }}</p>
         <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
         <div class="connectionActions">
-          <el-button type="primary" :disabled="submitting" @click="chooseOtherDevice">切换连接 / 账号接力</el-button>
-          <el-button
+          <actionButton variant="primary" size="medium" :disabled="submitting" @click="chooseOtherDevice">切换连接 / 账号接力</actionButton>
+          <actionButton
             v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
+            variant="secondary"
+            size="medium"
             :loading="submitting"
             @click="reconnectSavedDirect"
           >
             切回配对连接
-          </el-button>
-          <el-button :loading="submitting" @click="disconnect(false)">{{ isMobile ? "断开电脑" : "断开并独立运行" }}</el-button>
-          <el-button
+          </actionButton>
+          <actionButton variant="secondary" size="medium" :loading="submitting" @click="disconnect(false)">{{ isMobile ? "断开电脑" : "断开并独立运行" }}</actionButton>
+          <actionButton
             v-if="mobileConnection.kind !== 'relay' || mobileConnection.pairedConnection"
-            type="danger"
-            plain
+            variant="danger"
+            size="medium"
             :loading="submitting"
             @click="disconnect(true)"
           >
             清除配对记录
-          </el-button>
+          </actionButton>
         </div>
       </section>
       <section v-else-if="view === 'confirm' && candidate" class="connectionInfo" aria-label="连接目标">
@@ -63,8 +65,8 @@
         <p class="description">配对连接成功后将优先使用此连接，允许使用自定义模型与已登录账号模型。</p>
         <el-alert v-if="candidateVersionWarning" :title="candidateVersionWarning" type="warning" :closable="false" showIcon />
         <div class="connectionActions">
-          <el-button type="primary" :loading="submitting" @click="connect">连接这个设备</el-button>
-          <el-button :disabled="submitting" @click="scanAgain">重新扫描</el-button>
+          <actionButton variant="primary" size="medium" :loading="submitting" @click="connect">连接这个设备</actionButton>
+          <actionButton variant="secondary" size="medium" :disabled="submitting" @click="scanAgain">重新扫描</actionButton>
         </div>
       </section>
       <section v-else-if="view === 'account'" class="accountDevicesPanel" aria-label="账号接力">
@@ -78,7 +80,7 @@
             <span class="deviceMeta" dir="ltr">{{ savedPairedConnection.url }} · 允许自定义模型 + 账号模型</span>
             <span v-if="savedPairedConnection.shortFingerprint" class="deviceMeta" dir="ltr">证书核对码：{{ savedPairedConnection.shortFingerprint }}</span>
           </div>
-          <el-button type="primary" size="default" :loading="submitting" @click="reconnectSavedDirect">恢复配对</el-button>
+          <actionButton variant="primary" size="medium" compactTouch :loading="submitting" @click="reconnectSavedDirect">恢复配对</actionButton>
         </div>
         <template v-if="accountState.signedIn">
           <div class="accountStatusBar">
@@ -92,7 +94,9 @@
                 <span>{{ accountState.user?.email || '账号接力仅限使用站点模型；若同时配置配对连接则默认优先走配对连接' }}</span>
               </span>
             </div>
-            <el-button text :icon="IconRefresh" :loading="loadingDevices" :disabled="submitting" aria-label="刷新已登录设备" @click="loadAccountDevices" />
+            <actionButton size="medium" iconOnly compactTouch :loading="loadingDevices" :disabled="submitting" aria-label="刷新已登录设备" @click="loadAccountDevices">
+              <icon-refresh :size="16" aria-hidden="true" />
+            </actionButton>
           </div>
           <div v-if="accountState.devices.length || (!isMobile && accountState.selfDevice) || (accountState.clients?.length ?? 0) > 0" class="deviceList" role="list">
             <div v-if="!isMobile && accountState.selfDevice" class="deviceCard" role="listitem">
@@ -127,15 +131,16 @@
                   {{ getDeviceVersionWarning(mobileConnection.appVersion, item.appVersion) }}
                 </p>
               </div>
-              <el-button
-                type="primary"
-                size="default"
+              <actionButton
+                variant="primary"
+                size="medium"
+                compactTouch
                 :loading="submitting && connectingDeviceId === item.deviceId"
                 :disabled="submitting || !item.online || isCurrentRelayDevice(item.deviceId)"
                 @click="connectAccountDevice(item)"
               >
                 {{ isCurrentRelayDevice(item.deviceId) ? '已连接' : item.primary ? '同步主工作区' : '接力连接' }}
-              </el-button>
+              </actionButton>
             </div>
             <div v-for="client in accountState.clients ?? []" :key="`client-${client.id}`" class="deviceCard" role="listitem">
               <div class="deviceMain">
@@ -165,17 +170,17 @@
           <div v-else class="emptyDevices">
             <icon-device-desktop :size="36" aria-hidden="true" />
             <p class="description">暂未发现同一账号下的在线设备。请在桌面端或服务器后端登录同一账号（支持 Coda、AITREEZ、🍑Code），或使用内 / 公网扫码与配对码连接。</p>
-            <el-button :loading="loadingDevices" :disabled="submitting" @click="loadAccountDevices">刷新设备列表</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :loading="loadingDevices" :disabled="submitting" @click="loadAccountDevices">刷新设备列表</actionButton>
           </div>
-          <el-button v-if="mobileConnection.mode === 'remote'" link :disabled="submitting" @click="showCurrent">返回当前连接</el-button>
+          <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" compactTouch :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>
         </template>
         <div v-else class="connectionInfo">
           <icon-user :size="40" aria-hidden="true" />
           <h3>尚未登录账号</h3>
           <p class="description">有账号登录态时默认使用接力（仅限使用站点模型）；无登录态时可配置内 / 公网配对连接并使用自定义模型。若同时有登录态与配对连接，默认优先走配对连接。</p>
           <div class="connectionActions">
-            <el-button v-if="canOpenAccount" type="primary" :disabled="submitting" @click="openAccountLogin">前往登录账号</el-button>
-            <el-button :disabled="submitting" @click="scanAgain">使用内 / 公网配对连接</el-button>
+            <actionButton v-if="canOpenAccount" variant="primary" size="medium" :disabled="submitting" @click="openAccountLogin">前往登录账号</actionButton>
+            <actionButton variant="secondary" size="medium" :disabled="submitting" @click="scanAgain">使用内 / 公网配对连接</actionButton>
           </div>
         </div>
       </section>
@@ -190,8 +195,8 @@
             <el-input v-model="manualCode" placeholder="1234 5678 9012" inputmode="numeric" autocomplete="off" :maxlength="14" aria-label="12 位配对码" />
           </el-form-item>
           <div class="manualActions">
-            <el-button type="primary" nativeType="submit" :loading="submitting" :disabled="loading">连接</el-button>
-            <el-button v-if="mobileConnection.mode === 'remote'" link :disabled="submitting" @click="showCurrent">返回当前连接</el-button>
+            <actionButton variant="primary" size="medium" nativeType="submit" :loading="submitting" :disabled="loading || submitting">连接</actionButton>
+            <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>
           </div>
         </el-form>
       </section>
@@ -206,13 +211,19 @@
           <div v-if="!scanning" class="scannerHint">
             <icon-qrcode :size="40" aria-hidden="true" />
             <span role="status">{{ starting ? '正在开启摄像头…' : cameraError || '将二维码放入框内' }}</span>
-            <el-button type="primary" :icon="IconCamera" :loading="starting" :disabled="loading || submitting" @click="startCamera">开启摄像头</el-button>
+            <actionButton variant="primary" size="medium" compactTouch :loading="starting" :disabled="loading || submitting" @click="startCamera">
+              <icon-camera v-if="!starting" :size="16" aria-hidden="true" />
+              <span>开启摄像头</span>
+            </actionButton>
           </div>
         </div>
         <div class="scanActions">
-          <el-button :icon="IconPhoto" :loading="readingImage" :disabled="loading || submitting" @click="imageInput?.click()">{{ isDesktop ? '选择二维码图片' : '从相册选择' }}</el-button>
+          <actionButton variant="secondary" size="medium" :loading="readingImage" :disabled="loading || submitting" @click="imageInput?.click()">
+            <icon-photo v-if="!readingImage" :size="16" aria-hidden="true" />
+            <span>{{ isDesktop ? '选择二维码图片' : '从相册选择' }}</span>
+          </actionButton>
           <input ref="imageInput" class="imageInput" type="file" accept="image/*" @change="readImage" />
-          <el-button v-if="mobileConnection.mode === 'remote'" link :disabled="submitting" @click="showCurrent">返回当前连接</el-button>
+          <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>
         </div>
       </section>
       <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
@@ -242,6 +253,7 @@ import {
 import { clearBrokenAccountAvatar, useAccountAvatar } from "@/lib/accountAvatar";
 import { hostCapabilities } from "@/lib/host";
 import { isDesktop, isMobile } from "@/lib/platform";
+import actionButton from "@/components/ui/actionButton.vue";
 
 type Candidate = { name: string; url: string; qrCode: string; shortFingerprint?: string; appVersion?: string };
 
@@ -669,7 +681,7 @@ onBeforeUnmount(() => {
         align-items: stretch;
         gap: var(--uiSpace8);
         margin-top: var(--uiSpace12);
-        .el-button { width: 100%; height: 40px; margin-left: 0; }
+        .actionButton { width: 100%; height: 40px; }
       }
     }
 
@@ -809,7 +821,7 @@ onBeforeUnmount(() => {
         gap: var(--uiSpace8);
         width: 100%;
         margin-top: var(--uiSpace4);
-        .el-button { width: 100%; height: 40px; margin-left: 0; }
+        .actionButton { width: 100%; height: 40px; }
       }
     }
 
@@ -860,7 +872,7 @@ onBeforeUnmount(() => {
         align-items: stretch;
         gap: var(--uiSpace8);
         width: 100%;
-        .el-button { width: 100%; height: 40px; margin-left: 0; }
+        .actionButton { width: 100%; height: 40px; }
         .imageInput { display: none; }
       }
     }

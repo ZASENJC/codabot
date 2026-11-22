@@ -254,14 +254,13 @@
             <icon-folder :size="24" class="emptyFolderIcon" aria-hidden="true" />
             <p class="emptyText">尚未添加项目文件夹</p>
             <div class="emptyActions">
-              <el-button size="small" @click="addWorkspaceFolder">选择本地文件夹</el-button>
-              <el-button
+              <actionButton variant="secondary" compactTouch @click="addWorkspaceFolder">选择本地文件夹</actionButton>
+              <actionButton
                 v-if="workspaceStore.projectList.length"
-                size="small"
-                text
+                compactTouch
                 @click="importCodaProjects">
                 导入现有项目
-              </el-button>
+              </actionButton>
             </div>
           </div>
         </el-scrollbar>
@@ -392,10 +391,10 @@
                       :label="`${ws.title} (${ws.path})`"
                       :value="ws.workspaceId" />
                   </el-select>
-                  <el-button class="addFolderBtn" @click="addWorkspaceFolder">
+                  <actionButton class="addFolderBtn" variant="secondary" size="medium" compactTouch @click="addWorkspaceFolder">
                     <icon-folder-plus :size="16" aria-hidden="true" />
                     <span>添加文件夹</span>
-                  </el-button>
+                  </actionButton>
                 </div>
               </div>
 
@@ -674,8 +673,8 @@
           </div>
         </div>
         <template #footer>
-          <el-button @click="switchToManualLocate">手动定位其他路径</el-button>
-          <el-button type="primary" @click="confirmFirstOpen">开始使用</el-button>
+          <actionButton variant="secondary" size="medium" @click="switchToManualLocate">手动定位其他路径</actionButton>
+          <actionButton variant="primary" size="medium" @click="confirmFirstOpen">开始使用</actionButton>
         </template>
       </el-dialog>
 
@@ -723,9 +722,9 @@
                     @change="handleSiteSelectChange">
                     <el-option v-for="(label, id) in tenantLabels" :key="id" :label="label" :value="id" />
                   </el-select>
-                  <el-button size="small" :loading="refreshingModels" @click="refreshAccountModels">
+                  <actionButton variant="secondary" compactTouch :loading="refreshingModels" @click="refreshAccountModels">
                     刷新模型
-                  </el-button>
+                  </actionButton>
                 </div>
               </div>
             </div>
@@ -749,11 +748,11 @@
             <div class="setupSectionTitle">方式一：使用命令行安装（要求 0.2.x 版本）</div>
             <div class="commandBox">
               <code class="commandCode">{{ envInfo.installGuide.npm }}</code>
-              <el-button size="small" @click="copyText(envInfo.installGuide.npm)">复制命令</el-button>
+              <actionButton variant="secondary" compactTouch @click="copyText(envInfo.installGuide.npm)">复制命令</actionButton>
             </div>
             <div class="commandBox">
               <code class="commandCode">{{ envInfo.installGuide.pnpm }}</code>
-              <el-button size="small" @click="copyText(envInfo.installGuide.pnpm)">复制命令</el-button>
+              <actionButton variant="secondary" compactTouch @click="copyText(envInfo.installGuide.pnpm)">复制命令</actionButton>
             </div>
           </div>
 
@@ -765,14 +764,16 @@
                 placeholder="输入 dsh 可执行文件路径或所在目录，如 /opt/homebrew/bin/dsh"
                 aria-label="DSH 程序路径"
                 @keydown.enter.prevent="submitManualLocate" />
-              <el-button @click="browseManualLocateDirectory">浏览目录</el-button>
-              <el-button
-                type="primary"
+              <actionButton variant="secondary" size="medium" compactTouch @click="browseManualLocateDirectory">浏览目录</actionButton>
+              <actionButton
+                variant="primary"
+                size="medium"
+                compactTouch
                 :loading="locatingPath"
                 :disabled="!manualPathInput.trim()"
                 @click="submitManualLocate">
                 定位并验证
-              </el-button>
+              </actionButton>
             </div>
             <div v-if="locateError" class="locateErrorBox" role="alert">
               <icon-alert-circle :size="15" aria-hidden="true" />
@@ -782,9 +783,9 @@
         </div>
 
         <template #footer>
-          <el-button v-if="!envInfo.installed" @click="safeGoHome">{{ embeddedName ? "返回工作台" : "退出回首页" }}</el-button>
-          <el-button :loading="inspectingEnv" @click="recheckEnvironment">重新检测环境</el-button>
-          <el-button v-if="envInfo.installed" type="primary" @click="envSetupDialogVisible = false">完成</el-button>
+          <actionButton v-if="!envInfo.installed" variant="secondary" size="medium" @click="safeGoHome">{{ embeddedName ? "返回工作台" : "退出回首页" }}</actionButton>
+          <actionButton variant="secondary" size="medium" :loading="inspectingEnv" @click="recheckEnvironment">重新检测环境</actionButton>
+          <actionButton v-if="envInfo.installed" variant="primary" size="medium" @click="envSetupDialogVisible = false">完成</actionButton>
         </template>
       </el-dialog>
 
@@ -816,10 +817,10 @@
 
     <template v-else>
       <div class="moduleToolbar">
-        <el-button class="homeButton" aria-label="返回首页" title="返回首页" @click="safeGoHome">
+        <actionButton class="homeButton" variant="secondary" size="medium" compactTouch aria-label="返回首页" title="返回首页" @click="safeGoHome">
           <icon-arrow-left :size="16" aria-hidden="true" />
           <span>返回首页</span>
-        </el-button>
+        </actionButton>
       </div>
       <iframe
         v-if="viewUrl"
@@ -881,6 +882,7 @@ import accountPanel from "@/components/settings/panels/account.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import harnessPicker from "@/components/harnessPicker.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { isBuiltinHarness, type LocalHarness } from "@/lib/codaWork";
 
 const piAgent = defineAsyncComponent(() => import("./piAgent.vue"));
@@ -2960,12 +2962,6 @@ onUnmounted(() => {
                   flex: 1;
                   min-width: 0;
                 }
-
-                .addFolderBtn :deep(> span) {
-                  display: inline-flex;
-                  align-items: center;
-                  gap: var(--uiSpace6);
-                }
               }
             }
 
@@ -3463,7 +3459,7 @@ onUnmounted(() => {
     height: 52px;
     gap: 8px;
 
-    .homeButton {
+    .homeButton.actionButton {
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -3628,7 +3624,6 @@ onUnmounted(() => {
       gap: var(--uiSpace8);
 
       .el-input { flex: 1; min-width: 180px; }
-      .el-button { margin: 0; }
     }
 
     .locateErrorBox {
