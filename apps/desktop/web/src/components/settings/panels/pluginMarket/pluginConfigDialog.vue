@@ -6,8 +6,8 @@
     </template>
     <pluginConfigForm ref="form" :plugin="plugin" :canManage="canManage" @saved="visible = false" />
     <template #footer>
-      <el-button :disabled="form?.busy" @click="requestClose">取消</el-button>
-      <el-button type="primary" :loading="form?.saving" :disabled="!canManage || form?.busy || !form?.ready" @click="form?.save()">保存</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="form?.busy" @click="requestClose">取消</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="form?.saving" :disabled="!canManage || form?.busy || !form?.ready" @click="form?.save()">保存</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -15,6 +15,7 @@
 <script setup lang="ts">
 import { useTemplateRef } from "vue";
 import { IconSettings } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import pluginConfigForm from "./pluginConfigForm.vue";
 import type { Plugin } from "./types";
 

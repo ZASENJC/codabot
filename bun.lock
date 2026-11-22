@@ -48,6 +48,7 @@
         "@coda/tool-asset-operator": "workspace:*",
         "@coda/tool-browser": "workspace:*",
         "@coda/tool-canvas": "workspace:*",
+        "@coda/tool-fish-pet": "workspace:*",
         "@coda/tool-plugin-builder": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
         "@earendil-works/pi-agent-core": "1.5.0",
@@ -921,6 +922,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
+        "@coda/host": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
         "typescript": "~6.0.3",
         "vue-tsc": "^3.3.11",
@@ -969,6 +971,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
+        "@coda/host": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
       },
     },

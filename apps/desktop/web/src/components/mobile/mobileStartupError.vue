@@ -11,13 +11,13 @@
       <details v-if="logs" class="errorLogs">
         <summary>查看错误日志</summary>
         <pre tabindex="0" aria-label="错误日志">{{ logs }}</pre>
-        <el-button size="small" text @click="copyLogs">{{ copied ? "已复制" : "复制日志" }}</el-button>
+        <actionButton compactTouch @click="copyLogs">{{ copied ? "已复制" : "复制日志" }}</actionButton>
       </details>
       <p v-if="actionError" class="actionError" role="alert">{{ actionError }}</p>
       <div v-if="!busy" class="errorActions">
-        <el-button type="primary" @click="emit('retry')">重试</el-button>
-        <el-button v-if="remote" @click="emit('disconnect')">断开并独立运行</el-button>
-        <el-button v-if="reinstall" tag="a" :href="downloadUrl" target="_blank" rel="noopener noreferrer">下载最新版</el-button>
+        <actionButton variant="primary" size="medium" compactTouch @click="emit('retry')">重试</actionButton>
+        <actionButton v-if="remote" variant="secondary" size="medium" compactTouch @click="emit('disconnect')">断开并独立运行</actionButton>
+        <actionButton v-if="reinstall" variant="secondary" size="medium" compactTouch :href="downloadUrl" target="_blank" rel="noopener noreferrer">下载最新版</actionButton>
       </div>
     </section>
   </main>
@@ -25,8 +25,8 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { ElButton } from "element-plus";
 import { IconAlertTriangle, IconLoader2 } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { writeClipboardText } from "@/lib/clipboard";
 
 const props = defineProps<{
@@ -160,8 +160,12 @@ async function copyLogs() {
     width: 100%;
     margin-top: var(--uiSpace24);
 
-    .el-button { width: 100%; height: 44px; margin: 0; }
-    a.el-button { text-decoration: none; }
+    .actionButton.actionButton {
+      width: 100%;
+      height: 44px;
+      font-size: var(--uiFontBody);
+      line-height: var(--uiLineBody);
+    }
   }
 }
 

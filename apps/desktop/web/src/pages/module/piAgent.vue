@@ -63,13 +63,15 @@
         <agent ref="agentView" v-model="agentVisible" />
       </div>
       <div v-else class="piEmpty">
-        <el-button
-          type="primary"
-          :loading="switchingDirectory || Boolean(directoryPickerRef?.selecting)"
-          :icon="IconFolderOpen"
+        <actionButton
+          variant="primary"
+          size="medium"
+          compactTouch
+          :loading="pickingDirectory"
           @click="pickProjectDirectory">
-          选择项目文件夹
-        </el-button>
+          <icon-folder-open v-if="!pickingDirectory" :size="16" aria-hidden="true" />
+          <span>选择项目文件夹</span>
+        </actionButton>
       </div>
     </div>
     <workspacePicker ref="directoryPickerRef" hideTrigger />
@@ -85,6 +87,7 @@ import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus, IconSwitchHo
 import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
 import harnessPicker from "@/components/harnessPicker.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import type { LocalHarness } from "@/lib/codaWork";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -98,6 +101,7 @@ const agentView = ref<InstanceType<typeof agent>>();
 const directoryPickerRef = ref<InstanceType<typeof workspacePicker>>();
 const harnessPickerVisible = ref(false);
 const switchingDirectory = ref(false);
+const pickingDirectory = computed(() => switchingDirectory.value || Boolean(directoryPickerRef.value?.selecting));
 const agentVisible = ref(true);
 defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
 const currentDirectory = ref(

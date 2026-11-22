@@ -8,6 +8,7 @@
     "./control": { "types": "./src/control.ts", "bun": "./src/control.ts" },
     "./services": "./src/services.ts",
     "./serviceBridge": { "types": "./src/serviceBridge.ts", "bun": "./src/serviceBridge.ts" },
+    "./browser": { "types": "./src/browser.ts", "bun": "./src/browser.ts" },
     "./source": "./src/source.ts",
     "./sandbox": { "types": "./src/sandbox.ts", "bun": "./src/sandbox.ts" },
     "./bun": { "types": "./src/bun.ts", "bun": "./src/bun.ts" }

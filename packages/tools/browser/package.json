@@ -12,6 +12,7 @@
   },
   "scripts": {
     "build": "bun build.ts",
+    "build:v2": "bun buildV2.ts",
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
@@ -27,6 +28,7 @@
     "element-plus": "^2.14.5"
   },
   "devDependencies": {
+    "@coda/host": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
     "typescript": "~6.0.3",
     "vue-tsc": "^3.3.11"

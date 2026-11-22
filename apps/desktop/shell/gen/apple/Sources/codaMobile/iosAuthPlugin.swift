@@ -81,15 +81,16 @@ final class CodaIosAuthPlugin: Plugin, SFSafariViewControllerDelegate, UIAdaptiv
   }
 
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-    notifyUserDismissIfNeeded(presentationController.presentedViewController)
+    if let safari = presentationController.presentedViewController as? SFSafariViewController {
+      notifyUserDismissIfNeeded(safari)
+    }
   }
 
-  private func notifyUserDismissIfNeeded(_ controller: UIViewController) {
+  private func notifyUserDismissIfNeeded(_ controller: SFSafariViewController) {
+    guard activeSafari === controller else { return }
+    activeSafari = nil
     let wasProgrammatic = programmaticDismiss
     programmaticDismiss = false
-    if activeSafari === controller {
-      activeSafari = nil
-    }
     if !wasProgrammatic {
       trigger("authDismissed", data: [:])
     }
