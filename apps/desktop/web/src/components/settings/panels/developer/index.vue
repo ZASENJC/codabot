@@ -6,7 +6,10 @@
         <div class="settingRowDesc">仅供开发调试。安装未知节点或清除缓存可能导致程序异常或数据丢失。</div>
       </div>
       <div class="settingRowControl">
-        <el-button :icon="IconCode" @click="confirmDeveloper">确认并继续</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch @click="confirmDeveloper">
+          <icon-code :size="16" aria-hidden="true" />
+          <span>确认并继续</span>
+        </actionButton>
       </div>
     </div>
 
@@ -18,7 +21,10 @@
           <div v-if="requestError" class="settingRowDesc errorText" role="alert">{{ requestError }}</div>
         </div>
         <div class="settingRowControl">
-          <el-button :icon="IconTerminal2" :loading="opening" :disabled="!isDesktop" @click="openDevTools">打开 DevTools</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch :loading="opening" :disabled="!isDesktop" @click="openDevTools">
+            <icon-terminal-2 v-if="!opening" :size="16" aria-hidden="true" />
+            <span>打开 DevTools</span>
+          </actionButton>
         </div>
       </div>
 
@@ -28,7 +34,10 @@
           <div class="settingRowDesc">当前{{ modeChosen ? "已选择" : "未选择" }}</div>
         </div>
         <div class="settingRowControl">
-          <el-button :icon="IconRefresh" :loading="resettingMode" :disabled="importingStorage || writingStorage" @click="resetMode">重置并重新选择模式</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch :loading="resettingMode" :disabled="importingStorage || writingStorage" @click="resetMode">
+            <icon-refresh v-if="!resettingMode" :size="16" aria-hidden="true" />
+            <span>重置并重新选择模式</span>
+          </actionButton>
         </div>
       </div>
 
@@ -37,7 +46,10 @@
           <div class="settingRowTitle">更新说明</div>
         </div>
         <div class="settingRowControl">
-          <el-button :icon="IconFileText" :loading="openingUpdateBox" @click="openUpdateBox">查看更新说明</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch :loading="openingUpdateBox" @click="openUpdateBox">
+            <icon-file-text v-if="!openingUpdateBox" :size="16" aria-hidden="true" />
+            <span>查看更新说明</span>
+          </actionButton>
         </div>
       </div>
 
@@ -46,7 +58,10 @@
           <div class="settingRowTitle">Agent 系统提示词</div>
         </div>
         <div class="settingRowControl">
-          <el-button :icon="IconEdit" @click="systemPromptVisible = true">编辑提示词</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch @click="systemPromptVisible = true">
+            <icon-edit :size="16" aria-hidden="true" />
+            <span>编辑提示词</span>
+          </actionButton>
         </div>
       </div>
 
@@ -65,7 +80,7 @@
             clearable
             :disabled="savingUpdateUrl"
             @keyup.enter="saveCustomUpdateUrl" />
-          <el-button :loading="savingUpdateUrl" @click="saveCustomUpdateUrl">保存</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch :loading="savingUpdateUrl" @click="saveCustomUpdateUrl">保存</actionButton>
         </div>
       </div>
 
@@ -83,9 +98,10 @@
               <el-option label="Agent（暂未开放）" value="agent" disabled />
             </el-select>
             <input ref="fileInput" class="fileInput" type="file" :accept="selectedInstaller.accept" @change="installFile" />
-            <el-button :icon="IconFileUpload" :loading="installing === 'file'" :disabled="!!installing" @click="fileInput?.click()">
-              选择本地{{ selectedInstaller.label }}文件
-            </el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :loading="installing === 'file'" :disabled="!!installing" @click="fileInput?.click()">
+              <icon-file-upload v-if="installing !== 'file'" :size="16" aria-hidden="true" />
+              <span>选择本地{{ selectedInstaller.label }}文件</span>
+            </actionButton>
           </div>
         </div>
 
@@ -115,7 +131,10 @@
               :aria-label="`${selectedInstaller.label}文件地址`"
               clearable
               @keyup.enter="installUrl" />
-            <el-button :icon="IconDownload" :loading="installing === 'url'" :disabled="!!installing || !pluginUrl.trim()" @click="installUrl">从 URL 安装</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :loading="installing === 'url'" :disabled="!!installing || !pluginUrl.trim()" @click="installUrl">
+              <icon-download v-if="installing !== 'url'" :size="16" aria-hidden="true" />
+              <span>从 URL 安装</span>
+            </actionButton>
           </div>
         </div>
       </template>
@@ -131,9 +150,18 @@
         </div>
         <div class="settingRowControl">
           <input ref="storageFileInput" type="file" accept=".json,application/json" hidden @change="importStorage" />
-          <el-button :icon="IconFileUpload" :loading="importingStorage" :disabled="storageBusy" @click="storageFileInput?.click()">导入</el-button>
-          <el-button :icon="IconDownload" :disabled="storageBusy" @click="exportStorage">导出</el-button>
-          <el-button :icon="IconRefresh" :disabled="storageBusy" @click="loadStorage">刷新列表</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch :loading="importingStorage" :disabled="storageBusy" @click="storageFileInput?.click()">
+            <icon-file-upload v-if="!importingStorage" :size="16" aria-hidden="true" />
+            <span>导入</span>
+          </actionButton>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="storageBusy" @click="exportStorage">
+            <icon-download :size="16" aria-hidden="true" />
+            <span>导出</span>
+          </actionButton>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="storageBusy" @click="loadStorage">
+            <icon-refresh :size="16" aria-hidden="true" />
+            <span>刷新列表</span>
+          </actionButton>
         </div>
       </div>
 
@@ -143,18 +171,24 @@
           <div v-if="editingKey !== entry.key" class="settingRowDesc storageValue" dir="ltr">{{ entry.value }}</div>
         </div>
         <div class="settingRowControl">
-          <el-button :icon="IconEdit" text :disabled="storageBusy" :aria-label="`修改 ${entry.key}`" @click="editStorage(entry)">修改</el-button>
+          <actionButton size="medium" compactTouch :disabled="storageBusy" :aria-label="`修改 ${entry.key}`" @click="editStorage(entry)">
+            <icon-edit :size="16" aria-hidden="true" />
+            <span>修改</span>
+          </actionButton>
           <el-popconfirm title="确定删除这条缓存？" confirmButtonText="删除" cancelButtonText="取消" @confirm="writeStorage(entry, null)">
             <template #reference>
-              <el-button :icon="IconTrash" type="danger" :disabled="storageBusy" :aria-label="`删除 ${entry.key}`">删除</el-button>
+              <actionButton variant="danger" size="medium" compactTouch :disabled="storageBusy" :aria-label="`删除 ${entry.key}`">
+                <icon-trash :size="16" aria-hidden="true" />
+                <span>删除</span>
+              </actionButton>
             </template>
           </el-popconfirm>
         </div>
         <div v-if="editingKey === entry.key" class="storageEditor">
           <el-input v-model="storageValue" type="textarea" dir="ltr" :rows="5" :disabled="storageBusy" :aria-label="`${entry.key} 的值`" />
           <div class="settingRowControl">
-            <el-button :disabled="storageBusy" @click="editingKey = null">取消</el-button>
-            <el-button :loading="writingStorage" :disabled="storageBusy" @click="writeStorage(entry, storageValue)">保存</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :disabled="storageBusy" @click="editingKey = null">取消</actionButton>
+            <actionButton variant="secondary" size="medium" compactTouch :loading="writingStorage" :disabled="storageBusy" @click="writeStorage(entry, storageValue)">保存</actionButton>
           </div>
         </div>
       </div>
@@ -180,6 +214,7 @@ import { installPluginFile } from "../../installPluginFile";
 import { ElMessage } from "element-plus";
 import axios from "axios";
 import { IconCode, IconTerminal2, IconFileUpload, IconFileText, IconDownload, IconRefresh, IconEdit, IconTrash } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 
 const developerStore = useDeveloperStore();
 const router = useRouter();
@@ -470,10 +505,6 @@ async function openDevTools() {
     flex-direction: column;
     gap: var(--uiSpace8);
     min-width: 0;
-  }
-
-  .el-button {
-    margin-left: 0;
   }
 }
 </style>
