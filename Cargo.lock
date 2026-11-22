@@ -714,6 +714,7 @@ dependencies = [
 name = "coda-core"
 version = "0.1.0"
 dependencies = [
+ "apple-native-keyring-store",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -723,6 +724,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "keyring",
+ "keyring-core",
  "libc",
  "memchr",
  "parking_lot",
