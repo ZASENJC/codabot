@@ -19,7 +19,10 @@
       </div>
       <div class="settingRowControl">
         <span v-if="status" class="settingTag">{{ status.enabled ? "已开启" : "已关闭" }}</span>
-        <el-button :icon="IconRefresh" :loading="loading" :disabled="saving" @click="refreshStatus">刷新</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="loading" :disabled="saving" @click="refreshStatus">
+          <icon-refresh v-if="!loading" :size="16" aria-hidden="true" />
+          <span>刷新</span>
+        </actionButton>
       </div>
     </div>
 
@@ -48,7 +51,7 @@
       </div>
       <div class="settingRowControl">
         <el-input-number id="mcpPort" v-model="portDraft" class="portInput" :min="1" :max="65535" :precision="0" controlsPosition="right" :disabled="saving" />
-        <el-button :loading="saving" :disabled="portDraft === undefined || portDraft === (status?.preferredPort ?? mcpSettings.port)" @click="savePort">保存</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="saving" :disabled="portDraft === undefined || portDraft === (status?.preferredPort ?? mcpSettings.port)" @click="savePort">保存</actionButton>
       </div>
     </div>
 
@@ -60,8 +63,14 @@
         <div class="settingRowDesc">HTTP 配置包含访问凭证，请仅提供给可信的客户端。</div>
       </div>
       <div class="settingRowControl">
-        <el-button :icon="IconCopy" :disabled="!mcpSettings.enabled || !status?.endpoint || saving" @click="copyConfig('http')">复制 HTTP 配置</el-button>
-        <el-button v-if="status?.stdio" :icon="IconTerminal2" :disabled="!mcpSettings.enabled || saving" @click="copyConfig('stdio')">复制 stdio 配置</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :disabled="!mcpSettings.enabled || !status?.endpoint || saving" @click="copyConfig('http')">
+          <icon-copy :size="16" aria-hidden="true" />
+          <span>复制 HTTP 配置</span>
+        </actionButton>
+        <actionButton v-if="status?.stdio" variant="secondary" size="medium" compactTouch :disabled="!mcpSettings.enabled || saving" @click="copyConfig('stdio')">
+          <icon-terminal-2 :size="16" aria-hidden="true" />
+          <span>复制 stdio 配置</span>
+        </actionButton>
       </div>
       <el-input :modelValue="status?.endpoint ?? ''" class="endpointInput" dir="ltr" readonly aria-label="MCP 服务地址" />
     </div>
@@ -71,9 +80,18 @@
         <div id="mcpSkillTitle" class="settingRowTitle">Coda Bot Skill</div>
       </div>
       <div class="settingRowControl">
-        <el-button :icon="IconFileText" :loading="skillAction === 'view'" :disabled="!!skillAction" @click="handleSkill('view')">查看 Skill</el-button>
-        <el-button :icon="IconCopy" :loading="skillAction === 'copy'" :disabled="!!skillAction" @click="handleSkill('copy')">复制</el-button>
-        <el-button :icon="IconDownload" :loading="skillAction === 'download'" :disabled="!!skillAction" @click="handleSkill('download')">导出 Skill</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="skillAction === 'view'" :disabled="!!skillAction" @click="handleSkill('view')">
+          <icon-file-text v-if="skillAction !== 'view'" :size="16" aria-hidden="true" />
+          <span>查看 Skill</span>
+        </actionButton>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="skillAction === 'copy'" :disabled="!!skillAction" @click="handleSkill('copy')">
+          <icon-copy v-if="skillAction !== 'copy'" :size="16" aria-hidden="true" />
+          <span>复制</span>
+        </actionButton>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="skillAction === 'download'" :disabled="!!skillAction" @click="handleSkill('download')">
+          <icon-download v-if="skillAction !== 'download'" :size="16" aria-hidden="true" />
+          <span>导出 Skill</span>
+        </actionButton>
       </div>
     </div>
 
@@ -104,6 +122,7 @@ import { saveSettings, settings } from "@/stores/settings";
 import { setMcpEnabled } from "@/lib/mcpControl";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
+import actionButton from "@/components/ui/actionButton.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
 type McpConnection = {
@@ -288,10 +307,6 @@ onMounted(refreshStatus);
   .endpointInput {
     flex-basis: 100%;
     min-width: 0;
-  }
-
-  .el-button {
-    margin-left: 0;
   }
 }
 

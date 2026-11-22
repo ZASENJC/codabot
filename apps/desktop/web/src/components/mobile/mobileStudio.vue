@@ -8,7 +8,7 @@
       <button class="mobileIconButton" type="button" aria-label="新建创作会话" :disabled="!sessions || sessionLocked" :aria-busy="sessionSaving" @click="createSession"><icon-plus :size="26" /></button>
     </header>
     <div ref="timeline" class="studioScroll" :aria-busy="loading" @scroll.passive="onTimelineScroll">
-      <p v-if="error || storageError || sessionError || modelError || localStateError" class="mobileError" role="alert">{{ error || storageError || sessionError || modelError || localStateError }}<el-button text :disabled="loading || sending || !!querying || sessionSaving" @click="reloadAll">重新查询</el-button></p>
+      <p v-if="error || storageError || sessionError || modelError || localStateError" class="mobileError" role="alert">{{ error || storageError || sessionError || modelError || localStateError }}<actionButton size="medium" compactTouch :disabled="loading || sending || !!querying || sessionSaving" @click="reloadAll">重新查询</actionButton></p>
       <!-- 打开或切换会话时一次铺好，不逐条播放到达动画；之后新提交的任务才有到达动画。 -->
       <transition-group tag="ol" :name="arrive ? 'studioArrive' : 'studioStill'" class="studioTimeline" aria-live="polite">
         <li v-for="item in visibleItems" :key="item.requestId" class="studioEntry" :data-state="item.state">
@@ -16,12 +16,12 @@
           <div class="studioResult">
             <p v-if="!item.assets.length" class="studioStatus" :role="item.state === 'failed' || item.state === 'unknown' ? 'alert' : 'status'">{{ item.message || stateText[item.state] }}</p>
             <div v-if="item.state === 'unknown'" class="studioActions" role="group" aria-label="处理原任务">
-              <el-button :loading="querying === item.requestId" :disabled="loading || sending || !!querying" :aria-busy="querying === item.requestId" @click="queryTask(item)">查询原任务</el-button>
-              <el-button v-if="item.music" :disabled="loading || sending || !!querying" @click="queryTask(item, true)">恢复原任务</el-button>
+              <actionButton variant="secondary" size="medium" :loading="querying === item.requestId" :disabled="loading || sending || !!querying" @click="queryTask(item)">查询原任务</actionButton>
+              <actionButton v-if="item.music" variant="secondary" size="medium" :disabled="loading || sending || !!querying" @click="queryTask(item, true)">恢复原任务</actionButton>
             </div>
             <figure v-for="asset in item.assets" :key="asset.path" class="studioAsset">
               <workspaceMedia :path="asset.path" :directory="directory" />
-              <el-button text size="small" :loading="saving === asset.path" @click="save(asset)">保存到手机</el-button>
+              <actionButton compactTouch :loading="saving === asset.path" @click="save(asset)">保存到手机</actionButton>
             </figure>
           </div>
         </li>
@@ -41,9 +41,9 @@
       </div>
       <div class="inputBar">
         <textarea ref="input" v-model="prompt" class="promptInput" rows="1" maxlength="8000" :placeholder="placeholders[mode]" aria-label="描述" :disabled="sending || leaving || sessionSaving || !draftReady" @input="onPromptInput" />
-        <el-button class="sendButton" type="primary" circle nativeType="submit" :loading="sending" :disabled="!ready || loading || !!querying || !!storageError || !prompt.trim() || !modelId" :aria-busy="sending" aria-label="开始生成" title="开始生成">
-          <icon-arrow-up v-if="!sending" :size="18" />
-        </el-button>
+        <actionButton class="sendButton" variant="primary" size="medium" iconOnly nativeType="submit" :loading="sending" :disabled="!ready || loading || !!querying || !!storageError || !prompt.trim() || !modelId" aria-label="开始生成" title="开始生成">
+          <icon-arrow-up :size="18" aria-hidden="true" />
+        </actionButton>
       </div>
     </form>
 
@@ -63,7 +63,7 @@
         <p>卸载应用或清除应用存储数据会删除本地创作内容，重要作品请点击「保存到手机」导出备份。连接电脑创作时，生成记录与素材保存在所连接电脑的工作区，未发送草稿保存在手机本机。</p>
       </div>
       <template #footer>
-        <el-button type="primary" :loading="confirmingNotice" :aria-busy="confirmingNotice" @click="confirmNotice">我知道了</el-button>
+        <actionButton variant="primary" size="medium" :loading="confirmingNotice" @click="confirmNotice">我知道了</actionButton>
       </template>
     </el-dialog>
 
@@ -83,7 +83,7 @@
         </li>
       </ul>
       <template #footer>
-        <el-button type="primary" :disabled="sessionLocked" :loading="sessionSaving" :aria-busy="sessionSaving" @click="createSession">新建会话</el-button>
+        <actionButton variant="primary" size="medium" :disabled="sessionLocked" :loading="sessionSaving" @click="createSession">新建会话</actionButton>
       </template>
     </el-dialog>
   </section>
@@ -97,6 +97,7 @@ import { IconArrowUp, IconCheck, IconChevronDown, IconChevronLeft, IconMovie, Ic
 import { musicInputSchema } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import workspaceMedia from "@/components/workspaceMedia.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { TextSnapshot } from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
@@ -1264,7 +1265,7 @@ watch(() => [directory, backend.value], () => {
       flex-wrap: wrap;
       gap: var(--uiSpace8);
 
-      :deep(.el-button) { min-height: 44px; margin: 0; }
+      .actionButton { min-height: 44px; }
     }
 
     .studioAsset {
@@ -1373,7 +1374,7 @@ watch(() => [directory, backend.value], () => {
       &::placeholder { color: var(--uiTextTertiary); }
     }
 
-    .sendButton { flex-shrink: 0; width: 44px; height: 44px; }
+    .sendButton.actionButton { flex-shrink: 0; width: 44px; height: 44px; }
   }
 }
 </style>

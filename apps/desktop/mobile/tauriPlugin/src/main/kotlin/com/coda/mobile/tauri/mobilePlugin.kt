@@ -68,6 +68,58 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
     private val exportPathRegex = Regex("^/api/mobile/exports/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     private val invalidNameRegex = Regex("[\\\\/\\x00-\\x1f\\x7f]")
     private var notificationPermissionRequested = false
+
+    @Volatile private var activePlugin: mobilePlugin? = null
+    @Volatile private var bunStateObserver: ((phase: String, origin: Uri?) -> Unit)? = null
+    @Volatile private var fileChooserActive = false
+
+    fun setBunStateObserver(observer: ((phase: String, origin: Uri?) -> Unit)?) {
+      bunStateObserver = observer
+    }
+
+    fun setFileChooserActive(active: Boolean) {
+      fileChooserActive = active
+    }
+
+    fun hasPendingSave(): Boolean {
+      return activePlugin?.pendingSave != null
+    }
+
+    fun currentLocalOrigin(): Uri? {
+      val origin = activePlugin?.localOrigin
+      if (origin != null) return origin
+      val raw = mobileService.snapshot().origin ?: return null
+      return runCatching { Uri.parse(raw) }.getOrNull()
+    }
+
+    fun isLocalOrigin(uri: Uri?): Boolean {
+      val origin = currentLocalOrigin()
+      return origin != null &&
+        uri != null &&
+        uri.scheme == "http" &&
+        uri.host == "127.0.0.1" &&
+        uri.userInfo == null &&
+        uri.port == origin.port
+    }
+
+    fun performHaptic(kind: String) {
+      activePlugin?.performHapticInternal(kind)
+    }
+
+    @Suppress("DEPRECATION")
+    fun onWindowFocusGained(activity: Activity) {
+      mobileService.ensureService(activity)
+      val dark = activePlugin?.darkSystemBars ?: false
+      if (Build.VERSION.SDK_INT >= 30) {
+        activity.window?.setDecorFitsSystemWindows(false)
+        val controller = activity.window?.decorView?.windowInsetsController ?: return
+        controller.show(WindowInsets.Type.systemBars())
+        val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        controller.setSystemBarsAppearance(if (dark) 0 else light, light)
+      } else {
+        activity.window?.decorView?.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+      }
+    }
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -81,6 +133,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   private val bunListener = object : mobileService.listener {
     override fun onBunReady(origin: Uri) {
       localOrigin = origin
+      bunStateObserver?.invoke("ready", origin)
       // 只向事件通道发出端口与阶段，不将一次性启动 token 暴露给任意事件监听器。
       val payload = JSObject().put("phase", "ready").put("port", origin.port)
       trigger("bunState", payload)
@@ -88,6 +141,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun onBunError(message: String, error: Exception?) {
       localOrigin = null
+      bunStateObserver?.invoke("error", null)
       val payload = JSObject().put("phase", "error").put("error", message)
       trigger("bunState", payload)
     }
@@ -105,6 +159,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun load(webView: WebView) {
+    activePlugin = this
     this.webView = webView
     mainHandler.post {
       applyEdgeToEdge()
@@ -113,7 +168,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
       webView.addJavascriptInterface(object {
         @JavascriptInterface
         fun haptic(kind: String) {
-          mainHandler.post { performHaptic(kind) }
+          mainHandler.post { performHapticInternal(kind) }
         }
       }, "codaNative")
     }
@@ -131,6 +186,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    if (activePlugin === this) activePlugin = null
     val activeSave = pendingSave
     pendingSave = null
     if (activeSave != null) {
@@ -171,7 +227,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
       return
     }
     mainHandler.post {
-      performHaptic(kind)
+      performHapticInternal(kind)
       invoke.resolve()
     }
   }
@@ -192,11 +248,12 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("应用正在退出")
         return@post
       }
-      if (!isLocalPage() && !mobileService.isInErrorState()) {
+      if (!isLocalPage() && !isBuiltInErrorPage() && !mobileService.isInErrorState()) {
         invoke.reject("仅允许在本机页面或错误状态下重启")
         return@post
       }
       localOrigin = null
+      bunStateObserver?.invoke("restarting", null)
       trigger("bunState", JSObject().put("phase", "restarting"))
       val settled = AtomicBoolean(false)
       mobileService.restartBun(
@@ -259,7 +316,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("无效的导出请求")
         return@post
       }
-      if (pendingSave != null) {
+      if (pendingSave != null || fileChooserActive) {
         val cleanupOnly = pendingExport(requestId, rawUrl, token, invoke)
         finishSave(cleanupOnly, null, "请先完成当前文件选择", resolveInvoke = true)
         return@post
@@ -400,7 +457,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
     activity.window?.decorView?.windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
   }
 
-  private fun performHaptic(kind: String) {
+  private fun performHapticInternal(kind: String) {
     val view = webView ?: return
     val constant = when (kind) {
       "tap" -> HapticFeedbackConstants.KEYBOARD_TAP
@@ -435,5 +492,11 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
     val raw = webView?.url ?: return false
     val uri = Uri.parse(raw)
     return uri.host == "tauri.localhost" && (uri.scheme == "http" || uri.scheme == "https" || uri.scheme == "tauri")
+  }
+
+  private fun isBuiltInErrorPage(): Boolean {
+    if (!isBuiltInLoadingPage()) return false
+    val raw = webView?.url ?: return false
+    return !Uri.parse(raw).getQueryParameter("error").isNullOrEmpty()
   }
 }
