@@ -6,9 +6,9 @@
     </template>
     <form v-if="draft" id="botTimerForm" class="timerForm" @submit.prevent="save">
       <label class="fieldLabel" for="botTimerTitle">名称</label>
-      <el-input id="botTimerTitle" v-model="draft.title" maxlength="40" placeholder="比如：每日新闻简报" :disabled="saving" />
+      <textInput id="botTimerTitle" v-model="draft.title" maxlength="40" placeholder="比如：每日新闻简报" :disabled="saving" />
       <label class="fieldLabel" for="botTimerPrompt">到点后让 {{ bot.name }} 做什么</label>
-      <el-input id="botTimerPrompt" v-model="draft.prompt" type="textarea" :rows="4" maxlength="4000" showWordLimit :disabled="saving" />
+      <textInput id="botTimerPrompt" v-model="draft.prompt" type="textarea" :rows="4" maxlength="4000" showWordLimit :disabled="saving" />
       <span class="fieldLabel">时间</span>
       <segmentedRadio v-model="draft.kind" :options="scheduleKindOptions" :disabled="saving" aria-label="时间安排" />
       <el-time-picker v-if="draft.kind === 'daily'" v-model="draft.time" format="HH:mm" valueFormat="HH:mm" :clearable="false" aria-label="每天的时间" :disabled="saving" />
@@ -183,7 +183,7 @@ async function remove(timer: BotTimer) {
   align-items: flex-start;
   gap: var(--uiSpace8);
 
-  > .el-input, > .el-textarea { width: 100%; }
+  > .textInput { width: 100%; }
 
   .fieldLabel {
     margin-top: var(--uiSpace4);

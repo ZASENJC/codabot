@@ -43,7 +43,7 @@
         </button>
       </div>
       <div class="marketSearch" role="search">
-        <el-input v-model="searchQuery" placeholder="搜索插件" aria-label="搜索插件" clearable @clear="applySearchNow" />
+        <textInput v-model="searchQuery" placeholder="搜索插件" aria-label="搜索插件" clearable @clear="applySearchNow" />
       </div>
     </div>
 

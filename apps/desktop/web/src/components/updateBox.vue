@@ -12,7 +12,7 @@
     @close="emit('close')">
     <template #header="{ titleId, titleClass, close }">
       <span class="dialogBadge" data-tone="brand"><icon-sparkles /></span>
-      <span :id="titleId" :class="titleClass" class="updateTitle">Coda Bot <span class="versionNumber">v{{ version }}</span> <el-tag type="info" size="small" round>{{ stageLabel }}</el-tag></span>
+      <span :id="titleId" :class="titleClass" class="updateTitle">Coda Bot <span class="versionNumber">v{{ version }}</span> <statusTag tone="info" size="small" round>{{ stageLabel }}</statusTag></span>
       <span class="dialogSubtitle buildInfo"><span class="buildLabel">构建代码</span><code>{{ buildCode }}</code></span>
       <button class="closeButton" type="button" aria-label="关闭更新说明" @click="close">
         <icon-x :size="16" aria-hidden="true" />
@@ -52,6 +52,7 @@
 import { computed, defineAsyncComponent } from "vue";
 import { IconArrowRight, IconSparkles, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import statusTag from "@/components/ui/statusTag.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import updateNotes from "./updateBox.md?raw";
 

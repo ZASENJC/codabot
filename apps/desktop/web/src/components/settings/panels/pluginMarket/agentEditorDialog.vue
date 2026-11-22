@@ -31,7 +31,7 @@
       </nav>
       <div class="fileContent">
         <messageMarkdown v-if="!selectedPath" :content="readme" />
-        <el-input v-else-if="selectedFile" v-model="selectedFile.content" class="sourceInput" type="textarea" :rows="16" resize="none" :readonly="!canManage" :disabled="saving" :spellcheck="false" :aria-label="selectedPath" />
+        <textInput v-else-if="selectedFile" v-model="selectedFile.content" class="sourceInput" type="textarea" :rows="16" resize="none" :readonly="!canManage" :disabled="saving" :spellcheck="false" :aria-label="selectedPath" />
       </div>
     </div>
     <template #footer>

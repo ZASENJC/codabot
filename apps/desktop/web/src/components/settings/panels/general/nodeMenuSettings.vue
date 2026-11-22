@@ -74,9 +74,10 @@
                     <div class="editorHeader">{{ editing.item.children ? '编辑菜单' : '编辑节点' }}</div>
                     <label class="editorField">
                       <span>{{ editing.item.children ? '菜单名称' : '节点别名（留空恢复原名）' }}</span>
-                      <el-input
+                      <textInput
                         ref="nameInputs"
                         v-model="itemName"
+                        class="editorInput"
                         maxlength="40"
                         :placeholder="originalName"
                         :aria-label="editing.item.children ? '分组名称' : '节点别名'"
@@ -123,7 +124,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
-import { ElMessage, type InputInstance } from "element-plus";
+import { ElMessage } from "element-plus";
 import { IconBox, IconFolder, IconFolderOpen, IconFolderMinus, IconRestore, IconChevronRight, IconEdit, IconEye, IconEyeOff, IconPlus, IconDragDrop, IconFileText, IconPhoto, IconVideo, IconMusic, IconMusicBolt, IconCube3dSphere, IconPhotoAi, IconCameraAi } from "@tabler/icons-vue";
 import { normalizeNodeMenu, resolveNodeMenu, serializeNodeMenu, type NodeMenuItem } from "@coda/contracts/nodeMenu";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
@@ -149,7 +150,8 @@ const disabledTypes = computed(() => new Set(installedNodes.value.filter(node =>
 const menuItems = ref<NodeMenuItem[]>([]);
 const selectedId = ref("");
 const editingId = ref("");
-const nameInputs = ref<InputInstance[]>([]);
+type TextInputHandle = { focus: () => void; select: () => void };
+const nameInputs = ref<TextInputHandle[]>([]);
 const openGroups = ref<string[]>([]);
 const draggedId = ref("");
 const dropTarget = ref<DropTarget>();
@@ -693,7 +695,7 @@ onBeforeUnmount(() => {
       line-height: var(--uiLineLabel);
     }
 
-    .el-input {
+    .editorInput {
       width: 100%;
     }
   }

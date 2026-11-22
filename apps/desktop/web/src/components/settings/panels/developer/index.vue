@@ -71,7 +71,7 @@
           <div v-if="updateUrlError" class="settingRowDesc errorText" role="alert">{{ updateUrlError }}</div>
         </div>
         <div class="settingRowControl">
-          <el-input
+          <textInput
             v-model="customUpdateUrl"
             class="urlInput"
             dir="ltr"
@@ -122,7 +122,7 @@
             <div v-else-if="installedName" class="settingRowDesc successText" role="status">{{ installedName }} 已安装</div>
           </div>
           <div class="settingRowControl">
-            <el-input
+            <textInput
               v-model="pluginUrl"
               class="urlInput"
               dir="ltr"
@@ -185,7 +185,7 @@
           </el-popconfirm>
         </div>
         <div v-if="editingKey === entry.key" class="storageEditor">
-          <el-input v-model="storageValue" type="textarea" dir="ltr" :rows="5" :disabled="storageBusy" :aria-label="`${entry.key} 的值`" />
+          <textInput v-model="storageValue" type="textarea" dir="ltr" :rows="5" :disabled="storageBusy" :aria-label="`${entry.key} 的值`" />
           <div class="settingRowControl">
             <actionButton variant="secondary" size="medium" compactTouch :disabled="storageBusy" @click="editingKey = null">取消</actionButton>
             <actionButton variant="secondary" size="medium" compactTouch :loading="writingStorage" :disabled="storageBusy" @click="writeStorage(entry, storageValue)">保存</actionButton>

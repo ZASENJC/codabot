@@ -19,9 +19,9 @@ use migration::{
 };
 use oidcAuthority::{
     CallbackResult, ExpectedIdentity, JwksCache, LoopbackCallbackHandle, buildAuthorizeUrl,
-    connectOrigin, defaultBodyLimit, exchangeAuthorizationCode, liveCheckWorkbenchToken,
-    readResponseBytesLimited, refreshAccessToken, revokeTokenQuietly, startLoopbackCallback,
-    verifyGatewayAccessToken, verifyIdToken, verifyWorkbenchAccessToken,
+    defaultBodyLimit, exchangeAuthorizationCode, liveCheckWorkbenchToken, readResponseBytesLimited,
+    refreshAccessToken, revokeTokenQuietly, startLoopbackCallback, verifyGatewayAccessToken,
+    verifyIdToken, verifyWorkbenchAccessToken,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, ORIGIN};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub use migration::deriveVaultProfile;
+pub(crate) use oidcAuthority::connectOrigin;
 pub use oidcAuthority::validateRootOrigin;
 pub use relayAgent::{RelayAgent, RelayAgentStatus, RelayConfigUpdate, RelayStartConfig};
 

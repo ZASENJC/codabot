@@ -1,6 +1,7 @@
 //! Trusted, single-operation OpenAI-compatible streaming transport. No tool dispatch.
 #![allow(non_snake_case, non_upper_case_globals)]
 mod frames;
+mod redact;
 use crate::{
     credentials::{CredentialHandle, Vault, VaultError, bearer},
     origin,
@@ -10,39 +11,70 @@ pub use frames::{
     Choice, Delta, Finish, FunctionDelta, ModelChunk, PromptDetails, StreamingModelResponse,
     ToolDelta, Usage,
 };
+pub use redact::{
+    SanitizedUpstreamError, SecretRedactingFilter, extractJsonTopLevelModel, maxUpstreamErrorBytes,
+    redactAndParseUpstreamError, redactSensitiveText,
+};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
-use serde::Serialize;
-use std::{collections::HashSet, fmt, io, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt, io,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 pub use tokio_util::sync::CancellationToken as Cancellation;
 use url::Url;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub const maxModelBodyBytes: usize = 32 * 1024 * 1024;
+const maxActiveCancellations: usize = 256;
+const maxRefsPerCancellation: usize = 16;
+const maxIdLen: usize = 128;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelError {
     Invalid,
     Denied,
+    Conflict,
+    TooLarge,
+    Busy,
     Cancelled,
     Protocol,
     Http(u16),
+    Upstream {
+        status: u16,
+        code: Option<String>,
+        message: Option<String>,
+        noCharge: bool,
+    },
     Vault(VaultError),
 }
 impl ModelError {
-    pub fn status(self) -> u16 {
+    pub fn status(&self) -> u16 {
         match self {
             Self::Invalid => 400,
             Self::Denied => 403,
+            Self::Conflict => 409,
+            Self::TooLarge => 413,
+            Self::Busy => 429,
             Self::Cancelled => 499,
             Self::Protocol => 502,
-            Self::Http(code) => code,
+            Self::Http(code) => *code,
+            Self::Upstream { status, .. } => *status,
             Self::Vault(e) => e.status(),
         }
     }
-    pub fn code(self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
-            Self::Invalid => "INVALID_INPUT",
+            Self::Invalid => "MODEL_INVALID",
             Self::Denied => "MODEL_DENIED",
+            Self::Conflict => "MODEL_CONFLICT",
+            Self::TooLarge => "MODEL_BODY_TOO_LARGE",
+            Self::Busy => "MODEL_BUSY",
             Self::Cancelled => "CANCELLED",
             Self::Protocol => "MODEL_PROTOCOL",
             Self::Http(_) => "MODEL_HTTP",
+            Self::Upstream { .. } => "MODEL_UPSTREAM",
             Self::Vault(e) => e.code(),
         }
     }
@@ -59,6 +91,291 @@ impl From<VaultError> for ModelError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelProtocol {
+    #[serde(
+        rename = "openAiCompletions",
+        alias = "openaiCompletions",
+        alias = "openai-completions",
+        alias = "chatCompletions",
+        alias = "chat/completions"
+    )]
+    OpenAiCompletions,
+    #[serde(
+        rename = "openAiResponses",
+        alias = "openaiResponses",
+        alias = "openai-responses",
+        alias = "responses"
+    )]
+    OpenAiResponses,
+    #[serde(
+        rename = "anthropicMessages",
+        alias = "anthropic-messages",
+        alias = "messages"
+    )]
+    AnthropicMessages,
+    #[serde(
+        rename = "openAiFilesUpload",
+        alias = "openaiFilesUpload",
+        alias = "openai-files-upload",
+        alias = "filesUpload"
+    )]
+    OpenAiFilesUpload,
+    #[serde(
+        rename = "openAiFilesDelete",
+        alias = "openaiFilesDelete",
+        alias = "openai-files-delete",
+        alias = "filesDelete"
+    )]
+    OpenAiFilesDelete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelRouteFamily {
+    #[serde(alias = "openai")]
+    OpenAi,
+    Anthropic,
+}
+
+fn isSafeAsciiId(value: &str) -> bool {
+    (1..=maxIdLen).contains(&value.len())
+        && value != "."
+        && value != ".."
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+impl ModelProtocol {
+    /// Strict segment-by-segment whitelist resolution. Rejects empty segments, `.`, `..`,
+    /// backslashes, any `%` encoding, control characters, and any path/method outside the whitelist.
+    pub fn resolve(
+        family: ModelRouteFamily,
+        method: &str,
+        tail: &str,
+    ) -> Result<(ModelProtocol, Option<String>), ModelError> {
+        if tail.is_empty()
+            || tail.len() > 256
+            || tail.starts_with('/')
+            || tail.ends_with('/')
+            || tail.bytes().any(|b| {
+                b < 0x20
+                    || b == 0x7f
+                    || b == b'\\'
+                    || b == b'%'
+                    || b == b'?'
+                    || b == b'#'
+                    || b == b'@'
+                    || b.is_ascii_whitespace()
+            })
+        {
+            return Err(ModelError::Denied);
+        }
+
+        let segments: Vec<&str> = tail.split('/').collect();
+        if segments.is_empty() || segments.len() > 4 {
+            return Err(ModelError::Denied);
+        }
+        for &seg in &segments {
+            if seg.is_empty() || seg == "." || seg == ".." {
+                return Err(ModelError::Denied);
+            }
+        }
+
+        match (family, method, segments.as_slice()) {
+            (ModelRouteFamily::OpenAi, "POST", ["chat", "completions"]) => {
+                Ok((ModelProtocol::OpenAiCompletions, None))
+            }
+            (ModelRouteFamily::OpenAi, "POST", ["responses"]) => {
+                Ok((ModelProtocol::OpenAiResponses, None))
+            }
+            (ModelRouteFamily::OpenAi, "POST", ["files"]) => {
+                Ok((ModelProtocol::OpenAiFilesUpload, None))
+            }
+            (ModelRouteFamily::OpenAi, "DELETE", ["files", fileId]) => {
+                if !isSafeAsciiId(fileId) {
+                    return Err(ModelError::Invalid);
+                }
+                Ok((ModelProtocol::OpenAiFilesDelete, Some((*fileId).to_owned())))
+            }
+            (ModelRouteFamily::Anthropic, "POST", ["messages"])
+            | (ModelRouteFamily::Anthropic, "POST", ["v1", "messages"]) => {
+                Ok((ModelProtocol::AnthropicMessages, None))
+            }
+            _ => Err(ModelError::Denied),
+        }
+    }
+
+    pub fn family(self) -> ModelRouteFamily {
+        match self {
+            Self::AnthropicMessages => ModelRouteFamily::Anthropic,
+            Self::OpenAiCompletions
+            | Self::OpenAiResponses
+            | Self::OpenAiFilesUpload
+            | Self::OpenAiFilesDelete => ModelRouteFamily::OpenAi,
+        }
+    }
+
+    pub fn requiresJsonModel(self) -> bool {
+        matches!(
+            self,
+            Self::OpenAiCompletions | Self::OpenAiResponses | Self::AnthropicMessages
+        )
+    }
+
+    pub fn upstreamPath(self, fileId: Option<&str>) -> Result<String, ModelError> {
+        match self {
+            Self::OpenAiCompletions => Ok("chat/completions".to_owned()),
+            Self::OpenAiResponses => Ok("responses".to_owned()),
+            Self::AnthropicMessages => Ok("messages".to_owned()),
+            Self::OpenAiFilesUpload => Ok("files".to_owned()),
+            Self::OpenAiFilesDelete => {
+                let id = fileId.ok_or(ModelError::Invalid)?;
+                if !isSafeAsciiId(id) {
+                    return Err(ModelError::Invalid);
+                }
+                Ok(format!("files/{id}"))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelCallTarget<'a> {
+    Online {
+        tenant: &'a str,
+        epoch: &'a str,
+    },
+    Custom {
+        providerId: &'a str,
+        deviceAccess: DeviceAccess,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModelCallPlan<'a> {
+    pub target: ModelCallTarget<'a>,
+    pub protocol: ModelProtocol,
+    pub expectedModelId: Option<&'a str>,
+    pub bodyLen: usize,
+    pub bodyModelId: Option<&'a str>,
+}
+
+struct CancellationEntry {
+    token: Cancellation,
+    refCount: usize,
+    cancelled: bool,
+}
+
+pub struct ModelCancellationRegistry {
+    entries: Arc<Mutex<HashMap<String, CancellationEntry>>>,
+}
+
+impl Default for ModelCancellationRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ModelCancellationRegistry {
+    pub fn new() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn global() -> &'static Self {
+        static instance: OnceLock<ModelCancellationRegistry> = OnceLock::new();
+        instance.get_or_init(Self::new)
+    }
+
+    pub fn register(&self, requestId: &str) -> Result<CancellationGuard, ModelError> {
+        if !isSafeAsciiId(requestId) {
+            return Err(ModelError::Invalid);
+        }
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let token = if let Some(entry) = guard.get_mut(requestId) {
+            if entry.cancelled || entry.token.is_cancelled() {
+                return Err(ModelError::Cancelled);
+            }
+            if entry.refCount >= maxRefsPerCancellation {
+                return Err(ModelError::Busy);
+            }
+            entry.refCount += 1;
+            entry.token.clone()
+        } else {
+            if guard.len() >= maxActiveCancellations {
+                return Err(ModelError::Busy);
+            }
+            let token = Cancellation::new();
+            guard.insert(
+                requestId.to_owned(),
+                CancellationEntry {
+                    token: token.clone(),
+                    refCount: 1,
+                    cancelled: false,
+                },
+            );
+            token
+        };
+        Ok(CancellationGuard {
+            entries: Some(Arc::clone(&self.entries)),
+            requestId: Some(requestId.to_owned()),
+            token,
+        })
+    }
+
+    pub fn cancel(&self, requestId: &str) -> bool {
+        if !isSafeAsciiId(requestId) {
+            return false;
+        }
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get_mut(requestId) {
+            entry.cancelled = true;
+            entry.token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub struct CancellationGuard {
+    entries: Option<Arc<Mutex<HashMap<String, CancellationEntry>>>>,
+    requestId: Option<String>,
+    token: Cancellation,
+}
+
+impl CancellationGuard {
+    pub fn anonymous() -> Self {
+        Self {
+            entries: None,
+            requestId: None,
+            token: Cancellation::new(),
+        }
+    }
+
+    pub fn token(&self) -> Cancellation {
+        self.token.clone()
+    }
+}
+
+impl Drop for CancellationGuard {
+    fn drop(&mut self) {
+        if let (Some(entries), Some(id)) = (&self.entries, self.requestId.take()) {
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get_mut(&id) {
+                entry.refCount = entry.refCount.saturating_sub(1);
+                if entry.refCount == 0 {
+                    guard.remove(&id);
+                }
+            }
+        }
+    }
+}
+
 /// Construct only from a verified login and this generation's gateway settings.
 pub struct OnlineIdentity<'a> {
     pub profile: &'a str,
@@ -67,7 +384,7 @@ pub struct OnlineIdentity<'a> {
     pub subject: &'a str,
     pub session: &'a str,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceAccess {
     LocalOwner,
     Remote,
@@ -397,6 +714,56 @@ impl ModelGateway {
         request: &ModelRequest,
     ) -> Result<(), ModelError> {
         prepare(context, model, request).map(|_| ())
+    }
+
+    /// Unified local-only preflight for HTTP/SSE model calls (online gateway and offline custom
+    /// providers). Zero network I/O and zero OS keychain reads.
+    pub fn preflightCall(plan: &ModelCallPlan<'_>) -> Result<(), ModelError> {
+        match plan.target {
+            ModelCallTarget::Online { tenant, epoch } => {
+                if !matches!(tenant, "coda" | "siteA" | "siteB") || epoch.trim().is_empty() {
+                    return Err(ModelError::Denied);
+                }
+            }
+            ModelCallTarget::Custom {
+                providerId,
+                deviceAccess,
+            } => {
+                if deviceAccess != DeviceAccess::LocalOwner {
+                    return Err(ModelError::Denied);
+                }
+                let trimmed = providerId.trim();
+                if trimmed.is_empty()
+                    || trimmed != providerId
+                    || trimmed.len() > maxIdLen
+                    || !isSafeAsciiId(trimmed)
+                {
+                    return Err(ModelError::Invalid);
+                }
+            }
+        }
+
+        if plan.bodyLen > maxModelBodyBytes {
+            return Err(ModelError::TooLarge);
+        }
+
+        if plan.protocol.requiresJsonModel() {
+            let bodyModel = plan.bodyModelId.ok_or(ModelError::Invalid)?;
+            if bodyModel.is_empty()
+                || bodyModel.trim() != bodyModel
+                || bodyModel.len() > 256
+                || bodyModel.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
+                return Err(ModelError::Invalid);
+            }
+            if let Some(expected) = plan.expectedModelId
+                && (expected.is_empty() || expected != bodyModel)
+            {
+                return Err(ModelError::Invalid);
+            }
+        }
+
+        Ok(())
     }
 
     pub async fn send(

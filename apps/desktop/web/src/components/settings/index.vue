@@ -14,9 +14,9 @@
           :aria-label="tab.id === 'about' && hasDesktopUpdate ? `${tab.label}，有新版本可用` : tab.label"
           :aria-pressed="activeTab.id === tab.id"
           @click="openTab(tab)">
-          <el-badge class="tabIcon" isDot :hidden="tab.id !== 'about' || !hasDesktopUpdate">
+          <dotBadge class="tabIcon" :hidden="tab.id !== 'about' || !hasDesktopUpdate">
             <component :is="tab.icon" :size="18" aria-hidden="true" />
-          </el-badge>
+          </dotBadge>
           <span>{{ tab.label }}</span>
         </button>
       </nav>
@@ -61,6 +61,7 @@ import type { Component } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { hostCapabilities } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
+import dotBadge from "@/components/ui/dotBadge.vue";
 import {
   IconAdjustments,
   IconChevronDown,
@@ -353,7 +354,7 @@ onBeforeUnmount(() => {
       cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      > span {
+      > span:not(.tabIcon) {
         max-width: 100%;
         overflow: hidden;
         white-space: nowrap;
@@ -508,25 +509,6 @@ onBeforeUnmount(() => {
   .el-dialog__body {
     margin-inline: calc(var(--uiSpace8) * -1);
     padding-inline: var(--uiSpace8);
-  }
-
-  // 折叠面板（如 FFmpeg 高级设置）不铺底板，标题行按设置行排。
-  .el-collapse {
-    --el-collapse-border-color: transparent;
-    --el-collapse-header-bg-color: transparent;
-    --el-collapse-content-bg-color: transparent;
-    --el-collapse-header-height: 48px;
-    --el-collapse-header-font-size: var(--uiFontBodySm);
-    --el-collapse-header-text-color: var(--uiTextPrimary);
-    border-block: 0;
-
-    .el-collapse-item__header {
-      border-top: 1px solid var(--uiBorderSubtle);
-      font-weight: 500;
-    }
-
-    .el-collapse-item__wrap { border-bottom: 0; }
-    .el-collapse-item__content { padding-bottom: 0; }
   }
 }
 

@@ -768,7 +768,7 @@ onBeforeUnmount(() => {
   }
 }
 
-.el-form-item .modelPopover {
+.formField .modelPopover {
   width: 100%;
 
   .modelSelectInput .el-select__wrapper {

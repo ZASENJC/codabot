@@ -109,6 +109,7 @@ export type ResolvedCustomTextModel = {
   v1BaseUrl: string;
   apiKey: string;
   scopeKey: string;
+  viaVaultProxy?: boolean;
   headers?: Record<string, string>;
   model: {
     providerLabel: string;
@@ -721,6 +722,7 @@ function toCustomTextModelEntry(provider: RuntimeProvider, model: OfflineProvide
     v1BaseUrl: targetV1BaseUrl,
     apiKey: targetApiKey,
     scopeKey,
+    viaVaultProxy: provider.vaultBacked,
     model: {
       providerLabel: provider.name,
       customProviderId: provider.id,

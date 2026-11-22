@@ -243,7 +243,7 @@
             <div class="settingRowDesc">转发到互联端口 {{ form.port }}，保存后生成配对码。</div>
           </div>
           <div class="settingRowControl">
-            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
+            <textInput v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
             <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="busy || !status || form.publicUrl.trim() === status.publicUrl" @click="saveConfig()">保存地址</actionButton>
           </div>
         </div>
@@ -375,7 +375,7 @@
             <div class="settingRowDesc">需转发到下方互联端口并保留请求路径。</div>
           </div>
           <div class="settingRowControl">
-            <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
+            <textInput v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
           </div>
         </div>
 

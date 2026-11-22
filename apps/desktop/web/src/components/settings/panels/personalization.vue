@@ -6,7 +6,7 @@
         <div v-if="editor.hint" class="settingRowDesc">{{ editor.hint }}</div>
       </div>
       <inlineAlert v-if="editor.state.error" :title="getDocumentError(editor.state)" type="error" showIcon />
-      <el-input
+      <textInput
         v-model="editor.state.content"
         type="textarea"
         :autosize="{ minRows: 4, maxRows: 8 }"
@@ -128,7 +128,7 @@
       </template>
       <div class="memoryContent">
         <inlineAlert v-if="memoryDocument.error" :title="getDocumentError(memoryDocument)" type="error" showIcon />
-        <el-input
+        <textInput
           v-if="memoryEditing"
           v-model="memoryDocument.content"
           type="textarea"
@@ -138,7 +138,10 @@
           resize="none"
           aria-label="本地记忆内容" />
         <messageMarkdown v-else-if="memoryDocument.content.trim()" :content="memoryDocument.content" />
-        <el-empty v-else description="暂无本地记忆" :imageSize="80" />
+        <div v-else class="memoryEmpty" role="status">
+          <icon-brain :size="40" stroke="1.25" class="memoryEmptyIcon" aria-hidden="true" />
+          <p class="memoryEmptyText">暂无本地记忆</p>
+        </div>
         <span class="memoryStatus">
           {{ isDirty(memoryDocument) ? "有未保存的修改 · " : "" }}{{ memoryDocument.content.length }} / {{ maxLength }}
         </span>
@@ -181,7 +184,7 @@ import { msg, translate } from "@coda/i18n/vue";
 import { computed, onActivated, reactive, ref, watch } from "vue";
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconDeviceFloppy, IconEdit, IconEye, IconRefresh, IconTrash } from "@tabler/icons-vue";
+import { IconBrain, IconDeviceFloppy, IconEdit, IconEye, IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { displayModelId } from "@coda/contracts/customModel";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -524,6 +527,27 @@ onActivated(refreshDocument);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace12);
+
+  .memoryEmpty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace24) var(--uiSpace16);
+    text-align: center;
+
+    .memoryEmptyIcon {
+      color: var(--uiTextTertiary);
+    }
+
+    .memoryEmptyText {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+    }
+  }
 
   .memoryStatus {
     color: var(--uiTextSecondary);
