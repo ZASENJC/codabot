@@ -9,5 +9,6 @@ const schema = z.strictObject({ directory: z.string().min(1).max(4096), clientId
 export default Router().post("/", validateFields(schema.shape), async (req, res) => {
   const input = schema.parse(req.body);
   const directory = await u.workspace.resolveWorkspace(req, input.directory);
-  res.json(success((u.workspaceLease.releaseLease(directory, input.clientId), { released: true })));
+  await u.workspaceLease.releaseLease(directory, input.clientId);
+  res.json(success({ released: true }));
 });

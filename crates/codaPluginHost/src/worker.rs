@@ -90,6 +90,12 @@ impl WorkerHandle {
     }
 }
 
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
 struct GuestFrame {
     id: u64,
     kind: String,

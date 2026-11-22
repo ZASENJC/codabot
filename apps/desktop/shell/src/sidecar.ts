@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync } from "@coda/file";
 import { file } from "@coda/file/bun";
 import { attachHostControl } from "@coda/host/control";
 import { setRuntimeHost } from "@coda/server/platform";
+import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
 import { t } from "@coda/server-kit/i18n";
 import { parseProtocolUrl } from "./protocol";
 import { bindApplyResponse, updaterPipe } from "./updater";
@@ -40,10 +41,13 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const messages = input[Symbol.asyncIterator]();
 const boot = await messages.next();
 if (boot.done) process.exit(1);
-const { type, key, pluginHost } = JSON.parse(boot.value);
-if (type !== "boot" || typeof key !== "string" || !/^[0-9a-f-]{36}$/.test(key)) throw new Error("桌面啟動握手無效");
+const { type, key, pluginHost, workspaceLease } = JSON.parse(boot.value);
+if (type !== "boot" || typeof key !== "string" || !/^[0-9a-f-]{36}$/.test(key) || workspaceLease !== 1) {
+  throw new Error("桌面啟動握手無效");
+}
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
+const leaseControl = attachWorkspaceLeaseControl(send);
 const updates = updaterPipe(send);
 
 let closing = false;
@@ -71,6 +75,10 @@ void (async () => {
         control?.receive(command);
         continue;
       }
+      if (command.type === "workspaceLease") {
+        leaseControl.receive(command);
+        continue;
+      }
       if (command.type === "loading") reportingReady = false;
       if (command.type === "protocol" && typeof command.url === "string") {
         try { openUrl(command.url); } catch { console.error("無效的 Coda 協議連結"); }
@@ -79,6 +87,7 @@ void (async () => {
   } finally {
     closing = true;
     control?.close();
+    leaseControl.close();
     updates.close();
     if (!cleanup) process.exit(1);
     try { await cleanup(); } catch { console.error("桌面服務未完成收尾"); process.exit(1); }

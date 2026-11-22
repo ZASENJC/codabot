@@ -750,6 +750,7 @@ dependencies = [
 name = "coda-desktop"
 version = "0.1.0"
 dependencies = [
+ "coda-core",
  "coda-host",
  "coda-mobile",
  "libc",
