@@ -6,7 +6,7 @@ import * as account from "@/utils/desktop/account";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import { listDesktopLocalMusicWorks } from "@/utils/desktop/media";
 import { uploadDesktopFile } from "@/utils/desktop/upload";
-import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 import { getPublicMusicConfig } from "@/utils/music/config";
 
 export type MusicAction = "musicConfig" | "musicConnectionStatus" | "musicConnectionStart" | "musicConnectionDisconnect" | "musicUploadCreate" | "musicUploadContent" | "musicUploadStatus" | "musicUploadRemove" | "musicWorks" | "musicBilibiliResolve" | "musicBilibiliExtract";
@@ -57,8 +57,7 @@ async function createUpload(directory: string, input: Record<string, unknown>, s
   await mkdir(folder.path, { recursive: true });
   await resolveWorkspacePath(directory, ".coda/musicUploads");
   const receiptPath = (await resolveWorkspacePath(directory, `.coda/musicUploads/${requestId}.json`, true)).path;
-  const release = lockWorkspaceFiles([receiptPath, target.path]);
-  try {
+  return await withWorkspaceFileLock([receiptPath, target.path], async () => {
     const sha256 = await digest(target.path);
     const base = { directory, projectId: project.projectId, siteId: effectiveSiteId, userId: effectiveSession.userId, requestId, path: normalized, sha256 };
     const info = await lstat(receiptPath).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
@@ -80,7 +79,7 @@ async function createUpload(directory: string, input: Record<string, unknown>, s
     const result = await account.cloudJson(effectiveSiteId, "musicUploadCreate", { body: { projectId: project.projectId, requestId, assetId: asset.id }, signal });
     await writeAtomic(receiptPath, JSON.stringify({ ...receipt, state: "created" }), { mode: 0o600 });
     return result;
-  } finally { release(); }
+  });
 }
 
 export async function musicRequest(directory: string, action: MusicAction, input: Record<string, unknown> = {}, signal?: AbortSignal) {

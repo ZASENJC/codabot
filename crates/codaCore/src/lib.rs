@@ -16,4 +16,6 @@ pub mod oidc;
 mod origin;
 #[cfg(feature = "storage")]
 pub mod storage;
+#[cfg(feature = "storageProxy")]
+pub mod storageProxy;
 pub mod update;

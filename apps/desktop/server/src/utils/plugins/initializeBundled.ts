@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, readdir, unlink, writeAtomic } from "@coda/file";
 import { resolve } from "node:path";
 import { compareSemver } from "@coda/contracts/pluginManifest";
-import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files";
+import { withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
 type BundledState = Record<string, { hash: string; revision?: string }>;
 
@@ -15,14 +15,11 @@ async function readBundledState(statePath: string): Promise<BundledState> {
 export async function recordBundledPlugin(targetDirectory: string, name: string, source: string, revision?: string) {
   await mkdir(targetDirectory, { recursive: true });
   const statePath = resolve(targetDirectory, "bundled.json");
-  const release = lockWorkspaceFiles([statePath]);
-  try {
+  await withWorkspaceFileLock([statePath], async () => {
     const state = await readBundledState(statePath);
     state[name] = { hash: Bun.hash(source).toString(16), ...(revision !== undefined ? { revision } : {}) };
     await writeAtomic(statePath, JSON.stringify(state), { mode: 0o600 });
-  } finally {
-    release();
-  }
+  });
 }
 
 // 内置单文件插件同步：只更新仍与上次内置包一致的文件；没有登记时只在版本更高时更新。用户安装、修改或删除的插件保留。
@@ -65,8 +62,7 @@ export default async function initializeBundled(options: {
     const fileName = `${retiredName}${suffix}`;
     if (!pattern.test(fileName)) continue;
     const retiredPath = resolve(targetDirectory, fileName);
-    const release = lockWorkspaceFiles([retiredPath]);
-    try {
+    await withWorkspaceFileLock([retiredPath], async () => {
       const mainInfo = await lstat(retiredPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
         throw error;
@@ -88,22 +84,19 @@ export default async function initializeBundled(options: {
         }
       }
       retiredRemoved.push(retiredName);
-    } finally {
-      release();
-    }
+    });
   }
   for (const file of files.filter(file => file.isFile() && pattern.test(file.name))) {
     const name = file.name.slice(0, -suffix.length);
     const path = resolve(targetDirectory, file.name);
-    const release = lockWorkspaceFiles([path]);
-    try {
+    await withWorkspaceFileLock([path], async () => {
       const removed = await lstat(resolve(targetDirectory, `${name}.removed`)).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
-      if (removed) continue;
+      if (removed) return;
       const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
-      if (!current && skipDefaultInstall.includes(name)) continue;
-      if (current && !current.isFile()) continue;
+      if (!current && skipDefaultInstall.includes(name)) return;
+      if (current && !current.isFile()) return;
       const source = await readFile(resolve(sourceDirectory, file.name), "utf8");
       const hash = Bun.hash(source).toString(16);
       if (current) {
@@ -113,12 +106,12 @@ export default async function initializeBundled(options: {
           if (state[name]?.hash !== hash || state[name]?.revision !== revision) {
             updatedEntries[name] = { hash, ...(revision !== undefined ? { revision } : {}) };
           }
-          continue;
+          return;
         }
         if (state[name]?.hash !== previousHash) {
           let installed: string | undefined;
           try { installed = version(previous, name); } catch { /* 无法加载，按下方备份后替换。 */ }
-          if (installed !== undefined && compareSemver(version(source, name), installed) <= 0) continue;
+          if (installed !== undefined && compareSemver(version(source, name), installed) <= 0) return;
           if (installed === undefined) {
             const backup = resolve(targetDirectory, `${file.name}.${previousHash}.invalid`);
             await writeAtomic(backup, previous, { exclusive: true, mode: 0o600 }).catch(async (error: NodeJS.ErrnoException) => {
@@ -134,16 +127,13 @@ export default async function initializeBundled(options: {
         });
       }
       updatedEntries[name] = { hash, ...(revision !== undefined ? { revision } : {}) };
-    } finally { release(); }
+    });
   }
   if (Object.keys(updatedEntries).length > 0 || retiredRemoved.length > 0) {
-    const releaseState = lockWorkspaceFiles([statePath]);
-    try {
+    await withWorkspaceFileLock([statePath], async () => {
       const latest = await readBundledState(statePath);
       for (const retiredName of retiredRemoved) delete latest[retiredName];
       await writeAtomic(statePath, JSON.stringify({ ...latest, ...updatedEntries }), { mode: 0o600 });
-    } finally {
-      releaseState();
-    }
+    });
   }
 }

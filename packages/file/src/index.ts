@@ -2,9 +2,10 @@ import * as native from "node:fs";
 import * as promises from "node:fs/promises";
 import stubborn from "stubborn-fs";
 import { dirname, join } from "node:path";
-import { acquireFileAccess, withFileAccess, withSyncFileAccess } from "./access.ts";
+import { acquireFileAccess, withFileAccess, withSyncFileAccess, type FileAccessRelease } from "./access.ts";
 
-export { withFileAccess } from "./access.ts";
+export { attachExternalFileQueue, currentFileAccessScope, runWithFileAccessScope, withFileAccess } from "./access.ts";
+export type { ExternalFileAccessKind, ExternalFileQueueAuthority, FileAccessRelease } from "./access.ts";
 export { constants } from "node:fs";
 export type { Dirent, Stats, PathLike, Dir, ReadStream, WriteStream } from "node:fs";
 export type { FileHandle } from "node:fs/promises";
@@ -57,17 +58,27 @@ function openKind(flags: string | number): "read" | "write" {
     : flags & (native.constants.O_WRONLY | native.constants.O_RDWR | native.constants.O_CREAT | native.constants.O_TRUNC | native.constants.O_APPEND) ? "write" : "read";
 }
 
+function releaseQuietly(release: FileAccessRelease | undefined) {
+  if (!release) return;
+  try {
+    const pending = release();
+    if (pending && typeof (pending as Promise<void>).catch === "function") {
+      (pending as Promise<void>).catch(() => {});
+    }
+  } catch {}
+}
+
 export const open: typeof promises.open = async (path, flags, mode) => {
   const release = await acquireFileAccess([path], openKind(flags ?? "r"));
   try {
     const handle = await promises.open(path, flags, mode);
     const close = handle.close.bind(handle);
     handle.close = async () => {
-      try { await close(); release(); }
-      catch (error) { if (handle.fd < 0) release(); throw error; }
+      try { await close(); await release(); }
+      catch (error) { if (handle.fd < 0) await Promise.resolve(release()).catch(() => {}); throw error; }
     };
     return handle;
-  } catch (error) { release(); throw error; }
+  } catch (error) { await Promise.resolve(release()).catch(() => {}); throw error; }
 };
 
 export const opendir: typeof promises.opendir = async (path, options) => {
@@ -76,17 +87,20 @@ export const opendir: typeof promises.opendir = async (path, options) => {
     const directory = await promises.opendir(path, options);
     const close = directory.close.bind(directory);
     directory.close = ((callback?: (error: NodeJS.ErrnoException | null) => void) => {
-      if (callback) return close(error => { if (!error || error.code === "ERR_DIR_CLOSED") release(); callback(error); });
-      return Promise.resolve().then(close).then(release, error => { if (error.code === "ERR_DIR_CLOSED") release(); throw error; });
+      if (callback) return close(error => { if (!error || error.code === "ERR_DIR_CLOSED") releaseQuietly(release); callback(error); });
+      return Promise.resolve().then(close).then(() => release(), async error => {
+        if (error.code === "ERR_DIR_CLOSED") await Promise.resolve(release()).catch(() => {});
+        throw error;
+      });
     }) as typeof directory.close;
     const closeSync = directory.closeSync.bind(directory);
-    directory.closeSync = () => { closeSync(); release(); };
+    directory.closeSync = () => { closeSync(); releaseQuietly(release); };
     const dispose = directory[Symbol.asyncDispose]?.bind(directory);
-    if (dispose) directory[Symbol.asyncDispose] = async () => { await dispose(); release(); };
+    if (dispose) directory[Symbol.asyncDispose] = async () => { await dispose(); await release(); };
     const iterate = directory[Symbol.asyncIterator].bind(directory);
-    directory[Symbol.asyncIterator] = async function* () { try { yield* iterate(); return undefined; } finally { release(); } };
+    directory[Symbol.asyncIterator] = async function* () { try { yield* iterate(); return undefined; } finally { await release(); } };
     return directory;
-  } catch (error) { release(); throw error; }
+  } catch (error) { await Promise.resolve(release()).catch(() => {}); throw error; }
 };
 
 type PathStreamOptions<T> = Omit<T, "fd" | "fs"> & { fd?: never; fs?: never };
@@ -99,7 +113,12 @@ function createPathStream<T extends native.ReadStream | native.WriteStream>(
 ) {
   const settings = typeof options === "string" ? { encoding: options } : options;
   if (settings?.fd != null || settings?.fs != null) throw new TypeError("文件流不接受外部 fd/fs；请使用 open 返回的句柄创建流");
-  let release: (() => void) | undefined;
+  let release: FileAccessRelease | undefined;
+  const disposeRelease = () => {
+    const fn = release;
+    release = undefined;
+    releaseQuietly(fn);
+  };
   const controller = new AbortController();
   const signal = settings?.signal ? AbortSignal.any([settings.signal, controller.signal]) : controller.signal;
   const stream = create(path, {
@@ -108,7 +127,7 @@ function createPathStream<T extends native.ReadStream | native.WriteStream>(
       ...native,
       close: (fd: number, callback: (error: NodeJS.ErrnoException | null) => void) => {
         native.close(fd, error => {
-          if (!error || error.code === "EBADF") { release?.(); release = undefined; }
+          if (!error || error.code === "EBADF") disposeRelease();
           callback(error);
         });
       },
@@ -119,13 +138,13 @@ function createPathStream<T extends native.ReadStream | native.WriteStream>(
   stream._construct = callback => {
     acquireFileAccess([path], openKind(settings?.flags ?? defaultFlags), signal).then(dispose => {
       release = dispose;
-      if (stream.destroyed) { release(); release = undefined; callback(); return; }
+      if (stream.destroyed) { disposeRelease(); callback(); return; }
       try {
         construct(error => {
-          if (error) { release?.(); release = undefined; }
+          if (error) disposeRelease();
           callback(error);
         });
-      } catch (error) { release?.(); release = undefined; callback(error as Error); }
+      } catch (error) { disposeRelease(); callback(error as Error); }
     }, error => callback(stream.destroyed ? undefined : error));
   };
   const destroy = stream.destroy.bind(stream);

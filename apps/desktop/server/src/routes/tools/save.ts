@@ -30,8 +30,7 @@ function canHotApplyQqConfig(
 export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, config: z.record(z.string(), z.json()) }), async (req, res) => {
   if (!u.workspace.isLocalWorkspaceRequest(req)) return res.status(403).json(error("请在桌面端或服务器本机管理工具", null, 403));
   const { name, config } = req.body;
-  const release = u.workspaceFile.lockWorkspaceFiles([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)]);
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)], async () => {
     const { plugin, metadata } = await u.plugins.loadTool(name);
     const existingConfigs = u.conf.get("toolConfigs", {}) as Record<string, Record<string, unknown>>;
     const prevConfig = existingConfigs[name] ?? {};
@@ -60,5 +59,5 @@ export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, 
       void plugin.manage("autoStart", {}, { config: parsed, dataDirectory, saveConfig }).catch(() => {});
     }
     res.json(success(parsed, "工具配置已保存"));
-  } finally { release(); }
+  });
 });

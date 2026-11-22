@@ -4,7 +4,7 @@ import { assetRequestSchema } from "@coda/tool-asset-operator/runtime";
 import type { ToolContext } from "@coda/tools-scaffold/runtime";
 import { resolve } from "node:path";
 import { createAssetDirectory, getAssetsDirectory, importAssetFile, moveAsset, readAssetFile, removeAsset, writeAssetFile } from "@/utils/assets";
-import { lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
+import { protectWorkspaceRoot, resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 import { queryMentionAssets } from "./mentionFiles";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import { getDocumentMimeType } from "@coda/contracts/documentFormats";
@@ -14,8 +14,7 @@ async function readWorkspaceSource(cwd: string, path: string, signal?: AbortSign
   const directory = await realpath(cwd);
   const source = await resolveWorkspacePath(directory, path);
   protectWorkspaceRoot(directory, source.path);
-  const release = lockWorkspaceFiles([source.path]);
-  try {
+  return await withWorkspaceFileLock([source.path], async () => {
     signal?.throwIfAborted();
     const info = await lstat(source.path);
     if (!info.isFile()) throw new Error("来源必须是当前工作区内的普通文件");
@@ -23,7 +22,7 @@ async function readWorkspaceSource(cwd: string, path: string, signal?: AbortSign
     const content = await readFile(source.path, { signal });
     if (content.byteLength > 100 * 1024 * 1024) throw new Error("素材文件不能超过 100 MB");
     return content;
-  } finally { release(); }
+  });
 }
 
 // assertWritable：宿主对工作区写入目标的保护规则（如 bot 的会话与登记只读），导入在最终写入前同样校验。

@@ -23,7 +23,7 @@ import * as desktopProviders from "@/utils/desktop/providers";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { readReference } from "@/utils/media/storage";
 import { createMusicCatalog } from "@/utils/music/catalog";
-import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 
 export type DesktopMediaRequest = MediaGenerationRequest;
 type MediaTaskResult = { code: number; data: GeneratedMedia[] | null; message: string };
@@ -154,11 +154,10 @@ async function saveWorkspaceTasks(directory: string) {
   const previous = workspaceTaskSaves.get(key) ?? Promise.resolve();
   const saving = previous.catch(() => {}).then(async () => {
     const path = await localTasksPath(key, true);
-    const release = lockWorkspaceFiles([path]);
-    try {
+    await withWorkspaceFileLock([path], async () => {
       const entries = [...map.values()].sort((left, right) => right.createdAt - left.createdAt);
       await writeAtomic(path, JSON.stringify(entries), { mode: 0o600 });
-    } finally { release(); }
+    });
   });
   workspaceTaskSaves.set(key, saving);
   try { await saving; }
@@ -187,8 +186,7 @@ function createDesktopWorkspaceStorage(directory: string, project: DesktopProjec
           const relativePath = generatedAssetPath(assetId, decoded.mimeType);
           const target = await resolveWorkspacePath(directory, relativePath, true);
           const manifestTarget = await resolveWorkspacePath(directory, ".coda.json");
-          const release = lockWorkspaceFiles([target.path, manifestTarget.path]);
-          try {
+          return await withWorkspaceFileLock([target.path, manifestTarget.path], async () => {
             const current = await readDesktopManifestAllowOffline(directory, project.projectId);
             if (project.origin === "cloud" && current.boundSiteId !== project.boundSiteId) conflict("生成期间工程站点绑定发生变化");
             await writeAtomic(target.path, decoded.bytes, { exclusive: true, mode: 0o644 });
@@ -207,16 +205,13 @@ function createDesktopWorkspaceStorage(directory: string, project: DesktopProjec
             await writeDesktopManifest(manifestTarget.path, { ...current.manifest, assets });
             project.manifest = { ...current.manifest, assets };
             return { path: relativePath, mimeType: decoded.mimeType, mediaType: decoded.mediaType };
-          } finally {
-            release();
-          }
+          });
         },
         async rollback() {
           if (!saved.length) return;
           const manifestTarget = await resolveWorkspacePath(directory, ".coda.json").catch(() => null);
           const lockPaths = [...saved.map(item => item.filePath), ...(manifestTarget ? [manifestTarget.path] : [])];
-          const release = lockWorkspaceFiles(lockPaths);
-          try {
+          await withWorkspaceFileLock(lockPaths, async () => {
             for (const item of saved) await unlink(item.filePath).catch(() => {});
             if (manifestTarget) {
               const current = await readDesktopManifestAllowOffline(directory, project.projectId).catch(() => null);
@@ -226,9 +221,7 @@ function createDesktopWorkspaceStorage(directory: string, project: DesktopProjec
                 await writeDesktopManifest(manifestTarget.path, { ...current.manifest, assets }).catch(() => {});
               }
             }
-          } finally {
-            release();
-          }
+          });
         },
       };
     },
@@ -257,26 +250,24 @@ async function readMusicRecord(path: string, requestId: string) {
 async function persistMusicSubmission(directory: string, request: MusicGenerationRequest) {
   const input = musicInputSchema.parse(request.input);
   const path = await musicRecordPath(directory, request.requestId, true);
-  const release = lockWorkspaceFiles([path]);
-  try {
+  await withWorkspaceFileLock([path], async () => {
     const previous = await readMusicRecord(path, request.requestId);
     if (previous) conflict("音乐请求标识已有本地记录，请查询原任务");
     const record = { version: 1 as const, requestId: request.requestId, state: "submitting" as const, input };
     await writeAtomic(path, JSON.stringify(record), { exclusive: true, mode: 0o600 });
     const saved = await readMusicRecord(path, request.requestId);
     if (!saved || saved.state !== "submitting" || JSON.stringify(saved.input) !== JSON.stringify(input)) conflict("音乐任务记录回读不一致");
-  } finally { release(); }
+  });
 }
 
 async function updateMusicRecord(directory: string, requestId: string, state: MusicRecordState, failure?: { code: number; message: string }) {
   const path = await musicRecordPath(directory, requestId, false);
-  const release = lockWorkspaceFiles([path]);
-  try {
+  await withWorkspaceFileLock([path], async () => {
     const record = await readMusicRecord(path, requestId);
     if (!record) return;
     if (record.taskNotCreated && !failure) return;
     await writeAtomic(path, JSON.stringify({ ...record, state, ...(failure ? { taskNotCreated: true, failureCode: failure.code, failureMessage: failure.message } : {}) }), { mode: 0o600 });
-  } finally { release(); }
+  });
 }
 
 // 网关不可用（未登录、断网、故障）时仍返回自定义模型；接力连接仅允许使用当前登录账号的模型。

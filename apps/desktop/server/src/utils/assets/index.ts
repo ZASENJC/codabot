@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, opendir, readFile, realpath, rmdir, unlink } from "@coda/file";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import conf from "@/utils/conf";
-import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { isWithin, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 import { mentionAssetType, type MentionAsset, type MentionQuery } from "@coda/contracts/agent/mentionSources";
 
 const maxAssetBytes = 100 * 1024 * 1024;
@@ -39,41 +39,36 @@ async function readAssetContents(path: string, signal?: AbortSignal) {
 export async function readAssetFile(path: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const resolved = await resolveAssetPath(path);
-  const release = lockWorkspaceFiles([resolved.path]);
-  try {
+  return await withWorkspaceFileLock([resolved.path], async () => {
     const content = await readAssetContents(resolved.path, signal);
     return { path: relative(resolved.directory, resolved.path).split(sep).join("/"), content,
       revision: createHash("sha256").update(content).digest("hex") };
-  } finally { release(); }
+  });
 }
 
 export async function writeAssetFile(path: string, content: string | Uint8Array, revision?: string) {
   if (Buffer.byteLength(content) > maxAssetBytes) throw new Error("素材文件不能超过 100 MB");
   const target = await resolveAssetPath(path);
-  const release = lockWorkspaceFiles([target.path]);
-  try {
+  return await withWorkspaceFileLock([target.path], async () => {
     if (revision !== undefined) {
       const current = createHash("sha256").update(await readAssetContents(target.path)).digest("hex");
       if (current !== revision) throw Object.assign(new Error("素材已被修改，请重新读取后再更新"), { status: 409, code: "ESTALE" });
     }
     await writeWorkspaceFile(target.path, content, revision === undefined);
     return { path: relative(target.directory, target.path).split(sep).join("/"), revision: createHash("sha256").update(content).digest("hex") };
-  } finally { release(); }
+  });
 }
 
 export async function createAssetDirectory(path: string) {
   const target = await resolveAssetPath(path);
-  const release = lockWorkspaceFiles([target.path]);
-  try { await mkdir(target.path); }
-  finally { release(); }
+  await withWorkspaceFileLock([target.path], () => mkdir(target.path));
 }
 
 export async function moveAsset(path: string, target: string) {
   const source = await resolveAssetPath(path);
   const destination = await resolveAssetPath(target);
   destination.path = resolve(dirname(destination.path), basename(resolve(destination.directory, target)));
-  const release = lockWorkspaceFiles([source.path, destination.path]);
-  try {
+  await withWorkspaceFileLock([source.path, destination.path], async () => {
     if ((await lstat(source.path)).isDirectory()) {
       if (relative(source.path, destination.path) !== "" && isWithin(source.path, destination.path)) {
         throw new Error("不能把素材文件夹移动到自身的子目录");
@@ -82,13 +77,12 @@ export async function moveAsset(path: string, target: string) {
       await closeAssetSearches(destination.path);
     }
     await renameWorkspaceFile(source.path, destination.path);
-  } finally { release(); }
+  });
 }
 
 export async function removeAsset(path: string) {
   const target = await resolveAssetPath(path);
-  const release = lockWorkspaceFiles([target.path]);
-  try {
+  await withWorkspaceFileLock([target.path], async () => {
     const info = await lstat(target.path);
     if (info.isDirectory()) {
       await closeAssetSearches(target.path);
@@ -96,7 +90,7 @@ export async function removeAsset(path: string) {
     }
     else if (info.isFile()) await unlink(target.path);
     else throw new Error("只能删除普通素材文件或空文件夹");
-  } finally { release(); }
+  });
 }
 
 // assertWritable：调用方对写入目标的额外保护（如 bot 的内部文件），在加锁前和最终写入前都校验。
@@ -107,8 +101,7 @@ export async function importAssetFile(cwd: string, path: string, target?: string
   const destination = await resolveWorkspacePath(directory, workspacePath, target === undefined);
   protectWorkspaceRoot(directory, destination.path);
   assertWritable?.(destination.path);
-  const release = lockWorkspaceFiles([destination.path]);
-  try {
+  return await withWorkspaceFileLock([destination.path], async () => {
     signal?.throwIfAborted();
     if (target === undefined) await mkdir(dirname(destination.path), { recursive: true });
     const checked = await resolveWorkspacePath(directory, workspacePath);
@@ -116,7 +109,7 @@ export async function importAssetFile(cwd: string, path: string, target?: string
     signal?.throwIfAborted();
     await writeWorkspaceFile(checked.path, source.content, true);
     return { path: source.path, workspacePath: relative(directory, checked.path).split(sep).join("/"), revision: source.revision };
-  } finally { release(); }
+  });
 }
 
 function closeAssetSearch(id: string, search: AssetSearch) {
@@ -149,8 +142,7 @@ export async function queryAssets(options: MentionQuery & { path?: string }) {
   const path = options.path || ".";
   const resolved = await resolveWorkspacePath(directory, path);
   // ACT: 每页扫描期间复用业务锁，目录变更时拒绝新游标；分页间释放锁并保留至多四个短期迭代器。
-  const release = lockWorkspaceFiles([resolved.path]);
-  try {
+  return await withWorkspaceFileLock([resolved.path], async () => {
     const query = options.query?.trim().toLocaleLowerCase() ?? "";
     const key = JSON.stringify([directory, path, query]);
     for (const [id, search] of assetSearches) if (Date.now() - search.touched > 60000) await closeAssetSearch(id, search);
@@ -200,5 +192,5 @@ export async function queryAssets(options: MentionQuery & { path?: string }) {
       catch (closeError) { throw new AggregateError([error, closeError], "素材查询及游标关闭失败"); }
       throw error;
     } finally { search.busy = false; }
-  } finally { release(); }
+  });
 }

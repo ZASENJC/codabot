@@ -44,7 +44,7 @@ import {
   timerSchema,
   type BotPlugins,
 } from "@/utils/bot/registry";
-import { copyWorkspaceFile, isWithin, lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
+import { copyWorkspaceFile, isWithin, protectWorkspaceRoot, resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 import { listTools } from "@/utils/plugins/tools";
 import { groupTurnLimits, joinGroupRun, postGroupMessage, waitGroupMessages, type GroupMember } from "@/utils/bot/groupBus";
 
@@ -722,12 +722,9 @@ export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
         const { path: destination } = await resolveWorkspacePath(targetRoot, cleanTarget, true);
         protectWorkspaceRoot(targetRoot, destination);
         await mkdir(dirname(destination), { recursive: true });
-        const release = lockWorkspaceFiles([source, destination]);
-        try {
+        await withWorkspaceFileLock([source, destination], async () => {
           await copyWorkspaceFile(source, destination);
-        } finally {
-          release();
-        }
+        });
         return result({
           fromBot: sourceBot.name,
           storeId: sourceBot.storeId,

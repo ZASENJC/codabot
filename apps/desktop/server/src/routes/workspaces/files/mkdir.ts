@@ -15,17 +15,14 @@ export default router.post("/", validateFields({
   const { directory, path } = await u.workspaceFile.resolveWorkspaceFile(req, req.body.directory, req.body.path, recursive);
   u.workspaceFile.protectWorkspaceRoot(directory, path);
   if (recursive) {
-    u.workspaceFile.assertWorkspaceAncestorsIdle(path);
+    await u.workspaceFile.assertWorkspaceAncestorsIdle(path);
     await u.workspaceLease.assertLease(directory, req.get("x-coda-lease"));
     await u.workspaceFile.mkdirWorkspaceDirectory(directory, req.body.path, true);
     return res.json(success());
   }
-  const release = u.workspaceFile.lockWorkspaceFiles([path]);
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([path], async () => {
     await u.workspaceLease.assertLease(directory, req.get("x-coda-lease"));
     await u.workspaceFile.mkdirWorkspaceDirectory(directory, req.body.path, false);
-  } finally {
-    release();
-  }
+  });
   res.json(success());
 });

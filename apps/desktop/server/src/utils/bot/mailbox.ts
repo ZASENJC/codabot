@@ -4,7 +4,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
 import { getRuntimePlatform } from "@/lib/platform";
 import { assertToolActive, getToolLifecycleSignal, loadTool, toolDataDirectory, toolsDirectory } from "@/utils/plugins/tools";
-import { lockWorkspaceFiles } from "@/utils/workspace/files";
+import { withWorkspaceFileLock } from "@/utils/workspace/files";
 import { readBotRegistry } from "./registry";
 
 async function syncMailbox(home: string, file: string, abort: AbortSignal) {
@@ -21,14 +21,13 @@ async function syncMailbox(home: string, file: string, abort: AbortSignal) {
     mainMailbox: { file, deliver: async (mailId, label, suffix) => {
       signal.throwIfAborted();
       if (getActiveAgentSession(path)) throw Object.assign(new Error("主 Coda 会话正在回复"), { code: "EBUSY" });
-      const release = lockWorkspaceFiles([path]);
-      try {
+      await withWorkspaceFileLock([path], () => {
         if (!existsSync(path)) throw new Error("主 Coda 会话不存在");
         const history = SessionManager.open(path, dirname(path), home);
         if (!history.getEntries().some(entry => entry.type === "custom" && entry.customType === "codaNotice" && (entry.data as { mailId?: string })?.mailId === mailId)) {
           history.appendCustomEntry("codaNotice", { mailId, label: label.slice(0, 120), suffix: suffix.slice(0, 120) });
         }
-      } finally { release(); }
+      });
     } },
     config: {}, dataDirectory: await toolDataDirectory("mailbox"), signal,
     async saveConfig() { throw new Error("邮箱授权仅保存在本机私有目录"); },
