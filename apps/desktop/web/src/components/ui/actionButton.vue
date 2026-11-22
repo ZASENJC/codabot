@@ -1,18 +1,34 @@
 <template>
-  <button type="button" class="actionButton" :class="{ iconOnly, primary, compactTouch }" :disabled="disabled || loading" :aria-busy="loading || undefined">
+  <button type="button" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch }]" :disabled="disabled || loading" :aria-busy="loading || undefined">
     <icon-loader-2 v-if="loading" class="loadingIcon" :size="14" aria-hidden="true" />
     <slot v-else />
   </button>
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import { IconLoader2 } from "@tabler/icons-vue";
 
-defineProps<{ iconOnly?: boolean; primary?: boolean; compactTouch?: boolean; disabled?: boolean; loading?: boolean }>();
+const props = defineProps<{
+  iconOnly?: boolean;
+  primary?: boolean;
+  variant?: "ghost" | "secondary" | "primary";
+  size?: "compact" | "medium";
+  compactTouch?: boolean;
+  disabled?: boolean;
+  loading?: boolean;
+}>();
+
+const variantClass = computed(() => {
+  const variant = props.variant ?? (props.primary ? "primary" : "ghost");
+  return variant === "ghost" ? undefined : variant;
+});
+const sizeClass = computed(() => (props.size && props.size !== "compact" ? props.size : undefined));
 </script>
 
 <style scoped lang="scss">
 .actionButton {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -34,9 +50,24 @@ defineProps<{ iconOnly?: boolean; primary?: boolean; compactTouch?: boolean; dis
   transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
   &.iconOnly { width: var(--uiSpace24); padding: 0; }
+  &.medium {
+    gap: var(--uiSpace6);
+    height: 32px;
+    padding: 0 14px;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    &.iconOnly { width: 32px; padding: 0; }
+  }
   &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
   &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   &:active:not(:disabled) { background: var(--uiFillStrong); transform: scale(0.97); }
+  &.secondary {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    &:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:active:not(:disabled) { background: var(--uiFillStrong); }
+  }
   &.primary {
     background: var(--uiBrandFill);
     color: var(--uiTextOnBrand);
@@ -46,19 +77,23 @@ defineProps<{ iconOnly?: boolean; primary?: boolean; compactTouch?: boolean; dis
   &:disabled { opacity: 0.4; cursor: not-allowed; }
   .loadingIcon { animation: actionSpin 1s linear infinite; }
 
+  @media (max-width: 640px) {
+    &.medium {
+      height: 40px;
+      &.iconOnly { width: 40px; }
+    }
+  }
+
   @media (max-width: 640px), (pointer: coarse) {
     &:not(.compactTouch) { min-width: 44px; min-height: 44px; }
-    &.compactTouch {
-      position: relative;
-      &::before {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        width: max(100%, 44px);
-        height: max(100%, 44px);
-        transform: translate(-50%, -50%);
-        content: "";
-      }
+    &.compactTouch::before {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+      content: "";
     }
     &:active:not(:disabled) { transform: none; }
   }

@@ -1,0 +1,205 @@
+import { z } from "zod";
+import { isAllowedServiceAction, type ServiceHandler, type ServiceName } from "@coda/host/services";
+import { audioGenerationSchema, imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
+import { musicDraftSchema, musicInputForModelSchema, type MusicInput } from "@coda/music";
+import { assetRequestSchema } from "@coda/tool-asset-operator/runtime";
+import { canvasSchemas, type CanvasOperationName } from "@coda/tool-canvas/runtime";
+import { pluginBuilderRequestSchema } from "@coda/tool-plugin-builder/runtime";
+import type { ToolContext } from "@coda/tools-scaffold/runtime";
+
+const forbidden = (message = "此工具呼叫未獲准使用該業務服務") =>
+  Object.assign(new Error(message), { code: "FORBIDDEN", status: 403 });
+
+const badRequest = (message: string) =>
+  Object.assign(new Error(message), { code: "INVALID_INPUT", status: 400 });
+
+const skillScopeSchema = z.enum(["workspace", "global"]);
+const skillListSchema = z.strictObject({ scope: skillScopeSchema.optional() });
+const skillReadSchema = z.strictObject({
+  name: z.string().trim().min(1).max(128),
+  scope: skillScopeSchema.optional(),
+  path: z.string().min(1).max(4096).optional(),
+});
+const skillWriteSchema = skillReadSchema.extend({ content: z.string().max(200000) });
+
+const questionOptionsSchema = z.array(z.string().trim().min(1).max(300)).max(20)
+  .refine(options => new Set(options).size === options.length, "选项不能重复");
+
+const questionFieldSchema = z.strictObject({
+  field: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,63}$/)
+    .refine(field => !["constructor", "prototype", "__proto__"].includes(field), "字段名不可用"),
+  title: z.string().trim().min(1).max(200),
+  type: z.enum(["input", "textarea", "radio", "checkbox", "select", "inputNumber", "switch"]),
+  required: z.boolean().optional(),
+  options: questionOptionsSchema.optional(),
+  placeholder: z.string().trim().max(300).optional(),
+  defaultValue: z.union([
+    z.string().trim().max(8000),
+    z.number().finite(),
+    z.boolean(),
+    z.array(z.string().trim().min(1).max(300)).max(20),
+  ]).optional(),
+}).refine(field => !["radio", "checkbox", "select"].includes(field.type) || !!field.options?.length,
+  "选择类字段必须提供选项");
+
+// 嚴格只接受普通提問欄位；禁止插件偽造 permission、modelChoice、modelParams 等宿主專用欄位。
+const questionAskSchema = z.strictObject({
+  title: z.string().trim().min(1).max(100),
+  question: z.string().trim().min(1).max(4000),
+  options: questionOptionsSchema.optional(),
+  multiple: z.boolean().optional(),
+  defaultValue: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
+  fields: z.array(questionFieldSchema).max(12)
+    .refine(fields => new Set(fields.map(field => field.field)).size === fields.length, "字段名不能重复")
+    .optional(),
+}).refine(
+  request => !request.fields?.length || (request.options === undefined && request.multiple === undefined && request.defaultValue === undefined),
+  "动态表单不能同时提供顶层选项配置",
+);
+
+const mediaImageSchema = z.strictObject({ ...imageGenerationSchema.omit({ outputDirectory: true }).shape, requestId: z.uuid().optional() });
+const mediaVideoSchema = z.strictObject({ ...videoGenerationSchema.omit({ outputDirectory: true }).shape, requestId: z.uuid().optional() });
+const mediaAudioSchema = z.strictObject({ ...audioGenerationSchema.omit({ outputDirectory: true }).shape, requestId: z.uuid().optional() });
+const emptySchema = z.strictObject({});
+const taskSchema = z.strictObject({ requestId: z.uuid() });
+const musicGenerateSchema = z.strictObject({ requestId: z.uuid(), input: musicDraftSchema });
+const musicConnectionSchema = z.strictObject({ siteId: z.enum(["coda", "siteA", "siteB"]).optional() });
+const musicSourceCreateSchema = z.strictObject({ requestId: z.uuid(), path: z.string().min(1).max(4096), siteId: z.enum(["coda", "siteA", "siteB"]).optional() });
+const musicBilibiliResolveSchema = z.strictObject({ input: z.string().min(1).max(4096) });
+const musicBilibiliExtractSchema = z.strictObject({ requestId: z.uuid(), id: z.string().min(1).max(256), page: z.number().int().positive() });
+
+const musicSourceSchemas = {
+  musicConnectionStatus: musicConnectionSchema,
+  musicWorks: emptySchema,
+  musicUploadCreate: musicSourceCreateSchema,
+  musicUploadContent: taskSchema,
+  musicUploadStatus: taskSchema,
+  musicUploadRemove: taskSchema,
+  musicBilibiliResolve: musicBilibiliResolveSchema,
+  musicBilibiliExtract: musicBilibiliExtractSchema,
+} as const;
+
+type MusicSourceAction = keyof typeof musicSourceSchemas;
+
+function parseStrict<T>(schema: z.ZodType<T>, input: unknown): T {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) {
+    throw badRequest(parsed.error.issues[0]?.message ?? "服务参数无效");
+  }
+  return parsed.data;
+}
+
+function parseDynamic(schema: z.ZodType, input: unknown): unknown {
+  return parseStrict(schema, input);
+}
+
+/**
+ * 受信 Bun 宿主側的 C1 `service` 派發器，僅供已通過身分／工作區／權限檢查的回合使用。
+ * 產品預設仍走 v1；此模組不向未受監管宿主或插件暴露。
+ */
+export function createServiceRouter(
+  context: Pick<ToolContext, "assets" | "skills" | "canvas" | "question" | "media" | "pluginBuilder">,
+  callId: string,
+  restricted = false,
+): ServiceHandler {
+  return async (service: ServiceName, action: string, args: Record<string, unknown>, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (restricted || !isAllowedServiceAction(service, action)) throw forbidden();
+
+    if (service === "assets") {
+      if (!context.assets) throw forbidden("当前宿主回合未开放全局资产服务");
+      const request = parseStrict(assetRequestSchema, { ...args, action });
+      const result = await context.assets.execute(callId, request, signal, undefined, {} as never);
+      return { content: result.content, details: result.details ?? null };
+    }
+
+    if (service === "skills") {
+      if (!context.skills) throw forbidden("当前宿主回合未开放技能服务");
+      if (action === "list") {
+        const { scope } = parseStrict(skillListSchema, args);
+        return { skills: context.skills.list(scope) };
+      }
+      if (action === "read") {
+        const location = parseStrict(skillReadSchema, args);
+        return await context.skills.read(location, signal);
+      }
+      if (action === "create" || action === "update") {
+        const request = parseStrict(skillWriteSchema, args);
+        return await context.skills[action](request, signal);
+      }
+      throw forbidden();
+    }
+
+    if (service === "canvas") {
+      if (!context.canvas) throw forbidden("当前宿主回合未开放工作台服务");
+      if (!Object.hasOwn(canvasSchemas, action)) throw forbidden();
+      const op = action as CanvasOperationName;
+      const parsed = parseDynamic(canvasSchemas[op], args);
+      const result = await context.canvas.call({ name: op, args: parsed as never }, signal);
+      return result ?? null;
+    }
+
+    if (service === "question") {
+      if (!context.question || action !== "ask") throw forbidden("当前宿主回合未开放提问服务");
+      const request = parseStrict(questionAskSchema, args);
+      return await context.question.ask(callId, request, signal);
+    }
+
+    if (service === "media") {
+      if (!context.media) throw forbidden("当前宿主回合未开放媒体服务");
+      if (action === "listModels") {
+        parseStrict(emptySchema, args);
+        return await context.media.listModels();
+      }
+      if (action === "getStatus") {
+        if (!context.media.getStatus) throw forbidden("当前宿主未开放媒体任务查询");
+        const { requestId } = parseStrict(taskSchema, args);
+        return await context.media.getStatus(requestId, signal);
+      }
+      if (action === "generateImage" || action === "generateVideo" || action === "generateAudio") {
+        const schema = action === "generateImage" ? mediaImageSchema : action === "generateVideo" ? mediaVideoSchema : mediaAudioSchema;
+        const { requestId, ...request } = parseStrict(schema, args);
+        try {
+          return await context.media[action](request as never, signal, requestId);
+        } catch (error) {
+          const evidence = (error as { data?: { requestId?: unknown; taskNotCreated?: unknown } } | undefined)?.data;
+          if (requestId && evidence?.taskNotCreated === true && evidence.requestId === requestId) {
+            throw Object.assign(new Error(error instanceof Error ? error.message : "媒体请求未完成"), {
+              code: "MEDIA_TASK_NOT_CREATED",
+              status: 400,
+            });
+          }
+          throw error;
+        }
+      }
+      if (!context.media.music) throw forbidden("当前宿主未开放音乐服务");
+      if (action === "generateMusic") {
+        const parsed = parseStrict(musicGenerateSchema, args);
+        const model = (await context.media.listModels()).find(item => item.modelId === parsed.input.modelId && item.music);
+        if (!model?.music) throw badRequest("音乐模型不在当前目录中");
+        const input = parseStrict(musicInputForModelSchema(model.music), parsed.input);
+        return await context.media.music.submit({ kind: "music", input: input as MusicInput, requestId: parsed.requestId }, signal);
+      }
+      if (action === "getMusicStatus" || action === "recoverMusic" || action === "stopMusic") {
+        const { requestId } = parseStrict(taskSchema, args);
+        const method = action === "getMusicStatus" ? "status" : action === "recoverMusic" ? "recover" : "stop";
+        return (await context.media.music[method](requestId, signal)) ?? { taskId: requestId };
+      }
+      if (Object.hasOwn(musicSourceSchemas, action)) {
+        const sourceAction = action as MusicSourceAction;
+        const parsed = parseDynamic(musicSourceSchemas[sourceAction], args);
+        return await context.media.music.source(sourceAction, parsed as Record<string, unknown>, signal);
+      }
+      throw forbidden();
+    }
+
+    if (service === "pluginBuilder") {
+      if (!context.pluginBuilder) throw forbidden("当前宿主回合未开放插件构建服务");
+      const request = parseStrict(pluginBuilderRequestSchema, { ...args, action });
+      const result = await context.pluginBuilder.execute(callId, request, signal, undefined, {} as never);
+      return { content: result.content, details: result.details ?? null };
+    }
+
+    throw forbidden();
+  };
+}

@@ -5,7 +5,7 @@
         <icon-file-text :size="18" />
         <span>{{ attachment.name }}</span>
       </button>
-      <el-button v-if="restorable" class="restoreAttachment" text size="small" :disabled="disabled" @click="emit('restore')">还原到输入框</el-button>
+      <actionButton v-if="restorable" class="restoreAttachment" compactTouch :disabled="disabled" @click="emit('restore')">还原到输入框</actionButton>
     </template>
     <el-image
       v-else-if="attachment.mimeType.startsWith('image/')"
@@ -29,7 +29,7 @@
       <icon-video class="videoIcon" :size="16" />
     </button>
     <div v-else class="fileAttachmentCard" :title="attachment.name"><icon-file-text :size="18" /><span>{{ attachment.name }}</span></div>
-    <el-button v-if="removable" class="removeAttachment" circle :disabled="disabled" :aria-label="`移除 ${attachment.name}`" title="移除附件" @click="emit('remove')"><icon-x :size="10" /></el-button>
+    <actionButton v-if="removable" class="removeAttachment" variant="secondary" iconOnly compactTouch :disabled="disabled" :aria-label="`移除 ${attachment.name}`" title="移除附件" @click="emit('remove')"><icon-x :size="10" aria-hidden="true" /></actionButton>
     <el-dialog v-model="videoPreviewVisible" width="600px" alignCenter appendToBody destroyOnClose>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="info"><icon-video /></span>
@@ -54,6 +54,7 @@ import { useRoute } from "vue-router";
 import type { ImageInstance } from "element-plus";
 import { IconFileText, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
 import { fileDataset, joinNativePath, type ResolvedDialogFile } from "@/lib/codaFiles";
+import actionButton from "@/components/ui/actionButton.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { AgentAttachment } from "./types";
 import { readTextAttachment } from "./textAttachments";
@@ -201,7 +202,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     }
   }
 
-  .removeAttachment {
+  .removeAttachment.actionButton {
     position: absolute;
     top: -5px;
     right: -5px;
@@ -213,10 +214,15 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     pointer-events: none;
   }
 
-  &:hover .removeAttachment,
-  &:focus-within .removeAttachment {
+  &:hover .removeAttachment.actionButton,
+  &:focus-within .removeAttachment.actionButton {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  &:hover .removeAttachment.actionButton:disabled,
+  &:focus-within .removeAttachment.actionButton:disabled {
+    opacity: 0.4;
   }
 
 }

@@ -1,0 +1,109 @@
+//! Tauri Android plugin bridge for the foreground Bun service and native hooks.
+#![allow(non_snake_case, non_upper_case_globals)]
+
+use crate::protocol::{
+    BunSnapshot, HapticArgs, HapticKind, MobileError, SaveExportRequest, SaveExportResult,
+    SystemBarsArgs, androidClass, androidPackage, pluginName, probeUrl, validateLoopbackOrigin,
+    validateSaveExport, validateSnapshot,
+};
+use tauri::{
+    Manager, Runtime,
+    plugin::{Builder, PluginHandle, TauriPlugin},
+};
+use url::Url;
+
+pub struct MobileHandle<R: Runtime>(PluginHandle<R>);
+
+impl<R: Runtime> MobileHandle<R> {
+    pub fn snapshot(&self) -> Result<BunSnapshot, MobileError> {
+        let raw: BunSnapshot = self
+            .0
+            .run_mobile_plugin("snapshot", ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))?;
+        validateSnapshot(raw)
+    }
+
+    pub async fn snapshotAsync(&self) -> Result<BunSnapshot, MobileError> {
+        let raw: BunSnapshot = self
+            .0
+            .run_mobile_plugin_async("snapshot", ())
+            .await
+            .map_err(|error| MobileError::Plugin(error.to_string()))?;
+        validateSnapshot(raw)
+    }
+
+    pub fn probeUrl(&self) -> Result<Option<Url>, MobileError> {
+        let snapshot = self.snapshot()?;
+        match snapshot.origin {
+            Some(raw) => {
+                let origin = validateLoopbackOrigin(&raw)?;
+                Ok(Some(probeUrl(&origin)?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn restart(&self) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("restart", ())
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
+    pub fn ensureService(&self) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("ensureService", ())
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
+    pub fn haptic(&self, kind: HapticKind) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("haptic", HapticArgs { kind })
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
+    pub fn systemBars(&self, dark: bool) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("systemBars", SystemBarsArgs { dark })
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
+    pub fn exit(&self) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("exit", ())
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
+    pub async fn saveExport(
+        &self,
+        request: &SaveExportRequest,
+    ) -> Result<SaveExportResult, MobileError> {
+        let snapshot = self.snapshotAsync().await?;
+        let rawOrigin = snapshot
+            .origin
+            .as_deref()
+            .ok_or(MobileError::InvalidArgument("本地服务尚未就绪"))?;
+        let origin = validateLoopbackOrigin(rawOrigin)?;
+        validateSaveExport(request, &origin)?;
+        self.0
+            .run_mobile_plugin_async("saveExport", request)
+            .await
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+}
+
+/// Registers the Android Kotlin plugin (`com.coda.mobile.tauri.mobilePlugin`) and manages
+/// [`MobileHandle`] in Tauri state. Exposes no arbitrary Rust invoke commands to WebView JS.
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new(pluginName)
+        .setup(|app, api| {
+            let handle = api.register_android_plugin(androidPackage, androidClass)?;
+            app.manage(MobileHandle(handle));
+            Ok(())
+        })
+        .build()
+}
