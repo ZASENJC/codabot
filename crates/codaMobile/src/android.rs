@@ -2,19 +2,55 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::protocol::{
-    BunSnapshot, HapticArgs, HapticKind, MobileError, SaveExportRequest, SaveExportResult,
-    SystemBarsArgs, androidClass, androidPackage, pluginName, probeUrl, validateLoopbackOrigin,
-    validateSaveExport, validateSnapshot,
+    BunSnapshot, BunStateEvent, HapticArgs, HapticKind, MobileError, SaveExportRequest,
+    SaveExportResult, SystemBarsArgs, androidClass, androidPackage, pluginName, probeUrl,
+    validateLoopbackOrigin, validateSaveExport, validateSnapshot,
 };
+use serde::Serialize;
 use tauri::{
     Manager, Runtime,
+    ipc::{Channel, InvokeResponseBody},
     plugin::{Builder, PluginHandle, TauriPlugin},
 };
 use url::Url;
 
+#[derive(Serialize)]
+struct RegisterListenerArgs {
+    event: &'static str,
+    handler: Channel,
+}
+
 pub struct MobileHandle<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> MobileHandle<R> {
+    pub fn listenBunState<F>(&self, onEvent: F) -> Result<(), MobileError>
+    where
+        F: Fn(BunStateEvent) + Send + Sync + 'static,
+    {
+        let channel = Channel::new(move |body: InvokeResponseBody| {
+            let parsed = match body {
+                InvokeResponseBody::Json(raw) => serde_json::from_str::<BunStateEvent>(&raw).ok(),
+                InvokeResponseBody::Raw(bytes) => {
+                    serde_json::from_slice::<BunStateEvent>(&bytes).ok()
+                }
+            };
+            if let Some(event) = parsed {
+                onEvent(event);
+            }
+            Ok(())
+        });
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "registerListener",
+                RegisterListenerArgs {
+                    event: "bunState",
+                    handler: channel,
+                },
+            )
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
     pub fn snapshot(&self) -> Result<BunSnapshot, MobileError> {
         let raw: BunSnapshot = self
             .0
