@@ -335,15 +335,17 @@
       </div>
 
       <template #footer>
-        <el-button :disabled="busyAction" @click="closeEditor">取消</el-button>
-        <el-button
-          type="primary"
+        <actionButton variant="secondary" size="medium" compactTouch :disabled="busyAction" @click="closeEditor">取消</actionButton>
+        <actionButton
+          variant="primary"
+          size="medium"
+          compactTouch
           :loading="saving"
           :disabled="busyAction || !formName.trim() || !formBaseUrl.trim()"
           @click="handleSaveProvider"
         >
           {{ editingId ? "保存" : "添加" }}
-        </el-button>
+        </actionButton>
       </template>
     </el-dialog>
   </div>
@@ -371,6 +373,7 @@ import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { invalidateNodeModels } from "@coda/nodes-scaffold/nodeAi";
 import { refreshAiModels } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
+import actionButton from "@/components/ui/actionButton.vue";
 
 type ModelType = "text" | "image" | "video" | "audio" | "embedding";
 type ProviderProtocol = "openai" | "openaiCompletions" | "openaiResponses" | "anthropic";

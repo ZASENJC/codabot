@@ -18,8 +18,8 @@
       <el-alert v-if="error" class="settingsError" :title="error" type="error" :closable="false" showIcon />
     </el-form>
     <template #footer>
-      <el-button :disabled="saving" @click="visible = false">关闭</el-button>
-      <el-button type="primary" :loading="saving" :disabled="loading || !loaded || (enabled && (!directory.trim() || !selectedModel))" @click="save">保存</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">关闭</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !loaded || (enabled && (!directory.trim() || !selectedModel))" @click="save">保存</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -32,6 +32,7 @@ import { IconSettings } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import modelPopover from "@/components/modelPopover.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { modelChoices } from "@/stores/settings";
 
