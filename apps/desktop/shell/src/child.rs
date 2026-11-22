@@ -1,5 +1,8 @@
 use crate::{group::Group, layout::Layout, window};
 use coda_core::{
+    desktopAccount::{
+        DesktopAccountAuthority, DesktopAccountConfig, RelayAgent, proxy as account_proxy,
+    },
     lease::{LeaseOutcome, Leases},
     offlineProviders::{OfflineProviderProxy, ProxyConfig},
     storage::StorageError,
@@ -116,10 +119,36 @@ fn handle_workspace_lease(frame: &Value) -> Option<Value> {
     Some(answer)
 }
 
+const DEFAULT_ACCOUNT_ORIGIN: &str = "https://auth.codabot.app";
+const DEFAULT_GATEWAY_ORIGIN: &str = "https://gateway.codabot.app";
+const DEFAULT_WORKBENCH_ORIGIN: &str = "https://web.codabot.app";
+
+fn resolve_service_origin(env_name: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
+    if let Ok(runtime_val) = std::env::var(env_name) {
+        let trimmed = runtime_val.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+    }
+    if let Some(baked_val) = baked {
+        let trimmed = baked_val.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+    }
+    Some(fallback.to_owned())
+}
+
 pub struct Backend {
     child: Mutex<Option<(Child, Group)>>,
     input: Mutex<Option<Arc<Mutex<ChildStdin>>>>,
     provider_proxy: Mutex<Option<OfflineProviderProxy>>,
+    account_authority: Mutex<Option<Arc<DesktopAccountAuthority>>>,
+    relay_agent: Mutex<Option<Arc<RelayAgent>>>,
     active_pid: AtomicU32,
 }
 
@@ -133,6 +162,8 @@ impl Backend {
             child: Mutex::new(None),
             input: Mutex::new(None),
             provider_proxy: Mutex::new(None),
+            account_authority: Mutex::new(None),
+            relay_agent: Mutex::new(None),
             active_pid: AtomicU32::new(0),
         }
     }
@@ -143,10 +174,55 @@ impl Backend {
             return Err(io::Error::other("先前的桌面服務尚未退出"));
         }
         let (roots, inject_bot_home, isolated_vault_profile) = layout.resolve_data_roots()?;
-        let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::start(ProxyConfig {
-            dataDir: roots.data.clone(),
-            isolatedProfile: isolated_vault_profile,
-        }))
+        let sso_origin = resolve_service_origin(
+            "CODA_DESKTOP_ACCOUNT_ORIGIN",
+            option_env!("CODA_DESKTOP_ACCOUNT_ORIGIN"),
+            DEFAULT_ACCOUNT_ORIGIN,
+        );
+        let gateway_origin = resolve_service_origin(
+            "CODA_DESKTOP_GATEWAY_ORIGIN",
+            option_env!("CODA_DESKTOP_GATEWAY_ORIGIN"),
+            DEFAULT_GATEWAY_ORIGIN,
+        );
+        let workbench_origin = resolve_service_origin(
+            "CODA_DESKTOP_WORKBENCH_ORIGIN",
+            option_env!("CODA_DESKTOP_WORKBENCH_ORIGIN"),
+            DEFAULT_WORKBENCH_ORIGIN,
+        );
+
+        let account_bundle = match sso_origin {
+            Some(sso) => {
+                let authority = DesktopAccountAuthority::new(DesktopAccountConfig {
+                    dataDir: roots.data.clone(),
+                    isolatedDataDir: isolated_vault_profile,
+                    ssoOrigin: sso,
+                    gatewayOrigin: gateway_origin,
+                    workbenchOrigin: workbench_origin,
+                })
+                .map_err(|err| {
+                    io::Error::other(format!("無法初始化桌面帳號權威：{}", err.code()))
+                })?;
+                let relay_agent = RelayAgent::new(Arc::clone(&authority));
+                Some((authority, relay_agent))
+            }
+            None => None,
+        };
+        let account_enabled = account_bundle.is_some();
+
+        let mount_bundle = account_bundle.clone();
+        let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithExtensions(
+            ProxyConfig {
+                dataDir: roots.data.clone(),
+                isolatedProfile: isolated_vault_profile,
+            },
+            move |proxy_token, router| {
+                if let Some((authority, relay_agent)) = mount_bundle {
+                    router.merge(account_proxy::router(authority, relay_agent, proxy_token))
+                } else {
+                    router
+                }
+            },
+        ))
         .map_err(|err| io::Error::other(format!("無法啟動桌面憑證代發代理：{}", err.code())))?;
         let proxy_url = proxy.baseUrl();
         let proxy_token = proxy.proxyToken().to_owned();
@@ -169,6 +245,9 @@ impl Backend {
             Ok(pair) => pair,
             Err(err) => {
                 drop(proxy);
+                if let Some((_, agent)) = account_bundle {
+                    tauri::async_runtime::block_on(agent.stop());
+                }
                 return Err(err);
             }
         };
@@ -177,6 +256,10 @@ impl Backend {
         let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         // 弱參照只屬於這一代 Bun，不把晚到的回覆寫入下一代，也不阻止 stop 關閉 stdin。
         let reply = Arc::downgrade(&input);
+        if let Some((authority, relay_agent)) = account_bundle {
+            *self.account_authority.lock().unwrap() = Some(authority);
+            *self.relay_agent.lock().unwrap() = Some(relay_agent);
+        }
         *self.provider_proxy.lock().unwrap() = Some(proxy);
         *self.input.lock().unwrap() = Some(input);
         *generation = Some((child, group));
@@ -189,6 +272,8 @@ impl Backend {
             "pluginHost": 1,
             "workspaceLease": 1,
             "providerVault": 1,
+            "accountVault": if account_enabled { 1 } else { 0 },
+            "relayAgent": if account_enabled { 1 } else { 0 },
             "providerProxyUrl": proxy_url,
             "providerProxyToken": proxy_token,
         })) {
@@ -279,7 +364,7 @@ impl Backend {
                 && !group.active()?
             {
                 generation.take();
-                self.provider_proxy.lock().unwrap().take();
+                self.shutdown_vault_services();
                 return Ok(status.success());
             }
             if Instant::now() >= deadline {
@@ -292,7 +377,7 @@ impl Backend {
         loop {
             if child.try_wait()?.is_some() && !group.active()? {
                 generation.take();
-                self.provider_proxy.lock().unwrap().take();
+                self.shutdown_vault_services();
                 return Ok(false);
             }
             if Instant::now() >= deadline {
@@ -300,6 +385,14 @@ impl Backend {
             }
             thread::sleep(Duration::from_millis(40));
         }
+    }
+
+    fn shutdown_vault_services(&self) {
+        if let Some(agent) = self.relay_agent.lock().unwrap().take() {
+            tauri::async_runtime::block_on(agent.stop());
+        }
+        self.provider_proxy.lock().unwrap().take();
+        self.account_authority.lock().unwrap().take();
     }
 
     pub fn resume_live(&self) -> bool {
