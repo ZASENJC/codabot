@@ -1,4 +1,4 @@
-import { copyFile, cp, existsSync, mkdir, readFile, readdir, realpath, rm, writeAtomic } from "@coda/file";
+import { copyFile, cp, existsSync, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeAtomic } from "@coda/file";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const mobileRoot = resolve(import.meta.dir, "..");
@@ -11,10 +11,7 @@ const staging = join(tauriBuildRoot, "staging");
 const gradleOutDir = join(tauriBuildRoot, "gradleApp");
 const abi = "arm64-v8a";
 const rustTarget = "aarch64-linux-android";
-
-if (process.env.androidRelease === "1") {
-  throw new Error("Tauri Android release 簽章與發布鏈將於 H3 階段補齊，H1 僅提供 debug 並行建置。");
-}
+const release = process.env.androidRelease === "1";
 
 const rootPackage = JSON.parse(await readFile(join(projectRoot, "package.json"), "utf8")) as { version?: string };
 const version = rootPackage.version?.trim() ?? "";
@@ -40,13 +37,66 @@ function requireFile(path: string, help: string) {
   return path;
 }
 
+const defaultKeystore = join(mobileRoot, "native/defaultSigning.keystore");
+// 仓库默认调试签名（CN=Toonflow Mobile Debug）的证书与公钥 SHA-256 指纹；release 构建严禁使用。
+const defaultCertSha256 = "32c4ad6f68a19bb8fcd390b1f3e0f39c85c9e163681b0771dffd0b0c3a91d04a";
+const defaultPublicKeySha256 = "47535bc6e1d632d1578cc80b96efacc725ea476855d4afe51a09743fee4571e6";
+
+const rawKeystorePath = process.env.CODA_ANDROID_KEYSTORE_PATH?.trim() || process.env.CODA_ANDROID_KEYSTORE?.trim() || "";
+const rawKeystoreBase64 = process.env.CODA_ANDROID_KEYSTORE_BASE64?.trim() ?? "";
+const keystorePassword = process.env.CODA_ANDROID_KEYSTORE_PASSWORD ?? "";
+const keyAlias = process.env.CODA_ANDROID_KEY_ALIAS?.trim() ?? "";
+const keyPassword = process.env.CODA_ANDROID_KEY_PASSWORD ?? "";
+
+let releaseKeystorePath = "";
+let releaseKeystoreBytes: Uint8Array | undefined;
+
+if (release) {
+  const missing = [
+    !rawKeystorePath && !rawKeystoreBase64 ? "CODA_ANDROID_KEYSTORE_PATH（或 CODA_ANDROID_KEYSTORE / CODA_ANDROID_KEYSTORE_BASE64）" : "",
+    !keystorePassword ? "CODA_ANDROID_KEYSTORE_PASSWORD" : "",
+    !keyAlias ? "CODA_ANDROID_KEY_ALIAS" : "",
+    !keyPassword ? "CODA_ANDROID_KEY_PASSWORD" : "",
+  ].filter(Boolean);
+  if (missing.length) {
+    throw new Error(`Android 发布构建缺少私有签名配置（${missing.join("、")}）；请提供私有发布密钥，禁止回退到仓库默认签名。`);
+  }
+  if (rawKeystorePath) {
+    releaseKeystorePath = resolve(rawKeystorePath);
+    if (!existsSync(releaseKeystorePath)) {
+      throw new Error(`找不到 Android 发布签名文件：${releaseKeystorePath}`);
+    }
+    releaseKeystoreBytes = new Uint8Array(await readFile(releaseKeystorePath));
+  } else {
+    const cleaned = rawKeystoreBase64.replace(/\s+/g, "");
+    if (!cleaned || cleaned.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+      throw new Error("CODA_ANDROID_KEYSTORE_BASE64 不是有效的 Base64 编码。");
+    }
+    releaseKeystoreBytes = new Uint8Array(Buffer.from(cleaned, "base64"));
+  }
+  if (!releaseKeystoreBytes.byteLength) {
+    throw new Error("Android 发布签名 Keystore 内容为空。");
+  }
+  if (existsSync(defaultKeystore)) {
+    const defaultHash = new Bun.CryptoHasher("sha256").update(await readFile(defaultKeystore)).digest("hex");
+    const releaseHash = new Bun.CryptoHasher("sha256").update(releaseKeystoreBytes).digest("hex");
+    if (releaseHash === defaultHash) {
+      throw new Error("Android 发布构建禁止使用仓库内的默认签名密钥 defaultSigning.keystore。");
+    }
+  }
+} else {
+  // ACT: 仅 debug 构建使用仓库内的默认调试签名；release 构建强制使用私有发布密钥。
+  requireFile(defaultKeystore, "缺少默认调试签名文件 defaultSigning.keystore。");
+}
+
 const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
 if (!sdkRoot) throw new Error("请设置 ANDROID_HOME 为 Android SDK 目录。");
 const ndkRoot = process.env.ANDROID_NDK_HOME || process.env.NDK_HOME;
 if (!ndkRoot) throw new Error("请设置 ANDROID_NDK_HOME 为 Android NDK 目录（例如 28.2.13676358）。");
 
 const exe = process.platform === "win32" ? ".exe" : "";
-requireFile(join(sdkRoot, "platforms/android-36/android.jar"), "请使用 SDK Manager 安装 Android SDK Platform 36。");
+requireFile(join(sdkRoot, "platforms/android-37.1/package.xml"), "请使用 SDK Manager 安装 Android SDK Platform 37.1。");
+requireFile(join(sdkRoot, "platforms/android-37.1/android.jar"), "请安装 Android SDK Platform 37.1。");
 const aapt = requireFile(join(sdkRoot, `build-tools/36.0.0/aapt2${exe}`), "请安装 Android SDK Build Tools 36.0.0。");
 const signer = requireFile(join(sdkRoot, "build-tools/36.0.0/lib/apksigner.jar"), "请安装 Android SDK Build Tools 36.0.0。");
 const javaRoot = process.env.JAVA_HOME;
@@ -61,7 +111,6 @@ const ndkLinker = requireFile(
 
 const runtimeDir = process.env.CODA_MOBILE_RUNTIME_DIR ? resolve(process.env.CODA_MOBILE_RUNTIME_DIR) : join(buildRoot, "runtime");
 const libBunSource = requireFile(join(runtimeDir, abi, "libbun.so"), "请先执行 bun run --cwd apps/desktop/mobile setup，或设置 CODA_MOBILE_RUNTIME_DIR。");
-requireFile(join(mobileRoot, "native/defaultSigning.keystore"), "缺少默认调试签名文件 defaultSigning.keystore。");
 
 async function findCargoRegistryCrate(prefix: string, relativeSubdir: string): Promise<string> {
   const cargoHome = process.env.CARGO_HOME || join(process.env.HOME || "", ".cargo");
@@ -134,11 +183,10 @@ const cargoEnv: Record<string, string | undefined> = {
   TAURI_ANDROID_PROJECT_PATH: androidProjectRoot,
   TAURI_ANDROID_PACKAGE_UNESCAPED: "com.coda.mobile",
 };
-await run(
-  [cargo, "build", "--locked", "-p", "coda-desktop", "--lib", "--target", rustTarget],
-  projectRoot,
-  cargoEnv,
-);
+const cargoArgs = [cargo, "build", "--locked"];
+if (release) cargoArgs.push("--release");
+cargoArgs.push("-p", "coda-desktop", "--lib", "--target", rustTarget);
+await run(cargoArgs, projectRoot, cargoEnv);
 // Cargo 命中 build.rs 缓存时不会重写被清理后的 staging/kotlinGen，按模板补齐缺失的 Kotlin 桥接文件。
 for (const templateDir of [wryCodegenDir, tauriCodegenDir]) {
   for (const entry of await readdir(templateDir, { withFileTypes: true })) {
@@ -155,8 +203,9 @@ for (const templateDir of [wryCodegenDir, tauriCodegenDir]) {
     await writeAtomic(outPath, rendered);
   }
 }
+const cargoProfile = release ? "release" : "debug";
 const rustSoPath = requireFile(
-  join(cargoTargetDir, rustTarget, "debug/libcoda_desktop_lib.so"),
+  join(cargoTargetDir, rustTarget, cargoProfile, "libcoda_desktop_lib.so"),
   "未能找到交叉编译生成的 libcoda_desktop_lib.so。",
 );
 await copyFile(rustSoPath, join(jniAbiDir, "libcoda_desktop_lib.so"));
@@ -213,11 +262,12 @@ for (const entry of await readdir(androidIcons, { withFileTypes: true })) {
   if (entry.isDirectory()) await cp(join(androidIcons, entry.name), join(resDir, entry.name), { recursive: true });
 }
 
-// 3. 调用 Gradle 组装并行 Tauri Android debug APK。
+// 3. 调用 Gradle 组装并行 Tauri Android APK。
 const gradleUserHome = process.env.GRADLE_USER_HOME ? resolve(process.env.GRADLE_USER_HOME) : join(tauriBuildRoot, "gradleHome");
 const gradleProjectCache = join(tauriBuildRoot, "gradleProject");
 const gradleBin = Bun.which(`gradle${exe}`);
 const gradleLauncher = join(buildRoot, "gradle/gradle-9.6.0/lib/gradle-gradle-cli-main-9.6.0.jar");
+const variant = release ? "release" : "debug";
 const gradleBaseArgs = [
   "--no-daemon",
   "--console=plain",
@@ -233,45 +283,106 @@ const gradleBaseArgs = [
   `-PtauriGradleBuildDir=${gradleOutDir}`,
   `-PmobileVersion=${version}`,
   `-PmobileVersionCode=${versionCode}`,
-  ":app:assembleDebug",
+  release ? ":app:assembleRelease" : ":app:assembleDebug",
 ];
 const gradleCmd = gradleBin
   ? [gradleBin, ...gradleBaseArgs]
   : [java, "-cp", requireFile(gradleLauncher, "请安装 gradle 或先执行 bun run --cwd apps/desktop/mobile setup。"), "org.gradle.launcher.GradleMain", ...gradleBaseArgs];
 
-await run(gradleCmd, androidProjectRoot, {
+let temporarySigningDirectory: string | undefined;
+const gradleEnv: Record<string, string | undefined> = {
   ...process.env,
   ANDROID_HOME: sdkRoot,
   ANDROID_SDK_ROOT: sdkRoot,
   ANDROID_NDK_HOME: ndkRoot,
-});
+};
+delete gradleEnv.CODA_ANDROID_KEYSTORE_BASE64;
+try {
+  if (release) {
+    if (!releaseKeystorePath && releaseKeystoreBytes) {
+      temporarySigningDirectory = await mkdtemp(join(tauriBuildRoot, "androidSigning"));
+      releaseKeystorePath = join(temporarySigningDirectory, "release.keystore");
+      await writeAtomic(releaseKeystorePath, releaseKeystoreBytes, { mode: 0o600, exclusive: true });
+    }
+    gradleEnv.CODA_ANDROID_KEYSTORE = releaseKeystorePath;
+    gradleEnv.CODA_ANDROID_KEYSTORE_PATH = releaseKeystorePath;
+  }
+  await run(gradleCmd, androidProjectRoot, gradleEnv);
+} finally {
+  if (temporarySigningDirectory) await rm(temporarySigningDirectory, { recursive: true, force: true });
+}
 
-const builtApk = requireFile(join(gradleOutDir, "outputs/apk/debug/app-debug.apk"), "未能找到 Gradle 生成的 Tauri Android debug APK。");
-const finalApk = join(tauriBuildRoot, "codaMobileTauri-debug.apk");
+const builtApk = requireFile(
+  join(gradleOutDir, "outputs/apk", variant, `app-${variant}.apk`),
+  `未能找到 Gradle 生成的 Tauri Android ${variant} APK。`,
+);
+const finalApk = join(tauriBuildRoot, `codaMobileTauri-${variant}.apk`);
 await copyFile(builtApk, finalApk);
 
 // 4. 自动核对 APK 元数据、双二进制（libbun.so + libcoda_desktop_lib.so）、payload 与签名。
 const badging = await runCapture([aapt, "dump", "badging", finalApk], tauriBuildRoot);
-if (badging.code !== 0) throw new Error(`aapt2 dump badging 失败：${badging.stderr}`);
-if (!badging.stdout.includes("package: name='com.coda.mobile'")) throw new Error("APK package 不匹配 com.coda.mobile");
-if (!badging.stdout.includes(`versionCode='${versionCode}'`)) throw new Error(`APK versionCode 不匹配 ${versionCode}`);
-if (!badging.stdout.includes(`versionName='${version}'`)) throw new Error(`APK versionName 不匹配 ${version}`);
-if (!/\b(?:minSdkVersion|sdkVersion):'26'/.test(badging.stdout)) throw new Error("APK minSdk 不匹配 26");
-if (!badging.stdout.includes("targetSdkVersion:'34'")) throw new Error("APK targetSdk 不匹配 34");
+if (badging.code !== 0) {
+  await rm(finalApk, { force: true });
+  throw new Error(`aapt2 dump badging 失败：${badging.stderr}`);
+}
+if (!badging.stdout.includes("package: name='com.coda.mobile'")) {
+  await rm(finalApk, { force: true });
+  throw new Error("APK package 不匹配 com.coda.mobile");
+}
+if (!badging.stdout.includes(`versionCode='${versionCode}'`)) {
+  await rm(finalApk, { force: true });
+  throw new Error(`APK versionCode 不匹配 ${versionCode}`);
+}
+if (!badging.stdout.includes(`versionName='${version}'`)) {
+  await rm(finalApk, { force: true });
+  throw new Error(`APK versionName 不匹配 ${version}`);
+}
+if (!/\b(?:minSdkVersion|sdkVersion):'26'/.test(badging.stdout)) {
+  await rm(finalApk, { force: true });
+  throw new Error("APK minSdk 不匹配 26");
+}
+if (!badging.stdout.includes("targetSdkVersion:'34'")) {
+  await rm(finalApk, { force: true });
+  throw new Error("APK targetSdk 不匹配 34");
+}
 
 const unzipList = await runCapture(["unzip", "-Z1", finalApk], tauriBuildRoot);
-if (unzipList.code !== 0) throw new Error(`读取 APK 内容清单失败：${unzipList.stderr}`);
+if (unzipList.code !== 0) {
+  await rm(finalApk, { force: true });
+  throw new Error(`读取 APK 内容清单失败：${unzipList.stderr}`);
+}
 const entries = new Set(unzipList.stdout.split(/\r?\n/).filter(Boolean));
 for (const requiredEntry of [
   "lib/arm64-v8a/libbun.so",
   "lib/arm64-v8a/libcoda_desktop_lib.so",
   "assets/payload/revision.txt",
 ]) {
-  if (!entries.has(requiredEntry)) throw new Error(`APK 缺少必需产物：${requiredEntry}`);
+  if (!entries.has(requiredEntry)) {
+    await rm(finalApk, { force: true });
+    throw new Error(`APK 缺少必需产物：${requiredEntry}`);
+  }
 }
 
 const verify = await runCapture([java, "-jar", signer, "verify", "--verbose", "--print-certs", finalApk], tauriBuildRoot);
-if (verify.code !== 0) throw new Error(`APK 签名校验失败：${verify.stderr || verify.stdout}`);
+if (verify.stdout) process.stdout.write(verify.stdout);
+if (verify.stderr) process.stderr.write(verify.stderr);
+if (verify.code !== 0) {
+  await rm(finalApk, { force: true });
+  throw new Error(`APK 签名校验失败：${finalApk}`);
+}
+const certSha256List = [...verify.stdout.matchAll(/Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F:]+)/g)]
+  .map(match => match[1]!.replaceAll(":", "").toLowerCase());
+const pubKeySha256List = [...verify.stdout.matchAll(/Signer #\d+ public key SHA-256 digest:\s*([0-9a-fA-F:]+)/g)]
+  .map(match => match[1]!.replaceAll(":", "").toLowerCase());
+if (!certSha256List.length) {
+  await rm(finalApk, { force: true });
+  throw new Error("APK 签名校验失败：未能从 apksigner 输出中读取签名证书 SHA-256 指纹。");
+}
+if (release && (certSha256List.includes(defaultCertSha256) || pubKeySha256List.includes(defaultPublicKeySha256))) {
+  await rm(finalApk, { force: true });
+  throw new Error("Android 发布构建签名校验失败：检测到 APK 使用了仓库默认签名证书（defaultSigning.keystore），已拒绝生成发布包。");
+}
 
-console.log(`Tauri Android debug APK 验证通过：${finalApk}`);
+console.log(`APK 签名证书 SHA-256：${certSha256List.join(", ")}`);
+console.log(`Tauri Android ${variant} APK 验证通过：${finalApk}`);
 console.log(`package=com.coda.mobile versionName=${version} versionCode=${versionCode} minSdk=26 targetSdk=34 abi=${abi}`);
