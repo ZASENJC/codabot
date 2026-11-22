@@ -24,6 +24,16 @@ import { filterHttpsLanAddresses, normalizeLanCertificatePem } from "@/utils/mob
 import { isLocalWorkspaceRequest } from "@/utils/workspace";
 import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 import {
+  accountEpochHeader,
+  accountProxyErrorHeader,
+  accountTenantHeader,
+  accountVaultProxyTokenHeader,
+  isAccountVaultAuthorityExpected,
+  requireAccountVaultAuthority,
+  type AccountVaultSnapshot,
+  type AccountVaultUser,
+} from "@/utils/desktop/accountVaultAuthority";
+import {
   accessRefreshWindowMs,
   accountStateVersion,
   clientId,
@@ -754,6 +764,69 @@ function notifyAccountChange() {
       // 忽略监听器异常
     }
   }
+}
+
+let lastVaultSnapshotKey: string | undefined;
+
+function vaultSnapshotKey(snapshot?: AccountVaultSnapshot | null): string {
+  return snapshot ? `${snapshot.issuer}\n${snapshot.userId}\n${snapshot.tenant}\n${snapshot.sid}\n${snapshot.epoch}` : "";
+}
+
+function observeVaultSnapshot(snapshot?: AccountVaultSnapshot | null, notifyRelay = false) {
+  const next = vaultSnapshotKey(snapshot);
+  if (lastVaultSnapshotKey !== undefined && lastVaultSnapshotKey !== next) {
+    lastVaultSnapshotKey = next;
+    notifyAccountChange();
+    if (notifyRelay) {
+      void requireAccountVaultAuthority().relayNotifyAccountChange().catch(() => {});
+    }
+    return;
+  }
+  lastVaultSnapshotKey = next;
+}
+
+function plaintextTokenDisabledError() {
+  return Object.assign(new Error(serviceUnavailableMessage), {
+    status: 503,
+    code: "ACCOUNT_VAULT_PLAINTEXT_TOKEN_DISABLED",
+  });
+}
+
+function buildVaultGatewaySession(snapshot: AccountVaultSnapshot, user: AccountVaultUser): DesktopStoredSession {
+  const endpoint = requireAccountVaultAuthority().gatewayProxyEndpoint("bearer");
+  const expiresAt = Date.now() + 60 * 60 * 1000;
+  return {
+    userId: user.id,
+    tenant: snapshot.tenant,
+    profile: {
+      issuer: snapshot.issuer,
+      subject: user.id,
+      username: user.username,
+      displayName: user.displayName,
+    },
+    credentials: {
+      accessToken: endpoint.proxyToken,
+      expiresAt,
+      sessionId: snapshot.sid,
+    },
+    expiresAt,
+    viaAccountVaultProxy: true,
+    gatewayProxyBaseUrl: endpoint.url,
+    accountEpoch: snapshot.epoch,
+  };
+}
+
+function normalizeVaultModelMetadata(
+  raw: Record<string, unknown>,
+): Record<string, z.infer<typeof siteModelMetadataSchema>> {
+  const result: Record<string, z.infer<typeof siteModelMetadataSchema>> = {};
+  for (const [id, value] of Object.entries(raw)) {
+    const parsed = siteModelMetadataSchema.safeParse(value);
+    if (parsed.success) {
+      result[id] = parsed.data;
+    }
+  }
+  return result;
 }
 
 function abortAllGatewayModelsInflight() {
@@ -1657,6 +1730,9 @@ async function resolveSsoSites(origin: string): Promise<DesktopSiteEntry[]> {
 }
 
 export async function status(_tenantHint?: TenantId) {
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().status();
+  }
   if (inflightExchanges.size > 0) {
     await Promise.allSettled([...inflightExchanges]);
   }
@@ -1684,6 +1760,9 @@ export async function status(_tenantHint?: TenantId) {
 
 export async function start(tenantHint?: TenantId) {
   const parsedHint = tenantHint !== undefined ? tenantSchema.parse(tenantHint) : undefined;
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().start(parsedHint);
+  }
   if (signingOutCount > 0) throw Object.assign(new Error("正在退出登录，请稍后再试"), { status: 409 });
   while (inflightExchanges.size > 0) {
     await Promise.allSettled([...inflightExchanges]);
@@ -1719,6 +1798,21 @@ export async function start(tenantHint?: TenantId) {
 }
 
 export async function poll(_tenantHint?: TenantId) {
+  if (isAccountVaultAuthorityExpected()) {
+    const auth = requireAccountVaultAuthority();
+    const outcome = await auth.poll();
+    if (outcome.state === "authenticated") {
+      const current = await auth.currentAccount().catch(() => null);
+      if (current?.snapshot) {
+        observeVaultSnapshot(current.snapshot, true);
+      }
+      if (outcome.completed) {
+        notifyAccountChange();
+        void auth.relayNotifyAccountChange().catch(() => {});
+      }
+    }
+    return outcome;
+  }
   if (inflightExchanges.size > 0) {
     await Promise.allSettled([...inflightExchanges]);
   }
@@ -1767,6 +1861,9 @@ export async function poll(_tenantHint?: TenantId) {
 }
 
 export async function me(_tenantHint?: TenantId): Promise<DesktopAccountUser> {
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().me();
+  }
   if (inflightExchanges.size > 0) {
     await Promise.allSettled([...inflightExchanges]);
   }
@@ -1778,6 +1875,14 @@ export async function me(_tenantHint?: TenantId): Promise<DesktopAccountUser> {
 }
 
 export async function logout(_tenantHint?: TenantId): Promise<{ upstreamSignedOut: boolean }> {
+  if (isAccountVaultAuthorityExpected()) {
+    const auth = requireAccountVaultAuthority();
+    const result = await auth.logout();
+    lastVaultSnapshotKey = "";
+    notifyAccountChange();
+    void auth.relayNotifyAccountChange().catch(() => {});
+    return result;
+  }
   signingOutCount += 1;
   authEpoch += 1;
   stateMutationSeq += 1;
@@ -1825,6 +1930,15 @@ function assertBoundTenant(accountTenant: TenantId, requestedTenant?: TenantId) 
 
 export async function siteSession(tenant?: TenantId): Promise<DesktopStoredSession> {
   const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
+  if (isAccountVaultAuthorityExpected()) {
+    const current = await requireAccountVaultAuthority().currentAccount();
+    observeVaultSnapshot(current.snapshot);
+    if (!current.signedIn || !current.tenant || !current.user || !current.snapshot) {
+      throw unauthorized("尚未登录账号");
+    }
+    assertBoundTenant(current.tenant, requiredTenant);
+    return buildVaultGatewaySession(current.snapshot, current.user);
+  }
   return serial(async ({ origin, issuer, store, epoch }) => {
     const state = await store.read();
     if (!state.account) {
@@ -1847,6 +1961,9 @@ export { siteSession as gatewaySession };
 
 export async function gatewayVideoRequest(session: DesktopStoredSession, requestId: string, modelId: string, signal?: AbortSignal) {
   z.uuid().parse(requestId);
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().gatewayVideoRequest(requestId, modelId, session.tenant, signal);
+  }
   const origin = gatewayOrigin();
   const response = await outboundFetch(origin)(`${origin}/v1/requests/${encodeURIComponent(requestId)}`, {
     method: "GET",
@@ -1875,6 +1992,9 @@ export async function gatewayVideoRequest(session: DesktopStoredSession, request
 
 export async function gatewayDownloadPolicy(session: DesktopStoredSession, requestId: string, signal?: AbortSignal) {
   z.uuid().parse(requestId);
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().gatewayDownloadPolicy(requestId, session.tenant, signal);
+  }
   const origin = gatewayOrigin();
   const response = await outboundFetch(origin)(`${origin}/v1/requests/${encodeURIComponent(requestId)}/downloadPolicy`, {
     headers: { Authorization: `Bearer ${session.credentials.accessToken}`, Accept: "application/json", Origin: origin },
@@ -1903,6 +2023,9 @@ export async function gatewayDownloadPolicy(session: DesktopStoredSession, reque
 }
 
 export async function gatewayAccessToken(tenant?: TenantId): Promise<string> {
+  if (isAccountVaultAuthorityExpected()) {
+    throw plaintextTokenDisabledError();
+  }
   const session = await siteSession(tenant);
   return session.credentials.accessToken;
 }
@@ -2031,10 +2154,20 @@ export async function listGatewayModels(
   fresh = false,
 ): Promise<GatewayModelsData> {
   signal?.throwIfAborted();
+  const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
+  if (isAccountVaultAuthorityExpected()) {
+    const result = await requireAccountVaultAuthority().listGatewayModels(requiredTenant, fresh, signal);
+    observeVaultSnapshot(result.snapshot);
+    return {
+      session: buildVaultGatewaySession(result.snapshot, result.user),
+      modelIds: result.modelIds,
+      modelMetadata: normalizeVaultModelMetadata(result.modelMetadata),
+      ...(result.stale ? { stale: true } : {}),
+    };
+  }
   if (fresh) {
     clearManualGatewayRefreshCooldowns();
   }
-  const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
   const capturedEpoch = authEpoch;
   const origin = gatewayOrigin();
   let initialSession: DesktopStoredSession;
@@ -2237,6 +2370,14 @@ const entitlementEnvelopeSchema = z.object({
 
 export async function siteEntitlement(tenant?: TenantId): Promise<{ session: DesktopStoredSession; entitlement: SiteEntitlement }> {
   const requiredTenant = tenant !== undefined ? tenantSchema.parse(tenant) : undefined;
+  if (isAccountVaultAuthorityExpected()) {
+    const result = await requireAccountVaultAuthority().siteEntitlement(requiredTenant);
+    observeVaultSnapshot(result.snapshot);
+    return {
+      session: buildVaultGatewaySession(result.snapshot, result.user),
+      entitlement: result.entitlement,
+    };
+  }
   const { origin, issuer, session, workbenchToken, sid } = await serial(async ({ origin, issuer, store, epoch }) => {
     const state = await store.read();
     if (!state.account) {
@@ -2399,6 +2540,10 @@ export function sameAccountSnapshot(left: DesktopAccountSnapshot, right: Desktop
 }
 
 export async function assertAccountSnapshot(expected: DesktopAccountSnapshot): Promise<void> {
+  if (isAccountVaultAuthorityExpected()) {
+    await requireAccountVaultAuthority().assertAccountSnapshot(expected);
+    return;
+  }
   const { issuer, account, epoch } = await readConsistentAccountState();
   if (!account || !sameAccountSnapshot(expected, {
     issuer, userId: account.userId, tenant: account.tenant, sid: account.sid, epoch,
@@ -2446,6 +2591,9 @@ async function cloudCredentials(tenant: TenantId) {
 
 // 云端接力长连接注册与定期核验用的工作台访问令牌：只交给本机服务的中继连接，不进入页面。
 export async function workbenchAccessToken(tenant: TenantId) {
+  if (isAccountVaultAuthorityExpected()) {
+    throw plaintextTokenDisabledError();
+  }
   const { token, userId, issuer, tenant: boundTenant, sid, epoch } = await cloudCredentials(tenant);
   return { token, userId, snapshot: { issuer, userId, tenant: boundTenant, sid, epoch } satisfies DesktopAccountSnapshot };
 }
@@ -2506,6 +2654,15 @@ export async function currentAccount(): Promise<{
   tenant: TenantId | null;
   user?: DesktopAccountUser;
 }> {
+  if (isAccountVaultAuthorityExpected()) {
+    const current = await requireAccountVaultAuthority().currentAccount();
+    observeVaultSnapshot(current.snapshot);
+    return {
+      signedIn: current.signedIn,
+      tenant: current.tenant,
+      ...(current.user ? { user: current.user } : {}),
+    };
+  }
   if (inflightExchanges.size > 0) {
     await Promise.allSettled([...inflightExchanges]);
   }
@@ -2526,6 +2683,11 @@ export async function currentAccountWithSnapshot(): Promise<{
   user?: DesktopAccountUser;
   snapshot?: DesktopAccountSnapshot;
 }> {
+  if (isAccountVaultAuthorityExpected()) {
+    const current = await requireAccountVaultAuthority().currentAccount();
+    observeVaultSnapshot(current.snapshot);
+    return current;
+  }
   if (inflightExchanges.size > 0) {
     await Promise.allSettled([...inflightExchanges]);
   }
@@ -2548,6 +2710,11 @@ export async function currentAccountWithSnapshot(): Promise<{
 }
 
 export async function invalidateWorkbenchAccessToken(expectedToken?: string): Promise<void> {
+  if (isAccountVaultAuthorityExpected()) {
+    const tokenSha256 = expectedToken ? createHash("sha256").update(expectedToken).digest("hex") : undefined;
+    await requireAccountVaultAuthority().invalidateWorkbenchToken(tokenSha256).catch(() => {});
+    return;
+  }
   await serial(async ({ store }) => {
     const state = await store.read();
     const currentToken = state.account?.accessTokens.codaWorkbench?.token;
@@ -2565,6 +2732,9 @@ export async function currentWorkbenchCredentials(): Promise<DesktopAccountSnaps
   audience: "codaWorkbench";
   user: DesktopAccountUser;
 }> {
+  if (isAccountVaultAuthorityExpected()) {
+    throw plaintextTokenDisabledError();
+  }
   const current = await currentAccount();
   if (!current.signedIn || !current.tenant || !current.user) {
     throw unauthorized("尚未登录账号");
@@ -2596,6 +2766,9 @@ export async function verifySameAccountToken(
 ): Promise<{ userId: string; tenant: TenantId }> {
   if (typeof token !== "string" || token.length < 16 || token.length > 16384 || !/^[A-Za-z0-9._~-]+$/.test(token)) {
     throw Object.assign(new Error("账号登录凭证无效或已过期，请重新登录"), { status: 401 });
+  }
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().verifySameAccountToken(token, options?.requireLiveCheck === true);
   }
   const requireLiveCheck = options?.requireLiveCheck === true;
   const { origin, issuer, account, epoch } = await readConsistentAccountState();
@@ -2745,6 +2918,9 @@ let relayOriginCache: { issuer: string; origin: string; checkedAt: number } | un
 // 接力中继服务（apps/relay）的地址取自 SSO 后台配置（/api/sso/account/relay 的 workerOrigin），只对已登录用户可读；
 // 读取失败时沿用本进程上次读到的地址。
 export async function relayOrigin(): Promise<string> {
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().relayOrigin();
+  }
   const cached = relayOriginCache?.issuer === oidcIssuer() ? relayOriginCache : undefined;
   if (cached && Date.now() - cached.checkedAt < relayOriginTtlMs) return cached.origin;
   const current = await currentAccount();
@@ -2839,6 +3015,10 @@ export async function publishRelayClientMetadata(
   },
   force = false,
 ): Promise<void> {
+  if (isAccountVaultAuthorityExpected()) {
+    await requireAccountVaultAuthority().publishRelayClientMetadata(input, force).catch(() => {});
+    return;
+  }
   const now = Date.now();
   const key = `${input.clientId}:${input.name}:${input.connectedDeviceId ?? ""}:${input.transport ?? "none"}`;
   if (!force && key === lastClientPublishKey && now - lastClientPublishAt < 25_000) return;
@@ -2873,6 +3053,11 @@ export async function listRelayDevices(
   devices: RelayDeviceItem[];
   clients: RelayClientItem[];
 }> {
+  if (isAccountVaultAuthorityExpected()) {
+    const result = await requireAccountVaultAuthority().listRelayDevices(excludeDeviceId, expected);
+    if (result.account) observeVaultSnapshot(result.account);
+    return result;
+  }
   const normalizedExcludeId = excludeDeviceId?.toLowerCase();
   const current = await currentAccount();
   if (!current.signedIn || !current.tenant || !current.user) {
@@ -2924,6 +3109,9 @@ export async function listRelayDevices(
 
 export async function enableRelayDevice(deviceId: string, expected?: DesktopAccountSnapshot): Promise<RelayDeviceItem> {
   const validDeviceId = z.uuid().parse(deviceId);
+  if (isAccountVaultAuthorityExpected()) {
+    return await requireAccountVaultAuthority().enableRelayDevice(validDeviceId, expected);
+  }
   const current = await currentAccount();
   if (!current.signedIn || !current.tenant) {
     throw unauthorized("请先登录账号");
@@ -2947,6 +3135,65 @@ export async function enableRelayDevice(deviceId: string, expected?: DesktopAcco
 
 export async function cloudFetch(tenant: TenantId, route: CloudRoute, options: CloudOptions = {}) {
   const definition = cloudRoutes[route];
+  if (isAccountVaultAuthorityExpected()) {
+    const requiredTenant = tenantSchema.parse(tenant);
+    const auth = requireAccountVaultAuthority();
+    const current = await auth.currentAccount();
+    observeVaultSnapshot(current.snapshot);
+    if (!current.signedIn || !current.tenant || !current.user || !current.snapshot) {
+      throw unauthorized("尚未登录账号");
+    }
+    assertBoundTenant(current.tenant, requiredTenant);
+    if (options.account) {
+      if (!sameAccountSnapshot(options.account, current.snapshot)) {
+        throw Object.assign(new Error("登录账号已变化，请重新操作"), { status: 409 });
+      }
+      await auth.assertAccountSnapshot(options.account);
+    }
+    const endpoint = auth.workbenchProxyEndpoint();
+    const url = new URL(`${endpoint.url}${definition.path}`);
+    for (const [key, value] of Object.entries(options.query ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    }
+    const headers = new Headers({
+      [accountVaultProxyTokenHeader]: endpoint.proxyToken,
+      [accountTenantHeader]: requiredTenant,
+      [accountEpochHeader]: String(current.snapshot.epoch),
+      "x-coda-user": current.user.id,
+    });
+    if (definition.method === "POST" || (definition.method === "PUT" && !options.binary)) {
+      headers.set("Content-Type", "application/json");
+    } else if (definition.method === "PUT") {
+      if (!options.binary) throw new Error("上传缺少本机文件流");
+      headers.set("Content-Type", "application/octet-stream");
+      headers.set("Content-Length", String(options.binary.length));
+    }
+    const streaming = streamingCloudRoutes.has(route);
+    const timeout = AbortSignal.timeout(streaming ? 600000 : 30000);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    let response: Response;
+    try {
+      const init = {
+        method: definition.method,
+        headers,
+        credentials: "omit",
+        redirect: "error",
+        ...(definition.method === "POST" || (definition.method === "PUT" && !options.binary)
+          ? { body: JSON.stringify(options.body ?? {}) }
+          : options.binary
+            ? { body: options.binary.body, duplex: "half" }
+            : {}),
+        signal,
+      } as RequestInit & { duplex?: "half" };
+      response = await fetch(url.toString(), init);
+    } catch (error) {
+      throw serviceUnavailable(error);
+    }
+    if (response.status === 401 && response.headers.get(accountProxyErrorHeader) !== "1") {
+      await auth.invalidateWorkbenchToken().catch(() => {});
+    }
+    return response;
+  }
   const credentials = await cloudCredentials(tenant);
   const { origin, issuer, token, userId, sid } = credentials;
   if (options.account) {

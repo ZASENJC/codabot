@@ -91,7 +91,7 @@ pub(crate) struct Destination {
     _slot: SemaphorePermit<'static>,
 }
 
-#[cfg(feature = "model")]
+#[cfg(any(feature = "model", feature = "desktopAccount"))]
 pub(crate) fn localAddresses(url: &Url) -> Option<Vec<SocketAddr>> {
     // Only owner-configured offline providers call this. No DNS, localhost
     // suffixes, LAN, proxy, arbitrary 127/8 or HTTP online gateway.
@@ -109,7 +109,7 @@ pub(crate) fn localAddresses(url: &Url) -> Option<Vec<SocketAddr>> {
     })
 }
 
-#[cfg(feature = "model")]
+#[cfg(any(feature = "model", feature = "desktopAccount"))]
 pub(crate) fn local(url: &Url) -> Result<Destination, VaultError> {
     let addresses = localAddresses(url).ok_or(VaultError::Forbidden)?;
     let slot = slots.try_acquire().map_err(|_| VaultError::Busy)?;
