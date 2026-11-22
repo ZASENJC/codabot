@@ -95,7 +95,7 @@
           </template>
         </div>
       </el-form-item>
-      <el-checkbox v-model="includeLogs">附带运行日志</el-checkbox>
+      <checkBox v-model="includeLogs" :disabled="sending">附带运行日志</checkBox>
       <details class="preview" @toggle="togglePreview">
         <summary>查看将发送的内容</summary>
         <pre v-if="preview">{{ formatFeedbackPreview(preview) }}</pre>
@@ -123,6 +123,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, 
 import { ElMessage } from "element-plus";
 import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import checkBox from "@/components/ui/checkBox.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
 import {
