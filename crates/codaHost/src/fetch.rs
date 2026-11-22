@@ -8,9 +8,7 @@ use coda_contracts::{
     HostFetchReadOutput, HostFetchStreamOutput, HostId, HttpMethod, HttpRequest,
     HttpRequestCredential, WireBytes,
 };
-use coda_core::credentials::{
-    CredentialHandle, PluginHttpMethod, ReadMethod, Vault, VaultStream,
-};
+use coda_core::credentials::{CredentialHandle, PluginHttpMethod, ReadMethod, Vault, VaultStream};
 use reqwest::{
     Client, Method, Url,
     header::{HeaderName, HeaderValue},
@@ -127,7 +125,9 @@ pub(crate) fn publicName(host: &str) -> bool {
         })
 }
 
-pub(crate) fn publicCandidates(mut answers: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, HostFailure> {
+pub(crate) fn publicCandidates(
+    mut answers: Vec<SocketAddr>,
+) -> Result<Vec<SocketAddr>, HostFailure> {
     if answers.len() > 64 {
         return Err(forbidden());
     }
@@ -260,11 +260,7 @@ fn sanitizeRequestHeaders(
             return Err(failure(400, "INVALID_INPUT", "Forbidden fetch header"));
         }
         if lower == "content-type" && !isValidContentType(value) {
-            return Err(failure(
-                400,
-                "INVALID_INPUT",
-                "Invalid content-type header",
-            ));
+            return Err(failure(400, "INVALID_INPUT", "Invalid content-type header"));
         }
         if allowedRequestHeaders.contains(&lower.as_str()) {
             HeaderName::from_bytes(lower.as_bytes())
@@ -656,18 +652,24 @@ impl FetchStreams {
                     .map_err(|_| failure(400, "INVALID_INPUT", "Invalid credential handle"))?;
                 let streamSlot = acquireStreamSlot()?;
                 let stream = vault
-                    .fetchStream(&handle, &origin, input.url.as_str(), readMethod, &safeHeaders)
+                    .fetchStream(
+                        &handle,
+                        &origin,
+                        input.url.as_str(),
+                        readMethod,
+                        &safeHeaders,
+                    )
                     .await
                     .map_err(secret::vaultFailure)?;
                 let status = stream.status();
                 let headers = stream.headers().clone();
-                let keepSlot = if (200..300).contains(&status) && matches!(readMethod, ReadMethod::Get)
-                {
-                    Some(streamSlot)
-                } else {
-                    drop(streamSlot);
-                    None
-                };
+                let keepSlot =
+                    if (200..300).contains(&status) && matches!(readMethod, ReadMethod::Get) {
+                        Some(streamSlot)
+                    } else {
+                        drop(streamSlot);
+                        None
+                    };
                 (
                     status,
                     headers,
@@ -772,17 +774,31 @@ impl FetchStreams {
             status: i64::from(status),
             stream: streamId,
         })
-        .map_err(|_| failure(500, "INTERNAL_ERROR", "Failed to serialize fetch stream output"))
+        .map_err(|_| {
+            failure(
+                500,
+                "INTERNAL_ERROR",
+                "Failed to serialize fetch stream output",
+            )
+        })
     }
 
     pub(crate) async fn read(&self, input: HostFetchReadInput) -> Result<Value, HostFailure> {
         let (entry, mut streamCancelRx, mut globalCancelRx) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if guard.revoked {
-                return Err(failure(400, "INVALID_INPUT", "Unknown or closed fetch stream"));
+                return Err(failure(
+                    400,
+                    "INVALID_INPUT",
+                    "Unknown or closed fetch stream",
+                ));
             }
             let Some(slot) = guard.entries.get(&input.stream).cloned() else {
-                return Err(failure(400, "INVALID_INPUT", "Unknown or closed fetch stream"));
+                return Err(failure(
+                    400,
+                    "INVALID_INPUT",
+                    "Unknown or closed fetch stream",
+                ));
             };
             let streamRx = slot.cancelTx.subscribe();
             let globalRx = self.cancelTx.subscribe();
@@ -793,7 +809,11 @@ impl FetchStreams {
         if *streamCancelRx.borrow() || *globalCancelRx.borrow() || backendGuard.is_none() {
             *backendGuard = None;
             self.removeEntry(&input.stream);
-            return Err(failure(400, "INVALID_INPUT", "Unknown or closed fetch stream"));
+            return Err(failure(
+                400,
+                "INVALID_INPUT",
+                "Unknown or closed fetch stream",
+            ));
         }
 
         let outcome = {
@@ -812,7 +832,11 @@ impl FetchStreams {
                 let data = WireBytes::try_from(encoded)
                     .map_err(|_| failure(500, "INTERNAL_ERROR", "Failed to encode stream chunk"))?;
                 serde_json::to_value(HostFetchReadOutput { data, end: false }).map_err(|_| {
-                    failure(500, "INTERNAL_ERROR", "Failed to serialize fetch read output")
+                    failure(
+                        500,
+                        "INTERNAL_ERROR",
+                        "Failed to serialize fetch read output",
+                    )
                 })
             }
             Ok(None) => {
@@ -821,7 +845,11 @@ impl FetchStreams {
                 let data = WireBytes::try_from("")
                     .map_err(|_| failure(500, "INTERNAL_ERROR", "Failed to encode empty chunk"))?;
                 serde_json::to_value(HostFetchReadOutput { data, end: true }).map_err(|_| {
-                    failure(500, "INTERNAL_ERROR", "Failed to serialize fetch read output")
+                    failure(
+                        500,
+                        "INTERNAL_ERROR",
+                        "Failed to serialize fetch read output",
+                    )
                 })
             }
             Err(err) => {
@@ -838,7 +866,11 @@ impl FetchStreams {
             guard.entries.remove(&input.stream)
         };
         let Some(entry) = removed else {
-            return Err(failure(400, "INVALID_INPUT", "Unknown or closed fetch stream"));
+            return Err(failure(
+                400,
+                "INVALID_INPUT",
+                "Unknown or closed fetch stream",
+            ));
         };
         let _ = entry.cancelTx.send(true);
         if let Ok(mut guard) = entry.backend.try_lock() {
