@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "bun build.ts",
+    "build:v2": "bun buildV2.ts",
     "typecheck": "tsc"
   },
   "dependencies": {
@@ -14,6 +15,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@coda/host": "workspace:*",
     "@coda/tools-scaffold": "workspace:*"
   }
 }
