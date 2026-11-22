@@ -955,6 +955,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
+        "@coda/host": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
       },
     },
@@ -1060,6 +1061,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
+        "@coda/host": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
       },
     },
@@ -1070,6 +1072,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
+        "@coda/host": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
       },
     },
