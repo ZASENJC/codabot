@@ -15,7 +15,7 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button text :icon="IconRestore" @click="resetShortcuts">恢复默认</el-button>
+        <actionButton size="medium" compactTouch @click="resetShortcuts"><icon-restore :size="14" aria-hidden="true" />恢复默认</actionButton>
       </div>
     </div>
     <p v-if="bindMode === 'input'" class="description">使用按键代号，如 Ctrl+KeyG / Alt+KeyG；None 表示无需按键，可写 None / Space；留空取消绑定，回车或移开焦点保存。</p>
@@ -73,6 +73,7 @@ import { translate } from "@coda/i18n/vue";
 import { IconRestore, IconChevronDown, IconChevronUp, IconKeyboard, IconEdit, IconHandTwoFingers, IconMouse } from "@tabler/icons-vue";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
 import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isShortcutAllowed, normalizeShortcut, type CanvasShortcutAction } from "@coda/workbench/canvasShortcuts";
+import actionButton from "@/components/ui/actionButton.vue";
 import keyInput from "./keyInput.vue";
 
 const bindMode = ref<"listen" | "input">("listen");
@@ -144,10 +145,10 @@ function resetShortcuts() {
 
       .el-button {
         margin-left: 0;
-      }
 
-      svg {
-        margin-left: var(--uiSpace4);
+        svg {
+          margin-left: var(--uiSpace4);
+        }
       }
     }
   }

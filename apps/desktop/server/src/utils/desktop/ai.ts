@@ -21,6 +21,7 @@ import {
 } from "@/utils/ai";
 import { createCloudModelCatalog } from "@/utils/modelCatalog";
 import * as desktopAccount from "@/utils/desktop/account";
+import { accountEpochHeader, accountTenantHeader } from "@/utils/desktop/accountVaultAuthority";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
@@ -481,9 +482,10 @@ export async function fetchDesktopAi(input: {
     if (!current || current.userId !== listed.userId || current.tenant !== listed.tenant || current.credentials.sessionId !== listed.credentials.sessionId) {
       throw Object.assign(new Error("登录账号已切换，请重试"), { status: 409 });
     }
+    const useAccountProxy = Boolean(current.viaAccountVaultProxy && current.gatewayProxyBaseUrl);
     target = {
       apiKey: current.credentials.accessToken,
-      baseUrl: `${desktopAccount.gatewayOrigin()}/v1`,
+      baseUrl: useAccountProxy ? `${current.gatewayProxyBaseUrl}/v1` : `${desktopAccount.gatewayOrigin()}/v1`,
       anthropic: false,
       modelId: selected.modelId,
       protocolMode: selected.protocolMode ?? "auto",
@@ -491,6 +493,14 @@ export async function fetchDesktopAi(input: {
       supportedProtocols: selected.supportedProtocols,
       scopeKey: gatewayProtocolScopeKey(current.tenant, "group" in selected ? selected.group : undefined),
       viaGateway: true,
+      ...(useAccountProxy
+        ? {
+            headers: {
+              [accountTenantHeader]: current.tenant,
+              ...(current.accountEpoch !== undefined ? { [accountEpochHeader]: String(current.accountEpoch) } : {}),
+            },
+          }
+        : {}),
     };
   }
 

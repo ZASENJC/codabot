@@ -23,10 +23,11 @@
             {{ formatBytes(updateProgress.received) }}<template v-if="updateProgress.total"> / {{ formatBytes(updateProgress.total) }}</template>
           </span>
         </div>
-        <el-progress
+        <progressBar
           v-if="updateProgress?.total || (!updateInProgress && snapshot?.updateReady)"
           :percentage="updatePercentage"
-          :status="!updateInProgress && snapshot?.updateReady ? 'success' : undefined" />
+          :status="!updateInProgress && snapshot?.updateReady ? 'success' : undefined"
+          aria-label="更新进度" />
       </div>
       <div v-if="!checking && !updateError && snapshot?.updateAvailable" class="releaseInfo">
         <div class="versionComparison">
@@ -87,6 +88,7 @@ import {
   IconRefresh,
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import progressBar from "@/components/ui/progressBar.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import {
   desktopUpdateAction as action,

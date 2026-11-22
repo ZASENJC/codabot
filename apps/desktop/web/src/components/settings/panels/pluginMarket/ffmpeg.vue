@@ -60,11 +60,12 @@
         <span>{{ phaseLabels[download.phase] }}<template v-if="busy && download.file && download.phase !== 'installing'"> · 组件 {{ download.file === 'ffprobe' ? '2' : '1' }}/2</template></span>
         <span v-if="download.received || download.total">{{ formatBytes(download.received) }}{{ download.total ? ` / ${formatBytes(download.total)}` : '' }}</span>
       </div>
-      <el-progress
+      <progressBar
         :percentage="busy && !download.total ? 50 : percentage"
         :showText="!busy || !!download.total"
         :indeterminate="busy && !download.total"
-        :status="download.phase === 'error' ? 'exception' : download.phase === 'completed' ? 'success' : undefined" />
+        :status="download.phase === 'error' ? 'exception' : download.phase === 'completed' ? 'success' : undefined"
+        aria-label="FFmpeg 下载进度" />
     </div>
 
     <el-alert v-if="statusError" :title="statusError" type="error" :closable="false" showIcon />
@@ -114,6 +115,7 @@ import { ElMessage } from "element-plus";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
 import { IconDownload, IconExternalLink, IconRefresh } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import progressBar from "@/components/ui/progressBar.vue";
 import { saveSettings, settings } from "@/stores/settings";
 
 type FfmpegConfig = { mode: "auto" | "download" | "system"; source: string };

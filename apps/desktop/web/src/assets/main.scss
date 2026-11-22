@@ -649,8 +649,7 @@ textarea {
 }
 
 .el-checkbox,
-.el-radio,
-.el-progress {
+.el-radio {
   --el-color-primary: var(--uiBrand);
   --el-checkbox-checked-text-color: var(--uiTextPrimary);
 }
