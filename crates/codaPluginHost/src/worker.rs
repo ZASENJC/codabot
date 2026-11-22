@@ -18,8 +18,8 @@ use base64::{
 use coda_contracts::{HostEvent, HostFailure, HostId, HostReply, KernelToolResult, ToolDescriptor};
 use coda_host::{InstanceSession, InstanceSubscription, Invocation, request::Dispatcher};
 use rquickjs::{
-    ArrayBuffer, AsyncContext, AsyncRuntime, Ctx, Error as QjsError, Function, Module, Object,
-    Persistent, Promise, Value as QjsValue, promise::PromiseState,
+    ArrayBuffer, AsyncContext, AsyncRuntime, Ctx, Error as QjsError, Exception, Function, Module,
+    Object, Persistent, Promise, Value as QjsValue, promise::PromiseState,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -494,6 +494,11 @@ fn classifyJsException(ctx: &Ctx<'_>) -> PluginError {
     if lower.contains("interrupted") {
         return PluginError::cpuLimit();
     }
+    if lower.contains("only static @coda/host may be imported")
+        || lower.contains("module is not allowed")
+    {
+        return PluginError::invalid(message).fatal();
+    }
     if let (Some(st), Some(cd)) = (status, code) {
         let clamped = if (400..=599).contains(&st) { st } else { 500 };
         return PluginError::new(clamped, cd, message);
@@ -516,6 +521,21 @@ fn mapQjsResult<T>(ctx: &Ctx<'_>, res: rquickjs::Result<T>) -> Result<T> {
     }
 }
 
+fn throwJsError<'js>(ctx: &Ctx<'js>, status: i64, code: &str, message: &str) -> QjsError {
+    let err = match Exception::from_message(ctx.clone(), message) {
+        Ok(err) => err,
+        Err(e) => return e,
+    };
+    let obj = err.as_object();
+    if let Err(e) = obj.set("status", status) {
+        return e;
+    }
+    if let Err(e) = obj.set("code", code) {
+        return e;
+    }
+    ctx.throw(err.into_value())
+}
+
 fn installNativeHelpers<'js>(
     ctx: &Ctx<'js>,
     bridge: Rc<RefCell<BridgeQueue>>,
@@ -533,16 +553,16 @@ fn installNativeHelpers<'js>(
               deadline: Option<f64>|
               -> rquickjs::Result<()> {
             if payloadJson.len() > maxWireBytes {
-                return Err(ctx.throw(
-                    rquickjs::String::from_str(ctx.clone(), "Host payload exceeds 3 MiB limit")?
-                        .into_value(),
+                return Err(throwJsError(
+                    &ctx,
+                    413,
+                    "WIRE_LIMIT",
+                    "Host payload exceeds 3 MiB limit",
                 ));
             }
             let mut state = enqueueBridge.borrow_mut();
             if state.outgoing.len() >= maxTotalHostFrames {
-                return Err(ctx.throw(
-                    rquickjs::String::from_str(ctx.clone(), "Too many host calls")?.into_value(),
-                ));
+                return Err(throwJsError(&ctx, 429, "BUSY", "Too many host calls"));
             }
             state.outgoing.push_back(GuestFrame {
                 id,
@@ -559,26 +579,26 @@ fn installNativeHelpers<'js>(
         ctx.clone(),
         move |ctx: Ctx<'js>, text: String| -> rquickjs::Result<ArrayBuffer<'js>> {
             if text.len() > maxWireBytes {
-                return Err(ctx.throw(
-                    rquickjs::String::from_str(ctx.clone(), "Base64 input exceeds 3 MiB limit")?
-                        .into_value(),
+                return Err(throwJsError(
+                    &ctx,
+                    413,
+                    "WIRE_LIMIT",
+                    "Base64 input exceeds 3 MiB limit",
                 ));
             }
             let cleaned: Vec<u8> = text
                 .bytes()
                 .filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
                 .collect();
-            let decoded = base64Indifferent.decode(&cleaned).map_err(|_| {
-                ctx.throw(
-                    rquickjs::String::from_str(ctx.clone(), "Invalid base64 input")
-                        .map(|s| s.into_value())
-                        .unwrap_or_else(|_| QjsValue::new_undefined(ctx.clone())),
-                )
-            })?;
+            let decoded = base64Indifferent
+                .decode(&cleaned)
+                .map_err(|_| throwJsError(&ctx, 400, "INVALID_INPUT", "Invalid base64 input"))?;
             if decoded.len() > maxWireBytes {
-                return Err(ctx.throw(
-                    rquickjs::String::from_str(ctx.clone(), "Base64 output exceeds 3 MiB limit")?
-                        .into_value(),
+                return Err(throwJsError(
+                    &ctx,
+                    413,
+                    "WIRE_LIMIT",
+                    "Base64 output exceeds 3 MiB limit",
                 ));
             }
             ArrayBuffer::new_copy(ctx, decoded)
@@ -589,24 +609,22 @@ fn installNativeHelpers<'js>(
         ctx.clone(),
         move |ctx: Ctx<'js>, label: String, buffer: ArrayBuffer<'js>| -> rquickjs::Result<String> {
             if label.len() > 100 {
-                return Err(ctx.throw(
-                    rquickjs::String::from_str(ctx.clone(), "Invalid encoding label")?.into_value(),
+                return Err(throwJsError(
+                    &ctx,
+                    400,
+                    "INVALID_INPUT",
+                    "Invalid encoding label",
                 ));
             }
-            let bytes = buffer.as_bytes().ok_or_else(|| {
-                ctx.throw(
-                    rquickjs::String::from_str(ctx.clone(), "Detached ArrayBuffer")
-                        .map(|s| s.into_value())
-                        .unwrap_or_else(|_| QjsValue::new_undefined(ctx.clone())),
-                )
-            })?;
+            let bytes = buffer
+                .as_bytes()
+                .ok_or_else(|| throwJsError(&ctx, 400, "INVALID_INPUT", "Detached ArrayBuffer"))?;
             if bytes.len() > maxWireBytes {
-                return Err(ctx.throw(
-                    rquickjs::String::from_str(
-                        ctx.clone(),
-                        "TextDecoder input exceeds 3 MiB limit",
-                    )?
-                    .into_value(),
+                return Err(throwJsError(
+                    &ctx,
+                    413,
+                    "WIRE_LIMIT",
+                    "TextDecoder input exceeds 3 MiB limit",
                 ));
             }
             let encoding = encoding_rs::Encoding::for_label(label.trim().as_bytes())
