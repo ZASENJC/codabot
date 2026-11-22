@@ -134,6 +134,62 @@ pub struct RelayAccountView {
     pub tenant: Option<String>,
     pub subject: Option<String>,
     pub relayOrigin: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub displayName: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub keychainUnavailable: bool,
+}
+
+/// Non-sensitive OIDC authorization start response handed to the UI / native SFSafariViewController.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayStartLoginView {
+    pub authorizeUrl: String,
+    pub expiresAt: u64,
+}
+
+/// Non-sensitive user profile returned after OIDC login completes (never contains tokens).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayUserView {
+    pub tenant: String,
+    pub subject: String,
+    pub username: Option<String>,
+    pub displayName: Option<String>,
+    pub email: Option<String>,
+}
+
+/// OIDC login polling state aligned with `/api/desktop/account/poll`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum RelayPollLoginView {
+    Pending {
+        #[serde(rename = "expiresAt")]
+        expiresAt: u64,
+    },
+    Authenticated {
+        tenant: String,
+        user: RelayUserView,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        completed: Option<bool>,
+    },
+    Failed {
+        code: String,
+        message: String,
+    },
+    Cancelled,
+    Expired,
+}
+
+/// Non-sensitive logout confirmation returned by `/api/desktop/account/logout`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayLogoutView {
+    pub upstreamSignedOut: bool,
 }
 
 /// Transport and adapter errors mapped onto C4 status codes without leaking internal details.
@@ -143,6 +199,8 @@ pub enum RelayError {
     Unauthenticated,
     /// Action or target is forbidden by policy or tenant/account isolation.
     Forbidden,
+    /// State conflict such as attempting to start login while another account is signed in.
+    Conflict(&'static str),
     /// Target computer is offline or cloud relay is disabled.
     Offline,
     /// Request path, method, header, or body is invalid.
@@ -162,6 +220,7 @@ impl fmt::Display for RelayError {
         match self {
             Self::Unauthenticated => f.write_str("登录状态已失效，请重新登录"),
             Self::Forbidden => f.write_str("当前操作不被允许"),
+            Self::Conflict(msg) => f.write_str(msg),
             Self::Offline => f.write_str("这台电脑当前不在线或未开启接力"),
             Self::Invalid(msg) => f.write_str(msg),
             Self::PayloadTooLarge => f.write_str("请求体过大"),
@@ -173,6 +232,20 @@ impl fmt::Display for RelayError {
 }
 
 impl std::error::Error for RelayError {}
+
+/// Optional trusted Rust authentication controller for `/api/desktop/account/{start,poll,cancel,logout}`.
+pub trait RelayAuthHandler: Send + Sync {
+    fn startLogin(
+        &self,
+        tenantHint: Option<String>,
+    ) -> RelayFuture<'_, Result<RelayStartLoginView, RelayError>>;
+
+    fn pollLogin(&self) -> RelayFuture<'_, Result<RelayPollLoginView, RelayError>>;
+
+    fn cancelLogin(&self) -> RelayFuture<'_, ()>;
+
+    fn logout(&self) -> RelayFuture<'_, Result<RelayLogoutView, RelayError>>;
+}
 
 /// Trusted Rust transport abstraction backed by `coda_core::oidc::OidcClient` + `WorkbenchTarget`.
 /// Implementations must inject `aud=codaWorkbench` Bearer tokens and exact Relay `Origin` internally,
@@ -239,6 +312,7 @@ struct AdapterInner {
     publicOrigin: String,
     bundleRoot: PathBuf,
     transport: Arc<dyn RelayTransport>,
+    auth: Option<Arc<dyn RelayAuthHandler>>,
     state: Mutex<SessionState>,
     refreshLock: AsyncMutex<()>,
     refreshEpoch: AtomicU64,
@@ -334,6 +408,23 @@ pub struct RelayAdapter {
 impl RelayAdapter {
     /// Binds `127.0.0.1:0` and validates `bundleDir` as an existing directory of bundled UI assets.
     pub async fn bind(bundleDir: PathBuf, transport: Arc<dyn RelayTransport>) -> io::Result<Self> {
+        Self::bindInternal(bundleDir, transport, None).await
+    }
+
+    /// Binds `127.0.0.1:0` with an optional trusted `RelayAuthHandler` for `/api/desktop/account/*`.
+    pub async fn bindWithAuth(
+        bundleDir: PathBuf,
+        transport: Arc<dyn RelayTransport>,
+        auth: Arc<dyn RelayAuthHandler>,
+    ) -> io::Result<Self> {
+        Self::bindInternal(bundleDir, transport, Some(auth)).await
+    }
+
+    async fn bindInternal(
+        bundleDir: PathBuf,
+        transport: Arc<dyn RelayTransport>,
+        auth: Option<Arc<dyn RelayAuthHandler>>,
+    ) -> io::Result<Self> {
         let bundleRoot = tokio::fs::canonicalize(&bundleDir).await?;
         let metadata = tokio::fs::metadata(&bundleRoot).await?;
         if !metadata.is_dir() {
@@ -352,6 +443,7 @@ impl RelayAdapter {
             publicOrigin,
             bundleRoot,
             transport,
+            auth,
             state: Mutex::new(SessionState::new(1)),
             refreshLock: AsyncMutex::new(()),
             refreshEpoch: AtomicU64::new(0),
@@ -466,6 +558,7 @@ fn errorToResponse(error: &RelayError) -> Response {
     let status = match error {
         RelayError::Unauthenticated => StatusCode::UNAUTHORIZED,
         RelayError::Forbidden => StatusCode::FORBIDDEN,
+        RelayError::Conflict(_) => StatusCode::CONFLICT,
         RelayError::Offline => StatusCode::SERVICE_UNAVAILABLE,
         RelayError::Invalid(_) => StatusCode::BAD_REQUEST,
         RelayError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -618,18 +711,8 @@ async fn handleApiRequest(
         );
     }
 
-    if normalizedLower == "/api/desktop/account/status" && *request.method() == Method::GET {
-        return match inner.transport.accountStatus().await {
-            Ok(account) => jsonResponse(
-                StatusCode::OK,
-                json!({
-                    "signedIn": account.signedIn,
-                    "tenant": account.tenant,
-                    "subject": account.subject,
-                }),
-            ),
-            Err(error) => errorToResponse(&error),
-        };
+    if matchesPrefix(normalizedLower, "/api/desktop/account") {
+        return handleAccountApi(inner, request, normalizedLower).await;
     }
 
     if matchesPrefix(normalizedLower, "/api/connection") {
@@ -641,6 +724,112 @@ async fn handleApiRequest(
     }
 
     forwardDeviceApi(inner, request).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AccountSiteBody {
+    siteId: Option<String>,
+}
+
+async fn handleAccountApi(
+    inner: Arc<AdapterInner>,
+    request: Request,
+    normalizedLower: &str,
+) -> Response {
+    match (request.method(), normalizedLower) {
+        (&Method::GET, "/api/desktop/account/status") => {
+            match inner.transport.accountStatus().await {
+                Ok(account) => jsonResponse(
+                    StatusCode::OK,
+                    json!({
+                        "signedIn": account.signedIn,
+                        "tenant": account.tenant,
+                        "subject": account.subject,
+                        "username": account.username,
+                        "displayName": account.displayName,
+                        "email": account.email,
+                        "keychainUnavailable": account.keychainUnavailable,
+                    }),
+                ),
+                Err(error) => errorToResponse(&error),
+            }
+        }
+        (&Method::POST, "/api/desktop/account/start") => {
+            if !hasWorkspaceHeader(request.headers()) {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "缺少本机操作确认头");
+            }
+            let Some(auth) = inner.auth.as_ref() else {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "当前环境不支持此账号操作");
+            };
+            let bodyBytes = match to_bytes(request.into_body(), maxControlBodyBytes).await {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return apiErrorResponse(StatusCode::BAD_REQUEST, "登录请求体过大或无法读取");
+                }
+            };
+            let tenantHint = if bodyBytes.iter().all(|b| b.is_ascii_whitespace()) {
+                None
+            } else {
+                match serde_json::from_slice::<AccountSiteBody>(&bodyBytes) {
+                    Ok(body) => {
+                        if let Some(ref site) = body.siteId
+                            && !matches!(site.as_str(), "coda" | "siteA" | "siteB")
+                        {
+                            return apiErrorResponse(StatusCode::BAD_REQUEST, "租户标识无效");
+                        }
+                        body.siteId
+                    }
+                    Err(_) => return apiErrorResponse(StatusCode::BAD_REQUEST, "登录请求格式无效"),
+                }
+            };
+            match auth.startLogin(tenantHint).await {
+                Ok(started) => jsonResponse(StatusCode::OK, json!(started)),
+                Err(error) => errorToResponse(&error),
+            }
+        }
+        (&Method::POST, "/api/desktop/account/poll") => {
+            if !hasWorkspaceHeader(request.headers()) {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "缺少本机操作确认头");
+            }
+            let Some(auth) = inner.auth.as_ref() else {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "当前环境不支持此账号操作");
+            };
+            match auth.pollLogin().await {
+                Ok(status) => jsonResponse(StatusCode::OK, json!(status)),
+                Err(error) => errorToResponse(&error),
+            }
+        }
+        (&Method::POST, "/api/desktop/account/cancel") => {
+            if !hasWorkspaceHeader(request.headers()) {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "缺少本机操作确认头");
+            }
+            let Some(auth) = inner.auth.as_ref() else {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "当前环境不支持此账号操作");
+            };
+            auth.cancelLogin().await;
+            jsonResponse(StatusCode::OK, json!({ "cancelled": true }))
+        }
+        (&Method::POST, "/api/desktop/account/logout") => {
+            if !hasWorkspaceHeader(request.headers()) {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "缺少本机操作确认头");
+            }
+            let Some(auth) = inner.auth.as_ref() else {
+                return apiErrorResponse(StatusCode::FORBIDDEN, "当前环境不支持此账号操作");
+            };
+            match auth.logout().await {
+                Ok(result) => jsonResponse(
+                    StatusCode::OK,
+                    json!({
+                        "upstreamSignedOut": result.upstreamSignedOut,
+                        "restart": "reload",
+                    }),
+                ),
+                Err(error) => errorToResponse(&error),
+            }
+        }
+        _ => apiErrorResponse(StatusCode::FORBIDDEN, "iOS 瘦客户端不支持此账号操作"),
+    }
 }
 
 async fn handleConnectionApi(
