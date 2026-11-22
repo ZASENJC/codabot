@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Coda Bot iOS</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <h1>Coda Bot</h1>
+      <span id="runtimeBadge" class="badge">iOS 瘦客户端</span>
+    </header>
+
+    <section class="card" aria-labelledby="accountHeading">
+      <h2 id="accountHeading">账号与钥匙串</h2>
+      <p id="accountSummary" class="muted">正在检查登录状态…</p>
+      <p id="accountNotice" class="notice" role="status" aria-live="polite"></p>
+
+      <div id="loginPanel" class="stack hidden">
+        <label class="fieldLabel" for="tenantSelect">租户（可选预选）</label>
+        <select id="tenantSelect" class="select">
+          <option value="coda">Coda 官方账号（coda）</option>
+          <option value="siteA">合作站点 A（siteA）</option>
+          <option value="siteB">合作站点 B（siteB）</option>
+        </select>
+        <div class="row">
+          <button id="loginBtn" type="button" class="btn btnPrimary">使用系统登录</button>
+          <button id="cancelLoginBtn" type="button" class="btn hidden">取消登录</button>
+        </div>
+      </div>
+
+      <div id="signedInPanel" class="stack hidden">
+        <div class="row">
+          <button id="refreshStatusBtn" type="button" class="btn">刷新状态</button>
+          <button id="logoutBtn" type="button" class="btn btnDanger">退出登录</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="deviceHeading">
+      <h2 id="deviceHeading">同账号云端接力电脑</h2>
+      <p id="connectionSummary" class="muted">未连接电脑</p>
+      <div class="row">
+        <button id="refreshDevicesBtn" type="button" class="btn">刷新设备</button>
+        <button id="disconnectBtn" type="button" class="btn hidden">断开连接</button>
+      </div>
+      <ul id="deviceList" class="deviceList"></ul>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
