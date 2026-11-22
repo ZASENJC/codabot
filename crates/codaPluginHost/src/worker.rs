@@ -16,7 +16,7 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
 use coda_contracts::{HostEvent, HostFailure, HostId, HostReply, KernelToolResult, ToolDescriptor};
-use coda_host::{Invocation, request::Dispatcher};
+use coda_host::{InstanceSession, InstanceSubscription, Invocation, request::Dispatcher};
 use rquickjs::{
     ArrayBuffer, AsyncContext, AsyncRuntime, Ctx, Error as QjsError, Function, Module, Object,
     Persistent, Promise, Value as QjsValue, promise::PromiseState,
@@ -25,25 +25,30 @@ use serde_json::{Map, Value, json};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
+    future::Future,
+    pin::Pin,
     rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
+    task::Poll,
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     runtime::Builder as TokioBuilder,
-    sync::{Semaphore, mpsc, oneshot},
+    sync::{
+        Semaphore,
+        mpsc::{self, error::TryRecvError},
+        oneshot,
+    },
     task::LocalSet,
     time::sleep_until,
 };
 
 const maxInflightHostCalls: usize = 4;
 const maxTotalHostFrames: usize = 256;
-const maxEventSubscriptions: usize = 4;
-const maxEventQueueDepth: usize = 8;
 const maxJobBatch: usize = 32;
 const interruptNone: u8 = 0;
 const interruptCpu: u8 = 1;
@@ -74,7 +79,6 @@ pub(crate) enum WorkerCommand {
 
 pub(crate) struct WorkerHandle {
     pub(crate) cmdTx: mpsc::Sender<WorkerCommand>,
-    pub(crate) eventTx: mpsc::Sender<HostEvent>,
     pub(crate) shutdown: Cancellation,
     pub(crate) generation: u64,
     join: Mutex<Option<JoinHandle<()>>>,
@@ -178,40 +182,39 @@ struct LiveVm {
     rt: AsyncRuntime,
     cpu: Arc<CpuState>,
     shutdown: Cancellation,
+    session: Arc<InstanceSession>,
     bridge: Rc<RefCell<BridgeQueue>>,
 }
 
 struct EventSubscriber {
-    queue: VecDeque<HostEvent>,
-    overflowed: bool,
+    subscription: InstanceSubscription,
     waitingRpcId: Option<u64>,
     waitingDeadline: Option<Instant>,
 }
 
 struct EventHub {
+    session: Arc<InstanceSession>,
     nextKey: u64,
     subscribers: HashMap<u64, EventSubscriber>,
 }
 
 impl EventHub {
-    fn new() -> Self {
+    fn new(session: Arc<InstanceSession>) -> Self {
         Self {
+            session,
             nextKey: 0,
             subscribers: HashMap::new(),
         }
     }
 
     fn subscribe(&mut self) -> Result<u64> {
-        if self.subscribers.len() >= maxEventSubscriptions {
-            return Err(PluginError::busy("Too many host event subscriptions"));
-        }
+        let subscription = self.session.subscribe().map_err(PluginError::from)?;
         self.nextKey = self.nextKey.saturating_add(1);
         let key = self.nextKey;
         self.subscribers.insert(
             key,
             EventSubscriber {
-                queue: VecDeque::new(),
-                overflowed: false,
+                subscription,
                 waitingRpcId: None,
                 waitingDeadline: None,
             },
@@ -227,31 +230,14 @@ impl EventHub {
         self.subscribers.clear();
     }
 
-    fn publish(&mut self, event: HostEvent, replies: &mut VecDeque<PendingReply>) {
-        let mut toClose = Vec::new();
-        for (&key, sub) in &mut self.subscribers {
-            if sub.overflowed {
-                continue;
-            }
-            if let Some(rpcId) = sub.waitingRpcId.take() {
-                sub.waitingDeadline = None;
-                let payload = json!({ "done": false, "value": &event });
-                match toJsonBounded(&payload) {
-                    Ok(json) => replies.push_back(PendingReply::ok(rpcId, json)),
-                    Err(err) => {
-                        replies.push_back(PendingReply::err(rpcId, err.failure()));
-                        toClose.push(key);
-                    }
-                }
-            } else if sub.queue.len() >= maxEventQueueDepth {
-                sub.overflowed = true;
-                sub.queue.clear();
-            } else {
-                sub.queue.push_back(event.clone());
-            }
-        }
-        for key in toClose {
-            self.subscribers.remove(&key);
+    fn closedReply(&self, rpcId: u64) -> PendingReply {
+        if self.session.isRevoked() {
+            PendingReply::ok(rpcId, r#"{"done":true}"#.to_owned())
+        } else {
+            PendingReply::err(
+                rpcId,
+                PluginError::new(429, "EVENT_QUEUE_FULL", "Host event queue full").failure(),
+            )
         }
     }
 
@@ -269,14 +255,6 @@ impl EventHub {
             ));
             return;
         };
-        if sub.overflowed {
-            self.subscribers.remove(&key);
-            replies.push_back(PendingReply::err(
-                rpcId,
-                PluginError::new(429, "EVENT_QUEUE_FULL", "Host event queue full").failure(),
-            ));
-            return;
-        }
         if sub.waitingRpcId.is_some() {
             replies.push_back(PendingReply::err(
                 rpcId,
@@ -284,18 +262,117 @@ impl EventHub {
             ));
             return;
         }
-        if let Some(event) = sub.queue.pop_front() {
-            let payload = json!({ "done": false, "value": event });
-            match toJsonBounded(&payload) {
-                Ok(json) => replies.push_back(PendingReply::ok(rpcId, json)),
-                Err(err) => {
-                    self.subscribers.remove(&key);
-                    replies.push_back(PendingReply::err(rpcId, err.failure()));
+        match sub.subscription.tryRecv() {
+            Ok(event) => {
+                let payload = json!({ "done": false, "value": event });
+                match toJsonBounded(&payload) {
+                    Ok(json) => replies.push_back(PendingReply::ok(rpcId, json)),
+                    Err(err) => {
+                        self.subscribers.remove(&key);
+                        replies.push_back(PendingReply::err(rpcId, err.failure()));
+                    }
                 }
             }
-        } else {
-            sub.waitingRpcId = Some(rpcId);
-            sub.waitingDeadline = deadline;
+            Err(TryRecvError::Empty) => {
+                sub.waitingRpcId = Some(rpcId);
+                sub.waitingDeadline = deadline;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.subscribers.remove(&key);
+                replies.push_back(self.closedReply(rpcId));
+            }
+        }
+    }
+
+    fn drainWaiters(&mut self, replies: &mut VecDeque<PendingReply>) {
+        let mut toClose = Vec::new();
+        let mut closedReplies = Vec::new();
+        for (&key, sub) in &mut self.subscribers {
+            if sub.waitingRpcId.is_none() {
+                continue;
+            }
+            match sub.subscription.tryRecv() {
+                Ok(event) => {
+                    let rpcId = sub.waitingRpcId.take().expect("checked waitingRpcId");
+                    sub.waitingDeadline = None;
+                    let payload = json!({ "done": false, "value": event });
+                    match toJsonBounded(&payload) {
+                        Ok(json) => replies.push_back(PendingReply::ok(rpcId, json)),
+                        Err(err) => {
+                            replies.push_back(PendingReply::err(rpcId, err.failure()));
+                            toClose.push(key);
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let rpcId = sub.waitingRpcId.take().expect("checked waitingRpcId");
+                    sub.waitingDeadline = None;
+                    toClose.push(key);
+                    closedReplies.push(rpcId);
+                }
+            }
+        }
+        for key in toClose {
+            self.subscribers.remove(&key);
+        }
+        for rpcId in closedReplies {
+            replies.push_back(self.closedReply(rpcId));
+        }
+    }
+
+    async fn recvNext(&mut self) -> (u64, Option<HostEvent>) {
+        type EventRecvFuture<'a> = Pin<Box<dyn Future<Output = (u64, Option<HostEvent>)> + 'a>>;
+        let mut futures: Vec<EventRecvFuture<'_>> = self
+            .subscribers
+            .iter_mut()
+            .filter(|(_, sub)| sub.waitingRpcId.is_some())
+            .map(|(&key, sub)| {
+                Box::pin(async move { (key, sub.subscription.recv().await) }) as EventRecvFuture<'_>
+            })
+            .collect();
+        if futures.is_empty() {
+            return std::future::pending().await;
+        }
+        std::future::poll_fn(|cx| {
+            for fut in &mut futures {
+                if let Poll::Ready(item) = fut.as_mut().poll(cx) {
+                    return Poll::Ready(item);
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    fn finishWaiter(
+        &mut self,
+        key: u64,
+        item: Option<HostEvent>,
+        replies: &mut VecDeque<PendingReply>,
+    ) {
+        let Some(sub) = self.subscribers.get_mut(&key) else {
+            return;
+        };
+        let Some(rpcId) = sub.waitingRpcId.take() else {
+            return;
+        };
+        sub.waitingDeadline = None;
+        match item {
+            Some(event) => {
+                let payload = json!({ "done": false, "value": event });
+                match toJsonBounded(&payload) {
+                    Ok(json) => replies.push_back(PendingReply::ok(rpcId, json)),
+                    Err(err) => {
+                        self.subscribers.remove(&key);
+                        replies.push_back(PendingReply::err(rpcId, err.failure()));
+                    }
+                }
+            }
+            None => {
+                self.subscribers.remove(&key);
+                replies.push_back(self.closedReply(rpcId));
+            }
         }
     }
 
@@ -325,10 +402,6 @@ impl EventHub {
         self.subscribers
             .values()
             .any(|sub| sub.waitingRpcId.is_some())
-    }
-
-    fn hasSubscribers(&self) -> bool {
-        !self.subscribers.is_empty()
     }
 }
 
@@ -564,7 +637,11 @@ fn installNativeHelpers<'js>(
 }
 
 impl LiveVm {
-    async fn create(source: &str, shutdown: Cancellation) -> Result<Self> {
+    async fn create(
+        source: &str,
+        shutdown: Cancellation,
+        session: Arc<InstanceSession>,
+    ) -> Result<Self> {
         let shutdownFlag = shutdown.rawFlag();
         let rt = AsyncRuntime::new()?;
         rt.set_memory_limit(maxMemoryBytes).await;
@@ -743,6 +820,7 @@ impl LiveVm {
             rt,
             cpu,
             shutdown,
+            session,
             bridge,
         })
     }
@@ -824,7 +902,6 @@ impl LiveVm {
         &self,
         config: Map<String, Value>,
         cancel: Cancellation,
-        eventRx: &mut mpsc::Receiver<HostEvent>,
     ) -> Result<Vec<ToolDescriptor>> {
         if cancel.isCancelled() {
             return Err(PluginError::cancelled());
@@ -836,7 +913,6 @@ impl LiveVm {
                 None,
                 cancel,
                 Instant::now() + Duration::from_millis(cpuBudgetMs),
-                eventRx,
                 move |ctx, drv| {
                     let func: Function = mapQjsResult(ctx, drv.get("describe"))?;
                     mapQjsResult(ctx, func.call::<_, Promise>((configJson,)))
@@ -853,7 +929,6 @@ impl LiveVm {
         &self,
         request: ExecuteRequest,
         wallDeadline: Instant,
-        eventRx: &mut mpsc::Receiver<HostEvent>,
     ) -> Result<KernelToolResult> {
         if request.cancel.isCancelled() {
             return Err(PluginError::cancelled());
@@ -871,7 +946,6 @@ impl LiveVm {
                 request.onUpdate,
                 request.cancel,
                 wallDeadline,
-                eventRx,
                 move |ctx, drv| {
                     let func: Function = mapQjsResult(ctx, drv.get("execute"))?;
                     mapQjsResult(
@@ -893,7 +967,6 @@ impl LiveVm {
         onUpdate: Option<crate::UpdateCallback>,
         cancel: Cancellation,
         wallDeadline: Instant,
-        eventRx: &mut mpsc::Receiver<HostEvent>,
         startCall: F,
     ) -> Result<String>
     where
@@ -931,12 +1004,15 @@ impl LiveVm {
         let mut callIdMap: HashMap<HostId, u64> = HashMap::new();
         let mut callDeadlines: HashMap<HostId, Instant> = HashMap::new();
         let mut timedOutCalls: HashSet<HostId> = HashSet::new();
-        let mut eventHub = EventHub::new();
+        let mut eventHub = EventHub::new(Arc::clone(&self.session));
         let mut pendingReplies: VecDeque<PendingReply> = VecDeque::new();
         let mut totalFrames: usize = 0;
 
         let outcome: Result<String> = loop {
-            if self.cpu.shutdownFlag.load(Ordering::Acquire) || cancel.isCancelled() {
+            if self.cpu.shutdownFlag.load(Ordering::Acquire)
+                || self.session.isRevoked()
+                || cancel.isCancelled()
+            {
                 break Err(PluginError::cancelled());
             }
             if Instant::now() >= wallDeadline {
@@ -1241,12 +1317,8 @@ impl LiveVm {
                 Err(err) => break Err(err),
             }
 
-            // Drain queued external events into active subscribers so queue limits apply promptly.
-            if eventHub.hasSubscribers() {
-                while let Ok(externalEvent) = eventRx.try_recv() {
-                    eventHub.publish(externalEvent, &mut pendingReplies);
-                }
-            }
+            // Deliver any queued events into waiting subscribers before checking idle state.
+            eventHub.drainWaiters(&mut pendingReplies);
 
             if !pendingReplies.is_empty() || hasMoreJobs || self.rt.is_job_pending().await {
                 continue;
@@ -1271,7 +1343,6 @@ impl LiveVm {
             .min()
             .unwrap_or(wallDeadline);
 
-            let hasEventSubscribers = eventHub.hasSubscribers();
             tokio::select! {
                 _ = self.shutdown.cancelled() => {
                     break Err(PluginError::cancelled());
@@ -1310,14 +1381,15 @@ impl LiveVm {
                     callDeadlines.remove(&hostId);
                     let wasTimeout = timedOutCalls.remove(&hostId);
                     if let Some(event) = done.event {
-                        eventHub.publish(event, &mut pendingReplies);
+                        let _ = self.session.emitter().emitOwned(event);
                     }
+                    eventHub.drainWaiters(&mut pendingReplies);
                     if let Some(rpcId) = callIdMap.remove(&hostId) {
                         queueHostReply(rpcId, done.reply, wasTimeout, &mut pendingReplies);
                     }
                 }
-                Some(externalEvent) = eventRx.recv(), if hasEventSubscribers => {
-                    eventHub.publish(externalEvent, &mut pendingReplies);
+                (key, item) = eventHub.recvNext(), if hasEventWaiters => {
+                    eventHub.finishWaiter(key, item, &mut pendingReplies);
                 }
             }
         };
@@ -1406,13 +1478,13 @@ fn unwrapDriverEnvelope(envelope: Value) -> Result<Value> {
 
 pub(crate) async fn spawnWorker(
     session: PluginSession,
+    instanceSession: Arc<InstanceSession>,
     generation: u64,
     source: String,
     executionSlots: Arc<Semaphore>,
     shutdown: Cancellation,
 ) -> Result<WorkerHandle> {
     let (cmdTx, mut cmdRx) = mpsc::channel::<WorkerCommand>(maxQueuedCommands);
-    let (eventTx, mut eventRx) = mpsc::channel::<HostEvent>(64);
     let (readyTx, readyRx) = oneshot::channel::<Result<()>>();
     let workerShutdown = shutdown.clone();
     let threadName = format!(
@@ -1440,7 +1512,13 @@ pub(crate) async fn spawnWorker(
             };
             let local = LocalSet::new();
             local.block_on(&tokioRt, async move {
-                let mut vm = match LiveVm::create(&source, workerShutdown.clone()).await {
+                let mut vm = match LiveVm::create(
+                    &source,
+                    workerShutdown.clone(),
+                    Arc::clone(&instanceSession),
+                )
+                .await
+                {
                     Ok(vm) => {
                         let _ = readyTx.send(Ok(()));
                         Some(vm)
@@ -1460,17 +1538,20 @@ pub(crate) async fn spawnWorker(
                         },
                     };
 
-                    if workerShutdown.isCancelled() {
+                    if workerShutdown.isCancelled() || instanceSession.isRevoked() {
                         rejectCommand(cmd, PluginError::cancelled());
                         break;
                     }
 
-                    // Drain stale external events queued while idle before starting a new command.
-                    while eventRx.try_recv().is_ok() {}
-
                     // Rebuild the VM lazily if a previous run ended in a fatal state (OOM / CPU interrupt).
                     if vm.is_none() {
-                        match LiveVm::create(&source, workerShutdown.clone()).await {
+                        match LiveVm::create(
+                            &source,
+                            workerShutdown.clone(),
+                            Arc::clone(&instanceSession),
+                        )
+                        .await
+                        {
                             Ok(rebuilt) => vm = Some(rebuilt),
                             Err(err) => {
                                 rejectCommand(cmd, err);
@@ -1498,11 +1579,7 @@ pub(crate) async fn spawnWorker(
                             cancel,
                             reply,
                         } => {
-                            let res = vm
-                                .as_ref()
-                                .unwrap()
-                                .describe(config, cancel, &mut eventRx)
-                                .await;
+                            let res = vm.as_ref().unwrap().describe(config, cancel).await;
                             if res.as_ref().is_err_and(|e| e.fatal)
                                 || vm.as_ref().unwrap().hasPendingJobs().await
                             {
@@ -1528,11 +1605,7 @@ pub(crate) async fn spawnWorker(
                                     continue;
                                 }
                             };
-                            let res = vm
-                                .as_ref()
-                                .unwrap()
-                                .execute(request, deadline, &mut eventRx)
-                                .await;
+                            let res = vm.as_ref().unwrap().execute(request, deadline).await;
                             drop(permit);
                             if res.as_ref().is_err_and(|e| e.fatal)
                                 || vm.as_ref().unwrap().hasPendingJobs().await
@@ -1553,7 +1626,6 @@ pub(crate) async fn spawnWorker(
     match readyRx.await {
         Ok(Ok(())) => Ok(WorkerHandle {
             cmdTx,
-            eventTx,
             shutdown,
             generation,
             join: Mutex::new(Some(joinHandle)),

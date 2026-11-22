@@ -35,8 +35,8 @@
       </div>
     </div>
     <template #footer>
-      <el-button :disabled="saving || confirming" @click="close()">关闭</el-button>
-      <el-button v-if="canManage" type="primary" :loading="saving" :disabled="loading || !selectedFile || selectedFile.content === selectedFile.original" @click="save">保存当前文件</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="saving || confirming" @click="close()">关闭</actionButton>
+      <actionButton v-if="canManage" variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !selectedFile || selectedFile.content === selectedFile.original" @click="save">保存当前文件</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -47,6 +47,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconBook, IconFile, IconSparkles2 } from "@tabler/icons-vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import type { Plugin } from "./types";
 
 const { agent, canManage } = defineProps<{ agent: Plugin; canManage: boolean }>();

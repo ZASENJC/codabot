@@ -8,16 +8,17 @@
       <el-alert v-if="filesError" :title="filesError" type="error" :closable="false" showIcon />
       <template v-else>
         <div class="fileTree">
-          <el-button
+          <actionButton
             v-if="isDirectorySkill"
             class="newFileButton"
-            size="small"
-            :icon="IconFilePlus"
+            variant="secondary"
+            compactTouch
             :loading="creating"
             :disabled="saving || moving"
             @click="createFile">
-            新建文件
-          </el-button>
+            <icon-file-plus v-if="!creating" :size="14" aria-hidden="true" />
+            <span>新建文件</span>
+          </actionButton>
           <el-tree
             :key="treeVersion"
             class="tree"
@@ -61,8 +62,8 @@
       </template>
     </div>
     <template #footer>
-      <el-button :disabled="saving || moving || confirming" @click="close()">关闭</el-button>
-      <el-button type="primary" :loading="saving" :disabled="fileLoading || !!fileError || draft === original || confirming" @click="save">保存</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="saving || moving || confirming" @click="close()">关闭</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="fileLoading || !!fileError || draft === original || confirming" @click="save">保存</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -72,6 +73,7 @@ import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconBook, IconChevronRight, IconFile, IconFilePlus, IconFolder, IconFolderOpen } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import type { Plugin } from "./types";
 
 interface TreeNode {
@@ -331,7 +333,7 @@ async function save() {
 
     .newFileButton {
       align-self: flex-end;
-      margin-left: 0;
+      gap: var(--uiSpace4);
     }
 
     .tree {

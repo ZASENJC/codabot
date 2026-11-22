@@ -17,25 +17,29 @@
             :disabled="workbenchBusy"
             aria-labelledby="workbenchSwitchTitle"
             @change="value => toggleWorkbench(value === true)" />
-          <el-button
+          <actionButton
             v-if="workbenchDownloadable"
-            type="danger"
-            circle
-            :icon="IconTrash"
+            variant="danger"
+            size="medium"
+            iconOnly
+            compactTouch
             :loading="removingWorkbench"
             :disabled="workbenchBusy"
             aria-label="删除工作台"
-            @click="removeInstalledWorkbench" />
+            @click="removeInstalledWorkbench">
+            <icon-trash :size="16" aria-hidden="true" />
+          </actionButton>
         </template>
-        <el-button
+        <actionButton
           v-else
-          type="primary"
+          variant="primary"
+          size="medium"
+          compactTouch
           :loading="workbenchState?.downloading"
           :disabled="workbenchBusy"
-          :aria-busy="workbenchState?.downloading"
           @click="startWorkbenchDownload">
           {{ workbenchState?.downloading ? "正在下载" : workbenchState?.error ? "重新下载" : "下载" }}
-        </el-button>
+        </actionButton>
       </div>
     </div>
     <div class="settingRow">
@@ -43,7 +47,10 @@
         <span class="settingRowDesc">本机安装的独立模块</span>
       </div>
       <div class="settingRowControl">
-        <el-button :icon="IconRefresh" :loading="loading" :disabled="loading" @click="loadModules">刷新</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="loading" :disabled="loading" @click="loadModules">
+          <icon-refresh v-if="!loading" :size="16" aria-hidden="true" />
+          <span>刷新</span>
+        </actionButton>
       </div>
     </div>
     <div v-if="moduleList.length" class="moduleItems" role="list" aria-label="模块列表">
@@ -54,37 +61,49 @@
         </div>
         <div class="settingRowControl">
           <span class="settingTag">{{ item.enabled ? "已启用" : "已停用" }}</span>
-          <el-button
+          <actionButton
             v-if="item.enabled && workbenchAvailable"
+            variant="secondary"
+            size="medium"
+            compactTouch
             :disabled="pendingModules.has(item.id)"
             :aria-label="`打开 ${item.label}`"
             @click="openModule(item.id)">
             打开
-          </el-button>
-          <el-button
+          </actionButton>
+          <actionButton
             v-if="item.enabled"
+            variant="secondary"
+            size="medium"
+            compactTouch
             :loading="pendingModules.has(item.id)"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`停用 ${item.label}`"
             @click="runModuleAction(item, 'disable')">
             停用
-          </el-button>
-          <el-button
+          </actionButton>
+          <actionButton
             v-else
+            variant="secondary"
+            size="medium"
+            compactTouch
             :loading="pendingModules.has(item.id)"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`启用 ${item.label}`"
             @click="runModuleAction(item, 'enable')">
             启用
-          </el-button>
-          <el-button
-            type="danger"
-            circle
-            :icon="IconTrash"
+          </actionButton>
+          <actionButton
+            variant="danger"
+            size="medium"
+            iconOnly
+            compactTouch
             :loading="pendingModules.has(item.id)"
             :disabled="pendingModules.has(item.id)"
             :aria-label="`卸载 ${item.label}`"
-            @click="runModuleAction(item, 'uninstall')" />
+            @click="runModuleAction(item, 'uninstall')">
+            <icon-trash :size="16" aria-hidden="true" />
+          </actionButton>
         </div>
       </div>
     </div>
@@ -98,6 +117,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import actionButton from "@/components/ui/actionButton.vue";
 import { workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
 import { removeWorkbench, setWorkbenchEnabled } from "@/lib/modeRoute";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
@@ -255,10 +275,6 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     min-width: 0;
-
-    .settingRowControl .el-button {
-      margin: 0;
-    }
   }
 
   .workbenchError {
