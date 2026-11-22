@@ -15,10 +15,10 @@
       <el-alert v-if="error" type="error" :title="error" @close="dismissError" />
     </div>
     <template #footer>
-      <el-button @click="loginPrompt = false">稍后</el-button>
-      <el-button type="primary" :loading="busy" :disabled="sessionBusy" @click="submit">
+      <actionButton variant="secondary" size="medium" compactTouch @click="loginPrompt = false">稍后</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="busy" :disabled="sessionBusy" @click="submit">
         {{ busy ? "正在跳转…" : "登录" }}
-      </el-button>
+      </actionButton>
     </template>
   </el-dialog>
 </template>
@@ -26,6 +26,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from "vue";
 import { IconLogin } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { localDirectorySupported } from "@/lib/browserCapabilities";
 import { clearFailureNotice, isRemoteTransitioning, loginPrompt, message, onSessionNotice, readFailureNotice, startLogin } from "@/lib/webSession";
 
