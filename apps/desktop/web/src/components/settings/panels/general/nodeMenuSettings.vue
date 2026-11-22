@@ -3,12 +3,15 @@
     <div class="menuHeader">
       <span id="nodeMenuTitle" class="settingSubTitle">节点菜单管理</span>
       <div class="menuActions">
-        <el-button text :icon="IconRestore" :disabled="loading || !!loadError" @click="resetMenu">恢复默认</el-button>
+        <actionButton size="medium" compactTouch :disabled="loading || !!loadError" @click="resetMenu">
+          <icon-restore :size="16" aria-hidden="true" />
+          <span>恢复默认</span>
+        </actionButton>
       </div>
     </div>
     <div v-if="loadError" class="loadError" role="alert">
       <span>{{ loadError }}</span>
-      <el-button :loading="loading" @click="loadNodes">重试</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :loading="loading" @click="loadNodes">重试</actionButton>
     </div>
     <p v-else-if="loading" class="description" role="status">正在读取节点列表…</p>
     <template v-else>
@@ -124,6 +127,7 @@ import { ElMessage, type InputInstance } from "element-plus";
 import { IconBox, IconFolder, IconFolderOpen, IconFolderMinus, IconRestore, IconChevronRight, IconEdit, IconEye, IconEyeOff, IconPlus, IconDragDrop, IconFileText, IconPhoto, IconVideo, IconMusic, IconMusicBolt, IconCube3dSphere, IconPhotoAi, IconCameraAi } from "@tabler/icons-vue";
 import { normalizeNodeMenu, resolveNodeMenu, serializeNodeMenu, type NodeMenuItem } from "@coda/contracts/nodeMenu";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
+import actionButton from "@/components/ui/actionButton.vue";
 
 type MenuEntry = { item: NodeMenuItem; parentId: string; depth: number; siblings: NodeMenuItem[]; index: number; path: string[] };
 type MenuColumn = { id: string; depth: number; label: string; items: NodeMenuItem[] };
@@ -396,10 +400,6 @@ onBeforeUnmount(() => {
     .menuActions {
       display: flex;
       gap: var(--uiSpace4);
-
-      .el-button {
-        margin-left: 0;
-      }
     }
   }
 
