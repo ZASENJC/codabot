@@ -1,0 +1,393 @@
+//! Embedded QuickJS plugin host. C1 capabilities remain in `coda-host`.
+#![allow(non_snake_case, non_upper_case_globals)] // Coda 自有名稱統一使用小駝峰。
+
+pub mod cancel;
+pub mod error;
+mod module;
+mod validate;
+mod worker;
+
+pub use cancel::Cancellation;
+pub use error::{PluginError, Result};
+pub use validate::{maxDescriptors, maxWireBytes};
+
+use coda_contracts::{HostEvent, KernelToolResult, ToolDescriptor};
+use coda_host::Invocation;
+use serde_json::{Map, Value};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::{Mutex, Notify, Semaphore, mpsc::error::TrySendError, oneshot};
+use worker::{WorkerCommand, WorkerHandle, spawnWorker};
+
+// ACT: Host-wide instance cap is counted across actual loaded plugin instances (including
+// multi-account instances and pluginBuilder outputs), not reserved by builtin plugin slots.
+// At 32 MiB QuickJS heap cap per runtime, 64 instances bound worst-case JS heap to ~2 GiB.
+// Adjust this constant (or construct via `PluginHost::withMaxInstances`) after measuring
+// real RSS across desktop/mobile targets with multi-account plugins loaded.
+pub const maxInstances: usize = 64;
+
+// ACT: Cap concurrent executing tool calls across all loaded plugin instances to 8 to align
+// with `coda-host` fetch/DNS concurrency; adjust together with `coda-host` limits if needed.
+pub const maxConcurrentExecutions: usize = 8;
+
+// ACT: Each plugin instance runs one JS tool call at a time and queues up to 4 waiting commands.
+pub const maxQueuedCommands: usize = 4;
+
+pub const maxBundleBytes: usize = 4 * 1024 * 1024;
+pub const maxMemoryBytes: usize = 32 * 1024 * 1024;
+pub const maxStackBytes: usize = 512 * 1024;
+pub const cpuBudgetMs: u64 = 1500;
+pub const executeTimeoutMs: u64 = 120_000;
+
+pub type UpdateCallback = Arc<dyn Fn(KernelToolResult) + Send + Sync>;
+
+/// Trusted instance identity constructed by D/A when loading a plugin instance.
+/// Identity, workspace, account, and grants are never derived by JS or this crate.
+#[derive(Clone, Debug)]
+pub struct PluginSession {
+    pub instanceId: String,
+    pub pluginId: String,
+}
+
+/// Per-call execution inputs. `invocation` and `onUpdate` are dropped as soon as the call ends.
+pub struct ExecuteRequest {
+    pub invocation: Arc<Invocation>,
+    pub config: Map<String, Value>,
+    pub toolName: String,
+    pub args: Map<String, Value>,
+    pub callId: String,
+    pub cancel: Cancellation,
+    pub onUpdate: Option<UpdateCallback>,
+}
+
+#[derive(Clone)]
+pub struct PluginHandle {
+    session: PluginSession,
+    worker: Arc<WorkerHandle>,
+}
+
+impl PluginHandle {
+    pub fn session(&self) -> &PluginSession {
+        &self.session
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.worker.generation
+    }
+
+    pub fn emitEvent(&self, event: HostEvent) -> bool {
+        if self.worker.shutdown.isCancelled() {
+            return false;
+        }
+        self.worker.eventTx.try_send(event).is_ok()
+    }
+
+    pub async fn validateConfig(
+        &self,
+        config: Map<String, Value>,
+        cancel: Cancellation,
+    ) -> Result<Map<String, Value>> {
+        if self.worker.shutdown.isCancelled() || cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(WorkerCommand::Validate {
+            config,
+            cancel: cancel.clone(),
+            reply: tx,
+        })?;
+        self.awaitReply(rx, cancel).await
+    }
+
+    pub async fn describe(
+        &self,
+        config: Map<String, Value>,
+        cancel: Cancellation,
+    ) -> Result<Vec<ToolDescriptor>> {
+        if self.worker.shutdown.isCancelled() || cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(WorkerCommand::Describe {
+            config,
+            cancel: cancel.clone(),
+            reply: tx,
+        })?;
+        self.awaitReply(rx, cancel).await
+    }
+
+    pub async fn execute(&self, request: ExecuteRequest) -> Result<KernelToolResult> {
+        if self.worker.shutdown.isCancelled() || request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let cancel = request.cancel.clone();
+        let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(WorkerCommand::Execute {
+            request,
+            deadline,
+            reply: tx,
+        })?;
+        self.awaitReply(rx, cancel).await
+    }
+
+    fn enqueue(&self, cmd: WorkerCommand) -> Result<()> {
+        match self.worker.cmdTx.try_send(cmd) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(PluginError::busy("Plugin command queue is full")),
+            Err(TrySendError::Closed(_)) => Err(PluginError::cancelled()),
+        }
+    }
+
+    async fn awaitReply<T>(
+        &self,
+        rx: oneshot::Receiver<Result<T>>,
+        cancel: Cancellation,
+    ) -> Result<T> {
+        tokio::select! {
+            res = rx => match res {
+                Ok(inner) => inner,
+                Err(_) => Err(PluginError::cancelled()),
+            },
+            _ = self.worker.shutdown.cancelled() => Err(PluginError::cancelled()),
+            _ = cancel.cancelled() => Err(PluginError::cancelled()),
+        }
+    }
+}
+
+enum SlotState {
+    Loading {
+        cancel: Cancellation,
+        done: Arc<Notify>,
+    },
+    Ready(PluginHandle),
+    Unloading {
+        done: Arc<Notify>,
+    },
+}
+
+struct HostInner {
+    maxInstances: usize,
+    nextGeneration: AtomicU64,
+    executionSlots: Arc<Semaphore>,
+    slots: Mutex<HashMap<String, SlotState>>,
+}
+
+#[derive(Clone)]
+pub struct PluginHost {
+    inner: Arc<HostInner>,
+}
+
+impl Default for PluginHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PluginHost {
+    pub fn new() -> Self {
+        Self::withMaxInstances(maxInstances)
+    }
+
+    pub fn withMaxInstances(limit: usize) -> Self {
+        Self {
+            inner: Arc::new(HostInner {
+                maxInstances: limit.max(1),
+                nextGeneration: AtomicU64::new(1),
+                executionSlots: Arc::new(Semaphore::new(maxConcurrentExecutions)),
+                slots: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    pub fn maxInstances(&self) -> usize {
+        self.inner.maxInstances
+    }
+
+    pub async fn instanceCount(&self) -> usize {
+        self.inner.slots.lock().await.len()
+    }
+
+    pub async fn get(&self, instanceId: &str) -> Option<PluginHandle> {
+        let slots = self.inner.slots.lock().await;
+        match slots.get(instanceId) {
+            Some(SlotState::Ready(handle)) => Some(handle.clone()),
+            _ => None,
+        }
+    }
+
+    pub async fn load(&self, session: PluginSession, source: String) -> Result<PluginHandle> {
+        validateSession(&session)?;
+        validateSource(&source)?;
+
+        let instanceId = session.instanceId.clone();
+        let loadingCancel = Cancellation::new();
+        let loadingDone = Arc::new(Notify::new());
+        {
+            let mut slots = self.inner.slots.lock().await;
+            if slots.contains_key(&instanceId) {
+                return Err(PluginError::conflict("Plugin instance is already loaded"));
+            }
+            if slots.len() >= self.inner.maxInstances {
+                return Err(PluginError::instanceLimit(self.inner.maxInstances));
+            }
+            slots.insert(
+                instanceId.clone(),
+                SlotState::Loading {
+                    cancel: loadingCancel.clone(),
+                    done: Arc::clone(&loadingDone),
+                },
+            );
+        }
+
+        let generation = self.inner.nextGeneration.fetch_add(1, Ordering::Relaxed);
+        let workerRes = spawnWorker(
+            session.clone(),
+            generation,
+            source,
+            Arc::clone(&self.inner.executionSlots),
+            loadingCancel.clone(),
+        )
+        .await;
+
+        match workerRes {
+            Ok(worker) => {
+                let worker = Arc::new(worker);
+                let cancelled = {
+                    let mut slots = self.inner.slots.lock().await;
+                    if loadingCancel.isCancelled() {
+                        true
+                    } else {
+                        let handle = PluginHandle {
+                            session,
+                            worker: Arc::clone(&worker),
+                        };
+                        slots.insert(instanceId.clone(), SlotState::Ready(handle.clone()));
+                        loadingDone.notify_waiters();
+                        return Ok(handle);
+                    }
+                };
+                if cancelled {
+                    worker.shutdown.cancel();
+                    let workerForJoin = Arc::clone(&worker);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        workerForJoin.joinBlocking();
+                    })
+                    .await;
+                    let mut slots = self.inner.slots.lock().await;
+                    slots.remove(&instanceId);
+                    loadingDone.notify_waiters();
+                }
+                Err(PluginError::cancelled())
+            }
+            Err(err) => {
+                let mut slots = self.inner.slots.lock().await;
+                slots.remove(&instanceId);
+                loadingDone.notify_waiters();
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn unload(&self, instanceId: &str) -> bool {
+        enum Action {
+            Unload(Arc<WorkerHandle>, Arc<Notify>),
+            Wait(tokio::sync::futures::OwnedNotified),
+            Missing,
+        }
+
+        let action = {
+            let mut slots = self.inner.slots.lock().await;
+            match slots.get(instanceId) {
+                Some(SlotState::Ready(handle)) => {
+                    let worker = Arc::clone(&handle.worker);
+                    let done = Arc::new(Notify::new());
+                    slots.insert(
+                        instanceId.to_owned(),
+                        SlotState::Unloading {
+                            done: Arc::clone(&done),
+                        },
+                    );
+                    Action::Unload(worker, done)
+                }
+                Some(SlotState::Loading { cancel, done }) => {
+                    let notified = Arc::clone(done).notified_owned();
+                    cancel.cancel();
+                    Action::Wait(notified)
+                }
+                Some(SlotState::Unloading { done }) => {
+                    Action::Wait(Arc::clone(done).notified_owned())
+                }
+                None => Action::Missing,
+            }
+        };
+
+        match action {
+            Action::Missing => false,
+            Action::Wait(notified) => {
+                notified.await;
+                true
+            }
+            Action::Unload(worker, done) => {
+                worker.shutdown.cancel();
+                let workerForJoin = Arc::clone(&worker);
+                let _ = tokio::task::spawn_blocking(move || {
+                    workerForJoin.joinBlocking();
+                })
+                .await;
+
+                let mut slots = self.inner.slots.lock().await;
+                slots.remove(instanceId);
+                done.notify_waiters();
+                true
+            }
+        }
+    }
+
+    pub async fn reload(&self, session: PluginSession, source: String) -> Result<PluginHandle> {
+        validateSession(&session)?;
+        validateSource(&source)?;
+        let _ = self.unload(&session.instanceId).await;
+        self.load(session, source).await
+    }
+
+    pub async fn shutdown(&self) {
+        let ids: Vec<String> = {
+            let slots = self.inner.slots.lock().await;
+            slots.keys().cloned().collect()
+        };
+        for id in ids {
+            let _ = self.unload(&id).await;
+        }
+    }
+}
+
+fn validateSession(session: &PluginSession) -> Result<()> {
+    if session.instanceId.is_empty()
+        || session.instanceId.len() > 256
+        || session.pluginId.is_empty()
+        || session.pluginId.len() > 256
+    {
+        return Err(PluginError::invalid("Invalid plugin session identifier"));
+    }
+    Ok(())
+}
+
+fn validateSource(source: &str) -> Result<()> {
+    if source.is_empty() {
+        return Err(PluginError::invalid("Plugin bundle source cannot be empty"));
+    }
+    if source.len() > maxBundleBytes {
+        return Err(PluginError::tooLarge(
+            "BUNDLE_LIMIT",
+            "Plugin ESM bundle exceeds 4 MiB limit",
+        ));
+    }
+    Ok(())
+}

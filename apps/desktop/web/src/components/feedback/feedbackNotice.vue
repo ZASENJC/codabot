@@ -12,7 +12,7 @@
         @focusout="resume">
         <img class="noticeAvatar" :src="codaAvatar" width="32" height="32" alt="" />
         <p class="noticeText">Oops！Coda 遇到了些问题</p>
-        <el-button type="primary" class="reportButton" @click="openFeedback(feedbackNotice)">报告给开发者</el-button>
+        <actionButton variant="primary" size="medium" compactTouch class="reportButton" @click="openFeedback(feedbackNotice)">报告给开发者</actionButton>
         <button type="button" class="closeButton" aria-label="关闭报错通知" title="关闭" @click="dismissFeedbackNotice">
           <icon-x :size="16" aria-hidden="true" />
         </button>
@@ -25,6 +25,7 @@
 import { onBeforeUnmount, watch } from "vue";
 import { IconX } from "@tabler/icons-vue";
 import codaAvatar from "@/assets/codaAvatar.svg";
+import actionButton from "@/components/ui/actionButton.vue";
 import { dismissFeedbackNotice, feedbackNotice, openFeedback } from "@/lib/feedback";
 
 // 页面右上角的报错通知：12 秒后自动收起，指针停留或键盘聚焦时暂停计时。自动收起不计入“关掉”的次数。
@@ -85,7 +86,6 @@ onBeforeUnmount(pause);
 
   .reportButton {
     flex-shrink: 0;
-    margin: 0;
   }
 
   .closeButton {
@@ -141,7 +141,7 @@ onBeforeUnmount(pause);
     border-radius: var(--uiRadiusLg);
 
     .noticeText { flex: 1; min-width: 0; white-space: normal; }
-    .reportButton { order: 1; width: 100%; height: 40px; }
+    .reportButton.actionButton { order: 1; width: 100%; height: 40px; }
     .closeButton { width: 44px; height: 44px; }
   }
 }

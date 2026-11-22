@@ -1,25 +1,15 @@
 //! Private, single-use data channel. The caller must send the ticket through its
 //! inherited control pipe, never through the plugin, argv, environment or logs.
-use crate::{Invocation, failure};
+use crate::{Invocation, request::Dispatcher};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use coda_contracts::{HostCall, HostCancel, HostId, HostReply};
-use futures_util::{
-    SinkExt, StreamExt,
-    future::{AbortHandle, Abortable},
-    stream::FuturesUnordered,
-};
+use futures_util::{SinkExt, StreamExt};
 use ring::{
     hmac,
     rand::{SecureRandom, SystemRandom},
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    collections::{HashMap, HashSet},
-    io,
-    net::Ipv4Addr,
-    time::Duration,
-};
+use std::{io, net::Ipv4Addr, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
     time::timeout,
@@ -127,52 +117,19 @@ async fn authenticate(wire: &mut Channel, key: &hmac::Key) -> io::Result<()> {
 
 async fn dispatch(wire: &mut Channel, host: &Invocation) -> io::Result<()> {
     send(wire, "ready".to_owned()).await?;
-    let mut running = FuturesUnordered::new();
-    let mut pending = HashMap::<HostId, AbortHandle>::new();
-    let mut seen = HashSet::new();
+    let mut dispatcher = Dispatcher::new(host);
     loop {
         tokio::select! {
             next = wire.next() => {
                 let Some(frame) = next else { return Ok(()); };
                 let value: Value = serde_json::from_str(&frame.map_err(|_| invalid())?).map_err(|_| invalid())?;
-                if value["version"].as_u64() != Some(1) { return Err(invalid()); }
-                let id = value["id"].as_str().filter(|s| s.encode_utf16().count() <= 256)
-                    .and_then(|s| HostId::try_from(s).ok()).ok_or_else(invalid)?;
-                if value.get("method").is_none() {
-                    let cancel: HostCancel = serde_json::from_value(value).map_err(|_| invalid())?;
-                    if let Some(handle) = pending.get(&cancel.id) { handle.abort(); }
-                    continue;
-                }
-                if seen.len() >= 256 || !seen.insert(id.clone()) { return Err(invalid()); }
-                // serde Option accepts explicit null; the C1 optional fields do not.
-                let input = &value["input"];
-                if value["method"] == "fetch" && ["credential","body"].iter().any(|k| input.get(k).is_some_and(Value::is_null)) {
-                    return Err(invalid());
-                }
-                let call: HostCall = serde_json::from_value(value).map_err(|_| invalid())?;
-                if pending.len() >= 4 {
-                    let reply = HostReply::Error {version:1,id,error:failure(429,"BUSY","Too many calls")};
+                if let Some(reply) = dispatcher.submit(value)? {
                     send(wire, serde_json::to_string(&reply)?).await?;
-                    continue;
                 }
-                let (handle, registration) = AbortHandle::new_pair();
-                pending.insert(id.clone(), handle);
-                running.push(async move {
-                    let result = Abortable::new(host.call(call), registration).await
-                        .unwrap_or_else(|_| Err(failure(409, "CANCELLED", "Call cancelled")));
-                    (id, result)
-                });
             }
-            Some((id, result)) = running.next(), if !running.is_empty() => {
-                pending.remove(&id);
-                let reply = match result {
-                    Ok(out) => {
-                        if let Some(event) = out.event { send(wire, serde_json::to_string(&event)?).await?; }
-                        HostReply::Ok { version:1, id, output:out.value }
-                    }
-                    Err(error) => HostReply::Error { version:1, id, error },
-                };
-                send(wire, serde_json::to_string(&reply)?).await?;
+            Some(done) = dispatcher.next(), if !dispatcher.isEmpty() => {
+                if let Some(event) = done.event { send(wire, serde_json::to_string(&event)?).await?; }
+                send(wire, serde_json::to_string(&done.reply)?).await?;
             }
         }
     }

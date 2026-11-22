@@ -2,6 +2,7 @@
 #![allow(non_snake_case, non_upper_case_globals)] // Coda 自有名稱統一使用小駝峰。
 pub mod control;
 mod fetch;
+pub mod request;
 pub mod socket;
 
 use coda_contracts::{HostCall, HostCapabilities, HostEvent, HostFailure, JsonValue};
