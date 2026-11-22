@@ -8,11 +8,12 @@ mod validate;
 mod worker;
 
 pub use cancel::Cancellation;
+pub use coda_host::{EmitOutcome, InstanceEventEmitter, InstanceSession};
 pub use error::{PluginError, Result};
 pub use validate::{maxDescriptors, maxWireBytes};
 
 use coda_contracts::{HostEvent, KernelToolResult, ToolDescriptor};
-use coda_host::Invocation;
+use coda_host::{InstanceRegistry, Invocation};
 use serde_json::{Map, Value};
 use std::{
     collections::HashMap,
@@ -69,24 +70,47 @@ pub struct ExecuteRequest {
 
 #[derive(Clone)]
 pub struct PluginHandle {
-    session: PluginSession,
+    identity: PluginSession,
+    session: Arc<InstanceSession>,
     worker: Arc<WorkerHandle>,
 }
 
 impl PluginHandle {
-    pub fn session(&self) -> &PluginSession {
+    pub fn identity(&self) -> &PluginSession {
+        &self.identity
+    }
+
+    pub fn instanceId(&self) -> &str {
+        self.session.instanceId()
+    }
+
+    pub fn pluginId(&self) -> &str {
+        self.session.pluginId()
+    }
+
+    pub fn session(&self) -> &Arc<InstanceSession> {
         &self.session
+    }
+
+    pub fn emitter(&self) -> InstanceEventEmitter {
+        self.session.emitter()
+    }
+
+    /// Attaches this instance's event emitter to an `Invocation` so `events.publish`
+    /// delivers directly into `InstanceSession` without duplicate forwarding.
+    pub fn attachSession(&self, invocation: Invocation) -> Invocation {
+        invocation.withSessionEmitter(self.emitter())
     }
 
     pub fn generation(&self) -> u64 {
         self.worker.generation
     }
 
-    pub fn emitEvent(&self, event: HostEvent) -> bool {
+    pub fn emitEvent(&self, event: HostEvent) -> EmitOutcome {
         if self.worker.shutdown.isCancelled() {
-            return false;
+            return EmitOutcome::Revoked;
         }
-        self.worker.eventTx.try_send(event).is_ok()
+        self.session.emitter().emitOwned(event)
     }
 
     pub async fn validateConfig(
@@ -166,6 +190,7 @@ enum SlotState {
     Loading {
         cancel: Cancellation,
         done: Arc<Notify>,
+        session: Arc<InstanceSession>,
     },
     Ready(PluginHandle),
     Unloading {
@@ -177,6 +202,7 @@ struct HostInner {
     maxInstances: usize,
     nextGeneration: AtomicU64,
     executionSlots: Arc<Semaphore>,
+    registry: InstanceRegistry,
     slots: Mutex<HashMap<String, SlotState>>,
 }
 
@@ -202,6 +228,7 @@ impl PluginHost {
                 maxInstances: limit.max(1),
                 nextGeneration: AtomicU64::new(1),
                 executionSlots: Arc::new(Semaphore::new(maxConcurrentExecutions)),
+                registry: InstanceRegistry::new(),
                 slots: Mutex::new(HashMap::new()),
             }),
         }
@@ -213,6 +240,10 @@ impl PluginHost {
 
     pub async fn instanceCount(&self) -> usize {
         self.inner.slots.lock().await.len()
+    }
+
+    pub fn dispatchEvent(&self, instanceId: &str, event: HostEvent) -> EmitOutcome {
+        self.inner.registry.dispatch(instanceId, event)
     }
 
     pub async fn get(&self, instanceId: &str) -> Option<PluginHandle> {
@@ -228,21 +259,41 @@ impl PluginHost {
         validateSource(&source)?;
 
         let instanceId = session.instanceId.clone();
+        let instanceSession = Arc::new(InstanceSession::new(
+            session.instanceId.clone(),
+            session.pluginId.clone(),
+        ));
+        // Worker subscribes directly via `InstanceSession::subscribe()`, so drop the unused
+        // primary receiver to prevent idle buffering from skewing `EmitOutcome`.
+        drop(instanceSession.takeEventReceiver());
+
         let loadingCancel = Cancellation::new();
         let loadingDone = Arc::new(Notify::new());
+        let cancelOnRevoke = loadingCancel.clone();
+        instanceSession.onRevoke(move || {
+            cancelOnRevoke.cancel();
+        });
+
         {
             let mut slots = self.inner.slots.lock().await;
             if slots.contains_key(&instanceId) {
+                instanceSession.revoke();
                 return Err(PluginError::conflict("Plugin instance is already loaded"));
             }
             if slots.len() >= self.inner.maxInstances {
+                instanceSession.revoke();
                 return Err(PluginError::instanceLimit(self.inner.maxInstances));
+            }
+            if let Err(err) = self.inner.registry.register(&instanceSession) {
+                instanceSession.revoke();
+                return Err(err.into());
             }
             slots.insert(
                 instanceId.clone(),
                 SlotState::Loading {
                     cancel: loadingCancel.clone(),
                     done: Arc::clone(&loadingDone),
+                    session: Arc::clone(&instanceSession),
                 },
             );
         }
@@ -255,12 +306,14 @@ impl PluginHost {
         let inner = Arc::clone(&self.inner);
         let taskCancel = loadingCancel.clone();
         let taskDone = Arc::clone(&loadingDone);
+        let taskSession = Arc::clone(&instanceSession);
         let loadState = Arc::new(AtomicU8::new(loadPending));
         let taskState = Arc::clone(&loadState);
         let taskInstanceId = instanceId.clone();
         let task = tokio::spawn(async move {
             let workerRes = spawnWorker(
                 session.clone(),
+                Arc::clone(&taskSession),
                 generation,
                 source,
                 Arc::clone(&inner.executionSlots),
@@ -274,6 +327,7 @@ impl PluginHost {
                     let cancelled = {
                         let mut slots = inner.slots.lock().await;
                         if taskCancel.isCancelled()
+                            || taskSession.isRevoked()
                             || taskState
                                 .compare_exchange(
                                     loadPending,
@@ -286,7 +340,8 @@ impl PluginHost {
                             true
                         } else {
                             let handle = PluginHandle {
-                                session,
+                                identity: session,
+                                session: Arc::clone(&taskSession),
                                 worker: Arc::clone(&worker),
                             };
                             slots.insert(taskInstanceId.clone(), SlotState::Ready(handle.clone()));
@@ -295,6 +350,8 @@ impl PluginHost {
                         }
                     };
                     if cancelled {
+                        taskSession.revoke();
+                        inner.registry.unregister(&taskInstanceId);
                         worker.shutdown.cancel();
                         let workerForJoin = Arc::clone(&worker);
                         let _ = tokio::task::spawn_blocking(move || {
@@ -308,6 +365,8 @@ impl PluginHost {
                     Err(PluginError::cancelled())
                 }
                 Err(err) => {
+                    taskSession.revoke();
+                    inner.registry.unregister(&taskInstanceId);
                     let mut slots = inner.slots.lock().await;
                     slots.remove(&taskInstanceId);
                     taskDone.notify_waiters();
@@ -353,6 +412,7 @@ impl PluginHost {
                                     if handle.worker.generation == expectedGen =>
                                 {
                                     let worker = Arc::clone(&handle.worker);
+                                    let session = Arc::clone(&handle.session);
                                     let done = Arc::new(Notify::new());
                                     slots.insert(
                                         id.clone(),
@@ -360,12 +420,14 @@ impl PluginHost {
                                             done: Arc::clone(&done),
                                         },
                                     );
-                                    Some((worker, done))
+                                    Some((worker, session, done))
                                 }
                                 _ => None,
                             }
                         };
-                        if let Some((worker, done)) = target {
+                        if let Some((worker, session, done)) = target {
+                            session.revoke();
+                            inner.registry.unregister(&id);
                             worker.shutdown.cancel();
                             let workerForJoin = Arc::clone(&worker);
                             let _ = tokio::task::spawn_blocking(move || {
@@ -398,7 +460,7 @@ impl PluginHost {
 
     pub async fn unload(&self, instanceId: &str) -> bool {
         enum Action {
-            Unload(Arc<WorkerHandle>, Arc<Notify>),
+            Unload(Arc<WorkerHandle>, Arc<InstanceSession>, Arc<Notify>),
             Wait(Pin<Box<tokio::sync::futures::OwnedNotified>>),
             Missing,
         }
@@ -408,6 +470,7 @@ impl PluginHost {
             match slots.get(instanceId) {
                 Some(SlotState::Ready(handle)) => {
                     let worker = Arc::clone(&handle.worker);
+                    let session = Arc::clone(&handle.session);
                     let done = Arc::new(Notify::new());
                     slots.insert(
                         instanceId.to_owned(),
@@ -415,11 +478,17 @@ impl PluginHost {
                             done: Arc::clone(&done),
                         },
                     );
-                    Action::Unload(worker, done)
+                    Action::Unload(worker, session, done)
                 }
-                Some(SlotState::Loading { cancel, done }) => {
+                Some(SlotState::Loading {
+                    cancel,
+                    done,
+                    session,
+                }) => {
                     let mut notified = Box::pin(Arc::clone(done).notified_owned());
                     notified.as_mut().enable();
+                    session.revoke();
+                    self.inner.registry.unregister(instanceId);
                     cancel.cancel();
                     Action::Wait(notified)
                 }
@@ -438,7 +507,9 @@ impl PluginHost {
                 notified.await;
                 true
             }
-            Action::Unload(worker, done) => {
+            Action::Unload(worker, session, done) => {
+                session.revoke();
+                self.inner.registry.unregister(instanceId);
                 let inner = Arc::clone(&self.inner);
                 let id = instanceId.to_owned();
                 let cleanup = tokio::spawn(async move {
