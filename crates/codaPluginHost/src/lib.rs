@@ -96,10 +96,12 @@ impl PluginHandle {
         self.session.emitter()
     }
 
-    /// Attaches this instance's event emitter to an `Invocation` so `events.publish`
-    /// delivers directly into `InstanceSession` without duplicate forwarding.
+    /// Attaches this instance's `InstanceSession` to an `Invocation` so `events.publish`
+    /// and managed WSS sockets register ownership and push events directly into
+    /// `InstanceSession`, and `PluginHost::unload()` immediately revokes active fetch
+    /// streams, managed sockets, and workspace leases.
     pub fn attachSession(&self, invocation: Invocation) -> Invocation {
-        invocation.withSessionEmitter(self.emitter())
+        invocation.withSession(Arc::clone(&self.session))
     }
 
     pub fn generation(&self) -> u64 {

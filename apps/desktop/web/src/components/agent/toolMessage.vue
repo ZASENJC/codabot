@@ -1,7 +1,7 @@
 <template>
   <permissionCard v-if="tool.question?.permission" :key="tool.question.callId" :tool="tool" />
   <component v-if="renderer" :is="renderer" :key="resultTool.question?.callId ?? tool.id" :tool="resultTool" :todoPlan="todoPlan" :messageStreaming="messageStreaming" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
-  <el-text v-if="rendererError" type="danger">工具界面加载失败，请停止后重试：{{ rendererError }}</el-text>
+  <span v-if="rendererError" class="rendererError" role="alert">工具界面加载失败，请停止后重试：{{ rendererError }}</span>
   <div v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)" class="messageReasoning toolCall">
     <button
       type="button"
@@ -118,6 +118,12 @@ function formatToolData(value: unknown) {
 </script>
 
 <style scoped lang="scss">
+.rendererError {
+  color: var(--uiDangerText);
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
+}
+
 .toolCall {
   min-width: 0;
 
