@@ -97,6 +97,7 @@ function getLanAddresses(lanPort: number): string[] {
 }
 
 const relayHeader = "x-coda-relay-secret";
+const relayEventHeader = "x-coda-relay-event";
 const relayEventPath = "/__coda_relay_event";
 const responseHeaders = new Set(["content-type", "content-length", "content-range", "accept-ranges", "content-disposition", "cache-control", "etag", "last-modified", "location", "x-content-type-options", "content-security-policy"]);
 const chunkFrame = 1;
@@ -247,6 +248,7 @@ async function listen(app: Application, secret: string, mark: (res: ExpressRespo
     gateway.post(relayEventPath, express.json({ limit: "8kb" }), (req, res) => {
       const provided = Buffer.from(req.get(relayHeader) ?? "");
       if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return void res.sendStatus(403);
+      if (req.headers[relayEventHeader] !== "1") return void res.sendStatus(403);
       const body = req.body as { type?: unknown; enabled?: unknown } | undefined;
       if (body?.type === "config" && typeof body.enabled === "boolean" && state?.running) {
         const config = getCloudRelayConfig();

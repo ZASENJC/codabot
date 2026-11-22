@@ -52,6 +52,8 @@ use url::Url;
 use zeroize::Zeroizing;
 
 const relaySecretHeader: &str = "x-coda-relay-secret";
+const relayEventHeader: &str = "x-coda-relay-event";
+const defaultRelayEventPath: &str = "/__coda_relay_event";
 const chunkFrame: u8 = 1;
 const bodyFrame: u8 = 2;
 const chunkBytes: usize = 256 * 1024;
@@ -981,6 +983,17 @@ impl RelayAgent {
                                     ) else {
                                         continue;
                                     };
+                                    let cfgSnapshot = {
+                                        let st = self.state.lock().await;
+                                        st.config.clone()
+                                    };
+                                    let Some(cfg) = cfgSnapshot else {
+                                        continue;
+                                    };
+                                    if isBlockedRelayEventPath(url, &cfg.eventPath) {
+                                        sendErrorResponse(&outboundTx, id, 403, "Forbidden").await;
+                                        continue;
+                                    }
                                     if !isValidForwardPath(url) {
                                         continue;
                                     }
@@ -993,13 +1006,6 @@ impl RelayAgent {
                                             }
                                         }
                                     }
-                                    let cfgSnapshot = {
-                                        let st = self.state.lock().await;
-                                        st.config.clone()
-                                    };
-                                    let Some(cfg) = cfgSnapshot else {
-                                        continue;
-                                    };
                                     spawnLocalRequest(
                                         cfg,
                                         relayOrigin.clone(),
@@ -1183,6 +1189,74 @@ fn snapshotKey(snapshot: &DesktopAccountSnapshot) -> String {
     )
 }
 
+fn percentDecodeOnce(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn normalizeForEventCheck(raw: &str) -> Option<String> {
+    let stripped = raw.split(['?', '#']).next().unwrap_or(raw);
+    let mut current = stripped.to_owned();
+    for _ in 0..8 {
+        let decoded = percentDecodeOnce(&current)?;
+        if decoded == current {
+            break;
+        }
+        current = decoded;
+    }
+    let normalizedSlashes = current.replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in normalizedSlashes.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            segments.pop();
+        } else {
+            segments.push(seg);
+        }
+    }
+    Some(format!("/{}", segments.join("/")).to_ascii_lowercase())
+}
+
+fn matchesEventPath(normalizedPath: &str, eventPath: &str) -> bool {
+    let Some(normTarget) = normalizeForEventCheck(eventPath) else {
+        return false;
+    };
+    let target = normTarget.trim_end_matches('/');
+    if target.is_empty() {
+        return false;
+    }
+    normalizedPath == target
+        || normalizedPath.strip_prefix(target).is_some_and(|rest| {
+            rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
+        })
+}
+
+fn isBlockedRelayEventPath(urlPath: &str, cfgEventPath: &str) -> bool {
+    let Some(normalized) = normalizeForEventCheck(urlPath) else {
+        return true;
+    };
+    matchesEventPath(&normalized, cfgEventPath)
+        || matchesEventPath(&normalized, defaultRelayEventPath)
+}
+
 fn isValidForwardPath(url: &str) -> bool {
     if !url.starts_with('/') || url.starts_with("//") || url.len() > 16384 {
         return false;
@@ -1209,6 +1283,7 @@ async fn notifyLocalEvent(port: u16, secret: &str, eventPath: &str, payload: Val
             .header("content-type", "application/json")
             .header("content-length", body.len().to_string())
             .header(relaySecretHeader, secret)
+            .header(relayEventHeader, "1")
             .body(LocalReqBody::Full(Some(body)))
             .ok()?;
         let _ = sender.send_request(req).await;
@@ -1395,6 +1470,10 @@ async fn runLocalRequest(
     ackWake: &Arc<Notify>,
     cancel: &CancellationToken,
 ) -> Result<(), bool> {
+    if isBlockedRelayEventPath(urlPath, &cfg.eventPath) {
+        sendErrorResponse(outboundTx, id, 403, "Forbidden").await;
+        return Ok(());
+    }
     if !cfg.effectiveEnabled() {
         sendErrorResponse(outboundTx, id, 503, "这台电脑已关闭接力").await;
         return Ok(());
@@ -1406,7 +1485,11 @@ async fn runLocalRequest(
     let mut headers = HeaderMap::new();
     for (rawName, rawVal) in incomingHeaders {
         let lower = rawName.to_ascii_lowercase();
-        if lower == "host" || lower == "accept-encoding" || lower == relaySecretHeader {
+        if lower == "host"
+            || lower == "accept-encoding"
+            || lower == relaySecretHeader
+            || lower == relayEventHeader
+        {
             continue;
         }
         if lower == "origin" || lower == "referer" {
