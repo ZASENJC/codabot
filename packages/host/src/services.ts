@@ -19,11 +19,11 @@ export const serviceActions = {
     "musicUploadStatus", "musicUploadRemove", "musicBilibiliResolve", "musicBilibiliExtract",
   ],
   pluginBuilder: ["inspect", "build", "install"],
-  // 後續 D2/D3 批次補齊下列服務動作白名單，未登記者一律拒絕。
-  modelCatalog: [],
+  modelCatalog: ["list"],
+  search: ["query"],
+  // 後續 D3/D4 批次依實際插件契約補齊下列服務動作白名單，未登記者一律拒絕。
   mailboxDelivery: [],
   companionWindow: [],
-  search: [],
 } as const satisfies Record<ServiceName, readonly string[]>;
 
 export type ServiceAction<S extends ServiceName = ServiceName> = (typeof serviceActions)[S][number];
