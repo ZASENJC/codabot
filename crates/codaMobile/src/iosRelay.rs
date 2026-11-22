@@ -76,6 +76,8 @@ struct PendingLoginSlot {
 }
 
 type SessionResetCallback = Arc<dyn Fn(String) + Send + Sync>;
+type LoginStartedCallback = Arc<dyn Fn(String) + Send + Sync>;
+type LoginFinishedCallback = Arc<dyn Fn() + Send + Sync>;
 
 struct ActiveMeta {
     sessionEpoch: u64,
@@ -88,6 +90,8 @@ struct ActiveMeta {
     nextLoginId: u64,
     relayHandle: Option<RelayHandle>,
     onSessionReset: Option<SessionResetCallback>,
+    onLoginStarted: Option<LoginStartedCallback>,
+    onLoginFinished: Option<LoginFinishedCallback>,
 }
 
 impl ActiveMeta {
@@ -103,6 +107,8 @@ impl ActiveMeta {
             nextLoginId: 1,
             relayHandle: None,
             onSessionReset: None,
+            onLoginStarted: None,
+            onLoginFinished: None,
         }
     }
 }
@@ -179,6 +185,18 @@ impl OidcRelayTransport {
         lockMeta(&self.meta).onSessionReset = Some(Arc::new(callback));
     }
 
+    /// Registers a native shell callback receiving the verified OIDC authorize URL so the shell
+    /// can present `SFSafariViewController` without trusting URLs from WebView JS.
+    pub fn setLoginStartedCallback(&self, callback: impl Fn(String) + Send + Sync + 'static) {
+        lockMeta(&self.meta).onLoginStarted = Some(Arc::new(callback));
+    }
+
+    /// Registers a native shell callback invoked when the pending OIDC login settles or cancels
+    /// so the shell can dismiss `SFSafariViewController`.
+    pub fn setLoginFinishedCallback(&self, callback: impl Fn() + Send + Sync + 'static) {
+        lockMeta(&self.meta).onLoginFinished = Some(Arc::new(callback));
+    }
+
     /// Restores the last signed-in session from OS Keychain using non-sensitive `(tenant, subject)`
     /// metadata. Never falls back to plaintext credentials.
     pub async fn restoreFromKeychain(&self) -> Result<bool, RelayError> {
@@ -250,7 +268,7 @@ impl OidcRelayTransport {
         let expiresAt = pending.expiresAt();
         let cancel = Cancellation::new();
 
-        let (loginId, expectedEpoch) = {
+        let (loginId, expectedEpoch, onStarted) = {
             let mut meta = lockMeta(&self.meta);
             let id = meta.nextLoginId;
             meta.nextLoginId = meta.nextLoginId.saturating_add(1);
@@ -261,7 +279,7 @@ impl OidcRelayTransport {
                 expiresAt,
                 outcome: None,
             });
-            (id, epoch)
+            (id, epoch, meta.onLoginStarted.clone())
         };
 
         let this = Arc::clone(self);
@@ -269,6 +287,11 @@ impl OidcRelayTransport {
             let result = pending.complete(cancel).await;
             this.finalizeLogin(loginId, expectedEpoch, result).await;
         });
+
+        drop(_guard);
+        if let Some(cb) = onStarted {
+            cb(authorizeUrl.clone());
+        }
 
         Ok(RelayStartLoginView {
             authorizeUrl,
@@ -278,113 +301,146 @@ impl OidcRelayTransport {
 
     /// Cancels any active loopback OIDC login (e.g., when the user dismisses `SFSafariViewController`).
     pub async fn cancelPendingLogin(&self) {
-        let _guard = self.authLock.lock().await;
-        let mut meta = lockMeta(&self.meta);
-        if let Some(slot) = meta.pendingLogin.as_mut() {
-            slot.cancel.cancel();
-            if slot.outcome.is_none() {
-                slot.outcome = Some(LoginOutcome::Cancelled);
+        let onFinished = {
+            let _guard = self.authLock.lock().await;
+            let mut meta = lockMeta(&self.meta);
+            let mut cancelled = false;
+            if let Some(slot) = meta.pendingLogin.as_mut() {
+                slot.cancel.cancel();
+                if slot.outcome.is_none() {
+                    slot.outcome = Some(LoginOutcome::Cancelled);
+                    cancelled = true;
+                }
             }
+            if cancelled {
+                meta.onLoginFinished.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(cb) = onFinished {
+            cb();
         }
     }
 
     /// Returns current OIDC login progress aligned with `/api/desktop/account/poll`.
     pub fn pollLogin(&self) -> RelayPollLoginView {
-        let mut meta = lockMeta(&self.meta);
-        if let Some(identity) = meta.identity.clone() {
-            let completed = matches!(
-                meta.pendingLogin.as_ref().and_then(|s| s.outcome.as_ref()),
-                Some(LoginOutcome::Authenticated)
-            );
-            if completed {
-                meta.pendingLogin = None;
-            }
-            return RelayPollLoginView::Authenticated {
-                tenant: identity.tenant.asStr().to_owned(),
-                user: userViewFromIdentity(&identity),
-                completed: if completed { Some(true) } else { None },
-            };
-        }
-
-        let Some(slot) = meta.pendingLogin.as_ref() else {
-            return RelayPollLoginView::Expired;
-        };
-        if let Some(outcome) = slot.outcome.clone() {
-            meta.pendingLogin = None;
-            return match outcome {
-                LoginOutcome::Authenticated => RelayPollLoginView::Expired,
-                LoginOutcome::Failed { code, message } => {
-                    RelayPollLoginView::Failed { code, message }
+        let mut onExpiredFinished = None;
+        let view = {
+            let mut meta = lockMeta(&self.meta);
+            if let Some(identity) = meta.identity.clone() {
+                let completed = matches!(
+                    meta.pendingLogin.as_ref().and_then(|s| s.outcome.as_ref()),
+                    Some(LoginOutcome::Authenticated)
+                );
+                if completed {
+                    meta.pendingLogin = None;
                 }
-                LoginOutcome::Cancelled => RelayPollLoginView::Cancelled,
-                LoginOutcome::Expired => RelayPollLoginView::Expired,
-            };
+                RelayPollLoginView::Authenticated {
+                    tenant: identity.tenant.asStr().to_owned(),
+                    user: userViewFromIdentity(&identity),
+                    completed: if completed { Some(true) } else { None },
+                }
+            } else if let Some(slot) = meta.pendingLogin.as_ref() {
+                if let Some(outcome) = slot.outcome.clone() {
+                    meta.pendingLogin = None;
+                    match outcome {
+                        LoginOutcome::Authenticated => RelayPollLoginView::Expired,
+                        LoginOutcome::Failed { code, message } => {
+                            RelayPollLoginView::Failed { code, message }
+                        }
+                        LoginOutcome::Cancelled => RelayPollLoginView::Cancelled,
+                        LoginOutcome::Expired => RelayPollLoginView::Expired,
+                    }
+                } else if nowUnixSecs() >= slot.expiresAt {
+                    slot.cancel.cancel();
+                    meta.pendingLogin = None;
+                    onExpiredFinished = meta.onLoginFinished.clone();
+                    RelayPollLoginView::Expired
+                } else {
+                    RelayPollLoginView::Pending {
+                        expiresAt: slot.expiresAt,
+                    }
+                }
+            } else {
+                RelayPollLoginView::Expired
+            }
+        };
+        if let Some(cb) = onExpiredFinished {
+            cb();
         }
-
-        if nowUnixSecs() >= slot.expiresAt {
-            slot.cancel.cancel();
-            meta.pendingLogin = None;
-            return RelayPollLoginView::Expired;
-        }
-
-        RelayPollLoginView::Pending {
-            expiresAt: slot.expiresAt,
-        }
+        view
     }
 
     /// Revokes the active session, removes Keychain entries + metadata, cancels in-flight streams,
     /// and rotates the loopback session cookie via `RelayHandle::resetSession()`.
     pub async fn logout(&self) -> Result<RelayLogoutView, RelayError> {
-        let _guard = self.authLock.lock().await;
-        let (resetHandle, resetCb) = {
-            let mut meta = lockMeta(&self.meta);
-            if let Some(slot) = meta.pendingLogin.take() {
-                slot.cancel.cancel();
+        let (upstreamSignedOut, nextBootstrap, resetCb, onFinished) = {
+            let _guard = self.authLock.lock().await;
+            let (resetHandle, resetCb, onFinished) = {
+                let mut meta = lockMeta(&self.meta);
+                let mut hadPending = false;
+                if let Some(slot) = meta.pendingLogin.take() {
+                    slot.cancel.cancel();
+                    hadPending = true;
+                }
+                meta.sessionEpoch = meta.sessionEpoch.saturating_add(1);
+                meta.sessionCancel.cancel();
+                meta.sessionCancel = Cancellation::new();
+                meta.identity = None;
+                meta.relayOrigin = None;
+                meta.relayTarget = None;
+                meta.keychainUnavailable = false;
+                (
+                    meta.relayHandle.clone(),
+                    meta.onSessionReset.clone(),
+                    if hadPending {
+                        meta.onLoginFinished.clone()
+                    } else {
+                        None
+                    },
+                )
+            };
+
+            let nextBootstrap = resetHandle.map(|handle| handle.resetSession());
+
+            let takenSession = {
+                let mut slot = self.sessionSlot.write().await;
+                slot.take()
+            };
+
+            let mut upstreamSignedOut = false;
+            let mut deleteTarget: Option<(Tenant, String)> = None;
+            if let Some(mut session) = takenSession {
+                let tenant = session.identity().tenant;
+                let subject = session.identity().subject.clone();
+                deleteTarget = Some((tenant, subject));
+                if let Ok(result) = self.client.logout(&mut session).await {
+                    upstreamSignedOut = result.revokedUpstream;
+                }
             }
-            meta.sessionEpoch = meta.sessionEpoch.saturating_add(1);
-            meta.sessionCancel.cancel();
-            meta.sessionCancel = Cancellation::new();
-            meta.identity = None;
-            meta.relayOrigin = None;
-            meta.relayTarget = None;
-            meta.keychainUnavailable = false;
-            (meta.relayHandle.clone(), meta.onSessionReset.clone())
+
+            if let Some(path) = self.metaPath.as_ref() {
+                if deleteTarget.is_none()
+                    && let Some(metaFile) = readMetaFile(path, self.client.issuer())
+                {
+                    deleteTarget = Some((metaFile.tenant, metaFile.subject));
+                }
+                removeMetaFile(path);
+            }
+
+            if let Some((tenant, subject)) = deleteTarget {
+                let _ = self.client.deleteSession(tenant, &subject).await;
+            }
+
+            (upstreamSignedOut, nextBootstrap, resetCb, onFinished)
         };
 
-        if let Some(handle) = resetHandle {
-            let nextBootstrapUrl = handle.resetSession();
-            if let Some(cb) = resetCb {
-                cb(nextBootstrapUrl);
-            }
+        if let Some(cb) = onFinished {
+            cb();
         }
-
-        let takenSession = {
-            let mut slot = self.sessionSlot.write().await;
-            slot.take()
-        };
-
-        let mut upstreamSignedOut = false;
-        let mut deleteTarget: Option<(Tenant, String)> = None;
-        if let Some(mut session) = takenSession {
-            let tenant = session.identity().tenant;
-            let subject = session.identity().subject.clone();
-            deleteTarget = Some((tenant, subject));
-            if let Ok(result) = self.client.logout(&mut session).await {
-                upstreamSignedOut = result.revokedUpstream;
-            }
-        }
-
-        if let Some(path) = self.metaPath.as_ref() {
-            if deleteTarget.is_none()
-                && let Some(metaFile) = readMetaFile(path, self.client.issuer())
-            {
-                deleteTarget = Some((metaFile.tenant, metaFile.subject));
-            }
-            removeMetaFile(path);
-        }
-
-        if let Some((tenant, subject)) = deleteTarget {
-            let _ = self.client.deleteSession(tenant, &subject).await;
+        if let (Some(url), Some(cb)) = (nextBootstrap, resetCb) {
+            cb(url);
         }
 
         Ok(RelayLogoutView { upstreamSignedOut })
@@ -419,17 +475,26 @@ impl OidcRelayTransport {
                     let subject = session.identity().subject.clone();
                     let _ = self.client.logout(&mut session).await;
                     let _ = self.client.deleteSession(tenant, &subject).await;
-                    let mut meta = lockMeta(&self.meta);
-                    if matches!(err, OidcError::Vault(VaultError::Unavailable)) {
-                        meta.keychainUnavailable = true;
-                    }
-                    if let Some(slot) = meta.pendingLogin.as_mut().filter(|s| {
-                        s.id == loginId && s.outcome.is_none() && !s.cancel.is_cancelled()
-                    }) {
-                        slot.outcome = Some(LoginOutcome::Failed {
-                            code: err.code().to_owned(),
-                            message: loginErrorMessage(err).to_owned(),
-                        });
+                    let onFinished = {
+                        let mut meta = lockMeta(&self.meta);
+                        if matches!(err, OidcError::Vault(VaultError::Unavailable)) {
+                            meta.keychainUnavailable = true;
+                        }
+                        if let Some(slot) = meta.pendingLogin.as_mut().filter(|s| {
+                            s.id == loginId && s.outcome.is_none() && !s.cancel.is_cancelled()
+                        }) {
+                            slot.outcome = Some(LoginOutcome::Failed {
+                                code: err.code().to_owned(),
+                                message: loginErrorMessage(err).to_owned(),
+                            });
+                            meta.onLoginFinished.clone()
+                        } else {
+                            None
+                        }
+                    };
+                    drop(_guard);
+                    if let Some(cb) = onFinished {
+                        cb();
                     }
                     return;
                 }
@@ -463,7 +528,7 @@ impl OidcRelayTransport {
                 *slot = Some(session);
                 drop(slot);
 
-                let (activeEpoch, sessionCancel, handleToDisconnect) = {
+                let (activeEpoch, sessionCancel, handleToDisconnect, onFinished) = {
                     let mut meta = lockMeta(&self.meta);
                     meta.sessionEpoch = meta.sessionEpoch.saturating_add(1);
                     meta.sessionCancel.cancel();
@@ -479,8 +544,14 @@ impl OidcRelayTransport {
                         meta.sessionEpoch,
                         meta.sessionCancel.clone(),
                         meta.relayHandle.clone(),
+                        meta.onLoginFinished.clone(),
                     )
                 };
+
+                drop(_guard);
+                if let Some(cb) = onFinished {
+                    cb();
+                }
 
                 if let Some(handle) = handleToDisconnect {
                     handle.disconnect(false);
@@ -498,13 +569,20 @@ impl OidcRelayTransport {
                         message: loginErrorMessage(other).to_owned(),
                     },
                 };
-                let mut meta = lockMeta(&self.meta);
-                if let Some(slot) = meta
-                    .pendingLogin
-                    .as_mut()
-                    .filter(|s| s.id == loginId && s.outcome.is_none() && !s.cancel.is_cancelled())
-                {
-                    slot.outcome = Some(outcome);
+                let onFinished = {
+                    let mut meta = lockMeta(&self.meta);
+                    if let Some(slot) = meta.pendingLogin.as_mut().filter(|s| {
+                        s.id == loginId && s.outcome.is_none() && !s.cancel.is_cancelled()
+                    }) {
+                        slot.outcome = Some(outcome);
+                        meta.onLoginFinished.clone()
+                    } else {
+                        None
+                    }
+                };
+                drop(_guard);
+                if let Some(cb) = onFinished {
+                    cb();
                 }
             }
         }
@@ -662,16 +740,14 @@ impl OidcRelayTransport {
             (meta.relayHandle.clone(), meta.onSessionReset.clone())
         };
 
-        if let Some(handle) = resetHandle {
-            let nextBootstrapUrl = handle.resetSession();
-            if let Some(cb) = resetCb {
-                cb(nextBootstrapUrl);
-            }
-        }
+        let nextBootstrap = resetHandle.map(|handle| handle.resetSession());
         if let Some(path) = self.metaPath.as_ref() {
             removeMetaFile(path);
         }
         let _ = self.client.deleteSession(tenant, &subject).await;
+        if let (Some(url), Some(cb)) = (nextBootstrap, resetCb) {
+            cb(url);
+        }
     }
 
     fn recordAndMapError(&self, err: OidcError) -> RelayError {
