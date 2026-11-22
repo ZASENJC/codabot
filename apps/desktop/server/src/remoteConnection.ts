@@ -2,7 +2,7 @@ import express from "express";
 import { request as httpRequest } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
-import { randomBytes } from "node:crypto";
+import { randomBytes, X509Certificate } from "node:crypto";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import type { TLSSocket } from "node:tls";
@@ -10,6 +10,14 @@ import { readFile, rm, writeAtomic } from "@coda/file";
 import { getLocale, languageRequest, translateError, translateMessage } from "./lib/i18n";
 import { getRuntimePlatform } from "./lib/platform";
 import type { DesktopAccountSnapshot, RelayClientItem, RelayDeviceItem, TenantId } from "./utils/desktop/account";
+import {
+  accountEpochHeader,
+  accountProxyErrorHeader,
+  accountTenantHeader,
+  accountVaultProxyTokenHeader,
+  isAccountVaultAuthorityExpected,
+  requireAccountVaultAuthority,
+} from "./utils/desktop/accountVaultAuthority";
 import {
   createDirectTlsRequestOptions,
   certificatePairingBinding,
@@ -245,6 +253,67 @@ type ClientHeaderMeta = {
   appVersion: string;
 };
 
+type RelayAuthContext = {
+  snapshot: DesktopAccountSnapshot;
+  token: string;
+};
+
+const registeredLanTargets = new Map<string, { targetId: string; expiresAt: number }>();
+
+async function readRelayAuthContext(
+  desktopAccount: typeof import("./utils/desktop/account"),
+): Promise<RelayAuthContext> {
+  if (isAccountVaultAuthorityExpected()) {
+    const current = await desktopAccount.currentAccountWithSnapshot();
+    if (!current.signedIn || !current.snapshot) {
+      throw Object.assign(new Error("尚未登录账号"), { status: 401 });
+    }
+    return { snapshot: current.snapshot, token: "" };
+  }
+  const creds = await desktopAccount.currentWorkbenchCredentials();
+  return { snapshot: creds, token: creds.token };
+}
+
+async function ensureRegisteredLanTarget(
+  origin: string,
+  deviceId: string,
+  certificatePem: string,
+  expectedSnapshot: DesktopAccountSnapshot,
+): Promise<string> {
+  const fingerprint256 = new X509Certificate(certificatePem).fingerprint256;
+  const cacheKey = `${origin}\n${deviceId}\n${fingerprint256}\n${expectedSnapshot.issuer}\n${expectedSnapshot.userId}\n${expectedSnapshot.tenant}\n${expectedSnapshot.sid}\n${expectedSnapshot.epoch}`;
+  const now = Date.now();
+  const cached = registeredLanTargets.get(cacheKey);
+  if (cached && cached.expiresAt > now + 60_000) {
+    return cached.targetId;
+  }
+  const registered = await requireAccountVaultAuthority().registerLanTarget({
+    origin,
+    deviceId,
+    certificatePem,
+    fingerprint256,
+    expectedSnapshot,
+  });
+  if (registeredLanTargets.size >= 64) {
+    for (const [key, entry] of registeredLanTargets) {
+      if (entry.expiresAt <= now) registeredLanTargets.delete(key);
+    }
+    if (registeredLanTargets.size >= 64) {
+      const firstKey = registeredLanTargets.keys().next().value;
+      if (firstKey !== undefined) registeredLanTargets.delete(firstKey);
+    }
+  }
+  registeredLanTargets.set(cacheKey, registered);
+  return registered.targetId;
+}
+
+function invalidateRegisteredLanTargetsForOrigin(origin: string) {
+  const prefix = `${origin}\n`;
+  for (const key of registeredLanTargets.keys()) {
+    if (key.startsWith(prefix)) registeredLanTargets.delete(key);
+  }
+}
+
 async function probeRelayLan(
   deviceId: string,
   candidates: string[],
@@ -252,6 +321,7 @@ async function probeRelayLan(
   lanCertificate: string,
   clientMeta?: ClientHeaderMeta,
   signal?: AbortSignal,
+  expectedSnapshot?: DesktopAccountSnapshot,
 ): Promise<{
   url: string;
   name?: string;
@@ -263,8 +333,10 @@ async function probeRelayLan(
   const validCert = normalizeLanCertificatePem(lanCertificate, deviceId);
   const httpsCandidates = readLanAddresses(candidates);
   if (!validCert || !httpsCandidates.length) return undefined;
+  const useVaultProxy = isAccountVaultAuthorityExpected();
+  if (useVaultProxy && !expectedSnapshot) return undefined;
   const checks = httpsCandidates.map(async candidate => {
-    const body = await requestLanJson<{
+    let body: {
       code?: number;
       data?: {
         deviceId?: unknown;
@@ -274,26 +346,58 @@ async function probeRelayLan(
         primaryDirectory?: unknown;
         lanAddresses?: unknown;
       };
-    }>({
-      url: `${candidate}/api/cloud/relay/ping`,
-      deviceId,
-      certificatePem: validCert,
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-        "x-coda-relay-device": deviceId,
-        ...(clientMeta
-          ? {
-              "x-coda-client-id": clientMeta.clientId,
-              "x-coda-client-name": encodeURIComponent(clientMeta.clientName),
-              "x-coda-client-platform": clientMeta.platform,
-              "x-coda-app-version": clientMeta.appVersion,
-            }
-          : {}),
-      },
-      timeoutMs: 1200,
-      signal,
-    });
+    };
+    if (useVaultProxy) {
+      const targetId = await ensureRegisteredLanTarget(candidate, deviceId, validCert, expectedSnapshot!);
+      const endpoint = requireAccountVaultAuthority().relayLanProxyEndpoint(targetId);
+      const timeout = AbortSignal.timeout(1200);
+      const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const response = await fetch(`${endpoint.url}/api/cloud/relay/ping`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          [accountVaultProxyTokenHeader]: endpoint.proxyToken,
+          "x-coda-relay-device": deviceId,
+          ...(clientMeta
+            ? {
+                "x-coda-client-id": clientMeta.clientId,
+                "x-coda-client-name": encodeURIComponent(clientMeta.clientName),
+                "x-coda-client-platform": clientMeta.platform,
+                "x-coda-app-version": clientMeta.appVersion,
+              }
+            : {}),
+        },
+        redirect: "error",
+        signal: effectiveSignal,
+      });
+      if (!response.ok) {
+        if (response.status === 404) invalidateRegisteredLanTargetsForOrigin(candidate);
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${response.status}`);
+      }
+      body = await response.json() as typeof body;
+    } else {
+      body = await requestLanJson<typeof body>({
+        url: `${candidate}/api/cloud/relay/ping`,
+        deviceId,
+        certificatePem: validCert,
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "x-coda-relay-device": deviceId,
+          ...(clientMeta
+            ? {
+                "x-coda-client-id": clientMeta.clientId,
+                "x-coda-client-name": encodeURIComponent(clientMeta.clientName),
+                "x-coda-client-platform": clientMeta.platform,
+                "x-coda-app-version": clientMeta.appVersion,
+              }
+            : {}),
+        },
+        timeoutMs: 1200,
+        signal,
+      });
+    }
     if (body.code !== 200 || body.data?.deviceId !== deviceId) throw new Error("mismatch");
     return {
       url: candidate,
@@ -534,6 +638,7 @@ export async function createRemoteConnection(directory: string, options: {
     lanCertificate: string,
     signal?: AbortSignal,
     force = false,
+    expectedSnapshot?: DesktopAccountSnapshot,
   ): Promise<Awaited<ReturnType<typeof probeRelayLan>>> {
     const current = active;
     if (!current || current.kind !== "relay" || !candidates.length) return undefined;
@@ -545,7 +650,7 @@ export async function createRemoteConnection(directory: string, options: {
     if (activeLanProbe && activeLanProbe.deviceId === current.deviceId) {
       return activeLanProbe.promise;
     }
-    const probePromise = probeRelayLan(current.deviceId, candidates, token, validCert, getClientMeta(), signal).then(hit => {
+    const probePromise = probeRelayLan(current.deviceId, candidates, token, validCert, getClientMeta(), signal, expectedSnapshot).then(hit => {
       if (active === current) {
         lastLanProbeFailedAt = hit ? 0 : Date.now();
       }
@@ -570,13 +675,14 @@ export async function createRemoteConnection(directory: string, options: {
     heartbeatStartedAt = Date.now();
     try {
       if (current.kind === "relay") {
-        const creds = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
+        const auth = await readRelayAuthContext(desktopAccount).catch(() => null);
         if (controller.signal.aborted || active !== current) return;
-        if (!creds) {
+        if (!auth) {
           activeLanUrl = undefined;
           if (Date.now() - lastSuccess > 30_000) online = false;
           return;
         }
+        const creds = auth.snapshot;
         // 接力地址始终是 SSO 当前配置的中继服务；已保存的旧地址在这里改正。
         const relayUrl = await desktopAccount.relayOrigin().catch(() => undefined);
         if (controller.signal.aborted || active !== current) return;
@@ -588,7 +694,7 @@ export async function createRemoteConnection(directory: string, options: {
         // 已绑定当前账号与设备 TLS 证书时，先并发探测局域网候选地址；缺信任绑定或账号不一致时必须先从可信云端核对。
         const initialCandidates = trustedCert ? buildLanCandidates(current, activeLanUrl) : [];
         let lanHit = trustedCert && initialCandidates.length
-          ? await runActiveLanProbe(initialCandidates, creds.token, trustedCert, controller.signal, true)
+          ? await runActiveLanProbe(initialCandidates, auth.token, trustedCert, controller.signal, true, creds)
           : undefined;
         if (controller.signal.aborted || active !== current) return;
         if (lanHit) {
@@ -625,7 +731,7 @@ export async function createRemoteConnection(directory: string, options: {
           if (!lanHit && trustedCert) {
             const extraCandidates = buildLanCandidates(device, undefined, true).filter(addr => !initialCandidates.includes(addr));
             if (extraCandidates.length) {
-              lanHit = await runActiveLanProbe(extraCandidates, creds.token, trustedCert, controller.signal, true);
+              lanHit = await runActiveLanProbe(extraCandidates, auth.token, trustedCert, controller.signal, true, creds);
               if (controller.signal.aborted || active !== current) return;
             }
           }
@@ -787,8 +893,9 @@ export async function createRemoteConnection(directory: string, options: {
   async function enrichDevicesWithLanProbe(listed: Awaited<ReturnType<typeof desktopAccount.listRelayDevices>>) {
     const { devices, account } = listed;
     if (!devices.length || !account) return;
-    const creds = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
-    if (!creds || !desktopAccount.sameAccountSnapshot(account, creds)) return;
+    const auth = await readRelayAuthContext(desktopAccount).catch(() => null);
+    if (!auth || !desktopAccount.sameAccountSnapshot(account, auth.snapshot)) return;
+    const creds = auth.snapshot;
     await desktopAccount.assertAccountSnapshot(account);
     const clientMeta = getClientMeta();
     await Promise.all(devices.map(async device => {
@@ -817,8 +924,8 @@ export async function createRemoteConnection(directory: string, options: {
       const candidates = buildLanCandidates(device);
       if (!candidates.length) return;
       const lanHit = active?.kind === "relay" && active.deviceId === device.deviceId
-        ? await runActiveLanProbe(candidates, creds.token, cert)
-        : await probeRelayLan(device.deviceId, candidates, creds.token, cert, clientMeta);
+        ? await runActiveLanProbe(candidates, auth.token, cert, undefined, false, creds)
+        : await probeRelayLan(device.deviceId, candidates, auth.token, cert, clientMeta, undefined, creds);
       if (!lanHit) return;
       if (active?.kind === "relay" && active.deviceId === device.deviceId) {
         activeLanUrl = lanHit.url;
@@ -921,7 +1028,8 @@ export async function createRemoteConnection(directory: string, options: {
   async function connectToRelayDevice(deviceId: string, expectedGeneration: number) {
     const origin = relayServerUrl(await desktopAccount.relayOrigin());
     options.validateTarget?.(origin);
-    const creds = await desktopAccount.currentWorkbenchCredentials();
+    const auth = await readRelayAuthContext(desktopAccount);
+    const creds = auth.snapshot;
     const [enabledDevice, listed] = await Promise.all([
       desktopAccount.enableRelayDevice(deviceId, creds).catch(() => null),
       desktopAccount.listRelayDevices(undefined, creds).catch(() => null),
@@ -946,8 +1054,8 @@ export async function createRemoteConnection(directory: string, options: {
           true,
         )
       : [];
-    const lanHit = creds && lanCertificate && candidates.length
-      ? await probeRelayLan(deviceId, candidates, creds.token, lanCertificate, getClientMeta())
+    const lanHit = lanCertificate && candidates.length
+      ? await probeRelayLan(deviceId, candidates, auth.token, lanCertificate, getClientMeta(), undefined, creds)
       : undefined;
     if (!enabledDevice && !lanHit && !listedDevice?.online) {
       throw Object.assign(new Error("这台电脑当前不在线，请确认电脑上的 Coda Bot 已打开并登录同一账号"), { status: 503 });
@@ -1348,12 +1456,12 @@ export async function createRemoteConnection(directory: string, options: {
       online = true;
       lastSuccess = Date.now();
     },
-    (token: string, lanCertificate: string) => {
+    (token: string, lanCertificate: string, expectedSnapshot?: DesktopAccountSnapshot) => {
       const target = active;
       if (!target || target.kind !== "relay") return Promise.resolve(undefined);
       const candidates = buildLanCandidates(target);
       if (!candidates.length) return Promise.resolve(undefined);
-      return runActiveLanProbe(candidates, token, lanCertificate).then(hit => {
+      return runActiveLanProbe(candidates, token, lanCertificate, undefined, false, expectedSnapshot).then(hit => {
         if (hit && active === target) {
           activeLanUrl = hit.url;
           online = true;
@@ -1424,7 +1532,7 @@ function remoteProxy(
   getActiveLanUrl: () => string | undefined,
   setActiveLanUrl: (url?: string) => void,
   markProxySuccess: () => void,
-  triggerLanProbe: (token: string, lanCertificate: string) => Promise<string | undefined>,
+  triggerLanProbe: (token: string, lanCertificate: string, expectedSnapshot?: DesktopAccountSnapshot) => Promise<string | undefined>,
   refreshTrustFromCloud: () => void,
   shouldWaitInitialLanProbe: () => boolean,
   getClientMeta: () => ClientHeaderMeta,
@@ -1446,15 +1554,16 @@ function remoteProxy(
       for (const name of [...hopHeaders, ...(request.get("connection") ?? "").toLowerCase().split(/\s*,\s*/), "cookie", "host", "origin", "referer", "forwarded", "x-coda-desktop", "x-coda-local-client"]) delete baseHeaders[name];
       for (const name of Object.keys(baseHeaders)) if (name.startsWith("x-forwarded-")) delete baseHeaders[name];
 
+      const useVaultProxy = connection.kind === "relay" && isAccountVaultAuthorityExpected();
       let relayToken = "";
       let relayAccount: DesktopAccountSnapshot | undefined;
       let trustedLanCert: string | undefined;
       if (connection.kind === "relay") {
-        let creds: Awaited<ReturnType<typeof desktopAccount.currentWorkbenchCredentials>>;
+        let auth: RelayAuthContext;
         try {
-          creds = await desktopAccount.currentWorkbenchCredentials();
-          relayToken = creds.token;
-          relayAccount = creds;
+          auth = await readRelayAuthContext(desktopAccount);
+          relayToken = auth.token;
+          relayAccount = auth.snapshot;
         } catch (error) {
           const status = (error as { status?: number })?.status;
           const msg = status === 401 || status === 403
@@ -1465,13 +1574,19 @@ function remoteProxy(
         }
         const relayUrl = await desktopAccount.relayOrigin().catch(() => undefined);
         if (relayUrl && relayUrl !== connection.url) connection.url = relayUrl;
-        trustedLanCert = getTrustedLanCertificate(connection, creds);
+        trustedLanCert = getTrustedLanCertificate(connection, relayAccount);
         if (!trustedLanCert) {
           setActiveLanUrl(undefined);
           refreshTrustFromCloud();
         }
         const clientMeta = getClientMeta();
-        baseHeaders.authorization = `Bearer ${relayToken}`;
+        if (useVaultProxy) {
+          delete baseHeaders.authorization;
+          baseHeaders[accountTenantHeader] = relayAccount.tenant;
+          baseHeaders[accountEpochHeader] = String(relayAccount.epoch);
+        } else {
+          baseHeaders.authorization = `Bearer ${relayToken}`;
+        }
         baseHeaders["x-coda-relay-device"] = connection.deviceId;
         baseHeaders["x-coda-client-id"] = clientMeta.clientId;
         baseHeaders["x-coda-client-name"] = encodeURIComponent(clientMeta.clientName);
@@ -1498,11 +1613,11 @@ function remoteProxy(
         setActiveLanUrl(undefined);
         initialLanUrl = undefined;
       }
-      if (connection.kind === "relay" && !initialLanUrl && relayToken && trustedLanCert) {
+      if (connection.kind === "relay" && !initialLanUrl && (relayToken || useVaultProxy) && trustedLanCert) {
         if (shouldWaitInitialLanProbe()) {
-          initialLanUrl = await triggerLanProbe(relayToken, trustedLanCert);
+          initialLanUrl = await triggerLanProbe(relayToken, trustedLanCert, relayAccount);
         } else {
-          void triggerLanProbe(relayToken, trustedLanCert);
+          void triggerLanProbe(relayToken, trustedLanCert, relayAccount);
         }
       }
 
@@ -1510,228 +1625,298 @@ function remoteProxy(
       let retriedEnable = false;
 
       const sendToUpstream = (baseUrl: string, isLanAttempt: boolean) => {
-        const target = new URL(baseUrl);
-        target.pathname = pathname;
-        target.search = search;
-        const headers = {
-          ...baseHeaders,
-          origin: baseUrl,
-          referer: `${baseUrl}/`,
-        };
-        let requestOptions: RequestOptions;
-        if (isLanAttempt) {
-          if (connection.kind !== "relay" || !trustedLanCert || !isHttpsLanAddress(baseUrl)) {
-            setActiveLanUrl(undefined);
-            sendToUpstream(connection.url, false);
-            return;
-          }
-          try {
-            requestOptions = createLanTlsRequestOptions({
-              url: target,
-              deviceId: connection.deviceId,
-              certificatePem: trustedLanCert,
-              method: request.method,
-              headers,
-            });
-          } catch {
-            setActiveLanUrl(undefined);
-            refreshTrustFromCloud();
-            sendToUpstream(connection.url, false);
-            return;
-          }
-        } else if (connection.kind === "direct") {
-          try {
-            requestOptions = createDirectTlsRequestOptions({
-              url: target,
-              certificatePem: connection.certificate,
-              expectedFingerprint: connection.fingerprint,
-              method: request.method,
-              headers,
-            });
-          } catch {
-            showConnectionError(response, "无法验证对方设备的加密连接，请重新扫码或输入配对码连接。", request.path === "/");
-            return;
-          }
-        } else {
-          requestOptions = {
-            protocol: target.protocol,
-            hostname: target.hostname,
-            port: target.port ? Number(target.port) : (target.protocol === "https:" ? 443 : 80),
-            path: `${target.pathname}${target.search}`,
-            method: request.method,
-            headers,
+        void (async () => {
+          const logicalTarget = new URL(baseUrl);
+          logicalTarget.pathname = pathname;
+          logicalTarget.search = search;
+          const headers: Record<string, string | string[] | undefined> = {
+            ...baseHeaders,
+            origin: baseUrl,
+            referer: `${baseUrl}/`,
           };
-        }
-
-        let upstreamResponse: IncomingMessage | undefined;
-        let settled = false;
-        let bodySent = false;
-        let socketConnectTimer: ReturnType<typeof setTimeout> | undefined;
-        const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(requestOptions, result => {
-          settled = true;
-          upstreamResponse = result;
-          clearTimeout(socketConnectTimer);
-          clearTimeout(headerTimeout);
-          const statusCode = result.statusCode ?? 502;
-          const isLanRelayReject = isLanAttempt && result.headers["x-coda-relay-reject"] === "1";
-
-          // 内网直连在入口处因设备不匹配、接力关闭或令牌过期被拒绝（业务尚未执行）且请求可重放时，清除失效 LAN 缓存并无缝回退到云端中继。
-          if (isLanRelayReject && !streamedBody && !response.destroyed && !response.headersSent) {
-            result.resume();
-            setActiveLanUrl(undefined);
-            void (async () => {
-              if (statusCode === 401) {
-                await desktopAccount.invalidateWorkbenchAccessToken(relayToken);
-                const fresh = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
-                if (!fresh || !relayAccount || !desktopAccount.sameAccountSnapshot(relayAccount, fresh)) {
-                  if (!response.destroyed && !response.headersSent) showConnectionError(response, "登录账号已变化，请重新连接。", request.path === "/");
-                  return;
-                }
-                relayToken = fresh.token;
-                baseHeaders.authorization = `Bearer ${relayToken}`;
-              }
-              if (!response.destroyed && !response.headersSent) {
-                sendToUpstream(connection.url, false);
-              }
-            })();
-            return;
-          }
-
-          // 云端接力入口返回 401（令牌刚过期或服务端会话刷新，尚未转发给电脑）时，作废旧缓存并刷新令牌自动重试一次。
-          if (!isLanAttempt && connection.kind === "relay" && statusCode === 401 && !retriedAuth && !streamedBody && !response.destroyed && !response.headersSent) {
-            retriedAuth = true;
-            result.resume();
-            void (async () => {
-              await desktopAccount.invalidateWorkbenchAccessToken(relayToken);
-              const fresh = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
-              if (fresh && relayAccount && desktopAccount.sameAccountSnapshot(relayAccount, fresh) && !response.destroyed && !response.headersSent) {
-                relayToken = fresh.token;
-                baseHeaders.authorization = `Bearer ${relayToken}`;
-                sendToUpstream(connection.url, false);
-                return;
-              }
-              if (!response.destroyed && !response.headersSent) {
-                showConnectionError(response, "登录状态已失效，请切回本机重新登录账号。", request.path === "/");
-              }
-            })();
-            return;
-          }
-
-          // 云端接力返回 503（中继入口因电脑未开启接力直接拒绝，尚未转发给电脑）时，尝试主动唤醒开启并重试一次。
-          if (!isLanAttempt && connection.kind === "relay" && statusCode === 503 && !retriedEnable && !streamedBody && !response.destroyed && !response.headersSent) {
-            retriedEnable = true;
-            result.resume();
-            void (async () => {
-              const enabled = await desktopAccount.enableRelayDevice(connection.deviceId, relayAccount).catch(() => null);
-              if (enabled?.online && !response.destroyed && !response.headersSent) {
-                sendToUpstream(connection.url, false);
-                return;
-              }
-              if (!response.destroyed && !response.headersSent) {
-                showConnectionError(response, "这台电脑当前不在线或未开启接力，请确认电脑端 Coda Bot 正在运行。", request.path === "/");
-              }
-            })();
-            return;
-          }
-
-          if (statusCode < 500 && statusCode !== 401) {
-            if (isLanAttempt) setActiveLanUrl(baseUrl);
-            else markProxySuccess();
-          }
-
-          if (request.path === "/" && statusCode >= 400) {
-            result.resume();
-            showConnectionError(response, statusCode === 401 ? "连接已失效，请切回本机后重新连接。" : "服务器暂时不可用。");
-            return;
-          }
-          const location = result.headers.location;
-          if (location) {
-            const redirect = URL.canParse(location, target.href) ? new URL(location, target) : undefined;
-            if (!redirect || (redirect.origin !== baseUrl && redirect.origin !== connection.url)) {
-              result.resume();
-              showConnectionError(response, "服务器返回了其他地址，请重新连接。", request.path === "/");
+          let requestTarget = logicalTarget;
+          let requestOptions: RequestOptions;
+          let directTlsLan = false;
+          if (useVaultProxy) {
+            if (!relayAccount) {
+              showConnectionError(response, "登录状态已失效，请切回本机重新登录账号。", request.path === "/");
               return;
             }
-            result.headers.location = `${localOrigin}${redirect.pathname}${redirect.search}${redirect.hash}`;
-          }
-          response.status(statusCode);
-          const skip = [...hopHeaders, ...(result.headers.connection ?? "").toLowerCase().split(/\s*,\s*/), "set-cookie", "content-security-policy", "cache-control", "strict-transport-security", "referrer-policy"];
-          for (const [name, value] of Object.entries(result.headers)) {
-            // 页面的 CSP 由本机入口决定，上游的不转发；素材响应的 sandbox 是文件隔离策略，丢掉后 HTML/SVG 素材能以本机来源执行。
-            const sandbox = name === "content-security-policy" && value === "sandbox";
-            if (value !== undefined && (sandbox || !skip.includes(name))) response.setHeader(name, value);
-          }
-          result.on("error", () => response.destroy());
-          result.pipe(response);
-        });
-        const flushBufferedRequest = () => {
-          if (bodySent) return;
-          bodySent = true;
-          if (bufferedBody && bufferedBody.length > 0) upstream.end(bufferedBody);
-          else upstream.end();
-        };
-        if (isLanAttempt) {
-          socketConnectTimer = setTimeout(() => {
-            upstream.destroy(new Error("局域网连接超时"));
-          }, 2000);
-          socketConnectTimer.unref();
-          upstream.once("socket", socket => {
-            const tlsSocket = socket as TLSSocket;
-            const onSecureReady = () => {
-              if (tlsSocket.encrypted !== true || !tlsSocket.authorized) {
-                upstream.destroy(new Error("局域网设备 TLS 身份尚未通过验证"));
+            let proxyEndpoint: { url: string; proxyToken: string };
+            if (isLanAttempt) {
+              if (!trustedLanCert || !isHttpsLanAddress(baseUrl)) {
+                setActiveLanUrl(undefined);
+                sendToUpstream(connection.url, false);
                 return;
               }
-              clearTimeout(socketConnectTimer);
-              if (!streamedBody) flushBufferedRequest();
+              try {
+                const targetId = await ensureRegisteredLanTarget(baseUrl, connection.deviceId, trustedLanCert, relayAccount);
+                proxyEndpoint = requireAccountVaultAuthority().relayLanProxyEndpoint(targetId);
+              } catch {
+                setActiveLanUrl(undefined);
+                refreshTrustFromCloud();
+                sendToUpstream(connection.url, false);
+                return;
+              }
+            } else {
+              try {
+                proxyEndpoint = requireAccountVaultAuthority().relayCloudProxyEndpoint();
+              } catch {
+                showConnectionError(response, "网络暂时不可用，正在恢复接力连接，请稍后重试。", request.path === "/");
+                return;
+              }
+            }
+            const proxyBase = new URL(proxyEndpoint.url);
+            const normalizedPath = pathname.startsWith("/") ? pathname : `/${pathname}`;
+            requestTarget = new URL(`${proxyBase.origin}${proxyBase.pathname}${normalizedPath}${search}`);
+            headers[accountVaultProxyTokenHeader] = proxyEndpoint.proxyToken;
+            requestOptions = {
+              protocol: requestTarget.protocol,
+              hostname: requestTarget.hostname,
+              port: requestTarget.port ? Number(requestTarget.port) : 80,
+              path: `${requestTarget.pathname}${requestTarget.search}`,
+              method: request.method,
+              headers,
             };
-            if (tlsSocket.encrypted !== true) {
-              upstream.destroy(new Error("局域网直连必须使用 TLS"));
-              return;
-            }
-            if (tlsSocket.authorized) onSecureReady();
-            else tlsSocket.once("secureConnect", onSecureReady);
-          });
-        }
-        const timeoutMs = isLanAttempt && !hasBody ? 3000 : 20000;
-        const headerTimeout = setTimeout(() => upstream.destroy(new Error("连接服务器超时")), timeoutMs);
-        headerTimeout.unref();
-        const close = () => {
-          clearTimeout(socketConnectTimer);
-          clearTimeout(headerTimeout);
-          upstreamResponse?.destroy();
-          upstream.destroy();
-          request.socket.off("close", close);
-        };
-        upstream.on("error", () => {
-          clearTimeout(socketConnectTimer);
-          clearTimeout(headerTimeout);
-          request.off("aborted", close);
-          request.socket.off("close", close);
-          response.off("close", close);
-          if (isLanAttempt) {
-            setActiveLanUrl(undefined);
-            refreshTrustFromCloud();
-            // 安全方法（GET/HEAD）或局域网 TLS 握手尚未完成（请求字节尚未发出）时，可安全重放至云端中继而不会造成重复写操作。
-            if (!settled && !streamedBody && (isSafeMethod || !bodySent) && !response.destroyed && !response.headersSent) {
+          } else if (isLanAttempt) {
+            if (connection.kind !== "relay" || !trustedLanCert || !isHttpsLanAddress(baseUrl)) {
+              setActiveLanUrl(undefined);
               sendToUpstream(connection.url, false);
               return;
             }
+            try {
+              requestOptions = createLanTlsRequestOptions({
+                url: logicalTarget,
+                deviceId: connection.deviceId,
+                certificatePem: trustedLanCert,
+                method: request.method,
+                headers,
+              });
+              directTlsLan = true;
+            } catch {
+              setActiveLanUrl(undefined);
+              refreshTrustFromCloud();
+              sendToUpstream(connection.url, false);
+              return;
+            }
+          } else if (connection.kind === "direct") {
+            try {
+              requestOptions = createDirectTlsRequestOptions({
+                url: logicalTarget,
+                certificatePem: connection.certificate,
+                expectedFingerprint: connection.fingerprint,
+                method: request.method,
+                headers,
+              });
+            } catch {
+              showConnectionError(response, "无法验证对方设备的加密连接，请重新扫码或输入配对码连接。", request.path === "/");
+              return;
+            }
+          } else {
+            requestOptions = {
+              protocol: logicalTarget.protocol,
+              hostname: logicalTarget.hostname,
+              port: logicalTarget.port ? Number(logicalTarget.port) : (logicalTarget.protocol === "https:" ? 443 : 80),
+              path: `${logicalTarget.pathname}${logicalTarget.search}`,
+              method: request.method,
+              headers,
+            };
           }
-          if (response.destroyed) return;
-          if (response.headersSent) return void response.destroy();
-          showConnectionError(response, "无法连接服务器，请检查电脑是否运行、网络和防火墙设置。", request.path === "/");
-        });
-        request.once("aborted", close);
-        request.socket.once("close", close);
-        response.once("close", close);
-        // ACT: LAN 尝试等待 TLS 握手与设备证书校验完成后再写出缓冲体，确保切网或证书轮换导致 LAN 握手失败时写请求零副作用秒切云端；大体积上传保持流式管道传输。
-        if (streamedBody) {
-          bodySent = true;
-          request.pipe(upstream);
-        } else if (!isLanAttempt) {
-          flushBufferedRequest();
-        }
+
+          let upstreamResponse: IncomingMessage | undefined;
+          let settled = false;
+          let bodySent = false;
+          let socketConnectTimer: ReturnType<typeof setTimeout> | undefined;
+          const upstream = (requestTarget.protocol === "https:" ? httpsRequest : httpRequest)(requestOptions, result => {
+            settled = true;
+            upstreamResponse = result;
+            clearTimeout(socketConnectTimer);
+            clearTimeout(headerTimeout);
+            const statusCode = result.statusCode ?? 502;
+            const isAccountProxyError = useVaultProxy && result.headers[accountProxyErrorHeader] === "1";
+            const isLanRelayReject = isLanAttempt && result.headers["x-coda-relay-reject"] === "1";
+
+            // Tauri 受信代理下，LAN 目標過期（404）或 LAN 連線／TLS 握手失敗（代理回 502/503）且請求可重放時，清除失效 LAN 緩存並回退雲端中繼。
+            if (
+              useVaultProxy &&
+              isLanAttempt &&
+              !streamedBody &&
+              !response.destroyed &&
+              !response.headersSent &&
+              (statusCode === 404 || (isAccountProxyError && (statusCode === 502 || statusCode === 503)))
+            ) {
+              result.resume();
+              invalidateRegisteredLanTargetsForOrigin(baseUrl);
+              setActiveLanUrl(undefined);
+              refreshTrustFromCloud();
+              sendToUpstream(connection.url, false);
+              return;
+            }
+
+            // 内网直连在入口处因设备不匹配、接力关闭或令牌过期被拒绝（业务尚未执行）且请求可重放时，清除失效 LAN 缓存并无缝回退到云端中继。
+            if (isLanRelayReject && !streamedBody && !response.destroyed && !response.headersSent) {
+              result.resume();
+              setActiveLanUrl(undefined);
+              void (async () => {
+                if (statusCode === 401) {
+                  await desktopAccount.invalidateWorkbenchAccessToken(useVaultProxy ? undefined : relayToken);
+                  const fresh = await readRelayAuthContext(desktopAccount).catch(() => null);
+                  if (!fresh || !relayAccount || !desktopAccount.sameAccountSnapshot(relayAccount, fresh.snapshot)) {
+                    if (!response.destroyed && !response.headersSent) showConnectionError(response, "登录账号已变化，请重新连接。", request.path === "/");
+                    return;
+                  }
+                  if (!useVaultProxy) {
+                    relayToken = fresh.token;
+                    baseHeaders.authorization = `Bearer ${relayToken}`;
+                  }
+                }
+                if (!response.destroyed && !response.headersSent) {
+                  sendToUpstream(connection.url, false);
+                }
+              })();
+              return;
+            }
+
+            // 云端接力入口返回 401（令牌刚过期或服务端会话刷新，尚未转发给电脑）时，作废旧缓存并刷新令牌自动重试一次。
+            if (!isLanAttempt && connection.kind === "relay" && statusCode === 401 && !isAccountProxyError && !retriedAuth && !streamedBody && !response.destroyed && !response.headersSent) {
+              retriedAuth = true;
+              result.resume();
+              if (useVaultProxy) {
+                showConnectionError(response, "登录状态已失效，请切回本机重新登录账号。", request.path === "/");
+                return;
+              }
+              void (async () => {
+                await desktopAccount.invalidateWorkbenchAccessToken(relayToken);
+                const fresh = await desktopAccount.currentWorkbenchCredentials().catch(() => null);
+                if (fresh && relayAccount && desktopAccount.sameAccountSnapshot(relayAccount, fresh) && !response.destroyed && !response.headersSent) {
+                  relayToken = fresh.token;
+                  baseHeaders.authorization = `Bearer ${relayToken}`;
+                  sendToUpstream(connection.url, false);
+                  return;
+                }
+                if (!response.destroyed && !response.headersSent) {
+                  showConnectionError(response, "登录状态已失效，请切回本机重新登录账号。", request.path === "/");
+                }
+              })();
+              return;
+            }
+
+            // 云端接力返回 503（中继入口因电脑未开启接力直接拒绝，尚未转发给电脑）时，尝试主动唤醒开启并重试一次。
+            if (!isLanAttempt && connection.kind === "relay" && statusCode === 503 && !isAccountProxyError && !retriedEnable && !streamedBody && !response.destroyed && !response.headersSent) {
+              retriedEnable = true;
+              result.resume();
+              void (async () => {
+                const enabled = await desktopAccount.enableRelayDevice(connection.deviceId, relayAccount).catch(() => null);
+                if (enabled?.online && !response.destroyed && !response.headersSent) {
+                  sendToUpstream(connection.url, false);
+                  return;
+                }
+                if (!response.destroyed && !response.headersSent) {
+                  showConnectionError(response, "这台电脑当前不在线或未开启接力，请确认电脑端 Coda Bot 正在运行。", request.path === "/");
+                }
+              })();
+              return;
+            }
+
+            if (statusCode < 500 && statusCode !== 401) {
+              if (isLanAttempt) setActiveLanUrl(baseUrl);
+              else markProxySuccess();
+            }
+
+            if (request.path === "/" && statusCode >= 400) {
+              result.resume();
+              showConnectionError(response, statusCode === 401 ? "连接已失效，请切回本机后重新连接。" : "服务器暂时不可用。");
+              return;
+            }
+            const location = result.headers.location;
+            if (location) {
+              const redirect = URL.canParse(location, logicalTarget.href) ? new URL(location, logicalTarget) : undefined;
+              if (!redirect || (redirect.origin !== baseUrl && redirect.origin !== connection.url)) {
+                result.resume();
+                showConnectionError(response, "服务器返回了其他地址，请重新连接。", request.path === "/");
+                return;
+              }
+              result.headers.location = `${localOrigin}${redirect.pathname}${redirect.search}${redirect.hash}`;
+            }
+            response.status(statusCode);
+            const skip = [...hopHeaders, ...(result.headers.connection ?? "").toLowerCase().split(/\s*,\s*/), "set-cookie", "content-security-policy", "cache-control", "strict-transport-security", "referrer-policy", accountProxyErrorHeader];
+            for (const [name, value] of Object.entries(result.headers)) {
+              // 页面的 CSP 由本机入口决定，上游的不转发；素材响应的 sandbox 是文件隔离策略，丢掉后 HTML/SVG 素材能以本机来源执行。
+              const sandbox = name === "content-security-policy" && value === "sandbox";
+              if (value !== undefined && (sandbox || !skip.includes(name))) response.setHeader(name, value);
+            }
+            result.on("error", () => response.destroy());
+            result.pipe(response);
+          });
+          const flushBufferedRequest = () => {
+            if (bodySent) return;
+            bodySent = true;
+            if (bufferedBody && bufferedBody.length > 0) upstream.end(bufferedBody);
+            else upstream.end();
+          };
+          if (directTlsLan) {
+            socketConnectTimer = setTimeout(() => {
+              upstream.destroy(new Error("局域网连接超时"));
+            }, 2000);
+            socketConnectTimer.unref();
+            upstream.once("socket", socket => {
+              const tlsSocket = socket as TLSSocket;
+              const onSecureReady = () => {
+                if (tlsSocket.encrypted !== true || !tlsSocket.authorized) {
+                  upstream.destroy(new Error("局域网设备 TLS 身份尚未通过验证"));
+                  return;
+                }
+                clearTimeout(socketConnectTimer);
+                if (!streamedBody) flushBufferedRequest();
+              };
+              if (tlsSocket.encrypted !== true) {
+                upstream.destroy(new Error("局域网直连必须使用 TLS"));
+                return;
+              }
+              if (tlsSocket.authorized) onSecureReady();
+              else tlsSocket.once("secureConnect", onSecureReady);
+            });
+          }
+          const timeoutMs = isLanAttempt && !hasBody ? 3000 : 20000;
+          const headerTimeout = setTimeout(() => upstream.destroy(new Error("连接服务器超时")), timeoutMs);
+          headerTimeout.unref();
+          const close = () => {
+            clearTimeout(socketConnectTimer);
+            clearTimeout(headerTimeout);
+            upstreamResponse?.destroy();
+            upstream.destroy();
+            request.socket.off("close", close);
+          };
+          upstream.on("error", () => {
+            clearTimeout(socketConnectTimer);
+            clearTimeout(headerTimeout);
+            request.off("aborted", close);
+            request.socket.off("close", close);
+            response.off("close", close);
+            if (isLanAttempt) {
+              setActiveLanUrl(undefined);
+              refreshTrustFromCloud();
+              // 安全方法（GET/HEAD）或局域网 TLS 握手尚未完成（请求字节尚未发出）时，可安全重放至云端中继而不会造成重复写操作。
+              if (!settled && !streamedBody && (isSafeMethod || !bodySent || useVaultProxy) && !response.destroyed && !response.headersSent) {
+                sendToUpstream(connection.url, false);
+                return;
+              }
+            }
+            if (response.destroyed) return;
+            if (response.headersSent) return void response.destroy();
+            showConnectionError(response, "无法连接服务器，请检查电脑是否运行、网络和防火墙设置。", request.path === "/");
+          });
+          request.once("aborted", close);
+          request.socket.once("close", close);
+          response.once("close", close);
+          // ACT: LAN 尝试等待 TLS 握手与设备证书校验完成后再写出缓冲体，确保切网或证书轮换导致 LAN 握手失败时写请求零副作用秒切云端；大体积上传保持流式管道传输。
+          if (streamedBody) {
+            bodySent = true;
+            request.pipe(upstream);
+          } else if (!directTlsLan) {
+            flushBufferedRequest();
+          }
+        })();
       };
 
       sendToUpstream(initialLanUrl || connection.url, Boolean(initialLanUrl));

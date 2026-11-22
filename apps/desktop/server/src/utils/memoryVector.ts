@@ -3,6 +3,7 @@ import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { readResponseTextLimited } from "@coda/identity/oidc";
 import conf from "@/utils/conf";
 import * as desktopAccount from "@/utils/desktop/account";
+import { accountEpochHeader, accountProxyErrorHeader, accountTenantHeader } from "@/utils/desktop/accountVaultAuthority";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { providerProxyErrorHeader } from "@/utils/desktop/providerVaultAuthority";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
@@ -36,14 +37,31 @@ export async function embedTexts(modelId: string, texts: string[], signal?: Abor
   const custom = parseCustomModelKey(modelId) ? await desktopProviders.resolveCustomEmbeddingModel(modelId) : undefined;
   if (custom === null) throw Object.assign(new Error("所选的向量模型已停用或已移除，请在设置的个性化里重新选择"), { status: 409 });
   // 网关按 request_id 幂等计费；自定义供应商不一定认识这个参数，不带。
+  const accountSession = custom ? undefined : await desktopAccount.siteSession();
+  const useAccountProxy = Boolean(accountSession?.viaAccountVaultProxy && accountSession.gatewayProxyBaseUrl);
   const target = custom
-    ? { url: `${custom.v1BaseUrl}/embeddings`, apiKey: custom.apiKey, body: { model: custom.upstreamModelId } }
-    : { url: `${desktopAccount.gatewayOrigin()}/v1/embeddings`, apiKey: await desktopAccount.gatewayAccessToken(), body: { model: modelId, request_id: randomUUID() } };
+    ? { url: `${custom.v1BaseUrl}/embeddings`, apiKey: custom.apiKey, body: { model: custom.upstreamModelId }, extraHeaders: undefined }
+    : {
+        url: useAccountProxy ? `${accountSession!.gatewayProxyBaseUrl}/v1/embeddings` : `${desktopAccount.gatewayOrigin()}/v1/embeddings`,
+        apiKey: accountSession!.credentials.accessToken,
+        body: { model: modelId, request_id: randomUUID() },
+        extraHeaders: useAccountProxy
+          ? {
+              [accountTenantHeader]: accountSession!.tenant,
+              ...(accountSession!.accountEpoch !== undefined ? { [accountEpochHeader]: String(accountSession!.accountEpoch) } : {}),
+            }
+          : undefined,
+      };
   let response: Response;
   try {
     response = await fetch(target.url, {
       method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json", ...(target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}) },
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...(target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}),
+        ...(target.extraHeaders ?? {}),
+      },
       body: JSON.stringify({ ...target.body, input: texts, encoding_format: "float" }),
       redirect: "error",
       signal,
@@ -51,14 +69,20 @@ export async function embedTexts(modelId: string, texts: string[], signal?: Abor
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
     throw Object.assign(
-      new Error(custom?.viaVaultProxy ? "服务暂时不可用，请稍后再试" : "无法连接向量模型，请检查网络或供应商地址"),
+      new Error(custom?.viaVaultProxy || useAccountProxy ? "服务暂时不可用，请稍后再试" : "无法连接向量模型，请检查网络或供应商地址"),
       { status: 503, cause: error },
     );
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    if (custom?.viaVaultProxy && response.status === 503 && response.headers.get(providerProxyErrorHeader) === "1") {
+    if (
+      (custom?.viaVaultProxy && response.status === 503 && response.headers.get(providerProxyErrorHeader) === "1") ||
+      (useAccountProxy && response.status === 503 && response.headers.get(accountProxyErrorHeader) === "1")
+    ) {
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+    }
+    if (useAccountProxy && (response.status === 401 || response.status === 403 || response.status === 409) && response.headers.get(accountProxyErrorHeader) === "1") {
+      throw Object.assign(new Error("账号登录状态已失效或变更，请重新操作"), { status: response.status });
     }
     throw Object.assign(new Error(`向量模型请求失败（HTTP ${response.status}）`), { status: response.status === 402 ? 402 : 502 });
   }
