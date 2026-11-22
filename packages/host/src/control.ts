@@ -1,5 +1,6 @@
 import { hostOperations, type HostCapabilities } from "@coda/contracts/hostApi";
 import { connectHost } from "./bun";
+import { isAllowedServiceAction, type ServiceHandler } from "./services";
 
 const forbidden = () => Object.assign(new Error("此工具呼叫未獲准存取該來源"), { code: "FORBIDDEN", status: 403 });
 type Control = { request(op: string, session: string, data?: object): Promise<unknown>; signal: AbortSignal };
@@ -41,7 +42,13 @@ export function attachHostControl(send: (frame: object) => unknown) {
 }
 
 export type OriginCard = (origin: string, signal: AbortSignal) => Promise<boolean>;
-export async function openInvocation(declared: HostCapabilities, restricted: boolean, card: OriginCard | undefined, signal: AbortSignal) {
+export async function openInvocation(
+  declared: HostCapabilities,
+  restricted: boolean,
+  card: OriginCard | undefined,
+  signal: AbortSignal,
+  service?: ServiceHandler,
+) {
   const generation = control;
   if (!generation || restricted) throw forbidden();
   const channel = generation.request;
@@ -63,6 +70,15 @@ export async function openInvocation(declared: HostCapabilities, restricted: boo
     const call: typeof host.call = async (method, input, innerSignal) => {
       const active = innerSignal ? AbortSignal.any([combined, innerSignal]) : combined;
       active.throwIfAborted();
+      if (method === "service") {
+        const req = hostOperations.service.input.parse(input);
+        if (!service || !declared.services?.includes(req.service) || !isAllowedServiceAction(req.service, req.action)) {
+          throw forbidden();
+        }
+        const output = await service(req.service, req.action, req.args, active);
+        active.throwIfAborted();
+        return hostOperations.service.output.parse(output) as Awaited<ReturnType<typeof host.call<typeof method>>>;
+      }
       if (method === "fetch") {
         const req = hostOperations.fetch.input.parse(input);
         if (req.body !== undefined || req.credential || !["HEAD", "GET"].includes(req.method)) throw forbidden();

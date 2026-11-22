@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-credentials = ["dep:keyring", "dep:memchr", "dep:reqwest", "dep:tokio", "dep:zeroize", "tokio/sync", "tokio/time"]
+credentials = ["dep:apple-native-keyring-store", "dep:keyring", "dep:keyring-core", "dep:memchr", "dep:reqwest", "dep:tokio", "dep:zeroize", "tokio/sync", "tokio/time"]
 gateway = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:tokio"]
 model = ["credentials", "dep:bytes", "dep:coda-contracts", "dep:tokio-util"]
 oidc = ["credentials", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util"]
@@ -27,7 +27,6 @@ parking_lot = { version = "0.12", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 hyper = { version = "1", features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "service", "tokio"], optional = true }
-keyring = { version = "4.2", optional = true }
 memchr = { version = "2", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
 ring = "0.17"
@@ -41,6 +40,13 @@ ureq = "3"
 url = "2"
 zeroize = { version = "1", optional = true }
 zstd = "0.13"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+keyring = { version = "4.2", optional = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"], optional = true }
+keyring-core = { version = "1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
