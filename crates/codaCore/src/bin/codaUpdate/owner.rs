@@ -70,12 +70,18 @@ impl Owner {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
             #[cfg(unix)]
-            if unsafe { libc::kill(self.0, 0) } != 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::ESRCH) {
+            {
+                if unsafe { libc::kill(self.0, 0) } != 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        return Ok(());
+                    }
+                    return Err(error.into());
+                }
+                #[cfg(target_os = "linux")]
+                if linuxPidExited(self.0) {
                     return Ok(());
                 }
-                return Err(error.into());
             }
             #[cfg(windows)]
             {
@@ -95,5 +101,28 @@ impl Owner {
             }
             thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linuxStatExited(stat: &[u8]) -> bool {
+    let Some(end) = stat.iter().rposition(|&b| b == b')') else {
+        return false;
+    };
+    let Some(rest) = stat[end + 1..].strip_prefix(b" ") else {
+        return false;
+    };
+    match rest.split_first() {
+        Some((b'Z' | b'X' | b'x', tail)) => tail.first().is_none_or(u8::is_ascii_whitespace),
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linuxPidExited(pid: i32) -> bool {
+    // ACT: 讀取 /proc/<pid>/stat 將 zombie/dead 視為已退出，避免容器內 PID 1 不回收子進程時交接逾時；其他讀取錯誤保守視為仍存活直到逾時。
+    match fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => linuxStatExited(&stat),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
     }
 }
