@@ -1,8 +1,9 @@
 <template>
-  <el-button v-if="!hideTrigger" class="workspaceButton" text :icon="IconFolder" :loading="selecting" :disabled="loading || disabled" :title="selectedDirectory || '选择工作目录'" aria-label="选择工作目录" @click="chooseDirectory">
+  <actionButton v-if="!hideTrigger" class="workspaceButton" size="medium" compactTouch :loading="selecting" :disabled="loading || disabled" :title="selectedDirectory || '选择工作目录'" aria-label="选择工作目录" @click="chooseDirectory">
+    <icon-folder v-if="!selecting" :size="16" aria-hidden="true" />
     <span class="directoryName">{{ selectedDirectory ? selectedDirectory.split(/[\\/]/).filter(Boolean).at(-1) || selectedDirectory : '工作目录' }}</span>
     <component :is="dialogVisible ? IconChevronUp : IconChevronDown" :size="14" aria-hidden="true" />
-  </el-button>
+  </actionButton>
   <el-dialog v-model="dialogVisible" :title="isMobile && !isRemoteMobile ? '选择手机工作目录' : '选择服务器工作目录'" width="520px" alignCenter appendToBody :closeOnClickModal="!editing" :closeOnPressEscape="!editing" :showClose="!editing" @close="finishSelection?.(null)">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-folder aria-hidden="true" /></span>
@@ -10,29 +11,39 @@
     </template>
     <div class="workspaceBrowser">
       <div class="directoryHeader">
-        <el-button :icon="IconArrowLeft" circle :disabled="loading || editing || !listing?.path" aria-label="上一级目录" @click="loadDirectory(listing?.parent ?? '')" />
+        <actionButton iconOnly variant="secondary" size="medium" compactTouch :disabled="loading || editing || !listing?.path" aria-label="上一级目录" @click="loadDirectory(listing?.parent ?? '')">
+          <icon-arrow-left :size="16" aria-hidden="true" />
+        </actionButton>
         <el-text class="directoryPath" truncated :title="listing?.absolutePath">{{ isMobile && !isRemoteMobile ? '手机工作区' : '服务器工作区' }}{{ listing?.path ? ` / ${listing.path}` : '' }}</el-text>
-        <el-button :icon="IconFolderPlus" :disabled="loading || editing || !listing || !!browseError" @click="manageEntry('mkdir')">新建文件夹</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || editing || !listing || !!browseError" @click="manageEntry('mkdir')">
+          <icon-folder-plus :size="16" aria-hidden="true" />
+          <span>新建文件夹</span>
+        </actionButton>
       </div>
       <el-alert v-if="browseError" :title="browseError" type="error" :closable="false" />
       <el-table v-loading="loading" :data="listing?.entries ?? []" height="300" emptyText="当前目录为空">
         <el-table-column label="名称" minWidth="160">
           <template #default="{ row }">
-            <el-button v-if="row.type === 'directory'" class="entryName" link :icon="IconFolder" :title="row.name" :disabled="loading || editing" @click="loadDirectory([listing?.path, row.path].filter(Boolean).join('/'))">{{ row.name }}</el-button>
+            <actionButton v-if="row.type === 'directory'" class="entryName" compactTouch :title="row.name" :disabled="loading || editing" @click="loadDirectory([listing?.path, row.path].filter(Boolean).join('/'))">
+              <icon-folder :size="18" aria-hidden="true" />
+              <span>{{ row.name }}</span>
+            </actionButton>
             <span v-else class="fileName" :title="row.name"><icon-file :size="18" aria-hidden="true" /><span>{{ row.name }}</span></span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="130" align="right">
           <template #default="{ row }">
-            <el-button link :disabled="loading || editing" :aria-label="`重命名 ${row.name}`" @click="manageEntry('rename', row as WorkspaceEntry)">重命名</el-button>
-            <el-button link type="danger" :disabled="loading || editing" :aria-label="`删除 ${row.name}`" @click="manageEntry('remove', row as WorkspaceEntry)">删除</el-button>
+            <div class="rowActions">
+              <actionButton class="rowAction" compactTouch :disabled="loading || editing" :aria-label="`重命名 ${row.name}`" @click="manageEntry('rename', row as WorkspaceEntry)">重命名</actionButton>
+              <actionButton class="rowAction dangerAction" compactTouch :disabled="loading || editing" :aria-label="`删除 ${row.name}`" @click="manageEntry('remove', row as WorkspaceEntry)">删除</actionButton>
+            </div>
           </template>
         </el-table-column>
       </el-table>
     </div>
     <template #footer>
-      <el-button :disabled="editing" @click="dialogVisible = false">取消</el-button>
-      <el-button type="primary" :disabled="loading || editing || !listing || !!browseError" @click="confirmDirectory">选择此目录</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="editing" @click="dialogVisible = false">取消</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :disabled="loading || editing || !listing || !!browseError" @click="confirmDirectory">选择此目录</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -42,6 +53,7 @@ import axios from "axios";
 import { onBeforeUnmount, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconFolder, IconFolderPlus, IconFile, IconChevronDown, IconChevronUp, IconArrowLeft } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isMobile, isDesktop, isRemoteMobile, isRemoteConnection } from "@/lib/platform";
 import { isWeb } from "@/lib/host";
@@ -163,8 +175,7 @@ function confirmDirectory() {
 .workspaceButton {
   max-width: min(340px, 100%);
 
-  :deep(> span) { min-width: 0; gap: 6px; }
-  .directoryName { overflow: hidden; text-overflow: ellipsis; }
+  .directoryName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   svg { flex-shrink: 0; }
 }
 
@@ -179,14 +190,33 @@ function confirmDirectory() {
     gap: 12px;
 
     .directoryPath { flex: 1; min-width: 0; }
-    .el-button { flex-shrink: 0; }
   }
 
-  .entryName {
+  .entryName.actionButton {
+    gap: var(--uiSpace6);
     max-width: 100%;
+    padding: 0 var(--uiSpace4);
     color: var(--uiTextPrimary);
-    :deep(.el-icon) { font-size: 18px; color: var(--uiTextSecondary); }
-    :deep(> span) { overflow: hidden; text-overflow: ellipsis; }
+
+    svg { flex-shrink: 0; color: var(--uiTextSecondary); }
+    span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+
+  .rowActions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace4);
+
+    .rowAction.actionButton { padding: 0 var(--uiSpace6); }
+    .dangerAction.actionButton {
+      color: var(--uiDangerText);
+      &:hover:not(:disabled), &:focus-visible { background: var(--uiDangerTint); color: var(--uiDangerText); }
+      &:active:not(:disabled) { background: var(--uiDangerTintHover); color: var(--uiDangerText); }
+    }
+
+    @media (max-width: 640px), (pointer: coarse) {
+      gap: var(--uiSpace8);
+    }
   }
 
   .fileName {
