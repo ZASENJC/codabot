@@ -83,8 +83,7 @@
         </div>
 
         <div v-if="searchExpanded || searchQuery" class="sidebarSearchBox">
-          <el-input
-            ref="searchInputRef"
+          <textInput
             v-model="searchQuery"
             size="small"
             clearable
@@ -759,8 +758,9 @@
           <div class="setupSection">
             <div class="setupSectionTitle">方式二：手动定位本地 DSH 路径</div>
             <div class="locateInputRow">
-              <el-input
+              <textInput
                 v-model="manualPathInput"
+                class="locateInput"
                 placeholder="输入 dsh 可执行文件路径或所在目录，如 /opt/homebrew/bin/dsh"
                 aria-label="DSH 程序路径"
                 @keydown.enter.prevent="submitManualLocate" />
@@ -3624,7 +3624,7 @@ onUnmounted(() => {
       align-items: center;
       gap: var(--uiSpace8);
 
-      .el-input { flex: 1; min-width: 180px; }
+      .locateInput { flex: 1; min-width: 180px; }
     }
 
     .locateErrorBox {

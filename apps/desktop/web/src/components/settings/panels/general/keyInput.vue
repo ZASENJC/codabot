@@ -1,6 +1,6 @@
 <template>
   <div class="keyInput">
-    <el-input
+    <textInput
       v-if="mode === 'input'"
       v-model="draft"
       class="manualInput"

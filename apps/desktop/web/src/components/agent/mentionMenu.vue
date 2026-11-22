@@ -12,7 +12,7 @@
             <actionButton iconOnly compactTouch aria-label="返回上一级" @click="goBack"><icon-chevron-left :size="15" aria-hidden="true" /></actionButton>
             <span :title="breadcrumb">{{ breadcrumb }}</span>
           </div>
-          <div class="mentionSearch"><el-input v-model="search" clearable :placeholder="searchPlaceholder" aria-label="搜索提及内容"><template #prefix><icon-search :size="15" /></template></el-input></div>
+          <div class="mentionSearch"><textInput v-model="search" clearable :placeholder="searchPlaceholder" aria-label="搜索提及内容"><template #prefix><icon-search :size="15" /></template></textInput></div>
           <div ref="listScrollbar" class="mentionScroll" :style="{ maxHeight: `${Math.max(90, popupHeight - (selectedNode || selectedCanvas || assetPath ? 218 : 188))}px` }">
             <div :id="listId" class="mentionList" role="listbox" aria-label="可提及内容" :aria-busy="loading || selecting" :aria-multiselectable="!!selectedNode">
               <div v-if="loading && !rows.length" class="mentionStatus" role="status">正在加载…</div>

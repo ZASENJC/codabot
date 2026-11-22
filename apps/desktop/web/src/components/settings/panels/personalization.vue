@@ -6,7 +6,7 @@
         <div v-if="editor.hint" class="settingRowDesc">{{ editor.hint }}</div>
       </div>
       <inlineAlert v-if="editor.state.error" :title="getDocumentError(editor.state)" type="error" showIcon />
-      <el-input
+      <textInput
         v-model="editor.state.content"
         type="textarea"
         :autosize="{ minRows: 4, maxRows: 8 }"
@@ -128,7 +128,7 @@
       </template>
       <div class="memoryContent">
         <inlineAlert v-if="memoryDocument.error" :title="getDocumentError(memoryDocument)" type="error" showIcon />
-        <el-input
+        <textInput
           v-if="memoryEditing"
           v-model="memoryDocument.content"
           type="textarea"

@@ -72,7 +72,7 @@
           <span>复制 stdio 配置</span>
         </actionButton>
       </div>
-      <el-input :modelValue="status?.endpoint ?? ''" class="endpointInput" dir="ltr" readonly aria-label="MCP 服务地址" />
+      <textInput :modelValue="status?.endpoint ?? ''" class="endpointInput" dir="ltr" readonly aria-label="MCP 服务地址" />
     </div>
 
     <div class="settingRow" aria-labelledby="mcpSkillTitle">
@@ -108,7 +108,7 @@
         <span :id="titleId" :class="titleClass">复制 {{ copyTitle }}</span>
       </template>
       <p class="copyHint">浏览器无法自动复制，请选中文本后手动复制。{{ copyHasCredential ? "此配置包含访问凭证，请仅提供给可信的客户端。" : "" }}</p>
-      <el-input ref="copyInput" :modelValue="copyContent" type="textarea" dir="ltr" :autosize="{ minRows: 8, maxRows: 16 }" readonly :aria-label="copyTitle" />
+      <textInput ref="copyInput" :modelValue="copyContent" type="textarea" dir="ltr" :autosize="{ minRows: 8, maxRows: 16 }" readonly :aria-label="copyTitle" />
     </el-dialog>
   </div>
 </template>
@@ -116,7 +116,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import axios from "axios";
-import { ElMessage, type InputInstance } from "element-plus";
+import { ElMessage } from "element-plus";
 import { IconCopy, IconDownload, IconFileText, IconRefresh, IconTerminal2 } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
 import { setMcpEnabled } from "@/lib/mcpControl";
@@ -198,7 +198,9 @@ const copyVisible = ref(false);
 const copyContent = ref("");
 const copyTitle = ref("");
 const copyHasCredential = ref(false);
-const copyInput = ref<InputInstance>();
+type TextInputHandle = { focus: () => void; select: () => void };
+
+const copyInput = ref<TextInputHandle>();
 
 function errorMessage(error: unknown) {
   return axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "操作失败";
