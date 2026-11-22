@@ -4,6 +4,7 @@ import { readResponseTextLimited } from "@coda/identity/oidc";
 import conf from "@/utils/conf";
 import * as desktopAccount from "@/utils/desktop/account";
 import * as desktopProviders from "@/utils/desktop/providers";
+import { providerProxyErrorHeader } from "@/utils/desktop/providerVaultAuthority";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { isMemoryEnabled } from "@/utils/personalization";
 import { hybridSearch, pendingEmbeddings, saveEmbeddings, searchMemories } from "@/utils/memoryStore";
@@ -49,10 +50,16 @@ export async function embedTexts(modelId: string, texts: string[], signal?: Abor
     });
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
-    throw Object.assign(new Error("无法连接向量模型，请检查网络或供应商地址"), { status: 503, cause: error });
+    throw Object.assign(
+      new Error(custom?.viaVaultProxy ? "服务暂时不可用，请稍后再试" : "无法连接向量模型，请检查网络或供应商地址"),
+      { status: 503, cause: error },
+    );
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
+    if (custom?.viaVaultProxy && response.status === 503 && response.headers.get(providerProxyErrorHeader) === "1") {
+      throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+    }
     throw Object.assign(new Error(`向量模型请求失败（HTTP ${response.status}）`), { status: response.status === 402 ? 402 : 502 });
   }
   let parsed: { data?: { index?: unknown; embedding?: unknown }[] };
