@@ -8,7 +8,7 @@ import type { ActiveAgentSession } from "@/agent/runtime/sessions";
 import type { BotSummary } from "@/utils/bot/bots";
 import { deliverOwnerMessage } from "@/utils/bot/groupBus";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
-import { lockWorkspaceFiles } from "@/utils/workspace/files";
+import { withWorkspaceFileLock } from "@/utils/workspace/files";
 
 const maxLength = 8000;
 const noUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -47,72 +47,72 @@ export async function runDirectTalk({ home, group, member, content, modelId, sig
   }
   if (active) return interjectDirectTalk(active, group, member, content, send);
   if (append) throw Object.assign(new Error("当前回复已结束，请重新发送"), { status: 409, code: "ENDED" });
-  const release = lockWorkspaceFiles([path]);
   const controller = new AbortController();
   const finished = Promise.withResolvers<void>();
   const tools = new Map<string, AgentToolCall>();
   let unregister = () => {};
   try {
-    const history = SessionManager.open(path, dirname(path), home);
-    unregister = registerAgentSession(path, {
-      history, send, tools, entryOffset: history.getEntries().length,
-      abort: () => { controller.abort(); return finished.promise; },
-      settled: finished.promise,
-    });
-    const messageId = history.appendMessage({ role: "user", content, timestamp: Date.now() });
-    history.appendCustomEntry("codaDirectTalk", { messageId, file: member.file, name: member.name });
-    send({ type: "session", file: group.file });
-    send({ type: "userMessage", id: messageId, content });
-
-    const id = `direct_${randomUUID().replaceAll("-", "").slice(0, 24)}`;
-    const args = { bot: member.file, message: content };
-    const details = { bot: member.name, file: member.file, group: true };
-    history.appendMessage({
-      role: "assistant", content: [{ type: "toolCall", id, name: botTools.message, arguments: args }],
-      api: "openai-completions", provider: "newApi", model: modelId, usage: noUsage, stopReason: "toolUse", timestamp: Date.now(),
-    });
-    const publish = (tool: Omit<AgentToolCall, "id" | "name" | "args">) => {
-      const call = { id, name: botTools.message, args, ...tool };
-      tools.set(id, call);
-      send({ type: "tool", blockId: id, tool: call });
-    };
-    publish({ status: "running", result: JSON.stringify(details) });
-
-    const memberSignal = AbortSignal.any([signal, controller.signal]);
-    let toolId = "";
-    let result: string;
-    let isError = false;
-    try {
-      const reply = await runMember({ kind: "group", name: group.name, file: group.file, content, direct: true }, memberSignal, event => {
-        if (event.type === "statusReply") {
-          const cleaned = stripThinkingChain(event.content).trim();
-          if (!cleaned) return;
-          const entryId = history.appendCustomEntry("codaStatusReply", {
-            replyTo: messageId,
-            content: cleaned,
-            speaker: member.name,
-            speakerFile: member.file,
-            timestamp: event.at,
-          });
-          send({ type: "statusReply", id: entryId, content: cleaned, speaker: member.name, speakerFile: member.file, at: event.at });
-          return;
-        }
-        if (event.type !== "tool" || event.tool.status !== "running" || !event.tool.name || event.tool.id === toolId) return;
-        toolId = event.tool.id;
-        publish({ status: "running", result: JSON.stringify({ ...details, status: event.tool.name }) });
+    await withWorkspaceFileLock([path], async () => {
+      const history = SessionManager.open(path, dirname(path), home);
+      unregister = registerAgentSession(path, {
+        history, send, tools, entryOffset: history.getEntries().length,
+        abort: () => { controller.abort(); return finished.promise; },
+        settled: finished.promise,
       });
-      if (memberSignal.aborted) throw new Error("已中断");
-      result = JSON.stringify({ ...details, reply: reply.text });
-    } catch (error) {
-      // 成员忙或被停止时结果记成工具错误，显示在这位成员的消息上，会话结构保持完整。
-      isError = true;
-      result = memberSignal.aborted ? "已中断" : error instanceof Error && error.message ? error.message : "没能传给对方";
-    }
-    history.appendMessage({ role: "toolResult", toolCallId: id, toolName: botTools.message, content: [{ type: "text", text: result }], isError, timestamp: Date.now() });
-    publish({ status: isError ? "error" : "success", result });
+      const messageId = history.appendMessage({ role: "user", content, timestamp: Date.now() });
+      history.appendCustomEntry("codaDirectTalk", { messageId, file: member.file, name: member.name });
+      send({ type: "session", file: group.file });
+      send({ type: "userMessage", id: messageId, content });
+
+      const id = `direct_${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+      const args = { bot: member.file, message: content };
+      const details = { bot: member.name, file: member.file, group: true };
+      history.appendMessage({
+        role: "assistant", content: [{ type: "toolCall", id, name: botTools.message, arguments: args }],
+        api: "openai-completions", provider: "newApi", model: modelId, usage: noUsage, stopReason: "toolUse", timestamp: Date.now(),
+      });
+      const publish = (tool: Omit<AgentToolCall, "id" | "name" | "args">) => {
+        const call = { id, name: botTools.message, args, ...tool };
+        tools.set(id, call);
+        send({ type: "tool", blockId: id, tool: call });
+      };
+      publish({ status: "running", result: JSON.stringify(details) });
+
+      const memberSignal = AbortSignal.any([signal, controller.signal]);
+      let toolId = "";
+      let result: string;
+      let isError = false;
+      try {
+        const reply = await runMember({ kind: "group", name: group.name, file: group.file, content, direct: true }, memberSignal, event => {
+          if (event.type === "statusReply") {
+            const cleaned = stripThinkingChain(event.content).trim();
+            if (!cleaned) return;
+            const entryId = history.appendCustomEntry("codaStatusReply", {
+              replyTo: messageId,
+              content: cleaned,
+              speaker: member.name,
+              speakerFile: member.file,
+              timestamp: event.at,
+            });
+            send({ type: "statusReply", id: entryId, content: cleaned, speaker: member.name, speakerFile: member.file, at: event.at });
+            return;
+          }
+          if (event.type !== "tool" || event.tool.status !== "running" || !event.tool.name || event.tool.id === toolId) return;
+          toolId = event.tool.id;
+          publish({ status: "running", result: JSON.stringify({ ...details, status: event.tool.name }) });
+        });
+        if (memberSignal.aborted) throw new Error("已中断");
+        result = JSON.stringify({ ...details, reply: reply.text });
+      } catch (error) {
+        // 成员忙或被停止时结果记成工具错误，显示在这位成员的消息上，会话结构保持完整。
+        isError = true;
+        result = memberSignal.aborted ? "已中断" : error instanceof Error && error.message ? error.message : "没能传给对方";
+      }
+      history.appendMessage({ role: "toolResult", toolCallId: id, toolName: botTools.message, content: [{ type: "text", text: result }], isError, timestamp: Date.now() });
+      publish({ status: isError ? "error" : "success", result });
+    });
   } finally {
     unregister();
-    release();
     finished.resolve();
   }
 }

@@ -24,7 +24,21 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300000)]);
   let directory: string | undefined;
   let created: Awaited<ReturnType<typeof lstat>> | undefined;
-  let release: (() => void) | undefined;
+  const cleanupDirectory = async (cause: unknown) => {
+    if (!directory || !created) return;
+    try {
+      const current = await lstat(directory);
+      const actual = await realpath(directory);
+      if (current.isSymbolicLink() || current.ino !== created.ino || current.dev !== created.dev
+        || actual !== directory || !u.workspaceFile.isWithin(parent, actual) || directory === parent) throw new Error("项目目录已变更，未自动删除");
+      await rm(directory, { recursive: true });
+    } catch (cleanupError) {
+      throw new Error(`项目克隆失败，未能清理下载目录 ${directory}：${cleanupError instanceof Error ? cleanupError.message : "请检查目录权限"}`, { cause });
+    } finally {
+      directory = undefined;
+      created = undefined;
+    }
+  };
   try {
     // ACT: 复用内存 ZIP 校验，压缩包和解压内容各限 512 MB、2 万条目；更大项目需改为流式暂存与解压。
     const maxBytes = 512 * 1024 * 1024;
@@ -61,32 +75,28 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     directory = await mkdtemp(join(parent, `${name}-`));
     created = await lstat(directory);
     if (!u.workspaceFile.isWithin(parent, await realpath(directory))) throw new Error("项目下载目录超出所选位置");
-    release = u.workspaceFile.lockWorkspaceFiles([directory]);
-    for (const [path, content] of files) {
-      signal.throwIfAborted();
-      const candidate = await u.workspaceFile.resolveWorkspacePath(directory, path, true);
-      await mkdir(dirname(candidate.path), { recursive: true });
-      const target = await u.workspaceFile.resolveWorkspacePath(directory, path);
-      await u.workspaceFile.writeWorkspaceFile(target.path, content, true);
-    }
-    signal.throwIfAborted();
-    res.json(success({ directory }));
-  } catch (error) {
-    if (directory && created) {
+    const targetDirectory = directory;
+    await u.workspaceFile.withWorkspaceFileLock([targetDirectory], async () => {
       try {
-        const current = await lstat(directory);
-        const actual = await realpath(directory);
-        if (current.isSymbolicLink() || current.ino !== created.ino || current.dev !== created.dev
-          || actual !== directory || !u.workspaceFile.isWithin(parent, actual) || directory === parent) throw new Error("项目目录已变更，未自动删除");
-        await rm(directory, { recursive: true });
-      } catch (cleanupError) {
-        throw new Error(`项目克隆失败，未能清理下载目录 ${directory}：${cleanupError instanceof Error ? cleanupError.message : "请检查目录权限"}`, { cause: error });
+        for (const [path, content] of files) {
+          signal.throwIfAborted();
+          const candidate = await u.workspaceFile.resolveWorkspacePath(targetDirectory, path, true);
+          await mkdir(dirname(candidate.path), { recursive: true });
+          const target = await u.workspaceFile.resolveWorkspacePath(targetDirectory, path);
+          await u.workspaceFile.writeWorkspaceFile(target.path, content, true);
+        }
+        signal.throwIfAborted();
+      } catch (error) {
+        await cleanupDirectory(error);
+        throw error;
       }
-    }
+    });
+    res.json(success({ directory: targetDirectory }));
+  } catch (error) {
+    await cleanupDirectory(error);
     if (signal.aborted && !controller.signal.aborted) throw Object.assign(new Error("项目克隆超时（5 分钟），请检查网络后重试", { cause: error }), { status: 504 });
     throw error;
   } finally {
-    release?.();
     res.off("close", close);
     req.off("aborted", close);
     req.socket.off("close", close);

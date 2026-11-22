@@ -1,6 +1,8 @@
 //! One process-wide workspace authority. Only trusted Rust binds client identities.
 #![allow(non_snake_case, non_upper_case_globals)]
-use crate::storage::{DirectoryId, ScopedFiles, StorageError, absolute, directoryId, subdirectory};
+use crate::storage::{
+    DirectoryId, PathKey, ScopedFiles, StorageError, absolute, components, descend, directoryId,
+};
 use cap_std::{ambient_authority, fs::Dir};
 use parking_lot::Mutex;
 use std::{
@@ -13,6 +15,7 @@ use std::{
 #[derive(Clone)]
 pub struct Leases {
     dir: Arc<Dir>,
+    rootKey: PathKey,
     id: WorkspaceId,
     client: Arc<str>,
     label: Arc<str>,
@@ -44,13 +47,13 @@ static workspaces: LazyLock<Mutex<HashMap<WorkspaceId, Workspace>>> =
 const lifetime: Duration = Duration::from_secs(90);
 const maxLabelBytes: usize = 128;
 
-fn openWorkspaceDir(workspace: &Path) -> Result<(Arc<Dir>, WorkspaceId), StorageError> {
-    let dir = Arc::new(Dir::open_ambient_dir(
-        absolute(workspace)?,
-        ambient_authority(),
-    )?);
+fn openWorkspaceDir(workspace: &Path) -> Result<(Arc<Dir>, PathKey, WorkspaceId), StorageError> {
+    let abs = absolute(workspace)?;
+    let canon = std::fs::canonicalize(abs)?;
+    let rootKey = PathKey::resolve(&canon)?;
+    let dir = Arc::new(Dir::open_ambient_dir(&canon, ambient_authority())?);
     let id = (directoryId(&dir)?, dir.dir_metadata()?.created().ok());
-    Ok((dir, id))
+    Ok((dir, rootKey, id))
 }
 
 fn nonEmptyLabel(label: &str) -> Option<String> {
@@ -89,9 +92,10 @@ impl Leases {
         {
             return Err(StorageError::Invalid);
         }
-        let (dir, id) = openWorkspaceDir(workspace)?;
+        let (dir, rootKey, id) = openWorkspaceDir(workspace)?;
         Ok(Self {
             dir,
+            rootKey,
             id,
             client: trustedClient.into(),
             label: label.into(),
@@ -102,16 +106,19 @@ impl Leases {
     /// allows writes without a `clientId` when no other client holds an active lease;
     /// rejects writes when another client holds an active lease or this `clientId` was revoked.
     pub fn assertWrite(workspace: &Path, clientId: Option<&str>) -> Result<(), StorageError> {
-        let (_, id) = openWorkspaceDir(workspace)?;
+        let (_, _, id) = openWorkspaceDir(workspace)?;
         assertWriteById(&id, clientId)
     }
 
     /// Derive the granted subdirectory from this workspace, not from a caller's path or client ID.
     pub fn scope(&self, grantedDirectory: &str) -> Result<ScopedFiles, StorageError> {
-        let dir = subdirectory(&self.dir, grantedDirectory)?;
+        let parts = components(grantedDirectory)?;
+        let dir = descend(&self.dir, &parts)?;
+        let rootKey = self.rootKey.joinParts(&parts);
         Ok(ScopedFiles {
             dir: Arc::new(dir),
-            lease: self.clone(),
+            rootKey,
+            lease: Some(self.clone()),
         })
     }
 

@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync } from "@coda/file";
 import { file } from "@coda/file/bun";
 import { attachHostControl } from "@coda/host/control";
 import { attachAccountVaultAuthority } from "@coda/server/desktopAccountVault";
+import { attachFileQueueAuthority } from "@coda/server/fileQueue";
 import { setRuntimeHost } from "@coda/server/platform";
 import { attachProviderVaultAuthority } from "@coda/server/providerVault";
 import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
@@ -48,6 +49,7 @@ const {
   key,
   pluginHost,
   workspaceLease,
+  fileQueue,
   providerVault,
   accountVault,
   relayAgent,
@@ -59,6 +61,7 @@ if (
   || typeof key !== "string"
   || !/^[0-9a-f-]{36}$/.test(key)
   || workspaceLease !== 1
+  || fileQueue !== 1
   || providerVault !== 1
   || (accountVault !== undefined && accountVault !== 0 && accountVault !== 1)
   || (relayAgent !== undefined && relayAgent !== 0 && relayAgent !== 1)
@@ -72,6 +75,7 @@ const relayAgentEnabled = relayAgent === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const leaseControl = attachWorkspaceLeaseControl(send);
+const fileQueueControl = attachFileQueueAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const providerVaultControl = attachProviderVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const accountVaultControl = accountVaultEnabled
   ? attachAccountVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken, relayAgent: relayAgentEnabled })
@@ -116,6 +120,7 @@ void (async () => {
     closing = true;
     control?.close();
     leaseControl.close();
+    fileQueueControl.close();
     providerVaultControl.close();
     accountVaultControl?.close();
     updates.close();

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { lstat, readFile, realpath, writeAtomic } from "@coda/file";
 import { normalizeWorkspacePath } from "@coda/server-kit/files";
-import { lockWorkspaceFiles } from "../src/utils/workspace/locks";
+import { withWorkspaceFileLock } from "../src/utils/workspace/locks";
 import { convertPiSession } from "../src/agent/kernel/pi/convert";
 
 // 只由操作者提供已停寫、只含副本的隔離根。不得掃描或原地升級產品的 .agent/sessions。
@@ -17,8 +17,7 @@ export async function migratePiCopy(root: string, file: string) {
     if (!(await lstat(dir)).isDirectory() || resolve(await realpath(dir)) !== dir) throw new Error("invalid_copy_directory");
   }
   const source = join(sourceDir, file), target = join(targetDir, file);
-  const release = lockWorkspaceFiles([source, target]);
-  try {
+  return await withWorkspaceFileLock([source, target], async () => {
     const info = await lstat(source);
     if (!info.isFile() || info.nlink !== 1 || await realpath(source) !== source) throw new Error("invalid_copy_file");
     const original = await readFile(source);
@@ -26,7 +25,7 @@ export async function migratePiCopy(root: string, file: string) {
     await writeAtomic(target, output, { exclusive: true });
     const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
     return { sourceSha256: hash(original), codaSha256: hash(output) };
-  } finally { release(); }
+  });
 }
 
 if (import.meta.main) {

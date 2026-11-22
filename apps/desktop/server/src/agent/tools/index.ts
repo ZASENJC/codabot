@@ -18,7 +18,7 @@ import {
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@coda/tools-scaffold/runtime";
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
 import u from "@/utils";
-import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot } from "@/utils/workspace/files";
+import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, withWorkspaceFileLock, protectWorkspaceRoot } from "@/utils/workspace/files";
 import { assertToolActive, getToolConfig, getToolLifecycleSignal, listTools, loadTool, toolDataDirectory, toolsDirectory, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
 import { parseFrontmatter } from "@/utils/skills/catalog";
@@ -225,9 +225,7 @@ export function createAgentToolContext(
   };
   const withWritePaths = async (paths: string[], operation: (targets: string[]) => Promise<void>) => {
     const targets = await Promise.all(paths.map(path => resolvePath(path)));
-    const release = lockWorkspaceFiles(targets);
-    try { await operation(targets); }
-    finally { release(); }
+    await withWorkspaceFileLock(targets, () => operation(targets));
   };
   const files: ToolFiles = {
     importImage: url => { requireWorkspace(); return importImage(cwd, url); },
@@ -261,9 +259,7 @@ export function createAgentToolContext(
         if (error.code === "ENOENT") return null;
         throw error;
       }))?.isDirectory()) return;
-      const release = lockWorkspaceFiles([target]);
-      try { await mkdir(target, { recursive }); }
-      finally { release(); }
+      await withWorkspaceFileLock([target], () => mkdir(target, { recursive }));
     },
     rename: (path, target) => withWritePaths([path, target], async ([source, destination]) => {
       const activeRoot = currentBotRoot();
@@ -443,13 +439,12 @@ export async function createAgentTools(
   for (const item of await listTools()) {
     if (!item.enabled || (restricted && isRestrictedToolPlugin(item.name))) continue;
     if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);
-    const release = lockWorkspaceFiles([resolve(toolsDirectory, `${item.name}.tool.js`)]);
-    try {
+    await withWorkspaceFileLock([resolve(toolsDirectory, `${item.name}.tool.js`)], async () => {
       const disabled = await lstat(resolve(toolsDirectory, `${item.name}.disabled`)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
         throw error;
       });
-      if (disabled) continue;
+      if (disabled) return;
       const { plugin, metadata } = await loadTool(item.name);
       const lifecycleSignal = getToolLifecycleSignal(item.name);
       const config = validateToolConfig(plugin, getToolConfig(metadata));
@@ -472,7 +467,7 @@ export async function createAgentTools(
           ],
         });
       }
-    } finally { release(); }
+    });
   }
   register({
     name: "runtimeInfo",

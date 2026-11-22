@@ -7,7 +7,7 @@ import type { SkillContext, SkillLocation, SkillScope } from "@coda/tools-scaffo
 import conf from "@/utils/conf";
 import { assertNotBuiltinPlugin, isKnownBuiltinPlugin } from "@/utils/plugins/builtins";
 import { directory, isEnabled } from "@/utils/skills/files";
-import { isWithin, lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { isWithin, resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
 export function loadAgentSkills(cwd: string, scope?: SkillScope) {
   if (scope !== undefined && scope !== "workspace" && scope !== "global") throw new Error("技能范围无效");
@@ -76,15 +76,14 @@ export function createSkillContext(cwd: string): SkillContext {
         throw new Error("SKILL.md 必须包含匹配的 name 和非空 description");
       }
     }
-    const release = lockWorkspaceFiles([target]);
-    try {
+    return await withWorkspaceFileLock([target], async () => {
       if (!create && !(await stat(target)).isFile()) throw new Error("只能修改已有的普通文件");
       signal?.throwIfAborted();
       if (create) await mkdir(dirname(target), { recursive: true });
       signal?.throwIfAborted();
       await writeWorkspaceFile(target, request.content, create);
       return document;
-    } finally { release(); }
+    });
   }
 
   return {

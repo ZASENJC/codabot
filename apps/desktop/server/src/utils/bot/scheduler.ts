@@ -7,7 +7,7 @@ import { isWithin, normalizeWorkspacePath, resolveWorkspacePath } from "@coda/se
 import { getActiveAgentSession } from "@/agent";
 import { createAgentToolContext } from "@/agent/tools";
 import { botHomeDirectory } from "@/utils/workspace";
-import { lockWorkspaceFiles } from "@/utils/workspace/files";
+import { withWorkspaceFileLock } from "@/utils/workspace/files";
 import { translateError } from "@/lib/i18n";
 import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
 import { currentAccount } from "@/utils/desktop/account";
@@ -224,24 +224,22 @@ async function withToolConfigLock<T>(name: string, fn: () => Promise<T>): Promis
   const prev = toolConfigQueues.get(name) ?? Promise.resolve();
   const run = prev.catch(() => {}).then(async () => {
     const lockTarget = resolve(toolsDirectory, `${name}.tool.js`);
-    let release: (() => void) | undefined;
     for (let attempt = 0; attempt < 8; attempt++) {
+      let entered = false;
       try {
-        release = lockWorkspaceFiles([lockTarget]);
-        break;
+        return await withWorkspaceFileLock([lockTarget], async () => {
+          entered = true;
+          return await fn();
+        });
       } catch (error) {
-        if ((error as { code?: string }).code === "EBUSY" && attempt < 7) {
+        if (!entered && (error as { code?: string }).code === "EBUSY" && attempt < 7) {
           await new Promise(resolveWait => setTimeout(resolveWait, 120));
           continue;
         }
         throw error;
       }
     }
-    try {
-      return await fn();
-    } finally {
-      release?.();
-    }
+    throw Object.assign(new Error("文件正在使用，请等待操作完成"), { status: 409, code: "EBUSY" });
   });
   const tracked = run.catch(() => {}).finally(() => {
     if (toolConfigQueues.get(name) === tracked) toolConfigQueues.delete(name);

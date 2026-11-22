@@ -42,9 +42,8 @@ export default router.put("/", validateFields({ directory: z.string().min(1).max
   }
   const { directory, path } = await u.workspaceFile.resolveWorkspaceFile(req, req.query.directory as string, req.query.path as string);
   u.workspaceFile.protectWorkspaceRoot(directory, path);
-  const release = u.workspaceFile.lockWorkspaceFiles([path]);
   let revision: string | undefined;
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([path], async () => {
     await u.workspaceLease.assertLease(directory, req.get("x-coda-lease"));
     let bytes = req.body ?? Buffer.alloc(0);
     if (req.query.purpose === "audioResult") await validateAudioResult(bytes, (req.query.path as string).split(".").at(-1)!, directory);
@@ -60,7 +59,6 @@ export default router.put("/", validateFields({ directory: z.string().min(1).max
     bytes = encodeTextSnapshot(bytes, req.query.encoding as TextEncoding | undefined);
     await u.workspaceFile.writeWorkspaceFile(path, bytes, req.query.exclusive === "true");
     if (req.query.expectedRevision) revision = textRevision(bytes);
-  }
-  finally { release(); }
+  });
   res.json(success(revision ? { revision } : undefined));
 });

@@ -13,6 +13,7 @@
     "./bot": "./src/utils/bot/scheduler.ts",
     "./activity": "./src/utils/backgroundActivity.ts",
     "./workspaceLease": "./src/utils/workspace/leaseAuthority.ts",
+    "./fileQueue": "./src/utils/workspace/fileQueueAuthority.ts",
     "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts",
     "./desktopAccountVault": "./src/utils/desktop/accountVaultAuthority.ts",
     "./pluginHostBridges": "./src/utils/plugins/hostBridges.ts"

@@ -13,7 +13,7 @@ import { assertAgentCanMutatePlugin, isAgentPluginGuardActive } from "@/utils/pl
 import { disposeTool, optionalBundledTools, parseTool, toolsDirectory } from "@/utils/plugins/tools";
 import { extDirectory, parseExt } from "@/utils/plugins/ext";
 import { isSafeSegment } from "@/utils/skills/files";
-import { isWithin, lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files";
+import { isWithin, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
 const maxBytes = 20 * 1024 * 1024;
 const require = createRequire(import.meta.url);
@@ -124,14 +124,13 @@ export async function installNode(fileName: string, source: string, force = fals
   await mkdir(directory, { recursive: true });
   if ((await lstat(directory)).isSymbolicLink()) invalid("节点目录不能是符号链接", 403);
   const path = resolve(directory, fileName);
-  const release = lockWorkspaceFiles([path]);
-  try {
+  await withWorkspaceFileLock([path], async () => {
     const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (current && !current.isFile()) invalid("现有节点必须是普通文件", 403);
     if (current && !force) requireNewerVersion(current.size <= maxBytes ? nodeVersion(await readFile(path, "utf8"), name) : undefined, metadata.version, `节点“${name}”`);
     await writeWorkspaceFile(path, source, !current);
     await unlink(resolve(directory, `${name}.removed`)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
-  } finally { release(); }
+  });
   return { name };
 }
 
@@ -150,8 +149,7 @@ export async function installExt(fileName: string, source: string, force = false
   await mkdir(extDirectory, { recursive: true });
   if ((await lstat(extDirectory)).isSymbolicLink()) invalid("文件扩展目录不能是符号链接", 403);
   const path = resolve(extDirectory, fileName);
-  const release = lockWorkspaceFiles([path]);
-  try {
+  await withWorkspaceFileLock([path], async () => {
     const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (current && !current.isFile()) invalid("现有文件扩展必须是普通文件", 403);
     if (current && !force) {
@@ -162,7 +160,7 @@ export async function installExt(fileName: string, source: string, force = false
     }
     await writeWorkspaceFile(path, source, !current);
     await unlink(resolve(extDirectory, `${name}.removed`)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
-  } finally { release(); }
+  });
   return { name };
 }
 
@@ -186,8 +184,7 @@ export async function installTool(
   await mkdir(toolsDirectory, { recursive: true });
   if ((await lstat(toolsDirectory)).isSymbolicLink()) invalid("工具目录不能是符号链接", 403);
   const path = resolve(toolsDirectory, fileName);
-  const release = lockWorkspaceFiles([path]);
-  try {
+  await withWorkspaceFileLock([path], async () => {
     const current = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (current && !current.isFile()) invalid("现有工具必须是普通文件", 403);
     if (current && isAgentPluginGuardActive()) {
@@ -206,7 +203,7 @@ export async function installTool(
     await unlink(resolve(toolsDirectory, `${name}.removed`)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     // ACT: Bun 按文件路径缓存模块，URL query 不会使已加载的工具失效。
     delete require.cache[path];
-  } finally { release(); }
+  });
   return { name };
 }
 
@@ -408,58 +405,57 @@ export async function installSkill(fileName: string, bytes: Uint8Array, force = 
   await mkdir(directory, { recursive: true });
   if ((await lstat(directory)).isSymbolicLink()) invalid("技能目录不能是符号链接", 403);
   const target = join(directory, name);
-  const release = lockWorkspaceFiles([directory]);
-  let temporary: string | undefined;
-  let preserveBackup = false;
-  try {
-    const existing = (await readdir(directory)).find(item => item.toLowerCase() === name.toLowerCase());
-    if (existing && existing !== name) invalid(t`技能目录“${existing}”与“${name}”大小写冲突，请先统一名称`, 409);
-    if (existing) {
-      if (!(await lstat(target)).isDirectory()) invalid("现有技能必须是独立的普通目录", 403);
-      const current = await lstat(join(target, "SKILL.md"));
-      if (!current.isFile()) invalid("现有技能主文件必须是普通文件", 403);
-      const entries = await readdir(target, { recursive: true, withFileTypes: true });
-      if (entries.some(entry => entry.name.toLowerCase() === "skill.md" && join(entry.parentPath, entry.name) !== join(target, "SKILL.md"))) invalid("目录中包含其他技能，不能整体替换", 409);
-      if (!force) {
-        let version: unknown;
-        if (current.size <= maxBytes) {
-          const previous = await readFile(join(target, "SKILL.md"), "utf8");
-          try { version = (parseFrontmatter(previous).frontmatter.metadata as Record<string, unknown> | undefined)?.version; } catch { /* 损坏元数据没有可比较的版本。 */ }
-        }
-        requireNewerVersion(version, (frontmatter.metadata as Record<string, unknown> | undefined)?.version, `技能“${name}”`);
-      }
-    }
-    temporary = await mkdtemp(join(root, ".skillInstall"));
-    if (!isWithin(root, temporary)) invalid("技能暂存目录无效");
-    const staged = join(temporary, "new");
-    for (const [path, content] of files) {
-      const destination = resolve(staged, path.slice(prefix.length));
-      if (!isWithin(staged, destination)) invalid("技能资源路径无效");
-      await mkdir(dirname(destination), { recursive: true });
-      await writeFile(destination, content, { flag: "wx", mode: 0o600 });
-    }
-    // ACT: 单进程锁内切换完整目录；旧版留到新版就位，失败时原路恢复。
-    const backup = join(temporary, "previous");
-    if (existing) await rename(target, backup);
-    try { await rename(staged, target); }
-    catch (error) {
-      if (existing) {
-        try { await rename(backup, target); }
-        catch (restoreError) {
-          preserveBackup = true;
-          throw new AggregateError([error, restoreError], `技能更新失败，旧版保留在 ${backup}，请恢复后重试`);
-        }
-      }
-      throw error;
-    }
-    return { name };
-  } finally {
+  return await withWorkspaceFileLock([directory], async () => {
+    let temporary: string | undefined;
+    let preserveBackup = false;
     try {
+      const existing = (await readdir(directory)).find(item => item.toLowerCase() === name.toLowerCase());
+      if (existing && existing !== name) invalid(t`技能目录“${existing}”与“${name}”大小写冲突，请先统一名称`, 409);
+      if (existing) {
+        if (!(await lstat(target)).isDirectory()) invalid("现有技能必须是独立的普通目录", 403);
+        const current = await lstat(join(target, "SKILL.md"));
+        if (!current.isFile()) invalid("现有技能主文件必须是普通文件", 403);
+        const entries = await readdir(target, { recursive: true, withFileTypes: true });
+        if (entries.some(entry => entry.name.toLowerCase() === "skill.md" && join(entry.parentPath, entry.name) !== join(target, "SKILL.md"))) invalid("目录中包含其他技能，不能整体替换", 409);
+        if (!force) {
+          let version: unknown;
+          if (current.size <= maxBytes) {
+            const previous = await readFile(join(target, "SKILL.md"), "utf8");
+            try { version = (parseFrontmatter(previous).frontmatter.metadata as Record<string, unknown> | undefined)?.version; } catch { /* 损坏元数据没有可比较的版本。 */ }
+          }
+          requireNewerVersion(version, (frontmatter.metadata as Record<string, unknown> | undefined)?.version, `技能“${name}”`);
+        }
+      }
+      temporary = await mkdtemp(join(root, ".skillInstall"));
+      if (!isWithin(root, temporary)) invalid("技能暂存目录无效");
+      const staged = join(temporary, "new");
+      for (const [path, content] of files) {
+        const destination = resolve(staged, path.slice(prefix.length));
+        if (!isWithin(staged, destination)) invalid("技能资源路径无效");
+        await mkdir(dirname(destination), { recursive: true });
+        await writeFile(destination, content, { flag: "wx", mode: 0o600 });
+      }
+      // ACT: 单进程锁内切换完整目录；旧版留到新版就位，失败时原路恢复。
+      const backup = join(temporary, "previous");
+      if (existing) await rename(target, backup);
+      try { await rename(staged, target); }
+      catch (error) {
+        if (existing) {
+          try { await rename(backup, target); }
+          catch (restoreError) {
+            preserveBackup = true;
+            throw new AggregateError([error, restoreError], `技能更新失败，旧版保留在 ${backup}，请恢复后重试`);
+          }
+        }
+        throw error;
+      }
+      return { name };
+    } finally {
       if (temporary && !preserveBackup && temporary !== root && isWithin(root, temporary)) {
         await rm(temporary, { recursive: true, force: true }).catch(error => console.warn(`技能安装暂存目录清理失败：${temporary}`, error));
       }
-    } finally { release(); }
-  }
+    }
+  });
 }
 
 export async function installRemotePlugin(type: PluginInstallType, url: string, fileName?: string, force = false) {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { SessionManager, type FileEntry } from "@earendil-works/pi-coding-agent";
 import { thinkingLevels } from "@coda/contracts/modelReasoning";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
-import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 import { botFileSchema } from "./registry";
 
 export const botModelConfigSchema = z.object({
@@ -92,8 +92,7 @@ export async function saveBotSessionModel(home: string, file: string, input: Mem
   const config = botModelConfigSchema.parse(input);
   const { path } = await resolveWorkspacePath(home, `.agent/sessions/${file}`);
   if (getActiveAgentSession(path)) throw Object.assign(new Error("请等当前回复结束后再切换模型"), { status: 409 });
-  const release = lockWorkspaceFiles([path]);
-  try {
+  return await withWorkspaceFileLock([path], async () => {
     const entries = await readStrictSessionEntries(path);
     const history = SessionManager.inMemory(home, undefined, structuredClone(entries));
     history.appendModelChange("newApi", config.modelId);
@@ -106,7 +105,5 @@ export async function saveBotSessionModel(home: string, file: string, input: Mem
     const added = history.getEntries().slice(entries.length - 1);
     await writeWorkspaceFile(path, [...entries, ...added].map(entry => JSON.stringify(entry)).join("\n") + "\n");
     return config;
-  } finally {
-    release();
-  }
+  });
 }

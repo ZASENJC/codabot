@@ -10,8 +10,7 @@ export default Router().delete("/", validateFields({ name: u.extPlugins.extNameS
   const name = req.body.name as string;
   await u.builtinPlugins.assertAgentCanMutatePlugin("ext", name, "卸载");
   const path = resolve(u.extPlugins.extDirectory, `${name}.umd.js`);
-  const release = u.workspaceFile.lockWorkspaceFiles([path]);
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([path], async () => {
     const file = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (!file?.isFile()) return res.status(404).json(error("文件扩展不存在", null, 404));
     const markerPath = resolve(u.extPlugins.extDirectory, `${name}.disabled`);
@@ -32,5 +31,5 @@ export default Router().delete("/", validateFields({ name: u.extPlugins.extNameS
     delete configs[name];
     u.conf.set("extConfigs", configs);
     res.json(success(null, "文件扩展已卸载"));
-  } finally { release(); }
+  });
 });

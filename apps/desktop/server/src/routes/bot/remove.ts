@@ -20,8 +20,7 @@ export default Router().delete("/", validateFields(inputSchema.shape), async (re
   if (u.agent.getActiveAgentSession(path)) throw Object.assign(new Error("它正在回复，请等回复结束后再删除"), { status: 409 });
   // 与运行时持同一把会话文件锁：删除期间新的回复拿不到锁（409），不会在删到一半时加载会话。
   // 先删会话与专属文件夹再清登记；shared/ 与 assets/ 下的共享内容保留。
-  const release = u.workspaceFile.lockWorkspaceFiles([path, botDir]);
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([path, botDir], async () => {
     // 群聊的线程、单个 Coda 在各个群里的线程一并删除；线程正在运行时返回 409，会话保持不动。
     await u.bot.removeGroupThreads(home, file);
     await unlink(path);
@@ -39,8 +38,6 @@ export default Router().delete("/", validateFields(inputSchema.shape), async (re
     if (bot.preset === "fish" || !hasRemainingFish) {
       await u.plugins.setToolEnabled("fishPet", false).catch(() => {});
     }
-  } finally {
-    release();
-  }
+  });
   res.json(success(null));
 });
