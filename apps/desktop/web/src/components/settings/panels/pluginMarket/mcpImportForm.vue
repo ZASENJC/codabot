@@ -4,7 +4,10 @@
       <div class="fileSource">
         <input ref="fileInput" type="file" :accept="mode === 'json' ? '.json' : '.dxt,.mcpb'" hidden @change="selectFile" />
         <el-input :modelValue="fileName" :prefixIcon="mode === 'json' ? IconFileCode : IconPackage" placeholder="尚未选择文件" readonly aria-label="已选择的 MCP 文件" />
-        <el-button :icon="IconFolderOpen" :loading="reading" @click="fileInput?.click()">选择文件</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="reading" :disabled="importing" @click="fileInput?.click()">
+          <icon-folder-open v-if="!reading" :size="16" aria-hidden="true" />
+          <span>选择文件</span>
+        </actionButton>
       </div>
     </el-form-item>
     <template v-if="mode === 'json'">
@@ -45,6 +48,7 @@
 import axios from "axios";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { IconFileCode, IconPackage, IconFolderOpen } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 
 type DxtField = {
   key: string;
@@ -188,7 +192,6 @@ async function importServers() {
     width: 100%;
     gap: var(--uiSpace8);
     .el-input { min-width: 0; }
-    .el-button { flex-shrink: 0; }
   }
   .sourceInput :deep(.el-textarea__inner) {
     padding: var(--uiSpace12);
