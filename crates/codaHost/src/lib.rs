@@ -212,11 +212,20 @@ impl Invocation {
         context: ServiceContext,
         bridge: Arc<dyn ServiceBridge>,
     ) -> Self {
-        let mut invocation = Self::new(declared, granted);
-        invocation.allowedServices =
-            service::intersectServices(&declared.services, &granted.services);
-        invocation.services = Some(ServiceAttachment { context, bridge });
-        invocation
+        Self::new(declared, granted).attachServices(declared, granted, context, bridge)
+    }
+
+    /// Attaches trusted `service` dispatch to an existing invocation (e.g. combined with browser).
+    pub fn attachServices(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: ServiceContext,
+        bridge: Arc<dyn ServiceBridge>,
+    ) -> Self {
+        self.allowedServices = service::intersectServices(&declared.services, &granted.services);
+        self.services = Some(ServiceAttachment { context, bridge });
+        self
     }
 
     /// Creates an invocation with trusted `browser` dispatch enabled for the intersection
