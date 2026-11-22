@@ -35,6 +35,15 @@
           data-tab="list"
         >对话</button>
         <button
+          id="navMediaBtn"
+          type="button"
+          class="navTabBtn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="mediaView"
+          data-tab="media"
+        >媒体</button>
+        <button
           id="navConnectBtn"
           type="button"
           class="navTabBtn navTabActive"
@@ -135,6 +144,8 @@
       </section>
 
       <section id="chatView" class="viewPanel viewPanelChat" aria-label="Coda 对话" hidden></section>
+
+      <section id="mediaView" class="viewPanel" role="tabpanel" aria-labelledby="navMediaBtn" hidden></section>
 
       <section id="settingsView" class="viewPanel" role="tabpanel" aria-labelledby="navSettingsBtn" hidden>
         <div class="viewContainer">
