@@ -27,19 +27,27 @@ fn instanceRevoked() -> HostFailure {
 
 pub(crate) fn storageFailure(err: StorageError) -> HostFailure {
     let status = i64::from(err.status());
-    let code = HostId::try_from(err.code()).unwrap_or_else(|_| fallbackCodeForStatus(status));
+    let rawCode = err.code();
+    let code = HostId::try_from(rawCode).unwrap_or_else(|_| fallbackCodeForStatus(status));
     let message = match &err {
         StorageError::Held => "Workspace lease is held by another client",
         StorageError::Lost => "Workspace lease was lost",
-        StorageError::Invalid => "Invalid lease request",
-        StorageError::Forbidden => "Lease operation forbidden",
-        StorageError::Stale => "Workspace lease state is stale",
-        StorageError::Busy => "Workspace lease is busy",
-        StorageError::TooLarge => "Lease payload exceeds limit",
+        StorageError::Invalid => "Invalid storage request",
+        StorageError::Forbidden => "Storage operation forbidden",
+        StorageError::Stale => "Storage state is stale",
+        StorageError::Busy => "Storage resource is busy",
+        StorageError::TooLarge => "Storage payload exceeds limit",
         StorageError::NotFound => "Workspace path not found",
         StorageError::AlreadyExists => "Workspace path already exists",
         StorageError::TooManyLocks => "Too many active file locks",
-        StorageError::Io(_) => "Lease operation failed",
+        StorageError::Io(_) => match rawCode {
+            "ENOENT" => "Workspace path not found",
+            "EEXIST" => "Workspace path already exists",
+            "EACCES" => "Storage operation forbidden",
+            "ENOTDIR" => "Path is not a directory",
+            "ENOTEMPTY" => "Directory is not empty",
+            _ => "Storage operation failed",
+        },
     };
     sanitizeFailure(HostFailure {
         status,

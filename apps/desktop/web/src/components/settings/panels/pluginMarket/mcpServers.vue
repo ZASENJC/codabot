@@ -98,14 +98,14 @@
       <div class="dialogContent">
         <el-form v-if="!form.id" labelPosition="top" :disabled="saving" @submit.prevent>
           <el-form-item class="methodField" label="添加方式">
-            <el-segmented v-model="creationMode" :options="creationMethods" block ariaLabel="添加 MCP 的方式">
-              <template #default="{ item }">
+            <segmentedRadio v-model="creationMode" :options="creationMethods" block aria-label="添加 MCP 的方式">
+              <template #option="{ option }">
                 <span class="methodOption">
-                  <component :is="item.icon" :size="16" aria-hidden="true" />
-                  {{ item.label }}
+                  <component :is="option.icon" :size="16" aria-hidden="true" />
+                  {{ option.label }}
                 </span>
               </template>
-            </el-segmented>
+            </segmentedRadio>
           </el-form-item>
         </el-form>
         <el-form v-if="creationMode === 'quick'" class="serverForm" labelPosition="top" :disabled="saving || testing" @submit.prevent="saveServer">
@@ -132,25 +132,23 @@
           <el-form-item v-else label="服务地址" required>
             <el-input v-model="form.url" class="codeInput" autocomplete="off" dir="ltr" />
           </el-form-item>
-          <el-collapse v-model="expandedSettings" class="moreSettings">
-            <el-collapse-item name="advanced">
-              <template #title>
-                <span>更多设置</span>
-                <span v-if="settingsSummary" class="settingsSummary">{{ settingsSummary }}</span>
-              </template>
-              <template v-if="form.transport === 'stdio'">
-                <el-form-item label="工作目录（可选）">
-                  <el-input v-model="form.cwd" class="codeInput" autocomplete="off" dir="ltr" />
-                </el-form-item>
-                <el-form-item label="环境变量（JSON，可选）">
-                  <el-input v-model="form.env" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
-                </el-form-item>
-              </template>
-              <el-form-item v-else label="请求头（JSON，可选）">
-                <el-input v-model="form.headers" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
+          <disclosureSection v-model:open="settingsExpanded" class="moreSettings">
+            <template #title>
+              <span>更多设置</span>
+              <span v-if="settingsSummary" class="settingsSummary">{{ settingsSummary }}</span>
+            </template>
+            <template v-if="form.transport === 'stdio'">
+              <el-form-item label="工作目录（可选）">
+                <el-input v-model="form.cwd" class="codeInput" autocomplete="off" dir="ltr" />
               </el-form-item>
-            </el-collapse-item>
-          </el-collapse>
+              <el-form-item label="环境变量（JSON，可选）">
+                <el-input v-model="form.env" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
+              </el-form-item>
+            </template>
+            <el-form-item v-else label="请求头（JSON，可选）">
+              <el-input v-model="form.headers" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
+            </el-form-item>
+          </disclosureSection>
           <div class="enabledRow">
             <div class="enabledSwitches">
               <label class="enabledControl">
@@ -227,7 +225,9 @@ import {
   IconTrash,
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import disclosureSection from "@/components/ui/disclosureSection.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import segmentedRadio from "@/components/ui/segmentedRadio.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import mcpImportForm from "./mcpImportForm.vue";
 
@@ -253,9 +253,9 @@ const servers = ref<(McpServerConfig & { id: string })[]>([]);
 const canManage = ref(false);
 const localSupported = ref(false);
 const creationMethods = computed(() => [
-  { label: "快速创建", value: "quick", icon: IconPlus },
-  { label: "从 JSON 导入", value: "json", icon: IconFileCode },
-  { label: "导入 DXT 包", value: "dxt", icon: IconPackage, disabled: !localSupported.value },
+  { label: "快速创建", value: "quick" as const, icon: IconPlus },
+  { label: "从 JSON 导入", value: "json" as const, icon: IconFileCode },
+  { label: "导入 DXT 包", value: "dxt" as const, icon: IconPackage, disabled: !localSupported.value },
 ]);
 const loading = ref(false);
 const listError = ref("");
@@ -263,7 +263,7 @@ const refreshKey = ref(0);
 const pendingServers = ref(new Set<string>());
 const editorVisible = ref(false);
 const creationMode = ref<"quick" | "json" | "dxt">("quick");
-const expandedSettings = ref<string[]>([]);
+const settingsExpanded = ref(false);
 const importForm = ref<InstanceType<typeof mcpImportForm>>();
 const saving = ref(false);
 const testing = ref(false);
@@ -356,7 +356,7 @@ function openEditor(server?: McpServerConfig) {
   };
   editorError.value = "";
   creationMode.value = "quick";
-  expandedSettings.value = [];
+  settingsExpanded.value = false;
   testResult.value = undefined;
   editorVisible.value = true;
 }
@@ -606,17 +606,12 @@ async function removeServer(server: McpServerConfig) {
 
     .moreSettings {
       margin-bottom: var(--uiSpace12);
-      --el-collapse-border-color: var(--uiBorderSubtle);
 
       .settingsSummary {
         margin-left: var(--uiSpace12);
         color: var(--uiTextTertiary);
         font-size: var(--uiFontLabel);
         font-weight: 400;
-      }
-
-      :deep(.el-collapse-item__content) {
-        padding-bottom: 0;
       }
     }
 

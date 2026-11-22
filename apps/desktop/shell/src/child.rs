@@ -8,19 +8,36 @@ use coda_core::{
     storage::{StorageError, WriteQueue},
     storageProxy,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU32, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
+
+const CONTROL_WRITER_QUEUE_CAPACITY: usize = 256;
+const CONTROL_LINE_RETAIN_BYTES: usize = 64 * 1024;
+
+type StdinSender = tauri::async_runtime::Sender<Vec<u8>>;
+
+fn encode_frame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
+    let mut payload = serde_json::to_vec(message)?;
+    payload.push(b'\n');
+    Ok(payload)
+}
+
+fn write_raw(stdin: &mut ChildStdin, payload: &[u8]) -> io::Result<()> {
+    stdin.write_all(payload)?;
+    stdin.flush()
+}
 
 fn lease_error(id: &str, err: &StorageError) -> Value {
     json!({
@@ -146,7 +163,7 @@ fn resolve_service_origin(env_name: &str, baked: Option<&str>, fallback: &str) -
 
 pub struct Backend {
     child: Mutex<Option<(Child, Group)>>,
-    input: Mutex<Option<Arc<Mutex<ChildStdin>>>>,
+    input: Mutex<Option<Arc<StdinSender>>>,
     provider_proxy: Mutex<Option<OfflineProviderProxy>>,
     file_queue_owner: Mutex<Option<String>>,
     account_authority: Mutex<Option<Arc<DesktopAccountAuthority>>>,
@@ -263,21 +280,18 @@ impl Backend {
         };
         let pid = child.id();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
-        // 弱參照只屬於這一代 Bun，不把晚到的回覆寫入下一代，也不阻止 stop 關閉 stdin。
-        let reply = Arc::downgrade(&input);
+        let mut stdin = child.stdin.take().unwrap();
         if let Some((authority, relay_agent)) = account_bundle {
             *self.account_authority.lock().unwrap() = Some(authority);
             *self.relay_agent.lock().unwrap() = Some(relay_agent);
         }
         *self.file_queue_owner.lock().unwrap() = Some(file_queue_owner);
         *self.provider_proxy.lock().unwrap() = Some(proxy);
-        *self.input.lock().unwrap() = Some(input);
         *generation = Some((child, group));
         self.active_pid.store(pid, Ordering::Release);
         drop(generation);
         let key = uuid::Uuid::new_v4().to_string();
-        if let Err(error) = self.send(json!({
+        if let Err(error) = encode_frame(&json!({
             "type": "boot",
             "key": key,
             "pluginHost": 1,
@@ -288,20 +302,58 @@ impl Backend {
             "relayAgent": if account_enabled { 1 } else { 0 },
             "providerProxyUrl": proxy_url,
             "providerProxyToken": proxy_token,
-        })) {
+        }))
+        .and_then(|payload| write_raw(&mut stdin, &payload))
+        {
+            drop(stdin);
             let _ = self.stop();
             return Err(error);
         }
+        let (writer_tx, mut writer_rx) =
+            tauri::async_runtime::channel::<Vec<u8>>(CONTROL_WRITER_QUEUE_CAPACITY);
+        let input = Arc::new(writer_tx);
+        // 弱參照只屬於這一代 Bun，不把晚到的回覆寫入下一代，也不阻止 stop 關閉 stdin。
+        let reply = Arc::downgrade(&input);
+        let bridge_reply = Arc::downgrade(&input);
+        *self.input.lock().unwrap() = Some(input);
+        thread::spawn(move || {
+            while let Some(payload) = writer_rx.blocking_recv() {
+                if let Err(error) = write_raw(&mut stdin, &payload) {
+                    if error.kind() != io::ErrorKind::BrokenPipe {
+                        eprintln!("桌面子程序寫入失敗：{}", error.kind());
+                    }
+                    break;
+                }
+            }
+        });
         let handle = app.clone();
         thread::spawn(move || {
             // 子程序的 stdout 也可能收到套件輸出。只有帶啟動時經私管道交付的隨機前綴才是控制幀。
             let prefix = format!("{key} ");
             let mut line = Vec::new();
+            let (mut supervisor, mut outbound) = coda_host::control::Supervisor::withBridges();
+            tauri::async_runtime::spawn(async move {
+                while let Some(wire) = outbound.recv().await {
+                    let Ok(payload) = encode_frame(&wire) else {
+                        continue;
+                    };
+                    let Some(sender) = bridge_reply.upgrade() else {
+                        break;
+                    };
+                    if sender.send(payload).await.is_err() {
+                        break;
+                    }
+                }
+            });
             let result = (|| -> io::Result<()> {
-                let mut supervisor = coda_host::control::Supervisor::default();
                 loop {
                     line.clear();
-                    let count = (&mut stdout).take(65537).read_until(b'\n', &mut line)?;
+                    if line.capacity() > CONTROL_LINE_RETAIN_BYTES {
+                        line.shrink_to(CONTROL_LINE_RETAIN_BYTES);
+                    }
+                    let count = (&mut stdout)
+                        .take(coda_host::control::controlChannelMaxLineBytes as u64)
+                        .read_until(b'\n', &mut line)?;
                     if count == 0 {
                         break;
                     }
@@ -311,18 +363,28 @@ impl Backend {
                     }
                     if let Some(frame) = line.strip_prefix(prefix.as_bytes()) {
                         let frame: Value = serde_json::from_slice(frame)?;
-                        if frame["type"] == "pluginHost" {
+                        if coda_host::control::Supervisor::isBridgeFrame(&frame) {
+                            let _ = supervisor.handleBridgeReply(&frame);
+                            continue;
+                        }
+                        if frame.get("type").and_then(Value::as_str) == Some("pluginHost") {
                             let answer = tauri::async_runtime::block_on(supervisor.handle(&frame));
-                            if let Some(input) = reply.upgrade() {
-                                Self::write(&input, &answer)?;
+                            if let Some(sender) = reply.upgrade() {
+                                let payload = encode_frame(&answer)?;
+                                if sender.blocking_send(payload).is_err() {
+                                    break;
+                                }
                             }
                             continue;
                         }
-                        if frame["type"] == "workspaceLease" {
+                        if frame.get("type").and_then(Value::as_str) == Some("workspaceLease") {
                             if let Some(answer) = handle_workspace_lease(&frame)
-                                && let Some(input) = reply.upgrade()
+                                && let Some(sender) = reply.upgrade()
                             {
-                                Self::write(&input, &answer)?;
+                                let payload = encode_frame(&answer)?;
+                                if sender.blocking_send(payload).is_err() {
+                                    break;
+                                }
                             }
                             continue;
                         }
@@ -332,6 +394,8 @@ impl Backend {
                 }
                 Ok(())
             })();
+            handle.state::<Backend>().clear_generation_input(&reply);
+            drop(supervisor);
             if let Err(error) = result {
                 eprintln!("桌面子程序連線失敗：{error}");
             }
@@ -345,18 +409,26 @@ impl Backend {
     }
 
     pub fn send(&self, message: Value) -> io::Result<()> {
-        let lock = self.input.lock().unwrap();
-        let stdin = lock
+        let sender = self
+            .input
+            .lock()
+            .unwrap()
             .as_ref()
+            .cloned()
             .ok_or_else(|| io::Error::other("桌面子程序尚未啟動"))?;
-        Self::write(stdin, &message)
+        let payload = encode_frame(&message)?;
+        sender
+            .blocking_send(payload)
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "桌面子程序輸入通道已關閉"))
     }
 
-    fn write(input: &Mutex<ChildStdin>, message: &Value) -> io::Result<()> {
-        let mut stdin = input.lock().unwrap();
-        serde_json::to_writer(&mut *stdin, message)?;
-        stdin.write_all(b"\n")?;
-        stdin.flush()
+    fn clear_generation_input(&self, generation: &Weak<StdinSender>) {
+        let mut slot = self.input.lock().unwrap();
+        if let (Some(current), Some(target)) = (slot.as_ref(), generation.upgrade())
+            && Arc::ptr_eq(current, &target)
+        {
+            slot.take();
+        }
     }
 
     // Ok(true) 才可授權換包；Ok(false) 是已清妥但未正常退出，只可重啟原服務。

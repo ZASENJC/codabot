@@ -3,6 +3,7 @@
 pub mod browser;
 pub mod control;
 mod fetch;
+pub mod fs;
 pub mod kv;
 pub mod lease;
 pub mod request;
@@ -16,6 +17,7 @@ pub use browser::{
     BrowserBridge, BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge,
     maxBrowserScreenshotWireBytes,
 };
+pub use fs::{FsLimits, FsMounts};
 pub use kv::{KvScope, KvStore};
 pub use secret::VaultContext;
 pub use service::{
@@ -62,7 +64,9 @@ pub struct Invocation {
     services: Option<ServiceAttachment>,
     allowedBrowserActions: HashSet<HostBrowserInputAction>,
     browser: Option<BrowserAttachment>,
+    fs: Option<fs::FsAttachment>,
     session: Option<Arc<InstanceSession>>,
+    revokeHookId: Option<u64>,
     sessionEmitter: Option<InstanceEventEmitter>,
     fetchStreams: Arc<fetch::FetchStreams>,
     managedSockets: Arc<ws::ManagedSockets>,
@@ -70,6 +74,9 @@ pub struct Invocation {
 
 impl Drop for Invocation {
     fn drop(&mut self) {
+        if let (Some(session), Some(hookId)) = (self.session.take(), self.revokeHookId.take()) {
+            session.removeRevokeHook(hookId);
+        }
         self.fetchStreams.closeAll();
         self.managedSockets.closeAll();
         lease::releaseAll(&self.ownedLeases, true);
@@ -129,7 +136,9 @@ impl Invocation {
             services: None,
             allowedBrowserActions: HashSet::new(),
             browser: None,
+            fs: None,
             session: None,
+            revokeHookId: None,
             sessionEmitter: None,
             fetchStreams: Arc::new(fetch::FetchStreams::new()),
             managedSockets: Arc::new(ws::ManagedSockets::new()),
@@ -253,14 +262,59 @@ impl Invocation {
         self
     }
 
+    /// Creates an invocation with scoped filesystem mounts enabled for `declared.fs ∩ granted.fs`.
+    /// When `restricted` is true, all mounts are discarded and every `fs.*` call returns 403.
+    pub fn withFs(
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        mounts: FsMounts,
+        restricted: bool,
+    ) -> Self {
+        Self::new(declared, granted).attachFs(declared, granted, mounts, restricted)
+    }
+
+    /// Attaches scoped filesystem mounts to an existing invocation using default limits.
+    pub fn attachFs(
+        self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        mounts: FsMounts,
+        restricted: bool,
+    ) -> Self {
+        self.attachFsWithLimits(declared, granted, mounts, restricted, FsLimits::default())
+    }
+
+    /// Attaches scoped filesystem mounts to an existing invocation with custom limits
+    /// clamped to the hard caps in `FsLimits`.
+    pub fn attachFsWithLimits(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        mounts: FsMounts,
+        restricted: bool,
+        limits: FsLimits,
+    ) -> Self {
+        self.fs = Some(fs::FsAttachment::new(
+            &declared.fs,
+            &granted.fs,
+            mounts,
+            restricted,
+            limits,
+        ));
+        self
+    }
+
     /// Attaches an `InstanceSession` so `events.publish` and managed WSS sockets register
     /// ownership and push events into the session, and `session.revoke()` immediately closes
     /// all active fetch streams, managed sockets, and workspace leases.
     pub fn withSession(mut self, session: Arc<InstanceSession>) -> Self {
+        if let (Some(prevSession), Some(prevId)) = (self.session.take(), self.revokeHookId.take()) {
+            prevSession.removeRevokeHook(prevId);
+        }
         let streams = Arc::downgrade(&self.fetchStreams);
         let sockets = Arc::downgrade(&self.managedSockets);
         let leases = Arc::downgrade(&self.ownedLeases);
-        session.onRevoke(move || {
+        let hookId = session.onRevokeWithId(move || {
             if let Some(streams) = streams.upgrade() {
                 streams.closeAll();
             }
@@ -271,6 +325,7 @@ impl Invocation {
                 lease::releaseAll(&leases, true);
             }
         });
+        self.revokeHookId = hookId;
         self.sessionEmitter = Some(session.emitter());
         self.session = Some(session);
         self
@@ -285,8 +340,87 @@ impl Invocation {
     }
 
     pub async fn call(&self, call: HostCall) -> Result<Output, HostFailure> {
+        if self.session.as_ref().is_some_and(|s| s.isRevoked()) {
+            return Err(failure(
+                409,
+                "INSTANCE_REVOKED",
+                "Plugin instance has been unloaded",
+            ));
+        }
         let mut event = None;
         let value = match call {
+            HostCall::FsStat {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.stat(input).await?
+            }
+            HostCall::FsRead {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.read(input).await?
+            }
+            HostCall::FsList {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.list(input).await?
+            }
+            HostCall::FsGlob {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.glob(input).await?
+            }
+            HostCall::FsWrite {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.write(input).await?
+            }
+            HostCall::FsMkdir {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.mkdir(input).await?
+            }
+            HostCall::FsRemove {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.remove(input).await?
+            }
+            HostCall::FsCopy {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.copy(input).await?
+            }
+            HostCall::FsMove {
+                version: 1, input, ..
+            } => {
+                let Some(fs) = &self.fs else {
+                    return Err(forbidden());
+                };
+                fs.moveEntry(input).await?
+            }
             HostCall::Fetch {
                 version: 1, input, ..
             } => {
