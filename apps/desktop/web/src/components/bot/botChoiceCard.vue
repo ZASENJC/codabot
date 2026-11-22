@@ -25,17 +25,18 @@
         </li>
       </ul>
       <div class="choiceActions">
-        <el-button
-          type="primary"
+        <actionButton
+          variant="primary"
+          size="medium"
+          compactTouch
           :loading="submitting && !cancelling"
-          :aria-busy="submitting && !cancelling"
           :disabled="!selected || submitting"
           @click="answer(false)">
           发送
-        </el-button>
-        <el-button text :loading="cancelling" :aria-busy="cancelling" :disabled="submitting" @click="answer(true)">
+        </actionButton>
+        <actionButton size="medium" compactTouch :loading="cancelling" :disabled="submitting" @click="answer(true)">
           取消
-        </el-button>
+        </actionButton>
       </div>
     </template>
     <span v-else class="choiceState" role="status">{{ stateText }}</span>
@@ -52,6 +53,7 @@ import { ElMessage } from "element-plus";
 import { IconCheck, IconUsers } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
+import actionButton from "@/components/ui/actionButton.vue";
 import botAvatar from "./botAvatar.vue";
 import { botRequest, errorMessage } from "./botState";
 
@@ -236,8 +238,6 @@ async function answer(cancel: boolean) {
     flex-wrap: wrap;
     align-items: center;
     gap: var(--uiSpace8);
-
-    .el-button { margin: 0; }
   }
 
   .choiceState {

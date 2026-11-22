@@ -9,16 +9,15 @@
       <pre tabindex="0" aria-label="要执行的内容">{{ details }}</pre>
     </details>
     <div v-if="waiting" class="permissionActions">
-      <el-button
+      <actionButton
         v-for="choice in tool.question?.options"
         :key="choice"
-        :type="choice === permissionChoices.allow ? 'primary' : undefined"
-        size="small"
+        :variant="choice === permissionChoices.allow ? 'primary' : 'secondary'"
         :loading="submitting === choice"
         :disabled="!!submitting"
         @click="answer(choice)">
         {{ choice }}
-      </el-button>
+      </actionButton>
     </div>
     <span v-else class="permissionState" role="status">{{ stateText }}</span>
   </div>
@@ -31,6 +30,7 @@ import { IconShieldCheck } from "@tabler/icons-vue";
 import { permissionChoices } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
+import actionButton from "@/components/ui/actionButton.vue";
 import { botRequest, errorMessage } from "./botState";
 
 // 自动审查拦下的重要操作：主人在对话里允许或拒绝，回答经提问通道交回服务端，由服务端决定是否执行。
@@ -131,6 +131,7 @@ async function answer(choice: string) {
 
   .permissionActions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--uiSpace8);
   }
 
