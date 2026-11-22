@@ -14,8 +14,7 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fmt,
-    fs::{self, File},
+    fmt, fs,
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
@@ -636,7 +635,7 @@ fn writePrivateAtomic(path: &Path, bytes: &[u8]) -> Result<(), OfflineProviderEr
         .map_err(|_| OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试"))?;
     #[cfg(unix)]
     {
-        if let Ok(dirFile) = File::open(dir) {
+        if let Ok(dirFile) = fs::File::open(dir) {
             let _ = dirFile.sync_all();
         }
     }
@@ -1284,17 +1283,6 @@ impl OfflineProviderStore {
         };
         let removed = state.providers[idx].clone();
 
-        if let Some(ref handleWire) = removed.apiKeyHandle {
-            let vault = Vault::offlineProvider(&self.profile, &removed.id)
-                .map_err(OfflineProviderError::fromVault)?;
-            let handle =
-                CredentialHandle::fromWire(handleWire).map_err(OfflineProviderError::fromVault)?;
-            vault
-                .removeChunkedAsync(&handle)
-                .await
-                .map_err(OfflineProviderError::fromVault)?;
-        }
-
         let mut nextState = state.clone();
         nextState.providers.remove(idx);
         let bytes = serde_json::to_vec_pretty(&nextState).map_err(|_| {
@@ -1302,6 +1290,15 @@ impl OfflineProviderStore {
         })?;
         writePrivateAtomic(&self.vaultStatePath(), &bytes)?;
         *state = nextState;
+
+        // State persisted successfully: delete removed keychain handle best-effort.
+        if let Some(ref handleWire) = removed.apiKeyHandle
+            && let Ok(vault) = Vault::offlineProvider(&self.profile, &removed.id)
+            && let Ok(handle) = CredentialHandle::fromWire(handleWire)
+        {
+            let _ = vault.removeChunkedAsync(&handle).await;
+        }
+
         Ok(true)
     }
 

@@ -630,10 +630,23 @@ async fn handleProxy(State(state): State<ProxyState>, req: Request) -> Response 
         Err(err) => return errorResponse(err),
     };
 
-    if mode == ProxyMode::Media && record.protocol == OfflineProviderProtocol::Anthropic {
-        return errorResponse(OfflineProviderError::badRequest(
-            "Anthropic 协议供应商不支持媒体接口",
-        ));
+    match (record.protocol, mode) {
+        (OfflineProviderProtocol::Anthropic, ProxyMode::Media) => {
+            return errorResponse(OfflineProviderError::badRequest(
+                "Anthropic 协议供应商不支持媒体接口",
+            ));
+        }
+        (OfflineProviderProtocol::Anthropic, ProxyMode::OpenAiV1 | ProxyMode::Base) => {
+            return errorResponse(OfflineProviderError::badRequest(
+                "Anthropic 协议供应商不支持 OpenAI 代理模式",
+            ));
+        }
+        (protocol, ProxyMode::Anthropic) if protocol != OfflineProviderProtocol::Anthropic => {
+            return errorResponse(OfflineProviderError::badRequest(
+                "非 Anthropic 协议供应商不支持 Anthropic 代理模式",
+            ));
+        }
+        _ => {}
     }
 
     // Disabled providers may only be queried for model listing (matching providers.ts).
@@ -737,9 +750,9 @@ async fn handleProxy(State(state): State<ProxyState>, req: Request) -> Response 
         builder = builder.body(reqBody);
     }
 
-    let mut upstream = match builder.send().await {
-        Ok(resp) => resp,
-        Err(_) => {
+    let mut upstream = match tokio::time::timeout(upstreamStreamIdleTimeout, builder.send()).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(_)) | Err(_) => {
             return errorResponse(OfflineProviderError::unavailable(
                 "UPSTREAM_UNAVAILABLE",
                 "服务暂时不可用，请稍后再试",
