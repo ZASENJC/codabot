@@ -54,12 +54,13 @@ fn user_home_dir() -> io::Result<PathBuf> {
 }
 
 impl Layout {
-    pub fn resolve_data_roots(&self) -> io::Result<(DataRoots, bool)> {
+    pub fn resolve_data_roots(&self) -> io::Result<(DataRoots, bool, bool)> {
         let home = user_home_dir()?;
         let data_override = env_absolute_path("CODA_DATA_DIR")?;
         let bot_override = env_absolute_path("CODA_BOT_HOME")?;
         let xdg_data_home = env_absolute_path("XDG_DATA_HOME")?;
         let inject_bot_home = cfg!(debug_assertions) || cfg!(windows) || bot_override.is_some();
+        let isolated_vault_profile = cfg!(debug_assertions) || data_override.is_some();
         let roots = DataRoots::resolve(TrustedLayout {
             install: &self.install,
             home: &home,
@@ -69,7 +70,7 @@ impl Layout {
             tauriDev: cfg!(debug_assertions),
         })
         .map_err(|err| io::Error::other(format!("無法解析桌面資料目錄：{}", err.code())))?;
-        Ok((roots, inject_bot_home))
+        Ok((roots, inject_bot_home, isolated_vault_profile))
     }
 
     pub fn load() -> io::Result<Self> {

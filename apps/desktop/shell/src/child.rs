@@ -1,6 +1,7 @@
 use crate::{group::Group, layout::Layout, window};
 use coda_core::{
     lease::{LeaseOutcome, Leases},
+    offlineProviders::{OfflineProviderProxy, ProxyConfig},
     storage::StorageError,
 };
 use serde_json::{Value, json};
@@ -118,6 +119,7 @@ fn handle_workspace_lease(frame: &Value) -> Option<Value> {
 pub struct Backend {
     child: Mutex<Option<(Child, Group)>>,
     input: Mutex<Option<Arc<Mutex<ChildStdin>>>>,
+    provider_proxy: Mutex<Option<OfflineProviderProxy>>,
     active_pid: AtomicU32,
 }
 
@@ -130,6 +132,7 @@ impl Backend {
         Self {
             child: Mutex::new(None),
             input: Mutex::new(None),
+            provider_proxy: Mutex::new(None),
             active_pid: AtomicU32::new(0),
         }
     }
@@ -139,7 +142,14 @@ impl Backend {
         if generation.is_some() {
             return Err(io::Error::other("先前的桌面服務尚未退出"));
         }
-        let (roots, inject_bot_home) = layout.resolve_data_roots()?;
+        let (roots, inject_bot_home, isolated_vault_profile) = layout.resolve_data_roots()?;
+        let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::start(ProxyConfig {
+            dataDir: roots.data.clone(),
+            isolatedProfile: isolated_vault_profile,
+        }))
+        .map_err(|err| io::Error::other(format!("無法啟動桌面憑證代發代理：{}", err.code())))?;
+        let proxy_url = proxy.baseUrl();
+        let proxy_token = proxy.proxyToken().to_owned();
         let mut command = Command::new(&layout.bun);
         command
             .arg(layout.assets.join("sidecar.js"))
@@ -155,21 +165,34 @@ impl Backend {
         } else {
             command.env_remove("CODA_BOT_HOME");
         }
-        let (mut child, group) = Group::spawn(&mut command)?;
+        let (mut child, group) = match Group::spawn(&mut command) {
+            Ok(pair) => pair,
+            Err(err) => {
+                drop(proxy);
+                return Err(err);
+            }
+        };
         let pid = child.id();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         // 弱參照只屬於這一代 Bun，不把晚到的回覆寫入下一代，也不阻止 stop 關閉 stdin。
         let reply = Arc::downgrade(&input);
+        *self.provider_proxy.lock().unwrap() = Some(proxy);
         *self.input.lock().unwrap() = Some(input);
         *generation = Some((child, group));
         self.active_pid.store(pid, Ordering::Release);
         drop(generation);
         let key = uuid::Uuid::new_v4().to_string();
-        if let Err(error) =
-            self.send(json!({"type":"boot", "key":key, "pluginHost":1, "workspaceLease":1}))
-        {
-            self.stop()?;
+        if let Err(error) = self.send(json!({
+            "type": "boot",
+            "key": key,
+            "pluginHost": 1,
+            "workspaceLease": 1,
+            "providerVault": 1,
+            "providerProxyUrl": proxy_url,
+            "providerProxyToken": proxy_token,
+        })) {
+            let _ = self.stop();
             return Err(error);
         }
         let handle = app.clone();
@@ -256,6 +279,7 @@ impl Backend {
                 && !group.active()?
             {
                 generation.take();
+                self.provider_proxy.lock().unwrap().take();
                 return Ok(status.success());
             }
             if Instant::now() >= deadline {
@@ -268,6 +292,7 @@ impl Backend {
         loop {
             if child.try_wait()?.is_some() && !group.active()? {
                 generation.take();
+                self.provider_proxy.lock().unwrap().take();
                 return Ok(false);
             }
             if Instant::now() >= deadline {
