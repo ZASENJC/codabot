@@ -2,7 +2,7 @@
   <div class="pluginConfigForm">
     <component v-if="customConfig && configView" ref="configInstance" :is="configView" v-model="formValues" :disabled="!canManage || busy" :callAction="boundCallAction" />
     <form-create v-else-if="!customConfig" v-model="formValues" v-model:api="formApi" :rule="formRules" :option="formOptions" />
-    <el-alert v-if="configError" :title="configError" type="error" :closable="false" showIcon />
+    <inlineAlert v-if="configError" :title="configError" type="error" showIcon />
   </div>
 </template>
 
@@ -12,6 +12,7 @@ import { computed, ref, shallowRef, toRaw, watch, type Component } from "vue";
 import { loadToolConfigComponent } from "@coda/tools-scaffold/client";
 import formCreate, { type Api, type Options } from "../../formCreate";
 import { ElMessage } from "element-plus";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import type { Plugin } from "./types";
 
 type ConfigComponentExpose = { prepareClose?: () => Promise<void> };

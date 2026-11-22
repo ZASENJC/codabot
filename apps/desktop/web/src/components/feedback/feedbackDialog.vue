@@ -101,7 +101,7 @@
         <pre v-if="preview">{{ formatFeedbackPreview(preview) }}</pre>
       </details>
       <p class="privacyNote">反馈不含账号信息；日志里的本机路径、链接参数和密钥已隐藏。</p>
-      <el-alert v-if="failure" :title="failure" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="failure" :title="failure" type="error" showIcon />
     </el-form>
     <!-- 提交时弹窗缩成卡片后显出的卡面；整个弹窗缩小一半，所以卡面用大一档的尺寸。 -->
     <div ref="face" class="sendFace" aria-hidden="true">
@@ -123,6 +123,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, 
 import { ElMessage } from "element-plus";
 import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
 import {
   buildFeedbackReport,
@@ -499,7 +500,7 @@ async function submit() {
   line-height: var(--uiLineLabel);
 }
 
-.el-alert { margin-top: var(--uiSpace12); }
+.inlineAlert { margin-top: var(--uiSpace12); }
 
 // 卡面盖住整个弹窗（定位到 .el-dialog），平时透明且不响应指针，由 sendMotion 淡入。
 .sendFace {

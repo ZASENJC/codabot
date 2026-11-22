@@ -47,7 +47,7 @@
       </div>
     </div>
 
-    <el-alert v-for="message in visibleLoadErrors" :key="message" class="loadError" :title="message" type="error" :closable="false" showIcon />
+    <inlineAlert v-for="message in visibleLoadErrors" :key="message" class="loadError" :title="message" type="error" showIcon />
 
     <div
       class="pluginList"
@@ -284,6 +284,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import pluginConfigForm from "./pluginConfigForm.vue";
 import skillEditorDialog from "./skillEditorDialog.vue";
 import agentEditorDialog from "./agentEditorDialog.vue";
