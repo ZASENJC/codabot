@@ -17,7 +17,7 @@
           <strong>{{ bot.name }}</strong>
           <span v-if="bot.members">群聊 · {{ bot.members.length }} 位成员</span>
         </div>
-        <el-button text circle aria-label="关闭详情" @click="emit('close')"><icon-x :size="16" /></el-button>
+        <actionButton iconOnly size="medium" compactTouch aria-label="关闭详情" @click="emit('close')"><icon-x :size="16" aria-hidden="true" /></actionButton>
       </header>
       <botDetailBody :bot="bot" />
     </aside>
@@ -46,6 +46,7 @@ import { computed } from "vue";
 import { IconInfoCircle, IconX } from "@tabler/icons-vue";
 import { mobileConnection } from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";
+import actionButton from "@/components/ui/actionButton.vue";
 import botAvatar from "./botAvatar.vue";
 import botDetailBody from "./botDetailBody.vue";
 import { botMood, type BotSummary } from "./botState";
@@ -92,8 +93,6 @@ const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.val
       strong { overflow: hidden; color: var(--uiTextPrimary); font-size: var(--uiFontBody); text-overflow: ellipsis; white-space: nowrap; }
       span { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
     }
-
-    .el-button { margin: 0; }
   }
 }
 

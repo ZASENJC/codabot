@@ -165,6 +165,72 @@ pub fn validateSnapshot(snapshot: BunSnapshot) -> Result<BunSnapshot, MobileErro
     Ok(snapshot)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BunStateEvent {
+    pub phase: BunPhase,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodaNavAction {
+    Restart,
+    Exit,
+    SystemBars { dark: bool },
+    Haptic(HapticKind),
+    SaveExport(SaveExportRequest),
+}
+
+/// Parses a trusted main-frame `coda://` navigation request into a typed mobile action.
+pub fn parseCodaNavAction(url: &Url) -> Option<CodaNavAction> {
+    if !url.scheme().eq_ignore_ascii_case("coda") {
+        return None;
+    }
+    let host = url.host_str()?;
+    if host.eq_ignore_ascii_case("restart") {
+        return Some(CodaNavAction::Restart);
+    }
+    if host.eq_ignore_ascii_case("exit") {
+        return Some(CodaNavAction::Exit);
+    }
+    if host.eq_ignore_ascii_case("systembars") {
+        let dark = url
+            .query_pairs()
+            .find(|(k, _)| k == "dark")
+            .map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true"))?;
+        return Some(CodaNavAction::SystemBars { dark });
+    }
+    if host.eq_ignore_ascii_case("haptic") {
+        let kind = url
+            .query_pairs()
+            .find(|(k, _)| k == "kind")
+            .and_then(|(_, v)| parseHapticKind(&v))?;
+        return Some(CodaNavAction::Haptic(kind));
+    }
+    if host.eq_ignore_ascii_case("save") {
+        let mut requestId = None;
+        let mut exportUrl = None;
+        let mut fileName = None;
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "requestId" if requestId.is_none() => requestId = Some(value.into_owned()),
+                "url" if exportUrl.is_none() => exportUrl = Some(value.into_owned()),
+                "fileName" if fileName.is_none() => fileName = Some(value.into_owned()),
+                _ => {}
+            }
+        }
+        return Some(CodaNavAction::SaveExport(SaveExportRequest {
+            requestId: requestId?,
+            url: exportUrl?,
+            fileName: fileName?,
+        }));
+    }
+    None
+}
+
 /// Validates a one-time export save request against the active Bun loopback origin.
 pub fn validateSaveExport(req: &SaveExportRequest, currentOrigin: &Url) -> Result<(), MobileError> {
     validateLoopbackOrigin(currentOrigin.as_str())?;

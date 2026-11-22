@@ -1,7 +1,12 @@
 use crate::{group::Group, layout::Layout, window};
+use coda_core::{
+    lease::{LeaseOutcome, Leases},
+    storage::StorageError,
+};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
+    path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -11,6 +16,104 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
+
+fn lease_error(id: &str, err: &StorageError) -> Value {
+    json!({
+        "type": "workspaceLease",
+        "id": id,
+        "ok": false,
+        "status": err.status(),
+        "code": err.code(),
+    })
+}
+
+fn lease_outcome(id: &str, outcome: LeaseOutcome) -> Value {
+    match outcome {
+        LeaseOutcome::Granted { expiresAt } => json!({
+            "type": "workspaceLease",
+            "id": id,
+            "ok": true,
+            "value": { "expiresAt": expiresAt },
+        }),
+        LeaseOutcome::Held { holderLabel } => json!({
+            "type": "workspaceLease",
+            "id": id,
+            "ok": false,
+            "status": 409,
+            "code": "leaseHeld",
+            "holderLabel": holderLabel,
+        }),
+        LeaseOutcome::Lost { holderLabel } => json!({
+            "type": "workspaceLease",
+            "id": id,
+            "ok": false,
+            "status": 409,
+            "code": "leaseLost",
+            "holderLabel": holderLabel,
+        }),
+    }
+}
+
+fn handle_workspace_lease(frame: &Value) -> Option<Value> {
+    let id = frame.get("id").and_then(Value::as_str)?;
+    let op = frame.get("op").and_then(Value::as_str);
+    let directory = frame.get("directory").and_then(Value::as_str);
+    let (Some(op), Some(directory)) = (op, directory) else {
+        return Some(lease_error(id, &StorageError::Invalid));
+    };
+    let path = Path::new(directory);
+    let answer = match op {
+        "claim" => {
+            let client_id = frame.get("clientId").and_then(Value::as_str);
+            let label = frame.get("label").and_then(Value::as_str);
+            let force = frame.get("force").and_then(Value::as_bool);
+            match (client_id, label, force) {
+                (Some(client_id), Some(label), Some(force)) => {
+                    match Leases::openWithLabel(path, client_id, label) {
+                        Ok(lease) => lease_outcome(id, lease.claimDetailed(force)),
+                        Err(err) => lease_error(id, &err),
+                    }
+                }
+                _ => lease_error(id, &StorageError::Invalid),
+            }
+        }
+        "renew" => match frame.get("clientId").and_then(Value::as_str) {
+            Some(client_id) => match Leases::open(path, client_id) {
+                Ok(lease) => lease_outcome(id, lease.renewDetailed()),
+                Err(err) => lease_error(id, &err),
+            },
+            None => lease_error(id, &StorageError::Invalid),
+        },
+        "assert" => {
+            let client_id = match frame.get("clientId") {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.as_str())),
+                Some(_) => Err(StorageError::Invalid),
+            };
+            match client_id.and_then(|cid| Leases::assertWrite(path, cid)) {
+                Ok(()) => json!({ "type": "workspaceLease", "id": id, "ok": true, "value": {} }),
+                Err(err) => lease_error(id, &err),
+            }
+        }
+        "release" => match frame.get("clientId").and_then(Value::as_str) {
+            Some(client_id) => match Leases::open(path, client_id) {
+                Ok(lease) => {
+                    lease.release();
+                    json!({
+                        "type": "workspaceLease",
+                        "id": id,
+                        "ok": true,
+                        "value": { "released": true },
+                    })
+                }
+                Err(err) => lease_error(id, &err),
+            },
+            None => lease_error(id, &StorageError::Invalid),
+        },
+        _ => lease_error(id, &StorageError::Invalid),
+    };
+    Some(answer)
+}
 
 pub struct Backend {
     child: Mutex<Option<(Child, Group)>>,
@@ -36,20 +139,21 @@ impl Backend {
         if generation.is_some() {
             return Err(io::Error::other("先前的桌面服務尚未退出"));
         }
+        let (roots, inject_bot_home) = layout.resolve_data_roots()?;
         let mut command = Command::new(&layout.bun);
         command
             .arg(layout.assets.join("sidecar.js"))
             .arg(&layout.install)
             .current_dir(&layout.root)
             .env_remove("CODA_UPDATE_TRANSACTION")
+            .env("CODA_DATA_DIR", &roots.data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        #[cfg(debug_assertions)]
-        for (key, name) in [("CODA_DATA_DIR", "data"), ("CODA_BOT_HOME", "bots")] {
-            if std::env::var_os(key).is_none_or(|v| v.is_empty()) {
-                command.env(key, layout.install.join(".tauriDev").join(name));
-            }
+        if inject_bot_home {
+            command.env("CODA_BOT_HOME", &roots.bots);
+        } else {
+            command.env_remove("CODA_BOT_HOME");
         }
         let (mut child, group) = Group::spawn(&mut command)?;
         let pid = child.id();
@@ -62,7 +166,9 @@ impl Backend {
         self.active_pid.store(pid, Ordering::Release);
         drop(generation);
         let key = uuid::Uuid::new_v4().to_string();
-        if let Err(error) = self.send(json!({"type":"boot", "key":key, "pluginHost":1})) {
+        if let Err(error) =
+            self.send(json!({"type":"boot", "key":key, "pluginHost":1, "workspaceLease":1}))
+        {
             self.stop()?;
             return Err(error);
         }
@@ -88,6 +194,14 @@ impl Backend {
                         if frame["type"] == "pluginHost" {
                             let answer = tauri::async_runtime::block_on(supervisor.handle(&frame));
                             if let Some(input) = reply.upgrade() {
+                                Self::write(&input, &answer)?;
+                            }
+                            continue;
+                        }
+                        if frame["type"] == "workspaceLease" {
+                            if let Some(answer) = handle_workspace_lease(&frame)
+                                && let Some(input) = reply.upgrade()
+                            {
                                 Self::write(&input, &answer)?;
                             }
                             continue;
