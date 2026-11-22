@@ -369,7 +369,7 @@ fn parseSignalDeadline(deadlineMs: Option<f64>) -> Result<Option<Instant>> {
     let Some(raw) = deadlineMs else {
         return Ok(None);
     };
-    if !raw.is_finite() || raw.fract() != 0.0 || raw < 0.0 || raw > 9_007_199_254_740_991.0 {
+    if !raw.is_finite() || raw.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&raw) {
         return Err(PluginError::timeout());
     }
     let remaining = (raw as i128) - nowEpochMs();
