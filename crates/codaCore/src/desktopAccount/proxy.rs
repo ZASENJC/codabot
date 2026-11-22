@@ -101,6 +101,8 @@ pub fn router(
     relayAgent: Arc<RelayAgent>,
     proxyToken: Arc<Zeroizing<String>>,
 ) -> Router {
+    let modelRoutes =
+        crate::modelProxy::onlineRouter(Arc::clone(&authority), proxyToken.as_str().to_owned());
     let state = AccountProxyState {
         authority,
         relayAgent,
@@ -172,6 +174,7 @@ pub fn router(
         .route("/a/relay-lan/{targetId}/", any(handleRelayLanProxy))
         .route("/a/relay-lan/{targetId}/{*tail}", any(handleRelayLanProxy))
         .with_state(state)
+        .merge(modelRoutes)
 }
 
 fn tokenMatches(expected: &str, candidate: &str) -> bool {
