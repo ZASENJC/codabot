@@ -56,11 +56,14 @@ pub fn decode(value: Value, seen: &mut HashSet<HostId>) -> io::Result<Request> {
     }
     // serde Option accepts explicit null; the C1 optional fields do not.
     let input = &value["input"];
-    if value["method"] == "fetch"
+    if matches!(value["method"].as_str(), Some("fetch" | "fetch.stream"))
         && ["credential", "body"]
             .iter()
             .any(|key| input.get(key).is_some_and(Value::is_null))
     {
+        return Err(invalid());
+    }
+    if value["method"] == "socket.open" && input.get("credential").is_some_and(Value::is_null) {
         return Err(invalid());
     }
     let call = serde_json::from_value(value).map_err(|_| invalid())?;
