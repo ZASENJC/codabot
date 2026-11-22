@@ -111,7 +111,7 @@
             <div class="settingRowDesc">允许覆盖同版本或降级</div>
           </div>
           <div class="settingRowControl">
-            <el-checkbox v-model="forceInstall" :disabled="!!installing">强制安装（允许覆盖同版本或降级）</el-checkbox>
+            <checkBox v-model="forceInstall" :disabled="!!installing">强制安装（允许覆盖同版本或降级）</checkBox>
           </div>
         </div>
 
@@ -215,6 +215,7 @@ import { ElMessage } from "element-plus";
 import axios from "axios";
 import { IconCode, IconTerminal2, IconFileUpload, IconFileText, IconDownload, IconRefresh, IconEdit, IconTrash } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import checkBox from "@/components/ui/checkBox.vue";
 
 const developerStore = useDeveloperStore();
 const router = useRouter();

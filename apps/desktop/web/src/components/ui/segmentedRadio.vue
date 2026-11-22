@@ -1,5 +1,5 @@
 <template>
-  <div class="segmentedRadio" role="radiogroup" :aria-disabled="disabled || undefined">
+  <div class="segmentedRadio" :class="{ block }" role="radiogroup" :aria-disabled="disabled || undefined">
     <button
       v-for="(option, index) in options"
       :key="String(option.value)"
@@ -13,7 +13,7 @@
       :tabindex="tabIndexFor(index)"
       @click="selectOption(option)"
       @keydown="onKeydown($event, index)">
-      {{ option.label }}
+      <slot name="option" :option="option" :active="option.value === modelValue">{{ option.label }}</slot>
     </button>
   </div>
 </template>
@@ -26,16 +26,22 @@ export interface SegmentedRadioOption<T extends string | number = string> {
 }
 </script>
 
-<script setup lang="ts" generic="T extends string | number = string">
+<script setup lang="ts" generic="T extends string | number = string, O extends SegmentedRadioOption<T> = SegmentedRadioOption<T>">
 import { computed, type ComponentPublicInstance } from "vue";
 
 const props = withDefaults(defineProps<{
   modelValue: T;
-  options: readonly SegmentedRadioOption<T>[];
+  options: readonly O[];
   disabled?: boolean;
+  block?: boolean;
 }>(), {
   disabled: false,
+  block: false,
 });
+
+defineSlots<{
+  option?: (props: { option: O; active: boolean }) => unknown;
+}>();
 
 const emit = defineEmits<{
   "update:modelValue": [value: T];
@@ -52,7 +58,7 @@ function setButtonRef(el: Element | ComponentPublicInstance | null, value: T) {
   }
 }
 
-function isOptionDisabled(option: SegmentedRadioOption<T>) {
+function isOptionDisabled(option: O) {
   return Boolean(props.disabled || option.disabled);
 }
 
@@ -67,7 +73,7 @@ function tabIndexFor(index: number) {
   return index === activeTabIndex.value ? 0 : -1;
 }
 
-function selectOption(option: SegmentedRadioOption<T>) {
+function selectOption(option: O) {
   if (isOptionDisabled(option)) return;
   if (option.value !== props.modelValue) {
     emit("update:modelValue", option.value);
@@ -124,6 +130,16 @@ function onKeydown(event: KeyboardEvent, index: number) {
   padding: var(--uiSpace2);
   border-radius: var(--uiRadiusFull);
   background: var(--uiFillDefault);
+
+  &.block {
+    display: flex;
+    width: 100%;
+
+    .segmentItem {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+  }
 
   .segmentItem {
     position: relative;
