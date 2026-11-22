@@ -1,0 +1,7 @@
+.gradle/
+.tauri/
+build/
+local.properties
+tauri.settings.gradle
+app/proguard-tauri.pro
+app/tauri.build.gradle.kts
