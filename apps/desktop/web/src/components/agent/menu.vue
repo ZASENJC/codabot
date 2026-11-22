@@ -1,6 +1,8 @@
 <template>
   <header class="agentMenu">
-    <el-button v-if="parentFile" class="backButton" text circle :icon="IconArrowLeft" aria-label="返回父 Agent" title="返回父 Agent" @click="emit('back')" />
+    <actionButton v-if="parentFile" class="backButton" iconOnly compactTouch aria-label="返回父 Agent" title="返回父 Agent" @click="emit('back')">
+      <icon-arrow-left :size="16" aria-hidden="true" />
+    </actionButton>
     <el-input
       v-if="editingName && !parentFile"
       ref="nameInput"
@@ -44,7 +46,7 @@
           </ul>
         </div>
       </el-popover>
-      <el-button v-if="!parentFile" text circle aria-label="新建对话" title="新建对话" @click="emit('newChat')"><icon-message-plus :size="16" /></el-button>
+      <actionButton v-if="!parentFile" class="menuAction" iconOnly compactTouch aria-label="新建对话" title="新建对话" @click="emit('newChat')"><icon-message-plus :size="16" aria-hidden="true" /></actionButton>
       <el-popover v-if="!parentFile" v-model:visible="historyVisible" trigger="click" placement="bottom-end" :width="280" :showArrow="false" @show="emit('history')">
         <template #reference>
           <el-button text circle :loading="loading" :icon="IconHistory" :aria-expanded="historyVisible" aria-label="历史对话" title="历史对话" />
@@ -66,18 +68,20 @@
               <span class="historyName">{{ item.name }}</span>
               <icon-check v-if="item.file === sessionFile" :size="15" />
             </button>
-            <el-button class="historyAction" text circle :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
-              <icon-pencil :size="14" />
-            </el-button>
-            <el-button v-if="history.length > 1" class="historyAction" text circle :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
-              <icon-trash :size="14" />
-            </el-button>
+            <actionButton class="historyAction" iconOnly compactTouch :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
+              <icon-pencil :size="14" aria-hidden="true" />
+            </actionButton>
+            <actionButton v-if="history.length > 1" class="historyAction" iconOnly compactTouch :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
+              <icon-trash :size="14" aria-hidden="true" />
+            </actionButton>
           </div>
         </div>
       </el-popover>
-      <el-button v-if="scope.kind === 'project'" text circle :loading="configLoading" :icon="IconAdjustmentsHorizontal" aria-label="媒体生成控制" title="媒体生成控制" @click="openMediaConfig" />
+      <actionButton v-if="scope.kind === 'project'" class="menuAction" iconOnly compactTouch :loading="configLoading" aria-label="媒体生成控制" title="媒体生成控制" @click="openMediaConfig">
+        <icon-adjustments-horizontal :size="16" aria-hidden="true" />
+      </actionButton>
       <slot name="actions" />
-      <el-button v-if="scope.kind === 'project'" text circle aria-label="关闭对话" title="关闭" @click="emit('close')"><icon-x :size="16" /></el-button>
+      <actionButton v-if="scope.kind === 'project'" class="menuAction" iconOnly compactTouch aria-label="关闭对话" title="关闭" @click="emit('close')"><icon-x :size="16" aria-hidden="true" /></actionButton>
     </div>
   </header>
   <pluginConfigDialog v-if="mediaTool" v-model="configVisible" :plugin="mediaTool" :canManage="canManageTools" />
@@ -89,6 +93,7 @@ import { nextTick, ref, shallowRef, watch } from "vue";
 import { ElMessage, ElMessageBox, type InputInstance } from "element-plus";
 import type { AgentHistory } from "./types";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
+import actionButton from "@/components/ui/actionButton.vue";
 import pluginConfigDialog from "@/components/settings/panels/pluginMarket/pluginConfigDialog.vue";
 import type { Plugin } from "@/components/settings/panels/pluginMarket/types";
 import { useAgentScope } from "./scope";
@@ -196,20 +201,9 @@ async function renameHistory(item: AgentHistory) {
   padding: 0 12px;
   box-sizing: border-box;
 
-  .backButton {
-    flex-shrink: 0;
+  .backButton.actionButton {
     width: 28px;
     height: 28px;
-    margin: 0;
-    padding: 0;
-    border-radius: var(--uiRadiusFull);
-    color: var(--uiTextSecondary);
-    :deep(.el-icon) { font-size: 16px; }
-
-    &:hover:not(:disabled) {
-      background: var(--uiFillDefault);
-      color: var(--uiTextPrimary);
-    }
   }
 
   .conversationName {
@@ -255,6 +249,11 @@ async function renameHistory(item: AgentHistory) {
         line-height: 15px;
         font-variant-numeric: tabular-nums;
       }
+    }
+
+    .menuAction {
+      width: 28px;
+      height: 28px;
     }
 
     :deep(.el-button) {

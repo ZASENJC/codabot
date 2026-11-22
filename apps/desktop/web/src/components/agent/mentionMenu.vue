@@ -4,19 +4,19 @@
     <teleport to="body">
       <div v-if="visible" ref="popupElement" class="mentionMenu mentionOverlay" :style="popupStyle" @keydown.capture="handleKeydown">
         <el-card class="mentionPopup" shadow="always" :bodyStyle="{ padding: '0' }" :style="{ maxHeight: `${popupHeight}px` }">
-          <div class="mentionHeader"><strong>提及输出与素材</strong><el-button text circle size="small" aria-label="关闭提及" @click="closeMenu"><icon-x :size="14" /></el-button></div>
+          <div class="mentionHeader"><strong>提及输出与素材</strong><actionButton iconOnly compactTouch aria-label="关闭提及" @click="closeMenu"><icon-x :size="14" aria-hidden="true" /></actionButton></div>
           <div class="mentionScopes" aria-label="提及来源">
             <button v-for="item in scopes" :key="item.id" type="button" :class="{ selected: scope === item.id }" :aria-pressed="scope === item.id" @click="changeScope(item.id)">{{ item.name }}</button>
           </div>
           <div v-if="selectedNode || selectedCanvas || assetPath" class="mentionBreadcrumb">
-            <el-button text circle size="small" aria-label="返回上一级" @click="goBack"><icon-chevron-left :size="15" /></el-button>
+            <actionButton iconOnly compactTouch aria-label="返回上一级" @click="goBack"><icon-chevron-left :size="15" aria-hidden="true" /></actionButton>
             <span :title="breadcrumb">{{ breadcrumb }}</span>
           </div>
           <div class="mentionSearch"><el-input v-model="search" clearable :placeholder="searchPlaceholder" aria-label="搜索提及内容"><template #prefix><icon-search :size="15" /></template></el-input></div>
           <el-scrollbar ref="listScrollbar" class="mentionScroll" :maxHeight="`${Math.max(90, popupHeight - (selectedNode || selectedCanvas || assetPath ? 218 : 188))}px`">
             <div :id="listId" class="mentionList" role="listbox" aria-label="可提及内容" :aria-busy="loading || selecting" :aria-multiselectable="!!selectedNode">
               <div v-if="loading && !rows.length" class="mentionStatus" role="status">正在加载…</div>
-              <div v-else-if="loadError" class="mentionStatus" role="alert"><span>{{ loadError }}</span><el-button text type="primary" size="small" @click="loadList()">重试</el-button></div>
+              <div v-else-if="loadError" class="mentionStatus" role="alert"><span>{{ loadError }}</span><actionButton class="mentionRetry" compactTouch @click="loadList()">重试</actionButton></div>
               <div v-else-if="!rows.length" class="mentionStatus" role="status">{{ emptyText }}</div>
               <div class="mentionRows" :style="{ height: `${listVirtualizer.getTotalSize()}px` }">
                 <button v-for="{ row, index, start } in visibleRows" :id="`${listId}-${index}`" :key="`${row.kind}-${row.id}`" class="mentionItem" :style="{ transform: `translateY(${start}px)` }" :class="{ active: index === activeIndex, unavailable: !row.available, checked: row.kind === 'output' && selectedOutputs.includes(row.id) }" type="button" role="option" :aria-selected="row.kind === 'output' ? selectedOutputs.includes(row.id) : index === activeIndex" :aria-disabled="!row.available || selecting" :aria-posinset="index + 1" :aria-setsize="rows.length" :title="row.name" @mouseenter="activeIndex = index" @mousedown.prevent @click="chooseRow(row)">
@@ -27,10 +27,10 @@
                   <icon-chevron-right v-else-if="['canvas', 'directory'].includes(row.kind) || row.kind === 'node' && row.outputCount > 1" :size="14" class="mentionArrow" />
                 </button>
               </div>
-              <el-button v-if="hasMore && !loadError" class="mentionMore" text :loading="loading" :disabled="selecting" @click="loadMore">加载更多</el-button>
+              <actionButton v-if="hasMore && !loadError" class="mentionMore" size="medium" compactTouch :loading="loading" :disabled="selecting" @click="loadMore">加载更多</actionButton>
             </div>
           </el-scrollbar>
-          <div class="mentionFooter"><span>{{ selectedNode ? `已选 ${selectedOutputs.length} 项` : '↑ ↓ 选择 · Enter 确认 · Esc 关闭' }}</span><el-button v-if="selectedNode" type="primary" size="small" :loading="selecting" :disabled="!selectedOutputs.length" @click="confirmOutputs">插入引用</el-button><span v-else-if="selecting">正在插入…</span></div>
+          <div class="mentionFooter"><span>{{ selectedNode ? `已选 ${selectedOutputs.length} 项` : '↑ ↓ 选择 · Enter 确认 · Esc 关闭' }}</span><actionButton v-if="selectedNode" primary compactTouch :loading="selecting" :disabled="!selectedOutputs.length" @click="confirmOutputs">插入引用</actionButton><span v-else-if="selecting">正在插入…</span></div>
           <div v-if="selectionError" class="mentionError" role="alert">{{ selectionError }}</div>
         </el-card>
       </div>
@@ -48,6 +48,7 @@ import { IconAt, IconBox, IconCheck, IconChevronLeft, IconChevronRight, IconFile
 import type { AgentMention } from "@coda/contracts/agent/types";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import { useMentionSources, type MentionAsset, type MentionNode, type MentionOutput } from "./mentionSources";
+import actionButton from "@/components/ui/actionButton.vue";
 import mentionThumbnail from "./mentionThumbnail.vue";
 
 const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string }>();
@@ -431,7 +432,19 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
     .mentionList {
       padding: 0 5px 5px;
 
-      .mentionStatus { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; padding: 22px 10px; color: var(--el-text-color-secondary); font-size: 12px; overflow-wrap: anywhere; }
+      .mentionStatus {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 22px 10px;
+        color: var(--el-text-color-secondary);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+
+        .mentionRetry { color: var(--uiBrandText); }
+      }
       .mentionRows {
         position: relative;
 

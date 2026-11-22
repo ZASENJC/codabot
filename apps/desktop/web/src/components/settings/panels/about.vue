@@ -27,16 +27,16 @@
           <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
         </el-select>
         <el-badge isDot :hidden="!hasDesktopUpdate">
-          <el-button type="primary" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
+          <actionButton primary size="medium" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
             {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
-          </el-button>
+          </actionButton>
         </el-badge>
       </div>
       <div v-if="snapshot?.installFailure" class="installFailureNotice" role="alert">
         <strong>上次更新未成功</strong>
         <p>{{ snapshot.installFailure.message }}</p>
         <p>请从 GitHub 最新发布页下载完整安装包重新安装。</p>
-        <el-button v-if="snapshot.installFailure.downloadUrl" tag="a" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <actionButton v-if="snapshot.installFailure.downloadUrl" variant="secondary" size="medium" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
       </div>
     </div>
 
@@ -74,6 +74,7 @@ import {
   IconQrcode,
 } from "@tabler/icons-vue";
 import { saveSettings } from "@/stores/settings";
+import actionButton from "@/components/ui/actionButton.vue";
 import {
   desktopUpdateSource as updateSource,
   desktopUpdateCustomUrl as customUpdateUrl,
