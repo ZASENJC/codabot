@@ -90,7 +90,7 @@
             @click="installBuiltinPlugin(plugin)">
             安装
           </actionButton>
-          <el-switch
+          <toggleSwitch
             v-else
             :modelValue="plugin.enabled !== false"
             :loading="pendingPlugins.has(plugin.key)"
@@ -285,6 +285,7 @@ import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import pluginConfigForm from "./pluginConfigForm.vue";
 import skillEditorDialog from "./skillEditorDialog.vue";
 import agentEditorDialog from "./agentEditorDialog.vue";

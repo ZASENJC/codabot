@@ -54,7 +54,7 @@
         <div class="settingRowTitle">启用本地记忆</div>
       </div>
       <div class="settingRowControl">
-        <el-switch
+        <toggleSwitch
           :modelValue="memoryEnabled"
           :loading="savingMemorySetting"
           aria-label="启用本地记忆"
@@ -186,6 +186,7 @@ import { displayModelId } from "@coda/contracts/customModel";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
 // entries：读取记忆时另带的记忆库条目数（Coda 用 memory 工具记下、可检索的部分，含已失效的历史）。

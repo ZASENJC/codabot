@@ -28,7 +28,7 @@
           <template v-if="canManage">
             <label class="codaSwitch">
               <span>Coda 可用</span>
-              <el-switch
+              <toggleSwitch
                 size="small"
                 :modelValue="server.codaEnabled !== false"
                 :loading="pendingServers.has(server.id)"
@@ -36,7 +36,7 @@
                 :aria-label="`允许 Coda 使用 ${server.name}`"
                 @change="setCodaEnabled(server, $event === true)" />
             </label>
-            <el-switch
+            <toggleSwitch
               :modelValue="server.enabled"
               :loading="pendingServers.has(server.id)"
               :disabled="loading || pendingServers.has(server.id) || (server.transport === 'stdio' && !localSupported)"
@@ -154,11 +154,11 @@
           <div class="enabledRow">
             <div class="enabledSwitches">
               <label class="enabledControl">
-                <el-switch v-model="form.enabled" aria-label="启用 MCP 服务" />
+                <toggleSwitch v-model="form.enabled" :disabled="saving || testing" aria-label="启用 MCP 服务" />
                 <span>启用此 MCP</span>
               </label>
               <label class="enabledControl">
-                <el-switch v-model="form.codaEnabled" :disabled="!form.enabled" aria-label="允许 Coda 对话使用此 MCP" />
+                <toggleSwitch v-model="form.codaEnabled" :disabled="saving || testing || !form.enabled" aria-label="允许 Coda 对话使用此 MCP" />
                 <span>允许 Coda 使用</span>
               </label>
             </div>
@@ -228,6 +228,7 @@ import {
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import mcpImportForm from "./mcpImportForm.vue";
 
 type McpServerConfig = {

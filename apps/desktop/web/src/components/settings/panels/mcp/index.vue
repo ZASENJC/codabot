@@ -6,7 +6,7 @@
         <div class="settingRowDesc">工作台与节点操作需要 Coda Bot 界面保持打开。</div>
       </div>
       <div class="settingRowControl">
-        <el-switch :modelValue="mcpSettings.enabled" :loading="saving" aria-label="开启 MCP" @change="value => setEnabled(value === true)" />
+        <toggleSwitch :modelValue="mcpSettings.enabled" :loading="saving" aria-label="开启 MCP" @change="value => setEnabled(value)" />
       </div>
     </div>
 
@@ -124,6 +124,7 @@ import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
 type McpConnection = {
