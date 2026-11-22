@@ -18,6 +18,7 @@ import {
 } from "./api.js";
 import { createChatView } from "./chatView.js";
 import { formatRelativeTime } from "./format.js";
+import { createMediaView } from "./mediaView.js";
 
 const loginPollIntervalMs = 1200;
 const botsPollIntervalMs = 5000;
@@ -30,12 +31,14 @@ const els = {
   connectionPill: document.getElementById("connectionPill"),
   connectionPillText: document.getElementById("connectionPillText"),
   navListBtn: document.getElementById("navListBtn"),
+  navMediaBtn: document.getElementById("navMediaBtn"),
   navConnectBtn: document.getElementById("navConnectBtn"),
   navSettingsBtn: document.getElementById("navSettingsBtn"),
 
   connectView: document.getElementById("connectView"),
   listView: document.getElementById("listView"),
   chatView: document.getElementById("chatView"),
+  mediaView: document.getElementById("mediaView"),
   settingsView: document.getElementById("settingsView"),
 
   accountTenantBadge: document.getElementById("accountTenantBadge"),
@@ -271,6 +274,37 @@ const chatController = createChatView({
   },
 });
 
+const mediaController = createMediaView({
+  root: els.mediaView,
+  onNeedReconnect: (reason, message) => {
+    if (reason === "auth") {
+      handleAuthFailure();
+    } else if (reason === "offline-detected") {
+      markRelayOffline(message);
+    } else {
+      setActiveView("connect");
+      if (state.account.signedIn) loadDevices();
+    }
+  },
+  onActivity: () => {
+    if (!state.relayOnline && isDeviceConnected()) {
+      markRelayOnline();
+    }
+  },
+  onShowToast: showToast,
+});
+
+function getMediaContext() {
+  return {
+    signedIn: state.account.signedIn,
+    connected: isDeviceConnected(),
+    online: isDeviceConnected() && state.relayOnline,
+    deviceId: state.connection.deviceId,
+    directory: state.botDirectory,
+    offlineMessage: state.offlineMessage,
+  };
+}
+
 function updateConnectionUi() {
   const connected = isDeviceConnected();
   const deviceLabel = state.connection.name || state.connection.deviceId || "电脑";
@@ -323,6 +357,7 @@ function updateConnectionUi() {
 function updateNavUi() {
   const tabs = [
     { key: "list", btn: els.navListBtn },
+    { key: "media", btn: els.navMediaBtn },
     { key: "connect", btn: els.navConnectBtn },
     { key: "settings", btn: els.navSettingsBtn },
   ];
@@ -338,10 +373,14 @@ function setActiveView(view) {
   if (state.activeView === "chat" && view !== "chat") {
     chatController.close();
   }
+  if (state.activeView === "media" && view !== "media") {
+    mediaController.close();
+  }
   state.activeView = view;
   els.connectView.hidden = view !== "connect";
   els.listView.hidden = view !== "list";
   els.chatView.hidden = view !== "chat";
+  els.mediaView.hidden = view !== "media";
   els.settingsView.hidden = view !== "settings";
   els.appShell.classList.toggle("inChatView", view === "chat");
 
@@ -358,6 +397,7 @@ function markRelayOffline(message) {
   if (state.activeView === "chat") {
     chatController.setConnectionState({ online: false, message: state.offlineMessage });
   }
+  mediaController.setContext(getMediaContext());
 }
 
 function markRelayOnline() {
@@ -368,6 +408,7 @@ function markRelayOnline() {
   if (wasOffline && state.activeView === "chat") {
     chatController.setConnectionState({ online: true, message: "" });
   }
+  mediaController.setContext(getMediaContext());
   syncBotsPolling();
 }
 
@@ -379,6 +420,7 @@ function clearWorkspaceMemory() {
   state.settings = {};
   state.relayOnline = false;
   state.offlineMessage = "";
+  mediaController.reset();
   renderBotList();
   renderModelSelectOptions();
   renderSettingsForm();
@@ -479,6 +521,7 @@ function applyConnection(data) {
     state.relayOnline = false;
   }
   updateConnectionUi();
+  mediaController.setContext(getMediaContext());
 }
 
 function renderDeviceList() {
@@ -749,12 +792,31 @@ async function loadWorkspaceData() {
       gatewayUnavailable: state.gatewayUnavailable,
       defaultModelId: extractDefaultModelId(state.settings),
     });
+    mediaController.setContext(getMediaContext());
   } catch (err) {
     handleRelayError(err, "加载电脑数据失败");
   } finally {
     state.workspaceLoading = false;
     syncBotsPolling();
   }
+}
+
+async function openMediaView() {
+  if (state.account.signedIn && isDeviceConnected() && !state.botDirectory) {
+    try {
+      const botStateRes = await getBotState();
+      state.botDirectory = botStateRes && typeof botStateRes.directory === "string"
+        ? botStateRes.directory
+        : "";
+      if (state.botDirectory) {
+        markRelayOnline();
+      }
+    } catch (err) {
+      handleRelayError(err, "读取工作区失败");
+    }
+  }
+  setActiveView("media");
+  await mediaController.open(getMediaContext());
 }
 
 async function openBotChat(bot) {
@@ -880,6 +942,7 @@ async function handleLogout() {
 async function handleConnectDevice(deviceId, triggerBtn) {
   if (!deviceId) return;
   chatController.close();
+  mediaController.reset();
   setButtonBusy(triggerBtn, true);
   setAccountNotice("正在连接电脑…", false);
   try {
@@ -904,6 +967,7 @@ async function handleConnectDevice(deviceId, triggerBtn) {
 
 async function handleDisconnectDevice() {
   chatController.close();
+  mediaController.reset();
   stopBotsPolling();
   setButtonBusy(els.disconnectBtn, true);
   try {
@@ -1119,11 +1183,14 @@ async function refreshAccountAndConnection(options = {}) {
 function handleForegroundResume() {
   if (document.visibilityState !== "visible") {
     stopBotsPolling();
+    mediaController.handleForegroundResume();
     return;
   }
   if (!state.account.signedIn || !isDeviceConnected()) return;
   if (state.activeView === "chat") {
     chatController.handleForegroundResume();
+  } else if (state.activeView === "media") {
+    mediaController.handleForegroundResume();
   } else if (state.activeView === "list") {
     refreshBots({ silent: true });
   }
@@ -1141,6 +1208,10 @@ function bindEvents() {
     if (state.account.signedIn && isDeviceConnected()) {
       refreshBots({ silent: true });
     }
+  });
+
+  els.navMediaBtn.addEventListener("click", () => {
+    openMediaView();
   });
 
   els.navConnectBtn.addEventListener("click", () => {
@@ -1190,6 +1261,10 @@ function bindEvents() {
 
   document.addEventListener("visibilitychange", handleForegroundResume);
   window.addEventListener("online", handleForegroundResume);
+  window.addEventListener("beforeunload", () => {
+    chatController.close();
+    mediaController.reset();
+  });
 }
 
 bindEvents();

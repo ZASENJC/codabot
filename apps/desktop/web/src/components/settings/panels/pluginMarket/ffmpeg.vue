@@ -10,7 +10,10 @@
         <span class="statusBadge" :data-tone="statusError ? 'danger' : busy || loading ? 'info' : ready ? 'success' : 'warning'">
           {{ statusError ? '检测失败' : busy ? phaseLabels[download.phase] : loading ? '检测中' : ready ? '已就绪' : '待配置' }}
         </span>
-        <el-button :icon="IconRefresh" :loading="loading" :disabled="saving || submitting" @click="refreshStatus">重新检测</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="loading" :disabled="saving || submitting" @click="refreshStatus">
+          <icon-refresh v-if="!loading" :size="16" aria-hidden="true" />
+          <span>重新检测</span>
+        </actionButton>
       </div>
     </div>
 
@@ -44,10 +47,11 @@
             </el-option>
           </el-option-group>
         </el-select>
-        <el-button :icon="IconDownload" :loading="submitting || busy" :disabled="!canDownload" @click="submitDownload('download')">
-          {{ busy ? phaseLabels[download.phase] : download.phase === 'error' ? '重试安装' : downloaded || download.phase === 'completed' ? '重新安装' : '下载并安装' }}
-        </el-button>
-        <el-button v-if="busy && download.phase !== 'installing'" :disabled="submitting" @click="submitDownload('cancel')">取消</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="submitting || busy" :disabled="!canDownload" @click="submitDownload('download')">
+          <icon-download v-if="!(submitting || busy)" :size="16" aria-hidden="true" />
+          <span>{{ busy ? phaseLabels[download.phase] : download.phase === 'error' ? '重试安装' : downloaded || download.phase === 'completed' ? '重新安装' : '下载并安装' }}</span>
+        </actionButton>
+        <actionButton v-if="busy && download.phase !== 'installing'" variant="secondary" size="medium" compactTouch :disabled="submitting" @click="submitDownload('cancel')">取消</actionButton>
       </div>
     </div>
 
@@ -109,6 +113,7 @@ import axios from "axios";
 import { ElMessage } from "element-plus";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
 import { IconDownload, IconExternalLink, IconRefresh } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { saveSettings, settings } from "@/stores/settings";
 
 type FfmpegConfig = { mode: "auto" | "download" | "system"; source: string };
@@ -343,10 +348,6 @@ onBeforeUnmount(stopReading);
     .sourceSelect {
       flex: 1 1 180px;
       min-width: 0;
-    }
-
-    .el-button {
-      margin-left: 0;
     }
   }
 
