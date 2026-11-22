@@ -1,4 +1,7 @@
-use crate::child::Backend;
+use crate::{
+    child::Backend,
+    navigation::{NavigationPolicy, loopback_url},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{
@@ -17,18 +20,26 @@ use tauri_plugin_opener::OpenerExt;
 #[path = "winChrome.rs"]
 mod chrome;
 
-#[derive(Default)]
 pub struct Navigation {
-    port: Mutex<u16>,
+    pub policy: NavigationPolicy,
     remote: AtomicBool,
     queue: Mutex<Vec<String>>,
 }
+impl Default for Navigation {
+    fn default() -> Self {
+        Self {
+            policy: NavigationPolicy::new(false),
+            remote: AtomicBool::new(false),
+            queue: Mutex::new(Vec::new()),
+        }
+    }
+}
 impl Navigation {
     pub fn clear_port(&self) {
-        *self.port.lock().unwrap() = 0;
+        self.policy.revoke();
     }
     pub fn port(&self) -> u16 {
-        *self.port.lock().unwrap()
+        self.policy.port()
     }
     pub fn remote(&self) -> bool {
         self.remote.load(Ordering::Acquire)
@@ -78,7 +89,7 @@ pub fn protocol(app: &AppHandle, url: String) {
     }
     let state = app.state::<Navigation>();
     let mut queue = state.queue.lock().unwrap();
-    if *state.port.lock().unwrap() != 0 {
+    if state.port() != 0 {
         let _ = app
             .state::<Backend>()
             .send(json!({"type":"protocol","url":url}));
@@ -115,14 +126,15 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             open,
             quit,
         } if port != 0 => {
-            let address = format!(
-                "http://127.0.0.1:{port}/?desktop=1{}",
-                if remote { "&remote=1" } else { "" }
-            );
+            let path = if remote {
+                "/?desktop=1&remote=1"
+            } else {
+                "/?desktop=1"
+            };
+            let url = loopback_url(port, path)?;
             state.remote.store(remote, Ordering::Release);
-            *state.port.lock().unwrap() = port;
+            state.policy.approve_loopback(port)?;
             println!("桌面服务：http://127.0.0.1:{port}");
-            let url = tauri::Url::parse(&address).map_err(std::io::Error::other)?;
             if let Some(main) = app.get_webview_window("main") {
                 main.navigate(url)?;
             } else {
@@ -133,19 +145,15 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                     .title("Coda Bot")
                     .on_page_load(|window, payload| {
                         if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                            window.state::<Navigation>().policy.mark_loading();
                             let _ = window.state::<Backend>().send(json!({"type":"loading"}));
                         }
                     })
                     .on_navigation(move |url| {
-                        url.scheme() == "http"
-                            && url.username().is_empty()
-                            && url.password().is_none()
-                            && url.host_str() == Some("127.0.0.1")
-                            && url.port()
-                                == Some(*handle.state::<Navigation>().port.lock().unwrap())
+                        handle.state::<Navigation>().policy.allows_navigation(url)
                     })
                     .on_new_window(move |url, _| {
-                        if matches!(url.scheme(), "http" | "https" | "mailto") {
+                        if NavigationPolicy::is_external_openable(&url) {
                             let _ = opener.opener().open_url(url.as_str(), None::<&str>);
                         }
                         NewWindowResponse::Deny
@@ -211,12 +219,16 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             }
         }
         Event::Ready { failed } => {
+            let generation = state.policy.generation();
             let updater = app.state::<crate::update::Updater>();
-            if (updater.has_transaction() || updater.is_recovering())
-                && let Ok(ok) = crate::page::startup(app, failed)
-            {
-                updater.recovered(app, ok);
-                updater.confirm(ok);
+            if updater.has_transaction() || updater.is_recovering() {
+                if let Ok(ok) = crate::page::startup(app, failed) {
+                    state.policy.mark_ready(generation, ok);
+                    updater.recovered(app, ok);
+                    updater.confirm(ok);
+                }
+            } else {
+                state.policy.mark_ready(generation, !failed);
             }
             if failed {
                 eprintln!("桌面頁面回報啟動失敗");
