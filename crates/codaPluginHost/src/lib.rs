@@ -16,9 +16,10 @@ use coda_host::Invocation;
 use serde_json::{Map, Value};
 use std::{
     collections::HashMap,
+    pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -246,59 +247,159 @@ impl PluginHost {
             );
         }
 
-        let generation = self.inner.nextGeneration.fetch_add(1, Ordering::Relaxed);
-        let workerRes = spawnWorker(
-            session.clone(),
-            generation,
-            source,
-            Arc::clone(&self.inner.executionSlots),
-            loadingCancel.clone(),
-        )
-        .await;
+        const loadPending: u8 = 0;
+        const loadCommitted: u8 = 1;
+        const loadDropped: u8 = 2;
 
-        match workerRes {
-            Ok(worker) => {
-                let worker = Arc::new(worker);
-                let cancelled = {
-                    let mut slots = self.inner.slots.lock().await;
-                    if loadingCancel.isCancelled() {
-                        true
-                    } else {
-                        let handle = PluginHandle {
-                            session,
-                            worker: Arc::clone(&worker),
-                        };
-                        slots.insert(instanceId.clone(), SlotState::Ready(handle.clone()));
-                        loadingDone.notify_waiters();
-                        return Ok(handle);
+        let generation = self.inner.nextGeneration.fetch_add(1, Ordering::Relaxed);
+        let inner = Arc::clone(&self.inner);
+        let taskCancel = loadingCancel.clone();
+        let taskDone = Arc::clone(&loadingDone);
+        let loadState = Arc::new(AtomicU8::new(loadPending));
+        let taskState = Arc::clone(&loadState);
+        let taskInstanceId = instanceId.clone();
+        let task = tokio::spawn(async move {
+            let workerRes = spawnWorker(
+                session.clone(),
+                generation,
+                source,
+                Arc::clone(&inner.executionSlots),
+                taskCancel.clone(),
+            )
+            .await;
+
+            match workerRes {
+                Ok(worker) => {
+                    let worker = Arc::new(worker);
+                    let cancelled = {
+                        let mut slots = inner.slots.lock().await;
+                        if taskCancel.isCancelled()
+                            || taskState
+                                .compare_exchange(
+                                    loadPending,
+                                    loadCommitted,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                )
+                                .is_err()
+                        {
+                            true
+                        } else {
+                            let handle = PluginHandle {
+                                session,
+                                worker: Arc::clone(&worker),
+                            };
+                            slots.insert(taskInstanceId.clone(), SlotState::Ready(handle.clone()));
+                            taskDone.notify_waiters();
+                            return Ok(handle);
+                        }
+                    };
+                    if cancelled {
+                        worker.shutdown.cancel();
+                        let workerForJoin = Arc::clone(&worker);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            workerForJoin.joinBlocking();
+                        })
+                        .await;
+                        let mut slots = inner.slots.lock().await;
+                        slots.remove(&taskInstanceId);
+                        taskDone.notify_waiters();
                     }
-                };
-                if cancelled {
-                    worker.shutdown.cancel();
-                    let workerForJoin = Arc::clone(&worker);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        workerForJoin.joinBlocking();
-                    })
-                    .await;
-                    let mut slots = self.inner.slots.lock().await;
-                    slots.remove(&instanceId);
-                    loadingDone.notify_waiters();
+                    Err(PluginError::cancelled())
                 }
-                Err(PluginError::cancelled())
+                Err(err) => {
+                    let mut slots = inner.slots.lock().await;
+                    slots.remove(&taskInstanceId);
+                    taskDone.notify_waiters();
+                    Err(err)
+                }
             }
-            Err(err) => {
-                let mut slots = self.inner.slots.lock().await;
-                slots.remove(&instanceId);
-                loadingDone.notify_waiters();
-                Err(err)
+        });
+
+        struct CancelOnDrop {
+            active: bool,
+            cancel: Cancellation,
+            state: Arc<AtomicU8>,
+            inner: Arc<HostInner>,
+            instanceId: String,
+            generation: u64,
+        }
+
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                if !self.active {
+                    return;
+                }
+                if self
+                    .state
+                    .compare_exchange(
+                        loadPending,
+                        loadDropped,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    self.cancel.cancel();
+                } else if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let inner = Arc::clone(&self.inner);
+                    let id = self.instanceId.clone();
+                    let expectedGen = self.generation;
+                    rt.spawn(async move {
+                        let target = {
+                            let mut slots = inner.slots.lock().await;
+                            match slots.get(&id) {
+                                Some(SlotState::Ready(handle))
+                                    if handle.worker.generation == expectedGen =>
+                                {
+                                    let worker = Arc::clone(&handle.worker);
+                                    let done = Arc::new(Notify::new());
+                                    slots.insert(
+                                        id.clone(),
+                                        SlotState::Unloading {
+                                            done: Arc::clone(&done),
+                                        },
+                                    );
+                                    Some((worker, done))
+                                }
+                                _ => None,
+                            }
+                        };
+                        if let Some((worker, done)) = target {
+                            worker.shutdown.cancel();
+                            let workerForJoin = Arc::clone(&worker);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                workerForJoin.joinBlocking();
+                            })
+                            .await;
+                            let mut slots = inner.slots.lock().await;
+                            slots.remove(&id);
+                            done.notify_waiters();
+                        }
+                    });
+                }
             }
         }
+
+        let mut cancelGuard = CancelOnDrop {
+            active: true,
+            cancel: loadingCancel,
+            state: loadState,
+            inner: Arc::clone(&self.inner),
+            instanceId,
+            generation,
+        };
+        let result = task
+            .await
+            .unwrap_or_else(|_| Err(PluginError::internal("Plugin load task aborted")));
+        cancelGuard.active = false;
+        result
     }
 
     pub async fn unload(&self, instanceId: &str) -> bool {
         enum Action {
             Unload(Arc<WorkerHandle>, Arc<Notify>),
-            Wait(tokio::sync::futures::OwnedNotified),
+            Wait(Pin<Box<tokio::sync::futures::OwnedNotified>>),
             Missing,
         }
 
@@ -317,12 +418,15 @@ impl PluginHost {
                     Action::Unload(worker, done)
                 }
                 Some(SlotState::Loading { cancel, done }) => {
-                    let notified = Arc::clone(done).notified_owned();
+                    let mut notified = Box::pin(Arc::clone(done).notified_owned());
+                    notified.as_mut().enable();
                     cancel.cancel();
                     Action::Wait(notified)
                 }
                 Some(SlotState::Unloading { done }) => {
-                    Action::Wait(Arc::clone(done).notified_owned())
+                    let mut notified = Box::pin(Arc::clone(done).notified_owned());
+                    notified.as_mut().enable();
+                    Action::Wait(notified)
                 }
                 None => Action::Missing,
             }
@@ -335,16 +439,21 @@ impl PluginHost {
                 true
             }
             Action::Unload(worker, done) => {
-                worker.shutdown.cancel();
-                let workerForJoin = Arc::clone(&worker);
-                let _ = tokio::task::spawn_blocking(move || {
-                    workerForJoin.joinBlocking();
-                })
-                .await;
+                let inner = Arc::clone(&self.inner);
+                let id = instanceId.to_owned();
+                let cleanup = tokio::spawn(async move {
+                    worker.shutdown.cancel();
+                    let workerForJoin = Arc::clone(&worker);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        workerForJoin.joinBlocking();
+                    })
+                    .await;
 
-                let mut slots = self.inner.slots.lock().await;
-                slots.remove(instanceId);
-                done.notify_waiters();
+                    let mut slots = inner.slots.lock().await;
+                    slots.remove(&id);
+                    done.notify_waiters();
+                });
+                let _ = cleanup.await;
                 true
             }
         }
