@@ -682,3 +682,8 @@ pub struct FetchResult {
     pub status: u16,
     pub body: Vec<u8>,
 }
+
+mod pluginStream;
+pub use pluginStream::{
+    PluginFetchResult, PluginHttpMethod, SocketAuthExchange, SocketAuthFrame, VaultStream,
+};
