@@ -25,9 +25,9 @@
       </template>
     </div>
     <template #footer>
-      <el-button @click="mobileUpdateVisible = false">{{ available ? "稍后" : "关闭" }}</el-button>
-      <el-button v-if="available && update?.url" tag="a" type="primary" :href="update.url" target="_blank" rel="noopener noreferrer" @click="mobileUpdateVisible = false">下载新版</el-button>
-      <el-button v-else-if="mobileUpdateError" type="primary" :loading="mobileUpdateChecking" :aria-busy="mobileUpdateChecking" @click="retry">重新检查</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch @click="mobileUpdateVisible = false">{{ available ? "稍后" : "关闭" }}</actionButton>
+      <actionButton v-if="available && update?.url" variant="primary" size="medium" compactTouch :href="update.url" target="_blank" rel="noopener noreferrer" @click="mobileUpdateVisible = false">下载新版</actionButton>
+      <actionButton v-else-if="mobileUpdateError" variant="primary" size="medium" compactTouch :loading="mobileUpdateChecking" @click="retry">重新检查</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -35,6 +35,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from "vue";
 import { IconAlertCircle, IconArrowRight, IconCircleCheck, IconDownload } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { checkMobileUpdate, mobileUpdate, mobileUpdateChecking, mobileUpdateError, mobileUpdateVisible } from "@/lib/mobileUpdate";
 
@@ -56,8 +57,6 @@ function retry() {
 
 <style lang="scss">
 .el-dialog.mobileUpdateDialog {
-  a.el-button { text-decoration: none; }
-
   .versionComparison {
     display: flex;
     align-items: center;
