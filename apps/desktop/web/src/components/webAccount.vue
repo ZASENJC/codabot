@@ -15,35 +15,39 @@
       <dd>{{ modelsText }}</dd>
     </dl>
     <div v-if="entitlement?.manageUrl || entitlement?.rechargeUrl" class="entitlementLinks">
-      <el-button
+      <actionButton
         v-if="entitlement?.manageUrl"
-        tag="a"
+        variant="secondary"
+        size="medium"
+        compactTouch
         :href="entitlement.manageUrl"
         target="_blank"
         rel="noopener noreferrer">
         <span>{{ tenant === "coda" ? "账户中心" : "站点控制台" }}</span>
         <icon-external-link :size="14" aria-hidden="true" />
-      </el-button>
-      <el-button
+      </actionButton>
+      <actionButton
         v-if="entitlement?.rechargeUrl"
-        tag="a"
+        variant="secondary"
+        size="medium"
+        compactTouch
         :href="entitlement.rechargeUrl"
         target="_blank"
         rel="noopener noreferrer">
         <span>充值</span>
         <icon-external-link :size="14" aria-hidden="true" />
-      </el-button>
+      </actionButton>
     </div>
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
     <div class="accountActions">
-      <el-button :loading="switching" :disabled="sessionBusy || signingOut" @click="switchAccount">
+      <actionButton variant="secondary" size="medium" compactTouch :loading="switching" :disabled="sessionBusy || signingOut" @click="switchAccount">
         <icon-arrows-exchange v-if="!switching" :size="16" aria-hidden="true" />
         <span>{{ switching ? "正在跳转…" : "切换账号" }}</span>
-      </el-button>
-      <el-button type="danger" :loading="signingOut" :disabled="sessionBusy || switching" @click="signOut">
+      </actionButton>
+      <actionButton variant="danger" size="medium" compactTouch :loading="signingOut" :disabled="sessionBusy || switching" @click="signOut">
         <icon-logout v-if="!signingOut" :size="16" aria-hidden="true" />
         <span>{{ signingOut ? "正在退出…" : "退出登录" }}</span>
-      </el-button>
+      </actionButton>
     </div>
   </section>
 </template>
@@ -52,6 +56,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { IconArrowsExchange, IconExternalLink, IconLogout } from "@tabler/icons-vue";
 import { tenantLabels, type SiteEntitlement } from "@coda/identity/types";
+import actionButton from "@/components/ui/actionButton.vue";
 import { readEntitlement } from "@/lib/cloudClient";
 import { isRecovering, isRemoteTransitioning, logout, message, onSessionNotice, sessionUser, startLogin } from "@/lib/webSession";
 
@@ -148,10 +153,8 @@ async function signOut() {
     flex-wrap: wrap;
     gap: var(--uiSpace8);
 
-    > .el-button {
+    > .actionButton {
       flex: 1 1 auto;
-      margin: 0;
-      text-decoration: none;
     }
   }
 }
