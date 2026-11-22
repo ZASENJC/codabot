@@ -4,7 +4,7 @@
       <span class="heroFrame" data-rise><workMark class="heroMark" size="var(--heroSize)" /></span>
       <div v-if="relayOnly" class="nameForm relayOnlyForm">
         <p class="relayHint">当前浏览器不支持打开本地文件夹，请连接已登录的电脑使用接力</p>
-        <el-button type="primary" class="connectButton" @click="emit('connect')">连接电脑</el-button>
+        <actionButton variant="primary" size="medium" compactTouch class="connectButton" @click="emit('connect')">连接电脑</actionButton>
       </div>
       <form v-else class="nameForm" @submit.prevent="emit('create', name.trim())">
         <div class="nameField">
@@ -35,6 +35,7 @@ import { IconLoader2, IconPlus } from "@tabler/icons-vue";
 import { modeChosen } from "@/lib/appMode";
 import { isWeb } from "@/lib/host";
 import { localDirectorySupported } from "@/lib/localDirectory";
+import actionButton from "@/components/ui/actionButton.vue";
 import workMark from "@/components/bot/workMark.vue";
 
 // 还没有项目时的首页，与 Coda 新建页同一版式：正中是标记和名称框。工作区必选：加号和回车都先选工作区，选好即创建；名称留空时用工作区文件夹名称。
@@ -100,12 +101,13 @@ watch(modeChosen, async chosen => {
         line-height: var(--uiLineBody);
       }
 
-      .connectButton {
+      .connectButton.actionButton {
         min-width: 140px;
         height: 44px;
         padding: 0 var(--uiSpace24);
         border-radius: var(--uiRadiusFull);
         font-size: var(--uiFontBody);
+        line-height: var(--uiLineBody);
       }
     }
   }

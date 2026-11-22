@@ -112,8 +112,8 @@
       <span class="faceText">{{ sent ? "已送达" : "正在发送…" }}</span>
     </div>
     <template #footer>
-      <el-button :disabled="sending" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="sending" :aria-busy="sending" :disabled="!description.trim() || processingImages" @click="submit">提交反馈</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="sending" @click="visible = false">取消</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="sending" :disabled="!description.trim() || processingImages" @click="submit">提交反馈</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -122,6 +122,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
 import {
   buildFeedbackReport,

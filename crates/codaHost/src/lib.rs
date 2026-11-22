@@ -3,18 +3,38 @@
 pub mod control;
 mod fetch;
 pub mod request;
+pub mod service;
+pub mod session;
 pub mod socket;
 
-use coda_contracts::{HostCall, HostCapabilities, HostEvent, HostFailure, JsonValue};
+pub use service::{
+    BoxFuture, BunServiceBridge, ServiceBridge, ServiceContext, ServiceWireIn, ServiceWireOut,
+    isAllowedServiceAction, sanitizeFailure,
+};
+pub use session::{
+    EmitOutcome, InstanceEventEmitter, InstanceRegistry, InstanceSession, InstanceSubscription,
+};
+
+use coda_contracts::{
+    HostCall, HostCapabilities, HostEvent, HostFailure, HostServiceInputService, JsonValue,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
+
+struct ServiceAttachment {
+    context: ServiceContext,
+    bridge: Arc<dyn ServiceBridge>,
+}
 
 pub struct Invocation {
     origins: HashSet<String>,
     extra: Arc<OnceLock<String>>,
     log: bool,
     events: bool,
+    allowedServices: HashSet<HostServiceInputService>,
+    services: Option<ServiceAttachment>,
+    sessionEmitter: Option<InstanceEventEmitter>,
 }
 
 pub struct Output {
@@ -22,7 +42,7 @@ pub struct Output {
     pub event: Option<HostEvent>,
 }
 
-fn failure(status: i64, code: &'static str, message: &'static str) -> HostFailure {
+pub(crate) fn failure(status: i64, code: &'static str, message: &'static str) -> HostFailure {
     HostFailure {
         status,
         code: code.try_into().expect("static host code"),
@@ -30,7 +50,7 @@ fn failure(status: i64, code: &'static str, message: &'static str) -> HostFailur
     }
 }
 
-fn forbidden() -> HostFailure {
+pub(crate) fn forbidden() -> HostFailure {
     failure(
         403,
         "FORBIDDEN",
@@ -55,7 +75,33 @@ impl Invocation {
             extra: Arc::default(),
             log: declared.log == Some(true) && granted.log == Some(true),
             events: declared.events == Some(true) && granted.events == Some(true),
+            allowedServices: HashSet::new(),
+            services: None,
+            sessionEmitter: None,
         }
+    }
+
+    /// Creates an invocation with trusted `service` dispatch enabled for the intersection
+    /// of `declared.services` and `granted.services`.
+    pub fn withServices(
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: ServiceContext,
+        bridge: Arc<dyn ServiceBridge>,
+    ) -> Self {
+        let mut invocation = Self::new(declared, granted);
+        invocation.allowedServices =
+            service::intersectServices(&declared.services, &granted.services);
+        invocation.services = Some(ServiceAttachment { context, bridge });
+        invocation
+    }
+
+    /// Attaches a per-instance event emitter so `events.publish` delivers directly to
+    /// the owning `InstanceSession` (single delivery path: `Output.event` is omitted to
+    /// avoid duplicate forwarding when `InstanceSession::takeEventReceiver` feeds `EventHub`).
+    pub fn withSessionEmitter(mut self, emitter: InstanceEventEmitter) -> Self {
+        self.sessionEmitter = Some(emitter);
+        self
     }
 
     pub async fn call(&self, call: HostCall) -> Result<Output, HostFailure> {
@@ -77,11 +123,29 @@ impl Invocation {
                 if input.topic.encode_utf16().count() > 256 {
                     return Err(failure(400, "INVALID_INPUT", "Invalid event topic"));
                 }
-                event = Some(HostEvent::Event {
+                let published = HostEvent::Event {
                     topic: input.topic,
                     payload: input.payload,
-                });
+                };
+                if let Some(emitter) = &self.sessionEmitter {
+                    let _ = emitter.emit(published);
+                } else {
+                    event = Some(published);
+                }
                 Value::Null
+            }
+            HostCall::Service {
+                version: 1, input, ..
+            } => {
+                let Some(attachment) = &self.services else {
+                    return Err(forbidden());
+                };
+                service::validateServiceInput(&self.allowedServices, &attachment.context, &input)?;
+                attachment
+                    .bridge
+                    .call(&attachment.context, input)
+                    .await
+                    .map_err(service::sanitizeFailure)?
             }
             _ => return Err(forbidden()),
         };
