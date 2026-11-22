@@ -4,6 +4,7 @@ import { audioGenerationSchema, imageGenerationSchema, videoGenerationSchema } f
 import { musicDraftSchema, musicInputForModelSchema, type MusicInput } from "@coda/music";
 import { assetRequestSchema } from "@coda/tool-asset-operator/runtime";
 import { canvasSchemas, type CanvasOperationName } from "@coda/tool-canvas/runtime";
+import { fishPetMoodList, type FishPetState } from "@coda/tool-fish-pet/types";
 import { pluginBuilderRequestSchema } from "@coda/tool-plugin-builder/runtime";
 import type { ToolContext } from "@coda/tools-scaffold/runtime";
 
@@ -145,6 +146,52 @@ const mailboxDeliverySchema = z.strictObject({
 
 export type MailboxDeliveryInput = z.infer<typeof mailboxDeliverySchema>;
 
+const fishPetLogEntrySchema = z.strictObject({
+  timestamp: z.string().max(64),
+  event: z.string().max(64),
+  detail: z.string().max(400),
+  mood: z.enum(fishPetMoodList),
+});
+
+const loopbackOverlayUrlSchema = z.string().max(256).refine(value => {
+  if (!URL.canParse(value)) return false;
+  const parsed = new URL(value);
+  return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && !parsed.username && !parsed.password;
+}, "overlayUrl 仅允许 127.0.0.1 本地地址");
+
+const fishPetStateSchema = z.strictObject({
+  petName: z.string().trim().min(1).max(40),
+  mood: z.enum(fishPetMoodList),
+  satiety: z.number().finite().min(0).max(100),
+  happiness: z.number().finite().min(0).max(100),
+  energy: z.number().finite().min(0).max(100),
+  tokensFed: z.number().int().min(0).max(1_000_000_000_000),
+  level: z.number().int().min(1).max(999),
+  xp: z.number().int().min(0).max(1_000_000_000),
+  nextLevelXp: z.number().int().min(100).max(10_000_000),
+  streakDays: z.number().int().min(1).max(1_000_000),
+  lastFedAt: z.string().max(64),
+  lastInteractAt: z.string().max(64),
+  lastUpdatedAt: z.string().max(64),
+  bubbleText: z.string().max(500),
+  currentActivity: z.string().max(300),
+  recentLogs: z.array(fishPetLogEntrySchema).max(16),
+  overlayUrl: loopbackOverlayUrlSchema.optional(),
+});
+
+const companionWindowOpenSchema = z.strictObject({
+  port: z.number().int().min(1024).max(65535),
+  petName: z.string().trim().min(1).max(40),
+  appetiteRate: z.number().int().min(1).max(20),
+  state: fishPetStateSchema,
+});
+
+const companionWindowStateSchema = z.strictObject({
+  state: fishPetStateSchema,
+});
+
+export type CompanionWindowOpenInput = z.infer<typeof companionWindowOpenSchema>;
+
 export type ServiceRouterContext = Pick<ToolContext, "assets" | "skills" | "canvas" | "question" | "media" | "pluginBuilder"> & {
   search?: {
     query(request: SearchQueryInput, signal: AbortSignal): Promise<{
@@ -157,6 +204,19 @@ export type ServiceRouterContext = Pick<ToolContext, "assets" | "skills" | "canv
   };
   mailboxDelivery?: {
     deliver(request: MailboxDeliveryInput, signal: AbortSignal): Promise<{ delivered: boolean; duplicate?: boolean }>;
+  };
+  companionWindow?: {
+    loadState(signal: AbortSignal): Promise<{ state: FishPetState | null }>;
+    saveState(state: FishPetState, signal: AbortSignal): Promise<{ ok: true }>;
+    open(input: CompanionWindowOpenInput, signal: AbortSignal): Promise<{
+      running: boolean;
+      url: string;
+      port: number;
+      nativeWindow: boolean;
+    }>;
+    close(signal: AbortSignal): Promise<{ running: false; closed: boolean }>;
+    sync(state: FishPetState, signal: AbortSignal): Promise<{ running: boolean }>;
+    status(signal: AbortSignal): Promise<{ running: boolean }>;
   };
 };
 
@@ -292,6 +352,35 @@ export function createServiceRouter(
       const result = await context.mailboxDelivery.deliver(request, signal);
       signal.throwIfAborted();
       return { delivered: result.delivered === true, ...(result.duplicate !== undefined ? { duplicate: result.duplicate === true } : {}) };
+    }
+
+    if (service === "companionWindow") {
+      if (!context.companionWindow) throw forbidden("当前宿主回合未开放桌面伴侣浮窗服务");
+      if (action === "loadState") {
+        parseStrict(emptySchema, args);
+        return await context.companionWindow.loadState(signal);
+      }
+      if (action === "saveState") {
+        const { state } = parseStrict(companionWindowStateSchema, args);
+        return await context.companionWindow.saveState(state, signal);
+      }
+      if (action === "open") {
+        const request = parseStrict(companionWindowOpenSchema, args);
+        return await context.companionWindow.open(request, signal);
+      }
+      if (action === "close") {
+        parseStrict(emptySchema, args);
+        return await context.companionWindow.close(signal);
+      }
+      if (action === "sync") {
+        const { state } = parseStrict(companionWindowStateSchema, args);
+        return await context.companionWindow.sync(state, signal);
+      }
+      if (action === "status") {
+        parseStrict(emptySchema, args);
+        return await context.companionWindow.status(signal);
+      }
+      throw forbidden();
     }
 
     throw forbidden();
