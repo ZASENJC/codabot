@@ -28,22 +28,22 @@
             <li>在这里连接该电脑并开启接力</li>
           </ol>
           <div class="actions">
-            <el-button tag="a" href="https://codabot.app/#download" target="_blank" rel="noopener noreferrer">下载桌面版</el-button>
-            <el-button type="primary" @click="relayVisible = requireLogin()">连接电脑</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch href="https://codabot.app/#download" target="_blank" rel="noopener noreferrer">下载桌面版</actionButton>
+            <actionButton variant="primary" size="medium" compactTouch @click="relayVisible = requireLogin()">连接电脑</actionButton>
           </div>
         </section>
         <section class="edition" aria-labelledby="liteEditionTitle">
           <h2 id="liteEditionTitle">Coda Cloud</h2>
           <p>无需安装，登录后直接在线使用账号可用的模型：对话聊天，异步生成图片、视频与音乐；仅一个会话。</p>
           <div class="actions">
-            <el-button type="primary" plain @click="enterLite">进入 Coda Cloud</el-button>
+            <actionButton variant="primary" size="medium" compactTouch @click="enterLite">进入 Coda Cloud</actionButton>
           </div>
         </section>
         <relayDialog v-model="relayVisible" />
       </div>
       <div v-else-if="error" class="stageNotice" role="alert">
         <p>{{ error }}</p>
-        <el-button :loading="loading" @click="load">重试</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="loading" @click="load">重试</actionButton>
       </div>
       <div v-else class="stageNotice" aria-busy="true" aria-label="正在准备">
         <botAvatar neutral size="var(--heroSize)" />
@@ -109,6 +109,7 @@ import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/pages/home/relayDialog.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import botAvatarPicker from "./botAvatarPicker.vue";
 import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
