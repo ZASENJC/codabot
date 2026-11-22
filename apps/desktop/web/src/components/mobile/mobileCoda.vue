@@ -22,11 +22,11 @@
             <strong>{{ primaryAccountDevice ? `已识别主工作区「${primaryAccountDevice.name}」` : onlineAccountDevices.length === 1 ? `已识别电脑「${onlineAccountDevices[0]!.name}」` : `已识别 ${onlineAccountDevices.length} 台同账号在线电脑` }}</strong>
             <span>{{ primaryAccountDevice ? '可直接接力同步主工作区会话（内网自动直连，外出走 Relay）' : '可直接接力连接并同步电脑上的 Coda 会话' }}</span>
           </div>
-          <el-button type="primary" size="small" :loading="quickConnecting" @click="quickConnectAccountDevice">
+          <actionButton variant="primary" size="medium" compactTouch :loading="quickConnecting" @click="quickConnectAccountDevice">
             {{ primaryAccountDevice ? '同步主工作区' : onlineAccountDevices.length === 1 ? '连接同步' : '选择连接' }}
-          </el-button>
+          </actionButton>
         </div>
-        <p v-if="error" class="mobileError" role="alert">{{ error }}<el-button text @click="load">重试</el-button></p>
+        <p v-if="error" class="mobileError" role="alert">{{ error }}<actionButton size="medium" compactTouch @click="load">重试</actionButton></p>
         <section
           v-for="group in visibleGroups" :key="group.id" class="conversationGroup" :data-sort-id="canReorder && group.id !== 'ungrouped' ? group.id : undefined"
           :class="{
@@ -93,7 +93,7 @@
             </button>
             <botAvatar v-else :file="currentBot.file" :members="currentBot.members" :size="88" />
             <h1>{{ currentBot.name }}</h1>
-            <el-button @click="runCommand('rename')">编辑</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch @click="runCommand('rename')">编辑</actionButton>
           </div>
           <div class="mobileGroup">
             <button v-if="currentBot.members" class="mobileRow" type="button" @click="membersVisible = true"><icon-users :size="23" /><span class="rowText">成员</span><span class="rowValue">{{ currentBot.members.length }} 位</span><icon-chevron-right :size="20" /></button>
@@ -117,7 +117,7 @@
           <botAvatar v-else neutral :size="88" />
           <label for="mobileBotName">名称</label><el-input id="mobileBotName" v-model="newName" :maxlength="40" :disabled="creating" aria-label="Coda 名称" />
           <label>模型</label><modelPopover v-model="newModel" v-model:reasoningEffort="newThinking" :disabled="creating" :fallback="botLastModel" @picked="rememberBotModel" />
-          <el-button type="primary" nativeType="submit" :disabled="!newName.trim()" :loading="creating" :aria-busy="creating">创建</el-button>
+          <actionButton variant="primary" size="medium" nativeType="submit" :disabled="!newName.trim()" :loading="creating">创建</actionButton>
         </form>
       </section>
     </transition>
@@ -176,6 +176,7 @@ import botAvatarPicker, { type AvatarDraftChoice } from "@/components/bot/botAva
 import botChat from "@/components/bot/botChat.vue";
 import dailyUsage from "@/components/bot/dailyUsage.vue";
 import modelPopover from "@/components/modelPopover.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import {
   botDirectory, botLastModel, botMood, botRequest, bots, createFolder, effectiveDockKeys, errorMessage, folders, isBotRunning, liveBotActivityLabel, loadBots, moveToFolder, nextFolderName,
   rememberBotModel, renameBot, reorderFolders, type BotSummary,
@@ -889,7 +890,7 @@ onBeforeUnmount(() => {
     }
   }
   .mobileDetail { background: var(--uiBgCanvas); .detailScroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--uiSpace16); } .detailHero { display: flex; flex-direction: column; align-items: center; gap: var(--uiSpace16); padding: var(--uiSpace24) 0 var(--uiSpace32); h1 { margin: 0; font-size: var(--uiFontHeading); font-weight: 600; } } }
-  .createForm { display: flex; flex-direction: column; align-items: stretch; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow-y: auto; > .botAvatar, > .createAvatarTrigger { align-self: center; margin-block: var(--uiSpace16); } > .modelPopover { width: 100%; } > .el-button { margin-top: var(--uiSpace16); min-height: 44px; } }
+  .createForm { display: flex; flex-direction: column; align-items: stretch; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow-y: auto; > .botAvatar, > .createAvatarTrigger { align-self: center; margin-block: var(--uiSpace16); } > .modelPopover { width: 100%; } > .actionButton { margin-top: var(--uiSpace16); min-height: 44px; } }
 }
 .folderChoices .mobileRow { min-height: 44px; }
 .el-dropdown-menu__item.dangerItem { color: var(--uiDangerText); }
