@@ -18,7 +18,10 @@
       </template>
     </div>
     <template v-if="selected && removable" #footer>
-      <el-button type="danger" @click="removeSelected"><icon-trash :size="18" />移除此引用</el-button>
+      <actionButton variant="danger" size="medium" compactTouch @click="removeSelected">
+        <icon-trash :size="18" aria-hidden="true" />
+        <span>移除此引用</span>
+      </actionButton>
     </template>
   </el-dialog>
 </template>
@@ -28,6 +31,7 @@ import { computed, ref, watch } from "vue";
 import axios from "axios";
 import { IconAt, IconFile, IconTrash } from "@tabler/icons-vue";
 import type { AgentMention } from "@coda/contracts/agent/types";
+import actionButton from "@/components/ui/actionButton.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { mentionName, mentionParts, mentionThumbnailProps } from "./mentionText";
 import mentionThumbnail from "./mentionThumbnail.vue";

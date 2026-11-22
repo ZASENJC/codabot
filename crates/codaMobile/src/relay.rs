@@ -1718,6 +1718,7 @@ fn isAllowedResponseHeader(lowerName: &str) -> bool {
             | "etag"
             | "last-modified"
             | "x-coda-identity"
+            | "x-coda-gateway-models"
             | "x-accel-buffering"
             | "retry-after"
     )
