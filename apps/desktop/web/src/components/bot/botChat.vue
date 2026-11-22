@@ -15,7 +15,7 @@
         @retryIntro="generateIntro" />
       <div v-else-if="error" class="chatNotice" role="alert">
         <p>{{ error }}</p>
-        <el-button @click="load">重试</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch @click="load">重试</actionButton>
       </div>
       <div v-else class="chatNotice" aria-busy="true" aria-label="正在打开" />
     </div>
@@ -105,6 +105,7 @@ import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { mobileConnection } from "@/lib/mobile";
 import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import { haptic } from "@/lib/haptics";

@@ -798,6 +798,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-mobile"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
