@@ -227,8 +227,24 @@ export async function uploadChatAttachment(directory, file) {
   };
 }
 
+function assertSafeWorkspaceRelPath(relPath) {
+  if (typeof relPath !== "string") {
+    throw new ApiError("文件路径无效", { status: 400, code: "INVALID_PATH" });
+  }
+  const normalized = relPath.trim().replaceAll("\\", "/");
+  if (!normalized || normalized.includes("\0") || normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized)) {
+    throw new ApiError("不允许访问工作区外路径", { status: 400, code: "INVALID_PATH" });
+  }
+  const parts = normalized.split("/");
+  if (parts.some((seg) => seg === "" || seg === "." || seg === "..")) {
+    throw new ApiError("文件路径包含非法片段", { status: 400, code: "INVALID_PATH" });
+  }
+  return normalized;
+}
+
 export async function readWorkspaceBlob(directory, relPath, options = {}) {
-  const params = new URLSearchParams({ directory, path: relPath });
+  const safePath = assertSafeWorkspaceRelPath(relPath);
+  const params = new URLSearchParams({ directory, path: safePath });
   const fetchInit = {
     method: "GET",
     credentials: "same-origin",
@@ -255,13 +271,60 @@ export async function readWorkspaceBlob(directory, relPath, options = {}) {
 }
 
 export function readWorkspaceTextSnapshot(directory, relPath, maxBytes = 262144) {
+  const safePath = assertSafeWorkspaceRelPath(relPath);
   const params = new URLSearchParams({
     directory,
-    path: relPath,
+    path: safePath,
     snapshot: "true",
     maxBytes: String(maxBytes),
   });
   return apiRequest(`/api/workspaces/files/read?${params.toString()}`, { method: "GET" });
+}
+
+export function listMediaTasks(directory, options = {}) {
+  const limit = Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= 100
+    ? options.limit
+    : 20;
+  const offset = Number.isInteger(options.offset) && options.offset >= 0
+    ? options.offset
+    : 0;
+  const params = new URLSearchParams({
+    directory,
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiRequest(`/api/ai/media/tasks/list?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+  });
+}
+
+export function getMediaTaskStatus(directory, taskIds, options = {}) {
+  const payload = { directory, taskIds };
+  if (options.kind === "music") {
+    payload.kind = "music";
+  }
+  return apiRequest("/api/ai/media/tasks/status", {
+    method: "POST",
+    json: payload,
+    signal: options.signal,
+  });
+}
+
+export function cancelMediaTasks(directory, taskIds, options = {}) {
+  return apiRequest("/api/ai/media/tasks/cancel", {
+    method: "POST",
+    json: { directory, taskIds },
+    signal: options.signal,
+  });
+}
+
+export function recoverMediaTask(directory, taskId, options = {}) {
+  return apiRequest("/api/ai/media/tasks/recover", {
+    method: "POST",
+    json: { directory, taskId },
+    signal: options.signal,
+  });
 }
 
 export async function listAiModels() {
