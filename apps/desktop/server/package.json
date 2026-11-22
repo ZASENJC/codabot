@@ -13,7 +13,8 @@
     "./bot": "./src/utils/bot/scheduler.ts",
     "./activity": "./src/utils/backgroundActivity.ts",
     "./workspaceLease": "./src/utils/workspace/leaseAuthority.ts",
-    "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts"
+    "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts",
+    "./pluginHostBridges": "./src/utils/plugins/hostBridges.ts"
   },
   "scripts": {
     "routes": "bun src/core.ts",
