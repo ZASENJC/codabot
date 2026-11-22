@@ -1,0 +1,3 @@
+-keep class com.coda.mobile.tauri.mobilePlugin { *; }
+-keep class com.coda.mobile.tauri.mobileService { *; }
+-keep class com.coda.mobile.tauri.*Args { *; }
