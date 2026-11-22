@@ -621,7 +621,12 @@ export function createBrowserRuntime() {
         deltaY: action.direction === "up" ? -action.amount : action.direction === "down" ? action.amount : 0,
       });
     } else if (action.action === "screenshot") {
-      image = await tab.page.screenshot({ type: "jpeg", quality: 80, encoding: "base64" });
+      // 控制截圖體積低於 v2 控制通道 3 MiB maxWire（保留充足 JSON 封裝空間），超標時自動降品質重試。
+      const maxScreenshotBase64Bytes = 2_100_000;
+      for (const quality of [80, 50, 30]) {
+        image = await tab.page.screenshot({ type: "jpeg", quality, encoding: "base64" });
+        if (Buffer.byteLength(image, "utf8") <= maxScreenshotBase64Bytes) break;
+      }
     } else if (action.action === "tabs") {
       const tabs = [...session.tabs.values()];
       if (action.offset > tabs.length) throw new Error("标签页 offset 超出内容范围");
