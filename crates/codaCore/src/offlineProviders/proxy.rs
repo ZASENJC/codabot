@@ -117,6 +117,8 @@ impl OfflineProviderProxy {
             })?
             .port();
 
+        let customModelRouter =
+            crate::modelProxy::customRouter(Arc::clone(&store), sharedToken.as_str().to_owned());
         let state = ProxyState {
             store,
             proxyToken: Arc::clone(&sharedToken),
@@ -128,7 +130,8 @@ impl OfflineProviderProxy {
             .route("/_control/providers/save", post(handleSave))
             .route("/_control/providers/remove", post(handleRemove))
             .route("/p/{id}/{mode}/{*tail}", any(handleProxy))
-            .with_state(state);
+            .with_state(state)
+            .merge(customModelRouter);
         let app = extend(sharedToken, baseRouter);
 
         let (shutdownTx, mut shutdownRx) = oneshot::channel::<()>();
