@@ -11,8 +11,8 @@
       <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
     </el-form>
     <template #footer>
-      <el-button :disabled="saving" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="!name.trim() || !cardUrl.trim()" @click="connect">连接</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="!name.trim() || !cardUrl.trim()" @click="connect">连接</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -22,6 +22,7 @@ import axios from "axios";
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconLink } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 
 const emit = defineEmits<{ saved: []; closed: [] }>();
 const visible = ref(true);
