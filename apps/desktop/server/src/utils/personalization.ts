@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "@coda/file";
 import { dirname, join } from "node:path";
 import conf from "@/utils/conf";
-import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
 export const personalizationDocuments = ["memory", "agents", "persona"] as const;
 export type PersonalizationDocument = (typeof personalizationDocuments)[number];
@@ -75,13 +75,12 @@ export async function saveDocument(document: PersonalizationDocument, content: s
     content = content.replace(/^\uFEFF/, "");
     if (content.length > maxDocumentLength) throw Object.assign(new Error(t`个性化文档不能超过 ${maxDocumentLength} 个字符`), { status: 413 });
     const path = await documentPath(document);
-    const release = lockWorkspaceFiles([path]);
-    try {
+    return await withWorkspaceFileLock([path], async () => {
       const current = result(await readContent(path));
       if (revision !== current.revision) throw Object.assign(new Error("文档已被其他操作更新，请重新加载后再保存，避免覆盖最新内容"), { status: 409 });
       await mkdir(dirname(path), { recursive: true });
       await writeWorkspaceFile(await documentPath(document), content);
       return result(content);
-    } finally { release(); }
+    });
   } catch (err) { throw documentError("save", document, err); }
 }

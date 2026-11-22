@@ -1,0 +1,899 @@
+//! Blocking primitives for a workspace whose **only** file authority is Rust.
+#![allow(non_snake_case, non_upper_case_globals)]
+
+pub mod glob;
+pub mod queue;
+
+pub use queue::{
+    LockKind, PathKey, TicketInfo, WriteGuard, WriteQueue, defaultTicketTtl, defaultWaitTimeout,
+    maxConcurrentReaders, maxTicketsPerOwner,
+};
+
+use crate::lease::Leases;
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, File, Metadata, OpenOptions},
+};
+use ring::digest::{Context, SHA256};
+use std::{
+    fmt,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
+use uuid::Uuid;
+
+const maxTreeDepth: usize = 64;
+const maxCopyNodes: usize = 100_000;
+
+pub struct TrustedLayout<'a> {
+    /// The shell's install directory (beside the .app or app/), not the executable or cwd.
+    pub install: &'a Path,
+    pub home: &'a Path,
+    pub dataOverride: Option<&'a Path>,
+    pub botOverride: Option<&'a Path>,
+    pub xdgDataHome: Option<&'a Path>,
+    pub tauriDev: bool,
+}
+
+pub struct DataRoots {
+    pub data: PathBuf,
+    pub bots: PathBuf,
+}
+
+impl DataRoots {
+    pub fn resolve(layout: TrustedLayout<'_>) -> Result<Self, StorageError> {
+        let install = absolute(layout.install)?;
+        let home = absolute(layout.home)?;
+        let data = match layout.dataOverride.filter(|p| !p.as_os_str().is_empty()) {
+            Some(path) => absolute(path)?.to_owned(),
+            None if layout.tauriDev => install.join(".tauriDev/data"),
+            None => installedData(install, home, layout.xdgDataHome)?,
+        };
+        let bots = match layout.botOverride.filter(|p| !p.as_os_str().is_empty()) {
+            Some(path) => absolute(path)?.to_owned(),
+            None if layout.tauriDev => install.join(".tauriDev/bots"),
+            None if cfg!(windows) => data.join("coda"),
+            None => home.join(".coda"),
+        };
+        Ok(Self { data, bots })
+    }
+}
+
+fn installedData(
+    install: &Path,
+    _home: &Path,
+    _xdg: Option<&Path>,
+) -> Result<PathBuf, StorageError> {
+    let data = install.join("data");
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
+        // This is the trusted shell layout, not a scoped plugin path. Keep
+        // following an existing data mount/symlink exactly as the shell does.
+        let candidate = if data.exists() { &data } else { install };
+        if accessat(CWD, candidate, Access::WRITE_OK, AtFlags::empty()).is_err() {
+            let base = match _xdg.filter(|p| !p.as_os_str().is_empty()) {
+                Some(path) => absolute(path)?.to_owned(),
+                None => _home.join(".local/share"),
+            };
+            return Ok(base.join("coda-bot/data"));
+        }
+    }
+    Ok(data)
+}
+
+pub(crate) fn absolute(path: &Path) -> Result<&Path, StorageError> {
+    path.is_absolute()
+        .then_some(path)
+        .ok_or(StorageError::Invalid)
+}
+
+#[derive(Debug)]
+pub enum StorageError {
+    Invalid,
+    Forbidden,
+    Held,
+    Lost,
+    Stale,
+    Busy,
+    TooLarge,
+    NotFound,
+    AlreadyExists,
+    TooManyLocks,
+    Io(io::Error),
+}
+
+impl StorageError {
+    pub fn code(&self) -> &'static str {
+        use io::ErrorKind as K;
+        match self {
+            Self::Invalid => "EINVAL",
+            Self::Forbidden => "EACCES",
+            Self::Held => "leaseHeld",
+            Self::Lost => "leaseLost",
+            Self::Stale => "ESTALE",
+            Self::Busy => "EBUSY",
+            Self::TooLarge => "EFBIG",
+            Self::NotFound => "ENOENT",
+            Self::AlreadyExists => "EEXIST",
+            Self::TooManyLocks => "TOO_MANY_LOCKS",
+            Self::Io(e) => match e.kind() {
+                K::NotFound => "ENOENT",
+                K::AlreadyExists => "EEXIST",
+                K::PermissionDenied => "EACCES",
+                K::NotADirectory => "ENOTDIR",
+                K::DirectoryNotEmpty => "ENOTEMPTY",
+                _ => "EIO",
+            },
+        }
+    }
+    pub fn status(&self) -> u16 {
+        match self.code() {
+            "EINVAL" | "ENOTDIR" => 400,
+            "EACCES" => 403,
+            "ENOENT" => 404,
+            "leaseHeld" | "leaseLost" | "ESTALE" | "EEXIST" | "EBUSY" | "ENOTEMPTY" => 409,
+            "EFBIG" => 413,
+            "TOO_MANY_LOCKS" => 429,
+            _ => 500,
+        }
+    }
+}
+
+impl From<io::Error> for StorageError {
+    fn from(e: io::Error) -> Self {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return Self::Forbidden;
+        }
+        Self::Io(e)
+    }
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+pub(crate) type DirectoryId = (u64, u64);
+
+pub(crate) fn directoryId(dir: &Dir) -> io::Result<DirectoryId> {
+    let m = dir.dir_metadata()?;
+    Ok((m.dev(), m.ino()))
+}
+
+pub(crate) fn components(relative: &str) -> Result<Vec<&str>, StorageError> {
+    if relative.starts_with('/') || relative.encode_utf16().count() > 4096 {
+        return Err(StorageError::Invalid);
+    }
+    let mut parts = Vec::new();
+    for part in relative.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        let device = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            });
+        if part == ".."
+            || part.ends_with([' ', '.'])
+            || device
+            || part.to_ascii_lowercase().starts_with(".codatxn")
+            || part
+                .chars()
+                .any(|c| c.is_control() || "<>:\"\\|?*".contains(c))
+        {
+            return Err(StorageError::Invalid);
+        }
+        parts.push(part);
+    }
+    Ok(parts)
+}
+
+pub(crate) fn descend(root: &Dir, parts: &[&str]) -> Result<Dir, StorageError> {
+    let mut dir = root.try_clone()?;
+    for part in parts {
+        let meta = dir.symlink_metadata(part)?;
+        if isLink(&meta) {
+            return Err(StorageError::Forbidden);
+        }
+        dir = dir.open_dir_nofollow(part)?;
+    }
+    Ok(dir)
+}
+
+pub(crate) fn isLink(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
+pub(crate) fn isInternalTempName(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with(".codatxn") || (lower.starts_with(".write-") && lower.ends_with(".tmp"))
+}
+
+fn modifiedMs(meta: &Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.into_std().duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WriteMode {
+    Atomic,
+    Exclusive,
+    Append,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileKind {
+    File,
+    Directory,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileMeta {
+    pub kind: FileKind,
+    pub size: u64,
+    pub modifiedMs: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileEntry {
+    pub name: String,
+    pub kind: FileKind,
+    pub size: u64,
+    pub modifiedMs: u64,
+}
+
+#[derive(Clone)]
+pub struct ScopedFiles {
+    pub(crate) dir: Arc<Dir>,
+    pub(crate) rootKey: PathKey,
+    pub(crate) lease: Option<Leases>,
+}
+
+impl ScopedFiles {
+    /// Open an unleased `ScopedFiles` rooted at `grantedDirectory` (e.g. plugin private dir).
+    /// Still enforces `cap_std::fs::Dir` boundary, no-symlink traversal, and the unified `WriteQueue`.
+    pub fn openUnleased(grantedDirectory: &Path) -> Result<Self, StorageError> {
+        let abs = absolute(grantedDirectory)?;
+        let canon = std::fs::canonicalize(abs)?;
+        let rootKey = PathKey::resolve(&canon)?;
+        let dir = Dir::open_ambient_dir(&canon, ambient_authority())?;
+        Ok(Self {
+            dir: Arc::new(dir),
+            rootKey,
+            lease: None,
+        })
+    }
+
+    fn allowWrite(&self) -> Result<(), StorageError> {
+        if let Some(lease) = &self.lease {
+            lease.allowWrite()?;
+        }
+        Ok(())
+    }
+
+    pub fn stat(&self, relative: &str) -> Result<FileMeta, StorageError> {
+        let parts = components(relative)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard =
+            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        if parts.is_empty() {
+            let meta = self.dir.dir_metadata()?;
+            return Ok(FileMeta {
+                kind: FileKind::Directory,
+                size: meta.len(),
+                modifiedMs: modifiedMs(&meta),
+            });
+        }
+        let (name, parents) = parts.split_last().expect("non-empty parts");
+        let parent = descend(&self.dir, parents)?;
+        let meta = parent.symlink_metadata(name)?;
+        if isLink(&meta) {
+            return Err(StorageError::Forbidden);
+        }
+        let kind = if meta.is_file() {
+            FileKind::File
+        } else if meta.is_dir() {
+            FileKind::Directory
+        } else {
+            return Err(StorageError::Forbidden);
+        };
+        Ok(FileMeta {
+            kind,
+            size: meta.len(),
+            modifiedMs: modifiedMs(&meta),
+        })
+    }
+
+    pub fn read(&self, relative: &str, limit: usize) -> Result<Vec<u8>, StorageError> {
+        let parts = components(relative)?;
+        let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard =
+            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        let parent = descend(&self.dir, parents)?;
+        let mut bytes = Vec::new();
+        openFile(&parent, name, false)?
+            .take((limit as u64).saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(StorageError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub fn list(&self, relative: &str) -> Result<Vec<FileEntry>, StorageError> {
+        let parts = components(relative)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard =
+            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        let dir = if parts.is_empty() {
+            self.dir.try_clone()?
+        } else {
+            descend(&self.dir, &parts)?
+        };
+        let mut entries = Vec::new();
+        for entry in dir.entries()? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if isInternalTempName(&name) {
+                continue;
+            }
+            let meta = match dir.symlink_metadata(&name) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if isLink(&meta) {
+                continue;
+            }
+            let kind = if meta.is_file() {
+                FileKind::File
+            } else if meta.is_dir() {
+                FileKind::Directory
+            } else {
+                continue;
+            };
+            entries.push(FileEntry {
+                name,
+                kind,
+                size: meta.len(),
+                modifiedMs: modifiedMs(&meta),
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    pub fn glob(
+        &self,
+        relative: &str,
+        pattern: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        let parts = components(relative)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard =
+            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        let dir = if parts.is_empty() {
+            self.dir.try_clone()?
+        } else {
+            descend(&self.dir, &parts)?
+        };
+        glob::globDir(&dir, &parts, pattern, limit)
+    }
+
+    /// `expected` is the optional SHA-256 of the previous bytes (not JSON or decoded text).
+    pub fn write(
+        &self,
+        relative: &str,
+        bytes: &[u8],
+        mode: WriteMode,
+        expected: Option<&[u8; 32]>,
+    ) -> Result<(), StorageError> {
+        let parts = components(relative)?;
+        let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard =
+            WriteQueue::global().acquireLocal(&[key], LockKind::Write, false, None, None)?;
+        self.allowWrite()?;
+        let dir = descend(&self.dir, parents)?;
+
+        if let Some(revision) = expected {
+            let mut file = openFile(&dir, name, false).map_err(|e| {
+                if e.code() == "ENOENT" {
+                    StorageError::Stale
+                } else {
+                    e
+                }
+            })?;
+            let mut sha = Context::new(&SHA256);
+            let mut buf = [0; 16384];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buf[..n]);
+            }
+            if sha.finish().as_ref() != revision {
+                return Err(StorageError::Stale);
+            }
+        }
+        if mode == WriteMode::Append {
+            let mut file = openFile(&dir, name, true)?;
+            // Our process owns all writes; use the same handle for both
+            // appending and truncating a partial write (also on Windows).
+            let size = file.seek(SeekFrom::End(0))?;
+            if let Err(e) = file.write_all(bytes) {
+                if file.metadata().is_ok_and(|m| m.len() != size) {
+                    // Never disguise the original write failure as an ACL denial.
+                    let _ = file.set_len(size);
+                }
+                return Err(e.into());
+            }
+            return Ok(());
+        }
+        checkLeaf(&dir, name)?;
+        let temp = format!(".codaTxn{}", Uuid::new_v4().simple());
+        let mut opts = options();
+        let mut file = dir.open_with(&temp, opts.write(true).create_new(true))?;
+        let result = file.write_all(bytes);
+        drop(file);
+        let result = result.and_then(|()| match mode {
+            WriteMode::Exclusive => renameExclusive(&dir, &temp, &dir, name),
+            WriteMode::Atomic => dir.rename(&temp, &dir, name),
+            WriteMode::Append => unreachable!(),
+        });
+        if result.is_err() {
+            let _ = dir.remove_file(&temp);
+        }
+        Ok(result?)
+    }
+
+    pub fn mkdir(&self, relative: &str, recursive: bool) -> Result<(), StorageError> {
+        let parts = components(relative)?;
+        if parts.is_empty() {
+            return Err(StorageError::Invalid);
+        }
+        let key = self.rootKey.joinParts(&parts);
+        let _guard =
+            WriteQueue::global().acquireLocal(&[key], LockKind::Write, false, None, None)?;
+        self.allowWrite()?;
+
+        if !recursive {
+            let (name, parents) = parts.split_last().expect("non-empty parts");
+            let parent = descend(&self.dir, parents)?;
+            match parent.symlink_metadata(name) {
+                Ok(m) if isLink(&m) => return Err(StorageError::Forbidden),
+                Ok(_) => return Err(StorageError::AlreadyExists),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    parent.create_dir(name)?;
+                    return Ok(());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        let mut dir = self.dir.try_clone()?;
+        for part in &parts {
+            match dir.symlink_metadata(part) {
+                Ok(m) => {
+                    if isLink(&m) {
+                        return Err(StorageError::Forbidden);
+                    }
+                    if !m.is_dir() {
+                        return Err(StorageError::Invalid);
+                    }
+                    dir = dir.open_dir_nofollow(part)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    dir.create_dir(part)?;
+                    dir = dir.open_dir_nofollow(part)?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn moveEntry(&self, from: &str, to: &str, exclusive: bool) -> Result<(), StorageError> {
+        let fromParts = components(from)?;
+        let toParts = components(to)?;
+        if fromParts.is_empty() || toParts.is_empty() || fromParts == toParts {
+            return Err(StorageError::Invalid);
+        }
+        let fromKey = self.rootKey.joinParts(&fromParts);
+        let toKey = self.rootKey.joinParts(&toParts);
+        if fromKey.isPrefixOf(&toKey) && fromParts.len() < toParts.len() {
+            return Err(StorageError::Invalid);
+        }
+
+        let _guard = WriteQueue::global().acquireLocal(
+            &[fromKey, toKey],
+            LockKind::Write,
+            false,
+            None,
+            None,
+        )?;
+        self.allowWrite()?;
+
+        let (fromName, fromParents) = fromParts.split_last().expect("non-empty from");
+        let (toName, toParents) = toParts.split_last().expect("non-empty to");
+        let fromParent = descend(&self.dir, fromParents)?;
+        let toParent = descend(&self.dir, toParents)?;
+
+        let fromMeta = fromParent.symlink_metadata(fromName)?;
+        if isLink(&fromMeta) || (!fromMeta.is_file() && !fromMeta.is_dir()) {
+            return Err(StorageError::Forbidden);
+        }
+
+        match toParent.symlink_metadata(toName) {
+            Ok(toMeta) => {
+                if isLink(&toMeta) {
+                    return Err(StorageError::Forbidden);
+                }
+                let sameEntity = fromMeta.dev() == toMeta.dev() && fromMeta.ino() == toMeta.ino();
+                if sameEntity {
+                    // Case-only rename of the same physical entity on a case-insensitive FS.
+                    fromParent.rename(fromName, &toParent, toName)?;
+                    return Ok(());
+                }
+                if exclusive {
+                    return Err(StorageError::AlreadyExists);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+
+        if exclusive {
+            renameExclusive(&fromParent, fromName, &toParent, toName)?;
+        } else {
+            fromParent.rename(fromName, &toParent, toName)?;
+        }
+        Ok(())
+    }
+
+    pub fn copy(&self, from: &str, to: &str, exclusive: bool) -> Result<(), StorageError> {
+        let fromParts = components(from)?;
+        let toParts = components(to)?;
+        if fromParts.is_empty() || toParts.is_empty() {
+            return Err(StorageError::Invalid);
+        }
+        let fromKey = self.rootKey.joinParts(&fromParts);
+        let toKey = self.rootKey.joinParts(&toParts);
+        if fromKey.isPrefixOf(&toKey) || toKey.isPrefixOf(&fromKey) {
+            return Err(StorageError::Invalid);
+        }
+
+        let _guard = WriteQueue::global().acquireLocalMixed(
+            &[(fromKey, LockKind::Read), (toKey, LockKind::Write)],
+            false,
+            None,
+            None,
+        )?;
+        self.allowWrite()?;
+
+        let (fromName, fromParents) = fromParts.split_last().expect("non-empty from");
+        let (toName, toParents) = toParts.split_last().expect("non-empty to");
+        let fromParent = descend(&self.dir, fromParents)?;
+        let toParent = descend(&self.dir, toParents)?;
+
+        let fromMeta = fromParent.symlink_metadata(fromName)?;
+        if isLink(&fromMeta) {
+            return Err(StorageError::Forbidden);
+        }
+        if fromMeta.is_file() {
+            return copySingleFile(&fromParent, fromName, &toParent, toName, exclusive);
+        }
+        if !fromMeta.is_dir() {
+            return Err(StorageError::Forbidden);
+        }
+
+        match toParent.symlink_metadata(toName) {
+            Ok(m) if isLink(&m) => return Err(StorageError::Forbidden),
+            Ok(_) if exclusive => return Err(StorageError::AlreadyExists),
+            Ok(m) if !m.is_dir() => return Err(StorageError::Invalid),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                toParent.create_dir(toName)?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+
+        let srcRoot = fromParent.open_dir_nofollow(fromName)?;
+        let dstRoot = toParent.open_dir_nofollow(toName)?;
+        let mut stack = vec![(srcRoot, dstRoot, 0usize)];
+        let mut nodes = 0usize;
+
+        while let Some((srcDir, dstDir, depth)) = stack.pop() {
+            for entry in srcDir.entries()? {
+                let entry = entry?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if isInternalTempName(&name) {
+                    continue;
+                }
+                nodes += 1;
+                if nodes > maxCopyNodes {
+                    return Err(StorageError::TooLarge);
+                }
+                let meta = srcDir.symlink_metadata(&name)?;
+                if isLink(&meta) {
+                    return Err(StorageError::Forbidden);
+                }
+                if meta.is_file() {
+                    copySingleFile(&srcDir, &name, &dstDir, &name, exclusive)?;
+                } else if meta.is_dir() {
+                    if depth >= maxTreeDepth {
+                        return Err(StorageError::Invalid);
+                    }
+                    match dstDir.symlink_metadata(&name) {
+                        Ok(m) if isLink(&m) => return Err(StorageError::Forbidden),
+                        Ok(_) if exclusive => return Err(StorageError::AlreadyExists),
+                        Ok(m) if !m.is_dir() => return Err(StorageError::Invalid),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            dstDir.create_dir(&name)?;
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                    let nextSrc = srcDir.open_dir_nofollow(&name)?;
+                    let nextDst = dstDir.open_dir_nofollow(&name)?;
+                    stack.push((nextSrc, nextDst, depth + 1));
+                } else {
+                    return Err(StorageError::Forbidden);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove(&self, relative: &str, recursive: bool) -> Result<(), StorageError> {
+        let parts = components(relative)?;
+        if parts.is_empty() {
+            return Err(StorageError::Invalid);
+        }
+        let key = self.rootKey.joinParts(&parts);
+        let _guard =
+            WriteQueue::global().acquireLocal(&[key], LockKind::Write, false, None, None)?;
+        self.allowWrite()?;
+
+        let (name, parents) = parts.split_last().expect("non-empty parts");
+        let parent = descend(&self.dir, parents)?;
+        let meta = parent.symlink_metadata(name)?;
+        if isLink(&meta) {
+            return Err(StorageError::Forbidden);
+        }
+        if meta.is_file() {
+            parent.remove_file(name)?;
+            return Ok(());
+        }
+        if !meta.is_dir() {
+            return Err(StorageError::Forbidden);
+        }
+        if !recursive {
+            parent.remove_dir(name)?;
+            return Ok(());
+        }
+
+        struct RemoveFrame {
+            dir: Dir,
+            nameInParent: String,
+            pendingDirs: Vec<String>,
+            depth: usize,
+            scanned: bool,
+        }
+
+        let rootDir = parent.open_dir_nofollow(name)?;
+        let mut stack = vec![RemoveFrame {
+            dir: rootDir,
+            nameInParent: (*name).to_owned(),
+            pendingDirs: Vec::new(),
+            depth: 0,
+            scanned: false,
+        }];
+
+        while let Some(frame) = stack.last_mut() {
+            if !frame.scanned {
+                frame.scanned = true;
+                for entry in frame.dir.entries()? {
+                    let entry = entry?;
+                    let childName = entry
+                        .file_name()
+                        .to_str()
+                        .ok_or(StorageError::Invalid)?
+                        .to_owned();
+                    let childMeta = frame.dir.symlink_metadata(&childName)?;
+                    if isLink(&childMeta) {
+                        return Err(StorageError::Forbidden);
+                    }
+                    if childMeta.is_file() {
+                        frame.dir.remove_file(&childName)?;
+                    } else if childMeta.is_dir() {
+                        if frame.depth >= maxTreeDepth {
+                            return Err(StorageError::Invalid);
+                        }
+                        frame.pendingDirs.push(childName);
+                    } else {
+                        return Err(StorageError::Forbidden);
+                    }
+                }
+            }
+
+            if let Some(subName) = frame.pendingDirs.pop() {
+                let nextDepth = frame.depth + 1;
+                let subDir = frame.dir.open_dir_nofollow(&subName)?;
+                stack.push(RemoveFrame {
+                    dir: subDir,
+                    nameInParent: subName,
+                    pendingDirs: Vec::new(),
+                    depth: nextDepth,
+                    scanned: false,
+                });
+            } else {
+                let done = stack.pop().expect("non-empty stack");
+                // Drop directory handle before removing it (required on Windows).
+                drop(done.dir);
+                if let Some(parentFrame) = stack.last() {
+                    parentFrame.dir.remove_dir(&done.nameInParent)?;
+                } else {
+                    parent.remove_dir(&done.nameInParent)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn copySingleFile(
+    srcDir: &Dir,
+    srcName: &str,
+    dstDir: &Dir,
+    dstName: &str,
+    exclusive: bool,
+) -> Result<(), StorageError> {
+    let mut srcFile = openFile(srcDir, srcName, false)?;
+    match dstDir.symlink_metadata(dstName) {
+        Ok(m) if isLink(&m) || !m.is_file() => return Err(StorageError::Forbidden),
+        Ok(_) if exclusive => return Err(StorageError::AlreadyExists),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let temp = format!(".codaTxn{}", Uuid::new_v4().simple());
+    let mut opts = options();
+    let mut dstFile = dstDir.open_with(&temp, opts.write(true).create_new(true))?;
+    let copyResult = io::copy(&mut srcFile, &mut dstFile).map(|_| ());
+    drop(dstFile);
+    let commitResult = copyResult.and_then(|()| {
+        if exclusive {
+            renameExclusive(dstDir, &temp, dstDir, dstName)
+        } else {
+            dstDir.rename(&temp, dstDir, dstName)
+        }
+    });
+    if commitResult.is_err() {
+        let _ = dstDir.remove_file(&temp);
+    }
+    Ok(commitResult?)
+}
+
+#[cfg(not(windows))]
+fn renameExclusive(fromDir: &Dir, fromName: &str, toDir: &Dir, toName: &str) -> io::Result<()> {
+    use rustix::fs::{RenameFlags, renameat_with};
+    Ok(renameat_with(
+        fromDir,
+        fromName,
+        toDir,
+        toName,
+        RenameFlags::NOREPLACE,
+    )?)
+}
+
+#[cfg(windows)]
+fn renameExclusive(fromDir: &Dir, fromName: &str, toDir: &Dir, toName: &str) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(
+            lpExistingFileName: *const u16,
+            lpNewFileName: *const u16,
+            dwFlags: u32,
+        ) -> i32;
+    }
+
+    // cap-std opens directory handles without FILE_SHARE_DELETE; keep both
+    // parent handles pinned while MoveFileExW publishes without MOVEFILE_REPLACE_EXISTING.
+    let fromParent = winx::file::get_file_path(&fromDir.try_clone()?.into_std_file())?;
+    let toParent = winx::file::get_file_path(&toDir.try_clone()?.into_std_file())?;
+    let src: Vec<u16> = fromParent
+        .join(fromName)
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst: Vec<u16> = toParent
+        .join(toName)
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `src` and `dst` are valid NUL-terminated UTF-16 strings for the call duration.
+    let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn options() -> OpenOptions {
+    let mut o = OpenOptions::new();
+    o.follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        o.mode(0o600).custom_flags(libc::O_NONBLOCK);
+    }
+    o
+}
+
+fn checkLeaf(dir: &Dir, name: &str) -> Result<(), StorageError> {
+    match dir.symlink_metadata(name) {
+        Ok(m) if isLink(&m) || !m.is_file() => Err(StorageError::Forbidden),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn openFile(dir: &Dir, name: &str, append: bool) -> Result<File, StorageError> {
+    checkLeaf(dir, name)?;
+    let mut o = options();
+    let file = dir.open_with(
+        name,
+        if append {
+            o.write(true).create(true)
+        } else {
+            o.read(true)
+        },
+    )?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || isLink(&meta) || meta.nlink() != 1 {
+        return Err(StorageError::Forbidden);
+    }
+    Ok(file)
+}

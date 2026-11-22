@@ -1,4 +1,4 @@
-import { acquireFileAccess, withFileAccess } from "./access.ts";
+import { acquireFileAccess, withFileAccess, type FileAccessRelease } from "./access.ts";
 import type { PathLike } from "node:fs";
 
 type FileContent = string | Blob | ArrayBufferLike | NodeJS.TypedArray | Bun.BlobPart[];
@@ -39,29 +39,34 @@ function wrapFile(value: Bun.BunFile, path?: PathLike): ManagedFile {
   const stream = value.stream.bind(value);
   Object.defineProperty(value, "stream", { value: () => {
     let reader: { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(reason?: unknown): Promise<void> } | undefined;
-    let release: (() => void) | undefined;
+    let release: FileAccessRelease | undefined;
+    const finishRelease = async () => {
+      const fn = release;
+      release = undefined;
+      if (fn) await Promise.resolve(fn()).catch(() => {});
+    };
     let cancelled = false;
     const cancellation = new AbortController();
     return new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
           release = await acquireFileAccess([path], "read", cancellation.signal);
-          if (cancelled) { release(); return; }
+          if (cancelled) { await finishRelease(); return; }
           reader = stream().getReader();
-        } catch (error) { release?.(); if (!cancelled) controller.error(error); }
+        } catch (error) { await finishRelease(); if (!cancelled) controller.error(error); }
       },
       async pull(controller) {
         if (!reader) return;
         try {
           const result = await reader.read();
-          if (result.done) { release?.(); controller.close(); }
+          if (result.done) { await finishRelease(); controller.close(); }
           else if (result.value) controller.enqueue(result.value);
-        } catch (error) { release?.(); controller.error(error); }
+        } catch (error) { await finishRelease(); controller.error(error); }
       },
       async cancel(reason) {
         cancelled = true;
         cancellation.abort(reason);
-        try { await reader?.cancel(reason); } finally { release?.(); }
+        try { await reader?.cancel(reason); } finally { await finishRelease(); }
       },
     });
   } });

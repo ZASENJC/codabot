@@ -5,7 +5,7 @@ import { isWithin, normalizeWorkspacePath, resolveWorkspacePath } from "@coda/se
 import { resolveWorkspace } from "@/utils/workspace";
 
 export { isWithin, resolveWorkspacePath };
-export { assertWorkspaceAncestorsIdle, lockWorkspaceFiles } from "./locks";
+export { assertWorkspaceAncestorsIdle, withWorkspaceFileLock } from "./locks";
 
 export async function writeWorkspaceFile(path: string, content: string | Uint8Array, exclusive = false) {
   await writeAtomic(path, content, { exclusive });

@@ -5,7 +5,8 @@ use coda_core::{
     },
     lease::{LeaseOutcome, Leases},
     offlineProviders::{OfflineProviderProxy, ProxyConfig},
-    storage::StorageError,
+    storage::{StorageError, WriteQueue},
+    storageProxy,
 };
 use serde_json::{Value, json};
 use std::{
@@ -147,6 +148,7 @@ pub struct Backend {
     child: Mutex<Option<(Child, Group)>>,
     input: Mutex<Option<Arc<Mutex<ChildStdin>>>>,
     provider_proxy: Mutex<Option<OfflineProviderProxy>>,
+    file_queue_owner: Mutex<Option<String>>,
     account_authority: Mutex<Option<Arc<DesktopAccountAuthority>>>,
     relay_agent: Mutex<Option<Arc<RelayAgent>>>,
     active_pid: AtomicU32,
@@ -162,6 +164,7 @@ impl Backend {
             child: Mutex::new(None),
             input: Mutex::new(None),
             provider_proxy: Mutex::new(None),
+            file_queue_owner: Mutex::new(None),
             account_authority: Mutex::new(None),
             relay_agent: Mutex::new(None),
             active_pid: AtomicU32::new(0),
@@ -209,6 +212,8 @@ impl Backend {
         };
         let account_enabled = account_bundle.is_some();
 
+        let file_queue_owner = uuid::Uuid::new_v4().simple().to_string();
+        let mount_owner = file_queue_owner.clone();
         let mount_bundle = account_bundle.clone();
         let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithExtensions(
             ProxyConfig {
@@ -216,6 +221,10 @@ impl Backend {
                 isolatedProfile: isolated_vault_profile,
             },
             move |proxy_token, router| {
+                let router = router.merge(storageProxy::router(
+                    mount_owner,
+                    proxy_token.as_str().to_owned(),
+                ));
                 if let Some((authority, relay_agent)) = mount_bundle {
                     router.merge(account_proxy::router(authority, relay_agent, proxy_token))
                 } else {
@@ -245,6 +254,7 @@ impl Backend {
             Ok(pair) => pair,
             Err(err) => {
                 drop(proxy);
+                WriteQueue::global().releaseOwner(&file_queue_owner);
                 if let Some((_, agent)) = account_bundle {
                     tauri::async_runtime::block_on(agent.stop());
                 }
@@ -260,6 +270,7 @@ impl Backend {
             *self.account_authority.lock().unwrap() = Some(authority);
             *self.relay_agent.lock().unwrap() = Some(relay_agent);
         }
+        *self.file_queue_owner.lock().unwrap() = Some(file_queue_owner);
         *self.provider_proxy.lock().unwrap() = Some(proxy);
         *self.input.lock().unwrap() = Some(input);
         *generation = Some((child, group));
@@ -271,6 +282,7 @@ impl Backend {
             "key": key,
             "pluginHost": 1,
             "workspaceLease": 1,
+            "fileQueue": 1,
             "providerVault": 1,
             "accountVault": if account_enabled { 1 } else { 0 },
             "relayAgent": if account_enabled { 1 } else { 0 },
@@ -392,6 +404,9 @@ impl Backend {
             tauri::async_runtime::block_on(agent.stop());
         }
         self.provider_proxy.lock().unwrap().take();
+        if let Some(owner) = self.file_queue_owner.lock().unwrap().take() {
+            WriteQueue::global().releaseOwner(&owner);
+        }
         self.account_authority.lock().unwrap().take();
     }
 

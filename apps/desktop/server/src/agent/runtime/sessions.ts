@@ -9,7 +9,7 @@ import type { AgentEvent, AgentMention, AgentSubAgent, AgentToolCall } from "@co
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
 import { isQuestionPending } from "@/agent/bridge/question";
 import conf from "@/utils/conf";
-import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 import { getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 
@@ -144,11 +144,10 @@ async function updateAgentSession(cwd: string, file: string, update: (history: S
   const { path } = await resolveWorkspacePath(cwd, `.agent/sessions/${file}`);
   const active = getActiveAgentSession(path);
   if (active) return update(active.history, active);
-  const release = lockWorkspaceFiles([path]);
-  try {
+  await withWorkspaceFileLock([path], async () => {
     const pending = update(SessionManager.open(path, dirname(path), cwd));
     if (pending) await pending;
-  } finally { release(); }
+  });
 }
 
 export async function updateSubAgent(cwd: string, parentFile: string, agent: AgentSubAgent) {
@@ -177,8 +176,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
   if (Boolean(options.entryIds) === Boolean(options.replyTo)) {
     throw Object.assign(new Error("请选择要删除的消息"), { status: 400 });
   }
-  const release = lockWorkspaceFiles([path]);
-  try {
+  return await withWorkspaceFileLock([path], async () => {
     // ACT: 删除会重写 JSONL，必须拒绝损坏行，不能沿用 SDK 会跳过损坏行的读取器。
     let entries: FileEntry[];
     try {
@@ -271,9 +269,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
     ];
     await writeWorkspaceFile(path, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
     return await getAgentSession(cwd, path);
-  } finally {
-    release();
-  }
+  });
 }
 
 // model：新建时选定的模型，还没聊过时读取会话也能拿到它。
@@ -301,16 +297,13 @@ export async function renameAgentSession(cwd: string, path: string, name: string
     active.history.appendSessionInfo(name);
     return { name: active.history.getSessionName()! };
   }
-  const release = lockWorkspaceFiles([path]);
-  try {
+  return await withWorkspaceFileLock([path], async () => {
     const entries = parseSessionEntries(await readFile(path, "utf8"));
     if (entries[0]?.type !== "session") throw Object.assign(new Error("会话文件无效"), { status: 400 });
     const history = SessionManager.open(path, dirname(path), cwd);
     history.appendSessionInfo(name);
     return { name: history.getSessionName()! };
-  } finally {
-    release();
-  }
+  });
 }
 
 export async function listAgentSessions(cwd: string, directory: string) {
