@@ -1,20 +1,25 @@
 <template>
-  <el-form class="importForm" labelPosition="top" :disabled="importing" @submit.prevent="importServers">
-    <el-form-item :label="mode === 'json' ? '配置文件' : 'DXT 包'">
+  <form class="importForm" @submit.prevent="importServers">
+    <formField :label="mode === 'json' ? '配置文件' : 'DXT 包'">
       <div class="fileSource">
-        <input ref="fileInput" type="file" :accept="mode === 'json' ? '.json' : '.dxt,.mcpb'" hidden @change="selectFile" />
-        <el-input :modelValue="fileName" :prefixIcon="mode === 'json' ? IconFileCode : IconPackage" placeholder="尚未选择文件" readonly aria-label="已选择的 MCP 文件" />
+        <input ref="fileInput" type="file" :accept="mode === 'json' ? '.json' : '.dxt,.mcpb'" :disabled="importing" hidden @change="selectFile" />
+        <textInput :modelValue="fileName" placeholder="尚未选择文件" readonly :disabled="importing" aria-label="已选择的 MCP 文件">
+          <template #prefix>
+            <icon-file-code v-if="mode === 'json'" :size="16" aria-hidden="true" />
+            <icon-package v-else :size="16" aria-hidden="true" />
+          </template>
+        </textInput>
         <actionButton variant="secondary" size="medium" compactTouch :loading="reading" :disabled="importing" @click="fileInput?.click()">
           <icon-folder-open v-if="!reading" :size="16" aria-hidden="true" />
           <span>选择文件</span>
         </actionButton>
       </div>
-    </el-form-item>
+    </formField>
     <template v-if="mode === 'json'">
-      <el-form-item label="JSON 配置">
-        <el-input v-model="source" class="sourceInput" type="textarea" :rows="10" resize="none" :disabled="reading" :maxlength="1024 * 1024" autocomplete="off" spellcheck="false" dir="ltr" />
+      <formField label="JSON 配置">
+        <textInput v-model="source" class="sourceInput" type="textarea" :rows="10" resize="none" :disabled="importing || reading" :maxlength="1024 * 1024" autocomplete="off" spellcheck="false" dir="ltr" />
         <span class="fieldHint">支持 mcpServers、单个配置或配置数组。</span>
-      </el-form-item>
+      </formField>
     </template>
     <template v-else-if="packageInfo">
       <div class="packageInfo">
@@ -24,24 +29,25 @@
         </div>
         <span v-if="packageInfo.description" class="packageDescription">{{ packageInfo.description }}</span>
       </div>
-      <el-form-item v-for="field in fields" :key="field.key" :label="field.title" :required="field.required">
+      <formField v-for="field in fields" :key="field.key" :label="field.title" :required="field.required">
         <toggleSwitch v-if="field.type === 'boolean'" v-model="field.booleanValue" :disabled="importing" :aria-label="field.title" />
         <numberInput v-else-if="field.type === 'number'" v-model="field.numberValue" :min="field.min" :max="field.max" controlsPosition="right" :disabled="importing" allowEmpty :aria-label="field.title" />
-        <el-input
+        <textInput
           v-else
           v-model="field.textValue"
           :type="field.multiple ? 'textarea' : field.sensitive ? 'password' : 'text'"
           :showPassword="!field.multiple && field.sensitive"
           :rows="3"
+          :disabled="importing"
           autocomplete="off"
           spellcheck="false"
           :aria-label="field.title" />
         <span v-if="field.description" class="fieldHint">{{ field.description }}</span>
         <span v-if="field.multiple" class="fieldHint">每行一个路径。</span>
-      </el-form-item>
+      </formField>
     </template>
     <inlineAlert v-if="error" class="importError" :title="error" type="error" showIcon />
-  </el-form>
+  </form>
 </template>
 
 <script setup lang="ts">
@@ -49,8 +55,10 @@ import axios from "axios";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { IconFileCode, IconPackage, IconFolderOpen } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import numberInput from "@/components/ui/numberInput.vue";
+import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 
 type DxtField = {
@@ -194,10 +202,10 @@ async function importServers() {
     display: flex;
     width: 100%;
     gap: var(--uiSpace8);
-    .el-input { min-width: 0; }
+    .textInput { min-width: 0; }
   }
-  .sourceInput :deep(.el-textarea__inner) {
-    padding: var(--uiSpace12);
+  .sourceInput :deep(textarea) {
+    padding: var(--uiSpace4) 0;
     font-family: var(--uiFontMono);
     font-size: var(--uiFontBodySm);
     line-height: 1.7;

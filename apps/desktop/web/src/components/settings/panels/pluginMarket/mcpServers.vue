@@ -96,9 +96,9 @@
         <span :id="titleId" :class="titleClass">{{ form.id ? "编辑 MCP" : "添加 MCP" }}</span>
       </template>
       <div class="dialogContent">
-        <el-form v-if="!form.id" labelPosition="top" :disabled="saving" @submit.prevent>
-          <el-form-item class="methodField" label="添加方式">
-            <segmentedRadio v-model="creationMode" :options="creationMethods" block aria-label="添加 MCP 的方式">
+        <form v-if="!form.id" @submit.prevent>
+          <formField class="methodField" label="添加方式">
+            <segmentedRadio v-model="creationMode" :options="creationMethods" :disabled="saving" block aria-label="添加 MCP 的方式">
               <template #option="{ option }">
                 <span class="methodOption">
                   <component :is="option.icon" :size="16" aria-hidden="true" />
@@ -106,48 +106,48 @@
                 </span>
               </template>
             </segmentedRadio>
-          </el-form-item>
-        </el-form>
-        <el-form v-if="creationMode === 'quick'" class="serverForm" labelPosition="top" :disabled="saving || testing" @submit.prevent="saveServer">
+          </formField>
+        </form>
+        <form v-if="creationMode === 'quick'" class="serverForm" @submit.prevent="saveServer">
           <div class="connectionFields">
-            <el-form-item label="名称" required>
-              <el-input v-model="form.name" autocomplete="off" :maxlength="100" />
-            </el-form-item>
-            <el-form-item label="连接方式">
-              <el-select v-model="form.transport" aria-label="MCP 连接方式">
+            <formField label="名称" required>
+              <textInput v-model="form.name" :disabled="saving || testing" autocomplete="off" :maxlength="100" />
+            </formField>
+            <formField label="连接方式">
+              <el-select v-model="form.transport" :disabled="saving || testing" aria-label="MCP 连接方式">
                 <el-option v-for="(label, transport) in transportLabels" :key="transport" :value="transport" :label :disabled="transport === 'stdio' && !localSupported" />
               </el-select>
-            </el-form-item>
+            </formField>
           </div>
           <template v-if="form.transport === 'stdio'">
-            <el-form-item label="启动命令" required>
-              <el-input v-model="form.command" class="codeInput" autocomplete="off" dir="ltr" />
+            <formField label="启动命令" required>
+              <textInput v-model="form.command" class="codeInput" :disabled="saving || testing" autocomplete="off" dir="ltr" />
               <span class="fieldHint">{{ localSupported ? "命令在运行 Coda Bot 的电脑或服务端执行。" : "当前平台不支持本地 MCP，请改用远程连接。" }}</span>
-            </el-form-item>
-            <el-form-item label="参数（每行一个）">
-              <el-input v-model="form.args" class="codeInput" type="textarea" :rows="3" resize="vertical" autocomplete="off" dir="ltr" />
+            </formField>
+            <formField label="参数（每行一个）">
+              <textInput v-model="form.args" class="codeInput" type="textarea" :rows="3" resize="vertical" :disabled="saving || testing" autocomplete="off" dir="ltr" />
               <span class="fieldHint">每行作为一个完整参数，路径含空格时无需加引号。</span>
-            </el-form-item>
+            </formField>
           </template>
-          <el-form-item v-else label="服务地址" required>
-            <el-input v-model="form.url" class="codeInput" autocomplete="off" dir="ltr" />
-          </el-form-item>
+          <formField v-else label="服务地址" required>
+            <textInput v-model="form.url" class="codeInput" :disabled="saving || testing" autocomplete="off" dir="ltr" />
+          </formField>
           <disclosureSection v-model:open="settingsExpanded" class="moreSettings">
             <template #title>
               <span>更多设置</span>
               <span v-if="settingsSummary" class="settingsSummary">{{ settingsSummary }}</span>
             </template>
             <template v-if="form.transport === 'stdio'">
-              <el-form-item label="工作目录（可选）">
-                <el-input v-model="form.cwd" class="codeInput" autocomplete="off" dir="ltr" />
-              </el-form-item>
-              <el-form-item label="环境变量（JSON，可选）">
-                <el-input v-model="form.env" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
-              </el-form-item>
+              <formField label="工作目录（可选）">
+                <textInput v-model="form.cwd" class="codeInput" :disabled="saving || testing" autocomplete="off" dir="ltr" />
+              </formField>
+              <formField label="环境变量（JSON，可选）">
+                <textInput v-model="form.env" class="codeInput" type="textarea" :rows="4" :disabled="saving || testing" autocomplete="off" spellcheck="false" dir="ltr" />
+              </formField>
             </template>
-            <el-form-item v-else label="请求头（JSON，可选）">
-              <el-input v-model="form.headers" class="codeInput" type="textarea" :rows="4" autocomplete="off" spellcheck="false" dir="ltr" />
-            </el-form-item>
+            <formField v-else label="请求头（JSON，可选）">
+              <textInput v-model="form.headers" class="codeInput" type="textarea" :rows="4" :disabled="saving || testing" autocomplete="off" spellcheck="false" dir="ltr" />
+            </formField>
           </disclosureSection>
           <div class="enabledRow">
             <div class="enabledSwitches">
@@ -162,7 +162,7 @@
             </div>
             <span class="settingTag">保存后在下一轮对话生效</span>
           </div>
-        </el-form>
+        </form>
         <mcpImportForm
           v-else-if="editorVisible"
           :key="creationMode"
@@ -226,8 +226,10 @@ import {
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import disclosureSection from "@/components/ui/disclosureSection.vue";
+import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
+import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import mcpImportForm from "./mcpImportForm.vue";
 
@@ -588,8 +590,8 @@ async function removeServer(server: McpServerConfig) {
     }
 
     .codeInput {
-      :deep(.el-input__inner),
-      :deep(.el-textarea__inner) {
+      :deep(input),
+      :deep(textarea) {
         font-family: var(--uiFontMono);
         font-size: var(--uiFontBodySm);
         line-height: 1.6;
