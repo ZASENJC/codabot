@@ -17,12 +17,14 @@
         </div>
       </div>
       <div class="uploadActions">
-        <el-button type="primary" plain :loading="saving" @click="triggerUpload">
-          <icon-upload :size="16" />上传本地图片
-        </el-button>
-        <el-button v-if="canReset" :disabled="saving" @click="resetAvatar">
-          <icon-refresh :size="16" />{{ bot || presetAvatar ? "恢复默认" : "恢复随机" }}
-        </el-button>
+        <actionButton variant="primary" size="medium" compactTouch :loading="saving" @click="triggerUpload">
+          <icon-upload v-if="!saving" :size="16" aria-hidden="true" />
+          <span>上传本地图片</span>
+        </actionButton>
+        <actionButton v-if="canReset" variant="secondary" size="medium" compactTouch :disabled="saving" @click="resetAvatar">
+          <icon-refresh :size="16" aria-hidden="true" />
+          <span>{{ bot || presetAvatar ? "恢复默认" : "恢复随机" }}</span>
+        </actionButton>
         <input
           ref="fileInput"
           type="file"
@@ -60,6 +62,7 @@ import { computed, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconCheck, IconPhoto, IconRefresh, IconUpload } from "@tabler/icons-vue";
 import { allBotAvatarIds, getBotPreset, isBuiltinBotAvatarId, isCustomBotAvatar, type BuiltinBotAvatarId } from "@coda/bot";
+import actionButton from "@/components/ui/actionButton.vue";
 import botAvatar from "./botAvatar.vue";
 import { errorMessage, updateBotAvatar, type BotSummary } from "./botState";
 
@@ -311,10 +314,6 @@ async function resetAvatar() {
   display: flex;
   flex-wrap: wrap;
   gap: var(--uiSpace8);
-
-  .el-button {
-    margin: 0;
-  }
 }
 
 .builtinSection {
