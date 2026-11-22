@@ -805,6 +805,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "coda-core",
  "futures-core",
  "hyper",
  "hyper-util",

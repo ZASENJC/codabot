@@ -8,6 +8,7 @@ publish.workspace = true
 relay = [
     "dep:axum",
     "dep:bytes",
+    "dep:coda-core",
     "dep:futures-core",
     "dep:hyper",
     "dep:hyper-util",
@@ -18,6 +19,7 @@ relay = [
 [dependencies]
 axum = { version = "0.8", default-features = false, optional = true }
 bytes = { version = "1", optional = true }
+coda-core = { path = "../codaCore", default-features = false, features = ["oidc"], optional = true }
 futures-core = { version = "0.3", optional = true }
 hyper = { version = "1", features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1", features = ["http1", "service", "tokio"], optional = true }

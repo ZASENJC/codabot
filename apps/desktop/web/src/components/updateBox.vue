@@ -43,7 +43,7 @@
     </div>
 
     <template #footer>
-      <el-button class="confirmButton" type="primary" @click="visible = false">开始使用<icon-arrow-right :size="16" aria-hidden="true" /></el-button>
+      <actionButton class="confirmButton" variant="primary" size="medium" compactTouch @click="visible = false">开始使用<icon-arrow-right :size="16" aria-hidden="true" /></actionButton>
     </template>
   </el-dialog>
 </template>
@@ -51,6 +51,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from "vue";
 import { IconArrowRight, IconSparkles, IconX } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import updateNotes from "./updateBox.md?raw";
 
@@ -180,6 +181,6 @@ const buildTiles = computed(() => {
     }
   }
 
-  .confirmButton svg { margin-left: var(--uiSpace8); }
+  .confirmButton.actionButton { gap: var(--uiSpace8); }
 }
 </style>

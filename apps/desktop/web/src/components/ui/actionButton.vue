@@ -1,5 +1,8 @@
 <template>
-  <button :type="nativeType ?? 'button'" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch, loading }]" :disabled="disabled || loading" :aria-busy="loading || undefined">
+  <a v-if="resolvedHref && !inactive" :href="resolvedHref" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch }]">
+    <slot />
+  </a>
+  <button v-else :type="nativeType ?? 'button'" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch, loading }]" :disabled="inactive" :aria-busy="loading || undefined">
     <icon-loader-2 v-if="loading" class="loadingIcon" :size="14" aria-hidden="true" />
     <slot v-if="!loading || !iconOnly" />
   </button>
@@ -10,16 +13,19 @@ import { computed } from "vue";
 import { IconLoader2 } from "@tabler/icons-vue";
 
 const props = defineProps<{
+  href?: string;
   nativeType?: "button" | "submit" | "reset";
   iconOnly?: boolean;
   primary?: boolean;
-  variant?: "ghost" | "secondary" | "primary";
+  variant?: "ghost" | "secondary" | "primary" | "danger";
   size?: "compact" | "medium";
   compactTouch?: boolean;
   disabled?: boolean;
   loading?: boolean;
 }>();
 
+const resolvedHref = computed(() => props.href?.trim() || undefined);
+const inactive = computed(() => Boolean(props.disabled || props.loading));
 const variantClass = computed(() => {
   const variant = props.variant ?? (props.primary ? "primary" : "ghost");
   return variant === "ghost" ? undefined : variant;
@@ -46,6 +52,7 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
   font-size: var(--uiFontLabel);
   font-weight: 500;
   line-height: var(--uiLineLabel);
+  text-decoration: none;
   cursor: pointer;
   touch-action: manipulation;
   transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
@@ -75,6 +82,11 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
     color: var(--uiTextOnBrand);
     &:hover:not(:disabled), &:focus-visible { background: var(--uiBrandFillHover); color: var(--uiTextOnBrand); }
     &:active:not(:disabled) { background: var(--uiBrandFillPressed); }
+  }
+  &.danger {
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+    &:hover:not(:disabled), &:focus-visible, &:active:not(:disabled) { background: var(--uiDangerTintHover); color: var(--uiDangerText); }
   }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
   .loadingIcon { flex-shrink: 0; animation: actionSpin 1s linear infinite; }

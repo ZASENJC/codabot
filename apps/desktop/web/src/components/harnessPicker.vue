@@ -23,8 +23,8 @@
       </button>
     </div>
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :aria-busy="saving" :disabled="!choice" @click="confirm">打开</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch @click="visible = false">取消</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="!choice" @click="confirm">打开</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -33,6 +33,7 @@
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconCheck, IconTerminal2 } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { localHarnesses, saveSelectedHarness, selectedHarness, type LocalHarness } from "@/lib/codaWork";
 
 const visible = defineModel<boolean>({ default: false });
