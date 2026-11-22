@@ -14,7 +14,7 @@
         <actionButton iconOnly variant="secondary" size="medium" compactTouch :disabled="loading || editing || !listing?.path" aria-label="上一级目录" @click="loadDirectory(listing?.parent ?? '')">
           <icon-arrow-left :size="16" aria-hidden="true" />
         </actionButton>
-        <el-text class="directoryPath" truncated :title="listing?.absolutePath">{{ isMobile && !isRemoteMobile ? '手机工作区' : '服务器工作区' }}{{ listing?.path ? ` / ${listing.path}` : '' }}</el-text>
+        <span class="directoryPath" :title="listing?.absolutePath">{{ isMobile && !isRemoteMobile ? '手机工作区' : '服务器工作区' }}{{ listing?.path ? ` / ${listing.path}` : '' }}</span>
         <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || editing || !listing || !!browseError" @click="manageEntry('mkdir')">
           <icon-folder-plus :size="16" aria-hidden="true" />
           <span>新建文件夹</span>
@@ -189,7 +189,16 @@ function confirmDirectory() {
     align-items: center;
     gap: 12px;
 
-    .directoryPath { flex: 1; min-width: 0; }
+    .directoryPath {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBody);
+      line-height: var(--uiLineBody);
+    }
   }
 
   .entryName.actionButton {

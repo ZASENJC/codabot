@@ -14,7 +14,7 @@
       </el-form-item>
       <el-form-item v-if="url" label="服务地址"><el-input :modelValue="url" dir="ltr" readonly /></el-form-item>
       <el-form-item v-if="token" label="访问令牌"><el-input :modelValue="token" type="password" dir="ltr" showPassword readonly autocomplete="off" /></el-form-item>
-      <el-text size="small" type="info">外部调用需使用访问令牌，仅可操作已授权的工作区。</el-text>
+      <p class="a2aHint">外部调用需使用访问令牌，仅可操作已授权的工作区。</p>
       <el-alert v-if="error" class="settingsError" :title="error" type="error" :closable="false" showIcon />
     </el-form>
     <template #footer>
@@ -106,6 +106,12 @@ async function save() {
   gap: 8px;
   width: 100%;
   :deep(.workspaceButton) { flex-shrink: 0; max-width: 180px; }
+}
+.a2aHint {
+  margin: 0;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 .settingsError { margin-top: 12px; }
 </style>

@@ -47,7 +47,7 @@
         <div class="fileEditor">
           <el-alert v-if="fileError" :title="fileError" type="error" :closable="false" showIcon />
           <template v-else>
-            <el-text v-if="selectedPath === mainPath" size="small" type="info">name 为技能标识，不可修改</el-text>
+            <p v-if="selectedPath === mainPath" class="mainFileHint">name 为技能标识，不可修改</p>
             <el-input
               v-model="draft"
               class="sourceInput"
@@ -375,6 +375,13 @@ async function save() {
     flex-direction: column;
     gap: var(--uiSpace8);
     min-width: 0;
+
+    .mainFileHint {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
   }
 
   .sourceInput {
