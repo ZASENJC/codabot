@@ -137,8 +137,9 @@ pub fn isAllowedServiceAction(service: HostServiceInputService, action: &str) ->
         HostServiceInputService::ModelCatalog => &["list"],
         HostServiceInputService::MailboxDelivery => &["deliver"],
         HostServiceInputService::Search => &["query"],
-        // D2 第 4 批補齊 fishPet companionWindow 白名單前一律拒絕。
-        HostServiceInputService::CompanionWindow => &[],
+        HostServiceInputService::CompanionWindow => {
+            &["open", "close", "sync", "status", "loadState", "saveState"]
+        }
     };
     allowed.contains(&action)
 }
@@ -354,12 +355,13 @@ fn truncateUtf8(input: &str, maxBytes: usize) -> String {
     input[..end].to_owned()
 }
 
-fn fallbackCodeForStatus(status: i64) -> HostId {
+pub(crate) fn fallbackCodeForStatus(status: i64) -> HostId {
     let fallback = match status {
         400 => "INVALID_INPUT",
         403 => "FORBIDDEN",
         404 => "NOT_FOUND",
         409 => "CONFLICT",
+        413 => "FRAME_LIMIT",
         429 => "BUSY",
         503 => "SERVICE_UNAVAILABLE",
         504 => "TIMEOUT",
