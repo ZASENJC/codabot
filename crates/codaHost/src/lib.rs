@@ -1,8 +1,10 @@
 //! One instance per trusted invocation. Dropping the invocation drops its work.
 #![allow(non_snake_case, non_upper_case_globals)] // Coda 自有名稱統一使用小駝峰。
+pub mod asr;
 pub mod browser;
 pub mod control;
 mod fetch;
+pub mod ffmpeg;
 pub mod fs;
 pub mod kv;
 pub mod lease;
@@ -13,9 +15,17 @@ pub mod session;
 pub mod socket;
 mod ws;
 
+pub use asr::{
+    AsrAttachment, AsrBridge, AsrContext, AsrWireIn, AsrWireOut, BunAsrBridge, defaultAsrTimeout,
+    isValidAsrLang, maxAsrInputBytes, maxAsrOutputTextBytes, maxPendingAsrCalls,
+};
 pub use browser::{
     BrowserBridge, BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge,
     maxBrowserScreenshotWireBytes,
+};
+pub use ffmpeg::{
+    BunFfmpegBridge, FfmpegAttachment, FfmpegBridge, FfmpegContext, FfmpegWireIn, FfmpegWireOut,
+    defaultFfmpegProbeTimeout, defaultFfmpegRunTimeout, maxPendingFfmpegCalls,
 };
 pub use fs::{FsLimits, FsMounts};
 pub use kv::{KvScope, KvStore};
@@ -36,6 +46,7 @@ use coda_core::{credentials::Vault, lease::Leases};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use tokio::sync::watch;
 
 struct ServiceAttachment {
     context: ServiceContext,
@@ -64,9 +75,12 @@ pub struct Invocation {
     services: Option<ServiceAttachment>,
     allowedBrowserActions: HashSet<HostBrowserInputAction>,
     browser: Option<BrowserAttachment>,
+    ffmpeg: Option<ffmpeg::FfmpegAttachment>,
+    asr: Option<asr::AsrAttachment>,
     fs: Option<fs::FsAttachment>,
     session: Option<Arc<InstanceSession>>,
     revokeHookId: Option<u64>,
+    revokeTx: Arc<watch::Sender<bool>>,
     sessionEmitter: Option<InstanceEventEmitter>,
     fetchStreams: Arc<fetch::FetchStreams>,
     managedSockets: Arc<ws::ManagedSockets>,
@@ -74,6 +88,7 @@ pub struct Invocation {
 
 impl Drop for Invocation {
     fn drop(&mut self) {
+        let _ = self.revokeTx.send(true);
         if let (Some(session), Some(hookId)) = (self.session.take(), self.revokeHookId.take()) {
             session.removeRevokeHook(hookId);
         }
@@ -136,9 +151,12 @@ impl Invocation {
             services: None,
             allowedBrowserActions: HashSet::new(),
             browser: None,
+            ffmpeg: None,
+            asr: None,
             fs: None,
             session: None,
             revokeHookId: None,
+            revokeTx: Arc::new(watch::channel(false).0),
             sessionEmitter: None,
             fetchStreams: Arc::new(fetch::FetchStreams::new()),
             managedSockets: Arc::new(ws::ManagedSockets::new()),
@@ -262,6 +280,52 @@ impl Invocation {
         self
     }
 
+    /// Creates an invocation with trusted `ffmpeg` dispatch enabled when both
+    /// `declared.ffmpeg` and `granted.ffmpeg` are `Some(true)`.
+    pub fn withFfmpeg(
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: FfmpegContext,
+        bridge: Arc<dyn FfmpegBridge>,
+    ) -> Self {
+        Self::new(declared, granted).attachFfmpeg(declared, granted, context, bridge)
+    }
+
+    /// Attaches trusted `ffmpeg` dispatch to an existing invocation.
+    pub fn attachFfmpeg(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: FfmpegContext,
+        bridge: Arc<dyn FfmpegBridge>,
+    ) -> Self {
+        self.ffmpeg = Some(FfmpegAttachment::new(declared, granted, context, bridge));
+        self
+    }
+
+    /// Creates an invocation with trusted `asr` dispatch enabled when both
+    /// `declared.asr` and `granted.asr` are `Some(true)`.
+    pub fn withAsr(
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: AsrContext,
+        bridge: Arc<dyn AsrBridge>,
+    ) -> Self {
+        Self::new(declared, granted).attachAsr(declared, granted, context, bridge)
+    }
+
+    /// Attaches trusted `asr` dispatch to an existing invocation.
+    pub fn attachAsr(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: AsrContext,
+        bridge: Arc<dyn AsrBridge>,
+    ) -> Self {
+        self.asr = Some(AsrAttachment::new(declared, granted, context, bridge));
+        self
+    }
+
     /// Creates an invocation with scoped filesystem mounts enabled for `declared.fs ∩ granted.fs`.
     /// When `restricted` is true, all mounts are discarded and every `fs.*` call returns 403.
     pub fn withFs(
@@ -314,7 +378,11 @@ impl Invocation {
         let streams = Arc::downgrade(&self.fetchStreams);
         let sockets = Arc::downgrade(&self.managedSockets);
         let leases = Arc::downgrade(&self.ownedLeases);
+        let revokeTx = Arc::downgrade(&self.revokeTx);
         let hookId = session.onRevokeWithId(move || {
+            if let Some(revokeTx) = revokeTx.upgrade() {
+                let _ = revokeTx.send(true);
+            }
             if let Some(streams) = streams.upgrade() {
                 streams.closeAll();
             }
@@ -590,6 +658,26 @@ impl Invocation {
                     .map_err(service::sanitizeFailure)?;
                 browser::checkScreenshotWireSize(action, &value)?;
                 value
+            }
+            HostCall::Ffmpeg {
+                version: 1, input, ..
+            } => {
+                let Some(attachment) = &self.ffmpeg else {
+                    return Err(forbidden());
+                };
+                attachment
+                    .execute(self.fs.as_ref(), self.revokeTx.subscribe(), input)
+                    .await?
+            }
+            HostCall::Asr {
+                version: 1, input, ..
+            } => {
+                let Some(attachment) = &self.asr else {
+                    return Err(forbidden());
+                };
+                attachment
+                    .execute(self.fs.as_ref(), self.revokeTx.subscribe(), input)
+                    .await?
             }
             _ => return Err(forbidden()),
         };
