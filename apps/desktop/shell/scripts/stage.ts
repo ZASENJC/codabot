@@ -18,12 +18,13 @@ export default async function stage(repo: string) {
   await rm(root, { recursive: true, force: true });
   await mkdir(resolve(root, "bin"), { recursive: true });
   await mkdir(assets, { recursive: true });
-  if (process.platform === "win32") {
+  {
+    const suffix = process.platform === "win32" ? ".exe" : "";
     const target = resolve(repo, "target");
     await $`cargo build --release --locked -p coda-desktop --features forwarder --bin coda-job`.cwd(repo).env({
       ...process.env, CARGO_TARGET_DIR: target, TAURI_CONFIG: JSON.stringify({ version: config.app.version }),
     });
-    await cp(resolve(target, "release/coda-job.exe"), resolve(assets, "shellJob.exe"));
+    await cp(resolve(target, `release/coda-job${suffix}`), resolve(assets, `shellJob${suffix}`));
   }
   const bundle = await Bun.build({
     entrypoints: [resolve(repo, "apps/desktop/shell/src/sidecar.ts")],
@@ -38,6 +39,7 @@ export default async function stage(repo: string) {
     ...["web", "mcp", "nodes", "tools", "agents", "ext", "modules"].map(name => copy(`build/${name}`, name)),
     copy("packages/skills", "skills"), copy("packages/music/assets/lyrics", "lyrics"),
     copy("build/desktop/photon", "node_modules/@silvia-odwyer/photon-node"),
+    copy("build/desktop/imageWorker.cjs", "imageWorker.cjs"),
     copy("build/desktop/node_modules/@firecrawl", "node_modules/@firecrawl"),
     ...(process.platform === "darwin" ? ["audioTranscriber", "systemAudioTap"].map(name => copy(`build/desktop/native/${name}`, name)) : []),
   ]);

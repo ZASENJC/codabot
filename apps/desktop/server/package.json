@@ -16,6 +16,7 @@
   "scripts": {
     "routes": "bun src/core.ts",
     "dev": "NODE_ENV=dev bun --watch src/index.ts",
+    "dev:supervised": "cargo run --locked -p coda-host --bin dev",
     "build": "bun scripts/build.ts",
     "start": "bun ../../../build/server/index.js",
     "typecheck": "tsc"
@@ -27,6 +28,7 @@
     "@coda/contracts": "workspace:*",
     "@coda/ffmpeg": "workspace:*",
     "@coda/file": "workspace:*",
+    "@coda/host": "workspace:*",
     "@coda/i18n": "workspace:*",
     "@coda/identity": "workspace:*",
     "@coda/mcp": "workspace:*",
@@ -41,10 +43,12 @@
     "@coda/tool-canvas": "workspace:*",
     "@coda/tool-plugin-builder": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
+    "@earendil-works/pi-agent-core": "1.5.0",
     "@earendil-works/pi-ai": "1.5.0",
     "@earendil-works/pi-coding-agent": "1.5.0",
     "@firecrawl/anydoc": "0.2.4",
     "@firecrawl/anydoc-wasm": "0.2.4",
+    "@silvia-odwyer/photon-node": "0.3.4",
     "conf": "^15.1.0",
     "cors": "^2.8.6",
     "express": "^5.2.1",

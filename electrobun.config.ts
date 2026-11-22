@@ -46,6 +46,7 @@ export default {
         "build/desktop/native/libmacWindow.dylib": "libmacWindow.dylib",
       } : {}),
       "build/desktop/photon": "bun/node_modules/@silvia-odwyer/photon-node",
+      "build/desktop/imageWorker.cjs": "bun/imageWorker.cjs",
       "build/desktop/node_modules/@firecrawl": "bun/node_modules/@firecrawl",
       ...(process.platform === "win32" ? {
         "build/desktop/protocol/startupLauncher.exe": "startupLauncher.exe",

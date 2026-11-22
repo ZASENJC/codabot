@@ -1,29 +1,15 @@
-import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
-import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { DEEPSEEK_MODELS } from "@earendil-works/pi-ai/providers/deepseek.models";
-import { MINIMAX_MODELS } from "@earendil-works/pi-ai/providers/minimax.models";
-import { MOONSHOTAI_MODELS } from "@earendil-works/pi-ai/providers/moonshotai.models";
-import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
-import { OPENAI_MODELS } from "@earendil-works/pi-ai/providers/openai.models";
-import { QWEN_TOKEN_PLAN_MODELS } from "@earendil-works/pi-ai/providers/qwen-token-plan.models";
-import { XAI_MODELS } from "@earendil-works/pi-ai/providers/xai.models";
-import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
-import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
-import type { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
-import {
-  createAssistantMessageEventStream,
-  normalizeContext,
-  type AssistantMessage,
-  type AssistantMessageEvent,
-  type Context,
-  type Message,
-  type Model,
-  type OpenAIResponsesCompat,
-  type SimpleStreamOptions,
-  type ThinkingLevel,
-  type TranscriptContext,
-} from "@earendil-works/pi-ai";
+import type {
+  AiAssistantMessage as AssistantMessage,
+  AiAssistantMessageEvent as AssistantMessageEvent,
+  AiContext as Context,
+  AiEventStream,
+  AiHttpContext,
+  AiHttpMessage,
+  AiSimpleStreamOptions,
+  AiThinkingLevel as ThinkingLevel,
+  AiTranscriptContext as TranscriptContext,
+} from "@coda/contracts/ai";
+import { createAiEventStream } from "./eventStream";
 import { z } from "zod";
 import { createModelRetry } from "./modelRetry";
 export { createModelRetry, type ModelRetryUpdate } from "./modelRetry";
@@ -45,49 +31,23 @@ export type OpenAiWireProtocol = "openai-completions" | "openai-responses";
 export type OpenAiProtocolMode = "auto" | OpenAiWireProtocol;
 
 export type ResolvedAiReference = { dataType: "STRING" | "IMAGE" | "VIDEO" | "FILE"; value: string };
-
-// 显式协议兼容参数不依赖模型名称或内置目录；Responses 配置与 DeepSeek Harness 的 OpenAIResponsesCompat 对齐。
-export const openAiCompat: Parameters<typeof convertMessages>[2] = {
-  supportsStore: false,
-  supportsDeveloperRole: true,
-  supportsReasoningEffort: false,
-  supportsUsageInStreaming: true,
-  supportsFinishReason: true,
-  maxTokensField: "max_tokens",
-  requiresToolResultName: false,
-  requiresAssistantAfterToolResult: false,
-  requiresThinkingAsText: false,
-  requiresReasoningContentOnAssistantMessages: false,
-  thinkingFormat: "openai",
-  openRouterRouting: {},
-  vercelGatewayRouting: {},
-  chatTemplateKwargs: {},
-  chatTemplateArgs: {},
-  zaiToolStream: false,
-  supportsThinkingTokenBudget: false,
-  thinkingTokenBudgetField: undefined,
-  supportsStrictMode: false,
-  supportsOpenAIGrammarTools: false,
-  cacheControlFormat: undefined,
-  sendSessionAffinityHeaders: false,
-  sessionAffinityFormat: "openai",
-  supportsLongCacheRetention: false,
-  vllmPriority: undefined,
+export type AiPayloadHandler = NonNullable<AiSimpleStreamOptions["onPayload"]>;
+export type AiDriverRequest = {
+  configured: AiConfiguration;
+  context: Context | TranscriptContext;
+  signal: AbortSignal;
+  apiKey: string;
+  fetch: typeof fetch;
+  reasoning?: ThinkingLevel;
+  sessionId?: string;
+  onPayload?: AiPayloadHandler;
 };
-
-export const openAiResponsesCompat: OpenAIResponsesCompat = {
-  supportsDeveloperRole: true,
-  supportsMidConvoSystemMessages: false,
-  sessionAffinityFormat: "openai",
-  supportsLongCacheRetention: false,
-  supportsStrictMode: false,
-  supportsOpenAIGrammarTools: false,
-  supportsAdditionalTools: false,
-  supportsToolSearch: false,
-  supportsExplicitPromptCacheMode: false,
-  supportsMidConvoEffort: false,
-  supportsMaxOutputTokens: true,
-};
+export interface AiProtocolDrivers {
+  preferredOpenAiProtocol(modelId: string): OpenAiWireProtocol;
+  anthropicMessages(request: AiDriverRequest): AiEventStream;
+  openAiCompletions(request: AiDriverRequest): AiEventStream;
+  openAiResponses(request: AiDriverRequest): AiEventStream;
+}
 
 const protocolProbeTtlMs = 30 * 60 * 1000;
 const maxProtocolProbeEntries = 2048;
@@ -99,37 +59,6 @@ type ProtocolProbeEntry = {
 };
 
 const protocolProbeCache = new Map<string, ProtocolProbeEntry>();
-let officialProtocolIndex: Map<string, OpenAiWireProtocol> | undefined;
-
-// 依据 pi-ai 官方供应商目录识别模型原生协议偏好；未收录时仅对明确 codex 模型偏好 responses，其余默认 completions。
-export function preferredOpenAiProtocol(modelId: string): OpenAiWireProtocol {
-  if (!officialProtocolIndex) {
-    officialProtocolIndex = new Map();
-    const catalogs = [
-      OPENAI_MODELS, OPENAI_CODEX_MODELS, XAI_MODELS, DEEPSEEK_MODELS,
-      QWEN_TOKEN_PLAN_MODELS, MOONSHOTAI_MODELS, ZAI_MODELS, MINIMAX_MODELS, XIAOMI_MODELS,
-    ] as unknown as Record<string, { id: string; api: string }>[];
-    for (const catalog of catalogs) {
-      for (const entry of Object.values(catalog)) {
-        const key = entry.id.toLowerCase();
-        if (officialProtocolIndex.has(key)) continue;
-        if (entry.api.endsWith("responses")) {
-          officialProtocolIndex.set(key, "openai-responses");
-        } else if (entry.api === "openai-completions") {
-          officialProtocolIndex.set(key, "openai-completions");
-        }
-      }
-    }
-  }
-  const normalized = modelId.split("@")[0]!.trim().toLowerCase();
-  const tail = normalized.slice(normalized.lastIndexOf("/") + 1);
-  const matched = officialProtocolIndex.get(normalized) ?? officialProtocolIndex.get(tail);
-  if (matched) return matched;
-  if (/(?:^|\/|-)codex(?:$|\/|-)/i.test(normalized) || /^gpt-[56](?:[.-]|$)/i.test(tail)) {
-    return "openai-responses";
-  }
-  return "openai-completions";
-}
 
 function readProtocolProbe(cacheKey: string): ProtocolProbeEntry | undefined {
   const entry = protocolProbeCache.get(cacheKey);
@@ -168,7 +97,7 @@ export function resolveOpenAiProtocolOrder(input: {
   scopeKey: string;
   modelId: string;
   protocol?: OpenAiProtocolMode;
-  preferredProtocol?: OpenAiWireProtocol;
+  preferredProtocol: OpenAiWireProtocol;
   supportedProtocols?: readonly OpenAiWireProtocol[];
 }): OpenAiWireProtocol[] {
   const mode = input.protocol ?? "auto";
@@ -176,7 +105,7 @@ export function resolveOpenAiProtocolOrder(input: {
   const declared = input.supportedProtocols?.filter(
     (item): item is OpenAiWireProtocol => item === "openai-completions" || item === "openai-responses",
   );
-  const preferred = input.preferredProtocol ?? preferredOpenAiProtocol(input.modelId);
+  const preferred = input.preferredProtocol;
   const declaredPrimary = declared?.length
     ? (declared.includes(preferred) ? preferred : declared[0]!)
     : undefined;
@@ -191,6 +120,16 @@ export function resolveOpenAiProtocolOrder(input: {
   }
   return baseCandidates;
 }
+export function getCurrentAiTools(messages: (Context | TranscriptContext)["messages"]) {
+  const tools = new Map<string, NonNullable<Context["tools"]>[number]>();
+  for (const message of messages) {
+    if (message.role !== "system") continue;
+    for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+    for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+  }
+  return [...tools.values()];
+}
+
 export const aiReferenceSchema = z.discriminatedUnion("dataType", [
   z.object({ dataType: z.literal("STRING"), value: z.string().max(1000000) }),
   z.object({ dataType: z.literal("IMAGE"), value: z.object({ url: z.string().min(1).max(4096), mimeType: z.string().startsWith("image/") }) }),
@@ -200,7 +139,7 @@ export const aiReferenceSchema = z.discriminatedUnion("dataType", [
 
 const textPart = z.object({ type: z.literal("text"), text: z.string(), textSignature: z.string().optional() });
 const imagePart = z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string().startsWith("image/") });
-const messageSchema: z.ZodType<Message> = z.discriminatedUnion("role", [
+const messageSchema: z.ZodType<AiHttpMessage> = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("user"), content: z.union([z.string(), z.array(z.union([textPart, imagePart])).max(1000)]),
     timestamp: z.number().nonnegative(),
@@ -229,7 +168,7 @@ const messageSchema: z.ZodType<Message> = z.discriminatedUnion("role", [
   }),
 ]);
 
-export const aiContextSchema: z.ZodType<Context> = z.object({
+export const aiContextSchema: z.ZodType<AiHttpContext> = z.object({
   systemPrompt: z.string().max(100000).optional(),
   messages: z.array(messageSchema).min(1).max(2000),
   tools: z.array(z.object({
@@ -317,7 +256,7 @@ export type StreamAiOptions = {
   supportedProtocols?: readonly OpenAiWireProtocol[];
   scopeKey?: string;
   viaGateway?: boolean;
-  onPayload?: SimpleStreamOptions["onPayload"];
+  onPayload?: AiPayloadHandler;
   onDispatch?: () => void;
   onFallback?: (detail: { from: OpenAiWireProtocol; to: OpenAiWireProtocol; requestId?: string }) => void;
   onResponse?: (response: StreamAiResponseDetail) => void;
@@ -506,14 +445,6 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
   }, fetch);
 }
 
-function modelBase(configured: AiConfiguration) {
-  const { model, baseUrl } = configured;
-  return {
-    id: model.id, name: model.label, provider: "coda", baseUrl, reasoning: false, input: ["text", "image"] as ("text" | "image")[],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: model.contextWindow, maxTokens: model.maxOutputTokens,
-  };
-}
-
 // Anthropic 的思考强度交给 pi-ai 换算成预算：它没有 ultra，按 max 处理；“关闭”即不开启思考。
 function anthropicThinkingLevel(level?: string): ThinkingLevel | undefined {
   if (!level || level === "off") return undefined;
@@ -542,7 +473,8 @@ function contextWithReferences<T extends Context | TranscriptContext>(context: T
   };
 }
 
-export function streamAnthropicAi(
+function streamAnthropicAiWithDriver(
+  drivers: AiProtocolDrivers,
   configured: AiConfiguration,
   context: Context | TranscriptContext,
   signal: AbortSignal,
@@ -550,18 +482,15 @@ export function streamAnthropicAi(
   options: StreamAiOptions = {},
 ) {
   const reasoning = anthropicThinkingLevel(configured.model.reasoning);
-  const model: Model<"anthropic-messages"> = { ...modelBase(configured), reasoning: Boolean(reasoning), api: "anthropic-messages" };
-  return anthropicMessagesApi().streamSimple(model, normalizeContext(contextWithReferences(context, references)), {
-    apiKey: configured.provider.apiKey || keylessApiKey,
-    reasoning,
-    signal,
-    onPayload: options.onPayload,
-    fetch: trackedFetch(configured.provider.apiKey, options, true),
-    maxRetries: 0,
+  return drivers.anthropicMessages({
+    configured, context: contextWithReferences(context, references), signal,
+    apiKey: configured.provider.apiKey || keylessApiKey, reasoning,
+    onPayload: options.onPayload, fetch: trackedFetch(configured.provider.apiKey, options, true),
   });
 }
 
-export function streamCompletionsAi(
+function streamCompletionsAiWithDriver(
+  drivers: AiProtocolDrivers,
   configured: AiConfiguration,
   context: Context | TranscriptContext,
   signal: AbortSignal,
@@ -569,16 +498,12 @@ export function streamCompletionsAi(
   options: StreamAiOptions = {},
 ) {
   const { provider, baseUrl } = configured;
-  const model: Model<"openai-completions"> = { ...modelBase(configured), api: "openai-completions", compat: openAiCompat };
   // 选了思考强度时按 OpenAI 的 reasoning_effort 原样发送档位名（包括上游自定义的 ultra），“关闭”发送 none；默认不带。
   const reasoningEffort = configured.model.reasoning && (configured.model.reasoning === "off" ? "none" : configured.model.reasoning);
   const request = trackedFetch(provider.apiKey, options, true);
   const files = createFileTransport({ ...provider, protocol: "openai-completions", apiUrl: baseUrl }, { signal, fetch: request });
-  return openAICompletionsApi().streamSimple(model, normalizeContext(context), {
-    apiKey: provider.apiKey || keylessApiKey,
-    signal,
-    fetch: files.fetch,
-    maxRetries: 0,
+  return drivers.openAiCompletions({
+    configured, context, signal, apiKey: provider.apiKey || keylessApiKey, fetch: files.fetch,
     onPayload: async (payload, requestModel) => {
       let body = (options.messages ? { ...payload as Record<string, unknown>, messages: options.messages } : payload) as Record<string, unknown>;
       if (reasoningEffort) body = { ...body, reasoning_effort: reasoningEffort };
@@ -609,7 +534,8 @@ export function streamCompletionsAi(
   });
 }
 
-export function streamResponsesAi(
+function streamResponsesAiWithDriver(
+  drivers: AiProtocolDrivers,
   configured: AiConfiguration,
   context: Context | TranscriptContext,
   signal: AbortSignal,
@@ -622,33 +548,11 @@ export function streamResponsesAi(
   const sdkReasoning = !rawReasoning || rawReasoning === "off"
     ? undefined
     : (rawReasoning === "ultra" ? "max" : rawReasoning) as ThinkingLevel;
-  const model: Model<"openai-responses"> = {
-    ...modelBase(configured),
-    api: "openai-responses",
-    reasoning: hasReasoning,
-    ...(hasReasoning ? {
-      thinkingLevelMap: {
-        off: "none",
-        minimal: "minimal",
-        low: "low",
-        medium: "medium",
-        high: "high",
-        xhigh: "xhigh",
-        max: rawReasoning === "ultra" ? "ultra" : "max",
-      },
-    } : {}),
-    compat: openAiResponsesCompat,
-  };
   const request = trackedFetch(provider.apiKey, options, true);
   const files = createFileTransport({ ...provider, protocol: "openai-responses", apiUrl: baseUrl }, { signal, fetch: request });
-  return openAIResponsesApi().streamSimple(model, normalizeContext(context), {
-    apiKey: provider.apiKey || keylessApiKey,
-    ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
-    // 会话 ID 交给 SDK 生成 prompt_cache_key：上游据此固定缓存路由，部分上游也以它作为必需的会话跟踪。
-    ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-    signal,
-    fetch: files.fetch,
-    maxRetries: 0,
+  return drivers.openAiResponses({
+    configured, context, signal, apiKey: provider.apiKey || keylessApiKey, fetch: files.fetch,
+    reasoning: sdkReasoning, sessionId: options.sessionId,
     onPayload: async (payload, requestModel) => {
       let body = { ...(payload as Record<string, unknown>), store: false } as Record<string, unknown>;
       if (!rawReasoning) {
@@ -714,7 +618,8 @@ export function isOpenAiEndpointFallbackEligible(
   return /\b(?:responses?|chat\/completions|v1\/chat|v1\/responses|unsupported[_\s-]*(?:endpoint|protocol|api|parameter)|only\s+support(?:ed|s)?\s+(?:in|on|by)|unknown\s+(?:field|parameter)|unrecognized\s+request\s+argument|messages\s+is\s+required|input\s+is\s+required)\b/i.test(combined);
 }
 
-export function streamAi(
+function streamAiWithDriver(
+  drivers: AiProtocolDrivers,
   configured: AiConfiguration,
   context: Context | TranscriptContext,
   signal: AbortSignal,
@@ -723,10 +628,10 @@ export function streamAi(
 ) {
   const mode = options.protocol ?? "auto";
   if (mode === "openai-completions") {
-    return streamCompletionsAi(configured, context, signal, references, options);
+    return streamCompletionsAiWithDriver(drivers, configured, context, signal, references, options);
   }
   if (mode === "openai-responses") {
-    return streamResponsesAi(configured, context, signal, references, options);
+    return streamResponsesAiWithDriver(drivers, configured, context, signal, references, options);
   }
 
   const scopeKey = options.scopeKey ?? configured.baseUrl;
@@ -734,11 +639,11 @@ export function streamAi(
     scopeKey,
     modelId: configured.model.id,
     protocol: "auto",
-    preferredProtocol: options.preferredProtocol,
+    preferredProtocol: options.preferredProtocol ?? drivers.preferredOpenAiProtocol(configured.model.id),
     supportedProtocols: options.supportedProtocols,
   });
   const viaGateway = options.viaGateway === true;
-  const output = createAssistantMessageEventStream();
+  const output = createAiEventStream();
 
   void (async () => {
     for (let index = 0; index < candidates.length; index += 1) {
@@ -762,8 +667,8 @@ export function streamAi(
         },
       };
       const inner = current === "openai-responses"
-        ? streamResponsesAi(configured, context, signal, references, attemptOptions)
-        : streamCompletionsAi(configured, context, signal, references, attemptOptions);
+        ? streamResponsesAiWithDriver(drivers, configured, context, signal, references, attemptOptions)
+        : streamCompletionsAiWithDriver(drivers, configured, context, signal, references, attemptOptions);
       let pendingStart: Extract<AssistantMessageEvent, { type: "start" }> | undefined;
       let emittedVisible = false;
       let fallbackTriggered = false;
@@ -846,4 +751,13 @@ export function streamAi(
   });
 
   return output;
+}
+
+export function createAiStreams(drivers: AiProtocolDrivers) {
+  return {
+    streamAi: streamAiWithDriver.bind(null, drivers),
+    streamAnthropicAi: streamAnthropicAiWithDriver.bind(null, drivers),
+    streamCompletionsAi: streamCompletionsAiWithDriver.bind(null, drivers),
+    streamResponsesAi: streamResponsesAiWithDriver.bind(null, drivers),
+  };
 }

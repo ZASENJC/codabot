@@ -141,8 +141,6 @@ import * as vueFlowRuntime from "@vue-flow/core";
 import * as elementPlusRuntime from "element-plus";
 import * as threeRuntime from "three";
 import * as modelIconsRuntime from "@coda/model-icons";
-import { runAgentLoop } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, withoutInitialSystemMessage } from "@earendil-works/pi-ai";
 import "element-plus/dist/index.css";
 import {
   VueFlow,
@@ -190,7 +188,7 @@ import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
 import { useHost, type TextSnapshot } from "../../../host";
 
-const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData } = useHost();
+const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, legacyNodeAi } = useHost();
 
 const props = withDefaults(defineProps<{
   active?: boolean;
@@ -1204,10 +1202,10 @@ onBeforeUnmount(() => {
 });
 
 const nodeWindow = window as typeof window & {
-  codaNodeHost?: { vue: typeof vueRuntime; vueFlow: typeof vueFlowRuntime; elementPlus: typeof elementPlusRuntime; three: typeof threeRuntime; modelIcons: typeof modelIconsRuntime; ai: { runAgentLoop: typeof runAgentLoop; createAssistantMessageEventStream: typeof createAssistantMessageEventStream; getCurrentSystemPrompt: typeof getCurrentSystemPrompt; getCurrentTools: typeof getCurrentTools; withoutInitialSystemMessage: typeof withoutInitialSystemMessage } };
+  codaNodeHost?: { vue: typeof vueRuntime; vueFlow: typeof vueFlowRuntime; elementPlus: typeof elementPlusRuntime; three: typeof threeRuntime; modelIcons: typeof modelIconsRuntime; ai: object };
   codaNodes?: NodeTypesObject;
 };
-nodeWindow.codaNodeHost = { vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, modelIcons: modelIconsRuntime, ai: { runAgentLoop, createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, withoutInitialSystemMessage } };
+nodeWindow.codaNodeHost = { vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, modelIcons: modelIconsRuntime, ai: legacyNodeAi };
 provide("nodeConfig", (nodeType: string) => nodeConfigs.value[nodeType] ?? {});
 const getWorkspaceFiles = () => {
   const directory = project.value?.directory;
@@ -1221,6 +1219,7 @@ const getWorkspaceDirectory = () => {
 };
 const nodeAiHost: NodeAiHost = {
   siteId: effectiveCloudSite,
+  run: ai.run,
   async prepare(directory: string) {
     const prepared = await prepareCloudProject(directory);
     workspaceStore.updateManifest(directory, prepared.manifest);

@@ -1,7 +1,7 @@
 // 必须是入口的第一个导入：线上 Web 的会话层在模块求值时接管 fetch 与 axios 默认适配器。
 import "@/lib/webSession";
 import "@/lib/viewport";
-import { createApp, h, nextTick, reactive, ref } from "vue";
+import { createApp, h, nextTick, reactive, ref, watch } from "vue";
 import { ElButton, ElResult } from "element-plus";
 import { createPinia } from "pinia";
 import { createPersistedState } from "pinia-plugin-persistedstate";
@@ -62,8 +62,37 @@ const requiresWebView2Update = isDesktop && /Windows/i.test(navigator.userAgent)
 const requiresMobileWebViewUpdate = isMobile && getMissingBrowserFeatures().length > 0;
 let isMounted = false;
 
+// 僅屬於目前頂層文件。原生宿主讀取這個頁面的結果，不向頁面提供交易或安裝能力。
+let stopLeaveWatch: (() => void) | undefined;
+const desktopPage = isDesktop && window.top === window ? {
+  id: crypto.randomUUID(), ready: "loading", leave: "", approved: false as boolean | null,
+  async requestLeave(id: string) {
+    stopLeaveWatch?.();
+    this.leave = id;
+    this.approved = null;
+    try {
+      const { leaveWork, onCoda, workspaceInBackground } = await import("@/lib/modeRoute");
+      const allowed = await leaveWork();
+      if (this.leave !== id) return;
+      this.approved = allowed && onCoda.value && !workspaceInBackground.value;
+      if (this.approved) {
+        stopLeaveWatch = watch([onCoda, workspaceInBackground], ([coda, background]) => {
+          if (!coda || background) {
+            this.approved = false;
+            stopLeaveWatch?.();
+          }
+        }, { flush: "sync" });
+      }
+    } catch {
+      if (this.leave === id) this.approved = false;
+    }
+  },
+} : undefined;
+if (desktopPage) Object.defineProperty(window, "__codaDesktopPage", { value: desktopPage });
+
 async function notifyDesktopReady(failed = false) {
   if (!isDesktop) return;
+  if (desktopPage) desktopPage.ready = failed ? "failed" : "ready";
   const response = await fetch("/api/desktop/ready", {
     method: "POST",
     headers: { "x-coda-desktop": "1", "Content-Type": "application/json", "Accept-Language": locale.value },

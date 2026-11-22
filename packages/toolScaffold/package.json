@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
+    "./backend": { "types": "./src/backend.ts", "bun": "./src/backend.ts" },
     "./runtime": "./src/runtime.ts",
     "./client": "./src/client.ts"
   },
@@ -16,6 +17,7 @@
     "@coda/asr": "workspace:*",
     "@coda/contracts": "workspace:*",
     "@coda/file": "workspace:*",
+    "@coda/host": "workspace:*",
     "@coda/ffmpeg": "workspace:*",
     "@coda/providers": "workspace:*",
     "@vitejs/plugin-vue": "^6.0.8",
@@ -28,8 +30,5 @@
     "element-plus": "^2.14.5",
     "axios": "^1.20.0",
     "@form-create/element-ui": "^3"
-  },
-  "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.0"
   }
 }

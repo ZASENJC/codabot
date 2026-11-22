@@ -632,7 +632,7 @@ function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProvider
         scopeKey,
         modelId: model.id,
         protocol: protocolMode,
-        preferredProtocol,
+        preferredProtocol: preferredProtocol ?? officialWireProtocol(model.id),
         supportedProtocols,
       })[0]!;
   return {

@@ -1,0 +1,329 @@
+//! OS-backed credentials. No public API returns a secret, header or request builder.
+#![allow(non_snake_case, non_upper_case_globals)]
+use crate::origin;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use keyring::Entry;
+use reqwest::header::{AUTHORIZATION, HeaderValue};
+use ring::{
+    digest::{self, Context, SHA256},
+    rand::{SecureRandom, SystemRandom},
+};
+use std::{fmt, time::Duration};
+use tokio::{sync::Semaphore, time::timeout};
+use url::Url;
+use zeroize::Zeroizing;
+
+const service: &str = "app.codabot.scopedCredential.v1";
+const secretLimit: usize = 2500; // Fits the Windows 2560-byte credential blob with the binding prefix.
+const bodyLimit: usize = 2 * 1024 * 1024;
+static lookups: Semaphore = Semaphore::const_new(8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultError {
+    Invalid,
+    Forbidden,
+    Missing,
+    Unavailable,
+    Busy,
+    Timeout,
+    TooLarge,
+}
+
+impl VaultError {
+    pub fn status(self) -> u16 {
+        match self {
+            Self::Invalid => 400,
+            Self::Forbidden => 403,
+            Self::Missing => 404,
+            Self::Unavailable => 503,
+            Self::Busy => 429,
+            Self::Timeout => 504,
+            Self::TooLarge => 413,
+        }
+    }
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Invalid => "INVALID_INPUT",
+            Self::Forbidden => "FORBIDDEN",
+            Self::Missing => "CREDENTIAL_NOT_FOUND",
+            Self::Unavailable => "UNAVAILABLE",
+            Self::Busy => "BUSY",
+            Self::Timeout => "TIMEOUT",
+            Self::TooLarge => "SIZE_LIMIT",
+        }
+    }
+}
+impl fmt::Display for VaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+impl std::error::Error for VaultError {}
+impl From<keyring::Error> for VaultError {
+    fn from(e: keyring::Error) -> Self {
+        match e {
+            keyring::Error::NoEntry => Self::Missing,
+            keyring::Error::TooLong(..) => Self::TooLarge,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct CredentialHandle([u8; 32]);
+
+impl CredentialHandle {
+    pub fn fromWire(s: &str) -> Result<Self, VaultError> {
+        if s.len() != 43 {
+            return Err(VaultError::Invalid);
+        }
+        let bytes = URL_SAFE_NO_PAD.decode(s).map_err(|_| VaultError::Invalid)?;
+        Ok(Self(bytes.try_into().map_err(|_| VaultError::Invalid)?))
+    }
+    pub fn toWire(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.0)
+    }
+}
+
+/// The host derives all four identities from authenticated, local state. The C1
+/// account selector alone is not authority to open another account's namespace.
+#[derive(Clone)]
+pub struct Vault {
+    scope: [u8; 32],
+}
+
+fn scopeId(parts: &[&str]) -> Result<[u8; 32], VaultError> {
+    let mut hash = Context::new(&SHA256);
+    for s in parts {
+        if s.is_empty() || s.len() > 2048 {
+            return Err(VaultError::Invalid);
+        }
+        hash.update(&(s.len() as u32).to_be_bytes());
+        hash.update(s.as_bytes());
+    }
+    Ok(hash.finish().as_ref().try_into().expect("SHA256"))
+}
+
+impl Vault {
+    #[cfg(feature = "model")]
+    pub(crate) fn model(scope: &[&str]) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(scope)?,
+        })
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) fn oidc(scope: &[&str]) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(scope)?,
+        })
+    }
+    pub fn plugin(
+        profile: &str,
+        principal: &str,
+        instance: &str,
+        account: &str,
+    ) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["plugin", profile, principal, instance, account])?,
+        })
+    }
+    fn entry(&self, handle: &CredentialHandle) -> Result<Entry, VaultError> {
+        let mut hash = Context::new(&SHA256);
+        hash.update(&self.scope);
+        hash.update(&handle.0);
+        Ok(Entry::new(
+            service,
+            &URL_SAFE_NO_PAD.encode(hash.finish().as_ref()),
+        )?)
+    }
+    /// Blocking OS operation. `origin` must also be covered by the trusted caller's grant.
+    pub fn bind(&self, origin: &str, secret: &str) -> Result<CredentialHandle, VaultError> {
+        if !origin::publicOrigin(origin) {
+            return Err(VaultError::Forbidden);
+        }
+        self.bindRecord(origin, secret)
+    }
+    pub(crate) fn bindRecord(
+        &self,
+        origin: &str,
+        secret: &str,
+    ) -> Result<CredentialHandle, VaultError> {
+        if secret.is_empty() {
+            return Err(VaultError::Invalid);
+        }
+        if secret.len() > secretLimit {
+            return Err(VaultError::TooLarge);
+        }
+        let mut handle = CredentialHandle([0; 32]);
+        SystemRandom::new()
+            .fill(&mut handle.0)
+            .map_err(|_| VaultError::Unavailable)?;
+        let mut data = Zeroizing::new(Vec::with_capacity(32 + secret.len()));
+        data.extend_from_slice(digest::digest(&SHA256, origin.as_bytes()).as_ref());
+        data.extend_from_slice(secret.as_bytes());
+        self.entry(&handle)?.set_secret(&data)?;
+        Ok(handle)
+    }
+    pub fn remove(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        Ok(self.entry(handle)?.delete_credential()?)
+    }
+    fn load(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let data = Zeroizing::new(self.entry(handle)?.get_secret()?);
+        if data.len() <= 32 || data.len() > 32 + secretLimit {
+            return Err(VaultError::Unavailable);
+        }
+        if &data[..32] != digest::digest(&SHA256, origin.as_bytes()).as_ref() {
+            return Err(VaultError::Forbidden);
+        }
+        Ok(Zeroizing::new(data[32..].to_vec()))
+    }
+    /// Validate stored scope and exact origin, without releasing or caching the secret.
+    pub fn authorize(&self, handle: &CredentialHandle, origin: &str) -> Result<(), VaultError> {
+        if !origin::publicOrigin(origin) {
+            return Err(VaultError::Forbidden);
+        }
+        self.load(handle, origin).map(drop)
+    }
+    /// For a *trusted, approved* plugin-account GET/HEAD endpoint only. No caller
+    /// headers, redirects, raw response headers, SSO token, or custom HTTP client.
+    pub async fn fetch(
+        &self,
+        handle: &CredentialHandle,
+        grantedOrigin: &str,
+        approvedUrl: &str,
+        method: ReadMethod,
+    ) -> Result<FetchResult, VaultError> {
+        let url = Url::parse(approvedUrl).map_err(|_| VaultError::Invalid)?;
+        if approvedUrl.len() > 8192
+            || !origin::publicOrigin(grantedOrigin)
+            || url.origin().ascii_serialization() != grantedOrigin
+        {
+            return Err(VaultError::Forbidden);
+        }
+        timeout(Duration::from_secs(20), async {
+            let dest = origin::connect(&url).await?;
+            let secret = self.loadAsync(handle, grantedOrigin).await?;
+            let request = dest.client.request(
+                match method {
+                    ReadMethod::Get => reqwest::Method::GET,
+                    ReadMethod::Head => reqwest::Method::HEAD,
+                },
+                url,
+            );
+            let mut reply = request
+                .header("accept-encoding", "identity")
+                .header(AUTHORIZATION, bearer(&secret)?)
+                .send()
+                .await
+                .map_err(|_| VaultError::Unavailable)?;
+            if !reply
+                .remote_addr()
+                .is_some_and(|peer| dest.addresses.contains(&peer))
+                || reply.status().is_redirection()
+            {
+                return Err(VaultError::Forbidden);
+            }
+            let status = reply.status().as_u16();
+            // Neither error documents nor headers are a credential-safe error contract.
+            if !(200..300).contains(&status) || matches!(method, ReadMethod::Head) {
+                return Ok(FetchResult {
+                    status,
+                    body: Vec::new(),
+                });
+            }
+            if reply.content_length().is_some_and(|n| n > bodyLimit as u64) {
+                return Err(VaultError::TooLarge);
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = reply.chunk().await.map_err(|_| VaultError::Unavailable)? {
+                if chunk.len() > bodyLimit - body.len() {
+                    return Err(VaultError::TooLarge);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            if memchr::memmem::find(&body, &secret).is_some() {
+                return Err(VaultError::Forbidden);
+            }
+            Ok(FetchResult { status, body })
+        })
+        .await
+        .map_err(|_| VaultError::Timeout)?
+    }
+    pub(crate) async fn loadAsync(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, h, o) = (self.clone(), handle.clone(), origin.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.load(&h, &o)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn bindAsync(
+        &self,
+        binding: &str,
+        secret: Zeroizing<String>,
+    ) -> Result<CredentialHandle, VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, b) = (self.clone(), binding.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.bindRecord(&b, &secret)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn removeAsync(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, h) = (self.clone(), handle.clone());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.remove(&h)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "oidc")]
+    pub(crate) async fn authorizeRecordAsync(
+        &self,
+        handle: &CredentialHandle,
+        binding: &str,
+    ) -> Result<(), VaultError> {
+        self.loadAsync(handle, binding).await.map(drop)
+    }
+}
+
+pub(crate) fn bearer(secret: &[u8]) -> Result<HeaderValue, VaultError> {
+    if secret.len() > secretLimit {
+        return Err(VaultError::TooLarge);
+    }
+    if secret.is_empty() || !secret.iter().all(|b| b.is_ascii_graphic()) {
+        return Err(VaultError::Invalid);
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(7 + secret.len()));
+    bytes.extend_from_slice(b"Bearer ");
+    bytes.extend_from_slice(secret);
+    let mut h = HeaderValue::from_bytes(&bytes).map_err(|_| VaultError::Invalid)?;
+    h.set_sensitive(true);
+    Ok(h)
+}
+
+#[derive(Clone, Copy)]
+pub enum ReadMethod {
+    Get,
+    Head,
+}
+pub struct FetchResult {
+    pub status: u16,
+    pub body: Vec<u8>,
+}

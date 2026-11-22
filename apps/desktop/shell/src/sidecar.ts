@@ -3,9 +3,11 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { accessSync, constants, existsSync } from "@coda/file";
 import { file } from "@coda/file/bun";
+import { attachHostControl } from "@coda/host/control";
 import { setRuntimeHost } from "@coda/server/platform";
 import { t } from "@coda/server-kit/i18n";
 import { parseProtocolUrl } from "./protocol";
+import { bindApplyResponse, updaterPipe } from "./updater";
 import type { DesktopProtocolRequest, DesktopRuntime } from "@coda/contracts/desktop";
 import type createDesktopConnection from "./connection";
 
@@ -24,6 +26,8 @@ process.env.CODA_DATA_DIR = data;
 if (process.platform === "win32") {
   process.env.CODA_BOT_HOME ??= resolve(data, "coda");
   process.env.CODA_SHELL_JOB = resolve(assets, "shellJob.exe");
+} else if (process.env.CODA_TAURI_SHELL_GROUPS) {
+  process.env.CODA_SHELL_JOB = resolve(assets, "shellJob");
 }
 process.env.CODA_LYRICS_ROOT = resolve(assets, "lyrics");
 process.env.CODA_SIFENG_ENABLED ??= "1";
@@ -36,9 +40,11 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const messages = input[Symbol.asyncIterator]();
 const boot = await messages.next();
 if (boot.done) process.exit(1);
-const { type, key } = JSON.parse(boot.value);
+const { type, key, pluginHost } = JSON.parse(boot.value);
 if (type !== "boot" || typeof key !== "string" || !/^[0-9a-f-]{36}$/.test(key)) throw new Error("桌面啟動握手無效");
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
+const control = pluginHost === 1 ? attachHostControl(send) : undefined;
+const updates = updaterPipe(send);
 
 let closing = false;
 let reportingReady = false;
@@ -60,6 +66,11 @@ void (async () => {
   try {
     for await (const line of messages) {
       const command = JSON.parse(line);
+      updates.receive(command);
+      if (command.type === "pluginHost") {
+        control?.receive(command);
+        continue;
+      }
       if (command.type === "loading") reportingReady = false;
       if (command.type === "protocol" && typeof command.url === "string") {
         try { openUrl(command.url); } catch { console.error("無效的 Coda 協議連結"); }
@@ -67,7 +78,11 @@ void (async () => {
     }
   } finally {
     closing = true;
-    try { await cleanup?.(); } finally { process.exit(); }
+    control?.close();
+    updates.close();
+    if (!cleanup) process.exit(1);
+    try { await cleanup(); } catch { console.error("桌面服務未完成收尾"); process.exit(1); }
+    process.exit(0);
   }
 })();
 
@@ -82,7 +97,8 @@ const app = await createApp({
   skillsRoot: resolve(assets, "skills"), agentsRoot: resolve(assets, "agents"), modulesRoot: resolve(assets, "modules"),
 });
 const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
-const { closeBrowsers } = await import("@coda/server/browser");
+const { browserRuntime } = await import("@coda/server/browser");
+browserRuntime.useManagedProcesses();
 const { default: connect } = await import("./connection");
 const navigate = (port: number, remote: boolean) => {
   reportingReady = false;
@@ -91,21 +107,16 @@ const navigate = (port: number, remote: boolean) => {
 connection = await connect(app, data, resolve(assets, "mcp/stdio.js"), navigate, error => {
   console.error("設備連線切換失敗", error);
   process.exit(1);
-});
+}, bindApplyResponse);
 cleanup = async () => {
   stopBotScheduler();
-  await Promise.all([connection?.close(), closeBrowsers()]);
+  const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true)]);
+  if (results.some(result => result.status === "rejected")) throw new Error("桌面服務未完成收尾");
 };
 if (closing) { await cleanup(); process.exit(); }
 const runtime = {
   openUrl,
-  // 橋接驗收前不接管更新；如實回報無法檢查，不把缺少更新器當成已是最新版。
-  updater: {
-    manualUpdate: true,
-    async getLocalInfo() { return info; },
-    updateInfo() { return undefined; },
-    async checkForUpdate() { return { error: "此驗證版尚未開放應用內更新" }; },
-  },
+  updater: await updates.connect(info),
   activateWindow() { send({ type: "activate" }); },
   async ready(failed = false) {
     reportingReady = !failed && !connection!.remote;

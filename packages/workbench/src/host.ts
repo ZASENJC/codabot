@@ -75,6 +75,9 @@ export type WorkbenchHost = {
   modelChoices: Readonly<Ref<readonly { modelId: string; label: string }[]>>;
   effectiveCloudSite: NodeAiHost["siteId"];
   prepareCloudProject(directory: string): Promise<{ siteId: ReturnType<NodeAiHost["siteId"]>; manifest: ProjectManifest }>;
+  ai: Pick<NodeAiHost, "run">;
+  // 僅轉交給已發布的舊節點 UMD；新工作台與節點不得讀取其內部 API。
+  legacyNodeAi: object;
   darkTheme: Readonly<Ref<boolean>>;
   changeTheme(theme: string, point?: { x: number; y: number }): void;
   // 运行环境

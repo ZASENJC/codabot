@@ -21,3 +21,61 @@ cargo run --locked -p coda-core --features gateway --bin codaGateway -- 3000
 ```
 
 只接受一個 `1` 至 `65535` 的本機 Bun 埠。終端機輸出的是新入口的 URL，`Ctrl+C` 只停止本入口，不會停止 Bun。獨立 Server 沒有桌面原生操作或 Android 包裝層；要驗證那些路由，須接相應的 Bun 入口。這不是線上 SSO 模型網關，也沒有提供 `/v1` 令牌注入。
+
+## B2：資料目錄、限定檔案與工作區租約
+
+啟用 `coda-core` 的 `storage` feature。以下是同步 Rust API，非同步宿主應在 blocking worker 呼叫。**沒有產品接線。** 每個工程只有一個檔案與 lease 權威；先停用該工程所有 Bun 寫入者，才可交給 Rust，不能只切一條路由或一個插件。
+
+- `storage::DataRoots::resolve(TrustedLayout { install, home, dataOverride, botOverride, xdgDataHome, tauriDev })?` 回傳 `data` 與 `bots`。傳外殼的絕對安裝根、使用者 home，以及可信環境的 `CODA_DATA_DIR`、`CODA_BOT_HOME`、`XDG_DATA_HOME`；不從 cwd 或頁面推導，不建目錄。正式用安裝根下的 `data`；唯讀 Linux 走 XDG，Windows Bot 用 `data/coda`，其他正式桌面用 `~/.coda`。Tauri 開發版為 `install/.tauriDev/{data,bots}`，個別覆蓋優先。
+- `lease::Leases::open(&workspace, trustedClient)?` 綁定已授權的**整個工程**與可信客戶端識別。該工程內的根都從它 `scope(relativeDirectory)?` 取得，`""` 表示工程本身；不要將 `assets/` 等子目錄當獨立工程。非工程的 Bot／插件私有儲存由宿主選其受信根。D 必須先比對 C1 宣告與授權、操作種類及具名根。不把建構權交給不受信程式。
+- `leases.claim()?` 與 `renew()?` 回傳 Unix 毫秒 `expiresAt`，`release()` 只釋放自己持有的 90 秒租約。只有可信宿主經主人明確同意才可 `takeOver()?`，**不映射到 C1**。接管不等待檔案操作；在鎖內校驗過的在途寫入可以完成，但新主人保存後，排隊舊快照不會覆蓋它。被接管者直到重新 claim 都不可寫。
+- `files.read(relative, maxBytes)? -> Vec<u8>`；`files.write(relative, bytes, mode, expected)? -> ()`。`expected: Option<&[u8;32]>` 是舊位元組的 SHA-256；不比對則傳 `None`。E 以 `WriteMode::Exclusive` 新建會話、`Append` 一次提交一筆含 LF 的完整記錄、`Atomic` 覆蓋完整快照；讀改寫時帶舊雜湊。B 不解析 JSONL，部分尾行的復原屬 E。用 `StorageError::code()` 與 `status()` 對接。
+
+只接受相對檔案，拒絕 `..`、特殊裝置名、反斜線、符號連結與 Windows reparse 點；不以未受限的 pathname 重新開檔，不建父目錄。讀取／追加拒絕多硬連結檔案。Unix 新檔權限上限 `0600`；Windows 繼承目錄 ACL。以實際父目錄身分公平排隊、等待最多 30 秒（`EBUSY`），涵蓋重疊的授權根、大小寫與檔名別名；比 TS 每檔排隊保守，同一目錄的不同檔案及讀者也串行，不同父目錄可並行。
+
+`Atomic` 與 `Exclusive` 在同目錄完成暫存才重新命名發布；排他模式不覆蓋既有檔，也沒有發布後再解開硬連結的窗口。不保證斷電持久化，也不協調繞過原語的外部進程。強制終止可能留下未發布的 `.codaTxn…`。`Append` 不重寫舊檔：正常回傳時整筆已寫入；寫入錯誤嘗試截回原長度並保留原錯誤，崩潰或截斷失敗仍可能有部分尾行。它不是多檔交易。
+
+## B3：插件帳號 Vault
+
+啟用 `credentials` feature。在可信 Rust 以 `credentials::Vault::plugin(profile, principal, instance, account)?` 重建相同命名空間。四個 `&str` 分別是宿主資料設定檔、經核驗的主人身分（含 issuer／租戶）、已核准的插件實例與它的帳號。不能僅憑線上輸入的帳號字串選擇別人的範圍。D 先核對 C1 清單∩授權：`secretStore`、精確 origin 與 `pluginAccount` 憑證許可；不得以本 API 發送 SSO 憑證。
+
+- `vault.bind(grantedOrigin, secret)?.toWire()` 建立系統鑰匙串項目，只把 43 字元的隨機 handle 回給插件。`CredentialHandle::fromWire(wire)?` 解析 handle；`vault.authorize(&handle, grantedOrigin)?` 可核對，不回傳明文；`vault.remove(&handle)?` 撤銷。這三個鑰匙串操作是 blocking，非同步宿主用 blocking worker。不同 profile、主人、實例、帳號，或同網域不同埠，都不通用。非空秘密上限 2500 UTF-8 位元組；平台拒絕時不寫明文檔或改用記憶體憑證。 `bind`／`authorize` 也支援非 Bearer 的秘密；`fetch` 只接受不含空白的可見 ASCII，其他格式回 400 `INVALID_INPUT`。
+- `vault.fetch(&handle, grantedOrigin, approvedUrl, ReadMethod::Get /* 或 Head */).await?` 只在 Rust 內加 Bearer。`approvedUrl` 必須經受信宿主核准，本 API **不是授權決策者**，不能批准回顯、任意轉送或由不受信者控制的端點。目的服務必然會收到憑證，故須信任它對該用途的處理。禁止重導向、代理、私網及僅 Fake-IP 的解析結果；混合公網與 Fake-IP 只固定真公網，若混入其他保留地址則整筆拒絕。沒有自訂標頭、body、明文讀取或任意傳輸 callback。
+- `FetchResult { status: u16, body: Vec<u8> }` 不含上游標頭；非 2xx 和 HEAD 不返回內容，2xx 限 2 MiB，正文若含原始秘密則拒絕。不能據此推論不受信的上游無法自行另傳或重新編碼它收到的資料。授權時不快取令牌，每次實際送出前重新取用；移除不會收回已傳出的請求。對外只交 `VaultError::{status(),code()}`，不記錄 C1 入參、憑證、Authorization 或原始上游錯誤。
+
+macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service；不支援的平台／無法使用的儲存回報錯誤。沒有舊項目枚舉或搬遷，未接產品登入、插件路由或模型。
+
+## B4：受信模型串流
+
+`coda-core` 的 `model` feature 只提供 OpenAI 相容的 `POST …/v1/chat/completions` 串流。沒有新 HTTP 入口，不啟用產品模型或工具。C3 的 `KernelModel`、`KernelContent`、`ToolDescriptor`、`RunOptionsThinkingLevel` 皆取自 `coda-contracts`。
+
+- **帳號：**可信的登入適配器從已核驗的當次身分建立 `model::ModelRoute::online(OnlineIdentity { profile, issuer, tenant, subject, session }, configuredGatewayOrigin)?`，只綁定該會話的 `aud=codaGateway`、含 `coda.gateway` 的 access token。issuer 為精確 HTTPS `…/oidc`；網關為單一設定的公網 HTTPS 根，兩者都不是頁面、插件、模型或模型清單提供的值。由正式網關核驗令牌、即時權益及計費；本 feature 不實作登入、刷新或代驗 JWT。
+- **離線：**可信的本機宿主從主人設定取明確 provider 的 `profile, principal, providerId, base`，呼叫 `ModelRoute::custom(DeviceAccess::LocalOwner, profile, principal, providerId, base)?`。`DeviceAccess::Remote` 一律拒絕。Base 不含帳密、query 或 fragment，保留 OpenAI 相容的基底路徑。公網限 HTTPS 並固定核准 IP；明確的本機供應商另支援 HTTP(S) 的 `127.0.0.1`、`[::1]`、`localhost`（固定回環，不查 DNS）。不支援 LAN、系統代理、轉址、重試、清文公網或其他協定。修改 base 要重新綁 key。
+- **保管：**上述兩類 route 各有自己的 OS 鑰匙串命名空間，與插件 `Vault` 不通用。受信 Rust 適配器在 blocking worker 呼叫 `route.bindCredential(secret)?`，只保存 opaque handle；`route.removeCredential(&handle)?` 撤銷。綁定及發送皆不回傳秘密，無明文 fallback。使用者設定為無 key 的本機供應商可用 `None`；不得以 keyring 錯誤當作無 key。宿主在當代身份與授權有效時建立 `route.context(handle.as_ref(), &grantedModelIds)?`，只將 `TrustedModelContext` 交給 E，不把 route 建構權映射成 IPC。撤銷、換帳號或換設備時，撤回 context、取消該代在途請求並移除舊 handle。
+
+```rust
+ModelGateway::preflight(&context, &model, &request)?; // 第一次 CAS 前先預檢。
+let cancel = Cancellation::new(); // 每個 (sessionId, runId) 各一個；保留 clone 給 abort。
+let mut response = ModelGateway::send(&context, &model, request, cancel.clone()).await?;
+while let Some(chunk) = response.next().await? {
+    // E 按 choice/index 合併 text、reasoning、tool 片段與 usage；這裡不派工。
+}
+```
+
+`ModelGateway::preflight(&context, &model, &request) -> Result<(), ModelError>` 與 `send` 共用同一段 route、模型授權、payload 與 16 MiB 驗證，完全在本機執行，不開網路連線、不讀取憑證或鑰匙串。E 必須在第一次 CAS／memory leaf 前呼叫，讓 SVG 等不支援的 C3 輸入先回 `Invalid`；通過後仍以上述同一個 `request` 呼叫 `send`，後者會重做相同預檢，行為不變。
+
+`ModelRequest { messages, tools, maxOutputTokens, thinkingLevel }` 不接受 URL、標頭或任意 JSON 根。`Message::{System(String),User(Vec<KernelContent>),Assistant{text,calls},Tool{callId,text}}` 可送系統提示、文字／內嵌 PNG/JPEG/GIF/WebP、工具呼叫歷史與**已核准**的結果。`model.custom_provider_id` 與 context 必須精確相等，`model_id` 必須在核准清單；無同名回退。`send` 不自動重送。`cancel.cancel()` 同時中斷等待回應與無人在讀的串流；丟棄 response 也會關閉讀取，不代表遠端已取消產生或退費。
+
+`response.status` 只含數字；`next()` 回 `Result<Option<ModelChunk>, ModelError>`。只交文字、思考、工具索引/ID/函式名/參數片段、結束原因與整數用量（`input/output` 是原始 prompt/completion；`cacheRead()/cacheWrite()` 為 cache 子項）。須同時有結束原因與 `[DONE]` 才正常結束，提早 EOF、含 `error` 的資料幀或無效格式不是成功。工具片段僅為不可信資料：E 聚合、驗 C3、核對已宣告的工具與權限，再由 D/E 做既有審查，**不要依 `finish` 或單一 delta 直接執行**。錯誤只用 `ModelError::status()/code()`，不含原始上游標頭、正文或令牌。相同文字／思考／個別工具欄位的原樣秘密回顯會拒絕，即使分成多幀；不能把上游服務對已收取秘密的任何重編碼或故意拆入不同欄位視為安全。
+
+共用 8 個出站槽位。序列化請求與整段 SSE 各最多 16 MiB；單行和單事件合併的 `data` 各限 1 MiB，註解與其他欄位計入整段總量。回應頭及空閒讀取各 120 秒，串流 600 秒。不做 Responses、Anthropic、Gemini、媒體代理、SSO 遷移或收費驗證。
+
+## B3 後半：公開原生 OIDC 客戶端
+
+啟用 `coda-core` 的 `oidc` feature（自動帶入 `credentials`）。**目前未接管產品登入路徑或既有 `/api/*`，不做舊資料遷移。**
+
+- **建立客戶端：**正式環境由受信宿主呼叫 `oidc::OidcClient::new(OidcConfig { profile, issuer, clientId })?`，僅接受精確公網 HTTPS 的 `…/oidc`（禁止 HTTP、回環、私網、重導向與系統代理），端點固定由 `issuer` 推導為 `/authorize`、`/token`、`/jwks`、`/revoke`。僅非 release 建置額外提供 `OidcClient::localDev(config)?`，只允許 `http://127.0.0.1:{>=1024}/oidc` 供本機驗證。
+- **授權碼 + PKCE `S256` 與單次回呼：**`client.beginLogin(AuthRequest { audience, scopes, tenantHint, prompt, timeout }) .await?` 會在本機 `127.0.0.1:0`（埠 `>= 1024`）綁定一次性 HTTP/1.1 回呼監聽，產生 256-bit 隨機 `state`、PKCE `S256` 驗證碼；含 `openid` 時強制產生 `nonce`。`pending.authorizeUrl()` 交由宿主開啟瀏覽器；`pending.complete(cancel).await?` 嚴格比對 `GET`、單一 `Host`、精確 `/oidc/callback`、無重複 query 鍵與 `#`、可選 `iss` 與常數時間 `state`，收到首筆有效回呼（或失敗／超時／取消／拒絕上限 32 次）後立即關閉監聽並釋放埠。`validateLoopbackRedirectUri(uri)?` 僅放行逐字相符的 `http://127.0.0.1:{>=1024}/oidc/callback`。
+- **ES256 驗簽與隔離：**JWKS 僅保留 `kty=EC`、`crv=P-256`、`alg=ES256`、`use=sig`、不含 `d` 且 `kid` 唯一的公鑰（接受 `application/jwk-set+json` 與 `application/json`，快取 30 秒，未知 `kid` 最多 5 秒冷卻強刷一次；冷卻期間回 `Busy` 不破壞既有會話）。JWT 標頭鎖定 `alg=ES256`、已知 `kid` 與精確 `typ`（ID Token 為 `JWT`，Access Token 為 `at+jwt`），拒絕 `crit`/`jwk`/`jku`/`x5u`/`x5c`（含 `null`）；逐項核對 `iss`、`aud`、`azp`、`sub`、`sid`、`tenant`（`coda`/`siteA`/`siteB`）、`scope`、`jti`、`iat`/`nbf`/`exp`（時鐘偏移上限 30 秒）與 `nonce`。本模組所有時間戳（`PendingLogin::expiresAt()`、`AccessGrant.expiresAt`、`StoredAccessRecord.expiresAt`、`VerifiedIdentity.authTime`）一律為 Unix 秒。
+- **Vault 保管、刷新輪換與退出：**令牌一律存入 B3 OS Vault（依 `profile`/`issuer`/`tenant`/`clientId`/`subject`/`sessionId` 及 `oidcRefresh`／`oidcAccess`+`audience` 隔離），不落地明文、不進日誌，**不提供對外 `getToken`**。`OidcSession` 僅暴露非機密 `VerifiedIdentity`、`AccessGrant`、`requireTenant(tenant)` 與只含 opaque handle 的 `record()`；`client.verifyStored(&session)` 與 `client.restore(record)` 僅確認鑰匙串項目存在於對應範圍內。`client.refresh(&mut session, audience, scope).await?` 透過獨佔借用防並發並要求刷新令牌輪換：只要上游回傳新的刷新令牌即先落入 Vault 並刪舊 handle，即使後續 JWKS／Vault 暫時失敗而回 `Err`，`session.refresh` 仍可能已更新；持久化 `SessionRecord` 的宿主在每次 `refresh` 後若 `!session.isRevoked()` 必須重存 `session.record()`，若 `session.isRevoked()` 則清除持久化紀錄。遇到重用或 `invalid_grant` 立即清本機 Vault 並撤銷；`client.logout(&mut session).await?` 清除全部本機 Vault 項目並呼叫 `/revoke`（刪除失敗的 handle 會保留在已撤銷的 `session` 上供重試 `logout`）。錯誤對外僅提供 `OidcError::{status(), code()}`。
+

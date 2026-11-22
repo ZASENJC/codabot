@@ -12,10 +12,12 @@ export function getAgentModelConfiguration(providerId: string, modelId: string) 
   if (providerId !== "newApi" || !modelId) throw Object.assign(new Error("请选择当前站点开放的文本模型"), { status: 400 });
 }
 
-export async function createAgentModel(cwd: string, providerId: string, modelId: string, thinkingLevel?: ThinkingLevel, limits: AgentModelLimits = {}, onRetry?: ModelRetryUpdate) {
+export async function createAgentModel(cwd: string, providerId: string, modelId: string, thinkingLevel?: ThinkingLevel, limits: AgentModelLimits = {}, onRetry?: ModelRetryUpdate, signal?: AbortSignal) {
   getAgentModelConfiguration(providerId, modelId);
   const project = await readDesktopProject(cwd);
-  const selected = await findDesktopAiModel(project, modelId);
+  signal?.throwIfAborted();
+  const selected = await findDesktopAiModel(project, modelId, signal);
+  signal?.throwIfAborted();
   if (!selected?.streaming) throw Object.assign(new Error("所选模型不存在或未开放流式生成，请重新选择"), { status: 400 });
   // 模型声明了档位只认声明的，没声明时认通用档位；不选为模型默认，不带推理参数。
   const levels = modelThinkingLevels(selected.reasoningLevels);
