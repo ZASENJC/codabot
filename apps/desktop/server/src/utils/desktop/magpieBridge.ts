@@ -603,7 +603,7 @@ export function parseMagpieBridgeContent(
           scopeKey,
           modelId: id,
           protocol: wire.protocolMode ?? "auto",
-          preferredProtocol: wire.preferredProtocol,
+          preferredProtocol: wire.preferredProtocol ?? officialWireProtocol(id),
           supportedProtocols: wire.supportedProtocols,
         })[0]!;
     const catalogModelId = customModelKey(magpieProviderId, id);

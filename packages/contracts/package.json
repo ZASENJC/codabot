@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./hostApi": "./src/hostApi.ts",
+    "./ai": "./src/ai.ts",
     "./kernelEvent": "./src/kernelEvent.ts",
     "./sessionFile": "./src/sessionFile.ts",
     "./apiInventory": "./src/apiInventory.ts",

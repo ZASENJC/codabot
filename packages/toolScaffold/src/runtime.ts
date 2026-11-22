@@ -1,5 +1,5 @@
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { KernelTool } from "@coda/agent-kernel";
+import type { KernelContent } from "@coda/contracts/kernelEvent";
 import type { PluginManifestV2 } from "@coda/contracts/pluginManifest";
 import type { Rule } from "@form-create/element-ui";
 import type { FfmpegFactory } from "@coda/ffmpeg/types";
@@ -12,8 +12,63 @@ import type { CanvasToolCall, QuestionAnswer, QuestionRequest } from "@coda/cont
 export type { MediaModel, MediaReference, MediaGenerationRequest, GeneratedMedia, MediaContext } from "@coda/media/types";
 export type { CanvasToolCall, QuestionAnswer, QuestionField, QuestionRequest, ToolCall } from "@coda/contracts/agent/toolCalls";
 
-export type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 export type { FfmpegFactory, FfmpegCommand, FfprobeData } from "@coda/ffmpeg/types";
+
+export type ToolJson = string | number | boolean | null | readonly ToolJson[] | { [key: string]: ToolJson };
+
+export interface ToolResult<TDetails = unknown> {
+  content: KernelContent[];
+  details: TDetails;
+  structuredContent?: ToolJson;
+  isError?: boolean;
+  terminate?: boolean;
+}
+
+export interface ToolExecutionContext {
+  cwd: string;
+  mode: string;
+  hasUI: boolean;
+  signal?: AbortSignal;
+  sessionManager: { getSessionId(): string };
+  [hostField: string]: any;
+}
+
+// v1 插件的自有公開型別；桌面宿主在邊界映射到目前使用的執行器。
+export interface ToolDefinition<TDetails = unknown> {
+  name: string;
+  label: string;
+  description: string;
+  parameters: object;
+  promptSnippet?: string;
+  promptGuidelines?: string[];
+  executionMode?: "sequential" | "parallel";
+  execute(toolCallId: string, params: any, signal: AbortSignal | undefined,
+    onUpdate: ((partialResult: ToolResult<TDetails>) => void) | undefined, ctx: ToolExecutionContext): Promise<ToolResult<TDetails>>;
+}
+
+export interface ToolSdk {
+  defineTool(tool: ToolDefinition): ToolDefinition;
+  createReadToolDefinition(cwd: string, options?: { operations?: {
+    readFile(path: string): Promise<Buffer>;
+    access(path: string): Promise<void>;
+    detectImageMimeType?(path: string): Promise<string | null | undefined>;
+  } }): ToolDefinition;
+  createWriteToolDefinition(cwd: string, options?: { operations?: {
+    writeFile(path: string, content: string): Promise<void>;
+    mkdir(path: string): Promise<void>;
+  } }): ToolDefinition;
+  createEditToolDefinition(cwd: string, options?: { operations?: {
+    readFile(path: string): Promise<Buffer>;
+    writeFile(path: string, content: string): Promise<void>;
+    access(path: string): Promise<void>;
+  } }): ToolDefinition;
+  createLsToolDefinition(cwd: string, options?: { operations?: {
+    exists(path: string): Promise<boolean> | boolean;
+    stat(path: string): Promise<{ isDirectory(): boolean }> | { isDirectory(): boolean };
+    readdir(path: string): Promise<string[]> | string[];
+  } }): ToolDefinition;
+  detectSupportedImageMimeTypeFromFile(path: string): Promise<string | null>;
+}
 
 export const asrRequestSchema = z.strictObject({
   path: z.string().min(1).max(4096).refine(path => !/^(?:[\\/]|[a-z][a-z\d+.-]*:)/i.test(path)
@@ -129,9 +184,7 @@ export interface ToolContext {
   files: ToolFiles;
   resolvePath(path: string, readOnly?: boolean): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
-  sdk: Pick<typeof import("@earendil-works/pi-coding-agent"),
-    "defineTool" | "createReadToolDefinition" | "createWriteToolDefinition" |
-    "createEditToolDefinition" | "createLsToolDefinition" | "detectSupportedImageMimeTypeFromFile">;
+  sdk: ToolSdk;
 }
 
 export interface ToolManagementContext {

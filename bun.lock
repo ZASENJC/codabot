@@ -35,6 +35,7 @@
         "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
         "@coda/file": "workspace:*",
+        "@coda/host": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/identity": "workspace:*",
         "@coda/mcp": "workspace:*",
@@ -49,10 +50,12 @@
         "@coda/tool-canvas": "workspace:*",
         "@coda/tool-plugin-builder": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
+        "@earendil-works/pi-agent-core": "1.5.0",
         "@earendil-works/pi-ai": "1.5.0",
         "@earendil-works/pi-coding-agent": "1.5.0",
         "@firecrawl/anydoc": "0.2.4",
         "@firecrawl/anydoc-wasm": "0.2.4",
+        "@silvia-odwyer/photon-node": "0.3.4",
         "conf": "^15.1.0",
         "cors": "^2.8.6",
         "express": "^5.2.1",
@@ -75,6 +78,7 @@
       "dependencies": {
         "@coda/contracts": "workspace:*",
         "@coda/file": "workspace:*",
+        "@coda/host": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/server": "workspace:*",
         "@coda/server-kit": "workspace:*",
@@ -116,6 +120,8 @@
         "@coda/tool-canvas": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
         "@coda/workbench": "workspace:*",
+        "@earendil-works/pi-agent-core": "1.5.0",
+        "@earendil-works/pi-ai": "1.5.0",
         "@form-create/element-ui": "^3",
         "@markmend/ast": "1.1.0",
         "@tabler/icons-vue": "^3.46.0",
@@ -124,6 +130,7 @@
         "axios": "^1.20.0",
         "dayjs": "^1.11.23",
         "element-plus": "^2.14.5",
+        "eventsource-parser": "3.1.1",
         "jsqr": "1.4.0",
         "lodash-es": "^4.18.1",
         "pinia": "^4.0.3",
@@ -399,7 +406,10 @@
       "name": "@coda/host",
       "version": "0.0.0",
       "dependencies": {
+        "@babel/parser": "7.29.8",
         "@coda/contracts": "workspace:*",
+        "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+        "quickjs-emscripten-core": "0.32.0",
       },
       "devDependencies": {
         "@types/node": "26.5.0",
@@ -518,11 +528,8 @@
         "@coda/ffmpeg": "workspace:*",
         "@coda/file": "workspace:*",
         "@coda/media": "workspace:*",
-        "@earendil-works/pi-agent-core": "1.5.0",
-        "@earendil-works/pi-ai": "1.5.0",
         "@tabler/icons-vue": "^3.46.0",
         "@vitejs/plugin-vue": "^6.0.8",
-        "eventsource-parser": "3.1.1",
         "sass": "^1.104.0",
         "vite": "^8.2.4",
         "zod": "^4.6.6",
@@ -782,7 +789,6 @@
         "@coda/file": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/identity": "workspace:*",
-        "@earendil-works/pi-ai": "1.5.0",
         "fast-glob": "^3.3.3",
         "undici": "8.12.3",
         "zod": "^4.6.6",
@@ -839,14 +845,12 @@
         "@coda/contracts": "workspace:*",
         "@coda/ffmpeg": "workspace:*",
         "@coda/file": "workspace:*",
+        "@coda/host": "workspace:*",
         "@coda/media": "workspace:*",
         "@coda/providers": "workspace:*",
         "@vitejs/plugin-vue": "^6.0.8",
         "vite": "^8.2.4",
         "zod": "^4.6.6",
-      },
-      "devDependencies": {
-        "@earendil-works/pi-coding-agent": "1.5.0",
       },
       "peerDependencies": {
         "@form-create/element-ui": "^3",
@@ -908,6 +912,7 @@
       "dependencies": {
         "@coda/file": "workspace:*",
         "@coda/server-kit": "workspace:*",
+        "@puppeteer/browsers": "3.2.3",
         "@tabler/icons-vue": "^3.46.0",
         "puppeteer-core": "25.12.0",
         "zod": "^4.6.6",
@@ -1074,8 +1079,6 @@
         "@coda/tool-canvas": "workspace:*",
         "@coda/tools-scaffold": "workspace:*",
         "@dagrejs/dagre": "^3.1.1",
-        "@earendil-works/pi-agent-core": "1.5.0",
-        "@earendil-works/pi-ai": "1.5.0",
         "@tabler/icons-vue": "^3.46.0",
         "@tanstack/vue-virtual": "3.13.39",
         "@tiptap/core": "3.31.3",
@@ -1460,6 +1463,10 @@
     "@iconify/utils": ["@iconify/utils@3.1.7", "https://registry.npmmirror.com/@iconify/utils/-/utils-3.1.7.tgz", { "dependencies": { "@antfu/install-pkg": "^2.0.1", "@iconify/types": "^2.0.0", "import-meta-resolve": "^4.2.0" } }, "sha512-JZHlwdID+dy+lTgbYC8NEC4zeugqeYsc6jewvzb4c58kHauJn+X7rNwQjxz5p2qSjqaEeQoLkCIQ9v/H4PK0/w=="],
 
     "@isaacs/nonrecursive-glob-match": ["@isaacs/nonrecursive-glob-match@1.1.0", "", {}, "sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw=="],
+
+    "@jitl/quickjs-ffi-types": ["@jitl/quickjs-ffi-types@0.32.0", "", {}, "sha512-v9T+GQpmk43VDJ7d72sf0Nexhk+ArvtUihW27dy7lqAl0zBObFKtSBBIm5RBjwIhE8VwsPPm9PNuvPvNqLWUEg=="],
+
+    "@jitl/quickjs-singlefile-browser-release-sync": ["@jitl/quickjs-singlefile-browser-release-sync@0.32.0", "", { "dependencies": { "@jitl/quickjs-ffi-types": "0.32.0" } }, "sha512-Hfdl7rh8dzxNWFRiYAYNbhn0RMF1/tO6SMH2mUW0aTibqwaAtqPRbi4WkwaIDlhNz8Z4dksJi1Zjl1R54Jsc/Q=="],
 
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "https://registry.npmmirror.com/@jridgewell/gen-mapping/-/gen-mapping-0.3.13.tgz", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 
@@ -2704,6 +2711,8 @@
     "quansync": ["quansync@0.2.11", "https://registry.npmmirror.com/quansync/-/quansync-0.2.11.tgz", {}, "sha512-AifT7QEbW9Nri4tAwR5M/uzpBuqfZf+zwaEM/QkzEjj7NBuFD2rBuy0K3dE+8wltbezDV7JMA0WfnCPYRSYbXA=="],
 
     "queue-microtask": ["queue-microtask@1.2.3", "https://registry.npmmirror.com/queue-microtask/-/queue-microtask-1.2.3.tgz", {}, "sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A=="],
+
+    "quickjs-emscripten-core": ["quickjs-emscripten-core@0.32.0", "", { "dependencies": { "@jitl/quickjs-ffi-types": "0.32.0" } }, "sha512-QFnPfjFey8EqknSrSxe1hZrf1/8z7/6s1QzGOmKo6++02r7QRRX7ZoyNaZh7JuVjWsVW87KnQrbZqnHkOAzUyg=="],
 
     "quickjs-wasi": ["quickjs-wasi@3.6.2", "", {}, "sha512-FCqGtGOrMgzUiIrMNMA2YnsOxCNwo31dzqXvclXUC6xeT35NJLKXQJsvbeCTjvoFAwZgEAPg8U6+KAPDGXn8Mg=="],
 

@@ -8,6 +8,7 @@ import {
   createModelRetry,
   type ModelRetryUpdate,
   type StreamAiResponseDetail,
+  type StreamAiOptions,
   openAiCompat,
   openAiResponsesCompat,
   resolveOpenAiProtocolOrder,
@@ -403,7 +404,7 @@ export async function fetchDesktopAi(input: {
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
   onRetry?: ModelRetryUpdate;
   onReasoningRejected?: () => void;
-  onPayload?: SimpleStreamOptions["onPayload"]; sessionId?: string; purpose?: AiRequestPurpose;
+  onPayload?: StreamAiOptions["onPayload"]; sessionId?: string; purpose?: AiRequestPurpose;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
   const context = normalizeContext(sanitize(input.context, input.directory));

@@ -1,0 +1,17 @@
+[package]
+name = "coda-kernel"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+coda-contracts = { path = "../codaContracts" }
+coda-core = { path = "../codaCore", features = ["model", "storage"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+jsonschema = { version = "0.62", default-features = false }
+parking_lot = "0.12"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+uuid = { version = "1", features = ["v4"] }

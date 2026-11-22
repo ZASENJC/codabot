@@ -1,4 +1,4 @@
-import type { KernelCommand, KernelEvent, KernelModel, KernelToolResult } from "@coda/contracts/kernelEvent";
+import type { kernelVersion, KernelCommand, KernelEvent, KernelModel, KernelToolResult } from "@coda/contracts/kernelEvent";
 export type { KernelEvent, KernelModel, KernelToolResult } from "@coda/contracts/kernelEvent";
 
 export interface KernelTool extends KernelCommand<"toolDescriptor"> {
@@ -8,6 +8,7 @@ export interface KernelTool extends KernelCommand<"toolDescriptor"> {
 }
 export type KernelSession = KernelCommand<"sessionHandle">;
 export interface AgentKernel {
+  readonly version: typeof kernelVersion;
   createSession(input: KernelCommand<"createSession">): Promise<KernelSession>;
   resumeSession(input: KernelCommand<"resumeSession">): Promise<KernelSession>;
   run(sessionId: string, input: KernelCommand<"runOptions"> & { tools: readonly KernelTool[] }): AsyncIterable<KernelEvent>;

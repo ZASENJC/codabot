@@ -13,6 +13,7 @@
   "dependencies": {
     "@coda/contracts": "workspace:*",
     "@coda/file": "workspace:*",
+    "@coda/host": "workspace:*",
     "@coda/server": "workspace:*",
     "@coda/server-kit": "workspace:*",
     "@coda/i18n": "workspace:*",

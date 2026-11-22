@@ -17,6 +17,7 @@
   "dependencies": {
     "@coda/file": "workspace:*",
     "@coda/server-kit": "workspace:*",
+    "@puppeteer/browsers": "3.2.3",
     "@tabler/icons-vue": "^3.46.0",
     "puppeteer-core": "25.12.0",
     "zod": "^4.6.6"

@@ -1,9 +1,11 @@
-import { access, constants, existsSync, stat } from "@coda/file";
+import { access, constants, existsSync, mkdtemp, rm, stat } from "@coda/file";
 import { classifyNetworkHost, resolvePublicNetworkUrl } from "@coda/server-kit/net";
+import { launch } from "@puppeteer/browsers";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { once } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import puppeteer, { type Browser, type BrowserContext, type CDPSession, type ElementHandle, type KeyInput, type Page, type Protocol, type SerializedAXNode } from "puppeteer-core";
+import puppeteer, { type Browser, type BrowserContext, type CDPSession, type ElementHandle, type KeyInput, type LaunchOptions, type Page, type Protocol, type SerializedAXNode } from "puppeteer-core";
 import type { ToolDefinition } from "@coda/tools-scaffold/runtime";
 import { browserActionSchema, browserConfigSchema, browserInputSchema, type BrowserAction, type BrowserSessionState, type BrowserStreamEvent } from "./protocol";
 
@@ -112,6 +114,8 @@ export function createBrowserRuntime() {
   const browsers = new Map<string, Promise<Browser>>();
   const userAgents = new WeakMap<Browser, Awaited<ReturnType<typeof readUserAgent>>>();
   const processes = new Set<ChildProcess>();
+  const stopLaunches = new AbortController();
+  let managed = false;
   const sessions = new Map<string, BrowserSession>();
   const owners = new Map<string, Promise<BrowserSession>>();
   const domainCache = new Map<string, { allowed: boolean; expiresAt: number }>();
@@ -438,11 +442,35 @@ export function createBrowserRuntime() {
     return pending;
   }
 
+  function track(child: ChildProcess | null) {
+    if (!child) return;
+    processes.add(child);
+    child.once("exit", () => processes.delete(child));
+  }
+  // 僅 Tauri 的 Unix sidecar 有專屬程序群。高階 launch 會讓 Chrome 脫離該群；
+  // 沿用 Puppeteer 的參數與 CDP，只在這個宿主保留群組，連線前就納入收尾。
+  async function launchInGroup(executablePath: string, options: LaunchOptions) {
+    const profile = await mkdtemp(join(tmpdir(), "codaBrowser"));
+    let proc: ReturnType<typeof launch> | undefined;
+    try {
+      const args = (await puppeteer.defaultArgs({ ...options, userDataDir: profile })).filter(arg => arg !== "--enable-automation");
+      proc = launch({ executablePath, args: [...args, "--remote-debugging-port=0"], env: process.env,
+        detached: false, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+        signal: stopLaunches.signal, onExit: () => rm(profile, { recursive: true, force: true }) });
+      track(proc.nodeProcess);
+      const browserWSEndpoint = await proc.waitForLineOutput(/^DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+)$/, 15000);
+      return await puppeteer.connect({ browserWSEndpoint, defaultViewport: options.defaultViewport, protocolTimeout: options.protocolTimeout });
+    } catch (error) {
+      if (proc?.nodeProcess.pid) await proc.close();
+      else await rm(profile, { recursive: true, force: true });
+      throw error;
+    }
+  }
   async function getBrowser(executablePath: string) {
     if (shuttingDown) throw new Error("浏览器运行时正在关闭");
     let pending = browsers.get(executablePath);
     if (!pending) {
-      pending = puppeteer.launch({
+      const options: LaunchOptions = {
         executablePath, headless: true, defaultViewport: { width: 1280, height: 800, deviceScaleFactor: 1 },
         timeout: 15000, protocolTimeout: 20000, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
         ignoreDefaultArgs: ["--enable-automation"],
@@ -450,14 +478,12 @@ export function createBrowserRuntime() {
           "--no-first-run", "--no-default-browser-check", "--disable-blink-features=AutomationControlled", "--window-size=1280,800", "--screen-info={1280x800}",
           ...(process.platform === "linux" ? ["--disable-dev-shm-usage", ...((process.getuid?.() === 0 || process.env.CODA_CONTAINER === "1") ? ["--no-sandbox", "--disable-setuid-sandbox"] : [])] : []),
         ],
-      }).then(async browser => {
-        const child = browser.process();
-        if (child) {
-          processes.add(child);
-          child.once("exit", () => processes.delete(child));
-        }
+      };
+      if (managed) options.signal = stopLaunches.signal;
+      pending = (managed && process.platform !== "win32" ? launchInGroup(executablePath, options) : puppeteer.launch(options)).then(async browser => {
+        track(browser.process());
         browser.once("disconnected", () => {
-          browsers.delete(executablePath);
+          if (browsers.get(executablePath) === pending) browsers.delete(executablePath);
           for (const session of sessions.values()) if (session.browser === browser) void closeSession(session).catch(() => {});
         });
         try { userAgents.set(browser, await readUserAgent(browser)); }
@@ -808,6 +834,7 @@ export function createBrowserRuntime() {
         refreshStream(session);
       };
     },
+    useManagedProcesses() { managed = true; },
     async closeOwner(cwd: string, ownerSessionId: string) {
       const ownerKey = JSON.stringify([resolve(cwd), ownerSessionId]);
       const pending = owners.get(ownerKey);
@@ -816,20 +843,42 @@ export function createBrowserRuntime() {
       if (pending) closing.push(pending.then(session => closeSession(session), () => {}));
       await Promise.all(closing);
     },
-    async closeAll() {
+    async closeAll(verifyExit = false) {
       shuttingDown = true;
-      const closingSessions = Promise.allSettled([...sessions.values()].map(session => closeSession(session)));
-      const opened = await Promise.allSettled(browsers.values());
-      await Promise.allSettled(opened.map(async result => {
-        if (result.status !== "fulfilled") return;
-        const browser = result.value;
-        const closing = browser.close();
-        const timer = setTimeout(() => { browser.process()?.kill("SIGKILL"); }, 3000);
-        try { await closing; } finally { clearTimeout(timer); }
-      }));
-      await closingSessions;
-      browsers.clear();
-      owners.clear();
+      const close = async () => {
+        const closingSessions = Promise.allSettled([...sessions.values()].map(session => closeSession(session)));
+        const opened = await Promise.allSettled(browsers.values());
+        if (verifyExit) await closingSessions;
+        const closed = await Promise.allSettled(opened.map(async result => {
+          if (result.status !== "fulfilled") return;
+          const browser = result.value;
+          if (verifyExit) return browser.close();
+          const closing = browser.close();
+          const timer = setTimeout(() => { browser.process()?.kill("SIGKILL"); }, 3000);
+          try { await closing; } finally { clearTimeout(timer); }
+        }));
+        const sessionsDone = await closingSessions;
+        browsers.clear();
+        owners.clear();
+        if (!verifyExit) return;
+        // CDP 斷線不等於 Chrome 已退出。
+        await Promise.all([...processes].map(child =>
+          child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined));
+        const failure = [...opened, ...closed, ...sessionsDone].find(result => result.status === "rejected");
+        if (failure) throw failure.reason;
+        if (stopLaunches.signal.aborted) throw new Error("受管浏览器未能正常退出");
+      };
+      if (!verifyExit) return close();
+      const terminate = setTimeout(() => stopLaunches.abort(), 4000);
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([close(), new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error("无法确认受管浏览器已退出")), 8000);
+        })]);
+      } catch (error) {
+        stopLaunches.abort();
+        throw error;
+      } finally { clearTimeout(terminate); clearTimeout(deadline); }
     },
   };
 }

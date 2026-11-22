@@ -16,10 +16,7 @@ fn main() -> io::Result<()> {
             if args.len() == 1
                 && args[0]
                     .to_str()
-                    .is_some_and(|u| u.len() <= 8192 && u.starts_with("coda://")) =>
-        {
-            ()
-        }
+                    .is_some_and(|u| u.len() <= 8192 && u.starts_with("coda://")) => {}
         _ => return Err(io::Error::other("不接受此啟動參數")),
     }
     Command::new(app.join("bin/launcher.exe"))

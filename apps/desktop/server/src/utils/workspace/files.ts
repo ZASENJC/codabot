@@ -5,6 +5,7 @@ import { isWithin, normalizeWorkspacePath, resolveWorkspacePath } from "@coda/se
 import { resolveWorkspace } from "@/utils/workspace";
 
 export { isWithin, resolveWorkspacePath };
+export { assertWorkspaceAncestorsIdle, lockWorkspaceFiles } from "./locks";
 
 export async function writeWorkspaceFile(path: string, content: string | Uint8Array, exclusive = false) {
   await writeAtomic(path, content, { exclusive });
@@ -102,26 +103,6 @@ export async function mkdirWorkspaceDirectory(root: string, relativePath: string
     if (!isWithin(root, canonical)) throw Object.assign(new Error("只能操作当前工作区内的文件"), { status: 403 });
     current = canonical;
   }
-}
-
-// ACT: 桌面和独立 Server 均为单进程；锁防止并发文件操作互相覆盖。
-const busyFiles = new Set<string>();
-const busyKey = (path: string) => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
-
-export function assertWorkspaceAncestorsIdle(path: string) {
-  const key = busyKey(path);
-  if ([...busyFiles].some(busy => isWithin(busy, key))) {
-    throw Object.assign(new Error("文件正在使用，请等待操作完成"), { status: 409, code: "EBUSY" });
-  }
-}
-
-export function lockWorkspaceFiles(paths: string[]) {
-  const keys = paths.map(busyKey);
-  if (keys.some(path => [...busyFiles].some(busy => isWithin(path, busy) || isWithin(busy, path)))) {
-    throw Object.assign(new Error("文件正在使用，请等待操作完成"), { status: 409, code: "EBUSY" });
-  }
-  keys.forEach(path => busyFiles.add(path));
-  return () => keys.forEach(path => busyFiles.delete(path));
 }
 
 export function protectWorkspaceRoot(directory: string, path: string) {
