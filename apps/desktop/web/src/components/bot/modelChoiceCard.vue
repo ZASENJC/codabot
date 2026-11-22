@@ -24,8 +24,8 @@
           <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
         </el-select>
       </div>
-      <el-button type="primary" :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">生成</el-button>
-      <el-button text :loading="cancelling" :disabled="submitting" @click="answer(true)">取消</el-button>
+      <actionButton variant="primary" size="medium" compactTouch :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">生成</actionButton>
+      <actionButton size="medium" compactTouch :loading="cancelling" :disabled="submitting" @click="answer(true)">取消</actionButton>
     </div>
     <span v-else class="choiceState" role="status">{{ stateText }}</span>
     <details v-if="details" class="choiceDetails">
@@ -41,6 +41,7 @@ import { ElMessage, type ElSelect } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
+import actionButton from "@/components/ui/actionButton.vue";
 import { isMobile } from "@/lib/platform";
 import { touchInput } from "@/lib/viewport";
 import { botRequest, errorMessage } from "./botState";
@@ -209,8 +210,6 @@ async function answer(cancel: boolean) {
       flex: 1 1 220px;
       max-width: 320px;
     }
-
-    .el-button { margin: 0; }
 
     .paramItem {
       display: inline-flex;
