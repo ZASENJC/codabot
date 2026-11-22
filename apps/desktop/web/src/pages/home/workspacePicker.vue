@@ -21,25 +21,38 @@
         </actionButton>
       </div>
       <inlineAlert v-if="browseError" :title="browseError" type="error" />
-      <el-table v-loading="loading" :data="listing?.entries ?? []" height="300" emptyText="当前目录为空">
-        <el-table-column label="名称" minWidth="160">
-          <template #default="{ row }">
-            <actionButton v-if="row.type === 'directory'" class="entryName" compactTouch :title="row.name" :disabled="loading || editing" @click="loadDirectory([listing?.path, row.path].filter(Boolean).join('/'))">
-              <icon-folder :size="18" aria-hidden="true" />
-              <span>{{ row.name }}</span>
-            </actionButton>
-            <span v-else class="fileName" :title="row.name"><icon-file :size="18" aria-hidden="true" /><span>{{ row.name }}</span></span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="130" align="right">
-          <template #default="{ row }">
-            <div class="rowActions">
-              <actionButton class="rowAction" compactTouch :disabled="loading || editing" :aria-label="`重命名 ${row.name}`" @click="manageEntry('rename', row as WorkspaceEntry)">重命名</actionButton>
-              <actionButton class="rowAction dangerAction" compactTouch :disabled="loading || editing" :aria-label="`删除 ${row.name}`" @click="manageEntry('remove', row as WorkspaceEntry)">删除</actionButton>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div v-loading="loading" class="entryTableWrap" :aria-busy="loading">
+        <table class="entryTable">
+          <thead>
+            <tr>
+              <th scope="col" class="nameCol">名称</th>
+              <th scope="col" class="actionsCol">操作</th>
+            </tr>
+          </thead>
+          <tbody v-if="listing?.entries.length">
+            <tr v-for="row in listing.entries" :key="`${row.type}:${row.path}`" class="entryRow">
+              <td class="nameCell">
+                <actionButton v-if="row.type === 'directory'" class="entryName" compactTouch :title="row.name" :disabled="loading || editing" @click="loadDirectory([listing?.path, row.path].filter(Boolean).join('/'))">
+                  <icon-folder :size="18" aria-hidden="true" />
+                  <span>{{ row.name }}</span>
+                </actionButton>
+                <span v-else class="fileName" :title="row.name"><icon-file :size="18" aria-hidden="true" /><span>{{ row.name }}</span></span>
+              </td>
+              <td class="actionsCell">
+                <div class="rowActions">
+                  <actionButton class="rowAction" compactTouch :disabled="loading || editing" :aria-label="`重命名 ${row.name}`" @click="manageEntry('rename', row)">重命名</actionButton>
+                  <actionButton class="rowAction dangerAction" compactTouch :disabled="loading || editing" :aria-label="`删除 ${row.name}`" @click="manageEntry('remove', row)">删除</actionButton>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+          <tbody v-else>
+            <tr class="emptyRow">
+              <td colspan="2" class="emptyCell">当前目录为空</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="editing" @click="dialogVisible = false">取消</actionButton>
@@ -202,6 +215,108 @@ function confirmDirectory() {
     }
   }
 
+  .entryTableWrap {
+    position: relative;
+    height: 300px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgSurface);
+
+    .entryTable {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: separate;
+      border-spacing: 0;
+
+      thead {
+        th {
+          position: sticky;
+          top: 0;
+          z-index: 1;
+          padding: var(--uiSpace8) var(--uiSpace12);
+          background: var(--uiBgSurface);
+          border-bottom: 1px solid var(--uiBorderSubtle);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+          font-weight: 500;
+          text-align: left;
+          white-space: nowrap;
+        }
+
+        .nameCol {
+          min-width: 160px;
+        }
+
+        .actionsCol {
+          width: 136px;
+          text-align: right;
+        }
+      }
+
+      tbody {
+        .entryRow {
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover {
+            background: var(--uiFillSubtle);
+          }
+
+          td {
+            padding: var(--uiSpace6) var(--uiSpace12);
+            border-bottom: 1px solid var(--uiBorderSubtle);
+            color: var(--uiTextPrimary);
+            font-size: var(--uiFontBodySm);
+            line-height: var(--uiLineBodySm);
+            vertical-align: middle;
+          }
+
+          &:last-child td {
+            border-bottom: none;
+          }
+
+          .nameCell {
+            min-width: 0;
+            overflow: hidden;
+          }
+
+          .actionsCell {
+            text-align: right;
+            white-space: nowrap;
+          }
+        }
+
+        .emptyRow .emptyCell {
+          height: 240px;
+          padding: var(--uiSpace24) var(--uiSpace16);
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+          text-align: center;
+          vertical-align: middle;
+        }
+      }
+    }
+
+    @media (max-width: 640px), (pointer: coarse) {
+      .entryTable {
+        thead .actionsCol {
+          width: 152px;
+        }
+
+        tbody .entryRow td {
+          padding: var(--uiSpace4) var(--uiSpace8);
+        }
+      }
+
+      .entryName.actionButton,
+      .rowActions .rowAction.actionButton {
+        min-height: 44px;
+      }
+    }
+  }
+
   .entryName.actionButton {
     gap: var(--uiSpace6);
     max-width: 100%;
@@ -232,9 +347,10 @@ function confirmDirectory() {
   .fileName {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace6);
+    min-width: 0;
     svg { flex-shrink: 0; color: var(--uiTextSecondary); }
-    span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
 }
 </style>
