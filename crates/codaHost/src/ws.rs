@@ -325,9 +325,9 @@ impl ManagedSockets {
 
             match client_async_with_config(wsRequest, tlsStream, Some(wsConfig)).await {
                 Ok((stream, _response)) => Ok(stream),
-                Err(tungstenite::Error::Http(resp)) if resp.status().is_redirection() => Err(
-                    failure(403, "REDIRECT_DENIED", "Redirects are not allowed"),
-                ),
+                Err(tungstenite::Error::Http(resp)) if resp.status().is_redirection() => {
+                    Err(failure(403, "REDIRECT_DENIED", "Redirects are not allowed"))
+                }
                 Err(_) => Err(fetch::upstream()),
             }
         })
@@ -596,7 +596,10 @@ impl ManagedSockets {
             .is_ok()
         {
             let _ = timeout(closeWait, replyRx).await;
-            if timeout(Duration::from_millis(200), &mut task).await.is_err() {
+            if timeout(Duration::from_millis(200), &mut task)
+                .await
+                .is_err()
+            {
                 task.abort();
             }
         } else {
