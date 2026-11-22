@@ -8,11 +8,12 @@ import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoni
 import { resolveOpenAiProtocolOrder, type OpenAiProtocolMode, type OpenAiWireProtocol } from "@coda/server-kit/ai";
 import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
 import { botHomeDirectory } from "@/utils/workspace";
-import config from "../../../../../../electrobun.config";
+import { version as packageVersion } from "../../../../../../package.json";
 
 export const magpieProviderId = "magpie";
 export const magpieProviderLabel = "Magpie";
 export const magpieBridgeFileName = "magpie.json";
+const defaultAppVersion = process.env.appVersion || packageVersion;
 const supportedGatewayVersion = 1;
 const maxBridgeBytes = 2 * 1024 * 1024;
 const readChunkBytes = 64 * 1024;
@@ -318,7 +319,7 @@ function parseRawBridgePayload(value: Record<string, unknown>): RawBridgePayload
   };
 }
 
-export function formatCodaUserAgent(appVersion = config.app.version): string {
+export function formatCodaUserAgent(appVersion = defaultAppVersion): string {
   const cleaned = appVersion.trim().replace(/[^A-Za-z0-9._+-]/g, "") || "1.0.0";
   return `CodaBot/${cleaned}`;
 }
@@ -477,7 +478,7 @@ async function readBoundedBridgeFile(
 export function parseMagpieBridgeContent(
   rawText: string,
   filePath: string,
-  appVersion = config.app.version,
+  appVersion = defaultAppVersion,
 ): MagpieBridgeSnapshot {
   const trimmed = rawText.trim();
   if (!trimmed) {
@@ -684,7 +685,7 @@ export async function readMagpieBridge(
   if (options.relayActive) {
     return { connected: false, filePath: primaryPath, generation: "relay", models: [] };
   }
-  const appVersion = options.appVersion ?? config.app.version;
+  const appVersion = options.appVersion ?? defaultAppVersion;
 
   for (const filePath of candidates) {
     const statResult = await statRegularBridgeFile(filePath);
