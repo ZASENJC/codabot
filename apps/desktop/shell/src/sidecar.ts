@@ -6,6 +6,7 @@ import { file } from "@coda/file/bun";
 import { attachHostControl } from "@coda/host/control";
 import { attachAccountVaultAuthority } from "@coda/server/desktopAccountVault";
 import { attachFileQueueAuthority } from "@coda/server/fileQueue";
+import { attachLanTlsAuthority } from "@coda/server/lanTls";
 import { setRuntimeHost } from "@coda/server/platform";
 import { attachPluginHostBridges } from "@coda/server/pluginHostBridges";
 import { attachProviderVaultAuthority } from "@coda/server/providerVault";
@@ -54,6 +55,7 @@ const {
   providerVault,
   accountVault,
   relayAgent,
+  lanTls,
   providerProxyUrl,
   providerProxyToken,
 } = JSON.parse(boot.value);
@@ -66,6 +68,7 @@ if (
   || providerVault !== 1
   || (accountVault !== undefined && accountVault !== 0 && accountVault !== 1)
   || (relayAgent !== undefined && relayAgent !== 0 && relayAgent !== 1)
+  || (lanTls !== 0 && lanTls !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
 ) {
@@ -73,6 +76,7 @@ if (
 }
 const accountVaultEnabled = accountVault === 1;
 const relayAgentEnabled = relayAgent === 1;
+const lanTlsEnabled = lanTls === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const bridges = pluginHost === 1 ? attachPluginHostBridges(send) : undefined;
@@ -81,6 +85,9 @@ const fileQueueControl = attachFileQueueAuthority({ proxyUrl: providerProxyUrl, 
 const providerVaultControl = attachProviderVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const accountVaultControl = accountVaultEnabled
   ? attachAccountVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken, relayAgent: relayAgentEnabled })
+  : undefined;
+const lanTlsControl = lanTlsEnabled
+  ? attachLanTlsAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
   : undefined;
 const updates = updaterPipe(send);
 
@@ -129,6 +136,7 @@ void (async () => {
     fileQueueControl.close();
     providerVaultControl.close();
     accountVaultControl?.close();
+    lanTlsControl?.close();
     updates.close();
     if (!cleanup) process.exit(1);
     try { await cleanup(); } catch { console.error("桌面服務未完成收尾"); process.exit(1); }
@@ -183,6 +191,7 @@ app.locals.desktopVaultBridge = {
   proxyToken: providerProxyToken,
   accountVault: accountVaultEnabled,
   relayAgent: relayAgentEnabled,
+  lanTls: lanTlsEnabled,
 };
 startBotScheduler();
 navigate(connection.port, connection.remote);

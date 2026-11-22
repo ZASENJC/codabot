@@ -3,6 +3,7 @@ use coda_core::{
     desktopAccount::{
         DesktopAccountAuthority, DesktopAccountConfig, RelayAgent, proxy as account_proxy,
     },
+    lanTls::{self as lan_tls, LanTlsManager},
     lease::{LeaseOutcome, Leases},
     offlineProviders::{OfflineProviderProxy, ProxyConfig},
     storage::{StorageError, WriteQueue},
@@ -168,6 +169,7 @@ pub struct Backend {
     file_queue_owner: Mutex<Option<String>>,
     account_authority: Mutex<Option<Arc<DesktopAccountAuthority>>>,
     relay_agent: Mutex<Option<Arc<RelayAgent>>>,
+    lan_tls_manager: Mutex<Option<Arc<LanTlsManager>>>,
     active_pid: AtomicU32,
 }
 
@@ -184,6 +186,7 @@ impl Backend {
             file_queue_owner: Mutex::new(None),
             account_authority: Mutex::new(None),
             relay_agent: Mutex::new(None),
+            lan_tls_manager: Mutex::new(None),
             active_pid: AtomicU32::new(0),
         }
     }
@@ -229,19 +232,26 @@ impl Backend {
         };
         let account_enabled = account_bundle.is_some();
 
+        let lan_tls_profile = lan_tls::deriveVaultProfile(&roots.data, isolated_vault_profile)
+            .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
+        let lan_tls_manager = Arc::new(LanTlsManager::new(roots.data.clone(), lan_tls_profile));
+
         let file_queue_owner = uuid::Uuid::new_v4().simple().to_string();
         let mount_owner = file_queue_owner.clone();
         let mount_bundle = account_bundle.clone();
+        let mount_lan_tls = Arc::clone(&lan_tls_manager);
         let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithExtensions(
             ProxyConfig {
                 dataDir: roots.data.clone(),
                 isolatedProfile: isolated_vault_profile,
             },
             move |proxy_token, router| {
-                let router = router.merge(storageProxy::router(
-                    mount_owner,
-                    proxy_token.as_str().to_owned(),
-                ));
+                let router = router
+                    .merge(storageProxy::router(
+                        mount_owner,
+                        proxy_token.as_str().to_owned(),
+                    ))
+                    .merge(lan_tls::router(mount_lan_tls, proxy_token.clone()));
                 if let Some((authority, relay_agent)) = mount_bundle {
                     router.merge(account_proxy::router(authority, relay_agent, proxy_token))
                 } else {
@@ -271,6 +281,7 @@ impl Backend {
             Ok(pair) => pair,
             Err(err) => {
                 drop(proxy);
+                tauri::async_runtime::block_on(lan_tls_manager.shutdownAll());
                 WriteQueue::global().releaseOwner(&file_queue_owner);
                 if let Some((_, agent)) = account_bundle {
                     tauri::async_runtime::block_on(agent.stop());
@@ -285,6 +296,7 @@ impl Backend {
             *self.account_authority.lock().unwrap() = Some(authority);
             *self.relay_agent.lock().unwrap() = Some(relay_agent);
         }
+        *self.lan_tls_manager.lock().unwrap() = Some(lan_tls_manager);
         *self.file_queue_owner.lock().unwrap() = Some(file_queue_owner);
         *self.provider_proxy.lock().unwrap() = Some(proxy);
         *generation = Some((child, group));
@@ -300,6 +312,7 @@ impl Backend {
             "providerVault": 1,
             "accountVault": if account_enabled { 1 } else { 0 },
             "relayAgent": if account_enabled { 1 } else { 0 },
+            "lanTls": 1,
             "providerProxyUrl": proxy_url,
             "providerProxyToken": proxy_token,
         }))
@@ -472,6 +485,9 @@ impl Backend {
     }
 
     fn shutdown_vault_services(&self) {
+        if let Some(manager) = self.lan_tls_manager.lock().unwrap().take() {
+            tauri::async_runtime::block_on(manager.shutdownAll());
+        }
         if let Some(agent) = self.relay_agent.lock().unwrap().take() {
             tauri::async_runtime::block_on(agent.stop());
         }
