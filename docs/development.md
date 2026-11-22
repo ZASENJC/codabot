@@ -434,7 +434,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 **发版前检查：本机加密记录的结构兼容**
 
-桌面端在 Electrobun 与独立 Server 下把登录凭据（`data/account/state*.json`）和离线供应商（`data/offlineProviders/state.json`）加密存在数据目录；Tauri 桌面建置默认将离线供应商 API Key 与桌面账号 SSO 凭据一并迁入 OS 钥匙串，并分别于独立指标文件 `data/offlineProviders/vaultState.json`、`data/account/vaultState.json` 仅存非机密 metadata 与 opaque handle（先备份旧加密文件与 SHA-256，不改写旧 `state*.json`/`key`，保留至用户明确同意清理，便于装回旧版继续使用）。更新不会替换数据目录，新版直接读旧版写下的记录。上次发版到本次发版之间，若改动了下面任一项，发版前必须处理：
+桌面端在 Electrobun 与独立 Server 下把登录凭据（`data/account/state*.json`）和离线供应商（`data/offlineProviders/state.json`）加密存在数据目录；Tauri 桌面建置默认将离线供应商 API Key 与桌面账号 SSO 凭据一并迁入 OS 钥匙串，并分别于独立指标文件 `data/offlineProviders/vaultState.json`、`data/account/vaultState<hash>.json` 仅存非机密 metadata 与 opaque handle（迁移前均先备份旧加密文件与 SHA-256 为 `.preVaultBackup.*`；离线供应商旧 `state.json`/`key` 保留不改写至用户明确同意清理；桌面账号在首次刷新令牌轮换、登出或覆盖登录后，会以原 `account/key` 将旧活动 `state<hash>.json` 重置为合法加密的 `{"version":1}` 以避免降回旧版重放已失效令牌，仅保留 `.preVaultBackup.*` 备份档不改写，重置失败时保留新刷新令牌并后续补偿重试）。更新不会替换数据目录，新版直接读旧版写下的记录。上次发版到本次发版之间，若改动了下面任一项，发版前必须处理：
 
 - `apps/desktop/server/src/utils/desktop/accountSchemas.ts` 里 `stateSchema` 及其引用的结构（字段增删改名、收紧校验）。
 - `clientId`、受众名、所需 scope、租户标识等写进记录的常量。
