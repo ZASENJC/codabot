@@ -19,6 +19,13 @@ import {
 } from "@/utils/desktop/accountVaultAuthority";
 import { getUniqueDeviceId, isValidDeviceUuid } from "@/utils/mobileLink/deviceIdentity";
 import { ensureDeviceLanTls, isLanCertificateExpiringSoon } from "@/utils/mobileLink/lanTls";
+import {
+  isLanTlsAuthorityExpected,
+  lanConnIdHeader,
+  lanProxySecretHeader,
+  lanTagDeviceHeader,
+  requireLanTlsAuthority,
+} from "@/utils/mobileLink/lanTlsAuthority";
 import { getKnownProjects, saveKnownProjects } from "@/utils/workspace/projects";
 import { errorFromCause } from "@/lib/responseFormat";
 
@@ -50,7 +57,8 @@ type Link = {
 type State = {
   app: Application;
   server?: Server;
-  lanServer?: HttpsServer;
+  lanServer?: HttpsServer | Server;
+  lanRustManaged?: boolean;
   port: number;
   lanPort: number;
   lanCertificate: string;
@@ -297,7 +305,9 @@ async function rotateLanTlsIfNeeded(current: State) {
   try {
     const fresh = await ensureDeviceLanTls(config.deviceId, true);
     if (!current.running || !current.lanServer) return;
-    current.lanServer.setSecureContext({ key: fresh.key, cert: fresh.cert });
+    if (!current.lanRustManaged) {
+      (current.lanServer as HttpsServer).setSecureContext({ key: fresh.key, cert: fresh.cert });
+    }
     current.lanCertificate = fresh.cert;
     reportState(current);
   } catch (cause) {
@@ -308,7 +318,12 @@ async function rotateLanTlsIfNeeded(current: State) {
 }
 
 // 同账号内网接力直连入口：基于设备自签 TLS 证书监听 HTTPS，逐请求校验同一登录账号的立即可用工作台 Bearer 令牌与设备 ID。
-async function listenLan(current: State, preferredPort: number, mark: (res: ExpressResponse) => void) {
+async function listenLan(current: State, preferredPort: number, mark: (res: ExpressResponse) => void): Promise<{
+  server: HttpsServer | Server;
+  port: number;
+  rustManaged: boolean;
+} | undefined> {
+  const useRustLanTls = isLanTlsAuthorityExpected();
   const initialConfig = getCloudRelayConfig();
   let tlsCreds: Awaited<ReturnType<typeof ensureDeviceLanTls>>;
   try {
@@ -318,6 +333,25 @@ async function listenLan(current: State, preferredPort: number, mark: (res: Expr
     return undefined;
   }
   const gateway = express();
+  let upstreamSecret = "";
+  if (useRustLanTls) {
+    upstreamSecret = randomBytes(32).toString("base64url");
+    const expectedSecret = Buffer.from(upstreamSecret);
+    gateway.use((req, res, next) => {
+      const providedSecret = Buffer.from(req.get(lanProxySecretHeader) ?? "");
+      if (
+        !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") ||
+        providedSecret.length !== expectedSecret.length ||
+        !timingSafeEqual(providedSecret, expectedSecret)
+      ) {
+        return void res.sendStatus(403);
+      }
+      delete req.headers[lanProxySecretHeader];
+      delete req.headers[lanConnIdHeader];
+      delete req.headers[lanTagDeviceHeader];
+      next();
+    });
+  }
   gateway.use((req, res, next) => {
     void (async () => {
       if (!current.running || !current.enabled) {
@@ -372,13 +406,39 @@ async function listenLan(current: State, preferredPort: number, mark: (res: Expr
     const body = errorFromCause(cause);
     res.status(body.code).set("Cache-Control", "no-store").json(body);
   });
+  if (useRustLanTls) {
+    const server = gateway.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const upstreamPort = (server.address() as AddressInfo).port;
+    try {
+      const status = await requireLanTlsAuthority().startListener({
+        profile: "relay",
+        deviceId: initialConfig.deviceId,
+        preferredPort,
+        allowFallbackPort: true,
+        upstreamPort,
+        upstreamSecret,
+      });
+      const actualPort = status.port ?? 0;
+      if (!actualPort) {
+        server.close();
+        await requireLanTlsAuthority().stopListener("relay").catch(() => {});
+        return undefined;
+      }
+      current.lanCertificate = status.cert?.cert || tlsCreds.cert;
+      return { server, port: actualPort, rustManaged: true };
+    } catch (cause) {
+      server.close();
+      throw cause;
+    }
+  }
   for (const candidatePort of [preferredPort, 0]) {
     try {
       const server = createHttpsServer({ key: tlsCreds.key, cert: tlsCreds.cert, minVersion: "TLSv1.2" }, gateway);
       server.listen(candidatePort, "0.0.0.0");
       await once(server, "listening");
       current.lanCertificate = tlsCreds.cert;
-      return server;
+      return { server, port: (server.address() as AddressInfo).port, rustManaged: false };
     } catch {
       // 首选端口被占用时回退到系统分配端口。
     }
@@ -935,16 +995,20 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
       console.error("局域网接力监听启动失败，仅启用云端中继：", cause instanceof Error ? cause.message : String(cause));
       return undefined;
     }),
-  ]).then(([server, lanServer]) => {
+  ]).then(([server, lanResult]) => {
     if (!current.running) {
       server.close();
-      lanServer?.close();
+      lanResult?.server.close();
+      if (lanResult?.rustManaged) {
+        void requireLanTlsAuthority().stopListener("relay").catch(() => {});
+      }
       return;
     }
     current.server = server;
     current.port = (server.address() as AddressInfo).port;
-    current.lanServer = lanServer;
-    current.lanPort = lanServer ? (lanServer.address() as AddressInfo).port : 0;
+    current.lanServer = lanResult?.server;
+    current.lanPort = lanResult?.port ?? 0;
+    current.lanRustManaged = lanResult?.rustManaged;
     if (isRelayAgentAuthorityExpected()) {
       startRustRelayAgent(current);
     } else {
@@ -958,6 +1022,7 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
 
 export function stopCloudRelay() {
   if (!state) return;
+  const wasLanRustManaged = state.lanRustManaged;
   state.running = false;
   if (state.rustSyncTimer) {
     clearInterval(state.rustSyncTimer);
@@ -965,6 +1030,9 @@ export function stopCloudRelay() {
   }
   if (isRelayAgentAuthorityExpected()) {
     void requireAccountVaultAuthority().relayStop().catch(() => {});
+  }
+  if (wasLanRustManaged) {
+    void requireLanTlsAuthority().stopListener("relay").catch(() => {});
   }
   closeLink(state.control);
   state.server?.close();
