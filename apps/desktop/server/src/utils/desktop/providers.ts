@@ -11,6 +11,7 @@ import { resolveOpenAiProtocolOrder, type OpenAiProtocolMode, type OpenAiWirePro
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { officialContextWindow, officialMaxOutputTokens, officialThinkingLevels, officialWireProtocol } from "@/utils/desktop/officialModels";
+import { isProviderVaultAuthorityExpected, providerProxyErrorHeader, requireProviderVaultAuthority, type ProviderVaultView } from "@/utils/desktop/providerVaultAuthority";
 import { upgradeStoredState } from "@/utils/desktop/storedStateVersion";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import {
@@ -313,6 +314,9 @@ function unsealState(raw: string, key: Buffer): StoredState {
 }
 
 async function readStateUnlocked(): Promise<StoredState> {
+  if (isProviderVaultAuthorityExpected()) {
+    throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "PROVIDER_VAULT_UNAVAILABLE" });
+  }
   const key = await prepareStorageKey();
   const current = await ensureSafeStatePath();
   if (!current) return { providers: [] };
@@ -322,6 +326,9 @@ async function readStateUnlocked(): Promise<StoredState> {
 }
 
 async function writeStateUnlocked(state: StoredState): Promise<void> {
+  if (isProviderVaultAuthorityExpected()) {
+    throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "PROVIDER_VAULT_UNAVAILABLE" });
+  }
   const key = await prepareStorageKey();
   await ensureSafeStatePath();
   const validated = stateSchema.parse({ ...state, version: providerStateVersion });
@@ -371,6 +378,9 @@ function sanitizeModelsInput(
 }
 
 export async function listOfflineProviders(): Promise<OfflineProviderView[]> {
+  if (isProviderVaultAuthorityExpected()) {
+    return await requireProviderVaultAuthority().list();
+  }
   return serial(async () => {
     const state = await readStateUnlocked();
     return state.providers.map(toProviderView);
@@ -396,6 +406,13 @@ export async function saveOfflineProvider(input: {
     reasoningLevels?: ThinkingLevel[];
   }>;
 }): Promise<OfflineProviderView> {
+  if (isProviderVaultAuthorityExpected()) {
+    const authority = requireProviderVaultAuthority();
+    return await authority.save({
+      ...input,
+      ...(input.models !== undefined ? { models: sanitizeModelsInput(input.models) } : {}),
+    });
+  }
   return serial(async () => {
     if (input.id?.trim() === magpieProviderId) {
       throw badRequest("供应商 ID magpie 为系统保留标识");
@@ -455,6 +472,9 @@ export async function saveOfflineProvider(input: {
 }
 
 export async function removeOfflineProvider(id: string): Promise<{ removed: boolean }> {
+  if (isProviderVaultAuthorityExpected()) {
+    return await requireProviderVaultAuthority().remove(id);
+  }
   return serial(async () => {
     const targetId = id.trim();
     if (!targetId) return { removed: false };
@@ -528,44 +548,73 @@ export async function fetchRemoteProviderModels(
   },
   signal?: AbortSignal,
 ): Promise<RemoteModel[]> {
-  const stored = await serial(async () => {
-    if (!input.id) return undefined;
-    const state = await readStateUnlocked();
-    return state.providers.find(item => item.id === input.id);
-  });
+  const vaultMode = isProviderVaultAuthorityExpected();
+  const authority = vaultMode ? requireProviderVaultAuthority() : undefined;
+  let storedLegacy: StoredProvider | undefined;
+  let storedVault: ProviderVaultView | undefined;
+  if (input.id) {
+    if (authority) {
+      storedVault = (await authority.list()).find(item => item.id === input.id);
+    } else {
+      storedLegacy = await serial(async () => {
+        const state = await readStateUnlocked();
+        return state.providers.find(item => item.id === input.id);
+      });
+    }
+  }
+  const storedMeta = storedVault ?? storedLegacy;
 
-  const rawBaseUrl = input.baseUrl?.trim() || stored?.baseUrl || "";
+  const rawBaseUrl = input.baseUrl?.trim() || storedMeta?.baseUrl || "";
   if (!rawBaseUrl) throw badRequest("请先填写供应商 Base URL");
   const normalizedBaseUrl = normalizeProviderBaseUrl(rawBaseUrl);
 
   const explicitApiKey = input.apiKey?.trim() ?? "";
   let resolvedApiKey = "";
+  let useVaultProxy = false;
   if (input.clearApiKey === true) {
     resolvedApiKey = "";
   } else if (explicitApiKey) {
     resolvedApiKey = explicitApiKey;
-  } else if (stored && normalizeProviderBaseUrl(stored.baseUrl) === normalizedBaseUrl) {
-    resolvedApiKey = stored.apiKey;
-  } else if (stored?.apiKey) {
+  } else if (storedVault && normalizeProviderBaseUrl(storedVault.baseUrl) === normalizedBaseUrl) {
+    useVaultProxy = true;
+  } else if (storedLegacy && normalizeProviderBaseUrl(storedLegacy.baseUrl) === normalizedBaseUrl) {
+    resolvedApiKey = storedLegacy.apiKey;
+  } else if (storedVault?.hasApiKey || storedLegacy?.apiKey) {
     throw badRequest("已修改供应商 Base URL，请重新输入对应的 API Key 后再获取模型");
   }
 
-  const anthropic = (input.protocol ?? stored?.protocol) === "anthropic";
-  const fixedResponses = (input.protocol ?? stored?.protocol) === "openaiResponses";
+  const anthropic = (input.protocol ?? storedMeta?.protocol) === "anthropic";
+  const fixedResponses = (input.protocol ?? storedMeta?.protocol) === "openaiResponses";
   const v1BaseUrl = toOpenAiV1BaseUrl(normalizedBaseUrl);
-  const candidateUrls = anthropic ? [`${toAnthropicBaseUrl(normalizedBaseUrl)}/v1/models`] : [`${v1BaseUrl}/models`];
-  if (!anthropic && v1BaseUrl !== normalizedBaseUrl) {
-    candidateUrls.push(`${normalizedBaseUrl}/models`);
-  }
-
+  const candidateUrls: string[] = [];
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
-  if (anthropic) {
-    headers["anthropic-version"] = "2023-06-01";
-    if (resolvedApiKey) headers["x-api-key"] = resolvedApiKey;
-  } else if (resolvedApiKey) {
-    headers.Authorization = `Bearer ${resolvedApiKey}`;
+  if (useVaultProxy && authority && storedVault) {
+    if (anthropic) {
+      const endpoint = authority.proxyEndpoint(storedVault.id, "anthropic");
+      candidateUrls.push(`${endpoint.url}/v1/models`);
+      headers["anthropic-version"] = "2023-06-01";
+      headers["x-api-key"] = endpoint.proxyToken;
+    } else {
+      const v1Endpoint = authority.proxyEndpoint(storedVault.id, "openai-v1");
+      candidateUrls.push(`${v1Endpoint.url}/models`);
+      if (v1BaseUrl !== normalizedBaseUrl) {
+        candidateUrls.push(`${authority.proxyEndpoint(storedVault.id, "base").url}/models`);
+      }
+      headers.Authorization = `Bearer ${v1Endpoint.proxyToken}`;
+    }
+  } else {
+    candidateUrls.push(anthropic ? `${toAnthropicBaseUrl(normalizedBaseUrl)}/v1/models` : `${v1BaseUrl}/models`);
+    if (!anthropic && v1BaseUrl !== normalizedBaseUrl) {
+      candidateUrls.push(`${normalizedBaseUrl}/models`);
+    }
+    if (anthropic) {
+      headers["anthropic-version"] = "2023-06-01";
+      if (resolvedApiKey) headers["x-api-key"] = resolvedApiKey;
+    } else if (resolvedApiKey) {
+      headers.Authorization = `Bearer ${resolvedApiKey}`;
+    }
   }
 
   const timeoutSignal = AbortSignal.timeout(modelsRequestTimeoutMs);
@@ -584,12 +633,19 @@ export async function fetchRemoteProviderModels(
       });
     } catch (error) {
       if (signal?.aborted) throw signal.reason ?? error;
-      throw Object.assign(new Error("无法连接供应商地址，请检查 Base URL 与网络状态"), { status: 503 });
+      throw Object.assign(
+        new Error(useVaultProxy ? "服务暂时不可用，请稍后再试" : "无法连接供应商地址，请检查 Base URL 与网络状态"),
+        { status: 503 },
+      );
     }
     lastStatus = response.status;
     if (response.status === 404 && index + 1 < candidateUrls.length) {
       await response.body?.cancel().catch(() => {});
       continue;
+    }
+    if (useVaultProxy && response.status === 503 && response.headers.get(providerProxyErrorHeader) === "1") {
+      await response.body?.cancel().catch(() => {});
+      throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
@@ -605,13 +661,35 @@ export async function fetchRemoteProviderModels(
 
 const fallbackContextWindow = 262144;
 
+type RuntimeProvider =
+  | (StoredProvider & { vaultBacked: false })
+  | (ProviderVaultView & { vaultBacked: true });
+
+async function readRuntimeProviders(): Promise<RuntimeProvider[]> {
+  if (isProviderVaultAuthorityExpected()) {
+    const views = await requireProviderVaultAuthority().list();
+    return views.map(item => ({ ...item, vaultBacked: true as const }));
+  }
+  return serial(async () => (await readStateUnlocked()).providers.map(item => ({ ...item, vaultBacked: false as const })));
+}
+
 export function customProviderScopeKey(provider: Pick<StoredProvider, "id" | "baseUrl" | "protocol" | "updatedAt">): string {
   return `custom:${provider.id}\0${provider.baseUrl}\0${provider.protocol}\0${provider.updatedAt}`;
 }
 
-function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProviderModel): ResolvedCustomTextModel {
+function toCustomTextModelEntry(provider: RuntimeProvider, model: OfflineProviderModel): ResolvedCustomTextModel {
   const compat = resolveUpstreamCompatModel(model.id);
-  const v1BaseUrl = toOpenAiV1BaseUrl(provider.baseUrl);
+  let targetBaseUrl = provider.baseUrl;
+  let targetV1BaseUrl = toOpenAiV1BaseUrl(provider.baseUrl);
+  let targetApiKey = provider.vaultBacked ? "" : provider.apiKey;
+  if (provider.vaultBacked) {
+    const authority = requireProviderVaultAuthority();
+    const anthropicEndpoint = authority.proxyEndpoint(provider.id, "anthropic");
+    const openAiEndpoint = authority.proxyEndpoint(provider.id, "openai-v1");
+    targetBaseUrl = anthropicEndpoint.url;
+    targetV1BaseUrl = openAiEndpoint.url;
+    targetApiKey = openAiEndpoint.proxyToken;
+  }
   const scopeKey = customProviderScopeKey(provider);
   const defaultStreaming = compat.type === "text" ? compat.streaming : true;
   const defaultToolCalls = compat.type === "text" ? compat.toolCalls : true;
@@ -639,9 +717,9 @@ function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProvider
     providerId: provider.id,
     providerName: provider.name,
     upstreamModelId: model.id,
-    baseUrl: provider.baseUrl,
-    v1BaseUrl,
-    apiKey: provider.apiKey,
+    baseUrl: targetBaseUrl,
+    v1BaseUrl: targetV1BaseUrl,
+    apiKey: targetApiKey,
     scopeKey,
     model: {
       providerLabel: provider.name,
@@ -665,7 +743,7 @@ function toCustomTextModelEntry(provider: StoredProvider, model: OfflineProvider
 }
 
 function buildMediaModelEntry(
-  provider: StoredProvider,
+  provider: Pick<StoredProvider, "id" | "name">,
   model: OfflineProviderModel,
   mediaType: "image" | "video" | "audio",
 ): MediaModel & { customProviderId?: string } {
@@ -749,11 +827,11 @@ function buildMediaModelEntry(
 }
 
 // 目录标识定位供应商与模型；旧媒体任务只记录了上游模型 ID，凭任务保存的供应商 ID 恢复。
-function findCustomModel(state: StoredState, modelId: string, requiredProviderId?: string) {
+function findCustomModel<T extends RuntimeProvider>(providers: T[], modelId: string, requiredProviderId?: string) {
   const key = parseCustomModelKey(modelId.trim());
   const providerId = key?.providerId ?? requiredProviderId;
   if (!providerId || (requiredProviderId && providerId !== requiredProviderId)) return null;
-  const provider = state.providers.find(item => item.id === providerId && item.enabled);
+  const provider = providers.find(item => item.id === providerId && item.enabled);
   const target = key?.modelId ?? modelId.trim();
   const model = provider?.models.find(item => item.id === target);
   return provider && model ? { provider, model } : null;
@@ -773,7 +851,7 @@ const upstreamLevels = new Map<string, {
 const upstreamLevelsPending = new Map<string, Promise<void>>();
 
 // 在文件锁外调用：拉取上游列表本身也要读配置，放在锁里会互相等待。
-async function ensureUpstreamLevels(providers: StoredProvider[]) {
+async function ensureUpstreamLevels(providers: RuntimeProvider[]) {
   await Promise.all(providers.map(provider => {
     const cached = upstreamLevels.get(provider.id);
     if (cached?.version === provider.updatedAt && cached.expires > Date.now()) return;
@@ -800,10 +878,11 @@ async function ensureUpstreamLevels(providers: StoredProvider[]) {
 
 export async function listEnabledCustomTextModels(): Promise<ResolvedCustomTextModel[]> {
   const relayActive = isCloudRelayActive();
-  const [providers, magpieModels] = await Promise.all([
-    serial(async () => (await readStateUnlocked()).providers.filter(provider => provider.enabled && provider.id !== magpieProviderId)),
+  const [allProviders, magpieModels] = await Promise.all([
+    readRuntimeProviders(),
     listMagpieTextModels({ relayActive }),
   ]);
+  const providers = allProviders.filter(provider => provider.enabled && provider.id !== magpieProviderId);
   await ensureUpstreamLevels(providers.filter(provider => provider.models.some(model => model.type === "text")));
   const offlineModels = providers.flatMap(provider =>
     provider.models.filter(model => model.type === "text").map(model => toCustomTextModelEntry(provider, model)));
@@ -817,7 +896,7 @@ export async function resolveCustomTextModel(
   if (requiredProviderId === magpieProviderId || (requiredProviderId === undefined && isMagpieModelId(modelId))) {
     return resolveMagpieTextModel(modelId, requiredProviderId, { relayActive: isCloudRelayActive() });
   }
-  const found = await serial(async () => findCustomModel(await readStateUnlocked(), modelId, requiredProviderId));
+  const found = findCustomModel(await readRuntimeProviders(), modelId, requiredProviderId);
   if (found?.model.type !== "text") return null;
   await ensureUpstreamLevels([found.provider]);
   return toCustomTextModelEntry(found.provider, found.model);
@@ -839,30 +918,37 @@ export async function getMagpieBridgeState(): Promise<{
 }
 
 export async function listEnabledCustomMediaModels(): Promise<(MediaModel & { customProviderId?: string })[]> {
-  return serial(async () => {
-    const state = await readStateUnlocked();
-    return state.providers.filter(provider => provider.enabled && provider.protocol !== "anthropic").flatMap(provider =>
-      provider.models.flatMap(model => model.type === "text" || model.type === "embedding" ? [] : [buildMediaModelEntry(provider, model, model.type)]));
-  });
+  const providers = await readRuntimeProviders();
+  return providers.filter(provider => provider.enabled && provider.protocol !== "anthropic").flatMap(provider =>
+    provider.models.flatMap(model => model.type === "text" || model.type === "embedding" ? [] : [buildMediaModelEntry(provider, model, model.type)]));
 }
 
-export type ResolvedCustomEmbeddingModel = { modelId: string; label: string; providerLabel: string; upstreamModelId: string; v1BaseUrl: string; apiKey: string };
+export type ResolvedCustomEmbeddingModel = { modelId: string; label: string; providerLabel: string; upstreamModelId: string; v1BaseUrl: string; apiKey: string; viaVaultProxy?: boolean };
 
-function toCustomEmbeddingModel(provider: StoredProvider, model: OfflineProviderModel): ResolvedCustomEmbeddingModel {
+function toCustomEmbeddingModel(provider: RuntimeProvider, model: OfflineProviderModel): ResolvedCustomEmbeddingModel {
+  let targetV1BaseUrl = toOpenAiV1BaseUrl(provider.baseUrl);
+  let targetApiKey = provider.vaultBacked ? "" : provider.apiKey;
+  if (provider.vaultBacked) {
+    const endpoint = requireProviderVaultAuthority().proxyEndpoint(provider.id, "openai-v1");
+    targetV1BaseUrl = endpoint.url;
+    targetApiKey = endpoint.proxyToken;
+  }
   return {
     modelId: customModelKey(provider.id, model.id), label: model.label, providerLabel: provider.name,
-    upstreamModelId: model.id, v1BaseUrl: toOpenAiV1BaseUrl(provider.baseUrl), apiKey: provider.apiKey,
+    upstreamModelId: model.id, v1BaseUrl: targetV1BaseUrl, apiKey: targetApiKey,
+    ...(provider.vaultBacked ? { viaVaultProxy: true } : {}),
   };
 }
 
 // 向量模型只走 OpenAI 兼容协议的 /v1/embeddings，Anthropic 协议的供应商没有向量接口。
 export async function listEnabledCustomEmbeddingModels(): Promise<ResolvedCustomEmbeddingModel[]> {
-  return serial(async () => (await readStateUnlocked()).providers.filter(provider => provider.enabled && provider.protocol !== "anthropic")
-    .flatMap(provider => provider.models.filter(model => model.type === "embedding").map(model => toCustomEmbeddingModel(provider, model))));
+  const providers = await readRuntimeProviders();
+  return providers.filter(provider => provider.enabled && provider.protocol !== "anthropic")
+    .flatMap(provider => provider.models.filter(model => model.type === "embedding").map(model => toCustomEmbeddingModel(provider, model)));
 }
 
 export async function resolveCustomEmbeddingModel(modelId: string): Promise<ResolvedCustomEmbeddingModel | null> {
-  const found = await serial(async () => findCustomModel(await readStateUnlocked(), modelId));
+  const found = findCustomModel(await readRuntimeProviders(), modelId);
   if (!found || found.provider.protocol === "anthropic" || found.model.type !== "embedding") return null;
   return toCustomEmbeddingModel(found.provider, found.model);
 }
@@ -872,17 +958,22 @@ export async function resolveCustomMediaModel(
   mediaType: "image" | "video" | "audio",
   requiredProviderId?: string,
 ): Promise<ResolvedCustomMediaModel | null> {
-  return serial(async () => {
-    const found = findCustomModel(await readStateUnlocked(), modelId, requiredProviderId);
-    if (!found || found.provider.protocol === "anthropic" || found.model.type !== mediaType) return null;
-    return {
-      providerId: found.provider.id,
-      providerName: found.provider.name,
-      upstreamModelId: found.model.id,
-      origin: toProviderOrigin(found.provider.baseUrl),
-      baseUrl: found.provider.baseUrl,
-      apiKey: found.provider.apiKey,
-      model: buildMediaModelEntry(found.provider, found.model, mediaType),
-    };
-  });
+  const found = findCustomModel(await readRuntimeProviders(), modelId, requiredProviderId);
+  if (!found || found.provider.protocol === "anthropic" || found.model.type !== mediaType) return null;
+  let targetBaseUrl = found.provider.baseUrl;
+  let targetApiKey = found.provider.vaultBacked ? "" : found.provider.apiKey;
+  if (found.provider.vaultBacked) {
+    const endpoint = requireProviderVaultAuthority().proxyEndpoint(found.provider.id, "media");
+    targetBaseUrl = endpoint.url;
+    targetApiKey = endpoint.proxyToken;
+  }
+  return {
+    providerId: found.provider.id,
+    providerName: found.provider.name,
+    upstreamModelId: found.model.id,
+    origin: toProviderOrigin(found.provider.baseUrl),
+    baseUrl: targetBaseUrl,
+    apiKey: targetApiKey,
+    model: buildMediaModelEntry(found.provider, found.model, mediaType),
+  };
 }

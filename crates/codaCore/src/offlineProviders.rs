@@ -1,0 +1,1344 @@
+//! Offline custom provider metadata store, atomic migration from legacy AES-256-GCM
+//! state files into OS keychain via `Vault`, and loopback credentialed proxy.
+//! No public API returns a plaintext API key.
+#![allow(non_snake_case, non_upper_case_globals)]
+
+pub mod proxy;
+
+use crate::credentials::{CredentialHandle, Vault, VaultError};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::{
+    aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
+    digest::{self, SHA256},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    fmt, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tempfile::NamedTempFile;
+use tokio::sync::Mutex;
+use url::Url;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub use proxy::{OfflineProviderProxy, ProxyConfig};
+
+const legacyAad: &[u8] = b"desktopOfflineProviders:v1";
+const legacyStateVersion: u32 = 1;
+const vaultStateVersion: u32 = 1;
+const maxProviders: usize = 128;
+const maxModelsPerProvider: usize = 512;
+const maxApiKeyBytes: usize = 4096;
+const maxNameChars: usize = 64;
+const maxBaseUrlChars: usize = 2048;
+const maxModelIdChars: usize = 256;
+const maxModelLabelChars: usize = 128;
+const maxContextWindow: u64 = 10_485_760;
+const maxOutputTokensLimit: u64 = 1_048_576;
+const maxReasoningLevels: usize = 16;
+const magpieProviderId: &str = "magpie";
+
+#[derive(Debug, Clone)]
+pub struct OfflineProviderError {
+    status: u16,
+    code: &'static str,
+    message: String,
+}
+
+impl OfflineProviderError {
+    pub fn badRequest(message: impl Into<String>) -> Self {
+        Self {
+            status: 400,
+            code: "INVALID_INPUT",
+            message: message.into(),
+        }
+    }
+
+    pub fn notFound(message: impl Into<String>) -> Self {
+        Self {
+            status: 404,
+            code: "PROVIDER_NOT_FOUND",
+            message: message.into(),
+        }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: 403,
+            code: "FORBIDDEN",
+            message: message.into(),
+        }
+    }
+
+    pub fn unavailable(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: 503,
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn badGateway(message: impl Into<String>) -> Self {
+        Self {
+            status: 502,
+            code: "UPSTREAM_ERROR",
+            message: message.into(),
+        }
+    }
+
+    pub fn fromVault(err: VaultError) -> Self {
+        let message = match err {
+            VaultError::Invalid => "供应商凭据参数无效",
+            VaultError::TooLarge => "API Key 超过长度限制",
+            VaultError::Forbidden => "供应商凭据校验失败",
+            VaultError::Missing => "供应商凭据缺失，请重新保存 API Key",
+            VaultError::Busy => "服务暂时不可用，请稍后再试",
+            VaultError::Timeout => "服务暂时不可用，请稍后再试",
+            VaultError::Unavailable => "服务暂时不可用，请稍后再试",
+        };
+        Self {
+            status: err.status(),
+            code: err.code(),
+            message: message.to_owned(),
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for OfflineProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({}): {}", self.code, self.status, self.message)
+    }
+}
+
+impl std::error::Error for OfflineProviderError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OfflineProviderProtocol {
+    #[default]
+    Openai,
+    OpenaiCompletions,
+    OpenaiResponses,
+    Anthropic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OfflineModelType {
+    #[default]
+    Text,
+    Image,
+    Video,
+    Audio,
+    Embedding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfflineProviderModel {
+    pub id: String,
+    pub label: String,
+    #[serde(rename = "type", default)]
+    pub modelType: OfflineModelType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaming: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolCalls: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contextWindow: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maxOutputTokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoningLevels: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveOfflineProviderModelInput {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "type", default)]
+    pub modelType: Option<OfflineModelType>,
+    #[serde(default)]
+    pub streaming: Option<bool>,
+    #[serde(default)]
+    pub toolCalls: Option<bool>,
+    #[serde(default)]
+    pub contextWindow: Option<u64>,
+    #[serde(default)]
+    pub maxOutputTokens: Option<u64>,
+    #[serde(default)]
+    pub reasoningLevels: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveOfflineProviderInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<OfflineProviderProtocol>,
+    #[serde(default)]
+    pub baseUrl: Option<String>,
+    #[serde(default)]
+    pub apiKey: Option<String>,
+    #[serde(default)]
+    pub clearApiKey: Option<bool>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub models: Option<Vec<SaveOfflineProviderModelInput>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OfflineProviderView {
+    pub id: String,
+    pub name: String,
+    pub protocol: OfflineProviderProtocol,
+    pub baseUrl: String,
+    pub hasApiKey: bool,
+    pub apiKeyMasked: String,
+    pub enabled: bool,
+    pub models: Vec<OfflineProviderModel>,
+    pub createdAt: u64,
+    pub updatedAt: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VaultProviderRecord {
+    id: String,
+    name: String,
+    #[serde(default)]
+    protocol: OfflineProviderProtocol,
+    baseUrl: String,
+    #[serde(default)]
+    apiKeyHandle: Option<String>,
+    #[serde(default)]
+    apiKeyMasked: String,
+    enabled: bool,
+    #[serde(default)]
+    models: Vec<OfflineProviderModel>,
+    createdAt: u64,
+    updatedAt: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyBackupRecord {
+    timestamp: u64,
+    keySha256: String,
+    stateSha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VaultStateFile {
+    version: u32,
+    profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migratedAt: Option<u64>,
+    #[serde(default)]
+    legacyRetained: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacyBackup: Option<LegacyBackupRecord>,
+    #[serde(default)]
+    providers: Vec<VaultProviderRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyEncryptedEnvelope {
+    version: u32,
+    iv: String,
+    tag: String,
+    data: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyStoredProvider {
+    id: String,
+    name: String,
+    #[serde(default)]
+    protocol: OfflineProviderProtocol,
+    baseUrl: String,
+    apiKey: String,
+    enabled: bool,
+    #[serde(default)]
+    models: Vec<OfflineProviderModel>,
+    createdAt: u64,
+    updatedAt: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyStoredState {
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    providers: Vec<LegacyStoredProvider>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct MigrationBackupManifest {
+    version: u32,
+    timestamp: u64,
+    keyFile: String,
+    stateFile: String,
+    keySha256: String,
+    stateSha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProxyProviderRecord {
+    pub id: String,
+    pub protocol: OfflineProviderProtocol,
+    pub baseUrl: String,
+    pub apiKeyHandle: Option<String>,
+    pub enabled: bool,
+}
+
+fn nowMillis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn hexLower(bytes: &[u8]) -> String {
+    const table: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(table[(b >> 4) as usize] as char);
+        out.push(table[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn sha256Hex(bytes: &[u8]) -> String {
+    hexLower(digest::digest(&SHA256, bytes).as_ref())
+}
+
+/// Derive a keychain namespace profile from the resolved data directory.
+/// Production default directory uses `"desktop"`; custom `CODA_DATA_DIR` or debug builds
+/// derive a deterministic isolated `desktop-dir:<16hex>` namespace so tests and dev runs
+/// never touch production user keychain entries.
+pub fn deriveVaultProfile(dataDir: &Path, isolated: bool) -> Result<String, OfflineProviderError> {
+    if !isolated {
+        return Ok("desktop".to_owned());
+    }
+    fs::create_dir_all(dataDir).map_err(|_| {
+        OfflineProviderError::unavailable("DATA_DIR_UNAVAILABLE", "服务暂时不可用，请稍后再试")
+    })?;
+    let canonical = fs::canonicalize(dataDir).map_err(|_| {
+        OfflineProviderError::unavailable("DATA_DIR_UNAVAILABLE", "服务暂时不可用，请稍后再试")
+    })?;
+    let mut normalized = canonical.to_string_lossy().into_owned();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(rest) = normalized.strip_prefix(r"\\?\UNC\") {
+            normalized = format!(r"\\{rest}");
+        } else if let Some(rest) = normalized.strip_prefix(r"\\?\") {
+            normalized = rest.to_owned();
+        }
+        normalized = normalized.to_lowercase();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        normalized = normalized.to_lowercase();
+    }
+    let hash = sha256Hex(normalized.as_bytes());
+    Ok(format!("desktop-dir:{}", &hash[..16]))
+}
+
+/// Matches `apps/desktop/server/src/utils/desktop/providers.ts#normalizeProviderBaseUrl`.
+pub fn normalizeProviderBaseUrl(raw: &str) -> Result<String, OfflineProviderError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > maxBaseUrlChars {
+        return Err(OfflineProviderError::badRequest(
+            "供应商 Base URL 必须是合法的 http 或 https 地址",
+        ));
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        OfflineProviderError::badRequest("供应商 Base URL 必须是合法的 http 或 https 地址")
+    })?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(OfflineProviderError::badRequest(
+            "供应商 Base URL 仅支持 http 或 https 协议",
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(OfflineProviderError::badRequest(
+            "供应商 Base URL 不得包含认证凭据",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(OfflineProviderError::badRequest(
+            "供应商 Base URL 不得包含查询参数或锚点",
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(OfflineProviderError::badRequest(
+            "供应商 Base URL 必须是合法的 http 或 https 地址",
+        ));
+    }
+    let origin = parsed.origin().ascii_serialization();
+    let trimmedPath = parsed.path().trim_end_matches('/');
+    let normalized = if trimmedPath.is_empty() {
+        origin
+    } else {
+        format!("{origin}{trimmedPath}")
+    };
+    if normalized.chars().count() > maxBaseUrlChars {
+        return Err(OfflineProviderError::badRequest(
+            "供应商 Base URL 必须是合法的 http 或 https 地址",
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Matches `providers.ts#toOpenAiV1BaseUrl`.
+pub fn toOpenAiV1BaseUrl(normalizedBaseUrl: &str) -> Result<String, OfflineProviderError> {
+    let parsed = Url::parse(normalizedBaseUrl).map_err(|_| {
+        OfflineProviderError::badRequest("供应商 Base URL 必须是合法的 http 或 https 地址")
+    })?;
+    let path = parsed.path();
+    if path == "/v1" || path.ends_with("/v1") || path.contains("/v1/") {
+        Ok(normalizedBaseUrl.to_owned())
+    } else {
+        Ok(format!("{normalizedBaseUrl}/v1"))
+    }
+}
+
+/// Matches `providers.ts#toAnthropicBaseUrl` and `resolveCompatBaseUrl` trailing `/v1` strip.
+pub fn stripTrailingV1(normalizedBaseUrl: &str) -> String {
+    normalizedBaseUrl
+        .strip_suffix("/v1")
+        .unwrap_or(normalizedBaseUrl)
+        .to_owned()
+}
+
+/// Matches `providers.ts#maskApiKey`.
+pub fn maskApiKey(apiKey: &str) -> String {
+    let trimmed = apiKey.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "••••••••".to_owned();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}••••{tail}")
+}
+
+fn validateApiKeyForStorage(key: &str) -> Result<(), OfflineProviderError> {
+    if key.len() > maxApiKeyBytes {
+        return Err(OfflineProviderError::badRequest("API Key 超过长度限制"));
+    }
+    if key.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+        return Err(OfflineProviderError::badRequest("API Key 包含非法控制字符"));
+    }
+    Ok(())
+}
+
+fn validateModel(
+    model: OfflineProviderModel,
+    forceText: bool,
+) -> Result<OfflineProviderModel, OfflineProviderError> {
+    let id = model.id.trim().to_owned();
+    if id.is_empty()
+        || id.chars().count() > maxModelIdChars
+        || id.chars().any(|c| c == ',' || c.is_whitespace())
+    {
+        return Err(OfflineProviderError::badRequest("自定义模型 ID 格式无效"));
+    }
+    let label = model.label.trim().to_owned();
+    if label.is_empty() || label.chars().count() > maxModelLabelChars {
+        return Err(OfflineProviderError::badRequest("自定义模型名称长度无效"));
+    }
+    if let Some(cw) = model.contextWindow
+        && (cw == 0 || cw > maxContextWindow)
+    {
+        return Err(OfflineProviderError::badRequest("模型上下文窗口配置无效"));
+    }
+    if let Some(mo) = model.maxOutputTokens
+        && (mo == 0 || mo > maxOutputTokensLimit)
+    {
+        return Err(OfflineProviderError::badRequest("模型最大输出长度配置无效"));
+    }
+    let reasoningLevels = match model.reasoningLevels {
+        Some(levels) if !levels.is_empty() => {
+            if levels.len() > maxReasoningLevels {
+                return Err(OfflineProviderError::badRequest("模型思考强度配置无效"));
+            }
+            for lv in &levels {
+                if !matches!(
+                    lv.as_str(),
+                    "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+                ) {
+                    return Err(OfflineProviderError::badRequest("模型思考强度配置无效"));
+                }
+            }
+            Some(levels)
+        }
+        _ => None,
+    };
+    Ok(OfflineProviderModel {
+        id,
+        label,
+        modelType: if forceText {
+            OfflineModelType::Text
+        } else {
+            model.modelType
+        },
+        streaming: model.streaming,
+        toolCalls: model.toolCalls,
+        contextWindow: model.contextWindow,
+        maxOutputTokens: model.maxOutputTokens,
+        reasoningLevels,
+    })
+}
+
+fn sanitizeModelsInput(
+    models: Vec<SaveOfflineProviderModelInput>,
+    forceText: bool,
+) -> Result<Vec<OfflineProviderModel>, OfflineProviderError> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in models {
+        let id = item.id.trim().to_owned();
+        if id.is_empty() {
+            continue;
+        }
+        let rawLabel = item
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id);
+        let label: String = rawLabel.chars().take(maxModelLabelChars).collect();
+        let validated = validateModel(
+            OfflineProviderModel {
+                id,
+                label,
+                modelType: item.modelType.unwrap_or(OfflineModelType::Text),
+                streaming: item.streaming,
+                toolCalls: item.toolCalls,
+                contextWindow: item.contextWindow,
+                maxOutputTokens: item.maxOutputTokens,
+                reasoningLevels: item.reasoningLevels,
+            },
+            forceText,
+        )?;
+        if !seen.insert(validated.id.clone()) {
+            continue;
+        }
+        if out.len() >= maxModelsPerProvider {
+            return Err(OfflineProviderError::badRequest(
+                "单个供应商模型数量超过上限",
+            ));
+        }
+        out.push(validated);
+    }
+    Ok(out)
+}
+
+fn rejectSymlink(path: &Path) -> Result<bool, OfflineProviderError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(OfflineProviderError::unavailable(
+                    "SYMLINK_REJECTED",
+                    "服务暂时不可用，请稍后再试",
+                ));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(OfflineProviderError::unavailable(
+            "IO_ERROR",
+            "服务暂时不可用，请稍后再试",
+        )),
+    }
+}
+
+fn ensurePrivateDir(dir: &Path) -> Result<(), OfflineProviderError> {
+    if rejectSymlink(dir)? {
+        let meta = fs::symlink_metadata(dir).map_err(|_| {
+            OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试")
+        })?;
+        if !meta.is_dir() {
+            return Err(OfflineProviderError::unavailable(
+                "IO_ERROR",
+                "服务暂时不可用，请稍后再试",
+            ));
+        }
+    } else {
+        fs::create_dir_all(dir).map_err(|_| {
+            OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试")
+        })?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn writePrivateAtomic(path: &Path, bytes: &[u8]) -> Result<(), OfflineProviderError> {
+    let dir = path.parent().ok_or_else(|| {
+        OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试")
+    })?;
+    ensurePrivateDir(dir)?;
+    rejectSymlink(path)?;
+    let mut temp = NamedTempFile::new_in(dir)
+        .map_err(|_| OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| {
+                OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试")
+            })?;
+    }
+    temp.write_all(bytes)
+        .map_err(|_| OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试"))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|_| OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试"))?;
+    temp.persist(path)
+        .map_err(|_| OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试"))?;
+    #[cfg(unix)]
+    {
+        if let Ok(dirFile) = fs::File::open(dir) {
+            let _ = dirFile.sync_all();
+        }
+    }
+    Ok(())
+}
+
+fn readRegularBytes(path: &Path) -> Result<Option<Vec<u8>>, OfflineProviderError> {
+    if !rejectSymlink(path)? {
+        return Ok(None);
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试"))?;
+    if !meta.is_file() {
+        return Err(OfflineProviderError::unavailable(
+            "IO_ERROR",
+            "服务暂时不可用，请稍后再试",
+        ));
+    }
+    fs::read(path)
+        .map(Some)
+        .map_err(|_| OfflineProviderError::unavailable("IO_ERROR", "服务暂时不可用，请稍后再试"))
+}
+
+fn decryptLegacyState(
+    keyBytes: &[u8],
+    rawStateBytes: &[u8],
+) -> Result<LegacyStoredState, OfflineProviderError> {
+    if keyBytes.len() != 32 {
+        return Err(OfflineProviderError::unavailable(
+            "LEGACY_KEY_INVALID",
+            "服务暂时不可用，请稍后再试",
+        ));
+    }
+    let envelope: LegacyEncryptedEnvelope =
+        serde_json::from_slice(rawStateBytes).map_err(|_| {
+            OfflineProviderError::unavailable("LEGACY_STATE_INVALID", "服务暂时不可用，请稍后再试")
+        })?;
+    if envelope.version != 1 {
+        return Err(OfflineProviderError::unavailable(
+            "LEGACY_VERSION_UNSUPPORTED",
+            "自定义供应商配置来自更新版本的应用，请升级应用后再使用；记录未改动",
+        ));
+    }
+    let iv = URL_SAFE_NO_PAD
+        .decode(envelope.iv.as_bytes())
+        .map_err(|_| {
+            OfflineProviderError::unavailable("LEGACY_STATE_INVALID", "服务暂时不可用，请稍后再试")
+        })?;
+    let tag = URL_SAFE_NO_PAD
+        .decode(envelope.tag.as_bytes())
+        .map_err(|_| {
+            OfflineProviderError::unavailable("LEGACY_STATE_INVALID", "服务暂时不可用，请稍后再试")
+        })?;
+    let mut ciphertextAndTag = URL_SAFE_NO_PAD
+        .decode(envelope.data.as_bytes())
+        .map_err(|_| {
+            OfflineProviderError::unavailable("LEGACY_STATE_INVALID", "服务暂时不可用，请稍后再试")
+        })?;
+    if iv.len() != 12 || tag.len() != 16 {
+        return Err(OfflineProviderError::unavailable(
+            "LEGACY_STATE_INVALID",
+            "服务暂时不可用，请稍后再试",
+        ));
+    }
+    ciphertextAndTag.extend_from_slice(&tag);
+    let unbound = UnboundKey::new(&AES_256_GCM, keyBytes).map_err(|_| {
+        OfflineProviderError::unavailable("LEGACY_KEY_INVALID", "服务暂时不可用，请稍后再试")
+    })?;
+    let key = LessSafeKey::new(unbound);
+    let nonce = Nonce::try_assume_unique_for_key(&iv).map_err(|_| {
+        OfflineProviderError::unavailable("LEGACY_STATE_INVALID", "服务暂时不可用，请稍后再试")
+    })?;
+    let plainSlice = key
+        .open_in_place(nonce, Aad::from(legacyAad), &mut ciphertextAndTag)
+        .map_err(|_| {
+            OfflineProviderError::unavailable("LEGACY_DECRYPT_FAILED", "服务暂时不可用，请稍后再试")
+        })?;
+    let plaintext = Zeroizing::new(plainSlice.to_vec());
+    // Clear decrypted buffer in place as well.
+    let _ = Zeroizing::new(ciphertextAndTag);
+    let state: LegacyStoredState = serde_json::from_slice(&plaintext).map_err(|_| {
+        OfflineProviderError::unavailable("LEGACY_SCHEMA_INVALID", "服务暂时不可用，请稍后再试")
+    })?;
+    if let Some(found) = state.version
+        && found > legacyStateVersion
+    {
+        return Err(OfflineProviderError::unavailable(
+            "LEGACY_VERSION_UNSUPPORTED",
+            "自定义供应商配置来自更新版本的应用，请升级应用后再使用；记录未改动",
+        ));
+    }
+    if state.providers.len() > maxProviders {
+        return Err(OfflineProviderError::unavailable(
+            "LEGACY_SCHEMA_INVALID",
+            "服务暂时不可用，请稍后再试",
+        ));
+    }
+    Ok(state)
+}
+
+fn toProviderView(record: &VaultProviderRecord) -> OfflineProviderView {
+    OfflineProviderView {
+        id: record.id.clone(),
+        name: record.name.clone(),
+        protocol: record.protocol,
+        baseUrl: record.baseUrl.clone(),
+        hasApiKey: record.apiKeyHandle.is_some(),
+        apiKeyMasked: record.apiKeyMasked.clone(),
+        enabled: record.enabled,
+        models: record.models.clone(),
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+    }
+}
+
+pub struct OfflineProviderStore {
+    dir: PathBuf,
+    profile: String,
+    lock: Mutex<Option<VaultStateFile>>,
+}
+
+impl OfflineProviderStore {
+    pub fn open(dataDir: &Path, isolated: bool) -> Result<Arc<Self>, OfflineProviderError> {
+        let profile = deriveVaultProfile(dataDir, isolated)?;
+        Ok(Arc::new(Self {
+            dir: dataDir.join("offlineProviders"),
+            profile,
+            lock: Mutex::new(None),
+        }))
+    }
+
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+
+    fn vaultStatePath(&self) -> PathBuf {
+        self.dir.join("vaultState.json")
+    }
+
+    fn legacyKeyPath(&self) -> PathBuf {
+        self.dir.join("key")
+    }
+
+    fn legacyStatePath(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+
+    fn validateLoadedVaultState(
+        &self,
+        state: VaultStateFile,
+    ) -> Result<VaultStateFile, OfflineProviderError> {
+        if state.version > vaultStateVersion {
+            return Err(OfflineProviderError::unavailable(
+                "VAULT_STATE_VERSION_UNSUPPORTED",
+                "自定义供应商配置来自更新版本的应用，请升级应用后再使用；记录未改动",
+            ));
+        }
+        if state.version != vaultStateVersion || state.profile != self.profile {
+            return Err(OfflineProviderError::unavailable(
+                "VAULT_STATE_INVALID",
+                "服务暂时不可用，请稍后再试",
+            ));
+        }
+        if state.providers.len() > maxProviders {
+            return Err(OfflineProviderError::unavailable(
+                "VAULT_STATE_INVALID",
+                "服务暂时不可用，请稍后再试",
+            ));
+        }
+        for provider in &state.providers {
+            let _ = normalizeProviderBaseUrl(&provider.baseUrl)?;
+            if let Some(ref wire) = provider.apiKeyHandle {
+                CredentialHandle::fromWire(wire).map_err(OfflineProviderError::fromVault)?;
+            }
+        }
+        Ok(state)
+    }
+
+    fn isSafeBackupFileName(name: &str) -> bool {
+        !name.is_empty()
+            && name != "."
+            && name != ".."
+            && !name.contains('/')
+            && !name.contains('\\')
+            && !name.contains('\0')
+    }
+
+    fn findReusableMigrationBackup(&self, keySha256: &str, stateSha256: &str) -> Option<u64> {
+        let entries = fs::read_dir(&self.dir).ok()?;
+        for entry in entries.flatten() {
+            let fileName = entry.file_name();
+            let Some(name) = fileName.to_str() else {
+                continue;
+            };
+            if !name.starts_with("migrationBackup.") || !name.ends_with(".sha256.json") {
+                continue;
+            }
+            let Ok(Some(manifestBytes)) = readRegularBytes(&entry.path()) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_slice::<MigrationBackupManifest>(&manifestBytes)
+            else {
+                continue;
+            };
+            if manifest.version != 1
+                || manifest.keySha256 != keySha256
+                || manifest.stateSha256 != stateSha256
+                || !Self::isSafeBackupFileName(&manifest.keyFile)
+                || !Self::isSafeBackupFileName(&manifest.stateFile)
+            {
+                continue;
+            }
+            let Ok(Some(backupKeyBytes)) = readRegularBytes(&self.dir.join(&manifest.keyFile))
+            else {
+                continue;
+            };
+            let Ok(Some(backupStateBytes)) = readRegularBytes(&self.dir.join(&manifest.stateFile))
+            else {
+                continue;
+            };
+            if sha256Hex(&backupKeyBytes) == keySha256
+                && sha256Hex(&backupStateBytes) == stateSha256
+            {
+                return Some(manifest.timestamp);
+            }
+        }
+        None
+    }
+
+    async fn rollbackJournal(journal: Vec<(Vault, CredentialHandle)>) {
+        for (vault, handle) in journal.into_iter().rev() {
+            let _ = vault.removeChunkedAsync(&handle).await;
+        }
+    }
+
+    async fn ensureLoadedUnlocked(
+        &self,
+        slot: &mut Option<VaultStateFile>,
+    ) -> Result<(), OfflineProviderError> {
+        if slot.is_some() {
+            return Ok(());
+        }
+        let vaultPath = self.vaultStatePath();
+        if let Some(raw) = readRegularBytes(&vaultPath)? {
+            let parsed: VaultStateFile = serde_json::from_slice(&raw).map_err(|_| {
+                OfflineProviderError::unavailable(
+                    "VAULT_STATE_INVALID",
+                    "服务暂时不可用，请稍后再试",
+                )
+            })?;
+            *slot = Some(self.validateLoadedVaultState(parsed)?);
+            return Ok(());
+        }
+
+        // No vaultState.json yet: check for legacy AES-256-GCM state.json to migrate.
+        let legacyStatePath = self.legacyStatePath();
+        let Some(rawLegacyState) = readRegularBytes(&legacyStatePath)? else {
+            let empty = VaultStateFile {
+                version: vaultStateVersion,
+                profile: self.profile.clone(),
+                migratedAt: None,
+                legacyRetained: false,
+                legacyBackup: None,
+                providers: Vec::new(),
+            };
+            let bytes = serde_json::to_vec_pretty(&empty).map_err(|_| {
+                OfflineProviderError::unavailable("SERIALIZE_ERROR", "服务暂时不可用，请稍后再试")
+            })?;
+            writePrivateAtomic(&vaultPath, &bytes)?;
+            *slot = Some(empty);
+            return Ok(());
+        };
+
+        let legacyKeyPath = self.legacyKeyPath();
+        let rawLegacyKey = readRegularBytes(&legacyKeyPath)?.ok_or_else(|| {
+            OfflineProviderError::unavailable("LEGACY_KEY_MISSING", "服务暂时不可用，请稍后再试")
+        })?;
+        let keySha256 = sha256Hex(&rawLegacyKey);
+        let stateSha256 = sha256Hex(&rawLegacyState);
+
+        // Step 1: Backup original encrypted files and their SHA-256 hashes before touching keychain.
+        // Reuse an existing verified backup with identical SHA-256 digests so retries do not accumulate files.
+        let backupTs = match self.findReusableMigrationBackup(&keySha256, &stateSha256) {
+            Some(existingTs) => existingTs,
+            None => {
+                let ts = nowMillis();
+                let backupKeyName = format!("key.preVaultBackup.{ts}");
+                let backupStateName = format!("state.json.preVaultBackup.{ts}");
+                let backupManifestName = format!("migrationBackup.{ts}.sha256.json");
+                writePrivateAtomic(&self.dir.join(&backupKeyName), &rawLegacyKey)?;
+                writePrivateAtomic(&self.dir.join(&backupStateName), &rawLegacyState)?;
+                let manifest = MigrationBackupManifest {
+                    version: 1,
+                    timestamp: ts,
+                    keyFile: backupKeyName,
+                    stateFile: backupStateName,
+                    keySha256: keySha256.clone(),
+                    stateSha256: stateSha256.clone(),
+                };
+                let manifestBytes = serde_json::to_vec_pretty(&manifest).map_err(|_| {
+                    OfflineProviderError::unavailable(
+                        "SERIALIZE_ERROR",
+                        "服务暂时不可用，请稍后再试",
+                    )
+                })?;
+                writePrivateAtomic(&self.dir.join(&backupManifestName), &manifestBytes)?;
+                ts
+            }
+        };
+
+        // Step 2: Decrypt and validate legacy state without modifying original files.
+        let legacyState = decryptLegacyState(&rawLegacyKey, &rawLegacyState)?;
+        let _ = Zeroizing::new(rawLegacyKey);
+
+        // Step 3: Bind + authorize every non-empty API key into OS keychain with full rollback journal.
+        let mut journal: Vec<(Vault, CredentialHandle)> = Vec::new();
+        let mut migratedProviders = Vec::with_capacity(legacyState.providers.len());
+
+        for legacy in legacyState.providers {
+            let id = legacy.id.trim().to_owned();
+            let name = legacy.name.trim().to_owned();
+            if id.is_empty()
+                || id.chars().count() > 64
+                || name.is_empty()
+                || name.chars().count() > maxNameChars
+            {
+                Self::rollbackJournal(journal).await;
+                return Err(OfflineProviderError::unavailable(
+                    "LEGACY_SCHEMA_INVALID",
+                    "服务暂时不可用，请稍后再试",
+                ));
+            }
+            let normalizedBaseUrl = match normalizeProviderBaseUrl(&legacy.baseUrl) {
+                Ok(url) => url,
+                Err(err) => {
+                    Self::rollbackJournal(journal).await;
+                    return Err(err);
+                }
+            };
+            let forceText = legacy.protocol == OfflineProviderProtocol::Anthropic;
+            let mut validatedModels = Vec::with_capacity(legacy.models.len());
+            for model in legacy.models {
+                match validateModel(model, forceText) {
+                    Ok(m) => validatedModels.push(m),
+                    Err(err) => {
+                        Self::rollbackJournal(journal).await;
+                        return Err(err);
+                    }
+                }
+            }
+            if validatedModels.len() > maxModelsPerProvider {
+                Self::rollbackJournal(journal).await;
+                return Err(OfflineProviderError::unavailable(
+                    "LEGACY_SCHEMA_INVALID",
+                    "服务暂时不可用，请稍后再试",
+                ));
+            }
+
+            let trimmedKey = Zeroizing::new(legacy.apiKey.trim().to_owned());
+            let (apiKeyHandle, apiKeyMasked) = if trimmedKey.is_empty() {
+                (None, String::new())
+            } else {
+                if let Err(err) = validateApiKeyForStorage(&trimmedKey) {
+                    Self::rollbackJournal(journal).await;
+                    return Err(err);
+                }
+                let masked = maskApiKey(&trimmedKey);
+                let vault = match Vault::offlineProvider(&self.profile, &id) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        Self::rollbackJournal(journal).await;
+                        return Err(OfflineProviderError::fromVault(err));
+                    }
+                };
+                let handle = match vault
+                    .bindRecordChunkedAsync(&normalizedBaseUrl, trimmedKey)
+                    .await
+                {
+                    Ok(h) => h,
+                    Err(err) => {
+                        Self::rollbackJournal(journal).await;
+                        return Err(OfflineProviderError::fromVault(err));
+                    }
+                };
+                journal.push((vault.clone(), handle.clone()));
+                if let Err(err) = vault
+                    .authorizeRecordChunkedAsync(&handle, &normalizedBaseUrl)
+                    .await
+                {
+                    Self::rollbackJournal(journal).await;
+                    return Err(OfflineProviderError::fromVault(err));
+                }
+                (Some(handle.toWire()), masked)
+            };
+
+            migratedProviders.push(VaultProviderRecord {
+                id,
+                name,
+                protocol: legacy.protocol,
+                baseUrl: normalizedBaseUrl,
+                apiKeyHandle,
+                apiKeyMasked,
+                enabled: legacy.enabled,
+                models: validatedModels,
+                createdAt: legacy.createdAt,
+                updatedAt: legacy.updatedAt,
+            });
+        }
+
+        // Verify original legacy files are untouched before committing pointer.
+        let verifyKey = readRegularBytes(&legacyKeyPath)?.unwrap_or_default();
+        let verifyState = readRegularBytes(&legacyStatePath)?.unwrap_or_default();
+        if sha256Hex(&verifyKey) != keySha256 || sha256Hex(&verifyState) != stateSha256 {
+            Self::rollbackJournal(journal).await;
+            return Err(OfflineProviderError::unavailable(
+                "LEGACY_MODIFIED_DURING_MIGRATION",
+                "服务暂时不可用，请稍后再试",
+            ));
+        }
+
+        // Step 4: Atomically commit independent vaultState.json; retain legacy encrypted files untouched.
+        let migrated = VaultStateFile {
+            version: vaultStateVersion,
+            profile: self.profile.clone(),
+            migratedAt: Some(nowMillis()),
+            legacyRetained: true,
+            legacyBackup: Some(LegacyBackupRecord {
+                timestamp: backupTs,
+                keySha256,
+                stateSha256,
+            }),
+            providers: migratedProviders,
+        };
+        let bytes = match serde_json::to_vec_pretty(&migrated) {
+            Ok(b) => b,
+            Err(_) => {
+                Self::rollbackJournal(journal).await;
+                return Err(OfflineProviderError::unavailable(
+                    "SERIALIZE_ERROR",
+                    "服务暂时不可用，请稍后再试",
+                ));
+            }
+        };
+        if let Err(err) = writePrivateAtomic(&vaultPath, &bytes) {
+            Self::rollbackJournal(journal).await;
+            return Err(err);
+        }
+        *slot = Some(migrated);
+        Ok(())
+    }
+
+    /// Run initial migration eagerly if legacy files exist (safe to call multiple times).
+    pub async fn ensureReady(&self) -> Result<(), OfflineProviderError> {
+        let mut guard = self.lock.lock().await;
+        self.ensureLoadedUnlocked(&mut guard).await
+    }
+
+    pub async fn list(&self) -> Result<Vec<OfflineProviderView>, OfflineProviderError> {
+        let mut guard = self.lock.lock().await;
+        self.ensureLoadedUnlocked(&mut guard).await?;
+        let state = guard.as_ref().expect("loaded");
+        Ok(state.providers.iter().map(toProviderView).collect())
+    }
+
+    pub async fn save(
+        &self,
+        input: SaveOfflineProviderInput,
+    ) -> Result<OfflineProviderView, OfflineProviderError> {
+        let mut guard = self.lock.lock().await;
+        self.ensureLoadedUnlocked(&mut guard).await?;
+        let state = guard.as_mut().expect("loaded");
+
+        let trimmedId = input.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if trimmedId == Some(magpieProviderId) {
+            return Err(OfflineProviderError::badRequest(
+                "供应商 ID magpie 为系统保留标识",
+            ));
+        }
+        let existingIndex = match trimmedId {
+            Some(id) => {
+                let idx = state.providers.iter().position(|item| item.id == id);
+                if idx.is_none() {
+                    return Err(OfflineProviderError::notFound("目标供应商不存在或已被删除"));
+                }
+                idx
+            }
+            None => None,
+        };
+        if existingIndex.is_none() && state.providers.len() >= maxProviders {
+            return Err(OfflineProviderError::badRequest("自定义供应商数量已达上限"));
+        }
+
+        let existing = existingIndex.map(|idx| &state.providers[idx]);
+        let rawName = match input.name.as_deref() {
+            Some(v) => v.trim().to_owned(),
+            None => existing.map(|e| e.name.clone()).unwrap_or_default(),
+        };
+        if rawName.is_empty() || rawName.chars().count() > maxNameChars {
+            return Err(OfflineProviderError::badRequest(
+                "供应商名称长度需在 1 到 64 个字符之间",
+            ));
+        }
+
+        let rawBaseUrl = match input.baseUrl.as_deref() {
+            Some(v) => v,
+            None => existing.map(|e| e.baseUrl.as_str()).unwrap_or(""),
+        };
+        let baseUrl = normalizeProviderBaseUrl(rawBaseUrl)?;
+
+        let trimmedKey = Zeroizing::new(input.apiKey.as_deref().unwrap_or("").trim().to_owned());
+        let clearKey = input.clearApiKey == Some(true);
+        let existingHasKey = existing.and_then(|e| e.apiKeyHandle.as_ref()).is_some();
+        let existingBaseUrl = existing
+            .map(|e| normalizeProviderBaseUrl(&e.baseUrl))
+            .transpose()?;
+        let baseUrlChanged = existingBaseUrl
+            .as_deref()
+            .is_some_and(|old| old != baseUrl.as_str());
+
+        if !clearKey && trimmedKey.is_empty() && existingHasKey && baseUrlChanged {
+            return Err(OfflineProviderError::badRequest(
+                "已修改供应商 Base URL，请重新输入对应的 API Key 或选择清空后再保存",
+            ));
+        }
+
+        let protocol = input
+            .protocol
+            .or_else(|| existing.map(|e| e.protocol))
+            .unwrap_or(OfflineProviderProtocol::Openai);
+        let forceText = protocol == OfflineProviderProtocol::Anthropic;
+        let models = match input.models {
+            Some(list) => sanitizeModelsInput(list, forceText)?,
+            None => existing
+                .map(|e| {
+                    e.models
+                        .iter()
+                        .cloned()
+                        .map(|mut m| {
+                            if forceText {
+                                m.modelType = OfflineModelType::Text;
+                            }
+                            m
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+
+        let providerId = existing
+            .map(|e| e.id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let oldHandleWire = existing.and_then(|e| e.apiKeyHandle.clone());
+        let vault = Vault::offlineProvider(&self.profile, &providerId)
+            .map_err(OfflineProviderError::fromVault)?;
+
+        let mut newlyBoundHandle: Option<CredentialHandle> = None;
+        let (nextHandleWire, nextMasked) = if clearKey {
+            (None, String::new())
+        } else if !trimmedKey.is_empty() {
+            validateApiKeyForStorage(&trimmedKey)?;
+            let masked = maskApiKey(&trimmedKey);
+            let handle = vault
+                .bindRecordChunkedAsync(&baseUrl, trimmedKey)
+                .await
+                .map_err(OfflineProviderError::fromVault)?;
+            if let Err(err) = vault.authorizeRecordChunkedAsync(&handle, &baseUrl).await {
+                let _ = vault.removeChunkedAsync(&handle).await;
+                return Err(OfflineProviderError::fromVault(err));
+            }
+            let wire = handle.toWire();
+            newlyBoundHandle = Some(handle);
+            (Some(wire), masked)
+        } else {
+            (
+                oldHandleWire.clone(),
+                existing.map(|e| e.apiKeyMasked.clone()).unwrap_or_default(),
+            )
+        };
+
+        let now = nowMillis();
+        let nextRecord = VaultProviderRecord {
+            id: providerId.clone(),
+            name: rawName,
+            protocol,
+            baseUrl,
+            apiKeyHandle: nextHandleWire.clone(),
+            apiKeyMasked: nextMasked,
+            enabled: input
+                .enabled
+                .or_else(|| existing.map(|e| e.enabled))
+                .unwrap_or(true),
+            models,
+            createdAt: existing.map(|e| e.createdAt).unwrap_or(now),
+            updatedAt: now,
+        };
+
+        let mut nextState = state.clone();
+        if let Some(idx) = existingIndex {
+            nextState.providers[idx] = nextRecord.clone();
+        } else {
+            nextState.providers.push(nextRecord.clone());
+        }
+        let bytes = match serde_json::to_vec_pretty(&nextState) {
+            Ok(b) => b,
+            Err(_) => {
+                if let Some(h) = newlyBoundHandle {
+                    let _ = vault.removeChunkedAsync(&h).await;
+                }
+                return Err(OfflineProviderError::unavailable(
+                    "SERIALIZE_ERROR",
+                    "服务暂时不可用，请稍后再试",
+                ));
+            }
+        };
+        if let Err(err) = writePrivateAtomic(&self.vaultStatePath(), &bytes) {
+            if let Some(h) = newlyBoundHandle {
+                let _ = vault.removeChunkedAsync(&h).await;
+            }
+            return Err(err);
+        }
+
+        // State persisted successfully: delete superseded old keychain handle best-effort.
+        if let Some(oldWire) = oldHandleWire
+            && nextHandleWire.as_deref() != Some(oldWire.as_str())
+            && let Ok(oldHandle) = CredentialHandle::fromWire(&oldWire)
+        {
+            let _ = vault.removeChunkedAsync(&oldHandle).await;
+        }
+
+        *state = nextState;
+        Ok(toProviderView(&nextRecord))
+    }
+
+    pub async fn remove(&self, id: &str) -> Result<bool, OfflineProviderError> {
+        let targetId = id.trim();
+        if targetId.is_empty() {
+            return Ok(false);
+        }
+        let mut guard = self.lock.lock().await;
+        self.ensureLoadedUnlocked(&mut guard).await?;
+        let state = guard.as_mut().expect("loaded");
+
+        let Some(idx) = state.providers.iter().position(|item| item.id == targetId) else {
+            return Ok(false);
+        };
+        let removed = state.providers[idx].clone();
+
+        let mut nextState = state.clone();
+        nextState.providers.remove(idx);
+        let bytes = serde_json::to_vec_pretty(&nextState).map_err(|_| {
+            OfflineProviderError::unavailable("SERIALIZE_ERROR", "服务暂时不可用，请稍后再试")
+        })?;
+        writePrivateAtomic(&self.vaultStatePath(), &bytes)?;
+        *state = nextState;
+
+        // State persisted successfully: delete removed keychain handle best-effort.
+        if let Some(ref handleWire) = removed.apiKeyHandle
+            && let Ok(vault) = Vault::offlineProvider(&self.profile, &removed.id)
+            && let Ok(handle) = CredentialHandle::fromWire(handleWire)
+        {
+            let _ = vault.removeChunkedAsync(&handle).await;
+        }
+
+        Ok(true)
+    }
+
+    pub(crate) async fn resolveForProxy(
+        &self,
+        id: &str,
+    ) -> Result<(ProxyProviderRecord, Option<Zeroizing<Vec<u8>>>), OfflineProviderError> {
+        let record = {
+            let mut guard = self.lock.lock().await;
+            self.ensureLoadedUnlocked(&mut guard).await?;
+            let state = guard.as_ref().expect("loaded");
+            state
+                .providers
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| ProxyProviderRecord {
+                    id: item.id.clone(),
+                    protocol: item.protocol,
+                    baseUrl: item.baseUrl.clone(),
+                    apiKeyHandle: item.apiKeyHandle.clone(),
+                    enabled: item.enabled,
+                })
+                .ok_or_else(|| OfflineProviderError::notFound("目标供应商不存在或已被删除"))?
+        };
+
+        let secret = match record.apiKeyHandle.as_deref() {
+            None => None,
+            Some(wire) => {
+                let vault = Vault::offlineProvider(&self.profile, &record.id)
+                    .map_err(OfflineProviderError::fromVault)?;
+                let handle =
+                    CredentialHandle::fromWire(wire).map_err(OfflineProviderError::fromVault)?;
+                let loaded = vault
+                    .loadChunkedAsync(&handle, &record.baseUrl)
+                    .await
+                    .map_err(OfflineProviderError::fromVault)?;
+                Some(loaded)
+            }
+        };
+
+        Ok((record, secret))
+    }
+}
