@@ -37,7 +37,7 @@
         <actionButton variant="primary" size="medium" compactTouch :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</actionButton>
       </div>
     </div>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
+    <inlineAlert v-if="error" :title="error" type="error" />
   </el-dialog>
 </template>
 
@@ -47,6 +47,7 @@ import { onBeforeUnmount, ref } from "vue";
 import { locale } from "@coda/i18n/vue";
 import { IconDeviceDesktop, IconRefresh } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import { appMode, saveMode } from "@/lib/appMode";
 
 type Device = {
@@ -225,5 +226,5 @@ async function toggle(device: Device, enabled: boolean) {
   }
 }
 
-.el-alert { margin-top: var(--uiSpace12); }
+.inlineAlert { margin-top: var(--uiSpace12); }
 </style>

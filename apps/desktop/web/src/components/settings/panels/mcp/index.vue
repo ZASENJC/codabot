@@ -26,7 +26,7 @@
       </div>
     </div>
 
-    <el-alert v-if="statusError" :title="statusError" type="error" :closable="false" showIcon />
+    <inlineAlert v-if="statusError" :title="statusError" type="error" showIcon />
 
     <template v-if="status?.enabled && status.connections.length">
       <div v-for="connection in status.connections" :key="connection.id" class="settingRow">
@@ -55,7 +55,7 @@
       </div>
     </div>
 
-    <el-alert v-if="status?.error" :title="status.error" type="error" :closable="false" showIcon />
+    <inlineAlert v-if="status?.error" :title="status.error" type="error" showIcon />
 
     <div class="settingRow" aria-labelledby="mcpEndpointTitle">
       <div class="settingRowText">
@@ -123,6 +123,7 @@ import { setMcpEnabled } from "@/lib/mcpControl";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
 type McpConnection = {

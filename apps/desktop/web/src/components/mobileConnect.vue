@@ -30,7 +30,7 @@
           加密直连证书核对码：<code dir="ltr">{{ mobileConnection.pairedConnection.shortFingerprint }}</code>
         </p>
         <p v-if="mobileConnection.online !== true" class="description">{{ mobileConnection.online === false ? '无法连接，请检查对方是否运行及网络。' : '正在连接…' }}</p>
-        <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
+        <inlineAlert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" showIcon />
         <div class="connectionActions">
           <actionButton variant="primary" size="medium" :disabled="submitting" @click="chooseOtherDevice">切换连接 / 账号接力</actionButton>
           <actionButton
@@ -63,7 +63,7 @@
           证书核对码：<code dir="ltr">{{ candidate.shortFingerprint }}</code>（应与对方屏幕显示一致）
         </p>
         <p class="description">配对连接成功后将优先使用此连接，允许使用自定义模型与已登录账号模型。</p>
-        <el-alert v-if="candidateVersionWarning" :title="candidateVersionWarning" type="warning" :closable="false" showIcon />
+        <inlineAlert v-if="candidateVersionWarning" :title="candidateVersionWarning" type="warning" showIcon />
         <div class="connectionActions">
           <actionButton variant="primary" size="medium" :loading="submitting" @click="connect">连接这个设备</actionButton>
           <actionButton variant="secondary" size="medium" :disabled="submitting" @click="scanAgain">重新扫描</actionButton>
@@ -226,7 +226,7 @@
           <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>
         </div>
       </section>
-      <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="error" :title="error" type="error" showIcon />
       <p v-if="restarting" class="description" role="status">正在切换连接…</p>
       </div>
     </div>
@@ -254,6 +254,7 @@ import { clearBrokenAccountAvatar, useAccountAvatar } from "@/lib/accountAvatar"
 import { hostCapabilities } from "@/lib/host";
 import { isDesktop, isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 
 type Candidate = { name: string; url: string; qrCode: string; shortFingerprint?: string; appVersion?: string };
 
