@@ -39,10 +39,20 @@
               <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" :active="visible" :disabled="busy" />
               <span v-if="status !== 'idle'" class="executionStatus" :class="{ pausedStatus: status === 'paused' }" role="status" aria-live="polite">{{ statusLabels[status] }}</span>
               <div class="executionActions">
-                <el-button v-if="status === 'running'" text :icon="IconPlayerPause" @click="pause">暂停</el-button>
-                <el-button v-if="status === 'pausing' || status === 'paused'" text :icon="IconPlayerPlay" @click="resume">继续</el-button>
-                <el-button v-if="busy" class="sendButton" type="primary" circle aria-label="停止生成" title="停止生成" @click="stop"><icon-player-stop-filled :size="14" /></el-button>
-                <el-button v-else class="sendButton" type="primary" circle :disabled="!draft.trim() || !selectedModel" aria-label="发送消息" title="发送消息" @click="send()"><icon-arrow-up :size="16" /></el-button>
+                <actionButton v-if="status === 'running'" class="statusAction" size="medium" compactTouch @click="pause">
+                  <icon-player-pause :size="16" aria-hidden="true" />
+                  <span>暂停</span>
+                </actionButton>
+                <actionButton v-if="status === 'pausing' || status === 'paused'" class="statusAction" size="medium" compactTouch @click="resume">
+                  <icon-player-play :size="16" aria-hidden="true" />
+                  <span>继续</span>
+                </actionButton>
+                <actionButton v-if="busy" class="sendButton" variant="primary" iconOnly size="medium" compactTouch aria-label="停止生成" title="停止生成" @click="stop">
+                  <icon-player-stop-filled :size="14" aria-hidden="true" />
+                </actionButton>
+                <actionButton v-else class="sendButton" variant="primary" iconOnly size="medium" compactTouch :disabled="!draft.trim() || !selectedModel" aria-label="发送消息" title="发送消息" @click="send()">
+                  <icon-arrow-up :size="16" aria-hidden="true" />
+                </actionButton>
               </div>
             </div>
           </div>
@@ -75,6 +85,7 @@ import { IconArrowUp, IconChevronRight, IconPlayerPause, IconPlayerPlay, IconPla
 import type { SingleAgentEvent } from "@coda/contracts/singleAgent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { ToolCall } from "@coda/tools-scaffold/runtime";
+import actionButton from "@/components/ui/actionButton.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import toolMessage from "./agent/toolMessage.vue";
@@ -430,8 +441,11 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
               align-items: center;
               gap: var(--uiSpace4);
               margin-left: auto;
-              .el-button { margin: 0; padding-inline: 10px; }
-              .sendButton { width: 32px; height: 32px; padding: 0; }
+              .statusAction.actionButton { padding-inline: 10px; }
+
+              @media (max-width: 640px), (pointer: coarse) {
+                gap: var(--uiSpace8);
+              }
             }
           }
         }
