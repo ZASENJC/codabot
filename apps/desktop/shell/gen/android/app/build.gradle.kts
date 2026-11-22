@@ -12,12 +12,23 @@ val outBuildDir = providers.gradleProperty("tauriGradleBuildDir").orNull
   ?: "../../../../../build/mobile/tauri/gradleApp"
 layout.buildDirectory.set(file(outBuildDir))
 
+fun signingProperty(name: String): String? =
+  providers.environmentVariable(name).orNull?.takeIf { it.isNotEmpty() }
+    ?: providers.gradleProperty(name).orNull?.takeIf { it.isNotEmpty() }
+
 val defaultKeystoreFile = file("../../../../mobile/native/defaultSigning.keystore")
 val isReleaseTaskRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+val releaseKeystorePath = signingProperty("CODA_ANDROID_KEYSTORE_PATH")?.trim()
+  ?: signingProperty("CODA_ANDROID_KEYSTORE")?.trim()
+val releaseKeystorePassword = signingProperty("CODA_ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProperty("CODA_ANDROID_KEY_ALIAS")?.trim()
+val releaseKeyPassword = signingProperty("CODA_ANDROID_KEY_PASSWORD")
 
 android {
   namespace = "com.coda.mobile"
-  compileSdk = 36
+  compileSdk {
+    version = release(37) { minorApiLevel = 1 }
+  }
   buildToolsVersion = "36.0.0"
 
   defaultConfig {
@@ -36,6 +47,30 @@ android {
       keyAlias = "androiddebugkey"
       keyPassword = "android"
     }
+    if (
+      !releaseKeystorePath.isNullOrEmpty() &&
+      !releaseKeystorePassword.isNullOrEmpty() &&
+      !releaseKeyAlias.isNullOrEmpty() &&
+      !releaseKeyPassword.isNullOrEmpty()
+    ) {
+      val resolvedStoreFile = file(releaseKeystorePath)
+      if (!resolvedStoreFile.isFile) {
+        throw GradleException("找不到 Android 发布签名文件：$resolvedStoreFile")
+      }
+      if (resolvedStoreFile.canonicalFile == defaultKeystoreFile.canonicalFile) {
+        throw GradleException("Android 发布构建禁止使用仓库内的默认签名密钥 defaultSigning.keystore。")
+      }
+      create("releaseSigning") {
+        storeFile = resolvedStoreFile
+        storePassword = releaseKeystorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    } else if (isReleaseTaskRequested) {
+      throw GradleException(
+        "Android 发布构建缺少私有签名配置；请设置 CODA_ANDROID_KEYSTORE_PATH（或 CODA_ANDROID_KEYSTORE / CODA_ANDROID_KEYSTORE_BASE64）、CODA_ANDROID_KEYSTORE_PASSWORD、CODA_ANDROID_KEY_ALIAS 与 CODA_ANDROID_KEY_PASSWORD，禁止回退到默认签名。",
+      )
+    }
   }
 
   buildTypes {
@@ -44,9 +79,7 @@ android {
       isDebuggable = true
     }
     release {
-      if (isReleaseTaskRequested) {
-        throw GradleException("Tauri Android release 簽章與發布鏈核驗將於 H3 階段啟用，H1 僅允許 debug 建置。")
-      }
+      signingConfig = signingConfigs.findByName("releaseSigning")
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
