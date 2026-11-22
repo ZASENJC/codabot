@@ -1,5 +1,6 @@
 //! One instance per trusted invocation. Dropping the invocation drops its work.
 #![allow(non_snake_case, non_upper_case_globals)] // Coda 自有名稱統一使用小駝峰。
+pub mod browser;
 pub mod control;
 mod fetch;
 pub mod request;
@@ -7,6 +8,10 @@ pub mod service;
 pub mod session;
 pub mod socket;
 
+pub use browser::{
+    BrowserBridge, BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge,
+    maxBrowserScreenshotWireBytes,
+};
 pub use service::{
     BoxFuture, BunServiceBridge, ServiceBridge, ServiceContext, ServiceWireIn, ServiceWireOut,
     isAllowedServiceAction, sanitizeFailure,
@@ -16,7 +21,8 @@ pub use session::{
 };
 
 use coda_contracts::{
-    HostCall, HostCapabilities, HostEvent, HostFailure, HostServiceInputService, JsonValue,
+    HostBrowserInputAction, HostCall, HostCapabilities, HostEvent, HostFailure,
+    HostServiceInputService, JsonValue,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -27,6 +33,11 @@ struct ServiceAttachment {
     bridge: Arc<dyn ServiceBridge>,
 }
 
+struct BrowserAttachment {
+    context: BrowserContext,
+    bridge: Arc<dyn BrowserBridge>,
+}
+
 pub struct Invocation {
     origins: HashSet<String>,
     extra: Arc<OnceLock<String>>,
@@ -34,6 +45,8 @@ pub struct Invocation {
     events: bool,
     allowedServices: HashSet<HostServiceInputService>,
     services: Option<ServiceAttachment>,
+    allowedBrowserActions: HashSet<HostBrowserInputAction>,
+    browser: Option<BrowserAttachment>,
     sessionEmitter: Option<InstanceEventEmitter>,
 }
 
@@ -77,6 +90,8 @@ impl Invocation {
             events: declared.events == Some(true) && granted.events == Some(true),
             allowedServices: HashSet::new(),
             services: None,
+            allowedBrowserActions: HashSet::new(),
+            browser: None,
             sessionEmitter: None,
         }
     }
@@ -94,6 +109,31 @@ impl Invocation {
             service::intersectServices(&declared.services, &granted.services);
         invocation.services = Some(ServiceAttachment { context, bridge });
         invocation
+    }
+
+    /// Creates an invocation with trusted `browser` dispatch enabled for the intersection
+    /// of `declared.browser` and `granted.browser`.
+    pub fn withBrowser(
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: BrowserContext,
+        bridge: Arc<dyn BrowserBridge>,
+    ) -> Self {
+        Self::new(declared, granted).attachBrowser(declared, granted, context, bridge)
+    }
+
+    /// Attaches trusted `browser` dispatch to an existing invocation (e.g. combined with services).
+    pub fn attachBrowser(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: BrowserContext,
+        bridge: Arc<dyn BrowserBridge>,
+    ) -> Self {
+        self.allowedBrowserActions =
+            browser::intersectBrowserActions(&declared.browser, &granted.browser);
+        self.browser = Some(BrowserAttachment { context, bridge });
+        self
     }
 
     /// Attaches a per-instance event emitter so `events.publish` delivers directly to
@@ -146,6 +186,26 @@ impl Invocation {
                     .call(&attachment.context, input)
                     .await
                     .map_err(service::sanitizeFailure)?
+            }
+            HostCall::Browser {
+                version: 1, input, ..
+            } => {
+                let Some(attachment) = &self.browser else {
+                    return Err(forbidden());
+                };
+                browser::validateBrowserInput(
+                    &self.allowedBrowserActions,
+                    &attachment.context,
+                    &input,
+                )?;
+                let action = input.action;
+                let value = attachment
+                    .bridge
+                    .call(&attachment.context, input)
+                    .await
+                    .map_err(service::sanitizeFailure)?;
+                browser::checkScreenshotWireSize(action, &value)?;
+                value
             }
             _ => return Err(forbidden()),
         };

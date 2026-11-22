@@ -1,4 +1,10 @@
 import { hostOperations, type HostCapabilities } from "@coda/contracts/hostApi";
+import {
+  assertBrowserGuestArgsSafe,
+  assertBrowserWireSizeWithinLimit,
+  isAllowedBrowserAction,
+  type BrowserHandler,
+} from "./browser";
 import { connectHost } from "./bun";
 import { isAllowedServiceAction, type ServiceHandler } from "./services";
 
@@ -48,6 +54,7 @@ export async function openInvocation(
   card: OriginCard | undefined,
   signal: AbortSignal,
   service?: ServiceHandler,
+  browser?: BrowserHandler,
 ) {
   const generation = control;
   if (!generation || restricted) throw forbidden();
@@ -78,6 +85,17 @@ export async function openInvocation(
         const output = await service(req.service, req.action, req.args, active);
         active.throwIfAborted();
         return hostOperations.service.output.parse(output) as Awaited<ReturnType<typeof host.call<typeof method>>>;
+      }
+      if (method === "browser") {
+        const req = hostOperations.browser.input.parse(input);
+        if (!browser || !declared.browser?.includes(req.action) || !isAllowedBrowserAction(req.action)) {
+          throw forbidden();
+        }
+        assertBrowserGuestArgsSafe(req.args);
+        const output = await browser(req.action, req.session, req.args, active);
+        active.throwIfAborted();
+        assertBrowserWireSizeWithinLimit(req.action, output);
+        return hostOperations.browser.output.parse(output) as Awaited<ReturnType<typeof host.call<typeof method>>>;
       }
       if (method === "fetch") {
         const req = hostOperations.fetch.input.parse(input);

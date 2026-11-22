@@ -22,8 +22,7 @@ export const serviceActions = {
   modelCatalog: ["list"],
   mailboxDelivery: ["deliver"],
   search: ["query"],
-  // 後續 D2 第 4 批依 fishPet 實際契約補齊 companionWindow 白名單，未登記者一律拒絕。
-  companionWindow: [],
+  companionWindow: ["open", "close", "sync", "status", "loadState", "saveState"],
 } as const satisfies Record<ServiceName, readonly string[]>;
 
 export type ServiceAction<S extends ServiceName = ServiceName> = (typeof serviceActions)[S][number];
