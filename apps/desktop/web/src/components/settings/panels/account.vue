@@ -244,22 +244,22 @@
                 </div>
               </div>
               <div class="accountActions">
-                <el-button v-if="canManageAvatar" :loading="avatarSaving" :disabled="busy" @click="triggerAvatarUpload">
+                <actionButton v-if="canManageAvatar" variant="secondary" size="medium" compactTouch :loading="avatarSaving" :disabled="busy" @click="triggerAvatarUpload">
                   <icon-upload v-if="!avatarSaving" :size="16" aria-hidden="true" />
                   <span>{{ customAvatarUrl ? "更换头像" : "上传头像" }}</span>
-                </el-button>
-                <el-button v-if="canManageAvatar && customAvatarUrl" text :disabled="busy || avatarSaving" @click="handleResetAvatar">
+                </actionButton>
+                <actionButton v-if="canManageAvatar && customAvatarUrl" size="medium" compactTouch :disabled="busy || avatarSaving" @click="handleResetAvatar">
                   <span>恢复默认头像</span>
-                </el-button>
-                <el-button text :disabled="busy" @click="load">
+                </actionButton>
+                <actionButton size="medium" compactTouch :disabled="busy" @click="load">
                   <icon-refresh :size="16" aria-hidden="true" />
                   <span>刷新状态</span>
-                </el-button>
-                <el-button :disabled="busy" @click="switchAccount(actualTenant)">切换账号</el-button>
-                <el-button type="danger" :loading="busy" @click="logout">
+                </actionButton>
+                <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" @click="switchAccount(actualTenant)">切换账号</actionButton>
+                <actionButton variant="danger" size="medium" compactTouch :loading="busy" @click="logout">
                   <icon-logout v-if="!busy" :size="16" aria-hidden="true" />
                   <span>退出当前客户端</span>
-                </el-button>
+                </actionButton>
               </div>
               <div v-if="entitlement" class="entitlementSummary">
                 <div class="settingRow">
@@ -316,8 +316,8 @@
                 </a>
               </div>
               <div class="accountActions">
-                <el-button :loading="busy" @click="poll">检查登录结果</el-button>
-                <el-button text :disabled="busy" @click="logout">取消登录</el-button>
+                <actionButton variant="secondary" size="medium" compactTouch :loading="busy" @click="poll">检查登录结果</actionButton>
+                <actionButton size="medium" compactTouch :disabled="busy" @click="logout">取消登录</actionButton>
               </div>
             </section>
             <section v-else class="loginEntry" aria-labelledby="loginEntryTitle">
@@ -327,32 +327,35 @@
                   <span id="loginEntryTitle" class="settingRowTitle">{{ siteName("coda") }}</span>
                 </div>
                 <div class="settingRowControl">
-                  <el-button :loading="busy" :disabled="!codaSite?.available" @click="codaSite && quickLogin(codaSite)">
+                  <actionButton variant="secondary" size="medium" compactTouch :loading="busy" :disabled="!codaSite?.available" @click="codaSite && quickLogin(codaSite)">
                     {{ codaSite?.available ? "登录" : "暂时不可用" }}
-                  </el-button>
+                  </actionButton>
                 </div>
               </div>
               <div v-if="partnerSites.length" class="loginGroup">
                 <div class="settingSubTitle">其他账号登录</div>
                 <div class="partnerSites" role="group" aria-label="其他账号登录">
-                  <el-button
+                  <actionButton
                     v-for="site in partnerSites"
                     :key="site.id"
+                    variant="secondary"
+                    size="medium"
+                    compactTouch
                     :disabled="busy || !site.available"
                     @click="quickLogin(site)"
                   >
                     <img v-if="siteLogos[site.id]" class="siteLogo" :src="siteLogos[site.id]" alt="" />
                     <span>{{ site.available ? siteName(site.id) : `${siteName(site.id)}（暂时不可用）` }}</span>
-                  </el-button>
+                  </actionButton>
                 </div>
               </div>
               <div v-if="offlineEntry" class="loginGroup">
                 <div class="settingSubTitle">或离线使用</div>
                 <div class="partnerSites">
-                  <el-button @click="openOfflineProviders">
+                  <actionButton variant="secondary" size="medium" compactTouch @click="openOfflineProviders">
                     <icon-server-cog :size="16" aria-hidden="true" />
                     <span>离线模式 · 自定义供应商</span>
-                  </el-button>
+                  </actionButton>
                 </div>
               </div>
             </section>
@@ -360,14 +363,17 @@
           <footer v-if="user && switcherSites.length" class="siteFooter">
             <div class="settingSubTitle">切换账号渠道</div>
             <div class="siteSwitcher" role="group" aria-label="切换站点">
-              <el-button
+              <actionButton
                 v-for="site in switcherSites"
                 :key="site.id"
+                variant="secondary"
+                size="medium"
+                compactTouch
                 :disabled="busy || !site.available"
                 @click="changeSite(site.id)"
               >
                 <span>{{ site.available ? siteName(site.id) : `${siteName(site.id)}（暂时不可用）` }}</span>
-              </el-button>
+              </actionButton>
             </div>
           </footer>
         </template>
@@ -377,15 +383,15 @@
           <span>此客户端尚未配置账号服务</span>
         </div>
         <div class="accountActions">
-          <el-button :disabled="busy" @click="load">重试连接</el-button>
-          <el-button @click="openOfflineProviders">配置离线自定义供应商</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" @click="load">重试连接</actionButton>
+          <actionButton variant="secondary" size="medium" compactTouch @click="openOfflineProviders">配置离线自定义供应商</actionButton>
         </div>
       </div>
     </template>
     <div v-else-if="!busy" class="disabledAccount">
       <div class="accountActions">
-        <el-button @click="load">重新加载账号状态</el-button>
-        <el-button @click="openOfflineProviders">配置离线自定义供应商</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch @click="load">重新加载账号状态</actionButton>
+        <actionButton variant="secondary" size="medium" compactTouch @click="openOfflineProviders">配置离线自定义供应商</actionButton>
       </div>
     </div>
   </div>
@@ -414,6 +420,7 @@ import {
 import { accountCacheRevision, currentAccountScopeKey, markDesktopAccountInvalidated, peekDesktopAccount, selectSite, selectedSite, syncDesktopAccountSnapshot } from "@/lib/cloudClient";
 import { isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
+import actionButton from "@/components/ui/actionButton.vue";
 
 // offlineEntry：登录对话框里显示离线入口；设置中心的账号分类下方就是供应商，不再重复。
 const { offlineEntry = false } = defineProps<{ offlineEntry?: boolean }>();
@@ -1529,16 +1536,6 @@ onBeforeUnmount(() => {
     align-items: center;
     flex-wrap: wrap;
     gap: var(--uiSpace8);
-
-    .el-button {
-      margin-left: 0;
-    }
-
-    :deep(.el-button > span) {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace6);
-    }
   }
 
   .loginEntry {
@@ -1574,16 +1571,6 @@ onBeforeUnmount(() => {
       align-items: center;
       gap: var(--uiSpace8);
 
-      .el-button {
-        margin-left: 0;
-      }
-
-      :deep(.el-button > span) {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--uiSpace6);
-      }
-
       .siteLogo {
         flex-shrink: 0;
         width: 16px;
@@ -1610,10 +1597,6 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     align-items: center;
     gap: var(--uiSpace8);
-
-    .el-button {
-      margin-left: 0;
-    }
   }
 
   .disabledAccount {
