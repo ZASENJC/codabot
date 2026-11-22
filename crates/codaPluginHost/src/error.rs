@@ -122,3 +122,9 @@ impl From<rquickjs::Error> for PluginError {
         }
     }
 }
+
+impl From<HostFailure> for PluginError {
+    fn from(failure: HostFailure) -> Self {
+        Self::new(failure.status, failure.code.as_str(), failure.message)
+    }
+}
