@@ -17,7 +17,7 @@
           <p v-else-if="intro?.loading" class="introStatus" role="status" aria-busy="true">正在准备开场…</p>
           <p v-else-if="intro?.error" class="introStatus" role="alert">
             {{ intro.error }}
-            <el-button text size="small" @click="emit('retryIntro')">重试</el-button>
+            <actionButton compactTouch @click="emit('retryIntro')">重试</actionButton>
           </p>
         </section>
         <section v-else class="welcomeMessage" aria-label="开始新对话">
@@ -29,11 +29,11 @@
           </div>
           <p class="welcomeDescription">聊聊你的故事、画面或镜头，让我们一起把想法落到工作台上。</p>
           <div class="welcomeSuggestions">
-            <el-button v-for="item in welcomeSuggestions" :key="item.label" class="welcomeSuggestion" text bg :disabled="locked" :aria-label="`填入提示：${item.label}`" @click="emit('fillPrompt', item.prompt)">
+            <button v-for="item in welcomeSuggestions" :key="item.label" type="button" class="welcomeSuggestion" :disabled="locked" :aria-label="`填入提示：${item.label}`" @click="emit('fillPrompt', item.prompt)">
               <component :is="item.icon" :size="19" aria-hidden="true" />
               <span class="suggestionContent"><strong>{{ item.label }}</strong><span>{{ item.description }}</span></span>
               <icon-arrow-up-right class="suggestionArrow" :size="15" aria-hidden="true" />
-            </el-button>
+            </button>
           </div>
         </section>
       </div>
@@ -148,7 +148,7 @@
       </div>
     </div>
     <transition name="scrollBottomPop">
-      <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="scrollToBottom()"><icon-arrow-down :size="18" /></el-button>
+      <actionButton v-if="messages.length && !atLatestMessage" class="scrollBottom" iconOnly size="medium" compactTouch aria-label="回到最新消息" title="回到最新消息" @click="scrollToBottom()"><icon-arrow-down :size="18" aria-hidden="true" /></actionButton>
     </transition>
     <teleport v-if="showLocator && (locatorHost || !scope.locatorHost)" :to="locatorHost" :disabled="!locatorHost">
       <chatLocator :items="locatorItems" :activeId="activeLocatorId" :style="{ '--bottomInset': `${bottomInset ?? 0}px` }" @select="scrollToMessage" />
@@ -819,21 +819,22 @@ const welcomeSuggestions = [
       bottom: calc(var(--bottomInset, 0px) + 12px);
       z-index: 2;
       // 浮在消息列表之上，fillDefault 叠在不透明的 bgElevated 上，避免滚过操作栏或气泡时透底叠印。
-      background: linear-gradient(var(--uiFillDefault), var(--uiFillDefault)), var(--uiBgElevated) !important;
-      color: var(--uiTextPrimary) !important;
-      box-shadow: var(--uiShadowFloat) !important;
+      background: linear-gradient(var(--uiFillDefault), var(--uiFillDefault)), var(--uiBgElevated);
+      color: var(--uiTextPrimary);
+      box-shadow: var(--uiShadowFloat);
 
-      &:hover:not(:disabled) {
-        background: linear-gradient(var(--uiFillStrong), var(--uiFillStrong)), var(--uiBgElevated) !important;
+      &:hover:not(:disabled),
+      &:active:not(:disabled) {
+        background: linear-gradient(var(--uiFillStrong), var(--uiFillStrong)), var(--uiBgElevated);
       }
 
       &:focus,
       &:focus-visible {
-        box-shadow: var(--uiShadowFloat) !important;
+        box-shadow: var(--uiShadowFloat);
       }
 
       &:focus-visible:not(:disabled) {
-        background: var(--uiBrandTintStrong) !important;
+        background: var(--uiBrandTintStrong);
       }
     }
 
@@ -870,20 +871,51 @@ const welcomeSuggestions = [
         gap: 8px;
 
         .welcomeSuggestion {
-          height: auto;
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          width: 100%;
+          min-width: 0;
+          min-height: 44px;
           margin: 0;
           padding: 12px;
+          border: 0;
           border-radius: var(--uiRadiusMd);
           background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font: inherit;
           text-align: left;
           white-space: normal;
           line-height: 1.5;
+          cursor: pointer;
+          touch-action: manipulation;
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
           &:hover:not(:disabled) {
-            background: var(--uiFillDefault) !important;
+            background: var(--uiFillDefault);
+            color: var(--uiTextPrimary);
           }
 
-          > span { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+          &:focus-visible {
+            outline: none;
+            background: var(--uiBrandTintStrong);
+            color: var(--uiTextPrimary);
+          }
+
+          &:active:not(:disabled) {
+            background: var(--uiFillStrong);
+            transform: scale(0.97);
+          }
+
+          &:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+          }
+
+          @media (max-width: 640px), (pointer: coarse) {
+            &:active:not(:disabled) { transform: none; }
+          }
+
           svg { flex-shrink: 0; color: var(--uiTextSecondary); }
           .suggestionContent {
             display: flex;
