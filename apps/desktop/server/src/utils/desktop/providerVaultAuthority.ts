@@ -66,6 +66,7 @@ const controlTimeoutMs = 15000;
 const proxyTokenHeader = "x-coda-vault-proxy-token";
 
 let authority: ProviderVaultAuthority | undefined;
+let proxyConnection: { proxyUrl: string; proxyToken: string } | undefined;
 let authorityExpected = false;
 
 function unavailable(code = "PROVIDER_VAULT_UNAVAILABLE", status = 503) {
@@ -90,6 +91,11 @@ export function isProviderVaultAuthorityExpected() {
 export function requireProviderVaultAuthority(): ProviderVaultAuthority {
   if (!authority) throw unavailable();
   return authority;
+}
+
+export function requireProviderVaultProxyConnection(): { proxyUrl: string; proxyToken: string } {
+  if (!authority || !proxyConnection) throw unavailable();
+  return { proxyUrl: proxyConnection.proxyUrl, proxyToken: proxyConnection.proxyToken };
 }
 
 function validateProxyUrl(raw: string): string {
@@ -171,10 +177,14 @@ export function attachProviderVaultAuthority(config: { proxyUrl: string; proxyTo
   };
 
   authority = generation;
+  proxyConnection = { proxyUrl: origin, proxyToken };
   return {
     close() {
       // 保持 authorityExpected = true，确保关闭或断线后绝不静默降级回旧加密文件。
-      if (authority === generation) authority = undefined;
+      if (authority === generation) {
+        authority = undefined;
+        proxyConnection = undefined;
+      }
       lifetime.abort();
     },
   };

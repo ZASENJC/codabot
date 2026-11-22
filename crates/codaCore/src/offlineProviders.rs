@@ -1302,27 +1302,33 @@ impl OfflineProviderStore {
         Ok(true)
     }
 
+    /// Pure local metadata lookup for preflight checks. Never reads the OS keychain or opens network.
+    pub(crate) async fn inspectForPreflight(
+        &self,
+        id: &str,
+    ) -> Result<ProxyProviderRecord, OfflineProviderError> {
+        let mut guard = self.lock.lock().await;
+        self.ensureLoadedUnlocked(&mut guard).await?;
+        let state = guard.as_ref().expect("loaded");
+        state
+            .providers
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| ProxyProviderRecord {
+                id: item.id.clone(),
+                protocol: item.protocol,
+                baseUrl: item.baseUrl.clone(),
+                apiKeyHandle: item.apiKeyHandle.clone(),
+                enabled: item.enabled,
+            })
+            .ok_or_else(|| OfflineProviderError::notFound("目标供应商不存在或已被删除"))
+    }
+
     pub(crate) async fn resolveForProxy(
         &self,
         id: &str,
     ) -> Result<(ProxyProviderRecord, Option<Zeroizing<Vec<u8>>>), OfflineProviderError> {
-        let record = {
-            let mut guard = self.lock.lock().await;
-            self.ensureLoadedUnlocked(&mut guard).await?;
-            let state = guard.as_ref().expect("loaded");
-            state
-                .providers
-                .iter()
-                .find(|item| item.id == id)
-                .map(|item| ProxyProviderRecord {
-                    id: item.id.clone(),
-                    protocol: item.protocol,
-                    baseUrl: item.baseUrl.clone(),
-                    apiKeyHandle: item.apiKeyHandle.clone(),
-                    enabled: item.enabled,
-                })
-                .ok_or_else(|| OfflineProviderError::notFound("目标供应商不存在或已被删除"))?
-        };
+        let record = self.inspectForPreflight(id).await?;
 
         let secret = match record.apiKeyHandle.as_deref() {
             None => None,
