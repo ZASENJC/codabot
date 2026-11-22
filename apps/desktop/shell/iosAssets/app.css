@@ -222,7 +222,7 @@ body {
 
 .appNav {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
 }
 
@@ -1292,6 +1292,183 @@ textarea:disabled {
   flex: 1;
   min-width: 0;
   max-height: 140px;
+}
+
+/* Media view (mounted by mediaView.js) */
+.mediaToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mediaToolbarTitle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mediaToolbarTitle h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--uiTextPrimary);
+}
+
+.mediaList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mediaCard {
+  background: var(--uiBgNode);
+  border-radius: var(--uiRadiusLg);
+  box-shadow: var(--uiShadowCard);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mediaCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mediaBadgeGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mediaTime {
+  font-size: 12px;
+  color: var(--uiTextTertiary);
+  flex-shrink: 0;
+}
+
+.mediaPrompt {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--uiTextPrimary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mediaError {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.mediaActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mediaAssets {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mediaAssetCard {
+  padding: 10px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  border: 1px solid var(--uiBorderSubtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mediaAssetPreview {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.mediaPreviewImg,
+.mediaPreviewVideo {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiBgSurface);
+  object-fit: contain;
+}
+
+.mediaPreviewAudio {
+  width: 100%;
+  min-height: 44px;
+}
+
+.mediaAssetFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mediaAssetMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mediaAssetTitle {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--uiTextPrimary);
+  word-break: break-all;
+}
+
+.mediaStatusQueued {
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+}
+
+.mediaStatusRunning {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.mediaStatusSucceeded {
+  background: var(--uiSuccessTint);
+  color: var(--uiSuccessText);
+}
+
+.mediaStatusFailed {
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+}
+
+.mediaStatusCancelled {
+  background: var(--uiFillDefault);
+  color: var(--uiTextTertiary);
+}
+
+.mediaStatusUnknown {
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
 }
 
 @media (prefers-reduced-motion: reduce) {
