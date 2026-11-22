@@ -1185,7 +1185,7 @@ onBeforeUnmount(() => {
       .detailLabel { flex-shrink: 1; min-width: 0; }
       .detailValue { margin-left: auto; }
     }
-    .modelDetailCard .limitSlider .el-slider { padding-inline: 10px; }
+    .modelDetailCard .limitSlider .rangeSlider { padding-inline: 10px; }
   }
 
   .mobileModelEmpty {

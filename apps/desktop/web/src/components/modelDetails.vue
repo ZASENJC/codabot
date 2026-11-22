@@ -39,15 +39,15 @@
           <span class="detailLabel">{{ slider.label }}</span>
           <span class="detailValue">{{ slider.value === slider.max ? formatTokenCount(slider.max) : `${formatTokenCount(slider.value)} / ${formatTokenCount(slider.max)}` }}</span>
         </div>
-        <el-slider
+        <rangeSlider
           v-if="limits"
           :modelValue="slider.value"
           :min="slider.min"
           :max="slider.max"
           :step="1024"
-          :showTooltip="false"
           size="small"
-          :ariaLabel="slider.label"
+          tone="neutral"
+          :aria-label="slider.label"
           @update:modelValue="emit('limit', slider.key, $event)" />
       </div>
       <div v-for="spec in detail.specs" :key="spec.label" class="modelDetailRow">
@@ -69,6 +69,7 @@
 import { useId } from "vue";
 import { IconHelpCircle } from "@tabler/icons-vue";
 import type { buildModelPricingRows } from "@coda/nodes-scaffold/nodeAi";
+import rangeSlider from "@/components/ui/rangeSlider.vue";
 
 defineProps<{
   detail: {
@@ -80,7 +81,7 @@ defineProps<{
   };
   limits?: boolean;
 }>();
-const emit = defineEmits<{ reasoning: [value: string]; limit: [key: "context" | "output", value: number | number[]] }>();
+const emit = defineEmits<{ reasoning: [value: string]; limit: [key: "context" | "output", value: number] }>();
 const reasoningId = useId();
 function formatTokenCount(value: number) {
   if (value >= 1048576 && value % 1048576 === 0) return `${value / 1048576}M`;
@@ -280,16 +281,6 @@ function formatTokenCount(value: number) {
   .limitSlider {
     display: flex;
     flex-direction: column;
-
-    .el-slider {
-      --el-slider-height: 3px;
-      --el-slider-button-size: 12px;
-      --el-slider-main-bg-color: var(--uiTextPrimary);
-      --el-slider-runway-bg-color: var(--uiFillDefault);
-      height: 18px;
-      padding-inline: 6px;
-      box-sizing: border-box;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -298,7 +289,6 @@ function formatTokenCount(value: number) {
   @media (max-width: 640px), (pointer: coarse) {
     .reasoningLevels { gap: var(--uiSpace4); }
     .reasoningLevels .reasoningLevel { min-width: 44px; min-height: 44px; padding-inline: var(--uiSpace8); }
-    .limitSlider .el-slider { height: 44px; --el-slider-button-size: 20px; }
   }
 }
 </style>
