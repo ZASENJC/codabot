@@ -24,11 +24,11 @@ cargo run --locked -p coda-core --features gateway --bin codaGateway -- 3000
 
 ## B2：資料目錄、限定檔案與工作區租約
 
-啟用 `coda-core` 的 `storage` feature。以下是同步 Rust API，非同步宿主應在 blocking worker 呼叫。**沒有產品接線。** 每個工程只有一個檔案與 lease 權威；先停用該工程所有 Bun 寫入者，才可交給 Rust，不能只切一條路由或一個插件。
+啟用 `coda-core` 的 `storage` feature。以下是同步 Rust API，非同步宿主應在 blocking worker 呼叫。**B2a 產品接線邊界**：Tauri 桌面外殼預設以 `DataRoots::resolve` 統一注入資料目錄，並經父子私有控制通道以 `Leases` 擔任工作區占用單一權威；檔案寫入佇列仍維持由 Bun 單邊承擔（Electrobun 與獨立 Server 路徑維持不變）。**B2b 完成前，Rust 端的 `ScopedFiles` 不得在產品路徑上寫入 Bun 也會寫的工程目錄（如 v2 插件 fs／workspace 能力），避免同一工程同時出現兩套寫入佇列。**
 
 - `storage::DataRoots::resolve(TrustedLayout { install, home, dataOverride, botOverride, xdgDataHome, tauriDev })?` 回傳 `data` 與 `bots`。傳外殼的絕對安裝根、使用者 home，以及可信環境的 `CODA_DATA_DIR`、`CODA_BOT_HOME`、`XDG_DATA_HOME`；不從 cwd 或頁面推導，不建目錄。正式用安裝根下的 `data`；唯讀 Linux 走 XDG，Windows Bot 用 `data/coda`，其他正式桌面用 `~/.coda`。Tauri 開發版為 `install/.tauriDev/{data,bots}`，個別覆蓋優先。
-- `lease::Leases::open(&workspace, trustedClient)?` 綁定已授權的**整個工程**與可信客戶端識別。該工程內的根都從它 `scope(relativeDirectory)?` 取得，`""` 表示工程本身；不要將 `assets/` 等子目錄當獨立工程。非工程的 Bot／插件私有儲存由宿主選其受信根。D 必須先比對 C1 宣告與授權、操作種類及具名根。不把建構權交給不受信程式。
-- `leases.claim()?` 與 `renew()?` 回傳 Unix 毫秒 `expiresAt`，`release()` 只釋放自己持有的 90 秒租約。只有可信宿主經主人明確同意才可 `takeOver()?`，**不映射到 C1**。接管不等待檔案操作；在鎖內校驗過的在途寫入可以完成，但新主人保存後，排隊舊快照不會覆蓋它。被接管者直到重新 claim 都不可寫。
+- `lease::Leases::open(&workspace, trustedClient)?`／`openWithLabel(&workspace, trustedClient, label)?` 綁定已授權的**整個工程**與可信客戶端識別（及選填顯示標籤，上限 128 位元組且不含控制字元）。該工程內的根都從它 `scope(relativeDirectory)?` 取得，`""` 表示工程本身；不要將 `assets/` 等子目錄當獨立工程。非工程的 Bot／插件私有儲存由宿主選其受信根。D 必須先比對 C1 宣告與授權、操作種類及具名根。不把建構權交給不受信程式。
+- `leases.claim()?`、`takeOver()?`、`renew()?` 與原子回傳持有者標籤的 `claimDetailed(confirmed)`、`renewDetailed()` 維護 90 秒租約，`release()` 只釋放自己持有的租約，`Leases::assertWrite(&workspace, clientId)` 提供公開只讀寫入核對（無 `clientId` 且無他端活躍租約時放行；他端持有活躍租約或本端已被撤銷時回 409 `leaseLost`）。只有可信宿主經主人明確同意才可 `takeOver()?`／`claimDetailed(true)`，**不映射到 C1**。接管不等待檔案操作；在鎖內校驗過的在途寫入可以完成，但新主人保存後，排隊舊快照不會覆蓋它。被接管者直到重新 claim 都不可寫。
 - `files.read(relative, maxBytes)? -> Vec<u8>`；`files.write(relative, bytes, mode, expected)? -> ()`。`expected: Option<&[u8;32]>` 是舊位元組的 SHA-256；不比對則傳 `None`。E 以 `WriteMode::Exclusive` 新建會話、`Append` 一次提交一筆含 LF 的完整記錄、`Atomic` 覆蓋完整快照；讀改寫時帶舊雜湊。B 不解析 JSONL，部分尾行的復原屬 E。用 `StorageError::code()` 與 `status()` 對接。
 
 只接受相對檔案，拒絕 `..`、特殊裝置名、反斜線、符號連結與 Windows reparse 點；不以未受限的 pathname 重新開檔，不建父目錄。讀取／追加拒絕多硬連結檔案。Unix 新檔權限上限 `0600`；Windows 繼承目錄 ACL。以實際父目錄身分公平排隊、等待最多 30 秒（`EBUSY`），涵蓋重疊的授權根、大小寫與檔名別名；比 TS 每檔排隊保守，同一目錄的不同檔案及讀者也串行，不同父目錄可並行。

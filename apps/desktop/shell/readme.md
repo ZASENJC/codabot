@@ -8,9 +8,9 @@
 
 `coda-desktop` crate 拆為共用程式庫（`coda_desktop_lib`，`crate-type = ["staticlib", "cdylib", "rlib"]`）與薄桌面執行檔：
 
-- `src/lib.rs` 公開全平台共用導航政策與頁面世代接口 `navigation`（`src/navigation.rs`：`NavigationPolicy`、`PagePhase`、`loopback_url`），透過 `#[cfg(desktop)]`／`#[cfg(mobile)]` 隔離桌面與行動端模組，並以 `#[cfg_attr(mobile, tauri::mobile_entry_point)] pub fn run()` 分派啟動入口；`Cargo.toml` 按目標拆分依賴，行動端不連結 `coda-host`、`single-instance`、`deep-link`、`dialog`、`tray-icon`、Windows／Unix 桌面原生依賴。
+- `src/lib.rs` 公開全平台共用導航政策與頁面世代接口 `navigation`（`src/navigation.rs`：`NavigationPolicy`、`PagePhase`、`loopback_url`），透過 `#[cfg(desktop)]`／`#[cfg(mobile)]` 隔離桌面與行動端模組，並以 `#[cfg_attr(mobile, tauri::mobile_entry_point)] pub fn run()` 分派啟動入口；`Cargo.toml` 按目標拆分依賴，行動端不連結 `coda-core`、`coda-host`、`single-instance`、`deep-link`、`dialog`、`tray-icon`、Windows／Unix 桌面原生依賴。
 - `src/main.rs` 僅保留 Windows 子系統屬性並呼叫 `coda_desktop_lib::run()`；`src/desktop.rs` 承接桌面 Tauri 2 宿主啟動、`CODA_UPDATE_TRANSACTION` 早期移除與退出守衛；`src/mobile.rs` 為行動端最小啟動骨架（供 H 在行動工作流掛接 Android 前台服務插件與 iOS 瘦客戶端）。
-- `src/layout.rs` 從執行檔推算資源與安裝根，`src/child.rs` 啟動包內的 Bun（不找 PATH），`src/sidecar.ts` 使用同一個 `@coda/server/app` 和 `connection.ts`。頁面只連動態 loopback 業務端口，父子透過繼承的管道交接導航、ready 與協議；不向本機網路開設額外指令介面。`src/window.rs` 負責主視窗、托盤、關窗隱藏及深鏈轉送，導航與外部連結核對委派至 `NavigationPolicy`。
+- `src/layout.rs` 從執行檔推算資源與安裝根，並統一透過 `coda_core::storage::DataRoots::resolve` 解析資料目錄與 Bot 工作區（覆寫環境變數若為相對路徑先依當前目錄轉絕對）；`src/child.rs` 啟動包內的 Bun（不找 PATH）並注入解析後的目錄，同時透過父子私有控制通道以 `coda_core::lease::Leases` 擔任工作區占用單一權威（`type:"workspaceLease"`，重啟 sidecar 後父進程內租約狀態維持一致，通道故障直接報錯且不靜默降級）；`src/sidecar.ts` 使用同一個 `@coda/server/app` 和 `connection.ts`。頁面只連動態 loopback 業務端口，父子透過繼承的管道交接導航、ready、協議與控制幀；不向本機網路開設額外指令介面。`src/window.rs` 負責主視窗、托盤、關窗隱藏及深鏈轉送，導航與外部連結核對委派至 `NavigationPolicy`。
 
 每個受管 Bun 有獨立的 `coda_host::control::Supervisor`。父端驗證該代私有前綴才處理 `type:"pluginHost"`，回覆只走原 stdin，世代結束即撤銷。Bun 僅在 boot 帶 `pluginHost:1` 時接上 `@coda/host/control`，不經頁面、HTTP 或更新助手。這是插件宿主的連線，不代表 webFetch、Coda 及 MCP 已完成產品驗收。
 

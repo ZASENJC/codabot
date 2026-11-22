@@ -6,6 +6,7 @@
     "dev": "bun src/server.ts",
     "setup": "bun scripts/prepare.ts",
     "build": "bun scripts/build.ts",
+    "build:tauri": "bun scripts/buildTauri.ts",
     "typecheck": "tsc"
   },
   "dependencies": {
