@@ -34,7 +34,7 @@
         <div class="composerArea">
           <div v-if="formError" class="formError" role="alert">{{ formError }}</div>
           <div class="messageComposer">
-            <el-input v-model="draft" type="textarea" :rows="3" resize="none" :placeholder="placeholder" :disabled="busy" aria-label="对话消息输入" @keydown="handleInputKeydown" />
+            <textInput v-model="draft" class="composerInput" type="textarea" :rows="3" resize="none" :placeholder="placeholder" :disabled="busy" aria-label="对话消息输入" @keydown="handleInputKeydown" />
             <div class="composerActions">
               <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" :active="visible" :disabled="busy" />
               <span v-if="status !== 'idle'" class="executionStatus" :class="{ pausedStatus: status === 'paused' }" role="status" aria-live="polite">{{ statusLabels[status] }}</span>
@@ -418,12 +418,23 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
           &:focus-within { background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
 
-          .el-textarea__inner {
+          .composerInput {
             min-height: 80px;
             padding: var(--uiSpace12) var(--uiSpace12) var(--uiSpace4);
-            background: transparent !important;
-            box-shadow: none !important;
-            line-height: var(--uiLineBody);
+            border-radius: 0;
+            background: transparent;
+            box-shadow: none;
+
+            &:hover:not(.disabled):not(:focus-within),
+            &:focus-within:not(.disabled) {
+              background: transparent;
+              box-shadow: none;
+            }
+
+            .textareaControl {
+              min-height: 64px;
+              line-height: var(--uiLineBody);
+            }
           }
           .composerActions {
             display: flex;

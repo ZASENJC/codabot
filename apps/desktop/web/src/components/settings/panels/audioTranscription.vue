@@ -33,7 +33,7 @@
         </span>
       </div>
       <div class="settingRowControl pathControl">
-        <el-input id="whisperExecutable" v-model="draft.executablePath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
+        <textInput id="whisperExecutable" v-model="draft.executablePath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
       </div>
     </div>
 
@@ -46,7 +46,7 @@
         </span>
       </div>
       <div class="settingRowControl pathControl">
-        <el-input id="whisperModel" v-model="draft.modelPath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
+        <textInput id="whisperModel" v-model="draft.modelPath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
         <actionButton variant="primary" size="medium" compactTouch nativeType="submit" :disabled="!canConfigure || loading || !changed" :loading="saving">保存</actionButton>
       </div>
     </div>
