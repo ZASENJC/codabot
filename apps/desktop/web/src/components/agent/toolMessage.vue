@@ -20,7 +20,9 @@
         <template v-if="data">
           <span class="toolLabel">
             {{ index === 0 ? "参数" : "结果" }}
-            <el-button v-if="!data.markdown" text size="small" :icon="IconCopy" :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)" />
+            <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
+              <icon-copy :size="14" aria-hidden="true" />
+            </actionButton>
           </span>
           <messageMarkdown v-if="data.markdown" class="toolData" :class="{ toolError: index === 1 && tool.status === 'error' }" :content="data.markdown" :directory="directory" :codeOptions="toolCodeOptions" />
           <pre v-else class="toolData toolPlain" :class="{ toolError: index === 1 && tool.status === 'error' }" tabindex="0" :aria-label="index === 0 ? '工具参数' : '工具结果'">{{ data.content }}</pre>
@@ -37,6 +39,7 @@ import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { botTools, harnessTools, hostTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
 import botToolLine from "@/components/bot/botToolLine.vue";
 import permissionCard from "@/components/bot/permissionCard.vue";

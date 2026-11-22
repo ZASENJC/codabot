@@ -40,7 +40,7 @@ pub fn attach(main: &WebviewWindow) -> tauri::Result<()> {
                 };
                 let mut uri = Default::default();
                 args.Source(&mut uri)?;
-                let port = *window.state::<Navigation>().port.lock().unwrap();
+                let port = window.state::<Navigation>().port();
                 if !is_main_page(&take_pwstr(uri), port) {
                     return Ok(());
                 }
