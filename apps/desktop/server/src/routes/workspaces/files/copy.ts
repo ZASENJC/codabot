@@ -13,7 +13,7 @@ export default router.post("/", validateFields({ directory: z.string().min(1).ma
   u.workspaceFile.protectWorkspaceRoot(target.directory, target.path);
   const release = u.workspaceFile.lockWorkspaceFiles([source.path, target.path]);
   try {
-    u.workspaceLease.assertLease(source.directory, req.get("x-coda-lease"));
+    await u.workspaceLease.assertLease(source.directory, req.get("x-coda-lease"));
     await u.workspaceFile.copyWorkspaceFile(source.path, target.path);
   }
   catch (cause) {

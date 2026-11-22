@@ -12,7 +12,7 @@ export default router.delete("/", validateFields({ directory: z.string().min(1).
   u.workspaceFile.protectWorkspaceRoot(directory, path);
   const release = u.workspaceFile.lockWorkspaceFiles([path]);
   try {
-    u.workspaceLease.assertLease(directory, req.get("x-coda-lease"));
+    await u.workspaceLease.assertLease(directory, req.get("x-coda-lease"));
     if ((await lstat(path)).isDirectory() && req.body.recursive !== true) await rmdir(path);
     else await rm(path, { recursive: req.body.recursive === true });
   } finally { release(); }
