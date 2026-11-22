@@ -1,6 +1,5 @@
 import {
   answerAgentQuestion,
-  ensureChatAssetsDir,
   getAgentSession,
   readWorkspaceBlob,
   readWorkspaceTextSnapshot,
@@ -161,12 +160,11 @@ export function createChatView(options = {}) {
   let stopping = false;
   let pollTimer = null;
   let pollInFlight = false;
-  let listenersAttached = false;
+  let imageLoadAbortController = null;
 
   const draftFiles = [];
-  const objectUrls = new Set();
-  const blobUrlCache = new Map();
-  const blobPending = new Set();
+  const imageUrlCache = new Map();
+  const imageLoadInFlight = new Map();
   const textPreviewCache = new Map();
   const answeringCallIds = new Set();
   const questionDrafts = new Map();
@@ -193,16 +191,19 @@ export function createChatView(options = {}) {
   }
 
   function revokeAllObjectUrls() {
-    for (const url of objectUrls) {
+    if (imageLoadAbortController) {
+      imageLoadAbortController.abort();
+      imageLoadAbortController = null;
+    }
+    for (const url of imageUrlCache.values()) {
       try {
         URL.revokeObjectURL(url);
       } catch {
         // ignore revoke failures
       }
     }
-    objectUrls.clear();
-    blobUrlCache.clear();
-    blobPending.clear();
+    imageUrlCache.clear();
+    imageLoadInFlight.clear();
   }
 
   function stopPolling() {
@@ -369,36 +370,57 @@ export function createChatView(options = {}) {
   function requestImageThumbnail(relPath, imgEl, fallbackEl) {
     if (!currentDirectory || !relPath) return;
     const cacheKey = `${currentDirectory}\0${relPath}`;
-    const cachedUrl = blobUrlCache.get(cacheKey);
+    const cachedUrl = imageUrlCache.get(cacheKey);
     if (cachedUrl) {
       imgEl.src = cachedUrl;
       imgEl.className = "attachmentThumbImg";
       fallbackEl.className = "attachmentThumbHint hidden";
       return;
     }
-    if (blobPending.has(cacheKey)) return;
-    blobPending.add(cacheKey);
     const activeSeq = viewSeq;
     const activeDir = currentDirectory;
+    let loadPromise = imageLoadInFlight.get(cacheKey);
+    if (!loadPromise) {
+      if (!imageLoadAbortController) {
+        imageLoadAbortController = new AbortController();
+      }
+      const { signal } = imageLoadAbortController;
+      loadPromise = readWorkspaceBlob(activeDir, relPath, { signal })
+        .then((blob) => {
+          if (activeSeq !== viewSeq || signal.aborted) return null;
+          const existing = imageUrlCache.get(cacheKey);
+          if (existing) return existing;
+          const url = URL.createObjectURL(blob);
+          if (activeSeq !== viewSeq || signal.aborted) {
+            try {
+              URL.revokeObjectURL(url);
+            } catch {
+              // ignore revoke failures
+            }
+            return null;
+          }
+          imageUrlCache.set(cacheKey, url);
+          return url;
+        })
+        .finally(() => {
+          if (imageLoadInFlight.get(cacheKey) === loadPromise) {
+            imageLoadInFlight.delete(cacheKey);
+          }
+        });
+      imageLoadInFlight.set(cacheKey, loadPromise);
+    }
 
-    readWorkspaceBlob(activeDir, relPath)
-      .then((blob) => {
-        blobPending.delete(cacheKey);
-        if (activeSeq !== viewSeq) return;
-        const url = URL.createObjectURL(blob);
-        objectUrls.add(url);
-        blobUrlCache.set(cacheKey, url);
+    loadPromise
+      .then((url) => {
+        if (!url || activeSeq !== viewSeq) return;
         if (imgEl.isConnected) {
           imgEl.src = url;
           imgEl.className = "attachmentThumbImg";
           fallbackEl.className = "attachmentThumbHint hidden";
-        } else {
-          renderMessages(false);
         }
       })
       .catch((err) => {
-        blobPending.delete(cacheKey);
-        if (activeSeq !== viewSeq) return;
+        if (activeSeq !== viewSeq || (err && err.name === "AbortError")) return;
         if (err && err.isAuthError) {
           onNeedReconnect("auth");
           return;
@@ -1568,7 +1590,6 @@ export function createChatView(options = {}) {
     const uploaded = [];
     try {
       if (filesToUpload.length > 0) {
-        await ensureChatAssetsDir(currentDirectory);
         for (const file of filesToUpload) {
           if (activeViewSeq !== viewSeq) return;
           const item = await uploadChatAttachment(currentDirectory, file);
@@ -1661,34 +1682,6 @@ export function createChatView(options = {}) {
         updateStatusUi();
       }
     }
-  }
-
-  function handleVisibilityChange() {
-    if (!currentBot) return;
-    if (document.hidden) {
-      stopPolling();
-      return;
-    }
-    handleForegroundResume();
-  }
-
-  function handleWindowOnline() {
-    if (!currentBot) return;
-    handleForegroundResume();
-  }
-
-  function attachGlobalListeners() {
-    if (listenersAttached) return;
-    listenersAttached = true;
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    globalThis.addEventListener("online", handleWindowOnline);
-  }
-
-  function detachGlobalListeners() {
-    if (!listenersAttached) return;
-    listenersAttached = false;
-    document.removeEventListener("visibilitychange", handleVisibilityChange);
-    globalThis.removeEventListener("online", handleWindowOnline);
   }
 
   function mountDom() {
@@ -1899,7 +1892,6 @@ export function createChatView(options = {}) {
       : "";
 
     mountDom();
-    attachGlobalListeners();
 
     if (titleEl && currentBot) {
       titleEl.textContent = currentBot.name || currentBot.file || "Coda";
@@ -1949,7 +1941,6 @@ export function createChatView(options = {}) {
     refreshSeq += 1;
     stopPolling();
     abortStreamReader();
-    detachGlobalListeners();
     revokeAllObjectUrls();
     textPreviewCache.clear();
     answeringCallIds.clear();
