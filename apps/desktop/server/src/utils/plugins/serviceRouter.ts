@@ -93,12 +93,66 @@ function parseDynamic(schema: z.ZodType, input: unknown): unknown {
   return parseStrict(schema, input);
 }
 
+function isPublicHttpsBaseUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const parsed = new URL(value);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+  const rawHost = parsed.hostname.toLowerCase();
+  if (!rawHost || rawHost.endsWith(".")) return false;
+  const host = rawHost.replace(/\.+$/, "");
+  if (!host.includes(".") || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false;
+  if (host.startsWith("[") || /^[\d.]+$/.test(host) || /^0x[\da-f]+$/i.test(host)) return false;
+  return true;
+}
+
+const searchQuerySchema = z.strictObject({
+  query: z.string().trim().min(1).max(500),
+  provider: z.enum(["duckduckgo", "antigravity", "tavily"]).default("duckduckgo"),
+  maxResults: z.number().int().min(1).max(20).default(8),
+  timeoutMs: z.number().int().min(1000).max(60000).default(30000),
+  apiKey: z.string().trim().max(4096).optional(),
+  tavilyBaseUrl: z.string().trim().max(2048).optional(),
+  tavilyApiKey: z.string().trim().max(4096).optional(),
+}).superRefine((value, ctx) => {
+  if (value.provider === "duckduckgo") {
+    if (value.apiKey !== undefined || value.tavilyBaseUrl !== undefined || value.tavilyApiKey !== undefined) {
+      ctx.addIssue({ code: "custom", message: "duckduckgo 搜索不接受密钥或自定义地址" });
+    }
+  } else if (value.provider === "antigravity") {
+    if (!value.apiKey) ctx.addIssue({ code: "custom", message: "DeepSeek 搜索缺少 apiKey" });
+    if (value.tavilyBaseUrl !== undefined || value.tavilyApiKey !== undefined) {
+      ctx.addIssue({ code: "custom", message: "DeepSeek 搜索不接受 Tavily 参数" });
+    }
+  } else {
+    if (value.apiKey !== undefined) ctx.addIssue({ code: "custom", message: "Tavily 搜索不接受 apiKey" });
+    if (!value.tavilyApiKey) ctx.addIssue({ code: "custom", message: "Tavily 搜索缺少 tavilyApiKey" });
+    const baseUrl = value.tavilyBaseUrl ?? "https://api.tavily.com";
+    if (!isPublicHttpsBaseUrl(baseUrl)) {
+      ctx.addIssue({ code: "custom", message: "Tavily Base URL 须为不含凭据、查询参数或内网地址的公开 HTTPS 域名" });
+    }
+  }
+});
+
+export type SearchQueryInput = z.infer<typeof searchQuerySchema>;
+
+export type ServiceRouterContext = Pick<ToolContext, "assets" | "skills" | "canvas" | "question" | "media" | "pluginBuilder"> & {
+  search?: {
+    query(request: SearchQueryInput, signal: AbortSignal): Promise<{
+      sources: readonly { url: string; title?: string; snippet?: string; publishedAt?: string }[];
+      truncated: boolean;
+    }>;
+  };
+  modelCatalog?: {
+    list(signal: AbortSignal): Promise<unknown>;
+  };
+};
+
 /**
  * 受信 Bun 宿主側的 C1 `service` 派發器，僅供已通過身分／工作區／權限檢查的回合使用。
  * 產品預設仍走 v1；此模組不向未受監管宿主或插件暴露。
  */
 export function createServiceRouter(
-  context: Pick<ToolContext, "assets" | "skills" | "canvas" | "question" | "media" | "pluginBuilder">,
+  context: ServiceRouterContext,
   callId: string,
   restricted = false,
 ): ServiceHandler {
@@ -198,6 +252,25 @@ export function createServiceRouter(
       const request = parseStrict(pluginBuilderRequestSchema, { ...args, action });
       const result = await context.pluginBuilder.execute(callId, request, signal, undefined, {} as never);
       return { content: result.content, details: result.details ?? null };
+    }
+
+    if (service === "search") {
+      if (!context.search || action !== "query") throw forbidden("当前宿主回合未开放联网搜索服务");
+      const request = parseStrict(searchQuerySchema, args);
+      const searchSignal = AbortSignal.any([signal, AbortSignal.timeout(request.timeoutMs)]);
+      const result = await context.search.query(request, searchSignal);
+      signal.throwIfAborted();
+      const sources = Array.isArray(result.sources) ? result.sources.slice(0, request.maxResults) : [];
+      return {
+        sources,
+        truncated: result.truncated === true || (Array.isArray(result.sources) && result.sources.length > request.maxResults),
+      };
+    }
+
+    if (service === "modelCatalog") {
+      if (!context.modelCatalog || action !== "list") throw forbidden("当前宿主回合未开放模型目录服务");
+      parseStrict(emptySchema, args);
+      return await context.modelCatalog.list(signal);
     }
 
     throw forbidden();
