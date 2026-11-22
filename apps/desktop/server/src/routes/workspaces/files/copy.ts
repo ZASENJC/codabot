@@ -11,14 +11,16 @@ export default router.post("/", validateFields({ directory: z.string().min(1).ma
   const target = await u.workspaceFile.resolveWorkspacePath(source.directory, req.body.target);
   u.workspaceFile.protectWorkspaceRoot(source.directory, source.path);
   u.workspaceFile.protectWorkspaceRoot(target.directory, target.path);
-  const release = u.workspaceFile.lockWorkspaceFiles([source.path, target.path]);
-  try {
-    await u.workspaceLease.assertLease(source.directory, req.get("x-coda-lease"));
-    await u.workspaceFile.copyWorkspaceFile(source.path, target.path);
-  }
-  catch (cause) {
-    if (!(cause instanceof Error) || (cause as NodeJS.ErrnoException).code !== "ECOPYINCOMPLETE") throw cause;
-    return res.status(500).json(error(cause.message, { code: "ECOPYINCOMPLETE", partial: true, target: req.body.target }, 500));
-  } finally { release(); }
+  const failed = await u.workspaceFile.withWorkspaceFileLock([source.path, target.path], async () => {
+    try {
+      await u.workspaceLease.assertLease(source.directory, req.get("x-coda-lease"));
+      await u.workspaceFile.copyWorkspaceFile(source.path, target.path);
+      return null;
+    } catch (cause) {
+      if (!(cause instanceof Error) || (cause as NodeJS.ErrnoException).code !== "ECOPYINCOMPLETE") throw cause;
+      return cause.message;
+    }
+  });
+  if (failed !== null) return res.status(500).json(error(failed, { code: "ECOPYINCOMPLETE", partial: true, target: req.body.target }, 500));
   res.json(success());
 });

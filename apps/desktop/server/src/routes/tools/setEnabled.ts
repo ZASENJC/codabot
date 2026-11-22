@@ -10,8 +10,7 @@ const router = Router();
 export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, enabled: z.boolean() }), async (req, res) => {
   if (!u.workspace.isLocalWorkspaceRequest(req)) return res.status(403).json(error("请在桌面端或服务器本机管理工具", null, 403));
   const { name, enabled } = req.body as { name: string; enabled: boolean };
-  const release = u.workspaceFile.lockWorkspaceFiles([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)]);
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)], async () => {
     res.json(success(await u.plugins.setToolEnabled(name, enabled)));
-  } finally { release(); }
+  });
 });

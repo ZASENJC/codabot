@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, realpath, stat } from "@coda/file";
-import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 import { downloadPublicFile, remoteAddress } from "@/utils/workspace/download";
 
 const maxImageSize = 20 * 1024 * 1024;
@@ -53,12 +53,11 @@ export async function importImage(cwd: string, value: string) {
     const path = `${outputDirectory}/${hash}.${imageFormats[mimeType]}`;
     const output = await resolveWorkspacePath(directory, outputDirectory, true);
     const candidate = await resolveWorkspacePath(directory, path, true);
-    const release = lockWorkspaceFiles([candidate.path]);
-    try {
+    await withWorkspaceFileLock([candidate.path], async () => {
       await mkdir(output.path, { recursive: true });
       const target = await resolveWorkspacePath(directory, path);
       await writeWorkspaceFile(target.path, bytes, true);
-    } finally { release(); }
+    });
     return { path, mimeType };
   })();
   inflight.set(key, pending);

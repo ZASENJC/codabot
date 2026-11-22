@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { AgentMention } from "@coda/contracts/agent/types";
 import { getAssetsDirectory } from "@/utils/assets";
-import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 import { getReadableFileExtension } from "@coda/contracts/documentFormats";
 
 const mediaTypes = new Set(["IMAGE", "MASK", "VIDEO", "AUDIO", "FILE"]);
@@ -96,15 +96,14 @@ export async function snapshotMentions(cwd: string, mentions: AgentMention[], sa
       const path = `assets/chat/${crypto.randomUUID()}${/^\.[a-zA-Z0-9]{1,16}$/.test(extension) ? extension.toLowerCase() : ""}`;
       const folder = await resolveWorkspacePath(cwd, "assets/chat", true);
       const target = await resolveWorkspacePath(cwd, path, true);
-      const release = lockWorkspaceFiles([source, target.path]);
-      try {
+      await withWorkspaceFileLock([source, target.path], async () => {
         await mkdir(folder.path, { recursive: true });
         await copyFile(source, target.path, constants.COPYFILE_EXCL);
         created.push(target.path);
         signal?.throwIfAborted();
         const info = await stat(target.path);
         if (!info.size || info.size > 100 * 1024 * 1024) throw new Error(t`引用「${mention.label}」复制后为空或超过 100 MB`);
-      } finally { release(); }
+      });
       result.push({ ...mention, value: { url: path, mimeType: media.mimeType } });
     }
     return { mentions: result, created };

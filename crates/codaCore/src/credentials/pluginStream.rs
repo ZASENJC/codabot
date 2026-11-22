@@ -127,7 +127,8 @@ fn filterRequestHeaders(
     }
     let mut out = Vec::with_capacity(normalized.len());
     for (name, value) in normalized {
-        let headerName = HeaderName::from_bytes(name.as_bytes()).map_err(|_| VaultError::Invalid)?;
+        let headerName =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| VaultError::Invalid)?;
         let headerValue = HeaderValue::from_str(&value).map_err(|_| VaultError::Invalid)?;
         out.push((headerName, headerValue));
     }
@@ -483,10 +484,7 @@ impl Vault {
             for (name, value) in safeExtraHeaders {
                 request = request.header(name, value);
             }
-            let reply = request
-                .send()
-                .await
-                .map_err(|_| VaultError::Unavailable)?;
+            let reply = request.send().await.map_err(|_| VaultError::Unavailable)?;
             if !reply
                 .remote_addr()
                 .is_some_and(|peer| dest.addresses.contains(&peer))
@@ -586,10 +584,7 @@ impl Vault {
             if let Some(payload) = body {
                 request = request.body(payload.to_vec());
             }
-            let mut reply = request
-                .send()
-                .await
-                .map_err(|_| VaultError::Unavailable)?;
+            let mut reply = request.send().await.map_err(|_| VaultError::Unavailable)?;
             if !reply
                 .remote_addr()
                 .is_some_and(|peer| dest.addresses.contains(&peer))

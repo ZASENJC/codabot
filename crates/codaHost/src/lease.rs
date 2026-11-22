@@ -36,6 +36,9 @@ pub(crate) fn storageFailure(err: StorageError) -> HostFailure {
         StorageError::Stale => "Workspace lease state is stale",
         StorageError::Busy => "Workspace lease is busy",
         StorageError::TooLarge => "Lease payload exceeds limit",
+        StorageError::NotFound => "Workspace path not found",
+        StorageError::AlreadyExists => "Workspace path already exists",
+        StorageError::TooManyLocks => "Too many active file locks",
         StorageError::Io(_) => "Lease operation failed",
     };
     sanitizeFailure(HostFailure {

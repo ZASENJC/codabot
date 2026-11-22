@@ -10,8 +10,7 @@ export default Router().put("/", validateFields({ name: u.extPlugins.extNameSche
   if (!u.workspace.isLocalWorkspaceRequest(req)) return res.status(403).json(error("请在桌面端或服务器本机管理文件扩展", null, 403));
   const { name, enabled } = req.body as { name: string; enabled: boolean };
   const path = resolve(u.extPlugins.extDirectory, `${name}.umd.js`);
-  const release = u.workspaceFile.lockWorkspaceFiles([path]);
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([path], async () => {
     const file = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (!file?.isFile()) return res.status(404).json(error("文件扩展不存在", null, 404));
     const markerPath = resolve(u.extPlugins.extDirectory, `${name}.disabled`);
@@ -20,5 +19,5 @@ export default Router().put("/", validateFields({ name: u.extPlugins.extNameSche
     if (enabled) await unlink(markerPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     else if (!marker) await writeFile(markerPath, "", { flag: "wx" });
     res.json(success({ name, enabled }));
-  } finally { release(); }
+  });
 });

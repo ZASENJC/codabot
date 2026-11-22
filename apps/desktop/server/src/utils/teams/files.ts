@@ -7,7 +7,7 @@ import { teamLimits, teamNameSchema, teamSchema, validateTeamResources } from "@
 import conf from "@/utils/conf";
 import { decodeText, skillPath } from "@/utils/plugins/install";
 import { parseTool } from "@/utils/plugins/tools";
-import { isWithin, lockWorkspaceFiles } from "@/utils/workspace/files";
+import { isWithin, withWorkspaceFileLock } from "@/utils/workspace/files";
 
 export const agentsDirectory = resolve(dirname(conf.path), "agents");
 export const maxBytes = teamLimits.maxTotalBytes;
@@ -18,11 +18,7 @@ let pending = Promise.resolve();
 
 export function withTeamFiles<T>(operation: () => Promise<T>): Promise<T> {
   // ACT: 团队目录最多 20 MB，短读写统一排队；规模增长时再拆分团队锁或读写锁。
-  const result = pending.then(async () => {
-    const release = lockWorkspaceFiles([agentsDirectory]);
-    try { return await operation(); }
-    finally { release(); }
-  });
+  const result = pending.then(() => withWorkspaceFileLock([agentsDirectory], operation));
   pending = result.then(() => {}, () => {});
   return result;
 }

@@ -13,8 +13,7 @@ export default router.put("/", validateFields({
 }), async (req, res) => {
   if (!u.workspace.isLocalWorkspaceRequest(req)) return res.status(403).json(error("请在桌面端或服务器本机移动技能文件", null, 403));
   const { name, path, target } = req.body as { name: string; path: string; target: string };
-  const release = u.workspaceFile.lockWorkspaceFiles([u.skillFile.directory()]);
-  try {
+  await u.workspaceFile.withWorkspaceFileLock([u.skillFile.directory()], async () => {
     const { source: sourcePath, target: targetPath } = await u.skillFile.move(name, path, target);
     try { await u.workspaceFile.renameWorkspaceFile(sourcePath, targetPath); }
     catch (err) {
@@ -22,5 +21,5 @@ export default router.put("/", validateFields({
       throw err;
     }
     res.json(success(null, "文件已移动"));
-  } finally { release(); }
+  });
 });

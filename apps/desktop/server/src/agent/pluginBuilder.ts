@@ -44,7 +44,7 @@ import {
   validateToolConfig,
 } from "@/utils/plugins/tools";
 import { directory as globalSkillsDirectory, isEnabled as isSkillEnabled, setEnabled as setSkillEnabled } from "@/utils/skills/files";
-import { isWithin, lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { isWithin, resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
 const maxArtifactBytes = 20 * 1024 * 1024;
 const require = createRequire(import.meta.url);
@@ -825,8 +825,7 @@ async function installWorkspaceSkillFiles(options: {
     badRequest("工作区技能目录必须是普通目录", 403);
   }
 
-  const release = lockWorkspaceFiles([skillsScopeDir]);
-  try {
+  await withWorkspaceFileLock([skillsScopeDir], async () => {
     const existingEntry = (await readdir(skillsScopeDir)).find(item => item.toLowerCase() === options.name.toLowerCase());
     if (existingEntry && existingEntry !== options.name) {
       badRequest(`工作区技能目录“${existingEntry}”与“${options.name}”大小写冲突`, 409);
@@ -860,9 +859,7 @@ async function installWorkspaceSkillFiles(options: {
       keepSet.add(relative(targetDir, destFile).replaceAll("\\", "/").toLowerCase());
     }
     await cleanDirectoryTree(targetDir, keepSet);
-  } finally {
-    release();
-  }
+  });
 }
 
 async function installSkillArtifact(options: {

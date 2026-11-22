@@ -37,7 +37,7 @@ import {
   type ActiveAgentSession,
 } from "@/agent/runtime/sessions";
 import { isMemoryEnabled } from "@/utils/personalization";
-import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { t } from "@/lib/i18n";
 import { decodeTextFile } from "@coda/contracts/documentFormats";
@@ -185,7 +185,7 @@ export async function run(
   }
   // ACT: SDK 新会话先分配文件名、首条回复才落盘；只锁所属文件，允许不同对话同时运行。
   const newHistory = sessionPath ? undefined : SessionManager.create(cwd, sessionsDir);
-  const release = lockWorkspaceFiles([sessionPath ?? newHistory!.getSessionFile()!]);
+  const lockPath = sessionPath ?? newHistory!.getSessionFile()!;
   const controller = new AbortController();
   signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const finished = Promise.withResolvers<void>();
@@ -193,7 +193,8 @@ export async function run(
   let mentionFiles: string[] = [];
   let messageAccepted = false;
   try {
-    // 持锁后再确认会话存在：删除会话持同一把锁，SDK 打开缺失的文件会就地新建空会话。
+    await withWorkspaceFileLock([lockPath], async () => {
+      // 持锁后再确认会话存在：删除会话持同一把锁，SDK 打开缺失的文件会就地新建空会话。
     if (sessionPath) {
       const file = await stat(sessionPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") throw Object.assign(new Error("会话不存在，请重新打开对话"), { status: 404 });
@@ -792,9 +793,9 @@ export async function run(
         session.dispose();
       }
     }
+    });
   } finally {
     unregister();
-    release();
     finished.resolve();
     if (!messageAccepted) await Promise.all(mentionFiles.map(path => unlink(path)));
   }
