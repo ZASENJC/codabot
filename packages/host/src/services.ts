@@ -20,9 +20,9 @@ export const serviceActions = {
   ],
   pluginBuilder: ["inspect", "build", "install"],
   modelCatalog: ["list"],
+  mailboxDelivery: ["deliver"],
   search: ["query"],
-  // 後續 D3/D4 批次依實際插件契約補齊下列服務動作白名單，未登記者一律拒絕。
-  mailboxDelivery: [],
+  // 後續 D2 第 4 批依 fishPet 實際契約補齊 companionWindow 白名單，未登記者一律拒絕。
   companionWindow: [],
 } as const satisfies Record<ServiceName, readonly string[]>;
 

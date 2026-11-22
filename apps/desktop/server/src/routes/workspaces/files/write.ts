@@ -45,7 +45,7 @@ export default router.put("/", validateFields({ directory: z.string().min(1).max
   const release = u.workspaceFile.lockWorkspaceFiles([path]);
   let revision: string | undefined;
   try {
-    u.workspaceLease.assertLease(directory, req.get("x-coda-lease"));
+    await u.workspaceLease.assertLease(directory, req.get("x-coda-lease"));
     let bytes = req.body ?? Buffer.alloc(0);
     if (req.query.purpose === "audioResult") await validateAudioResult(bytes, (req.query.path as string).split(".").at(-1)!, directory);
     if (req.query.expectedRevision) {
