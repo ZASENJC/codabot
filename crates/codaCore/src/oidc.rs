@@ -1545,11 +1545,13 @@ impl ClientInner {
         &self,
         pairs: &[(&str, &str)],
     ) -> Result<TokenResponse, TokenHttpFailure> {
-        let mut encoded = url::form_urlencoded::Serializer::new(String::new());
-        for (k, v) in pairs {
-            encoded.append_pair(k, v);
-        }
-        let formBody = Zeroizing::new(encoded.finish());
+        let formBody = {
+            let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in pairs {
+                encoded.append_pair(k, v);
+            }
+            Zeroizing::new(encoded.finish())
+        };
         let run = async {
             let dest = self
                 .connect(&self.tokenUrl)
@@ -1656,11 +1658,13 @@ impl ClientInner {
     }
 
     async fn revokeTokenQuietly(&self, token: &str) -> bool {
-        let mut encoded = url::form_urlencoded::Serializer::new(String::new());
-        encoded.append_pair("token", token);
-        encoded.append_pair("token_type_hint", "refresh_token");
-        encoded.append_pair("client_id", &self.clientId);
-        let formBody = Zeroizing::new(encoded.finish());
+        let formBody = {
+            let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+            encoded.append_pair("token", token);
+            encoded.append_pair("token_type_hint", "refresh_token");
+            encoded.append_pair("client_id", &self.clientId);
+            Zeroizing::new(encoded.finish())
+        };
         let run = async {
             let dest = self.connect(&self.revokeUrl).await?;
             let reply = dest

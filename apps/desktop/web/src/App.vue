@@ -52,8 +52,8 @@
         <p class="failureHint">请从 GitHub 最新发布页下载完整安装包重新安装。</p>
       </div>
       <template #footer>
-        <el-button @click="installFailureVisible = false">稍后</el-button>
-        <el-button v-if="installFailure.downloadUrl" tag="a" type="primary" :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch @click="installFailureVisible = false">稍后</actionButton>
+        <actionButton v-if="installFailure.downloadUrl" variant="primary" size="medium" compactTouch :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
       </template>
     </el-dialog>
     </template>
@@ -81,6 +81,7 @@ import { workbenchAvailable, workRoute } from "@/lib/appMode";
 import { modeChoosing, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
+import actionButton from "@/components/ui/actionButton.vue";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";

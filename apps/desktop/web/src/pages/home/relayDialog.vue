@@ -7,7 +7,9 @@
     </template>
     <div class="relayHeaderBar">
       <span class="relayHint">仅可使用当前登录账号有权限的站点模型</span>
-      <el-button text :icon="IconRefresh" :loading="loading" :disabled="!!switching" aria-label="刷新电脑列表" title="刷新电脑列表" @click="refresh" />
+      <actionButton iconOnly size="medium" compactTouch :loading="loading" :disabled="!!switching" aria-label="刷新电脑列表" title="刷新电脑列表" @click="refresh">
+        <icon-refresh :size="16" aria-hidden="true" />
+      </actionButton>
     </div>
     <div v-loading="loading" class="deviceList" :aria-busy="loading">
       <p v-if="!loading && !devices.length" class="dialogMessage">暂无在线电脑，请在电脑上登录同一账号。</p>
@@ -32,7 +34,7 @@
               @change="value => toggle(device, value === true)" />
           </span>
         </el-tooltip>
-        <el-button type="primary" :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</el-button>
+        <actionButton variant="primary" size="medium" compactTouch :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</actionButton>
       </div>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
@@ -44,6 +46,7 @@ import axios from "axios";
 import { onBeforeUnmount, ref } from "vue";
 import { locale } from "@coda/i18n/vue";
 import { IconDeviceDesktop, IconRefresh } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { appMode, saveMode } from "@/lib/appMode";
 
 type Device = {
@@ -219,8 +222,6 @@ async function toggle(device: Device, enabled: boolean) {
 
       &.online { color: var(--uiSuccessText); }
     }
-
-    .el-button { margin: 0; }
   }
 }
 
