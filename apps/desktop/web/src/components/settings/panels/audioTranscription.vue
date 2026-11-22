@@ -6,7 +6,7 @@
         <span v-if="status" class="settingRowDesc">{{ status.supported ? "已配置，可在音频节点点击转文本" : status.reason }}</span>
       </div>
       <div class="settingRowControl">
-        <el-button :loading="loading" :disabled="saving" @click="refresh()">刷新状态</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :loading="loading" :disabled="saving" @click="refresh()">刷新状态</actionButton>
       </div>
     </div>
 
@@ -47,7 +47,7 @@
       </div>
       <div class="settingRowControl pathControl">
         <el-input id="whisperModel" v-model="draft.modelPath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
-        <el-button type="primary" nativeType="submit" :disabled="!canConfigure || loading || !changed" :loading="saving">保存</el-button>
+        <actionButton variant="primary" size="medium" compactTouch nativeType="submit" :disabled="!canConfigure || loading || !changed" :loading="saving">保存</actionButton>
       </div>
     </div>
 
@@ -59,6 +59,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import axios from "axios";
 import type { AudioTranscriptionConfig, AudioTranscriptionStatus } from "@coda/contracts/desktop";
+import actionButton from "@/components/ui/actionButton.vue";
 
 const headers = { "x-coda-workspace": "1" };
 const status = ref<AudioTranscriptionStatus>();
