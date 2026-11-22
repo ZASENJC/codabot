@@ -67,9 +67,10 @@
     </div>
 
     <div class="sectionFooter">
-      <el-button text :icon="IconRestore" @click="updateUiSettings({ ...defaultUiSettings, language: uiSettings.language })">
-        恢复界面默认设置
-      </el-button>
+      <actionButton size="medium" compactTouch @click="updateUiSettings({ ...defaultUiSettings, language: uiSettings.language })">
+        <icon-restore :size="16" aria-hidden="true" />
+        <span>恢复界面默认设置</span>
+      </actionButton>
     </div>
   </div>
 </template>
@@ -90,6 +91,7 @@ import {
 } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
+import actionButton from "@/components/ui/actionButton.vue";
 import languageSelect from "@/components/languageSelect.vue";
 
 const mobileScale = ref(uiSettings.value.mobileScale);

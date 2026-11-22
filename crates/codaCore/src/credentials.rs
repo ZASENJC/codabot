@@ -20,6 +20,12 @@ use zeroize::Zeroizing;
 
 const service: &str = "app.codabot.scopedCredential.v1";
 const secretLimit: usize = 2500; // Fits the Windows 2560-byte credential blob with the binding prefix.
+#[cfg(feature = "offlineProviders")]
+const chunkedSecretLimit: usize = 4096;
+#[cfg(feature = "offlineProviders")]
+const chunkPayloadLimit: usize = 2048;
+#[cfg(feature = "offlineProviders")]
+const chunkedManifestMagic: &[u8; 16] = b"\x00CODA_CHUNKED_V1";
 const bodyLimit: usize = 2 * 1024 * 1024;
 static lookups: Semaphore = Semaphore::const_new(8);
 
@@ -151,6 +157,12 @@ impl Vault {
     pub(crate) fn oidc(scope: &[&str]) -> Result<Self, VaultError> {
         Ok(Self {
             scope: scopeId(scope)?,
+        })
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) fn offlineProvider(profile: &str, providerId: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["offlineProvider", profile, providerId])?,
         })
     }
     pub fn plugin(
@@ -407,6 +419,217 @@ impl Vault {
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             Ok(vault.slotEntry(&k)?.delete_credential()?)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "offlineProviders")]
+    fn entryPart(&self, handle: &CredentialHandle, index: u8) -> Result<Entry, VaultError> {
+        let mut hash = Context::new(&SHA256);
+        hash.update(&self.scope);
+        hash.update(&handle.0);
+        hash.update(b"\x00part\x00");
+        hash.update(&[index]);
+        openEntry(&URL_SAFE_NO_PAD.encode(hash.finish().as_ref()))
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) fn bindRecordChunked(
+        &self,
+        origin: &str,
+        secret: &str,
+    ) -> Result<CredentialHandle, VaultError> {
+        if secret.is_empty() || secret.as_bytes().contains(&0) {
+            return Err(VaultError::Invalid);
+        }
+        if secret.len() > chunkedSecretLimit {
+            return Err(VaultError::TooLarge);
+        }
+        if secret.len() <= secretLimit {
+            return self.bindRecord(origin, secret);
+        }
+        let mut handle = CredentialHandle([0; 32]);
+        SystemRandom::new()
+            .fill(&mut handle.0)
+            .map_err(|_| VaultError::Unavailable)?;
+        let originHash = digest::digest(&SHA256, origin.as_bytes());
+        let chunks: Vec<&[u8]> = secret.as_bytes().chunks(chunkPayloadLimit).collect();
+        let partCount = u8::try_from(chunks.len()).map_err(|_| VaultError::TooLarge)?;
+        let mut written: u8 = 0;
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let mut data = Zeroizing::new(Vec::with_capacity(32 + chunk.len()));
+            data.extend_from_slice(originHash.as_ref());
+            data.extend_from_slice(chunk);
+            if let Err(err) = self
+                .entryPart(&handle, idx as u8)
+                .and_then(|e| e.set_secret(&data).map_err(VaultError::from))
+            {
+                for cleanup in (0..written).rev() {
+                    if let Ok(entry) = self.entryPart(&handle, cleanup) {
+                        let _ = entry.delete_credential();
+                    }
+                }
+                return Err(err);
+            }
+            written += 1;
+        }
+        let totalLen = u16::try_from(secret.len()).map_err(|_| VaultError::TooLarge)?;
+        let mut manifest = Zeroizing::new(Vec::with_capacity(32 + 19));
+        manifest.extend_from_slice(originHash.as_ref());
+        manifest.extend_from_slice(chunkedManifestMagic);
+        manifest.push(partCount);
+        manifest.extend_from_slice(&totalLen.to_be_bytes());
+        if let Err(err) = self
+            .entry(&handle)
+            .and_then(|e| e.set_secret(&manifest).map_err(VaultError::from))
+        {
+            for cleanup in (0..written).rev() {
+                if let Ok(entry) = self.entryPart(&handle, cleanup) {
+                    let _ = entry.delete_credential();
+                }
+            }
+            return Err(err);
+        }
+        Ok(handle)
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) fn loadChunked(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let data = Zeroizing::new(self.entry(handle)?.get_secret()?);
+        if data.len() <= 32 {
+            return Err(VaultError::Unavailable);
+        }
+        let expectedOrigin = digest::digest(&SHA256, origin.as_bytes());
+        if &data[..32] != expectedOrigin.as_ref() {
+            return Err(VaultError::Forbidden);
+        }
+        let payload = &data[32..];
+        if payload.len() == 19 && &payload[..16] == chunkedManifestMagic {
+            let partCount = payload[16];
+            let totalLen = u16::from_be_bytes([payload[17], payload[18]]) as usize;
+            if partCount == 0
+                || partCount > 2
+                || totalLen <= secretLimit
+                || totalLen > chunkedSecretLimit
+            {
+                return Err(VaultError::Unavailable);
+            }
+            let mut assembled = Zeroizing::new(Vec::with_capacity(totalLen));
+            for idx in 0..partCount {
+                let part = Zeroizing::new(self.entryPart(handle, idx)?.get_secret()?);
+                if part.len() <= 32 || part.len() > 32 + chunkPayloadLimit {
+                    return Err(VaultError::Unavailable);
+                }
+                if &part[..32] != expectedOrigin.as_ref() {
+                    return Err(VaultError::Forbidden);
+                }
+                assembled.extend_from_slice(&part[32..]);
+            }
+            if assembled.len() != totalLen {
+                return Err(VaultError::Unavailable);
+            }
+            return Ok(assembled);
+        }
+        if payload.len() > secretLimit {
+            return Err(VaultError::Unavailable);
+        }
+        Ok(Zeroizing::new(payload.to_vec()))
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) fn authorizeRecordChunked(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+    ) -> Result<(), VaultError> {
+        self.loadChunked(handle, origin).map(drop)
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) fn removeChunked(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        let mut firstErr: Option<VaultError> = None;
+        let mainEntry = self.entry(handle)?;
+        match mainEntry.delete_credential().map_err(VaultError::from) {
+            Ok(()) | Err(VaultError::Missing) => {}
+            Err(err) => firstErr = Some(err),
+        }
+        for idx in 0..2u8 {
+            match self.entryPart(handle, idx) {
+                Ok(entry) => match entry.delete_credential().map_err(VaultError::from) {
+                    Ok(()) | Err(VaultError::Missing) => {}
+                    Err(err) => {
+                        if firstErr.is_none() {
+                            firstErr = Some(err);
+                        }
+                    }
+                },
+                Err(err) => {
+                    if firstErr.is_none() {
+                        firstErr = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = firstErr {
+            return Err(err);
+        }
+        Ok(())
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) async fn bindRecordChunkedAsync(
+        &self,
+        origin: &str,
+        secret: Zeroizing<String>,
+    ) -> Result<CredentialHandle, VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, o) = (self.clone(), origin.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.bindRecordChunked(&o, &secret)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) async fn loadChunkedAsync(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, h, o) = (self.clone(), handle.clone(), origin.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.loadChunked(&h, &o)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) async fn authorizeRecordChunkedAsync(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+    ) -> Result<(), VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, h, o) = (self.clone(), handle.clone(), origin.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.authorizeRecordChunked(&h, &o)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
+    }
+    #[cfg(feature = "offlineProviders")]
+    pub(crate) async fn removeChunkedAsync(
+        &self,
+        handle: &CredentialHandle,
+    ) -> Result<(), VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, h) = (self.clone(), handle.clone());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.removeChunked(&h)
         })
         .await
         .map_err(|_| VaultError::Unavailable)?
