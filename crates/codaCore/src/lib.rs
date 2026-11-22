@@ -1,5 +1,7 @@
 #[cfg(feature = "credentials")]
 pub mod credentials;
+#[cfg(feature = "desktopAccount")]
+pub mod desktopAccount;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 #[cfg(feature = "storage")]

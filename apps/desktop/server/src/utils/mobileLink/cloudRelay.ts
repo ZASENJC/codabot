@@ -12,6 +12,11 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import * as desktopAccount from "@/utils/desktop/account";
+import {
+  isRelayAgentAuthorityExpected,
+  requireAccountVaultAuthority,
+  type AccountVaultRelayAgentStatus,
+} from "@/utils/desktop/accountVaultAuthority";
 import { getUniqueDeviceId, isValidDeviceUuid } from "@/utils/mobileLink/deviceIdentity";
 import { ensureDeviceLanTls, isLanCertificateExpiringSoon } from "@/utils/mobileLink/lanTls";
 import { getKnownProjects, saveKnownProjects } from "@/utils/workspace/projects";
@@ -58,6 +63,8 @@ type State = {
   lastReportedSignature: string;
   control?: Link;
   wake?: () => void;
+  rustAgentStatus?: AccountVaultRelayAgentStatus;
+  rustSyncTimer?: ReturnType<typeof setInterval>;
 };
 
 const relayContext = new AsyncLocalStorage<{ userId: string; tenant: TenantId }>();
@@ -90,6 +97,7 @@ function getLanAddresses(lanPort: number): string[] {
 }
 
 const relayHeader = "x-coda-relay-secret";
+const relayEventPath = "/__coda_relay_event";
 const responseHeaders = new Set(["content-type", "content-length", "content-range", "accept-ranges", "content-disposition", "cache-control", "etag", "last-modified", "location", "x-content-type-options", "content-security-policy"]);
 const chunkFrame = 1;
 const bodyFrame = 2;
@@ -208,7 +216,10 @@ export function getCloudRelayConfig(): CloudRelayConfig {
 
 export function getCloudRelayStatus() {
   const config = getCloudRelayConfig();
-  const connected = Boolean(state?.running && state.control?.ready);
+  const useRustAgent = isRelayAgentAuthorityExpected();
+  const connected = useRustAgent
+    ? Boolean(state?.running && state.rustAgentStatus?.connected)
+    : Boolean(state?.running && state.control?.ready);
   const lanCertificate = currentLanCertificate(state);
   return {
     autoStart: config.autoStart,
@@ -220,8 +231,8 @@ export function getCloudRelayStatus() {
     connected,
     deviceId: config.deviceId,
     deviceName: hostname(),
-    error: state?.running ? state.error : "",
-    latencyMs: connected ? state!.control!.latencyMs : null,
+    error: state?.running ? (useRustAgent ? (state.rustAgentStatus?.error ?? state.error) : state.error) : "",
+    latencyMs: connected ? (useRustAgent ? (state?.rustAgentStatus?.latencyMs ?? null) : state!.control!.latencyMs) : null,
     clients: listConnectedClients(),
   };
 }
@@ -232,6 +243,20 @@ const isCurrent = (current: State) => current.running && state === current;
 async function listen(app: Application, secret: string, mark: (res: ExpressResponse) => void) {
   const gateway = express();
   const expected = Buffer.from(secret);
+  if (isRelayAgentAuthorityExpected()) {
+    gateway.post(relayEventPath, express.json({ limit: "8kb" }), (req, res) => {
+      const provided = Buffer.from(req.get(relayHeader) ?? "");
+      if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return void res.sendStatus(403);
+      const body = req.body as { type?: unknown; enabled?: unknown } | undefined;
+      if (body?.type === "config" && typeof body.enabled === "boolean" && state?.running) {
+        const config = getCloudRelayConfig();
+        state.enabled = body.enabled || config.primaryWorkspace;
+      } else if (body?.type === "primaryReplaced") {
+        void updateCloudRelayConfig({ primaryWorkspace: false }).catch(() => {});
+      }
+      res.status(200).json({ ok: true });
+    });
+  }
   gateway.use((req, res, next) => {
     void (async () => {
       const provided = Buffer.from(req.get(relayHeader) ?? "");
@@ -401,6 +426,24 @@ function reportState(current: State, id?: string) {
     lanAddresses,
     lanCertificate,
   );
+  if (isRelayAgentAuthorityExpected()) {
+    void requireAccountVaultAuthority()
+      .relayUpdateConfig({
+        enabled,
+        primary: config.primaryWorkspace,
+        primaryDirectory: config.primaryDirectory,
+        lanAddresses,
+        lanCertificate,
+      })
+      .then(status => {
+        if (!isCurrent(current)) return;
+        current.rustAgentStatus = status;
+        current.error = status.error;
+        current.origin = status.origin;
+      })
+      .catch(() => {});
+    return;
+  }
   if (current.control?.ready) {
     sendJson(current.control, {
       t: "state",
@@ -701,6 +744,10 @@ function ensureAccountChangeListener() {
   desktopAccount.onAccountChange(() => {
     authBlockedSnapshotKey = "";
     if (!state?.running) return;
+    if (isRelayAgentAuthorityExpected()) {
+      void requireAccountVaultAuthority().relayNotifyAccountChange().catch(() => {});
+      return;
+    }
     closeLink(state.control);
     state.wake?.();
   });
@@ -788,6 +835,81 @@ async function connectLoop(current: State) {
   }
 }
 
+function startRustRelayAgent(current: State) {
+  const config = getCloudRelayConfig();
+  const appVersion = String(current.app.locals.appVersion ?? "");
+  const enabled = current.enabled || config.primaryWorkspace;
+  const lanAddresses = currentLanAddresses(current);
+  const lanCertificate = currentLanCertificate(current);
+  current.lastReportedSignature = stateSignature(
+    enabled,
+    config.primaryWorkspace,
+    config.primaryDirectory,
+    lanAddresses,
+    lanCertificate,
+  );
+  const auth = requireAccountVaultAuthority();
+  void auth
+    .relayStart({
+      localPort: current.port,
+      localSecret: current.secret,
+      deviceId: config.deviceId,
+      deviceName: hostname().slice(0, 100) || "Coda Bot",
+      platform: process.platform.slice(0, 40),
+      appVersion: /^[\w.+-]{0,64}$/.test(appVersion) ? appVersion : "",
+      enabled,
+      primary: config.primaryWorkspace,
+      primaryDirectory: config.primaryDirectory,
+      lanAddresses,
+      lanCertificate,
+      eventPath: relayEventPath,
+    })
+    .then(status => {
+      if (!isCurrent(current)) return;
+      current.rustAgentStatus = status;
+      current.error = status.error;
+      current.origin = status.origin;
+    })
+    .catch(cause => {
+      if (!isCurrent(current)) return;
+      current.error = cause instanceof Error ? cause.message : "接力服务暂时不可用";
+    });
+
+  const syncTimer = setInterval(() => {
+    if (!isCurrent(current)) {
+      clearInterval(syncTimer);
+      return;
+    }
+    void rotateLanTlsIfNeeded(current);
+    const latestConfig = getCloudRelayConfig();
+    const latestEnabled = current.enabled || latestConfig.primaryWorkspace;
+    const latestLanAddresses = currentLanAddresses(current);
+    const latestLanCertificate = currentLanCertificate(current);
+    const sig = stateSignature(
+      latestEnabled,
+      latestConfig.primaryWorkspace,
+      latestConfig.primaryDirectory,
+      latestLanAddresses,
+      latestLanCertificate,
+    );
+    if (sig !== current.lastReportedSignature) {
+      reportState(current);
+      return;
+    }
+    void auth
+      .relayStatus()
+      .then(status => {
+        if (!isCurrent(current)) return;
+        current.rustAgentStatus = status;
+        current.error = status.error;
+        current.origin = status.origin;
+      })
+      .catch(() => {});
+  }, 10_000);
+  syncTimer.unref?.();
+  current.rustSyncTimer = syncTimer;
+}
+
 export function startCloudRelay(app: Application, mark: (res: ExpressResponse) => void) {
   if (state?.running) return;
   ensureAccountChangeListener();
@@ -821,7 +943,11 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
     current.port = (server.address() as AddressInfo).port;
     current.lanServer = lanServer;
     current.lanPort = lanServer ? (lanServer.address() as AddressInfo).port : 0;
-    void connectLoop(current);
+    if (isRelayAgentAuthorityExpected()) {
+      startRustRelayAgent(current);
+    } else {
+      void connectLoop(current);
+    }
   }).catch(cause => {
     current.running = false;
     console.error("云端接力启动失败：", cause);
@@ -831,6 +957,13 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
 export function stopCloudRelay() {
   if (!state) return;
   state.running = false;
+  if (state.rustSyncTimer) {
+    clearInterval(state.rustSyncTimer);
+    state.rustSyncTimer = undefined;
+  }
+  if (isRelayAgentAuthorityExpected()) {
+    void requireAccountVaultAuthority().relayStop().catch(() => {});
+  }
   closeLink(state.control);
   state.server?.close();
   state.lanServer?.close();

@@ -1,0 +1,3805 @@
+//! Desktop OIDC single authority, OS-keychain token vault with atomic R2 legacy migration,
+//! same-account token verification, and locked-origin SSO/Gateway/Relay management calls.
+//! No public API returns a plaintext OAuth/OIDC token.
+#![allow(non_snake_case, non_upper_case_globals)]
+
+pub mod migration;
+mod oidcAuthority;
+pub mod proxy;
+pub mod relayAgent;
+
+use crate::{
+    credentials::{CredentialHandle, Vault, VaultError},
+    oidc::{Tenant, jwt},
+};
+use migration::{
+    LegacyBackupRecord, accountDirPath, legacyActiveStateNeedsReset, legacyKeyPath,
+    legacyStatePath, migrateFromLegacy, readRegularBytes, resetLegacyActiveState, sha256Hex,
+    vaultStatePath, writePrivateAtomic,
+};
+use oidcAuthority::{
+    CallbackResult, ExpectedIdentity, JwksCache, LoopbackCallbackHandle, buildAuthorizeUrl,
+    connectOrigin, defaultBodyLimit, exchangeAuthorizationCode, liveCheckWorkbenchToken,
+    readResponseBytesLimited, refreshAccessToken, revokeTokenQuietly, startLoopbackCallback,
+    verifyGatewayAccessToken, verifyIdToken, verifyWorkbenchAccessToken,
+};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, ORIGIN};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{sync::Mutex, time::timeout};
+use url::Url;
+use zeroize::Zeroizing;
+
+pub use migration::deriveVaultProfile;
+pub use oidcAuthority::validateRootOrigin;
+pub use relayAgent::{RelayAgent, RelayAgentStatus, RelayConfigUpdate, RelayStartConfig};
+
+pub const clientId: &str = "codaDesktop";
+pub const serviceUnavailableMessage: &str = "服务暂时不可用，请稍后再试";
+pub(crate) const vaultStateVersion: u32 = 1;
+const pendingTtlMs: u64 = 5 * 60 * 1000;
+const accessRefreshWindowMs: u64 = 30 * 1000;
+const refreshTransientCooldownMs: u64 = 5_000;
+const refreshRateLimitDefaultCooldownMs: u64 = 10_000;
+const refreshRateLimitMaxCooldownMs: u64 = 30_000;
+const ssoSitesTtlMs: u64 = 60_000;
+const ssoSitesFailureCooldownMs: u64 = 15_000;
+const gatewayModelsTtlMs: u64 = 30_000;
+const gatewayModelsMaxItems: usize = 8192;
+const gatewayModelsMaxBytes: usize = 8 * 1024 * 1024;
+const relayOriginTtlMs: u64 = 10 * 60_000;
+const sameAccountCacheTtlMs: u64 = 15_000;
+const clientPublishThrottleMs: u64 = 25_000;
+
+#[derive(Debug, Clone)]
+pub struct DesktopAccountError {
+    status: u16,
+    code: &'static str,
+    message: String,
+    upstreamTerminal: bool,
+}
+
+impl DesktopAccountError {
+    pub fn badRequest(message: impl Into<String>) -> Self {
+        Self {
+            status: 400,
+            code: "INVALID_INPUT",
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: 401,
+            code: "UNAUTHORIZED",
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: 403,
+            code: "FORBIDDEN",
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: 409,
+            code: "CONFLICT",
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn conflictTerminal(message: impl Into<String>) -> Self {
+        Self {
+            status: 409,
+            code: "UPSTREAM_TERMINAL",
+            message: message.into(),
+            upstreamTerminal: true,
+        }
+    }
+
+    pub fn tooManyRequests(message: impl Into<String>) -> Self {
+        Self {
+            status: 429,
+            code: "RATE_LIMITED",
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn badGateway(message: impl Into<String>) -> Self {
+        Self {
+            status: 502,
+            code: "BAD_GATEWAY",
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn unavailable(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: 503,
+            code,
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn withStatus(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn fromVault(err: VaultError) -> Self {
+        let message = match err {
+            VaultError::Invalid => "账号凭据参数无效",
+            VaultError::TooLarge => "账号凭据超过长度限制",
+            VaultError::Forbidden => "账号凭据校验失败",
+            VaultError::Missing => "账号凭据缺失，请重新登录",
+            VaultError::Busy | VaultError::Timeout | VaultError::Unavailable => {
+                serviceUnavailableMessage
+            }
+        };
+        Self {
+            status: err.status(),
+            code: err.code(),
+            message: message.to_owned(),
+            upstreamTerminal: false,
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn upstreamTerminal(&self) -> bool {
+        self.upstreamTerminal
+    }
+}
+
+impl fmt::Display for DesktopAccountError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({}): {}", self.code, self.status, self.message)
+    }
+}
+
+impl std::error::Error for DesktopAccountError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DesktopAudience {
+    #[serde(rename = "codaGateway")]
+    CodaGateway,
+    #[serde(rename = "codaWorkbench")]
+    CodaWorkbench,
+}
+
+impl DesktopAudience {
+    pub fn asStr(self) -> &'static str {
+        match self {
+            Self::CodaGateway => "codaGateway",
+            Self::CodaWorkbench => "codaWorkbench",
+        }
+    }
+
+    pub fn requiredScope(self) -> &'static str {
+        match self {
+            Self::CodaGateway => "coda.gateway",
+            Self::CodaWorkbench => "coda.workbench",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AudClaim {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl AudClaim {
+    pub(crate) fn matchesClient(&self, expected: &str) -> bool {
+        match self {
+            Self::One(s) => s == expected,
+            Self::Many(list) => list.iter().any(|s| s == expected),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdTokenClaims {
+    pub iss: String,
+    pub sub: String,
+    pub sid: String,
+    pub tenant: Tenant,
+    pub aud: AudClaim,
+    pub azp: String,
+    pub jti: String,
+    pub iat: u64,
+    pub nbf: u64,
+    pub exp: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_time: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_verified: Option<bool>,
+    pub preferred_username: String,
+    pub name: String,
+}
+
+impl IdTokenClaims {
+    pub(crate) fn audMatchesClient(&self, expected: &str) -> bool {
+        self.aud.matchesClient(expected)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GatewayAccessClaims {
+    pub iss: String,
+    pub sub: String,
+    pub sid: String,
+    pub tenant: Tenant,
+    pub aud: String,
+    pub azp: String,
+    pub jti: String,
+    pub iat: u64,
+    pub nbf: u64,
+    pub exp: u64,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub familyId: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkbenchAccessClaims {
+    pub iss: String,
+    pub sub: String,
+    pub sid: String,
+    pub tenant: Tenant,
+    pub aud: String,
+    pub azp: String,
+    pub jti: String,
+    pub iat: u64,
+    pub nbf: u64,
+    pub exp: u64,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub familyId: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VaultAccessEntry<C> {
+    pub(crate) tokenHandle: String,
+    pub(crate) claims: C,
+    pub(crate) expiresAt: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VaultAccessTokens {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codaGateway: Option<VaultAccessEntry<GatewayAccessClaims>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codaWorkbench: Option<VaultAccessEntry<WorkbenchAccessClaims>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StoredAccountMetadata {
+    pub(crate) issuer: String,
+    pub(crate) clientId: String,
+    pub(crate) userId: String,
+    pub(crate) tenant: Tenant,
+    pub(crate) sid: String,
+    pub(crate) idTokenHandle: String,
+    pub(crate) idClaims: IdTokenClaims,
+    pub(crate) nonce: String,
+    pub(crate) accessTokens: VaultAccessTokens,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) refreshTokenHandle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revocationTokenHandle: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PendingRevocationMeta {
+    pub(crate) issuer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) userId: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant: Option<Tenant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sid: Option<String>,
+    pub(crate) tokenHandle: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VaultStateFile {
+    pub(crate) version: u32,
+    pub(crate) profile: String,
+    pub(crate) issuer: String,
+    #[serde(default)]
+    pub(crate) authEpoch: u64,
+    #[serde(default)]
+    pub(crate) legacyResetPending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) migratedAt: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) legacyBackup: Option<LegacyBackupRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account: Option<StoredAccountMetadata>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pendingRevocations: Vec<PendingRevocationMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) uncertainExchanges: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopAccountUser {
+    pub id: String,
+    pub username: String,
+    pub displayName: String,
+    pub tenant: Tenant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopAccountSnapshot {
+    pub issuer: String,
+    pub userId: String,
+    pub tenant: Tenant,
+    pub sid: String,
+    pub epoch: u64,
+}
+
+pub fn sameAccountSnapshot(left: &DesktopAccountSnapshot, right: &DesktopAccountSnapshot) -> bool {
+    left == right
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingAuthView {
+    pub verificationUri: String,
+    pub expiresAt: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum PollOutcome {
+    Pending,
+    Authenticated {
+        user: DesktopAccountUser,
+        tenant: Tenant,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed: Option<bool>,
+    },
+    Denied {
+        message: String,
+    },
+    Expired,
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passwordLogin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emailVerification: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turnstileSiteKey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federatedLogin: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopSiteEntry {
+    pub id: Tenant,
+    pub label: String,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<SiteOptions>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopAccountStatus {
+    pub enabled: bool,
+    pub origin: String,
+    pub sites: Vec<DesktopSiteEntry>,
+    pub signedIn: bool,
+    pub tenant: Option<Tenant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<DesktopAccountUser>,
+    pub pending: Option<PendingAuthView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurrentAccountView {
+    pub signedIn: bool,
+    pub tenant: Option<Tenant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<DesktopAccountUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<DesktopAccountSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogoutResult {
+    pub upstreamSignedOut: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifiedSameAccount {
+    pub userId: String,
+    pub tenant: Tenant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteEntitlementPlan {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteEntitlementQuota {
+    pub unit: String,
+    pub remaining: String,
+    pub resetAt: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteEntitlement {
+    pub status: String,
+    pub plan: SiteEntitlementPlan,
+    pub modelIds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modelMetadata: Option<HashMap<String, serde_json::Value>>,
+    pub quota: Option<SiteEntitlementQuota>,
+    pub manageUrl: String,
+    pub rechargeUrl: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GatewayModelsResult {
+    pub snapshot: DesktopAccountSnapshot,
+    pub user: DesktopAccountUser,
+    pub modelIds: Vec<String>,
+    pub modelMetadata: HashMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteEntitlementResult {
+    pub snapshot: DesktopAccountSnapshot,
+    pub user: DesktopAccountUser,
+    pub entitlement: SiteEntitlement,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GatewayDownloadPolicy {
+    pub taskId: String,
+    pub mediaType: String,
+    pub origins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayDeviceItem {
+    pub deviceId: String,
+    pub name: String,
+    pub platform: String,
+    pub appVersion: String,
+    pub enabled: bool,
+    pub online: bool,
+    pub primary: bool,
+    pub primaryDirectory: String,
+    pub lanAddresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lanCertificate: Option<String>,
+    pub connectedAt: u64,
+    pub lastSeenAt: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayClientItem {
+    pub id: String,
+    pub clientId: String,
+    pub name: String,
+    pub platform: String,
+    pub appVersion: String,
+    pub connectedDeviceId: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connectedDeviceName: Option<String>,
+    pub transport: String,
+    pub online: bool,
+    pub lastSeenAt: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayDevicesResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<DesktopAccountSnapshot>,
+    pub signedIn: bool,
+    pub tenant: Option<Tenant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<DesktopAccountUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selfDevice: Option<RelayDeviceItem>,
+    pub devices: Vec<RelayDeviceItem>,
+    pub clients: Vec<RelayClientItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PublishRelayClientInput {
+    pub clientId: String,
+    pub name: String,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub appVersion: Option<String>,
+    #[serde(default)]
+    pub connectedDeviceId: Option<String>,
+    #[serde(default)]
+    pub connectedDeviceName: Option<String>,
+    #[serde(default)]
+    pub transport: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DesktopAccountConfig {
+    pub dataDir: PathBuf,
+    pub isolatedDataDir: bool,
+    pub ssoOrigin: String,
+    pub gatewayOrigin: Option<String>,
+    pub workbenchOrigin: Option<String>,
+}
+
+pub(crate) fn nowMillis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn isValidRefreshToken(token: &str) -> bool {
+    (43..=256).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+pub(crate) fn hasRequiredScope(scope: &str, required: &str) -> bool {
+    scope.split_whitespace().any(|s| s == required)
+}
+
+pub(crate) fn bindingForIdToken(issuer: &str) -> String {
+    format!("desktopAccount:{issuer}:idToken")
+}
+
+pub(crate) fn bindingForRefreshToken(issuer: &str) -> String {
+    format!("desktopAccount:{issuer}:refreshToken")
+}
+
+pub(crate) fn bindingForRevocationToken(issuer: &str) -> String {
+    format!("desktopAccount:{issuer}:revocationToken")
+}
+
+pub(crate) fn bindingForAccess(issuer: &str, audience: &str) -> String {
+    format!("desktopAccount:{issuer}:access:{audience}")
+}
+
+pub(crate) fn bindingForPendingRevocation(issuer: &str) -> String {
+    format!("desktopAccount:{issuer}:pendingRevocation")
+}
+
+pub(crate) fn validateStoredAccountMetaConsistency(
+    issuer: &str,
+    account: &StoredAccountMetadata,
+) -> Result<(), DesktopAccountError> {
+    if account.issuer != issuer || account.clientId != clientId {
+        return Err(DesktopAccountError::unavailable(
+            "ACCOUNT_ISSUER_MISMATCH",
+            serviceUnavailableMessage,
+        ));
+    }
+    let id = &account.idClaims;
+    if id.iss != issuer
+        || id.azp != clientId
+        || id.sub != account.userId
+        || id.sid != account.sid
+        || id.tenant != account.tenant
+        || id.nonce.as_deref() != Some(account.nonce.as_str())
+        || !id.audMatchesClient(clientId)
+    {
+        return Err(DesktopAccountError::unavailable(
+            "ACCOUNT_CLAIMS_MISMATCH",
+            serviceUnavailableMessage,
+        ));
+    }
+    if let Some(gw) = &account.accessTokens.codaGateway
+        && (gw.claims.iss != issuer
+            || gw.claims.aud != "codaGateway"
+            || gw.claims.azp != clientId
+            || gw.claims.sub != account.userId
+            || gw.claims.sid != account.sid
+            || gw.claims.tenant != account.tenant
+            || !hasRequiredScope(&gw.claims.scope, "coda.gateway"))
+    {
+        return Err(DesktopAccountError::unavailable(
+            "GATEWAY_CLAIMS_MISMATCH",
+            serviceUnavailableMessage,
+        ));
+    }
+    if let Some(wb) = &account.accessTokens.codaWorkbench
+        && (wb.claims.iss != issuer
+            || wb.claims.aud != "codaWorkbench"
+            || wb.claims.azp != clientId
+            || wb.claims.sub != account.userId
+            || wb.claims.sid != account.sid
+            || wb.claims.tenant != account.tenant
+            || !hasRequiredScope(&wb.claims.scope, "coda.workbench"))
+    {
+        return Err(DesktopAccountError::unavailable(
+            "WORKBENCH_CLAIMS_MISMATCH",
+            serviceUnavailableMessage,
+        ));
+    }
+    Ok(())
+}
+
+fn userFromAccount(account: &StoredAccountMetadata) -> DesktopAccountUser {
+    DesktopAccountUser {
+        id: account.userId.clone(),
+        username: account.idClaims.preferred_username.clone(),
+        displayName: account.idClaims.name.clone(),
+        tenant: account.tenant,
+        email: account.idClaims.email.clone().filter(|e| !e.is_empty()),
+    }
+}
+
+fn snapshotFromAccount(
+    issuer: &str,
+    account: &StoredAccountMetadata,
+    epoch: u64,
+) -> DesktopAccountSnapshot {
+    DesktopAccountSnapshot {
+        issuer: issuer.to_owned(),
+        userId: account.userId.clone(),
+        tenant: account.tenant,
+        sid: account.sid.clone(),
+        epoch,
+    }
+}
+
+fn defaultSsoSites() -> Vec<DesktopSiteEntry> {
+    vec![
+        DesktopSiteEntry {
+            id: Tenant::Coda,
+            label: "Coda Bot 账号".to_owned(),
+            available: true,
+            options: None,
+        },
+        DesktopSiteEntry {
+            id: Tenant::SiteA,
+            label: "AITREEZ".to_owned(),
+            available: true,
+            options: None,
+        },
+        DesktopSiteEntry {
+            id: Tenant::SiteB,
+            label: "🍑Code".to_owned(),
+            available: true,
+            options: None,
+        },
+    ]
+}
+
+struct PendingLoginSession {
+    id: u64,
+    issuer: String,
+    epoch: u64,
+    verificationUri: String,
+    expiresAt: u64,
+    consumed: bool,
+    exchangeUncertain: bool,
+    outcome: Option<PollOutcome>,
+    callbackShutdown: Arc<tokio::sync::Notify>,
+}
+
+struct RefreshCooldown {
+    until: u64,
+    startedAt: u64,
+    status: u16,
+    message: String,
+}
+
+struct CachedSsoSites {
+    sites: Vec<DesktopSiteEntry>,
+    expiresAt: u64,
+}
+
+struct CachedGatewayModels {
+    key: String,
+    expiresAt: u64,
+    snapshot: DesktopAccountSnapshot,
+    user: DesktopAccountUser,
+    modelIds: Vec<String>,
+    modelMetadata: HashMap<String, serde_json::Value>,
+}
+
+struct CachedRelayOrigin {
+    issuer: String,
+    origin: String,
+    checkedAt: u64,
+}
+
+struct CachedSameAccount {
+    key: String,
+    epoch: u64,
+    expiresAt: u64,
+}
+
+struct ClientPublishThrottle {
+    key: String,
+    lastPublishedAt: u64,
+}
+
+struct InnerState {
+    loaded: Option<VaultStateFile>,
+    refreshBlockedIssuers: HashSet<String>,
+    uncertainExchangeIssuers: HashSet<String>,
+    refreshCooldowns: HashMap<String, RefreshCooldown>,
+    activePending: Option<PendingLoginSession>,
+    nextPendingId: u64,
+    gatewayModelsCache: Option<CachedGatewayModels>,
+    relayOriginCache: Option<CachedRelayOrigin>,
+    sameAccountCache: Option<CachedSameAccount>,
+    clientPublishThrottle: Option<ClientPublishThrottle>,
+}
+
+struct SsoSitesState {
+    cache: Option<CachedSsoSites>,
+    cooldownUntil: u64,
+}
+
+pub struct DesktopAccountAuthority {
+    accountDir: PathBuf,
+    profile: String,
+    ssoOrigin: String,
+    gatewayOrigin: String,
+    workbenchOrigin: String,
+    issuer: String,
+    issuerHash: String,
+    vault: Vault,
+    jwks: Arc<JwksCache>,
+    stateLock: Mutex<InnerState>,
+    sitesLock: Mutex<SsoSitesState>,
+    authEpoch: AtomicU64,
+    signingOutCount: AtomicUsize,
+    inflightExchanges: AtomicUsize,
+}
+
+impl DesktopAccountAuthority {
+    pub fn new(config: DesktopAccountConfig) -> Result<Arc<Self>, DesktopAccountError> {
+        let ssoOrigin = validateRootOrigin(&config.ssoOrigin)?;
+        let gatewayOrigin = match config.gatewayOrigin.as_deref().map(str::trim) {
+            Some(v) if !v.is_empty() => validateRootOrigin(v)?,
+            _ => ssoOrigin.clone(),
+        };
+        let workbenchOrigin = match config.workbenchOrigin.as_deref().map(str::trim) {
+            Some(v) if !v.is_empty() => validateRootOrigin(v)?,
+            _ => ssoOrigin.clone(),
+        };
+        let issuer = format!("{ssoOrigin}/oidc");
+        let issuerHash = sha256Hex(issuer.as_bytes());
+        let profile = deriveVaultProfile(&config.dataDir, config.isolatedDataDir)?;
+        let vault =
+            Vault::desktopAccount(&profile, &issuerHash).map_err(DesktopAccountError::fromVault)?;
+        let accountDir = accountDirPath(&config.dataDir);
+
+        Ok(Arc::new(Self {
+            accountDir,
+            profile,
+            ssoOrigin,
+            gatewayOrigin,
+            workbenchOrigin,
+            issuer,
+            issuerHash,
+            vault,
+            jwks: Arc::new(JwksCache::new()),
+            stateLock: Mutex::new(InnerState {
+                loaded: None,
+                refreshBlockedIssuers: HashSet::new(),
+                uncertainExchangeIssuers: HashSet::new(),
+                refreshCooldowns: HashMap::new(),
+                activePending: None,
+                nextPendingId: 1,
+                gatewayModelsCache: None,
+                relayOriginCache: None,
+                sameAccountCache: None,
+                clientPublishThrottle: None,
+            }),
+            sitesLock: Mutex::new(SsoSitesState {
+                cache: None,
+                cooldownUntil: 0,
+            }),
+            authEpoch: AtomicU64::new(0),
+            signingOutCount: AtomicUsize::new(0),
+            inflightExchanges: AtomicUsize::new(0),
+        }))
+    }
+
+    pub fn ssoOrigin(&self) -> &str {
+        &self.ssoOrigin
+    }
+
+    pub fn gatewayOrigin(&self) -> &str {
+        &self.gatewayOrigin
+    }
+
+    pub fn workbenchOrigin(&self) -> &str {
+        &self.workbenchOrigin
+    }
+
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+
+    /// Run initial migration eagerly if legacy files exist and retry any pending R2 legacy reset.
+    pub async fn ensureReady(&self) -> Result<(), DesktopAccountError> {
+        let mut guard = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut guard).await
+    }
+
+    async fn ensureLoadedLocked(&self, inner: &mut InnerState) -> Result<(), DesktopAccountError> {
+        if let Some(state) = inner.loaded.as_mut() {
+            if state.legacyResetPending {
+                self.tryCompleteLegacyReset(state);
+            }
+            return Ok(());
+        }
+
+        let vaultPath = vaultStatePath(&self.accountDir, &self.issuerHash);
+        if let Some(bytes) = readRegularBytes(&vaultPath)? {
+            let mut parsed: VaultStateFile = serde_json::from_slice(&bytes).map_err(|_| {
+                DesktopAccountError::unavailable("VAULT_STATE_CORRUPT", serviceUnavailableMessage)
+            })?;
+            if parsed.version != vaultStateVersion || parsed.issuer != self.issuer {
+                return Err(DesktopAccountError::unavailable(
+                    "VAULT_STATE_INCOMPATIBLE",
+                    serviceUnavailableMessage,
+                ));
+            }
+            if let Some(acc) = &parsed.account {
+                validateStoredAccountMetaConsistency(&self.issuer, acc)?;
+            }
+            self.authEpoch.store(parsed.authEpoch, Ordering::SeqCst);
+            if parsed.legacyResetPending {
+                self.tryCompleteLegacyReset(&mut parsed);
+            }
+            inner.loaded = Some(parsed);
+            return Ok(());
+        }
+
+        // No vaultState<hash>.json yet: check for legacy account/{key, state<hash>.json}.
+        let legacyStateExists = legacyStatePath(&self.accountDir, &self.issuerHash).exists();
+        let legacyKeyExists = legacyKeyPath(&self.accountDir).exists();
+        if legacyStateExists {
+            if !legacyKeyExists {
+                return Err(DesktopAccountError::unavailable(
+                    "LEGACY_KEY_MISSING",
+                    serviceUnavailableMessage,
+                ));
+            }
+            let migrated = migrateFromLegacy(
+                &self.accountDir,
+                &self.profile,
+                &self.issuer,
+                &self.issuerHash,
+            )
+            .await?;
+            self.authEpoch.store(migrated.authEpoch, Ordering::SeqCst);
+            inner.loaded = Some(migrated);
+            return Ok(());
+        }
+
+        let empty = VaultStateFile {
+            version: vaultStateVersion,
+            profile: self.profile.clone(),
+            issuer: self.issuer.clone(),
+            authEpoch: self.authEpoch.load(Ordering::SeqCst),
+            legacyResetPending: false,
+            migratedAt: None,
+            legacyBackup: None,
+            account: None,
+            pendingRevocations: Vec::new(),
+            uncertainExchanges: Vec::new(),
+        };
+        inner.loaded = Some(empty);
+        Ok(())
+    }
+
+    fn writeVaultState(&self, state: &VaultStateFile) -> Result<(), DesktopAccountError> {
+        let vaultPath = vaultStatePath(&self.accountDir, &self.issuerHash);
+        let bytes = serde_json::to_vec_pretty(state).map_err(|_| {
+            DesktopAccountError::unavailable("SERIALIZE_ERROR", serviceUnavailableMessage)
+        })?;
+        writePrivateAtomic(&vaultPath, &bytes)
+    }
+
+    /// Best-effort completion of a pending R2 legacy active state reset.
+    /// Never rolls back already-committed keychain tokens or fails the caller on reset error.
+    fn tryCompleteLegacyReset(&self, state: &mut VaultStateFile) {
+        if !state.legacyResetPending {
+            return;
+        }
+        match resetLegacyActiveState(&self.accountDir, &self.issuer, &self.issuerHash) {
+            Ok(()) => {
+                state.legacyResetPending = false;
+                if let Err(err) = self.writeVaultState(state) {
+                    eprintln!(
+                        "[desktopAccount] failed to clear legacyResetPending flag: {}",
+                        err.code()
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[desktopAccount] deferred R2 legacy active state reset failed (will retry): {}",
+                    err.code()
+                );
+            }
+        }
+    }
+
+    /// Persist `VaultStateFile` and, if `triggerLegacyReset` is true and legacy active state
+    /// is still non-empty (or a prior reset is pending), execute the R2 two-phase reset:
+    /// 1. Atomically write `vaultState<hash>.json` with `legacyResetPending: true`.
+    /// 2. Overwrite legacy `state<hash>.json` with encrypted `{"version":1}`.
+    /// 3. On success, clear `legacyResetPending: false` and re-write `vaultState<hash>.json`.
+    /// 4. On failure, NEVER roll back new keychain tokens; keep `legacyResetPending: true` for retry.
+    fn saveState(
+        &self,
+        state: &mut VaultStateFile,
+        triggerLegacyReset: bool,
+    ) -> Result<(), DesktopAccountError> {
+        state.authEpoch = self.authEpoch.load(Ordering::SeqCst);
+        let shouldReset = state.legacyResetPending
+            || (triggerLegacyReset
+                && legacyActiveStateNeedsReset(&self.accountDir, &self.issuer, &self.issuerHash));
+        if shouldReset {
+            state.legacyResetPending = true;
+        }
+        self.writeVaultState(state)?;
+        if shouldReset {
+            self.tryCompleteLegacyReset(state);
+        }
+        Ok(())
+    }
+
+    async fn bindToken(
+        &self,
+        binding: &str,
+        secret: String,
+    ) -> Result<String, DesktopAccountError> {
+        let handle = self
+            .vault
+            .bindRecordChunkedAsync(binding, Zeroizing::new(secret))
+            .await
+            .map_err(DesktopAccountError::fromVault)?;
+        self.vault
+            .authorizeRecordChunkedAsync(&handle, binding)
+            .await
+            .map_err(DesktopAccountError::fromVault)?;
+        Ok(handle.toWire())
+    }
+
+    async fn loadToken(
+        &self,
+        wireHandle: &str,
+        binding: &str,
+    ) -> Result<Zeroizing<String>, DesktopAccountError> {
+        let handle =
+            CredentialHandle::fromWire(wireHandle).map_err(DesktopAccountError::fromVault)?;
+        let bytes = self
+            .vault
+            .loadChunkedAsync(&handle, binding)
+            .await
+            .map_err(DesktopAccountError::fromVault)?;
+        let text = String::from_utf8(bytes.to_vec()).map_err(|_| {
+            DesktopAccountError::unavailable("VAULT_CORRUPT_UTF8", serviceUnavailableMessage)
+        })?;
+        Ok(Zeroizing::new(text))
+    }
+
+    async fn removeHandleQuietly(&self, wireHandle: &str) {
+        if let Ok(handle) = CredentialHandle::fromWire(wireHandle) {
+            let _ = self.vault.removeChunkedAsync(&handle).await;
+        }
+    }
+
+    async fn removeAccountHandles(
+        &self,
+        account: &StoredAccountMetadata,
+        keepRefreshHandles: bool,
+    ) {
+        self.removeHandleQuietly(&account.idTokenHandle).await;
+        if let Some(gw) = &account.accessTokens.codaGateway {
+            self.removeHandleQuietly(&gw.tokenHandle).await;
+        }
+        if let Some(wb) = &account.accessTokens.codaWorkbench {
+            self.removeHandleQuietly(&wb.tokenHandle).await;
+        }
+        if !keepRefreshHandles {
+            if let Some(rt) = &account.refreshTokenHandle {
+                self.removeHandleQuietly(rt).await;
+            }
+            if let Some(rev) = &account.revocationTokenHandle {
+                self.removeHandleQuietly(rev).await;
+            }
+        }
+    }
+
+    async fn stagePendingRevocationFromAccount(
+        &self,
+        state: &mut VaultStateFile,
+        account: Option<&StoredAccountMetadata>,
+        extraToken: Option<&str>,
+    ) {
+        let mut tokensToStage: Vec<Zeroizing<String>> = Vec::new();
+        if let Some(t) = extraToken
+            && isValidRefreshToken(t)
+        {
+            tokensToStage.push(Zeroizing::new(t.to_owned()));
+        }
+        if let Some(acc) = account {
+            if let Some(h) = &acc.refreshTokenHandle
+                && let Ok(t) = self
+                    .loadToken(h, &bindingForRefreshToken(&self.issuer))
+                    .await
+                && isValidRefreshToken(&t)
+            {
+                tokensToStage.push(t);
+            }
+            if let Some(h) = &acc.revocationTokenHandle
+                && let Ok(t) = self
+                    .loadToken(h, &bindingForRevocationToken(&self.issuer))
+                    .await
+                && isValidRefreshToken(&t)
+                && !tokensToStage
+                    .iter()
+                    .any(|existing| existing.as_str() == t.as_str())
+            {
+                tokensToStage.push(t);
+            }
+        }
+        for token in tokensToStage {
+            if let Ok(handle) = self
+                .bindToken(
+                    &bindingForPendingRevocation(&self.issuer),
+                    token.to_string(),
+                )
+                .await
+            {
+                state.pendingRevocations.push(PendingRevocationMeta {
+                    issuer: self.issuer.clone(),
+                    userId: account.map(|a| a.userId.clone()),
+                    tenant: account.map(|a| a.tenant),
+                    sid: account.map(|a| a.sid.clone()),
+                    tokenHandle: handle,
+                });
+            }
+        }
+    }
+
+    async fn flushPendingRevocations(&self, state: &mut VaultStateFile) -> bool {
+        if state.pendingRevocations.is_empty() {
+            return true;
+        }
+        let mut remaining = Vec::new();
+        let mut changed = false;
+        let binding = bindingForPendingRevocation(&self.issuer);
+        for item in state.pendingRevocations.drain(..) {
+            let tokenRes = self.loadToken(&item.tokenHandle, &binding).await;
+            match tokenRes {
+                Ok(token) => {
+                    if revokeTokenQuietly(&self.ssoOrigin, &token).await {
+                        self.removeHandleQuietly(&item.tokenHandle).await;
+                        changed = true;
+                    } else {
+                        remaining.push(item);
+                    }
+                }
+                Err(_) => {
+                    // Handle missing or unreadable; drop from queue.
+                    self.removeHandleQuietly(&item.tokenHandle).await;
+                    changed = true;
+                }
+            }
+        }
+        state.pendingRevocations = remaining;
+        if changed {
+            let _ = self.saveState(state, false);
+        }
+        state.pendingRevocations.is_empty()
+    }
+
+    async fn clearActiveAccountLocked(
+        &self,
+        inner: &mut InnerState,
+        extraToken: Option<&str>,
+    ) -> Result<(), DesktopAccountError> {
+        inner.gatewayModelsCache = None;
+        inner.sameAccountCache = None;
+        inner.refreshCooldowns.clear();
+        let removedAccount = {
+            let state = inner.loaded.as_mut().expect("loaded");
+            state.account.take()
+        };
+        if let Some(acc) = &removedAccount {
+            let state = inner.loaded.as_mut().expect("loaded");
+            self.stagePendingRevocationFromAccount(state, Some(acc), extraToken)
+                .await;
+            self.removeAccountHandles(acc, false).await;
+        } else if let Some(extra) = extraToken {
+            let state = inner.loaded.as_mut().expect("loaded");
+            self.stagePendingRevocationFromAccount(state, None, Some(extra))
+                .await;
+        }
+        let state = inner.loaded.as_mut().expect("loaded");
+        self.saveState(state, true)?;
+        let _ = self.flushPendingRevocations(state).await;
+        Ok(())
+    }
+
+    async fn waitInflightExchanges(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.inflightExchanges.load(Ordering::SeqCst) > 0
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    fn pendingViewFromInner(inner: &InnerState, issuer: &str) -> Option<PendingAuthView> {
+        let pending = inner.activePending.as_ref()?;
+        if pending.issuer != issuer || pending.consumed || pending.expiresAt <= nowMillis() {
+            return None;
+        }
+        Some(PendingAuthView {
+            verificationUri: pending.verificationUri.clone(),
+            expiresAt: pending.expiresAt,
+        })
+    }
+
+    /// Fetch public SSO sites list with 60s cache and 15s failure cooldown, falling back to the 3 fixed tenants.
+    pub async fn resolveSsoSites(&self) -> Vec<DesktopSiteEntry> {
+        let now = nowMillis();
+        {
+            let guard = self.sitesLock.lock().await;
+            if let Some(cached) = &guard.cache
+                && cached.expiresAt > now
+            {
+                return cached.sites.clone();
+            }
+            if guard.cooldownUntil > now {
+                return guard
+                    .cache
+                    .as_ref()
+                    .map(|c| c.sites.clone())
+                    .unwrap_or_else(defaultSsoSites);
+            }
+        }
+
+        let fetched = self.fetchSsoSitesOnce().await;
+        let mut guard = self.sitesLock.lock().await;
+        match fetched {
+            Ok(sites) => {
+                guard.cooldownUntil = 0;
+                guard.cache = Some(CachedSsoSites {
+                    sites: sites.clone(),
+                    expiresAt: nowMillis() + ssoSitesTtlMs,
+                });
+                sites
+            }
+            Err(_) => {
+                guard.cooldownUntil = nowMillis() + ssoSitesFailureCooldownMs;
+                guard
+                    .cache
+                    .as_ref()
+                    .map(|c| c.sites.clone())
+                    .unwrap_or_else(defaultSsoSites)
+            }
+        }
+    }
+
+    async fn fetchSsoSitesOnce(&self) -> Result<Vec<DesktopSiteEntry>, DesktopAccountError> {
+        #[derive(Deserialize)]
+        struct SitesEnvelope {
+            code: u16,
+            data: Vec<DesktopSiteEntry>,
+        }
+        let url = Url::parse(&format!("{}/api/sso/sites/list", self.ssoOrigin)).map_err(|_| {
+            DesktopAccountError::unavailable("INVALID_SITES_URL", serviceUnavailableMessage)
+        })?;
+        let dest = connectOrigin(&url).await?;
+        let response = timeout(
+            Duration::from_secs(10),
+            dest.client
+                .get(url)
+                .header(ACCEPT, "application/json")
+                .header(ORIGIN, &self.ssoOrigin)
+                .send(),
+        )
+        .await
+        .map_err(|_| DesktopAccountError::unavailable("SITES_TIMEOUT", serviceUnavailableMessage))?
+        .map_err(|_| DesktopAccountError::unavailable("SITES_FAILED", serviceUnavailableMessage))?;
+
+        if !response.status().is_success() {
+            return Err(DesktopAccountError::unavailable(
+                "SITES_UPSTREAM_ERROR",
+                serviceUnavailableMessage,
+            ));
+        }
+        let bytes = readResponseBytesLimited(response, defaultBodyLimit).await?;
+        let parsed: SitesEnvelope = serde_json::from_slice(&bytes).map_err(|_| {
+            DesktopAccountError::unavailable("SITES_INVALID", serviceUnavailableMessage)
+        })?;
+        if parsed.code != 200 || parsed.data.len() != 3 {
+            return Err(DesktopAccountError::unavailable(
+                "SITES_INVALID",
+                serviceUnavailableMessage,
+            ));
+        }
+        let ids: HashSet<Tenant> = parsed.data.iter().map(|s| s.id).collect();
+        if ids.len() != 3 {
+            return Err(DesktopAccountError::unavailable(
+                "SITES_INVALID",
+                serviceUnavailableMessage,
+            ));
+        }
+        Ok(parsed.data)
+    }
+
+    pub async fn status(&self) -> Result<DesktopAccountStatus, DesktopAccountError> {
+        self.waitInflightExchanges().await;
+        let sites = self.resolveSsoSites().await;
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+        let signingOut = self.signingOutCount.load(Ordering::SeqCst) > 0;
+        let blocked = inner.refreshBlockedIssuers.contains(&self.issuer);
+        let account = if signingOut || blocked {
+            None
+        } else {
+            inner.loaded.as_ref().and_then(|s| s.account.as_ref())
+        };
+        let user = account.map(userFromAccount);
+        let tenant = account.map(|a| a.tenant);
+        let signedIn = account.is_some();
+        let pending = if signedIn || signingOut {
+            None
+        } else {
+            Self::pendingViewFromInner(&inner, &self.issuer)
+        };
+        Ok(DesktopAccountStatus {
+            enabled: true,
+            origin: self.ssoOrigin.clone(),
+            sites,
+            signedIn,
+            tenant,
+            user,
+            pending,
+        })
+    }
+
+    pub async fn me(&self) -> Result<DesktopAccountUser, DesktopAccountError> {
+        self.waitInflightExchanges().await;
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+        if self.signingOutCount.load(Ordering::SeqCst) > 0
+            || inner.refreshBlockedIssuers.contains(&self.issuer)
+        {
+            return Err(DesktopAccountError::unauthorized("尚未登录账号"));
+        }
+        let account = inner
+            .loaded
+            .as_ref()
+            .and_then(|s| s.account.as_ref())
+            .ok_or_else(|| DesktopAccountError::unauthorized("尚未登录账号"))?;
+        Ok(userFromAccount(account))
+    }
+
+    pub async fn currentAccount(&self) -> Result<CurrentAccountView, DesktopAccountError> {
+        self.waitInflightExchanges().await;
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+        if self.signingOutCount.load(Ordering::SeqCst) > 0
+            || inner.refreshBlockedIssuers.contains(&self.issuer)
+        {
+            return Ok(CurrentAccountView {
+                signedIn: false,
+                tenant: None,
+                user: None,
+                snapshot: None,
+            });
+        }
+        let epoch = self.authEpoch.load(Ordering::SeqCst);
+        let Some(account) = inner.loaded.as_ref().and_then(|s| s.account.as_ref()) else {
+            return Ok(CurrentAccountView {
+                signedIn: false,
+                tenant: None,
+                user: None,
+                snapshot: None,
+            });
+        };
+        Ok(CurrentAccountView {
+            signedIn: true,
+            tenant: Some(account.tenant),
+            user: Some(userFromAccount(account)),
+            snapshot: Some(snapshotFromAccount(&self.issuer, account, epoch)),
+        })
+    }
+
+    pub async fn assertAccountSnapshot(
+        &self,
+        expected: &DesktopAccountSnapshot,
+    ) -> Result<(), DesktopAccountError> {
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+        if self.signingOutCount.load(Ordering::SeqCst) > 0
+            || inner.refreshBlockedIssuers.contains(&self.issuer)
+        {
+            return Err(DesktopAccountError::conflict("登录账号已变化，请重新操作"));
+        }
+        let epoch = self.authEpoch.load(Ordering::SeqCst);
+        let Some(account) = inner.loaded.as_ref().and_then(|s| s.account.as_ref()) else {
+            return Err(DesktopAccountError::conflict("登录账号已变化，请重新操作"));
+        };
+        let actual = snapshotFromAccount(&self.issuer, account, epoch);
+        if !sameAccountSnapshot(expected, &actual) {
+            return Err(DesktopAccountError::conflict("登录账号已变化，请重新操作"));
+        }
+        Ok(())
+    }
+
+    pub async fn start(
+        self: &Arc<Self>,
+        tenantHint: Option<Tenant>,
+    ) -> Result<PendingAuthView, DesktopAccountError> {
+        if self.signingOutCount.load(Ordering::SeqCst) > 0 {
+            return Err(DesktopAccountError::conflict("正在退出登录，请稍后再试"));
+        }
+        self.waitInflightExchanges().await;
+
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+        if self.signingOutCount.load(Ordering::SeqCst) > 0
+            || self.inflightExchanges.load(Ordering::SeqCst) > 0
+        {
+            return Err(DesktopAccountError::unauthorized("登录状态已变更，请重试"));
+        }
+        if inner
+            .loaded
+            .as_ref()
+            .and_then(|s| s.account.as_ref())
+            .is_some()
+        {
+            return Err(DesktopAccountError::conflict("请先退出当前账号"));
+        }
+        inner.refreshBlockedIssuers.remove(&self.issuer);
+        inner.refreshCooldowns.clear();
+
+        if let Some(view) = Self::pendingViewFromInner(&inner, &self.issuer) {
+            return Ok(view);
+        }
+        if let Some(old) = inner.activePending.take() {
+            old.callbackShutdown.notify_waiters();
+        }
+
+        let stateParam = jwt::randomToken().map_err(|_| {
+            DesktopAccountError::unavailable("RNG_FAILED", serviceUnavailableMessage)
+        })?;
+        let nonce = jwt::randomToken().map_err(|_| {
+            DesktopAccountError::unavailable("RNG_FAILED", serviceUnavailableMessage)
+        })?;
+        let verifier = jwt::randomToken().map_err(|_| {
+            DesktopAccountError::unavailable("RNG_FAILED", serviceUnavailableMessage)
+        })?;
+        let challenge = jwt::pkceChallenge(&verifier);
+
+        let callback: LoopbackCallbackHandle =
+            startLoopbackCallback(stateParam.to_string(), Duration::from_millis(pendingTtlMs))
+                .await?;
+        let verificationUri = buildAuthorizeUrl(
+            &self.ssoOrigin,
+            &callback.redirectUri,
+            &stateParam,
+            &nonce,
+            &challenge,
+            tenantHint,
+        )?;
+        let expiresAt = nowMillis() + pendingTtlMs;
+        let epoch = self.authEpoch.load(Ordering::SeqCst);
+        let pendingId = inner.nextPendingId;
+        inner.nextPendingId += 1;
+
+        let callbackShutdown = Arc::new(tokio::sync::Notify::new());
+        let session = PendingLoginSession {
+            id: pendingId,
+            issuer: self.issuer.clone(),
+            epoch,
+            verificationUri: verificationUri.clone(),
+            expiresAt,
+            consumed: false,
+            exchangeUncertain: false,
+            outcome: None,
+            callbackShutdown: callbackShutdown.clone(),
+        };
+        inner.activePending = Some(session);
+
+        let authority = Arc::clone(self);
+        let redirectUri = callback.redirectUri.clone();
+        let verifierStr = verifier.to_string();
+        let nonceStr = nonce.to_string();
+        tokio::spawn(async move {
+            let rx = callback.receiver;
+            let cbClose = callback.shutdown;
+            let result = tokio::select! {
+                _ = callbackShutdown.notified() => {
+                    cbClose.notify_waiters();
+                    return;
+                }
+                res = timeout(Duration::from_millis(pendingTtlMs), rx) => match res {
+                    Ok(Ok(cb)) => cb,
+                    _ => {
+                        cbClose.notify_waiters();
+                        let mut guard = authority.stateLock.lock().await;
+                        if let Some(p) = guard.activePending.as_mut()
+                            && p.id == pendingId
+                            && !p.consumed
+                        {
+                            p.consumed = true;
+                            p.outcome = Some(PollOutcome::Expired);
+                        }
+                        return;
+                    }
+                }
+            };
+            cbClose.notify_waiters();
+
+            match result {
+                CallbackResult::Error(code) => {
+                    let mut guard = authority.stateLock.lock().await;
+                    if let Some(p) = guard.activePending.as_mut()
+                        && p.id == pendingId
+                    {
+                        p.consumed = true;
+                        p.outcome = Some(if code == "access_denied" {
+                            PollOutcome::Denied {
+                                message: "已取消授权登录".to_owned(),
+                            }
+                        } else {
+                            PollOutcome::Failed {
+                                message: "登录未完成，请重新发起登录".to_owned(),
+                            }
+                        });
+                    }
+                }
+                CallbackResult::Code(code) => {
+                    {
+                        let mut guard = authority.stateLock.lock().await;
+                        if let Some(p) = guard.activePending.as_mut()
+                            && p.id == pendingId
+                        {
+                            p.consumed = true;
+                        } else {
+                            return;
+                        }
+                    }
+                    authority.inflightExchanges.fetch_add(1, Ordering::SeqCst);
+                    authority
+                        .completeCodeExchange(
+                            pendingId,
+                            epoch,
+                            &code,
+                            &verifierStr,
+                            &redirectUri,
+                            &nonceStr,
+                        )
+                        .await;
+                    authority.inflightExchanges.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        });
+
+        Ok(PendingAuthView {
+            verificationUri,
+            expiresAt,
+        })
+    }
+
+    async fn completeCodeExchange(
+        &self,
+        pendingId: u64,
+        epoch: u64,
+        code: &str,
+        verifier: &str,
+        redirectUri: &str,
+        nonce: &str,
+    ) {
+        let exchangeId = match jwt::randomToken() {
+            Ok(id) => id.to_string(),
+            Err(_) => {
+                self.setPendingOutcome(
+                    pendingId,
+                    epoch,
+                    PollOutcome::Failed {
+                        message: serviceUnavailableMessage.to_owned(),
+                    },
+                )
+                .await;
+                return;
+            }
+        };
+
+        // Mark uncertain exchange before calling /oidc/token.
+        {
+            let mut inner = self.stateLock.lock().await;
+            if self.ensureLoadedLocked(&mut inner).await.is_ok()
+                && let Some(state) = inner.loaded.as_mut()
+            {
+                if !state.uncertainExchanges.contains(&exchangeId) {
+                    state.uncertainExchanges.push(exchangeId.clone());
+                }
+                let _ = self.saveState(state, false);
+            }
+        }
+
+        let now = nowMillis();
+        let tokenRes =
+            match exchangeAuthorizationCode(&self.ssoOrigin, code, verifier, redirectUri).await {
+                Ok(res) => res,
+                Err(err) => {
+                    let definitive = matches!(err.httpStatus, Some(400 | 401 | 403));
+                    let mut inner = self.stateLock.lock().await;
+                    if definitive {
+                        if let Some(state) = inner.loaded.as_mut() {
+                            state.uncertainExchanges.retain(|id| id != &exchangeId);
+                            let _ = self.saveState(state, false);
+                        }
+                    } else {
+                        inner.uncertainExchangeIssuers.insert(self.issuer.clone());
+                        if let Some(p) = inner.activePending.as_mut()
+                            && p.id == pendingId
+                        {
+                            p.exchangeUncertain = true;
+                        }
+                    }
+                    if let Some(p) = inner.activePending.as_mut()
+                        && p.id == pendingId
+                        && p.epoch == self.authEpoch.load(Ordering::SeqCst)
+                    {
+                        p.outcome = Some(PollOutcome::Failed {
+                            message: if definitive {
+                                "登录验证失败，请重新发起登录".to_owned()
+                            } else {
+                                serviceUnavailableMessage.to_owned()
+                            },
+                        });
+                    }
+                    return;
+                }
+            };
+
+        let Some(refreshToken) = tokenRes.refresh_token.clone() else {
+            let mut inner = self.stateLock.lock().await;
+            inner.uncertainExchangeIssuers.insert(self.issuer.clone());
+            if let Some(p) = inner.activePending.as_mut()
+                && p.id == pendingId
+            {
+                p.exchangeUncertain = true;
+                p.outcome = Some(PollOutcome::Failed {
+                    message: "认证服务未返回有效刷新令牌".to_owned(),
+                });
+            }
+            return;
+        };
+
+        // Stage refreshToken in pendingRevocations immediately & clear uncertainExchange.
+        {
+            let mut inner = self.stateLock.lock().await;
+            if let Some(state) = inner.loaded.as_mut() {
+                self.stagePendingRevocationFromAccount(state, None, Some(&refreshToken))
+                    .await;
+                state.uncertainExchanges.retain(|id| id != &exchangeId);
+                let _ = self.saveState(state, false);
+            }
+        }
+
+        // Verify id_token & gateway access_token with JWKS.
+        let Some(idToken) = tokenRes.id_token.clone() else {
+            self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, "认证服务未返回身份令牌")
+                .await;
+            return;
+        };
+        let idClaims = match verifyIdToken(
+            &self.jwks,
+            &self.ssoOrigin,
+            &self.issuer,
+            &idToken,
+            Some(nonce),
+            false,
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(err) => {
+                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
+                    .await;
+                return;
+            }
+        };
+        let gatewayClaims = match verifyGatewayAccessToken(
+            &self.jwks,
+            &self.ssoOrigin,
+            &self.issuer,
+            &tokenRes.access_token,
+            Some(ExpectedIdentity {
+                sub: &idClaims.sub,
+                sid: &idClaims.sid,
+                tenant: idClaims.tenant,
+            }),
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(err) => {
+                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
+                    .await;
+                return;
+            }
+        };
+        let gatewayExpiresAt =
+            (gatewayClaims.exp * 1000).min(now.saturating_add(tokenRes.expires_in * 1000));
+
+        // Bind all new tokens into OS keychain before acquiring stateLock to commit.
+        let idTokenHandle = match self
+            .bindToken(&bindingForIdToken(&self.issuer), idToken)
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
+                    .await;
+                return;
+            }
+        };
+        let gatewayTokenHandle = match self
+            .bindToken(
+                &bindingForAccess(&self.issuer, "codaGateway"),
+                tokenRes.access_token,
+            )
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                self.removeHandleQuietly(&idTokenHandle).await;
+                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
+                    .await;
+                return;
+            }
+        };
+        let refreshTokenHandle = match self
+            .bindToken(&bindingForRefreshToken(&self.issuer), refreshToken.clone())
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                self.removeHandleQuietly(&idTokenHandle).await;
+                self.removeHandleQuietly(&gatewayTokenHandle).await;
+                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
+                    .await;
+                return;
+            }
+        };
+        let revocationTokenHandle = match self
+            .bindToken(
+                &bindingForRevocationToken(&self.issuer),
+                refreshToken.clone(),
+            )
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                self.removeHandleQuietly(&idTokenHandle).await;
+                self.removeHandleQuietly(&gatewayTokenHandle).await;
+                self.removeHandleQuietly(&refreshTokenHandle).await;
+                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
+                    .await;
+                return;
+            }
+        };
+
+        let mut inner = self.stateLock.lock().await;
+        let isStillValid = inner
+            .activePending
+            .as_ref()
+            .is_some_and(|p| p.id == pendingId);
+        if epoch != self.authEpoch.load(Ordering::SeqCst) || !isStillValid {
+            self.removeHandleQuietly(&idTokenHandle).await;
+            self.removeHandleQuietly(&gatewayTokenHandle).await;
+            self.removeHandleQuietly(&refreshTokenHandle).await;
+            self.removeHandleQuietly(&revocationTokenHandle).await;
+            if let Some(state) = inner.loaded.as_mut() {
+                let _ = self.flushPendingRevocations(state).await;
+            }
+            return;
+        }
+        if inner
+            .loaded
+            .as_ref()
+            .and_then(|s| s.account.as_ref())
+            .is_some()
+        {
+            self.removeHandleQuietly(&idTokenHandle).await;
+            self.removeHandleQuietly(&gatewayTokenHandle).await;
+            self.removeHandleQuietly(&refreshTokenHandle).await;
+            self.removeHandleQuietly(&revocationTokenHandle).await;
+            if let Some(state) = inner.loaded.as_mut() {
+                let _ = self.flushPendingRevocations(state).await;
+            }
+            if let Some(p) = inner.activePending.as_mut()
+                && p.id == pendingId
+            {
+                p.outcome = Some(PollOutcome::Failed {
+                    message: "当前已有登录账号，请先退出后再试".to_owned(),
+                });
+            }
+            return;
+        }
+
+        let newAccount = StoredAccountMetadata {
+            issuer: self.issuer.clone(),
+            clientId: clientId.to_owned(),
+            userId: idClaims.sub.clone(),
+            tenant: idClaims.tenant,
+            sid: idClaims.sid.clone(),
+            idTokenHandle,
+            idClaims,
+            nonce: nonce.to_owned(),
+            accessTokens: VaultAccessTokens {
+                codaGateway: Some(VaultAccessEntry {
+                    tokenHandle: gatewayTokenHandle,
+                    claims: gatewayClaims,
+                    expiresAt: gatewayExpiresAt,
+                }),
+                codaWorkbench: None,
+            },
+            refreshTokenHandle: Some(refreshTokenHandle),
+            revocationTokenHandle: Some(revocationTokenHandle),
+        };
+        let user = userFromAccount(&newAccount);
+        let tenant = newAccount.tenant;
+
+        inner.refreshBlockedIssuers.remove(&self.issuer);
+        inner.refreshCooldowns.clear();
+        inner.gatewayModelsCache = None;
+        inner.sameAccountCache = None;
+
+        // Remove staged pending revocation matching this freshly committed refresh token.
+        let binding = bindingForPendingRevocation(&self.issuer);
+        if let Some(state) = inner.loaded.as_mut() {
+            let mut kept = Vec::new();
+            for item in state.pendingRevocations.drain(..) {
+                let isSame = self
+                    .loadToken(&item.tokenHandle, &binding)
+                    .await
+                    .is_ok_and(|t| t.as_str() == refreshToken.as_str());
+                if isSame {
+                    self.removeHandleQuietly(&item.tokenHandle).await;
+                } else {
+                    kept.push(item);
+                }
+            }
+            state.pendingRevocations = kept;
+            state.account = Some(newAccount);
+            if let Err(err) = self.saveState(state, true) {
+                if let Some(p) = inner.activePending.as_mut()
+                    && p.id == pendingId
+                {
+                    p.outcome = Some(PollOutcome::Failed {
+                        message: err.message().to_owned(),
+                    });
+                }
+                return;
+            }
+            let _ = self.flushPendingRevocations(state).await;
+        }
+
+        if let Some(p) = inner.activePending.as_mut()
+            && p.id == pendingId
+        {
+            p.outcome = Some(PollOutcome::Authenticated {
+                user,
+                tenant,
+                completed: Some(true),
+            });
+        }
+    }
+
+    async fn failExchangeAndRevoke(
+        &self,
+        pendingId: u64,
+        epoch: u64,
+        refreshToken: &str,
+        message: &str,
+    ) {
+        let mut inner = self.stateLock.lock().await;
+        if let Some(state) = inner.loaded.as_mut() {
+            let _ = self.flushPendingRevocations(state).await;
+        } else {
+            let _ = revokeTokenQuietly(&self.ssoOrigin, refreshToken).await;
+        }
+        if let Some(p) = inner.activePending.as_mut()
+            && p.id == pendingId
+            && epoch == self.authEpoch.load(Ordering::SeqCst)
+        {
+            p.outcome = Some(PollOutcome::Failed {
+                message: message.to_owned(),
+            });
+        }
+    }
+
+    async fn setPendingOutcome(&self, pendingId: u64, epoch: u64, outcome: PollOutcome) {
+        let mut inner = self.stateLock.lock().await;
+        if let Some(p) = inner.activePending.as_mut()
+            && p.id == pendingId
+            && epoch == self.authEpoch.load(Ordering::SeqCst)
+        {
+            p.outcome = Some(outcome);
+        }
+    }
+
+    pub async fn poll(&self) -> Result<PollOutcome, DesktopAccountError> {
+        self.waitInflightExchanges().await;
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+
+        if let Some(account) = inner
+            .loaded
+            .as_ref()
+            .and_then(|s| s.account.as_ref())
+            .cloned()
+        {
+            let completed = inner.activePending.as_ref().is_some_and(|p| {
+                p.issuer == self.issuer
+                    && matches!(p.outcome, Some(PollOutcome::Authenticated { .. }))
+            });
+            if let Some(p) = inner.activePending.take() {
+                p.callbackShutdown.notify_waiters();
+            }
+            return Ok(PollOutcome::Authenticated {
+                user: userFromAccount(&account),
+                tenant: account.tenant,
+                completed: if completed { Some(true) } else { None },
+            });
+        }
+
+        let Some(pending) = inner.activePending.as_ref() else {
+            return Ok(PollOutcome::Expired);
+        };
+        if pending.issuer != self.issuer {
+            return Ok(PollOutcome::Expired);
+        }
+        if let Some(outcome) = pending.outcome.clone() {
+            if let Some(p) = inner.activePending.take() {
+                p.callbackShutdown.notify_waiters();
+            }
+            return Ok(outcome);
+        }
+        if pending.expiresAt <= nowMillis() {
+            if let Some(p) = inner.activePending.take() {
+                p.callbackShutdown.notify_waiters();
+            }
+            return Ok(PollOutcome::Expired);
+        }
+        Ok(PollOutcome::Pending)
+    }
+
+    pub async fn logout(&self) -> Result<LogoutResult, DesktopAccountError> {
+        self.signingOutCount.fetch_add(1, Ordering::SeqCst);
+        self.authEpoch.fetch_add(1, Ordering::SeqCst);
+
+        let priorUncertain = {
+            let mut inner = self.stateLock.lock().await;
+            inner.refreshCooldowns.clear();
+            inner.gatewayModelsCache = None;
+            inner.sameAccountCache = None;
+            if let Some(p) = inner.activePending.take() {
+                p.callbackShutdown.notify_waiters();
+                p.exchangeUncertain
+            } else {
+                false
+            }
+        };
+
+        self.waitInflightExchanges().await;
+
+        let result = async {
+            let mut inner = self.stateLock.lock().await;
+            self.ensureLoadedLocked(&mut inner).await?;
+            inner.refreshBlockedIssuers.remove(&self.issuer);
+            inner.refreshCooldowns.clear();
+
+            let removedAccount = inner.loaded.as_mut().expect("loaded").account.take();
+            if let Some(acc) = &removedAccount {
+                let state = inner.loaded.as_mut().expect("loaded");
+                self.stagePendingRevocationFromAccount(state, Some(acc), None)
+                    .await;
+                self.removeAccountHandles(acc, false).await;
+            }
+            let (flushed, hasStateUncertain) = {
+                let state = inner.loaded.as_mut().expect("loaded");
+                self.saveState(state, true)?;
+                let flushed = self.flushPendingRevocations(state).await;
+                (flushed, !state.uncertainExchanges.is_empty())
+            };
+            let hasUncertain = priorUncertain
+                || inner.uncertainExchangeIssuers.contains(&self.issuer)
+                || hasStateUncertain;
+            Ok(LogoutResult {
+                upstreamSignedOut: flushed && !hasUncertain,
+            })
+        }
+        .await;
+
+        self.signingOutCount.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    pub async fn invalidateAccessToken(
+        &self,
+        audience: DesktopAudience,
+        expectedTokenSha256: Option<&str>,
+    ) -> Result<(), DesktopAccountError> {
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+        let Some(acc) = inner.loaded.as_ref().and_then(|s| s.account.as_ref()) else {
+            return Ok(());
+        };
+        let handleToCheck = match audience {
+            DesktopAudience::CodaGateway => acc
+                .accessTokens
+                .codaGateway
+                .as_ref()
+                .map(|e| e.tokenHandle.clone()),
+            DesktopAudience::CodaWorkbench => acc
+                .accessTokens
+                .codaWorkbench
+                .as_ref()
+                .map(|e| e.tokenHandle.clone()),
+        };
+        let Some(handle) = handleToCheck else {
+            return Ok(());
+        };
+        if let Some(expectedHash) = expectedTokenSha256 {
+            let binding = bindingForAccess(&self.issuer, audience.asStr());
+            let Ok(current) = self.loadToken(&handle, &binding).await else {
+                return Ok(());
+            };
+            if sha256Hex(current.as_bytes()) != expectedHash {
+                return Ok(());
+            }
+        }
+        if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
+            match audience {
+                DesktopAudience::CodaGateway => acc.accessTokens.codaGateway = None,
+                DesktopAudience::CodaWorkbench => acc.accessTokens.codaWorkbench = None,
+            }
+        }
+        self.removeHandleQuietly(&handle).await;
+        let state = inner.loaded.as_mut().expect("loaded");
+        let _ = self.saveState(state, false);
+        Ok(())
+    }
+
+    /// Internal single-flight access token acquisition for crate-internal trusted callers
+    /// (Step 2 credentialed proxy & `relayAgent`). Never exposed as `pub`.
+    pub(crate) async fn internalAccessToken(
+        &self,
+        audience: DesktopAudience,
+        requiredTenant: Option<Tenant>,
+    ) -> Result<
+        (
+            Zeroizing<String>,
+            DesktopAccountSnapshot,
+            DesktopAccountUser,
+        ),
+        DesktopAccountError,
+    > {
+        let mut inner = self.stateLock.lock().await;
+        self.ensureLoadedLocked(&mut inner).await?;
+        let epoch = self.authEpoch.load(Ordering::SeqCst);
+        self.ensureAudienceAccessTokenLocked(&mut inner, audience, requiredTenant, epoch)
+            .await
+    }
+
+    async fn ensureAudienceAccessTokenLocked(
+        &self,
+        inner: &mut InnerState,
+        audience: DesktopAudience,
+        requiredTenant: Option<Tenant>,
+        epoch: u64,
+    ) -> Result<
+        (
+            Zeroizing<String>,
+            DesktopAccountSnapshot,
+            DesktopAccountUser,
+        ),
+        DesktopAccountError,
+    > {
+        if self.signingOutCount.load(Ordering::SeqCst) > 0
+            || inner.refreshBlockedIssuers.contains(&self.issuer)
+        {
+            return Err(DesktopAccountError::unauthorized("登录已失效，请重新登录"));
+        }
+        let account = inner
+            .loaded
+            .as_ref()
+            .and_then(|s| s.account.as_ref())
+            .cloned()
+            .ok_or_else(|| DesktopAccountError::unauthorized("尚未登录账号"))?;
+
+        if let Some(reqTenant) = requiredTenant
+            && account.tenant != reqTenant
+        {
+            return Err(DesktopAccountError::forbidden(
+                "当前登录账号不属于所选租户，请切换租户重新登录",
+            ));
+        }
+
+        let cooldownKey = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            account.issuer,
+            account.userId,
+            account.tenant.asStr(),
+            account.sid,
+            epoch,
+            audience.asStr()
+        );
+        if let Some(cd) = inner.refreshCooldowns.get(&cooldownKey) {
+            if nowMillis() < cd.until {
+                return Err(DesktopAccountError::withStatus(
+                    cd.status,
+                    if cd.status == 429 {
+                        "RATE_LIMITED"
+                    } else {
+                        "REFRESH_COOLDOWN"
+                    },
+                    cd.message.clone(),
+                ));
+            }
+            inner.refreshCooldowns.remove(&cooldownKey);
+        }
+
+        // Try valid cached access token first.
+        if let Some(cachedToken) = self.tryValidCachedAccess(&account, audience).await? {
+            let snapshot = snapshotFromAccount(&self.issuer, &account, epoch);
+            let user = userFromAccount(&account);
+            return Ok((cachedToken, snapshot, user));
+        }
+
+        // Rotate refresh token to obtain a fresh access token.
+        let rotateRes = self.rotateRefreshLocked(inner, audience, epoch).await;
+        match rotateRes {
+            Ok((token, acc)) => {
+                inner.refreshCooldowns.remove(&cooldownKey);
+                let snapshot = snapshotFromAccount(&self.issuer, &acc, epoch);
+                let user = userFromAccount(&acc);
+                Ok((token, snapshot, user))
+            }
+            Err((err, retryAfter)) => {
+                let now = nowMillis();
+                if err.status() == 429 {
+                    let cdMs = retryAfter
+                        .map(|s| {
+                            (s * 1000)
+                                .clamp(refreshTransientCooldownMs, refreshRateLimitMaxCooldownMs)
+                        })
+                        .unwrap_or(refreshRateLimitDefaultCooldownMs);
+                    inner.refreshCooldowns.insert(
+                        cooldownKey,
+                        RefreshCooldown {
+                            until: now + cdMs,
+                            startedAt: now,
+                            status: 429,
+                            message: err.message().to_owned(),
+                        },
+                    );
+                } else if err.status() >= 500 {
+                    inner.refreshCooldowns.insert(
+                        cooldownKey,
+                        RefreshCooldown {
+                            until: now + refreshTransientCooldownMs,
+                            startedAt: now,
+                            status: 503,
+                            message: serviceUnavailableMessage.to_owned(),
+                        },
+                    );
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn tryValidCachedAccess(
+        &self,
+        account: &StoredAccountMetadata,
+        audience: DesktopAudience,
+    ) -> Result<Option<Zeroizing<String>>, DesktopAccountError> {
+        let now = nowMillis();
+        let binding = bindingForAccess(&self.issuer, audience.asStr());
+        let (handle, expiresAt) = match audience {
+            DesktopAudience::CodaGateway => {
+                let Some(entry) = &account.accessTokens.codaGateway else {
+                    return Ok(None);
+                };
+                (&entry.tokenHandle, entry.expiresAt)
+            }
+            DesktopAudience::CodaWorkbench => {
+                let Some(entry) = &account.accessTokens.codaWorkbench else {
+                    return Ok(None);
+                };
+                (&entry.tokenHandle, entry.expiresAt)
+            }
+        };
+        if expiresAt <= now.saturating_add(accessRefreshWindowMs) {
+            return Ok(None);
+        }
+        let Ok(token) = self.loadToken(handle, &binding).await else {
+            return Ok(None);
+        };
+        let expected = ExpectedIdentity {
+            sub: &account.userId,
+            sid: &account.sid,
+            tenant: account.tenant,
+        };
+        let verifiedExpSecs = match audience {
+            DesktopAudience::CodaGateway => {
+                match verifyGatewayAccessToken(
+                    &self.jwks,
+                    &self.ssoOrigin,
+                    &self.issuer,
+                    &token,
+                    Some(expected),
+                )
+                .await
+                {
+                    Ok(c) => c.exp,
+                    Err(err) if err.status() >= 500 => return Err(err),
+                    Err(_) => return Ok(None),
+                }
+            }
+            DesktopAudience::CodaWorkbench => {
+                match verifyWorkbenchAccessToken(
+                    &self.jwks,
+                    &self.ssoOrigin,
+                    &self.issuer,
+                    &token,
+                    Some(expected),
+                )
+                .await
+                {
+                    Ok(c) => c.exp,
+                    Err(err) if err.status() >= 500 => return Err(err),
+                    Err(_) => return Ok(None),
+                }
+            }
+        };
+        let effectiveExp = expiresAt.min(verifiedExpSecs * 1000);
+        if effectiveExp <= nowMillis().saturating_add(accessRefreshWindowMs) {
+            return Ok(None);
+        }
+        Ok(Some(token))
+    }
+
+    async fn rotateRefreshLocked(
+        &self,
+        inner: &mut InnerState,
+        audience: DesktopAudience,
+        epoch: u64,
+    ) -> Result<(Zeroizing<String>, StoredAccountMetadata), (DesktopAccountError, Option<u64>)>
+    {
+        if inner.refreshBlockedIssuers.contains(&self.issuer) {
+            return Err((
+                DesktopAccountError::unauthorized("登录已失效，请重新登录"),
+                None,
+            ));
+        }
+        if epoch != self.authEpoch.load(Ordering::SeqCst) {
+            return Err((
+                DesktopAccountError::unauthorized("登录状态已变更，请重试"),
+                None,
+            ));
+        }
+        let account = inner
+            .loaded
+            .as_ref()
+            .and_then(|s| s.account.as_ref())
+            .cloned()
+            .ok_or_else(|| (DesktopAccountError::unauthorized("尚未登录账号"), None))?;
+
+        let Some(refreshHandle) = account.refreshTokenHandle.clone() else {
+            inner.refreshBlockedIssuers.insert(self.issuer.clone());
+            let _ = self.clearActiveAccountLocked(inner, None).await;
+            return Err((
+                DesktopAccountError::unauthorized("登录凭据已过期，请重新登录"),
+                None,
+            ));
+        };
+        let refreshToken = match self
+            .loadToken(&refreshHandle, &bindingForRefreshToken(&self.issuer))
+            .await
+        {
+            Ok(t) => t,
+            Err(err) => return Err((err, None)),
+        };
+
+        let tokenResponse = match refreshAccessToken(&self.ssoOrigin, &refreshToken, audience).await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                if !err.permanent {
+                    // Transient failure (429 / 5xx / network): preserve existing refreshToken.
+                    if err.httpStatus == Some(429) {
+                        return Err((
+                            DesktopAccountError::tooManyRequests("请求过于频繁，请稍后再试"),
+                            err.retryAfterSeconds,
+                        ));
+                    }
+                    return Err((
+                        DesktopAccountError::unavailable(
+                            "REFRESH_TRANSIENT",
+                            serviceUnavailableMessage,
+                        ),
+                        None,
+                    ));
+                }
+                if audience == DesktopAudience::CodaWorkbench
+                    && err.httpStatus == Some(403)
+                    && err.oauthError.as_deref() != Some("invalid_grant")
+                    && err.oauthError.as_deref() != Some("invalid_client")
+                {
+                    return Err((
+                        DesktopAccountError::forbidden("当前账号暂不支持获取工作台令牌"),
+                        None,
+                    ));
+                }
+                // Permanent failure: block issuer, clear session & stage pending revocation.
+                inner.refreshBlockedIssuers.insert(self.issuer.clone());
+                let _ = self
+                    .clearActiveAccountLocked(inner, Some(&refreshToken))
+                    .await;
+                let msg = err
+                    .description
+                    .unwrap_or_else(|| "登录已失效，请重新登录".to_owned());
+                return Err((DesktopAccountError::unauthorized(msg), None));
+            }
+        };
+
+        let Some(nextRefreshToken) = tokenResponse.refresh_token.clone() else {
+            return Err((
+                DesktopAccountError::unavailable(
+                    "MISSING_ROTATED_REFRESH",
+                    serviceUnavailableMessage,
+                ),
+                None,
+            ));
+        };
+
+        if epoch != self.authEpoch.load(Ordering::SeqCst) {
+            let _ = self
+                .clearActiveAccountLocked(inner, Some(&nextRefreshToken))
+                .await;
+            return Err((
+                DesktopAccountError::unauthorized("登录已取消，请重新登录"),
+                None,
+            ));
+        }
+
+        // Step 1 (critical): Persist rotated R1 into OS keychain & vaultState FIRST,
+        // and execute R2 legacy active state reset so old R0 on disk can never be reused.
+        let newRefreshHandle = match self
+            .bindToken(
+                &bindingForRefreshToken(&self.issuer),
+                nextRefreshToken.clone(),
+            )
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => return Err((err, None)),
+        };
+        let newRevocationHandle = match self
+            .bindToken(
+                &bindingForRevocationToken(&self.issuer),
+                nextRefreshToken.clone(),
+            )
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                self.removeHandleQuietly(&newRefreshHandle).await;
+                return Err((err, None));
+            }
+        };
+
+        let oldRefreshHandle = account.refreshTokenHandle.clone();
+        let oldRevocationHandle = account.revocationTokenHandle.clone();
+        let oldAudienceHandle = match audience {
+            DesktopAudience::CodaGateway => account
+                .accessTokens
+                .codaGateway
+                .as_ref()
+                .map(|e| e.tokenHandle.clone()),
+            DesktopAudience::CodaWorkbench => account
+                .accessTokens
+                .codaWorkbench
+                .as_ref()
+                .map(|e| e.tokenHandle.clone()),
+        };
+
+        if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
+            acc.refreshTokenHandle = Some(newRefreshHandle.clone());
+            acc.revocationTokenHandle = Some(newRevocationHandle.clone());
+            match audience {
+                DesktopAudience::CodaGateway => acc.accessTokens.codaGateway = None,
+                DesktopAudience::CodaWorkbench => acc.accessTokens.codaWorkbench = None,
+            }
+        }
+        {
+            let state = inner.loaded.as_mut().expect("loaded");
+            if let Err(err) = self.saveState(state, true) {
+                // Failed to write vaultState before committing R1 pointer.
+                self.removeHandleQuietly(&newRefreshHandle).await;
+                self.removeHandleQuietly(&newRevocationHandle).await;
+                return Err((err, None));
+            }
+        }
+        // Clean up superseded R0 handles after R1 is safely committed.
+        if let Some(h) = oldRefreshHandle {
+            self.removeHandleQuietly(&h).await;
+        }
+        if let Some(h) = oldRevocationHandle {
+            self.removeHandleQuietly(&h).await;
+        }
+        if let Some(h) = oldAudienceHandle {
+            self.removeHandleQuietly(&h).await;
+        }
+
+        // Step 2: Verify new access_token (and optional id_token) with JWKS and commit.
+        let now = nowMillis();
+        let expected = ExpectedIdentity {
+            sub: &account.userId,
+            sid: &account.sid,
+            tenant: account.tenant,
+        };
+        let accessTokenVal = Zeroizing::new(tokenResponse.access_token.clone());
+
+        let verifiedResult: Result<(), DesktopAccountError> = async {
+            let accessBinding = bindingForAccess(&self.issuer, audience.asStr());
+            let newAccessHandle = self
+                .bindToken(&accessBinding, tokenResponse.access_token.clone())
+                .await?;
+
+            match audience {
+                DesktopAudience::CodaGateway => {
+                    let claims = verifyGatewayAccessToken(
+                        &self.jwks,
+                        &self.ssoOrigin,
+                        &self.issuer,
+                        &tokenResponse.access_token,
+                        Some(expected),
+                    )
+                    .await
+                    .inspect_err(|_| {})?;
+                    let expiresAt = (claims.exp * 1000)
+                        .min(now.saturating_add(tokenResponse.expires_in * 1000));
+                    if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
+                        acc.accessTokens.codaGateway = Some(VaultAccessEntry {
+                            tokenHandle: newAccessHandle,
+                            claims,
+                            expiresAt,
+                        });
+                    }
+                }
+                DesktopAudience::CodaWorkbench => {
+                    let claims = verifyWorkbenchAccessToken(
+                        &self.jwks,
+                        &self.ssoOrigin,
+                        &self.issuer,
+                        &tokenResponse.access_token,
+                        Some(expected),
+                    )
+                    .await?;
+                    let expiresAt = (claims.exp * 1000)
+                        .min(now.saturating_add(tokenResponse.expires_in * 1000));
+                    if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
+                        acc.accessTokens.codaWorkbench = Some(VaultAccessEntry {
+                            tokenHandle: newAccessHandle,
+                            claims,
+                            expiresAt,
+                        });
+                    }
+                }
+            }
+
+            if let Some(nextIdToken) = tokenResponse.id_token {
+                let nextIdClaims = verifyIdToken(
+                    &self.jwks,
+                    &self.ssoOrigin,
+                    &self.issuer,
+                    &nextIdToken,
+                    None,
+                    false,
+                )
+                .await?;
+                if nextIdClaims.sub != account.userId
+                    || nextIdClaims.sid != account.sid
+                    || nextIdClaims.tenant != account.tenant
+                {
+                    return Err(DesktopAccountError::unauthorized(
+                        "刷新后的身份声明与当前账号不一致",
+                    ));
+                }
+                let newIdHandle = self
+                    .bindToken(&bindingForIdToken(&self.issuer), nextIdToken)
+                    .await?;
+                let oldIdHandle = inner
+                    .loaded
+                    .as_ref()
+                    .and_then(|s| s.account.as_ref())
+                    .map(|a| a.idTokenHandle.clone());
+                if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
+                    acc.idTokenHandle = newIdHandle;
+                    if let Some(n) = &nextIdClaims.nonce {
+                        acc.nonce = n.clone();
+                    }
+                    acc.idClaims = nextIdClaims;
+                }
+                if let Some(old) = oldIdHandle {
+                    self.removeHandleQuietly(&old).await;
+                }
+            }
+
+            if epoch != self.authEpoch.load(Ordering::SeqCst) {
+                return Err(DesktopAccountError::unauthorized("登录已取消，请重新登录"));
+            }
+            let state = inner.loaded.as_mut().expect("loaded");
+            self.saveState(state, false)?;
+            Ok(())
+        }
+        .await;
+
+        match verifiedResult {
+            Ok(()) => {
+                let updated = inner
+                    .loaded
+                    .as_ref()
+                    .and_then(|s| s.account.as_ref())
+                    .cloned()
+                    .ok_or_else(|| (DesktopAccountError::unauthorized("尚未登录账号"), None))?;
+                Ok((accessTokenVal, updated))
+            }
+            Err(err) => {
+                if err.status() >= 500 {
+                    // Keep the already-persisted R1 refresh token intact on transient JWKS/5xx errors.
+                    return Err((err, None));
+                }
+                inner.refreshBlockedIssuers.insert(self.issuer.clone());
+                let _ = self
+                    .clearActiveAccountLocked(inner, Some(&nextRefreshToken))
+                    .await;
+                Err((err, None))
+            }
+        }
+    }
+
+    /// Verify a bearer token belongs to the currently signed-in desktop account.
+    /// - Local ES256 JWKS verification (30s TTL + 5s unknown-kid cooldown).
+    /// - When `requireLiveCheck` is true (write requests), performs live verification against SSO
+    ///   `GET /api/sso/auth/me` (real-time session/sid/user check for public desktop clients).
+    /// - Returns 401 on invalid/expired, 403 on cross-account/cross-tenant, 503 on upstream failure.
+    pub async fn verifySameAccountToken(
+        &self,
+        bearer: &str,
+        requireLiveCheck: bool,
+    ) -> Result<VerifiedSameAccount, DesktopAccountError> {
+        if bearer.len() < 16
+            || bearer.len() > 16384
+            || !bearer
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
+        {
+            return Err(DesktopAccountError::unauthorized(
+                "账号登录凭证无效或已过期，请重新登录",
+            ));
+        }
+
+        let (account, epoch, cacheKey) = {
+            let mut inner = self.stateLock.lock().await;
+            self.ensureLoadedLocked(&mut inner).await?;
+            if self.signingOutCount.load(Ordering::SeqCst) > 0
+                || inner.refreshBlockedIssuers.contains(&self.issuer)
+            {
+                return Err(DesktopAccountError::unauthorized(
+                    "目标设备尚未登录账号，无法使用接力连接",
+                ));
+            }
+            let epoch = self.authEpoch.load(Ordering::SeqCst);
+            let account = inner
+                .loaded
+                .as_ref()
+                .and_then(|s| s.account.as_ref())
+                .cloned()
+                .ok_or_else(|| {
+                    DesktopAccountError::unauthorized("目标设备尚未登录账号，无法使用接力连接")
+                })?;
+            let tokenHash = sha256Hex(bearer.as_bytes());
+            let cacheKey = format!(
+                "{}\n{}\n{}\n{}\n{}",
+                self.issuer,
+                account.userId,
+                account.tenant.asStr(),
+                account.sid,
+                tokenHash
+            );
+            if !requireLiveCheck
+                && let Some(cached) = &inner.sameAccountCache
+                && cached.key == cacheKey
+                && cached.epoch == epoch
+                && cached.expiresAt > nowMillis()
+            {
+                return Ok(VerifiedSameAccount {
+                    userId: account.userId,
+                    tenant: account.tenant,
+                });
+            }
+            (account, epoch, cacheKey)
+        };
+
+        let claims = match verifyWorkbenchAccessToken(
+            &self.jwks,
+            &self.ssoOrigin,
+            &self.issuer,
+            bearer,
+            None,
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(err) if err.status() >= 500 => return Err(err),
+            Err(_) => {
+                return Err(DesktopAccountError::unauthorized(
+                    "账号登录凭证无效或已过期，请重新登录",
+                ));
+            }
+        };
+
+        if claims.sub != account.userId || claims.tenant != account.tenant {
+            return Err(DesktopAccountError::forbidden(
+                "两端登录的账号不一致，请切换为同一账号",
+            ));
+        }
+
+        if requireLiveCheck {
+            let (liveUserId, liveTenant) =
+                match liveCheckWorkbenchToken(&self.ssoOrigin, bearer).await {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        if err.status() == 401 || err.status() == 403 {
+                            let mut inner = self.stateLock.lock().await;
+                            if inner
+                                .sameAccountCache
+                                .as_ref()
+                                .is_some_and(|c| c.key == cacheKey)
+                            {
+                                inner.sameAccountCache = None;
+                            }
+                        }
+                        return Err(err);
+                    }
+                };
+            if liveUserId != account.userId || liveTenant != account.tenant {
+                let mut inner = self.stateLock.lock().await;
+                if inner
+                    .sameAccountCache
+                    .as_ref()
+                    .is_some_and(|c| c.key == cacheKey)
+                {
+                    inner.sameAccountCache = None;
+                }
+                return Err(DesktopAccountError::forbidden(
+                    "两端登录的账号不一致，请切换为同一账号",
+                ));
+            }
+        }
+
+        // Re-verify active account snapshot did not change during network round-trip.
+        let mut inner = self.stateLock.lock().await;
+        let currentEpoch = self.authEpoch.load(Ordering::SeqCst);
+        let stillSame = currentEpoch == epoch
+            && self.signingOutCount.load(Ordering::SeqCst) == 0
+            && inner
+                .loaded
+                .as_ref()
+                .and_then(|s| s.account.as_ref())
+                .is_some_and(|a| {
+                    a.userId == account.userId && a.tenant == account.tenant && a.sid == account.sid
+                });
+        if !stillSame {
+            return Err(DesktopAccountError::unauthorized(
+                "目标设备登录状态已变更，请重新连接",
+            ));
+        }
+
+        inner.sameAccountCache = Some(CachedSameAccount {
+            key: cacheKey,
+            epoch,
+            expiresAt: (nowMillis() + sameAccountCacheTtlMs).min(claims.exp * 1000),
+        });
+        Ok(VerifiedSameAccount {
+            userId: account.userId,
+            tenant: account.tenant,
+        })
+    }
+
+    /// List gateway models (`/v1/models`) with 30s cache, 401 single retry, and stale fallback on 429/5xx.
+    pub async fn listGatewayModels(
+        &self,
+        tenant: Option<Tenant>,
+        fresh: bool,
+    ) -> Result<GatewayModelsResult, DesktopAccountError> {
+        if fresh {
+            let mut inner = self.stateLock.lock().await;
+            let now = nowMillis();
+            inner.refreshCooldowns.retain(|k, v| {
+                !(k.ends_with("\ncodaGateway")
+                    && v.status != 429
+                    && now.saturating_sub(v.startedAt) >= 1_000)
+            });
+        }
+
+        let capturedEpoch = self.authEpoch.load(Ordering::SeqCst);
+        let (initialToken, initialSnapshot, initialUser) = match self
+            .internalAccessToken(DesktopAudience::CodaGateway, tenant)
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                if (err.status() == 429 || err.status() >= 500)
+                    && let Some(stale) = self.resolveStaleGatewayModels(capturedEpoch, tenant).await
+                {
+                    return Ok(stale);
+                }
+                return Err(err);
+            }
+        };
+
+        let cacheKey = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            self.gatewayOrigin,
+            initialSnapshot.issuer,
+            initialSnapshot.userId,
+            initialSnapshot.tenant.asStr(),
+            initialSnapshot.sid,
+            capturedEpoch
+        );
+
+        if !fresh {
+            let inner = self.stateLock.lock().await;
+            if let Some(cached) = &inner.gatewayModelsCache
+                && cached.key == cacheKey
+                && cached.expiresAt > nowMillis()
+            {
+                return Ok(GatewayModelsResult {
+                    snapshot: initialSnapshot,
+                    user: initialUser,
+                    modelIds: cached.modelIds.clone(),
+                    modelMetadata: cached.modelMetadata.clone(),
+                    stale: None,
+                });
+            }
+        }
+
+        let mut token = initialToken;
+        let mut responseStatus = 0u16;
+        let mut responseBytes = Vec::new();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                let (retryToken, retrySnap, _) = self
+                    .internalAccessToken(DesktopAudience::CodaGateway, Some(initialSnapshot.tenant))
+                    .await?;
+                if retrySnap != initialSnapshot {
+                    return Err(DesktopAccountError::unauthorized("登录状态已变更，请重试"));
+                }
+                token = retryToken;
+            }
+            let url = Url::parse(&format!("{}/v1/models", self.gatewayOrigin)).map_err(|_| {
+                DesktopAccountError::unavailable("INVALID_GATEWAY_URL", serviceUnavailableMessage)
+            })?;
+            let dest = connectOrigin(&url).await?;
+            let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+            let resp = match timeout(
+                Duration::from_secs(20),
+                dest.client
+                    .get(url)
+                    .header(AUTHORIZATION, authHeader.as_str())
+                    .header(ACCEPT, "application/json")
+                    .header(ORIGIN, &self.gatewayOrigin)
+                    .send(),
+            )
+            .await
+            {
+                Ok(Ok(r)) => r,
+                _ => {
+                    if let Some(stale) = self.resolveStaleGatewayModels(capturedEpoch, tenant).await
+                    {
+                        return Ok(stale);
+                    }
+                    return Err(DesktopAccountError::unavailable(
+                        "GATEWAY_MODELS_FAILED",
+                        serviceUnavailableMessage,
+                    ));
+                }
+            };
+            responseStatus = resp.status().as_u16();
+            responseBytes = match readResponseBytesLimited(resp, gatewayModelsMaxBytes).await {
+                Ok(b) => b,
+                Err(err) => {
+                    if let Some(stale) = self.resolveStaleGatewayModels(capturedEpoch, tenant).await
+                    {
+                        return Ok(stale);
+                    }
+                    return Err(err);
+                }
+            };
+            if responseStatus != 401 {
+                break;
+            }
+            let hash = sha256Hex(token.as_bytes());
+            let _ = self
+                .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
+                .await;
+            if attempt > 0 {
+                return Err(DesktopAccountError::unauthorized("登录凭证已过期，请重试"));
+            }
+        }
+
+        if !(200..300).contains(&responseStatus) {
+            if responseStatus == 429 || responseStatus >= 500 {
+                if let Some(stale) = self.resolveStaleGatewayModels(capturedEpoch, tenant).await {
+                    return Ok(stale);
+                }
+                if responseStatus >= 500 {
+                    return Err(DesktopAccountError::unavailable(
+                        "GATEWAY_MODELS_UPSTREAM",
+                        serviceUnavailableMessage,
+                    ));
+                }
+            }
+            return Err(DesktopAccountError::withStatus(
+                responseStatus,
+                "GATEWAY_MODELS_ERROR",
+                "获取模型列表失败",
+            ));
+        }
+
+        #[derive(Deserialize)]
+        struct RawGatewayModelItem {
+            id: String,
+            #[serde(default)]
+            label: Option<String>,
+            #[serde(default)]
+            modelSpec: Option<serde_json::Value>,
+            #[serde(default)]
+            metadata: Option<serde_json::Map<String, serde_json::Value>>,
+        }
+        #[derive(Deserialize)]
+        struct RawGatewayModelsList {
+            data: Vec<RawGatewayModelItem>,
+        }
+        let parsed: RawGatewayModelsList =
+            serde_json::from_slice(&responseBytes).map_err(|_| {
+                DesktopAccountError::unavailable(
+                    "GATEWAY_MODELS_INVALID",
+                    serviceUnavailableMessage,
+                )
+            })?;
+        if parsed.data.len() > gatewayModelsMaxItems {
+            return Err(DesktopAccountError::unavailable(
+                "GATEWAY_MODELS_TOO_MANY",
+                serviceUnavailableMessage,
+            ));
+        }
+
+        self.assertAccountSnapshot(&initialSnapshot)
+            .await
+            .map_err(|_| DesktopAccountError::unauthorized("登录状态已变更，请重试"))?;
+
+        let mut modelIds = Vec::with_capacity(parsed.data.len());
+        let mut modelMetadata = HashMap::with_capacity(parsed.data.len());
+        for item in parsed.data {
+            if item.id.is_empty() || item.id.len() > 256 {
+                continue;
+            }
+            modelIds.push(item.id.clone());
+            let mut meta = item.metadata.unwrap_or_default();
+            let resolvedSpec = item
+                .modelSpec
+                .or_else(|| meta.get("modelSpec").cloned())
+                .unwrap_or_else(|| {
+                    let label = item
+                        .label
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&item.id);
+                    serde_json::json!({
+                        "id": item.id,
+                        "label": label,
+                        "type": "text",
+                        "protocol": "openaiChatCompletions",
+                        "streaming": true,
+                        "toolCalls": true,
+                    })
+                });
+            meta.insert("modelSpec".to_owned(), resolvedSpec);
+            modelMetadata.insert(item.id, serde_json::Value::Object(meta));
+        }
+
+        let mut inner = self.stateLock.lock().await;
+        inner.gatewayModelsCache = Some(CachedGatewayModels {
+            key: cacheKey,
+            expiresAt: nowMillis() + gatewayModelsTtlMs,
+            snapshot: initialSnapshot.clone(),
+            user: initialUser.clone(),
+            modelIds: modelIds.clone(),
+            modelMetadata: modelMetadata.clone(),
+        });
+
+        Ok(GatewayModelsResult {
+            snapshot: initialSnapshot,
+            user: initialUser,
+            modelIds,
+            modelMetadata,
+            stale: None,
+        })
+    }
+
+    async fn resolveStaleGatewayModels(
+        &self,
+        capturedEpoch: u64,
+        requiredTenant: Option<Tenant>,
+    ) -> Option<GatewayModelsResult> {
+        if self.authEpoch.load(Ordering::SeqCst) != capturedEpoch
+            || self.signingOutCount.load(Ordering::SeqCst) > 0
+        {
+            return None;
+        }
+        let inner = self.stateLock.lock().await;
+        let cached = inner.gatewayModelsCache.as_ref()?;
+        let account = inner.loaded.as_ref()?.account.as_ref()?;
+        if let Some(reqTenant) = requiredTenant
+            && account.tenant != reqTenant
+        {
+            return None;
+        }
+        let latestKey = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            self.gatewayOrigin,
+            self.issuer,
+            account.userId,
+            account.tenant.asStr(),
+            account.sid,
+            capturedEpoch
+        );
+        if cached.key != latestKey {
+            return None;
+        }
+        Some(GatewayModelsResult {
+            snapshot: cached.snapshot.clone(),
+            user: cached.user.clone(),
+            modelIds: cached.modelIds.clone(),
+            modelMetadata: cached.modelMetadata.clone(),
+            stale: Some(true),
+        })
+    }
+
+    pub async fn gatewayVideoRequest(
+        &self,
+        requestId: &str,
+        modelId: &str,
+        tenant: Option<Tenant>,
+    ) -> Result<Option<String>, DesktopAccountError> {
+        if uuid::Uuid::parse_str(requestId).is_err() {
+            return Err(DesktopAccountError::badRequest("无效的视频请求 ID"));
+        }
+        let (token, _, _) = self
+            .internalAccessToken(DesktopAudience::CodaGateway, tenant)
+            .await?;
+        let url = Url::parse(&format!("{}/v1/requests/{}", self.gatewayOrigin, requestId))
+            .map_err(|_| {
+                DesktopAccountError::unavailable("INVALID_GATEWAY_URL", serviceUnavailableMessage)
+            })?;
+        let dest = connectOrigin(&url).await?;
+        let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+        let response = timeout(
+            Duration::from_secs(30),
+            dest.client
+                .get(url)
+                .header(AUTHORIZATION, authHeader.as_str())
+                .header(ACCEPT, "application/json")
+                .header(ORIGIN, &self.gatewayOrigin)
+                .send(),
+        )
+        .await
+        .map_err(|_| {
+            DesktopAccountError::unavailable("VIDEO_REQ_TIMEOUT", serviceUnavailableMessage)
+        })?
+        .map_err(|_| {
+            DesktopAccountError::unavailable("VIDEO_REQ_FAILED", serviceUnavailableMessage)
+        })?;
+
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let msg = if status >= 500 {
+                serviceUnavailableMessage
+            } else {
+                "原视频请求暂时无法确认，请勿重复提交"
+            };
+            return Err(DesktopAccountError::withStatus(
+                status,
+                "VIDEO_REQ_ERROR",
+                msg,
+            ));
+        }
+        let bytes = readResponseBytesLimited(response, defaultBodyLimit).await?;
+        #[derive(Deserialize)]
+        struct VideoReqPayload {
+            object: String,
+            id: String,
+            requestId: String,
+            modelId: String,
+            mediaType: String,
+            state: String,
+            #[serde(default)]
+            taskBound: Option<bool>,
+        }
+        let parsed: VideoReqPayload = serde_json::from_slice(&bytes).map_err(|_| {
+            DesktopAccountError::unavailable("VIDEO_REQ_INVALID", serviceUnavailableMessage)
+        })?;
+        if parsed.object != "request"
+            || parsed.mediaType != "video"
+            || parsed.requestId != requestId
+            || parsed.modelId != modelId
+            || uuid::Uuid::parse_str(&parsed.id).is_err()
+        {
+            return Err(DesktopAccountError::unavailable(
+                "VIDEO_REQ_INVALID",
+                serviceUnavailableMessage,
+            ));
+        }
+        if parsed.state == "failed" || parsed.state == "cancelled" {
+            return Err(DesktopAccountError::conflictTerminal("原视频任务未成功"));
+        }
+        if !matches!(parsed.state.as_str(), "running" | "succeeded" | "unknown") {
+            return Err(DesktopAccountError::unavailable(
+                "VIDEO_REQ_INVALID",
+                serviceUnavailableMessage,
+            ));
+        }
+        Ok(if parsed.taskBound == Some(true) {
+            Some(parsed.id)
+        } else {
+            None
+        })
+    }
+
+    pub async fn gatewayDownloadPolicy(
+        &self,
+        requestId: &str,
+        tenant: Option<Tenant>,
+    ) -> Result<GatewayDownloadPolicy, DesktopAccountError> {
+        if uuid::Uuid::parse_str(requestId).is_err() {
+            return Err(DesktopAccountError::badRequest("无效的请求 ID"));
+        }
+        let (token, snapshot, _) = self
+            .internalAccessToken(DesktopAudience::CodaGateway, tenant)
+            .await?;
+        let url = Url::parse(&format!(
+            "{}/v1/requests/{}/downloadPolicy",
+            self.gatewayOrigin, requestId
+        ))
+        .map_err(|_| {
+            DesktopAccountError::unavailable("INVALID_GATEWAY_URL", serviceUnavailableMessage)
+        })?;
+        let dest = connectOrigin(&url).await?;
+        let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+        let response = timeout(
+            Duration::from_secs(30),
+            dest.client
+                .get(url)
+                .header(AUTHORIZATION, authHeader.as_str())
+                .header(ACCEPT, "application/json")
+                .header(ORIGIN, &self.gatewayOrigin)
+                .send(),
+        )
+        .await
+        .map_err(|_| {
+            DesktopAccountError::unavailable("DOWNLOAD_POLICY_TIMEOUT", serviceUnavailableMessage)
+        })?
+        .map_err(|_| {
+            DesktopAccountError::unavailable("DOWNLOAD_POLICY_FAILED", serviceUnavailableMessage)
+        })?;
+
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let msg = if status >= 500 {
+                serviceUnavailableMessage
+            } else {
+                "生成素材下载策略不可用，请查询原任务"
+            };
+            return Err(DesktopAccountError::withStatus(
+                status,
+                "DOWNLOAD_POLICY_ERROR",
+                msg,
+            ));
+        }
+        let bytes = readResponseBytesLimited(response, defaultBodyLimit).await?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawPolicy {
+            requestId: String,
+            taskId: String,
+            userId: String,
+            tenant: Tenant,
+            sessionId: String,
+            mediaType: String,
+            origins: Vec<String>,
+        }
+        let parsed: RawPolicy = serde_json::from_slice(&bytes).map_err(|_| {
+            DesktopAccountError::unavailable("DOWNLOAD_POLICY_INVALID", serviceUnavailableMessage)
+        })?;
+        if parsed.requestId != requestId
+            || parsed.userId != snapshot.userId
+            || parsed.tenant != snapshot.tenant
+            || parsed.sessionId != snapshot.sid
+            || uuid::Uuid::parse_str(&parsed.taskId).is_err()
+            || !matches!(parsed.mediaType.as_str(), "video" | "audio" | "music")
+            || parsed.origins.len() > 256
+        {
+            return Err(DesktopAccountError::unavailable(
+                "DOWNLOAD_POLICY_INVALID",
+                serviceUnavailableMessage,
+            ));
+        }
+        let mut origins = Vec::with_capacity(parsed.origins.len());
+        for rawOrigin in parsed.origins {
+            let url = Url::parse(&rawOrigin).map_err(|_| {
+                DesktopAccountError::unavailable(
+                    "DOWNLOAD_POLICY_INVALID",
+                    serviceUnavailableMessage,
+                )
+            })?;
+            if url.scheme() != "https"
+                || url.origin().ascii_serialization() != rawOrigin
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.path() != "/"
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err(DesktopAccountError::unavailable(
+                    "DOWNLOAD_POLICY_INVALID",
+                    serviceUnavailableMessage,
+                ));
+            }
+            origins.push(url.origin().ascii_serialization());
+        }
+        Ok(GatewayDownloadPolicy {
+            taskId: parsed.taskId,
+            mediaType: parsed.mediaType,
+            origins,
+        })
+    }
+
+    pub async fn siteEntitlement(
+        &self,
+        tenant: Option<Tenant>,
+    ) -> Result<SiteEntitlementResult, DesktopAccountError> {
+        let (_, snapshot, user) = self
+            .internalAccessToken(DesktopAudience::CodaGateway, tenant)
+            .await?;
+
+        let wbRes = self
+            .internalAccessToken(DesktopAudience::CodaWorkbench, Some(snapshot.tenant))
+            .await;
+        let wbToken = match wbRes {
+            Ok((tok, _, _)) => Some(tok),
+            Err(err) => {
+                if snapshot.tenant == Tenant::Coda {
+                    return Err(err);
+                }
+                None
+            }
+        };
+
+        let Some(workbenchToken) = wbToken else {
+            return self.fallbackGatewayEntitlement(snapshot.tenant).await;
+        };
+
+        let url = Url::parse(&format!("{}/api/sso/account/entitlement", self.ssoOrigin)).map_err(
+            |_| DesktopAccountError::unavailable("INVALID_SSO_URL", serviceUnavailableMessage),
+        )?;
+        let dest = match connectOrigin(&url).await {
+            Ok(d) => d,
+            Err(err) => {
+                if snapshot.tenant != Tenant::Coda {
+                    return self.fallbackGatewayEntitlement(snapshot.tenant).await;
+                }
+                return Err(err);
+            }
+        };
+        let authHeader = Zeroizing::new(format!("Bearer {}", workbenchToken.as_str()));
+        let response = match timeout(
+            Duration::from_secs(15),
+            dest.client
+                .get(url)
+                .header(AUTHORIZATION, authHeader.as_str())
+                .header(ACCEPT, "application/json")
+                .header(ORIGIN, &self.ssoOrigin)
+                .send(),
+        )
+        .await
+        {
+            Ok(Ok(r)) => r,
+            _ => {
+                if snapshot.tenant != Tenant::Coda {
+                    return self.fallbackGatewayEntitlement(snapshot.tenant).await;
+                }
+                return Err(DesktopAccountError::unavailable(
+                    "ENTITLEMENT_FAILED",
+                    serviceUnavailableMessage,
+                ));
+            }
+        };
+
+        let status = response.status().as_u16();
+        let bytes = readResponseBytesLimited(response, gatewayModelsMaxBytes).await?;
+
+        if status == 401 {
+            let hash = sha256Hex(workbenchToken.as_bytes());
+            let _ = self
+                .invalidateAccessToken(DesktopAudience::CodaWorkbench, Some(&hash))
+                .await;
+            if snapshot.tenant != Tenant::Coda {
+                return self.fallbackGatewayEntitlement(snapshot.tenant).await;
+            }
+            return Err(DesktopAccountError::unauthorized("登录已失效，请重新登录"));
+        }
+        if !(200..300).contains(&status) {
+            if snapshot.tenant != Tenant::Coda {
+                return self.fallbackGatewayEntitlement(snapshot.tenant).await;
+            }
+            if status >= 500 {
+                return Err(DesktopAccountError::unavailable(
+                    "ENTITLEMENT_UPSTREAM",
+                    serviceUnavailableMessage,
+                ));
+            }
+            return Err(DesktopAccountError::withStatus(
+                status,
+                "ENTITLEMENT_ERROR",
+                "获取账号权益失败",
+            ));
+        }
+
+        let rawJson: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+            DesktopAccountError::unavailable("ENTITLEMENT_INVALID", serviceUnavailableMessage)
+        })?;
+        let payload = if rawJson.get("code").and_then(|v| v.as_u64()) == Some(200)
+            && let Some(data) = rawJson.get("data")
+        {
+            data.clone()
+        } else {
+            rawJson
+        };
+        let entitlement: SiteEntitlement = serde_json::from_value(payload).map_err(|_| {
+            DesktopAccountError::unavailable("ENTITLEMENT_INVALID", serviceUnavailableMessage)
+        })?;
+        Ok(SiteEntitlementResult {
+            snapshot,
+            user,
+            entitlement,
+        })
+    }
+
+    async fn fallbackGatewayEntitlement(
+        &self,
+        tenant: Tenant,
+    ) -> Result<SiteEntitlementResult, DesktopAccountError> {
+        let models = self.listGatewayModels(Some(tenant), false).await?;
+        let planName = if models.snapshot.tenant == Tenant::SiteA {
+            "AITREEZ"
+        } else {
+            "🍑Code"
+        };
+        let metadata = if models.modelMetadata.is_empty() {
+            None
+        } else {
+            Some(models.modelMetadata)
+        };
+        Ok(SiteEntitlementResult {
+            snapshot: models.snapshot.clone(),
+            user: models.user,
+            entitlement: SiteEntitlement {
+                status: "active".to_owned(),
+                plan: SiteEntitlementPlan {
+                    code: models.snapshot.tenant.asStr().to_owned(),
+                    name: planName.to_owned(),
+                },
+                modelIds: models.modelIds,
+                modelMetadata: metadata,
+                quota: None,
+                manageUrl: String::new(),
+                rechargeUrl: String::new(),
+            },
+        })
+    }
+
+    /// Resolve the relay worker origin from SSO `/api/sso/account/relay` (10m cache; falls back to last known origin).
+    pub async fn relayOrigin(&self) -> Result<String, DesktopAccountError> {
+        let cached = {
+            let inner = self.stateLock.lock().await;
+            inner
+                .relayOriginCache
+                .as_ref()
+                .filter(|c| c.issuer == self.issuer)
+                .map(|c| (c.origin.clone(), c.checkedAt))
+        };
+        if let Some((origin, checkedAt)) = &cached
+            && nowMillis().saturating_sub(*checkedAt) < relayOriginTtlMs
+        {
+            return Ok(origin.clone());
+        }
+
+        let (token, _, _) = self
+            .internalAccessToken(DesktopAudience::CodaWorkbench, None)
+            .await?;
+
+        let fetchRes: Result<String, DesktopAccountError> = async {
+            #[derive(Deserialize)]
+            struct RelayData {
+                workerOrigin: String,
+            }
+            #[derive(Deserialize)]
+            struct RelayEnvelope {
+                code: u16,
+                data: RelayData,
+            }
+            let url =
+                Url::parse(&format!("{}/api/sso/account/relay", self.ssoOrigin)).map_err(|_| {
+                    DesktopAccountError::unavailable("INVALID_SSO_URL", serviceUnavailableMessage)
+                })?;
+            let dest = connectOrigin(&url).await?;
+            let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+            let resp = timeout(
+                Duration::from_secs(10),
+                dest.client
+                    .get(url)
+                    .header(AUTHORIZATION, authHeader.as_str())
+                    .header(ACCEPT, "application/json")
+                    .send(),
+            )
+            .await
+            .map_err(|_| {
+                DesktopAccountError::unavailable("RELAY_ORIGIN_TIMEOUT", serviceUnavailableMessage)
+            })?
+            .map_err(|_| {
+                DesktopAccountError::unavailable("RELAY_ORIGIN_FAILED", serviceUnavailableMessage)
+            })?;
+
+            if !resp.status().is_success() {
+                return Err(DesktopAccountError::unavailable(
+                    "RELAY_ORIGIN_UPSTREAM",
+                    serviceUnavailableMessage,
+                ));
+            }
+            let bytes = readResponseBytesLimited(resp, 64 * 1024).await?;
+            let parsed: RelayEnvelope = serde_json::from_slice(&bytes).map_err(|_| {
+                DesktopAccountError::unavailable("RELAY_ORIGIN_INVALID", serviceUnavailableMessage)
+            })?;
+            if parsed.code != 200 || parsed.data.workerOrigin.is_empty() {
+                return Err(DesktopAccountError::unavailable(
+                    "RELAY_ORIGIN_INVALID",
+                    serviceUnavailableMessage,
+                ));
+            }
+            validateRootOrigin(&parsed.data.workerOrigin)
+        }
+        .await;
+
+        match fetchRes {
+            Ok(origin) => {
+                let mut inner = self.stateLock.lock().await;
+                inner.relayOriginCache = Some(CachedRelayOrigin {
+                    issuer: self.issuer.clone(),
+                    origin: origin.clone(),
+                    checkedAt: nowMillis(),
+                });
+                Ok(origin)
+            }
+            Err(err) => {
+                if let Some((origin, _)) = cached {
+                    return Ok(origin);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn relayJson(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        expected: &DesktopAccountSnapshot,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, DesktopAccountError> {
+        let (token, snapshot, _) = self
+            .internalAccessToken(DesktopAudience::CodaWorkbench, Some(expected.tenant))
+            .await?;
+        if !sameAccountSnapshot(expected, &snapshot) {
+            return Err(DesktopAccountError::conflict("登录账号已变化，请重新操作"));
+        }
+        self.assertAccountSnapshot(expected).await?;
+        let target = self.relayOrigin().await?;
+        let url = Url::parse(&format!("{target}{path}")).map_err(|_| {
+            DesktopAccountError::unavailable("INVALID_RELAY_URL", serviceUnavailableMessage)
+        })?;
+        let dest = connectOrigin(&url).await?;
+        let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+        let isPost = method == reqwest::Method::POST;
+
+        let mut req = dest
+            .client
+            .request(method, url)
+            .header(AUTHORIZATION, authHeader.as_str())
+            .header(ACCEPT, "application/json");
+        if isPost {
+            let payload = serde_json::to_vec(&body.unwrap_or_else(|| serde_json::json!({})))
+                .map_err(|_| {
+                    DesktopAccountError::unavailable("SERIALIZE_ERROR", serviceUnavailableMessage)
+                })?;
+            req = req
+                .header(CONTENT_TYPE, "application/json")
+                .header(ORIGIN, &target)
+                .body(payload);
+        }
+
+        let resp = timeout(Duration::from_secs(20), req.send())
+            .await
+            .map_err(|_| {
+                DesktopAccountError::unavailable("RELAY_TIMEOUT", serviceUnavailableMessage)
+            })?
+            .map_err(|_| {
+                DesktopAccountError::unavailable("RELAY_FAILED", serviceUnavailableMessage)
+            })?;
+        let status = resp.status().as_u16();
+        let bytes = readResponseBytesLimited(resp, defaultBodyLimit).await?;
+
+        if status == 401 {
+            let hash = sha256Hex(token.as_bytes());
+            let _ = self
+                .invalidateAccessToken(DesktopAudience::CodaWorkbench, Some(&hash))
+                .await;
+        }
+
+        #[derive(Deserialize)]
+        struct RelayEnvelope {
+            #[serde(default)]
+            code: Option<u16>,
+            #[serde(default)]
+            data: Option<serde_json::Value>,
+            #[serde(default)]
+            message: Option<String>,
+        }
+        let parsed = serde_json::from_slice::<RelayEnvelope>(&bytes).ok();
+        if !(200..300).contains(&status) || parsed.as_ref().and_then(|p| p.code) != Some(200) {
+            if status >= 500 || parsed.is_none() {
+                return Err(if (200..300).contains(&status) {
+                    DesktopAccountError::badGateway(serviceUnavailableMessage)
+                } else {
+                    DesktopAccountError::unavailable("RELAY_UPSTREAM", serviceUnavailableMessage)
+                });
+            }
+            let msg = parsed
+                .and_then(|p| p.message)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "接力服务请求未完成".to_owned());
+            return Err(DesktopAccountError::withStatus(status, "RELAY_ERROR", msg));
+        }
+        Ok(parsed
+            .and_then(|p| p.data)
+            .unwrap_or(serde_json::Value::Null))
+    }
+
+    pub async fn publishRelayClientMetadata(
+        &self,
+        input: PublishRelayClientInput,
+        force: bool,
+    ) -> Result<(), DesktopAccountError> {
+        let now = nowMillis();
+        let transport = input.transport.as_deref().unwrap_or("none");
+        let connectedId = input.connectedDeviceId.as_deref().unwrap_or("");
+        let throttleKey = format!(
+            "{}:{}:{}:{}",
+            input.clientId, input.name, connectedId, transport
+        );
+        {
+            let mut inner = self.stateLock.lock().await;
+            if !force
+                && let Some(prev) = &inner.clientPublishThrottle
+                && prev.key == throttleKey
+                && now.saturating_sub(prev.lastPublishedAt) < clientPublishThrottleMs
+            {
+                return Ok(());
+            }
+            inner.clientPublishThrottle = Some(ClientPublishThrottle {
+                key: throttleKey,
+                lastPublishedAt: now,
+            });
+        }
+
+        let current = self.currentAccount().await?;
+        let Some(snapshot) = current.snapshot else {
+            return Err(DesktopAccountError::unauthorized("尚未登录账号"));
+        };
+        let name: String = input.name.chars().take(120).collect();
+        let platform: String = input
+            .platform
+            .as_deref()
+            .unwrap_or("mobile")
+            .chars()
+            .take(40)
+            .collect();
+        let appVersion: String = input
+            .appVersion
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(64)
+            .collect();
+        let connectedDeviceName: String = input
+            .connectedDeviceName
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+
+        let body = serde_json::json!({
+            "clientId": input.clientId.to_lowercase(),
+            "name": if name.is_empty() { "Coda Bot" } else { &name },
+            "platform": platform,
+            "appVersion": appVersion,
+            "connectedDeviceId": connectedId.to_lowercase(),
+            "connectedDeviceName": connectedDeviceName,
+            "transport": transport,
+        });
+
+        if let Err(err) = self
+            .relayJson(
+                reqwest::Method::POST,
+                "/__relay/client",
+                &snapshot,
+                Some(body),
+            )
+            .await
+        {
+            let mut inner = self.stateLock.lock().await;
+            inner.clientPublishThrottle = None;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub async fn listRelayDevices(
+        &self,
+        excludeDeviceId: Option<&str>,
+        expected: Option<&DesktopAccountSnapshot>,
+    ) -> Result<RelayDevicesResult, DesktopAccountError> {
+        let normalizedExclude = excludeDeviceId.map(|s| s.to_lowercase());
+        let current = self.currentAccount().await?;
+        if !current.signedIn {
+            return Ok(RelayDevicesResult {
+                account: None,
+                signedIn: false,
+                tenant: None,
+                user: None,
+                selfDevice: None,
+                devices: Vec::new(),
+                clients: Vec::new(),
+            });
+        }
+        let snapshot = current
+            .snapshot
+            .ok_or_else(|| DesktopAccountError::unauthorized("尚未登录账号"))?;
+        if let Some(exp) = expected
+            && !sameAccountSnapshot(exp, &snapshot)
+        {
+            return Err(DesktopAccountError::conflict("登录账号已变化，请重新操作"));
+        }
+
+        let data = self
+            .relayJson(reqwest::Method::GET, "/__relay/devices", &snapshot, None)
+            .await?;
+        self.assertAccountSnapshot(&snapshot).await?;
+
+        #[derive(Deserialize)]
+        struct RawRelayDevicesPayload {
+            devices: Vec<RawRelayDevice>,
+            clients: Vec<RawRelayClient>,
+        }
+        let parsed: RawRelayDevicesPayload = serde_json::from_value(data).map_err(|_| {
+            DesktopAccountError::unavailable("RELAY_DEVICES_INVALID", serviceUnavailableMessage)
+        })?;
+
+        let mut normalized: Vec<RelayDeviceItem> = parsed
+            .devices
+            .into_iter()
+            .filter_map(normalizeRawRelayDevice)
+            .collect();
+        normalized.sort_by(|a, b| {
+            b.primary
+                .cmp(&a.primary)
+                .then_with(|| b.online.cmp(&a.online))
+                .then_with(|| b.lastSeenAt.cmp(&a.lastSeenAt))
+        });
+
+        let mut clients: Vec<RelayClientItem> = parsed
+            .clients
+            .into_iter()
+            .filter(|c| {
+                normalizedExclude
+                    .as_deref()
+                    .is_none_or(|ex| c.clientId.to_lowercase() != ex)
+            })
+            .map(|c| {
+                let cid = c.clientId.to_lowercase();
+                RelayClientItem {
+                    id: cid.clone(),
+                    clientId: cid,
+                    name: c.name,
+                    platform: c
+                        .platform
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("mobile")
+                        .to_owned(),
+                    appVersion: c.appVersion.unwrap_or_default(),
+                    connectedDeviceId: c.connectedDeviceId.unwrap_or_default().to_lowercase(),
+                    connectedDeviceName: c.connectedDeviceName.filter(|s| !s.is_empty()),
+                    transport: c.transport.unwrap_or_else(|| "none".to_owned()),
+                    online: c.online,
+                    lastSeenAt: c.updatedAt,
+                }
+            })
+            .collect();
+        clients.sort_by(|a, b| {
+            b.online
+                .cmp(&a.online)
+                .then_with(|| b.lastSeenAt.cmp(&a.lastSeenAt))
+        });
+
+        let selfDevice = normalizedExclude
+            .as_deref()
+            .and_then(|ex| normalized.iter().find(|d| d.deviceId == ex).cloned());
+        let devices = match normalizedExclude.as_deref() {
+            Some(ex) => normalized
+                .into_iter()
+                .filter(|d| d.deviceId != ex)
+                .collect(),
+            None => normalized,
+        };
+
+        Ok(RelayDevicesResult {
+            account: Some(snapshot),
+            signedIn: true,
+            tenant: current.tenant,
+            user: current.user,
+            selfDevice,
+            devices,
+            clients,
+        })
+    }
+
+    pub async fn enableRelayDevice(
+        &self,
+        deviceId: &str,
+        expected: Option<&DesktopAccountSnapshot>,
+    ) -> Result<RelayDeviceItem, DesktopAccountError> {
+        if uuid::Uuid::parse_str(deviceId).is_err() {
+            return Err(DesktopAccountError::badRequest("无效的设备 ID"));
+        }
+        let current = self.currentAccount().await?;
+        let snapshot = match expected {
+            Some(exp) => {
+                if !current.signedIn {
+                    return Err(DesktopAccountError::unauthorized("请先登录账号"));
+                }
+                if current.user.as_ref().map(|u| u.id.as_str()) != Some(exp.userId.as_str())
+                    || current.tenant != Some(exp.tenant)
+                {
+                    return Err(DesktopAccountError::conflict("登录账号已变化，请重新操作"));
+                }
+                exp.clone()
+            }
+            None => current
+                .snapshot
+                .ok_or_else(|| DesktopAccountError::unauthorized("请先登录账号"))?,
+        };
+        let data = self
+            .relayJson(
+                reqwest::Method::POST,
+                "/__relay/toggle",
+                &snapshot,
+                Some(serde_json::json!({ "deviceId": deviceId, "enabled": true })),
+            )
+            .await?;
+        self.assertAccountSnapshot(&snapshot).await?;
+        let raw: RawRelayDevice = serde_json::from_value(data).map_err(|_| {
+            DesktopAccountError::unavailable("RELAY_TOGGLE_INVALID", serviceUnavailableMessage)
+        })?;
+        normalizeRawRelayDevice(raw).ok_or_else(|| {
+            DesktopAccountError::unavailable("RELAY_TOGGLE_INVALID", serviceUnavailableMessage)
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawRelayDevice {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    deviceId: Option<String>,
+    name: String,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    appVersion: Option<String>,
+    enabled: bool,
+    online: bool,
+    #[serde(default)]
+    primary: Option<bool>,
+    #[serde(default)]
+    primaryDirectory: Option<String>,
+    #[serde(default)]
+    lanAddresses: Option<Vec<String>>,
+    #[serde(default)]
+    lanCertificate: Option<String>,
+    #[serde(default)]
+    connectedAt: Option<u64>,
+    lastSeenAt: u64,
+}
+
+#[derive(Deserialize)]
+struct RawRelayClient {
+    clientId: String,
+    name: String,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    appVersion: Option<String>,
+    #[serde(default)]
+    connectedDeviceId: Option<String>,
+    #[serde(default)]
+    connectedDeviceName: Option<String>,
+    #[serde(default)]
+    transport: Option<String>,
+    online: bool,
+    updatedAt: u64,
+}
+
+fn normalizeRawRelayDevice(raw: RawRelayDevice) -> Option<RelayDeviceItem> {
+    let deviceId = raw.deviceId.or(raw.id)?.to_lowercase();
+    if uuid::Uuid::parse_str(&deviceId).is_err() {
+        return None;
+    }
+    let lanCertificate = raw.lanCertificate.map(|s| s.trim().to_owned()).filter(|s| {
+        !s.is_empty()
+            && s.len() <= 8192
+            && s.starts_with("-----BEGIN CERTIFICATE-----")
+            && s.ends_with("-----END CERTIFICATE-----")
+    });
+    let lanAddresses = if lanCertificate.is_some() {
+        raw.lanAddresses
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|addr| {
+                Url::parse(addr).is_ok_and(|u| {
+                    u.scheme() == "https"
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.path() == "/"
+                        && u.query().is_none()
+                        && u.fragment().is_none()
+                })
+            })
+            .take(16)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(RelayDeviceItem {
+        deviceId,
+        name: raw.name,
+        platform: raw
+            .platform
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Coda Bot")
+            .to_owned(),
+        appVersion: raw.appVersion.unwrap_or_default(),
+        enabled: raw.enabled,
+        online: raw.online,
+        primary: raw.primary == Some(true),
+        primaryDirectory: raw.primaryDirectory.unwrap_or_default(),
+        lanAddresses,
+        lanCertificate,
+        connectedAt: raw.connectedAt.unwrap_or(raw.lastSeenAt),
+        lastSeenAt: raw.lastSeenAt,
+    })
+}

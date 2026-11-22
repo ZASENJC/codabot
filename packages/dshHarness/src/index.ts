@@ -33,6 +33,9 @@ interface Session {
   tenant: TenantId;
   profile: { issuer: string; subject: string };
   credentials: { accessToken: string };
+  viaAccountVaultProxy?: boolean;
+  gatewayProxyBaseUrl?: string;
+  accountEpoch?: number;
 }
 interface ModuleTool {
   name: string;
@@ -1801,10 +1804,27 @@ export default {
             : randomUUID();
           assertActiveBinding();
           const gatewayScope = host.gatewayScopeKey?.(instanceSiteId, model.group);
-          const safeGatewayFetch = createSafeOutboundFetch([origin.origin], 32 * 1024 * 1024, { timeoutMs: 120000, allowFakeIp: true });
           const gatewayPath = isResponsesRoute ? "/v1/responses" : "/v1/chat/completions";
           const gatewayBody = isResponsesRoute ? { ...body, store: false } : body;
-          const upstream = await safeGatewayFetch(`${origin.origin}${gatewayPath}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${verified.credentials.accessToken}`, "Idempotency-Key": idempotencyKey }, body: JSON.stringify(gatewayBody), redirect: "error", signal: controller.signal });
+          let upstream: Response;
+          if (verified.viaAccountVaultProxy && verified.gatewayProxyBaseUrl) {
+            upstream = await fetch(`${verified.gatewayProxyBaseUrl}${gatewayPath}`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${verified.credentials.accessToken}`,
+                "Idempotency-Key": idempotencyKey,
+                "x-coda-account-tenant": verified.tenant,
+                ...(verified.accountEpoch !== undefined ? { "x-coda-account-epoch": String(verified.accountEpoch) } : {}),
+              },
+              body: JSON.stringify(gatewayBody),
+              redirect: "error",
+              signal: controller.signal,
+            });
+          } else {
+            const safeGatewayFetch = createSafeOutboundFetch([origin.origin], 32 * 1024 * 1024, { timeoutMs: 120000, allowFakeIp: true });
+            upstream = await safeGatewayFetch(`${origin.origin}${gatewayPath}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${verified.credentials.accessToken}`, "Idempotency-Key": idempotencyKey }, body: JSON.stringify(gatewayBody), redirect: "error", signal: controller.signal });
+          }
           if (!upstream.ok) {
             let errText = "";
             try { errText = (await upstream.text()).slice(0, 16384); } catch { await upstream.body?.cancel().catch(() => {}); }

@@ -17,6 +17,7 @@ import type { ManifestAsset } from "@coda/contracts/projectManifest";
 import { error, errorFromCause, success } from "@/lib/responseFormat";
 import { createCloudModelCatalog } from "@/utils/modelCatalog";
 import * as desktopAccount from "@/utils/desktop/account";
+import { accountEpochHeader, accountTenantHeader } from "@/utils/desktop/accountVaultAuthority";
 import { desktopProjectSession, generatedAssetPath, readDesktopManifestAllowOffline, writeDesktopManifest } from "@/utils/desktop/manifest";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
@@ -456,6 +457,25 @@ function startLocalTaskExecution(
           throw Object.assign(new Error(`生成素材下载失败（${host}：${reason}），请检查网络后查询原任务`), { status: status === 403 ? 403 : 503, cause });
         }
       }, fetch);
+      const gatewayFetch: typeof fetch | undefined = !useCustomProvider && session?.viaAccountVaultProxy
+        ? Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+            const active = await currentSession();
+            if (!active.viaAccountVaultProxy || !active.gatewayProxyBaseUrl) {
+              throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+            }
+            const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const parsed = new URL(rawUrl);
+            if (parsed.origin !== desktopAccount.gatewayOrigin()) {
+              throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+            }
+            const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+            headers.set(accountTenantHeader, active.tenant);
+            if (active.accountEpoch !== undefined) {
+              headers.set(accountEpochHeader, String(active.accountEpoch));
+            }
+            return fetch(`${active.gatewayProxyBaseUrl}${parsed.pathname}${parsed.search}`, { ...init, headers });
+          }, fetch)
+        : undefined;
       const provider = useCustomProvider && customMedia
         ? createNewApiMediaProvider({
             origin: customMedia.baseUrl,
@@ -484,6 +504,7 @@ function startLocalTaskExecution(
             requestId: task.requestId,
             signal: controller.signal,
             authorize: async () => ({ apiKey: (await currentSession()).credentials.accessToken }),
+            ...(gatewayFetch ? { fetchRequest: gatewayFetch } : {}),
             reportTask: async (upstreamTaskId: string) => {
               task.upstreamTaskId = upstreamTaskId;
               task.updatedAt = Date.now();

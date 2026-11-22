@@ -4,6 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import { accessSync, constants, existsSync } from "@coda/file";
 import { file } from "@coda/file/bun";
 import { attachHostControl } from "@coda/host/control";
+import { attachAccountVaultAuthority } from "@coda/server/desktopAccountVault";
 import { setRuntimeHost } from "@coda/server/platform";
 import { attachProviderVaultAuthority } from "@coda/server/providerVault";
 import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
@@ -42,22 +43,39 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const messages = input[Symbol.asyncIterator]();
 const boot = await messages.next();
 if (boot.done) process.exit(1);
-const { type, key, pluginHost, workspaceLease, providerVault, providerProxyUrl, providerProxyToken } = JSON.parse(boot.value);
+const {
+  type,
+  key,
+  pluginHost,
+  workspaceLease,
+  providerVault,
+  accountVault,
+  relayAgent,
+  providerProxyUrl,
+  providerProxyToken,
+} = JSON.parse(boot.value);
 if (
   type !== "boot"
   || typeof key !== "string"
   || !/^[0-9a-f-]{36}$/.test(key)
   || workspaceLease !== 1
   || providerVault !== 1
+  || (accountVault !== undefined && accountVault !== 0 && accountVault !== 1)
+  || (relayAgent !== undefined && relayAgent !== 0 && relayAgent !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
 ) {
   throw new Error("桌面啟動握手無效");
 }
+const accountVaultEnabled = accountVault === 1;
+const relayAgentEnabled = relayAgent === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const leaseControl = attachWorkspaceLeaseControl(send);
 const providerVaultControl = attachProviderVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
+const accountVaultControl = accountVaultEnabled
+  ? attachAccountVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken, relayAgent: relayAgentEnabled })
+  : undefined;
 const updates = updaterPipe(send);
 
 let closing = false;
@@ -99,6 +117,7 @@ void (async () => {
     control?.close();
     leaseControl.close();
     providerVaultControl.close();
+    accountVaultControl?.close();
     updates.close();
     if (!cleanup) process.exit(1);
     try { await cleanup(); } catch { console.error("桌面服務未完成收尾"); process.exit(1); }
@@ -148,5 +167,11 @@ const runtime = {
   },
 } satisfies Partial<DesktopRuntime>;
 app.locals.desktop = runtime;
+app.locals.desktopVaultBridge = {
+  proxyUrl: providerProxyUrl,
+  proxyToken: providerProxyToken,
+  accountVault: accountVaultEnabled,
+  relayAgent: relayAgentEnabled,
+};
 startBotScheduler();
 navigate(connection.port, connection.remote);
