@@ -135,6 +135,16 @@ const searchQuerySchema = z.strictObject({
 
 export type SearchQueryInput = z.infer<typeof searchQuerySchema>;
 
+const mailboxDeliverySchema = z.strictObject({
+  dedupeKey: z.string().regex(/^[a-f\d]{64}$/i, "dedupeKey 必须是 64 位 SHA-256 十六进制摘要").transform(v => v.toLowerCase()),
+  label: z.string().trim().min(1).max(200),
+  subject: z.string().trim().min(1).max(300),
+  sender: z.string().trim().max(320).optional(),
+  receivedAt: z.string().trim().max(64).optional(),
+});
+
+export type MailboxDeliveryInput = z.infer<typeof mailboxDeliverySchema>;
+
 export type ServiceRouterContext = Pick<ToolContext, "assets" | "skills" | "canvas" | "question" | "media" | "pluginBuilder"> & {
   search?: {
     query(request: SearchQueryInput, signal: AbortSignal): Promise<{
@@ -144,6 +154,9 @@ export type ServiceRouterContext = Pick<ToolContext, "assets" | "skills" | "canv
   };
   modelCatalog?: {
     list(signal: AbortSignal): Promise<unknown>;
+  };
+  mailboxDelivery?: {
+    deliver(request: MailboxDeliveryInput, signal: AbortSignal): Promise<{ delivered: boolean; duplicate?: boolean }>;
   };
 };
 
@@ -271,6 +284,14 @@ export function createServiceRouter(
       if (!context.modelCatalog || action !== "list") throw forbidden("当前宿主回合未开放模型目录服务");
       parseStrict(emptySchema, args);
       return await context.modelCatalog.list(signal);
+    }
+
+    if (service === "mailboxDelivery") {
+      if (!context.mailboxDelivery || action !== "deliver") throw forbidden("当前宿主回合未开放邮件提醒投递服务");
+      const request = parseStrict(mailboxDeliverySchema, args);
+      const result = await context.mailboxDelivery.deliver(request, signal);
+      signal.throwIfAborted();
+      return { delivered: result.delivered === true, ...(result.duplicate !== undefined ? { duplicate: result.duplicate === true } : {}) };
     }
 
     throw forbidden();
