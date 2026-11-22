@@ -29,23 +29,27 @@
         </div>
         <div class="settingRowControl">
           <span class="settingTag">{{ mobileConnectionLabel }}</span>
-          <el-button
+          <actionButton
             v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
+            variant="secondary"
+            size="medium"
+            compactTouch
             :loading="saving"
             @click="reconnectSavedDirect"
           >
             切换为配对连接
-          </el-button>
-          <el-button type="primary" :loading="saving" @click="disconnectRemote(false)">断开并独立运行</el-button>
-          <el-button
+          </actionButton>
+          <actionButton variant="primary" size="medium" compactTouch :loading="saving" @click="disconnectRemote(false)">断开并独立运行</actionButton>
+          <actionButton
             v-if="mobileConnection.kind !== 'relay' || mobileConnection.pairedConnection"
-            type="danger"
-            plain
+            variant="danger"
+            size="medium"
+            compactTouch
             :loading="saving"
             @click="disconnectRemote(true)"
           >
             清除配对记录并断开
-          </el-button>
+          </actionButton>
         </div>
       </div>
 
@@ -55,18 +59,17 @@
           <div class="settingRowDesc">切换后只能用账号站点模型。</div>
         </div>
         <div class="settingRowControl">
-          <el-button
+          <actionButton
             v-for="peer in onlinePeerDevices"
             :key="peer.deviceId"
-            type="primary"
-            plain
-            size="small"
+            variant="primary"
+            compactTouch
             :loading="connectingPeerId === peer.deviceId"
             :disabled="saving || Boolean(connectingPeerId)"
             @click="connectPeerDevice(peer)"
           >
             {{ peer.primary ? `接力主工作区「${peer.name}」` : `接力「${peer.name}」` }}
-          </el-button>
+          </actionButton>
         </div>
       </div>
 
@@ -105,10 +108,11 @@
             </div>
           </div>
           <div class="settingRowControl">
-            <el-button :icon="IconFolderPlus" :loading="relaySaving || selecting" :disabled="!relay || busy" @click="choosePrimaryDirectory">
-              {{ relay?.primaryDirectory ? "更换目录" : "选择目录" }}
-            </el-button>
-            <el-button v-if="relay?.primaryDirectory" link :disabled="relaySaving || busy" @click="clearPrimaryDirectory">清除</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :loading="relaySaving || selecting" :disabled="!relay || busy" @click="choosePrimaryDirectory">
+              <icon-folder-plus v-if="!(relaySaving || selecting)" :size="16" aria-hidden="true" />
+              <span>{{ relay?.primaryDirectory ? "更换目录" : "选择目录" }}</span>
+            </actionButton>
+            <actionButton v-if="relay?.primaryDirectory" size="medium" compactTouch :disabled="relaySaving || busy" @click="clearPrimaryDirectory">清除</actionButton>
           </div>
         </div>
 
@@ -137,7 +141,10 @@
             <div class="settingRowDesc">同一账号下的电脑、服务器与手机；电脑之间可一键接力。</div>
           </div>
           <div class="settingRowControl">
-            <el-button :icon="IconRefresh" size="small" :disabled="busy" @click="loadRelay">刷新</el-button>
+            <actionButton class="compactIconButton" variant="secondary" compactTouch :disabled="busy" @click="loadRelay">
+              <icon-refresh :size="14" aria-hidden="true" />
+              <span>刷新</span>
+            </actionButton>
           </div>
         </div>
         <div v-for="peer in peerDevices" :key="`peer-${peer.deviceId}`" class="settingRow">
@@ -153,15 +160,15 @@
           </div>
           <div class="settingRowControl">
             <span class="settingTag">{{ peer.online ? "在线" : "离线" }}</span>
-            <el-button
-              type="primary"
-              size="small"
+            <actionButton
+              variant="primary"
+              compactTouch
               :loading="connectingPeerId === peer.deviceId"
               :disabled="busy || !peer.online || Boolean(connectingPeerId)"
               @click="connectPeerDevice(peer)"
             >
               {{ peer.primary ? "同步主工作区" : "接力连接" }}
-            </el-button>
+            </actionButton>
           </div>
         </div>
         <div v-for="client in accountClients" :key="`client-${client.id}`" class="settingRow">
@@ -200,12 +207,12 @@
           </div>
         </div>
         <div class="settingRowControl">
-          <el-button type="primary" size="small" :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
+          <actionButton variant="primary" compactTouch :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
             恢复连接
-          </el-button>
-          <el-button type="danger" plain size="small" :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
+          </actionButton>
+          <actionButton variant="danger" compactTouch :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
             清除配对记录
-          </el-button>
+          </actionButton>
         </div>
       </div>
 
@@ -240,7 +247,7 @@
           </div>
           <div class="settingRowControl">
             <el-input v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
-            <el-button type="primary" :loading="saving" :disabled="busy || !status || form.publicUrl.trim() === status.publicUrl" @click="saveConfig()">保存地址</el-button>
+            <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="busy || !status || form.publicUrl.trim() === status.publicUrl" @click="saveConfig()">保存地址</actionButton>
           </div>
         </div>
         <div class="settingRow" aria-labelledby="pairingTitle">
@@ -250,9 +257,10 @@
             <div v-if="generating" class="settingRowDesc" role="status">正在准备二维码…</div>
           </div>
           <div class="settingRowControl">
-            <el-button :icon="IconQrcode" :loading="generating" :disabled="busy || !pairingUrl" @click="generatePairing">
-              {{ pairing ? "刷新二维码" : pairedSuccessfully ? "连接另一个设备" : "生成二维码" }}
-            </el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :loading="generating" :disabled="busy || !pairingUrl" @click="generatePairing">
+              <icon-qrcode v-if="!generating" :size="16" aria-hidden="true" />
+              <span>{{ pairing ? "刷新二维码" : pairedSuccessfully ? "连接另一个设备" : "生成二维码" }}</span>
+            </actionButton>
           </div>
           <div v-if="pairing" class="pairingBody">
             <div class="pairingCode">
@@ -264,21 +272,21 @@
                   <div class="settingRowDesc">连接地址</div>
                   <code class="codeText" dir="ltr">{{ pairing.url }}</code>
                 </div>
-                <el-button link aria-label="复制地址" @click="copyConnectionInfo(pairing.url)">复制</el-button>
+                <actionButton size="medium" compactTouch aria-label="复制地址" @click="copyConnectionInfo(pairing.url)">复制</actionButton>
               </div>
               <div class="manualItem">
                 <div class="settingRowText">
                   <div class="settingRowDesc">12 位配对码</div>
                   <code class="manualCode" dir="ltr">{{ formattedManualCode }}</code>
                 </div>
-                <el-button link aria-label="复制配对码" @click="copyConnectionInfo(formattedManualCode)">复制</el-button>
+                <actionButton size="medium" compactTouch aria-label="复制配对码" @click="copyConnectionInfo(formattedManualCode)">复制</actionButton>
               </div>
               <div v-if="pairing.shortFingerprint" class="manualItem">
                 <div class="settingRowText">
                   <div class="settingRowDesc">证书核对码（应与对方显示一致）</div>
                   <code class="codeText" dir="ltr">{{ pairing.shortFingerprint }}</code>
                 </div>
-                <el-button link aria-label="复制证书核对码" @click="copyConnectionInfo(pairing.shortFingerprint)">复制</el-button>
+                <actionButton size="medium" compactTouch aria-label="复制证书核对码" @click="copyConnectionInfo(pairing.shortFingerprint)">复制</actionButton>
               </div>
             </div>
           </div>
@@ -293,7 +301,10 @@
             <div v-if="!status.devices.length" class="settingRowDesc">等待设备连接</div>
           </div>
           <div class="settingRowControl">
-            <el-button :icon="IconRefresh" :disabled="busy" aria-label="刷新设备连接状态" @click="loadStatus(false, true)">刷新</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" aria-label="刷新设备连接状态" @click="loadStatus(false, true)">
+              <icon-refresh :size="16" aria-hidden="true" />
+              <span>刷新</span>
+            </actionButton>
           </div>
         </div>
         <div v-for="device in status.devices" :key="device.id" class="settingRow">
@@ -305,7 +316,10 @@
           </div>
           <div class="settingRowControl">
             <span class="settingTag">{{ device.online ? "已连接" : "离线" }}</span>
-            <el-button type="danger" :icon="IconTrash" :disabled="busy" @click="revokeDevice(device.id)">撤销</el-button>
+            <actionButton variant="danger" size="medium" compactTouch :disabled="busy" @click="revokeDevice(device.id)">
+              <icon-trash :size="16" aria-hidden="true" />
+              <span>撤销</span>
+            </actionButton>
           </div>
         </div>
       </template>
@@ -313,7 +327,10 @@
       <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
       <div v-if="!status && !loading" class="settingRow">
         <div class="settingRowControl">
-          <el-button :icon="IconRefresh" @click="loadStatus()">重新加载</el-button>
+          <actionButton variant="secondary" size="medium" compactTouch @click="loadStatus()">
+            <icon-refresh :size="16" aria-hidden="true" />
+            <span>重新加载</span>
+          </actionButton>
         </div>
       </div>
 
@@ -383,7 +400,10 @@
             <div class="settingRowDesc">连接设备可访问这些目录及服务器自带工作区。</div>
           </div>
           <div class="settingRowControl">
-            <el-button :icon="IconFolderPlus" :disabled="busy || !status" @click="addDirectory">添加目录</el-button>
+            <actionButton variant="secondary" size="medium" compactTouch :disabled="busy || !status" @click="addDirectory">
+              <icon-folder-plus :size="16" aria-hidden="true" />
+              <span>添加目录</span>
+            </actionButton>
           </div>
           <div v-if="form.directories.length" class="directoryList">
             <span v-for="directory in form.directories" :key="directory" class="directoryChip" :title="directory">
@@ -402,7 +422,7 @@
 
         <div class="settingRow">
           <div class="settingRowControl">
-            <el-button type="primary" :loading="saving" :disabled="busy || !status || !dirty" @click="saveConfig()">保存修改</el-button>
+            <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="busy || !status || !dirty" @click="saveConfig()">保存修改</actionButton>
           </div>
         </div>
       </template>
@@ -417,6 +437,7 @@ import axios from "axios";
 import { msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import actionButton from "@/components/ui/actionButton.vue";
 import qrCode from "@/components/qrCode.vue";
 import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -829,6 +850,10 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
+
+  .compactIconButton {
+    gap: var(--uiSpace4);
+  }
 
   .codeText {
     color: var(--uiTextSecondary);

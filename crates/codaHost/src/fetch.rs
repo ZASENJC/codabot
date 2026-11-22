@@ -1,6 +1,10 @@
-use super::{failure, forbidden};
+use super::{failure, forbidden, secret};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use coda_contracts::{HostFailure, HttpMethod, HttpRequest};
+use coda_contracts::{
+    HostCapabilitiesNetworkCredentialsItem, HostFailure, HttpMethod, HttpRequest,
+    HttpRequestCredential,
+};
+use coda_core::credentials::{CredentialHandle, ReadMethod, Vault};
 use reqwest::{Client, Method, Url, redirect};
 use serde_json::{Value, json};
 use std::{
@@ -108,7 +112,55 @@ pub(super) async fn read(
     input: HttpRequest,
     origins: &HashSet<String>,
     extra: Option<&String>,
+    allowedCredentials: &HashSet<HostCapabilitiesNetworkCredentialsItem>,
+    vault: Option<&Vault>,
 ) -> Result<Value, HostFailure> {
+    if let Some(credential) = input.credential {
+        return match credential {
+            HttpRequestCredential::Gateway => Err(forbidden()),
+            HttpRequestCredential::PluginAccount(handleWire) => {
+                if !allowedCredentials
+                    .contains(&HostCapabilitiesNetworkCredentialsItem::PluginAccount)
+                {
+                    return Err(forbidden());
+                }
+                let Some(vault) = vault else {
+                    return Err(forbidden());
+                };
+                let url = Url::parse(&input.url).map_err(|_| forbidden())?;
+                let origin = url.origin().ascii_serialization();
+                if !origins.contains(&origin)
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.fragment().is_some()
+                    || input.url.encode_utf16().count() > 8192
+                    || input.body.is_some()
+                {
+                    return Err(forbidden());
+                }
+                let readMethod = match input.method {
+                    HttpMethod::Get => ReadMethod::Get,
+                    HttpMethod::Head => ReadMethod::Head,
+                    _ => return Err(forbidden()),
+                };
+                let handle = CredentialHandle::fromWire(handleWire.as_str())
+                    .map_err(|_| failure(400, "INVALID_INPUT", "Invalid credential handle"))?;
+                let result = vault
+                    .fetch(&handle, &origin, input.url.as_str(), readMethod)
+                    .await
+                    .map_err(secret::vaultFailure)?;
+                if result.body.len() > maxBody {
+                    return Err(failure(413, "BODY_LIMIT", "Fetch response exceeds limit"));
+                }
+                Ok(json!({
+                    "status": result.status,
+                    "headers": serde_json::Map::new(),
+                    "body": STANDARD.encode(result.body),
+                }))
+            }
+        };
+    }
+
     let url = Url::parse(&input.url).map_err(|_| forbidden())?;
     let origin = url.origin().ascii_serialization();
     if (!origins.contains(&origin) && extra != Some(&origin))
@@ -116,7 +168,6 @@ pub(super) async fn read(
         || url.password().is_some()
         || url.fragment().is_some()
         || input.url.encode_utf16().count() > 8192
-        || input.credential.is_some()
         || input.body.is_some()
     {
         return Err(forbidden());
