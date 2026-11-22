@@ -187,18 +187,18 @@
       <section v-else-if="view === 'manual'" class="manualPanel" aria-label="配对码连接">
         <p class="description">内 / 公网配对连接：在对方“设置 → 设备互联”中开启配对（可选同一 Wi-Fi 或公网 HTTPS），允许使用自定义模型（已登录时亦可同时使用账号模型）。</p>
         <p class="description">配对过程会校验对方证书；连接成功后显示的证书核对码应与对方屏幕一致。</p>
-        <el-form labelPosition="top" size="large" :disabled="submitting" @submit.prevent="connectManually">
-          <el-form-item label="服务器地址（局域网 IP:端口 或 公网 HTTPS 地址）">
-            <el-input v-model="manualUrl" placeholder="192.168.1.10:43123 或 https://example.com" inputmode="url" autocomplete="off" autocapitalize="none" :spellcheck="false" aria-label="服务器地址" />
-          </el-form-item>
-          <el-form-item label="12 位配对码">
-            <el-input v-model="manualCode" placeholder="1234 5678 9012" inputmode="numeric" autocomplete="off" :maxlength="14" aria-label="12 位配对码" />
-          </el-form-item>
+        <form @submit.prevent="connectManually">
+          <formField label="服务器地址（局域网 IP:端口 或 公网 HTTPS 地址）">
+            <textInput v-model="manualUrl" size="large" :disabled="submitting" placeholder="192.168.1.10:43123 或 https://example.com" inputmode="url" autocomplete="off" autocapitalize="none" :spellcheck="false" aria-label="服务器地址" />
+          </formField>
+          <formField label="12 位配对码">
+            <textInput v-model="manualCode" size="large" :disabled="submitting" placeholder="1234 5678 9012" inputmode="numeric" autocomplete="off" :maxlength="14" aria-label="12 位配对码" />
+          </formField>
           <div class="manualActions">
             <actionButton variant="primary" size="medium" nativeType="submit" :loading="submitting" :disabled="loading || submitting">连接</actionButton>
             <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>
           </div>
-        </el-form>
+        </form>
       </section>
       <section v-else class="scanPanel" aria-label="扫描二维码">
         <div class="scanInfo">
@@ -254,9 +254,11 @@ import { clearBrokenAccountAvatar, useAccountAvatar } from "@/lib/accountAvatar"
 import { hostCapabilities } from "@/lib/host";
 import { isDesktop, isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
+import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
 import statusTag from "@/components/ui/statusTag.vue";
+import textInput from "@/components/ui/textInput.vue";
 
 type Candidate = { name: string; url: string; qrCode: string; shortFingerprint?: string; appVersion?: string };
 
@@ -673,7 +675,6 @@ onBeforeUnmount(() => {
       display: grid;
       gap: var(--uiSpace16);
 
-      .el-form-item { margin-bottom: var(--uiSpace16); }
       .manualActions {
         display: flex;
         flex-direction: column;

@@ -4,12 +4,12 @@
       <span class="dialogBadge" data-tone="brand"><icon-link aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">连接远程 Agent</span>
     </template>
-    <el-form labelPosition="top" :disabled="saving" @submit.prevent="connect">
-      <el-form-item label="标识"><el-input v-model="name" placeholder="例如 storyAgent" autocomplete="off" :maxlength="96" /></el-form-item>
-      <el-form-item label="Agent Card URL"><el-input v-model="cardUrl" placeholder="https://example.com/.well-known/agent-card.json" autocomplete="off" /></el-form-item>
-      <el-form-item label="访问令牌（可选）"><el-input v-model="token" type="password" showPassword autocomplete="off" /></el-form-item>
+    <form @submit.prevent="connect">
+      <formField label="标识"><textInput v-model="name" :disabled="saving" placeholder="例如 storyAgent" autocomplete="off" :maxlength="96" /></formField>
+      <formField label="Agent Card URL"><textInput v-model="cardUrl" :disabled="saving" placeholder="https://example.com/.well-known/agent-card.json" autocomplete="off" /></formField>
+      <formField label="访问令牌（可选）"><textInput v-model="token" type="password" showPassword :disabled="saving" autocomplete="off" /></formField>
       <inlineAlert v-if="error" :title="error" type="error" showIcon />
-    </el-form>
+    </form>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="!name.trim() || !cardUrl.trim()" @click="connect">连接</actionButton>
@@ -23,7 +23,9 @@ import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconLink } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import textInput from "@/components/ui/textInput.vue";
 
 const emit = defineEmits<{ saved: []; closed: [] }>();
 const visible = ref(true);

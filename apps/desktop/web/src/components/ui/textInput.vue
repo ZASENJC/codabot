@@ -301,6 +301,13 @@ watch(
   [displayValue, () => props.autosize, () => props.rows, isTextarea],
   () => {
     updateTextareaHeight();
+  },
+  { flush: "post" },
+);
+
+watch(
+  [() => props.autosize, isTextarea],
+  () => {
     syncResizeObserver();
   },
   { flush: "post" },

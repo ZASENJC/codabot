@@ -15,9 +15,7 @@
       <span :id="titleId" :class="titleClass">{{ error ? "报告给开发者" : "反馈" }}</span>
       <span class="dialogSubtitle">{{ error ? "说说刚才发生了什么，开发者会照着去修" : "遇到问题或有想法，都可以告诉开发者" }}</span>
     </template>
-    <el-form
-      labelPosition="top"
-      :disabled="sending"
+    <form
       :class="{ isDraggingImages: draggingImages }"
       @submit.prevent="submit"
       @dragenter.prevent="onDragEnter"
@@ -28,24 +26,26 @@
         <icon-bug :size="14" aria-hidden="true" />
         <span>已附上刚才的错误：{{ error.name }}: {{ error.message }}</span>
       </p>
-      <el-form-item label="发生了什么" required>
-        <el-input
+      <formField label="发生了什么" required>
+        <textInput
           v-model="description"
           type="textarea"
           autofocus
+          :disabled="sending"
           :autosize="{ minRows: 3, maxRows: 8 }"
           :maxlength="maxLength"
           placeholder="比如：点了运行之后画布卡住，一直没有输出（可直接粘贴截图）" />
-      </el-form-item>
-      <el-form-item label="怎么触发的（选填）">
-        <el-input
+      </formField>
+      <formField label="怎么触发的（选填）">
+        <textInput
           v-model="steps"
           type="textarea"
+          :disabled="sending"
           :autosize="{ minRows: 2, maxRows: 6 }"
           :maxlength="maxLength"
           placeholder="按顺序写下操作步骤，开发者能更快复现" />
-      </el-form-item>
-      <el-form-item :label="`截图或图片（选填，支持粘贴，${images.length}/${maxFeedbackImages}）`">
+      </formField>
+      <formField :label="`截图或图片（选填，支持粘贴，${images.length}/${maxFeedbackImages}）`">
         <input
           ref="imageInput"
           type="file"
@@ -94,7 +94,7 @@
             </button>
           </template>
         </div>
-      </el-form-item>
+      </formField>
       <checkBox v-model="includeLogs" :disabled="sending">附带运行日志</checkBox>
       <details class="preview" @toggle="togglePreview">
         <summary>查看将发送的内容</summary>
@@ -102,7 +102,7 @@
       </details>
       <p class="privacyNote">反馈不含账号信息；日志里的本机路径、链接参数和密钥已隐藏。</p>
       <inlineAlert v-if="failure" :title="failure" type="error" showIcon />
-    </el-form>
+    </form>
     <!-- 提交时弹窗缩成卡片后显出的卡面；整个弹窗缩小一半，所以卡面用大一档的尺寸。 -->
     <div ref="face" class="sendFace" aria-hidden="true">
       <span class="faceIcon">
@@ -124,7 +124,9 @@ import { ElMessage } from "element-plus";
 import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
+import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import textInput from "@/components/ui/textInput.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
 import {
   buildFeedbackReport,
