@@ -73,8 +73,8 @@
         </div>
       </div>
 
-      <el-alert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" :closable="false" showIcon />
-      <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" showIcon />
+      <inlineAlert v-if="error" :title="error" type="error" showIcon />
     </template>
     <template v-else>
       <template v-if="hostCapabilities.desktopAccount">
@@ -291,8 +291,8 @@
             </div>
           </div>
         </div>
-        <el-alert v-if="!pairing && !generating && pairingNotice" :title="pairingNotice" :type="pairedSuccessfully && pairedDevice?.online ? 'success' : 'info'" :closable="false" showIcon />
-        <el-alert v-else-if="!pairing && !generating && !pairingUrl" :title="addressMode === 'lan' ? '未找到可用的 Wi-Fi 地址，请检查网络或在高级选项中切换连接方式。' : '请在高级选项中填写公网地址。'" type="warning" :closable="false" showIcon />
+        <inlineAlert v-if="!pairing && !generating && pairingNotice" :title="pairingNotice" :type="pairedSuccessfully && pairedDevice?.online ? 'success' : 'info'" showIcon />
+        <inlineAlert v-else-if="!pairing && !generating && !pairingUrl" :title="addressMode === 'lan' ? '未找到可用的 Wi-Fi 地址，请检查网络或在高级选项中切换连接方式。' : '请在高级选项中填写公网地址。'" type="warning" showIcon />
 
         <div class="settingSubTitle">已连接设备</div>
         <div class="settingRow" aria-labelledby="linkedDevicesTitle">
@@ -324,7 +324,7 @@
         </div>
       </template>
 
-      <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="error" :title="error" type="error" showIcon />
       <div v-if="!status && !loading" class="settingRow">
         <div class="settingRowControl">
           <actionButton variant="secondary" size="medium" compactTouch @click="loadStatus()">
@@ -438,6 +438,7 @@ import { msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import qrCode from "@/components/qrCode.vue";
 import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";

@@ -38,7 +38,7 @@
         <icon-external-link :size="14" aria-hidden="true" />
       </actionButton>
     </div>
-    <el-alert v-if="error" type="error" :title="error" :closable="false" />
+    <inlineAlert v-if="error" type="error" :title="error" />
     <div class="accountActions">
       <actionButton variant="secondary" size="medium" compactTouch :loading="switching" :disabled="sessionBusy || signingOut" @click="switchAccount">
         <icon-arrows-exchange v-if="!switching" :size="16" aria-hidden="true" />
@@ -57,6 +57,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { IconArrowsExchange, IconExternalLink, IconLogout } from "@tabler/icons-vue";
 import { tenantLabels, type SiteEntitlement } from "@coda/identity/types";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import { readEntitlement } from "@/lib/cloudClient";
 import { isRecovering, isRemoteTransitioning, logout, message, onSessionNotice, sessionUser, startLogin } from "@/lib/webSession";
 

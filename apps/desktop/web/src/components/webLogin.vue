@@ -6,13 +6,12 @@
     </template>
     <div class="loginContent">
       <p class="loginHint">登录 Coda Bot 账号后即可发起创作请求。</p>
-      <el-alert
+      <inlineAlert
         v-if="!localDirectorySupported"
         type="info"
-        :closable="false"
         title="当前浏览器不支持直接打开本地文件夹；登录后可通过「接力」连接已登录的电脑，或使用桌面版 Chrome / Edge 打开本地工程。" />
-      <el-alert v-if="sessionBusy" type="info" :closable="false" title="账号正在其他标签页操作，完成后再试" />
-      <el-alert v-if="error" type="error" :title="error" @close="dismissError" />
+      <inlineAlert v-if="sessionBusy" type="info" title="账号正在其他标签页操作，完成后再试" />
+      <inlineAlert v-if="error" type="error" :title="error" closable @close="dismissError" />
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch @click="loginPrompt = false">稍后</actionButton>
@@ -27,6 +26,7 @@
 import { onBeforeUnmount, ref } from "vue";
 import { IconLogin } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import { localDirectorySupported } from "@/lib/browserCapabilities";
 import { clearFailureNotice, isRemoteTransitioning, loginPrompt, message, onSessionNotice, readFailureNotice, startLogin } from "@/lib/webSession";
 

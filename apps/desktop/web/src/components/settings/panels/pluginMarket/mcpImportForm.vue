@@ -40,7 +40,7 @@
         <span v-if="field.multiple" class="fieldHint">每行一个路径。</span>
       </el-form-item>
     </template>
-    <el-alert v-if="error" class="importError" :title="error" type="error" :closable="false" showIcon />
+    <inlineAlert v-if="error" class="importError" :title="error" type="error" showIcon />
   </el-form>
 </template>
 
@@ -49,6 +49,7 @@ import axios from "axios";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { IconFileCode, IconPackage, IconFolderOpen } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 
 type DxtField = {
   key: string;

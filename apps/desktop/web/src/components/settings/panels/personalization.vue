@@ -5,7 +5,7 @@
         <div :id="`${editor.name}Title`" class="settingRowTitle">{{ editor.title }}</div>
         <div v-if="editor.hint" class="settingRowDesc">{{ editor.hint }}</div>
       </div>
-      <el-alert v-if="editor.state.error" :title="getDocumentError(editor.state)" type="error" :closable="false" showIcon />
+      <inlineAlert v-if="editor.state.error" :title="getDocumentError(editor.state)" type="error" showIcon />
       <el-input
         v-model="editor.state.content"
         type="textarea"
@@ -127,7 +127,7 @@
         <span :id="titleId" :class="titleClass">Coda Bot 记忆</span>
       </template>
       <div class="memoryContent">
-        <el-alert v-if="memoryDocument.error" :title="getDocumentError(memoryDocument)" type="error" :closable="false" showIcon />
+        <inlineAlert v-if="memoryDocument.error" :title="getDocumentError(memoryDocument)" type="error" showIcon />
         <el-input
           v-if="memoryEditing"
           v-model="memoryDocument.content"
@@ -185,6 +185,7 @@ import { IconDeviceFloppy, IconEdit, IconEye, IconRefresh, IconTrash } from "@ta
 import { displayModelId } from "@coda/contracts/customModel";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 
 // entries：读取记忆时另带的记忆库条目数（Coda 用 memory 工具记下、可检索的部分，含已失效的历史）。

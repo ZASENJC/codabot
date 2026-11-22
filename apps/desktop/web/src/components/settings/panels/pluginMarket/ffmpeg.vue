@@ -68,10 +68,10 @@
         aria-label="FFmpeg 下载进度" />
     </div>
 
-    <el-alert v-if="statusError" :title="statusError" type="error" :closable="false" showIcon />
-    <el-alert v-if="status && !status.supported" :title="isMobile && !isRemoteMobile ? '移动端暂不提供 FFmpeg 下载，未配置 FFmpeg 时无法执行依赖它的音视频处理。' : '当前平台暂不提供下载，请在高级设置中使用系统安装版。'" type="warning" :closable="false" showIcon />
-    <el-alert v-if="config.mode === 'system'" title="当前使用系统安装版，可在高级设置中切换。" type="info" :closable="false" showIcon />
-    <el-alert v-if="operationError || download.error" :title="operationError || download.error" type="error" :closable="false" showIcon />
+    <inlineAlert v-if="statusError" :title="statusError" type="error" showIcon />
+    <inlineAlert v-if="status && !status.supported" :title="isMobile && !isRemoteMobile ? '移动端暂不提供 FFmpeg 下载，未配置 FFmpeg 时无法执行依赖它的音视频处理。' : '当前平台暂不提供下载，请在高级设置中使用系统安装版。'" type="warning" showIcon />
+    <inlineAlert v-if="config.mode === 'system'" title="当前使用系统安装版，可在高级设置中切换。" type="info" showIcon />
+    <inlineAlert v-if="operationError || download.error" :title="operationError || download.error" type="error" showIcon />
 
     <el-collapse class="advancedSettings">
       <el-collapse-item title="高级设置" name="advanced">
@@ -115,6 +115,7 @@ import { ElMessage } from "element-plus";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
 import { IconDownload, IconExternalLink, IconRefresh } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import progressBar from "@/components/ui/progressBar.vue";
 import { saveSettings, settings } from "@/stores/settings";
 
@@ -393,7 +394,7 @@ onBeforeUnmount(stopReading);
     }
   }
 
-  .el-alert {
+  .inlineAlert {
     margin: var(--uiSpace12) 0;
   }
 }

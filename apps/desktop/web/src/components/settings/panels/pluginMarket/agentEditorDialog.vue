@@ -4,7 +4,7 @@
       <span class="dialogBadge"><icon-sparkles-2 aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">Agent · {{ agent.displayName }}</span>
     </template>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" showIcon />
+    <inlineAlert v-if="error" :title="error" type="error" showIcon />
     <div v-loading="loading" class="agentEditor">
       <nav class="fileList" aria-label="Agent 文件">
         <button
@@ -48,6 +48,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconBook, IconFile, IconSparkles2 } from "@tabler/icons-vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import type { Plugin } from "./types";
 
 const { agent, canManage } = defineProps<{ agent: Plugin; canManage: boolean }>();
