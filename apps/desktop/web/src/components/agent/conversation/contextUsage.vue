@@ -11,7 +11,7 @@
     popperClass="agentContextPopover">
     <template #reference>
       <el-button class="contextButton" text circle :disabled="disabled" :aria-label="usage?.tokens == null ? '查看上下文用量，暂无数据' : `查看上下文用量，已使用 ${contextPercent.toFixed(1)}%`" title="查看上下文用量" @pointerdown="touchInput && $event.preventDefault()">
-        <el-progress type="circle" :width="15" :strokeWidth="1.5" :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" />
+        <progressBar type="circle" :width="15" :strokeWidth="1.5" :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" aria-hidden="true" />
       </el-button>
     </template>
     <div class="contextUsage">
@@ -21,7 +21,7 @@
           <span>{{ usage.tokens.toLocaleString() }} / {{ contextWindow.toLocaleString() }} tok</span>
           <span>{{ contextPercent.toFixed(1) }}%</span>
         </div>
-        <el-progress :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" />
+        <progressBar :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" aria-label="上下文用量" />
       </template>
       <span v-else class="contextHint">{{ usage ? "等待下一次回复更新用量" : "尚无用量数据" }}</span>
       <div v-if="stats" class="contextStats">
@@ -40,6 +40,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import type { ElPopover } from "element-plus";
 import type { AgentContext, AgentStats } from "@coda/contracts/agent/types";
 import { touchInput } from "@/lib/viewport";
+import progressBar from "@/components/ui/progressBar.vue";
 
 const props = defineProps<{ usage?: AgentContext; stats?: AgentStats; contextWindow: number; disabled: boolean }>();
 const visible = defineModel<boolean>("visible", { default: false });
@@ -56,7 +57,7 @@ function syncPopper() {
 onMounted(() => window.addEventListener("coda:viewport-resize", syncPopper));
 onBeforeUnmount(() => window.removeEventListener("coda:viewport-resize", syncPopper));
 const contextPercent = computed(() => (props.usage?.tokens ?? 0) / props.contextWindow * 100);
-const contextColor = computed(() => contextPercent.value >= 90 ? "var(--el-color-danger)" : contextPercent.value >= 75 ? "var(--el-color-warning)" : "var(--el-color-primary)");
+const contextColor = computed(() => contextPercent.value >= 90 ? "var(--uiDangerIcon)" : contextPercent.value >= 75 ? "var(--uiWarningIcon)" : "var(--uiBrand)");
 const inputTokens = computed(() => props.stats ? props.stats.tokens.input + props.stats.tokens.cacheRead + props.stats.tokens.cacheWrite : 0);
 </script>
 

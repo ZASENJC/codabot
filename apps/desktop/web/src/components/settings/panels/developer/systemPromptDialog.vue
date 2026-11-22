@@ -6,7 +6,7 @@
     </template>
     <div v-if="loading" class="loadState" role="status">正在读取系统提示词…</div>
     <div v-else-if="loadError" class="loadState">
-      <el-text type="danger" role="alert">{{ loadError }}</el-text>
+      <span class="errorText" role="alert">{{ loadError }}</span>
       <actionButton variant="secondary" size="medium" compactTouch @click="loadPrompt">重试</actionButton>
     </div>
     <div v-else class="promptEditor">
@@ -15,7 +15,7 @@
         <p v-pre>保留 {{tools}}、{{guidelines}}、{{environment}} 及相关条件块，以自动填入工具规则和运行环境。</p>
       </div>
       <el-input v-model="draft" class="promptInput" type="textarea" :rows="14" :maxlength="maxLength" showWordLimit resize="none" :disabled="saving" aria-label="Agent 系统提示词" />
-      <el-text v-if="saveError" type="danger" role="alert">{{ saveError }}</el-text>
+      <p v-if="saveError" class="errorText" role="alert">{{ saveError }}</p>
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
@@ -82,6 +82,13 @@ async function save() {
 </script>
 
 <style lang="scss" scoped>
+.errorText {
+  margin: 0;
+  color: var(--uiDangerText);
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
+}
+
 .loadState {
   display: flex;
   align-items: center;
