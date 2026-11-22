@@ -7,8 +7,8 @@
         <span>{{ activeWorkspacePath }}</span>
       </div>
       <div v-if="hostCapabilities.agentTools" class="workspaceActions">
-        <el-button text size="small" :loading="workspaceSaving" @click="chooseWorkspace">{{ bot.workspace ? "更换" : "绑定" }}</el-button>
-        <el-button v-if="bot.workspace" text size="small" :disabled="workspaceSaving" @click="clearWorkspace">解绑</el-button>
+        <actionButton compactTouch :loading="workspaceSaving" @click="chooseWorkspace">{{ bot.workspace ? "更换" : "绑定" }}</actionButton>
+        <actionButton v-if="bot.workspace" compactTouch :disabled="workspaceSaving" @click="clearWorkspace">解绑</actionButton>
       </div>
     </div>
     <workspacePicker v-if="!bot.members && !libraryOnly && !membersOnly && hostCapabilities.agentTools" ref="pickerRef" hideTrigger />
@@ -48,16 +48,16 @@
           </ul>
           <p v-else class="detailEmpty">没有可添加的其他 Coda。</p>
           <div class="addActions">
-            <el-button type="primary" :loading="addingSaving" :aria-busy="addingSaving" :disabled="!pickedToAdd.length" @click="submitAddMembers">
+            <actionButton variant="primary" size="medium" compactTouch :loading="addingSaving" :disabled="!pickedToAdd.length" @click="submitAddMembers">
               添加{{ pickedToAdd.length ? `（${pickedToAdd.length}）` : "" }}
-            </el-button>
-            <el-button :disabled="addingSaving" @click="cancelAddMembers">取消</el-button>
+            </actionButton>
+            <actionButton variant="secondary" size="medium" compactTouch :disabled="addingSaving" @click="cancelAddMembers">取消</actionButton>
           </div>
         </template>
-        <el-button v-else-if="remainingMemberSlots > 0 && candidateBots.length" class="addTriggerButton" @click="addingMembers = true">
+        <actionButton v-else-if="remainingMemberSlots > 0 && candidateBots.length" class="addTriggerButton" variant="secondary" size="medium" compactTouch @click="addingMembers = true">
           <icon-plus :size="16" aria-hidden="true" />
           <span>新增成员</span>
-        </el-button>
+        </actionButton>
         <p v-else-if="remainingMemberSlots <= 0" class="detailEmpty">已达 {{ maxMembers }} 位成员上限。</p>
         <p v-else class="detailEmpty">其他 Coda 都已在群里。</p>
       </div>
@@ -119,6 +119,7 @@ import { computed, nextTick, reactive, ref, shallowRef, watch } from "vue";
 import { ElMessage, type ElDropdown } from "element-plus";
 import { IconCheck, IconClock, IconCopy, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconRadar } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
+import actionButton from "@/components/ui/actionButton.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
@@ -359,7 +360,11 @@ async function runFileCommand(command: string) {
       align-items: center;
       gap: 2px;
 
-      .el-button { margin: 0; padding: 4px 6px; }
+      .actionButton { padding: 0 6px; }
+
+      @media (max-width: 640px), (pointer: coarse) {
+        gap: var(--uiSpace8);
+      }
     }
   }
 
@@ -460,9 +465,6 @@ async function runFileCommand(command: string) {
 
     .addTriggerButton {
       align-self: flex-start;
-      margin: 0;
-
-      svg { margin-inline-end: var(--uiSpace6); }
     }
 
     .candidateList {
@@ -537,8 +539,6 @@ async function runFileCommand(command: string) {
       display: flex;
       align-items: center;
       gap: var(--uiSpace8);
-
-      .el-button { margin: 0; }
     }
   }
 }
