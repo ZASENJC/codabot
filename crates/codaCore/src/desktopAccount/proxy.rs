@@ -21,7 +21,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STD};
 use bytes::Bytes;
 use hyper::{
     body::{Body as _, Frame},
@@ -669,14 +668,16 @@ async fn handleRegisterLanTarget(State(state): State<AccountProxyState>, req: Re
     }
     let expectedServerName = format!("{normalizedDeviceId}.coda.local");
 
-    let (certDer, certSha256) = match parseAndVerifyLanCertPem(
+    let parsedCert = match crate::lanTls::cert::parseAndVerifyLanCertPem(
         &input.certificatePem,
         &expectedServerName,
-        &input.fingerprint256,
+        Some(&input.fingerprint256),
     ) {
         Ok(v) => v,
-        Err(err) => return errorResponse(err),
+        Err(err) => return errorResponse(DesktopAccountError::badRequest(err.message())),
     };
+    let certDer = parsedCert.der;
+    let certSha256 = parsedCert.sha256;
 
     let targetId = uuid::Uuid::new_v4().to_string();
     let now = Instant::now();
@@ -1388,90 +1389,6 @@ fn validateLanOrigin(raw: &str) -> Result<(String, u16, String), DesktopAccountE
         .ok_or_else(|| DesktopAccountError::badRequest("局域网接力主机无效"))?
         .to_owned();
     Ok((host, port, url.origin().ascii_serialization()))
-}
-
-fn normalizeFingerprint256(raw: &str) -> Option<[u8; 32]> {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .filter(|c| *c != ':' && !c.is_ascii_whitespace())
-        .collect();
-    if cleaned.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    let (chunks, _) = cleaned.as_bytes().as_chunks::<2>();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let hi = (chunk[0] as char).to_digit(16)?;
-        let lo = (chunk[1] as char).to_digit(16)?;
-        out[i] = ((hi << 4) | lo) as u8;
-    }
-    Some(out)
-}
-
-fn parseAndVerifyLanCertPem(
-    rawPem: &str,
-    expectedServerName: &str,
-    expectedFingerprint: &str,
-) -> Result<(Vec<u8>, [u8; 32]), DesktopAccountError> {
-    if rawPem.len() < 128 || rawPem.len() > 8192 {
-        return Err(DesktopAccountError::badRequest(
-            "局域网设备 TLS 证书无效或已过期",
-        ));
-    }
-    let trimmed = rawPem.trim();
-    let beginMarker = "-----BEGIN CERTIFICATE-----";
-    let endMarker = "-----END CERTIFICATE-----";
-    if trimmed.matches(beginMarker).count() != 1
-        || trimmed.matches(endMarker).count() != 1
-        || !trimmed.starts_with(beginMarker)
-        || !trimmed.ends_with(endMarker)
-    {
-        return Err(DesktopAccountError::badRequest(
-            "局域网设备 TLS 证书格式无效",
-        ));
-    }
-    let inner = &trimmed[beginMarker.len()..trimmed.len() - endMarker.len()];
-    let b64: String = inner.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let der = BASE64_STD
-        .decode(&b64)
-        .map_err(|_| DesktopAccountError::badRequest("局域网设备 TLS 证书编码无效"))?;
-
-    let expectedBytes = normalizeFingerprint256(expectedFingerprint)
-        .ok_or_else(|| DesktopAccountError::badRequest("局域网设备 TLS 证书指纹格式无效"))?;
-    let actualDigest = digest::digest(&SHA256, &der);
-    let mut actualBytes = [0u8; 32];
-    actualBytes.copy_from_slice(actualDigest.as_ref());
-    if actualBytes != expectedBytes {
-        return Err(DesktopAccountError::badRequest(
-            "局域网设备 TLS 证书绑定校验失败",
-        ));
-    }
-
-    let certDer = CertificateDer::from(der.as_slice());
-    let serverName = ServerName::try_from(expectedServerName.to_owned())
-        .map_err(|_| DesktopAccountError::badRequest("局域网设备 TLS 主机身份无效"))?;
-    let parsed = EndEntityCert::try_from(&certDer)
-        .map_err(|_| DesktopAccountError::badRequest("局域网设备 TLS 证书解析失败"))?;
-    let anchor = webpki::anchor_from_trusted_cert(&certDer)
-        .map_err(|_| DesktopAccountError::badRequest("局域网设备 TLS 证书解析失败"))?;
-    let now = UnixTime::now();
-    parsed
-        .verify_for_usage(
-            webpki::ALL_VERIFICATION_ALGS,
-            &[anchor],
-            &[],
-            now,
-            webpki::KeyUsage::server_auth(),
-            None,
-            None,
-        )
-        .map_err(|_| DesktopAccountError::badRequest("局域网设备 TLS 证书无效或已过期"))?;
-    parsed
-        .verify_is_valid_for_subject_name(&serverName)
-        .map_err(|_| DesktopAccountError::badRequest("局域网设备 TLS 主机身份不匹配"))?;
-
-    Ok((der, actualBytes))
 }
 
 struct SingleBytesBody(Option<Bytes>);

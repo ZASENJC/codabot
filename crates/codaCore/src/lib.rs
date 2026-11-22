@@ -4,6 +4,13 @@ pub mod credentials;
 pub mod desktopAccount;
 #[cfg(feature = "gateway")]
 pub mod gateway;
+#[cfg(feature = "lanTls")]
+pub mod lanTls;
+#[cfg(all(not(feature = "lanTls"), feature = "desktopAccount"))]
+#[allow(non_snake_case)]
+pub(crate) mod lanTls {
+    pub(crate) mod cert;
+}
 #[cfg(feature = "storage")]
 pub mod lease;
 #[cfg(feature = "model")]

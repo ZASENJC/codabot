@@ -13,10 +13,10 @@ use coda_contracts::{
 };
 use coda_core::{
     lease::Leases,
-    storage::{FileKind, ScopedFiles, WriteMode},
+    storage::{FileKind, FileMeta, ScopedFiles, StorageError, WriteMode},
 };
 use serde_json::Value;
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, io::ErrorKind, path::Path, sync::Arc};
 use tokio::task::spawn_blocking;
 
 pub const defaultMaxReadBytes: usize = 16 * 1024 * 1024;
@@ -176,7 +176,141 @@ where
         .map_err(|_| failure(500, "INTERNAL_ERROR", "Filesystem task failed"))?
 }
 
+fn isNotFound(err: &StorageError) -> bool {
+    matches!(err, StorageError::NotFound)
+        || matches!(err, StorageError::Io(e) if e.kind() == ErrorKind::NotFound)
+}
+
+pub(crate) fn isValidNumberedSequence(relative: &str) -> bool {
+    if relative.is_empty()
+        || relative
+            .chars()
+            .any(|c| matches!(c, '?' | '*' | '[' | ']' | '{' | '}'))
+    {
+        return false;
+    }
+    let (parent, name) = match relative.rfind('/') {
+        Some(idx) => (&relative[..idx], &relative[idx + 1..]),
+        None => ("", relative),
+    };
+    if parent.contains('%') || name.is_empty() {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    let mut found = false;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            return false;
+        }
+        if bytes[i] == b'd' {
+            found = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'0' {
+            i += 1;
+        }
+        if i >= bytes.len() || !(b'1'..=b'9').contains(&bytes[i]) {
+            return false;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'd' {
+            return false;
+        }
+        found = true;
+        i += 1;
+    }
+    found
+}
+
 impl FsAttachment {
+    pub(crate) fn isRestricted(&self) -> bool {
+        self.restricted
+    }
+
+    pub(crate) async fn verifyReadableFile(
+        &self,
+        path: &ScopedPath,
+    ) -> Result<FileMeta, HostFailure> {
+        let files = self.resolveRoot(path.root, true, false, false)?;
+        let relative = path.relative.as_str().to_owned();
+        runBlocking(move || {
+            let meta = files.stat(&relative).map_err(storageFailure)?;
+            if meta.kind != FileKind::File {
+                return Err(failure(400, "INVALID_INPUT", "Expected a regular file"));
+            }
+            Ok(meta)
+        })
+        .await
+    }
+
+    pub(crate) async fn verifyReadableDirectory(
+        &self,
+        path: &ScopedPath,
+    ) -> Result<(), HostFailure> {
+        let files = self.resolveRoot(path.root, true, false, false)?;
+        let relative = path.relative.as_str().to_owned();
+        runBlocking(move || {
+            let meta = files.stat(&relative).map_err(storageFailure)?;
+            if meta.kind != FileKind::Directory {
+                return Err(failure(400, "INVALID_INPUT", "Expected a directory"));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn verifyWritableTarget(&self, path: &ScopedPath) -> Result<(), HostFailure> {
+        let files = self.resolveRoot(path.root, false, true, false)?;
+        let relative = path.relative.as_str().to_owned();
+        runBlocking(move || {
+            let hasSegments = relative.split('/').any(|s| !s.is_empty() && s != ".");
+            if !hasSegments {
+                let meta = files.stat(&relative).map_err(storageFailure)?;
+                if meta.kind != FileKind::Directory {
+                    return Err(failure(400, "INVALID_INPUT", "Expected a directory"));
+                }
+                return Ok(());
+            }
+            if relative.contains('%') {
+                if !isValidNumberedSequence(&relative) {
+                    return Err(failure(
+                        400,
+                        "INVALID_INPUT",
+                        "Invalid numbered sequence path",
+                    ));
+                }
+                let parent = match relative.rfind('/') {
+                    Some(idx) => &relative[..idx],
+                    None => "",
+                };
+                let parentMeta = files.stat(parent).map_err(storageFailure)?;
+                if parentMeta.kind != FileKind::Directory {
+                    return Err(failure(
+                        400,
+                        "INVALID_INPUT",
+                        "Sequence output parent is not a directory",
+                    ));
+                }
+            }
+            match files.stat(&relative) {
+                Ok(_) => Ok(()),
+                Err(err) if isNotFound(&err) => Ok(()),
+                Err(err) => Err(storageFailure(err)),
+            }
+        })
+        .await
+    }
+
     pub(crate) fn new(
         declared: &[HostCapabilitiesFsItem],
         granted: &[HostCapabilitiesFsItem],
