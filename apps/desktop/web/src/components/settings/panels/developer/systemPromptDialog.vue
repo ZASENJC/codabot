@@ -7,7 +7,7 @@
     <div v-if="loading" class="loadState" role="status">正在读取系统提示词…</div>
     <div v-else-if="loadError" class="loadState">
       <el-text type="danger" role="alert">{{ loadError }}</el-text>
-      <el-button @click="loadPrompt">重试</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch @click="loadPrompt">重试</actionButton>
     </div>
     <div v-else class="promptEditor">
       <div class="promptDescription">
@@ -18,9 +18,9 @@
       <el-text v-if="saveError" type="danger" role="alert">{{ saveError }}</el-text>
     </div>
     <template #footer>
-      <el-button :disabled="saving" @click="visible = false">取消</el-button>
-      <el-button :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</el-button>
-      <el-button type="primary" :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</el-button>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</actionButton>
     </template>
   </el-dialog>
 </template>
@@ -31,6 +31,7 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconCode } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
+import actionButton from "@/components/ui/actionButton.vue";
 
 const visible = defineModel<boolean>({ default: false });
 const draft = ref("");

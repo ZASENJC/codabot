@@ -2,53 +2,252 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <title>Coda Bot iOS</title>
-  <link rel="stylesheet" href="/app.css" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Coda Bot</title>
+  <link rel="stylesheet" href="./app.css" />
 </head>
 <body>
-  <main class="shell">
-    <header class="header">
-      <h1>Coda Bot</h1>
-      <span id="runtimeBadge" class="badge">iOS 瘦客户端</span>
+  <div id="appShell" class="appShell">
+    <header id="appHeader" class="appHeader">
+      <div class="appHeaderTop">
+        <div class="appBrandGroup">
+          <span class="appBrandMark" aria-hidden="true"></span>
+          <h1 class="appBrand">Coda</h1>
+        </div>
+        <button
+          id="connectionPill"
+          type="button"
+          class="connectionPill connectionPillDisconnected"
+          aria-label="查看电脑连接状态"
+        >
+          <span class="statusDot" aria-hidden="true"></span>
+          <span id="connectionPillText" class="connectionPillText">未连接电脑</span>
+        </button>
+      </div>
+      <nav id="appNav" class="appNav" role="tablist" aria-label="主导航">
+        <button
+          id="navListBtn"
+          type="button"
+          class="navTabBtn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="listView"
+          data-tab="list"
+        >对话</button>
+        <button
+          id="navConnectBtn"
+          type="button"
+          class="navTabBtn navTabActive"
+          role="tab"
+          aria-selected="true"
+          aria-controls="connectView"
+          data-tab="connect"
+        >连接</button>
+        <button
+          id="navSettingsBtn"
+          type="button"
+          class="navTabBtn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="settingsView"
+          data-tab="settings"
+        >设置</button>
+      </nav>
     </header>
 
-    <section class="card" aria-labelledby="accountHeading">
-      <h2 id="accountHeading">账号与钥匙串</h2>
-      <p id="accountSummary" class="muted">正在检查登录状态…</p>
-      <p id="accountNotice" class="notice" role="status" aria-live="polite"></p>
+    <main id="appMain" class="appMain">
+      <section id="connectView" class="viewPanel" role="tabpanel" aria-labelledby="navConnectBtn">
+        <div class="viewContainer">
+          <section class="card" aria-labelledby="accountHeading">
+            <div class="cardHeader">
+              <h2 id="accountHeading">账号与钥匙串</h2>
+              <span id="accountTenantBadge" class="badge hidden"></span>
+            </div>
+            <p id="accountSummary" class="muted">正在检查登录状态…</p>
+            <p id="accountNotice" class="notice" role="status" aria-live="polite"></p>
 
-      <div id="loginPanel" class="stack hidden">
-        <label class="fieldLabel" for="tenantSelect">租户（可选预选）</label>
-        <select id="tenantSelect" class="select">
-          <option value="coda">Coda 官方账号（coda）</option>
-          <option value="siteA">合作站点 A（siteA）</option>
-          <option value="siteB">合作站点 B（siteB）</option>
-        </select>
-        <div class="row">
-          <button id="loginBtn" type="button" class="btn btnPrimary">使用系统登录</button>
-          <button id="cancelLoginBtn" type="button" class="btn hidden">取消登录</button>
+            <div id="loginPanel" class="stack hidden">
+              <label class="fieldLabel" for="tenantSelect">租户（可选预选）</label>
+              <select id="tenantSelect" class="select">
+                <option value="coda">Coda 官方账号（coda）</option>
+                <option value="siteA">合作站点 A（siteA）</option>
+                <option value="siteB">合作站点 B（siteB）</option>
+              </select>
+              <div class="row">
+                <button id="loginBtn" type="button" class="btn btnPrimary">使用系统登录</button>
+                <button id="cancelLoginBtn" type="button" class="btn hidden">取消登录</button>
+              </div>
+            </div>
+
+            <div id="signedInPanel" class="stack hidden">
+              <div class="row">
+                <button id="refreshStatusBtn" type="button" class="btn">刷新状态</button>
+                <button id="logoutBtn" type="button" class="btn btnDanger">退出登录</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="deviceHeading">
+            <div class="cardHeader">
+              <h2 id="deviceHeading">同账号云端接力电脑</h2>
+              <span id="relayModeBadge" class="badge">relay</span>
+            </div>
+            <p id="connectionSummary" class="muted">未连接电脑</p>
+            <div class="row">
+              <button id="refreshDevicesBtn" type="button" class="btn">刷新设备</button>
+              <button id="disconnectBtn" type="button" class="btn btnDanger hidden">断开连接</button>
+            </div>
+            <ul id="deviceList" class="deviceList"></ul>
+          </section>
         </div>
-      </div>
+      </section>
 
-      <div id="signedInPanel" class="stack hidden">
-        <div class="row">
-          <button id="refreshStatusBtn" type="button" class="btn">刷新状态</button>
-          <button id="logoutBtn" type="button" class="btn btnDanger">退出登录</button>
+      <section id="listView" class="viewPanel" role="tabpanel" aria-labelledby="navListBtn" hidden>
+        <div class="viewContainer">
+          <div id="listOfflineBanner" class="offlineBanner" role="status" hidden>
+            <div class="offlineBannerBody">
+              <strong class="offlineBannerTitle">电脑当前离线或不可达</strong>
+              <p id="listOfflineText" class="offlineBannerText">已保留已同步的数据，请恢复电脑连接后继续。</p>
+            </div>
+            <div class="offlineBannerActions">
+              <button id="listReconnectBtn" type="button" class="btn btnPrimary">重新连接</button>
+              <button id="listSwitchDeviceBtn" type="button" class="btn">切换电脑</button>
+            </div>
+          </div>
+
+          <div class="listToolbar">
+            <input
+              id="botSearchInput"
+              type="search"
+              class="searchInput"
+              placeholder="搜索 Coda 名称或摘要…"
+              aria-label="搜索 Coda"
+            />
+            <div class="listToolbarActions">
+              <button id="refreshBotsBtn" type="button" class="btn">刷新</button>
+              <button id="openCreateBotBtn" type="button" class="btn btnPrimary">新建 Coda</button>
+            </div>
+          </div>
+
+          <ul id="botList" class="botList"></ul>
+          <p id="botListEmpty" class="muted listEmpty hidden"></p>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <section class="card" aria-labelledby="deviceHeading">
-      <h2 id="deviceHeading">同账号云端接力电脑</h2>
-      <p id="connectionSummary" class="muted">未连接电脑</p>
-      <div class="row">
-        <button id="refreshDevicesBtn" type="button" class="btn">刷新设备</button>
-        <button id="disconnectBtn" type="button" class="btn hidden">断开连接</button>
-      </div>
-      <ul id="deviceList" class="deviceList"></ul>
-    </section>
-  </main>
-  <script src="/app.js"></script>
+      <section id="chatView" class="viewPanel viewPanelChat" aria-label="Coda 对话" hidden></section>
+
+      <section id="settingsView" class="viewPanel" role="tabpanel" aria-labelledby="navSettingsBtn" hidden>
+        <div class="viewContainer">
+          <div id="settingsOfflineBanner" class="offlineBanner" role="status" hidden>
+            <div class="offlineBannerBody">
+              <strong class="offlineBannerTitle">电脑当前离线或未连接</strong>
+              <p id="settingsOfflineText" class="offlineBannerText">请先连接在线电脑以同步与修改 Coda 设置。</p>
+            </div>
+            <div class="offlineBannerActions">
+              <button id="settingsSwitchDeviceBtn" type="button" class="btn btnPrimary">前往连接</button>
+            </div>
+          </div>
+
+          <section class="card" aria-labelledby="codaSettingsHeading">
+            <div class="cardHeader">
+              <h2 id="codaSettingsHeading">Coda 设置</h2>
+              <button id="reloadSettingsBtn" type="button" class="btn">重新读取</button>
+            </div>
+            <form id="settingsForm" class="stack">
+              <div class="formField">
+                <label class="fieldLabel" for="permissionModeSelect">工具权限模式</label>
+                <select id="permissionModeSelect" class="select">
+                  <option value="auto">自动（auto）</option>
+                  <option value="ask">每次询问（ask）</option>
+                  <option value="full">完全访问（full）</option>
+                </select>
+                <p class="fieldHint">所有 Coda 共用，下一次工具调用即生效。</p>
+              </div>
+
+              <div class="formField">
+                <label class="fieldLabel" for="defaultModelSelect">默认在线模型</label>
+                <select id="defaultModelSelect" class="select">
+                  <option value="">跟随系统默认</option>
+                </select>
+                <p id="settingsModelNotice" class="notice hidden"></p>
+              </div>
+
+              <div class="row">
+                <button id="saveSettingsBtn" type="submit" class="btn btnPrimary">保存设置</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card" aria-labelledby="relayInfoHeading">
+            <h2 id="relayInfoHeading">云端接力状态与安全说明</h2>
+            <dl class="infoList">
+              <div class="infoRow">
+                <dt>连接模式</dt>
+                <dd id="settingsRelayMode">relay（云端接力）</dd>
+              </div>
+              <div class="infoRow">
+                <dt>已连电脑</dt>
+                <dd id="settingsRelayDevice">未连接</dd>
+              </div>
+              <div class="infoRow">
+                <dt>当前账号</dt>
+                <dd id="settingsRelayAccount">未登录</dd>
+              </div>
+            </dl>
+            <p class="muted">
+              iOS 客户端仅通过同账号云端接力连接至您的桌面端执行 Coda 对话，不含本机离线模型与 Work 工作台。电脑离线或断开时仅保留已同步历史并显示离线提示，绝不降级至本机回答。
+            </p>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="createBotDialog" class="modalDialog" aria-labelledby="createBotTitle">
+      <form id="createBotForm" class="modalForm" novalidate>
+        <div class="modalHeader">
+          <h2 id="createBotTitle" class="modalTitle">新建 Coda</h2>
+        </div>
+
+        <div class="formField">
+          <label class="fieldLabel" for="createBotNameInput">名称（1–40 字，必填）</label>
+          <input
+            id="createBotNameInput"
+            type="text"
+            class="textInput"
+            maxlength="40"
+            placeholder="例如：代码助手"
+            required
+          />
+        </div>
+
+        <div class="formField">
+          <label class="fieldLabel" for="createBotPersonaInput">人设（可选）</label>
+          <textarea
+            id="createBotPersonaInput"
+            class="textareaInput"
+            rows="3"
+            placeholder="描述这位 Coda 的性格、专长或回答风格…"
+          ></textarea>
+        </div>
+
+        <div class="formField">
+          <label class="fieldLabel" for="createBotModelSelect">在线默认模型（可选）</label>
+          <select id="createBotModelSelect" class="select">
+            <option value="">沿用当前默认模型</option>
+          </select>
+        </div>
+
+        <p id="createBotError" class="notice noticeError hidden" role="alert"></p>
+
+        <div class="modalActions">
+          <button id="cancelCreateBotBtn" type="button" class="btn">取消</button>
+          <button id="submitCreateBotBtn" type="submit" class="btn btnPrimary">创建</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toastBar" class="toastBar" role="status" aria-live="polite" hidden></div>
+  </div>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>
