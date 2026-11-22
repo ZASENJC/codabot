@@ -229,6 +229,7 @@ interface ControlEnvelope<T> {
 const controlTimeoutMs = 30000;
 
 let authority: AccountVaultAuthority | undefined;
+let proxyConnection: { proxyUrl: string; proxyToken: string } | undefined;
 let authorityExpected = false;
 let relayAgentExpected = false;
 
@@ -262,6 +263,11 @@ export function isRelayAgentAuthorityExpected() {
 export function requireAccountVaultAuthority(): AccountVaultAuthority {
   if (!authority) throw unavailable();
   return authority;
+}
+
+export function requireAccountVaultProxyConnection(): { proxyUrl: string; proxyToken: string } {
+  if (!authority || !proxyConnection) throw unavailable();
+  return { proxyUrl: proxyConnection.proxyUrl, proxyToken: proxyConnection.proxyToken };
 }
 
 function validateProxyUrl(raw: string): string {
@@ -485,10 +491,14 @@ export function attachAccountVaultAuthority(config: { proxyUrl: string; proxyTok
   };
 
   authority = generation;
+  proxyConnection = { proxyUrl: origin, proxyToken };
   return {
     close() {
       // 保持 authorityExpected = true，确保关闭或断线后绝不静默降级回 Bun 读旧加密文件。
-      if (authority === generation) authority = undefined;
+      if (authority === generation) {
+        authority = undefined;
+        proxyConnection = undefined;
+      }
       lifetime.abort();
     },
   };
