@@ -3,7 +3,10 @@
 pub mod browser;
 pub mod control;
 mod fetch;
+pub mod kv;
+pub mod lease;
 pub mod request;
+pub mod secret;
 pub mod service;
 pub mod session;
 pub mod socket;
@@ -12,6 +15,8 @@ pub use browser::{
     BrowserBridge, BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge,
     maxBrowserScreenshotWireBytes,
 };
+pub use kv::{KvScope, KvStore};
+pub use secret::VaultContext;
 pub use service::{
     BoxFuture, BunServiceBridge, ServiceBridge, ServiceContext, ServiceWireIn, ServiceWireOut,
     isAllowedServiceAction, sanitizeFailure,
@@ -21,9 +26,10 @@ pub use session::{
 };
 
 use coda_contracts::{
-    HostBrowserInputAction, HostCall, HostCapabilities, HostEvent, HostFailure,
-    HostServiceInputService, JsonValue,
+    HostBrowserInputAction, HostCall, HostCapabilities, HostCapabilitiesNetworkCredentialsItem,
+    HostEvent, HostFailure, HostServiceInputService, JsonValue,
 };
+use coda_core::{credentials::Vault, lease::Leases};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -43,6 +49,13 @@ pub struct Invocation {
     extra: Arc<OnceLock<String>>,
     log: bool,
     events: bool,
+    leaseAllowed: bool,
+    leases: Option<Leases>,
+    secretStoreAllowed: bool,
+    allowedCredentials: HashSet<HostCapabilitiesNetworkCredentialsItem>,
+    vault: Option<Vault>,
+    kvAllowed: bool,
+    kv: Option<KvStore>,
     allowedServices: HashSet<HostServiceInputService>,
     services: Option<ServiceAttachment>,
     allowedBrowserActions: HashSet<HostBrowserInputAction>,
@@ -88,12 +101,84 @@ impl Invocation {
             extra: Arc::default(),
             log: declared.log == Some(true) && granted.log == Some(true),
             events: declared.events == Some(true) && granted.events == Some(true),
+            leaseAllowed: false,
+            leases: None,
+            secretStoreAllowed: false,
+            allowedCredentials: HashSet::new(),
+            vault: None,
+            kvAllowed: false,
+            kv: None,
             allowedServices: HashSet::new(),
             services: None,
             allowedBrowserActions: HashSet::new(),
             browser: None,
             sessionEmitter: None,
         }
+    }
+
+    /// Creates an invocation with trusted workspace lease control enabled when both
+    /// `declared.lease` and `granted.lease` are `Some(true)`.
+    pub fn withLeases(
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        leases: Leases,
+    ) -> Self {
+        Self::new(declared, granted).attachLeases(declared, granted, leases)
+    }
+
+    /// Attaches trusted workspace lease control to an existing invocation.
+    pub fn attachLeases(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        leases: Leases,
+    ) -> Self {
+        self.leaseAllowed = declared.lease == Some(true) && granted.lease == Some(true);
+        self.leases = Some(leases);
+        self
+    }
+
+    /// Creates an invocation with a host-trusted `Vault::plugin` namespace for `secretStore.*`
+    /// and credentialed `fetch` (`PluginAccount`).
+    pub fn withVault(
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: VaultContext,
+    ) -> Result<Self, HostFailure> {
+        Self::new(declared, granted).attachVault(declared, granted, context)
+    }
+
+    /// Attaches a host-trusted `Vault::plugin` namespace to an existing invocation.
+    pub fn attachVault(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: VaultContext,
+    ) -> Result<Self, HostFailure> {
+        let vault = context.openVault()?;
+        self.secretStoreAllowed =
+            declared.secret_store == Some(true) && granted.secret_store == Some(true);
+        self.allowedCredentials = secret::intersectCredentials(&declared.network, &granted.network);
+        self.vault = Some(vault);
+        Ok(self)
+    }
+
+    /// Creates an invocation with an instance-scoped private KV store enabled when both
+    /// `declared.kv` and `granted.kv` are `Some(true)`.
+    pub fn withKv(declared: &HostCapabilities, granted: &HostCapabilities, kv: KvStore) -> Self {
+        Self::new(declared, granted).attachKv(declared, granted, kv)
+    }
+
+    /// Attaches an instance-scoped private KV store to an existing invocation.
+    pub fn attachKv(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        kv: KvStore,
+    ) -> Self {
+        self.kvAllowed = declared.kv == Some(true) && granted.kv == Some(true);
+        self.kv = Some(kv);
+        self
     }
 
     /// Creates an invocation with trusted `service` dispatch enabled for the intersection
@@ -149,7 +234,74 @@ impl Invocation {
         let value = match call {
             HostCall::Fetch {
                 version: 1, input, ..
-            } => fetch::read(input, &self.origins, self.extra.get()).await?,
+            } => {
+                fetch::read(
+                    input,
+                    &self.origins,
+                    self.extra.get(),
+                    &self.allowedCredentials,
+                    self.vault.as_ref(),
+                )
+                .await?
+            }
+            HostCall::LeaseClaim { version: 1, .. } if self.leaseAllowed => {
+                let Some(leases) = &self.leases else {
+                    return Err(forbidden());
+                };
+                lease::claim(leases)?
+            }
+            HostCall::LeaseRenew { version: 1, .. } if self.leaseAllowed => {
+                let Some(leases) = &self.leases else {
+                    return Err(forbidden());
+                };
+                lease::renew(leases)?
+            }
+            HostCall::LeaseRelease { version: 1, .. } if self.leaseAllowed => {
+                let Some(leases) = &self.leases else {
+                    return Err(forbidden());
+                };
+                lease::release(leases)
+            }
+            HostCall::SecretStoreBind {
+                version: 1, input, ..
+            } if self.secretStoreAllowed => {
+                let Some(vault) = &self.vault else {
+                    return Err(forbidden());
+                };
+                secret::bind(vault, &self.origins, input).await?
+            }
+            HostCall::SecretStoreRemove {
+                version: 1, input, ..
+            } if self.secretStoreAllowed => {
+                let Some(vault) = &self.vault else {
+                    return Err(forbidden());
+                };
+                secret::remove(vault, input).await?
+            }
+            HostCall::KvGet {
+                version: 1, input, ..
+            } if self.kvAllowed => {
+                let Some(kv) = &self.kv else {
+                    return Err(forbidden());
+                };
+                kv.get(input).await?
+            }
+            HostCall::KvSet {
+                version: 1, input, ..
+            } if self.kvAllowed => {
+                let Some(kv) = &self.kv else {
+                    return Err(forbidden());
+                };
+                kv.set(input).await?
+            }
+            HostCall::KvRemove {
+                version: 1, input, ..
+            } if self.kvAllowed => {
+                let Some(kv) = &self.kv else {
+                    return Err(forbidden());
+                };
+                kv.remove(input).await?
+            }
             HostCall::Log {
                 version: 1, input, ..
             } if self.log => {
